@@ -33,7 +33,7 @@ class ToolOutputMiddleware(AgentMiddleware):
             return result
         if tool_output_status(result) == "error":
             return result
-        tool_name, tool_call_id = _tool_identity(request)
+        tool_name, tool_call_id = executed_tool_identity(request)
         return self._store.limit_message(
             session_id=self._session_id,
             tool_name=tool_name,
@@ -54,7 +54,7 @@ class ToolOutputMiddleware(AgentMiddleware):
             return result
         if tool_output_status(result) == "error":
             return result
-        tool_name, tool_call_id = _tool_identity(request)
+        tool_name, tool_call_id = executed_tool_identity(request)
         return await asyncio.to_thread(
             self._store.limit_message,
             session_id=self._session_id,
@@ -64,7 +64,7 @@ class ToolOutputMiddleware(AgentMiddleware):
         )
 
 
-def _tool_identity(request: ToolCallRequest) -> tuple[str, str]:
+def executed_tool_identity(request: ToolCallRequest) -> tuple[str, str]:
     tool_call = approved_tool_call(request.state, request.tool_call)
     raw_name = tool_call.get("name")
     if not isinstance(raw_name, str) or not raw_name:

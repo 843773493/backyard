@@ -1,21 +1,21 @@
+import { sha256File } from "./runtime-release-assets.mjs";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { applyEdits, modify, parse } from "jsonc-parser";
-import { packDeveloperTools } from "../../scripts/plugins/pack-developer-tools.mjs";
-import { packMcpStdio } from "../../scripts/plugins/pack-mcp-stdio.mjs";
-import { packAlpineLake } from "../../scripts/plugins/pack-alpine-lake.mjs";
-import { packTeam } from "../../plugins/team/assemble.mjs";
+import builds from "./bundled-plugin-builds.json" with { type: "json" };
 
 export async function stageBundledPlugins(applicationRoot, options) {
   const bundled = [];
+  const optional = [];
   mkdirSync(path.join(applicationRoot, "resources/plugins"), { recursive: true });
-  for (const [name, pack] of [
-    ["developer-tools", packDeveloperTools], ["mcp-stdio", packMcpStdio], ["alpine-lake", packAlpineLake], ["team", packTeam],
-  ]) {
+  for (const [name, build] of Object.entries(builds)) {
+    const pack = (await import(build.module))[build.export];
     const directory = `resources/plugins/${name}`;
     const archive = `application/${directory}.zip`;
-    const identity = await pack({ ...options, output: path.join(applicationRoot, `${directory}.zip`), bundled: true });
-    if (name !== "mcp-stdio") bundled.push({ ...identity, archive });
+    const output = path.join(applicationRoot, `${directory}.zip`);
+    const identity = await pack({ ...options, output, bundled: true });
+    if (build.registration === "default") bundled.push({ ...identity, archive });
+    if (build.registration === "optional") optional.push({ archive, digest: "sha256:" + await sha256File(output) });
   }
   const configPath = path.join(applicationRoot, "configs/gateway_inline.jsonc");
   let config = readFileSync(configPath, "utf8");
@@ -26,5 +26,5 @@ export async function stageBundledPlugins(applicationRoot, options) {
     if (plugin && entry.package_version !== "@bundled") config = applyEdits(config, modify(config, [...prefix, index, "package_version"], plugin.package_version, {}));
   }
   writeFileSync(configPath, config);
-  return bundled;
+  return { bundled, optional };
 }

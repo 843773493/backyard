@@ -54,7 +54,7 @@ SELECT tr.turn_id, tr.status, tr.final_item_id, tr.session_id,
           AND (:context_cutoff IS NULL OR attempt.execution_id=tr.selected_execution_id)),
        acceptance.task_trigger, acceptance.turn_id,
        -- 首末按 Turn 的真实执行顺序取指针。用量随已提交消息组保留，独立于正文分页。
-       (SELECT json_group_object(boundary.kind, json_object(
+       CASE WHEN NOT :input_preview THEN (SELECT json_group_object(boundary.kind, json_object(
                    'model_call_id', call.model_call_id,
                    'model', COALESCE(anchor.model, call.provider),
                    'outcome', CASE WHEN :context_cutoff IS NULL THEN call.outcome END,
@@ -109,7 +109,7 @@ SELECT tr.turn_id, tr.status, tr.final_item_id, tr.session_id,
               AND json_extract(item.projection_manifest_json, '$.projection_identity.model_call_id')=+call.model_call_id
               AND json_type(item.projection_manifest_json, '$.projection_identity.projection_message_id')='text'
             ORDER BY item.item_sequence DESC LIMIT 1
-        )) AS model_requests,
+        )) END AS model_requests,
        composer.composer_operation_id,
        CASE WHEN :context_cutoff IS NOT NULL THEN (
            SELECT MAX(item.created_at) FROM item_catalog item

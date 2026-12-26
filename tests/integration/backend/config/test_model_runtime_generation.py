@@ -85,8 +85,8 @@ async def runtime_case(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     secrets = {key: ResolvedSecret(revision=1, value="initial-" + str(index))
                for index, key in enumerate((API_SECRET, FALLBACK_SECRET, PROXY_SECRET))}
 
-    async def resolve(_self, ids):
-        selected = list(ids)
+    async def resolve(_self, uses):
+        selected = [use.id for use in uses]
         missing = set(selected) - secrets.keys()
         if missing:
             raise RuntimeError("命名密钥不存在: " + ",".join(sorted(missing)))

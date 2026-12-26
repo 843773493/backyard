@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from app.core.path_utils import get_session_path_resolver
+from app.core.session_control_thread_catalog import activity
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
@@ -93,3 +94,33 @@ async def test_durable_queue_recovers_original_job_after_process_exit(queue_proc
         assert (admission.execution_id, admission.turn_id, admission.admission_idempotency_key) == (job["execution_id"], job["turn_id"], job["key"])
         assert cold.runtime_execution_outcome(frozen["session"], frozen["thread"], admission.execution_id) == "cancelled"
     assert not (get_session_path_resolver(sessions).resolve_session_node(frozen["session"]) / "pending_requests.json").exists()
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("barrier,expected", [
+    ("directory_registered", 85), ("directory_committed", 86), ("directory_settled", 87),
+])
+async def test_directory_commit_windows_do_not_replay_execution(queue_process_case, barrier: str, expected: int):
+    context, root = queue_process_case
+    await invoke(context, root, "produce", barrier, expected)
+    frozen = json.loads((root / "identities.json").read_text())
+    session, thread = frozen["session"], frozen["thread"]
+    sessions = root / "workspace/.bkyd/sessions"
+    resolver = get_session_path_resolver(sessions)
+    jobs = frozen["jobs"][:1 if barrier == "directory_registered" else 2]
+    with resolver.control_access.open(session, read_only=True) as control:
+        token, _, state = activity.current_activity(control, thread)
+        assert (token is None) == (barrier == "directory_settled")
+        assert state.turn_id == jobs[0 if token else -1]["turn_id"]
+    if token:
+        await invoke(context, root, "interrupt_recovery", barrier, 88)
+        with resolver.control_access.open(session, read_only=True) as control:
+            assert activity.current_activity(control, thread)[0] == token
+    assert not (root / "executed.jsonl").exists()
+    await invoke(context, root, "recover", barrier, 0)
+    await invoke(context, root, "again", barrier, 0)
+    executed = [json.loads(line) for line in (root / "executed.jsonl").read_text().splitlines()]
+    assert executed == [{"job_id": job["job_id"], "thread_id": thread, "message": job["content"]} for job in jobs]
+    with resolver.control_access.open(session, read_only=True) as control:
+        pending, _, state = activity.current_activity(control, thread)
+        assert pending is None
+        assert (state.phase, state.job_id, state.outcome) == (None, jobs[-1]["job_id"], "cancelled")

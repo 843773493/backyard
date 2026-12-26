@@ -10,6 +10,7 @@ from typing import Literal, Protocol
 
 from app.core.identifier import create_prefixed_id
 from app.schemas.internal_v2.node_debug import (
+    DebugProfileDefaults,
     ExtensionCatalogBindingAuditDTO,
     NodeDebugActionRecordDTO,
     NodeDebugBindingSnapshotDTO,
@@ -116,6 +117,7 @@ class NodeDebugInspectorState:
     command_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     receiver_task: asyncio.Task[None] | None = None
     variable_hydration_task: asyncio.Task[None] | None = None
+    execution_changed: asyncio.Event = field(default_factory=asyncio.Event)
     variables_by_scope: dict[str, dict[str, list[NodeDebugVariableDTO]]] = field(default_factory=dict)
 
 
@@ -134,6 +136,7 @@ class NodeDebugRuntime:
     args: list[str] = field(default_factory=list)
     working_directory: Path | None = None
     launch_profile_name: str | None = None
+    profile_defaults: DebugProfileDefaults = frozenset()
     command_timeout_seconds: float = 10.0
     plugin_runtime: NodeDebugPluginRuntimeProtocol | None = None
     target_pid: int | None = None

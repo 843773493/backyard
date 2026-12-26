@@ -147,6 +147,7 @@ from app.services.infrastructure.attachment_blob_catalog.store import (
 )
 from app.services.infrastructure.background_work_store import BackgroundWorkStore
 from app.services.infrastructure.browser_plugin_client import BrowserPluginClient
+from app.services.infrastructure.client_actions import ClientActions
 from app.services.infrastructure.config import WorkspaceSourceOwner
 from app.services.infrastructure.config.workspace_plugins import (
     verified_workspace_plugin_entrypoint,
@@ -185,6 +186,8 @@ from app.services.infrastructure.node_debug.session.session_store import (
 )
 from app.services.infrastructure.persistent_tasks.events import TaskObservation
 from app.services.infrastructure.persistent_tasks.store import PersistentTaskStore
+from app.services.infrastructure.plugin_hooks import WorkspacePluginHooks
+from app.services.infrastructure.provider_usage.service import ProviderUsage
 from app.services.infrastructure.resource_platform.bootstrap import (
     ResourcePlatform,
     bootstrap_resource_platform,
@@ -282,6 +285,7 @@ from app.services.orchestration.thread_initial_execution_service import (
     ThreadInitialExecutionService,
 )
 from app.services.orchestration.thread_residency import ThreadResidencyTracker
+from app.services.orchestration.voice_calls import VoiceCalls
 from app.services.orchestration.workspace_runtime_lifecycle import (
     WorkspaceRuntimeLifecycleService,
 )
@@ -293,6 +297,7 @@ class _AgentRuntimeDependencyProvider(AgentRuntimeDependencyProvider):
     def __init__(
         self,
         *,
+        plugin_hooks: WorkspacePluginHooks,
         message_service: MessageService,
         session_service: SessionService,
         user_question_service: UserQuestionService,
@@ -306,9 +311,11 @@ class _AgentRuntimeDependencyProvider(AgentRuntimeDependencyProvider):
         mcp_connection_service: McpConnectionService,
         resource_navigation: ResourceNavigation,
         text_mutations: WorkspaceTextMutationOwner,
+        provider_usage: ProviderUsage,
         file_sender: WorkspaceServerFileSender,
         gateway_channel_client: GatewayChannelClient,
     ) -> None:
+        self._plugin_hooks = plugin_hooks
         self._message_service = message_service
         self._session_service = session_service
         self._user_question_service = user_question_service
@@ -322,6 +329,7 @@ class _AgentRuntimeDependencyProvider(AgentRuntimeDependencyProvider):
         self._mcp_connection_service = mcp_connection_service
         self._resource_navigation = resource_navigation
         self._text_mutations = text_mutations
+        self._provider_usage = provider_usage
         self._file_sender = file_sender
         self._gateway_channel_client = gateway_channel_client
         self._node_debug_service: NodeDebugService | None = None
@@ -346,6 +354,9 @@ class _AgentRuntimeDependencyProvider(AgentRuntimeDependencyProvider):
     def get_user_question_service(self) -> UserQuestionService:
         return self._user_question_service
 
+    def get_plugin_hooks(self) -> WorkspacePluginHooks:
+        return self._plugin_hooks
+
     def get_message_service(self) -> MessageService:
         return self._message_service
 
@@ -360,6 +371,10 @@ class _AgentRuntimeDependencyProvider(AgentRuntimeDependencyProvider):
 
     def get_resource_navigation(self) -> ResourceNavigation:
         return self._resource_navigation
+
+    def get_usage_diagnostics(self) -> Callable[..., dict]:
+        # Agent 装配可早于工作区启动，实际诊断时再取得当前收集区间的库。
+        return lambda **query: self._provider_usage.store.diagnostics(**query)
 
     def get_text_mutations(self) -> WorkspaceTextMutationOwner:
         return self._text_mutations
@@ -484,6 +499,7 @@ class AppContainer:
     workspace_root: Path
     session_catalog: SessionCatalogComponents
     config_service: ConfigService
+    plugin_hooks: WorkspacePluginHooks
     workspace_source_owner: WorkspaceSourceOwner
     agent_service: AgentService
     artifact_service: ArtifactService
@@ -516,6 +532,7 @@ class AppContainer:
     session_service: SessionService
     thread_deletion: ThreadDeletionService
     session_orchestrator: SessionMessageOrchestrator
+    voice_calls: VoiceCalls
     session_communication_service: SessionCommunicationService
     runtime_source_dispatcher: RuntimeSourceDispatcher
     persistent_task_runtime: PersistentTaskRuntime
@@ -555,6 +572,7 @@ class AppContainer:
     mcp_connection_service: McpConnectionService
     execution_queue_service: ExecutionQueueService
     workspace_activity_service: WorkspaceActivityService
+    provider_usage: ProviderUsage
     message_stream_store: MessageStreamStore
     memory_store: AgentMemoryStore
     agent_memory_service: AgentMemoryService
@@ -668,7 +686,7 @@ class WorkspaceContainerRegistry:
                         self._pending_catalog_closes.add(mount.workspace_id)
                         try:
                             self._close_catalog_components(mount.workspace_id)
-                        except Exception as close_error:
+                        except Exception as close_error:  # noqa: BLE001 - 装配和释放的异常都交给调用方
                             raise BaseExceptionGroup(
                                 "工作区服务图装配失败且 catalog 关闭失败",
                                 [error, close_error],
@@ -704,7 +722,7 @@ class WorkspaceContainerRegistry:
             for workspace_id in tuple(self._catalog_components):
                 try:
                     self._close_catalog_components(workspace_id)
-                except Exception as error:
+                except Exception as error:  # noqa: BLE001 - 其余工作区仍需关闭，最后一并抛出
                     errors.append(error)
             if errors:
                 raise ExceptionGroup("工作区 catalog owner 关闭失败", errors)
@@ -750,6 +768,7 @@ def _build_app_container(
         path=get_user_config_root() / "workspace-source.sqlite",
     )
     workspace_id = load_or_create_workspace_id(resolved_workspace_root)
+    provider_usage = ProviderUsage(resolved_workspace_root, workspace_id)
     workspace_activity_service = WorkspaceActivityService(
         workspace_root=resolved_workspace_root,
     )
@@ -805,6 +824,7 @@ def _build_app_container(
         ).resolve(uri, allow_empty=False, reject_symlink=True)
 
     config_service = ConfigService(
+        provider_usage=provider_usage,
         workspace_root=resolved_workspace_root,
         workspace_state_store=workspace_activity_service.store,
         source_owner=workspace_source_owner,
@@ -813,6 +833,8 @@ def _build_app_container(
         startup_mount=startup_mount,
         instruction_file_resolver=resolve_instruction_file,
     )
+    plugin_hooks = WorkspacePluginHooks(workspace_id, resolved_workspace_root, config_service)
+    session_creation_service.on_main_thread_created = partial(plugin_hooks.notify, "thread.created", source="main")
     bindings = workspace_plugin_bindings_for_root(
         config_service.get_snapshot().to_dict(), workspace_root=resolved_workspace_root,
     )
@@ -874,6 +896,11 @@ def _build_app_container(
         read_memory_view=lambda: memory_store.read_view(workspace_id),
     )
     checkpointer = rollout_checkpoint_runtime.saver
+    executions = rollout_checkpoint_runtime.storage.executions
+    executions.on_input_accepted = lambda sid, tid, op, source: plugin_hooks.notify(
+        "input.accepted", sid, tid, op, source=source)
+    executions.on_turn_finished = lambda sid, tid, op, status: plugin_hooks.notify(
+        "turn.finished", sid, tid, op, status=status)
     attachment_blob_store.bind_message_reader(checkpointer)
     resource_activation_body = ResourceActivationBodyStore(
         checkpointer._storage, checkpointer._detail_store,
@@ -948,6 +975,7 @@ def _build_app_container(
         workspace_id=workspace_id,
     )
     thread_creation_factory = OwnerThreadCreationFactory(
+        on_thread_created=partial(plugin_hooks.notify, "thread.created", source="child"),
         sessions_root=resolved_sessions_root,
         workspace_id=workspace_id,
         path_resolver=session_path_resolver
@@ -981,7 +1009,7 @@ def _build_app_container(
         registry=lambda: background_task_registry,
         tool_settings=lambda: agent_tool_settings_service,
         tool_runtime=lambda frozen: build_derived_tools(
-            frozen, workspace_root=resolved_workspace_root, resource_navigation=resource_navigation,
+            frozen, plugin_hooks=plugin_hooks, workspace_root=resolved_workspace_root, resource_navigation=resource_navigation,
             text_mutations=text_mutations, artifact_reader=read_artifact, output_store=artifact_outputs,
         ),
     )
@@ -992,6 +1020,7 @@ def _build_app_container(
     )
     session_service.bind_idle_compaction(idle_compaction)
     compaction_handler = CompactionTaskHandler(
+        plugin_hooks=plugin_hooks,
         model_logs=model_logs,
         saver=checkpointer, config=config_service, trace_sink=trace_event_store,
         workspace_id=workspace_id, workspace_root=resolved_workspace_root, session_catalog=session_catalog,
@@ -1097,6 +1126,7 @@ def _build_app_container(
         compaction_failure=summarization_compactor.notice_is_failed,
     )
     dependency_provider = _AgentRuntimeDependencyProvider(
+        plugin_hooks=plugin_hooks,
         message_service=message_service,
         session_service=session_service,
         user_question_service=user_question_service,
@@ -1110,6 +1140,7 @@ def _build_app_container(
         resource_navigation=resource_navigation,
         mcp_connection_service=mcp_connection_service,
         text_mutations=text_mutations,
+        provider_usage=provider_usage,
         file_sender=workspace_service.file_operations.server_sender,
         gateway_channel_client=GatewayChannelClient(workspace_id=workspace_id,
             connection=GatewayTransportConnection(gateway_url=os.environ.get("BACKYARD_GATEWAY_URL"), config_service=config_service)),
@@ -1226,7 +1257,9 @@ def _build_app_container(
         config=config_service, history=checkpointer._storage.storage, registry=background_task_registry,
         background_store=background_work_store, derived=derived_execution_service,
     )
+    client_actions = ClientActions()
     job_executor = JobExecutionService(
+        client_actions=client_actions,
         agent_execution_service=agent_execution_service,
         job_event_bus=job_event_bus,
     )
@@ -1286,6 +1319,7 @@ def _build_app_container(
         return None
 
     job_service = JobService(
+        on_interrupt_accepted=partial(plugin_hooks.notify, "interrupt.accepted"),
         job_event_bus=job_event_bus,
         job_executor=job_executor,
         execution_queue_service=execution_queue_service,
@@ -1334,6 +1368,7 @@ def _build_app_container(
             scope.steering_input_available.set()
 
     session_orchestrator = SessionMessageOrchestrator(
+        client_actions=client_actions,
         attachment_holder=attachment_blob_store.deletion_holder,
         message_service=message_service,
         session_service=session_service,
@@ -1686,6 +1721,7 @@ def _build_app_container(
         history_rewrite=agent_memory_service.history_rewrite,
     )
     return AppContainer(
+        plugin_hooks=plugin_hooks,
         workspace_id=workspace_id,
         session_catalog=session_catalog,
         workspace_root=resolved_workspace_root,
@@ -1722,6 +1758,7 @@ def _build_app_container(
         session_service=session_service,
         thread_deletion=thread_deletion,
         session_orchestrator=session_orchestrator,
+        voice_calls=VoiceCalls(config_service, session_service, session_orchestrator, checkpointer, job_event_bus, job_service),
         session_communication_service=session_communication_service,
         runtime_source_dispatcher=runtime_source_dispatcher,
         thread_initial_execution_service=thread_initial_execution_service,
@@ -1761,6 +1798,7 @@ def _build_app_container(
         execution_queue_service=execution_queue_service,
         mcp_connection_service=mcp_connection_service,
         workspace_activity_service=workspace_activity_service,
+        provider_usage=provider_usage,
         message_stream_store=message_stream_store,
         memory_store=memory_store,
         agent_memory_service=agent_memory_service,

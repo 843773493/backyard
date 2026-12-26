@@ -1,7 +1,7 @@
 import type {
   SessionContextItemDTO,
   SessionContextReadResultDTO,
-} from "../../types/protocol_generated/backyard/workspace/v2/public";
+} from "@backyard/protocol/json/workspace/v2/public";
 
 import type { SessionContextSession } from "../../api/session/sessionContext";
 

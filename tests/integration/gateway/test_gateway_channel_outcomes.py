@@ -31,6 +31,7 @@ from tests.support.channel_gateway import (
     _save_fixture_account,
     _send_interactions,
     _tool_interaction,
+    _wait_workspace_status,
 )
 from tests.support.workspaces import (
     install_test_workspace_config,
@@ -232,25 +233,6 @@ def _for_source(state: dict[str, object], field: str, source: str) -> list[dict[
         for item in cast(list[dict[str, object]], state[field])
         if item["source_message_id"] == source
     ]
-
-
-async def _wait_workspace_status(
-    case: ChannelGatewayCase,
-    workspace_id: str,
-    expected: str,
-    *,
-    timeout_seconds: float = 60,
-) -> None:
-    deadline = time.monotonic() + timeout_seconds
-    while time.monotonic() < deadline:
-        response = await case.client.get("/api/gateway/workspaces")
-        response.raise_for_status()
-        items = cast(list[dict[str, object]], response.json()["data"]["items"])
-        workspace = next(item for item in items if item["workspace_id"] == workspace_id)
-        if workspace["status"] == expected:
-            return
-        await asyncio.sleep(0.05)
-    raise TimeoutError(f"Workspace 未在期限内进入 {expected}")
 
 
 async def _create_nondefault_workspace(case: ChannelGatewayCase) -> tuple[str, str]:
@@ -688,3 +670,128 @@ async def test_offline_workspace_and_unknown_send_are_never_replayed(
             + "\n",
             encoding="utf-8",
         )
+
+
+@pytest.mark.asyncio
+async def test_channel_inputs_share_thread_queue_and_original_receipts(channel_gateway_case: ChannelGatewayCase):
+    case = channel_gateway_case
+    async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{case.plugin_port}",
+        headers={"X-Local-Token": case.plugin_token}, timeout=30, trust_env=False) as control:
+        account = await _started_account(case, "queue")
+        account_id = account["account_id"]
+        bound = await _create_bound_chat(case, control, account_id=account_id, conversation_id="A", title="混合队列")
+        root = f"/api/v1/sessions/{bound.session_id}"
+        thread = f"{root}/threads/{bound.thread_id}"
+        controls = f"/api/v1/jobs/control?session_id={bound.session_id}&thread_id={bound.thread_id}"
+        queue = f"{root}/pending-requests?thread_id={bound.thread_id}"
+
+        async def post(path, body):
+            return (await case.client.post(path, json=body)).raise_for_status().json()["data"]
+
+        async def emit(chat, source):
+            await _emit_fixture_message(control, provider_id=case.provider_id, account_id=account_id,
+                conversation_id=chat, source_message_id=source, text=source)
+
+        async def receipt(operation):
+            result = (await case.client.get(f"{thread}/message-submissions/{operation}")).raise_for_status().json()["data"]
+            assert result["operation_id"] == operation and result["thread_id"] == bound.thread_id
+            return result["accepted"]
+
+        await emit("B", "discover-B")
+        second = await _wait_chat(case, "B")
+        target = {"gateway_id": case.gateway_id, "workspace_id": bound.workspace_id,
+                  "session_id": bound.session_id, "thread_id": bound.thread_id}
+        await post("/api/gateway/channels/bindings", {
+            "target": {"gateway_id": case.gateway_id}, "action": "bind", "chat": second["identity"],
+            "binding_target": target, "expected_revision": 0,
+        })
+        await post(controls, {"action": "pause", "operation_id": "a" * 32})
+        await emit("A", "incoming-A")
+        _, first = await _wait_delivery(case, "incoming-A", "accepted")
+        local = await post(f"{thread}/messages", {"operation_id": "workbench-mixed", "run": {},
+                                                 "message": {"content": "local-workbench"}})
+        await emit("B", "incoming-B")
+        _, last = await _wait_delivery(case, "incoming-B", "accepted")
+        await emit("B", "incoming-B")
+        for delivery in (first, last):
+            assert delivery["direction"] == "inbound" and delivery["target"] == target
+            assert delivery["turn_id"] is None and delivery["binding_revision"] > 0
+            initial = await receipt(delivery["operation_id"])
+            assert initial["disposition"] == "queued" and initial["execution_id"] is initial["assembly_id"] is None
+        entries = (await case.client.get(queue)).raise_for_status().json()["data"]["requests"]
+        assert [entry["operation_id"] for entry in entries] == [item["operation_id"] for item in (first, local, last)]
+        assert all(entry["queue_dispatch_policy"] == "after_execution" and entry["withdrawable"]
+                   and entry["reorderable"] and not entry["steerable"] for entry in entries)
+        await post(f"{thread}/pending-requests/withdraw", {"message_ids": [entries[0]["message_id"]]})
+        assert (await receipt(first["operation_id"]))["disposition"] == "withdrawn"
+        calls = case.replay.control.plan_model_calls(bound.session_id, bound.thread_id, [
+            _text_interaction("queue-local", "工作台结论"), *_send_interactions("只发给 B"),
+        ])
+        await post(controls, {"action": "resume", "expected_execution_id": None})
+        _, sent = await _wait_delivery(case, "incoming-B", "sent", timeout_seconds=45)
+        assert sent["direction"] == "outbound" and sent["chat"]["conversation_id"] == "B"
+        adopted = await receipt(last["operation_id"])
+        await _wait_turn(case, bound, adopted)
+        settled = await receipt(last["operation_id"])
+        assert settled["execution_outcome"] == "completed" and settled["model_dispatch_state"] == "completed"
+        assert settled["assembly_id"] and settled["model_call_id"] == calls[1]
+        assert settled["turn_id"] != (await receipt(local["operation_id"]))["turn_id"]
+        wire = json.dumps(_request(case, calls[1])["messages"], ensure_ascii=False)
+        assert "incoming-A" not in wire and "incoming-B" in wire and "local-workbench" in wire
+        assert [item["text"] for item in (await _send_state(control))["receipts"]] == ["只发给 B"]
+        assert not (await case.client.get(queue)).raise_for_status().json()["data"]["requests"]
+
+        # 转引导先取得原输入，打断之后再由队首领取下一条；过期的转引导不能改写已领取结果。
+        replay = case.replay.control
+        phase = "model.response_ready"
+        running, steered, successor = replay.plan_model_calls(bound.session_id, bound.thread_id, [
+            _text_interaction("queue-inflight", "原流不再采用"), _text_interaction("queue-steered", "引导后的新流"),
+            _text_interaction("queue-next", "下一轮结束"),
+        ])
+        for call in (running, steered, successor):
+            replay.arm(call, phase)
+        try:
+            await emit("A", "channel-running")
+            _, active = await _wait_delivery(case, "channel-running", "accepted")
+            await asyncio.to_thread(replay.acknowledged, running, phase, 45)
+            await emit("B", "channel-next")
+            _, next_input = await _wait_delivery(case, "channel-next", "accepted")
+            await emit("A", "channel-steer")
+            _, steering = await _wait_delivery(case, "channel-steer", "accepted")
+            pending = (await case.client.get(queue)).raise_for_status().json()["data"]
+            head, tail = pending["requests"]
+            assert tail["steerable"] and tail["operation_id"] == steering["operation_id"]
+            converted = await post(f"{thread}/pending-requests/{tail['message_id']}/steer", {
+                "operation_id": "convert-tail", "expected_thread_revision": pending["thread_revision"],
+            })
+            assert converted["operation_id"] == steering["operation_id"]
+            await asyncio.to_thread(replay.acknowledged, steered, phase, 45)
+            applied = await receipt(steering["operation_id"])
+            assert applied["disposition"] == "applied" and applied["model_call_id"] == steered
+            assert applied["turn_id"] == (await receipt(active["operation_id"]))["turn_id"]
+            assert "channel-steer" in str(_request(case, steered)) and "channel-next" not in str(_request(case, steered))
+            before_claim = (await case.client.get(queue)).raise_for_status().json()["data"]
+            interrupted = await post(controls, {"action": "interrupt", "operation_id": "b" * 32})
+            assert interrupted["interrupt_receipt"]["execution_id"] == applied["execution_id"]
+            await asyncio.to_thread(replay.acknowledged, successor, phase, 45)
+            claimed = await receipt(next_input["operation_id"])
+            assert claimed["model_call_id"] == successor and claimed["turn_id"] != applied["turn_id"]
+            stale = await case.client.post(f"{thread}/pending-requests/{head['message_id']}/steer", json={
+                "operation_id": "convert-claimed", "expected_thread_revision": before_claim["thread_revision"],
+            })
+            assert stale.status_code == 409, stale.text
+            replacement = await post("/api/v1/sessions", {"title": "新目标", "agent_id": "default"})
+            snapshot = await post("/api/gateway/channels/bindings", {
+                "target": {"gateway_id": case.gateway_id}, "action": "bind", "chat": second["identity"],
+                "binding_target": {**target, "session_id": replacement["session_id"], "thread_id": ""},
+                "expected_revision": next_input["binding_revision"],
+            })
+            original = next(item for item in snapshot["deliveries"] if item["operation_id"] == next_input["operation_id"])
+            assert original["target"] == target and original["binding_revision"] == next_input["binding_revision"]
+        finally:
+            for call in (running, steered, successor):
+                replay.release(call, phase)
+        await _wait_turn(case, bound, claimed)
+        assert (await receipt(steering["operation_id"]))["execution_outcome"] == "cancelled"
+        assert (await receipt(next_input["operation_id"]))["execution_outcome"] == "completed"
+        assert [item["text"] for item in (await _send_state(control))["receipts"]] == ["只发给 B"]

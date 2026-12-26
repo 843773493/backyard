@@ -24,6 +24,9 @@ from app.core.path_utils import (
 )
 from app.gateway.control.gateway_state import GatewayStateStore
 from app.gateway.plugins.sources import plugin_sources
+from app.services.infrastructure.config.plugin_private_inputs import (
+    check_private_input_source,
+)
 from app.services.infrastructure.config.source_uri import (
     config_file_uri,
     inline_config_source_uri,
@@ -290,6 +293,7 @@ def load_gateway_config(
             key, layer = source_identity(path)
             file = graph.dependencies[path]
             document = cast(dict[str, object], thaw(graph.source_documents[source_uri(path)]))
+            check_private_input_source(document, key)
             if source_payloads is not None:
                 source_payloads[key] = deepcopy(document)
             record = None

@@ -1,5 +1,5 @@
 import { t } from '../../../../shared/core/i18n/index.js';
-import type { LlmModelMetadataDTO } from '../../types/protocol_generated/backyard/workspace/v2/public.js';
+import type { LlmModelMetadataDTO } from '@backyard/protocol/json/workspace/v2/public';
 
 /** 选择目录与上游发现共用来源说明；不将参考值表达为当前渠道已验证的能力。 */
 export function modelMetadataDetails(metadata: LlmModelMetadataDTO | undefined): string {

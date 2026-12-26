@@ -209,6 +209,13 @@ try {
   await file.click();
   const editor = await filePreviewEditor(page, thread, fileUri);
   await expect.poll(() => readFilePreviewText(editor)).toBe(native.content);
+  await thread.locator(".native-thread-layout > .layout-sash").press("Home");
+  const divider = thread.locator(".has-shared-preview > .layout-sash");
+  const treeWidth = () => thread.locator(".has-shared-preview > .thread-resource-panel").evaluate(node => node.clientWidth);
+  await expect(divider).toBeVisible();
+  const defaultWidth = await treeWidth();
+  await divider.press("ArrowLeft");
+  await expect.poll(treeWidth).toBe(defaultWidth + 20);
   await replaceFilePreviewText(page, thread, editor, native.edited);
   const saved = page.waitForResponse((response) => response.request().method() === "PUT"
     && new URL(response.url()).pathname === "/api/v1/workspace/files/content");
@@ -222,6 +229,8 @@ try {
   await page.reload({ waitUntil: "domcontentloaded" });
   const reopened = await filePreviewEditor(page, thread, fileUri);
   await expect.poll(() => readFilePreviewText(reopened)).toBe(native.edited);
+  await expect(divider).toBeVisible();
+  await expect.poll(treeWidth).toBe(defaultWidth + 20);
   result.native_directory_reopened = true;
   await verifyUserSettingsReload();
   await command("workbench.action.closeModalEditor");

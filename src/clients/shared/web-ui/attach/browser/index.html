@@ -129,6 +129,9 @@
             <button id="native-browser-toggle" type="button" class="icon-button" aria-label="完整 Chromium 窗口" aria-pressed="false" hidden>
               <span class="codicon codicon-browser" aria-hidden="true"></span>
             </button>
+            <button id="website-fill" type="button" class="icon-button" aria-label="填充网站账号" hidden>
+              <span class="codicon codicon-key" aria-hidden="true"></span>
+            </button>
             <button id="maximize-browser" class="icon-button" type="button" title="放大浏览器" aria-label="放大浏览器" aria-pressed="false" hidden>
               <span class="codicon codicon-screen-full" aria-hidden="true"></span>
             </button>
@@ -321,6 +324,19 @@
             </details>
             <div id="screen-overlay" class="screen-overlay">正在连接浏览器…</div>
           </section>
+          <dialog id="website-fill-dialog" class="browser-modal" aria-labelledby="website-fill-title">
+            <form method="dialog">
+              <h2 id="website-fill-title">填充网站账号</h2>
+              <p id="website-fill-message" role="status"></p>
+              <label id="website-fill-picker" hidden>网站凭据
+                <select id="website-fill-credential"></select>
+              </label>
+              <div class="browser-modal-actions">
+                <button type="submit" value="cancel" autofocus>取消</button>
+                <button type="submit" value="confirm" hidden>允许本次填充</button>
+              </div>
+            </form>
+          </dialog>
           <dialog id="browser-modal" class="browser-modal">
             <form id="browser-modal-form" method="dialog">
               <h2 id="browser-modal-title">页面对话框</h2>

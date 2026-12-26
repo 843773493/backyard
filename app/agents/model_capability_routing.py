@@ -152,6 +152,7 @@ _T = TypeVar("_T")
 class _CandidateRoute:
     def __init__(self, candidates: Sequence[ProviderModelCandidate]) -> None:
         self.candidates = candidates
+        self._dispatched = False
         self.last_error: Exception | None = None
         self.deferred: ModelCandidateDeferred | None = None
 
@@ -168,6 +169,7 @@ class _CandidateRoute:
         route = ModelAttempt(candidate.cooldown, lambda: any(
             other.cooldown.deferred() is None for other in self.candidates[index + 1:]
         ))
+        route.previous_dispatch = self._dispatched
         selected_token = _SELECTED_PROVIDER.set(candidate)
         attempt_token = CURRENT_MODEL_ATTEMPT.set(route)
         error: Exception | None = None
@@ -181,6 +183,7 @@ class _CandidateRoute:
             error = failure
             raise
         finally:
+            self._dispatched |= route.dispatched
             CURRENT_MODEL_ATTEMPT.reset(attempt_token)
             _SELECTED_PROVIDER.reset(selected_token)
             route.settle(accepted=accepted, error=error)

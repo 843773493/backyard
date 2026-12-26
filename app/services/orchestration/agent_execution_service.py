@@ -32,6 +32,7 @@ from app.core.path_utils import (
     workspace_context,
 )
 from app.core.phase_observer import observe_phase
+from app.core.session_control_store import SessionControlStore
 from app.core.session_thread_context import session_thread_owner_scope
 from app.core.turn_execution_scope import (
     TurnExecutionScopeRegistry,
@@ -152,7 +153,12 @@ class AgentExecutionService(JobStepExecutor):
         self._shutdown_requested = False
         self._shutdown_task: asyncio.Task[None] | None = None
         self.execution_scope_registry = TurnExecutionScopeRegistry()
-        self.tool_approvals = ToolApprovalService()
+        self.tool_approvals = ToolApprovalService(
+            lambda session_id, thread_id: SessionControlStore.notify_change(
+                session_catalog.resolver.resolve_session_control_path(session_id),
+                topic="child_threads", affected=(thread_id,),
+            )
+        )
         self._step_runner = StepRunner(
             StepExecutionPorts(
                 config_service=config_service,

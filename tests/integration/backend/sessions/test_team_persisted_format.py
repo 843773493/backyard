@@ -14,9 +14,10 @@ from pydantic import ValidationError
 
 from app.agents.custom_tools import CustomToolFactoryContext
 from app.container import AppContainer
-from app.core.identifier import create_prefixed_id
+from app.core.identifier import create_prefixed_id, create_uuid_hex
 from app.core.mounted_workspaces import MountedWorkspace
 from app.core.workspace_identity import load_or_create_workspace_id
+from app.domain.itemized.identity.item_projection import ItemProjectionIdentity
 from plugins.team.tools import (
     create_assign_team_task_tool,
     create_get_team_board_tool,
@@ -65,7 +66,11 @@ async def team_runtime(
         tools = [factory(context) for factory in (
             create_team_tool, create_assign_team_task_tool, create_get_team_board_tool, create_list_my_teams_tool,
         )]
-        yield container, session_id, {tool.name: tool for tool in tools}
+        token = invocation.set_tool_call_id("team-assignment", projection_identity=ItemProjectionIdentity(model_call_id=create_uuid_hex()))
+        try:
+            yield container, session_id, {tool.name: tool for tool in tools}
+        finally:
+            invocation.reset_tool_call_id(token)
 
 
 async def test_tools_reject_retired_session_fields_without_rewriting_ledger(
@@ -100,6 +105,7 @@ async def test_tools_reject_retired_session_fields_without_rewriting_ledger(
         receipts = []
         for location, retired, value in cases:
             malformed = copy.deepcopy(current)
+            assert malformed.pop("delegations") == []
             target = malformed
             for segment in location:
                 target = target[segment]
@@ -184,5 +190,5 @@ async def test_tools_reject_foreign_event_owner_without_rewriting_ledger(
             control.connection.execute(
                 "UPDATE collaboration_events SET event_json=? WHERE event_id=?", (raw_event, event.event_id),
             )
-        assert await tools["get_team_board"].ainvoke({"team_id": team_id}) == board
+        assert await tools["get_team_board"].ainvoke({"team_id": team_id}) == {**board, "delegations": []}
         assert (await tools["list_my_teams"].ainvoke({}))["items"] == [board]

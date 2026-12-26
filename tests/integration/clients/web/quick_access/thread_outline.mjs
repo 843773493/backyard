@@ -39,20 +39,21 @@ try {
       const response = await request.response(), body = await response.json(), header = response.headers()['x-request-id'];
       expect(body.request_id).toBeTruthy(); expect(body.request_id).toBe(header);
       read.receipt = { status: response.status(), requestId: body.request_id, header };
-      if (read.body.include?.join(',') === 'user_preview' && response.ok()) {
+      if (read.body.include?.join(',') === 'input_preview' && response.ok()) {
         expect(body.data.items ?? []).toEqual([]);
         expect(body.data.internal_executions ?? []).toEqual([]);
         expect(body.data.context_notices ?? []).toEqual([]);
         expect(body.data.summaries.length).toBeLessThanOrEqual(20);
+        read.latestTurn = body.data.summaries.at(-1)?.turn_id;
         for (const summary of body.data.summaries) {
           expect(summary.response_items ?? []).toEqual([]);
           expect(summary.response_preview ?? '').toBe('');
           expect(summary.tool_summary ?? []).toEqual([]);
-          for (const message of summary.user_messages ?? []) {
-            expect([...message.preview].length).toBeLessThanOrEqual(500);
-            expect(message).not.toHaveProperty('content');
-            expect(message).not.toHaveProperty('metadata');
-          }
+          expect(summary.user_messages ?? []).toEqual([]);
+          expect(summary.input_summary.source).toBe('user');
+          expect([...summary.input_summary.preview].length).toBeLessThanOrEqual(200);
+          expect(summary.input_summary).not.toHaveProperty('content');
+          expect(summary.input_summary).not.toHaveProperty('metadata');
         }
       }
     })().catch(error => responseErrors.push(String(error))));
@@ -98,7 +99,7 @@ try {
   await expect(page.locator(threadSelector(empty.session_id, emptyThread)).locator('textarea')).toBeEnabled({ timeout: 30_000 });
   await command('workbench.action.quickOpen', '@');
   await expect.poll(() => result.history.some(read => read.path.endsWith(`/threads/${emptyThread}/history`)
-    && read.body.include?.join(',') === 'user_preview' && read.receipt?.status === 200)).toBe(true);
+    && read.body.include?.join(',') === 'input_preview' && read.receipt?.status === 200)).toBe(true);
   await expect(quick.getByRole('option')).toHaveCount(0);
   await page.keyboard.press('Escape');
   result.emptyThreadOutline = true;
@@ -166,7 +167,7 @@ try {
   await expect(quick).toContainText('已载入 20 轮，更早历史未载入');
   await expect(quick).not.toContainText('共同起点');
   await expect(quick).not.toContainText('仅 main 可见');
-  const outlineReads = () => result.history.slice(before).filter(read => read.body.include?.join(',') === 'user_preview');
+  const outlineReads = () => result.history.slice(before).filter(read => read.body.include?.join(',') === 'input_preview');
   expect(outlineReads()).toHaveLength(1);
   await input.fill('@共同起点');
   await expect(quick).toContainText('加载更早轮次');
@@ -226,6 +227,54 @@ try {
   }))).toBe(true);
   expect((await position(firstPane)).anchor).toBe(originalFirst.anchor);
   result.unloadedTurnAccepted = true;
+  result.phase = 'outline-context-menu';
+  await command('outline.focus');
+  const row = page.locator('.backyard-outline-row').filter({ hasText: 'child 大纲消息 06' });
+  await expect(row).toHaveCount(1);
+  const beforeMenu = await position(secondPane);
+  await row.click({ button: 'right' });
+  const menu = page.locator('.backyard-chat-item-menu:visible').first();
+  await expect(menu).toContainText('跳转到最终回复');
+  await expect(menu).toContainText('复制输入内容');
+  await expect(menu).toContainText('从此处分支');
+  expect((await position(secondPane)).anchor).toBe(beforeMenu.anchor);
+  await page.keyboard.press('Escape');
+  await row.click();
+  await expect(row).toHaveClass(/reading/);
+  await expect(secondPane.locator('article.chat-turn').filter({ hasText: 'child 大纲消息 06' })).toBeInViewport();
+  await page.keyboard.press('Shift+F10');
+  await expect(menu).toContainText('在侧边打开');
+  // Workbench 菜单在打开 100 ms 后才绑定 mouseup，避免触发右键释放时误选。
+  await menu.getByText('跳转到最终回复', { exact: true }).click({ delay: 120 });
+  await expect(secondPane.getByText(/已完成第 6 次执行/).first()).toBeInViewport();
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: new URL(base).origin });
+  await row.click({ button: 'right' });
+  await menu.getByText('复制输入内容', { exact: true }).click({ delay: 120 });
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe('child 大纲消息 06');
+  for (const [label, mode] of [['本轮开始前', 'before'], ['包含本轮最终回复', 'inclusive']]) {
+    await row.click({ button: 'right' });
+    await menu.getByText('从此处分支', { exact: true }).hover();
+    const preflight = page.waitForResponse(response => new URL(response.url()).pathname.endsWith('/fork-source-point'), { timeout: 10000 });
+    await page.getByRole('menuitem', { name: label, exact: true }).click({ delay: 120 });
+    const response = await preflight;
+    expect(response.ok()).toBe(true);
+    expect((await response.json()).data.resource_anchor_mode).toBe(mode);
+    const dialog = page.getByRole('dialog', { name: '创建上下文分支' });
+    await expect(dialog.getByRole('button', { name: '创建分支', exact: true })).toBeEnabled();
+    await dialog.getByRole('button', { name: '取消', exact: true }).click();
+    await expect(dialog).not.toBeVisible();
+  }
+  result.outlineMenu = true;
+  result.phase = 'outline-live-turn';
+  await command('outline.focus');
+  const readsAtRest = outlineReads().length;
+  const live = await send(child, '正在阅读历史时收到新消息');
+  await expect.poll(() => outlineReads().at(-1)?.latestTurn, { timeout: 15000 }).toBe(live.turn_id);
+  await command('outline.focus');
+  await page.keyboard.press('End');
+  await expect(page.locator('.backyard-outline-row').filter({ hasText: '正在阅读历史时收到新消息' })).toHaveCount(1, { timeout: 15000 });
+  expect(outlineReads().length - readsAtRest).toBeLessThanOrEqual(3);
+  result.liveOutline = true;
   result.noBusinessSearch = result.searches.length === 0;
   await expect.poll(() => responseReads.length + result.history.filter(read => read.cancelled).length).toBe(historyReads.size);
   await Promise.all(responseReads);

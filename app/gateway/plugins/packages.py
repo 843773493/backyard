@@ -21,7 +21,10 @@ import portalocker
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import SchemaError
 
-from app.core.distribution_identity import bundled_plugin_source
+from app.core.distribution_identity import (
+    bundled_plugin_source,
+    optional_plugin_archives,
+)
 from app.core.filesystem import fsync_directory
 from app.gateway.plugins.dependencies import (
     compatible_package_target,
@@ -33,8 +36,18 @@ from app.gateway.plugins.extension_points import (
     validate_plugin_admission,
 )
 from app.gateway.plugins.theme_assets import validate_theme_assets
+from app.gateway.theme.assets import (
+    MAX_UI_ASSET_BYTES,
+    SUPPORTED_EXTENSIONS,
+    validate_ui_image,
+)
+from app.schemas.gateway.plugin_installation import (
+    RuntimePluginArtifact,
+    RuntimePluginCatalog,
+)
 from app.schemas.gateway.service_plugin import (
     PluginPackageManifest,
+    PluginPresentationImageRequest,
     ServicePluginManifest,
 )
 from configs.plugin_versions import TEAM_PLUGIN_PACKAGE
@@ -62,6 +75,10 @@ class InstalledPluginPackage:
             raise ValueError(f"不支持插件包序列化模式: {mode}")
         return self.inventory_item()
 
+    @property
+    def installation_id(self) -> str:
+        return f"{self.digest}:{self.bundled_at_ns or 0}"
+
     def inventory_item(self) -> dict[str, object]:
         return {"manifest": self.manifest.model_dump(mode="json"), "digest": self.digest}
 
@@ -85,6 +102,27 @@ class PluginPackageStore:
         # 安装线程只通知实际发布；订阅者把唤醒交回其事件循环，不保存另一份库存。
         for observer in self._change_observers:
             observer()
+
+    @staticmethod
+    def runtime_catalog() -> RuntimePluginCatalog:
+        # 库存只读取发行声明，完整摘要、依赖及目标校验仍由安装入口完成。
+        catalog = RuntimePluginCatalog(items=[], errors=[])
+        for path, digest in optional_plugin_archives():
+            try:
+                manifest = PluginPackageStore.shared_archive_manifest(path)
+                catalog.items.append(RuntimePluginArtifact(manifest=manifest, digest=digest))
+            except (OSError, KeyError, zipfile.BadZipFile, ValueError, TypeError) as error:
+                catalog.errors.append(f"{path.name}: {type(error).__name__}: {error}")
+        return catalog
+
+    @staticmethod
+    def shared_archive_manifest(path: Path) -> PluginPackageManifest:
+        if path.stat().st_size > _MAX_ARCHIVE_BYTES:
+            raise ValueError("插件 ZIP 超出制品大小限制")
+        with zipfile.ZipFile(path) as archive:
+            if archive.getinfo("plugin.jsonc").file_size > 2 * 1024 * 1024:
+                raise ValueError("插件目录清单超过 2 MiB")
+            return _parse_manifest(archive.read("plugin.jsonc"))
 
     def inspect_zip(self, path: Path, expected_digest: str | None = None) -> tuple[PluginPackageManifest, str]:
         """受理时校验并冻结 ZIP 的身份；发布仍会再次验证同一文件摘要。"""
@@ -250,6 +288,21 @@ class PluginPackageStore:
     def package_root(self, package_id: str, version: str) -> Path:
         return self.get(package_id, version).root
 
+    def presentation_image(self, request: PluginPresentationImageRequest) -> tuple[bytes, str]:
+        package = self.get(request.package_id, request.package_version)
+        if package.digest != request.digest:
+            raise ValueError("插件制品已变化，请重新打开详情")
+        view = next((plugin.contributes.presentation for plugin in package.manifest.plugins
+                     if plugin.id == request.plugin_id), None)
+        if not view or request.image not in view.images():
+            raise FileNotFoundError("插件未声明该展示图片")
+        path = package.root / _safe_member(request.image)
+        if path.resolve(strict=True) != path:
+            raise ValueError("插件展示图片不能经过链接")
+        with path.open("rb") as stream:
+            content = stream.read(MAX_UI_ASSET_BYTES + 1)
+        return content, _presentation_media_type(request.image, content)
+
     def workspace_entrypoint(self, package_id: str, version: str, plugin_id: str) -> Path:
         """在 Workspace 装配边界校验当前发行制品和已发布内容。"""
         source, archived = bundled_plugin_source(package_id, version)
@@ -297,14 +350,18 @@ class PluginPackageStore:
         return site_packages
 
     def uninstall(self, package_id: str, version: str, *, references: Iterable[str] = (),
-                  bundled_at_ns: int | None = None) -> None:
+                  installation_id: str | None = None, protected: tuple[InstalledPluginPackage, ...] = ()) -> None:
         _validate_identity(package_id, version)
         package_dir = self.root / package_id
         target = package_dir / version
         with portalocker.Lock(self._lock_path, mode="a+b", timeout=30):
             installed = _read_installed(target)
-            if bundled_at_ns is not None and installed.bundled_at_ns != bundled_at_ns:
+            if installation_id is not None and installed.installation_id != installation_id:
                 raise ValueError("内置插件安装记录已变化，请重新预览")
+            # 当前版和回滚版在候选扫描后可能已被卸载或重装。
+            for package in protected:
+                if _read_installed(package.root).installation_id != package.installation_id:
+                    raise ValueError("内置插件保留版本已变化，请重新预览")
             active_references = tuple(references)
             if active_references:
                 raise RuntimeError("插件包仍被引用，不能卸载: " + ", ".join(active_references))
@@ -509,6 +566,15 @@ def _validate_manifest_admission(manifest: PluginPackageManifest) -> None:
         validate_plugin_admission(plugin)
 
 
+def _presentation_media_type(image: str, content: bytes) -> str:
+    image_format, media_type, _, dimensions = validate_ui_image(content)
+    if PurePosixPath(image).suffix.lower() not in SUPPORTED_EXTENSIONS[image_format]:
+        raise ValueError(f"插件展示图片扩展名与格式不符: {image}")
+    if max(dimensions) > 4096:
+        raise ValueError(f"插件展示图片宽高不得超过 4096 像素: {image}")
+    return media_type
+
+
 def _validate_package_files(manifest: PluginPackageManifest, names: Iterable[str], open_file: Callable[[str], BinaryIO]) -> None:
     available = set(names)
 
@@ -518,6 +584,11 @@ def _validate_package_files(manifest: PluginPackageManifest, names: Iterable[str
 
     for plugin in manifest.plugins:
         _validate_contribution_schemas(plugin)
+        if view := plugin.contributes.presentation:
+            for image in sorted(view.images()):
+                if not _declared_file(image, available, f"插件展示图片 {plugin.id}"):
+                    raise ValueError(f"插件展示图片不存在: {plugin.id} / {image}")
+                _presentation_media_type(image, read_file(image, MAX_UI_ASSET_BYTES + 1))
         for theme in plugin.contributes.themes:
             validate_theme_assets(theme, lambda path, label: _declared_file(path, available, label) is not None, read_file)
         if plugin.runtime is not None or plugin.workspace_host_contract_version is not None:

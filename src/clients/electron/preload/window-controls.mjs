@@ -22,6 +22,9 @@ if (process.isMainFrame) {
       ipcRenderer.send('backyard:unread-session-badge', count, description);
     },
     ...(process.argv.includes('--backyard-unread-notifications') ? {
+      ...(process.platform === 'win32' ? {
+        openWindowsNotificationSettings: () => ipcRenderer.invoke('backyard:open-notification-settings'),
+      } : {}),
       /** @param {string} title @param {string} body @param {boolean} sound */
       notifyUnreadSession(title, body, sound) {
         ipcRenderer.send('backyard:unread-session-notification', title, body, sound);

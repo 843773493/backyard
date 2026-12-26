@@ -36,7 +36,7 @@ const workspaceTarget = {
   gateway_id: "gateway-test",
 } as const;
 
-async function flushMicrotasks(rounds = 50): Promise<void> {
+async function flushMicrotasks(rounds = 150): Promise<void> {
   for (let i = 0; i < rounds; i += 1) {
     await Promise.resolve();
   }
@@ -108,62 +108,73 @@ describe("Workspace 会话活动 API", () => {
 });
 
 describe("Workspace 会话活动流空闲超时", () => {
-  test("达到统一空闲阈值才响亮失败，不再无限静默挂起", async () => {
-    // 活动流与其它常驻事件流共用空闲阈值。
-    expect(REALTIME_IDLE_TIMEOUT_MS).toBeGreaterThan(15_000);
+  test("入口整体静默走共享重连，保留活动游标，不消耗单项预算", async () => {
+    jest.useFakeTimers();
+    const controller = new AbortController();
+    const paths: string[] = [];
+    const failures: unknown[] = [];
+    installSessionApiFetchMock(({ url }) => {
+      paths.push(new URL(url).search);
+      return new Response(new ReadableStream());
+    });
+    const pending = streamSessionActivity(48_205, workspaceTarget, {
+      after: 8, signal: controller.signal, onDisconnected: error => failures.push(error),
+    });
+    try {
+      await flushMicrotasks();
+      jest.advanceTimersByTime(REALTIME_IDLE_TIMEOUT_MS - 1);
+      await flushMicrotasks();
+      expect(failures).toHaveLength(0);
+      jest.advanceTimersByTime(1);
+      await flushMicrotasks();
+      expect(failures).toMatchObject([{ parentDisconnected: true, message: expect.stringContaining("未收到任何帧") }]);
+      jest.advanceTimersByTime(1_000);
+      await flushMicrotasks();
+      expect(paths).toEqual(["?after=8", "?after=8"]);
+    } finally { controller.abort(); await pending; }
+  });
 
+  test("同一连接有其它心跳时，静默的活动订阅独立耗尽六次重试", async () => {
+    jest.useFakeTimers();
     const port = 48_204;
     let streamCancelled = 0;
-    installSessionApiFetchMock(({ init }) => new Response(new ReadableStream<Uint8Array>({
-        start() {},
-        cancel() {
-          streamCancelled += 1;
-        },
-      }), {
-        status: 200,
-        headers: { "content-type": "application/x-ndjson" },
-      }), { credentialToken: "activity-token" });
-
-    jest.useFakeTimers();
-    const settled: { outcome: string | null; failure: Error | null } = {
-      outcome: null,
-      failure: null,
-    };
-    // 不 await：超时丢失时 promise 永不 settle，轮询终态把「挂起」本身变成失败。
-    streamSessionActivity(port, workspaceTarget, { after: 0 }).then(
-      () => {
-        settled.outcome = "resolved";
-      },
-      (error: unknown) => {
-        settled.outcome = "rejected";
-        settled.failure = error instanceof Error ? error : new Error(String(error));
-      },
-    );
-    await flushMicrotasks();
-
-    // 阈值前必须仍然在等：健康的慢流不会被提前判死。
-    jest.advanceTimersByTime(REALTIME_IDLE_TIMEOUT_MS - 1);
-    await flushMicrotasks();
-    expect(settled.outcome).toBeNull();
-
-    jest.advanceTimersByTime(1);
-    await flushMicrotasks();
-    expect(settled.outcome).toBeNull();
-    for (const delay of [1_000, 2_000, 4_000, 8_000, 16_000, 30_000]) {
-      jest.advanceTimersByTime(REALTIME_IDLE_TIMEOUT_MS + delay);
-      await flushMicrotasks();
-    }
-    jest.advanceTimersByTime(REALTIME_IDLE_TIMEOUT_MS);
-    await flushMicrotasks();
-    expect(settled.outcome).toBe("rejected");
-    expect(settled.failure).toBeInstanceOf(RealtimeConnectionExhaustedError);
-    expect(settled.failure).toMatchObject({
-      cause: {
-        cause: expect.objectContaining({
-          message: expect.stringContaining("未收到任何帧"),
-        }),
-      },
+    let healthy!: ReadableStreamDefaultController<Uint8Array>;
+    installSessionApiFetchMock(({ url }) => {
+      const sibling = new URL(url).search === "?after=1";
+      return new Response(new ReadableStream<Uint8Array>({
+        start(controller) { if (sibling) healthy = controller; },
+        cancel() { if (!sibling) streamCancelled++; },
+      }));
     });
-    expect(streamCancelled).toBe(7);
+    const controller = new AbortController();
+    const peer = streamSessionActivity(port, workspaceTarget, { after: 1, signal: controller.signal });
+    const result = streamSessionActivity(port, workspaceTarget, { after: 0, signal: controller.signal })
+      .catch((error: unknown) => error);
+    const advance = async (ms: number) => {
+      while (ms > 0) {
+        const step = Math.min(ms, 15_000);
+        jest.advanceTimersByTime(step);
+        healthy.enqueue(new TextEncoder().encode('{"type":"heartbeat"}\n'));
+        await flushMicrotasks();
+        ms -= step;
+      }
+    };
+    try {
+      await flushMicrotasks();
+      await advance(REALTIME_IDLE_TIMEOUT_MS - 1);
+      expect(streamCancelled).toBe(0);
+      await advance(1);
+      expect(streamCancelled).toBe(1);
+      for (const delay of [1_000, 2_000, 4_000, 8_000, 16_000, 30_000]) {
+        await advance(delay);
+        await advance(REALTIME_IDLE_TIMEOUT_MS);
+      }
+      expect(streamCancelled).toBe(7);
+      const failure = await result;
+      expect(failure).toBeInstanceOf(RealtimeConnectionExhaustedError);
+      expect(failure).toMatchObject({
+        cause: { path: "/api/v1/session-catalog/events/stream?after=0", message: expect.stringContaining("未收到任何数据") },
+      });
+    } finally { controller.abort(); await peer; await result; }
   });
 });

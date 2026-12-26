@@ -1,6 +1,6 @@
 import { t } from "../../../../../shared/core/i18n/index.js";
 import type { TranscriptNodeKey } from "../../../state/timeline/transcriptNodes";
-import { messageSkills } from "../../../api/composerReferences";
+import { messageSkills, referenceLabel } from "../../../api/composerReferences";
 import type { ChatItemTarget } from "../itemContextMenu";
 import TranscriptSourceDisclosure from "../TranscriptSourceDisclosure";
 
@@ -13,7 +13,7 @@ export default function MessageSkillSnapshots({ metadata, target, userNode }: {
   if (!skills.length) return null;
 
   const entries = skills.map(skill => {
-    const label = `$${skill.name}`;
+    const label = referenceLabel(skill);
     return { id: skill.id, label, target, contentName: label };
   });
   return <TranscriptSourceDisclosure node={{ ...userNode, slot: "user_skills" }}

@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { parseTree, printParseErrorCode } from 'jsonc-parser';
 
 export const actionTitleKeys = [
+  'quickAccess.outline.filter',
   'workbench.debug.startScript', 'workbench.debug.attachRun',
   'workbench.debug.manage', 'workbench.debug.workspace',
   'workbench.identityRecovery.import', 'localData.manage', 'workbench.mcp.openServer',
@@ -13,7 +14,7 @@ export const actionTitleKeys = [
   'workbench.settings.openPluginParameters', 'workbench.settings.openPluginParametersCategory',
   'workbench.settings.openDefaultAgentSource', 'workbench.settings.openSource',
   'workbench.settings.inspectSourceStatus', 'workbench.settings.rebaseSourceDraft', 'workbench.settings.openTarget',
-  'workbench.settings.modelsProviders', 'workbench.settings.agents', 'workbench.settings.modelPlans',
+  'workbench.settings.modelsProviders', 'workbench.settings.agents', 'workbench.settings.modelPlans', 'voice.settings.title',
   'quickAccess.mode.sessions', 'quickAccess.mode.threads', 'quickAccess.mode.content',
   'quickAccess.workspace.actionTitle', 'quickAccess.sources.actionTitle', 'quickAccess.persistentTasks.actionTitle',
   'plugins.manageSources',
@@ -23,6 +24,7 @@ export const actionTitleKeys = [
   'workbench.view.openPorts', 'workbench.view.mcp', 'workbench.view.openMcp',
   'workbench.view.browser', 'workbench.view.openBrowser',
   'workbench.view.fileTransfers', 'workbench.view.openFileTransfers',
+  'workspace.preview.html.open', 'workspace.preview.html.openSide',
   'workbench.resource.copyUri', 'workbench.resource.attachToChat',
   'workbench.resource.selectSourcesForChat', 'workbench.resource.pasteSelectionToChat',
   'workbench.resource.focus', 'workbench.thread.clearHistoryCache', 'workbench.thread.inspectHistoryCache',

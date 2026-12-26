@@ -14,6 +14,7 @@ from app.core.session_catalog_store import (
     preview_schema_version as preview_catalog_version,
 )
 from app.core.update_units import UpdateRegistry, UpdateUnit
+from app.services.infrastructure.provider_usage.store import SCHEMA_VERSION as USAGE_SCHEMA_VERSION, preview_schema_version as preview_usage
 from app.services.infrastructure.attachment_blob_catalog.directory_schema import (
     DIRECTORY_SCHEMA_VERSION,
 )
@@ -76,6 +77,10 @@ def build_workspace_update_registry(
 ) -> UpdateRegistry:
     """登记配置屏障、工作区状态库与会话目录库；依赖表达既有启动顺序。"""
     registry = UpdateRegistry()
+    registry.register(UpdateUnit(
+        owner_id="workspace_provider_usage", tier="schema", resource="workspace", target=str(USAGE_SCHEMA_VERSION),
+        preview=_settled(lambda: preview_usage(workspace_root), USAGE_SCHEMA_VERSION),
+    ))
     registry.register(UpdateUnit(
         owner_id=CONFIG_UNIT_OWNER,
         tier="schema",

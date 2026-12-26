@@ -147,6 +147,7 @@ def test_connections_keep_original_source_and_remote_data(
                 "BACKYARD_CONNECTION_MANAGEMENT_FIXTURE": json.dumps({
                     "baseUrl": str(local.base_url), "gatewayA": gateway_a, "gatewayB": gateway_b,
                     "workspaceId": network.workspace_id, "configConnectionId": connection_id,
+                    "cdpPort": integration_ports_for_file(context.test_file).port(62),
                     "privateKeyPath": topology["private_key"], "remoteGatewayPort": topology["ports"][3],
                 })})
     (context.artifacts_dir / "browser.stdout.raw").write_text(process.stdout)

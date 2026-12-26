@@ -543,7 +543,7 @@ async def test_derived_queue_is_bounded_and_promotes_same_task_with_total_limit(
     assert handler.calls == ["derived-0", "derived-2", "derived-1"]
     await registry.cancel(owners[3][0], "derived-3")
     assert registry.get_handle(owners[3][0], "derived-3").status == "cancelled"
-    assert registry.residency_blockers(session_id, thread_id) == ()
+    assert registry.residency_blockers(session_id, (thread_id,))[thread_id] == ()
 
 
 @pytest.mark.asyncio
@@ -563,7 +563,7 @@ async def test_derived_restart_only_recovers_accessed_thread_without_upstream_re
     await registry.start()
     assert handler.calls == [] and registry.get_task(session_id, handle.task_id) is None
     assert registry.get_handle(session_id, handle.task_id).status == "running"
-    assert registry.residency_blockers(session_id, thread_id) == ()
+    assert registry.residency_blockers(session_id, (thread_id,))[thread_id] == ()
     async with registry._holders.lock_for(f"{session_id}:{handle.task_id}"):
         assert await registry.recover_derived_thread(session_id, thread_id) == ()
     recovered, = await registry.recover_derived_thread(session_id, thread_id)
@@ -617,7 +617,7 @@ async def test_derived_shutdown_settles_queued_and_unclaimed_tasks_without_repla
         await _wait_started(handler, handle.task_id)
     await registry.stop()
     assert registry.get_handle(session_id, handle.task_id).status == "cancelled"
-    assert registry.residency_blockers(session_id, thread_id) == ()
+    assert registry.residency_blockers(session_id, (thread_id,))[thread_id] == ()
     with store.control(session_id, read_only=True) as control:
         assert control.list_non_terminal_leases() == ()
     with pytest.raises(RuntimeError, match="停止准入"):
@@ -658,7 +658,7 @@ async def test_derived_cancel_and_publication_use_same_fence(background_case, pu
     assert cancelled.status == ("completed" if published_first else "cancelled")
     assert bool(handler.ready) is published_first
     assert handler.rejected.is_set() is not published_first
-    assert registry.residency_blockers(session_id, thread_id) == ()
+    assert registry.residency_blockers(session_id, (thread_id,))[thread_id] == ()
     with store.control(session_id, read_only=True) as control:
         assert control.list_non_terminal_leases() == ()
 

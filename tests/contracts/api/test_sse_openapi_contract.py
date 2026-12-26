@@ -61,6 +61,7 @@ def test_sse_endpoints_publish_event_contracts() -> None:
     assert "/api/v1/workspaces/{workspace_id}/workspace/observations/stream" not in paths
     for path, event, model in [
         ("/session-catalog/snapshot/events", "session_navigation", "NavigationSnapshotDTO"),
+        ("/sessions/{session_id}/control/events", "session_changed", "SessionDirectoryChangeDTO"),
         ("/resources/events", "resources_changed", "WorkspaceResourceChangesDTO"),
         ("/debug/node/summary-events", "state", "NodeDebugThreadSummaryDTO"),
         ("/debug/node/configuration-events", "configuration", "NodeDebugConfigurationDTO"),
@@ -95,10 +96,11 @@ def test_every_sse_event_model_is_resolvable_and_generated() -> None:
                 declared_models.add(model_name)
 
     assert declared_models == {
+        "ClientActionReadyDTO", "ClientActionRequestDTO",
         "TraceEventDTO", "PersistentTaskListDTO", "PersistentTaskChangedDTO",
         "WorkspaceFileChangeBatchDTO", "SseErrorDTO", "ConfigEventDTO",
         "UserQuestionSummaryDTO", "LlmTestStartDTO", "LlmTestDeltaDTO", "LlmTestResultDTO",
-        "NavigationSnapshotDTO", "WorkspaceResourceChangesDTO",
+        "NavigationSnapshotDTO", "WorkspaceResourceChangesDTO", "SessionDirectoryChangeDTO",
         "ThreadExecutionControlDTO", "PendingRequestListDTO",
         "ThreadSelectionDTO", "ThreadCompactionStatusDTO",
         "ThreadNoticeState", "TranscriptContextNoticesDTO",
@@ -115,7 +117,6 @@ def test_every_sse_event_model_is_resolvable_and_generated() -> None:
         / "web"
         / "src"
         / "types"
-        / "protocol_generated"
         / "sse_runtime_schemas.json"
     )
     runtime_schemas = json.loads(runtime_schema_path.read_text(encoding="utf-8"))[

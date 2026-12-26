@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { SessionContextReadResultDTO } from "../../types/protocol_generated/backyard/workspace/v2/public";
+import type { SessionContextReadResultDTO } from "@backyard/protocol/json/workspace/v2/public";
 import { appendInspectionPage, emptyInspectionPage, type ContextItem } from "./pagination";
 
 const resource = { session_id: "ses_test", resource_identity: "test-session-identity",

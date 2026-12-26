@@ -18,6 +18,7 @@ from app.schemas.internal_v2.job import JobDispatchSnapshotDTO
 from app.schemas.internal_v2.message import MessageRunAccepted
 from app.schemas.internal_v2.team import TeamBoardDTO
 from plugins.team.service import TeamCoordinationService
+from plugins.team.tools import create_assign_team_task_tool, create_team_member_tool
 
 pytestmark = pytest.mark.unit
 
@@ -328,3 +329,52 @@ async def test_original_dispatch_recovery_clears_only_its_failure_after_long_eve
     assert case.store.get("ses_owner", board.team_id).version == version
     with pytest.raises(RuntimeError, match="其它 Job"):
         await fresh.finalize_wakeup(record, receipt.model_copy(update={"turn_id": "replacement-turn"}))
+
+
+@pytest.mark.asyncio
+async def test_tool_batch_keeps_item_identity_and_does_not_echo_boards(team_case, monkeypatch):
+    board = await team_case.service.create_team(requester_session_id="ses_owner", requester_thread_id="thr_main", name="批量")
+    admission = SimpleNamespace(session_id="ses_owner", thread_id="thr_main", job_id="job", execution_id="execution")
+    monkeypatch.setattr("plugins.team.tools.require_current_execution_admission", lambda: admission)
+    monkeypatch.setattr("plugins.team.service.current_execution_admission", lambda: admission)
+    monkeypatch.setattr("plugins.team.tools.get_current_job_id", lambda: "job")
+    context = SimpleNamespace(team_service=team_case.service, agent_id="default",
+        invocation_context=SimpleNamespace(thread_binding=admission, require_operation_id=lambda name: name))
+    make = create_team_member_tool(context)
+    token = set_current_model_plan_binding({"model_plan_id": "test-plan"})
+    try:
+        created = await make.ainvoke({"team_id": board.team_id, "role": "a", "startup_prompt": "确认职责",
+            "additional_members": [{"role": "b", "startup_prompt": "确认职责"}]})
+    finally:
+        reset_current_model_plan_binding(token)
+    a, b = [item["child_thread_id"] for item in created["results"]]
+    assert a != b and "board" not in json.dumps(created)
+    assign = create_assign_team_task_tool(context)
+    common = {"title": "审查", "description": "核对结果", "phase": "review", "start_assignee": False}
+    args = {**common, "team_id": board.team_id, "assignee_thread_id": a, "additional_tasks": [
+        {**common, "assignee_thread_id": b, "depends_on_task_ids": ["missing"]},
+        {**common, "assignee_thread_id": b},
+    ]}
+    result = await assign.ainvoke(args)
+    first, rejected, last = result["results"]
+    assert rejected["status"] == "rejected" and rejected["index"] == 1
+    assert first["status"] == last["status"] == "accepted"
+    assert first["task"]["task_id"] != last["task"]["task_id"]
+    assert "board" not in json.dumps(result) and "description" not in json.dumps(result)
+    count = len(team_case.store.events)
+    replay = await assign.ainvoke(args)
+    assert replay["results"][0]["task"] == first["task"] and len(team_case.store.events) == count
+    changed = await assign.ainvoke({**args, "title": "另一个任务"})
+    assert changed["results"][0]["status"] == "rejected" and len(team_case.store.events) == count
+
+    original = team_case.service.assign_task
+
+    async def uncertain(**kwargs):
+        if kwargs["requester_tool_call_id"].endswith(":1"):
+            raise ValueError("未取得回执")
+        return await original(**kwargs)
+
+    monkeypatch.setattr(team_case.service, "assign_task", uncertain)
+    partial = await assign.ainvoke(args)
+    assert [row["status"] for row in partial["results"]] == ["accepted", "unconfirmed", "not_attempted"]
+    assert "未取得回执" in partial["results"][1]["error"]

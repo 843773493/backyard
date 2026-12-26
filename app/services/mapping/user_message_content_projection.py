@@ -37,6 +37,7 @@ class UserContentProjection:
     visible_text: str
     attachments: tuple[dict[str, Any], ...]
     skills: tuple[dict[str, str], ...]
+    plugins: tuple[dict[str, str], ...]
     rich_blocks: tuple[dict[str, Any], ...]
     unknown_block_types: tuple[str, ...]
 
@@ -62,18 +63,21 @@ _NON_DISPLAY_BLOCK_TYPES = {
 }
 
 
-def message_skill_metadata(block: Mapping[str, object]) -> dict[str, str] | None:
+def message_reference_metadata(block: Mapping[str, object]) -> dict[str, str] | None:
     metadata = block.get("metadata")
-    if not isinstance(metadata, Mapping) or metadata.get("origin") != "generated" or metadata.get("kind") != "message_skill":
+    if not isinstance(metadata, Mapping) or metadata.get("origin") != "generated" or metadata.get("kind") not in {"message_skill", "message_plugin"}:
         return None
-    return {key: str(metadata[key]) for key in ("id", "name", "revision")}
+    fields = ("id", "name", "revision")
+    if metadata["kind"] == "message_plugin":
+        fields += ("package_id", "plugin_id", "package_version", "package_digest", "scope")
+    return {key: str(metadata[key]) for key in fields}
 
 
-def message_skill_blocks(content: object) -> tuple[dict[str, object], ...]:
+def message_reference_blocks(content: object) -> tuple[dict[str, object], ...]:
     """从原 canonical 用户消息恢复已经冻结的技能，而不是读取当前目录。"""
     if not isinstance(content, list):
         return ()
-    return tuple(block for block in content if isinstance(block, dict) and message_skill_metadata(block) is not None)
+    return tuple(block for block in content if isinstance(block, dict) and message_reference_metadata(block) is not None)
 
 
 def _attachment_metadata(block: Mapping[str, Any]) -> Mapping[str, Any] | None:
@@ -113,11 +117,12 @@ def user_content_projection(
     unknown_types: list[str] = []
     block_attachments: list[dict[str, Any]] = []
     skills: list[dict[str, str]] = []
+    plugins: list[dict[str, str]] = []
 
     for block in blocks:
-        skill = message_skill_metadata(block)
-        if skill is not None:
-            skills.append(skill)
+        reference = message_reference_metadata(block)
+        if reference is not None:
+            (plugins if "plugin_id" in reference else skills).append(reference)
             continue
         block_type = block.get("type")
         attachment_metadata = _attachment_metadata(block)
@@ -168,7 +173,7 @@ def user_content_projection(
         blocks=tuple(blocks),
         visible_text="".join(text_parts),
         attachments=tuple(attachments),
-        skills=tuple(skills),
+        skills=tuple(skills), plugins=tuple(plugins),
         rich_blocks=tuple(rich_blocks),
         unknown_block_types=tuple(unknown_types),
     )

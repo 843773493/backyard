@@ -197,7 +197,7 @@ async def test_metadata_projects_published_owner_without_body_or_source_mutation
     assert result["status"] == 200
     metadata = GatewaySkillSourcesMetadataDTO.model_validate(result["data"])
     data = metadata.model_dump(mode="json")
-    assert data == {**original.model_dump(mode="json"), "entries": [{
+    assert data == {**original.model_dump(mode="json", exclude={"plugins"}), "entries": [{
         key: value for key, value in entry.model_dump(mode="json").items()
         if key in {"name", "display_uri", "available", "error_code", "layer", "priority", "plugin"}
     } for entry in original.entries]}

@@ -1,12 +1,12 @@
 import { t } from '../../../../shared/core/i18n/index.js';
-import type { PluginTarget } from '../../../../web/src/types/protocol_generated/backyard/gateway/v2/service_plugin.js';
+import type { PluginTarget } from '@backyard/protocol/json/gateway/v2/service_plugin';
 import type { IDialogService } from '../../../upstream/src/vs/platform/dialogs/common/dialogs.js';
 import { gateway } from '../../workspace/agentApi.js';
 import { workspaceContext } from '../../workspace/workspaceContext.js';
 import { pluginGatewayLabel } from './pluginInstallation.js';
 
-type Version = { package_id: string; package_version: string };
-type Entry = Version & { state: 'eligible' | 'removed' | 'retained'; reasons: string[]; bytes: number };
+type Installation = { package_id: string; package_version: string; installation_id: string };
+type Entry = Installation & { state: 'eligible' | 'removed' | 'retained'; reasons: string[]; bytes: number };
 const reasonKeys: Record<string, string> = {
   current: 'plugins.cleanupCurrent', rollback: 'plugins.cleanupRollback',
   'unknown-origin': 'plugins.cleanupUnknownOrigin', 'current-missing': 'plugins.cleanupCurrentMissing',
@@ -27,8 +27,8 @@ export async function cleanupBundledPlugins(target: PluginTarget, dialogs: IDial
       if (kind === 'configuration') return t('plugins.cleanupGatewayBinding', id);
       return reason;
     }).join(' · ') : size(entry.bytes)}`;
-  const request = (confirmed?: Version[]) => gateway.request<{ entries: Entry[] }>('/api/gateway/service-plugins/cleanup-bundled',
-    { method: 'POST', body: JSON.stringify({ ...target, confirmed }), signal });
+  const request = (confirmed?: Installation[]) => gateway.request<{ entries: Entry[] }>('/api/gateway/service-plugins/cleanup-bundled',
+    { method: 'POST', target, body: JSON.stringify({ ...target, confirmed }), signal });
   check();
   const { entries } = await request();
   check();
@@ -46,7 +46,7 @@ export async function cleanupBundledPlugins(target: PluginTarget, dialogs: IDial
   });
   if (!confirmed) return;
   check();
-  const result = await request(eligible.map(({ package_id, package_version }) => ({ package_id, package_version })));
+  const result = await request(eligible.map(({ package_id, package_version, installation_id }) => ({ package_id, package_version, installation_id })));
   const removed = result.entries.filter(entry => entry.state === 'removed');
   const skipped = result.entries.filter(entry => entry.state === 'retained');
   await dialogs.info(t('plugins.cleanupResult', removed.length, size(removed.reduce((total, item) => total + item.bytes, 0))),

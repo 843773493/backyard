@@ -1,6 +1,6 @@
 import PanelFeedback from '../../../../web/src/components/feedback/PanelFeedback.js';
 import { t } from '../../../../shared/core/i18n/index.js';
-import type { PluginInventoryResultDTO } from '../../../../web/src/types/protocol_generated/backyard/gateway/v2/service_plugin.js';
+import type { PluginInventoryResultDTO } from '@backyard/protocol/json/gateway/v2/service_plugin';
 import { themeSelectionKeys, type AppearanceSettings, type PluginThemeSelection } from '../../../../web/src/theme/appearance.js';
 import { errorSummary } from '../../../../web/src/utils/errorMessage.js';
 import { installedThemes } from '../../extensions/packages/pluginInventory.js';

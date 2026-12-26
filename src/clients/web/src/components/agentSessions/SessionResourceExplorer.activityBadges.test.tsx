@@ -149,7 +149,7 @@ function toggle(instance: ReactTestInstance, label: string): ReactTestInstance {
 
 function expectActivityTooltip(instance: ReactTestInstance, unread: number, running: number) {
   const counts = `未读会话 ${unread} 个\n运行中会话 ${running} 个`;
-  expect(instance.findAll(node => typeof node.props.tooltip === "string" && node.props.tooltip.endsWith(counts)).length)
+  expect(instance.findAll(node => node.props.tooltipMode === "list" && node.props.tooltip.endsWith(counts)).length)
     .toBeGreaterThan(0);
 }
 
@@ -171,6 +171,7 @@ test("未读与运行状态共用节点图标并沿导航树逐层下移", async
     expect(badgeCount(workspaceRow(), "unread")).toBe(1);
     expect(badgeCount(workspaceRow(), "running")).toBe(1);
     expectActivityTooltip(workspaceRow(), 1, 2);
+    expect(toggle(workspaceRow(), "展开工作区 目标工作区").parent?.props.tooltip).toStartWith("项目 › 目标工作区");
 
     await act(async () => { toggle(workspaceRow(), "展开工作区 目标工作区").props.onClick(); await flushReactEffects(); });
     // 目录分支尚未加载：待看状态只能留在工作区上，运行中的会话已经带着转圈出现。

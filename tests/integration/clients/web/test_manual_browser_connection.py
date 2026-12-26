@@ -125,6 +125,22 @@ async def test_manual_browser_creation_attaches_and_accepts_first_navigation(
     integration_workspace_root_path: str,
     prepared_developer_tools_package: Path,
 ) -> None:
+    await _run_workbench_browser(request, integration_workspace_root_path, prepared_developer_tools_package, file_preview=False)
+
+
+@pytest.mark.asyncio
+async def test_html_editor_preview(
+    request: pytest.FixtureRequest,
+    integration_workspace_root_path: str,
+    prepared_developer_tools_package: Path,
+) -> None:
+    await _run_workbench_browser(request, integration_workspace_root_path, prepared_developer_tools_package, file_preview=True)
+
+
+async def _run_workbench_browser(
+    request: pytest.FixtureRequest, integration_workspace_root_path: str,
+    prepared_developer_tools_package: Path, *, file_preview: bool,
+) -> None:
     project_root = Path.cwd().resolve()
     workspace_root = Path(integration_workspace_root_path).resolve()
     _prepare_html_preview(workspace_root)
@@ -156,7 +172,7 @@ async def test_manual_browser_creation_attaches_and_accepts_first_navigation(
         json.dumps(workspace_config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8",
     )
     seed_developer_tools_package(prepared_developer_tools_package, gateway_home)
-    executable = os.environ.get("BACKYARD_TEST_MANUAL_BROWSER_ELECTRON")
+    executable = None if file_preview else os.environ.get("BACKYARD_TEST_MANUAL_BROWSER_ELECTRON")
     web_assets = request.getfixturevalue("browser_workbench_assets") if executable is None else None
     with ExitStack() as lifetime:
         gateway = start_gateway_process(
@@ -185,7 +201,7 @@ async def test_manual_browser_creation_attaches_and_accepts_first_navigation(
             )
             client.headers.update({"X-Backyard-Workspace-Id": workspace_id,
                                    "X-Backyard-Target-Gateway-Id": gateway_id})
-            session_title = "手动浏览器首航 E2E"
+            session_title = "HTML 文件预览" if file_preview else "手动浏览器首航 E2E"
             session_response = await client.post(
                 "/api/v1/sessions",
                 json={"title": session_title},
@@ -195,11 +211,13 @@ async def test_manual_browser_creation_attaches_and_accepts_first_navigation(
             assert session["workspace_id"] == workspace_id
             main = await client.get(f"/api/v1/sessions/{session['session_id']}/main-thread")
             assert main.status_code == 200, main.text
-            other = None if executable else (
+            other = None if executable or file_preview else (
                 await client.post("/api/v1/sessions", json={"title": "独立草稿 E2E"})
             ).raise_for_status().json()["data"]
 
         environment = os.environ.copy()
+        if os.getenv("BACKYARD_FILE_PREVIEW_CONTRAST") == "1":
+            environment["BACKYARD_BROWSER_CONTRAST_PORT"] = str(port_block.port(23))
         environment.update(
             {
                 "BACKYARD_E2E_BASE_URL": f"http://127.0.0.1:{gateway_port}",
@@ -210,6 +228,7 @@ async def test_manual_browser_creation_attaches_and_accepts_first_navigation(
                         "sessionId": session["session_id"],
                         "gatewayId": gateway_id,
                         "threadId": main.json()["data"]["thread_id"],
+                        "filePreview": file_preview,
                         "native": executable is not None,
                         "otherThread": None if other is None else {
                             "sessionId": other["session_id"], "threadId": other["thread_id"],
@@ -252,6 +271,10 @@ async def test_manual_browser_creation_attaches_and_accepts_first_navigation(
             f"结果: {result_path}\n截图: {screenshot_path}"
         )
         browser_result = json.loads(result_path.read_text(encoding="utf-8"))
+        if file_preview:
+            assert browser_result["filePreview"]["chosen"] > browser_result["filePreview"]["initial"]
+            assert (artifacts / "html-editor-side.png").is_file()
+            return
         assert browser_result["preview_owner"] == {
             "workspaceId": session["workspace_id"], "sessionId": session["session_id"],
             "threadId": main.json()["data"]["thread_id"],

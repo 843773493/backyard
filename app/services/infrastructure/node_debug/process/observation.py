@@ -68,10 +68,12 @@ class NodeDebugRuntimeObserver:
                     runtime, runtime.target_exit_code if runtime.target_exit_code is not None else -1,
                 )
                 self._clear_stop_snapshot(runtime)
+                runtime.inspector.execution_changed.set()
             return
         if not runtime.closing and runtime.status not in {"exited", "failed"}:
             async with runtime.state_lock:
                 runtime.status = "execution_lost"
+                runtime.inspector.execution_changed.set()
                 runtime.error_message = "Backend 与原 Debug 插件 run 的控制通道已断开；目标状态未知"
             await self._mark_claim_phase(runtime, "execution_lost", runtime.error_message)
             publish_dap_event(runtime, "terminated", {})

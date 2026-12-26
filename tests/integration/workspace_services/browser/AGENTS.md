@@ -20,7 +20,7 @@ browser/
 
 摘要标签场景使用真实DOM及保留原生行为的getter计数：验证aria-label、alt、title、表单值与正文的优先级、空白高优先级标签、文本回退及UTF-16截断；已有标签或值时不预读完整正文。计数只覆盖元素标签读取，整页body文本仍正常提取，不能据此宣称全页摘要成本恒定或整体提速。
 
-`browser_checkpoint_form_state.mjs` 验证混合控件的精确定位、值/选择/存储/滚动位置恢复，DOM变更后重新采集，以及大型匿名表单的有界兄弟扫描；使用真实BrowserSession、运行时池、Chromium和受控HTTP页面，Manager持久化为空操作。通过 `bun run test:matrix -- --suite=integration-browser-checkpoint-form-state` 运行，固定60秒/4GiB，原生临时目录归本测试正式runtime；不代表磁盘检查点或Gateway/主Web验收。
+`browser_checkpoint_form_state.mjs` 验证显式导航冷唤醒跳过失效旧页、混合控件的精确定位、值/选择/存储/滚动位置恢复，DOM变更后重新采集，以及大型匿名表单的有界兄弟扫描；使用真实BrowserSession、运行时池、Chromium和受控HTTP页面，Manager持久化为空操作，登录态用例通过真实 StateStore 验证加密写入与冷读取。通过 `bun run test:matrix -- --suite=integration-browser-checkpoint-form-state` 运行，固定60秒/4GiB，原生临时目录归本测试正式runtime；不代表 Gateway 或主 Web 验收。
 
 `browser_shutdown_operations.mjs` 经真实Manager创建、冻结/冷回收和交互入口，使用HTTP响应与动作屏障覆盖准备、执行、Session排空超时及Manager默认预算超时后的保留/重试，并核对双Browser在首项等待时全部关闭准入、整批共用一次默认5秒预算、原操作完成后两份检查点冷恢复；核对关闭顺序、原页面终态、磁盘检查点与冷Manager重开后的表单值。原生检查点目录冲突同时触发采集/收尾失败，核对两份首因、其它Browser完成检查点、失败资源unknown及原身份重试与健康资源冷恢复。通过 `bun run test:matrix -- --suite=integration-browser-shutdown-operations` 运行，固定60秒/4GiB；不代表其它失败收尾、挂起动作终止、Gateway或主Web验收。
 
@@ -75,3 +75,5 @@ browser/
 - 性能测试的页面HTTP服务在绑定后立即登记socket关闭；线程成功启动后再登记shutdown和join，避免启动失败时保留监听端口。停止、等待线程、关闭socket是独立释放动作，某一步失败或中断仍尝试后续动作，并保留原异常链。
 
 同一版本排空文件还验证冷Python owner单次30秒等待：经正式创建及生命周期关闭得到资源，真实HTTP返回清单/授权版本后暂停回执，仅推进原截止；核同一页面、冻结版本、未知状态和同版本重试。它证明协作式恢复等待到期，不证明同步阻塞、真实网络永久挂起、独立Backend重启或整个operation/shutdown期限。
+
+`browser_website_fill.mjs` 需要 Linux、隔离的已解锁 Secret Service、Xtigervnc、NSS certutil、OpenSSL 和原生监督器。用 Node 在超时与内存保护下运行。测试只往本次 runtime 的 NSS 库加入临时 HTTPS 证书，使用真实持久 Chromium、两个原生窗口连接和插件 HTTP 入口，检查表单变更、取消、并发读取及录制隔离。

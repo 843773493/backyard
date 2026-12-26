@@ -18,6 +18,7 @@ from app.gateway.plugins.packages import PluginPackageStore
 from app.gateway.registry import GatewayWorkspaceRegistry
 from app.gateway.runtime.service_plugins.runtime import GatewayPluginRuntime, PluginSlot
 from app.gateway.runtime.skill_sources import GatewaySkillSourceOwner
+from app.gateway.secrets.vault import SecretVault
 from app.gateway.server.plugin_commands import router
 from app.schemas.gateway.plugin_commands import PluginCommandRegistration
 from app.schemas.gateway.service_plugin import (
@@ -38,7 +39,7 @@ async def command_gateway(tmp_path: Path) -> AsyncIterator[tuple[FastAPI, list[h
     gateway_id = "gateway_" + "a" * 32
     skill_sources = GatewaySkillSourceOwner(gateway_id=gateway_id, skills_root=tmp_path / "skills")
     await skill_sources.start()
-    owner = GatewayPluginRuntime(home=tmp_path, gateway_id=gateway_id,
+    owner = GatewayPluginRuntime(secret_vault=SecretVault(tmp_path / "secrets", gateway_id=gateway_id), home=tmp_path, gateway_id=gateway_id,
         packages=PluginPackageStore(tmp_path / "packages"), settings=dict, workspace_root=lambda _: tmp_path,
         skill_sources=skill_sources)
     await owner.client.aclose()

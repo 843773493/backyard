@@ -54,6 +54,16 @@ async def _run_browser(case: McpPluginCase, script: str) -> dict:
 @pytest.mark.parametrize("mcp_plugin_case", ["user:workspace_local"], indirect=True, ids=["explicit-user-chain"])
 async def test_configuration_entities_use_original_source_model(mcp_plugin_case: McpPluginCase, request: pytest.FixtureRequest) -> None:
     case = mcp_plugin_case
+    # 本场景首次请求直接读取工作区，仅等待原目标明确的启动回执。
+    async with asyncio.timeout(60):
+        while True:
+            health = await case.client.get("/api/v1/health")
+            detail = health.json().get("detail") if health.status_code == 503 else None
+            if not (isinstance(detail, dict) and detail.get("code") == "workspace_starting"
+                    and detail.get("workspace_id") == case.workspace_id and detail.get("gateway_id") == case.gateway_id):
+                health.raise_for_status()
+                break
+            await asyncio.sleep(0.2)
     observed = await _run_browser(case, "configuration_entities.mjs")
     secret = observed["namedSecret"]
     home = case.context.backyard_home_for_node(request.node.nodeid)
@@ -65,10 +75,12 @@ async def test_configuration_entities_use_original_source_model(mcp_plugin_case:
     keys.raise_for_status()
     restored = next(item for item in keys.json()["data"]["items"] if item["id"] == secret["id"])
     assert restored == secret
-    resolved = await case.client.post("/api/gateway/internal/secrets/resolve", json={"ids": [secret["id"]]})
+    resolved = await case.client.post("/api/gateway/internal/secrets/resolve", json={
+        "gateway_id": case.gateway_id, "uses": [{"id": secret["id"], "binding": secret["bindings"][0]}],
+    })
     resolved.raise_for_status()
     value = resolved.json()["data"]["items"][secret["id"]]
-    assert value["revision"] == 3 and value["value"].endswith("-rotated")
+    assert value["revision"] == 4 and value["value"].endswith("-rotated")
     (case.context.artifacts_dir / "secret-restart.json").write_text(json.dumps({
         "metadata": restored, "decrypted_after_restart": True, "request_id": resolved.json()["request_id"],
     }, ensure_ascii=False) + "\n")
@@ -89,3 +101,8 @@ async def test_workbench_management_layout(mcp_plugin_case: McpPluginCase) -> No
         await install_plugin_async(lambda path, data: case.client.post(path, json=data),
             gateway_id=case.gateway_id, path=str(archive))
     await _run_browser(case, "management_layout.mjs")
+
+
+@pytest.mark.parametrize("mcp_plugin_case", ["user:workspace_local"], indirect=True, ids=["credentials"])
+async def test_configuration_credentials_two_workbenches(mcp_plugin_case: McpPluginCase) -> None:
+    await _run_browser(mcp_plugin_case, "configuration_credentials.mjs")

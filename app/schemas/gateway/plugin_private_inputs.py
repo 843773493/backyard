@@ -5,6 +5,7 @@ from __future__ import annotations
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, Secret, field_serializer
 
 from app.schemas.canonical_params import CanonicalWorkspaceId
+from app.schemas.gateway.plugin_hooks import PluginHookContribution
 from app.schemas.gateway.service_plugin import PluginBinding, PluginTarget
 from configs.plugin_parameters import PluginParameters, PluginPrivateInputReference
 
@@ -28,6 +29,8 @@ class PluginParameterDeliveryRequest(BaseModel):
 
 
 class PluginParameterSchema(BaseModel):
+    package_digest: str = Field(pattern=r"^[a-f0-9]{64}$")
+    hooks: list[PluginHookContribution] = Field(default_factory=list)
     model_config = ConfigDict(extra="forbid", strict=True)
     binding: PluginBinding
     configuration_schema: dict[str, JsonValue] | None

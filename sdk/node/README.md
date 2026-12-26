@@ -4,6 +4,8 @@
 
 ## Gateway 通道插件接入
 
+默认发行的 QQ／飞书 ZIP 列在所选 Gateway 的插件页。先安装再启用，在「通道」添加账号并显式启动连接。其他平台通过同一插件安装入口提供 ZIP，页面从 `contributes.channels` 读取平台声明。查询目录不加载 SDK，卸载后不会自动重装。
+
 一个插件可以提供多个平台 provider。新增平台实现同一组 handler，共用 Gateway 的账号管理、聊天发现、Thread 绑定和模型工具发送，无须增加平台专属页面或 Agent 执行分支。
 
 ### 接入入口
@@ -74,3 +76,27 @@ JSON 形态的公开类型由 proto 生成，可从 `@backyard/plugin-sdk/genera
 | Workspace 原 owner | 消息权限、幂等、队列、Job／Agent、审批、canonical item、附件和会话历史 |
 
 Gateway 通过原 Workspace API 交接，不直接访问工作区 `.bkyd/`。平台身份不取得安装、配置或审批权限，普通消息 metadata 不充当回复路由。QQ／飞书包的 `ChannelProviderOwner` 仅供该包内部复用，其他插件直接实现 SDK 接口，不依赖它的内部类。
+
+## 插件展示、引导和可选贡献
+
+扩展点按插件逐项声明，参考 [通道插件](../../plugins/gateway-channels/plugin.jsonc)。在 `requires` 中增加 `{"extension_point":"presentation","version":1}`，在同一个插件的 `contributes` 中设置以下字段。
+
+```json
+{
+  "skills": [{ "id": "configure", "path": "skills/configure" }],
+  "presentation": {
+    "summary": "检查连接设置",
+    "categories": ["通信"],
+    "keywords": ["连接"],
+    "icon": "assets/icon.png",
+    "dark_icon": "assets/dark.png",
+    "screenshots": ["assets/settings.png"],
+    "setup_skill_id": "configure",
+    "examples": ["检查当前连接需要哪些授权"]
+  }
+}
+```
+
+此例还须声明 `skills` v1，提供包内 `skills/configure/SKILL.md` 和对应图片。纯声明插件省略运行时和入口。图片路径相对包根，不允许链接，支持 PNG、JPEG、WebP 和 GIF，宽高分别不超过 4096 像素。帮助与隐私地址只在用户点击后打开。示例和主动选择的配置 Skill 只追加到同一目标的可见 Thread 草稿，由用户决定是否发送。
+
+公开类型从 `@backyard/plugin-sdk/generated-json/backyard/gateway/v2/service_plugin.js` 导入。按需声明 `templates` v1 的 `PluginTemplateContribution`，由目标用户预览非秘密值并在原业务入口确认。仅受管 Workspace 代码插件能声明 `hooks` v1，各 `PluginHookContribution` 引用同插件的 hook/http 服务，用户需在对应工作区独立授权。包的 `redistributable` 与模板的 `shareable` 缺省关闭，允许分发后仍须用户选择接收方及具体版本。

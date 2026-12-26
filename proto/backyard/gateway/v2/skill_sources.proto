@@ -30,6 +30,16 @@ message GatewaySkillSourceEntryDTO {
   optional PluginSkillSourceDTO plugin = 12;
 }
 
+// 仅向已认证工作区发布当前有效贡献，不携带参数或服务地址。
+message PublishedPluginDTO {
+  string package_id = 1;
+  string plugin_id = 2;
+  string package_version = 3;
+  string package_digest = 4;
+  string name = 5;
+  string scope = 6;
+}
+
 message GatewaySkillSourcesDTO {
   string gateway_id = 1;
   string workspace_id = 2;
@@ -37,6 +47,7 @@ message GatewaySkillSourcesDTO {
   repeated GatewaySkillSourceEntryDTO entries = 4;
   bool available = 5;
   optional string error_code = 6;
+  repeated PublishedPluginDTO plugins = 7;
 }
 
 // 发现只使用已发布的身份与可用性，不传输 Skill 正文或原生获取地址。

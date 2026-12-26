@@ -78,9 +78,9 @@
 
 .gateway-status {
   display: inline-flex; align-items: center; gap: 6px; min-height: 20px;
-  font-size: var(--bkyd-font-size-small); color: var(--bkyd-text-muted); white-space: nowrap;
+  font-size: var(--bkyd-font-size-small); color: var(--bkyd-text-body); white-space: nowrap;
 }
 .gateway-status::before { content: ""; flex: none; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
-.gateway-status:is(.authorized, .is-connected, .status-connected) { color: var(--bkyd-status-success); }
-.gateway-status:is(.expired, .status-error) { color: var(--bkyd-status-danger); }
+.gateway-status:is(.authorized, .is-connected, .status-connected)::before { background: var(--bkyd-status-success); }
+.gateway-status:is(.expired, .status-error)::before { background: var(--bkyd-status-danger); }
 .gateway-metric { display: flex; align-items: center; gap: 4px; min-height: 20px; }

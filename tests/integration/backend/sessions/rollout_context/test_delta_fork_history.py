@@ -15,6 +15,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 
 from app.core.checkpoint_config import build_checkpoint_config
+from app.core.execution_identity import get_current_gateway_id
 from app.core.session_thread_context import session_thread_owner_scope
 from app.domain.itemized.execution_queue import ExecutionQueueInput
 from app.domain.itemized.mutation_intents import MutationIntentOwner
@@ -22,15 +23,24 @@ from app.schemas.internal_v2.common import JobStatus
 from app.schemas.internal_v2.message import (
     MessageCreateRequest,
     MessageRunRequest,
+    MessageSkillSelection,
     RunOptions,
 )
 from app.schemas.internal_v2.session import SessionCreateRequest
 from app.services.business.job.service import JobService
+from app.services.business.message_service import MessageService
+from app.services.infrastructure.resource_platform.registry.semantic_registry import (
+    ResourceRegistry,
+)
 from app.services.infrastructure.rollout_context.checkpoint.codec.message_channel import (
     MessagesDeltaChannel,
 )
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
+)
+from app.services.infrastructure.rollout_context.runtime.context_sources.context_source_manager import (
+    ContextSourceManager,
+    ContextSourceOwnerKey,
 )
 from app.services.orchestration.execution_step.model_call import StepModelCallAdapter
 from tests.integration.backend.sessions.rollout_context.test_rollout_checkpoint_saver import (
@@ -39,10 +49,14 @@ from tests.integration.backend.sessions.rollout_context.test_rollout_checkpoint_
     start_model_call,
 )
 from tests.integration.backend.sessions.test_rollout_fork_modes import (
+    _checkpoint,
     _fork_request,
+    _start_queued_turn,
     fork_context,
     fork_gateway_request_context,
+    fork_provider_prepare,
     production_fork_container,
+    tool_set,
 )
 from tests.integration.backend.sessions.test_thread_runtime_runner import (
     RuntimeCase,
@@ -50,10 +64,18 @@ from tests.integration.backend.sessions.test_thread_runtime_runner import (
     runtime_case,
 )
 from tests.support.api_helpers import new_message_operation_id
+from tests.support.gateway_skill_sources import published_plugin_catalog
+from tests.support.message_service import accept_queued_message
 
 __all__ = [
-    "fork_context", "fork_gateway_request_context", "production_fork_container",
-    "runner_case", "runtime_case", "start_model_call",
+    "fork_context",
+    "fork_gateway_request_context",
+    "fork_provider_prepare",
+    "production_fork_container",
+    "runner_case",
+    "runtime_case",
+    "start_model_call",
+    "tool_set",
 ]
 
 
@@ -276,3 +298,54 @@ async def test_product_graph_history_selector_is_read_only_and_preserves_executi
         "历史第一轮", "历史第二轮", "历史查看后的第三轮",
     ]
     assert successor.turn_id not in {item.turn_id for item in accepted}
+
+
+async def test_fork_preserves_original_plugin_history_without_reselecting_it(fork_context, fork_provider_prepare):
+    context = fork_context
+    saver = context.saver
+    source = await context.sessions.create(SessionCreateRequest(title="插件来源"))
+    thread = saver._storage.storage.main_thread_id(source.session_id)
+    registry = ResourceRegistry()
+    current = published_plugin_catalog(context.workspace, registry, get_current_gateway_id(), "1")
+
+    async def catalog():
+        return current
+
+    service = MessageService(main_thread_resolver=context.sessions.path_resolver.main_thread_id,
+        checkpointer=saver, workspace_root=context.workspace, skill_catalog=catalog)
+    [plugin] = await service.list_composer_plugins("Chat")
+    message = await service.prepare_user_input(source.session_id, MessageCreateRequest(
+        content="来源问题", skill_selection=MessageSkillSelection(plugin_refs=[plugin.id])))
+    admission = accept_queued_message(service, message).cursor.admission
+    _start_queued_turn(saver, source.session_id, thread, admission.job_id)
+    _, user = saver.accepted_user_message(source.session_id, thread_id=thread, job_id=admission.job_id,
+                                          message_id=message.message_id)
+    with _execution_scope(admission):
+        await saver.aput(build_checkpoint_config(thread), _checkpoint("plugin-source", [user]),
+                         {"source": "input", "step": 1, "parents": {}}, {"messages": "1", "counter": "1"})
+    fork_provider_prepare(context, source.session_id, admission.execution_id,
+        ContextSourceManager(owner=ContextSourceOwnerKey(source.session_id, thread), control_state_port=saver),
+        "source-plugin", attempt=1, outcome="completed_empty", registry=registry)
+    saver.converge_execution(source.session_id, thread_id=thread, turn_id=admission.turn_id,
+                             execution_id=admission.execution_id, outcome="completed_empty", turn_status="completed_empty")
+    target = await context.forks.fork(await _fork_request(context, source.session_id, creation_kind="new_session_main"))
+    current = published_plugin_catalog(context.workspace, registry, get_current_gateway_id(), "2")
+    target_id = target.session.session_id
+    followup = await service.prepare_user_input(target_id, MessageCreateRequest(content="分支问题"))
+    assert "message_plugins" not in followup.metadata
+    new = accept_queued_message(service, followup).cursor.admission
+    _start_queued_turn(saver, target_id, target.thread_id, new.job_id)
+    prepared = fork_provider_prepare(context, target_id, new.execution_id,
+        ContextSourceManager(owner=ContextSourceOwnerKey(target_id, target.thread_id), control_state_port=saver),
+        "fork-plugin", attempt=1, outcome="completed_empty", registry=registry)
+    # 同一内容块的元数据与 search_tools 查询都含 ID，按用户输入核对唯一性。
+    inputs = [item.content for item in prepared["messages"] if isinstance(item, HumanMessage)]
+    assert inputs == [user.content, "分支问题"]
+    assert isinstance(user.content, list)
+    [mention] = [block for block in user.content if isinstance(block, dict)
+                 and block.get("metadata", {}).get("kind") == "message_plugin"]
+    assert mention["metadata"]["id"] == plugin.id
+    assert mention["text"].count(plugin.id) == 1
+    assert plugin.id not in current.plugins
+    saver.converge_execution(target_id, thread_id=target.thread_id, turn_id=new.turn_id,
+                             execution_id=new.execution_id, outcome="completed_empty", turn_status="completed_empty")

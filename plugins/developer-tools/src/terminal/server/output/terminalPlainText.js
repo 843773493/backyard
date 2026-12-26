@@ -2,7 +2,18 @@
 const CONTROL = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g;
 
 export class TerminalPlainText {
-  #state = "text";
+  #state;
+
+  constructor(state = "text") {
+    if (!["text", "escape", "escapeTail", "osc", "oscEnd", "csi"].includes(state)) {
+      throw new TypeError("终端文本解码游标无效");
+    }
+    this.#state = state;
+  }
+
+  get state() {
+    return this.#state;
+  }
 
   reset() {
     this.#state = "text";

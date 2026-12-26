@@ -1,14 +1,14 @@
 import { workspaceRequestKey } from "../../api/workspaceIdentity";
 import { setThreadArchived } from "../../api/session/sessions";
 import { HttpRequestError } from "../../api/http";
-import type { ThreadArchiveRequest } from "../../types/protocol_generated/backyard/workspace/v2/public";
+import type { ThreadArchiveRequest } from "@backyard/protocol/json/workspace/v2/public";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { threadHistoryCache } from "../../state/threadHistoryCache";
 import { writeTurnTimelineCache, type SessionTurnTimeline } from "../../state/session/turnTimeline";
 import { measureProcessBodies, releaseProcessBodies, type ProcessEviction } from "../../state/session/turnBodyRetention";
 import type { GatewayWorkspace, Session, WebUiSettings } from "../../types/backend";
 import { showsConversation } from "../../state/contentViews";
-import { AgentDirectory } from "../../state/agentDirectory";
+import { AgentDirectory } from "../../api/workspaceDirectories";
 import { INITIAL_APP_STATE } from "../app/appStateSeed";
 import { cloneMaps } from "../../state/appStateMaps";
 import { getConversationsForSession } from "../../state/conversations";
@@ -57,7 +57,7 @@ export function useThreadSessionRuntime({ owner, seed, active, editorVisible = a
   conversationCovered: boolean;
   readInitialAnchor?: () => InitialHistoryAnchor | undefined;
   onSessionCreated: (session: Session, workspaceId: string | null) => Promise<void>;
-  onError: (message: string) => void;
+  onError: (error: unknown) => void;
 }) {
   const requestKey = workspaceRequestKey(owner);
   const scopeKey = JSON.stringify([owner.workspaceKey, owner.sessionId, owner.threadId]);
@@ -73,8 +73,9 @@ export function useThreadSessionRuntime({ owner, seed, active, editorVisible = a
   const agentDirectory = useMemo(() => AgentDirectory.forWorkspace(0, requestKey), [requestKey]);
   const agentSnapshot = useSyncExternalStore(agentDirectory.subscribe, agentDirectory.getSnapshot);
   useEffect(() => {
-    if (agentSnapshot.agents) setRuntimeState(previous => ({ ...previous, agents: agentSnapshot.agents! }));
-    if (agentSnapshot.error) onError(String(agentSnapshot.error));
+    const agents = agentSnapshot.value ?? INITIAL_APP_STATE.agents;
+    setRuntimeState(previous => previous.agents === agents ? previous : { ...previous, agents });
+    if (agentSnapshot.error) onError(agentSnapshot.error);
   }, [agentSnapshot, onError]);
   const acceptSession = useCallback((session: Session) => {
     setRuntimeState(previous => replaceSessionMetadata(previous, session, requestKey));

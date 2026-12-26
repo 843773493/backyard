@@ -141,7 +141,7 @@ async def federation_case(tmp_path: Path) -> AsyncIterator[_FederationCase]:
         credentials=credential_store,
         gateway_root=gateway_root,
         service=service,
-        reconnect_seconds=3600,
+        log_dir=tmp_path / "logs", health_request_timeout_seconds=2, health_poll_interval_seconds=0.5,
     )
     try:
         yield _FederationCase(
@@ -186,6 +186,12 @@ def _session(
     )
 
 
+async def _run_channel(case: _FederationCase) -> None:
+    generation = case.owner._registry.connection_generation(case.request.connection_id)
+    async with asyncio.timeout(1) as attempt:
+        await case.owner._keep_channel(case.request, channel_owner_module._Recovery(generation), (), attempt)
+
+
 @pytest.mark.asyncio
 async def test_cancelled_owner_closes_session_when_sqlite_unregister_denied(
     federation_case: _FederationCase,
@@ -202,7 +208,7 @@ async def test_cancelled_owner_closes_session_when_sqlite_unregister_denied(
         return session
 
     monkeypatch.setattr(channel_owner_module, "dial_spoke_channel", dial)
-    owner_task = asyncio.create_task(case.owner._keep_channel(case.request))
+    owner_task = asyncio.create_task(_run_channel(case))
     owner_task.add_done_callback(case.owner._finished)
     await asyncio.wait_for(dial_returned.wait(), timeout=1)
     assert len(case.control_store.active_channels()) == 1
@@ -269,7 +275,7 @@ async def test_owner_exposes_sqlite_cleanup_error_after_session_close_and_join(
         return session
 
     monkeypatch.setattr(channel_owner_module, "dial_spoke_channel", dial)
-    owner_task = asyncio.create_task(case.owner._keep_channel(case.request))
+    owner_task = asyncio.create_task(_run_channel(case))
     owner_task.add_done_callback(case.owner._finished)
     await asyncio.wait_for(dial_returned.wait(), timeout=1)
     assert len(case.control_store.active_channels()) == 1
@@ -302,7 +308,7 @@ async def test_owner_exposes_sqlite_cleanup_error_after_session_close_and_join(
 
 
 @pytest.mark.asyncio
-async def test_successful_owner_cleanup_returns_to_reconnect_wait(
+async def test_successful_owner_cleanup_returns_to_recovery_owner(
     federation_case: _FederationCase,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -311,7 +317,6 @@ async def test_successful_owner_cleanup_returns_to_reconnect_wait(
     session = _session(transport)
     dial_returned = asyncio.Event()
     session_joined = asyncio.Event()
-    case.owner._reconnect_seconds = 3600
 
     original_join = session.join
 
@@ -327,7 +332,7 @@ async def test_successful_owner_cleanup_returns_to_reconnect_wait(
         return session
 
     monkeypatch.setattr(channel_owner_module, "dial_spoke_channel", dial)
-    owner_task = asyncio.create_task(case.owner._keep_channel(case.request))
+    owner_task = asyncio.create_task(_run_channel(case))
     await asyncio.wait_for(dial_returned.wait(), timeout=1)
     session_tasks = tuple(session._tasks)
     transport.receive_gate.set()
@@ -338,15 +343,7 @@ async def test_successful_owner_cleanup_returns_to_reconnect_wait(
 
     assert not case.control_store.active_channels()
     assert all(task.done() for task in session_tasks)
-    assert not owner_task.done()
-    try:
-        owner_task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await owner_task
-    finally:
-        if not owner_task.done():
-            owner_task.cancel()
-        await asyncio.gather(owner_task, return_exceptions=True)
+    await asyncio.wait_for(owner_task, timeout=1)
     case.owner.assert_healthy()
 
 
@@ -360,7 +357,6 @@ async def test_owner_cancellation_during_normal_session_close_stays_healthy(
     handler = _PendingRequestHandler()
     session = _session(transport, handler)
     dial_returned = asyncio.Event()
-    case.owner._reconnect_seconds = 3600
 
     async def dial(**_kwargs: object) -> FederationChannelSession:
         session.start()
@@ -375,7 +371,7 @@ async def test_owner_cancellation_during_normal_session_close_stays_healthy(
     cancellation_propagated = False
     health_failure: RuntimeError | None = None
     try:
-        owner_task = asyncio.create_task(case.owner._keep_channel(case.request))
+        owner_task = asyncio.create_task(_run_channel(case))
         owner_task.add_done_callback(case.owner._finished)
         await asyncio.wait_for(dial_returned.wait(), timeout=1)
         await transport.frames.put(
@@ -430,3 +426,101 @@ async def test_owner_cancellation_during_normal_session_close_stays_healthy(
         "正常取消被误记为 owner 永久失败: "
         f"{health_failure.__cause__ if health_failure is not None else None!r}"
     )
+
+
+async def test_recovery_clock_and_manual_waiters(
+    federation_case: _FederationCase, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    owner = federation_case.owner
+    registry = owner._registry
+    key = federation_case.request.connection_id
+    loop = asyncio.get_running_loop()
+    now = loop.time()
+    monkeypatch.setattr(loop, "time", lambda: now)
+    calls = []
+    release = asyncio.Event()
+
+    async def restore(identity: str):
+        calls.append(identity)
+        if len(calls) <= 7:
+            raise OSError("测试连接中断")
+        await release.wait()
+        raise PermissionError("测试授权撤销")
+
+    async def tick(seconds: float) -> None:
+        nonlocal now
+        now += seconds
+        for _ in range(8):
+            await asyncio.sleep(0)
+
+    monkeypatch.setattr(owner, "_restore", restore)
+    await owner.start()
+    try:
+        await tick(0)
+        for index, delay in enumerate((1, 2, 4, 8, 16, 30, 30), start=1):
+            assert len(calls) == index
+            assert registry.connection_state(key).attempt == index
+            await tick(delay - 0.5)
+            assert len(calls) == index
+            if index == 6:
+                assert registry.connection_state(key).status == "offline"
+            if index < 7:
+                await tick(0.5)
+        first = asyncio.create_task(owner.reconnect(key))
+        second = asyncio.create_task(owner.reconnect(key))
+        await tick(0)
+        assert len(calls) == 8
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        release.set()
+        with pytest.raises(PermissionError, match="撤销"):
+            await second
+        await tick(80)
+        assert len(calls) == 8 and registry.connection_state(key).status == "blocked"
+        registry.disable_remote_gateway(key, registry.remote_connection_revision(key))
+        await tick(0)
+        assert not owner._tasks and not owner._recoveries
+    finally:
+        await owner.stop()
+
+
+def test_short_recovery_does_not_reset_backoff() -> None:
+    state = channel_owner_module._Recovery(1, online_since=100, failures=3)
+    state.disconnected(129.9)
+    assert state.backoff() == 8
+    state.online_since = 130
+    state.disconnected(160)
+    assert state.backoff() == 1
+
+
+async def test_first_attempt_crosses_offline_threshold_and_stops(
+    federation_case: _FederationCase, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    owner, key = federation_case.owner, federation_case.request.connection_id
+    loop = asyncio.get_running_loop()
+    now = loop.time()
+    monkeypatch.setattr(loop, "time", lambda: now)
+    started, stopped = asyncio.Event(), asyncio.Event()
+
+    async def blocked_restore(identity: str):
+        assert identity == key
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            stopped.set()
+
+    monkeypatch.setattr(owner, "_restore", blocked_restore)
+    await owner.start()
+    try:
+        await started.wait()
+        for elapsed, status in ((39.9, "connecting"), (0.2, "offline")):
+            now += elapsed
+            for _ in range(3):
+                await asyncio.sleep(0)
+            state = owner._registry.connection_state(key)
+            assert state.attempt == 1 and state.status == status
+    finally:
+        await owner.stop()
+    assert stopped.is_set() and not owner._tasks and not owner._recoveries

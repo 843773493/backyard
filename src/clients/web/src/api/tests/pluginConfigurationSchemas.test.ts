@@ -1,6 +1,7 @@
 import { useRealtimeSocket } from "../../../../../../tests/harness/js/realtime-socket";
 useRealtimeSocket();
 import { afterEach, expect, test } from 'bun:test';
+import { invalidateGatewayToken } from "../http";
 import { watchPluginConfigurationSchemas } from '../pluginConfigurationSchemas';
 import { installSessionApiFetchMock, unwrapSessionApiFetch } from '../session/sessionApiFetchMock';
 
@@ -37,4 +38,44 @@ test.each([
   await expect(watchPluginConfigurationSchemas(target, new AbortController().signal, value => received.push(value)))
     .rejects.toThrow(message);
   expect(received).toEqual([]);
+});
+
+test('同路设置共用首帧，其他连接独立，撤权后同步重订不回放上一代', async () => {
+  const routes: string[] = [];
+  const first = new AbortController(), other = new AbortController(), reopened = new AbortController();
+  const seen: string[] = [];
+  installSessionApiFetchMock(({ init }) => {
+    routes.push(JSON.parse(String(init?.body)).gateway_connection_id);
+    return new Response(new ReadableStream({ start(stream) {
+      stream.enqueue(new TextEncoder().encode(JSON.stringify({ type: "event", event: "snapshot", id: null,
+        data: { ...target, plugins: [] } }) + "\n"));
+    } }));
+  });
+  const watch = (route: string, controller: AbortController, name: string) => {
+    const ready = Promise.withResolvers<void>();
+    const done = watchPluginConfigurationSchemas({ ...target, gateway_connection_id: route }, controller.signal,
+      () => { seen.push(name); ready.resolve(); });
+    return { done, ready: ready.promise };
+  };
+  try {
+    const a = watch('a', first, 'first');
+    await a.ready;
+    const b = watch('b', other, 'other');
+    expect(seen).toEqual(['first']);
+    await b.ready;
+    const late = watch('a', other, 'late');
+    expect(seen).toEqual(['first', 'other', 'late']);
+    expect(routes).toEqual(['a', 'b']);
+    first.abort();
+    await a.done;
+    const ended = Promise.allSettled([b.done, late.done]);
+    invalidateGatewayToken(0);
+    const next = watch('a', reopened, 'next');
+    expect(seen).toEqual(['first', 'other', 'late']);
+    expect((await ended).map(result => result.status)).toEqual(['rejected', 'rejected']);
+    await next.ready;
+    expect(routes).toEqual(['a', 'b', 'a']);
+    reopened.abort();
+    await next.done;
+  } finally { first.abort(); other.abort(); reopened.abort(); }
 });

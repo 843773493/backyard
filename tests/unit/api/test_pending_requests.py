@@ -49,6 +49,7 @@ class _SessionMessageOrchestrator:
         payload: MessageRunRequest,
         *,
         thread_id: str | None = None,
+        client_channel: str | None = None,
     ) -> dict[str, str]:
         del session_id, thread_id
         self.payload = payload

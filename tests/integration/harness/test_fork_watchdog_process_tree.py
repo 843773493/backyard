@@ -81,6 +81,7 @@ def watchdog_case(request: pytest.FixtureRequest) -> Iterator[tuple[Path, Path, 
     artifacts = context.artifacts_dir
     workspace.mkdir(parents=True)
     (workspace / 'tests/runner').mkdir(parents=True)
+    shutil.copytree(root / 'packages/protocol', workspace / 'packages/protocol', ignore=shutil.ignore_patterns('node_modules'))
     shutil.copytree(root / 'sdk/node', workspace / 'sdk/node', ignore=shutil.ignore_patterns('node_modules', 'dist'))
     if sys.platform == 'win32':
         guard = process_supervisor_path(workspace)

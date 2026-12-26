@@ -6,6 +6,7 @@ interface HoverOverlayOptions {
   ariaText?: string;
   className?: string;
   placement?: AnchoredOverlayProps["placement"];
+  mode?: "list" | "default";
 }
 
 function useAnchoredHover<T extends HTMLElement>(
@@ -15,23 +16,52 @@ function useAnchoredHover<T extends HTMLElement>(
 ) {
   const anchor = useRef<T | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout>>();
+  const stopWatchingScroll = useRef<() => void>();
   const focus = useRef(false);
   const hovering = useRef(false);
   const [open, setOpen] = useState(false);
   const id = useId();
   const hasContent = content !== undefined && content !== null && content !== false;
   const ariaText = options.ariaText;
+  const list = options.mode === "list";
 
   const close = () => {
     clearTimeout(timer.current);
+    stopWatchingScroll.current?.();
+    stopWatchingScroll.current = undefined;
     setOpen(false);
   };
+  // 只在当前行等待提示或显示时监听。ShadowRoot 内的滚动不会冒泡到文档。
+  const watchScroll = (element: T) => {
+    if (!list || stopWatchingScroll.current) return;
+    const root = element.getRootNode();
+    const owner = element.ownerDocument;
+    const onScroll = (event: Event) => {
+      if (event.target === owner || (event.target as Node).contains(element)) close();
+    };
+    root.addEventListener("scroll", onScroll, true);
+    if (root !== owner) owner.addEventListener("scroll", onScroll, true);
+    stopWatchingScroll.current = () => {
+      root.removeEventListener("scroll", onScroll, true);
+      if (root !== owner) owner.removeEventListener("scroll", onScroll, true);
+    };
+  };
+  const schedule = (element: T) => {
+    clearTimeout(timer.current);
+    if (open) return;
+    watchScroll(element);
+    timer.current = setTimeout(() => setOpen(true), list ? 1000 : 350);
+  };
   const leave = () => {
+    if (list) return close();
     clearTimeout(timer.current);
     if (!focus.current) timer.current = setTimeout(() => setOpen(false), 120);
   };
 
-  useEffect(() => () => clearTimeout(timer.current), []);
+  useEffect(() => () => {
+    clearTimeout(timer.current);
+    stopWatchingScroll.current?.();
+  }, []);
   useEffect(() => {
     if (!open || !hasContent) return;
     const element = anchor.current;
@@ -54,11 +84,14 @@ function useAnchoredHover<T extends HTMLElement>(
       "aria-describedby": open && ariaText ? [target["aria-describedby"], id].filter(Boolean).join(" ") : target["aria-describedby"],
       onPointerEnter: event => {
         target.onPointerEnter?.(event);
-        if (event.pointerType === "touch" || !hasContent) return;
+        if (event.pointerType === "touch" || !hasContent || (list && event.buttons)) return;
         hovering.current = true;
-        clearTimeout(timer.current);
-        if (!open) timer.current = setTimeout(() => setOpen(true), 350);
+        schedule(event.currentTarget);
       },
+      onPointerMove: list ? event => {
+        target.onPointerMove?.(event);
+        if (event.pointerType !== "touch" && !event.buttons && hasContent && !open) schedule(event.currentTarget);
+      } : target.onPointerMove,
       onPointerLeave: event => {
         target.onPointerLeave?.(event);
         hovering.current = false;
@@ -69,6 +102,7 @@ function useAnchoredHover<T extends HTMLElement>(
         if (!event.currentTarget.matches(":focus-visible") || !ariaText) return;
         focus.current = true;
         clearTimeout(timer.current);
+        watchScroll(event.currentTarget);
         setOpen(true);
       },
       onBlur: event => {
@@ -80,9 +114,9 @@ function useAnchoredHover<T extends HTMLElement>(
       onClick: event => { close(); target.onClick?.(event); },
   };
   const overlay = open && hasContent ?
-    <AnchoredOverlay anchorRef={anchor} open placement={options.placement ?? "bottom"}
-      offset={0} dismissible={false} onClose={close}>
-      <div className={options.className ? `product-tooltip ${options.className}` : "product-tooltip"} role="tooltip" id={id}
+    <AnchoredOverlay anchorRef={anchor} open placement={options.placement ?? (list ? "right" : "bottom")}
+      fallbackAxisSideDirection={list ? "start" : "none"} offset={list ? 6 : 0} dismissible={false} onClose={close}>
+      <div className={["product-tooltip", list && "product-tooltip-list", options.className].filter(Boolean).join(" ")} role="tooltip" id={id}
         onPointerEnter={() => { hovering.current = true; clearTimeout(timer.current); }}
         onPointerLeave={() => { hovering.current = false; leave(); }}>
         {content}
@@ -91,8 +125,8 @@ function useAnchoredHover<T extends HTMLElement>(
   return { anchor, trigger, overlay };
 }
 
-function useTooltip<T extends HTMLElement>(tooltip: string | undefined, target: HTMLAttributes<T>, placement?: AnchoredOverlayProps["placement"]) {
-  return useAnchoredHover<T>(tooltip, target, { ariaText: tooltip, placement });
+function useTooltip<T extends HTMLElement>(tooltip: string | undefined, target: HTMLAttributes<T>, placement?: AnchoredOverlayProps["placement"], mode?: HoverOverlayOptions["mode"]) {
+  return useAnchoredHover<T>(tooltip, target, { ariaText: tooltip, placement, mode });
 }
 
 /** 结构化悬浮卡：悬停即显示完整内容，键盘用户经原控件展开同一事实。 */
@@ -108,9 +142,10 @@ export function useHoverCard<T extends HTMLElement>(
 const TooltipButton = forwardRef<HTMLButtonElement, Omit<ComponentPropsWithoutRef<"button">, "title"> & {
   tooltip?: string;
   tooltipPlacement?: AnchoredOverlayProps["placement"];
+  tooltipMode?: HoverOverlayOptions["mode"];
 }>(
-  function TooltipButton({ tooltip, tooltipPlacement, ...button }, ref) {
-    const { anchor, trigger, overlay } = useTooltip<HTMLButtonElement>(tooltip, button, tooltipPlacement);
+  function TooltipButton({ tooltip, tooltipPlacement, tooltipMode, ...button }, ref) {
+    const { anchor, trigger, overlay } = useTooltip<HTMLButtonElement>(tooltip, button, tooltipPlacement, tooltipMode);
     useImperativeHandle(ref, () => anchor.current!, []);
     return <><button {...button} {...trigger} ref={anchor} />{overlay}</>;
   },

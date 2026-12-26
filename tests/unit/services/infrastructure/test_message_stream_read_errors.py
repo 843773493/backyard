@@ -269,6 +269,8 @@ async def test_startup_recovery_uses_full_cold_validation_before_any_publication
     else:
         raw[first["event_id"]]["thread_id"] = marker
     target.write_text(json.dumps(raw), encoding="utf-8")
+    # 先打开只读活动索引，包含 SQLite 自己首次创建的 WAL 和共享内存。
+    store._stream_index(session).retained_streams()
     originals = {p: p.read_bytes() for p in target.parent.iterdir() if p.is_file()}
     resumed = frozenset({job}) if mode == "resumed" else frozenset()
     cold = MessageStreamStore(path_resolver=resolver)

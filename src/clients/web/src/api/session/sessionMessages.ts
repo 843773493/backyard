@@ -1,3 +1,5 @@
+import { clientActionHeaders } from "../clientActions";
+import { messageSelection } from "../composerReferences";
 import { t } from "../../../../shared/core/i18n/index.js";
 import type {
   AgentStateMessages,
@@ -13,7 +15,7 @@ import type {
   MessageReplayRequest,
   MessageRunRequest,
 } from "../../types/backend";
-import type { LLMRequestLogReferenceDTO, LLMRequestLogLocationDTO, TraceLocationDTO, TraceReferenceDTO } from "../../types/protocol_generated/backyard/workspace/v2/public";
+import type { LLMRequestLogReferenceDTO, LLMRequestLogLocationDTO, TraceLocationDTO, TraceReferenceDTO } from "@backyard/protocol/json/workspace/v2/public";
 import type { TraceEvent } from "../../types/backend";
 import { HttpRequestError } from "../http";
 import {
@@ -21,7 +23,7 @@ import {
   requestForFrozenSubmission,
   type FrozenMessageSubmission, type MessageSubmissionOwner,
 } from "../../state/messageSubmissions/storage";
-import type { MessageSubmissionResultDTO as GeneratedSubmissionResult } from "../../types/protocol_generated/backyard/workspace/v2/public";
+import type { MessageSubmissionResultDTO as GeneratedSubmissionResult } from "@backyard/protocol/json/workspace/v2/public";
 import { getAttachmentTransfer, newFileOperationId, sendAttachmentTransfer, transferWorkspaceFileToDraft } from "../workspaceFileTransfers";
 import { truncateDisplayText } from "../../utils/displayText";
 import { errorMessage } from "../../utils/errorMessage";
@@ -29,7 +31,7 @@ type MessageSubmissionResult = Omit<GeneratedSubmissionResult, "accepted"> & { a
 import {
   DEFAULT_API_REQUEST_TIMEOUT_MS,
   normalizePageResult,
-  requestGatewayResponse,
+  requestGatewayContent,
   requestJson,
   unwrapApiData,
   workspaceHeader,
@@ -107,7 +109,7 @@ interface SessionAttachmentTextPreview {
   truncated: boolean;
 }
 
-async function requestSessionAttachmentContent(
+async function requestSessionAttachmentContent<T>(
   port: number,
   sessionId: string,
   fileId: string,
@@ -116,20 +118,21 @@ async function requestSessionAttachmentContent(
     variant?: "thumbnail" | "original";
     signal?: AbortSignal;
   },
-): Promise<Response> {
+  consume: (response: Response) => Promise<T>,
+): Promise<T> {
   const query = new URLSearchParams({ file_id: fileId });
   query.set("variant", options.variant ?? "original");
   if (options.variant === "thumbnail") {
     query.set("max_edge", "512");
   }
   // 附件内容复用统一本机凭据及一次有界刷新重试。
-  return await requestGatewayResponse(
+  return await requestGatewayContent(
     port,
     `/api/v1/sessions/${encodeURIComponent(sessionId)}/attachments/content?${query}`,
     {
       headers: workspaceHeader(workspaceId),
       signal: options.signal,
-    },
+    }, consume,
   );
 }
 
@@ -189,14 +192,13 @@ export async function getSessionAttachmentBlob(
     signal?: AbortSignal;
   } = {},
 ): Promise<Blob> {
-  const response = await requestSessionAttachmentContent(
+  return requestSessionAttachmentContent(
     port,
     sessionId,
     fileId,
     workspaceId,
-    options,
+    options, response => response.blob(),
   );
-  return await response.blob();
 }
 
 export async function getSessionAttachmentTextPreview(
@@ -212,14 +214,14 @@ export async function getSessionAttachmentTextPreview(
   if (!Number.isSafeInteger(options.maxCodeUnits) || options.maxCodeUnits < 0) {
     throw new RangeError(`附件文本预览长度必须是非负安全整数: ${options.maxCodeUnits}`);
   }
-  const response = await requestSessionAttachmentContent(
+  return requestSessionAttachmentContent(
     port,
     sessionId,
     fileId,
     workspaceId,
     { variant: "original", signal: options.signal },
+    response => readSessionAttachmentTextPreview(response, options.maxCodeUnits),
   );
-  return await readSessionAttachmentTextPreview(response, options.maxCodeUnits);
 }
 
 export async function listMessages(
@@ -311,7 +313,7 @@ export async function sendMessage(
         : `${owner}/threads/${encodeURIComponent(threadId)}/messages`,
       {
         method: "POST",
-        headers: workspaceHeader(workspaceId),
+        headers: { ...workspaceHeader(workspaceId), ...clientActionHeaders(port, workspaceId, sessionId, threadId, payload.operation_id) },
         body: JSON.stringify(payload),
       },
     ),
@@ -464,7 +466,7 @@ export async function sendUserMessage(
     operation_id: operationId,
     selection_revision: selectionRevision,
     message: { role: "user", content, attachments: frozenAttachments, metadata: {},
-      ...(skillRefs.length ? { skill_selection: { skill_refs: skillRefs } } : {}) },
+      ...(skillRefs.length ? { skill_selection: messageSelection(skillRefs) } : {}) },
     run: { mode: "single_agent", agent_id: agentId, response_mode: "stream", async: true,
       delivery },
   };

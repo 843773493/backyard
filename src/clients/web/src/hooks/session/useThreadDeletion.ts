@@ -2,7 +2,7 @@ import { useMemo, useSyncExternalStore } from "react";
 import { HttpRequestError } from "../../api/http";
 import { deleteThread, observeThreadSelection, readThreadDeletion } from "../../api/session/sessions";
 import { workspaceRequestTargetFromKey } from "../../api/workspaceIdentity";
-import type { ThreadDeleteRequest, ThreadDeleteResultDTO } from "../../types/protocol_generated/backyard/workspace/v2/public";
+import type { ThreadDeleteRequest, ThreadDeleteResultDTO } from "@backyard/protocol/json/workspace/v2/public";
 import { errorMessage } from "../../utils/errorMessage";
 import { observeSessionCatalogChanges } from "../sessionEventStream/sessionCatalogObservation";
 

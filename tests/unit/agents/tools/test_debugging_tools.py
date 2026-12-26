@@ -156,7 +156,7 @@ def _service_for_launch(
     service.start = AsyncMock(return_value=state)
     service.record_tool_action = AsyncMock()
     service.resolve_launch_profile_name = MagicMock(
-        side_effect=lambda value: value or "node-default",
+        side_effect=lambda value, path: value or "node-default",
     )
     return service
 

@@ -418,7 +418,7 @@ class RolloutTurnsMixin:
                     )
                     self.publish_execution_queue_input(connection, admission, queue_input, checkpoint_ns=checkpoint_ns)
                     if writer_connection is None:
-                        self._storage._commit_connection(connection)
+                        self.commit_execution(connection, session_id, owner_thread_id)
                 return {
                     "turn_id": stored_turn_id,
                     "root_input_item_id": stored_root_item_id,
@@ -736,8 +736,10 @@ class RolloutTurnsMixin:
                 )
                 self.publish_execution_queue_input(connection, admission, queue_input, checkpoint_ns=checkpoint_ns)
             if writer_connection is None:
-                self._storage._commit_connection(connection)
-                self._storage.notify_thread_task_changed(session_id, owner_thread_id)
+                self.commit_execution(connection, session_id, owner_thread_id)
+                if self.on_input_accepted is not None and identity_origin == "runtime" and replay_of_turn_id is None:
+                    self.on_input_accepted(session_id, owner_thread_id, accepted_ingress_id or root.item_id,
+                                           "user" if accepted_ingress_id is not None else "task")
             return {
                 "turn_id": turn_value,
                 "root_input_item_id": root.item_id,

@@ -5,6 +5,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.schemas.canonical_params import CanonicalWorkspaceId
+from app.schemas.gateway.management_targets import GatewayConnectionStateDTO
 from app.schemas.gateway.workspace_identity import GatewaySearchWorkspaceOwnerDTO
 from app.schemas.internal_v2.session_navigation.copy_scope import SessionCopyScope
 
@@ -54,7 +55,7 @@ class GatewayServiceStatusDTO(BaseModel):
     error: str | None = None
 
 
-class GatewayRemoteConnectionSummaryDTO(BaseModel):
+class GatewayRemoteConnectionSummaryDTO(GatewayConnectionStateDTO):
     gateway_connection_id: str
     gateway_id: str
     name: str

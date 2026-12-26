@@ -62,6 +62,8 @@ def mcp_browser_runner():
         filename = {
             "authorize": "authorization-result.json",
             "execute": "execution-result.json",
+            "registration": "registration-result.json",
+            "expired": "expired-result.json",
             "errors": "connection-errors-result.json",
         }[mode]
         return json.loads((artifacts / filename).read_text())

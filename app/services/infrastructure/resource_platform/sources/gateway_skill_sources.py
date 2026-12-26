@@ -411,7 +411,7 @@ class GatewaySkillSources:
                 entry.available and entry.revision != "sha256:" + hashlib.sha256(raw).hexdigest()
             ):
                 raise ValueError("Gateway Skill source byte revision mismatch")
-        expected_revision = gateway_skill_revision(gateway_id, snapshot.available, snapshot.entries)
+        expected_revision = gateway_skill_revision(gateway_id, snapshot.available, snapshot.entries, snapshot.plugins)
         if snapshot.revision != expected_revision:
             raise ValueError("Gateway Skill source publication revision mismatch")
         state = self._state(gateway_id)

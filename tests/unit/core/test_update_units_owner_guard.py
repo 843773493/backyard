@@ -10,6 +10,9 @@ from app.services.infrastructure.update_status import build_workspace_update_reg
 
 # 已接入统一升级状态的 owner；新增登记时同步更新这两个集合。
 UNIFIED_OWNERS = {
+    "app/gateway/secrets/migrations",
+    "app/services/infrastructure/provider_usage/migrations",
+    "app/gateway/control/provider_usage/migrations",
     "app/core/session_catalog_store/migrations",
     "app/gateway/control/gateway_state/migrations",
     "app/services/infrastructure/attachment_blob_catalog/migrations",
@@ -26,6 +29,8 @@ PENDING_UNIFICATION = {
     "app/core/session_control_store/migrations",
     "app/core/session_control_thread_catalog/migrations",
     "app/core/session_control_thread_owner_binding/migrations",
+    # 记忆库由 Home 下的共享 owner 打开时升级，不属于任一工作区的升级单元。
+    "app/services/infrastructure/agent_memory/migrations",
     "app/services/infrastructure/config/migrations",
     "app/services/infrastructure/llm_request_logs/migrations",
     "app/services/infrastructure/rollout_context/activation/migrations",
@@ -50,7 +55,7 @@ def test_declared_owners_are_actually_registered(tmp_path: Path) -> None:
     try:
         gateway_registry = build_gateway_update_registry(gateway_state=gateway_state)
         gateway_owners = {unit.owner_id for unit in gateway_registry.units()}
-        gateway_status = gateway_registry.statuses()[0]
+        gateway_status = next(status for status in gateway_registry.statuses() if status.owner_id == "gateway_state")
         # 预检无需升级时按目标版本投影，避免状态面出现空版本。
         assert gateway_status.state == "current"
         assert gateway_status.current == gateway_status.target
@@ -64,7 +69,7 @@ def test_declared_owners_are_actually_registered(tmp_path: Path) -> None:
         preview_message_stream_activity=lambda: 1,
     )
     workspace_owners = {unit.owner_id for unit in workspace_registry.units()}
-    assert gateway_owners == {"gateway_state"}
-    assert workspace_owners == {"workspace_config", "workspace_files", "compaction_policy", "resource_leases", "attachment_catalog", "session_catalog", "workspace_state", "message_stream_activity", "rollout_history_prune"}
+    assert gateway_owners == {"gateway_state", "gateway_provider_usage", "gateway_secret_vault", "runtime_diagnostics"}
+    assert workspace_owners == {"workspace_provider_usage", "workspace_config", "workspace_files", "compaction_policy", "resource_leases", "attachment_catalog", "session_catalog", "workspace_state", "message_stream_activity", "rollout_history_prune"}
     activity = next(status for status in workspace_registry.statuses() if status.owner_id == "message_stream_activity")
     assert (activity.current, activity.target, activity.state) == ("1", "2", "pending")

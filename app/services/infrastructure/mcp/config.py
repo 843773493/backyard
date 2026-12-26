@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 import re
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Literal
 from urllib.parse import urlparse
@@ -13,25 +13,35 @@ from langchain_mcp_adapters.sessions import Connection
 from app.schemas.gateway.service_plugin import PluginBinding
 from app.schemas.internal_v2.mcp import (
     McpPrivateHeaderRefDTO,
+    McpServerDefinitionDTO,
     McpServiceReferenceDTO,
     require_mcp_http_url,
 )
+from app.services.infrastructure.config.source_document import redact_source_payload
 from app.services.infrastructure.config.workspace_plugins import (
     workspace_plugin_bindings_for_root,
 )
-from app.services.infrastructure.mcp.private_inputs import McpPrivateInputStore
+from app.services.infrastructure.mcp.private_inputs import require_header_binding
 
 McpTransport = Literal["plugin", "streamable_http"]
 _SERVER_ID_PATTERN = re.compile(r"^[a-zA-Z][a-zA-Z0-9._-]{1,63}$")
 _PLACEHOLDER_PATTERN = re.compile(r"\$\{([^}]+)\}")
-_COMMON_FIELDS = frozenset({"enabled", "transport"})
-_PLUGIN_FIELDS = _COMMON_FIELDS | frozenset({"service"})
+_COMMON_FIELDS = frozenset({"enabled", "transport", "registration"})
+_PLUGIN_FIELDS = _COMMON_FIELDS | frozenset({"service", "stdio"})
 _HTTP_FIELDS = _COMMON_FIELDS | frozenset({"url", "headers", "oauth"})
 
 
 @dataclass(frozen=True, slots=True)
 class McpOAuthConfig:
     redirect_uri: str
+
+
+@dataclass(frozen=True, slots=True)
+class McpRegistration:
+    registration_id: str
+    created_by: Literal["user", "agent", "config"]
+    display_name: str
+    persistent: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,6 +53,16 @@ class McpServerConfig:
     oauth: McpOAuthConfig | None = None
     service: McpServiceReferenceDTO | None = None
     private_headers: tuple[McpPrivateHeaderRefDTO, ...] = ()
+    registration: McpRegistration | None = field(default=None, compare=False)
+    stdio: dict[str, object] | None = None
+    # 只回显管理入口提交的未展开定义，绝不从 SDK 连接反推环境变量或私有值。
+    definition: McpServerDefinitionDTO | None = field(default=None, compare=False, repr=False)
+
+    def public_definition(self) -> McpServerDefinitionDTO | None:
+        if self.definition is None or not self.definition.plain_headers:
+            return self.definition
+        masked = redact_source_payload(self.definition.plain_headers, ("settings", "workspace", "mcp", "servers", self.server_id, "headers"))
+        return self.definition.model_copy(update={"plain_headers": masked})
 
 
 def mcp_plugin_bindings(
@@ -79,7 +99,23 @@ def parse_mcp_server_configs(raw_config: object, *, workspace_root: Path | None)
     for server_id, raw_server in raw_servers.items():
         if not isinstance(server_id, str) or not _SERVER_ID_PATTERN.fullmatch(server_id):
             raise ValueError(f"MCP Server ID 格式无效: {server_id!r}")
-        servers.append(_parse_server(server_id, raw_server, workspace_root=workspace_root))
+        server = _parse_server(server_id, raw_server, workspace_root=workspace_root)
+        metadata = raw_server.get("registration")
+        if metadata is not None:
+            registration = McpRegistration(**metadata)
+            if registration.created_by not in ("user", "agent") or not registration.persistent:
+                raise ValueError("持久 MCP 注册的来源或保留方式无效")
+            headers = raw_server.get("headers", {})
+            definition = McpServerDefinitionDTO(
+                transport="stdio" if server.stdio is not None else server.transport,
+                enabled=server.enabled, display_name=registration.display_name, service=server.service,
+                url=raw_server.get("url"), redirect_uri=raw_server.get("oauth", {}).get("redirect_uri"),
+                headers={ref.header_name: ref for ref in server.private_headers},
+                plain_headers={key: value for key, value in headers.items() if isinstance(value, str)},
+                **(server.stdio or {}),
+            )
+            server = replace(server, registration=registration, definition=definition)
+        servers.append(server)
     return tuple(servers)
 
 
@@ -108,7 +144,21 @@ def _parse_server(server_id: str, raw_server: object, *, workspace_root: Path | 
         service = McpServiceReferenceDTO.model_validate(raw_server.get("service"))
         if workspace_root is None:
             raise ValueError("插件 MCP 服务必须处于显式工作区上下文")
-        return McpServerConfig(server_id, enabled, transport, None, service=service)
+        stdio = raw_server.get("stdio")
+        if stdio is not None:
+            if (service.package_id, service.plugin_id, service.service_id) != ("backyard.mcp-stdio", "stdio", "mcp") or not service.workspace_id:
+                raise ValueError("本地命令需要目标工作区的 backyard.mcp-stdio 插件服务")
+            if not isinstance(stdio, dict) or set(stdio) - {"command", "args", "cwd", "env"}:
+                raise ValueError("MCP stdio 必须提供结构化命令")
+            _required_string(stdio.get("command"), "stdio.command")
+            env = stdio.get("env", {})
+            if not isinstance(env, dict) or any(
+                not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key)
+                or not isinstance(value, str) or not re.fullmatch(r"\$\{[A-Za-z_][A-Za-z0-9_]*\}", value)
+                for key, value in env.items()
+            ):
+                raise ValueError("stdio.env 只允许目标机环境引用 ${NAME}")
+        return McpServerConfig(server_id, enabled, transport, None, service=service, stdio=stdio)
     if transport == "streamable_http":
         _reject_unknown_fields(server_id, raw_server, _HTTP_FIELDS)
         connection, private_headers = _parse_http_connection(server_id, raw_server, workspace_root=workspace_root)
@@ -158,8 +208,8 @@ def _parse_http_connection(server_id: str, raw_server: dict[str, object], *, wor
         reference = McpPrivateHeaderRefDTO.model_validate(value)
         if workspace_root is None:
             raise ValueError("MCP 私有 header 需要明确工作区配置上下文")
-        McpPrivateInputStore(workspace_root=workspace_root).require_binding(
-            reference, server_id=server_id, header_name=key, endpoint=url,
+        require_header_binding(
+            reference, workspace_root=workspace_root, server_id=server_id, header_name=key, endpoint=url,
         )
         private_headers.append(reference)
     return {"transport": "streamable_http", "url": url, "headers": headers}, tuple(private_headers)

@@ -130,7 +130,7 @@ class NodeDebugService(
     NodeDebugLifecycleEntryMixin,
     NodeDebugConfigurationControlMixin,
 ):
-    """通过 Node Inspector 提供工作区共享配置与 JavaScript 源码调试。
+    """通过目标调试插件提供工作区共享配置与 JavaScript、Python 源码调试。
 
     共享配置的运行按配置 ID 隔离，临时运行和动作时间线按精确
     ``(session_id, thread_id)`` 隔离。Session-only 入口通过 catalog 取得
@@ -290,6 +290,7 @@ class NodeDebugService(
                 args=list(claim.args),
                 working_directory=working_directory,
                 launch_profile_name=claim.launch_profile_name,
+                profile_defaults=claim.profile_defaults,
                 plugin_runtime=runtime,
                 target_pid=target_pid,
                 process_instance_id=claim.process_instance_id,
@@ -445,7 +446,7 @@ class NodeDebugService(
                 del self._admitted_operations[owner]
 
     async def resolve_node_debugger_binding(
-        self, *, gateway_id: str, request_id: str, registration_id: str | None = None,
+        self, *, gateway_id: str, request_id: str, debugger_type: str, registration_id: str | None = None,
     ):
         if self._workspace_id is None:
             raise RuntimeError("当前 Backend 未绑定 workspace，不能选择 Debug 插件")
@@ -454,14 +455,14 @@ class NodeDebugService(
             gateway_id=gateway_id,
             request_id=request_id,
         )
-        candidates = [item for item in contributions.debuggers if item.type == "node"]
+        candidates = [item for item in contributions.debuggers if item.type == debugger_type]
         if registration_id is not None:
             candidates = [item for item in candidates if item.registration_id == registration_id]
             if not candidates:
-                raise ValueError("冻结的 Node Debug 插件注册已失效或不属于当前 Gateway／Workspace")
+                raise ValueError(f"冻结的 {debugger_type} 调试插件注册已失效或不属于当前 Gateway／Workspace")
         if len(candidates) != 1:
             raise ValueError(
-                "Node Debug 插件必须恰有一个 ready 目标；"
+                f"{debugger_type} 调试插件必须恰有一个 ready 目标；"
                 f"gateway_id={gateway_id}, workspace_id={self._workspace_id}, count={len(candidates)}"
             )
         return candidates[0]
@@ -562,11 +563,10 @@ class NodeDebugService(
                     del self._admitted_operations[owner]
 
     def residency_blockers(
-        self, session_id: str, thread_id: str
-    ) -> list[ResidencyBlocker]:
-        """从 claim/runtime 投影读取该 owner 当前仍活跃的占用。"""
-        owner = self._owner_key(session_id, thread_id)
-        return self._claim_runtime.residency_blockers(*owner)
+        self, session_id: str, thread_ids: tuple[str, ...],
+    ) -> dict[str, list[ResidencyBlocker]]:
+        """从 claim/runtime 投影读取指定 owner 当前仍活跃的占用。"""
+        return self._claim_runtime.residency_blockers(session_id, thread_ids)
 
     def _assert_no_unsettled_claim(
         self, owner: NodeDebugOwner, *, operation: str

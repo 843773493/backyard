@@ -495,6 +495,11 @@ URI kind 闭集 MUST 为 `agent-spec` | `skills` | `config` | `session` | `files
 - **WHEN** `screenshotPage` 成功，模型把回执的 `screenshot_uri` 传给 `read_file`
 - **THEN** 目标工作区按同一截图的原保留期读取 PNG，复用已有模型图片预览。具备视觉能力的 Responses 模型收到 `input_image`，纯文本模型收到文本占位符。截图 URI 无目录浏览、追加子路径或写入能力。
 
+#### Scenario: 用户打开浏览器截图引用
+
+- **WHEN** 用户在会话中打开浏览器截图或录制 URI
+- **THEN** 客户端沿原连接和工作区从浏览器产物入口按需预览或下载，可复制原 URI。关闭后释放临时预览，过期或拒绝时展示实际错误，不把产物交给普通文件树解析
+
 ### Requirement: 导航形态与操作能力必须由资源 owner 公布
 
 资源根 MUST 公布 `resource_shape=directory|file|domain_object` 和允许的 operations。仅 directory 根或其真实目录子节点、且公布 child path 规则时可追加相对文件段；file 节点不可追加子路径，domain_object 按 owner 给出的引用、结构化 view 和领域操作访问。导航能力不等于写权限；通过领域 URI 访问固定修订文件或受 owner 管理的产物时，通用写工具不得绕过该 URI 的能力。根定位和读取必须校验实际 containment，越界 symlink 不得成为访问另一根的后门。普通文件入口 MUST 以明确的目标、访问权限和实际文件系统边界判断能力，不因目录名为 `.bkyd` 增加过滤、只读或禁止操作的规则。

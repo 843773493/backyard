@@ -594,9 +594,9 @@ async def test_product_jobs_freeze_credentials_and_rotate_only_new_execution(
     resolved_ids: list[list[str]] = []
     resolve = SecretVault.resolve
 
-    def observe_resolve(vault: SecretVault, ids: list[str]):
-        resolved_ids.append(list(ids))
-        return resolve(vault, ids)
+    def observe_resolve(vault: SecretVault, uses):
+        resolved_ids.append([use.id for use in uses])
+        return resolve(vault, uses)
 
     monkeypatch.setattr(SecretVault, "resolve", observe_resolve)
 
@@ -621,12 +621,6 @@ async def test_product_jobs_freeze_credentials_and_rotate_only_new_execution(
 
     async with httpx.AsyncClient(base_url=os.environ["BACKYARD_GATEWAY_URL"], trust_env=False,
         headers={"X-Local-Token": get_gateway_local_token()}, timeout=15) as gateway:
-        created = await gateway.post("/api/gateway/secrets", json={
-            "id": secret_id, "name": "执行共享密钥", "value": before,
-        })
-        assert created.status_code == 200, created.text
-        assert created.json()["data"]["item"]["revision"] == 1
-
         source_key = "workspace_root_mutable_override"
         source_url = f"/api/v1/config/sources/{source_key}"
         document_response = await client.get(source_url)
@@ -634,6 +628,13 @@ async def test_product_jobs_freeze_credentials_and_rotate_only_new_execution(
         document = document_response.json()["data"]
         source = commentjson.loads(document["jsonc"])
         primary = source["profiles"]["provider.primary"]["settings"]["model_options"]
+        created = await gateway.post("/api/gateway/secrets", json={
+            "id": secret_id, "name": "执行共享密钥", "value": before, "purpose": "model",
+            "bindings": [{"purpose": "model", "target": primary["endpoint"], "provider_id": "primary"}],
+        })
+        assert created.status_code == 200, created.text
+        assert created.json()["data"]["item"]["revision"] == 1
+
         primary["api_key"] = "secret:" + secret_id
         # 未使用的失效引用不能阻断列表、保存或实际 Agent 的密钥准备。
         source["settings"]["workspace"]["llm"]["providers"]["unused"] = {"config_ref": "#/profiles/unused",

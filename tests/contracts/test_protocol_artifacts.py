@@ -14,10 +14,9 @@ _GENERATOR = Path.cwd() / "scripts/generate_protocol.mjs"
 _BINDINGS = (
     "sdk/python/src/backyard/sample_pb2.py",
     "sdk/python/src/backyard/sample_pb2.pyi",
-    "sdk/node/src/generated/sample.js",
-    "sdk/node/src/generated-json/sample.ts",
-    "src/clients/web/src/types/protocol_buf_generated/sample.d.ts",
-    "src/clients/web/src/types/protocol_generated/sample.ts",
+    "packages/protocol/protobuf/sample.js",
+    "packages/protocol/protobuf/sample.d.ts",
+    "packages/protocol/json/sample.ts",
 )
 
 
@@ -75,13 +74,20 @@ def test_check_finds_changed_missing_and_extra_artifacts_without_repairing(gener
     result = _run(workspace, "--check")
     assert result.returncode == 0, result.stderr
 
+    duplicate = workspace / "sdk/node/src/generated/sample.js"
+    duplicate.parent.mkdir(parents=True)
+    duplicate.write_bytes(b"duplicate")
+    result = _run(workspace, "--check")
+    assert result.returncode != 0 and "sdk/node/src/generated/sample.js" in result.stderr
+    assert duplicate.read_bytes() == b"duplicate"
+    duplicate.unlink()
     changed = _BINDINGS[:2]
     missing = _BINDINGS[2:]
     for name in changed:
         (workspace / name).write_bytes(b"stale generated output\n")
     for name in missing:
         (workspace / name).unlink()
-    orphans = ("src/clients/web/src/types/protocol_generated/orphan.ts",
+    orphans = ("packages/protocol/json/orphan.ts",
                "sdk/python/src/backyard/orphan_pb2.pyi")
     for name in orphans:
         (workspace / name).write_bytes(b"orphan\n")

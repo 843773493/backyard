@@ -13,7 +13,7 @@ import english from "../../../../shared/core/i18n/messages/en.json";
 import chinese from "../../../../shared/core/i18n/messages/zh-cn.json";
 import type { ConversationView } from "../../types/frontend";
 import type { ChatTranscriptItem } from "./transcriptItems";
-import type { ThreadItemLocationDTO } from "../../types/protocol_generated/backyard/workspace/v2/public";
+import type { ThreadItemLocationDTO } from "@backyard/protocol/json/workspace/v2/public";
 import type { LoadAroundTurn } from "../../api/session/sessionTurnHistory";
 import { restoreGlobalDescriptor } from "../../tests/testGlobals";
 import {

@@ -75,6 +75,13 @@ if TYPE_CHECKING:
     )
 
 
+def queue_order(version: int | None) -> str:
+    """按原库结构读取稳定队列顺序，不为摘要触发历史升级。"""
+    if version is None:
+        return _UNIFIED_QUEUE_ORDER
+    return _QUEUE_ORDER_WITHOUT_RESULT_BATCHES if version < 82 else _QUEUE_ORDER
+
+
 class RolloutExecutionQueueMixin:
     _storage: RolloutStorage
     queue_claim_admission: Callable[[ExecutionQueueRecord], AbstractContextManager[bool]] | None = None
@@ -109,8 +116,7 @@ class RolloutExecutionQueueMixin:
         try:
             with self._storage.read_connection(session_id, thread_id, stable_metadata=True) as connection:
                 version = self._storage._deferred_rollout_version(connection)
-                order = (_UNIFIED_QUEUE_ORDER if version is None else
-                         _QUEUE_ORDER_WITHOUT_RESULT_BATCHES if version < 82 else _QUEUE_ORDER)
+                order = queue_order(version)
                 active = connection.execute(
                     "SELECT q.job_id,q.execution_id,q.phase,e.turn_id,a.task_trigger,w.source_id "
                     "FROM execution_queue q JOIN executions e USING(execution_id) "
@@ -658,8 +664,7 @@ class RolloutExecutionQueueMixin:
             if target is None:
                 raise KeyError(f"执行队列引用不存在: job_id={job_id}")
             version = self._storage._deferred_rollout_version(connection)
-            order = (_UNIFIED_QUEUE_ORDER if version is None else
-                         _QUEUE_ORDER_WITHOUT_RESULT_BATCHES if version < 82 else _QUEUE_ORDER)
+            order = queue_order(version)
             rows = connection.execute(
                 "SELECT job_id,phase FROM execution_queue WHERE checkpoint_ns='' AND job_id IS NOT NULL AND phase<>'terminal' "
                 f"ORDER BY {order}",
@@ -735,8 +740,7 @@ class RolloutExecutionQueueMixin:
                     connection, "thread.pause.accepted", thread_id, control_id,
                     {"pause_id": pause.pause_id, "execution_id": pause.execution_id},
                 )
-            self._storage._commit_connection(connection)
-        self._storage.notify_thread_task_changed(session_id, thread_id)
+            self.commit_execution(connection, session_id, thread_id)
         return pause
 
     def resume_execution_queue(self, session_id: str, thread_id: str, *, pause_id: str,
@@ -755,8 +759,7 @@ class RolloutExecutionQueueMixin:
                 ).rowcount
                 if changed != 1:
                     raise QueueOrderConflictError("继续执行尚未进入原 Thread 等待队列")
-            self._storage._commit_connection(connection)
-        self._storage.notify_thread_task_changed(session_id, thread_id)
+            self.commit_execution(connection, session_id, thread_id)
 
     def reorder_execution_queue(self, session_id: str, thread_id: str, *,
                                 message_ids: tuple[str, ...], expected_revision: int) -> ExecutionQueueSnapshot:
@@ -786,7 +789,7 @@ class RolloutExecutionQueueMixin:
                     ((row[2], utc_now_text(), by_message[message_id]) for row, message_id in zip(rows, message_ids, strict=True)),
                 )
             snapshot = self._read_queue_snapshot(connection, session_id, thread_id, "")
-            self._storage._commit_connection(connection)
+            self.commit_execution(connection, session_id, thread_id)
             return snapshot
 
     def execution_queue_record(
@@ -875,7 +878,7 @@ class RolloutExecutionQueueMixin:
             with admission(record) if admission is not None else nullcontext(True) as allowed:
                 if not allowed:
                     raise QueueOrderConflictError(f"队首已失去当前派发资格: job_id={job_id}")
-                self._storage._commit_connection(connection)
+                self.commit_execution(connection, session_id, thread_id)
             return claimed
 
     def _require_dispatch_boundary(
@@ -979,15 +982,13 @@ class RolloutExecutionQueueMixin:
                     ).fetchone()
                     if row is not None:
                         first_input = (view_id, *row)
-            self._storage._commit_connection(connection)
-        if started is not None and started[1] is not None:
-            self._storage.notify_thread_task_changed(session_id, thread_id)
+            self.commit_execution(connection, session_id, thread_id)
         return first_input
 
     def import_execution_queue(self, session_id: str, thread_id: str,
                                inputs: tuple[tuple[str, ExecutionQueueInput], ...]) -> None:
         """显式迁移既有 v5 引用；每个 Thread 校验原准入顺序后一次提交。"""
-        with self._execution_input_transaction(session_id, thread_id) as connection:
+        with self._execution_input_transaction(session_id, thread_id, directory=True) as connection:
             previous_cursor = 0
             for job_id, queue_input in inputs:
                 row = connection.execute(

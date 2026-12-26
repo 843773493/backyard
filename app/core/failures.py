@@ -17,6 +17,7 @@ from backyard_plugin_sdk.failures import (
     bounded_failure_text,
     failure_message,
     format_failure_diagnostic,
+    validation_issues,
 )
 from backyard_plugin_sdk.failures import (
     public_error as build_public_error,
@@ -103,7 +104,15 @@ def public_error(
     """Provider 只消费原来源已脱敏的原因树，其余异常复用 SDK 出口。"""
     fact: PublicError | None = getattr(error, _PROVIDER_FAILURE_ATTRIBUTE, None)
     if fact is None:
-        result = build_public_error(error, code=code, stage=stage)
+        def project_message(current: BaseException) -> str:
+            # 仅文本包装的系统错误不能经嵌套 cause 重新公开诊断文件名。
+            if current is not error and isinstance(error, OSError) and error.filename is None and isinstance(current, OSError):
+                return _io_failure_message(current, include_filename=False)
+            return execution_failure_message(current)
+
+        result = build_public_error(
+            error, code=code, stage=stage, project_message=project_message if stage == "agent_execution" else None,
+        )
         if isinstance(error, ContextCapacityError):
             result["details"]["context_budget"] = error.public_budget_details()
         return result
@@ -124,9 +133,8 @@ def execution_failure_message(error: BaseException) -> str:
     if isinstance(error, ValidationError):
         # 公开原因保留字段段与 code，但不回显输入值和本地绝对路径。
         reasons = "; ".join(
-            f"{'.'.join('<path>' if _contains_absolute_path(str(part)) else str(part) for part in item.get('loc', ())) or '<root>'}: "
-            f"{item.get('msg', '')} ({item.get('type', '')})"
-            for item in error.errors(include_input=False, include_url=False)[:5]
+            f"{'.'.join(map(str, issue['path'])) or '<root>'}: {issue['message']} ({issue['code']})"
+            for issue in validation_issues(error)[:5]
         )
         return bounded_failure_text(
             f"执行参数校验失败: error={type(error).__name__}, reason={reasons}"
@@ -147,13 +155,17 @@ def execution_failure_message(error: BaseException) -> str:
         or error.filename is not None
         or error.filename2 is not None
     ):
-        detail = f"执行系统 I/O 失败: error={type(error).__name__}, errno={error.errno}"
-        if error.errno is not None and error.filename is not None:
-            detail += f", reason={error.strerror}, filename={error.filename!r}"
-            if error.filename2 is not None:
-                detail += f", filename2={error.filename2!r}"
-        return bounded_failure_text(detail)
+        return _io_failure_message(error, include_filename=True)
     return failure_message(error)
+
+
+def _io_failure_message(error: OSError, *, include_filename: bool) -> str:
+    detail = f"执行系统 I/O 失败: error={type(error).__name__}, errno={error.errno}"
+    if include_filename and error.errno is not None and error.filename is not None:
+        detail += f", reason={error.strerror}, filename={error.filename!r}"
+        if error.filename2 is not None:
+            detail += f", filename2={error.filename2!r}"
+    return bounded_failure_text(detail)
 
 
 def file_access_error_detail(error: BaseException) -> str:

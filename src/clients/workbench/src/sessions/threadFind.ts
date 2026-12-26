@@ -1,3 +1,4 @@
+import { errorSummary } from '../../../web/src/utils/errorMessage.js';
 import { addDisposableListener, getActiveElement, getWindow, isHTMLElement } from '../../upstream/src/vs/base/browser/dom.js';
 import { ActionsOrientation, ActionBar } from '../../upstream/src/vs/base/browser/ui/actionbar/actionbar.js';
 import { AnchorAlignment } from '../../upstream/src/vs/base/browser/ui/contextview/contextview.js';
@@ -19,7 +20,7 @@ import { t } from '../../../shared/core/i18n/index.js';
 import { onGatewayTokenInvalidated } from '../../../web/src/api/http.js';
 import { searchThreadHistoryMessages } from '../../../web/src/api/session/sessionTurnHistory.js';
 import { workspaceRequestKey } from '../../../web/src/api/workspaceIdentity.js';
-import type { TurnMessageMatchDTO, TurnMessageSearchAnchor } from '../../../web/src/types/protocol_generated/backyard/workspace/v2/public.js';
+import type { TurnMessageMatchDTO, TurnMessageSearchAnchor } from '@backyard/protocol/json/workspace/v2/public';
 import type { ThreadEditorSurface } from './threadEditorSurface.js';
 import { ThreadInput } from './threadInput.js';
 
@@ -280,7 +281,7 @@ export class ThreadFind extends SimpleFindWidget {
     } catch (error) {
       if (!request.signal.aborted) {
         this.continuation = undefined;
-        this.setStatus(t('thread.find.error', error instanceof Error ? error.message : String(error)));
+        this.setStatus(t('thread.find.error', errorSummary(error)));
       }
     } finally {
       if (this.pending === request) this.pending = undefined;

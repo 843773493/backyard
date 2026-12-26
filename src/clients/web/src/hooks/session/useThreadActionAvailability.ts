@@ -1,6 +1,7 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { t } from "../../../../shared/core/i18n/index.js";
 import { HttpRequestError } from "../../api/http";
+import { revokeSessionDirectories } from "./useSessionDirectory";
 import { observeThreadSelection } from "../../api/session/sessions";
 import { mergeThreadSelection } from "../../state/session/sessions";
 import type { ThreadSelectionDTO } from "../../types/backend";
@@ -91,7 +92,10 @@ export function useThreadActionAvailability({
     }, () => publish("disconnected")).catch(error => {
       if (!controller.signal.aborted) {
         const denied = error instanceof HttpRequestError && (error.status === 401 || error.status === 403);
-        if (denied) setDeniedOwner(owner);
+        if (denied) {
+          revokeSessionDirectories({ port: apiPort, workspaceId: workspaceKey, sessionId }, String(error));
+          setDeniedOwner(owner);
+        }
         publish(denied ? "denied" : "failed");
         onError(String(error));
       }

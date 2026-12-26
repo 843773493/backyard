@@ -138,6 +138,15 @@ def _restore_v15_catalog_shape(source: sqlite3.Connection) -> None:
 
 
 def _restore_old_control_shape(source: sqlite3.Connection, *, has_delete_receipts: bool = False) -> None:
+    for name in ("thread_directory_insert", "thread_directory_order"):
+        source.execute(f"DROP TRIGGER {name}")
+    for name in ("thread_directory_page", "thread_directory_pending"):
+        source.execute(f"DROP INDEX {name}")
+    source.execute("ALTER TABLE thread_catalog DROP COLUMN directory_sort_at")
+    for table in ("thread_catalog", "thread_catalog_metadata"):
+        for column in source.execute(f"PRAGMA table_info({table})").fetchall():
+            if column[1].startswith("directory_"):
+                source.execute(f"ALTER TABLE {table} DROP COLUMN {column[1]}")
     if has_delete_receipts:
         for column in ("preview_operation_id", "impact_tree_json", "cleanup_index"):
             source.execute(f"ALTER TABLE thread_delete_operations DROP COLUMN {column}")
@@ -492,8 +501,9 @@ def test_initialize_leaves_v37_to_workspace_but_recovers_frozen_fork_journal(
 
 
 @pytest.mark.parametrize("frozen_v85", [False, True])
-def test_startup_preview_and_first_history_read_upgrade_v85(
-    tmp_path: Path, startup_home: Path, frozen_v85: bool,
+@pytest.mark.parametrize("snapshot_lease", [False, True])
+async def test_startup_preview_and_first_history_read_upgrade_v85(
+    tmp_path: Path, startup_home: Path, frozen_v85: bool, snapshot_lease: bool,
 ) -> None:
     from app.core.config_migration_guard import ROLLOUT_V85_MIGRATION_JOURNAL
     from app.services.infrastructure.rollout_context.storage.migrations.v84_sqlite_to_v85_sqlite import (
@@ -532,6 +542,11 @@ def test_startup_preview_and_first_history_read_upgrade_v85(
         workspaces=(workspace,), preview=True, include_deferred_rollouts=True,
     )
     assert index.read_bytes() == before
+    if snapshot_lease:
+        async with storage.read_lease(session_id, thread_id, "", allow_unmaterialized=False, with_snapshot=True) as live:
+            assert live is not None
+            assert live.connection.execute("SELECT schema_version FROM database_meta").fetchone() == (86,)
+        assert live.closed
     with storage.read_connection(session_id, thread_id) as connection:
         assert connection.execute("SELECT schema_version FROM database_meta").fetchone() == (86,)
         assert connection.execute("PRAGMA integrity_check").fetchone() == ("ok",)
@@ -759,6 +774,19 @@ def test_initialize_upgrades_thread_deletion(
     session = session_id_at(datetime(2026, 12, 1, tzinfo=UTC))
     bundle = seed_catalog_session_bundle(workspace / ".bkyd/sessions", session)
     control = bundle.directory / "session-control.sqlite"
+    sessions = workspace / ".bkyd/sessions"
+    with RolloutCheckpointSaver(sessions) as saver:
+        saver.accept_turn(
+            session, thread_id=bundle.main_thread_id, accepted_ingress_id="directory-input",
+            acceptance_idempotency_key="directory-accept", job_id="directory-job",
+            admission_idempotency_key="directory-admit", payload="保留此轮", turn_id="directory-turn",
+        )
+        assert saver.mark_job_terminal_status(
+            session_id=session, thread_id=bundle.main_thread_id, job_id="directory-job", status="failed",
+        )
+    storage = RolloutContextStore(sessions).storage
+    index = storage.index_path(session, thread_id=bundle.main_thread_id)
+    history = index.read_bytes()
     message = {
         "message_id": "old-mail", "session_id": session, "thread_id": bundle.main_thread_id,
         "source_id": "old-source", "kind": "normal", "content": "原消息",
@@ -792,6 +820,19 @@ def test_initialize_upgrades_thread_deletion(
     assert control.read_bytes() == original and not startup_home.exists()
 
     monkeypatch.setattr("sys.argv", arguments)
+    if version == 30:
+        with monkeypatch.context() as patch:
+            atomic_write = publisher.atomic_write
+
+            def interrupt(path, data, mode):
+                if path == control:
+                    raise OSError("模拟目录候选发布中断")
+                atomic_write(path, data, mode)
+
+            patch.setattr(publisher, "atomic_write", interrupt)
+            with pytest.raises(OSError, match="候选发布中断"):
+                main()
+        assert control.read_bytes() == original and index.read_bytes() == history
     main()
     assert json.loads(capsys.readouterr().out)["upgrades"]["thread_deletion"]["state"] == "completed"
     journal = json.loads((workspace / ".bkyd" / THREAD_DELETION_JOURNAL).read_bytes())
@@ -799,6 +840,10 @@ def test_initialize_upgrades_thread_deletion(
     with closing(SessionControlStore(control, read_only=True)) as opened, closing(sqlite3.connect(control)) as source:
         assert opened.get_main_thread()["thread_id"] == bundle.main_thread_id
         assert source.execute("PRAGMA user_version").fetchone() == (SessionControlStore.SCHEMA_VERSION,)
+        assert source.execute(
+            "SELECT directory_turn_id,directory_job_id,directory_outcome,directory_pending "
+            "FROM thread_catalog WHERE kind='main'"
+        ).fetchone() == ("directory-turn", "directory-job", "failed", None)
         receipts = source.execute(
             "SELECT operation_id,state,impact_tree_json,cleanup_index,error_code FROM thread_delete_operations"
         ).fetchall()
@@ -810,6 +855,22 @@ def test_initialize_upgrades_thread_deletion(
         assert source.execute("SELECT sequence FROM background_mailbox").fetchone() == (8,)
     main()
     assert json.loads(capsys.readouterr().out)["upgrades"] == {}
+    assert index.read_bytes() == history
+
+
+def test_startup_rejects_standalone_directory_intermediate(tmp_path, startup_home, monkeypatch):
+    workspace = tmp_path / "workspace"
+    session = session_id_at(datetime(2026, 12, 1, tzinfo=UTC))
+    control = seed_catalog_session_bundle(workspace / ".bkyd/sessions", session).directory / "session-control.sqlite"
+    with closing(sqlite3.connect(control)) as source, source:
+        source.execute("PRAGMA user_version=33")
+    original = control.read_bytes()
+    monkeypatch.setattr("sys.argv", ["backyard", "initialize", "--workspace", str(workspace), "--preview"])
+    with pytest.raises(UnsupportedHistorySchemaError, match="v33"):
+        main()
+    with pytest.raises(SessionControlSchemaVersionError):
+        SessionControlStore(control)
+    assert control.read_bytes() == original and not startup_home.exists()
 
 
 def test_initialize_reports_unmapped_control_history_before_writing(

@@ -17,6 +17,8 @@ import { ThreadInput } from './threadInput.js';
 import type { SearchInvocationOptions } from '../search/target.js';
 import { chooseSearchOwners } from '../search/quickAccess/quickAccessScope.js';
 import type { ResourceAccessOptions } from '../resources/quickAccess.js';
+import type { ComposerSkill } from '../../../web/src/api/composerReferences.js';
+import type { ThreadOwner } from '../workspace/agentApi.js';
 import { workspaceContext } from '../workspace/workspaceContext.js';
 
 /** 仅持有本次交互的原 Pane／草稿 owner；关闭或切换后原句柄不可复用。 */
@@ -29,11 +31,13 @@ const referenceContext = ContextKeyExpr.or(...['backyard-file', 'backyard-source
 const contentContext = ContextKeyExpr.or(referenceContext, ContextKeyExpr.equals('resourceScheme', gitComparisonScheme));
 
 /** 接收者来自发起编辑器，或明确选择的可见 Thread；后续焦点不参与归属。 */
-async function appendToThread(accessor: ServicesAccessor, content: (assertRecipient: () => void) => Promise<string | undefined>, recipient?: ComposerResourceTarget | null): Promise<void> {
+export async function appendToThread(accessor: ServicesAccessor,
+  content: (assertRecipient: () => void, owner: ThreadOwner) => Promise<string | { text: string; skill: ComposerSkill } | undefined>,
+  recipient?: ComposerResourceTarget | null, accepts?: (owner: ThreadOwner) => boolean): Promise<void> {
   const editors = accessor.get(IEditorService), quick = accessor.get(IQuickInputService);
   const active = editors.activeEditorPane;
   const targets = editors.visibleEditorPanes.filter(pane => pane instanceof ThreadPane)
-    .flatMap(pane => { const target = pane.threadTarget; return target ? [{ pane, target }] : []; });
+    .flatMap(pane => { const target = pane.threadTarget; return target && (!accepts || accepts(target.input.owner)) ? [{ pane, target }] : []; });
   if (!targets.length) throw new Error(t('workbench.composer.openRecipientFirst'));
   const originating = recipient === undefined ? (active instanceof ThreadPane ? targets.find(item => item.pane === active) : undefined) : recipient;
   if (recipient === undefined && active instanceof ThreadPane && !originating) throw new Error(t('workbench.composer.originNotReady'));
@@ -54,14 +58,15 @@ async function appendToThread(accessor: ServicesAccessor, content: (assertRecipi
     if (!target) throw new Error(t('workbench.composer.originNotReady'));
     const assertRecipient = () => {
       if (invalidated || workspaceContext.getSnapshot().gatewayId !== gatewayId) throw new Error(t('workbench.composer.accessChanged'));
-      if (selected.pane.threadTarget?.conversation !== target.conversation) throw new Error(t('workbench.composer.recipientChanged'));
+      if (selected.pane.threadTarget?.conversation !== target.conversation || accepts && !accepts(target.input.owner)) throw new Error(t('workbench.composer.recipientChanged'));
     };
     assertRecipient();
     const draft = target.conversation.captureDraft();
-    const text = await content(assertRecipient);
+    const text = await content(assertRecipient, target.input.owner);
     if (text === undefined) return;
     assertRecipient();
-    await draft.append(text);
+    if (typeof text === 'string') await draft.append(text);
+    else await draft.append(text.text, text.skill);
   } finally { release(); releaseGateway(); }
 }
 

@@ -191,7 +191,7 @@ export interface ComposerContextType extends ComposerContextActions {
   state: ComposerStateSnapshot;
   getLatestAssistantContent: () => string | null;
   onPickModel?: (request: ModelPickerRequest) => Promise<void>;
-  onManageConfiguration?: (kind: "agents" | "modelPlans", id: string, modelId?: string, revealAgentTools?: boolean) => void;
+  onManageConfiguration?: (kind: "agents" | "modelPlans" | "voice", id: string, modelId?: string, revealAgentTools?: boolean) => void;
 }
 
 export const ComposerContext: React.Context<ComposerContextType | null> = hotReloadContextStore?.composerContext

@@ -1,3 +1,4 @@
+import { messageSelection } from "../../api/composerReferences";
 import { mergeThreadSelection } from "../../state/session/sessions";
 import { getThreadSelection } from "../../api/session/sessions";
 import { useCallback, useEffect, useRef } from "react";
@@ -450,7 +451,7 @@ export function useSessionRunActions({
       action,
       content: action === "edit_and_continue" ? content : undefined,
       attachment_selection: action === "edit_and_continue" && attachments !== undefined ? { attachments } : undefined,
-      skill_selection: action === "edit_and_continue" && skillRefs !== undefined ? { skill_refs: skillRefs } : undefined,
+      skill_selection: action === "edit_and_continue" && skillRefs !== undefined ? messageSelection(skillRefs) : undefined,
       acknowledge_context_only: true,
     };
     const key = JSON.stringify([owner, targetTurnId, request]);

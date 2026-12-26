@@ -10,7 +10,7 @@ async function observeHandoff(scenario, supervisorUrl, controlUrl, lifetimeUrl, 
   const { EventEmitter, once } = await import("node:events");
   const { createServer } = await import("node:http");
   const { default: net } = await import("node:net");
-  const { existsSync } = await import("node:fs");
+  const { existsSync, readFileSync } = await import("node:fs");
   const { requestGatewayHandoff, superviseGateway, waitForGateway } = await import(supervisorUrl);
   const { ownedProcessFixture } = await import(new URL("./process-fixture.mjs", supervisorUrl).href);
   const { createGatewaySupervisorControl, gatewaySupervisorControlAddress, requestGatewaySupervisorControl } = await import(controlUrl);
@@ -21,6 +21,14 @@ async function observeHandoff(scenario, supervisorUrl, controlUrl, lifetimeUrl, 
   const logger = createRuntimeLogger("launcher", "test", { write() {} }, contract);
   const backyardHome = process.cwd();
   const controlAddress = gatewaySupervisorControlAddress(backyardHome);
+  const gatewayId = "gateway_" + "a".repeat(32);
+  function incidents() {
+    const file = "state/gateway/diagnostic-handoff.json";
+    if (!existsSync(file)) return [];
+    const receipt = JSON.parse(readFileSync(file, "utf8"));
+    assert.equal(receipt.gateway_id, gatewayId);
+    return receipt.events.map(event => [event.reason, event.exit_code]);
+  }
   const environment = {
     BACKYARD_CONFIG_CANDIDATE_REF: "candidate-ref",
     BACKYARD_CONFIG_GENERATION: "generation-2",
@@ -73,6 +81,34 @@ async function observeHandoff(scenario, supervisorUrl, controlUrl, lifetimeUrl, 
     applicationRoot: "/runtime/application", nodeExecutable: process.execPath,
     webAssets: null, chromiumExecutable: null,
   };
+  if (scenario === "update-stop") {
+    const child = new EventEmitter();
+    child.pid = process.pid + 1;
+    const ready = Promise.withResolvers();
+    const result = superviseGateway({
+      runtime: { ...runtime, distribution: "standalone" },
+      environment: { BACKYARD_HOME: backyardHome },
+      openBrowser: false, logger, processObject,
+      authorizeStop(payload) { assert.equal(payload.token, "fixture-token"); },
+      spawnProcess() { return ownedProcessFixture(child); },
+      onReady() { ready.resolve(); },
+      async fetchImpl(url) {
+        if (url.endsWith("/health")) return Response.json({ data: { process_id: child.pid, gateway_id: gatewayId } });
+        assert(url.endsWith("/installation-update/stop-when-idle"));
+        // 升级排空成功的回执尚在途中，原进程已经退出。
+        child.emit("exit", 9, null);
+        child.emit("close", 9, null);
+        await new Promise(resolve => setImmediate(resolve));
+        return Response.json({ data: true });
+      },
+    });
+    await within(ready.promise, "等待升级前就绪");
+    await assert.rejects(requestGatewaySupervisorControl({ address: controlAddress, timeoutMs: 500,
+      payload: { operation: "stop", token: "fixture-token", require_idle: true } }), /Gateway 未正常退出: exit=9/);
+    assert.equal(await within(result, "升级停止退出"), 9);
+    assert.deepEqual(incidents(), []);
+    return;
+  }
   const running = superviseGateway({
     runtime, environment: { BACKYARD_HOME: backyardHome, BACKYARD_GATEWAY_PORT: String(publicPort) },
     openBrowser: false, logger, processObject,
@@ -117,7 +153,7 @@ async function observeHandoff(scenario, supervisorUrl, controlUrl, lifetimeUrl, 
           return;
         }
         response.end(request.url === "/api/gateway/health"
-          ? JSON.stringify({ data: { process_id: child.pid } })
+          ? JSON.stringify({ data: { process_id: child.pid, gateway_id: gatewayId } })
           : isPending ? "pending" : "active");
       });
       function exitChild(code) {
@@ -220,6 +256,7 @@ async function observeHandoff(scenario, supervisorUrl, controlUrl, lifetimeUrl, 
         payload: { operation: "stop", token: "fixture-token" } }), /Gateway 未正常退出: exit=3/);
       assert.deepEqual(await within(running, "保留非零退出状态"), {value:3});
       assert.deepEqual(child.killedWith, []);
+      assert.deepEqual(incidents(), []);
       return;
     }
     const handoffRequest = requestGatewayHandoff({ backyardHome, environment, timeoutMs: 500 });
@@ -231,6 +268,7 @@ async function observeHandoff(scenario, supervisorUrl, controlUrl, lifetimeUrl, 
       assert.equal(handoff.data.accepted, false);
       assert.deepEqual(await within(running, "两代退出"), {value:scenario === "active-exit-during-handoff" ? 7 : 0});
       assert(children.every(({child}) => child.exitCode !== null));
+      assert.deepEqual(incidents(), scenario === "active-exit-during-handoff" ? [["exit", 7]] : []);
       return;
     }
     if (scenario === "stop-during-handoff") {
@@ -270,6 +308,7 @@ async function observeHandoff(scenario, supervisorUrl, controlUrl, lifetimeUrl, 
     }
     processObject.emit("SIGTERM");
     assert.deepEqual(await within(running, "supervisor退出"), { value: 0 });
+    assert.deepEqual(incidents(), scenario === "failed-handoff" ? [["restart_failed", 1]] : []);
   } finally {
     releasePending();
     processObject.emit("SIGTERM");
@@ -303,6 +342,7 @@ function runHandoff(scenario) {
 }
 
 describe("Gateway真实控制通道与generation切换", () => {
+  test("升级排空与退出重叠时仍保留停止结果，不计为崩溃", () => runHandoff("update-stop"));
   test("active异常退出时取消未就绪候选，保留原退出码", () => runHandoff("active-exit-during-handoff"));
   test("OS信号与交接重叠时取消未就绪候选", () => runHandoff("signal-during-handoff"));
   test("初始启动停止失败保留原错，不产生未处理拒绝", () => runHandoff("stop-initial-failure"));

@@ -264,7 +264,7 @@
     },
     {
       "id": "debugging",
-      "name": "Node.js Debugger",
+      "name": "JavaScript and Python Debugger",
       "instance_scope": "workspace",
       "requires": [
         {
@@ -446,6 +446,23 @@
           {
             "type": "node",
             "label": "Node.js",
+            "configuration_schema": {
+              "type": "object",
+              "properties": {
+                "program": {
+                  "type": "string"
+                }
+              }
+            },
+            "service_id": "dap",
+            "dap_version": 1,
+            "capabilities": [
+              "supportsConfigurationDoneRequest"
+            ]
+          },
+          {
+            "type": "debugpy",
+            "label": "Python",
             "configuration_schema": {
               "type": "object",
               "properties": {

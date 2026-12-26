@@ -45,3 +45,12 @@
 .service-plugin-feedback { position: absolute; z-index: 5; inset-inline: 8px; bottom: 4px; max-height: 40%; overflow: auto; padding: 6px 8px; background: var(--bkyd-error-background); border: 1px solid currentColor; border-inline-start: 2px solid currentColor; color: var(--bkyd-error-foreground); font-size: 12px; overflow-wrap: anywhere; }
 .service-plugin-feedback > span { display: block; }
 .service-plugin-feedback > button { margin: 4px 6px 0 0; padding: 3px 6px; border: 1px solid currentColor; font: inherit; cursor: pointer; }
+.service-plugin-hooks { overflow-wrap: anywhere; }
+.service-plugin-hook-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+
+.plugin-presentation { overflow-wrap: anywhere; }
+.plugin-presentation p { white-space: pre-wrap; }
+.plugin-presentation a { color: var(--vscode-textLink-foreground); margin-inline-end: 12px; }
+.plugin-presentation summary { cursor: pointer; }
+.plugin-presentation img { display: block; max-inline-size: 100%; margin-block: 8px; }
+.plugin-presentation-icon { width: 100%; height: 100%; object-fit: contain; }

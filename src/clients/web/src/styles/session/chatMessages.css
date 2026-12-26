@@ -1317,3 +1317,5 @@ button.chat-context-heading:is(:hover, :focus-visible) {
 }
 
 .chat-file-reference[aria-invalid="true"] .codicon-error { color: var(--bkyd-error-foreground); }
+
+.chat-mcp-reference { display: flex; flex-wrap: wrap; gap: 4px 12px; overflow-wrap: anywhere; }

@@ -18,6 +18,7 @@ from langchain_core.messages import AIMessageChunk, ToolMessage
 
 import app.services.infrastructure.message_stream_store as message_stream_store_module
 from app.abstractions.turn_terminal_status import ToolResultCompletion
+from app.core.key_lock_pool import KEY_LOCK_SHARDS
 from app.core.path_utils import get_session_path_resolver
 from app.core.session_catalog_resolver import SessionCatalogPathResolver
 from app.core.session_control_store import SessionControlStore
@@ -473,7 +474,7 @@ async def test_compaction_settles_pending_snapshot_before_recovery(
     await asyncio.gather(*store._snapshot_tasks.values())
     monkeypatch.setattr(message_stream_store_module, "MESSAGE_STREAM_SNAPSHOT_INTERVAL_EVENTS", 1)
     started, release, appended = threading.Event(), threading.Event(), threading.Event()
-    original_snapshot, original_append = store._write_state_snapshot, store._append_durable_event
+    original_snapshot, original_append = store._write_state_snapshot, store._append_event
 
     def blocked_snapshot(owner: str, stream: str, state: Mapping[str, Any]) -> None:
         if state["snapshot_seq"] == 2:
@@ -491,7 +492,7 @@ async def test_compaction_settles_pending_snapshot_before_recovery(
         return result
 
     monkeypatch.setattr(store, "_write_state_snapshot", blocked_snapshot)
-    monkeypatch.setattr(store, "_append_durable_event", observed_append)
+    monkeypatch.setattr(store, "_append_event", observed_append)
     payload = {"block_id": "text", "operation": "append", "text": "旧"}
     await writer.commit("block.delta", payload)
     pending = None
@@ -1676,7 +1677,7 @@ async def test_tool_completion_writer_failure_reuses_original_completion(
                 result="README 原始内容",
             )
 
-    original_append = store._append_durable_event
+    original_append = store._append_event
     injected = False
     injected_error = RuntimeError(f"injected {failure_stage}")
 
@@ -1694,7 +1695,7 @@ async def test_tool_completion_writer_failure_reuses_original_completion(
             raise injected_error
         return original_append(path, record)
 
-    monkeypatch.setattr(store, "_append_durable_event", append_with_failure)
+    monkeypatch.setattr(store, "_append_event", append_with_failure)
     completion_calls: list[tuple[dict[str, object], str | None]] = []
     original_commit = writer.commit
 
@@ -2100,7 +2101,7 @@ async def test_cancelled_commit_waits_for_fsync_before_next_commit(
     subscription = await store.subscribe(writer.turn_stream_id)
     entered, release, append_finished = threading.Event(), threading.Event(), threading.Event()
     original_fsync = os.fsync
-    original_append = store._append_durable_event
+    original_append = store._append_event
     stream_path = store._stream_path(session_id, writer.turn_stream_id)
     first_fsync = True
 
@@ -2125,7 +2126,7 @@ async def test_cancelled_commit_waits_for_fsync_before_next_commit(
         original_fsync(fd)
 
     monkeypatch.setattr(message_stream_store_module.os, "fsync", blocked_fsync)
-    monkeypatch.setattr(store, "_append_durable_event", observed_append)
+    monkeypatch.setattr(store, "_append_event", observed_append)
     cancelled_payload = {
         "block_id": "block_cancelled", "operation": "append", "text": "取消边界",
     }
@@ -2803,7 +2804,7 @@ async def test_evicted_terminal_streams_release_serial_locks(
     cache_limit = message_stream_store_module.MESSAGE_STREAM_TERMINAL_CACHE_MAX_ENTRIES
     assert len(store._locks) <= cache_limit
     # 会话级索引锁同样必须收敛：分片锁池长度恒为分片数，不随会话数量增长。
-    assert len(store._index_locks) == message_stream_store_module.MESSAGE_STREAM_INDEX_LOCK_SHARDS
+    assert len(store._index_locks) == KEY_LOCK_SHARDS
 
 
 @pytest.mark.asyncio
@@ -3189,15 +3190,23 @@ async def test_index_locks_are_bounded_and_stable_per_session(
     session_id 必须始终映射到同一把锁，否则同会话并发会各自进入临界区。
     """
     store, _, _ = message_stream_store
-    shards = message_stream_store_module.MESSAGE_STREAM_INDEX_LOCK_SHARDS
+    shards = KEY_LOCK_SHARDS
 
     # 红线：同一 session_id 多次取锁必须是同一对象（互斥不被破坏）。
-    pinned = store._index_lock_for("ses_index_lock_same")
-    assert store._index_lock_for("ses_index_lock_same") is pinned
-    assert store._index_lock_for("ses_index_lock_same") is pinned
+    pinned = store._index_locks.lock_for("ses_index_lock_same")
+    assert store._index_locks.lock_for("ses_index_lock_same") is pinned
+    other = MessageStreamStore(path_resolver=store._path_resolver)
+    async with pinned, other._index_locks.lock_for("ses_index_lock_same"):
+        waiting = asyncio.create_task(store._index_locks.lock_for("ses_index_lock_same").acquire())
+        await asyncio.sleep(0)
+        assert not waiting.done()
+        waiting.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waiting
+    assert not pinned.locked()
 
     # 有界：大量不同 session_id 去重后的锁对象数不得超过分片数。
-    distinct_locks = {store._index_lock_for(f"ses_index_bound_{index}") for index in range(1000)}
+    distinct_locks = {store._index_locks.lock_for(f"ses_index_bound_{index}") for index in range(1000)}
     assert len(distinct_locks) <= shards
     assert len(store._index_locks) == shards
 
@@ -3436,3 +3445,226 @@ async def test_retirement_batch_advances_past_busy_stream_and_drains_cancelled_c
     await store.retire_settled_streams(owner, gate.shared)
     wrapped = await store.retire_settled_streams(owner, gate.shared)
     assert (wrapped.candidates, wrapped.expired, wrapped.cleaned) == (1, 1, 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tail", ["lost", "json", "utf8", "no-newline", "bad-line", "invalid", "invalid-utf8", "middle"])
+async def test_stream_repairs_only_incomplete_tail_before_append(
+    message_stream_store: MessageStreamStoreCase, tail: str,
+) -> None:
+    store, resolver, session_id = message_stream_store
+    scope = {"session_id": session_id, "thread_id": resolver.main_thread_id(session_id), "turn_id": "tail"}
+    writer = await store.open(**scope)
+    delta = {"block_id": "b", "carrier_type": "text", "operation": "append", "text": "甲"}
+    await writer.commit("block.delta", delta)
+    await writer.commit("block.delta", {**delta, "text": "乙"})
+    path = store._stream_path(session_id, writer.turn_stream_id)
+    opened, first, last = path.read_bytes().splitlines(keepends=True)
+    damaged = {
+        "lost": b"", "json": last[:-5], "utf8": last[:last.index("乙".encode()) + 1],
+        "no-newline": last[:-1], "bad-line": last[:-5] + b"\n", "invalid": b'{"event":!}',
+        "invalid-utf8": b'{"event":"\xff', "middle": b'{"event":\n' + last,
+    }[tail]
+    path.write_bytes(opened + first + damaged)
+    restarted = MessageStreamStore(path_resolver=resolver)
+    if tail in {"bad-line", "invalid", "invalid-utf8", "middle"}:
+        with pytest.raises(MessageStreamError):
+            await restarted.open(**scope)
+        assert path.read_bytes() == opened + first + damaged
+        return
+    recovered = await restarted.open(**scope)
+    await recovered.commit("block.delta", {**delta, "text": "丙"})
+    again = MessageStreamStore(path_resolver=resolver)
+    await again.open(**scope)
+    events = await again.list_events(session_id=session_id, turn_stream_id=writer.turn_stream_id)
+    assert [event["event_seq"] for event in events] == list(range(1, len(events) + 1))
+    assert "".join(event["payload"]["text"] for event in events[1:]) == ("甲乙丙" if tail == "no-newline" else "甲丙")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("offset", [-1, 0, 1])
+async def test_reopened_thread_snapshot_supersedes_numeric_cursor(
+    message_stream_store: MessageStreamStoreCase, offset: int,
+) -> None:
+    store, resolver, session_id = message_stream_store
+    thread_id = resolver.main_thread_id(session_id)
+    scope = {"session_id": session_id, "thread_id": thread_id, "turn_id": "recovered"}
+    writer = await store.open(**scope)
+    delta = {"block_id": "b", "carrier_type": "thinking", "operation": "append", "text": "旧"}
+    for _ in range(2):
+        await writer.commit("block.delta", delta)
+    path = store._stream_path(session_id, writer.turn_stream_id)
+    path.write_bytes(path.read_bytes().splitlines(keepends=True)[0])
+    restarted = MessageStreamStore(path_resolver=resolver)
+    recovered = await restarted.open(**scope)
+    for _ in range(2 + offset):
+        await recovered.commit("block.delta", {**delta, "text": "新"})
+    async with asyncio.timeout(3), aclosing(restarted.thread_records(
+        session_id=session_id, thread_id=thread_id, turn_stream_id=writer.turn_stream_id, after_seq=3,
+        read_history_version=AsyncMock(return_value=TranscriptHistoryVersionDTO(projection_epoch=1, history_view_revision=1)),
+    )) as records:
+        assert isinstance(await anext(records), TranscriptPositionDTO)
+        snapshot = await anext(records)
+        assert isinstance(snapshot, dict) and snapshot["type"] == "stream.snapshot"
+        assert snapshot["event_seq"] == 3 + offset
+        assert snapshot["payload"]["blocks"][0]["text"] == "新" * (2 + offset)
+        tail = await recovered.commit("block.delta", {**delta, "text": "续"})
+        assert await anext(records) == tail
+    with pytest.raises(MessageStreamCursorAheadError):
+        await restarted.list_events(session_id=session_id, turn_stream_id=writer.turn_stream_id, after_seq=6)
+
+
+@pytest.mark.asyncio
+async def test_text_sync_boundaries_and_lossless_encoding(
+    message_stream_store: MessageStreamStoreCase, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store, resolver, session = message_stream_store
+    writer = await store.open(session_id=session, thread_id=resolver.main_thread_id(session), turn_id="sync")
+    path = store._stream_path(session, writer.turn_stream_id)
+    fsync = os.fsync
+    synced: list[int] = []
+
+    def observe(fd: int) -> None:
+        fsync(fd)
+        if os.path.samefile(fd, path):
+            synced.append(len(path.read_bytes().splitlines()))
+
+    monkeypatch.setattr(os, "fsync", observe)
+    delta = {"block_id": "b", "operation": "append", "carrier_type": "text", "text": "片"}
+    subscription = await store.subscribe(writer.turn_stream_id)
+    for sequence in range(2, 66):
+        if sequence == 30:
+            event = await writer.commit("model.usage", {"model_call_id": "m", "usage": {}})
+        else:
+            event = await writer.commit("block.delta", delta)
+        assert subscription.queue.get_nowait() == event
+        assert event["event_seq"] == sequence
+        assert synced == [seq for seq in (30, 32, 64) if seq <= sequence]
+    await store.unsubscribe(subscription)
+    for carrier in ("output_text", "thinking", "reasoning", "reasoning_content"):
+        await writer.commit("block.delta", {**delta, "carrier_type": carrier})
+    assert synced == [30, 32, 64]
+    for change in ({"carrier_type": "refusal"}, {"item": {"secret": 1}}, {"carrier_type": "media"},
+                   {"local_seq": {"secret": 1}}):
+        event = await writer.commit("block.delta", {**delta, **change})
+        assert synced[-1] == event["event_seq"]
+    event = await writer.commit("block.delta", delta, event_id="evt_explicit")
+    assert synced[-1] == event["event_seq"]
+    for char in ("汉", "\n"):
+        payload = {**delta, "text": char * 96}
+        budget = len(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode())
+        monkeypatch.setattr(message_stream_store_module, "MESSAGE_STREAM_EVENT_MAX_PAYLOAD_BYTES", budget)
+        count = len(synced)
+        await writer.commit("block.delta", payload)
+        assert len(synced) == count
+        event = await writer.commit("block.delta", {**payload, "text": payload["text"] + char})
+        assert synced[-1] == event["event_seq"]
+    before = path.read_bytes()
+    with pytest.raises(MessageStreamError):
+        await writer.commit("stream.snapshot")
+    with pytest.raises(MessageStreamError, match="未注册"):
+        await writer.commit("block.new_event", delta)
+    assert path.read_bytes() == before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("target", ["index", "snapshot"])
+async def test_stream_replace_failure_preserves_published_generation(
+    message_stream_store: MessageStreamStoreCase, monkeypatch: pytest.MonkeyPatch, target: str,
+) -> None:
+    store, resolver, session = message_stream_store
+    scope = {"session_id": session, "thread_id": resolver.main_thread_id(session), "turn_id": "atomic"}
+    writer = await store.open(**scope)
+    await asyncio.gather(*store._snapshot_tasks.values())
+    log = store._stream_path(session, writer.turn_stream_id)
+    path = store._index_path(session) if target == "index" else store._state_path(session, writer.turn_stream_id)
+    previous = path.read_bytes()
+    replace_file = Path.replace
+
+    def reject(candidate: Path, dest: Path) -> Path:
+        if dest == path:
+            raise OSError("拒绝候选替换")
+        return replace_file(candidate, dest)
+
+    payload = {"block_id": "b", "carrier_type": "text", "operation": "append", "text": "保留"}
+    await writer.commit("block.delta", payload)
+    with monkeypatch.context() as patch, pytest.raises(OSError, match="拒绝候选替换"):
+        patch.setattr(Path, "replace", reject)
+        if target == "index":
+            await store.open(**{**scope, "turn_id": "unpublished"})
+        else:
+            patch.setattr(message_stream_store_module, "MESSAGE_STREAM_MAX_BYTES", 1)
+            patch.setattr(message_stream_store_module, "MESSAGE_STREAM_RETAINED_BYTES", 1)
+            await writer.commit("block.delta", payload)
+    assert path.read_bytes() == previous
+    assert not list(path.parent.glob(f".{path.name}.*"))
+    reopened = MessageStreamStore(path_resolver=resolver)
+    assert (await reopened.open_existing(**scope)).turn_stream_id == writer.turn_stream_id
+    assert (await reopened.get_state(writer.turn_stream_id))["blocks"][0]["text"] == "保留" * (1 if target == "index" else 2)
+    if target == "index":
+        with pytest.raises(MessageStreamNotFoundError):
+            await reopened.open_existing(**{**scope, "turn_id": "unpublished"})
+    else:
+        log.write_bytes(log.read_bytes().splitlines(keepends=True)[-1])
+        with pytest.raises(MessageStreamError, match="间隙"):
+            await MessageStreamStore(path_resolver=resolver).open_existing(**scope)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["write", "flush", "close", "fsync"])
+async def test_failed_commit_settles_original_record_without_duplicate_fanout(
+    message_stream_store: MessageStreamStoreCase, monkeypatch: pytest.MonkeyPatch, stage: str,
+) -> None:
+    store, resolver, session = message_stream_store
+    writer = await store.open(session_id=session, thread_id=resolver.main_thread_id(session), turn_id="failure")
+    await asyncio.gather(*store._snapshot_tasks.values())
+    subscription = await store.subscribe(writer.turn_stream_id)
+    path = store._stream_path(session, writer.turn_stream_id)
+    fsync, open_file = os.fsync, Path.open
+    syncs = []
+
+    def observe(fd: int) -> None:
+        if os.path.samefile(fd, path):
+            syncs.append(fd)
+            if stage == "fsync" and len(syncs) == 1:
+                raise OSError(stage)
+        fsync(fd)
+
+    class BrokenAppend:
+        def __enter__(self):
+            self.file = open_file(path, "ab")
+            return self
+
+        def __exit__(self, *args):
+            self.file.close()
+            if stage == "close":
+                raise OSError(stage)
+
+        def write(self, data: bytes):
+            if stage == "write":
+                self.file.write(data[:20])
+                raise OSError(stage)
+            self.file.write(data)
+
+        def flush(self):
+            self.file.flush()
+            if stage == "flush":
+                raise OSError(stage)
+
+        def fileno(self):
+            return self.file.fileno()
+
+    def fault(file: Path, mode="r", *args, **kwargs):
+        return BrokenAppend() if file == path and mode == "ab" else open_file(file, mode, *args, **kwargs)
+
+    payload = {"tool_execution_id": "exec", "tool_call_id": "call", "tool_name": "shell"}
+    with monkeypatch.context() as patch, pytest.raises(OSError, match=stage):
+        patch.setattr(Path, "open", fault)
+        patch.setattr(os, "fsync", observe)
+        await writer.commit("tool.started", payload, event_id="evt_tool")
+    assert subscription.queue.empty()
+    assert len(syncs) == (2 if stage in {"close", "fsync"} else 1)
+    retry = await writer.commit("tool.started", payload, event_id="evt_tool")
+    assert retry["event_seq"] == 2
+    assert subscription.queue.qsize() == int(stage == "write")
+    assert len(path.read_bytes().splitlines()) == 2

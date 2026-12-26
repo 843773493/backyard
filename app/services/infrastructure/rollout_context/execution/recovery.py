@@ -139,7 +139,7 @@ class RolloutExecutionRecoveryMixin:
                     connection, resume_notice, source_lifecycle_item(resume_notice),
                 )
             connection.execute("UPDATE database_meta SET history_view_revision=history_view_revision+1 WHERE singleton_id=1")
-            self._storage._commit_connection(connection)
+            self.commit_execution(connection, session_id, owner_thread_id)
             return {"turn_id": turn_id, "execution_id": execution_id, "job_id": job_id,
                     "admission_idempotency_key": admission_key, "attempt": attempt}
 

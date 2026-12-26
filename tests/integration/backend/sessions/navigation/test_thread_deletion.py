@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import threading
 from contextlib import asynccontextmanager
 from dataclasses import asdict
@@ -284,7 +285,21 @@ async def test_exact_delete_recovers_and_replays_original_receipt(deletion_case,
             await jobs.shutdown()
 
 
-async def test_shared_fork_delete_confirms_and_drains_descendant_before_source(deletion_case, monkeypatch):
+@pytest.fixture
+async def running_team(deletion_case, bundled_workspace_team):
+    bundled_workspace_team(Path(os.environ["BACKYARD_HOME"]))
+    container = deletion_case[0]
+    transition = container.team_lifecycle.start(lambda: None)
+    assert transition is not None
+    try:
+        await transition
+        assert container.team_lifecycle.ready is not None, container.team_plugin_status()
+        yield container.team_plugin.fanout
+    finally:
+        await container.team_lifecycle.stop()
+
+
+async def test_shared_fork_delete_confirms_and_drains_descendant_before_source(deletion_case, monkeypatch, running_team):
     container, client, session, source, dependent = deletion_case
     sessions = container.session_service
     resolver = sessions.path_resolver
@@ -293,9 +308,8 @@ async def test_shared_fork_delete_confirms_and_drains_descendant_before_source(d
     main_path = resolver.resolve_thread_node(session, main)
     deletion = container.thread_deletion
     team = container.team_service
-    fanout = container.team_plugin.fanout
+    fanout = running_team
     requester = {"requester_session_id": session, "requester_thread_id": main}
-    await fanout.start()
     try:
         board = await team.create_team(**requester, name="引用树团队")
         assignments = {}
@@ -485,13 +499,12 @@ async def test_source_delete_settles_unpublished_shared_fork(deletion_case, monk
 
 
 @pytest.mark.parametrize("recover", [False, True], ids=["live", "recover-without-notification"])
-async def test_delete_completes_before_team_settles_original_member(deletion_case, monkeypatch, recover):
+async def test_delete_completes_before_team_settles_original_member(deletion_case, monkeypatch, recover, running_team):
     container, client, session, child, sibling = deletion_case
     sessions = container.session_service
     main = await sessions.resolve_main_thread(session)
     team = container.team_service
-    fanout = container.team_plugin.fanout
-    await fanout.start()
+    fanout = running_team
     try:
         requester = {"requester_session_id": session, "requester_thread_id": main}
         board = await team.create_team(**requester, name="删除资格测试")
@@ -510,8 +523,6 @@ async def test_delete_completes_before_team_settles_original_member(deletion_cas
         deletion = container.thread_deletion
         if recover:
             await fanout.stop()
-            # 模拟进程在目录提交后丢失内存通知。恢复只依赖 SQLite 中的原操作。
-            monkeypatch.setattr(deletion, "_commit_listeners", [])
         else:
             store = team._store
             commit = store.commit
@@ -531,10 +542,14 @@ async def test_delete_completes_before_team_settles_original_member(deletion_cas
         # 团队 owner 的 holder 被占用时，删除仍须提交并完成物理收尾。
         async with fanout._holder.lock_for(session):
             try:
-                accepted = (await client.put(route, json={
-                    "operation_id": operation_id, "expected_session_node_revision": selection.session_node_revision,
-                    "expected_thread_catalog_revision": selection.thread_catalog_revision,
-                })).raise_for_status().json()["data"]
+                with monkeypatch.context() as listeners:
+                    if recover:
+                        # 模拟进程在目录提交后丢失内存通知。恢复只依赖 SQLite 中的原操作。
+                        listeners.setattr(deletion, "_commit_listeners", [])
+                    accepted = (await client.put(route, json={
+                        "operation_id": operation_id, "expected_session_node_revision": selection.session_node_revision,
+                        "expected_thread_catalog_revision": selection.thread_catalog_revision,
+                    })).raise_for_status().json()["data"]
                 assert accepted["state"] == "deleting"
                 async with asyncio.timeout(8):
                     while True:
@@ -589,17 +604,18 @@ async def test_notification_failure_does_not_interrupt_committed_deletion(
     operation = create_prefixed_id("op")
     reason = f"模拟 {notification} 通知失败"
     if notification == "directory":
-        def fail_directory(_path):
+        def fail_directory(_path, *, affected):
+            assert affected == (child,)
             raise OSError(reason)
 
         monkeypatch.setattr(SessionControlStore, "notify_thread_directory_change", staticmethod(fail_directory))
     else:
         notify = SessionControlStore.notify_change
 
-        def fail_receipt(path, *, thread_id=None, topic=None):
+        def fail_receipt(path, *, thread_id=None, topic=None, affected=None):
             if thread_id == child and topic is None:
                 raise OSError(reason)
-            notify(path, thread_id=thread_id, topic=topic)
+            notify(path, thread_id=thread_id, topic=topic, affected=affected)
 
         monkeypatch.setattr(SessionControlStore, "notify_change", staticmethod(fail_receipt))
 

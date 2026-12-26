@@ -2,31 +2,14 @@ import { createRuntimeLogger } from "@backyard/plugin-sdk/logging";
 import { closeHttpServer, createJsonRequestReader } from "@backyard/plugin-sdk/http";
 import { createPluginRuntimeManagement } from "@backyard/plugin-sdk/runtime";
 
-import { BrowserManager, resolveRequiredWorkspaceRoot } from "./browserManager.js";
-import { validateWorkspaceId } from "./workspaceIdentity.js";
+import { BrowserManager } from "./browserManager.js";
+import { pluginWorkspace } from "@backyard/plugin-sdk/workspace";
 import { createBrowserHttpServer } from "./transport/httpRoutes.js";
 import { registerBrowserSocket } from "./transport/socketRoutes.js";
 
 const logger = createRuntimeLogger("browser", "browser.backend");
 
 const DEFAULT_HOST = "127.0.0.1";
-function parseArgs(argv) {
-  const args = new Map();
-  for (let index = 0; index < argv.length; index += 1) {
-    const arg = argv[index];
-    if (!arg.startsWith("--")) {
-      continue;
-    }
-    const key = arg.slice(2);
-    const value = argv[index + 1]?.startsWith("--") ? "true" : argv[index + 1];
-    args.set(key, value ?? "true");
-    if (value && value !== "true") {
-      index += 1;
-    }
-  }
-  return args;
-}
-
 function parsePositiveInt(value, fieldName) {
   const numberValue = Number(value);
   if (!Number.isInteger(numberValue) || numberValue <= 0) {
@@ -36,9 +19,7 @@ function parsePositiveInt(value, fieldName) {
 }
 
 async function main() {
-  const args = parseArgs(process.argv.slice(2));
   const host = DEFAULT_HOST;
-  const workspaceRoot = resolveRequiredWorkspaceRoot(args);
   const plugin = createPluginRuntimeManagement({
     service: "browser",
     logger,
@@ -46,9 +27,13 @@ async function main() {
     shutdown: () => shutdown("browser_plugin_control", 0),
   });
   const { port, identity } = plugin;
-  const workspaceId = validateWorkspaceId(identity.workspace_id);
+  if (identity.package_id !== "backyard.developer-tools" || identity.plugin_id !== "browser") {
+    throw new Error("Browser 插件实例身份与服务不符");
+  }
+  const workspace = await pluginWorkspace(identity);
+  const { workspaceId } = workspace;
   const workspaceLogger = logger.withContext({ workspace_id: workspaceId });
-  const manager = new BrowserManager({ workspaceRoot, workspaceId, gatewayId: identity.gateway_id });
+  const manager = new BrowserManager({ ...workspace, gatewayId: identity.gateway_id });
   await manager.init();
   const observations = new Set();
   manager.startArtifactPrune();
@@ -64,7 +49,7 @@ async function main() {
 
   server.listen(port, host, () => {
     workspaceLogger.info(`[browser-backend] listening on http://${host}:${port}`);
-    workspaceLogger.info(`[browser-backend] workspace ${workspaceRoot}`);
+    workspaceLogger.info(`[browser-backend] workspace_id ${workspaceId}`);
   });
 
   let shuttingDown = false;

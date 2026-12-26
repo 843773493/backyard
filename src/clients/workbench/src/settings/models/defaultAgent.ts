@@ -5,7 +5,7 @@ import type { IQuickInputService, IQuickPickItem } from '../../../upstream/src/v
 import { discardConfigPending, getConfigSourceDocument, retryConfigPending } from '../../../../web/src/api/configSources.js';
 import { errorMessage } from '../../../../web/src/utils/errorMessage.js';
 import type { GatewayWorkspaceRequestTarget } from '../../../../web/src/api/workspaceIdentity.js';
-import type { ConfigSourceDocumentDTO } from '../../../../web/src/types/protocol_generated/backyard/workspace/v2/public.js';
+import type { ConfigSourceDocumentDTO } from '@backyard/protocol/json/workspace/v2/public';
 import type { TargetSettingsLocation } from '../scope.js';
 
 const valueText = (value: unknown) => value === undefined ? t('settings.editor.notSet') : JSON.stringify(value);

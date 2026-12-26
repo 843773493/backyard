@@ -52,6 +52,7 @@ def runtime_log_id(path: Path) -> str:
 class ProcessLogOwnership:
     path: Path
     owner_id: str
+    file_identity: tuple[str, str] | None = None
 
     @property
     def record_path(self) -> Path:
@@ -433,12 +434,13 @@ class ProcessLogStore:
                 if sink.get("path") != str(path) or not _previous_writer_is_alive(payload):
                     raise RuntimeError("受管进程日志写入者已变化")
                 with open_private_file(path) as stream:
-                    if runtime_log_file_identity(stream.fileno()) != (sink.get("device"), sink.get("inode")):
+                    identity = runtime_log_file_identity(stream.fileno())
+                    if identity != (sink.get("device"), sink.get("inode")):
                         raise RuntimeError("受管进程日志文件已被替换")
         except OSError as error:
             logger.exception("接管进程日志访问失败: role=%s path=%s", role, path)
             raise type(error)(error.errno, f"接管进程日志访问失败: role={role}, stage=adopt") from error
-        return ownership
+        return ProcessLogOwnership(path, ownership.owner_id, identity)
 
     def _rotate_if_needed(self, log_path: Path) -> None:
         if not log_path.exists():

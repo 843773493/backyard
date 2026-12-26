@@ -228,8 +228,10 @@ class RolloutComposerQueueMixin:
             )
             receipt = self._composer_receipt(connection, operation_id)
             assert receipt is not None  # 与新插入的队列行处于同一写快照。
-            self._storage._commit_connection(connection)
-            return receipt
+            self.commit_execution(connection, session_id, thread_id)
+        if self.on_input_accepted is not None:
+            self.on_input_accepted(session_id, thread_id, message_id, source)
+        return receipt
 
     def steer_queued_input(
         self, session_id: str, thread_id: str, *, message_id: str, operation_id: str, expected_revision: int,
@@ -285,7 +287,7 @@ class RolloutComposerQueueMixin:
             )
             receipt = self._composer_receipt(connection, row[0])
             assert receipt is not None
-            self._storage._commit_connection(connection)
+            self.commit_execution(connection, session_id, thread_id)
             return receipt
 
     def editable_composer_input(self, session_id: str, thread_id: str, message_id: str) -> ComposerQueueInput | None:
@@ -332,8 +334,8 @@ class RolloutComposerQueueMixin:
                             communication_admissions.append(recorded[2])
                     else:
                         outcomes[message_id] = "claimed"
-            self._storage._commit_connection(connection)
-            return QueueWithdrawal(outcomes, tuple(communication_admissions))
+            self.commit_execution(connection, session_id, thread_id)
+        return QueueWithdrawal(outcomes, tuple(communication_admissions))
 
     @staticmethod
     def _withdraw_composer_input(
@@ -628,7 +630,7 @@ class RolloutComposerQueueMixin:
                     raise QueueOrderConflictError("输入来源正在恢复，保留原队列")
                 if not eligible:
                     self._withdraw_composer_input(connection, receipt.message_id, utc_now_text())
-                    self._storage._commit_connection(connection)
+                    self.commit_execution(connection, session_id, thread_id)
                     raise QueueOrderConflictError("原输入来源已失去执行资格")
             binding = TurnExecutionIdentity(
                 turn_id=create_prefixed_id("turn"), job_id=create_prefixed_id("job"),
@@ -663,5 +665,5 @@ class RolloutComposerQueueMixin:
                 (claim_owner, utc_now_text(), binding.job_id),
             )
             claimed = self._execution_queue_record(connection, session_id, thread_id, "", binding.job_id)
-            self._storage._commit_connection(connection)
-            return claimed
+            self.commit_execution(connection, session_id, thread_id)
+        return claimed

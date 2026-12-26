@@ -570,7 +570,7 @@ class ThreadCreationRecordMixin:
                 "catalog_revision": catalog_precondition_revision,
                 "initial_state": initial_state,
                 "admission_intent": admission_intent,
-                "child_created_at": child_created_at.isoformat(),
+                "child_created_at": child_created_at.astimezone(UTC).isoformat(),
                 "record_created_at": record_created_at,
                 "record_updated_at": record_created_at,
                 "purpose": purpose,

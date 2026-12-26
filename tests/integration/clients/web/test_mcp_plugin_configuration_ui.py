@@ -19,6 +19,7 @@ from tests.harness.python.web_workbench import source_workbench_assets
 from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414 - 正式共享构建
 )
+from tests.support.developer_tools import wait_for_workspace_plugin_handoff
 from tests.support.mcp.gateway_scope import (
     bind_gateway_mcp,
     gateway_mcp_package,
@@ -38,12 +39,12 @@ from tests.support.ports import integration_ports_for_file
 
 
 @pytest.fixture(autouse=True)
-def mcp_ui_ports(request: pytest.FixtureRequest) -> Iterator[None]:
+def mcp_ui_ports(request: pytest.FixtureRequest) -> Iterator[int]:
     # 启动前通过公共计划持有端口，避免客户端临时源端口抢占。
     ports = integration_ports_for_file(Path(request.node.path))
     ports.port(20)
     ports.port(21)
-    yield
+    yield ports.port("mcp-cdp")
 
 
 @pytest.fixture(autouse=True)
@@ -63,6 +64,7 @@ def mcp_ui_assets(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatc
 @pytest.mark.parametrize("scope", ["workspace", "gateway"])
 @pytest.mark.parametrize("scenario", ["full", "service-management"])
 async def test_add_plugin_service_and_http_from_original_workbench(
+    mcp_ui_ports: int,
     mcp_plugin_case: McpPluginCase, http_schema_endpoint_factory, prepared_mcp_stdio_package: Path, scope: str, scenario: str,
 ) -> None:
     case = mcp_plugin_case
@@ -72,6 +74,7 @@ async def test_add_plugin_service_and_http_from_original_workbench(
     await install_plugin_async(lambda path, body: case.client.post(path, json=body),
         gateway_id=case.gateway_id, path=str(archive),
         expected_digest=hashlib.sha256(archive.read_bytes()).hexdigest())
+    await wait_for_workspace_plugin_handoff(case.client, gateway_id=case.gateway_id, workspace_id=case.workspace_id)
     definitions = artifacts / ("definitions.json" if scope == "workspace" else "shared-definitions.jsonl")
     receipts = artifacts / ("receipts.jsonl" if scope == "workspace" else "shared-receipts.jsonl")
     definitions.write_text('{"probe":{"type":"object"}}', encoding="utf-8")
@@ -102,7 +105,10 @@ async def test_add_plugin_service_and_http_from_original_workbench(
                      "BACKYARD_BROWSER_ARTIFACTS": str(browser_artifacts), "BACKYARD_BROWSER_FIXTURE": json.dumps({
                          "baseUrl": str(case.client.base_url), "gatewayId": case.gateway_id,
                          "workspaceId": case.workspace_id, "endpoint": external.url, "scope": scope,
-                         "packageVersion": case.package_version,
+                         "packageVersion": case.package_version, "cdp": mcp_ui_ports,
+                         "stdio": {"command": sys.executable, "cwd": str(case.workspace_root),
+                                   "args": [str(Path.cwd() / "tests/support/mcp/schema_server.py"),
+                                            str(definitions), str(artifacts / "managed-receipts.jsonl")]},
                          "managementOnly": scenario == "service-management",
                      })})
         (browser_artifacts / "browser.log").write_text(result.stdout + result.stderr, encoding="utf-8")
@@ -116,7 +122,10 @@ async def test_add_plugin_service_and_http_from_original_workbench(
                 "connectionSettingsOwner": {"gatewayId": case.gateway_id, "workspaceId": case.workspace_id},
             }
             assert [item["action"] for item in observed["mcpOperations"]] == ["disconnect", "connect"]
-            assert len(observed["writes"]) == 2
+            actions = [item["action"] for item in observed["writes"]]
+            assert actions == (["register", "register", "register", "stop", "disable", "remove", "edit"]
+                               if scope == "workspace" else ["register", "register"])
+            assert not (artifacts / "managed-receipts.jsonl").exists()
             assert not receipts.exists() and not external.receipts.exists(), "连接管理不执行业务工具"
             return
         assert observed["phase"] == "completed" and observed["mcpQuickAccessLifecycle"]
@@ -134,7 +143,7 @@ async def test_add_plugin_service_and_http_from_original_workbench(
             "emptySourceCatalogRequests": 0, "emptySourceExternalRequests": 0,
         }
         assert len(observed["writes"]) == 3
-        assert [write.get("workspace_id") for write in observed["writes"]] == [case.workspace_id, case.workspace_id, None]
+        assert [write.get("target", write).get("workspace_id") for write in observed["writes"]] == [case.workspace_id, case.workspace_id, None]
         assert observed["sourceCatalogRequests"] == []
         response = await case.client.get("/api/gateway/config/sources/gateway_mutable_override")
         response.raise_for_status()

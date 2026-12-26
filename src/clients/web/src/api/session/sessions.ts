@@ -1,11 +1,11 @@
 import { consumeRealtimeSubscription } from "../stream/realtime";
 import {  defineRealtimeEvent, RealtimeProtocolError } from "../../../../../shared/realtime.js";
-import { validateThreadCompactionStatusDTO, validateWorkspaceResourceChangesDTO } from "../../../../../shared/sseRuntimeValidators.js";
-import type { ThreadCompactionStatusDTO } from "../../types/protocol_generated/backyard/workspace/v2/public";
+import { validateThreadCompactionStatusDTO, validateSessionDirectoryChangeDTO } from "../../../../../shared/sseRuntimeValidators.js";
+import type { SessionDirectoryChangeDTO, ThreadCompactionStatusDTO } from "@backyard/protocol/json/workspace/v2/public";
 import type {
   APIResponse,
   ChildThreadList,
-  ChildThreadSummary,
+  ThreadActivity,
   CursorPage,
   Session,
   SessionCompactResult,
@@ -18,7 +18,7 @@ import type {
   ThreadSelectionDTO,
   ThreadSelectionUpdateRequest,
 } from "../../types/backend";
-import { parseChildThreadStatus } from "../../types/protocol";
+import { threadActivityStatuses } from "../../types/protocol";
 import {
   HttpRequestError,
   gatewayWorkspaceRequestHeaders,
@@ -31,7 +31,7 @@ import {
 
 import type { GatewayWorkspaceRequestTarget } from "../workspaceIdentity";
 
-import type { SessionThreadDirectoryDTO, ThreadArchiveRequest, ThreadArchiveResultDTO, ThreadDeleteRequest, ThreadDeleteResultDTO, SessionCreateRequest, SessionCreatedDTO } from "../../types/protocol_generated/backyard/workspace/v2/public";
+import type { SessionThreadDirectoryDTO, ThreadArchiveRequest, ThreadArchiveResultDTO, ThreadDeleteRequest, ThreadDeleteResultDTO, SessionCreateRequest, SessionCreatedDTO } from "@backyard/protocol/json/workspace/v2/public";
 
 export type CreatedSession = Session & { initial_thread_selection: ThreadSelectionDTO };
 export type SessionCreationOptions = Pick<SessionCreateRequest, "agent_id" | "operation_id">;
@@ -46,37 +46,27 @@ export function isSessionUnavailableError(error: unknown): boolean {
     && "code" in error.detail && error.detail.code === "session_deletion_pending");
 }
 
-function parseChildThreadList(value: unknown): ChildThreadList {
-  if (!value || typeof value !== "object") {
-    throw new Error("child thread 协议响应必须是对象");
+function checkActivity(activity: ThreadActivity, threadId: string) {
+  if (!activity || !threadId || activity.thread_id !== threadId || typeof activity.paused !== "boolean"
+    || !threadActivityStatuses.includes(activity.status)) {
+    throw new Error(`Thread 活动协议值无效: ${threadId} / ${activity?.status}`);
   }
-  const record = value as {
-    parent_session_id?: unknown;
-    items?: unknown;
-    total?: unknown;
-  };
-  if (
-    typeof record.parent_session_id !== "string"
-    || !Array.isArray(record.items)
-    || typeof record.total !== "number"
-  ) {
-    throw new Error("child thread 协议响应缺少 parent_session_id、items 或 total");
+}
+
+function parseChildThreadList(record: ChildThreadList, sessionId: string): ChildThreadList {
+  if (record?.parent_session_id !== sessionId || !Array.isArray(record.items) || !Number.isInteger(record.total)
+      || !record.generation || !Number.isSafeInteger(record.revision) || !Array.isArray(record.removed_thread_ids)) {
+    throw new Error("Thread 目录归属或水位无效");
   }
-  const items = record.items.map((item, index): ChildThreadSummary => {
-    if (!item || typeof item !== "object") {
-      throw new Error(`child thread 协议项 ${index} 必须是对象`);
-    }
-    const child = item as Record<string, unknown>;
-    return {
-      ...child,
-      status: parseChildThreadStatus(child.status),
-    } as ChildThreadSummary;
-  });
-  return {
-    parent_session_id: record.parent_session_id,
-    items,
-    total: record.total,
-  };
+  if (record.next_cursor != null && (typeof record.next_cursor !== "string" || !record.next_cursor || !record.items.length)) {
+    throw new Error("Thread 目录续点无效");
+  }
+  if (record.main_activity) checkActivity(record.main_activity, record.main_activity.thread_id);
+  for (const child of record.items) {
+    checkActivity(child.activity, child.thread_id);
+    if (!child.sort_at) throw new Error(`Thread 目录缺少排序时间: ${child.thread_id}`);
+  }
+  return record;
 }
 
 export async function listSessions(
@@ -142,7 +132,7 @@ export async function getSessionInformation(
 }
 
 /**
- * 读取 Session 内的 durable child thread 列表。
+ * 读取一页普通目录，或按指定的报告、Thread 集合精确查询。
  * 404（Session 不存在）与 409（目录树异常）由 requestJson 透明抛出。
  */
 export async function listChildThreads(
@@ -151,18 +141,22 @@ export async function listChildThreads(
   workspaceId?: string | null,
   reportThreadId?: string,
   signal?: AbortSignal,
+  threadIds?: readonly string[],
+  cursor?: string,
 ): Promise<ChildThreadList> {
   const params = new URLSearchParams();
+  if (cursor) params.set("cursor", cursor);
   if (reportThreadId) params.set("report_thread_id", reportThreadId);
+  for (const id of threadIds ?? []) params.append("thread_id", id);
   const query = params.size ? `?${params}` : "";
   return parseChildThreadList(
     unwrapApiData(
-      await requestJson<APIResponse<unknown>>(
+      await requestJson<APIResponse<ChildThreadList>>(
         port,
         `/api/v1/sessions/${encodeURIComponent(sessionId)}/child-threads${query}`,
         { headers: workspaceHeader(workspaceId), signal },
       ),
-    ),
+    ), sessionId,
   );
 }
 
@@ -357,13 +351,18 @@ export async function compactSessionContext(
 }
 
 /** 只观察会话控制库提交，具体清单由各业务模块读取。 */
-export async function observeSessionControl(port: number, workspaceId: string | null, sessionId: string,
-  signal: AbortSignal, changed: () => void, directory: 'child_threads' | 'teams' = 'child_threads'): Promise<void> {
-  await consumeRealtimeSubscription(port, () => ({ path: `/api/v1/sessions/${encodeURIComponent(sessionId)}/control/events${directory === 'teams' ? '?directory=teams' : ''}`,
-    headers: workspaceHeader(workspaceId) }), { signal, events: {
-      session_changed: defineRealtimeEvent((data, frame) => {
-        const value = data;
-        if (!validateWorkspaceResourceChangesDTO(value)) throw new RealtimeProtocolError('会话控制通知格式无效');
+export type DirectoryChange = Omit<SessionDirectoryChangeDTO, "resource_ids" | "previous_revision"> & {
+  resource_ids: string[] | null; previous_revision: number | null;
+};
+
+export async function observeSessionControl(port: number, workspaceId: string, sessionId: string,
+  signal: AbortSignal, changed: (event: DirectoryChange) => void, directory: "child_threads" | "teams",
+  onDisconnected: (error: unknown) => void): Promise<void> {
+  await consumeRealtimeSubscription(port, () => ({ path: `/api/v1/sessions/${encodeURIComponent(sessionId)}/control/events${directory === "teams" ? "?directory=teams" : ""}`,
+    headers: workspaceHeader(workspaceId) }), { signal, onDisconnected, events: {
+      session_changed: defineRealtimeEvent(data => {
+        if (!validateSessionDirectoryChangeDTO(data)) throw new RealtimeProtocolError("会话控制通知格式无效");
+        return data as DirectoryChange;
       }, changed),
     } });
 }

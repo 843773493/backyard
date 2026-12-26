@@ -41,7 +41,7 @@ TurnInclude = Literal[
 ]
 # 上限直接从闭集派生，避免闭集与计数两份清单漂移。
 MAX_TURN_INCLUDE_FIELDS = len(get_args(TurnInclude))
-TurnHistoryInclude = Literal[TurnInclude, "user_preview"]
+TurnHistoryInclude = Literal[TurnInclude, "input_preview"]
 TurnCursorDirection = Literal["head", "tail", "before", "after", "around", "older"]
 TurnCursorQueryMode = Literal["tail", "linear", "window", "execution", "activity"]
 TurnProjectionState = Literal["ready", "partial"]
@@ -335,7 +335,26 @@ class TurnBaseDTO(BaseModel):
         return self
 
 
+class TurnInputSummaryDTO(BaseModel):
+    source: str
+    preview: str = Field(max_length=200)
+    truncated: bool
+    attachment_count: int = Field(ge=0)
+    source_session_id: str | None = None
+    source_thread_id: str | None = None
+    source_turn_id: str | None = None
+    task_id: str | None = None
+    terminal_id: str | None = None
+    goal_id: str | None = None
+    source_gateway_id: str | None = None
+    source_workspace_id: str | None = None
+    channel_account_id: str | None = None
+    source_name: str | None = None
+
+
 class TurnSummaryDTO(TurnBaseDTO):
+    input_summary: TurnInputSummaryDTO | None = None
+    final_item_id: str | None = None
     items_view: Literal["summary"] = "summary"
     source_message_ids: list[str] = Field(default_factory=list, max_length=32)
     source_message_count: int = Field(default=0, ge=0)
@@ -497,9 +516,9 @@ class TurnHistoryLoadRequest(BaseModel):
         max_length=MAX_TURN_INCLUDE_FIELDS,
     )
 
-    def validate_user_preview_selection(self) -> None:
+    def validate_input_preview_selection(self) -> None:
         if (
-            (self.include is not None and self.include != ["user_preview"])
+            (self.include is not None and self.include != ["input_preview"])
             or self.direction not in {"tail", "before"}
             or any(value is not None for value in (
                 self.context_cursor, self.anchor_context, self.anchor_turn_id,
@@ -508,7 +527,7 @@ class TurnHistoryLoadRequest(BaseModel):
                 self.tool_call_ids, self.before_turns, self.after_turns,
             ))
         ):
-            raise ValueError("user_preview 只用于独立的 tail/before 大纲分页")
+            raise ValueError("input_preview 只用于独立的 tail/before 大纲分页")
 
     @model_validator(mode="after")
     def validate_around_budget(self) -> TurnHistoryLoadRequest:
@@ -518,8 +537,8 @@ class TurnHistoryLoadRequest(BaseModel):
             self.item_ids is None or self.turn_ids is None or self.source_view_id is not None
         ):
             raise ValueError("提交水位仅用于从当前 Turn 定点补读已交接 Item")
-        if self.include is not None and "user_preview" in self.include:
-            self.validate_user_preview_selection()
+        if self.include is not None and "input_preview" in self.include:
+            self.validate_input_preview_selection()
             return self
         outline = self.include is not None and "activity_outline" in self.include
         if self.anchor_context is not None and (

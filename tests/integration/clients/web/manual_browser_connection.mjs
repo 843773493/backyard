@@ -1,3 +1,6 @@
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { filePreviewEditor } from "../../../support/workbench/file-preview.mjs";
 import { dirname, join } from "node:path";
 import { readFile, writeFile } from "node:fs/promises";
 import process from "node:process";
@@ -20,6 +23,7 @@ let baseUrl = requiredEnvironment("BACKYARD_E2E_BASE_URL");
 const fixture = JSON.parse(requiredEnvironment("BACKYARD_E2E_FIXTURE"));
 const resultPath = requiredEnvironment("BACKYARD_E2E_RESULT_PATH");
 const screenshotPath = requiredEnvironment("BACKYARD_E2E_SCREENSHOT_PATH");
+const contrastPort = process.env.BACKYARD_BROWSER_CONTRAST_PORT;
 const executablePath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined;
 
 const runContext = TestRunContext.fromTestFile("tests/integration/clients/web/test_manual_browser_connection.py");
@@ -83,7 +87,8 @@ try {
     context = page.context();
     await page.setViewportSize({ width: 1600, height: 1000 });
   } else {
-    browser = await chromium.launch({ executablePath, headless: true });
+    browser = await chromium.launch({ executablePath, headless: true,
+      args: contrastPort ? [`--remote-debugging-port=${contrastPort}`] : [] });
     runContext.addCleanup("手动连接 Chromium", () => browser.close());
     context = await browser.newContext({ viewport: { width: 1600, height: 1000 } });
     runContext.addCleanup("手动连接 context", () => context.close());
@@ -132,7 +137,7 @@ try {
 
   await context.route("**/api/v1/resources/*", async (route) => {
     const request = route.request();
-    if (!delayedInitialSnapshot && request.method() === "GET") {
+    if (!fixture.filePreview && !delayedInitialSnapshot && request.method() === "GET") {
       delayedInitialSnapshot = true;
       await new Promise((resolve) => setTimeout(resolve, 600));
     }
@@ -147,6 +152,7 @@ try {
       await route.continue();
       return;
     }
+    if (fixture.filePreview) return fetchThroughRoute(route);
     if (!delayedClientStylesheet && url.pathname === "/api/gateway/attach/browser/styles.css") {
       delayedClientStylesheet = true;
       await clientStylesheetGate;
@@ -178,6 +184,130 @@ try {
   await expect(thread).toBeVisible();
   const toggle = thread.getByRole("button", { name: "切换会话资源", exact: true });
   if (await toggle.getAttribute("aria-expanded") !== "true") await toggle.click();
+  if (fixture.filePreview) {
+    await thread.getByRole("tab", { name: "文件", exact: true }).click();
+    const outer = thread.locator(".native-thread-layout > .layout-sash");
+    const drag = async (sash, delta) => {
+      const box = await sash.boundingBox();
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(box.x + box.width / 2 + delta, box.y + box.height / 2, { steps: 5 });
+      await page.mouse.up();
+    };
+    await drag(outer, -330);
+    const tree = thread.getByRole("tree", { name: "工作区文件树" });
+    await tree.getByText("browser-preview-test", { exact: true }).click();
+    const file = tree.locator("button.files-tree-item").filter({ hasText: "browser-preview-fixture.html" });
+    const uri = await file.getAttribute("data-file-uri");
+    await file.click();
+    const preview = thread.locator(".workspace-preview-panel");
+    const frame = preview.frameLocator("iframe");
+    await expect(frame.locator("#browser-tab-list .browser-tab.is-active .browser-tab-label"))
+      .toHaveText("HTML scoped resources", { timeout: 45000 });
+    const sash = thread.locator(".has-shared-preview > .layout-sash");
+    const width = () => thread.locator(".has-shared-preview > .thread-resource-panel").evaluate(node => node.clientWidth);
+    const initial = await width();
+    assertCondition(initial <= 260 && initial < (await preview.boundingBox()).width, "目录挤占网页");
+    await drag(sash, -65);
+    const chosen = await width();
+    assertCondition(chosen > initial + 50, "拖动未增加目录宽度");
+    await sash.press("ArrowRight");
+    await expect.poll(width).toBe(chosen - 20);
+    await page.screenshot({ path: join(dirname(resultPath), "file-browser.png") });
+    const selectTheme = async name => {
+      const selecting = page.evaluate(() => globalThis.workbench.commands.executeCommand("workbench.action.selectTheme"));
+      const picker = page.locator(".quick-input-widget input");
+      await picker.fill(name);
+      await page.locator(".quick-input-list .monaco-list-row").filter({ hasText: name }).first().click();
+      await selecting;
+    };
+    const contrast = async (name, selector) => {
+      const { stdout, stderr } = await promisify(execFile)("bun", ["run", "check:theme-contrast", "--", page.url(),
+        "--cdp", `http://127.0.0.1:${contrastPort}`, "--selector", selector], { timeout: 25000 });
+      await writeFile(join(dirname(resultPath), `${name}.log`), stdout + stderr);
+      await page.screenshot({ path: join(dirname(resultPath), `${name}.png`) });
+    };
+    if (contrastPort) {
+      for (const name of ["Light Modern", "Dark Modern"]) {
+        await selectTheme(name);
+        await contrast(`file-preview-${name}`, ".backyard-react-surface >> .has-shared-preview");
+      }
+    }
+    const stopped = page.waitForResponse(r => /resources\/[^/]+\/stop$/.test(r.url()));
+    await preview.getByRole("button", { name: "源码", exact: true }).click();
+    await filePreviewEditor(page, thread, uri);
+    assertCondition((await stopped).ok(), "切换到源码后未释放预览浏览器");
+    await sash.dblclick();
+    await expect.poll(width).toBe(initial);
+    await outer.dblclick();
+    await preview.locator(".codicon-close").click();
+    result.filePreview = { initial, chosen };
+
+    // 独立标签从文件右键打开源码，分别通过标签右键、编辑器工具栏在原组和侧边预览。
+    const menuItem = name => page.getByRole("menuitem", { name, exact: true });
+    const same = "打开 HTML 预览", side = "在侧边打开 HTML 预览";
+    const closeActive = () => page.evaluate(() => globalThis.workbench.commands.executeCommand("workbench.action.closeActiveEditor"));
+    const sourceFile = tree.locator("button.files-tree-item").filter({ hasText: "other-document.html" });
+    await sourceFile.click({ button: "right" });
+    await expect(menuItem(same)).toBeVisible();
+    await expect(menuItem(side)).toBeVisible();
+    await menuItem("在编辑器中打开").click({ delay: 120 });
+    const sourceTab = page.locator(".tabs-container .tab.active:visible").filter({ hasText: "other-document.html" });
+    const sourceEditor = page.locator(".editor-instance:visible .monaco-editor .view-lines").last();
+    await expect(sourceEditor).toContainText("未明确打开的预览文件");
+    await sourceTab.click({ button: "right" });
+    await expect(menuItem(side)).toBeVisible();
+    await menuItem(same).click({ delay: 120 });
+    const pageTitle = page.frameLocator(".editor-instance:visible .workspace-runtime-preview iframe")
+      .locator("#browser-tab-list .browser-tab.is-active .browser-tab-label");
+    await expect(pageTitle).toHaveText("未明确打开的预览文件", { timeout: 45000 });
+    await expect(page.locator(".editor-group-container:visible")).toHaveCount(1);
+    const closePreview = async () => {
+      const stopped = page.waitForResponse(r => /resources\/[^/]+\/stop$/.test(r.url()));
+      await closeActive();
+      assertCondition((await stopped).ok(), "独立预览关闭后未释放浏览器");
+    };
+    await closePreview();
+    await expect(sourceEditor).toContainText("未明确打开的预览文件");
+    for (const name of contrastPort ? ["Light Modern", "Dark Modern"] : [null]) {
+      if (name) await selectTheme(name);
+      await sourceEditor.click({ button: "right", position: { x: 25, y: 8 } });
+      await expect(menuItem(same)).toBeVisible();
+      await expect(menuItem(side)).toBeVisible();
+      const previous = await menuItem(side).evaluate(item => {
+        const actions = [...item.closest(".monaco-menu").querySelectorAll('[role="menuitem"]')];
+        return actions[actions.indexOf(item) - 1]?.textContent;
+      });
+      assertCondition(previous?.includes(same), "两条 HTML 预览命令应相邻");
+      if (name) {
+        const scope = await menuItem(side).evaluate(item =>
+          item.getRootNode() instanceof ShadowRoot ? ".shadow-root-host >> .context-view .monaco-menu" : ".context-view .monaco-menu");
+        await contrast(`html-editor-menu-${name}`, scope);
+      }
+      await page.keyboard.press("Escape");
+    }
+    const toolbar = page.locator(".editor-group-container.active .editor-actions");
+    await expect(toolbar.locator(".codicon-preview:visible")).toBeVisible();
+    await toolbar.locator(".codicon-open-preview:visible").click();
+    await expect(pageTitle).toHaveText("未明确打开的预览文件", { timeout: 45000 });
+    await expect(page.locator(".editor-group-container:visible")).toHaveCount(2);
+    await sourceEditor.click({ position: { x: 25, y: 8 } });
+    await page.keyboard.press("Control+a");
+    await page.keyboard.press("Backspace");
+    await page.keyboard.insertText("<title>已保存的预览</title>\n<style>body{font:18px sans-serif;padding:3em;background:#f2f7ff;color:#173563}</style>\n<h1>HTML 预览</h1>\n<p>保存源码后，右侧网页自动刷新。</p>");
+    await expect(pageTitle).toHaveText("未明确打开的预览文件");
+    const previewFrame = page.locator(".editor-instance:visible .workspace-runtime-preview iframe");
+    const originalUrl = await previewFrame.getAttribute("src");
+    await page.keyboard.press("Control+s");
+    await expect(pageTitle).toHaveText("已保存的预览", { timeout: 30000 });
+    await expect(previewFrame).toHaveAttribute("src", originalUrl);
+    await page.screenshot({ path: join(dirname(resultPath), "html-editor-side.png") });
+    await page.locator(".tabs-container .tab:visible").filter({ hasText: "预览 other-document.html" }).click();
+    await closePreview();
+    await sourceTab.click();
+    await closeActive();
+    await expect(thread).toBeVisible();
+  } else {
   await thread.getByRole("tab", { name: "运行与连接", exact: true }).click();
   await thread.getByRole("button", { name: /新建连接/ }).click();
 
@@ -917,6 +1047,7 @@ try {
   const other = await second.newPage();
   trafficPhase = "second-initialization";
   await other.goto(target.href, { waitUntil: "domcontentloaded" });
+  await expect(other.locator("#workbench .monaco-workbench")).toBeVisible({ timeout: 30_000 });
   await other.locator(`button[data-session-id="${fixture.sessionId}"]`).dblclick();
   const secondary = other.locator(`section.backyard-thread[data-thread-id="${fixture.threadId}"]`);
   await expect(secondary).toBeVisible();
@@ -1122,6 +1253,7 @@ try {
   };
   assertCondition(result.recovery.reattached, "初始化失败后点击重载没有恢复连接");
   await recoveryPage.close();
+  }
   }
   }
   result.recordingStates = recordingStates;

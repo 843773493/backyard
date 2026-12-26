@@ -96,11 +96,11 @@ def management_gateway_route(request: HTTPConnection, *, gateway_id: str,
             "X-Backyard-Federation-Token": credential.token, "X-Backyard-Target-Gateway-Id": gateway_id,
             "X-Backyard-Gateway-Id": registry.gateway_id}, [], connection.connection_id, identity, credential=credential)
         check_management_route(request, route)
-        registry.add_commit_observer(check)
+        registry.add_directory_observer(check)
         try:
             yield route
         finally:
-            registry.remove_commit_observer(check)
+            registry.remove_directory_observer(check)
     finally:
         registry.release_remote_gateway_reference(reference, streaming=streaming)
 

@@ -2,6 +2,8 @@ import { afterEach, expect, spyOn, test } from 'bun:test';
 import { PluginDebugAdapter } from '../../../../src/clients/workbench/src/debug/adapter.ts';
 import { Event as VSCodeEvent } from '../../../../src/clients/workbench/upstream/src/vs/base/common/event.js';
 import { gateway } from '../../../../src/clients/workbench/src/workspace/agentApi.ts';
+import * as startup from '../../../../src/clients/workbench/src/workspace/workspaceContext.ts';
+import * as directory from '../../../../src/clients/web/src/api/gateway/connectionDirectory.ts';
 import * as http from '../../../../src/clients/web/src/api/http.ts';
 import { errorDiagnostic } from '../../../../src/clients/web/src/utils/errorMessage.ts';
 
@@ -36,6 +38,13 @@ function fixture() {
   Object.defineProperty(globalThis, 'location', { configurable: true, value: new URL('http://127.0.0.1:8027/') });
   const owner = { gatewayId: 'gateway-B', workspaceId: 'workspace-A', workspaceKey: 'owner-key', source: 'thread', sessionId: 'session-A', threadId: 'thread-A' };
   const binding = { registration_id: 'debugger-A', gateway_id: owner.gatewayId, workspace_id: owner.workspaceId };
+  const ready = spyOn(startup, 'waitForWorkspaceStartup').mockResolvedValue();
+  let revoke;
+  const route = spyOn(directory, 'onConnectionInvalidated').mockImplementation((_port, _target, invalidate) => {
+    revoke = invalidate;
+    return () => { revoke = undefined; };
+  });
+  release.push(() => ready.mockRestore(), () => route.mockRestore());
   const request = spyOn(gateway, 'request').mockRejectedValue(new Error('附加不应发起启动或探测 HTTP 请求'));
   const token = spyOn(http, 'getGatewayToken').mockResolvedValue('private-token');
   const invalidation = spyOn(http, 'onGatewayTokenInvalidated').mockReturnValue(() => {});
@@ -46,7 +55,7 @@ function fixture() {
     getThread: id => id === 1 ? thread : undefined };
   const adapter = new PluginDebugAdapter(session, { onDidChangeBreakpoints: VSCodeEvent.None });
   release.push(() => adapter.dispose());
-  return { adapter, created: created.promise, request, token, thread };
+  return { adapter, created: created.promise, request, token, thread, revoke: () => revoke?.() };
 }
 
 test('握手失败保留精确目标，不捏造 HTTP 状态／request_id，不泄漏 token 或追加探测', async () => {
@@ -98,4 +107,21 @@ test('已到达 WebSocket 的下一次暂停不能重定向原生控件发出的
   f.thread.stoppedDetails = { backyardPauseGeneration: 5 };
   f.adapter.sendMessage({ type: 'request', seq: 3, command: 'next', arguments: { threadId: 1 } });
   expect(socket.sent[1].arguments.backyardPauseGeneration).toBe(5);
+});
+
+
+test('撤权关闭原 DAP，不重发控制帧或创建替代运行', async () => {
+  const f = fixture();
+  const started = f.adapter.startSession(), socket = await f.created;
+  socket.open();
+  await started;
+  expect(new URL(socket.url).pathname).toBe('/api/v1/debug/node/runs/run-A/dap');
+  const failures = [];
+  f.adapter.onError(error => failures.push(error));
+  f.revoke();
+  expect(failures).toHaveLength(1);
+  expect(failures[0].message).toContain('run-A');
+  expect(socket.readyState).toBe(WebSocket.CLOSED);
+  expect(socket.sent).toEqual([]);
+  expect(f.request).not.toHaveBeenCalled();
 });

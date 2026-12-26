@@ -82,6 +82,11 @@ def chat_backend(
     provider["models"]["default"]["model"] = "browser-chat-tool-loop-stub"
     workspace["llm"]["model_plans"]["default"]["fallbacks"] = []
     options = getattr(request, "param", None)
+    if isinstance(options, dict) and options.get("assisted_settings"):
+        workspace["agents"]["default"]["tools"].pop("custom", None)
+        workspace["llm"]["model_plans"]["naming"] = {
+            **workspace["llm"]["model_plans"]["default"], "name": "专用命名方案",
+        }
     if isinstance(options, dict) and options.get("composer_predictions"):
         workspace["agents"]["default"].setdefault("derived_tasks", {})["composer_predictions"] = {
             "enabled": True,

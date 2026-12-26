@@ -11,6 +11,7 @@ if TYPE_CHECKING:
 
     from app.abstractions.resource_file_content import ResourceFileReader
     from app.domain.itemized.derived_execution import FrozenDerivedInput
+    from app.services.infrastructure.plugin_hooks import WorkspacePluginHooks
     from app.services.infrastructure.resource_platform.sources.resource_navigation import (
         ResourceNavigation,
     )
@@ -23,7 +24,7 @@ if TYPE_CHECKING:
 def build_derived_tools(
     frozen: FrozenDerivedInput, *, workspace_root: Path, resource_navigation: ResourceNavigation,
     text_mutations: WorkspaceTextMutationOwner, artifact_reader: ResourceFileReader,
-    output_store: ToolOutputStore,
+    output_store: ToolOutputStore, plugin_hooks: WorkspacePluginHooks | None = None,
 ) -> tuple[tuple[BaseTool, ...], tuple[AgentMiddleware, ...]]:
     from app.agents.middleware_assembly import build_workspace_filesystem_middleware
     from app.agents.tool_invocation_context import (
@@ -47,5 +48,5 @@ def build_derived_tools(
     if {tool.name for tool in tools} != set(frozen.allowed_tool_ids):
         raise ValueError("derived-tool-context-unsupported: 冻结工具不在原文件工具装配中")
     context = ToolInvocationContext(thread_binding=ThreadRuntimeBinding(frozen.session_id, frozen.thread_id))
-    return tools, (ToolInvocationContextMiddleware(context),
+    return tools, (ToolInvocationContextMiddleware(context, plugin_hooks),
                    ToolOutputMiddleware(session_id=frozen.session_id, store=output_store))

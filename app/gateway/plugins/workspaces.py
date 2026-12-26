@@ -5,7 +5,8 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import ExitStack, contextmanager
 from typing import TypeVar
 
 import httpx
@@ -464,12 +465,46 @@ class WorkspacePluginBindings:
         return [binding for snapshot in self.snapshots.values() for binding in snapshot.bindings]
 
     async def read_references(self, versions: list[PluginCleanupVersion]) -> dict[tuple[str, str], list[str]]:
-        """只核对本批包版本；调用方持拓扑锁，运行中的配置 owner 提供最新结果。"""
+        with self.reference_query(versions) as query:
+            return await query()
+
+    @contextmanager
+    def reference_query(self, versions: list[PluginCleanupVersion]) -> Iterator[
+        Callable[[], Awaitable[dict[tuple[str, str], list[str]]]]
+    ]:
+        """拓扑锁内冻结本批路由，准备和提交共用原引用，任一阶段退出均归还。"""
+        targets = self._targets()
+        signatures = {key: self._signature(target) for key, target in targets.items()}
+        with ExitStack() as stack:
+            routes: dict[str, BackendManagementRoute] = {}
+            for key, target in targets.items():
+                if not target.managed or target.desired_running:
+                    route, = stack.enter_context(self.registry.backend_management_routes(workspace_ids=(key,)))
+                    routes[key] = route
+
+            def check_targets() -> None:
+                if signatures != {key: self._signature(target) for key, target in self._targets().items()} or any(
+                    lease.invalidated.is_set() for route in routes.values() for lease in route.leases
+                ):
+                    raise LookupError("插件引用查询期间工作区或 Backend 已换代，请重新预览")
+
+            async def query() -> dict[tuple[str, str], list[str]]:
+                check_targets()
+                result = await self._query_references(versions, targets, routes)
+                check_targets()
+                return result
+
+            yield query
+
+    async def _query_references(
+        self, versions: list[PluginCleanupVersion], targets: dict[str, WorkspaceTarget],
+        routes: dict[str, BackendManagementRoute],
+    ) -> dict[tuple[str, str], list[str]]:
         requested = {(item.package_id, item.package_version) for item in versions}
         references: dict[tuple[str, str], list[str]] = defaultdict(list)
         request_id = get_current_request_id() or f"workspace-plugin-references-{create_uuid_hex()}"
         payload = [item.model_dump(mode="json") for item in versions]
-        for workspace_id, target in self._targets().items():
+        for workspace_id, target in targets.items():
             if target.managed and not target.desired_running:
                 snapshot = self.snapshots.get(workspace_id)
                 known = set()
@@ -483,16 +518,15 @@ class WorkspacePluginBindings:
                     references[key].append(f"references-unavailable:workspace-stopped:{workspace_id}")
                 continue
             try:
-                with self.registry.backend_management_routes(workspace_ids=(workspace_id,)) as routes:
-                    route, = routes
-                    response = await self.runtime.client.post(
-                        route.base_url + "/api/internal/service-plugins/package-references", json=payload,
-                        headers={"X-Local-Token": get_gateway_local_token(), "X-Request-ID": request_id,
-                                 "X-Backyard-Workspace-Id": workspace_id, "X-Backyard-Gateway-Id": self.registry.gateway_id},
-                    )
-                    response.raise_for_status()
-                    result = APIResponse[WorkspacePluginPackageReferences].model_validate_json(response.content)
-                    receipt = self._confirm_owner_receipt(route, result, workspace_id=workspace_id, request_id=request_id)
+                route = routes[workspace_id]
+                response = await self.runtime.client.post(
+                    route.base_url + "/api/internal/service-plugins/package-references", json=payload,
+                    headers={"X-Local-Token": get_gateway_local_token(), "X-Request-ID": request_id,
+                             "X-Backyard-Workspace-Id": workspace_id, "X-Backyard-Gateway-Id": self.registry.gateway_id},
+                )
+                response.raise_for_status()
+                result = APIResponse[WorkspacePluginPackageReferences].model_validate_json(response.content)
+                receipt = self._confirm_owner_receipt(route, result, workspace_id=workspace_id, request_id=request_id)
                 for item in receipt.references:
                     key = item.package_id, item.package_version
                     if key not in requested:

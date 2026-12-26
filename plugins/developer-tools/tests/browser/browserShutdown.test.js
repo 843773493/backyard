@@ -12,7 +12,7 @@ afterAll(() => rmSync(workspaceRunRoot, { recursive: true, force: true }));
 function createManager(writer = async () => undefined) {
   const workspaceRoot = path.join(workspaceRunRoot, randomUUID());
   cpSync(path.join(import.meta.dirname, "../fixtures/browser_state_store_workspace"), workspaceRoot, { recursive: true });
-  const manager = new BrowserManager({ workspaceRoot, workspaceId: "00000000-0000-4000-8000-000000000001" });
+  const manager = new BrowserManager({ workspaceRoot, stateDir: path.join(workspaceRoot, ".bkyd", "browser-manager"), workspaceId: "00000000-0000-4000-8000-000000000001" });
   manager.stateStore.write = writer;
   return manager;
 }

@@ -23,11 +23,15 @@ class MessageSkillSelection(BaseModel):
 
     skill_refs: list[Annotated[str, Field(min_length=1, max_length=1024)]] = Field(default_factory=list, max_length=8)
 
-    @field_validator("skill_refs")
+    plugin_refs: list[Annotated[str, Field(pattern=r"^plugin:v1:[a-f0-9]{64}$")]] = Field(
+        default_factory=list, max_length=8, exclude_if=lambda refs: not refs,
+    )
+
+    @field_validator("skill_refs", "plugin_refs")
     @classmethod
     def unique_skill_refs(cls, refs: list[str]) -> list[str]:
         if len(set(refs)) != len(refs):
-            raise ValueError("同一条消息不能重复选择同一技能")
+            raise ValueError("同一条消息不能重复选择同一来源")
         return refs
 
 
@@ -194,3 +198,24 @@ class AgentStateMessagesDTO(BaseModel):
     session_id: str
     message_count: int
     jsonl: str
+
+
+class ClientActionReadyDTO(BaseModel):
+    channel: str
+
+
+class ClientActionRequestDTO(BaseModel):
+    action_id: str
+    operation_id: str
+    session_id: str
+    thread_id: str
+    kind: str
+    payload: dict[str, object]
+
+
+class ClientActionReplyDTO(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    channel: str = Field(pattern=r"^[0-9a-f]{64}$")
+    action_id: str = Field(pattern=r"^[0-9a-f]{32}$")
+    phase: Literal["begin", "finish"]
+    result: dict[str, object] = Field(max_length=32)

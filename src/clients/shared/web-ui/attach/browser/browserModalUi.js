@@ -124,3 +124,95 @@ export function createBrowserModalUi({
 
   return { sync };
 }
+
+/** 仅在已连接的独占原生窗口内确认。页面只接触别名与版本，秘密由 Gateway 交付。 */
+export function bindWebsiteFill({ gateway, signal, browserId, grant, setStatus }) {
+  const trigger = document.querySelector("#website-fill");
+  const dialog = document.querySelector("#website-fill-dialog");
+  const message = dialog.querySelector("#website-fill-message");
+  const picker = dialog.querySelector("#website-fill-picker");
+  const select = dialog.querySelector("select");
+  const confirm = dialog.querySelector('[value="confirm"]');
+  const cancel = dialog.querySelector('[value="cancel"]');
+  const { gateway_id, workspace_id, instance_id, package_version } = grant.service;
+  const request = async (path, operation) => {
+    const response = await gateway.request(path, {
+      cache: "no-store", signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]),
+      ...(operation && { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ gateway_id, workspace_id, instance_id, package_version, browser_id: browserId,
+          grant_token: grant.grant_token, ...operation }) }),
+    });
+    if (!response.ok) throw new Error(`Gateway 拒绝请求（HTTP ${response.status}）`);
+    const envelope = await response.json();
+    signal.throwIfAborted();
+    if (!envelope.data || !envelope.request_id || envelope.request_id !== response.headers.get("X-Request-ID")) {
+      throw new Error("无法核实 Gateway 回执");
+    }
+    return envelope.data;
+  };
+  const fill = operation => request("/api/gateway/website-fill", operation);
+  signal.addEventListener("abort", () => {
+    trigger.hidden = true;
+    dialog.close();
+    select.replaceChildren();
+  }, { once: true });
+  trigger.hidden = false;
+  trigger.disabled = false;
+  trigger.addEventListener("click", async () => {
+    if (trigger.disabled || signal.aborted) return;
+    trigger.disabled = true;
+    picker.hidden = confirm.hidden = true;
+    cancel.textContent = "取消";
+    dialog.returnValue = "cancel";
+    select.replaceChildren();
+    message.textContent = "正在核对当前登录页…";
+    dialog.showModal();
+    try {
+      const preview = await fill({ action: "preview" });
+      const { origin, submission_url, confirmation_id } = preview;
+      if (!confirmation_id || !preview.page_id || !origin || !submission_url) throw new Error("网站填充预览信息不完整");
+      const identity = { origin, confirmation_id };
+      let chosen;
+      try {
+        if (dialog.open) {
+          const list = await request("/api/gateway/secrets");
+          if (list.gateway_id !== gateway_id) throw new Error("凭据不属于原 Gateway");
+          const matches = list.items.filter(item => item.purpose === "website" && item.bindings.length === 1 &&
+            item.bindings[0].workspace_id === workspace_id && item.bindings[0].target === origin);
+          if (dialog.open && matches.length) {
+            message.textContent = `登录网站　${origin}\n提交地址　${submission_url}\n` +
+              "该网站可读取填入的账号和密码。请自行核对并提交。停止此浏览器前，仅当前窗口可用。关闭窗口前请先停止浏览器。";
+            select.replaceChildren(...matches.map(item => new Option(`${item.name} · 版本 ${item.revision}`, item.id)));
+            picker.hidden = confirm.hidden = false;
+            select.focus();
+            await new Promise(resolve => dialog.addEventListener("close", resolve, { once: true }));
+            if (dialog.returnValue === "confirm") chosen = matches.find(item => item.id === select.value);
+          } else if (dialog.open) {
+            message.textContent = `当前工作区没有绑定到 ${origin} 的网站账号。请在设置的“凭据”中添加，或手动登录。`;
+            cancel.textContent = "关闭";
+          }
+        }
+      } finally {
+        if (!chosen && !signal.aborted) {
+          const result = await fill({ ...identity, action: "cancel" });
+          if (result.status !== "cancelled") throw new Error("未收到取消填充的确认");
+        }
+      }
+      if (!chosen || signal.aborted) return;
+      const result = await fill({ ...identity, action: "confirm", secret_id: chosen.id, expected_revision: chosen.revision });
+      if (result.status !== "filled") throw new Error("填充结果未确认");
+      setStatus("已填充网站账号，请自行提交。关闭窗口前请停止浏览器。");
+    } catch (error) {
+      if (signal.aborted) return;
+      message.textContent = `${error.message}。请检查当前页面并手动接管，不会自动重试。`;
+      picker.hidden = confirm.hidden = true;
+      cancel.textContent = "关闭";
+      if (!dialog.open) dialog.showModal();
+    } finally {
+      if (!signal.aborted) {
+        select.replaceChildren();
+        trigger.disabled = false;
+      }
+    }
+  }, { signal });
+}

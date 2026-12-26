@@ -1,4 +1,5 @@
 import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 
@@ -9,6 +10,27 @@ export function runBuildTool(executable, args, cwd, env) {
       + result.stdout.toString("utf8") + result.stderr.toString("utf8"));
   }
   return result.stdout.toString("utf8");
+}
+
+const protobuf = "@bufbuild/protobuf";
+
+export function verifyProtobufRuntime(directory, expected, lockRoot = directory, workspace = "") {
+  const manifest = path.join(directory, "package.json");
+  const lockPath = path.join(lockRoot, "bun.lock");
+  const lock = Bun.JSONC.parse(readFileSync(lockPath, "utf8"));
+  const dependency = item => item?.dependencies?.[protobuf] ?? item?.devDependencies?.[protobuf];
+  const declared = dependency(JSON.parse(readFileSync(manifest, "utf8")));
+  // 本地 SDK 归档的 Bun 锁元数据跟在 tarball 路径后。
+  const locked = dependency(workspace === "@backyard/plugin-sdk"
+    ? lock.packages[workspace]?.[1] : lock.workspaces[workspace]);
+  const resolution = lock.packages[protobuf]?.[0];
+  const source = createRequire(manifest).resolve(protobuf + "/package.json");
+  const actual = JSON.parse(readFileSync(source, "utf8")).version;
+  if (!/^\d+\.\d+\.\d+$/.test(expected) || declared !== expected || locked !== expected ||
+      resolution !== protobuf + "@" + expected || actual !== expected) {
+    throw new Error(`Protobuf 运行库不一致: ${manifest} 声明=${declared}, ${lockPath} 锁定=${locked}/${resolution}, ${source} 实际=${actual}, 要求=${expected}`);
+  }
+  return source;
 }
 
 export function validateBunLock(root) {
@@ -48,6 +70,13 @@ export function prepareBunDependencies({ sourceRoot, stage, bunExecutable, sdk }
   runBuildTool(bunExecutable, ["--no-env-file", "install", "--lockfile-only", "--ignore-scripts"], packageRoot, environment);
   runBuildTool(bunExecutable, ["--no-env-file", "install", "--production", "--frozen-lockfile", "--ignore-scripts"],
     packageRoot, environment);
+  const sdkRoot = path.join(packageRoot, "node_modules/@backyard/plugin-sdk");
+  const sdkManifest = JSON.parse(readFileSync(path.join(sdkRoot, "package.json"), "utf8"));
+  const expected = sdkManifest.dependencies[protobuf];
+  const sdkRuntime = verifyProtobufRuntime(sdkRoot, expected, packageRoot, "@backyard/plugin-sdk");
+  if (manifest.dependencies[protobuf] && verifyProtobufRuntime(packageRoot, expected) !== sdkRuntime) {
+    throw new Error(`插件与 SDK 重复加载 Protobuf: ${packageRoot}, ${sdkRuntime}`);
+  }
   rmSync(path.join(packageRoot, "node_modules/.bin"), { recursive: true, force: true });
   return { packageRoot, environment };
 }

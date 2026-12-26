@@ -433,7 +433,7 @@ test('实际Add注册能从F1显示，不受已移除的Chat setup门控，也�
     (_key: string, text: string) => text, 'MCP',
   ) as new () => { options: { id: string; f1: boolean; title: string; precondition?: object; menu?: object } };
   const action = new Add();
-  expect(action.options).toMatchObject({ id: 'original-add', f1: true, title: 'Add Server...' });
+  expect(action.options).toMatchObject({ id: 'original-add', f1: true, title: 'Add MCP Service' });
   expect(action.options.precondition).toBeUndefined(); expect(action.options.menu).toBeUndefined();
 });
 

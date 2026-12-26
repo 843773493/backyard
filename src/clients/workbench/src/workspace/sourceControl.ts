@@ -45,7 +45,7 @@ import { gitActionNetworkButtons, gitHasChangesToCommit } from '../../upstream/e
 import { gitStatusCommands, type GitHead, type GitOperation } from '../../upstream/extensions/git/src/statusbar.js';
 import { gatewayWorkspaceKey, gatewayWorkspaceOwner } from '../../../web/src/api/workspaceIdentity.js';
 import { resourceFileRootUri } from '../../../web/src/utils/workspaceFileReferences.js';
-import type { WorkspaceGitBranchesDTO, WorkspaceGitChangeDTO, WorkspaceGitLocalActionRequest, WorkspaceGitRepositoryDTO } from '../../../web/src/types/protocol_generated/backyard/workspace/v2/public.js';
+import type { WorkspaceGitBranchesDTO, WorkspaceGitChangeDTO, WorkspaceGitLocalActionRequest, WorkspaceGitRepositoryDTO } from '@backyard/protocol/json/workspace/v2/public';
 import { GitComparisonDocuments, gitComparisonUri, gitDiffResources, type GitComparison, type GitGroup } from '../resources/gitComparisonDocuments.js';
 import { IWorkspaceBrowser } from './browseWorkspace.js';
 import { workspaceFileConnection, workspaceFileSource, workspaceFileUri } from './workspaceFiles.js';

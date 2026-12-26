@@ -21,7 +21,7 @@ function createBrowserManagerWithStateWriter(writer, options = {}) {
     { recursive: true },
   );
   writeFileSync(path.join(workspaceRoot, ".bkyd", "workspace-identity.json"), JSON.stringify({ workspace_id: workspaceId }));
-  const manager = new BrowserManager({ workspaceRoot, ...options, workspaceId });
+  const manager = new BrowserManager({ workspaceRoot, stateDir: path.join(workspaceRoot, ".bkyd", "browser-manager"), ...options, workspaceId });
   if (writer !== null) manager.stateStore.write = writer;
   return manager;
 }
@@ -177,7 +177,7 @@ describe("浏览器状态持久化", () => {
     const retained = structuredClone(browser.record.downloads);
     writeFileSync(path.join(directory, "download_orphan-report.txt"), "崩溃后未发布的正文");
     writeFileSync(path.join(directory, "unknown.txt"), "不属于下载文件的内容");
-    const cold = new BrowserManager({ workspaceRoot: manager.workspaceRoot, workspaceId: WORKSPACE_ID });
+    const cold = new BrowserManager({ workspaceRoot: manager.workspaceRoot, stateDir: path.join(manager.workspaceRoot, ".bkyd", "browser-manager"), workspaceId: WORKSPACE_ID });
     await cold.init();
     expect(cold.get(browser.id).record.downloads).toEqual(retained);
     expect(readdirSync(directory)).toHaveLength(51);
@@ -236,7 +236,7 @@ describe("浏览器状态持久化", () => {
     for (const derived of ["client_count", "device_emulation", "device_profiles", "network_profiles", "participants", "pages", "active_page_id", "stream_metrics", "resource_protections", "pending_dialog", "pending_file_chooser"]) {
       expect(Object.hasOwn(stored, derived)).toBe(false);
     }
-    const restored = new BrowserManager({ workspaceRoot: manager.workspaceRoot, workspaceId: WORKSPACE_ID });
+    const restored = new BrowserManager({ workspaceRoot: manager.workspaceRoot, stateDir: path.join(manager.workspaceRoot, ".bkyd", "browser-manager"), workspaceId: WORKSPACE_ID });
     await restored.init();
 
     expect(restored.get(session.id).snapshot()).toEqual(expected);
@@ -685,6 +685,24 @@ describe("浏览器状态持久化", () => {
     expect(order).toEqual(["operation", "pool_shutdown", "shutdown_done"]);
     expect(browser.operationQueue.acceptedOperationExecutions.size).toBe(0);
     expect(browser.pendingOperations).toBe(0);
+  });
+
+  test("关闭时缺钥不能删掉旧检查点或把原资源标记为丢失", async () => {
+    const manager = createBrowserManagerWithStateWriter(null);
+    const browser = new BrowserSession({ manager, record: {
+      browser_id: createOptions().browserId, workspace_id: WORKSPACE_ID, transport_owner_revision: 1,
+      status: "running", resource_state: "background", reconciliation_status: "verified",
+    } });
+    manager.browsersById.set(browser.id, browser);
+    const store = manager.stateStore;
+    await store.writeCheckpoint(browser.id, { title: "原件" });
+    const original = readFileSync(store.checkpointPath(browser.id));
+    rmSync(store.checkpointKeyPath);
+    browser.checkpointForManagerShutdown = () => store.writeCheckpoint(browser.id, { title: "替换" });
+    await expect(manager.shutdown()).rejects.toThrow();
+    expect(readFileSync(store.checkpointPath(browser.id))).toEqual(original);
+    expect(browser.status).toBe("running");
+    expect(existsSync(store.checkpointKeyPath)).toBe(false);
   });
 
   test("正常关闭管理器时将热浏览器转为可恢复检查点", async () => {

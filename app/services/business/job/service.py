@@ -208,6 +208,7 @@ class JobService:
         job_finalization_grace_seconds: float | None = None,
         execution_cancel_timeout_seconds: float = 5.0,
         terminal_status_writer: TurnTerminalStatusWriter | None = None,
+        on_interrupt_accepted: Callable[[str, str, str], None] | None = None,
         publish_interrupt_terminal: Callable[[TurnTerminalStatusWriter, ExecutionAdmission], Awaitable[None]] | None = None,
         input_owner: JobInputOwnerProtocol | None = None,
         dispatch_guard: Callable[[PendingJob, ExecutionQueueRecord], Awaitable[str | None]] | None = None,
@@ -273,6 +274,7 @@ class JobService:
             else min(60.0, max(0.1, job_idle_timeout_seconds * 0.1))
         )
         self._terminal_status_writer = terminal_status_writer
+        self._on_interrupt_accepted = on_interrupt_accepted
         self._publish_interrupt_terminal = publish_interrupt_terminal
         self._input_owner = input_owner
         self._dispatch_guard = dispatch_guard
@@ -679,6 +681,8 @@ class JobService:
                 or job.queue_record.cursor.admission != admission
                 or self._is_terminal_status(job.status)):
             raise ValueError("用户中断的目标执行已不再活动")
+        if job.user_interrupt.request_id is None and self._on_interrupt_accepted is not None:
+            self._on_interrupt_accepted(admission.session_id, admission.thread_id, admission.execution_id)
         job.user_interrupt.request_id = request_id
         return job.user_interrupt
 

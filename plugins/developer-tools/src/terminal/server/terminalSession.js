@@ -67,7 +67,6 @@ export function validateTerminalRecord(record, workspaceId) {
  */
 
 export class TerminalSession {
-  #modelOutputText = new TerminalPlainText();
 
   constructor({ record, manager }) {
     validateTerminalRecord(record, manager.workspaceId);
@@ -109,7 +108,6 @@ export class TerminalSession {
     /** @type {number} 已产生的最后一条PTY输出事件序号；不等于worker的IPC包号。 */
     this.outputSequence = record.sequence || 0;
     /** @type {number} 模型已读到的输出序号（包含该条），与UI的逐连接ACK分开。 */
-    this.modelReadThroughOutputSequence = record.model_output_sequence || 0;
     /** @type {number|null} 当前命令写入前最后已有的输出序号；null表示尚无命令基线。 */
     this.commandOutputBaselineSequence = record.command_start_sequence ?? null;
     this.modelBackgrounded = record.model_backgrounded || false;
@@ -353,23 +351,24 @@ export class TerminalSession {
     this.outputMultiplexer.acknowledge(client, sequence);
   }
 
-  async readModelOutput() {
+  async readModelOutput({ cursor, observeCompletion }) {
     if (this.independent) await this.refreshIndependent();
-    this.touchUsage();
-    const read = this.outputMultiplexer.readAfter(this.modelReadThroughOutputSequence);
+    const after = cursor?.sequence ?? 0;
+    const read = this.outputMultiplexer.readAfter(after);
     // 缺口回放从快照重新开始，不把上次未结束的序列套到历史正文前。
-    if (read.replayMode === "snapshot") this.#modelOutputText.reset();
-    const output = this.#modelOutputText.push(read.output);
-    this.modelReadThroughOutputSequence = read.sequence;
-    if (this.lastCommandStatus === "completed") {
+    const decoder = new TerminalPlainText(read.replayMode === "snapshot" ? "text" : cursor?.decoderState);
+    const output = decoder.push(read.output);
+    if (observeCompletion && this.lastCommandStatus === "completed" && !this.completionObservedByModel) {
       this.completionObservedByModel = true;
+      this.touch();
+      await this.manager.persist();
     }
-    this.touch();
-    await this.manager.persist();
     return {
       terminal: this.snapshot(),
       output,
+      after_sequence: after,
       sequence: read.sequence,
+      decoder_state: decoder.state,
       replay_mode: read.replayMode,
       omitted_before_sequence: read.omittedBeforeSequence,
     };
@@ -681,7 +680,6 @@ export class TerminalSession {
       release_reason: this.releaseReason,
       os_pid: this.osPid,
       sequence: this.outputSequence,
-      model_output_sequence: this.modelReadThroughOutputSequence,
       command_start_sequence: this.commandOutputBaselineSequence,
       model_backgrounded: this.modelBackgrounded,
       ...(this.backgroundSourceExecutionId !== null

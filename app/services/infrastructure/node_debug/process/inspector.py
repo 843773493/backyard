@@ -90,8 +90,8 @@ class NodeDebugInspector:
         await self.wait_for_execution_state(runtime)
         await self.wait_for_frame_variables(runtime)
         message = {
-            "continue": "已继续执行 JavaScript",
-            "pause": "已请求暂停 JavaScript",
+            "continue": "已继续执行",
+            "pause": "已请求暂停",
             "step_over": "已执行一步单步跳过",
             "step_into": "已执行一步单步进入",
             "step_out": "已执行一步单步跳出",
@@ -215,6 +215,7 @@ class NodeDebugInspector:
                         or message
                     )
                     self._clear_stop_snapshot(runtime)
+                    runtime.inspector.execution_changed.set()
         finally:
             error = receive_error or RuntimeError("Node Inspector WebSocket 已关闭")
             for future in tuple(runtime.inspector.pending_commands.values()):
@@ -239,6 +240,7 @@ class NodeDebugInspector:
             async with runtime.state_lock:
                 runtime.pause_generation += 1
                 runtime.status = "paused"
+                runtime.inspector.execution_changed.set()
                 runtime.paused_reason = self._string_or_none(params.get("reason"))
                 runtime.paused_breakpoint_ids = (
                     {
@@ -386,11 +388,20 @@ class NodeDebugInspector:
                 )
 
     async def wait_for_execution_state(self, runtime: NodeDebugRuntime) -> None:
-        for _ in range(200):
-            async with runtime.state_lock:
-                if runtime.status in {"paused", "exited", "failed"}:
-                    return
-            await asyncio.sleep(0.01)
+        # debugpy 的配置回执先于 stopOnEntry。握手必须消费该暂停，不能将它交给用户。
+        initial = (runtime.status == "starting" and runtime.debugger_binding is not None
+                   and runtime.debugger_binding.type == "debugpy")
+        timeout = runtime.command_timeout_seconds if initial else 2
+        try:
+            async with asyncio.timeout(timeout):
+                while runtime.status in {"running", "starting"}:
+                    runtime.inspector.execution_changed.clear()
+                    await runtime.inspector.execution_changed.wait()
+        except TimeoutError as error:
+            if initial:
+                raise RuntimeError(f"等待 Python debugpy 入口暂停超时（{timeout:g} 秒）") from error
+            # 继续执行的脚本可以长时间运行，保留当前真实状态。
+
 
     async def variables_for_frame(
         self, runtime: NodeDebugRuntime, call_frame_id: str, scope: str,

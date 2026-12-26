@@ -42,7 +42,7 @@ describe("工作区设备选项", () => {
     const choices = buildWorkspaceAddGatewayChoices([
       createWorkspace({
         connection_kind: "remote_gateway",
-        remote_gateways: [{ gateway_connection_id: "connection-1", gateway_id: "gateway-1", name: "127.0.0.1", host: "127.0.0.1", port: 22222, username: "backyard", ssh_config_host: "backyard-gateway-e2e", remote_gateway_port: 8014, restart_required: false }],
+        remote_gateways: [{ gateway_connection_id: "connection-1", gateway_id: "gateway-1", name: "127.0.0.1", host: "127.0.0.1", port: 22222, username: "backyard", ssh_config_host: "backyard-gateway-e2e", remote_gateway_port: 8014, restart_required: false, status: "connected", generation: 1, attempt: 0, actions: [] }],
       }),
     ]);
 
@@ -59,7 +59,7 @@ describe("工作区设备选项", () => {
       createWorkspace({
         connection_kind: "remote_gateway",
         connection_error: "SSH 握手超时",
-        remote_gateways: [{ gateway_connection_id: "connection-2", gateway_id: "gateway-2", name: "10.0.0.8", host: "10.0.0.8", port: 22, username: "dev", remote_gateway_port: 8014, restart_required: false }],
+        remote_gateways: [{ gateway_connection_id: "connection-2", gateway_id: "gateway-2", name: "10.0.0.8", host: "10.0.0.8", port: 22, username: "dev", remote_gateway_port: 8014, restart_required: false, status: "connected", generation: 1, attempt: 0, actions: [] }],
       }),
     ]);
 

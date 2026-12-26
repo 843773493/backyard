@@ -8,6 +8,7 @@ from typing import Literal, TypeVar
 
 from app.core.identifier import create_prefixed_id
 from app.schemas.internal_v2.node_debug import (
+    DebugProfileDefaults,
     NodeDebugBindingSnapshotDTO,
     NodeDebugBreakpointDTO,
     NodeDebugLaunchClaimDTO,
@@ -34,7 +35,9 @@ def new_launch_claim(
     debugger_binding: NodeDebugBindingSnapshotDTO,
     script_path: str,
     args: list[str],
-    node_executable: str,
+    node_executable: str | None,
+    python_executable: str | None = None,
+    profile_defaults: DebugProfileDefaults = frozenset(),
     working_directory: str,
     launch_profile_name: str | None,
     breakpoints: list[NodeDebugBreakpointDTO],
@@ -48,6 +51,8 @@ def new_launch_claim(
         "script_path": script_path,
         "args": list(args),
         "node_executable": node_executable,
+        "python_executable": python_executable,
+        "profile_defaults": profile_defaults,
         "working_directory": working_directory,
         "launch_profile_name": launch_profile_name,
         "breakpoints": [item.model_copy(deep=True) for item in breakpoints],

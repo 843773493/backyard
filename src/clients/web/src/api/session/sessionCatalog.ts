@@ -7,7 +7,7 @@ import type {
 } from "../../types/backend";
 import { gatewayWorkspaceRequestHeaders, requestJson, unwrapApiData } from "../http";
 import type { GatewayWorkspaceRequestTarget } from "../workspaceIdentity";
-import type { SessionNameSuggestionDTO, SessionNameSuggestionPolicyDTO, SessionNameSuggestionRequest } from "../../types/protocol_generated/backyard/workspace/v2/public.js";
+import type { SessionNameSuggestionDTO, SessionNameSuggestionPolicyDTO, SessionNameSuggestionRequest } from "@backyard/protocol/json/workspace/v2/public";
 
 type CatalogReadOptions = { signal?: AbortSignal; minimumCatalogRevision?: number; knownRevision?: string; requireCurrent?: boolean };
 

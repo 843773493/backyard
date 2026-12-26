@@ -13,7 +13,7 @@ import sqlite3
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol
+from typing import Literal, Protocol
 
 from app.core.sqlite_state import utc_now_text as _now
 from app.domain.itemized.enums import CommitKind, CommitMode, ControlOutcome
@@ -279,11 +279,13 @@ def strict_optional_text(value: object, *, field: str) -> str | None:
     return strict_text(value, field=field)
 
 
-def validate_commit_boundary(connection: sqlite3.Connection, jsonl_size: int) -> int:
+def validate_commit_boundary(
+    connection: sqlite3.Connection, jsonl_size: int, *, database: Literal["main", "frozen"] = "main",
+) -> int:
     """普通读写共用末尾提交边界；未消费旧历史由恢复或显式全检报告。"""
     meta = connection.execute(
         "SELECT committed_jsonl_offset,last_commit_id,last_item_sequence "
-        "FROM database_meta WHERE singleton_id=1"
+        f"FROM {database}.database_meta WHERE singleton_id=1"
     ).fetchone()
     if meta is None:
         raise RuntimeError("database_meta 缺少 committed_jsonl_offset")
@@ -292,7 +294,7 @@ def validate_commit_boundary(connection: sqlite3.Connection, jsonl_size: int) ->
     last_sequence = strict_non_negative_int(meta[2], field="database_meta.last_item_sequence")
     commits = connection.execute(
         "SELECT " + STORED_COMMIT_COLUMNS
-        + "FROM storage_commits commit_record ORDER BY commit_record.commit_id DESC LIMIT 2"
+        + f"FROM {database}.storage_commits commit_record ORDER BY commit_record.commit_id DESC LIMIT 2"
     ).fetchall()
     if commits:
         commit_id, start, end, _count = validate_stored_commit(commits[0])
@@ -306,7 +308,7 @@ def validate_commit_boundary(connection: sqlite3.Connection, jsonl_size: int) ->
     elif last_commit_id is not None or offset != 0:
         raise RuntimeError("database_meta.last_commit_id 或 committed_jsonl_offset 指向不存在的 storage commit")
     item = connection.execute(
-        "SELECT item_sequence,jsonl_offset,jsonl_length FROM item_catalog ORDER BY item_sequence DESC LIMIT 1"
+        f"SELECT item_sequence,jsonl_offset,jsonl_length FROM {database}.item_catalog ORDER BY item_sequence DESC LIMIT 1"
     ).fetchone()
     if item is None:
         catalog_end, sequence = 0, 0

@@ -58,6 +58,14 @@
     - 修复明确属于当前范围的问题，保留其他人的独有改动。
     - 完成条件是请求结果及重要适用验证通过，不要求仓库所有检查全部为绿；明确列出未通过和未验证范围。
 
+### 语音工作台验收
+
+日常回归使用[双客户端听写](../../tests/integration/clients/web/test_composer_voice.py)和[通话委派](../../tests/integration/backend/sessions/test_voice_calls.py)。前者使用 Chromium 虚拟麦克风和本地转写服务，后者控制会话建立与双向 WebSocket 事件。两者的编程模型均走回放。
+
+真实上游测试见 [test_live_voice.py](../../tests/e2e/clients/web/test_live_voice.py)。按下文进程保护方式执行 `uv run --no-sync python -m pytest -q tests/e2e/clients/web/test_live_voice.py --live-voice-tests`。只验证单项时追加 `-k transcription` 或 `-k call`，避免重复计费。Linux 需要 Chromium、strace、含 flite 和 asr 的 FFmpeg 及 PocketSphinx 英文模型。首次运行可构建工作台，复用资产时用 `BACKYARD_SOURCE_WEB_ASSETS` 指向同版构建目录。
+
+[隔离装具](../../tests/support/voice_live_upstream.py)从仓库根 `.env` 读取 `OPENAI_API_KEY` 和标准代理变量，仅在测试 Home 临时注入。合成短句经真实听写或通话上游，编程模型仍走回放。分别核对服务端代理连接、浏览器播放轨道和原 Thread 的实际工具结果。证据只记录阶段、耗时、请求标识和核验结论，不保留原音、未提交转写、密钥或 SDP。浏览器音频结果不代表原生 Electron 设备验收。
+
 ## 测试进程保护
 
 **跑任何测试都要带进程外保护，不能裸 `bun test` / `pytest`。** 2026-09-27 实测确证：当工作树的测试文件与生产代码不匹配（例如只覆盖测试文件、没覆盖对应的生产修复）时，`useSessionMessageStream.test.tsx` 的 410 重连用例会进入永不收敛的紧循环，内存无界增长（t=66s 已 6.9GB 仍在涨），曾把整机 16GB 吃到 OOM。此时 bun 自带 `--timeout` 和进程内 preload 看门狗都会失效——事件循环被紧循环占死，实测 preload 只跑到 1 个 tick；保护必须做在进程外：

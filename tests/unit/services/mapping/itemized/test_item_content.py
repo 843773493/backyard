@@ -7,6 +7,7 @@ import pytest
 from app.domain.itemized.identity.item_projection import ItemSourceManifest
 from app.domain.itemized.records import CanonicalItemRecord
 from app.services.mapping.itemized.history_turns.item_content import item_contents
+from app.services.mapping.itemized.history_turns.projection import visible_input
 
 
 @pytest.fixture
@@ -122,6 +123,58 @@ def test_task_input_opens_the_prompt_the_model_received(item, input_value):
     ))
     expected = input_value if isinstance(input_value, str) else input_value["prompt"]
     assert (content.name, content.encoding, content.content) == ("task", "utf-8", expected)
+
+
+@pytest.mark.parametrize(("trigger", "source_id", "field"), [
+    ("goal", "goal:123:state", "goal_id"),
+    ("persistent_task", "persistent-task:123", "task_id"),
+    ("follow_up", "terminal:123:completion", "terminal_id"),
+])
+def test_outline_task_links_without_disclosing_internal_prompt(item, trigger, source_id, field):
+    root = item({"trigger": trigger, "source_id": source_id, "input": "内部指令"},
+                kind="task_input", payload_kind="structured_content", turn_id="turn-1", turn_scope="turn_root", wire_role="user",
+                producer_ref={"producer_kind": "runtime", "producer_id": "task", "invocation_id": "task-1"})
+    summary, text = visible_input(root, {})
+    assert (summary.source, getattr(summary, field)) == (trigger, "123")
+    assert summary.preview == text == ""
+
+
+def test_outline_communication_requires_complete_address(item):
+    root = item({"trigger": "communication", "source_id": "sender", "input": "内部通信提示"},
+                kind="task_input", payload_kind="structured_content", turn_id="turn-1", turn_scope="turn_root", wire_role="user",
+                producer_ref={"producer_kind": "runtime", "producer_id": "task", "invocation_id": "task-1"})
+    address = {"gateway_id": "gw", "workspace_id": "ws", "session_id": "s", "thread_id": "t"}
+    summary, text = visible_input(root, {"source_address": address})
+    assert summary.source == "communication" and not text
+    assert all(getattr(summary, f"source_{key}") == value for key, value in address.items())
+    del address["workspace_id"]
+    incomplete, _ = visible_input(root, {"source_address": address})
+    assert incomplete.source_thread_id is None
+
+
+def test_outline_result_uses_only_display_text_and_original_address(item):
+    visible = "摘要😀" * 100
+    origin = {"source_session_id": "s", "source_thread_id": "thread", "source_turn_id": "turn"}
+    root = item({"trigger": "follow_up", "source_id": "subagent:del:result", "input": {
+        "prompt": "内部指令", "display_part": {
+            "kind": "generated_session_result", "text": visible, "provenance": origin,
+        },
+    }}, kind="task_input", payload_kind="structured_content", turn_id="turn-1", turn_scope="turn_root", wire_role="user",
+        producer_ref={"producer_kind": "runtime", "producer_id": "task", "invocation_id": "task-1"})
+    summary, text = visible_input(root, {})
+    assert summary.source == "result" and summary.truncated
+    assert summary.preview == visible[:200] and text == visible
+    assert summary.model_dump(include=set(origin)) == origin
+
+
+def test_outline_channel_is_distinct_from_local_user(item):
+    root = item("消息", kind="user_input", turn_id="turn-1", turn_scope="turn_root",
+                producer_ref={"producer_kind": "user", "producer_id": "user", "invocation_id": "msg-1"})
+    assert visible_input(root, {})[0].source == "user"
+    summary, text = visible_input(root, {"channel_source": {
+        "gateway_id": "gateway", "account_id": "account", "sender_name": "张三",
+    }})
+    assert (summary.source, summary.source_name, summary.channel_account_id, text) == ("channel", "张三", "account", "消息")
 
 
 def test_runtime_notice_opens_the_prompt_the_model_received(item):

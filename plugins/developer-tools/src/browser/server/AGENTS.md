@@ -10,7 +10,6 @@ server/
 ├── browserStateStore.js            状态和产物落盘、检查点配额
 ├── browserRuntime.js               运行常量、Chromium启动选项、工具超时与结果归一
 ├── browserDeviceProfiles.js        设备仿真几何、覆盖值与网络限速预设
-├── workspaceIdentity.js            不依赖Manager的工作区UUID格式校验
 ├── url.js                          导航URL协议校验、缺省地址解析与ISO观察时刻
 ├── operations/                     页面动作、输入分发与执行排队
 │   ├── browserPageActions.js        DOM摘要、元素ref与工具动作
@@ -36,7 +35,7 @@ server/
 
 ## 身份、授权与版本
 
-工作区UUID格式校验归`workspaceIdentity.js`，Manager、后端入口与attach静态服务直接引用这个轻量模块。它不依赖Manager、Session或Playwright，不创建身份；调用方仍核对工作区权威身份文件，不能把格式合法当作归属匹配。
+工作区入口使用 `@backyard/plugin-sdk/workspace` 的 `pluginWorkspace`，仅按当前实例的宿主分配核验身份和目录，再交给 Manager。
 
 Manager的`browsersById`以`browser_id`定位`BrowserSession`资源实例，包含仍保留的非运行记录；不按聊天Session或Thread索引。`/health`的`browser_count`直接读取该Map大小，与列表条目数量同义；它不是活跃Chromium或context数量。健康计数不生成、排序各资源的展示快照，运行时和治理器诊断仍由各自owner提供。
 
@@ -94,7 +93,11 @@ StateStore的`BrowserStateWriteSnapshot`只承载Manager本轮恢复记录，与
 
 `browsers.json`读取/解析/记录核验及写入/发布失败按workspace身份、artifact、阶段和错误码生成公开错误，完整原生位置及异常只留在日志和cause；只有实际正文读取的ENOENT表示尚无状态。写入失败后只删除本次唯一临时文件，保留已发布旧字节；清理也失败时cause为按发生顺序保留写入/清理异常的AggregateError，外层code仍归写入阶段。下一次显式保存不扫描或删除其他尝试的文件。
 
-StateStore的`checkpointOperationTail`串行管理检查点读取、写入、删除和配额查询，不只是写队列；`checkpointSizeBytesByBrowserId`按浏览器ID记录磁盘文件字节数，包含JSON末尾换行。它只用于配额和目录大小变化检查，不能证明内容版本或检测同字节数的正文改写；不另建内容身份或版本来源。
+StateStore的`checkpointOperationTail`串行管理检查点读取、写入、删除和配额查询，不只是写队列；`checkpointSizeBytesByBrowserId`按浏览器ID记录磁盘文件字节数，包含 BCP2 头、随机数、认证标签和加密正文。它只用于配额和目录大小变化检查，不能证明内容版本或检测同字节数的正文改写；不另建内容身份或版本来源。
+
+普通检查点由 StateStore 以工作区私有密钥加密，认证数据绑定格式、Gateway、工作区和 Browser。原件无法核验时停止发布和 Manager 失败清理，修复原密钥后显式重试。持久 Browser 仍以 Chromium 自身资料为准。
+
+网站账号由原生窗口独占，`resources/websiteFill.js` 在实际文档内绑定表单和提交地址。仅接受指定原生连接的确认。Gateway 在原浏览器切断观察路径后才交付账号，Context 关闭前不能重新开放。运行过任意 Playwright 脚本的插件进程不能证明观察路径已经消失。
 
 检查点读取、写入的错误包装通过`cause`保留原始解析或文件系统异常。写入与临时文件清理都失败时，`cause`为按发生顺序保留两份原异常的`AggregateError`，对外错误码仍归写入阶段；清理错误不能覆盖主失败。失败不更新大小索引、不替换已发布正文，队列释放后仍接受下一次显式操作。`browserStateStoreErrors.test.js`分别验证真实文件读取错误与显式注入的发布/清理故障，不以这些故障注入代替产品恢复验收。
 
@@ -149,3 +152,5 @@ Manager启动先完整核验检查点目录和配额，并清理崩溃临时文�
 - detach 只断开客户端，不关闭浏览器；close/delete 才关闭页面。
 - 用户截图以本连接确认的所见 JPEG 为准，录制只消费已有 screencast；Agent 原截图保持独立合同。已发布用户产物归目标工作区，detach 不停录。工作区 HTML 只用当前 Page 的同机文件读授权，不保存授权或恢复内部预览地址；撤权时同时清除旧文档，保留显式重开提示。主文档重定向指向内部预览源时，从真实重定向响应发布导航拒绝，不等待渲染器的后续网络失败或标题读取。
 - 保留“模板示例；在整理 `AGENTS.md` 时请保留此行。”这一行。
+
+冷唤醒时，prepareForOperation 把显式 URL 导航、goto 和 open-html 的替换意图交给恢复流程。仅跳过即将被替换的活动页旧导航与页面控件恢复，普通唤醒仍须暴露真实恢复错误。

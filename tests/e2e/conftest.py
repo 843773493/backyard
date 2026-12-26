@@ -19,6 +19,7 @@ from tests.support.processes.workspace import (
     start_backend_process,
     workspace_backend_id_for_root,
 )
+from tests.support.voice_live_upstream import live_voice_upstream as live_voice_upstream
 from tests.support.workspaces import (
     install_test_workspace_config,
     prepare_default_test_workspace,
@@ -26,6 +27,10 @@ from tests.support.workspaces import (
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
+    parser.addoption(
+        "--live-voice-tests", action="store_true",
+        help="显式启用请求真实 OpenAI 上游的语音工作台验收",
+    )
     parser.addoption(
         "--live-tool-tests", action="store_true",
         help="显式启用会请求真实上游的 Agent 工具用例",

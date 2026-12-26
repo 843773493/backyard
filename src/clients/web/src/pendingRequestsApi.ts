@@ -4,7 +4,7 @@ import type {
   PendingRequestList,
   ComposerInputAccepted,
 } from "./types/backend";
-import type { PendingRequestWithdrawalDTO } from "./types/protocol_generated/backyard/workspace/v2/public";
+import type { PendingRequestWithdrawalDTO } from "@backyard/protocol/json/workspace/v2/public";
 
 export type PendingWithdrawalTarget = { messageId: string; operationId?: string };
 

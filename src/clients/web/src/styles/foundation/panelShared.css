@@ -55,6 +55,12 @@
   pointer-events: auto;
 }
 
+/* 列表提示和定位容器都让鼠标穿透，避免遮住相邻行的点击目标。 */
+.anchored-overlay-positioner:has(> .product-tooltip-list),
+.product-tooltip.product-tooltip-list {
+  pointer-events: none;
+}
+
 [data-bkyd-tooltip-text]:focus-visible { outline: 1px solid var(--bkyd-focus-border); outline-offset: -1px; }
 
 .row-end-action {

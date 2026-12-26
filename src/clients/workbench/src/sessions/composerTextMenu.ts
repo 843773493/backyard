@@ -1,3 +1,4 @@
+import { errorSummary } from '../../../web/src/utils/errorMessage.js';
 import { t } from '../../../shared/core/i18n/index.js';
 import { addDisposableListener, getWindow, isActiveElement, isHTMLTextAreaElement } from '../../upstream/src/vs/base/browser/dom.js';
 import { StandardMouseEvent } from '../../upstream/src/vs/base/browser/mouseEvent.js';
@@ -67,7 +68,7 @@ export function bindComposerTextMenu(instantiation: IInstantiationService, conta
                 // 让真实 input 事件进入原 React 草稿处理，并保留浏览器撤销栈。
                 if (!input.ownerDocument.execCommand('insertText', false, text)) notifications.error(t('composer.textMenu.pasteFailed'));
               } catch (error) {
-                notifications.error(`${t('composer.textMenu.pasteFailed')} ${String(error)}`);
+                notifications.error(errorSummary(error, t('composer.textMenu.pasteFailed')));
               }
             }
           },

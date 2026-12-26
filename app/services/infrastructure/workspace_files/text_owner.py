@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable
 
 import httpx
 
@@ -40,6 +39,7 @@ from app.services.infrastructure.workspace_files.paths import WorkspaceFilePaths
 from app.services.infrastructure.workspace_files.text_mutation import (
     TextEdit,
     TextMutationOutputLimitError,
+    TextWriteAuthorization,
     execute_text_mutation,
     resolve_text_target,
     text_mutation_failure,
@@ -63,14 +63,14 @@ class WorkspaceTextMutationOwner:
     def __init__(self, *, paths: WorkspaceFilePaths, gateway: GatewayTextMutation | None = None) -> None:
         self._paths, self._gateway = paths, gateway
 
-    def execute(self, request: TextMutation, *, authorize: Callable[[str], None] | None = None) -> dict[str, object]:
+    def execute(self, request: TextMutation, *, authorize: TextWriteAuthorization | None = None) -> dict[str, object]:
         routed = self._routed_command(request)
         if routed is None:
             return self._execute_local(request, authorize=authorize)
         # 源端只核声明 URI 和本次工具规则；绝不以本机路径参与对端解析。
         for uri in mutation_file_uris(routed):
             if authorize is not None:
-                authorize(uri)
+                authorize(uri, None)
         payload = TextMutationRequest.from_command(routed)
         if len(payload.model_dump_json(exclude_none=True).encode("utf-8")) + 4096 > MAX_MUTATION_REQUEST_BYTES:
             raise TextMutationOutputLimitError("文本修改请求超过传输预算，尚未发送")
@@ -109,7 +109,7 @@ class WorkspaceTextMutationOwner:
                 unconfirmed_text_mutation(command, TextMutationOutputLimitError("逐路径回执超过传输预算"))))
         return transfer
 
-    def _execute_local(self, request: TextMutation, *, authorize: Callable[[str], None] | None = None,
+    def _execute_local(self, request: TextMutation, *, authorize: TextWriteAuthorization | None = None,
                        max_receipt_bytes: int | None = None) -> dict[str, object]:
         if isinstance(request, PatchText):
             preparation = PatchPreparation(request.input)
@@ -140,10 +140,10 @@ class WorkspaceTextMutationOwner:
         result["target"] = uri
         return result
 
-    async def execute_async(self, request: TextMutation, *, authorize: Callable[[str], None] | None = None) -> dict[str, object]:
+    async def execute_async(self, request: TextMutation, *, authorize: TextWriteAuthorization | None = None) -> dict[str, object]:
         fixed = self._routed_command(request)
         if fixed is None:
-            _, uri = resolve_text_target(self._paths, request.target)
+            _, uri = await asyncio.to_thread(resolve_text_target, self._paths, request.target)
             fixed = request.model_copy(update={"target": uri})
         # 生命周期留在调用者事件循环；工作线程继续记录实际发布结果。
         try:

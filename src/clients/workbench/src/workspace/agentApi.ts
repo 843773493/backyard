@@ -1,13 +1,12 @@
-import { workspaceRequestKey } from "../../../web/src/api/workspaceIdentity.js";
 import type { Session, SessionMainThread } from '../../../web/src/types/protocol.js';
 import type { APIResponse, GatewayWorkspaceList, GatewayWorkspace } from '../../../web/src/types/backend.js';
-import { requestJson, unwrapApiDataOrNull, workspaceHeader } from '../../../web/src/api/http.js';
-import { requireGatewayWorkspaceRequestTarget, type WorkspaceRouteOwner, type WorkspaceRequestSelection } from '../../../web/src/api/workspaceIdentity.js';
+import { type RequestJsonInit, requestJson, unwrapApiDataOrNull, workspaceHeader } from '../../../web/src/api/http.js';
+import { requireGatewayWorkspaceRequestTarget, workspaceRequestKey, type GatewayWorkspaceRequestTarget, type WorkspaceRouteOwner, type WorkspaceRequestSelection } from '../../../web/src/api/workspaceIdentity.js';
 import { workspaceContext } from './workspaceContext.js';
 import { t } from '../../../shared/core/i18n/index.js';
 export { HttpRequestError as GatewayRequestError } from '../../../web/src/api/http.js';
 
-export type WorkspaceTarget = GatewayWorkspace;
+export type WorkspaceTarget = GatewayWorkspace & GatewayWorkspaceRequestTarget;
 export interface ThreadOwner extends WorkspaceRouteOwner {
   workspaceKey: string;
   workspaceId: string;
@@ -18,7 +17,7 @@ export interface ThreadOwner extends WorkspaceRouteOwner {
 interface Page<T> { items: T[]; next_cursor?: string | null; has_more?: boolean }
 
 class GatewayClient {
-  async request<T>(path: string, options: RequestInit & { onResponse?: (requestId: string | null) => void } = {}, workspaceKey?: WorkspaceRequestSelection): Promise<T> {
+  async request<T>(path: string, options: RequestJsonInit = {}, workspaceKey?: WorkspaceRequestSelection): Promise<T> {
     const headers = new Headers(options.headers);
     for (const [key, value] of Object.entries(workspaceHeader(workspaceKey))) headers.set(key, value);
     // 所有业务贡献共用既有本机凭据、请求屏障和错误协议，不再维护第二套初始化。

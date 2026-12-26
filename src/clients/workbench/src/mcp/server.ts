@@ -1,9 +1,9 @@
 import { t, formatDate, formatNumber } from '../../../shared/core/i18n/index.js';
-import { CancellationToken } from '../../upstream/src/vs/base/common/cancellation.js';
+import { CancellationToken, CancellationTokenSource } from '../../upstream/src/vs/base/common/cancellation.js';
 import { MarkdownString } from '../../upstream/src/vs/base/common/htmlContent.js';
 import { CancellationError } from '../../upstream/src/vs/base/common/errors.js';
 import type { IDisposable } from '../../upstream/src/vs/base/common/lifecycle.js';
-import { derived, observableValue } from '../../upstream/src/vs/base/common/observable.js';
+import { derived, observableValue, waitForState } from '../../upstream/src/vs/base/common/observable.js';
 import Severity from '../../upstream/src/vs/base/common/severity.js';
 import { ContributionEnablementState } from '../../upstream/src/vs/workbench/contrib/chat/common/enablement.js';
 import {
@@ -52,20 +52,27 @@ export class WorkspaceMcpServer implements IMcpServer, IWorkbenchMcpServer {
     return { state: McpConnectionState.Kind.Stopped, reason: this.data.status === 'authorization_required' ? 'needs-user-interaction' : undefined };
   });
   readonly cacheState = derived(this, reader => this.connectionState.read(reader).state === McpConnectionState.Kind.Running ? McpServerCacheState.Live : McpServerCacheState.Unknown);
+  readonly registrationId: string;
   readonly definition: IMcpServer['definition'];
   readonly collection: IMcpServer['collection'];
 
   constructor(readonly catalog: WorkspaceMcpCatalog, readonly name: string,
     private readonly openDetails: (server: WorkspaceMcpServer) => Promise<void>, private readonly watch: () => IDisposable,
     private readonly reportFailure?: (error: unknown) => Error) {
-    this.definition = { id: JSON.stringify([catalog.key, name]), label: name };
+    const current = catalog.server(name);
+    if (!current) throw new Error(t('workbench.mcp.serverRemoved'));
+    this.registrationId = current.registration_id;
+    this.definition = { id: JSON.stringify([catalog.key, name, this.registrationId]), label: current.display_name };
     this.collection = { id: catalog.key, label: `${catalog.label} · ${catalog.target.gateway_id}`, order: 0 };
   }
 
   get id(): string { return this.definition.id; }
-  get label(): string { return this.name; }
-  get data() { return this.catalog.server(this.name); }
-  get operation() { return this.catalog.operation(this.name); }
+  get label(): string { return this.data?.display_name ?? this.definition.label; }
+  get data() {
+    const current = this.catalog.server(this.name);
+    return current?.registration_id === this.registrationId ? current : undefined;
+  }
+  get operation() { return this.data && this.catalog.operation(this.name); }
   get isPending(): boolean { return pendingMcpOperation(this.operation); }
   get statusLabel(): string {
     if (this.catalog.snapshot.error) return t('workbench.mcp.catalogUnavailable');
@@ -94,16 +101,20 @@ export class WorkspaceMcpServer implements IMcpServer, IWorkbenchMcpServer {
     return failureSummary(`${pluginStateLabel(slot.state)}${slot.error ? ' · ' + slot.error : ''}`);
   }
   get description(): string {
-    const connection = t('workbench.mcp.connectionSummary', this.statusLabel, formatNumber(this.data?.tools.length ?? 0));
-    return `${this.catalog.label} · ${this.sourceLabel} · ${this.data?.service ? this.serviceStatusLabel + ' · ' : ''}${connection}`;
+    const data = this.data;
+    if (!data) return t('workbench.mcp.removed');
+    const connection = data.status === 'ready' || data.tools.length
+      ? t('workbench.mcp.connectionSummary', this.statusLabel, formatNumber(data.tools.length))
+      : `${this.statusLabel} · ${t('workbench.mcp.toolsUnknown')}`;
+    return `${connection} · ${t(data.persistent ? 'workbench.mcp.persistent' : 'workbench.mcp.temporary')} · ${this.sourceLabel} · ${data.service ? this.serviceStatusLabel + ' · ' : ''}${this.catalog.label}`;
   }
   get runtimeStatus() {
     return { state: this.data?.enabled ? McpServerEnablementState.Enabled : McpServerEnablementState.DisabledWorkspace,
       message: { severity: this.catalog.snapshot.error || this.catalog.snapshot.actionError || this.operation?.error_code || this.catalog.pluginRuntime?.error || this.pluginSlot?.error ? Severity.Error : Severity.Info,
         text: new MarkdownString().appendText(errorSummary(this.catalog.snapshot.actionError ?? this.catalog.snapshot.error ?? this.operation?.error_message ?? this.description)) } };
   }
-  get canConnect(): boolean { return !this.catalog.isBusy && Boolean(this.data?.enabled) && !this.catalog.snapshot.error && !this.isPending && this.data?.status !== 'ready'; }
-  get canStop(): boolean { return !this.catalog.isBusy && !this.catalog.snapshot.error && (this.isPending || this.data?.status === 'ready'); }
+  get canConnect(): boolean { return !this.catalog.isBusy && Boolean(this.data?.available_actions.includes('connect')) && !this.catalog.snapshot.error && !this.isPending && this.data?.status !== 'ready'; }
+  get canStop(): boolean { return !this.catalog.isBusy && !this.catalog.snapshot.error && (this.isPending || Boolean(this.data?.available_actions.includes('disconnect'))); }
   get canAuthorize(): boolean { return !this.catalog.isBusy && !this.catalog.snapshot.error && this.operation?.status === 'waiting_user'; }
   changed(): boolean {
     const fingerprint = JSON.stringify([this.data, this.operation, this.catalog.isBusy,
@@ -126,9 +137,38 @@ export class WorkspaceMcpServer implements IMcpServer, IWorkbenchMcpServer {
     if (!this.canStop) throw new Error(t('workbench.mcp.cannotStop'));
     await this.act(pendingMcpOperation(this.operation) ? 'cancel' : 'disconnect');
   }
-  authorize(): Promise<void> { return this.act('authorize'); }
-  private async act(action: 'connect' | 'disconnect' | 'authorize' | 'cancel'): Promise<void> {
-    try { await this.catalog.act(this.name, action); }
+  async authorize(): Promise<void> {
+    if (!this.canAuthorize) throw new Error(t('workbench.mcp.authorizationNoPending'));
+    await this.act('authorize');
+  }
+  async reconnect(): Promise<void> {
+    if (!this.canStop || this.isPending) throw new Error(t('workbench.mcp.cannotStop'));
+    const observation = this.observe();
+    const cancellation = new CancellationTokenSource();
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const receipt = await this.act('disconnect');
+      timeout = setTimeout(() => cancellation.cancel(), Math.max(0, receipt.deadline * 1000 - Date.now()));
+      // 操作终态与目录分别到达，同名替换或其它操作接手时不得继续连接。
+      await waitForState(this.revision, () => this.operation?.status === 'succeeded' && this.canConnect,
+        () => this.catalog.snapshot.error || (this.operation?.operation_id !== receipt.operation_id ||
+          (!this.isPending && this.operation.status !== 'succeeded') ? new Error(this.operation?.error_message || t('workbench.mcp.cannotConnect')) : undefined),
+        cancellation.token);
+      clearTimeout(timeout);
+      if (!this.canConnect || this.operation?.operation_id !== receipt.operation_id) throw new Error(t('workbench.mcp.cannotConnect'));
+      await this.start();
+    } catch (cause) {
+      if (cancellation.token.isCancellationRequested) throw new Error(t('workbench.mcp.disconnectUnconfirmed'));
+      throw cause;
+    } finally {
+      clearTimeout(timeout);
+      cancellation.dispose();
+      observation.dispose();
+    }
+  }
+  private async act(action: 'connect' | 'disconnect' | 'authorize' | 'cancel') {
+    if (!this.data) throw new Error(t('workbench.mcp.serverRemoved'));
+    try { return await this.catalog.act(this.name, action); }
     catch (error) {
       if (error instanceof CancellationError) throw error;
       throw this.reportFailure?.(error) ?? error;
@@ -139,12 +179,31 @@ export class WorkspaceMcpServer implements IMcpServer, IWorkbenchMcpServer {
   async *resources(): AsyncIterable<IMcpResource[]> { throw new Error(t('workbench.mcp.resourcesUnavailable')); }
   async resourceTemplates(): Promise<IMcpResourceTemplate[]> { throw new Error(t('workbench.mcp.templatesUnavailable')); }
   async getManifest(): Promise<never> { throw new Error(t('workbench.mcp.manifestUnavailable')); }
+  sectionText(tab: string): string {
+    const data = this.data;
+    if (!data) return t('workbench.mcp.removed');
+    if (tab === 'tools') return data.tools.map(tool => `${tool.remote_name}\n${tool.description}`).join('\n\n')
+      || (data.status === 'ready' ? t('workbench.mcp.noTools') : t('workbench.mcp.toolsUnknown'));
+    if (tab === 'logs') {
+      const records = this.catalog.snapshot.operations.filter(operation => operation.server_id === this.name);
+      return records.map(item => `${formatDate(item.updated_at * 1000)} · ${item.action} · ${item.status} · ${item.stage}\n${item.operation_id}\n${item.error_code ?? ''}`)
+        .join('\n\n') || t('workbench.mcp.noOperations');
+    }
+    const definition = data.definition;
+    return JSON.stringify({ server_id: this.name, enabled: data.enabled, persistent: data.persistent,
+      transport: definition?.transport ?? data.transport, service: data.service,
+      command: definition?.command, cwd: definition?.cwd, header_names: Object.keys(definition?.headers ?? {}),
+      environment_keys: Object.keys(definition?.env ?? {}),
+    }, null, 2);
+  }
   async getReadme(token: CancellationToken): Promise<string> {
     if (token.isCancellationRequested) throw new CancellationError();
     const document = new MarkdownString();
     const line = (label: string, value: string) => { document.appendText(t('workbench.mcp.detailLine', label, value)); document.appendMarkdown('\n\n'); };
     document.appendMarkdown(t('workbench.mcp.detailsHeading'));
-    line(t('workbench.mcp.serviceLabel'), this.name);
+    line(t('workbench.mcp.serviceLabel'), this.label);
+    line('Server ID', this.name);
+    if (this.data) line(t('workbench.mcp.createdBy'), this.data.created_by);
     line(t('workbench.mcp.sourceLabel'), this.sourceLabel);
     line(t('workbench.mcp.serviceStatusLabel'), this.serviceStatusLabel);
     line('Gateway', this.catalog.target.gateway_id);

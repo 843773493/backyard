@@ -10,7 +10,7 @@ from typing import Any
 import httpx
 
 from app.runtime.litellm_runtime import local_model_catalog
-from app.runtime.model_metadata import model_metadata
+from app.runtime.model_metadata import VOICE_MODEL_MODES, model_metadata
 from app.schemas.internal_v2.llm_probe import (
     LlmDiscoveredModelDTO,
     LlmModelCatalogDTO,
@@ -22,6 +22,7 @@ from app.schemas.internal_v2.llm_probe import (
 
 CATALOG_MAX_BYTES = 2 * 1024 * 1024
 CATALOG_MAX_MODELS = 5000
+CATALOG_MODES = {"chat", "responses", *VOICE_MODEL_MODES}
 
 
 def discovered_model_metadata(
@@ -40,9 +41,10 @@ def discovered_model_metadata(
         "catalog_provider": provider if "litellm" in sources.values() else None}, strict=True) if values else None
 
 # 这里只登记项目已提供的连接模板；目录中的其它 Provider 仍全部开放。
+CHATGPT_TEMPLATE = ("https://chatgpt.com/backend-api/codex", "responses")
 _PROVIDER_TEMPLATES = {
     "openai": ("https://api.openai.com/v1", "responses"),
-    "chatgpt": ("https://chatgpt.com/backend-api/codex", "responses"),
+    "chatgpt": CHATGPT_TEMPLATE,
     "anthropic": ("https://api.anthropic.com", "anthropic_messages"),
     "openrouter": ("https://openrouter.ai/api/v1", "chat_completions"),
     "deepseek": ("https://api.deepseek.com", "chat_completions"),
@@ -72,7 +74,7 @@ def list_catalog_models(provider: str, *, owner_key: str | None = None) -> LlmMo
     """目录名称仅作候选；用户仍可发现上游或手工输入未收录模型。"""
     models: dict[str, LlmDiscoveredModelDTO] = {}
     for key, entry in local_model_catalog(owner_key=owner_key).items():
-        if not isinstance(entry, Mapping) or entry.get("litellm_provider") != provider or entry.get("mode") not in {"chat", "responses"}:
+        if not isinstance(entry, Mapping) or entry.get("litellm_provider") != provider or entry.get("mode") not in CATALOG_MODES:
             continue
         model = key.removeprefix(provider + "/")
         models[model] = LlmDiscoveredModelDTO(model=model, metadata=discovered_model_metadata(provider, model, upstream={}, configured={}, owner_key=owner_key))
@@ -89,7 +91,7 @@ def model_catalog_url(connection: Mapping[str, Any]) -> httpx.URL:
     if endpoint.scheme not in {"http", "https"} or not endpoint.host:
         raise ValueError("Provider endpoint 必须是 HTTP(S) 服务地址")
     path = endpoint.path.rstrip("/")
-    if connection["api_mode"]["protocol"] == "anthropic_messages" and not path:
+    if connection.get("api_mode", {}).get("protocol") == "anthropic_messages" and not path:
         path = "/v1"
     return endpoint.copy_with(path=path + "/models")
 
@@ -112,7 +114,7 @@ def probe_secret_values(connection: Mapping[str, Any]) -> tuple[str, ...]:
 async def read_model_catalog(
     connection: Mapping[str, Any], *, deadline: float, owner_key: str | None = None,
 ) -> tuple[list[LlmDiscoveredModelDTO], bool, LlmProbeErrorDTO | None]:
-    protocol = connection["api_mode"]["protocol"]
+    protocol = connection.get("api_mode", {}).get("protocol")
     endpoint = model_catalog_url(connection)
     if connection.get("auth") is not None:
         raise ValueError("当前 OAuth 服务未提供模型目录合同，请手工添加模型；此结果不代表模型不可调用")
@@ -172,9 +174,12 @@ async def read_model_catalog(
                     if not isinstance(item, dict) or not isinstance(item.get("id"), str) or not item["id"]:
                         return fail("protocol", "上游模型目录项缺少非空 id；本页不被视为完整结果")
                     name = item.get("display_name", item.get("name"))
+                    if any(secret in item["id"] or isinstance(name, str) and secret in name for secret in secret_values):
+                        return fail("protocol", "上游目录项包含认证信息，本页已拒绝")
                     page.append(LlmDiscoveredModelDTO(model=item["id"], name=name if isinstance(name, str) else None,
                         metadata=discovered_model_metadata(connection["custom_llm_provider"], item["id"],
-                            upstream=item, configured=connection["api_mode"].get("model_info", {}), owner_key=owner_key)))
+                            upstream=item, configured={**connection.get("api_mode", {}).get("model_info", {}),
+                                **{key: connection[key] for key in ("mode", "supported_endpoints") if key in connection}}, owner_key=owner_key)))
                 has_more = payload.get("has_more", False)
                 if not isinstance(has_more, bool):
                     return fail("protocol", "上游 has_more 必须是布尔值")

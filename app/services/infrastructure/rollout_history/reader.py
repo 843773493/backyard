@@ -34,12 +34,16 @@ from app.schemas.internal_v2.turn import (
     TurnSummaryDTO,
 )
 from app.schemas.internal_v2.turn_search import (
+    ThreadItemContentDTO,
     ThreadItemInspectionDTO,
     ThreadItemInspectionRequest,
     ThreadItemLocationDTO,
     ThreadToolResultListDTO,
     TurnMessageSearchRequest,
     TurnMessageSearchResultsDTO,
+)
+from app.services.infrastructure.rollout_context.checkpoint.codec.metadata import (
+    project_annotations,
 )
 from app.services.infrastructure.rollout_context.checkpoint.reader import (
     ContextChain,
@@ -93,6 +97,7 @@ from app.services.mapping.itemized.history_turns.projection import (
     HistoryProjectionBudget,
     project_detail,
     summary,
+    visible_input,
 )
 from app.services.mapping.itemized.history_turns.tools import tool_result_metadata_dto
 from app.services.mapping.turn_response_items import (
@@ -206,10 +211,16 @@ class RolloutHistoryReader(HistoryPageReadMixin):
             if inherited and request.operation == "request" and location.model_call_id is None:
                 raise NotFoundError("此继承 Item 没有可核验的冻结模型请求来源")
             result = ThreadItemInspectionDTO(location=location)
-            if request.operation in {"content_metadata", "content", "raw_content"}:
+            if request.operation in {"content_metadata", "content", "raw_content", "input_text"}:
                 if location.byte_length > 8 * 1024 * 1024:
                     raise ValueError("单个 Item 超过 8 MiB 内容读取上限，请打开其原始资源")
                 item, = self._context_reader.read_canonical_items(snapshot, item_ids=[location.item_id])
+                if request.operation == "input_text":
+                    _, text = visible_input(item, project_annotations(item))
+                    if not text:
+                        raise NotFoundError("此轮没有可复制的输入文本")
+                    result.contents = [ThreadItemContentDTO(name="input", language="plaintext", content=text, encoding="utf-8")]
+                    return result, thread_id
                 output = read_tool_result_output(
                     item, self._tool_outputs, 8 * 1024 * 1024 - location.byte_length,
                     snapshot=snapshot,
@@ -628,7 +639,7 @@ class RolloutHistoryReader(HistoryPageReadMixin):
             final_sequence, bool
         )
         if message_type == "human":
-            return bool(fields & {"user", "internal", "user_preview"})
+            return bool(fields & {"user", "internal"})
         if message_type == "tool":
             return load_tool_payload
         if message_type == "ai":
@@ -666,7 +677,7 @@ class RolloutHistoryReader(HistoryPageReadMixin):
         segment: int | None = None,
     ) -> tuple[list[TurnDetailDTO], list[TurnSummaryDTO], list[InternalExecutionHistoryDTO]]:
         include_fields = set(include)
-        user_preview = "user_preview" in include_fields
+        input_preview = "input_preview" in include_fields
         load_tool_payload = (
             "tool_call" in include_fields or "tool_result" in include_fields
         )
@@ -679,9 +690,25 @@ class RolloutHistoryReader(HistoryPageReadMixin):
             activity_limit=activity_limit, item_ids=item_ids, outline="activity_outline" in include, include=frozenset(include),
             queued_turn_ids=frozenset(queued_roots),
         )
+        if input_preview:
+            root_ids = [projections[span.turn_id]["root_input_item_id"] for span in spans]
+            roots = {item.item_id: item for item in self._context_reader.read_canonical_items(
+                snapshot, item_ids=[root for root in root_ids if root is not None],
+            )}
+            summaries: list[TurnSummaryDTO] = []
+            for span, root in zip(spans, root_ids, strict=True):
+                projection = projections[span.turn_id]
+                detail = self._load_indexed_span(session_id, span, snapshot=snapshot, chain=chain,
+                                                 records=[], projection=projection, include=include)
+                turn = summary(detail)
+                if root is not None:
+                    turn.input_summary, _ = visible_input(roots[root], project_annotations(roots[root]))
+                turn.final_item_id = projection.get("final_item_id")
+                summaries.append(turn)
+            return [], summaries, []
         record_roles = (
             {"user"}
-            if include_fields & {"user", "internal", "user_preview"}
+            if include_fields & {"user", "internal"}
             else set()
         )
         if "activity_outline" not in include_fields and not include_fields.isdisjoint(_ASSISTANT_HISTORY_FIELDS):
@@ -744,8 +771,8 @@ class RolloutHistoryReader(HistoryPageReadMixin):
         if item_ids is not None:
             records_by_turn = {}
         items: list[TurnDetailDTO] = []
-        summaries: list[TurnSummaryDTO] = []
-        notices = {} if user_preview or item_ids is not None else read_notice_parts(self._context_reader, snapshot, chain,
+        summaries = []
+        notices = {} if item_ids is not None else read_notice_parts(self._context_reader, snapshot, chain,
             turn_ids=[context_turn_id] if context_turn_id else [span.turn_id for span in spans],
             execution_ids=[] if context_turn_id else list(dict.fromkeys(entry.execution_id for entry in internal_entries)),
             anchor_context=anchor_context, target=target, segment=segment)
@@ -763,9 +790,6 @@ class RolloutHistoryReader(HistoryPageReadMixin):
                 include=include,
                 tool_call_ids=selected_tool_call_ids,
             )
-            if user_preview:
-                summaries.append(summary(detail))
-                continue
             if projections[span.turn_id].get("activity_has_more") is True:
                 detail.detail_truncated = True
             if item_ids is not None:
@@ -873,7 +897,7 @@ class RolloutHistoryReader(HistoryPageReadMixin):
                 self._place_response_items(execution.response_items, part.item_offset)
                 executions.append(execution)
         return TurnHistoryPageDTO(
-            items=[] if "user_preview" in include else [items[span.turn_id] for span in spans],
+            items=[] if "input_preview" in include else [items[span.turn_id] for span in spans],
             summaries=[
                 summaries[span.turn_id] for span in spans if span.turn_id in summaries
             ],

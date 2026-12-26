@@ -381,7 +381,7 @@ async def reconnect_gateway_connection(
         raise HTTPException(409, detail=str(error)) from error
     except (OSError, RuntimeError, httpx.HTTPError) as error:
         raise HTTPException(502, detail=failure_detail(error, stage="gateway_connection_reconnect", label="远端 Gateway 连接重连失败")) from error
-    return APIResponse(data=await registry.workspace_directory(), request_id=request_id)
+    return APIResponse(data=await registry.workspace_directory(check_health=False), request_id=request_id)
 
 
 @router.delete("/api/gateway/remote-gateways/{connection_id}", response_model=APIResponse[GatewayWorkspaceListDTO])

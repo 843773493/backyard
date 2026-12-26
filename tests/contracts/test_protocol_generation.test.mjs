@@ -2,8 +2,8 @@ import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
 import { test, expect } from "bun:test";
 test("公开诊断字段没有真实定位，通信目标的三种 destination 均可往返", async () => {
   const [workspaceBinding, webBinding] = await Promise.all([
-    import("../../sdk/node/src/generated/backyard/workspace/v2/public_pb.js"),
-    import("../../src/clients/web/src/types/protocol_buf_generated/backyard/workspace/v2/public_pb.js"),
+    import("@backyard/plugin-sdk/generated/backyard/workspace/v2/public_pb.js"),
+    import("@backyard/protocol/protobuf/workspace/v2/public_pb"),
   ]);
   const {
     SessionInformationSnapshotDTOSchema,
@@ -110,11 +110,11 @@ test("公开诊断字段没有真实定位，通信目标的三种 destination �
 });
 
 
-test("Gateway v2 在两套客户端绑定中保留同 UUID 的完整 owner 与连接集合", async () => {
+test("Gateway v2 在SDK 与客户端绑定中保留同 UUID 的完整 owner 与连接集合", async () => {
   const workspaceId = "00000000-0000-4000-8000-000000000001";
   for (const binding of [
-    await import("../../sdk/node/src/generated/backyard/gateway/v2/public_pb.js"),
-    await import("../../src/clients/web/src/types/protocol_buf_generated/backyard/gateway/v2/public_pb.js"),
+    await import("@backyard/plugin-sdk/generated/backyard/gateway/v2/public_pb.js"),
+    await import("@backyard/protocol/protobuf/gateway/v2/public_pb"),
   ]) {
     const owners = ["gateway-a", "gateway-b"].map(gatewayId => ({ gatewayId, workspaceId }));
     const schema = binding.GatewayWorkspaceListDTOSchema;
@@ -140,8 +140,8 @@ test("Gateway v2 在两套客户端绑定中保留同 UUID 的完整 owner 与�
 
 test("Gateway 完整组请求、blocker 与两种客户端绑定往返保持成员和 generation", async () => {
   const bindings = await Promise.all([
-    import("../../sdk/node/src/generated/backyard/gateway/v2/public_pb.js"),
-    import("../../src/clients/web/src/types/protocol_buf_generated/backyard/gateway/v2/public_pb.js"),
+    import("@backyard/plugin-sdk/generated/backyard/gateway/v2/public_pb.js"),
+    import("@backyard/protocol/protobuf/gateway/v2/public_pb"),
   ]);
   for (const binding of bindings) {
     const schema = binding.GatewayRuntimeGroupRequestSchema;
@@ -195,8 +195,8 @@ test("Gateway 完整组请求、blocker 与两种客户端绑定往返保持成�
 
 test("Node 与 Web 的独立文本写入 destination 保留固定 URI", async () => {
   for (const binding of [
-    await import("../../sdk/node/src/generated/backyard/workspace/v2/public_pb.js"),
-    await import("../../src/clients/web/src/types/protocol_buf_generated/backyard/workspace/v2/public_pb.js"),
+    await import("@backyard/plugin-sdk/generated/backyard/workspace/v2/public_pb.js"),
+    await import("@backyard/protocol/protobuf/workspace/v2/public_pb"),
   ]) {
     const schema = binding.CommunicationGatewayRequestSchema;
     expect(schema.fields.find((field) => field.name === "mutation_target")?.number).toBe(7);

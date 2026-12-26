@@ -37,6 +37,7 @@ from app.services.infrastructure.mcp.catalog_owner import (
 from app.services.infrastructure.mcp.extension_catalog import member_readiness
 from app.services.infrastructure.mcp.oauth import McpOAuthProvider
 from app.services.infrastructure.mcp.operation_store import McpConnectionOperationStore
+from app.services.infrastructure.mcp.registrations import McpRegistrations
 from app.services.infrastructure.workspace_state_store import WorkspaceStateStore
 
 _OPERATION_TIMEOUT_SECONDS = 300
@@ -49,6 +50,12 @@ class McpConnectionSummary(TypedDict):
     connection_id: str
     server_id: str
     transport: Literal["plugin", "streamable_http"]
+    registration_id: str
+    display_name: str
+    created_by: str
+    persistent: bool
+    available_actions: list[str]
+    tool_count: int
     enabled: bool
     status: Literal["disabled", "ready", "failed", "authorization_required", "unavailable"]
 
@@ -66,6 +73,7 @@ class McpConnectionService:
         self._store = McpConnectionOperationStore(store)
         self._workspace_root: Path = store.workspace_root
         self._workspace_id = workspace_id
+        self.registrations = McpRegistrations(owner, self)
         self._scope = LifetimeScope("mcp-connection-operations")
         self._tasks: dict[str, asyncio.Future[object]] = {}
         self._authorizations: dict[str, _Authorization] = {}
@@ -85,6 +93,9 @@ class McpConnectionService:
         server = self._owner.server_configuration(server_id)
         payload = asdict(server)
         payload.pop("private_headers")
+        if server.definition is not None:
+            payload.pop("definition")
+            payload["registration"] = server.registration.registration_id if server.registration else None
         if server.service is not None:
             payload["service"] = server.service.model_dump(mode="json")
         if server.private_headers:
@@ -102,6 +113,9 @@ class McpConnectionService:
         return [McpConnectionSummary(
             connection_id=self._connection_id(server.server_id), server_id=server.server_id,
             transport=server.transport, enabled=server.enabled, status=server.status,
+            registration_id=server.registration_id, display_name=server.display_name,
+            created_by=server.created_by, persistent=server.persistent,
+            available_actions=list(server.available_actions), tool_count=len(server.tools),
         ) for server in servers]
 
     def list_operations(self, server_ids: Iterable[str] | None = None) -> list[McpConnectionOperationDTO]:

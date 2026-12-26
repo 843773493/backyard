@@ -20,6 +20,7 @@ from app.core.mounted_workspaces import (
 from app.core.path_utils import get_backyard_home
 from app.core.shielded_cleanup import run_sync_shielded
 from app.core.workspace_identity import validate_workspace_id
+from app.gateway.runtime.diagnostic_events import process_log_identity
 from app.gateway.runtime.logging_control import RuntimeLoggingProcessControl
 from app.gateway.runtime.managed_backend import (
     ManagedBackendContract,
@@ -367,6 +368,7 @@ async def start_managed_backend_runtime(
     if adopted is None and not is_local_port_available(port):
         raise RuntimeError(f"Backend 端口已被占用: 127.0.0.1:{port}")
     runtimes = dict(reusable_runtimes or {})
+    started = None
     try:
         ready_mounts = list(mounts)
         for member, mount in zip(previous.members, mounts, strict=True):
@@ -388,13 +390,13 @@ async def start_managed_backend_runtime(
                         config_fencing_token=startup.fencing_token)
                 if startup is not None else mount
             )
-        started = None
         if adopted is None:
             started = start_local_backend_process(
                 project_root=project_root, mounts=tuple(startup_mounts), backend_generation=contract.generation,
                 port=port, log_dir=log_dir,
                 logging_startup=registry.runtime_logging_startup(),
                 extra_env={
+                    "BACKYARD_GATEWAY_ID": contract.gateway_id,
                     **({"BACKYARD_BACKEND_START_DRAINED": "1"} if start_drained else {}),
                 },
                 debug_port=contract.debug_port, connection_drain_timeout_seconds=connection_drain_timeout_seconds,
@@ -405,6 +407,9 @@ async def start_managed_backend_runtime(
             request_timeout_seconds=health_request_timeout_seconds, poll_interval_seconds=health_poll_interval_seconds,
         )
         owner.backend_id = backend_id
+        if registry.diagnostic_events is not None:
+            await registry.diagnostic_events.recovered("backend", contract.owner_id)
+            owner.watch_exit(registry.diagnostic_events, contract, port)
         for member in contract.members:
             runtime = runtimes[member.workspace_id]
             runtime.service_urls = {"workspace_api": contract.backend_url}
@@ -413,6 +418,13 @@ async def start_managed_backend_runtime(
             contract, {member.workspace_id: runtimes[member.workspace_id] for member in contract.members}, verified.config_proofs,
         )
     except BaseException as error:
+        if (registry.diagnostic_events is not None and owner.starting_contract is not None
+                and adopted is None and isinstance(error, Exception)):
+            await registry.diagnostic_events.record(
+                "backend", previous.owner_id, owner.starting_contract.generation,
+                restart_failed=True, log_instance=str(port) if started is not None else None,
+                log_identity=process_log_identity(started),
+            )
         try:
             if preserve_adopted_processes_on_failure:
                 if owner.adopted:

@@ -32,6 +32,11 @@ _PAYLOAD_FIELDS = event_payload_fields(
 )
 
 
+def message_stream_payload_field(event_type: str) -> FieldDescriptor | None:
+    """协议登记的事件标签由同一份 oneof 与别名映射判定。"""
+    return _PAYLOAD_FIELDS.get(event_type)
+
+
 @cache
 def _required_envelope_fields(descriptor: Descriptor) -> tuple[FieldDescriptor, ...]:
     # 非 presence 标量是既有必填信封；关联身份、时间与 payload 沿各自合同转换。
@@ -57,7 +62,7 @@ def message_stream_to_proto(
     readers = {FieldDescriptor.TYPE_STRING: _required_string, FieldDescriptor.TYPE_INT64: _required_int}
     for field in _required_envelope_fields(cast(Descriptor, event.DESCRIPTOR)):
         setattr(event, field.name, readers[field.type](value, field.name))
-    payload_field = _PAYLOAD_FIELDS.get(event.type)
+    payload_field = message_stream_payload_field(event.type)
     if payload_field is None:
         raise ValueError(f"消息流事件类型未注册: {event.type}")
     emitted_at = value.get("emitted_at")
@@ -118,7 +123,7 @@ def message_stream_to_json(
     payload_field = value.WhichOneof("payload")
     if payload_field is None:
         raise ValueError(f"消息流事件缺少 payload: type={value.type}")
-    expected = _PAYLOAD_FIELDS.get(value.type)
+    expected = message_stream_payload_field(value.type)
     if expected is None or payload_field != expected.name:
         raise ValueError(f"消息流事件 type 与 payload 不一致: expected={expected.name if expected else None}, actual={payload_field}")
     payload_message = cast(Message, getattr(value, payload_field))

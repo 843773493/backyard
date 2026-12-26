@@ -3,7 +3,7 @@ import { buildSourcePlugin, pinnedUpstreamCommit, sourceTransform, transformedSo
 import { actionTitleKeys, parseUniqueJson, writeActionTitleProjection, writeBootstrapMessageProjection } from './actionTitles.mjs';
 import { buildExtensions } from './extensions.mjs';
 import { injectReleaseIdentity, injectStartupFailure } from './startupFailure.mjs';
-import { build, readProductIdentity, stop } from './buildEnvironment.mjs';
+import { build, checkProtobufRuntime, readProductIdentity, stop } from './buildEnvironment.mjs';
 import { materializeWorkbenchAssets } from './bundleCache.mjs';
 import { brandingDirectory, brandingIcons } from '../../../../resources/branding/branding.mjs';
 import { productEdition } from '../../../../packages/launcher/src/configuration/product-edition.mjs';
@@ -20,6 +20,7 @@ await writeBootstrapMessageProjection(root);
 const upstream = join(root, 'upstream');
 const { values } = parseArgs({ options: { entry: { type: 'string' }, outdir: { type: 'string' },
   'desktop-renderer': { type: 'string' }, 'extension-cache': { type: 'string' }, 'bundle-cache': { type: 'string' },
+  'measure-protocol': { type: 'boolean', default: false },
   'assets-only': { type: 'boolean', default: false } } });
 const dist = resolve(values.outdir ?? join(root, 'dist'));
 const workbenchEntry = join(root, 'src/bootstrap.ts');
@@ -52,7 +53,7 @@ function upstreamUnchanged() {
   return lines.includes(`# branch.oid ${commit}`) && lines.every(line => line.startsWith('# '));
 }
 const upstreamClean = Boolean(sourceDigests && !process.env.ESBUILD_BINARY_PATH && upstreamUnchanged());
-const key = upstreamClean
+const key = upstreamClean && !values['measure-protocol']
   ? createHash('sha256').update(JSON.stringify([sourceDigests.bundle, commit, edition.id, process.versions.bun])).digest('hex')
   : null;
 // 原上游版本继续用于构建核验；嵌入宿主通过原 productConfiguration 提供本产品身份。
@@ -172,8 +173,10 @@ async function buildAssets() {
     bundle: true, format: 'esm', platform: 'browser', target: 'es2024', minify: true,
     nodePaths: [join(root, 'node_modules')],
     tsconfig: join(root, 'tsconfig.jsonc'),
-    // 宿主和复用组件必须共享同一 React 实例。
-    alias: { react: join(root, 'node_modules/react'), 'react-dom': join(root, 'node_modules/react-dom') },
+    // 同名包别名让 esbuild 从统一工作目录按 exports 解析根和各子路径。
+    absWorkingDir: root,
+    alias: { react: join(root, 'node_modules/react'), 'react-dom': join(root, 'node_modules/react-dom'),
+      '@bufbuild/protobuf': '@bufbuild/protobuf' },
     loader: { '.ttf': 'file', '.svg': 'file', '.png': 'file', '.sh': 'file', '.wasm': 'file' },
     assetNames: 'media/[name]-[hash]', plugins: [inject], logLevel: 'info',
     define: { __BACKYARD_NLS_MANIFEST__: JSON.stringify(nlsManifestPath), __BACKYARD_PRODUCT__: JSON.stringify(branding) },
@@ -195,8 +198,9 @@ async function buildAssets() {
   // Vite 直接转换业务入口；开发资源准备不再额外编译无人使用的发布版主包。
   if (!values['assets-only']) {
     const entryPoints = desktopRenderer ? { main: entry, 'desktop-main': desktopEntry } : { main: entry };
-    await build({ ...options, entryPoints, splitting: true, chunkNames: 'chunks/[name]-[hash]',
+    const { metafile } = await build({ ...options, entryPoints, splitting: true, metafile: values['measure-protocol'], chunkNames: 'chunks/[name]-[hash]',
       outdir: join(dist, 'out') });
+    if (metafile) console.log(`[package:protobuf] bytes=${checkProtobufRuntime(metafile.outputs)}`);
   }
   for (const entry of workers) {
     await build({ ...options, entryPoints: [join(upstream, 'src', `${entry}.ts`)], outfile: join(dist, 'out', `${entry}.js`) });

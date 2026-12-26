@@ -25,7 +25,6 @@ from app.abstractions.session_context import (
     SessionContextQueryProtocol,
     WorkspaceSessionContextClientProtocol,
 )
-from app.services.orchestration.runtime_source_dispatcher import RuntimeSourceDispatcher
 from app.abstractions.session_subagent import SessionSubagentProtocol
 from app.abstractions.team import TeamCoordinationProtocol
 from app.abstractions.tool_selection import ToolSelectionReader
@@ -74,6 +73,7 @@ from app.agents.summarization.tool_middleware import (
     COMPACT_CONVERSATION_TOOL,
     READ_COMPACTION_HISTORY_TOOL,
 )
+from app.agents.tool_confirmation_middleware import ToolApprovals
 from app.agents.tool_identity import (
     EXTENSION_TOOL_INVOKER_NAME,
     TOOL_DISCOVERY_NAME,
@@ -91,6 +91,7 @@ from app.agents.tools.extension_invocation import (
     create_extension_catalog_resolver_from_tools,
     create_extension_tool_invoker_tool,
 )
+from app.agents.tools.settings import SettingsSession
 from app.agents.tools.skill_loading import create_skill_load_tool
 from app.agents.tools.terminal import apply_terminal_tool_ui
 from app.agents.tools.tool_discovery import create_search_tools_tool
@@ -141,6 +142,7 @@ from app.services.infrastructure.mcp.tool_definitions import (
     SkillToolSource,
 )
 from app.services.infrastructure.node_debug.service import NodeDebugService
+from app.services.infrastructure.plugin_hooks import WorkspacePluginHooks
 from app.services.infrastructure.resource_platform.registry.context_source_reactor import (
     ContextSourceReactor,
 )
@@ -176,6 +178,7 @@ from app.services.infrastructure.workspace_files.text_owner import (
 from app.services.orchestration.background_work.mailbox import BackgroundMailbox
 from app.services.orchestration.background_work.registry import BackgroundTaskRegistry
 from app.services.orchestration.resource_activation import ResourceActivationCoordinator
+from app.services.orchestration.runtime_source_dispatcher import RuntimeSourceDispatcher
 
 if TYPE_CHECKING:
     from app.domain.itemized.resource_activation import ResourceActivationSnapshotRef
@@ -224,6 +227,7 @@ def assemble_deep_agent(
     user_question_service: UserQuestionService | None = None,
     message_service: MessageService | None = None,
     session_service: SessionService | None = None,
+    plugin_hooks: WorkspacePluginHooks | None = None,
     runtime_source_dispatcher: RuntimeSourceDispatcher | None = None,
     session_subagent_service: SessionSubagentProtocol | None = None,
     team_service: TeamCoordinationProtocol | None = None,
@@ -249,6 +253,7 @@ def assemble_deep_agent(
     workspace_root: Path,
     resource_navigation: ResourceNavigation,
     text_mutations: WorkspaceTextMutationOwner,
+    usage_diagnostics: Callable[..., dict] | None = None,
     model_plan: Mapping[str, object] | None = None,
     model_routing_enabled: bool = True,
     file_sender: WorkspaceServerFileSender | None = None,
@@ -313,6 +318,8 @@ def assemble_deep_agent(
         )
 
     workspace_root = workspace_root.resolve()
+    settings_session = SettingsSession(config_service, agent_id, usage_diagnostics)
+    tool_approvals = ToolApprovals()
 
     if tools is None:
         if browser_resource_owner is None:
@@ -339,6 +346,7 @@ def assemble_deep_agent(
                 terminal_resource_owner=terminal_resource_owner,
                 browser_resource_owner=browser_resource_owner,
                 invocation_context=tool_invocation_context,
+                settings_session=settings_session, tool_approvals=tool_approvals,
                 node_debug_service=node_debug_service,
                 mcp_connection_service=mcp_connection_service,
                 gateway_channel_client=gateway_channel_client,
@@ -590,6 +598,7 @@ def assemble_deep_agent(
             policy_resolver=resolve_extension_capabilities, custom_metadata=custom_metadata,
             custom_skill_bindings=custom_skill_bindings,
             skill_sources=published_skill_sources,
+            plugins=resolved_skills.plugins, workspace_id=resolved_skills.workspace_id,
             gateway_id=resolved_skills.gateway_id if resolved_skills is not None else None,
         )
         unsubscribe = mcp_catalog_owner.subscribe_publication(publisher.publish)
@@ -828,7 +837,7 @@ def assemble_deep_agent(
         store=tool_output_store,
     )
     tool_invocation_context_middleware = ToolInvocationContextMiddleware(
-        tool_invocation_context
+        tool_invocation_context, plugin_hooks
     )
 
     deepagent_middleware = build_deep_agent_middleware(
@@ -848,6 +857,7 @@ def assemble_deep_agent(
         runtime_middleware=runtime_middleware,
         model_routing_middleware=model_routing_middleware,
         tool_invocation_context_middleware=tool_invocation_context_middleware,
+        settings_session=settings_session, tool_approvals=tool_approvals,
         tool_output_middleware=tool_output_middleware,
         custom_tool_confirmation_names=frozenset(
             set(custom_tool_confirmation_names) | extension_confirmation_names

@@ -1,4 +1,4 @@
-import type { SessionThreadDirectoryDTO } from "../../../types/protocol_generated/backyard/workspace/v2/public.js";
+import type { SessionThreadDirectoryDTO } from "@backyard/protocol/json/workspace/v2/public";
 import { t } from "../../../../../shared/core/i18n/index.js";
 import { copyTextToClipboard } from "../../../utils/clipboard";
 import ListFeedback from "../../feedback/ListFeedback";

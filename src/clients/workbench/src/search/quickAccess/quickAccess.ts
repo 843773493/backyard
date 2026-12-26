@@ -45,8 +45,8 @@ import { chooseSearchOwners, searchOwnerKey } from './quickAccessScope.js';
 import type { SessionNavigation } from '../../sessions/navigation/sessionNavigation.js';
 import type { ResourceOpenOptions } from '../../resources/resourceOpener.js';
 import type { ThreadEditorOptions } from '../../sessions/threadPane.js';
-import type { TurnMessageMatchDTO, LLMRequestLogMatchDTO, TraceMatchDTO } from '../../../../web/src/types/protocol_generated/backyard/workspace/v2/public.js';
-import type { GatewayDiagnosticLogLocateRequest } from '../../../../web/src/types/protocol_generated/backyard/gateway/v2/public.js';
+import type { TurnMessageMatchDTO, LLMRequestLogMatchDTO, TraceMatchDTO } from '@backyard/protocol/json/workspace/v2/public';
+import type { GatewayDiagnosticLogLocateRequest } from '@backyard/protocol/json/gateway/v2/public';
 import { COPY_RESOURCE_URI, supportsResourceReference } from '../../resources/resourceActions.js';
 import { sessionActionCommands, type SessionAction } from '../sessionActions.js';
 import { t } from '../../../../shared/core/i18n/index.js';
@@ -138,7 +138,7 @@ export class WorkspaceQuickAccess extends PickerQuickAccessProvider<ResourcePick
         run.owner = options.searchOwner ?? (options.searchOwners ? undefined : captureSearchOwner(this.editors));
         run.owners = options.searchOwners ?? (run.owner ? [run.owner] : []);
       }
-      catch (error) { run.error = String(error); }
+      catch (error) { run.error = errorSummary(error); }
     }
     this.run = run;
     // 已接受的符号仍由原 resolver 完成；所有列表查询另由 query／Picker 释放。

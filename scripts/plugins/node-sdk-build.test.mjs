@@ -1,3 +1,4 @@
+import { verifyProtobufRuntime } from "./prepare-bun-dependencies.mjs";
 import { expect, test } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
@@ -23,6 +24,8 @@ test("SDK watch 发布真实 JS、资源及新增删除入口，语法错误保�
   mkdirSync(artifacts, { recursive: true });
   cpSync(path.resolve("sdk/node"), path.join(root, "sdk/node"), { recursive: true,
     filter: file => !["node_modules", "dist", "build"].includes(path.basename(file)) });
+  cpSync("packages/protocol", path.join(root, "packages/protocol"), { recursive: true,
+    filter: file => path.basename(file) !== "node_modules" });
   let builds = 0;
   const compiler = await buildNodeSdk({ projectRoot: root, watch: true, onBuild() { builds++; } });
   const source = path.join(root, "sdk/node/src/index.ts");
@@ -51,13 +54,24 @@ test("SDK watch 发布真实 JS、资源及新增删除入口，语法错误保�
     await until(() => existsSync(addedOutput));
     rmSync(added);
     await until(() => !existsSync(addedOutput));
-    const generated = path.join(root, "sdk/node/src/generated/backyard/gateway/v3/added.js");
+    const generated = path.join(root, "packages/protocol/protobuf/backyard/gateway/v3/added.js");
     const generatedOutput = path.join(root, "sdk/node/dist/generated/backyard/gateway/v3/added.js");
     mkdirSync(path.dirname(generated), { recursive: true });
     writeFileSync(generated, "export const value = 3;\n");
     await until(() => existsSync(generatedOutput));
     rmSync(path.dirname(generated), { recursive: true });
     await until(() => !existsSync(generatedOutput));
+    const message = path.join(root, "packages/protocol/json/backyard/gateway/v2/added.ts");
+    const compiled = path.join(root, "sdk/node/dist/generated-json/backyard/gateway/v2/added.js");
+    writeFileSync(message, "export const value: number = 7;");
+    await until(() => existsSync(compiled));
+    writeFileSync(message, "export const value = ;");
+    await expect(compiler.rebuild()).rejects.toThrow();
+    expect(readFileSync(compiled, "utf8")).toContain("value = 7");
+    writeFileSync(message, "export const value: number = 8;");
+    await until(() => readFileSync(compiled, "utf8").includes("value = 8"));
+    rmSync(message);
+    await until(() => !existsSync(compiled));
     const emptyDirectory = path.join(root, "sdk/node/src/resources/empty/nested");
     mkdirSync(emptyDirectory, { recursive: true });
     // 等父目录登记后，再向原本为空的深层目录写入文件。
@@ -97,3 +111,25 @@ test("SDK watch 发布真实 JS、资源及新增删除入口，语法错误保�
     if (child.exitCode === null && child.signalCode === null) { child.kill("SIGKILL"); await exited; }
   }
 }, 25_000);
+
+test("协议依赖拒绝范围声明和锁允许但实际安装不同的运行库", () => {
+  const runtime = "@bufbuild/protobuf";
+  const expected = JSON.parse(readFileSync("packages/protocol/package.json", "utf8")).dependencies[runtime];
+  const root = path.resolve("out/tests/scripts/plugins/node-sdk-build/workspace", randomUUID());
+  const installed = path.join(root, "node_modules", runtime);
+  mkdirSync(installed, { recursive: true });
+  const manifest = { dependencies: { [runtime]: expected } };
+  const lock = { workspaces: { "": manifest }, packages: { [runtime]: [runtime + "@" + expected] } };
+  const write = (name, data) => writeFileSync(path.join(root, name), JSON.stringify(data));
+  write("package.json", manifest);
+  write("bun.lock", lock);
+  write("node_modules/@bufbuild/protobuf/package.json", { version: expected });
+  expect(verifyProtobufRuntime(root, expected)).toBe(path.join(installed, "package.json"));
+  const drift = expected.replace(/\d+$/, patch => String(Number(patch) + 1));
+  write("node_modules/@bufbuild/protobuf/package.json", { version: drift });
+  expect(() => verifyProtobufRuntime(root, expected)).toThrow("实际=" + drift);
+  manifest.dependencies[runtime] = "^" + expected;
+  write("package.json", manifest);
+  write("bun.lock", lock);
+  expect(() => verifyProtobufRuntime(root, expected)).toThrow("声明=^" + expected);
+});

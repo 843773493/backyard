@@ -9,6 +9,8 @@ from app.services.infrastructure.rollout_context.storage.catalog.turn_coordinate
     TURN_COORDINATE_LOCATION_SQL,
 )
 
+from .read_budget import read_budget
+
 
 class ContextNoticeMetadata(NamedTuple):
     item_id: str | None
@@ -68,8 +70,7 @@ def context_notice_metadata(
         scope.append(f"execution.execution_id IN ({execution_slots})")
     # 同步 SQLite 查询消耗本线程的预算，进程调度等待不计入 SQL 工作量。
     deadline = thread_time() + 1.0
-    connection.set_progress_handler(lambda: int(thread_time() >= deadline), 1000)
-    try:
+    with read_budget(connection, deadline, "上下文标记查询超出 SQLite 执行预算", clock=thread_time) as check:
         call_scope = f"({' OR '.join(scope)})"
         if model_call_id is not None:
             call_scope += " AND call.model_call_id=:model_call_id"
@@ -77,17 +78,12 @@ def context_notice_metadata(
         # 没有派发标记时，按本页执行身份判断即可。只有存在标记才展开视图、选集和锚点。
         if connection.execute(_NOTICE_CALL_BOUNDS + "SELECT 1 " + call_candidates + " LIMIT 1", parameters).fetchone() is None:
             return []
+        check()
         rows = connection.execute(_notice_query(call_candidates, frozen=frozen_segment is not None), parameters).fetchall()
         result = [ContextNoticeMetadata(*row) for row in rows[:limit]]
         if len(rows) > limit:
             result[-1] = result[-1]._replace(truncated=True)
         return result
-    except sqlite3.OperationalError as error:
-        if error.sqlite_errorcode == sqlite3.SQLITE_INTERRUPT and thread_time() >= deadline:
-            raise TimeoutError("上下文标记查询超出 SQLite 执行预算") from error
-        raise
-    finally:
-        connection.set_progress_handler(None, 0)
 
 
 def freeze_context_notice_projection(

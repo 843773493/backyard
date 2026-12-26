@@ -77,7 +77,7 @@ export function registerBrowserSocket(server, { plugin, manager, workspaceId, wo
           if (!browser.persistent || !browser.nativeWindow || browser.status !== "running" || browser.closingRequested) {
             throw new Error("完整窗口不在运行状态");
           }
-          browser.transports.set(client, grant);
+          browser.transports.set(client, { ...grant, nativeToken: message.grantToken });
           socket.once("close", () => browser.transports.delete(client));
           browser.assertTransport(client);
           const wire = browser.nativeWindow.connect();

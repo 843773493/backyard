@@ -11,6 +11,7 @@ from fastapi import (
     Depends,
     HTTPException,
     Query,
+    Request,
     Response,
 )
 from fastapi.responses import FileResponse, StreamingResponse
@@ -907,12 +908,20 @@ async def get_workspace_file_content(
     responses={304: {"description": "当前授权及目标校验通过，stat弱ETag未变，无响应正文"}},
 )
 async def get_workspace_raw_file(
+    request: Request,
     path: str = Query(description="相对工作区根目录或绝对文件系统文件路径"),
     scope: WorkspaceFileScope = Query(default="workspace"),
     _: str = Depends(verify_local_token),
     workspace_service: WorkspaceService = Depends(get_workspace_service),
 ):
     try:
+        if request.method == "HEAD" and scope == "workspace":
+            length = await asyncio.to_thread(workspace_service.file_paths.released_preview_length, path)
+            if length is not None:
+                return Response(media_type="image/webp", headers={
+                    "Content-Length": str(length), "Content-Disposition": 'inline; filename="512.webp"',
+                    "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
+                })
         download = await asyncio.to_thread(workspace_service.prepare_file_download,
             path=path,
             scope=scope,

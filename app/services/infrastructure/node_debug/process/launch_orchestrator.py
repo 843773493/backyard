@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from collections.abc import Callable, Iterable, MutableMapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -14,6 +15,7 @@ from app.schemas.internal_v2.node_debug import (
     NodeDebugBreakpointDTO,
     NodeDebugBreakpointRequest,
     NodeDebugConfigurationDTO,
+    NodeDebugDebuggerContributionDTO,
     NodeDebugWorkspaceActionRecordDTO,
 )
 from app.services.infrastructure.gateway_client_common import GatewayTransportConnection
@@ -28,6 +30,7 @@ from app.services.infrastructure.node_debug.configuration.configuration_factory 
 )
 from app.services.infrastructure.node_debug.configuration.runtime_config import (
     NodeDebugRuntimeConfig,
+    script_runtime,
 )
 from app.services.infrastructure.node_debug.process.inspector import NodeDebugInspector
 from app.services.infrastructure.node_debug.process.launch_claim import (
@@ -56,7 +59,7 @@ from app.services.infrastructure.node_debug.session.thread_owner import (
 @dataclass(frozen=True, slots=True)
 class NodeDebugLaunchRequest:
     owner: NodeDebugRunOwner
-    path: str
+    path: str | None
     args: list[str]
     breakpoints: list[NodeDebugBreakpointRequest]
     configuration_id: str | None
@@ -65,11 +68,18 @@ class NodeDebugLaunchRequest:
     actor: Literal["human", "ai", "system"]
     tool_name: str | None
     tool_call_id: str | None
-    debugger_binding: NodeDebugBindingSnapshotDTO | None = None
-    request_id: str | None = None
+    gateway_id: str
+    registration_id: str | None
+    request_id: str
     expected_revision: int | None = None
     restart_breakpoints: list[NodeDebugBreakpointDTO] | None = None
     replace_run_id: str | None = None
+
+
+class DebugBindingResolver(Protocol):
+    async def __call__(
+        self, *, registration_id: str | None, gateway_id: str, request_id: str, debugger_type: str,
+    ) -> NodeDebugDebuggerContributionDTO: ...
 
 
 class NodeDebugLaunchConfigReader(Protocol):
@@ -133,6 +143,7 @@ class NodeDebugLaunchContext:
     load_session: NodeDebugLaunchSessionLoader
     read_configuration: NodeDebugLaunchConfigurationReader
     read_runtime_config: NodeDebugLaunchConfigReader
+    resolve_binding: DebugBindingResolver
     persist_state: NodeDebugLaunchStatePersister
     write_claim: NodeDebugLaunchClaimWriter
     mark_claim_running: NodeDebugLaunchClaimMarker
@@ -161,16 +172,32 @@ class NodeDebugLaunchOrchestrator:
             context.read_configuration(selected_configuration_id)
             if selected_configuration_id is not None else None
         )
+        if selected_configuration is not None and selected_configuration.revision != request.expected_revision:
+            raise RuntimeError("调试方案已被修改；请重新加载后再启动")
+        path = selected_configuration.script_path if selected_configuration else request.path
+        runtime_config = context.read_runtime_config()
+        profile_name, profile = runtime_config.resolve_profile(
+            selected_configuration.launch_profile_name if selected_configuration else request.launch_profile_name,
+            path,
+        )
+        path = path or profile.program
+        if not path:
+            raise ValueError(f"调试启动缺少目标文件，请提供 fileFullPath 或配置 {profile_name}.program")
+        python = profile.runtime == "python"
+        adapter_label = "Python debugpy" if python else "Node Inspector"
+        contribution = await context.resolve_binding(
+            registration_id=request.registration_id, gateway_id=request.gateway_id,
+            request_id=request.request_id, debugger_type="debugpy" if python else "node",
+        )
+        debugger_binding = NodeDebugBindingSnapshotDTO.model_validate(contribution.model_dump())
         if selected_configuration is not None:
-            if selected_configuration.revision != request.expected_revision:
-                raise RuntimeError("调试方案已被修改；请重新加载后再启动")
             if request.replace_run_id is not None:
                 if (previous is None or previous.run_id != request.replace_run_id
                         or previous.target_exited):
                     raise RuntimeError("待重启的调试运行已结清或更换")
             elif previous is not None and not previous.target_exited:
                 if (previous.configuration_done and previous.status in {"running", "paused"}
-                        and previous.debugger_binding == request.debugger_binding):
+                        and previous.debugger_binding == debugger_binding):
                     return previous
                 raise RuntimeError(f"已有调试运行尚未结清: configuration_id={selected_configuration_id}, run_id={previous.run_id}")
 
@@ -178,24 +205,6 @@ class NodeDebugLaunchOrchestrator:
             if session_id is not None:
                 context.persist_state(session_id, key)
 
-        path = selected_configuration.script_path if selected_configuration is not None else request.path
-        if not path:
-            raise ValueError("调试启动缺少目标文件")
-
-        runtime_config = context.read_runtime_config()
-        if not runtime_config.enabled:
-            raise RuntimeError("源码调试能力未启用: runtime.debug.enabled=false")
-        profile_name, profile = runtime_config.resolve_profile(
-            selected_configuration.launch_profile_name if selected_configuration is not None else request.launch_profile_name
-        )
-        if profile.adapter != "node_inspector":
-            raise RuntimeError(
-                f"当前版本不支持调试 adapter: {profile.adapter}; 仅支持 node_inspector"
-            )
-        if profile.runtime != "node":
-            raise RuntimeError(
-                f"Node Inspector profile 的 runtime 必须是 node: {profile.runtime!r}"
-            )
         working_directory = selected_configuration.working_directory if selected_configuration is not None else request.working_directory
         resolved_working_directory = context.configuration_factory.resolve_working_directory(
             working_directory or profile.working_directory
@@ -203,10 +212,16 @@ class NodeDebugLaunchOrchestrator:
         script_path, relative_path = context.configuration_factory.resolve_script_path(
             path
         )
+        if script_runtime(relative_path) != profile.runtime:
+            raise ValueError(f"调试模板 {profile_name} 与实际目标文件类型不匹配: {relative_path}")
         normalized_args = context.configuration_factory.normalize_args(
             (selected_configuration.args if selected_configuration is not None else request.args) or profile.args
         )
-        node_bin = runtime_config.node.executable.strip() or "node"
+        executable = runtime_config.executable(profile.runtime, context.workspace_root)
+        # 首次启动由插件记录实际启动错误。替换前先核对显式路径，避免无效配置停止旧运行。
+        if (previous is not None and not previous.target_exited and executable not in {"", "node"}
+                and (not Path(executable).is_file() or not os.access(executable, os.X_OK))):
+            raise ValueError(f"runtime.debug.{profile.runtime}.executable 不存在或不可执行: {executable}")
 
         thread_owner = (session_id, key) if session_id is not None else None
         if selected_configuration is not None:
@@ -221,6 +236,10 @@ class NodeDebugLaunchOrchestrator:
         )
         pending_actions = context.session_state.pending_actions(thread_owner) if thread_owner is not None else []
         async with context.runtimes_lock:
+            if context.read_runtime_config() != runtime_config:
+                raise RuntimeError("调试模板在启动期间已变化，请重新加载后再启动")
+            if selected_configuration_id and context.read_configuration(selected_configuration_id) != selected_configuration:
+                raise RuntimeError("调试方案在启动期间已变化，请重新加载后再启动")
             previous = context.runtimes.get(request.owner)
             previous_actions: list[NodeDebugActionRecordDTO | NodeDebugWorkspaceActionRecordDTO] = []
             if previous is not None:
@@ -241,13 +260,18 @@ class NodeDebugLaunchOrchestrator:
                 session_id=session_id,
                 thread_id=thread_id,
                 configuration_id=selected_configuration_id,
-                debugger_binding=request.debugger_binding,
+                debugger_binding=debugger_binding,
                 workspace_root=context.workspace_root,
                 script_path=script_path,
                 relative_script_path=relative_path,
                 args=list(normalized_args),
                 working_directory=resolved_working_directory,
                 launch_profile_name=profile_name,
+                # Thread 重启需要区分显式参数与当时继承的模板值。共享方案重启直接读取方案。
+                profile_defaults=frozenset(key for key, value in (
+                    ("program", request.path), ("working_directory", request.working_directory),
+                    ("args", request.args),
+                ) if not value) if selected_configuration is None else frozenset(),
                 command_timeout_seconds=runtime_config.command_timeout_seconds,
             )
             runtime.breakpoints = {point.breakpoint_id: point for point in requested_breakpoints}
@@ -261,9 +285,6 @@ class NodeDebugLaunchOrchestrator:
             runtime.loaded_source_digests = source_digests
             persist_thread_state()
 
-        debugger_binding = runtime.debugger_binding
-        if debugger_binding is None:
-            raise RuntimeError("调试运行必须绑定当前 Gateway Workspace 的 ready Debug 插件")
         claim = new_launch_claim(
             session_id=session_id,
             thread_id=thread_id,
@@ -272,7 +293,9 @@ class NodeDebugLaunchOrchestrator:
             debugger_binding=debugger_binding,
             script_path=relative_path,
             args=normalized_args,
-            node_executable=node_bin,
+            node_executable=None if python else executable,
+            python_executable=executable if python else None,
+            profile_defaults=runtime.profile_defaults,
             working_directory=(
                 resolved_working_directory.relative_to(context.workspace_root).as_posix()
                 if resolved_working_directory != context.workspace_root
@@ -300,10 +323,17 @@ class NodeDebugLaunchOrchestrator:
                 run_id=runtime.run_id,
             )
             runtime.plugin_runtime = plugin_runtime
-            plugin_result = await plugin_runtime.launch({
-                "node_executable": node_bin,
+            endpoint = {
+                "python_executable": executable,
+                "debugpy_host": runtime_config.python.debugpy_host,
+                "debugpy_port": runtime_config.python.debugpy_port,
+            } if python else {
+                "node_executable": executable,
                 "inspector_host": runtime_config.node.inspector_host,
                 "inspector_port": runtime_config.node.inspector_port,
+            }
+            plugin_result = await plugin_runtime.launch({
+                **endpoint,
                 "script_path": str(script_path),
                 "working_directory": str(resolved_working_directory),
                 "args": normalized_args,
@@ -349,23 +379,21 @@ class NodeDebugLaunchOrchestrator:
                 # Debug 插件已确认目标进程退出；输出由同一控制通道保存。
                 raise RuntimeError(
                     context.terminal_error_message(runtime, return_code)
-                    or f"Node 调试进程在握手期间退出，退出码: {return_code}"
+                    or f"{adapter_label} 调试进程在握手期间退出，退出码: {return_code}"
                 )
             if not runtime.target_exited:
                 await context.mark_claim_running(runtime)
             async with runtime.state_lock:
-                if return_code is None and runtime.status not in {
-                    "exited",
-                    "failed",
-                    "paused",
-                }:
+                if runtime.status in {"failed", "execution_lost", "reconcile_required"}:
+                    raise RuntimeError(runtime.error_message or f"调试启动未完成：{runtime.status}")
+                if runtime.status == "starting":
                     runtime.status = "running"
                 runtime.error_message = runtime.logpoint_error_message
                 runtime.configuration_done = True
                 context.append_action(
                     runtime,
                     "start",
-                    "已启动 Node Inspector",
+                    f"已启动 {adapter_label}",
                     actor=request.actor,
                     tool_name=request.tool_name,
                     tool_call_id=request.tool_call_id,
@@ -378,12 +406,12 @@ class NodeDebugLaunchOrchestrator:
                 message = failure_detail(
                     error, stage="node-debug-launch",
                     label=(
-                        "启动 Node Inspector 失败: "
+                        f"启动 {adapter_label} 失败: "
                         f"session_id={session_id}, thread_id={thread_id}"
                     ),
                 )
             else:
-                message = f"启动 Node Inspector 失败: {error}"
+                message = f"启动 {adapter_label} 失败: {error}"
             async with runtime.state_lock:
                 runtime.status = "failed"
                 runtime.error_message = message

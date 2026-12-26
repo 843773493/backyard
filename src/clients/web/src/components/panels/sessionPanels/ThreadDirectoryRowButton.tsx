@@ -7,5 +7,5 @@ export default function ThreadDirectoryRowButton({ actions, onMenuVisibility, ..
   onMenuVisibility?: (visible: boolean) => void;
 }) {
   const menu = useChatItemMenu(() => actions?.() ?? [], Boolean(actions), undefined, onMenuVisibility);
-  return <TooltipButton {...props} {...menu} />;
+  return <TooltipButton tooltipMode="list" {...props} {...menu} />;
 }

@@ -143,8 +143,8 @@ def test_toolsets_jsonl_sqlite_and_saver_restart(
     with connection:
         connection.execute("BEGIN IMMEDIATE")
         preflight = preflight_seal(connection, restored, **seal_options)
-        snapshot_json = _insert_snapshot(connection, restored)
-        bind_sealed_registration(connection, preflight, snapshot_json=snapshot_json)
+        snapshot_blob = _insert_snapshot(connection, restored)
+        bind_sealed_registration(connection, preflight, snapshot_blob=snapshot_blob)
     restarted = RolloutCheckpointSaver(saver._storage.storage.sessions_dir)
     sealed = restarted.get_context_plan_registration(
         session, thread_id=tool_draft.thread_id, plan_id=tool_draft.plan_id
@@ -152,12 +152,13 @@ def test_toolsets_jsonl_sqlite_and_saver_restart(
     assert sealed.plan_state == "sealed"
     assert sealed.draft == registered.draft
     assert sealed.assembly_id == snapshot.assembly_id
+    assert sealed.sealed_snapshot == restored
     # 重启重试原内存形态和 JSON 恢复形态必须命中同一 seal identity。
     for retry in (snapshot, restored):
         with connection:
             connection.execute("BEGIN IMMEDIATE")
             preflight = preflight_seal(connection, retry, **seal_options)
-            bind_sealed_registration(connection, preflight, snapshot_json=snapshot_json)
+            bind_sealed_registration(connection, preflight, snapshot_blob=snapshot_blob)
     assert connection.execute("SELECT count(*) FROM context_assemblies").fetchone() == (
         1,
     )
@@ -334,8 +335,8 @@ def test_sealed_selection_semantics_cannot_change_after_restart(
             connection, original, seal_idempotency_key="tool-seal", detail_key=None,
             seal_input_hash=sha256_jcs("storage-seal-test-input"),
         )
-        snapshot_json = _insert_snapshot(connection, original)
-        bind_sealed_registration(connection, preflight, snapshot_json=snapshot_json)
+        snapshot_blob = _insert_snapshot(connection, original)
+        bind_sealed_registration(connection, preflight, snapshot_blob=snapshot_blob)
     restarted = RolloutCheckpointSaver(saver._storage.storage.sessions_dir)
     sealed = restarted.get_context_plan_registration(
         session, thread_id=tool_draft.thread_id, plan_id=tool_draft.plan_id
@@ -386,8 +387,8 @@ def test_same_raw_id_keeps_request_and_tool_selection_separate(registry_db, tool
             connection, restored, seal_idempotency_key="tool-seal", detail_key=None,
             seal_input_hash=sha256_jcs("storage-seal-test-input"),
         )
-        snapshot_json = _insert_snapshot(connection, restored)
-        bind_sealed_registration(connection, preflight, snapshot_json=snapshot_json)
+        snapshot_blob = _insert_snapshot(connection, restored)
+        bind_sealed_registration(connection, preflight, snapshot_blob=snapshot_blob)
     assert (
         saver.get_context_plan_registration(session, thread_id=draft.thread_id, plan_id=draft.plan_id).plan_state
         == "sealed"

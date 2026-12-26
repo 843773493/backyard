@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from typing import Literal, Protocol
 
 from app.core.failures import failure_detail
+from app.core.search_deadline import bounded_seconds
 
 logger = logging.getLogger(__name__)
 
@@ -267,15 +268,18 @@ class FederationChannelSession:
             raise FederationError(FEDERATION_UNKNOWN_METHOD, f"未知联邦方法: {method!r}")
         if self.closed:
             raise FederationError(FEDERATION_CHANNEL_CLOSED, "channel 已关闭，无法发起请求")
+        try:
+            effective_timeout = bounded_seconds(
+                self._request_timeout if timeout is None else timeout, deadline_at, utc_now=time.time(),
+            )
+        except ValueError as error:
+            raise FederationError(FEDERATION_MALFORMED_FRAME, str(error)) from error
+        if effective_timeout <= 0:
+            raise FederationError(FEDERATION_DEADLINE_EXCEEDED, "联邦请求发送前期限已耗尽")
         correlation_id = new_correlation_id()
         loop = asyncio.get_running_loop()
         future: asyncio.Future[dict[str, object]] = loop.create_future()
         self._pending[correlation_id] = future
-        effective_timeout = self._request_timeout if timeout is None else timeout
-        if deadline_at is not None:
-            effective_timeout = min(
-                effective_timeout, max(deadline_at - time.time(), 0.0)
-            )
         try:
             try:
                 async with asyncio.timeout(effective_timeout):

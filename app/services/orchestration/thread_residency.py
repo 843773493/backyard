@@ -95,7 +95,7 @@ class ThreadResidencyTracker:
         """登记一个 blocker 拉取源（重启恢复兜底）；缺方法时显式失败。"""
         if not callable(getattr(source, "residency_blockers", None)):
             raise TypeError(
-                "ResidencyBlockerSource 必须实现 residency_blockers(session_id, thread_id): "
+                "ResidencyBlockerSource 必须实现 residency_blockers(session_id, thread_ids): "
                 f"{type(source)!r}"
             )
         self._blocker_sources.append(source)
@@ -560,12 +560,21 @@ class ThreadResidencyTracker:
 
     def snapshot(self, session_id: str, thread_id: str) -> ThreadResidencySnapshot:
         """只读快照：汇总 push/pull blocker 与 idle 记账，绝不关闭 scope。"""
-        state = self._states.get((session_id, thread_id))
-        if state is None:
-            # 冷 Thread 的只读观察不制造永久记账项。
-            state = _ThreadResidencyState(session_id=session_id, thread_id=thread_id)
-        blockers = self._observe(state)
-        return self._build_snapshot(state, blockers)
+        return self.snapshots(session_id, (thread_id,))[thread_id]
+
+    def snapshots(self, session_id: str, thread_ids: tuple[str, ...]) -> dict[str, ThreadResidencySnapshot]:
+        """同一批只向各占用来源查询一次，不为冷 Thread 保留记账项。"""
+        if not thread_ids:
+            return {}
+        sources = [source.residency_blockers(session_id, thread_ids) for source in self._blocker_sources]
+        result = {}
+        for thread_id in thread_ids:
+            state = self._states.get((session_id, thread_id))
+            if state is None:
+                state = _ThreadResidencyState(session_id=session_id, thread_id=thread_id)
+            blockers = self._observe(state, tuple(item for source in sources for item in source[thread_id]))
+            result[thread_id] = self._build_snapshot(state, blockers)
+        return result
 
     async def sweep(self) -> tuple[ThreadResidencySnapshot, ...]:
         """逐 Thread 清理；失败保留 owner，整批尝试后显式报告，供下一轮重试。"""
@@ -650,13 +659,18 @@ class ThreadResidencyTracker:
         state.unblocked_since = self._clock()
         state.last_activity_at = self._wall_clock()
 
-    def _observe(self, state: _ThreadResidencyState) -> tuple[ResidencyBlocker, ...]:
+    def _observe(
+        self, state: _ThreadResidencyState, pulled: tuple[ResidencyBlocker, ...] | None = None,
+    ) -> tuple[ResidencyBlocker, ...]:
         """汇总 push/pull blocker 并维护 idle 锚点；供 snapshot 与 sweep 共用。"""
         collected: dict[str, ResidencyBlocker] = dict(state.blockers)
-        for source in self._blocker_sources:
-            for blocker in source.residency_blockers(state.session_id, state.thread_id):
-                # pull 源只贡献脱敏视图；去重按 (kind, reason)，同话术只保留一份。
-                collected[f"pull:{blocker.kind}:{blocker.reason}"] = blocker
+        if pulled is None:
+            pulled = tuple(
+                item for source in self._blocker_sources
+                for item in source.residency_blockers(state.session_id, (state.thread_id,))[state.thread_id]
+            )
+        for blocker in pulled:
+            collected[f"pull:{blocker.kind}:{blocker.reason}"] = blocker
         if collected:
             state.unblocked_since = None
         elif state.unblocked_since is None:

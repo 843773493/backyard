@@ -14,15 +14,52 @@ from langchain.agents.middleware.types import AgentState, PrivateStateAttr
 from langchain_core.messages import AIMessage, BaseMessage, ToolCall, ToolMessage
 from langgraph.runtime import Runtime
 from langgraph.types import interrupt
+from pydantic import BaseModel
 
 from app.abstractions.internal_message import PreparedInternalMessage
 from app.agents.tool_identity import EXTENSION_TOOL_INVOKER_NAME
-from app.core.execution_admission_context import current_execution_admission
+from app.agents.tools.settings import SettingsSession
+from app.core.execution_admission_context import (
+    current_execution_admission,
+    require_current_execution_admission,
+)
 from app.core.model_delta_context import get_current_model_delta_sink
 from app.prompting import PromptSection, internal_message_factory
 from app.services.infrastructure.rollout_context.checkpoint.message_codec import (
     LangChainMessageCodec,
 )
+
+
+class ToolApprovals:
+    """仅在当前图、当前模型批次内交付一次真实用户批准。"""
+
+    def __init__(self) -> None:
+        self._accepted: dict[tuple[str, str, str], dict] = {}
+
+    def clear(self) -> None:
+        self._accepted.clear()
+
+    def approve(self, name: str, call_id: str, arguments: dict) -> None:
+        admission = require_current_execution_admission()
+        if admission.execution_origin != "turn":
+            raise PermissionError("后台执行不能代替用户审批")
+        self._accepted[admission.execution_id, name, call_id] = arguments
+
+    def consume(self, name: str, call_id: str, arguments: dict, *, schema: type[BaseModel] | None = None) -> None:
+        identity = require_current_execution_admission().execution_id, name, call_id
+        approved = self._accepted.pop(identity, None)
+        if approved is not None and schema is not None:
+            approved = schema.model_validate(approved).model_dump(mode="json")
+        if approved != arguments:
+            raise PermissionError("当前调用没有匹配的用户批准，请重新预览")
+
+
+def _requires_exact_approval(target: ToolCall) -> bool:
+    request = target["args"].get("request")
+    return target["name"] == "apply_settings" or (
+        target["name"] == "connections.manage" and isinstance(request, dict)
+        and request.get("operation") in ("register", "update", "unregister", "stop")
+    )
 
 
 class ToolApprovalNotice(TypedDict):
@@ -72,9 +109,13 @@ class ToolConfirmationMiddleware(HumanInTheLoopMiddleware):
     def __init__(
         self, confirmation_tool_names: frozenset[str], *,
         interrupt_on: dict[str, bool | InterruptOnConfig] | None = None,
+        settings_session: SettingsSession | None = None,
+        tool_approvals: ToolApprovals | None = None,
     ) -> None:
         super().__init__(interrupt_on or {}, description_prefix="模型请求执行需要人工确认的工具。")
         self._confirmation_tool_names = confirmation_tool_names
+        self._settings_session = settings_session
+        self._tool_approvals = tool_approvals
 
     @staticmethod
     def _target(tool_call: ToolCall) -> ToolCall:
@@ -91,6 +132,8 @@ class ToolConfirmationMiddleware(HumanInTheLoopMiddleware):
         # 每批模型输出都清空旧审批，Provider 复用 call ID 时不得借用前批决定。
         decisions: dict[str, dict[str, str]] = {}
         result: dict[str, object] = {"tool_approval_edits": {}, "tool_approval_notice": None}
+        if self._tool_approvals is not None:
+            self._tool_approvals.clear()
         if assistant is None:
             return result
         requested = []
@@ -99,7 +142,15 @@ class ToolConfirmationMiddleware(HumanInTheLoopMiddleware):
         for call in assistant.tool_calls:
             target = self._target(call)
             config = self.interrupt_on.get(call["name"])
-            if config is not None:
+            description = None
+            if _requires_exact_approval(target):
+                config = InterruptOnConfig(allowed_decisions=["approve", "reject"])
+                if target["name"] == "apply_settings":
+                    description = self._settings_session.review(target["args"]) if self._settings_session else None
+                    if description is None:
+                        # 缺预览时由执行入口只读查账或拒绝，不能凭模型参数创建审批。
+                        continue
+            elif config is not None:
                 target = call
             elif target["name"] in self._confirmation_tool_names:
                 config = InterruptOnConfig(allowed_decisions=["approve", "edit", "reject", "respond"])
@@ -107,6 +158,8 @@ class ToolConfirmationMiddleware(HumanInTheLoopMiddleware):
                 continue
             # TODO: 上游公开请求构造／决定处理端口后，移除这两个私有方法调用。
             action, review = self._create_action_and_config(target, config, state, runtime)
+            if description is not None:
+                action["description"] = description
             requested.append((call, target, config))
             actions.append(action)
             reviews.append(review)
@@ -122,6 +175,15 @@ class ToolConfirmationMiddleware(HumanInTheLoopMiddleware):
             call_id = original["id"]
             if not isinstance(call_id, str) or not call_id:
                 raise ValueError("工具审批缺少稳定 tool_call_id")
+            if _requires_exact_approval(target):
+                if decision["type"] not in ("approve", "reject"):
+                    raise ValueError("此操作只允许确认或拒绝，修改后必须重新预览")
+                if decision["type"] == "approve":
+                    if self._tool_approvals is None:
+                        raise PermissionError("缺少当前运行图的审批绑定")
+                    self._tool_approvals.approve(target["name"], call_id, target["args"])
+                elif target["name"] == "apply_settings" and self._settings_session is not None:
+                    self._settings_session.pending = None
             if decision["type"] == "edit":
                 if revised is None:
                     raise RuntimeError("编辑决定缺少工具调用")

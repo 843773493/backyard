@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 from fastapi import FastAPI, HTTPException
@@ -30,11 +31,16 @@ SECRET = "Bearer private-api-unit-only"
 
 
 @pytest.fixture
-def private_api(empty_workspace_scope: tuple[str, Path]) -> Iterator[tuple[TestClient, dict[str, object], Path]]:
+def private_api(monkeypatch, empty_workspace_scope: tuple[str, Path]) -> Iterator[tuple[TestClient, dict[str, object], Path]]:
     from app.main import app as workspace_app
+    from app.services.infrastructure.mcp import private_inputs
 
+    async def create_bound(self, use, **kwargs):
+        return Mock(id=use.id, bindings=(use.binding,))
+
+    monkeypatch.setattr(private_inputs.GatewaySecretsClient, "create_bound", create_bound)
     workspace_id, root = empty_workspace_scope
-    owner = McpCatalogOwner(raw_config={}, workspace_root=root,
+    owner = McpCatalogOwner(config_service=Mock(), raw_config={}, workspace_root=root,
                             event_service=EventChannelService(), leases=ExternalResourceLeaseLedger())
     application = FastAPI()
     application.state.backend_id = "00000000-0000-4000-8000-000000000011"

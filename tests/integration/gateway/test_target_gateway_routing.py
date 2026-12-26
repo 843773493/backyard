@@ -94,9 +94,14 @@ def test_real_gateways_keep_same_uuid_owners_and_target_carrier_distinct(
         reconnected = request(
             local, "POST", f"/api/gateway/remote-gateways/{first_connection}/reconnect", "req_target_reconnect",
         )
-        assert reconnected.status_code == 200, reconnected.text
-        repaired = remote_credentials.get(inbound.connection_id)
-        assert repaired.issued_via_ssh_pairing and repaired.token != inbound.token
+        assert reconnected.status_code == 502, reconnected.text
+        assert "X-Backyard-Local-Auth-Rejected" not in reconnected.headers
+        assert remote_credentials.get(inbound.connection_id) == replace(inbound, issued_via_ssh_pairing=False)
+        remote_credentials.put(inbound)
+        confirmed = request(local, "POST", f"/api/gateway/remote-gateways/{first_connection}/reconnect",
+                            "req_target_reauthorized")
+        assert confirmed.status_code == 200, confirmed.text
+        assert remote_credentials.get(inbound.connection_id) == inbound
         directory_request_id = "req_target_workspace_picker"
         directories = request(local, "GET", directory_path, directory_request_id)
         assert directories.status_code == 200, directories.text
@@ -504,12 +509,12 @@ def test_real_gateways_recover_original_owner_after_connection_update_and_offlin
         assert updated_connection["remote_gateway_port"] == updated_port
         current_credential = credential_store.get(connection_id)
         assert current_credential.peer_gateway_id == old_credential.peer_gateway_id
-        assert current_credential.token != old_credential.token
-        stale = exchange(native, "GET", "/api/gateway/federation/manifest", "recovery-stale-credential", headers={
+        assert current_credential == old_credential
+        verified = exchange(native, "GET", "/api/gateway/federation/manifest", "recovery-original-credential", headers={
             "X-Backyard-Federation-Token": old_credential.token,
         })
-        assert stale.status_code == 401, stale.text
-        assert "无效或已过期" in stale.json()["detail"]
+        assert verified.status_code == 200, verified.text
+        assert verified.json()["data"]["gateway_id"] == gateway_b
         assert_remote_sessions("recovery-after-update", remote_session_id)
 
         # 仅向真实 B 的正式发现端点注入旧版本声明，不模拟旧路由或改响应正文。
@@ -524,7 +529,7 @@ def test_real_gateways_recover_original_owner_after_connection_update_and_offlin
         incompatible = exchange(local, "POST", f"/api/gateway/remote-gateways/{connection_id}/reconnect", "recovery-old-rejected")
         assert incompatible.status_code == 502, incompatible.text
         assert incompatible.json()["detail"] == (
-            "远端 Gateway 连接重连失败: stage=gateway_connection_reconnect, error=RuntimeError, "
+            "远端 Gateway 连接重连失败: stage=gateway_connection_reconnect, error=RemoteIdentityError, "
             "reason=远程 Gateway 协议不兼容: local=2, remote=1"
         )
         diagnostic, = [record for record in re.split(
@@ -533,7 +538,7 @@ def test_real_gateways_recover_original_owner_after_connection_update_and_offlin
                 "utf-8", errors="replace",
             ),
         ) if 'logger=app.core.failures request_id="recovery-old-rejected"' in record.partition("\n")[0]]
-        assert "RuntimeError: 远程 Gateway 协议不兼容: local=2, remote=1" in diagnostic.splitlines()
+        assert "RemoteIdentityError: 远程 Gateway 协议不兼容: local=2, remote=1" in diagnostic.splitlines()
         evidence.append({"phase": "incompatible-protocol-diagnostic", "diagnostic": diagnostic})
         rejected_target, rejected_connection = projection_snapshot("incompatible-rejected")
         for field in ("target_generation", "runtime_lease_id", "backend_url"):
@@ -546,8 +551,19 @@ def test_real_gateways_recover_original_owner_after_connection_update_and_offlin
         online_target, online_connection = projection_snapshot("before-offline")
 
         network.stop_gateway(1)
+        # 单独 RPC 中断仍允许 HTTP。等入口确认目标不可用，再核验原路由的准入拒绝。
+        deadline = time.monotonic() + 30
+        while True:
+            directory = local.get("/api/gateway/workspaces").raise_for_status().json()["data"]
+            remote, = [item for item in directory["items"] if item["gateway_id"] == gateway_b]
+            connection, = remote["remote_gateways"]
+            assert connection["gateway_connection_id"] == connection_id
+            if connection["failure_scope"] in ("gateway", "ssh") and connection["status"] != "connected":
+                break
+            assert time.monotonic() < deadline, connection
+            time.sleep(0.25)
         unavailable = exchange(local, "GET", canonical, "recovery-offline-request", headers=target_headers)
-        assert unavailable.status_code == 502, unavailable.text
+        assert unavailable.status_code == 503, unavailable.text
         assert network.workspace_id in unavailable.json()["detail"]
         for role in ("gateway-b", "backend-a", "backend-b"):
             assert read_http_observations(network.observation_paths[role], "recovery-offline-request") == []
@@ -560,7 +576,8 @@ def test_real_gateways_recover_original_owner_after_connection_update_and_offlin
         offline, = [item for item in restored_data["items"] if item["gateway_id"] == gateway_b]
         assert offline["workspace_id"] == network.workspace_id and offline["active"] is True
         assert offline["status"] == offline["services"]["workspace_api"]["status"] == "offline"
-        assert offline["connection_error"] and offline["services"]["workspace_api"]["error"]
+        assert offline["connection_error"] is None and offline["services"]["workspace_api"]["error"]
+        assert offline["remote_gateways"][0]["status"] in ("connecting", "reconnecting", "offline")
         assert [item["gateway_connection_id"] for item in offline["remote_gateways"]] == [connection_id]
         cold_target, cold_connection = projection_snapshot("cold-offline")
         for field in ("target_generation", "runtime_lease_id", "backend_url"):

@@ -1,7 +1,7 @@
 {
   "manifest_version": 1,
   "package_id": "backyard.gateway-channels",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "name": "Backyard Gateway Channels",
   "description": "通过 Gateway 管理 QQ 与飞书聊天通道。",
   "extension_contract_version": 1,
@@ -13,10 +13,21 @@
       "requires": [
         { "extension_point": "services", "version": 1 },
         { "extension_point": "channels", "version": 1 },
+        { "extension_point": "presentation", "version": 1 },
         { "extension_point": "skills", "version": 1 },
         { "extension_point": "configuration", "version": 1 }
       ],
       "contributes": {
+        "presentation": {
+          "summary": "在 Gateway 注册、连接并绑定 QQ 与飞书账号。",
+          "categories": ["通信"],
+          "keywords": ["QQ", "飞书"],
+          "capabilities": ["账号授权", "通道绑定", "向已绑定聊天发送消息"],
+          "service_ids": ["channels"],
+          "channel_ids": ["channels.qq", "channels.feishu"],
+          "setup_skill_id": "channel-communication",
+          "examples": ["帮我检查飞书通道的配置，还需要哪些授权？"]
+        },
         "services": [
           { "service_id": "channels", "service_type": "channel", "protocol": "http" }
         ],

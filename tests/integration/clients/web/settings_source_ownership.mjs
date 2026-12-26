@@ -279,8 +279,11 @@ try {
   await modal(pageA).getByRole('button', { name: '加入草稿' }).click();
   await expect(form(pageA).getByText('远端同步 Agent', { exact: true })).toBeVisible();
   assert.equal((await api(pageA, rootPath, ownerA)).jsonc, localBefore.jsonc);
+  const saved = pageA.waitForResponse(response => response.request().method() === 'PUT'
+    && new URL(response.url()).pathname === rootPath);
   await form(pageA).getByRole('button', { name: '保存来源', exact: true }).click();
-  await expect.poll(async () => (await api(pageA, rootPath, ownerA)).jsonc).toContain('remote-sync-agent');
+  assert.equal((await saved).status(), 200);
+  expect((await api(pageA, rootPath, ownerA)).jsonc).toContain('remote-sync-agent');
   const syncRequests = result.requests.slice(beforeSync);
   assert(syncRequests.some(item => item.method === 'GET' && item.path.endsWith('/definition-sync')
     && item.headers.gateway_id === input.gatewayB && item.headers.connection_id === input.connectionId));

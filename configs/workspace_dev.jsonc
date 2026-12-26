@@ -54,6 +54,10 @@
           "model_plan_id": "default"
         }
       },
+      "voice": {
+        "transcription": { "model": { "provider_id": "openai", "model_id": "gpt-transcribe" } },
+        "realtime": { "model": { "provider_id": "openai", "model_id": "gpt-live-1.2" } }
+      },
       "llm": {
         "model_plans": {
           "default": {
@@ -91,6 +95,20 @@
           }
         },
         "providers": {
+          "openai": {
+            "name": "OpenAI",
+            "config_ref": "#/profiles/provider.openai",
+            "models": {
+              "gpt-transcribe": {
+                "model": "gpt-transcribe",
+                "config_ref": "#/profiles/model.openai.gpt-transcribe"
+              },
+              "gpt-live-1.2": {
+                "model": "gpt-live-1.2",
+                "config_ref": "#/profiles/model.openai.gpt-live-1.2"
+              }
+            }
+          },
           "primary": {
             "name": "OpenCode Zen",
             "models": {
@@ -238,9 +256,17 @@
           "python": {
             "adapter": "debugpy",
             "debugpy_host": "127.0.0.1",
-            "debugpy_port": 0
+            "debugpy_port": 0,
+            "executable": ""
           },
           "launch_profiles": {
+            "python-default": {
+              "adapter": "debugpy",
+              "runtime": "python",
+              "program": "",
+              "working_directory": "",
+              "args": []
+            },
             "node-default": {
               "adapter": "node_inspector",
               "runtime": "node",
@@ -264,6 +290,34 @@
     }
   },
   "profiles": {
+    "provider.openai": {
+      "extends": "context:workspace",
+      "settings": {
+        "model_options": {
+          "endpoint": "https://api.openai.com/v1",
+          "custom_llm_provider": "openai",
+          "api_key": "${OPENAI_API_KEY}"
+        }
+      }
+    },
+    "model.openai.gpt-transcribe": {
+      "extends": "context:provider/openai",
+      "settings": {
+        "model_options": {
+          "mode": "audio_transcription",
+          "supported_endpoints": ["/v1/audio/transcriptions"]
+        }
+      }
+    },
+    "model.openai.gpt-live-1.2": {
+      "extends": "context:provider/openai",
+      "settings": {
+        "model_options": {
+          "mode": "realtime",
+          "supported_endpoints": ["/v1/live/sessions"]
+        }
+      }
+    },
     "provider.primary": {
       "extends": "context:workspace",
       "settings": {

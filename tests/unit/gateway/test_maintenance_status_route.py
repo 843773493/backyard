@@ -17,7 +17,7 @@ from app.gateway.routes.maintenance import (
 )
 from app.gateway.server.maintenance_coordinator import (
     MaintenanceCoordinator,
-    MaintenanceTask,
+    MaintenanceUnit,
 )
 from app.schemas.internal_v2.common import APIResponse
 from app.schemas.update_status import (
@@ -89,7 +89,7 @@ async def test_pause_and_retry_return_only_the_coordinator_projection() -> None:
             raise RuntimeError("暂时无法清理")
 
     owner_id = "bundled_plugin_retention"
-    coordinator.register(MaintenanceTask(owner_id, run))
+    coordinator.register(MaintenanceUnit(owner_id, run))
     coordinator.schedule(owner_id)
     await coordinator.run_round()
     failed, = coordinator.status().units

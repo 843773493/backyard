@@ -16,6 +16,7 @@ from langgraph.prebuilt.tool_node import ToolCallRequest
 from app.agents.model_tool_schema import export_model_tool_json_schema
 from app.agents.policy.tool_capability import ToolPolicyResolver
 from app.agents.tool_output_middleware import ToolOutputMiddleware
+from app.schemas.gateway.skill_sources import PluginSkillSourceDTO, PublishedPluginDTO
 from app.services.business.agent_tool_settings.catalog import AgentToolCatalog
 from app.services.infrastructure.config_service import ConfigService
 from app.services.infrastructure.mcp import McpCatalogResourcePublisher
@@ -27,8 +28,12 @@ from app.services.infrastructure.mcp.frozen_catalog import (
     restore_frozen_tool_catalog,
 )
 from app.services.infrastructure.mcp.tool_definitions import (
+    PluginToolSource,
     SkillToolSource,
     definition_resource_id,
+)
+from app.services.infrastructure.resource_platform.sources.skill_source_identity import (
+    plugin_mention_id,
 )
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
@@ -170,6 +175,61 @@ async def test_skill_associations_do_not_disclose_hidden_or_disabled_tool_names(
     assert "hidden_skill_tool" not in json.dumps(result)
     assert "disabled_skill_tool" not in json.dumps(result)
     assert result["results"][0]["skill_names"] == ["Private Guide"]
+
+
+async def test_plugin_search_resolves_exact_shared_tool_once_under_current_policy(
+    catalog_runtime, prepare_tool_context, discovery_tool_factory, extension_catalog_policy_resolver, registry_db,
+):
+    owner, _factory, registry, _scope = catalog_runtime
+    gateway = "gateway_" + "1" * 32
+    plugins = {}
+    sources = []
+    for index in (1, 2):
+        plugin = PublishedPluginDTO(package_id=f"pkg{index}", plugin_id="review", package_version="1",
+                                    package_digest=str(index) * 64, name="Review", scope="gateway")
+        key = plugin_mention_id(gateway, "workspace", plugin)
+        plugins[key] = plugin
+        source = PluginSkillSourceDTO(**plugin.model_dump(exclude={"name", "scope"}), contribution_id="guide")
+        sources.append(SkillToolSource(f"Guide{index}", f"source{index}", f"entry{index}", f"uri{index}", source))
+
+    def execute() -> str:
+        pytest.fail("插件发现不能调用工具")
+
+    service = PublishedPluginDTO(package_id="pkg3", plugin_id="service", package_version="1",
+                                 package_digest="3" * 64, name="Service", scope="gateway")
+    service_ref = plugin_mention_id(gateway, "workspace", service)
+    publication = owner.publication_snapshot()
+    echo = "mcp__mini__echo"
+    source = PluginToolSource(gateway_id=gateway, service_id="mini", workspace_id=None, contract_version=1,
+                              **service.model_dump(exclude={"name", "scope"}))
+    echo_definition = replace(publication.definitions[echo], plugin_tool_source=source)
+    tool = StructuredTool.from_function(execute, name="review_shared", description="校验项目")
+    publisher = McpCatalogResourcePublisher(
+        registry=registry, custom_tools=(tool,), policy_resolver=extension_catalog_policy_resolver,
+        gateway_id=gateway, plugins={**plugins, service_ref: service}, skill_sources=sources,
+        custom_skill_bindings={tool.name: tuple(source.name for source in sources)},
+    )
+    publisher.publish(replace(publication, definitions={**publication.definitions, echo: echo_definition}))
+    wire, frozen = prepare_tool_context("plugin-mentions:freeze", boundary="turn")
+    saver, session, _connection, _accepted = registry_db
+    thread = saver._storage.storage.main_thread_id(session)
+    restored = restore_frozen_tool_catalog(frozen, lambda snapshot, binding: saver.read_resource_activation_payload(
+        snapshot, binding, storage_owner=(session, thread)))
+    assert "review_shared" not in str(wire["messages"])
+    policies = extension_catalog_policy_resolver(tuple(item.metadata for item in restored.definitions))
+    search = discovery_tool_factory(catalog_resolver=lambda: restored, policy_resolver=lambda _: policies)
+    query = " ".join(plugins)
+    result = json.loads(await search.ainvoke({"query": query}))
+    [match] = result["results"]
+    assert match["tool_id"] == "review_shared"
+    assert match["match_reasons"] == sorted(plugins)
+    [direct] = json.loads(await search.ainvoke({"query": service_ref}))["results"]
+    assert direct["tool_id"] == echo and direct["match_reasons"] == [service_ref]
+    assert json.loads(await search.ainvoke({"query": "plugin:v1:" + "f" * 64}))["results"] == []
+    restricted = ToolPolicyResolver(policy_defaults={}, policy_rules={}, restrictions={"execution_disabled": [tool.name], "model_hidden": [echo]})
+    policies = {item.metadata.tool_id: restricted.resolve(item.metadata) for item in restored.definitions}
+    assert json.loads(await search.ainvoke({"query": query}))["results"] == []
+    assert json.loads(await search.ainvoke({"query": service_ref}))["results"] == []
 
 
 async def test_exact_ids_keep_order_errors_and_do_not_disclose_disabled_schema(discovery_case):

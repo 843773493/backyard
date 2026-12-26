@@ -8,7 +8,7 @@ import type { ServicesAccessor } from '../../upstream/src/vs/platform/instantiat
 import { EditorResourceAccessor, SideBySideEditor } from '../../upstream/src/vs/workbench/common/editor.js';
 import { IEditorService } from '../../upstream/src/vs/workbench/services/editor/common/editorService.js';
 import { onGatewayTokenInvalidated } from '../../../web/src/api/http.js';
-import type { GatewayResourceAddressDTO, GatewayThreadAddressRequest } from '../../../web/src/types/protocol_generated/backyard/gateway/v2/public.js';
+import type { GatewayResourceAddressDTO, GatewayThreadAddressRequest } from '@backyard/protocol/json/gateway/v2/public';
 import { gateway } from '../workspace/agentApi.js';
 import { sourceDocumentSource } from './sourceDocuments.js';
 import { workspaceContext } from '../workspace/workspaceContext.js';

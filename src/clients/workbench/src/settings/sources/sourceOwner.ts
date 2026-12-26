@@ -1,12 +1,12 @@
 import { t } from '../../../../shared/core/i18n/index.js';
-import type { GatewayConfigSourceDocumentDTO, GatewayConfigSourceEditRequest, GatewayConfigSourcePreflightDTO, GatewayConfigSourcesDTO } from '../../../../web/src/types/protocol_generated/backyard/gateway/v2/public.js';
-import type { ConfigDefinitionSyncRequest, ConfigSourceDocumentDTO, ConfigSourceEditRequest } from '../../../../web/src/types/protocol_generated/backyard/workspace/v2/public.js';
+import type { GatewayConfigSourceDocumentDTO, GatewayConfigSourceEditRequest, GatewayConfigSourcePreflightDTO, GatewayConfigSourcesDTO } from '@backyard/protocol/json/gateway/v2/public';
+import type { ConfigDefinitionSyncRequest, ConfigSourceDocumentDTO, ConfigSourceEditRequest } from '@backyard/protocol/json/workspace/v2/public';
 import type { GatewayRequestTarget, GatewayWorkspaceRequestTarget } from '../../../../web/src/api/workspaceIdentity.js';
 import { getConfigSourceDocument, inspectSourcePlanModels, watchConfigChanges, listConfigSources, preflightConfigSource,
   prepareConfigDefinitionCopy, previewConfigDefinitionSync, readConfigDefinitionSync, saveConfigSource } from '../../../../web/src/api/configSources.js';
 import { watchPluginConfigurationSchemas } from '../../../../web/src/api/pluginConfigurationSchemas.js';
 import { gateway } from '../../workspace/agentApi.js';
-import type { PluginConfigurationSchemasDTO } from '../../../../web/src/types/protocol_generated/backyard/gateway/v2/service_plugin.js';
+import type { PluginConfigurationSchemasDTO } from '@backyard/protocol/json/gateway/v2/service_plugin';
 import type { SettingsScope } from '../categories.js';
 
 export type SourceDocument = GatewayConfigSourceDocumentDTO | ConfigSourceDocumentDTO;
@@ -49,7 +49,10 @@ export class ConfigurationSourceOwner {
     return '/api/gateway/config/sources' + (sourceKey === undefined ? '' : '/' + encodeURIComponent(sourceKey)) + operation + (query.size ? '?' + query : '');
   }
   private request<T>(path: string, options: RequestInit = {}): Promise<T> {
-    return gateway.request<T>(path, { ...options, cache: 'no-store', headers: { 'X-Backyard-Target-Gateway-Id': this.target.gateway_id } });
+    return gateway.request<T>(path, { ...options, target: this.target, cache: 'no-store', headers: {
+      'X-Backyard-Target-Gateway-Id': this.target.gateway_id,
+      ...(this.target.gateway_connection_id ? { 'X-Backyard-Gateway-Connection-Id': this.target.gateway_connection_id } : {}),
+    } });
   }
   list(signal?: AbortSignal) {
     return this.target.workspace_id ? listConfigSources(0, this.workspace, signal)

@@ -1,3 +1,6 @@
+import { HtmlPreview, HtmlPreviewInput } from './htmlPreview.js';
+import { ITextFileService } from '../../upstream/src/vs/workbench/services/textfile/common/textfiles.js';
+import { browserCaptureDownload } from '../../../web/src/api/workspaceResources.js';
 import ListFeedback from '../../../web/src/components/feedback/ListFeedback.js';
 import { URI } from '../../upstream/src/vs/base/common/uri.js';
 import type { Dimension } from '../../upstream/src/vs/base/browser/dom.js';
@@ -24,7 +27,7 @@ import { EditorInput } from '../../upstream/src/vs/workbench/common/editor/edito
 import { IEditorGroup } from '../../upstream/src/vs/workbench/services/editor/common/editorGroupsService.js';
 import { IEditorService } from '../../upstream/src/vs/workbench/services/editor/common/editorService.js';
 import { t } from '../../../shared/core/i18n/index.js';
-import { gatewayWorkspaceKey, type GatewayWorkspaceRequestTarget, type WorkspaceOwner, type WorkspaceRequestSelection } from '../../../web/src/api/workspaceIdentity.js';
+import { workspaceRequestKey, type GatewayWorkspaceRequestTarget, type WorkspaceOwner, type WorkspaceRequestSelection } from '../../../web/src/api/workspaceIdentity.js';
 import { getWorkspaceResource, type ResourceThreadRef } from '../../../web/src/api/workspaceResources.js';
 import type { APIResponse } from '../../../web/src/types/backend.js';
 import { requestJson, unwrapApiData, workspaceHeader } from '../../../web/src/api/http.js';
@@ -89,7 +92,7 @@ async function browseBrowserCaptures(quick: IQuickInputService, dialogs: IDialog
   let before: string | null = null;
   let pageBefore: string | null = null;
   let captures = new Map<string, BrowserCapture>();
-  const workspaceKey = typeof workspace === 'string' ? workspace : gatewayWorkspaceKey(workspace);
+  const workspaceKey = typeof workspace === 'string' ? workspace : workspaceRequestKey(workspace);
   const remove = { iconClass: ThemeIcon.asClassName(ThemeIcon.fromId('trash')), tooltip: '删除产物' };
   const read = async () => {
     const page = unwrapApiData(await requestJson<APIResponse<BrowserCapturePage>>(0, before ? `${endpoint}?before=${encodeURIComponent(before)}` : endpoint,
@@ -120,10 +123,7 @@ async function browseBrowserCaptures(quick: IQuickInputService, dialogs: IDialog
         if (id === ':next') { before = pageBefore; await read(); return; }
         const item = captures.get(id);
         if (!item) throw new Error('浏览器产物已离开当前页');
-        await getFileTransferHost().downloadWorkspaceFile({
-          port: 0, path: `${endpoint}/download?${new URLSearchParams({ uri: item.uri })}`,
-          headers, suggestedName: item.id, workspace: workspaceKey,
-        });
+        await getFileTransferHost().downloadWorkspaceFile(browserCaptureDownload(0, workspaceKey, item.uri));
         pick.hide();
       });
     });
@@ -178,7 +178,7 @@ class BrowserEditorSerializer implements IEditorSerializer {
   }
 }
 
-/** 只承载既有 Browser。隐藏时卸载 attach；恢复重新核验目标，不恢复凭据。 */
+/** 已有 Browser 只卸载 attach，HTML 文件预览同时释放专属浏览器。 */
 class BrowserEditorPane extends EditorPane {
   static readonly ID = 'backyard.editor.browserPane';
   private container!: HTMLElement;
@@ -187,6 +187,8 @@ class BrowserEditorPane extends EditorPane {
 
   constructor(group: IEditorGroup, @ITelemetryService telemetry: ITelemetryService, @IThemeService themes: IThemeService,
     @IStorageService storage: IStorageService, @ILogService private readonly log: ILogService,
+    @ITextFileService private readonly textFiles: ITextFileService,
+    @INotificationService private readonly notifications: INotificationService,
     @ICommandService private readonly commands: ICommandService) {
     super(BrowserEditorPane.ID, group, telemetry, themes, storage);
   }
@@ -221,7 +223,16 @@ class BrowserEditorPane extends EditorPane {
 
   private mount(): void {
     const input = this.input;
-    if (!(input instanceof BrowserEditorInput) || !this.isVisible() || this.surface) return;
+    if (!this.isVisible() || this.surface) return;
+    if (input instanceof HtmlPreviewInput) {
+      this.surface = new ReactSurface(this.container, productStyles, message => this.log.error(message));
+      this.surface.render(<div style={{ height: '100%', display: 'flex', flexDirection: 'column' }}>
+        <HtmlPreview workspace={input.workspace} path={input.path} editor={{ file: input.file, textFiles: this.textFiles }}
+          onError={message => this.notifications.error(message)} />
+      </div>);
+      return;
+    }
+    if (!(input instanceof BrowserEditorInput)) return;
     const controller = new AbortController();
     this.loading = controller;
     const surface = new ReactSurface(this.container, productStyles, message => this.log.error(message));
@@ -232,7 +243,7 @@ class BrowserEditorPane extends EditorPane {
       if (controller.signal.aborted) return;
       surface.render(<div style={{ height: '100%', display: 'flex', flexDirection: 'column' }}>
         <WorkspaceRuntimePreviewArea tab={tab} onClose={async () => { await this.group.closeEditor(input); }} browserChrome="editor"
-          browserWorkspaceTarget={route ?? gatewayWorkspaceKey(input.owner)}
+          browserWorkspaceTarget={route ?? workspaceRequestKey(input.owner)}
           onChooseBrowserHtml={() => this.commands.executeCommand<string | undefined>(CHOOSE_BROWSER_HTML, input.owner, route)}
           onBrowseBrowserCaptures={() => void this.commands.executeCommand(BROWSE_BROWSER_CAPTURES, input.owner, route)} />
       </div>);
@@ -271,6 +282,6 @@ class BrowserEditorPane extends EditorPane {
 }
 
 Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane(
-  EditorPaneDescriptor.create(BrowserEditorPane, BrowserEditorPane.ID, t('workspace.runtime.browser')), [new SyncDescriptor(BrowserEditorInput)],
+  EditorPaneDescriptor.create(BrowserEditorPane, BrowserEditorPane.ID, t('workspace.runtime.browser')), [new SyncDescriptor(BrowserEditorInput), new SyncDescriptor(HtmlPreviewInput)],
 );
 Registry.as<IEditorFactoryRegistry>(EditorExtensions.EditorFactory).registerEditorSerializer(BrowserEditorInput.ID, BrowserEditorSerializer);

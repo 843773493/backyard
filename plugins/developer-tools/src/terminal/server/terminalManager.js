@@ -5,7 +5,7 @@ import { createRuntimeLogger } from "@backyard/plugin-sdk/logging";
 import path from "node:path";
 import { randomBytes } from "node:crypto";
 import { rm } from "node:fs/promises";
-import { validateWorkspaceId, verifyWorkspaceIdentity } from "./workspaceIdentity.js";
+import { validateWorkspaceId } from "@backyard/plugin-sdk/workspace";
 import { processExists, readProcessStat } from "@backyard/plugin-sdk/process-lifecycle";
 import { openRealtimeObservation } from "@backyard/plugin-sdk/realtime";
 import {
@@ -33,15 +33,6 @@ export function matchesTerminalProcessIdentity(record, stat) {
   );
 }
 
-export function resolveWorkspaceRoot() {
-  if (process.env.WORKSPACE_ROOT) {
-    return path.resolve(process.env.WORKSPACE_ROOT);
-  }
-  throw new Error(
-    "Terminal 插件启动必须由 Gateway 提供 WORKSPACE_ROOT。",
-  );
-}
-
 /**
  * Node持有的一次性终端传输授权；领域关联的合法性由工作区owner核实。
  * @typedef {object} TerminalTransportGrant
@@ -53,13 +44,13 @@ export function resolveWorkspaceRoot() {
 
 export class TerminalManager {
   constructor({
-    workspaceRoot = resolveWorkspaceRoot(),
+    workspaceRoot, stateDir,
     workspaceId,
   } = {}) {
-    this.workspaceRoot = path.resolve(workspaceRoot);
+    this.workspaceRoot = workspaceRoot;
     this.workspaceId = validateWorkspaceId(workspaceId);
     this.stateStore = new TerminalStateStore({
-      workspaceRoot: this.workspaceRoot,
+      stateDir,
       workspaceId: this.workspaceId,
     });
     this.stateDir = this.stateStore.stateDir;
@@ -83,7 +74,6 @@ export class TerminalManager {
   }
 
   async init() {
-    await verifyWorkspaceIdentity(this.workspaceRoot, this.workspaceId);
     const records = await this.stateStore.readRecords();
     if (records === null) {
       await this.persist();
@@ -472,8 +462,8 @@ export class TerminalManager {
     return grant;
   }
 
-  async read(id) {
-    return await this.get(id).readModelOutput();
+  async read(id, request) {
+    return await this.get(id).readModelOutput(request);
   }
 
   async markModelBackgrounded(id, sourceExecutionId) {

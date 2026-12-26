@@ -68,7 +68,8 @@
 - 保持每个文件单一职责。
 - 出现业务失败时直接抛出明确错误，不要静默降级。
 - Agent 列表只校验 Provider 本地配置及必要凭据，必须在线程中执行并保持逐 Provider 顺序及配置错误原文；SDK 初始化和构造校验留在执行入口。凭据可独立更新，不得按配置 revision 缓存可用状态，不阻塞工作区事件循环的健康检查。
-- 冷读在 topology shared 下取得 Session shared guard 并确认 catalog active 后立即释放 topology；Session guard 覆盖全部读取句柄。child thread 列表及后续团队/运行态投影由 API 持有同一次读准入，内部查询不嵌套取得 topology。
+- 冷读在 topology shared 下取得 Session shared guard 并确认 catalog active 后立即释放 topology；Session guard 覆盖全部读取句柄。SessionService 在同一次读准入中读取 Thread 目录、活动和原报告，团队目录由 API 持有读准入，内部查询不嵌套取得 topology。
+- Thread 目录经 [SessionService](session_service.py) 分页、按 ID 补读或精确读取原报告。当前页与主线程摘要来自同一控制库快照，运行项按当前 Job 和审批核实。跨页成员或顺序变化须重取，单条报告可见已归档项。目录读取不访问 Rollout。观察期内的 generation、revision 与变化范围由 SessionControlStore 发布。
 - 优先通过协议隔离依赖，避免循环引用。
 - 派生策略由 Workspace 配置 owner 解析。静默时钟消费 Job 的精确 Thread 边界，摘要生成和采用依旧由原候选及 Saver owner 裁决。输入预测在派生服务里持有有限观察和瞬时结果，历史取材走 Saver，执行额度走原后台注册器。
 - 上下文目录搜索只消费 catalog，不加载消息历史；目录命中 revision 只绑定目录数据，消息展开从 read_context 取得消息修订。混合来源搜索的续页同时绑定已选来源；effective_context 命中仍可用 record_index 和内容 revision 展开。正文搜索统一使用 regex 引擎，批量匹配在线程中执行；读取和匹配共用最长 15 秒的搜索期限，上游期限只能缩短，取消须等待 worker 结算后再释放准入。

@@ -18,6 +18,11 @@
 .native-thread-resources[hidden] { display: none; }
 .native-thread-resources .thread-resource-panel { min-height: 0; flex: 1; }
 .native-file-tree-back { display: none; }
+.native-thread-resources .has-shared-preview > .thread-resource-panel {
+  flex: 0 0 clamp(160px, var(--thread-tree-width, min(30%, 260px)), calc(100% - 320px)) !important;
+  border-left: var(--bkyd-surface-border);
+}
+.native-thread-resources .has-shared-preview > .layout-sash { display: block; touch-action: none; }
 .preserve-mounted-hidden { display: none !important; }
 
 .native-inspection-scope { flex: 0 0 auto; padding: 6px 12px; color: var(--bkyd-text-muted); font-size: var(--bkyd-font-size-small); border-bottom: var(--bkyd-surface-border); }
@@ -30,7 +35,8 @@
 /* 文件仍在原资源区预览，窄时以预览取代树，关闭预览即回到树。 */
 @container thread-resources (width < 560px) {
   .native-file-tree-back { display: flex; flex: 0 0 auto; align-items: center; gap: 6px; min-height: 28px; padding: 4px 10px; border: 0; border-bottom: var(--bkyd-surface-border); background: var(--bkyd-reading-background); color: var(--bkyd-reading-foreground); cursor: pointer; }
-  .workspace-editor-body.has-shared-preview > .thread-resource-panel { display: none; }
+  .native-thread-resources .has-shared-preview > .layout-sash,
+  .native-thread-resources .has-shared-preview > .thread-resource-panel { display: none; }
 }
 
 

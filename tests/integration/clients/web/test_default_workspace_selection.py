@@ -169,10 +169,11 @@ async def test_workspace_copy_keeps_archived_history_and_attachments_after_sourc
     shared_backend_case: SharedBackendCase, request: pytest.FixtureRequest,
 ) -> None:
     case = shared_backend_case
-    original = next(item for item in (await case.data("GET", "/api/gateway/workspaces"))["items"] if item["system_default"])
-    target = next(item for item in (await case.data("POST", "/api/gateway/workspaces/local", json={
+    mounted = await case.data("POST", "/api/gateway/workspaces/local", json={
         "root_path": str(case.roots[1]), "name": "目标工作区",
-    }))["items"] if not item["system_default"])
+    })
+    original = next(item for item in mounted["items"] if item["system_default"])
+    target = next(item for item in mounted["items"] if not item["system_default"])
     parent = await case.data("POST", "/api/v1/sessions", json={"title": "父会话"})
     source_goal = f"/api/v1/sessions/{parent['session_id']}/goal"
     goal = await case.data("PUT", source_goal, json=await goal_control_payload(case.client, parent["session_id"], {
@@ -287,9 +288,13 @@ async def test_workspace_copy_keeps_archived_history_and_attachments_after_sourc
     existing = await case.data("POST", "/api/v1/sessions", headers=target_headers, json={"title": "子会话"})
     target_before = (await case.data("GET", version, headers=target_headers))["catalog_revision"]
     roots_path = "/api/v1/session-catalog/roots"
+    # 写后携带已确认的目录版本，触发旧镜像核实，不依赖后台刷新周期。
+    authoritative = await case.data("GET", roots_path, headers=target_headers,
+                                    params={"limit": 1, "minimum_catalog_revision": target_before})
+    known = {**target_headers, "X-Backyard-Catalog-Revision": authoritative["revision"]}
     async with asyncio.timeout(20):
         while True:
-            old_page = await case.data("GET", roots_path, headers=target_headers, params={"limit": 1})
+            old_page = await case.data("GET", roots_path, headers=known, params={"limit": 1})
             if old_page["sync"]["source"] == "gateway_mirror" and old_page["catalog_revision"] == target_before:
                 break
             await asyncio.sleep(0.1)
@@ -299,17 +304,18 @@ async def test_workspace_copy_keeps_archived_history_and_attachments_after_sourc
     try:
         copied = await _run_workbench(case, request, original=original, target=target, migration=True,
                                       existingFolder=original_folder["created_node_id"])
-        await asyncio.to_thread(case.replay.control.acknowledged, target["workspace_id"], mirror_phase, 10)
         revision = max(row["catalog_revision"] for row in copied["entries"])
+        fresh = await case.data("GET", roots_path, headers=target_headers, params={"minimum_catalog_revision": revision})
+        assert fresh["sync"]["source"] == "authoritative" and fresh["catalog_revision"] >= revision
+        assert fresh["total"] == 3
+        await case.data("GET", roots_path, headers={**target_headers, "X-Backyard-Catalog-Revision": fresh["revision"]})
+        await asyncio.to_thread(case.replay.control.acknowledged, target["workspace_id"], mirror_phase, 10)
         stale = await case.data("GET", roots_path, headers=target_headers, params={"limit": 1})
         assert stale["catalog_revision"] == target_before and stale["sync"]["source"] == "gateway_mirror"
         next_page = await case.client.get(roots_path, headers=target_headers, params={
             "cursor": old_page["cursor"], "limit": 1, "minimum_catalog_revision": revision,
         })
         assert next_page.status_code == 409 and next_page.json()["detail"]["code"] == "stale_catalog_cursor", next_page.text
-        fresh = await case.data("GET", roots_path, headers=target_headers, params={"minimum_catalog_revision": revision})
-        assert fresh["sync"]["source"] == "authoritative" and fresh["catalog_revision"] >= revision
-        assert fresh["total"] == 3
     finally:
         case.replay.control.release(target["workspace_id"], mirror_phase)
     migration = f"/api/gateway/workspaces/{original['workspace_id']}/migrations/{copied['operation_id']}"
@@ -333,6 +339,8 @@ async def test_workspace_copy_keeps_archived_history_and_attachments_after_sourc
     threads = await case.data("GET", f"/api/v1/sessions/{target_child}/child-threads", headers=target_headers)
     assert len(threads["items"]) == 1 and threads["items"][0]["thread_id"] != branch["thread_id"]
     target_thread = threads["items"][0]["thread_id"]
+    assert threads["items"][0]["activity"]["status"] == threads["main_activity"]["status"] == "idle"
+    assert threads["items"][0]["report_execution_id"] is None
     selection = await case.data("GET", f"/api/v1/sessions/{target_child}/threads/{target_thread}/selection",
                                 headers=target_headers)
     assert threads["items"][0]["title"] == selection["display_title"] == "子 Thread"
@@ -355,6 +363,9 @@ async def test_workspace_copy_keeps_archived_history_and_attachments_after_sourc
     await case.restart_gateway(bootstrap_workspace=False)
     await _wait_for_copy_target(case, target_headers)
     target_session = f"/api/v1/sessions/{target_child}"
+    reopened = await case.data("GET", f"{target_session}/child-threads", headers=target_headers)
+    assert reopened["main_activity"] == threads["main_activity"]
+    assert reopened["items"][0]["activity"] == threads["items"][0]["activity"]
     fork_session = f"/api/v1/sessions/{target_pinned}"
     for session_url, thread_suffix in ((target_session, ""), (target_session, f"/threads/{target_thread}"), (fork_session, "")):
         history = await case.data("POST", f"{session_url}{thread_suffix}/history", headers=target_headers,

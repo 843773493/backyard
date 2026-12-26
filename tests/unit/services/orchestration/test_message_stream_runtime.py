@@ -1382,7 +1382,7 @@ async def test_steer_closes_only_original_call_and_rejects_late_output(stream_wr
     await runtime.accept_message_chunk(AIMessageChunk(content="", tool_call_chunks=[
         {"index": 0, "id": "call", "name": "shell", "args": '{"command":'},
     ]), model_call_id="old")
-    await runtime.steer_model("old")
+    await runtime.finalize_model_call_replaced_by_steering("old")
     await runtime.start_model("new", "primary")
     await runtime.accept_message_chunk(AIMessageChunk(content="旧调用迟到内容"), model_call_id="old")
     await runtime.accept_message_chunk(AIMessageChunk(content="新的回答"), model_call_id="new")

@@ -45,6 +45,7 @@ def startup(
     module = workspace_processes if request.param == "workspace" else gateway_processes
     process = Mock(spec=subprocess.Popen)
     process.pid = 4312
+    process.poll.return_value = None
     spawn = Mock(return_value=process)
     ready = Mock()
     terminate = Mock()

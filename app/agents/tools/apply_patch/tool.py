@@ -2,16 +2,15 @@ from __future__ import annotations
 
 import json
 
-from deepagents.middleware.filesystem import _check_fs_permission
 from deepagents.middleware.permissions import FilesystemPermission
 from langchain_core.tools import BaseTool, StructuredTool
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.agents.workspace_filesystem_tools import (
+    require_workspace_file_write_permission,
+)
 from app.core.resource_uri import parse_resource_uri
 from app.schemas.internal_v2.text_mutation import PatchText
-from app.services.infrastructure.resource_platform.virtual_resources.resolver import (
-    ResourceUriResolveError,
-)
 from app.services.infrastructure.workspace_files.text_mutation import (
     text_mutation_failure,
 )
@@ -37,7 +36,7 @@ apply_patch 使用专用的 V4A diff 格式修改文件。input 必须使用以�
 [一个或多个文件操作]
 *** End Patch
 
-target 固定一个目录根，默认当前工作区。补丁内部文件名必须相对该根，禁止绝对路径、URI 和越界。
+target 固定一个已存在的目录根，默认当前工作区；修改工作区外文件时传目标机器上的绝对目录或其 files URI。补丁内部文件名必须相对该根，禁止绝对路径、URI 和越界。
 补丁基于执行时的当前文件匹配上下文；上下文不匹配时重新读取并调整补丁，无需提供文件 hash。
 每个文件操作必须使用以下一种路径头：
 *** Add File: src/new_file.py - 创建文件，后续每一行都必须以 + 开头。
@@ -52,13 +51,8 @@ Update File 由一个或多个 @@ hunk 组成。上下文行以空格开头，�
 
 def create_apply_patch_tool(*, text_mutations: WorkspaceTextMutationOwner,
                             permissions: list[FilesystemPermission] | None = None) -> BaseTool:
-    permission_rules = permissions or []
-
-    def authorize(uri: str) -> None:
-        parsed = parse_resource_uri(uri)
-        path = "/" + "/".join(parsed.tail_segments[1:])
-        if _check_fs_permission(permission_rules, "write", path) == "deny":
-            raise ResourceUriResolveError("capability_denied", "补丁文件被当前工具写入规则拒绝")
+    def authorize(uri: str, native_path: str | None) -> None:
+        require_workspace_file_write_permission(parse_resource_uri(uri), permissions, native_path)
 
     def request(input: str, explanation: str, target: str) -> PatchText:
         return PatchText(input=input, explanation=explanation, target=target)

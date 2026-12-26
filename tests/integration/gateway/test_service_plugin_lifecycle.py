@@ -13,8 +13,10 @@ from pathlib import Path
 import commentjson
 import httpx
 import psutil
+import pytest
 
 from app.core.filesystem import atomic_write_private
+from app.protocol.gateway_http import TARGET_GATEWAY_ID_HEADER
 from tests.harness.python.run_context import TestRunContext
 from tests.support.gateway_config import (
     prepare_test_home,
@@ -246,12 +248,8 @@ def _stop_launcher(
     return subprocess.CompletedProcess(stopper.args, stopper.returncode, stdout, stderr)
 
 
-def test_launcher_handoff_preserves_plugin_instance_and_full_stop_exits_it(
-    request,
-    unused_tcp_port: int,
-    integration_workspace_root_path: str,
-    plugin_source: dict,
-) -> None:
+@pytest.fixture
+def launcher_environment(request, unused_tcp_port: int, integration_workspace_root_path: str) -> dict[str, str]:
     project_root = Path.cwd().resolve()
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     home = context.backyard_home_for_node(request.node.nodeid)
@@ -281,9 +279,7 @@ def test_launcher_handoff_preserves_plugin_instance_and_full_stop_exits_it(
     token_path = home / "state/gateway/credentials/local-token"
     token_path.parent.mkdir(parents=True, exist_ok=True)
     atomic_write_private(token_path, token + "\n", sync_directory=False)
-    archive = artifacts / "plugin.zip"
-    _package_archive(archive)
-    environment = {
+    return {
         **os.environ,
         "BACKYARD_HOME": str(home),
         "BACKYARD_PROJECT_ROOT": str(project_root),
@@ -297,6 +293,71 @@ def test_launcher_handoff_preserves_plugin_instance_and_full_stop_exits_it(
         "BACKYARD_DEVELOPMENT_RESTART_SCRIPT": str(project_root / "scripts/launch/dev.mjs"),
         "BACKYARD_DEVELOPMENT_RESTART_CWD": str(project_root),
     }
+
+
+def test_supervisor_records_gateway_crash_once_and_recovers(
+    request, launcher_environment: dict[str, str], unused_tcp_port: int,
+) -> None:
+    context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
+    home = Path(launcher_environment["BACKYARD_HOME"])
+    token = (home / "state/gateway/credentials/local-token").read_text().strip()
+    node = launcher_environment["BACKYARD_NODE_BIN"]
+    environment = {**launcher_environment, "BACKYARD_DEFAULT_BACKEND_URL": "http://127.0.0.1:1"}
+    handoff = home / "state/gateway/diagnostic-handoff.json"
+    with (context.artifacts_dir / "supervisor.log").open("w") as log, httpx.Client(
+        base_url=f"http://127.0.0.1:{unused_tcp_port}", headers={"X-Local-Token": token}, trust_env=False,
+    ) as client:
+        for attempt in range(2):
+            launcher = subprocess.Popen([node, "packages/launcher/bin/bkyd.mjs", "start", "--no-open"],
+                env=environment, stdout=log, stderr=log, text=True)
+            register_test_process(launcher, launcher.terminate)
+            try:
+                current = _wait_for(client, "/api/gateway/health", lambda reply: reply["code"] == 0,
+                                    process=launcher, timeout_seconds=60)["data"]
+                page = client.get("/api/gateway/diagnostics/history", params={"kind": "events", "window_ms": 86_400_000},
+                                  headers={TARGET_GATEWAY_ID_HEADER: current["gateway_id"]}).raise_for_status().json()["data"]
+                assert not page["enabled"] and not handoff.exists()
+                if attempt == 0:
+                    assert page["events"] == []
+                    runtime_id = client.get("/api/gateway/health").raise_for_status().headers["X-Gateway-Runtime-Instance-ID"]
+                    process = psutil.Process(current["process_id"])
+                    assert launcher.pid in {parent.pid for parent in process.parents()}
+                    process.kill()
+                    assert launcher.wait(timeout=30) != 0
+                    receipt = json.loads(handoff.read_text())
+                    assert receipt["gateway_id"] == current["gateway_id"]
+                    incident, = receipt["events"]
+                    assert incident["instance_id"] == runtime_id
+                    assert token not in json.dumps(receipt)
+                else:
+                    row, = page["events"]
+                    assert row["kind"] == "gateway" and row["instance_id"] == incident["instance_id"]
+                    assert row["reason"] in {"signal", "exit"} and (row["signal"] or row["exit_code"])
+                    assert row["recovered_ms"] >= row["at_ms"] and not row["log_expired"]
+                    (context.artifacts_dir / "gateway-events.json").write_text(json.dumps(page))
+            finally:
+                if launcher.poll() is None:
+                    result = _stop_launcher(launcher, node=node, project_root=Path.cwd(), environment=environment)
+                    assert result.returncode == 0, result.stderr
+                unregister_test_process(launcher)
+    assert not handoff.exists()
+
+
+def test_launcher_handoff_preserves_plugin_instance_and_full_stop_exits_it(
+    request,
+    unused_tcp_port: int,
+    launcher_environment: dict[str, str],
+    plugin_source: dict,
+) -> None:
+    project_root = Path.cwd().resolve()
+    context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
+    artifacts = context.artifacts_dir
+    home = Path(launcher_environment["BACKYARD_HOME"])
+    token = (home / "state/gateway/credentials/local-token").read_text().strip()
+    node = launcher_environment["BACKYARD_NODE_BIN"]
+    environment = launcher_environment
+    archive = artifacts / "plugin.zip"
+    _package_archive(archive)
     stdout_path, stderr_path = artifacts / "launcher.stdout.log", artifacts / "launcher.stderr.log"
     launcher = None
     launcher_stdout = stdout_path.open("w", encoding="utf-8")
@@ -330,7 +391,9 @@ def test_launcher_handoff_preserves_plugin_instance_and_full_stop_exits_it(
                 process=launcher)["data"]
             assert isinstance(workspaces, dict)
             workspace_id = workspaces["items"][0]["workspace_id"]
-            _json_request(client, "GET", f"/api/v1/workspaces/{workspace_id}/workspace")
+            # Gateway 已就绪时，实际工作区仍可能在独立恢复。
+            _wait_for(client, f"/api/v1/workspaces/{workspace_id}/workspace",
+                      lambda value: value.get("code") == 0, process=launcher)
             workspace_source_path = f"/api/v1/workspaces/{workspace_id}/config/sources/workspace_root_mutable_override"
             workspace_document = _json_request(client, "GET", workspace_source_path)["data"]
             assert isinstance(workspace_document, dict)
@@ -531,6 +594,12 @@ def test_launcher_handoff_preserves_plugin_instance_and_full_stop_exits_it(
                 and value["data"].get("state") == "active"
                 and value["data"].get("candidate_ref") is None,
                 process=launcher)
+            # 失败候选留下一次重启失败。随后成功的交接不应把旧代退役算成崩溃。
+            events = client.get("/api/gateway/diagnostics/history", params={"kind": "events", "window_ms": 86_400_000},
+                                headers={TARGET_GATEWAY_ID_HEADER: gateway_id}).raise_for_status().json()["data"]["events"]
+            failure, = events
+            assert failure["kind"] == "gateway" and failure["reason"] == "restart_failed"
+            assert failure["recovered_ms"] >= failure["at_ms"]
             plugin_after = _wait_for_plugin(client, gateway_id, launcher)
             instance_after = plugin_after["instance"]
             assert isinstance(instance_after, dict)
@@ -583,7 +652,9 @@ def test_launcher_handoff_preserves_plugin_instance_and_full_stop_exits_it(
                 assert cold["binding"] == old["binding"]
                 call_plugin(cold)
                 cold_processes.append(psutil.Process(cold_instance["process_id"]))
-            backend = client.get("/api/v1/health").raise_for_status().json()
+            # 冷启动时插件先恢复并不代表共享 Backend 已完成挂载。
+            backend = _wait_for(client, "/api/v1/health",
+                                lambda value: isinstance(value.get("process_id"), int), process=launcher)
             gateway = _json_request(client, "GET", health_path)["data"]
             cold_processes.extend(psutil.Process(pid) for pid in (backend["process_id"], gateway["process_id"]))
             crash_started = time.monotonic()

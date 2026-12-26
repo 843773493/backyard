@@ -23,6 +23,7 @@ import logging
 from _thread import RLock
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from functools import partial
 from itertools import islice
@@ -46,6 +47,7 @@ from app.schemas.internal_v2.config import McpCleanupDTO
 from app.schemas.internal_v2.mcp import (
     McpPrivateHeaderRefDTO,
     McpPrivateHeaderWriteRequestDTO,
+    McpServerDefinitionDTO,
     McpServiceReferenceDTO,
     McpWorkspaceTargetDTO,
 )
@@ -66,6 +68,7 @@ from app.services.infrastructure.external_resource_leases import (
     ExternalResourceLeaseLedger,
 )
 from app.services.infrastructure.mcp.config import (
+    McpRegistration,
     McpServerConfig,
     parse_mcp_server_configs,
     sealed_call_timeout_seconds,
@@ -134,6 +137,12 @@ class McpServerSnapshot:
     enabled: bool
     status: Literal["disabled", "ready", "failed", "authorization_required", "unavailable"]
     tools: tuple[McpToolDescriptor, ...]
+    display_name: str
+    persistent: bool
+    created_by: Literal["config", "agent", "user"]
+    registration_id: str
+    available_actions: tuple[str, ...]
+    definition: McpServerDefinitionDTO | None
     # 最近一次 relist 的错误事实；原始异常仅留诊断，成功 relist 后清空。
     last_relist_error: str | None = None
     connection_ref: str | None = None
@@ -293,6 +302,7 @@ class McpCatalogOwner:
         self._config_service = config_service
         self._plugin_bindings = tuple(plugin_bindings)
         self._servers = parse_mcp_server_configs(raw_config, workspace_root=workspace_root)
+        self._registration_write = ContextVar[McpServerConfig | None]("mcp_registration_write", default=None)
         self._publisher = McpCatalogEventPublisher(event_service=event_service)
         self._workspace_root = workspace_root
         self._leases = leases
@@ -401,6 +411,7 @@ class McpCatalogOwner:
         errors: list[Exception] = []
         with self._publication_lock:
             self._started = False
+            self._servers = tuple(s for s in self._servers if s.registration is None or s.registration.persistent)
             try:
                 self.execution_handles.close()
             except Exception as error:  # noqa: BLE001 - 汇总账本释放失败，仍须排空 SDK 原 task，最后重抛。
@@ -555,21 +566,56 @@ class McpCatalogOwner:
         self, request: McpPrivateHeaderWriteRequestDTO, *, actual_target: McpWorkspaceTargetDTO,
     ) -> McpPrivateHeaderRefDTO:
         """私有写入只分配不可变引用，配置生效仍由原来源候选/CAS 链负责。"""
-        return await asyncio.to_thread(
-            McpPrivateInputStore(workspace_root=self._workspace_root).write,
-            server_id=request.server_id, header_name=request.header_name,
+        if request.target != actual_target or not actual_target.gateway_id or actual_target.workspace_id != read_workspace_id(self._workspace_root):
+            raise ConfigConflictError("私有 Header 不属于当前 Gateway 或工作区")
+        store = McpPrivateInputStore(workspace_root=self._workspace_root, config_service=self.registration_config)
+        return await store.write(
+            gateway_id=actual_target.gateway_id, server_id=request.server_id, header_name=request.header_name,
             endpoint=request.endpoint, value=request.value,
         )
+
+    @property
+    def registration_config(self) -> ConfigService:
+        if self._config_service is None:
+            raise RuntimeError("MCP 持久注册缺少工作区配置服务")
+        return self._config_service
+
+    def parse_registration(self, server_id: str, raw: dict[str, object]) -> McpServerConfig:
+        server, = parse_mcp_server_configs({"servers": {server_id: raw}}, workspace_root=self._workspace_root)
+        reason = self._plugin_unavailable_reason(server, self._plugin_bindings)
+        if reason:
+            raise PermissionError(f"{reason}，请先在目标工作区管理插件")
+        return server
+
+    @contextmanager
+    def writing_registration(self, server: McpServerConfig | None) -> Iterator[None]:
+        # 只有当前写入的精确候选可以保留临时连接。其他配置提交不能接管同名服务。
+        token = self._registration_write.set(server)
+        try:
+            yield
+        finally:
+            self._registration_write.reset(token)
+
+    async def publish_temporary(self, server_id: str, server: McpServerConfig | None) -> None:
+        scope = LifetimeScope("mcp-registration")
+        try:
+            publish, _ = await self.prepare_config(
+                None, scope, lambda _: None, plugin_bindings=self._plugin_bindings,
+                temporary_change=(server_id, server),
+            )
+            publish()
+        finally:
+            await scope.close()
 
     async def prepare_config(
         self, raw_config: object, scope: LifetimeScope, _record_side_effect: ConfigApplyRecorder,
         *, plugin_bindings: Sequence[PluginBinding],
         reconnect_server_ids: frozenset[str] = frozenset(),
+        temporary_change: tuple[str, McpServerConfig | None] | None = None,
     ) -> tuple[ConfigPublication, frozenset[str]]:
         """按 Server 准备候选 Gateway 服务连接，再共同发布。"""
         self._require_started()
         servers = parse_mcp_server_configs(raw_config, workspace_root=self._workspace_root)
-        proposed = {server.server_id: server for server in servers}
         bindings = tuple(plugin_bindings)
         prepared: dict[str, McpServerRuntime] = {}
         tools: dict[str, BaseTool] = {}
@@ -604,6 +650,27 @@ class McpCatalogOwner:
         with self._publication_lock:
             self._require_started()
             previous = {server.server_id: server for server in self._servers}
+            if temporary_change is not None:
+                key, replacement = temporary_change
+                current = previous.get(key)
+                if current is not None and (current.registration is None or current.registration.persistent):
+                    raise ConfigConflictError("同名持久服务已存在")
+                servers = tuple(s for s in self._servers if s.server_id != key)
+                if replacement is not None:
+                    servers += (replacement,)
+                bindings = self._plugin_bindings
+            registration_write = self._registration_write.get()
+            proposed = {server.server_id: server for server in servers}
+            if temporary_change is None:
+                for key, current in previous.items():
+                    if current.registration is None or current.registration.persistent:
+                        continue
+                    if key in proposed:
+                        if proposed[key] != registration_write or proposed[key].registration != replace(current.registration, persistent=True):
+                            raise ConfigConflictError(f"临时 MCP 服务与配置冲突: {key}")
+                    else:
+                        proposed[key] = current
+                servers = tuple(proposed.values())
             changed = {key for key in previous.keys() | proposed.keys()
                        if previous.get(key) != proposed.get(key)
                        or (key in proposed and self._plugin_unavailable_reason(proposed[key], self._plugin_bindings)
@@ -631,6 +698,12 @@ class McpCatalogOwner:
             server = proposed.get(key)
             if (server is None or not server.enabled
                     or self._plugin_unavailable_reason(server, bindings) is not None):
+                continue
+            if temporary_change is not None or (
+                registration_write is not None and server == registration_write
+                and server.registration == registration_write.registration
+            ):
+                # 先发布定义，再由连接操作执行初始化及授权，失败时用户仍能查看或修正注册。
                 continue
             runtime = self._new_runtime(server)
             prepared[key] = runtime
@@ -1308,8 +1381,24 @@ class McpCatalogOwner:
                 self._publication.definitions[descriptor.tool_id].readiness
                 for descriptor in descriptors
             } if self._publication is not None else set()
+            registration = server.registration or McpRegistration(
+                registration_id=f"{self._instance_id}:{server.server_id}", created_by="config", display_name=server.server_id,
+            )
+            actions = []
+            if server.enabled and not unavailable_reason:
+                actions.append("disconnect" if connected else "connect")
+            if server.stdio and connected:
+                actions.append("stop")
+            if server.registration:
+                actions.extend(("edit", "remove", "disable" if server.enabled else "enable"))
+                if not registration.persistent:
+                    actions.append("retain")
             snapshots.append(
                 McpServerSnapshot(
+                    registration_id=registration.registration_id,
+                    display_name=registration.display_name, created_by=registration.created_by,
+                    persistent=registration.persistent, definition=server.public_definition(),
+                    available_actions=tuple(actions),
                     server_id=server.server_id,
                     transport="streamable_http",
                     enabled=server.enabled,

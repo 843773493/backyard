@@ -24,6 +24,7 @@ from app.protocol.federation import (
     FEDERATION_CHANNEL_CLOSED,
     FEDERATION_CHANNEL_HEARTBEAT_TIMEOUT,
     FEDERATION_DEADLINE_EXCEEDED,
+    FEDERATION_MALFORMED_FRAME,
     FederationError,
 )
 
@@ -647,3 +648,62 @@ async def test_close_transmits_code_and_keeps_complete_local_business_error() ->
     assert transport.closed == (1011, FEDERATION_DEADLINE_EXCEEDED)
     assert len(transport.closed[1].encode()) <= 123
     await session.join()
+
+
+@pytest.mark.parametrize("deadline_at", [0.0, float("inf"), float("nan")])
+async def test_no_handoff_for_expired_or_invalid_deadline(deadline_at):
+    transport = _MemoryTransport()
+    session = _session(transport, heartbeat_interval_seconds=30)
+    session.start()
+    try:
+        with pytest.raises(FederationError) as failure:
+            await session.request(method="federation.status", request={}, deadline_at=deadline_at)
+        assert failure.value.code == (FEDERATION_DEADLINE_EXCEEDED if deadline_at == 0 else FEDERATION_MALFORMED_FRAME)
+        assert not transport.sent and not session._pending
+    finally:
+        await session.close()
+
+
+@pytest.mark.asyncio
+async def test_relay_write_timeout_preserves_unknown_delivery_without_resending() -> None:
+    transport = _MemoryTransport()
+    session = _session(transport, heartbeat_interval_seconds=30)
+    session.start()
+    try:
+        with pytest.raises(FederationError) as failure:
+            await session.request(method="federation.relay", request={"operation": "send"}, timeout=0.05)
+        assert failure.value.code == FEDERATION_DEADLINE_EXCEEDED
+        assert failure.value.detail["delivery"] == "unconfirmed"
+        assert len(transport.sent) == 1
+    finally:
+        await session.close()
+
+
+@pytest.mark.asyncio
+async def test_relay_reads_consume_one_deadline_across_attempts(monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    from app.gateway.federation import channel
+
+    utc = 1000.0
+    deadline = utc + 10
+    monkeypatch.setattr(channel, "time", SimpleNamespace(time=lambda: utc))
+
+    class Attempt(_MemoryTransport):
+        async def send_text(self, message: str) -> None:
+            await super().send_text(message)
+            raise TimeoutError
+
+    transport = Attempt()
+    session = _session(transport, heartbeat_interval_seconds=30)
+    try:
+        for spent, limit, remaining in [(4, 10, 6), (7, 10, 3), (7, 2, 2), (10, 10, None)]:
+            utc = 1000.0 + spent
+            with pytest.raises(FederationError) as failure:
+                await session.request(method="federation.relay", request={"operation": "read"},
+                                      timeout=limit, deadline_at=deadline)
+            assert failure.value.code == FEDERATION_DEADLINE_EXCEEDED
+            assert failure.value.detail.get("timeout_seconds") == remaining
+        assert len(transport.sent) == 3
+    finally:
+        await session.close()

@@ -46,7 +46,7 @@ class RolloutInternalExecutionAdmissionMixin(RolloutExecutionAdmissionReadMixin)
     ) -> ExecutionAdmission:
         """原子接受唯一 canonical request；引用型输入不产生 notice。"""
         owner_thread_id = self._storage.fork_paths.thread_identity(session_id, strict_text(thread_id, field="thread_id"))
-        with self._execution_input_transaction(session_id, owner_thread_id, checkpoint_ns) as connection:
+        with self._execution_input_transaction(session_id, owner_thread_id, checkpoint_ns, directory=True) as connection:
             admission = self._admit_internal_execution_transaction(
                 connection, session_id, thread_id=owner_thread_id,
                 execution_id=execution_id, job_id=job_id,
@@ -56,18 +56,20 @@ class RolloutInternalExecutionAdmissionMixin(RolloutExecutionAdmissionReadMixin)
             )
             if queue_input is not None:
                 self.publish_execution_queue_input(connection, admission, queue_input, checkpoint_ns=checkpoint_ns)
-            return admission
-
+        return admission
 
     @contextmanager
     def _execution_input_transaction(
-        self, session_id: str, thread_id: str, checkpoint_ns: str = "",
+        self, session_id: str, thread_id: str, checkpoint_ns: str = "", *, directory: bool = False,
     ) -> Iterator[sqlite3.Connection]:
         """执行输入只使用连接持有的 SQLite/JSONL 提交与回滚边界。"""
         with self._storage.write_connection(session_id, thread_id, checkpoint_ns) as connection:
             connection.execute("BEGIN IMMEDIATE")
             yield connection
-            self._storage._commit_connection(connection)
+            if directory:
+                self.commit_execution(connection, session_id, thread_id)
+            else:
+                self._storage._commit_connection(connection)
 
 
     def _admit_internal_execution_transaction(

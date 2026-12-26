@@ -1,6 +1,7 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
+import { captureRealtimeSocket, observeRealtime } from '../../../support/workbench/realtime.mjs';
 import { TestRunContext } from '../../../harness/js/run-context.mjs';
 
 const input = JSON.parse(process.env.BACKYARD_REMOTE_PLUGIN_COMMAND_INPUT);
@@ -38,33 +39,34 @@ try {
   run.addCleanup('Chromium', () => browser.close());
   const context = await browser.newContext();
   run.addCleanup('BrowserContext', () => context.close());
+  await context.addInitScript(captureRealtimeSocket);
   page = await context.newPage();
   page.setDefaultTimeout(20_000);
   page.on('pageerror', error => receipt.pageErrors.push(error.message));
+  observeRealtime(page, {
+    subscribe(request) {
+      if (request.path !== '/api/gateway/service-plugins/commands/events') return;
+      const target = JSON.parse(request.body);
+      if (target.gateway_id !== input.gatewayB || target.gateway_connection_id !== input.connectionId) return;
+      const record = { target, phase: receipt.phase, state: 'open' };
+      receipt.streams.push(record);
+      streamByRequest.set(request, record);
+    },
+    end(request) {
+      const record = streamByRequest.get(request);
+      if (record) record.state = 'finished';
+      streamByRequest.delete(request);
+    },
+  });
   page.on('request', request => {
-    const pathname = new URL(request.url()).pathname;
-    if (pathname === '/api/gateway/service-plugins/commands/events') {
-      const target = JSON.parse(request.postData() ?? '{}');
-      if (target.gateway_id === input.gatewayB && target.gateway_connection_id === input.connectionId) {
-        const record = { target, phase: receipt.phase, state: 'open' };
-        receipt.streams.push(record);
-        streamByRequest.set(request, record);
-      }
-    } else if (pathname === '/api/gateway/service-plugins/commands/call') {
-      receipt.calls.push(JSON.parse(request.postData() ?? '{}'));
+    if (new URL(request.url()).pathname === '/api/gateway/service-plugins/commands/call') {
+      receipt.calls.push(JSON.parse(request.postData()));
     }
-  });
-  page.on('requestfinished', request => {
-    const record = streamByRequest.get(request);
-    if (record) record.state = 'finished';
-  });
-  page.on('requestfailed', request => {
-    const record = streamByRequest.get(request);
-    if (record) { record.state = 'failed'; record.error = request.failure()?.errorText; }
   });
 
   await page.goto(input.baseUrl, { waitUntil: 'domcontentloaded' });
-  await expect(page.locator('#workbench .monaco-workbench')).toBeVisible();
+  await expect(page.locator('#workbench .monaco-workbench')).toBeVisible({ timeout: 30_000 });
+  await page.waitForFunction(() => !!globalThis.workbench?.commands?.executeCommand);
   await expect(page.getByTestId("workspace-navigation-root-drop-target")).toBeVisible();
   const health = await api('/api/gateway/health');
   expect(health.gateway_id).toBe(input.gatewayA);
@@ -110,21 +112,23 @@ try {
   receipt.initialInstanceId = input.initialInstanceId;
 
   receipt.phase = 'open-connection-manager';
-  await page.getByRole('button', { name: '添加工作区', exact: true }).click();
-  await page.getByRole('button', { name: /连接新的远程主机/ }).click();
-  await expect(page.locator('.settings-editor:visible .settings-management-view')).toBeVisible();
-  const reconnectButton = page.getByRole('button', { name: '重新连接', exact: true });
-  await expect(reconnectButton).toBeVisible();
-  await reconnectButton.click();
-  const confirm = page.getByRole('dialog', { name: '重新连接远程 Gateway' });
-  await expect(confirm).toBeVisible();
+  await command('backyard.gateway.connections');
+  const settings = page.locator('.settings-editor:visible [data-management-page="connections"]');
+  await settings.locator('.gateway-connections-list').getByText('命令重连远端 B', { exact: true }).click();
+  const reconnectButton = settings.locator('.gateway-connection-detail').getByRole('button', { name: '重新连接', exact: true });
+  await expect(reconnectButton).toBeEnabled();
+  // 健康隧道上的手动验证可以沿用原订阅。先制造真实掉线，再让自动恢复与显式重连相遇。
+  receipt.phase = 'interrupt-entry';
+  await page.evaluate(() => window.observedRealtimeSocket.close());
+  await expect.poll(() => receipt.streams[0].state).toBe('finished');
   const reconnectResponse = page.waitForResponse(response =>
     new URL(response.url()).pathname === `/api/gateway/remote-gateways/${encodeURIComponent(input.connectionId)}/reconnect`
       && response.request().method() === 'POST');
-  await confirm.getByRole('button', { name: '重新连接', exact: true }).click();
+  await reconnectButton.click();
   const reconnect = await reconnectResponse;
   expect(reconnect.status()).toBe(200);
-  await expect(page.getByRole('status').filter({ hasText: '已重新连接' })).toBeVisible();
+  await expect(reconnectButton).toBeEnabled();
+  await command('workbench.action.closeActiveEditor');
 
   receipt.phase = 'reconnected';
   await expect.poll(() => receipt.streams.length).toBe(2);

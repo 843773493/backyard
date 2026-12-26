@@ -8,7 +8,7 @@ import {
   upsertComposerInput, type ComposerInputEntry,
 } from "../../state/composerDrafts/storage.js";
 import { errorMessage } from "../../utils/errorMessage.js";
-import { messageSkills } from "../../api/composerReferences.js";
+import { messageSkills, type ComposerSkill } from "../../api/composerReferences.js";
 import type { ComposerDraftController } from "./useComposerDraft.js";
 
 export interface RecentComposerInput {
@@ -200,7 +200,7 @@ export function useComposerInputHistory({ port, workspaceId, sessionId, threadId
     return true;
   };
 
-  const append = useCallback((id: string, text: string) => {
+  const append = useCallback((id: string, text: string, skill?: ComposerSkill) => {
     if (!owner.live || owner.selected !== id) return Promise.reject(new Error(t("composer.draft.closed")));
     return changeEntries(entries => entries.map(entry => {
       if (entry.id !== id) return entry;
@@ -210,7 +210,8 @@ export function useComposerInputHistory({ port, workspaceId, sessionId, threadId
       const content = entry.content ? `${entry.content}
 ${text}` : text;
       if (composerDraftExceedsLimit(content)) throw new Error(t("composer.draft.tooLong"));
-      return { ...entry, content, state: "editing" };
+      return { ...entry, content, state: "editing",
+        skills: skill && !entry.skills.some(item => item.id === skill.id) ? [...entry.skills, skill] : entry.skills };
     })).then(() => {});
   }, [owner, changeEntries]);
 

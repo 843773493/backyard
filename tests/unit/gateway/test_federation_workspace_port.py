@@ -63,7 +63,7 @@ class _HTTPContext:
     data: object = field(
         default_factory=lambda: {
             "request_id": REQUEST_ID,
-            "data": {"session_id": TARGET_SESSION, "thread_id": TARGET_THREAD},
+            "data": {"workspace_id": WORKSPACE_ID, "session_id": TARGET_SESSION, "main_thread_id": TARGET_THREAD},
         }
     )
     requests: list[httpx.Request] = field(default_factory=list)
@@ -171,12 +171,12 @@ def read_body() -> dict[str, object]:
 async def test_main_http_uses_backend_uuid_and_preserves_request_identity(
     http_context: _HTTPContext,
 ) -> None:
-    main = await http_context.port.resolve_main_thread(
+    main = await http_context.port.discover_local_sessions(
         gateway_id="gateway_3097a8378d6e2c98a52a687e4a004769", workspace_id=WORKSPACE_ID, session_id=TARGET_SESSION
     )
-    assert main == TARGET_THREAD
+    assert main == {WORKSPACE_ID: TARGET_THREAD}
     request = http_context.requests[0]
-    assert request.url.path == f"/api/v1/sessions/{TARGET_SESSION}/main-thread"
+    assert request.url.path == f"/api/internal/workspaces/{WORKSPACE_ID}/session-catalog/discovery/{TARGET_SESSION}"
     assert request.headers["X-Backyard-Workspace-Id"] == WORKSPACE_ID
     assert request.headers["X-Backyard-Gateway-Id"] == "gateway_3097a8378d6e2c98a52a687e4a004769"
     assert request.headers["X-Request-ID"] == REQUEST_ID
@@ -212,7 +212,7 @@ async def test_main_http_rejects_untrusted_response(
     else:
         http_context.status = 503
     with pytest.raises(FederationError) as error:
-        await http_context.port.resolve_main_thread(
+        await http_context.port.discover_local_sessions(
             gateway_id="gateway_3097a8378d6e2c98a52a687e4a004769",
             workspace_id=WORKSPACE_ID,
             session_id=TARGET_SESSION,
@@ -264,7 +264,8 @@ async def test_main_http_pool_keeps_concurrent_identity_and_current_projection(
         return httpx.Response(
             200, headers={"X-Request-ID": request_id},
             json={"request_id": request_id, "data": {
-                "session_id": TARGET_SESSION, "thread_id": TARGET_THREAD,
+                "session_id": TARGET_SESSION, "main_thread_id": TARGET_THREAD,
+                "workspace_id": request.headers["X-Backyard-Workspace-Id"],
             }},
         )
 
@@ -275,36 +276,36 @@ async def test_main_http_pool_keeps_concurrent_identity_and_current_projection(
     async with httpx.AsyncClient(transport=httpx.MockTransport(response), trust_env=False) as client:
         port = WorkspaceSessionMainPort(http_client=client, request_timeout=3)
         port.project_workspaces((
-            ("workspace_one", "http://workspace-one.test"),
-            ("workspace_two", "http://workspace-two.test"),
+            (WORKSPACE_ID, "http://workspace-one.test"),
+            ("11111111-1111-4111-8111-111111111111", "http://workspace-two.test"),
         ))
 
         async def resolve(workspace_id: str, request_id: str, origin: str) -> str:
             token = set_current_request_id(request_id)
             try:
-                return await port.resolve_main_thread(
+                return (await port.discover_local_sessions(
                     gateway_id=origin, workspace_id=workspace_id, session_id=TARGET_SESSION,
-                )
+                ))[workspace_id]
             finally:
                 reset_current_request_id(token)
 
         results = await asyncio.gather(
-            resolve("workspace_one", "req_pool_one", "gateway_one"),
-            resolve("workspace_two", "req_pool_two", "gateway_two"),
+            resolve(WORKSPACE_ID, "req_pool_one", "gateway_one"),
+            resolve("11111111-1111-4111-8111-111111111111", "req_pool_two", "gateway_two"),
         )
         assert results == [TARGET_THREAD, TARGET_THREAD]
         assert not client.is_closed
         assert [(request.url.host, request.headers["X-Backyard-Workspace-Id"],
                  request.headers["X-Request-ID"], request.headers["X-Backyard-Communication-Origin"])
                 for request in requests] == [
-            ("workspace-one.test", "workspace_one", "req_pool_one", "gateway_one"),
-            ("workspace-two.test", "workspace_two", "req_pool_two", "gateway_two"),
+            ("workspace-one.test", WORKSPACE_ID, "req_pool_one", "gateway_one"),
+            ("workspace-two.test", "11111111-1111-4111-8111-111111111111", "req_pool_two", "gateway_two"),
         ]
         assert all(request.extensions["timeout"] == {
             "connect": 3, "read": 3, "write": 3, "pool": 3,
         } for request in requests)
-        port.project_workspaces((("workspace_one", "http://workspace-new.test"),))
-        assert await resolve("workspace_one", "req_pool_new", "gateway_new") == TARGET_THREAD
+        port.project_workspaces(((WORKSPACE_ID, "http://workspace-new.test"),))
+        assert await resolve(WORKSPACE_ID, "req_pool_new", "gateway_new") == TARGET_THREAD
         assert requests[-1].url.host == "workspace-new.test"
         assert requests[-1].headers["X-Request-ID"] == "req_pool_new"
         assert requests[-1].headers["X-Backyard-Communication-Origin"] == "gateway_new"
@@ -483,3 +484,13 @@ async def test_text_mutation_rejects_invalid_output_addresses_at_target_port(
         body=mutation_body, origin="gateway_source", timeout=5)
     assert actual == mutation_response
     assert len(http_context.requests) == 2
+
+
+async def test_mutation_checks_whole_milliseconds_at_handoff(http_context, mutation_body, monkeypatch):
+    ticks = iter((5.0, 5.9995))
+    monkeypatch.setattr(workspace_port, "time", SimpleNamespace(monotonic=lambda: next(ticks)))
+    with pytest.raises(FederationError) as failure:
+        await http_context.port.execute(operation="file_write", target=mutation_body["mutation_target"],
+            body=mutation_body, origin="gateway_source", timeout=1)
+    assert failure.value.code == FEDERATION_DEADLINE_EXCEEDED
+    assert not http_context.requests

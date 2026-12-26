@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping
 from dataclasses import asdict, replace
-from datetime import datetime
 from typing import TYPE_CHECKING
 
 from app.core.sqlite_state import utc_now_text
@@ -72,7 +71,7 @@ class RuntimeWakeupStorageMixin:
             or state_decision.source_kind != "runtime_state" or state_decision.execution_id is not None
         ):
             raise ValueError("runtime state 与wakeup来源归属不一致")
-        with self._execution_input_transaction(wakeup.session_id, wakeup.thread_id) as connection:
+        with self._execution_input_transaction(wakeup.session_id, wakeup.thread_id, directory=True) as connection:
             values = asdict(wakeup)
             existing = connection.execute(
                 f"SELECT {','.join(_COLUMNS)} FROM runtime_execution_wakeups "
@@ -110,7 +109,6 @@ class RuntimeWakeupStorageMixin:
                 f"VALUES ({','.join('?' for _ in _COLUMNS)},'pending',?)",
                 (*expected, utc_now_text()),
             )
-        self._storage.notify_thread_task_changed(wakeup.session_id, wakeup.thread_id)
         return wakeup
 
     def runtime_wakeup_for_admission(
@@ -295,26 +293,6 @@ class RuntimeWakeupStorageMixin:
         if row is None:
             raise KeyError(f"runtime execution admission 不存在: {execution_id}")
         return row[0], row[1]
-
-    def child_thread_list_state(
-        self, session_id: str, thread_id: str, report_id: str | None,
-    ) -> tuple[datetime | None, tuple[str, str | None] | None]:
-        """用原 Turn 索引定位本地准入。Fork 继承的 acceptance 保留来源 owner。"""
-        try:
-            with self._storage.read_connection(session_id, thread_id, stable_metadata=True) as connection:
-                row = connection.execute(
-                    "SELECT acceptance.created_at FROM turn_records turn "
-                    "JOIN turn_acceptances acceptance USING(session_id,thread_id,turn_id) "
-                    "WHERE turn.session_id=? AND turn.thread_id=? "
-                    "ORDER BY turn.turn_ordinal DESC LIMIT 1",
-                    (session_id, thread_id),
-                ).fetchone()
-                report = self._execution_outcome_row(connection, session_id, thread_id, report_id) if report_id else None
-        except RolloutNotMaterializedError:
-            if report_id is not None:
-                raise
-            return None, None
-        return (None if row is None else datetime.fromisoformat(row[0])), report
 
     def execution_progress(self, session_id: str, thread_id: str, *, job_id: str, execution_id: str) -> RuntimeExecutionProgress:
         """核对原准入，累计各 ModelCall 的 canonical 用量；失败也保留已发生的调用。"""

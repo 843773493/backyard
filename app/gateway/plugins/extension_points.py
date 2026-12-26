@@ -33,6 +33,18 @@ class ExtensionPointSupport:
 
 
 EXTENSION_POINTS: dict[str, ExtensionPointSupport] = {
+    "presentation": ExtensionPointSupport(
+        "presentation", 1, "present", "connected", "open", "pending",
+        "Workbench PluginEditor / Gateway plugin inventory",
+    ),
+    "hooks": ExtensionPointSupport(
+        "hooks", 1, "present", "connected", "open", "pending",
+        "Workspace plugin runtime and execution owners",
+    ),
+    "templates": ExtensionPointSupport(
+        "templates", 1, "present", "connected", "open", "pending",
+        "Workbench plugin editor and target resource owners",
+    ),
     "themes": ExtensionPointSupport(
         "themes", 1, "present", "connected", "open", "pending",
         "Workbench ColorThemeOverlay / AppearanceContribution",

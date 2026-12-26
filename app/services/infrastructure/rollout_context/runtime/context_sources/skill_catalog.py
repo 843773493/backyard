@@ -48,7 +48,10 @@ def skill_catalog_from_activation(
     if len(catalogs) != 1:
         raise SkillCatalogSnapshotConflict("skill-catalog-snapshot-conflict: Skill catalog 不唯一")
     payload = read_payload(activation, catalogs[0])
-    if not isinstance(payload, Mapping) or set(payload) != {"entries"} or not isinstance(payload["entries"], list):
+    if (not isinstance(payload, Mapping) or set(payload) not in ({"entries"}, {"entries", "plugin_refs"})
+            or not isinstance(payload["entries"], list)
+            or not isinstance(payload.get("plugin_refs", []), list)
+            or not all(isinstance(value, str) for value in payload.get("plugin_refs", []))):
         raise SkillCatalogSnapshotConflict("skill-catalog-snapshot-conflict: Skill catalog 正文非法")
     catalog_entries = {}
     for entry in payload["entries"]:
@@ -122,7 +125,8 @@ def skill_catalog_from_activation(
         if binding is None or binding.name != entry["name"] or binding.entry_identity != entry["entry_identity"]:
             raise SkillCatalogSnapshotConflict("skill-catalog-snapshot-conflict: catalog 与来源 identity 不一致")
         entries[name] = binding
-    return SkillCatalogActivationSnapshot(catalog_revision=catalogs[0].revision, entries=entries, sources=sources)
+    return SkillCatalogActivationSnapshot(catalog_revision=catalogs[0].revision, entries=entries, sources=sources,
+                                          plugin_refs=frozenset(payload.get("plugin_refs", [])))
 
 
 def _skill_descriptor(binding: SkillCatalogBinding) -> ContextSourceDescriptor:

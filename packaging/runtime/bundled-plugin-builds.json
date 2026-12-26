@@ -1,0 +1,7 @@
+{
+  "developer-tools": { "module": "../../scripts/plugins/pack-developer-tools.mjs", "export": "packDeveloperTools", "registration": "default" },
+  "mcp-stdio": { "module": "../../scripts/plugins/pack-mcp-stdio.mjs", "export": "packMcpStdio", "registration": "host" },
+  "alpine-lake": { "module": "../../scripts/plugins/pack-alpine-lake.mjs", "export": "packAlpineLake", "registration": "default" },
+  "team": { "module": "../../plugins/team/assemble.mjs", "export": "packTeam", "registration": "default" },
+  "gateway-channels": { "module": "../../scripts/plugins/pack-gateway-channels.mjs", "export": "packGatewayChannels", "registration": "optional" }
+}

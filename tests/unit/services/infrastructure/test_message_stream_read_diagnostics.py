@@ -116,7 +116,7 @@ async def test_cold_read_rejection_survives_diagnostic_sink_failure(
             patch.setattr(caplog.handler, "emit", capture)
             with pytest.raises(MessageStreamError) as caught:
                 await reader.open_existing(
-                    session_id=session, thread_id=thread, turn_id=writer.turn_id, turn_stream_id=stream_id,
+                    session_id=session, thread_id=thread, turn_id=writer.turn_id, turn_stream_id=None if artifact == "index" else stream_id,
                 )
         error = caught.value
         assert f"session_id={session}" in str(error)
@@ -127,7 +127,8 @@ async def test_cold_read_rejection_survives_diagnostic_sink_failure(
             assert private not in str(error)
         records = [record for record in caplog.records
                    if record.name == "app.services.infrastructure.message_stream_store"]
-        assert records and all(record.exc_info is not None for record in records)
+        assert records and all(record.exc_info is None and f"session_id={session}" in record.getMessage()
+                               for record in records)
         diagnostic = "".join(format_exception(error))
         assert secret in diagnostic or fault in {"index_json", "index_shape", "events_shape", "events_middle",
                                                 "state_json", "state_shape", "applied_json", "applied_shape"}
@@ -219,7 +220,8 @@ async def test_native_read_failure_keeps_exact_cause_and_all_original_bytes(
     assert str(native_destination) not in str(caught.value) and str(log_destination) not in str(caught.value)
     record, = [record for record in caplog.records
                if record.name == "app.services.infrastructure.message_stream_store"]
-    assert record.exc_info is not None and record.exc_info[1] is original
+    assert record.exc_info is None
+    assert type(original).__name__ in record.getMessage() and str(native_destination) in record.getMessage()
     if sink == "healthy":
         assert not sink_errors and "diagnostic_sink_error" not in str(caught.value)
     else:

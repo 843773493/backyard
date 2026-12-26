@@ -4,8 +4,8 @@ import type {
   FederatedSearchQueryDTO,
   FederatedSearchRequest,
   FederatedSearchSummaryDTO,
-} from "../../types/protocol_generated/backyard/search/v1/public";
-import type { GatewayDiagnosticLogQueryResultDTO } from "../../types/protocol_generated/backyard/gateway/v2/public";
+} from "@backyard/protocol/json/search/v1/public";
+import type { GatewayDiagnosticLogQueryResultDTO } from "@backyard/protocol/json/gateway/v2/public";
 import { consumeSseResponse, decodeJsonSseData, defineSseEvent } from "../../sse/sseClient";
 import { validateFederatedSearchEvent } from "../../sse/sseRuntimeSchemas";
 import { DEFAULT_API_REQUEST_TIMEOUT_MS, requestGatewayResponse, workspaceHeader } from "../http";

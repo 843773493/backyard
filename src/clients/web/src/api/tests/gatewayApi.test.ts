@@ -51,10 +51,10 @@ describe("Gateway 管理目标传输合同", () => {
 
   test("目标目录只查询入口 Gateway，保留连接路由并传递取消信号", async () => {
     const controller = new AbortController();
-    const data = { local_gateway_id: "gateway-local", revision: 0, items: [
-      { gateway_id: "gateway-local", connection_kind: "local", name: "本地" },
-      { gateway_id: "gateway-remote", gateway_connection_id: "rgw-primary", connection_kind: "remote_gateway", name: "主连接" },
-      { gateway_id: "gateway-remote", gateway_connection_id: "rgw-alternate", connection_kind: "remote_gateway", name: "备用连接" },
+    const data = { local_gateway_id: "gateway-local", instance_id: "instance", sequence: 1, revision: 0, items: [
+      { status: "connected", generation: 1, attempt: 0, actions: [], gateway_id: "gateway-local", connection_kind: "local", name: "本地" },
+      { status: "connected", generation: 1, attempt: 0, actions: [], gateway_id: "gateway-remote", gateway_connection_id: "rgw-primary", connection_kind: "remote_gateway", name: "主连接" },
+      { status: "connected", generation: 1, attempt: 0, actions: [], gateway_id: "gateway-remote", gateway_connection_id: "rgw-alternate", connection_kind: "remote_gateway", name: "备用连接" },
     ] };
     captureRequests(data);
     expect(await listGatewayManagementTargets(49_980, controller.signal)).toEqual(data);
@@ -294,7 +294,7 @@ describe("Gateway 本机目录浏览", () => {
     const failure = browseGatewayLocalDirectories(49_960);
 
     await expect(failure).rejects.toBeInstanceOf(HttpRequestError);
-    await expect(failure).rejects.toThrow("请求失败 503");
+    await expect(failure).rejects.toMatchObject({ status: 503, path: "/api/gateway/local-directories", message: "未提供错误原因" });
     // 重试严格有界：首次 503 + 一次重试，不允许无限放大流量。
     expect(businessRequests).toBe(2);
   });

@@ -178,9 +178,16 @@ class RolloutViewSequenceMixin:
         if prefix is not None:
             bounds = "AND refs.block_ordinal<=? AND member.logical_item_ordinal<=? "
             coordinates = (view_id, prefix.block_ordinal, prefix.last_included_ordinal)
+        # 直接继承父消息视图时也要核对显式组。沿本次选集的 anchor 查组索引，
+        # 不再展开整份历史，也不把每个 anchor 的完整投影传回 Python。
         rows = connection.execute(
-            "SELECT item.item_id, item.semantic_kind, item.projection_manifest_json, "
-            "message.message_sequence FROM context_view_item_blocks AS refs "
+            "SELECT item.item_id, item.semantic_kind, "
+            "CASE WHEN message.message_sequence IS NULL THEN item.projection_manifest_json END, "
+            "message.message_sequence, CASE WHEN ? AND message.message_sequence IS NOT NULL "
+            "AND json_extract(item.projection_manifest_json,'$.projection_group') IS NOT NULL "
+            "THEN (SELECT COUNT(*) FROM item_catalog peer WHERE peer.message_group_id=item.message_group_id) "
+            "!= json_extract(item.projection_manifest_json,'$.projection_group.size') END "
+            "FROM context_view_item_blocks AS refs "
             "CROSS JOIN context_membership_items AS member ON member.block_id=refs.block_id "
             "CROSS JOIN item_catalog AS item ON item.item_sequence = member.item_sequence "
             "LEFT JOIN messages AS message ON message.jsonl_offset = item.jsonl_offset "
@@ -188,10 +195,12 @@ class RolloutViewSequenceMixin:
             "WHERE refs.view_id = ? AND member.visible = 1 " + bounds
             + ("AND member.context_selected=1 ORDER BY member.context_ordinal" if messages_view
                else "ORDER BY member.logical_item_ordinal"),
-            coordinates,
+            (messages_view, *coordinates),
         ).fetchall()
         sequences: list[int] = []
-        for item_id, semantic_kind, projection_manifest, sequence in rows:
+        for item_id, semantic_kind, projection_manifest, sequence, incomplete_group in rows:
+            if incomplete_group:
+                raise RuntimeError(f"继承消息 selection 缺少完整 canonical group: view={view_id}, item={item_id}")
             if sequence is None:
                 if semantic_kind not in {"user_input", "task_input", "assistant_output", "tool_call", "tool_result"}:
                     continue

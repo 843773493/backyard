@@ -78,7 +78,8 @@ async def test_navigation_session_and_file_have_total_latency_budgets(
     source_files = [
         str(Path(request.node.path).relative_to(scope.project_root)),
         "tests/e2e/clients/web/interactive_latency.mjs",
-        "src/clients/workbench/src/sessions/chatView.tsx",
+        "src/clients/workbench/src/sessions/navigation/navigationView.tsx",
+        "src/clients/workbench/src/sessions/threadEditorView.tsx",
         "src/clients/workbench/src/workspace/agentApi.ts",
         "src/clients/workbench/src/workspace/workspaceFiles.ts",
     ]

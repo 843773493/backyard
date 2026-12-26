@@ -1,14 +1,17 @@
 from __future__ import annotations
 
+import io
 import json
 import shutil
 import zipfile
 from pathlib import Path
 
 import pytest
+from PIL import Image
 
 from app.gateway.plugins.extension_points import EXTENSION_POINTS
 from app.gateway.plugins.packages import PluginPackageStore
+from app.schemas.gateway.service_plugin import PluginPresentationImageRequest
 from tests.support.plugin_package import native_plugin_target
 
 
@@ -54,6 +57,9 @@ def test_plugin_extension_catalog_records_open_points_and_four_statuses() -> Non
         "skills": "connected",
         "channels": "partial",
         "themes": "connected",
+        "presentation": "connected",
+        "templates": "connected",
+        "hooks": "connected",
     }
     assert set(EXTENSION_POINTS) == set(expected_business)
     for point, business in expected_business.items():
@@ -567,3 +573,71 @@ def test_install_rejects_invalid_channels_before_publication(
     with pytest.raises(ValueError, match=message):
         _install_manifest(tmp_path, channel_manifest)
     assert not (tmp_path / "installed" / "example.tools" / "1.0.0").exists()
+
+
+@pytest.fixture
+def presentation_archive(tmp_path: Path):
+    image = io.BytesIO()
+    Image.new("RGB", (16, 16), "green").save(image, format="PNG")
+
+    def write(presentation: dict, *, revision: int = 1, version: str = "1.0.0") -> Path:
+        manifest = {
+            "package_id": "example.guide", "name": "Guide", "version": version,
+            "plugins": [
+                {"id": "sibling", "name": "Sibling", "instance_scope": "gateway",
+                 "requires": [{"extension_point": "skills", "version": 1}],
+                 "contributes": {"skills": [{"id": "guide", "path": "setup"}]}},
+                {"id": "show", "name": "Show", "instance_scope": "workspace",
+                 "requires": [{"extension_point": "presentation", "version": revision}],
+                 "contributes": {"presentation": presentation}},
+            ],
+        }
+        archive = tmp_path / f"{version}.zip"
+        _write_zip(archive, {
+            "plugin.jsonc": json.dumps(manifest).encode(),
+            "icon.png": image.getvalue(),
+            "setup/SKILL.md": b"---\nname: guide\ndescription: Guide\n---\n\nConfigure.\n",
+        })
+        return archive
+
+    return write
+
+
+def test_presentation_is_declarative_and_image_is_scoped(tmp_path: Path, presentation_archive) -> None:
+    store = PluginPackageStore(tmp_path / "installed")
+    installed = store.install_zip(presentation_archive({"icon": "icon.png", "examples": ["Try me"]}))
+    plugin = installed.manifest.plugins[1]
+    assert plugin.runtime is None and plugin.contributes.presentation.examples == ["Try me"]
+    request = PluginPresentationImageRequest(gateway_id="host", package_id="example.guide",
+        package_version="1.0.0", plugin_id="show", image="icon.png", digest=installed.digest)
+    content, media = store.presentation_image(request)
+    assert media == "image/png" and content == (installed.root / "icon.png").read_bytes()
+    for change in ({"plugin_id": "sibling"}, {"image": "plugin.jsonc"}):
+        with pytest.raises(FileNotFoundError, match="未声明"):
+            store.presentation_image(request.model_copy(update=change))
+    with pytest.raises(ValueError, match="制品已变化"):
+        store.presentation_image(request.model_copy(update={"digest": "different"}))
+    store.uninstall(request.package_id, request.package_version)
+    with pytest.raises(FileNotFoundError):
+        store.presentation_image(request)
+
+
+@pytest.mark.parametrize(("view", "revision", "reason"), [
+    ({"setup_skill_id": "guide"}, 1, "setup_skill_id"),
+    ({"service_ids": ["unknown"]}, 1, "service_ids"),
+    ({"tool_ids": ["unbound"]}, 1, "tool_ids"),
+    ({"channel_ids": ["unknown"]}, 1, "channel_ids"),
+    ({"icon": "../icon.png"}, 1, "路径"),
+    ({"screenshots": ["https://other/image.png"]}, 1, "路径"),
+    ({"screenshots": ["missing.png"]}, 1, "不存在"),
+    ({"skill_ids": ["guide", "guide"]}, 1, "不得重复"),
+    ({"help_url": "javascript:alert(1)"}, 1, "help_url"),
+    ({"summary": "New"}, 2, "版本不兼容"),
+])
+def test_bad_presentation_rejects_whole_version(tmp_path: Path, presentation_archive, view, revision, reason) -> None:
+    store = PluginPackageStore(tmp_path / "installed")
+    original = store.install_zip(presentation_archive({"summary": "Original"}))
+    with pytest.raises(ValueError, match=reason):
+        store.install_zip(presentation_archive(view, revision=revision, version="1.0.1"))
+    assert store.get("example.guide", "1.0.0") == original
+    assert not (store.root / "example.guide" / "1.0.1").exists()

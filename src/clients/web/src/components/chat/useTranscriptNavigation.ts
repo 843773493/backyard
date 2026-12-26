@@ -9,7 +9,7 @@ import { errorMessage } from "../../utils/errorMessage";
 import { TranscriptVisibilityContext } from "./TranscriptViewContext";
 import { revealProcessRow } from "./TranscriptProcessRows";
 import { committedTranscriptAnchor, locatedItemNode, persistentTranscriptAnchor, readerAddress, resolveTranscriptNode, transcriptSlotUnavailable, type ChatTranscriptItem } from "./transcriptItems";
-import type { TurnToolResultDTO, TurnMessageLocationDTO, TurnMessageReferenceDTO, ThreadItemLocationDTO } from "../../types/protocol_generated/backyard/workspace/v2/public";
+import type { TurnToolResultDTO, TurnMessageLocationDTO, TurnMessageReferenceDTO, ThreadItemLocationDTO } from "@backyard/protocol/json/workspace/v2/public";
 import { nodeKey, encodeNode, contextAnchorReference, readingAnchorAt, type ReadingAnchor, type DisclosureOverrides, type TranscriptNodeKey } from "../../state/timeline/transcriptNodes";
 
 export interface TranscriptViewportPosition {

@@ -12,13 +12,13 @@ import type {
   SessionCatalogSearchResultsDTO,
   SessionCatalogExportDTO,
   ThreadExecutionControlDTO as ProtocolThreadExecutionControlDTO,
-} from "./protocol_generated/backyard/workspace/v2/public";
+} from "@backyard/protocol/json/workspace/v2/public";
 import type { ConfigSourceDTO, ConfigSourcesDTO, Session, SessionResource } from "./protocol";
 
 export type {
   LLMRequestLogSummaryDTO,
   LLMRequestLogSummaryPageDTO,
-} from "./protocol_generated/backyard/workspace/v2/public";
+} from "@backyard/protocol/json/workspace/v2/public";
 
 export type ThreadExecutionControlDTO = Omit<ProtocolThreadExecutionControlDTO, "job_id" | "execution_id" | "state"> & {
   job_id: string | null;
@@ -44,7 +44,7 @@ export type {
   ConfigSourceLayer,
   ControlAction,
   ControlScope,
-  ChildThreadStatus,
+  ThreadActivity,
   ChildThreadList,
   ChildThreadSummary,
   ExtensionCatalogBindingAudit,
@@ -144,7 +144,7 @@ export type {
 } from "./protocol";
 export type {
   NodeDebugVariableDTO as NodeDebugVariable,
-} from "./protocol_generated/backyard/workspace/v2/public";
+} from "@backyard/protocol/json/workspace/v2/public";
 export type { AttachmentRef } from "./protocol";
 export type SessionGoalStatus =
   | "active"
@@ -197,7 +197,7 @@ export type {
 import type { TraceEventDTO } from "../protocol/jsonTypes";
 import type {
   LLMRequestLogRecordDTO,
-} from "./protocol_generated/backyard/workspace/v2/public";
+} from "@backyard/protocol/json/workspace/v2/public";
 import type {
   AddLocalWorkspaceRequest as GeneratedAddLocalWorkspaceRequest,
   AddRemoteGatewayRequest as GeneratedAddRemoteGatewayRequest,

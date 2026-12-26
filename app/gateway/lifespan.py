@@ -86,6 +86,7 @@ from app.gateway.runtime.consumer_protocol import (
     runtime_fencing_token_digest,
 )
 from app.gateway.runtime.controller import GatewayWorkspaceRuntimeController
+from app.gateway.runtime.diagnostic_history import DiagnosticHistory
 from app.gateway.runtime.external_http import GatewayExternalHTTPTransport
 from app.gateway.runtime.instance_resources import GatewayInstanceResources
 from app.gateway.runtime.log_stream import RuntimeLogStreams
@@ -117,7 +118,7 @@ from app.gateway.server.bootstrap import (
 from app.gateway.server.gateway_update_units import build_gateway_update_registry
 from app.gateway.server.maintenance_coordinator import (
     MaintenanceCoordinator,
-    MaintenanceTask,
+    MaintenanceUnit,
 )
 from app.schemas.gateway.channels import ChannelNetworkProxy
 from app.schemas.gateway.workspaces import GatewayWorkspaceListDTO
@@ -155,7 +156,7 @@ def _raise_shutdown_errors(errors: list[BaseException]) -> None:
         raise BaseExceptionGroup("Gateway lifespan 清理失败", errors)
 
 
-async def _prune_process_logs_periodically(config: Callable[[], GatewayConfig]) -> None:
+async def _prune_process_logs_periodically(config: Callable[[], GatewayConfig], history: DiagnosticHistory) -> None:
     store = ProcessLogStore(get_runtime_log_root())
     while True:
         logging_config = cast(dict[str, object], config().payload["logging"])
@@ -166,6 +167,7 @@ async def _prune_process_logs_periodically(config: Callable[[], GatewayConfig]) 
         )
         if removed:
             logger.info("清理已停止实例日志: removed=%s", removed)
+        await history.prune()
         await asyncio.sleep(3600)
 
 
@@ -205,8 +207,11 @@ async def _lifespan_owned(
     gateway_id = load_or_create_gateway_id(_gateway_root() / "identity.json")
     app.state.gateway_state = gateway_state
     app.state.gateway_id = gateway_id
+    runtime_instance_id = runtime_logging_state().runtime_instance_id
+    history = DiagnosticHistory(get_backyard_home(), gateway_id, runtime_instance_id)
+    app.state.diagnostic_history = history
     app.state.update_registry = build_gateway_update_registry(gateway_state=gateway_state)
-    app.state.secret_vault = SecretVault(_gateway_root() / "credentials" / "secrets")
+    app.state.secret_vault = SecretVault(_gateway_root() / "credentials" / "secrets", gateway_id=gateway_id)
     startup_generation = (
         os.environ.get("BACKYARD_CONFIG_GENERATION") or f"gateway_runtime_{uuid4().hex}"
     )
@@ -298,12 +303,15 @@ async def _lifespan_owned(
 
     lifetime_scope.register(close_registry, label="registry")
     app.state.registry = registry
+    registry.diagnostic_events = history.events
+    lifetime_scope.register(history.events.scope.close, label="diagnostic-event-watchers")
     upload_processes = WorkspaceUploadProcesses(_gateway_root() / "file-receivers")
     lifetime_scope.register(upload_processes.close, label="workspace-upload-processes")
     app.state.workspace_upload_processes = upload_processes
 
     async def apply_committed_config(config: GatewayConfig) -> None:
         settings = RuntimeObservationSettings.from_gateway_config(config.payload)
+        await instance_resources.pause()
         await runtime_observation.apply(settings, config.revision)
         await instance_resources.apply(settings.statistics)
         await service_plugins.apply(config.payload, config.revision)
@@ -392,7 +400,6 @@ async def _lifespan_owned(
     # Gateway 代理本机工作区时必须直连，不能把本地后端请求送入用户的 HTTP 代理。
     external_http = GatewayExternalHTTPTransport(app.state.secret_vault)
     runtime_settings = RuntimeObservationSettings.from_gateway_config(gateway_config.payload)
-    runtime_instance_id = runtime_logging_state().runtime_instance_id
     async with (
         RuntimeLogStreams().lifespan() as log_streams,
         httpx.AsyncClient(timeout=None, trust_env=False) as http_client,
@@ -405,6 +412,7 @@ async def _lifespan_owned(
             external_http_client=external_http_client,
         ).lifespan() as skill_source_owner,
         plugin_runtime_lifespan(
+            secret_vault=app.state.secret_vault,
             home=get_backyard_home(), gateway_id=gateway_id,
             skill_sources=skill_source_owner,
             workspace_root=registry.local_workspace_root,
@@ -416,10 +424,11 @@ async def _lifespan_owned(
             instance_id=runtime_instance_id,
             revision=gateway_config.revision,
             settings=runtime_settings,
-            processes=observation_processes,
+            processes=observation_processes, sink=history,
         ) as runtime_observation,
         GatewayInstanceResources(
             runtime_instance_id, runtime_settings.statistics, process_roots=observation_processes,
+            on_sample=history.instance_sample,
         ) as instance_resources,
         _gateway_scope_guard(lifetime_scope),
     ):
@@ -433,6 +442,7 @@ async def _lifespan_owned(
         app.state.skill_source_owner = skill_source_owner
         app.state.http_client = http_client
         app.state.service_plugins = service_plugins
+        service_plugins.diagnostic_events = history.events
         plugin_installations = PluginInstallations(gateway_id, service_plugins.packages, gateway_state,
             external_http_client, configuration=lambda: gateway_config_reload.config.payload)
         lifetime_scope.register(plugin_installations.close, label="plugin-installations")
@@ -448,7 +458,7 @@ async def _lifespan_owned(
         app.state.plugin_package_retention = retention
         maintenance = MaintenanceCoordinator()
         # 无内置清单时 collect(automatic=True) 立即返回空结果，保留唯一调度路径。
-        maintenance.register(MaintenanceTask("bundled_plugin_retention", retention.run_once))
+        maintenance.register(MaintenanceUnit("bundled_plugin_retention", retention.run_once))
         app.state.maintenance_coordinator = maintenance
         workspace_plugin_bindings.on_references_changed = partial(
             maintenance.schedule, "bundled_plugin_retention",
@@ -491,7 +501,9 @@ async def _lifespan_owned(
         app.state.federation_channel_owner = FederationChannelOwner(
             registry=registry, credentials=app.state.federation_credential_store,
             gateway_root=_gateway_root(), service=app.state.federation_rpc_service,
-            reconnect_seconds=gateway_config.gateway_process_health_poll_interval_seconds,
+            log_dir=get_runtime_log_root(),
+            health_request_timeout_seconds=gateway_config.gateway_process_health_request_timeout_seconds,
+            health_poll_interval_seconds=gateway_config.gateway_process_health_poll_interval_seconds,
         )
         # 工作区注册/注销必须让联邦只读端口随之更新；接在 registry 的单点 commit
         # 观察者上，任一注册/注销入口（新建、删除、远程投影、配置 batch）都立即生效。
@@ -685,12 +697,11 @@ async def _lifespan_owned(
         pending = None
         pending_consumer_result: GatewayRuntimeConsumerApplyResult | None = None
         try:
-            await app.state.federation_channel_owner.start()
             await catalog_search.start()
             if not startup_candidate_ref:
                 await gateway_config_reload.start()
             lifetime_scope.start_task(
-                lambda: _prune_process_logs_periodically(lambda: gateway_config_reload.config),
+                lambda: _prune_process_logs_periodically(lambda: gateway_config_reload.config, history),
                 label="process-log-prune",
             )
             app.state.attach_frontend_urls = {}
@@ -809,6 +820,7 @@ async def _lifespan_owned(
                 startup_callback_task = current
                 try:
                     await finish_startup()
+                    await history.events.resume_gateway()
                 except asyncio.CancelledError:
                     if shutdown_requested:
                         if not startup_ready.done():
@@ -987,6 +999,7 @@ async def _lifespan_owned(
                     # Launcher 先切换入口再关闭前代；候选就绪不能等前代退出。
                     listener_scope.start_task(port_forward_manager.restore, label="port-forward-handoff")
                 listener_ready.set()
+                await app.state.federation_channel_owner.start()
                 startup_phase = "finished"
 
             async def before_http_shutdown() -> None:

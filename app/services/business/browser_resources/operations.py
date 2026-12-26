@@ -62,17 +62,10 @@ class BrowserOperations(ResourceOperations):
                 actor="agent", lease_id=self._lease_refs[browser_id], operation=self,
             )
 
-    async def promote(self, browser_id: str) -> ResourceSnapshot:
-        async with self._resource(browser_id) as record:
-            return await self._owner._command_record(
-                record, "promote", record.owner_revision, self._thread,
-                self._holder_id, self._operation_id, self._lease_refs[browser_id],
-            )
-
     async def stop_browser(self, browser_id: str) -> ResourceSnapshot:
         async with self._resource(browser_id) as record:
-            if record.retention_scope != "thread" or record.source_thread != self._thread:
-                raise ResourceRequestNotDispatched("未停止：只能停止当前 Thread 的普通浏览器；工作区资源请由用户管理")
+            if record.retention_scope != "thread" or record.uses_persistent_browser_profile:
+                raise ResourceRequestNotDispatched("未停止：只能停止同一工作区内 Thread 范围的普通浏览器；工作区资源请由用户管理")
             lease_id = self._lease_refs[browser_id]
             if any(lease.lease_id != lease_id for lease in self._owner._leases.leases_for_resource(browser_id)):
                 raise ResourceRequestNotDispatched("未停止：浏览器有其它有效或待核实的操作；请等待或请用户查看")

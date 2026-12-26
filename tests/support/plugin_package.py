@@ -26,6 +26,29 @@ _INSTALL_OPERATION_ENDPOINT = "/api/gateway/service-plugins/install-operation"
 _INSTALL_WAIT_SECONDS = 60
 
 
+def write_guide_plugin(archive: Path) -> None:
+    """为 Web 和原生工作台生成同一份静态说明、截图与配置 Skill。"""
+    from PIL import Image
+
+    manifest = {"package_id": "guide.example", "name": "Guide", "version": "1.0.0", "plugins": [{
+        "id": scope, "name": f"Guide {scope}", "instance_scope": scope,
+        "requires": [{"extension_point": point, "version": 1} for point in ("skills", "presentation")],
+        "contributes": {"skills": [{"id": "setup", "path": scope}], "presentation": {
+            "summary": "Guide summary", "description": "<script>visible text</script>", "developer": "Demo",
+            "icon": "light.png", "dark_icon": "dark.png", "screenshots": ["example.png"],
+            "help_url": "https://example.invalid/test", "categories": ["Demo"], "keywords": ["Guide"],
+            "capabilities": ["Preview"], "setup_skill_id": "setup", "examples": ["Editable example"],
+        }},
+    } for scope in ("gateway", "workspace")]}
+    with ZipFile(archive, "w") as package:
+        package.writestr("plugin.jsonc", json.dumps(manifest))
+        for scope in ("gateway", "workspace"):
+            package.writestr(f"{scope}/SKILL.md", f"---\nname: {scope}-guide\ndescription: Setup\n---\nPreview.\n")
+        for index, name in enumerate(("light.png", "dark.png", "example.png")):
+            with package.open(name, "w") as image:
+                Image.new("RGB", (40 + index, 40), "navy").save(image, "PNG")
+
+
 def write_scene_theme(archive_path: Path, *, version: str, scene_dir: Path | None) -> None:
     """无运行时的主题测试包；None 发布同一主题但不再贡献场景。"""
     theme: dict[str, object] = {"id": "wallpaper", "name": "Scene wallpaper fixture"}

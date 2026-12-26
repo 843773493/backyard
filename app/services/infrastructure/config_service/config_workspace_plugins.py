@@ -12,6 +12,7 @@ from backyard_plugin_sdk.request_context import get_current_request_id
 
 from app.core.gateway_credentials import get_gateway_local_token
 from app.core.identifier import create_uuid_hex
+from app.core.shielded_cleanup import run_sync_shielded
 from app.core.workspace_identity import read_workspace_id
 from app.schemas.gateway.plugin_private_inputs import WorkspacePluginSchemas
 from app.schemas.gateway.service_plugin import PluginBinding
@@ -27,7 +28,6 @@ from app.services.infrastructure.config.plugin_private_inputs import (
     PluginPrivateInputStore,
     has_parameter_references,
     private_input_references,
-    remove_unreferenced_plugin_private_inputs,
 )
 from app.services.infrastructure.config.state import ConfigConflictError
 from app.services.infrastructure.config.workspace_plugins import (
@@ -154,11 +154,9 @@ class ConfigWorkspacePluginsMixin:
             retained_values.append(active.payload)
         retained_values.extend(record.payload for record in pending)
         retained = tuple(reference for value in retained_values for reference in private_input_references(value))
-        remove_unreferenced_plugin_private_inputs(
-            self._workspace_root / ".bkyd/credentials/plugins",
-            candidates=references,
-            retained=retained,
-        )
+        for gateway_id in {ref.gateway_id for ref in references}:
+            store = PluginPrivateInputStore.workspace(cast("ConfigService", self), gateway_id=gateway_id, workspace_id=workspace_id)
+            store.remove_unreferenced(candidates=references, retained=retained)
 
     async def get_workspace_plugin_schemas(self, bindings: list[PluginBinding], *,
                                            gateway_id: str | None = None) -> WorkspacePluginSchemas:
@@ -274,17 +272,17 @@ class ConfigWorkspacePluginsMixin:
         if self._workspace_root is None:
             raise ConfigConflictError("Workspace 插件私有参数缺少原配置 owner")
         declarations = await self.get_workspace_plugin_schemas(bindings, gateway_id=gateway_id)
-        store = PluginPrivateInputStore(
-            directory=self._workspace_root / ".bkyd/credentials/plugins",
+        store = PluginPrivateInputStore.workspace(
+            cast("ConfigService", self),
             gateway_id=declarations.gateway_id, workspace_id=declarations.workspace_id,
         )
         resolved: PluginParameters = {}
         try:
             for declaration in declarations.plugins:
                 binding = declaration.binding
-                resolved.setdefault(binding.package_id, {})[binding.plugin_id] = store.resolve(
-                    selected[binding.package_id][binding.plugin_id], package_id=binding.package_id,
-                    plugin_id=binding.plugin_id, schema=declaration.configuration_schema,
+                resolved.setdefault(binding.package_id, {})[binding.plugin_id] = await run_sync_shielded(
+                    store.resolve, selected[binding.package_id][binding.plugin_id], package_id=binding.package_id,
+                    plugin_id=binding.plugin_id, package_version=binding.package_version, schema=declaration.configuration_schema,
                 )
         except ValueError as error:
             raise ConfigConflictError(str(error)) from error

@@ -29,6 +29,8 @@ from app.schemas.internal_v2.mcp import (
     McpConnectionRequestDTO,
     McpPrivateHeaderWriteRequestDTO,
     McpPrivateHeaderWriteResponseDTO,
+    McpRegistrationRequestDTO,
+    McpRegistrationResponseDTO,
     McpServerDTO,
     McpServerListResponseDTO,
     McpToolDTO,
@@ -97,6 +99,12 @@ def _catalog_response(snapshot: McpManagementSnapshot, service: McpConnectionSer
     servers = [
         McpServerDTO(
             server_id=server.server_id,
+            display_name=server.display_name,
+            registration_id=server.registration_id,
+            persistent=server.persistent,
+            created_by=server.created_by,
+            available_actions=list(server.available_actions),
+            definition=server.definition,
             transport="streamable_http",
             enabled=server.enabled,
             status=server.status,
@@ -156,14 +164,53 @@ def _connection_errors():
         yield
     except LookupError as error:
         raise HTTPException(status_code=404, detail=str(error)) from error
-    except PermissionError as error:
+    except (ConfigConflictError, PermissionError) as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
     except ValidationError:
         raise
-    except ValueError as error:
+    except (TypeError, ValueError) as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
     except TimeoutError as error:
         raise HTTPException(status_code=503, detail=str(error)) from error
+
+
+@router.post("/registrations/preview", response_model=McpRegistrationResponseDTO)
+async def preview_registration(
+    body: McpRegistrationRequestDTO,
+    _: Annotated[str, Depends(verify_local_token)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    service: Annotated[McpConnectionService, Depends(get_mcp_connection_service)],
+):
+    target = _target(service)
+    with _connection_errors():
+        data = await service.registrations.preview(body, target)
+        return McpRegistrationResponseDTO(data=data, request_id=request_id, target=target)
+
+
+@router.post("/registrations", response_model=McpRegistrationResponseDTO)
+async def submit_registration(
+    body: McpRegistrationRequestDTO,
+    _: Annotated[str, Depends(verify_local_token)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    service: Annotated[McpConnectionService, Depends(get_mcp_connection_service)],
+):
+    target = _target(service)
+    with _connection_errors():
+        data = await service.registrations.submit(body, target)
+        return McpRegistrationResponseDTO(data=data, request_id=request_id, target=target)
+
+
+@router.get("/registrations/{operation_id}", response_model=McpRegistrationResponseDTO)
+async def registration_receipt(
+    operation_id: str,
+    _: Annotated[str, Depends(verify_local_token)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    service: Annotated[McpConnectionService, Depends(get_mcp_connection_service)],
+):
+    target = _target(service)
+    with _connection_errors():
+        data = service.registrations.receipt(operation_id, target)
+        return McpRegistrationResponseDTO(data=data, request_id=request_id, target=target)
 
 
 @router.get("/connection-operations", response_model=McpConnectionOperationListResponseDTO)

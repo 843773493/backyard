@@ -110,6 +110,10 @@
   overflow: auto;
 }
 
+.composer-tool-approvals .settings-approval { margin: 0; overflow-wrap: anywhere; }
+.composer-tool-approvals .settings-approval dt { margin-block-start: 8px; font-weight: 600; }
+.composer-tool-approvals .settings-approval dd { margin: 2px 0; white-space: pre-wrap; user-select: text; }
+
 .composer-tool-approvals input,
 .composer-tool-approvals textarea,
 .composer-tool-approvals select {

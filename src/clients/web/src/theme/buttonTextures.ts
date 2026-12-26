@@ -1,16 +1,17 @@
 import buttonThemeSlots from '../../../../../app/schemas/gateway/button_theme_slots.json';
-import type { PluginThemeButton, PluginThemeButtonTexture } from '../types/protocol_generated/backyard/gateway/v2/service_plugin.js';
+import type { PluginThemeButton, PluginThemeButtonTexture } from '@backyard/protocol/json/gateway/v2/service_plugin';
 
 export { buttonThemeSlots };
 export const buttonSlots = Object.values(buttonThemeSlots);
+export const voiceSlots = [buttonThemeSlots.composerDictation, buttonThemeSlots.composerCall];
 export const assetIdPattern = '^[a-f0-9]{64}$';
 const assetId = new RegExp(assetIdPattern);
 type UserTexture = { mode: 'none' } | { mode: 'image'; gateway_id: string; asset_id: string; slice: number };
-interface UserStyle { border_texture?: UserTexture }
+interface UserStyle { border_texture?: UserTexture; icon_image?: { gateway_id: string; asset_id: string } }
 export interface UserButtonControls { button?: { default?: UserStyle; slots?: Record<string, UserStyle> } }
 export interface EffectiveTexture {
   asset: { kind: 'package'; path: string } | { kind: 'user'; gatewayId: string; assetId: string };
-  slice: number;
+  slice?: number;
   field: string;
 }
 
@@ -21,8 +22,15 @@ export function readButtonControls(
   const { button } = object(raw, 'overrides.controls', ['button']);
   if (button === undefined) return {};
   const { default: inherited, slots } = object(button, 'overrides.controls.button', ['default', 'slots']);
-  const readStyle = (value: unknown, field: string) => {
-    const { border_texture: rawTexture } = object(value, field, ['border_texture']);
+  const readStyle = (value: unknown, field: string, voice = false) => {
+    const { border_texture: rawTexture, icon_image } = object(value, field, voice ? ['border_texture', 'icon_image'] : ['border_texture']);
+    if (icon_image !== undefined) {
+      const image = object(icon_image, field + '.icon_image', ['gateway_id', 'asset_id']);
+      if (typeof image.gateway_id !== 'string' || !image.gateway_id.trim()
+        || typeof image.asset_id !== 'string' || !assetId.test(image.asset_id)) {
+        throw new Error(`${field}.icon_image: 需要有效的 gateway_id 和 asset_id`);
+      }
+    }
     if (rawTexture === undefined) return;
     field += '.border_texture';
     const texture = object(rawTexture, field, ['mode', 'gateway_id', 'asset_id', 'slice']);
@@ -36,7 +44,7 @@ export function readButtonControls(
   if (inherited !== undefined) readStyle(inherited, 'overrides.controls.button.default');
   if (slots !== undefined) {
     for (const [slot, value] of Object.entries(object(slots, 'overrides.controls.button.slots', buttonSlots))) {
-      readStyle(value, `overrides.controls.button.slots.${slot}`);
+      readStyle(value, `overrides.controls.button.slots.${slot}`, voiceSlots.includes(slot));
     }
   }
   return raw as UserButtonControls;
@@ -59,6 +67,11 @@ export function mergeButtonTextures(theme?: PluginThemeButton, user?: UserButton
   if (userDefault !== undefined) defaultTexture = userDefault;
   const result = new Map<string, EffectiveTexture | null>([['default', defaultTexture ?? null]]);
   for (const slot of buttonSlots) {
+    const icon = user?.slots?.[slot]?.icon_image;
+    if (icon) result.set(slot + '.icon', {
+      asset: { kind: 'user', gatewayId: icon.gateway_id, assetId: icon.asset_id },
+      field: `overrides.controls.button.slots.${slot}.icon_image`,
+    });
     const candidates = [
       userTexture(user?.slots?.[slot]?.border_texture, `slots.${slot}.border_texture`),
       userDefault,

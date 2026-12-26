@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import asyncio
 import json
+import socket
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import cast
+from uuid import uuid4
 
 import httpx
 import psutil
@@ -21,11 +23,16 @@ from app.services.infrastructure.node_debug.session.session_store import (
     NodeDebugSessionStore,
 )
 from app.services.infrastructure.workspace_files.paths import WorkspaceFilePaths
+from tests.harness.python.run_context import TestRunContext
 from tests.support.api_helpers import (
     read_llm_request_logs,
     with_message_run_operation_id,
 )
 from tests.support.api_waiters import wait_for_job_done
+from tests.support.developer_tools import enable_developer_tools_plugins
+from tests.support.mcp.approvals import (
+    read_approvals as read_approvals,  # noqa: PLC0414 - pytest fixture
+)
 from tests.support.messages import last_assistant_message
 from tests.support.model_stream.developer_tools import (
     ScriptedGatewayState,
@@ -56,6 +63,11 @@ from tests.support.model_stream.developer_tools import (
     scripted_model_replay as scripted_model_replay,  # noqa: PLC0414 - pytest fixture
 )
 from tests.support.trace import get_trace_payload
+from tests.support.workspaces import install_test_workspace_config
+
+pytestmark = pytest.mark.parametrize(
+    "scripted_gateway_process", [["evaluate_expression"]], indirect=True, scope="module", ids=["confirm-eval"],
+)
 
 
 async def _wait_for_debug_status(
@@ -194,27 +206,33 @@ async def test_save_backyard_debug_configuration_without_starting(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("python", [False, True], ids=["javascript", "python"])
 async def test_prompt_drives_agent_debug_tools_through_real_backend(
     scripted_client: httpx.AsyncClient,
+    python: bool,
+    read_approvals,
     integration_workspace_root_path: str,
     scripted_model_replay: ScriptedModelState,
 ) -> None:
     state = scripted_model_replay
+    entry = "debug_prompt_fixture.py" if python else "debug-prompt-fixture.mjs"
+    profile = "python-capability-entry" if python else "capability-entry"
+    expression = "state.increment()" if python else "state.counter += 1"
     workspace_root = Path(integration_workspace_root_path).resolve()
     file_paths = WorkspaceFilePaths(
         workspace=workspace_root, workspace_id=read_workspace_id(workspace_root), bindings=None,
     )
-    assert not (workspace_root / "debug-prompt-fixture.mjs").exists()
+    assert not (workspace_root / entry).exists()
     capabilities_response = await scripted_client.get("/api/v1/debug/node/capabilities")
     assert capabilities_response.status_code == 200, capabilities_response.text
     capabilities = capabilities_response.json()
     assert capabilities["request_id"] == capabilities_response.headers["X-Request-ID"]
     assert str(workspace_root) not in capabilities_response.text
     launch_profile = next(p for p in capabilities["data"]["launch_profiles"]
-                          if p["name"] == "capability-entry")
-    assert launch_profile["program"] == file_paths.resolve("debug-prompt-fixture.mjs")[1]
+                          if p["name"] == profile)
+    assert launch_profile["program"] == file_paths.resolve(entry)[1]
     assert launch_profile["working_directory"] == file_paths.workspace_uri
-    fixture_path, worker_path = _write_debug_fixture(workspace_root)
+    fixture_path, worker_path = _write_debug_fixture(workspace_root, python=python)
     state.fixture_path = fixture_path.relative_to(workspace_root).as_posix()
     state.worker_path = worker_path.relative_to(workspace_root).as_posix()
     state.working_directory = "."
@@ -251,7 +269,7 @@ async def test_prompt_drives_agent_debug_tools_through_real_backend(
             "message": {"content": prompt},
             "run": {
                 "mode": "single_agent", "agent_id": "default",
-                "max_steps": 20, "timeout_seconds": 240,
+                "max_steps": 20,
             },
         }),
     )
@@ -266,8 +284,41 @@ async def test_prompt_drives_agent_debug_tools_through_real_backend(
         assert "只保存配置的调用示例" in skill_content
         assert "保存工作区调试配置" in skill_content
         assert "不以 `.vscode/launch.json` 代替" in skill_content
+        # Agent 暂停由原推进门管理，查看停止快照也不能启动源码调试。
+        owner = {"session_id": session_id, "thread_id": main_thread_id}
+        control = "/api/v1/jobs/control"
+        pausing = await scripted_client.post(control, params=owner, json={
+            "action": "pause", "operation_id": uuid4().hex,
+        })
+        assert pausing.status_code == 200, pausing.text
+        snapshot = (await scripted_client.get(control, params=owner)).raise_for_status().json()["data"]
+        assert snapshot["advancement_paused"] and snapshot["job_id"] == job_id
+        idle = await _wait_for_debug_status(scripted_client, **owner, expected="idle")
+        assert idle["run_id"] is None and idle["pid"] is None
+        resumed = await scripted_client.post(control, params=owner, json={
+            "action": "resume", "expected_execution_id": snapshot["execution_id"],
+        })
+        assert not resumed.raise_for_status().json()["data"]["advancement_paused"]
     finally:
         state.control.release(state.call_ids[1], "model.response_ready")
+    checkpoints = set()
+    for index in range(2):
+        approval, = await read_approvals(scripted_client, job_id)
+        action, = approval["actions"]
+        assert action["args"]["expression"] == expression
+        assert approval["checkpoint_id"] not in checkpoints
+        checkpoints.add(approval["checkpoint_id"])
+        paused = await _wait_for_debug_status(
+            scripted_client, session_id=session_id, thread_id=main_thread_id, expected="paused",
+        )
+        assert len(_json_array(paused["evaluations"])) == index
+        approved = await scripted_client.post(f"/api/v1/jobs/{job_id}/approvals", json={
+            "command_id": f"debug-eval-{index}", "checkpoint_id": approval["checkpoint_id"],
+            "responses": [{"approval_id": approval["approval_id"], "decisions": [
+                {"tool_call_id": action["tool_call_id"], "type": "approve"},
+            ]}],
+        })
+        assert approved.status_code == 200, approved.text
     job = await wait_for_job_done(scripted_client, job_id, max_attempts=120)
     assert job["status"] in {"completed", "succeeded"}
 
@@ -389,14 +440,14 @@ async def test_prompt_drives_agent_debug_tools_through_real_backend(
     start_state = decoded_results["start_debugging"]["state"]
     created = decoded_results["create_debug_configuration"]["created_configuration"]
     assert decoded_results["create_debug_configuration"]["scope"] == "workspace"
-    assert created["name"] == "计数流程调试"
+    assert created["name"] == ("Python 计数流程调试" if python else "计数流程调试")
     assert start_state["scope"] == "thread"
     assert not (workspace_root / ".vscode" / "launch.json").exists()
     assert start_state["status"] == "paused", start_state
     assert start_state["call_stack"], start_state
     evaluation_state = decoded_results["evaluate_expression"]["state"]
     assert evaluation_state["status"] == "paused", evaluation_state
-    assert evaluation_state["last_evaluation"]["expression"] == "state.counter += 1"
+    assert evaluation_state["last_evaluation"]["expression"] == expression
     assert evaluation_state["last_evaluation"]["value"] == "5"
     successful_results = [
         str(get_trace_payload(trace)["result"])
@@ -464,7 +515,7 @@ async def test_prompt_drives_agent_debug_tools_through_real_backend(
         json={
             "session_id": session_id,
             "thread_id": main_thread_id,
-            "path": launch_profile["program"],
+            **({"launch_profile_name": profile} if python else {"path": launch_profile["program"]}),
             "working_directory": launch_profile["working_directory"],
             "breakpoints": [{"path": fixture_path.name, "line": 3}, {"path": worker_path.name, "line": 2}],
         },
@@ -490,7 +541,7 @@ async def test_prompt_drives_agent_debug_tools_through_real_backend(
                 "session_id": session_id,
                 "thread_id": main_thread_id,
                 "action": "evaluate",
-                "params": {"expression": "state.counter += 1"},
+                "params": {"expression": expression},
             },
         )
         assert evaluation_response.status_code == 200, evaluation_response.text
@@ -535,19 +586,20 @@ async def test_prompt_drives_agent_debug_tools_through_real_backend(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("python", [False, True], ids=["javascript", "python"])
 async def test_debug_run_recovers_after_backend_process_crash_without_relaunch(
+    python: bool,
     scripted_client: httpx.AsyncClient,
     scripted_gateway_process: ScriptedGatewayState,
     integration_workspace_root_path: str,
 ) -> None:
     workspace_root = Path(integration_workspace_root_path).resolve()
-    script_path = workspace_root / "debug-backend-recovery.mjs"
-    script_path.write_text(
-        "const state = { value: 41 };\n"
-        "state.value += 1;\n"
-        "setInterval(() => {}, 1000);\n",
-        encoding="utf-8",
+    script_path = workspace_root / ("debug_backend_recovery.py" if python else "debug-backend-recovery.mjs")
+    source = (
+        "state = 41\nstate += 1\nprint(state)\n" if python else
+        "const state = { value: 41 };\nstate.value += 1;\nsetInterval(() => {}, 1000);\n"
     )
+    script_path.write_text(source, encoding="utf-8")
     created = await scripted_client.post("/api/v1/sessions", json={"title": "Debug Backend 崩溃恢复"})
     assert created.status_code == 200, created.text
     session_id = created.json()["data"]["session_id"]
@@ -611,7 +663,7 @@ async def test_debug_run_recovers_after_backend_process_crash_without_relaunch(
     evaluated = await scripted_client.post("/api/v1/debug/node/action", json={
         **owner,
         "action": "evaluate",
-        "params": {"expression": "state.value += 1"},
+        "params": {"expression": "state + 1" if python else "state.value += 1"},
     })
     assert evaluated.status_code == 200, evaluated.text
     evaluation_state = evaluated.json()["data"]
@@ -623,3 +675,90 @@ async def test_debug_run_recovers_after_backend_process_crash_without_relaunch(
     assert stopped.status_code == 200, stopped.text
     assert stopped.json()["data"]["status"] == "exited"
     assert not psutil.pid_exists(target_pid)
+
+
+@pytest.mark.asyncio
+async def test_python_workspace_close_stops_only_its_own_debug_tree(
+    request: pytest.FixtureRequest,
+    scripted_client: httpx.AsyncClient,
+    scripted_gateway_process: ScriptedGatewayState,
+    integration_workspace_root_path: str,
+    prepared_developer_tools_package: Path,
+    integration_workspace_config_path: str,
+) -> None:
+    context = TestRunContext.from_test_file(request.node.path)
+    sibling = context.runtime_root_for_node(request.node.nodeid) / "sibling"
+    sibling.mkdir(parents=True)
+    config_path = install_test_workspace_config(
+        workspace_root=sibling, config_path=Path(integration_workspace_config_path),
+        schema_path=Path.cwd() / "configs/workspace_schema.jsonc",
+    )
+    config = json.loads(config_path.read_text(encoding="utf-8"))
+    workspace = config["settings"]["workspace"]
+    workspace.pop("plugins", None)
+    workspace["runtime"].pop("debug", None)
+    config_path.write_text(json.dumps(config), encoding="utf-8")
+    registered = await scripted_client.post("/api/gateway/managed-workspaces", json={
+        "root_path": str(sibling), "name": "Python sibling", "create_directory": False,
+    })
+    assert registered.status_code == 200, registered.text
+    workspace_id = next(item["workspace_id"] for item in registered.json()["data"]["items"]
+                        if item["name"] == "Python sibling")
+    await enable_developer_tools_plugins(
+        scripted_client, gateway_id=scripted_gateway_process.gateway_id, workspace_id=workspace_id,
+        package_version=prepared_developer_tools_package.name, plugin_ids=("debugging",),
+    )
+
+    async def launch(client: httpx.AsyncClient, root: Path, initial: int):
+        script = root / "same_entry.py"
+        script.write_text(
+            f"import socket\nlistener = socket.socket()\nlistener.bind(('127.0.0.1', 0))\n"
+            f"listener.listen()\nvalue = {initial}\nprint(value)\n", encoding="utf-8",
+        )
+        created = await client.post("/api/v1/sessions", json={"title": "Python 隔离调试"})
+        session = created.raise_for_status().json()["data"]["session_id"]
+        owner = {"session_id": session, "thread_id": await _session_main_thread_id(client, session)}
+        started = await client.post("/api/v1/debug/node/start", json={
+            **owner, "path": script.name, "breakpoints": [{"path": script.name, "line": 6}],
+        })
+        assert started.status_code == 200, started.text
+        state = started.json()["data"]
+        assert state["status"] == "paused", state
+        return owner, state
+
+    async with httpx.AsyncClient(
+        base_url=scripted_client.base_url, headers=scripted_client.headers, timeout=60,
+    ) as other:
+        other.headers["X-Backyard-Workspace-Id"] = workspace_id
+        (owner, primary), (_, secondary) = await asyncio.gather(
+            launch(scripted_client, Path(integration_workspace_root_path), 42), launch(other, sibling, 11),
+        )
+        assert primary["run_id"] != secondary["run_id"]
+        adapter = psutil.Process(secondary["pid"])
+        tree = [adapter, *adapter.children(recursive=True)]
+        assert len(tree) >= 3
+        ports = [c.laddr.port for p in tree for c in p.net_connections(kind="tcp")
+                 if c.status == psutil.CONN_LISTEN and c.laddr.ip == "127.0.0.1"]
+        assert ports
+        stopped = await other.post(f"/api/gateway/workspaces/{workspace_id}/runtime/stop")
+        assert stopped.status_code == 200, stopped.text
+        assert stopped.json()["data"]["affected_workspace_ids"] == [workspace_id]
+        _, alive = await asyncio.to_thread(psutil.wait_procs, tree, timeout=10)
+        assert not alive, alive
+        for port in ports:
+            with socket.socket() as probe:
+                assert probe.connect_ex(("127.0.0.1", port)) != 0
+        evaluated = await scripted_client.post("/api/v1/debug/node/action", json={
+            **owner, "action": "evaluate", "params": {"expression": "value"},
+        })
+        current = evaluated.raise_for_status().json()["data"]
+        assert current["run_id"] == primary["run_id"]
+        assert current["evaluations"][-1]["value"] == "42"
+        (context.artifacts_dir / "workspace-debug-close.json").write_text(json.dumps({
+            "request_id": stopped.headers["X-Request-ID"], "workspace_id": workspace_id,
+            "stopped_run": secondary["run_id"], "exited_pids": [item.pid for item in tree],
+            "closed_ports": ports, "remaining_run": current["run_id"],
+            "remaining_evaluation": current["evaluations"][-1]["value"],
+        }, indent=2), encoding="utf-8")
+        finished = await scripted_client.post("/api/v1/debug/node/action", json={**owner, "action": "stop"})
+        assert finished.raise_for_status().json()["data"]["status"] == "exited"

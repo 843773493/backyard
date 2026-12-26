@@ -43,6 +43,9 @@ for (const mode of ['progressive', 'progressive-failure', 'progressive-close', '
   if (mode === 'progressive-close') expect(result.rows).toEqual(result.rowsBeforeCancel);
   else if (mode === 'progressive-identity') expect(result.rows.map(item => item.id)).toEqual(['source-access-invalidated']);
   else {
+    const reads = metadata(result);
+    expect(reads).toHaveLength(8);
+    expect(new Set(reads.map(item => item.gateway + item.path)).size).toBe(8);
     expect(result.rows.filter(item => item.selectable).every(item => item.label === 'AGENTS.md')).toBe(true);
     expect(result.selected).toEqual([result.selectedId]); expect(result.activeIds).toEqual([result.activeId]);
     if (mode === 'progressive-failure') {
@@ -61,20 +64,20 @@ test('同名 Skill 按完整 owner 和原来源 URI 分别保留，浏览只读 
 });
 test('同次 provide 的连续筛选只发现一次，四种 metadata 均不按字符重拉', async () => {
   const result = await exercise('reuse');
-  expect(workspaceReads(result)).toHaveLength(1); expect(metadata(result)).toHaveLength(8);
+  expect(workspaceReads(result)).toHaveLength(0); expect(metadata(result)).toHaveLength(8);
   expect(result.snapshots.map(rows => rows.length)).toEqual([4, 4, 1, 2, 6]);
   expect(result.snapshots[2][0].id).toBe('no-sources');
   expect(result.snapshots[0].every(item => item.highlights.label.length)).toBe(true);
 });
 test('发现未完成时修改筛选不取消共享读取，只有最新过滤结果发布', async () => {
   const result = await exercise('filter-pending');
-  expect(workspaceReads(result)).toHaveLength(1); expect(metadata(result)).toHaveLength(8);
+  expect(workspaceReads(result)).toHaveLength(0); expect(metadata(result)).toHaveLength(8);
   expect(result.aborted).toBe(0); expect(result.rows).toHaveLength(4);
   expect(result.rows.every(item => item.label.startsWith('同名'))).toBe(true);
 });
 test('重新打开重新发现 owner 当前接受的 metadata', async () => {
   const result = await exercise('reopen');
-  expect(workspaceReads(result)).toHaveLength(2); expect(metadata(result)).toHaveLength(16);
+  expect(workspaceReads(result)).toHaveLength(0); expect(metadata(result)).toHaveLength(16);
   expect(result.snapshots[0].filter(item => item.label.startsWith('同名')).every(item => item.label.endsWith('1'))).toBe(true);
   expect(result.snapshots[1].filter(item => item.label.startsWith('同名')).every(item => item.label.endsWith('2'))).toBe(true);
 });
@@ -95,7 +98,7 @@ test('本地与配置同名来源按完整 owner 和原URI分别保留，筛选�
   expect(skillRows(result)).toHaveLength(4);
   expect(new Set(result.rows.map(item => item.id)).size).toBe(8);
   expect(result.snapshots.map(rows => rows.length)).toEqual([6, 6, 1, 2, 8]);
-  expect(metadata(result)).toHaveLength(8); expect(workspaceReads(result)).toHaveLength(1);
+  expect(metadata(result)).toHaveLength(8); expect(workspaceReads(result)).toHaveLength(0);
   expect(result.requests.every(item => item.method === 'GET')).toBe(true);
   expect(result.opened).toEqual([]); expect(result.references).toEqual([]);
 });
@@ -146,7 +149,7 @@ test('不可用来源保留原 error_code、优先级和 URI，且不可接受',
 for (const mode of ['scope-change', 'scope-cancel', 'scope-pending']) test(`${mode}经原范围按钮重开并结束旧发现`, async () => {
   const result = await exercise(mode);
   expect(result.shows).toHaveLength(1); expect(result.shows[0].options.providerOptions.searchGroup).toBe(7);
-  expect(workspaceReads(result)).toHaveLength(2);
+  expect(workspaceReads(result)).toHaveLength(0);
   expect(result.shows[0].options.providerOptions.searchOwners).toHaveLength(mode === 'scope-cancel' ? 2 : 1);
   expect(result.rows).toHaveLength(mode === 'scope-cancel' ? 6 : 3);
   if (mode !== 'scope-cancel') expect(result.rows.every(item => item.detail.startsWith(`gateway_${'b'.repeat(32)} ·`))).toBe(true);

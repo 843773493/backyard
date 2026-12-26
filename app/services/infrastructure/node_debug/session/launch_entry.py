@@ -18,7 +18,6 @@ from backyard_plugin_sdk.request_context import get_current_request_id
 
 from app.core.execution_identity import get_current_gateway_id
 from app.schemas.internal_v2.node_debug import (
-    NodeDebugBindingSnapshotDTO,
     NodeDebugBreakpointRequest,
     NodeDebugDebuggerContributionDTO,
     NodeDebugRunReferenceDTO,
@@ -87,7 +86,7 @@ class NodeDebugLaunchEntryMixin:
     _get_state_admitted: Callable[[str, str], Awaitable[NodeDebugStateDTO]]
 
     async def resolve_node_debugger_binding(
-        self, *, registration_id: str | None, gateway_id: str, request_id: str,
+        self, *, registration_id: str | None, gateway_id: str, request_id: str, debugger_type: str,
     ) -> NodeDebugDebuggerContributionDTO: ...
 
     async def start(
@@ -123,14 +122,6 @@ class NodeDebugLaunchEntryMixin:
             request_id = request_id or get_current_request_id()
             if not gateway_id or not request_id:
                 raise RuntimeError("Node Debug 启动缺少当前 Gateway 或 request_id")
-            contribution = await self.resolve_node_debugger_binding(
-                registration_id=debugger_registration_id,
-                gateway_id=gateway_id,
-                request_id=request_id,
-            )
-            debugger_binding = NodeDebugBindingSnapshotDTO.model_validate(
-                contribution.model_dump(mode="json")
-            )
             async with self._owner_lock(owner):
                 await self._create_launch_orchestrator().launch(
                     NodeDebugLaunchRequest(
@@ -144,7 +135,7 @@ class NodeDebugLaunchEntryMixin:
                         actor=actor,
                         tool_name=tool_name,
                         tool_call_id=tool_call_id,
-                        debugger_binding=debugger_binding,
+                        gateway_id=gateway_id, registration_id=debugger_registration_id,
                         request_id=request_id,
                     )
                 )
@@ -163,14 +154,11 @@ class NodeDebugLaunchEntryMixin:
         async with self._admit_run(owner), self._owner_lock(owner):
             previous = self._runtimes.get(owner)
             original = previous.debugger_binding if replace_run_id is not None and previous is not None else None
-            contribution = await self.resolve_node_debugger_binding(
-                registration_id=original.registration_id if original else debugger_registration_id, gateway_id=gateway_id, request_id=request_id,
-            )
             runtime = await self._create_launch_orchestrator().launch(NodeDebugLaunchRequest(
                 owner=owner, path="", args=[], breakpoints=[], configuration_id=configuration_id,
                 launch_profile_name=None, working_directory=None, actor=actor,
                 tool_name=tool_name, tool_call_id=tool_call_id,
-                debugger_binding=NodeDebugBindingSnapshotDTO.model_validate(contribution.model_dump()),
+                gateway_id=gateway_id, registration_id=original.registration_id if original else debugger_registration_id,
                 request_id=request_id, expected_revision=expected_revision, replace_run_id=replace_run_id,
             ))
             return run_reference(runtime)
@@ -211,36 +199,18 @@ class NodeDebugLaunchEntryMixin:
                 resolved_request_id = request_id or get_current_request_id()
                 if not resolved_request_id:
                     raise RuntimeError("Node Debug 重启缺少当前 request_id")
-                contribution = await self.resolve_node_debugger_binding(
-                    registration_id=frozen_binding.registration_id,
-                    gateway_id=resolved_gateway_id,
-                    request_id=resolved_request_id,
-                )
-                if contribution.gateway_id != frozen_binding.gateway_id:
-                    raise RuntimeError("Node Debug 重启目标 Gateway 与原 run 不匹配")
-                debugger_binding = NodeDebugBindingSnapshotDTO.model_validate(
-                    contribution.model_dump(mode="json")
-                )
+                if resolved_gateway_id != frozen_binding.gateway_id:
+                    raise RuntimeError("调试重启目标 Gateway 与原 run 不匹配")
                 async with runtime.state_lock:
-                    path = runtime.relative_script_path
-                    args = list(runtime.args)
+                    path = None if "program" in runtime.profile_defaults else runtime.relative_script_path
+                    args = [] if "args" in runtime.profile_defaults else list(runtime.args)
                     breakpoints = [item.model_copy(deep=True) for item in runtime.breakpoints.values()]
                     launch_profile_name = runtime.launch_profile_name
                     working_directory = (
                         str(runtime.working_directory)
-                        if runtime.working_directory is not None
+                        if runtime.working_directory is not None and "working_directory" not in runtime.profile_defaults
                         else ""
                     )
-                outcome = await self._lifecycle.stop_runtime(runtime)
-                if outcome == "reconcile_required":
-                    # 旧实例无法核实终态：保持 reconcile_required，绝不为同一 owner 启动新实例。
-                    self._session_state.write_session_manifest(session_id, thread_id)
-                    raise RuntimeError(
-                        "旧调试实例无法核实终态，保持 reconcile_required；拒绝重启: "
-                        f"session_id={session_id}, thread_id={thread_id}"
-                    )
-                async with runtime.state_lock:
-                    runtime.status = "exited"
                 await self._create_launch_orchestrator().launch(
                     NodeDebugLaunchRequest(
                         owner=owner,
@@ -254,7 +224,7 @@ class NodeDebugLaunchEntryMixin:
                         actor=actor,
                         tool_name=tool_name,
                         tool_call_id=tool_call_id,
-                        debugger_binding=debugger_binding,
+                        gateway_id=resolved_gateway_id, registration_id=frozen_binding.registration_id,
                         request_id=resolved_request_id,
                     )
                 )
@@ -278,6 +248,7 @@ class NodeDebugLaunchEntryMixin:
                 max_actions=MAX_NODE_DEBUG_ACTIONS,
                 load_session=self._session_state.ensure_loaded,
                 read_configuration=self._configuration_registry.get,
+                resolve_binding=self.resolve_node_debugger_binding,
                 read_runtime_config=self._get_typed_debug_runtime_config,
                 observe_sources=self._source_reconciliation.observe_sources,
                 persist_state=self._session_state.write_session_manifest,

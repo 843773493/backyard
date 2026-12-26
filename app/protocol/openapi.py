@@ -53,6 +53,10 @@ from app.schemas.gateway.plugin_installation import (
     PluginInstallOperationDTO,
     PluginInstallOperationRequest,
     PluginInventoryResultDTO,
+    PluginShareCatalogDTO,
+    PluginShareCatalogRequest,
+    PluginShareSelection,
+    PluginShareTemplateDTO,
     PluginSourceArtifact,
     PluginSourceCatalogDTO,
     PluginSourceCatalogRequest,
@@ -111,6 +115,7 @@ MESSAGE_STREAM_HTTP_JSON_DESCRIPTORS: dict[str, str] = {
 HTTP_JSON_DESCRIPTORS: Mapping[str, str] = {
     name: f"{public_pb2.DESCRIPTOR.package}.{name}"
     for name in (
+        "ClientActionReplyDTO",
         "AgentDTO", "ModelPlansDTO", "WorkspaceDefaultAgentUpdateRequest", "WorkspaceDefaultModelPlanUpdateRequest",
         "PendingRequestReorderRequest", "PendingRequestWithdrawalRequest", "PendingRequestWithdrawalDTO",
         "UserQuestionDTO", "UserQuestionSummaryDTO", "UserQuestionPageDTO",
@@ -142,7 +147,7 @@ HTTP_JSON_DESCRIPTORS: Mapping[str, str] = {
         "SessionForkRequest", "SessionForkSourcePointDTO", "SessionForkResultDTO", "SessionForkOriginDTO",
         "SessionForkTransferRequest", "SessionForkTransferResultDTO",
         "SessionCreateRequest", "SessionCreatedDTO", "SessionDTO", "SessionInformationSnapshotDTO",
-        "TeamCreateRequest", "TeamBoardDTO",
+        "TeamCreateRequest", "TeamBoardDTO", "ChildThreadListDTO", "SessionTeamDirectoryDTO",
         "ThreadSelectionDTO", "ThreadSelectionUpdateRequest", "ThreadArchiveRequest",
         "ArchiveOperationDTO", "ThreadArchiveResultDTO", "ThreadDeleteRequest", "ThreadDeleteResultDTO",
         "SessionThreadSearchResultsDTO", "SessionThreadDirectoryDTO",
@@ -170,6 +175,7 @@ HTTP_JSON_DESCRIPTORS: Mapping[str, str] = {
         "SessionSkillUntrackRequest", "SessionSkillUntrackResultDTO",
         "McpServerDTO", "McpConnectionOperationDTO", "McpConnectionRequestDTO",
         "McpAuthorizationDTO", "McpAuthorizationCallbackDTO",
+        "McpRegistrationRequestDTO", "McpRegistrationResponseDTO",
         "McpPrivateHeaderRefDTO", "McpPrivateHeaderWriteRequestDTO", "McpPrivateHeaderWriteResponseDTO",
         "McpServerListResponseDTO", "McpConnectionOperationListResponseDTO",
         "McpConnectionOperationResponseDTO", "McpAuthorizationResponseDTO",
@@ -211,6 +217,7 @@ GATEWAY_HTTP_JSON_DESCRIPTORS: Mapping[str, str] = {
         "GatewayDiagnosticLogQueryRequest", "GatewayDiagnosticLogQueryResultDTO",
         "GatewayDiagnosticLogLocateRequest", "GatewayDiagnosticLogLocationDTO",
         "GatewayDiagnosticLogHistoryRequest", "GatewayDiagnosticLogWindowDTO",
+        "GatewayDiagnosticHistoryDTO",
         "GatewayServiceStatusDTO", "GatewayRuntimeBlockerDTO",
         "GatewayConfigSourcesDTO", "GatewayConfigReloadStatusDTO", "GatewayConfigEventsDTO",
         "GatewayConfigPendingHealthProofRequest", "GatewayConfigPendingDiscardRequest",
@@ -230,7 +237,8 @@ GATEWAY_HTTP_JSON_DESCRIPTORS: Mapping[str, str] = {
 
 GATEWAY_HTTP_JSON_DESCRIPTORS = dict(GATEWAY_HTTP_JSON_DESCRIPTORS) | {
     name: f"{secrets_pb2.DESCRIPTOR.package}.{name}" for name in (
-        "SecretMetadataDTO", "GatewaySecretsDTO", "GatewaySecretDTO", "CreateSecretRequest", "UpdateSecretRequest",
+        "SecretBinding", "SecretBindings", "SecretMetadataDTO", "GatewaySecretsDTO", "GatewaySecretDTO",
+        "CreateSecretRequest", "UpdateSecretRequest",
     )
 }
 
@@ -243,6 +251,7 @@ GATEWAY_HTTP_JSON_DESCRIPTORS = dict(GATEWAY_HTTP_JSON_DESCRIPTORS) | {
         "PluginConfigurationSchemasRequest", "PluginConfigurationSchemasDTO",
         "InstalledPluginPackageDTO", "PluginInventoryResultDTO", "PluginRuntimeStatusDTO",
         "PluginSlotStatusDTO", "PluginUninstallResultDTO",
+        "PluginShareSelection", "PluginShareCatalogRequest", "PluginShareCatalogDTO", "PluginShareTemplateDTO",
         "PluginSourceCatalogRequest", "PluginSourceCatalogDTO", "PluginInstallOperationRequest", "PluginInstallOperationDTO",
     )
 }
@@ -282,6 +291,7 @@ SSE_JSON_DESCRIPTORS: Mapping[str, Descriptor] = {
     "PluginRuntimeStatusDTO": service_plugin_pb2.DESCRIPTOR.message_types_by_name["PluginRuntimeStatusDTO"],
     "ConfigEventDTO": public_pb2.DESCRIPTOR.message_types_by_name["ConfigEventDTO"],
     "FederatedSearchEventDTO": search_public_pb2.DESCRIPTOR.message_types_by_name["FederatedSearchEventDTO"],
+    "SessionDirectoryChangeDTO": public_pb2.DESCRIPTOR.message_types_by_name["SessionDirectoryChangeDTO"],
     "WorkspaceResourceChangesDTO": public_pb2.DESCRIPTOR.message_types_by_name["WorkspaceResourceChangesDTO"],
     "NavigationSnapshotDTO": public_pb2.DESCRIPTOR.message_types_by_name["NavigationSnapshotDTO"],
     "TraceEventDTO": trace_pb2.DESCRIPTOR.message_types_by_name["TraceEvent"],
@@ -291,9 +301,11 @@ SSE_JSON_DESCRIPTORS: Mapping[str, Descriptor] = {
     "PersistentTaskChangedDTO": public_pb2.DESCRIPTOR.message_types_by_name["PersistentTaskChangedDTO"],
     **{name: public_pb2.DESCRIPTOR.message_types_by_name[name] for name in (
         "ThreadExecutionControlDTO", "PendingRequestListDTO",
+        "ClientActionReadyDTO", "ClientActionRequestDTO",
         "McpServerListResponseDTO", "McpConnectionOperationListResponseDTO", "McpConnectionOperationResponseDTO",
         "NodeDebugStateDTO", "ToolTestRunDTO",
     )},
+    "GatewayDiagnosticHistoryDTO": gateway_public_pb2.DESCRIPTOR.message_types_by_name["GatewayDiagnosticHistoryDTO"],
     "GatewayDiagnosticLogDTO": gateway_public_pb2.DESCRIPTOR.message_types_by_name["GatewayDiagnosticLogDTO"],
     "GatewayManagementDirectoryDTO": gateway_public_pb2.DESCRIPTOR.message_types_by_name["GatewayManagementDirectoryDTO"],
     "GatewayWorkspaceListDTO": gateway_public_pb2.DESCRIPTOR.message_types_by_name["GatewayWorkspaceListDTO"],
@@ -359,6 +371,7 @@ def assert_gateway_http_schemas(document: JsonSchemaValue, pool: DescriptorPool 
         PluginPrivateInputReference, PluginPrivateInputWriteRequest,
         PluginConfigurationSchemasRequest, PluginConfigurationSchemaDTO, PluginConfigurationSchemasDTO,
         PluginInstanceView, InstalledPluginPackageDTO, PluginSourceStatusDTO, PluginInventoryResultDTO,
+        PluginShareSelection, PluginShareCatalogRequest, PluginShareCatalogDTO, PluginShareTemplateDTO,
         PluginSourceConfig, PluginSourceArtifact, PluginSourceCatalogRequest, PluginSourceCatalogDTO,
         FrozenPluginInstallArtifact, PluginInstallOperationRequest, PluginInstallOperationDTO,
         PluginSlotStatusDTO, PluginRuntimeStatusDTO, PluginShutdownDTO, PluginUninstallResultDTO,

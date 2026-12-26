@@ -260,6 +260,7 @@ def _gateway_config_event_dto(event) -> GatewayConfigEventDTO:
 @router.get("/api/gateway/health", response_model=APIResponse[GatewayHealthDTO])
 async def health(
     request: Request,
+    response: Response,
     request_id: Annotated[str, Depends(get_request_id)],
     registry: Annotated[GatewayWorkspaceRegistry, Depends(get_registry)],
 ):
@@ -267,6 +268,7 @@ async def health(
     if isinstance(startup_ready, asyncio.Future):
         await asyncio.shield(startup_ready)
     request.app.state.federation_channel_owner.assert_healthy()
+    response.headers["X-Gateway-Runtime-Instance-ID"] = request.app.state.diagnostic_history.instance_id
     return APIResponse(
         data=GatewayHealthDTO(
             gateway_id=request.app.state.gateway_id,

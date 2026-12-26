@@ -302,6 +302,25 @@ def _plugin_control_identity(
     return address.port, token
 
 
+async def _wait_workspace_status(
+    case: ChannelGatewayCase,
+    workspace_id: str,
+    expected: str,
+    *,
+    timeout_seconds: float = 60,
+) -> None:
+    deadline = time.monotonic() + timeout_seconds
+    while time.monotonic() < deadline:
+        response = await case.client.get("/api/gateway/workspaces")
+        response.raise_for_status()
+        items = cast(list[dict[str, object]], response.json()["data"]["items"])
+        workspace = next(item for item in items if item["workspace_id"] == workspace_id)
+        if workspace["status"] == expected:
+            return
+        await asyncio.sleep(0.05)
+    raise TimeoutError(f"Workspace 未在期限内进入 {expected}")
+
+
 @pytest.fixture
 async def channel_gateway_case(
     request: pytest.FixtureRequest,
@@ -382,7 +401,7 @@ async def channel_gateway_case(
                 if channel_state["accounts"] or channel_state["bindings"]:
                     raise AssertionError("共享通道装具不得预建账号或绑定")
 
-                yield ChannelGatewayCase(
+                case = ChannelGatewayCase(
                     context=context,
                     backyard_home=home,
                     client=client,
@@ -395,6 +414,8 @@ async def channel_gateway_case(
                     provider_id=provider_id,
                     expected_reply=_EXPECTED_REPLY,
                 )
+                await _wait_workspace_status(case, workspace_id, "ready")
+                yield case
         finally:
             close_gateway_process(gateway)
 

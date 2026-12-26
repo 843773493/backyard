@@ -6,14 +6,35 @@ import asyncio
 import logging
 import sys
 import time
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Literal
 
+import httpx
+from websockets.exceptions import InvalidStatus
+
+from app.core.failures import failure_detail
 from app.gateway.credentials import FederationCredentialStore
+from app.gateway.federation import RemoteIdentityError
 from app.gateway.federation.channel import FederationChannelSession
 from app.gateway.federation.dialer import HubDialRequest, dial_spoke_channel
 from app.gateway.federation.ports import FederationSpoke
 from app.gateway.federation.rpc import FederationRpcService
-from app.gateway.registry import GatewayWorkspaceRegistry
+from app.gateway.registry import (
+    GatewayWorkspaceRegistry,
+    RemoteProjectionPublishedError,
+    WorkspaceTarget,
+)
+from app.gateway.remote_gateway import restore_remote_gateway
+from app.protocol.federation import (
+    FEDERATION_AUTHORIZATION_REVOKED,
+    FEDERATION_INVALID_CREDENTIAL,
+    FEDERATION_MALFORMED_FRAME,
+    FEDERATION_MISSING_CREDENTIAL,
+    FEDERATION_UNKNOWN_PEER,
+    FederationError,
+)
+from app.schemas.gateway.management_targets import GatewayConnectionStateDTO
 
 logger = logging.getLogger(__name__)
 
@@ -23,19 +44,60 @@ def registered_spokes(registry: GatewayWorkspaceRegistry) -> tuple[FederationSpo
                  for item in registry.remote_gateway_connections() if item.enabled)
 
 
+@dataclass(slots=True)
+class _Recovery:
+    generation: int
+    wake: asyncio.Event = field(default_factory=asyncio.Event)
+    result: asyncio.Future[tuple[WorkspaceTarget, ...]] | None = None
+    online_since: float | None = None
+    failures: int = 0
+    verifying: bool = False
+
+    def settle(self, *, targets: tuple[WorkspaceTarget, ...] = (), error: Exception | None = None) -> None:
+        if self.result is None:
+            return
+        if error is None:
+            self.result.set_result(targets)
+        else:
+            self.result.set_exception(error)
+            self.result.exception()  # 所有手动等待者都可能已取消。
+        self.result = None
+
+    def disconnected(self, now: float) -> None:
+        if self.online_since is not None and now - self.online_since >= 30:
+            self.failures = 0
+        self.online_since = None
+
+    def backoff(self) -> int:
+        self.failures += 1
+        return (1, 2, 4, 8, 16, 30)[min(5, self.failures - 1)]
+
+
+def _blocked(error: Exception) -> bool:
+    if isinstance(error, (PermissionError, RemoteIdentityError, ValueError, FileNotFoundError)):
+        return True
+    if isinstance(error, (httpx.HTTPStatusError, InvalidStatus)):
+        return error.response.status_code in (401, 403)
+    return isinstance(error, FederationError) and error.code in {
+        FEDERATION_AUTHORIZATION_REVOKED, FEDERATION_INVALID_CREDENTIAL, FEDERATION_MISSING_CREDENTIAL,
+        FEDERATION_MALFORMED_FRAME, FEDERATION_UNKNOWN_PEER,
+    }
+
+
 class FederationChannelOwner:
     def __init__(
         self, *, registry: GatewayWorkspaceRegistry, credentials: FederationCredentialStore,
-        gateway_root: Path, service: FederationRpcService, reconnect_seconds: float,
+        gateway_root: Path, service: FederationRpcService, log_dir: Path,
+        health_request_timeout_seconds: float, health_poll_interval_seconds: float,
     ) -> None:
-        if reconnect_seconds <= 0:
-            raise ValueError("channel reconnect_seconds 必须为正数")
         self._registry = registry
         self._credentials = credentials
         self._root = gateway_root
         self._service = service
-        self._reconnect_seconds = reconnect_seconds
-        self._requests: dict[str, HubDialRequest] = {}
+        self._log_dir = log_dir
+        self._health_timeout = health_request_timeout_seconds
+        self._health_poll = health_poll_interval_seconds
+        self._recoveries: dict[str, _Recovery] = {}
         self._tasks: dict[str, asyncio.Task[None]] = {}
         self._sessions: dict[str, FederationChannelSession] = {}
         self._changed = asyncio.Event()
@@ -46,10 +108,11 @@ class FederationChannelOwner:
         self._changed.set()
 
     async def start(self) -> None:
-        if self._runner is not None:
+        if self._registry.connection_owner is not None:
             raise RuntimeError("FederationChannelOwner 不允许重复启动")
+        self._registry.connection_owner = self
         self._registry.add_commit_observer(self.registry_committed)
-        await self._reconcile()
+        self._reconcile()
         self._runner = asyncio.create_task(self._run(), name="federation-channel-owner")
         self._runner.add_done_callback(self._finished)
 
@@ -63,125 +126,282 @@ class FederationChannelOwner:
 
     async def _run(self) -> None:
         while True:
-            try:
-                await asyncio.wait_for(self._changed.wait(), timeout=self._reconnect_seconds)
-            except TimeoutError:
-                pass
+            await self._changed.wait()
             self._changed.clear()
-            self.assert_healthy()
-            await self._reconcile()
+            self._reconcile()
 
-    async def _reconcile(self) -> None:
-        desired: dict[str, HubDialRequest] = {}
-        for connection in self._registry.remote_gateway_connections():
-            if not connection.enabled:
+    def _reconcile(self) -> None:
+        desired = {item.connection_id: self._registry.connection_generation(item.connection_id)
+                   for item in self._registry.remote_gateway_connections() if item.enabled}
+        for key, task in tuple(self._tasks.items()):
+            if self._recoveries[key].generation == desired.get(key):
                 continue
-            try:
-                route = self._registry.remote_gateway_route(connection.connection_id, check_health=True)
-            except LookupError as error:
-                # registry 恢复隧道后会再次提交；未连接状态必须可诊断，不伪造 channel。
-                logger.warning("联邦 channel 等待现有 SSH 隧道恢复: %s", error)
+            if not task.done():
+                if not task.cancelling():
+                    task.cancel()
                 continue
-            except RuntimeError as error:
-                self._registry.mark_remote_gateway_error(connection.connection_id, str(error))
+            self._tasks.pop(key)
+            self._recoveries.pop(key).settle(error=LookupError("原连接登记已失效"))
+        for key, generation in desired.items():
+            if key in self._tasks:
                 continue
-            try:
-                credential = self._credentials.get(connection.connection_id)
-            except (LookupError, PermissionError) as error:
-                logger.warning("联邦 channel 凭据已撤销，关闭原连接: %s", error)
-                continue
-            if credential.peer_gateway_id != self._service.gateway_id:
-                raise PermissionError("outbound federation credential 不属于当前 hub")
-            desired[connection.connection_id] = HubDialRequest(
-                route.base_url, credential.token, route.connection.remote_gateway_id, route.connection.connection_id,
-                route.generation,
-            )
-        for connection_id in tuple(self._tasks):
-            if not self._tasks[connection_id].done() and self._requests[connection_id] == desired.get(connection_id):
-                continue
-            task = self._tasks.pop(connection_id)
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
-            self._requests.pop(connection_id)
-        for connection_id, request in desired.items():
-            if connection_id in self._tasks:
-                continue
-            self._requests[connection_id] = request
-            task = asyncio.create_task(self._keep_channel(request), name="federation-spoke-channel")
+            state = self._recoveries[key] = _Recovery(generation)
+            task = asyncio.create_task(self._recover(key, state), name=f"federation-recovery:{key}")
             task.add_done_callback(self._finished)
-            self._tasks[connection_id] = task
+            task.add_done_callback(lambda _: self._changed.set())
+            self._tasks[key] = task
 
-    async def _keep_channel(self, request: HubDialRequest) -> None:
-        epoch = max((item.channel_epoch for item in self._service.control_store.active_channels()), default=0)
+    async def reconnect(self, key: str) -> tuple[WorkspaceTarget, ...]:
+        self.assert_healthy()
+        self._reconcile()
+        state = self._recoveries.get(key)
+        if state is None or state.generation != self._registry.connection_generation(key):
+            raise LookupError("连接已停用或正在换代")
+        if state.result is None:
+            state.result = asyncio.get_running_loop().create_future()
+            if not state.verifying:
+                state.wake.set()
+        return await asyncio.shield(state.result)
+
+    def verify_after_transport_error(self, key: str, runtime: object) -> None:
+        state = self._recoveries.get(key)
+        if (state is not None and state.online_since is not None and not state.verifying
+                and self._registry.connection_generation(key) == state.generation
+                and self._registry.reusable_tunnel(key) is runtime):
+            state.wake.set()
+
+    async def _restore(self, key: str) -> tuple[WorkspaceTarget, ...]:
+        return await restore_remote_gateway(
+            registry=self._registry, connection_id=key, log_dir=self._log_dir,
+            health_request_timeout_seconds=self._health_timeout, health_poll_interval_seconds=self._health_poll,
+        )
+
+    async def _recover(self, key: str, state: _Recovery) -> None:
+        loop = asyncio.get_running_loop()
+        interrupted = loop.time()
+        immediate = True
+        initial = self._registry.reusable_tunnel(key) is None
+        verify = initial
+        targets: tuple[WorkspaceTarget, ...] = ()
+        scope: Literal["ssh", "gateway", "rpc"] = "ssh" if initial else "rpc"
+        detail = None
+
+        def publish(*, retry: int | None = None, blocked: bool = False) -> None:
+            offline = loop.time() - interrupted >= 40
+            self._registry.publish_connection_state(key, GatewayConnectionStateDTO(
+                generation=state.generation, attempt=state.failures + (retry is None),
+                status="blocked" if blocked else "offline" if offline else "connecting" if initial else "reconnecting",
+                failure_scope=scope, connection_error=detail, retry_after_ms=None if retry is None else retry * 1000,
+                actions=["edit"] if blocked else ["reconnect"],
+            ))
+
+        def mark_offline() -> None:
+            if state.online_since is None and self._recoveries.get(key) is state and any(
+                item.connection_id == key for item in self._registry.remote_gateway_connections()
+            ):
+                current = self._registry.connection_state(key)
+                if current.generation == state.generation:
+                    self._registry.publish_connection_state(key, current.model_copy(update={"status": "offline"}))
+
         while True:
-            session = None
+            state.wake.clear()
+            timer = loop.call_at(interrupted + 40, mark_offline) if loop.time() - interrupted < 40 else None
             try:
-                # 连接 locator 与 epoch 不进入任何业务 identity。
-                epoch = max(epoch + 1, time.time_ns())
-                session = await dial_spoke_channel(
-                    request=request, local_gateway_id=self._service.gateway_id, gateway_root=self._root,
-                    handler=self._service.request_handler(), channel_epoch=epoch,
-                )
-                await self._service.adopt_outbound_channel(session)
-                peer = session.handshake.peer
-                self._registry.observe_reverse_access(peer.connection_id, peer.gateway_id, peer.signing_key_fingerprint)
-                self._sessions[request.connection_id] = session
-                reason = await session.wait_closed()
-                logger.warning("联邦 spoke channel 断开: peer=%s, reason=%s", request.expected_peer_gateway_id, reason)
+                if self._registry.reusable_tunnel(key) is None:
+                    scope, verify = "ssh", True
+                publish()
+                deadline = loop.time() + 60
+                async with asyncio.timeout_at(deadline) as attempt:
+                    if verify:
+                        if self._registry.reusable_tunnel(key) is not None:
+                            scope = "gateway"
+                        try:
+                            targets = await self._restore(key)
+                        except RemoteProjectionPublishedError as error:
+                            state.settle(error=error)
+                            logger.exception("连接投影已提交，后续处理失败: %s", key)
+                            targets = error.publication.targets
+                        state.generation = self._registry.connection_generation(key)
+                        verify = False
+                    route = self._registry.remote_gateway_route(key, check_health=True)
+                    credential = self._credentials.get(key)
+                    if credential.peer_gateway_id != self._service.gateway_id:
+                        raise PermissionError("outbound federation credential 不属于当前 hub")
+                    scope = "rpc"
+                    publish()
+                    request = HubDialRequest(route.base_url, credential.token, route.connection.remote_gateway_id,
+                                             key, route.generation)
+                    expiry = loop.call_later(max(0, credential.expires_at.timestamp() - time.time()), state.wake.set)
+                    try:
+                        reason = await self._keep_channel(request, state, targets, attempt)
+                    finally:
+                        expiry.cancel()
+                interrupted = loop.time()
+                if state.online_since is not None and interrupted - state.online_since >= 30:
+                    immediate = True
+                state.disconnected(interrupted)
+                initial = False
+                detail = None
+                if reason is not None and _blocked(reason):
+                    raise reason
+                # 通道断开后只核实这一路的控制面。复用健康隧道，区分目标停止与单独 RPC 失败。
+                verify = True
+                if immediate and not state.failures:
+                    immediate = False
+                    continue
+                raise reason or ConnectionError("联邦通道短时恢复后再次中断")
             except asyncio.CancelledError:
                 raise
-            except Exception:
-                logger.exception("联邦 spoke channel 无法连接: peer=%s", request.expected_peer_gateway_id)
+            except Exception as error:
+                if self._failure is error:
+                    raise
+                if self._tasks.get(key) is not asyncio.current_task() or not any(
+                    item.connection_id == key and item.enabled for item in self._registry.remote_gateway_connections()
+                ) or state.generation != self._registry.connection_generation(key):
+                    return
+                if state.online_since is not None:
+                    interrupted = loop.time()
+                    state.disconnected(interrupted)
+                    verify, initial = True, False
+                if verify and scope != "rpc" and self._registry.reusable_tunnel(key) is not None:
+                    scope = "gateway"
+                blocked = _blocked(error)
+                if blocked and scope == "rpc":
+                    scope = "gateway"
+                detail = failure_detail(error, stage=f"remote_{scope}", label="远端连接恢复失败")
+                state.settle(error=error if isinstance(error, (LookupError, ValueError, OSError, RuntimeError, httpx.HTTPError))
+                             else RuntimeError(detail))
+                if blocked:
+                    publish(blocked=True)
+                    if timer is not None:
+                        timer.cancel()
+                    state.wake.clear()
+                    await state.wake.wait()
+                    interrupted = loop.time()
+                    verify = True
+                    continue
+                delay = state.backoff()
+                publish(retry=delay)
+                state.wake.clear()
+                try:
+                    async with asyncio.timeout(delay):
+                        await state.wake.wait()
+                except TimeoutError:
+                    pass
             finally:
-                if session is not None:
-                    self._sessions.pop(request.connection_id, None)
-                    active_error = sys.exception()
-                    cancellation_error = (
-                        active_error
-                        if isinstance(active_error, asyncio.CancelledError)
-                        else None
-                    )
-                    cleanup_error: BaseException | None = None
+                if timer is not None:
+                    timer.cancel()
+
+    async def _keep_channel(
+        self, request: HubDialRequest, state: _Recovery,
+        targets: tuple[WorkspaceTarget, ...], attempt: asyncio.Timeout,
+    ) -> FederationError | None:
+        epoch = max((item.channel_epoch for item in self._service.control_store.active_channels()), default=0)
+        session = None
+        try:
+            session = await dial_spoke_channel(
+                request=request, local_gateway_id=self._service.gateway_id, gateway_root=self._root,
+                handler=self._service.request_handler(), channel_epoch=max(epoch + 1, time.time_ns()),
+            )
+            key = request.connection_id
+            if self._registry.connection_generation(key) != state.generation:
+                raise LookupError("联邦握手期间连接已换代")
+            await self._service.adopt_outbound_channel(session)
+            peer = session.handshake.peer
+            self._registry.observe_reverse_access(peer.connection_id, peer.gateway_id, peer.signing_key_fingerprint)
+            self._sessions[key] = session
+            attempt.reschedule(None)
+            state.online_since = asyncio.get_running_loop().time()
+            self._registry.publish_connection_state(key, GatewayConnectionStateDTO(
+                generation=state.generation, attempt=0, status="connected", actions=["reconnect"],
+            ))
+            state.wake.clear()
+            state.settle(targets=targets)
+            reason = await self._monitor(key, state, session, request.credential_token)
+            logger.warning("联邦 spoke channel 断开: peer=%s, reason=%s", request.expected_peer_gateway_id, reason)
+            return reason
+        finally:
+            if session is not None:
+                self._sessions.pop(request.connection_id, None)
+                active_error = sys.exception()
+                cancellation_error = (
+                    active_error
+                    if isinstance(active_error, asyncio.CancelledError)
+                    else None
+                )
+                cleanup_error: BaseException | None = None
+                try:
+                    self._service.unregister_channel(session.channel_instance_id)
+                except BaseException as error:  # noqa: BLE001 - 后续仍须关闭并 join 已取得的 session
+                    if isinstance(error, asyncio.CancelledError):
+                        cancellation_error = cancellation_error or error
+                    else:
+                        cleanup_error = error
+                for action, cleanup in (
+                    ("关闭联邦 channel", session.close),
+                    ("等待联邦 channel 任务结束", session.join),
+                ):
                     try:
-                        self._service.unregister_channel(session.channel_instance_id)
-                    except BaseException as error:  # noqa: BLE001 - 后续仍须关闭并 join 已取得的 session
+                        await cleanup()
+                    except BaseException as error:  # noqa: BLE001 - 一项清理失败后仍执行后续清理
                         if isinstance(error, asyncio.CancelledError):
                             cancellation_error = cancellation_error or error
-                        else:
+                        elif cleanup_error is None:
                             cleanup_error = error
-                    for action, cleanup in (
-                        ("关闭联邦 channel", session.close),
-                        ("等待联邦 channel 任务结束", session.join),
-                    ):
-                        try:
-                            await cleanup()
-                        except BaseException as error:  # noqa: BLE001 - 一项清理失败后仍执行后续清理
-                            if isinstance(error, asyncio.CancelledError):
-                                cancellation_error = cancellation_error or error
-                            elif cleanup_error is None:
-                                cleanup_error = error
-                            else:
-                                cleanup_error.add_note(
-                                    f"{action}也失败：{type(error).__name__}: {error}"
-                                )
-                    if cleanup_error is not None:
-                        self._failure = cleanup_error
-                        if active_error is not None:
-                            active_error.add_note(
-                                "清理已取得的联邦 channel 时失败："
-                                f"{type(cleanup_error).__name__}: {cleanup_error}"
-                            )
-                        elif cancellation_error is not None:
-                            cancellation_error.add_note(
-                                "取消时联邦 channel 清理也失败："
-                                f"{type(cleanup_error).__name__}: {cleanup_error}"
-                            )
-                            raise cancellation_error
                         else:
-                            raise cleanup_error
-                    elif active_error is None and cancellation_error is not None:
+                            cleanup_error.add_note(
+                                f"{action}也失败：{type(error).__name__}: {error}"
+                            )
+                if cleanup_error is not None:
+                    self._failure = cleanup_error
+                    if active_error is not None:
+                        active_error.add_note(
+                            "清理已取得的联邦 channel 时失败："
+                            f"{type(cleanup_error).__name__}: {cleanup_error}"
+                        )
+                    elif cancellation_error is not None:
+                        cancellation_error.add_note(
+                            "取消时联邦 channel 清理也失败："
+                            f"{type(cleanup_error).__name__}: {cleanup_error}"
+                        )
                         raise cancellation_error
-            await asyncio.sleep(self._reconnect_seconds)
+                    else:
+                        raise cleanup_error
+                elif active_error is None and cancellation_error is not None:
+                    raise cancellation_error
+
+    async def _monitor(
+        self, key: str, state: _Recovery, session: FederationChannelSession, original_token: str,
+    ) -> FederationError | None:
+        # 健康期间只等通道关闭或显式核实，不定时请求远端。人工与代理疑似断连共享本次核实。
+        closed = asyncio.create_task(session.wait_closed())
+        try:
+            while not closed.done():
+                wake = asyncio.create_task(state.wake.wait())
+                try:
+                    await asyncio.wait((wake, closed), return_when=asyncio.FIRST_COMPLETED)
+                finally:
+                    wake.cancel()
+                    await asyncio.gather(wake, return_exceptions=True)
+                if closed.done() or self._registry.reusable_tunnel(key) is None:
+                    break
+                state.wake.clear()
+                state.verifying = True
+                try:
+                    async with asyncio.timeout(60):
+                        targets = await self._restore(key)
+                        if self._credentials.get(key).token != original_token:
+                            break
+                        state.settle(targets=targets)
+                except RemoteProjectionPublishedError as error:
+                    state.settle(error=error)
+                    logger.exception("连接投影已提交，后续处理失败: %s", key)
+                finally:
+                    state.verifying = False
+            return closed.result() if closed.done() else None
+        finally:
+            closed.cancel()
+            await asyncio.gather(closed, return_exceptions=True)
 
     def assert_healthy(self) -> None:
         if self._failure is not None:
@@ -195,7 +415,10 @@ class FederationChannelOwner:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
         self._tasks.clear()
-        self._requests.clear()
+        for state in self._recoveries.values():
+            state.settle(error=LookupError("Gateway 已关闭"))
+        self._recoveries.clear()
+        self._registry.connection_owner = None
         self._runner = None
         self._registry.remove_commit_observer(self.registry_committed)
         await self._service.close_channels()

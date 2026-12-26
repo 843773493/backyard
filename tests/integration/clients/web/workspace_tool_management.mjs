@@ -172,11 +172,11 @@ try {
   await page.setViewportSize({ width: 540, height: 880 });
   const shared = form.locator('.configuration-agent-shared');
   await shared.locator('summary').click();
-  await shared.getByRole('button', { name: 'MCP 连接', exact: true }).click();
+  await shared.getByRole('button', { name: 'MCP 服务', exact: true }).click();
   await expect(settings.locator('[data-key="mcp"], [data-key^="mcp."]').first()).toBeVisible();
   await expect(form).toBeHidden();
   const category = settings.getByRole('combobox', { name: '设置分类', exact: true });
-  await category.selectOption({ label: 'Agent 管理' });
+  await category.selectOption({ label: 'Agent 管理 › Agent 列表' });
   await expect(form).toBeVisible();
   await form.getByRole('navigation', { name: 'Agent 列表' }).getByRole('button').first().click();
   const back = form.getByRole('button', { name: '返回 Agent 列表' });

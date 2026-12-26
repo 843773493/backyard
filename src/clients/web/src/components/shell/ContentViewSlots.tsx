@@ -94,6 +94,7 @@ interface ContentViewSlotsProps extends Pick<
   onRetryRequestLogs: () => void;
   onLoadOlderRequestLogs?: () => void;
   conversations: ConversationView[];
+  cachedConversation?: ReactNode;
   activeTurnTimeline: SessionTurnTimeline | null;
   historyWindowReady?: boolean;
   initialDisclosures?: DisclosureOverrides;
@@ -175,6 +176,7 @@ export default function ContentViewSlots({
   onRetryRequestLogs,
   onLoadOlderRequestLogs,
   conversations,
+  cachedConversation,
   activeTurnTimeline,
   historyWindowReady = true,
   initialDisclosures,
@@ -265,7 +267,7 @@ export default function ContentViewSlots({
         />
       </ContentViewSlot>
       <ContentViewSlot visible={conversationVisible}>
-        <ChatPanel
+        {cachedConversation ?? <ChatPanel
           apiPort={apiPort}
           workspaceId={workspaceId}
           sessionId={sessionId}
@@ -302,7 +304,7 @@ export default function ContentViewSlots({
           onViewStateChange={onViewStateChange}
           onViewStateRestoreStatus={onViewStateRestoreStatus}
           onNavigationNoticeChange={onNavigationNoticeChange}
-        />
+        />}
       </ContentViewSlot>
     </>
   );

@@ -115,7 +115,7 @@ export async function verifyViewNavigation({ page, command, owner, result }) {
   await expect(page.getByTestId("workspace-navigation-root-drop-target")).toBeVisible();
   const panels = [
     ['工作区终端', 'terminal'], ['输出', 'output'], ['任务', 'persistentTasks'],
-    ['端口', 'ports'], ['MCP 连接', 'mcp'], ['浏览器', 'browser'],
+    ['端口', 'ports'], ['MCP 服务', 'mcp'], ['浏览器', 'browser'],
   ];
   const visited = [];
   for (const [label, kind] of panels) {
@@ -140,7 +140,7 @@ export async function verifyViewNavigation({ page, command, owner, result }) {
       // 原 updateBody 在空目录时隐藏列表，展示同一视图的明确空状态。
       await expect(list).toHaveClass(/\bhidden\b/);
       await expect(page.locator('.part.panel .message-container .message').filter({ visible: true }))
-        .toContainText(/当前工作区尚未配置 MCP 连接|No MCP connections configured in this workspace/);
+        .toContainText(/此工作区尚未添加 MCP 服务|No MCP services in this workspace/);
       expect(result.mcpReads.some(read => read.gatewayId === owner.gatewayId && read.workspaceId === owner.workspaceId)).toBe(true);
       visited.push(kind);
       continue;

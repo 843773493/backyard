@@ -34,6 +34,7 @@ from app.gateway.runtime.service_plugins.runtime import (
     PluginSlot,
 )
 from app.gateway.runtime.skill_sources import GatewaySkillSourceOwner
+from app.gateway.secrets.vault import SecretVault
 from app.gateway.server import service_plugins as management_plugins
 from app.gateway.server.developer_tools_proxy_policy import (
     DEVELOPER_TOOLS_PROXY_POLICIES,
@@ -83,7 +84,7 @@ async def plugin_proxy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
         skill_sources = GatewaySkillSourceOwner(gateway_id="gateway_" + "a" * 32, skills_root=tmp_path / "skills")
         await skill_sources.start()
         lifetime.push_async_callback(skill_sources.close)
-        owner = GatewayPluginRuntime(home=tmp_path, gateway_id="gateway_" + "a" * 32,
+        owner = GatewayPluginRuntime(secret_vault=SecretVault(tmp_path / "secrets", gateway_id="gateway_" + "a" * 32), home=tmp_path, gateway_id="gateway_" + "a" * 32,
             packages=PluginPackageStore(tmp_path / "packages"), settings=dict, workspace_root=lambda _: tmp_path,
             skill_sources=skill_sources)
         lifetime.push_async_callback(owner.close)
@@ -280,7 +281,8 @@ async def test_install_submits_original_operation_to_owner(
     accepted: list[str] = []
 
     class Installations:
-        async def start(self, payload: InstallPluginRequest) -> PluginInstallOperationDTO:
+        async def start(self, payload: InstallPluginRequest, *, shared_stream) -> PluginInstallOperationDTO:
+            assert shared_stream is None
             accepted.append(payload.operation_id)
             return PluginInstallOperationDTO(gateway_id=payload.gateway_id, operation_id=payload.operation_id,
                 status="pending", artifact=FrozenPluginInstallArtifact(source_kind="local_zip",
@@ -307,6 +309,7 @@ async def test_private_input_write_returns_owner_reference(
     gateway_id = "gateway_" + "a" * 32
     written: list[str] = []
     reference = PluginPrivateInputReference(gateway_id=gateway_id, package_id="demo.plugin",
+        source_key="gateway_user_override", package_version="1.0.0",
         plugin_id="demo", parameter_pointer="/token", version="a" * 32)
 
     class PrivateInputs:

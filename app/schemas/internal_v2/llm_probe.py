@@ -90,6 +90,8 @@ class LlmModelMetadataDTO(BaseModel):
     supports_reasoning: bool | None = None
     sources: dict[str, Literal["provider", "upstream", "litellm"]] = Field(default_factory=dict)
     catalog_provider: str | None = None
+    mode: str | None = None
+    supported_endpoints: list[str] | None = None
 
 
 class LlmDiscoveredModelDTO(BaseModel):
@@ -157,3 +159,17 @@ class LlmTestResultDTO(LlmTestStartDTO):
     preview_truncated: bool
     usage: dict[str, object] | None
     error: LlmProbeErrorDTO | None = None
+
+
+class ModelTestHistoryItemDTO(BaseModel):
+    operation_id: str
+    started_at: str
+    status: str
+    attempts: int
+    first_text_ms: int | None
+    duration_ms: int | None
+    incomplete: bool
+
+
+class ModelTestHistoryDTO(BaseModel):
+    items: list[ModelTestHistoryItemDTO] = Field(max_length=5)

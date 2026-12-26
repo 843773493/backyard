@@ -1,5 +1,10 @@
 @import '../../../../../shared/resourceAppearance.css';
 
+/* 浅色快速选择器的第二行沿用主题前景，避免在普通和悬停底色上过度淡化。 */
+.monaco-workbench.vs .quick-input-list .monaco-list-row:not(.focused, .disabled, [aria-disabled="true"]):not(:has(.monaco-custom-toggle.disabled)) .quick-input-list-label-meta {
+  opacity: 0.8;
+}
+
 /* 复用宿主通知，不改通知位置、寿命和动作；只覆盖已标为错误的通知。 */
 .monaco-workbench .notifications-list-container .notification-list-item:has(> .notification-list-item-main-row > .notification-list-item-icon.codicon-error) {
   background: var(--bkyd-error-background);

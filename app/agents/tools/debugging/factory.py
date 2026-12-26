@@ -82,7 +82,7 @@ class DebuggingToolFactory:
         """受信 (session_id, thread_id)；模型无法覆盖它。"""
         if self._thread_binding is None:
             raise RuntimeError(
-                "Node 调试工具调用缺少 canonical SessionThread 运行时绑定"
+                "源码调试工具调用缺少 canonical SessionThread 运行时绑定"
             )
         return self._thread_binding.session_id, self._thread_binding.thread_id
 
@@ -256,7 +256,7 @@ class DebuggingToolFactory:
             }
         if launch_profile_name is not None:
             expected_profile = self._node_debug_service.resolve_launch_profile_name(
-                configuration.launch_profile_name
+                configuration.launch_profile_name, configuration.script_path
             )
             if launch_profile_name != expected_profile:
                 conflicts["configurationName"] = {
@@ -275,7 +275,7 @@ class DebuggingToolFactory:
         breakpoints: list[NodeDebugBreakpointRequest] | None = None,
     ) -> str:
         if testName:
-            return _failure("UNSUPPORTED_TEST_TARGET", "当前 Node Inspector adapter 暂不支持启动单个测试。",
+            return _failure("UNSUPPORTED_TEST_TARGET", "当前源码调试器 暂不支持启动单个测试。",
                             file_uri=self._node_debug_service.workspace_file_uri)
         try:
             configuration = (self._node_debug_service.get_workspace_configuration(debugConfigurationId)
@@ -305,13 +305,11 @@ class DebuggingToolFactory:
                         tool_call_id=tool_call_id,
                     ),
                 )
-            if path is None:
-                raise ValueError("临时启动需要 fileFullPath")
             return await self._invoke(
                 "start_debugging",
                 lambda tool_call_id: self._node_debug_service.start(
                     session_id=self._owner[0], thread_id=self._owner[1],
-                    path=path, args=[], breakpoints=breakpoints or [],
+                    path=path or "", args=[], breakpoints=breakpoints or [],
                     launch_profile_name=configurationName, working_directory=directory,
                     actor="ai", tool_name="start_debugging", tool_call_id=tool_call_id,
                 ),

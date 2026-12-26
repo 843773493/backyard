@@ -11,6 +11,10 @@
       "types": "./src/index.ts",
       "default": "./dist/index.js"
     },
+    "./workspace": {
+      "types": "./src/workspace.ts",
+      "default": "./dist/workspace.js"
+    },
     "./runtime": {
       "types": "./src/runtime.ts",
       "default": "./dist/runtime.js"
@@ -69,12 +73,12 @@
     },
     "./generated/backyard/*": "./dist/generated/backyard/*",
     "./generated-json/backyard/*.js": {
-      "types": "./src/generated-json/backyard/*.ts",
+      "types": "./dist/generated-json/backyard/*.d.ts",
       "default": "./dist/generated-json/backyard/*.js"
     }
   },
   "dependencies": {
-    "@bufbuild/protobuf": "^2.14.0",
+    "@bufbuild/protobuf": "2.16.0",
     "ajv": "^8.20.0"
   },
   "devDependencies": {

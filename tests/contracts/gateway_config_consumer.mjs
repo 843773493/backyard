@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { create, fromBinary, fromJson, toBinary, toJson } from "@bufbuild/protobuf";
 import * as node from "@backyard/plugin-sdk/generated/backyard/gateway/v2/public_pb.js";
-import * as web from "../../src/clients/web/src/types/protocol_buf_generated/backyard/gateway/v2/public_pb.js";
-import * as json from "../../src/clients/web/src/types/protocol_generated/backyard/gateway/v2/public.ts";
+import * as web from "@backyard/protocol/protobuf/gateway/v2/public_pb";
+import * as json from "@backyard/protocol/json/gateway/v2/public";
 
 const input = JSON.parse(await readFile(process.argv[2], "utf8"));
 function compare(original, result) {

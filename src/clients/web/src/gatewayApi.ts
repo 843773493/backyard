@@ -1,11 +1,13 @@
+import { observeConnectionDirectory, onConnectionInvalidated, readConnectionDirectory } from "./api/gateway/connectionDirectory";
+import { sharedObservation } from "./api/stream/sharedObservation";
 import { gatewayWorkspaceKey, workspaceOwnerFromKey, type GatewayRequestTarget, type GatewayWorkspaceRequestTarget } from "./api/workspaceIdentity";
 import { consumeRealtimeSubscription } from './api/stream/realtime';
 import { defineRealtimeEvent } from "../../../shared/realtime.js";
 import type { GatewayDiagnosticLog } from './types/backend';
 import type { GatewayMaintenancePauseResult, GatewayMaintenanceStatus, GatewayMaintenanceUnit } from './types/maintenance';
-import { validateGatewayDiagnosticLogDTO, validateGatewayInstanceResourcesDTO, validateGatewayManagementDirectoryDTO, validateGatewayWorkspaceListDTO } from '../../../shared/sseRuntimeValidators.js';
+import { validateGatewayDiagnosticHistoryDTO, validateGatewayDiagnosticLogDTO, validateGatewayInstanceResourcesDTO, validateGatewayManagementDirectoryDTO, validateGatewayWorkspaceListDTO } from '../../../shared/sseRuntimeValidators.js';
 import { formatNumber, t } from "../../shared/core/i18n/index.js";
-import type { GatewayDiagnosticLogHistoryRequest, GatewayDiagnosticLogLocateRequest, GatewayDiagnosticLogLocationDTO, GatewayDiagnosticLogQueryRequest, GatewayDiagnosticLogQueryResultDTO, GatewayDiagnosticLogWindowDTO, GatewayManagementDirectoryDTO, UpdateRemoteGatewayRequest, UpdateReverseGatewayAccessRequest, RemoteGatewayTestRequest, RemoteGatewayTestResultDTO, SshConnectionOptionDTO } from "./types/protocol_generated/backyard/gateway/v2/public";
+import type { GatewayDiagnosticHistoryDTO, GatewayDiagnosticLogHistoryRequest, GatewayDiagnosticLogLocateRequest, GatewayDiagnosticLogLocationDTO, GatewayDiagnosticLogQueryRequest, GatewayDiagnosticLogQueryResultDTO, GatewayDiagnosticLogWindowDTO, GatewayManagementDirectoryDTO, UpdateRemoteGatewayRequest, UpdateReverseGatewayAccessRequest, RemoteGatewayTestRequest, RemoteGatewayTestResultDTO, SshConnectionOptionDTO } from "@backyard/protocol/json/gateway/v2/public";
 import type {
   AddManagedGatewayWorkspaceRequest,
   AddRemoteGatewayConnectionRequest,
@@ -65,77 +67,54 @@ export async function getGatewayHealth(port: number, options: { signal?: AbortSi
 }
 
 export async function listGatewayManagementTargets(port: number, signal?: AbortSignal): Promise<GatewayManagementDirectoryDTO> {
-  return unwrapApiData(await requestJson<APIResponse<GatewayManagementDirectoryDTO>>(
+  return readConnectionDirectory(port, async () => unwrapApiData(await requestJson<APIResponse<GatewayManagementDirectoryDTO>>(
     port, "/api/gateway/management/gateways", { signal },
-  ));
+  )));
 }
 
-interface ManagementDirectoryObserver {
-  snapshot(data: GatewayManagementDirectoryDTO): void;
-  close(error?: unknown): void;
-}
-interface ManagementDirectoryWatch {
-  controller: AbortController;
-  observers: Set<ManagementDirectoryObserver>;
-  latest?: GatewayManagementDirectoryDTO;
-}
-const managementDirectoryWatches = new Map<number, ManagementDirectoryWatch>();
+type DirectoryObserver = { snapshot: (value: GatewayManagementDirectoryDTO) => void; interrupted?: () => void };
+const observeManagementDirectory = sharedObservation<DirectoryObserver,
+  { latest?: GatewayManagementDirectoryDTO }>(() => ({}), (state, listener) => {
+    if (state.latest) listener.snapshot(state.latest);
+  });
 
-export function watchGatewayManagementTargets(port: number, onSnapshot: (data: GatewayManagementDirectoryDTO) => void, signal: AbortSignal): Promise<void> {
-  if (signal.aborted) return Promise.resolve();
-  let watch = managementDirectoryWatches.get(port);
-  if (!watch) {
-    const shared: ManagementDirectoryWatch = { controller: new AbortController(), observers: new Set() };
-    managementDirectoryWatches.set(port, shared);
-    const release = onGatewayTokenInvalidated(port, () => { shared.latest = undefined; });
-    const finish = (error?: unknown) => {
-      release();
-      if (managementDirectoryWatches.get(port) === shared) managementDirectoryWatches.delete(port);
-      for (const observer of shared.observers) observer.close(error);
-    };
-    void consumeRealtimeSubscription(port, () => ({ path: '/api/gateway/management/gateways/events' }), {
-      signal: shared.controller.signal, events: { snapshot: defineRealtimeEvent(data => {
-        if (!validateGatewayManagementDirectoryDTO(data)) throw new Error(t('gateway.connections.invalidDirectory'));
-        return data as GatewayManagementDirectoryDTO;
-      }, next => {
-        shared.latest = next;
-        for (const observer of shared.observers) observer.snapshot(next);
-      }) },
-    }).then(() => finish(), finish);
-    watch = shared;
-  }
-  const shared = watch;
-  return new Promise((resolve, reject) => {
-    const abort = () => observer.close();
-    const observer: ManagementDirectoryObserver = {
-      snapshot: data => { try { onSnapshot(data); } catch (error) { observer.close(error); } },
-      close: error => {
-        signal.removeEventListener('abort', abort);
-        shared.observers.delete(observer);
-        if (!shared.observers.size && managementDirectoryWatches.get(port) === shared) {
-          managementDirectoryWatches.delete(port);
-          shared.controller.abort();
-        }
-        if (error === undefined) resolve(); else reject(error);
-      },
-    };
-    shared.observers.add(observer);
-    signal.addEventListener('abort', abort, { once: true });
-    if (shared.latest) observer.snapshot(shared.latest);
+export function watchGatewayManagementTargets(port: number, onSnapshot: (data: GatewayManagementDirectoryDTO) => void, signal: AbortSignal, interrupted?: () => void): Promise<void> {
+  return observeManagementDirectory(String(port), { snapshot: onSnapshot, interrupted }, signal, async (sourceSignal, state, notify) => {
+    const directory = observeConnectionDirectory(port, next => {
+      state.latest = next;
+      notify(listener => listener.snapshot(next));
+    }, sourceSignal);
+    const release = onGatewayTokenInvalidated(port, reason => {
+      if (reason === "refresh") return;
+      state.latest = undefined;
+      directory.invalidate();
+    });
+    try {
+      await consumeRealtimeSubscription(port, () => ({ path: '/api/gateway/management/gateways/events' }), {
+        signal: sourceSignal, onDisconnected: () => {
+          directory.interrupt();
+          state.latest = undefined;
+          notify(listener => listener.interrupted?.());
+        }, events: { snapshot: defineRealtimeEvent(data => {
+          if (!validateGatewayManagementDirectoryDTO(data)) throw new Error(t('gateway.connections.invalidDirectory'));
+          return data as GatewayManagementDirectoryDTO;
+        }, directory.publish) },
+      });
+    } finally { release(); }
   });
 }
 
 export async function updateRemoteGatewayConnection(port: number, id: string, payload: UpdateRemoteGatewayRequest): Promise<GatewayManagementDirectoryDTO> {
-  return unwrapApiData(await requestJson<APIResponse<GatewayManagementDirectoryDTO>>(port,
-    `/api/gateway/remote-gateways/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(payload), timeoutMs: LIFECYCLE_REQUEST_TIMEOUT_MS }));
+  return readConnectionDirectory(port, async () => unwrapApiData(await requestJson<APIResponse<GatewayManagementDirectoryDTO>>(port,
+    `/api/gateway/remote-gateways/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(payload), timeoutMs: LIFECYCLE_REQUEST_TIMEOUT_MS })));
 }
 
 export async function updateReverseGatewayAccess(port: number, id: string, expectedRevision: string, allowed: boolean, signal: AbortSignal): Promise<GatewayManagementDirectoryDTO> {
   const payload: UpdateReverseGatewayAccessRequest = { expected_revision: expectedRevision, allowed };
-  return unwrapApiData(await requestJson<APIResponse<GatewayManagementDirectoryDTO>>(port,
+  return readConnectionDirectory(port, async () => unwrapApiData(await requestJson<APIResponse<GatewayManagementDirectoryDTO>>(port,
     `/api/gateway/remote-gateways/${encodeURIComponent(id)}/reverse-access`, {
       method: 'PUT', body: JSON.stringify(payload), signal,
-    }));
+    })));
 }
 
 export async function testRemoteGatewayConnection(port: number, payload: RemoteGatewayTestRequest, signal: AbortSignal): Promise<RemoteGatewayTestResultDTO> {
@@ -190,7 +169,7 @@ function logRequest(target: GatewayLogTarget): { path: string; headers: Record<s
 
 export async function listGatewayDiagnosticLogs(port: number, target: GatewayLogTarget, signal: AbortSignal): Promise<GatewayDiagnosticLog[]> {
   const request = logRequest(target);
-  return unwrapApiData(await requestJson<APIResponse<GatewayDiagnosticLog[]>>(port, request.path, { headers: request.headers, signal }));
+  return unwrapApiData(await requestJson<APIResponse<GatewayDiagnosticLog[]>>(port, request.path, { target, headers: request.headers, signal }));
 }
 
 export async function watchGatewayDiagnosticLog(port: number, target: GatewayLogTarget & { log_id: string },
@@ -207,7 +186,7 @@ export async function watchGatewayDiagnosticLog(port: number, target: GatewayLog
     return log;
   };
   await consumeRealtimeSubscription(port, () => ({ ...request, path: request.path.replace('/logs?', '/logs/stream?') }), {
-    signal, onConnected: () => { baseline = true; }, onDisconnected, events: {
+    signal, target, onConnected: () => { baseline = true; }, onDisconnected, events: {
       snapshot: defineRealtimeEvent(decode, log => { onUpdate(log, false, baseline); baseline = false; }),
       append: defineRealtimeEvent(decode, log => { onUpdate(log, true, baseline); baseline = false; }),
     },
@@ -222,7 +201,7 @@ export async function readGatewayDiagnosticLogHistory(
   if (target.gateway_connection_id) params.set('gateway_connection_id', target.gateway_connection_id);
   return unwrapApiData(await requestJson<APIResponse<GatewayDiagnosticLogWindowDTO>>(
     port, `/api/gateway/diagnostics/logs/history${params.size ? `?${params}` : ''}`,
-    { method: 'POST', body: JSON.stringify(body), headers: { 'X-Backyard-Target-Gateway-Id': target.gateway_id }, signal },
+    { target, method: 'POST', body: JSON.stringify(body), headers: { 'X-Backyard-Target-Gateway-Id': target.gateway_id }, signal },
   ));
 }
 
@@ -250,7 +229,7 @@ export async function getGatewayDiagnostics(
     await requestJson<APIResponse<GatewayDiagnostics>>(
       port,
       `/api/gateway/diagnostics${query ? `?${query}` : ""}`,
-      { headers: target ? { "X-Backyard-Target-Gateway-Id": target.gateway_id,
+      { target, headers: target ? { "X-Backyard-Target-Gateway-Id": target.gateway_id,
           ...(target.workspace_id ? { "X-Backyard-Workspace-Id": target.workspace_id } : {}) } : {},
         timeoutMs: DEFAULT_API_REQUEST_TIMEOUT_MS, signal: options.signal },
     ),
@@ -323,7 +302,7 @@ export async function queryGatewayDiagnosticLogs(
   const suffix = query.size ? `?${query}` : "";
   return unwrapApiData(await requestJson<APIResponse<GatewayDiagnosticLogQueryResultDTO>>(
     port, `/api/gateway/diagnostics/query${suffix}`, {
-      method: "POST", headers: { "Content-Type": "application/json", "X-Backyard-Target-Gateway-Id": target.gateway_id },
+      target, method: "POST", headers: { "Content-Type": "application/json", "X-Backyard-Target-Gateway-Id": target.gateway_id },
       body: JSON.stringify(request), signal,
     },
   ));
@@ -899,3 +878,53 @@ export async function listGatewaySshConnections(
     ),
   );
 }
+
+export type HistoryKind = "resources" | "http" | "events";
+type HistoryListener = (page?: GatewayDiagnosticHistoryDTO) => void;
+const observeHistory = sharedObservation<HistoryListener, { page?: GatewayDiagnosticHistoryDTO }>(
+  () => ({}), (state, listener) => listener(state.page),
+);
+
+export function watchGatewayHistory(
+  port: number, target: GatewayRequestTarget,
+  query: { kind: HistoryKind; windowMs: number; instanceId: string; offset: number; endMs?: number },
+  signal: AbortSignal, listener: HistoryListener,
+): Promise<void> {
+  const params = new URLSearchParams({
+    kind: query.kind, window_ms: String(query.windowMs), offset: String(query.offset), limit: String(historyPageSize),
+  });
+  if (target.gateway_connection_id) params.set("gateway_connection_id", target.gateway_connection_id);
+  if (query.instanceId) params.set("instance_id", query.instanceId);
+  if (query.endMs != null) params.set("end_ms", String(query.endMs));
+  const path = `/api/gateway/diagnostics/history/stream?${params}`;
+  const key = JSON.stringify([port, target.gateway_id, path]);
+  return observeHistory(key, listener, signal, async (sourceSignal, state, notify) => {
+    const controller = new AbortController();
+    const clear = () => { state.page = undefined; notify(receive => receive()); };
+    const release = onConnectionInvalidated(port, target, () => {
+      clear();
+      controller.abort(new Error(t("gateway.connections.accessChanged")));
+    });
+    try {
+      await consumeRealtimeSubscription(port, () => ({
+        path, headers: { "X-Backyard-Target-Gateway-Id": target.gateway_id },
+      }), {
+        signal: AbortSignal.any([sourceSignal, controller.signal]), target, onDisconnected: clear,
+        events: {
+          snapshot: defineRealtimeEvent(data => {
+            if (!validateGatewayDiagnosticHistoryDTO(data) || (data as GatewayDiagnosticHistoryDTO).gateway_id !== target.gateway_id)
+              throw new Error(t("gateway.history.invalid"));
+            return data as GatewayDiagnosticHistoryDTO;
+          }, page => {
+            if (controller.signal.aborted) return;
+            state.page = page;
+            notify(receive => receive(page));
+          }),
+        },
+      });
+      controller.signal.throwIfAborted();
+    } finally { release(); }
+  });
+}
+
+export const historyPageSize = 50;

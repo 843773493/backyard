@@ -5,8 +5,10 @@ import { composerDraftExceedsLimit, EMPTY_COMPOSER_DRAFT, readComposerDraft, upd
   type ComposerDefaultDraft } from "../../state/composerDrafts/storage";
 import { errorMessage } from "../../utils/errorMessage";
 
+import type { ComposerSkill } from "../../api/composerReferences";
+
 export interface ComposerDraftController {
-  append(text: string): Promise<void>;
+  append(text: string, skill?: ComposerSkill): Promise<void>;
 }
 
 export function useComposerDraft(key: string | null, onError: (message: string) => void) {
@@ -70,9 +72,11 @@ export function useComposerDraft(key: string | null, onError: (message: string) 
     return write;
   }, [owner]);
 
-  const append = useCallback((text: string, acceptedRevision?: string) => {
+  const append = useCallback((text: string, skill?: ComposerSkill, acceptedRevision?: string) => {
     const revision = crypto.randomUUID();
-    return edit(draft => ({ ...draft, revision, content: draft.content ? `${draft.content}\n${text}` : text }), acceptedRevision);
+    return edit(draft => ({ ...draft, revision,
+      skills: skill && !draft.skills.some(item => item.id === skill.id) ? [...draft.skills, skill] : draft.skills,
+      content: draft.content ? `${draft.content}\n${text}` : text }), acceptedRevision);
   }, [edit]);
   const setCaret = useCallback((caret: [number, number]) => {
     const revision = owner.value.revision;

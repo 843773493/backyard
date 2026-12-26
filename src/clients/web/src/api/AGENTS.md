@@ -8,6 +8,7 @@
 api/
 ├── http.ts                         Gateway 本机凭据、HTTP 请求与 JSON 解包
 ├── workspace.ts                    工作区信息与默认模型设置
+├── workspaceDirectories.ts         已生效 Agent 与模型方案目录的共享观察、换代和释放
 ├── workspaceIdentity.ts            Gateway 工作区目标和身份头
 ├── workspaceFilesystem.ts          工作区文件查询、变更、上传和下载
 ├── workspaceResources.ts           工作区资源请求
@@ -47,6 +48,16 @@ api/
     └── workspaceFileEventStreamApi.test.ts 文件事件流 API 契约
 ```
 
+## 接入业务请求
+
+- [workspaceIdentity.ts](workspaceIdentity.ts) 中，工作区归属用 `gatewayWorkspaceKey`，带连接的观察与在途请求用 `workspaceRequestKey`，管理 Gateway 的请求用 `gatewayRequestKey`。共用集合还需区分资源、入口和查询参数。切换路由、撤权或换代后，原视图负责撤销旧交付。
+
+- 视图调用所属领域 API。新增端点在发起时捕获[目标和显式连接](workspaceIdentity.ts)，通过 [http.ts](http.ts) 的 `requestJson` 取 JSON，原始响应、下载及有限流用 `requestGatewayResponse`。工作区读取示例为 `requestJson(port, path, { headers: workspaceHeader(target), signal })`。不在视图直接请求产品后端、自行选路或刷新凭据。
+- 有限正文在 `requestGatewayContent(port, path, init, consume)` 内消费，发送和读完共用一次期限。直接返回 `Response` 的入口只管响应头，调用方负责后续读取及取消。路由放在查询或管理载荷时把同一 `target` 交给请求入口。普通凭据轮换不能当作授权撤销。
+- 常驻观察只走 [consumeRealtimeSubscription](stream/realtime.ts)，参考[文件观察](stream/workspaceFileEvents.ts)。重连时请求工厂沿原目标读取最新已消费游标。有限搜索／模型测试流走 HTTP，终端字节、DAP、浏览器画面保留专用协议。禁止独立创建常驻 WebSocket、EventSource、SSE 或叠加传输重试。
+- 视图关闭或换目标时释放自己的观察，沿等待和读取传递 `AbortSignal`，回写前核对原目标及当前选择。取消观察不等于停止远端任务。多入口动作共用领域可用性判断，后端仍核验提交。
+- 有副作用的操作在发送前明确原操作身份和对账方式。结果未知时只查原回执，无法核实则保留未确认，禁止因取消、断线或 401 盲目重发。例如 [Goal 写入](session/sessionGoals.ts) 用 `getSessionGoalOperation` 核对原 `operation_id`，不能拿 `request_id` 代替。
+
 # 可修改内容
 
 - 按所属业务域维护请求构造、响应解包与专用 HTTP 错误。
@@ -67,5 +78,3 @@ api/
 - 保留“模板示例；在整理 `AGENTS.md` 时请保留此行。”这一行。
 
 模板示例；在整理 `AGENTS.md` 时请保留此行。
-
-- 常驻业务事件只调用 `consumeRealtimeSubscription`，禁止业务模块自行创建 WebSocket、EventSource 或常驻 HTTP SSE。有限搜索／模型测试流仍走 HTTP；终端字节、DAP、浏览器画面保留专用协议。

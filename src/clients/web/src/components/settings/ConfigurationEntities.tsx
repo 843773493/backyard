@@ -3,15 +3,17 @@ import ListFeedback from '../feedback/ListFeedback.js';
 import PanelFeedback from '../feedback/PanelFeedback.js';
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { t } from '../../../../shared/core/i18n/index.js';
-import type { ConfigSourceDocumentDTO } from '../../types/protocol_generated/backyard/workspace/v2/public.js';
+import type { ConfigSourceDocumentDTO } from '@backyard/protocol/json/workspace/v2/public';
 import { ModelOptionFields } from './ModelOptionFields.js';
 import { ModelOptionsInspection, type ConfigurationOptionsReceipt } from './ModelOptionsInspection.js';
-import type { GatewayWorkspaceRequestTarget } from '../../api/workspaceIdentity.js';
+import type { GatewayRequestTarget, GatewayWorkspaceRequestTarget } from '../../api/workspaceIdentity.js';
 import { ModelCatalogSelect, type CatalogChoice } from './ModelCatalogSelect.js';
 import TooltipButton, { TooltipText } from '../overlays/TooltipButton.js';
 import type { ModelProbeContent } from './ModelConnectionProbe.js';
-import { ConfigurationProxyFields } from './ConfigurationProxyFields.js';
+import { ConfigurationProxyFields, type ChooseProxyCredential } from './ConfigurationProxyFields.js';
 import { settingCompletion } from './settingCompletion.js';
+import { useProviderUsage } from '../../hooks/useProviderUsage.js';
+import { usageDates, usageSummary } from '../../state/providerUsage.js';
 import { errorSummary } from '../../utils/errorMessage.js';
 
 function ConfigurationTextField({ id, label, path, value, suggestion, disabled, onChange, onRestore, hint }: {
@@ -50,8 +52,9 @@ function AddModel({ disabled, inline, catalog, onAdd }: { disabled: boolean; inl
 
 /** 只投影当前来源草稿与后端继承回执，不在客户端重建生效配置。 */
 export function ConfigurationEntities({ draft, document, selectedId, selectedModelId, error, onSelect, onSelectModel, onAddModel, onRemoveModel, onShowActions, onEdit,
-  onSetSecret, onEditOptions, onEditNodeParent, readPreparedConnection, submissionPending,
-  onOpenSource, onConnectionCommit, renderModelProbe, draftVersion, onInspectModel, isNodeReady, onPrepareOptions, catalogTarget, catalogSignal, onProviderTemplate, credentialNames = {} }: {
+  onSetSecret, onChooseProxyCredential, onEditOptions, onEditNodeParent, readPreparedConnection, submissionPending,
+  onOpenSource, onConnectionCommit, renderModelProbe, draftVersion, onInspectModel, isNodeReady, onPrepareOptions, catalogTarget, catalogSignal, onProviderTemplate, credentialNames = {}, usage }: {
+  usage?: { target: GatewayRequestTarget; open(providerId: string, sourceKey: string): void };
   credentialNames?: Record<string, string>;
   draft?: DefinitionObject; document: ConfigSourceDocumentDTO; selectedId?: string; selectedModelId?: string; error?: string;
   onSelect: (id: string) => void;
@@ -66,7 +69,8 @@ export function ConfigurationEntities({ draft, document, selectedId, selectedMod
   onOpenSource: (sourceKey?: string, definitionPath?: string) => void;
   onConnectionCommit?: (id: string) => void;
   renderModelProbe?: (id: string, providerName: string, models: { id: string; name: string; model: string }[], selectedModelId: string | undefined, content: ModelProbeContent) => ReactNode;
-  onSetSecret?: (id: string, modelId?: string) => void; submissionPending?: boolean;
+  onChooseProxyCredential?: ChooseProxyCredential;
+  onSetSecret?: (id: string, modelId: string | undefined, endpoint: string) => void; submissionPending?: boolean;
   draftVersion?: number;
   onInspectModel?: (reference: ConfigurationSelector, signal: AbortSignal) => Promise<ConfigurationOptionsReceipt>;
   isNodeReady: (selector: ConfigurationSelector, forParent?: boolean) => boolean;
@@ -74,6 +78,11 @@ export function ConfigurationEntities({ draft, document, selectedId, selectedMod
   catalogTarget?: GatewayWorkspaceRequestTarget; catalogSignal?: AbortSignal;
   onProviderTemplate?: (id: string, choice: CatalogChoice) => void;
 }) {
+  const month = useProviderUsage(usage?.target, { ...usageDates('month'), workspace_id: usage?.target.workspace_id }, true);
+  const preview = (id: string, source: string) => {
+    const metrics = month.data?.providers.find(item => item.provider_id === id && item.provider_source === source)?.metrics;
+    return metrics ? usageSummary(metrics) : t(month.data ? 'usage.noRecords' : 'usage.loading');
+  };
   const root = useRef<HTMLElement>(null);
   const providerList = useRef<HTMLDivElement>(null);
   const providerHeading = useRef<HTMLHeadingElement>(null);
@@ -156,7 +165,8 @@ export function ConfigurationEntities({ draft, document, selectedId, selectedMod
   const missingDefaults = openModelOverrides !== null && !modelReceipt;
   useEffect(() => {
     setPreparationError(undefined);
-    if (!selected) return;
+    // 保存回执先更新来源文档，提交结算后才可用新基线预检。
+    if (!selected || submissionPending) return;
     const controller = new AbortController();
     const showDefaults = missingDefaults && openModelOverrides === modelOverrides.current;
     const prepare = () => void prepareOptions.current(
@@ -168,7 +178,7 @@ export function ConfigurationEntities({ draft, document, selectedId, selectedMod
     const timer = showDefaults && providerReady && modelReady ? setTimeout(prepare, 250) : undefined;
     if (timer === undefined) prepare();
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [selected?.id, modelId, draftVersion, document, providerReady, modelReady, openModelOverrides, missingDefaults]);
+  }, [selected?.id, modelId, draftVersion, document, submissionPending, providerReady, modelReady, openModelOverrides, missingDefaults]);
   const modelPath = modelId === undefined ? [] : ['models', modelId];
   const modelTitle = text(selectedValue([...modelPath, 'model']) ?? inherited([...modelPath, 'model'])) || t('configuration.modelPicker.unnamedModel');
   const field = (label: string, path: (string | number)[]) => {
@@ -210,6 +220,7 @@ export function ConfigurationEntities({ draft, document, selectedId, selectedMod
     schema={definitionObject(definitionValue(document.json_schema, ['$defs', 'modelOptions']))} disabled={!editable || !onEditOptions || !nodeView(targetModel).ready}
     read={path => definitionValue(nodeView(targetModel).local, ['model_options', ...path])}
     inherited={path => definitionValue(nodeView(targetModel).lower, ['model_options', ...path])}
+    voice={targetModel !== undefined ? modelReceipt?.voice : undefined}
     capabilityDefault={targetModel !== undefined ? modelCapabilityDefault : undefined}
     capabilityFeedback={targetModel !== undefined && missingDefaults
       ? (preparationError ? <PanelFeedback message={errorSummary(preparationError)} />
@@ -240,7 +251,7 @@ export function ConfigurationEntities({ draft, document, selectedId, selectedMod
       {profile.extends === undefined && parent ? <p>{t('configuration.node.currentParent', parent.reference)}</p> : null}
       <p>{t('configuration.node.isolation')}</p>
       {!node.ready ? <p role={preparationError ? 'alert' : 'status'}>{preparationError ? errorSummary(preparationError) : t('configuration.inspect.loading')}</p> : null}
-      <ConfigurationProxyFields local={proxy === undefined ? undefined : definitionObject(proxy)}
+      <ConfigurationProxyFields onChooseCredential={onChooseProxyCredential} local={proxy === undefined ? undefined : definitionObject(proxy)}
         inherited={inheritedProxy === undefined ? undefined : definitionObject(inheritedProxy)} disabled={!editable || !onEditOptions || !node.ready}
         allowInherit={!node.profilePath || typeof profile.extends === 'string'}
         onChange={value => onEditOptions?.(node.selector, ['network', 'proxy'], value)} />
@@ -254,6 +265,8 @@ export function ConfigurationEntities({ draft, document, selectedId, selectedMod
     const lower = definitionValue(node.lower, path);
     const prepared = targetModel === undefined ? preparedConnection : undefined;
     const value = local ?? lower ?? prepared?.api_key;
+    const endpoint = text(definitionValue(node.local, ['model_options', 'endpoint'])
+      ?? definitionValue(node.lower, ['model_options', 'endpoint']) ?? prepared?.endpoint);
     const reference = text(value);
     const auth = definitionObject(definitionValue(node.local, ['model_options', 'auth']) ?? definitionValue(node.lower, ['model_options', 'auth']) ?? prepared?.auth);
     const oauth = auth.type === 'oauth';
@@ -269,7 +282,7 @@ export function ConfigurationEntities({ draft, document, selectedId, selectedMod
       <div className="configuration-credential-controls">
       <p role={!node.ready && preparationError ? 'alert' : undefined}>{!node.ready && preparationError ? errorSummary(preparationError) : label}</p>
       {onSetSecret && !oauth ? <button type="button" disabled={!editable || !node.ready || submissionPending}
-        onClick={() => onSetSecret(selected!.id, targetModel)}>{t('configuration.entities.setSecret')}</button> : null}
+        onClick={() => onSetSecret(selected!.id, targetModel, endpoint)}>{t('configuration.entities.setSecret')}</button> : null}
       {!oauth && local !== undefined && (local !== '' || lower !== undefined || targetModel !== undefined) ? <button type="button" disabled={!editable || !onEditOptions || !node.ready || submissionPending}
         onClick={() => onEditOptions?.(node.selector, path, lower !== undefined || targetModel !== undefined ? undefined : '')}>{t(lower !== undefined ? 'configuration.entities.restoreField'
           : targetModel !== undefined ? 'configuration.entities.useServiceDefault' : 'configuration.entities.clearKey')}</button> : null}
@@ -362,6 +375,9 @@ export function ConfigurationEntities({ draft, document, selectedId, selectedMod
     {error ? <p className="failure-summary bkyd-error-notice" role="alert">{errorSummary(error)}</p> : <div className="configuration-entity-columns">
       <div className="configuration-definition-selector" ref={providerList}>
         <div className="configuration-directory-heading">{t('configuration.entities.providerList')} · {entries.length}</div>
+        {usage && <div className="configuration-month-heading">{t('usage.monthUTC')}
+          {month.error && <p role="alert">{month.error} <button type="button" onClick={month.refresh}>{t('usage.refresh')}</button></p>}
+        </div>}
         {(entries.length > 1 || providerSearch) ? <div className="configuration-entity-field configuration-provider-search">
           <input type="search" aria-label={t('configuration.catalog.searchConfigured')} placeholder={t('configuration.catalog.searchConfigured')}
             value={providerSearch} onChange={event => setProviderSearch(event.target.value)} />
@@ -383,6 +399,7 @@ export function ConfigurationEntities({ draft, document, selectedId, selectedMod
                 onSelect(entry.id);
               }}>
               <strong>{name}</strong><small>{detail}</small>
+              {usage && !month.error && <small className="configuration-month">{preview(entry.id, entry.sourceKey)}</small>}
               <span className="codicon codicon-chevron-right" aria-hidden="true" />
             </button>;
           }) : <ListFeedback kind="empty" icon="plug" message={t(document.writable ? 'configuration.catalog.startProvider' : 'configuration.entities.empty')} />}
@@ -405,6 +422,10 @@ export function ConfigurationEntities({ draft, document, selectedId, selectedMod
             <span className="codicon codicon-more" aria-hidden="true" />
           </TooltipButton> : null}
         </div>
+          {usage && <div className="configuration-definition-heading">
+            <button type="button" onClick={() => usage.open(selected.id, selected.sourceKey)}>{t('usage.title')}</button>
+            {!month.error && <small>{t('usage.monthUTC')} · {preview(selected.id, selected.sourceKey)}</small>}
+          </div>}
           {definitionDetails}
           <section className="configuration-connection-section" aria-label={t('configuration.catalog.connection')} onBlur={event => {
             if (!event.currentTarget.contains(event.relatedTarget as Node | null)) onConnectionCommit?.(selected.id);

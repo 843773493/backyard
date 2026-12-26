@@ -15,6 +15,7 @@ from app.gateway.runtime.consumer_protocol import GatewayRuntimeConsumerTransact
 from app.gateway.runtime.external_http import GatewayExternalHTTPTransport
 from app.gateway.runtime.skill_sources import GatewaySkillSourceOwner
 from app.gateway.secrets.vault import SecretVault
+from app.schemas.gateway.secrets import CreateSecretRequest, SecretBinding
 from app.services.infrastructure.resource_platform.observation.source_update_policy import (
     SourceUpdatePolicy,
 )
@@ -92,7 +93,7 @@ class GatewaySkillHTTPCase:
 
 @pytest.fixture
 async def skill_http_case(tmp_path: Path, proxies: tuple[SkillProxy, SkillProxy]) -> AsyncIterator[GatewaySkillHTTPCase]:
-    transport = GatewayExternalHTTPTransport(SecretVault(tmp_path / "secrets"))
+    transport = GatewayExternalHTTPTransport(SecretVault(tmp_path / "secrets", gateway_id="gateway_" + "1" * 32))
     await transport.start({"proxy": {"mode": "explicit", "url": proxies[0].url}})
     async with httpx.AsyncClient(transport=transport, trust_env=False) as client:
         config = SkillSourceConfig.model_validate({
@@ -167,7 +168,10 @@ async def test_same_transaction_prepares_skill_with_candidate_proxy_and_rotated_
     secret_id = "sec_" + "2" * 32
     auth = {"username": "skill-user", "password": "secret:" + secret_id}
     if rotate_secret:
-        case.transport.vault.create(secret_id=secret_id, name="proxy", value="first")
+        case.transport.vault.create(CreateSecretRequest(
+            id=secret_id, name="proxy", value="first", purpose="proxy",
+            bindings=tuple(SecretBinding(purpose="proxy", target=proxy.url, username="skill-user") for proxy in proxies),
+        ))
         authenticated = await GatewayRuntimeConsumerTransaction((case.transport.stage(
             payload={"proxy": {"mode": "explicit", "url": previous.url, "auth": auth}}, generation="skill-auth",
             fencing_token_digest=None, fence_check=None,

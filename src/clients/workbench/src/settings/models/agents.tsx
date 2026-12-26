@@ -6,9 +6,8 @@ import { t } from '../../../../shared/core/i18n/index.js';
 import { definitionObject, definitionValue, type DefinitionObject } from '../../../../web/src/components/settings/configurationDefinition.js';
 import { setWorkspaceDefaultAgent, setWorkspaceDefaultModelPlan } from '../../../../web/src/api/workspace.js';
 import type { GatewayWorkspaceRequestTarget } from '../../../../web/src/api/workspaceIdentity.js';
-import type { ConfigSourceDocumentDTO } from '../../../../web/src/types/protocol_generated/backyard/workspace/v2/public.js';
-import { AgentDirectory } from '../../../../web/src/state/agentDirectory.js';
-import { ModelPlanDirectory } from '../../../../web/src/state/modelPlanState.js';
+import type { ConfigSourceDocumentDTO } from '@backyard/protocol/json/workspace/v2/public';
+import { AgentDirectory, ModelPlanDirectory } from '../../../../web/src/api/workspaceDirectories.js';
 import { errorMessage } from '../../../../web/src/utils/errorMessage.js';
 import { configuredModelLabel } from '../../../../web/src/utils/modelReference.js';
 import { sourcePlanOptions } from './modelPlans.js';
@@ -48,6 +47,7 @@ type Props = {
   onEdit(path: string[], value: unknown): void;
   prepareSelection: PrepareSearchDropdownSelection;
   onMore(id: string, anchor: HTMLElement): void;
+  onOpenSource(sourceKey: string, definitionPath: string): void;
   onFieldActions(anchor: HTMLElement, actions: FieldAction[]): void;
   onOpenInstructionFile(uri: string): void;
 };
@@ -58,10 +58,11 @@ export function AgentSettings(props: Props) {
   const target = useMemo(() => ({ gateway_id, workspace_id, gateway_connection_id }), [gateway_id, workspace_id, gateway_connection_id]);
   const entries = sourceAgentEntries(draft, document);
   const selected = props.selectedId ? entries.find(entry => entry.id === props.selectedId) : entries[0];
+  const sourceKey = selected?.sourceKey;
   const sourcePlans = sourcePlanOptions(draft, document);
   const directory = useMemo(() => AgentDirectory.forWorkspace(0, target),
     [target.gateway_id, target.workspace_id, target.gateway_connection_id]);
-  const { agents, error: directoryError } = useSyncExternalStore(directory.subscribe, directory.getSnapshot);
+  const { value: agents, error: directoryError } = useSyncExternalStore(directory.subscribe, directory.getSnapshot);
   const active = agents?.find(agent => agent.agent_id === selected?.id);
   const workspaceDefault = agents?.find(agent => agent.workspace_default);
   const planDirectory = useMemo(() => ModelPlanDirectory.forWorkspace(0, target),
@@ -357,7 +358,11 @@ export function AgentSettings(props: Props) {
               </label>
               {fieldActions(reportLabel, restore(['execution', 'require_delegated_report']))}
             </div>
-            <p><code>{selected.id}</code> · {selected.sourceKey ?? '—'}</p>
+            <p><code>{selected.id}</code> · {sourceKey ?? '—'}</p>
+            {sourceKey && <button type="button"
+              onClick={() => props.onOpenSource(sourceKey, '/settings/workspace/agents/' + pointer(selected.id))}>
+              {t('configuration.entities.openJsonc')}
+            </button>}
           </details>
         </>}
       </article>

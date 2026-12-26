@@ -2,18 +2,17 @@
 
 import sqlite3
 from collections.abc import Sequence
-from time import monotonic
 from typing import Literal
 
 from app.core.sqlite_state import load_sql
-from app.domain.itemized.identity.item_projection import ItemProjectionIdentity
-from app.domain.itemized.identity.tool_call_identity import provider_tool_call_id
 from app.services.infrastructure.rollout_context.storage.catalog.turn_projections import (
     VISIBLE_NORMAL_TURN_PREDICATE,
 )
 from app.services.infrastructure.rollout_context.storage.catalog.view_items.block_pages import (
     EFFECTIVE_PREFIX_BLOCKS_SQL,
 )
+
+from .read_budget import read_budget
 
 _CARRIERS_SQL = load_sql(
     "app.services.infrastructure.rollout_context.storage", "migrations/history/history_message_carriers.sql",
@@ -59,12 +58,12 @@ _TOOL_REPRESENTATIVE_SQL = """
         OR json_extract(previous.projection_manifest_json, '$.projection_identity.model_call_id') IS NULL)
         AND previous.semantic_kind = 'tool_result' AND previous.turn_id = item.turn_id
         AND previous.tool_call_id IN (
-            search_tool_call_id(membership.part_scope, item.tool_call_id),
-            membership.part_scope || ':tool-call:' || search_tool_call_id(membership.part_scope, item.tool_call_id)
+            catalog_tool_call_id(membership.part_scope, item.tool_call_id),
+            membership.part_scope || ':tool-call:' || catalog_tool_call_id(membership.part_scope, item.tool_call_id)
         )
         AND previous.item_sequence < item.item_sequence AND prior.part_scope = membership.part_scope
-        AND search_tool_call_id(prior.part_scope, previous.tool_call_id) =
-            search_tool_call_id(membership.part_scope, item.tool_call_id)
+        AND catalog_tool_call_id(prior.part_scope, previous.tool_call_id) =
+            catalog_tool_call_id(membership.part_scope, item.tool_call_id)
 ))
 """
 
@@ -76,20 +75,9 @@ def message_search_candidates(
     upper_ordinal: int | None = None, reverse: bool = False, scopes: Sequence[str] = (),
     context_cutoff: int | None = None, commit_cutoff: int | None = None,
 ) -> list[tuple[int, str, str, int]]:
-    expired = False
-
-    def check_deadline() -> int:
-        nonlocal expired
-        expired = monotonic() >= deadline
-        return int(expired)
-
-    connection.set_progress_handler(check_deadline, 1000)
     tools = category == "tool_result"
     # 与原 activity 归并一致：同一逻辑结果取 item_sequence 最早的载体。
     # 实时回调与 checkpoint 的落盘先后并不固定，不能按载体类型猜测原详情身份。
-    if tools:
-        connection.create_function("search_tool_call_id", 2, lambda model, call:
-            provider_tool_call_id(ItemProjectionIdentity(model_call_id=model), call))
     filters = []
     if not scopes or "user" in scopes:
         filters.append("item.semantic_kind='user_input' AND item.wire_role='user'")
@@ -100,7 +88,7 @@ def message_search_candidates(
         filters.append(assistant)
     message_filter = " OR ".join(f"({value})" for value in filters)
     order = "DESC" if reverse else "ASC"
-    try:
+    with read_budget(connection, deadline, "消息查询达到 SQLite 读取期限", tool_ids=tools):
         return connection.execute(
             (_ALL_CARRIERS_SQL if context_cutoff is None else _BOUNDED_CARRIERS_SQL) +
             "SELECT membership.logical_item_ordinal,item.item_id,item.turn_id,item.jsonl_length "
@@ -118,14 +106,6 @@ def message_search_candidates(
             {"view_id": view_id, "context_cutoff": context_cutoff, "lower_ordinal": lower_ordinal, "upper_ordinal": upper_ordinal,
              "item_id": item_id, "limit": limit, "commit_cutoff": commit_cutoff},
         ).fetchall()
-    except sqlite3.OperationalError as error:
-        if expired:
-            raise TimeoutError("消息查询达到 SQLite 读取期限") from error
-        raise
-    finally:
-        connection.set_progress_handler(None, 0)
-        if tools:
-            connection.create_function("search_tool_call_id", 2, None)
 
 
 def message_search_anchor_ordinal(
@@ -163,10 +143,7 @@ def tool_result_metadata(
     if not candidates:
         return []
     placeholders = ",".join("?" for _ in candidates)
-    connection.create_function("search_tool_call_id", 2, lambda model, call:
-        provider_tool_call_id(ItemProjectionIdentity(model_call_id=model), call))
-    connection.set_progress_handler(lambda: int(monotonic() >= deadline), 1000)
-    try:
+    with read_budget(connection, deadline, "工具结果目录达到 SQLite 读取期限", tool_ids=True):
         rows = connection.execute(
             "SELECT item.item_id,item.turn_id,item.tool_call_id,"
             "json_extract(item.projection_manifest_json,'$.projection_identity.model_call_id'),"
@@ -179,18 +156,11 @@ def tool_result_metadata(
             "WHERE assistant.turn_id=item.turn_id AND "
             "json_extract(source.projection_manifest_json,'$.projection_identity.model_call_id') IS "
             "json_extract(item.projection_manifest_json,'$.projection_identity.model_call_id') "
-            "AND search_tool_call_id(json_extract(source.projection_manifest_json,'$.projection_identity.model_call_id'),call.tool_call_id)="
-            "search_tool_call_id(json_extract(item.projection_manifest_json,'$.projection_identity.model_call_id'),item.tool_call_id) "
+            "AND catalog_tool_call_id(json_extract(source.projection_manifest_json,'$.projection_identity.model_call_id'),call.tool_call_id)="
+            "catalog_tool_call_id(json_extract(item.projection_manifest_json,'$.projection_identity.model_call_id'),item.tool_call_id) "
             "ORDER BY call.assistant_message_sequence LIMIT 1),item.tool_call_id) "
             f"FROM item_catalog item WHERE item.item_id IN ({placeholders})",
             [row[1] for row in candidates],
         ).fetchall()
         by_id = {row[0]: row for row in rows}
         return [(ordinal, *by_id[candidate_id]) for ordinal, candidate_id, _turn, _length in candidates]
-    except sqlite3.OperationalError as error:
-        if monotonic() >= deadline:
-            raise TimeoutError("工具结果目录达到 SQLite 读取期限") from error
-        raise
-    finally:
-        connection.set_progress_handler(None, 0)
-        connection.create_function("search_tool_call_id", 2, None)

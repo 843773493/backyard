@@ -20,38 +20,105 @@ export function isTemporaryRealtimeStatus(status) {
   return status === 502 || status === 503 || status === 504;
 }
 
-/** 工作台与独立页面共用重试预算；永久拒绝与协议错误不重试。 */
-export async function runWithRealtimeReconnect(operation, signal) {
-  let attempt = 0;
-  while (!signal?.aborted) {
-    let establishedAt;
-    try {
-      return await operation(() => {
-        establishedAt ??= performance.now();
-      });
+const recoveryByUrl = new Map();
+const MAX_HANDSHAKES = 8;
+const retryDelay = attempt => Math.min(1000 * 2 ** attempt, 30_000);
+
+function delayRetry(ms, done) {
+  const timer = setTimeout(finish, ms);
+  function finish() {
+    clearTimeout(timer);
+    globalThis.removeEventListener?.("online", finish);
+    done();
+  }
+  globalThis.addEventListener?.("online", finish, { once: true });
+  return finish;
+}
+
+// 同一入口只保留一份物理退避。观察者自己保留单项失败次数和游标。
+class ConnectionRecovery {
+  observers = 0;
+  attempt = 0;
+  waiting = new Set();
+  itemDelays = new Set();
+  establishedAt;
+  resume;
+
+  disconnected() {
+    if (this.resume) return;
+    if (this.establishedAt !== undefined && performance.now() - this.establishedAt >= 30_000)
+      this.attempt = 0;
+    this.establishedAt = undefined;
+    this.resume = delayRetry(retryDelay(this.attempt++), () => {
+      this.resume = undefined;
+      for (const done of this.waiting) done();
+    });
+    for (const wake of this.itemDelays) wake();
+  }
+
+  wait(signal) {
+    return new Promise(resolve => {
+      const done = () => {
+        this.waiting.delete(done);
+        signal?.removeEventListener("abort", done);
+        resolve();
+      };
+      this.waiting.add(done);
+      signal?.addEventListener("abort", done, { once: true });
+    });
+  }
+}
+
+/** 仅单项失败使用有限预算；物理故障由同一入口的所有观察共同等待。 */
+export async function runWithRealtimeReconnect(operation, signal, { retryLimit = 6, url } = {}) {
+  if (!Number.isInteger(retryLimit) || retryLimit < 0 || retryLimit > 6)
+    throw new RangeError("实时订阅重试次数必须为 0 至 6 的整数");
+  const recovery = url && (recoveryByUrl.get(url) ?? new ConnectionRecovery());
+  if (recovery) {
+    recoveryByUrl.set(url, recovery);
+    recovery.observers++;
+  }
+  let attempt = 0, retryPending = false;
+  try {
+    while (!signal?.aborted) {
+      if (recovery?.resume) {
+        await recovery.wait(signal);
+        continue;
+      }
+      let establishedAt;
+      const sent = () => {
+        if (retryPending) attempt++;
+        retryPending = false;
+      };
+      try {
+        if (!url) sent();
+        return await operation(() => { establishedAt ??= performance.now(); }, sent);
+      } catch (error) {
+        if (signal?.aborted) return;
+        const disconnection = error instanceof RealtimeDisconnectedError;
+        if (!disconnection && !(error instanceof RealtimeTransportError && isTemporaryRealtimeStatus(error.status)))
+          throw error;
+        if ((!disconnection || error.stableWindowEligible) && establishedAt !== undefined
+          && performance.now() - establishedAt >= 30_000) attempt = 0;
+        if (recovery && error.parentDisconnected) continue;
+        if (attempt >= retryLimit) throw new RealtimeConnectionExhaustedError(
+          "实时订阅连续重连失败，已停止重试", { cause: error });
+        retryPending = true;
+        if (!recovery?.resume) await new Promise(resolve => {
+          const wake = delayRetry(retryDelay(attempt), () => {
+            recovery?.itemDelays.delete(wake);
+            signal?.removeEventListener("abort", wake);
+            resolve();
+          });
+          recovery?.itemDelays.add(wake);
+          signal?.addEventListener("abort", wake, { once: true });
+        });
+      }
     }
-    catch (error) {
-      if (signal?.aborted) return;
-      const disconnection = error instanceof RealtimeDisconnectedError;
-      if (!disconnection && !(error instanceof RealtimeTransportError && isTemporaryRealtimeStatus(error.status)))
-        throw error;
-      // 首帧快照后立即断开的源不能反复清零；至少稳定运行两个心跳周期。
-      if ((!disconnection || error.stableWindowEligible)
-        && establishedAt !== undefined && performance.now() - establishedAt >= 30_000) attempt = 0;
-      if (attempt >= 6) throw new RealtimeConnectionExhaustedError(
-        "实时订阅连续重连失败，已停止重试", { cause: error });
-      await new Promise(resolve => {
-        const done = () => {
-          clearTimeout(timer);
-          signal?.removeEventListener("abort", done);
-          globalThis.removeEventListener?.("online", done);
-          resolve();
-        };
-        const timer = setTimeout(done, Math.min(1000 * 2 ** attempt++, 30_000));
-        signal?.addEventListener("abort", done, { once: true });
-        // 浏览器确认重新上线时立即恢复原订阅，仍使用同一重试预算。
-        globalThis.addEventListener?.("online", done, { once: true });
-      });
+  } finally {
+    if (recovery && --recovery.observers === 0) {
+      recovery.resume?.();
+      recoveryByUrl.delete(url);
     }
   }
 }
@@ -73,25 +140,25 @@ class RealtimeChannel {
   credential;
   socket;
   pending = new Map();
-  ready;
-  resolveReady;
-  rejectReady;
+  authenticated = false;
+  handshakes = 0;
+  queue = new Set();
+  priority = new Set();
   closed = false;
   idleTimer;
   lastFrameAt = 0;
   constructor(url, credential) {
     this.url = url;
     this.credential = credential;
-    this.ready = new Promise((resolve, reject) => {
-      this.resolveReady = resolve;
-      this.rejectReady = reject;
-    });
-    // 失败只交付给已登记的订阅，避免无消费者的 ready Promise 产生额外未处理异常。
-    void this.ready.catch(() => {});
     void this.connect().catch((error) => this.fail(error));
   }
   async connect() {
-    const token = await this.credential;
+    let token;
+    try { token = await this.credential; }
+    catch (error) {
+      if (isTemporaryRealtimeStatus(error?.status)) throw new RealtimeDisconnectedError("无法取得 Gateway 凭据", { cause: error });
+      throw error;
+    }
     if (this.closed) return;
     const socket = (this.socket = new WebSocket(this.url));
     socket.onopen = () => this.send({ type: "auth", token, headers: {} });
@@ -133,7 +200,10 @@ class RealtimeChannel {
     if (!frame || typeof frame !== "object")
       throw new RealtimeProtocolError("实时控制帧必须为对象");
     if (frame.type === "ready") {
-      this.resolveReady();
+      this.authenticated = true;
+      const recovery = recoveryByUrl.get(this.url);
+      if (recovery) recovery.establishedAt = performance.now();
+      this.drain();
       return;
     }
     if (frame.subscription_id === undefined) {
@@ -174,11 +244,12 @@ class RealtimeChannel {
         const headers = new Headers(frame.headers);
         const ok = frame.status >= 200 && frame.status < 300;
         pending.events = undefined;
+        this.finishHandshake(pending);
         if (ok && this.idleTimer === undefined) {
           this.idleTimer = setTimeout(this.checkConnectionIdle, REALTIME_IDLE_TIMEOUT_MS);
         }
         pending.resolve(
-          { events, status: frame.status, ok, headers, errorBody: frame.error_body },
+          { events, signal: pending.lifetime.signal, status: frame.status, ok, headers, errorBody: frame.error_body },
         );
       } else if (frame.type === "end") {
         if (pending.events) throw new RealtimeProtocolError("实时订阅在响应头之前结束");
@@ -201,21 +272,52 @@ class RealtimeChannel {
   rejectSubscription(identity, error) {
     const pending = this.pending.get(identity);
     if (!pending) return;
+    pending.lifetime.abort(error);
     pending.reject(error);
     pending.controller.error(error);
     this.release(identity);
   }
-  open(request, signal, headerTimeoutMs) {
+  finishHandshake(pending) {
+    if (!pending.handshaking) return;
+    pending.handshaking = false;
+    this.handshakes--;
+    this.drain();
+  }
+  drain() {
+    if (this.closed || !this.authenticated) return;
+    while (this.priority.size || this.queue.size) {
+      const id = (this.priority.size ? this.priority : this.queue).values().next().value;
+      if (this.handshakes >= MAX_HANDSHAKES || this.closed) break;
+      const pending = this.pending.get(id);
+      try { pending.onSend?.(); }
+      catch (error) {
+        this.rejectSubscription(id, error);
+        continue;
+      }
+      if (!this.pending.has(id)) continue;
+      this.priority.delete(id);
+      this.queue.delete(id);
+      pending.handshaking = true;
+      this.handshakes++;
+      const { request } = pending;
+      this.send({
+        type: "subscribe", subscription_id: id, ...request,
+        headers: request.headers ?? {}, method: request.method ?? "GET",
+      });
+    }
+  }
+  open(request, signal, headerTimeoutMs, onSend) {
     const identity = ++nextId;
     return new Promise((resolve, reject) => {
       const cancel = (readerCancelled = false) => {
         const pending = this.pending.get(identity);
         if (!pending) return;
+        pending.lifetime.abort(signal?.reason);
         pending.reject(
           signal?.reason ?? new DOMException("实时订阅已取消", "AbortError"),
         );
         if (!readerCancelled) pending.controller.close();
-        this.send({
+        if (!this.queue.has(identity)) this.send({
           type: "unsubscribe",
           subscription_id: identity,
           headers: {},
@@ -251,6 +353,7 @@ class RealtimeChannel {
       );
       const abort = () => cancel();
       const pending = {
+        request, onSend, lifetime: new AbortController(),
         path: request.path,
         resolve,
         reject,
@@ -265,7 +368,7 @@ class RealtimeChannel {
           );
           reject(error);
           controller.error(error);
-          this.send({
+          if (!this.queue.has(identity)) this.send({
             type: "unsubscribe",
             subscription_id: identity,
             headers: {},
@@ -275,21 +378,10 @@ class RealtimeChannel {
       };
       this.pending.set(identity, pending);
       signal?.addEventListener("abort", abort, { once: true });
-      void this.ready.then(
-        () => {
-          if (this.pending.has(identity))
-            this.send({
-              type: "subscribe",
-              subscription_id: identity,
-              ...request,
-              headers: request.headers ?? {},
-              method: request.method ?? "GET",
-            });
-        },
-        (error) => {
-          reject(error);
-        },
-      );
+      this.queue.add(identity);
+      if (request.path === "/api/gateway/management/gateways/events" || request.path === "/api/gateway/workspaces/events")
+        this.priority.add(identity);
+      this.drain();
     });
   }
   release(identity) {
@@ -299,7 +391,10 @@ class RealtimeChannel {
     pending.cancel();
     pending.pullDone?.();
     pending.events = undefined;
+    this.priority.delete(identity);
+    this.queue.delete(identity);
     this.pending.delete(identity);
+    this.finishHandshake(pending);
     if (!this.pending.size) this.close();
   }
   close() {
@@ -310,17 +405,23 @@ class RealtimeChannel {
   }
   fail(error) {
     if (this.closed) return;
-    this.rejectReady(error);
+    this.closed = true;
+    const parentDisconnected = error instanceof RealtimeDisconnectedError ||
+      (error instanceof TypeError && !(error instanceof RealtimeProtocolError));
+    if (parentDisconnected) recoveryByUrl.get(this.url)?.disconnected();
     for (const [identity, pending] of this.pending) {
       // 共享连接失败沿各自发起路径交付，不能改写同一个异常的订阅归属。
       const failure = error instanceof RealtimeTransportError
         ? new RealtimeTransportError(error.status, error.message, error.requestId,
           { detail: error.detail, path: pending.path, subscriptionId: identity, cause: error })
-        : error instanceof RealtimeDisconnectedError
+        : parentDisconnected
           ? new RealtimeDisconnectedError(error.message,
             { path: pending.path, subscriptionId: identity, cause: error,
               stableWindowEligible: error.stableWindowEligible })
         : error;
+      if (parentDisconnected) failure.parentDisconnected = true;
+      if (!this.authenticated && failure instanceof RealtimeTransportError && failure.status === 401)
+        failure.localAuthRejected = true;
       this.rejectSubscription(identity, failure);
     }
     this.close();
@@ -334,6 +435,7 @@ export function openRealtimeSubscription(
   request,
   signal,
   headerTimeoutMs = 90000,
+  onSend,
 ) {
   if (signal?.aborted) return Promise.reject(signal.reason);
   let channel = channels.get(url);
@@ -341,7 +443,7 @@ export function openRealtimeSubscription(
     channel = new RealtimeChannel(url, Promise.resolve(credential));
     channels.set(url, channel);
   }
-  return channel.open(request, signal, headerTimeoutMs);
+  return channel.open(request, signal, headerTimeoutMs, onSend);
 }
 
 export function invalidateRealtimeConnection(url) {
@@ -355,6 +457,7 @@ export function invalidateRealtimeConnection(url) {
 /** 直接消费结构化事件；心跳只更新当前订阅的活动时间，不进入业务回调。 */
 export async function consumeRealtimeEvents(subscription, options) {
   const reader = subscription.events.getReader();
+  const signal = subscription.signal ?? options.signal;
   let ended = false, readFailed = false;
   let deadline = performance.now() + 8;
   try {
@@ -381,8 +484,14 @@ export async function consumeRealtimeEvents(subscription, options) {
       const definition = Object.hasOwn(options.events, value.event)
         ? options.events[value.event] : options.events["*"];
       if (!definition) throw new RealtimeProtocolError(`未注册的实时事件类型: ${value.event}`);
-      const handling = definition.handle(definition.decode(value.data, value), value);
-      if (handling) await handling;
+      try {
+        const handling = definition.handle(definition.decode(value.data, value), value, signal);
+        if (handling) await handling;
+      } catch (error) {
+        if (options.signal?.aborted) return;
+        throw signal?.aborted ? signal.reason : error;
+      }
+      if (signal?.aborted && !options.signal?.aborted) throw signal.reason;
       if (options.yieldBetweenEvents) {
         await Promise.resolve();
         if (performance.now() >= deadline) {

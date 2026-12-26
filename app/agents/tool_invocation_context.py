@@ -16,6 +16,8 @@ from langchain_core.messages import AIMessage, ToolMessage
 from langgraph.prebuilt.tool_node import ToolCallRequest
 from langgraph.types import Command
 
+from app.agents.tool_output_middleware import executed_tool_identity
+from app.agents.tool_result_text import tool_output_status
 from app.core.execution_pause import current_execution_pause
 from app.core.failures import failure_detail
 from app.core.identifier import uuid7_datetime_from_hex, validate_thread_id
@@ -46,6 +48,7 @@ from app.services.infrastructure.mcp.extension_catalog import (
 from app.services.infrastructure.mcp.invocation import (
     mcp_cancelled_receipt,
 )
+from app.services.infrastructure.plugin_hooks import WorkspacePluginHooks
 from app.services.infrastructure.rollout_context.checkpoint.message_codec import (
     LangChainMessageCodec,
 )
@@ -186,7 +189,8 @@ class ToolInvocationContext:
 class ToolInvocationContextMiddleware(AgentMiddleware):
     """在统一执行层注入调用身份，业务工具通过闭包读取。"""
 
-    def __init__(self, context: ToolInvocationContext) -> None:
+    def __init__(self, context: ToolInvocationContext, hooks: WorkspacePluginHooks | None = None) -> None:
+        self._hooks = hooks
         self._context = context
 
     def wrap_tool_call(
@@ -194,6 +198,8 @@ class ToolInvocationContextMiddleware(AgentMiddleware):
         request: ToolCallRequest,
         handler: Callable[[ToolCallRequest], ToolMessage | Command[object]],
     ) -> ToolMessage | Command[object]:
+        if self._hooks is not None and self._hooks.observes_tool(executed_tool_identity(request)[0]):
+            raise RuntimeError("工作区插件工具检查需要异步执行")
         token = self._bind(request)
         try:
             return handler(request)
@@ -225,6 +231,32 @@ class ToolInvocationContextMiddleware(AgentMiddleware):
         )
 
         async def invoke_tool() -> ToolMessage | Command[object]:
+            thread = self._context.thread_binding
+            if self._hooks is None or thread is None:
+                return await execute()
+            name, call_id = executed_tool_identity(request)
+            if not self._hooks.observes_tool(name):
+                return await execute()
+            operation = (self._context.require_operation_id("plugin_hook")
+                         if get_current_model_delta_sink() is not None else call_id)
+            status = "failed"
+            try:
+                denial = await self._hooks.check_tool(thread.session_id, thread.thread_id, operation, name)
+                if denial is not None:
+                    status = "denied"
+                    return ToolMessage(content=denial, name=request.tool_call["name"], tool_call_id=call_id, status="error")
+                result = await execute()
+                if not isinstance(result, ToolMessage) or tool_output_status(result) != "error":
+                    status = "completed"
+                return result
+            except asyncio.CancelledError:
+                status = "cancelled"
+                raise
+            finally:
+                self._hooks.notify("tool.finished", thread.session_id, thread.thread_id, operation,
+                                   tool_id=name, status=status)
+
+        async def execute() -> ToolMessage | Command[object]:
             delta_sink = get_current_model_delta_sink()
             if delta_sink is not None:
                 await delta_sink.prepare_tool_execution(

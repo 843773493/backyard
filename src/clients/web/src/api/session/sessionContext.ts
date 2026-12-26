@@ -1,5 +1,5 @@
 import type { APIResponse, Session } from "../../types/backend";
-import type { SessionContextReadResultDTO } from "../../types/protocol_generated/backyard/workspace/v2/public";
+import type { SessionContextReadResultDTO } from "@backyard/protocol/json/workspace/v2/public";
 import { requestJson, unwrapApiData, workspaceHeader } from "../http";
 
 export type SessionContextSession = Pick<

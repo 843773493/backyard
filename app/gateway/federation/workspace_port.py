@@ -17,6 +17,7 @@ from pydantic import ValidationError
 
 from app.abstractions.session_context import SessionContextCursorError
 from app.core.execution_identity import require_current_gateway_id
+from app.core.search_deadline import child_deadline
 from app.gateway.auth import LOCAL_TOKEN
 from app.gateway.federation.rpc import FederationSpoke
 from app.gateway.proxy_upstream import load_proxy_gateway_id
@@ -253,7 +254,17 @@ class WorkspaceSessionMainPort:
         return matches
 
     async def execute(self, *, operation: str, target: dict[str, object], body: dict[str, object], origin: str, timeout: float) -> dict[str, object]:
-        execution_deadline = time.monotonic() + timeout
+        try:
+            execution_deadline = child_deadline(time.monotonic(), timeout)
+        except ValueError as error:
+            raise FederationError(FEDERATION_MALFORMED_FRAME, str(error)) from error
+
+        def remaining() -> float:
+            seconds = execution_deadline - time.monotonic()
+            if seconds <= 0:
+                raise FederationError(FEDERATION_DEADLINE_EXCEEDED, "联邦操作已超过总 deadline")
+            return seconds
+
         if "mutation_kind" in target:
             from app.core.resource_uri import parse_resource_uri
             from app.schemas.internal_v2.communication import TextMutationRelayRequest
@@ -273,10 +284,13 @@ class WorkspaceSessionMainPort:
             if len(mutation.model_dump_json().encode("utf-8")) > MAX_MUTATION_REQUEST_BYTES:
                 raise FederationError(FEDERATION_TARGET_OWNER_REJECTED, "文本修改请求超过传输预算")
             # 剩余联邦预算沿同一次调用传到目标，不能重新获得请求的完整期限。
-            mutation = mutation.model_copy(update={"timeout_ms": max(1, min(mutation.timeout_ms, int(timeout * 1000)))})
+            milliseconds = min(mutation.timeout_ms, int(remaining() * 1000))
+            if milliseconds < 1:
+                raise FederationError(FEDERATION_DEADLINE_EXCEEDED, "文本修改剩余期限不足一毫秒")
+            mutation = mutation.model_copy(update={"timeout_ms": milliseconds})
             data = await self._request(
                 workspace_id=resource.scope_id, method="POST", path="/api/v1/resources/text-mutations",
-                origin=origin, body=mutation.model_dump(mode="json", exclude_none=True), timeout=timeout,
+                origin=origin, body=mutation.model_dump(mode="json", exclude_none=True), timeout=remaining(),
             )
             try:
                 result = TextMutationTransferDTO.model_validate(data)
@@ -309,13 +323,13 @@ class WorkspaceSessionMainPort:
                 raise FederationError(FEDERATION_TARGET_NOT_RESOLVABLE, "导航 URI 不属于当前 Gateway")
             navigation = query.navigation.model_copy(update={"uri": resource.display_uri})
             try:
-                async with asyncio.timeout(max(0, execution_deadline - time.monotonic())):
+                async with asyncio.timeout(remaining()):
                     if resource.scope == "workspace":
                         if resource.scope_id not in self._backend_urls:
                             raise FederationError(FEDERATION_TARGET_NOT_RESOLVABLE, "导航 workspace 未共享或不存在")
                         data = await self._request(
                             workspace_id=resource.scope_id, method="POST", path="/api/v1/resources/navigation",
-                            origin=origin, body=navigation.model_dump(mode="json"), timeout=timeout,
+                            origin=origin, body=navigation.model_dump(mode="json"), timeout=remaining(),
                             navigation_deadline_at=navigation_deadline_at(execution_deadline),
                         )
                         result = ResourceNavigationResultDTO.model_validate(data)
@@ -328,7 +342,7 @@ class WorkspaceSessionMainPort:
                                 with self._registry.native_directory_query_route(query.workspace_id, request_id=request_id) as route:
                                     data = await route.read(lambda: self._request(
                                         workspace_id=route.lease.workspace_id, method="POST", path="/api/v1/resources/navigation",
-                                        origin=origin, body=navigation.model_dump(mode="json"), timeout=timeout,
+                                        origin=origin, body=navigation.model_dump(mode="json"), timeout=remaining(),
                                         navigation_deadline_at=navigation_deadline_at(execution_deadline), route=route,
                                     ))
                             except LookupError as error:
@@ -373,7 +387,7 @@ class WorkspaceSessionMainPort:
                 raise FederationError(FEDERATION_TARGET_NOT_RESOLVABLE, "fork Workspace 未共享或不属于当前 Gateway")
             data = await self._request(
                 workspace_id=resource.scope_id, method="POST", path="/api/v1/sessions/fork-transfer",
-                origin=origin, body=transfer.model_dump(mode="json"), timeout=timeout,
+                origin=origin, body=transfer.model_dump(mode="json"), timeout=remaining(),
             )
             try:
                 SessionForkTransferResultDTO.model_validate(data).validate_for_request(transfer)
@@ -396,7 +410,7 @@ class WorkspaceSessionMainPort:
             if resource.scope == "workspace" and resource.scope_id not in self._backend_urls:
                 raise FederationError(FEDERATION_TARGET_NOT_RESOLVABLE, "上下文 workspace 未共享或不存在")
             try:
-                async with asyncio.timeout(timeout):
+                async with asyncio.timeout(remaining()):
                     if isinstance(query, GatewayContextSearchRequest):
                         result = await self.search_gateway_context(query)
                     elif query.read is not None:
@@ -456,7 +470,7 @@ class WorkspaceSessionMainPort:
                     "thread_activity": "thread-activity", "thread_withdraw": "communication-withdrawals"}.get(operation, "communication-observations")
         path = f"/api/v1/sessions/{session_id}/{endpoint}"
         try:
-            return await self._request(workspace_id=address.workspace_id, method="POST", path=path, origin=origin, body=body, timeout=timeout)
+            return await self._request(workspace_id=address.workspace_id, method="POST", path=path, origin=origin, body=body, timeout=remaining())
         except httpx.RequestError as error:
             if operation not in {"send", "reply", "thread_start_or_steer_turn", "thread_withdraw"}:
                 raise

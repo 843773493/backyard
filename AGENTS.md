@@ -12,6 +12,35 @@
 - 测试、真实工作台验收、进程保护及产物：[测试与验证约定](docs/architecture/testing-and-verification.md)。
 - 进程归属、开发服务和发行运行时：[运行时与分发架构](docs/architecture/runtime-distribution.md)。
 - worktree、dev、release 与升级边界：[共享 worktree 与发布迁移约定](docs/architecture/worktree-and-release-policy.md)。实施格式迁移时同时查阅[版本升级与迁移技能](.codex/skills/version-upgrade-conventions/SKILL.md)。
+- 正式发布前检查设置、工具及随附插件的 Agent 覆盖：[Agent 能力发布审查技能](.codex/skills/agent-capability-review/SKILL.md)。
+
+## 新增业务时的基础设施选择
+
+先查所属模块的公开入口。通用行为由入口提供，按条件共享的工作由业务确认等价性。发现缺口先在原 owner 补齐，再考虑新抽象。
+
+| 当你需要 | 从这里开始 |
+| --- | --- |
+| 发起产品 HTTP 请求、选择目标、取消观察、订阅事件或核对写入 | [客户端 API 与传输](src/clients/web/src/api/AGENTS.md#接入业务请求) |
+| 接收请求、关联请求身份、返回 API 错误 | [后端请求边界](app/AGENTS.md#请求与错误) |
+| 启动进程内长期工作或注册周期维护 | [任务归属与周期维护](app/core/AGENTS.md#任务归属与周期维护) |
+| 安排 Gateway 可延后的按需维护 | [维护单元](app/gateway/server/AGENTS.md#按需维护) |
+| 恢复 Thread 后台工作或编排工作区定时任务 | [后台工作与邮箱](app/services/orchestration/background_work/AGENTS.md)、[持久任务](app/services/orchestration/persistent_tasks/AGENTS.md) |
+| 合并在途读取、等待同步或异步清理 | [共享读取与收尾](app/core/AGENTS.md#共享读取与收尾) |
+| 按稳定键串行执行进程内异步操作，允许不同键偶尔共用一把锁 | [KeyLockPool](app/core/key_lock_pool.py) |
+| 编辑业务配置、预检和保存 | [工作台设置与来源](src/clients/workbench/src/settings/AGENTS.md) |
+| 开发插件或提取跨宿主能力 | [插件包](plugins/AGENTS.md)、[公共协议](proto/AGENTS.md)、[插件 SDK](sdk/AGENTS.md)、[客户端共享逻辑](src/clients/shared/core/AGENTS.md) |
+
+多入口动作复用业务 owner 的可用性结论，操作提交时仍由后端核验。分页与游标、草稿恢复、数据保留和删除资格、派生执行的触发与输入、长操作进度和取消语义均由所属业务决定。入口变化时同步迁移调用、示例和检查。只对后果明确的绕过补自动检查，不全仓禁用任务创建或定时器。
+
+### 插件与公共能力归属
+
+先核对真实消费者。多个调用方确实共用同一规则，或已有明确的插件接入合同，再提取公共实现。跨进程公开协议以 `proto/` 为源，宿主与独立插件共用的稳定运行能力放入对应语言的 `sdk/`，纯客户端逻辑放入 `src/clients/shared/core/`。同一插件包的私有逻辑留在包内。独立插件只依赖公开制品，不导入宿主私有代码。随产品发行的进程内插件沿明确的宿主合同装配。
+
+设计插件存储时，由宿主确定工作区身份和可用目录，插件只组织自己的数据。业务权限、状态判定、持久化和恢复由原 owner 决定。变更公开入口时核对插件、客户端及发行制品消费者。原型可暂缓新增 Agent 操作和说明，已开放操作的正确性、审批与凭据保护随业务同步维护，发布前集中核对能力覆盖。
+
+### 数据保留与重建
+
+新增持久化内容前，先明确谁读取、何时需要以及何时可以释放。权威业务事实按业务合同保留，恢复状态保留到相关操作和引用结清，能从可靠来源重建的索引或预览按需生成并限制占用，诊断数据遵循已有日志和 Trace 策略。仅为加速读取不额外长期封存一份正文。实际删除由原 owner 核实引用、占用和恢复要求，不能仅凭路径、年龄或“可重建”的名称判定。评估高频写入时分别看累计写入量、峰值占用与回收后净增量。
 
 ## 开发标准
 

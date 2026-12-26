@@ -333,7 +333,7 @@ async def _managed_gateway_skill_source(
     api.state.gateway_id = gateway_id
     api.state.registry = registry
     api.state.skill_source_owner = owner
-    api.state.secret_vault = SecretVault(gateway_root / "credentials" / "secrets")
+    api.state.secret_vault = SecretVault(gateway_root / "credentials" / "secrets", gateway_id=gateway_id)
     server = uvicorn.Server(uvicorn.Config(
         api, host="127.0.0.1", port=port, log_level="error", access_log=False,
         log_config=None, lifespan="off",
@@ -443,6 +443,12 @@ async def source_case(
         model_protocol=options.get("model_protocol", "chat_completions"),
         fallback_protocol=options.get("fallback_protocol"),
     )
+    if records := options.get("request_log_records"):
+        config_path = workspace / ".bkyd/workspace.jsonc"
+        config = commentjson.loads(config_path.read_text(encoding="utf-8"))
+        logs = config["settings"]["workspace"].setdefault("logging", {}).setdefault("llm_requests", {})
+        logs.setdefault("retention", {})["max_records"] = records
+        config_path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     if naming := options.get("automatic_naming"):
         config_path = workspace / ".bkyd/workspace.jsonc"
         config = commentjson.loads(config_path.read_text(encoding="utf-8"))
@@ -3218,9 +3224,9 @@ async def test_team_result_notification_uses_one_frozen_task_body(
             case.control.release(assign_tool, coordinator_phase)
 
     reported = case.tool_result(reported_call + ":tool-call:team-result-report")
-    assert reported["task"]["status"] == status
+    assert reported["task"]["status"] == status and "board" not in reported
     dispatcher = case.container.runtime_source_dispatcher
-    idempotency_key = f"team-update:{task_id}:{reported['board']['version']}"
+    idempotency_key = f"team-update:{task_id}:{reported['version']}"
     def result_receipt():
         return dispatcher.background_result_receipt(session_id, coordinator, idempotency_key=idempotency_key)
 
@@ -3230,8 +3236,8 @@ async def test_team_result_notification_uses_one_frozen_task_body(
         assert adopted is not None and adopted.disposition == "applied"
         assert case.sql(session_id, coordinator, "SELECT COUNT(*) FROM turn_records") == [(2,)]
     if rejoin_before_claim:
-        queued = result_receipt()
-        assert queued is not None and queued.disposition == "queued" and queued.job_id is None
+        pending = result_receipt()
+        assert pending is not None and pending.disposition == "pending_steering" and pending.job_id is None
         team = case.container.team_service
         for join in (False, True):
             await team.change_membership(session_id=session_id, team_id=team_id, child_thread_id=child, join=join)
@@ -3263,7 +3269,7 @@ async def test_team_result_notification_uses_one_frozen_task_body(
     assert {"team_id", "team_task_id", "coordinator_thread_id", "member_thread_id"}.isdisjoint(annotations)
     bodies = [_wire_text(entry["content"]) for entry in case.request(result_call)["messages"]]
     notification, = [body for body in bodies if "<team_task_update " in body]
-    assert task_id in notification and str(reported["board"]["version"]) in notification
+    assert task_id in notification and str(reported["version"]) in notification
     assert "minimum_board_version" in notification and summary not in notification
     body, = [body for body in bodies if summary in body]
     assert "<context_sources" in body and task_id in body and body.count(summary) == 1

@@ -16,7 +16,7 @@ owner Session 目录在显式操作作用域内建立并关闭，gate 为工厂�
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from pathlib import Path
 
@@ -46,6 +46,7 @@ class OwnerThreadCreationFactory:
         sessions_root: Path,
         workspace_id: str,
         path_resolver: SessionCatalogPathResolver | None = None,
+        on_thread_created: Callable[[str, str, str], None] | None = None,
     ) -> None:
         if not isinstance(sessions_root, Path):
             raise TypeError(f"sessions_root 必须是 Path: {sessions_root!r}")
@@ -60,6 +61,7 @@ class OwnerThreadCreationFactory:
             )
         self._sessions_root = sessions_root.expanduser().resolve()
         self._workspace_id = workspace_id
+        self._on_thread_created = on_thread_created
         self._resolver = (
             path_resolver
             if path_resolver is not None
@@ -90,6 +92,7 @@ class OwnerThreadCreationFactory:
                 compute_capability_profile_hash=compute_capability_profile_hash,
                 gate=self._gate,
                 prepared_owner=prepared_owner,
+                on_thread_created=self._on_thread_created,
             )
 
     def validate_owner_thread(self, session_id: str, thread_id: str) -> None:
@@ -102,6 +105,8 @@ class OwnerThreadCreationFactory:
         resolver = self._require_catalog_resolver()
         node = resolver.catalog_store.get_node(session_id)
         with resolver.control_access.open(session_id, read_only=True) as control, control.read_transaction():
+            # 分配编号前，在读取标题和选择的同一事务内确认来源仍可读。
+            control.require_thread_present(session_id, thread_id)
             thread_node = resolver.resolve_thread_node(session_id, thread_id, control=control)
             selection = control.get_thread_selection(thread_id)
             rows, _ = read_thread_name_page(

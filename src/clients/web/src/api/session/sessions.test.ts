@@ -69,7 +69,7 @@ describe("child thread 列表 API", () => {
       requestUrl = url;
       return Response.json({
         data: {
-          parent_session_id: "ses_parent",
+          parent_session_id: "ses/needs encoding", generation: "a", revision: 1, removed_thread_ids: [],
           items: [
             {
               thread_id: "thr_child_1",
@@ -77,7 +77,8 @@ describe("child thread 列表 API", () => {
               title: "委派：修复构建",
               created_at: "2026-09-15T12:00:00Z",
               admission_state: "bound",
-              status: "running",
+              sort_at: "2026-09-15T12:00:00Z",
+              activity: { thread_id: "thr_child_1", status: "running", paused: false },
               subagent_type: "general-purpose",
             },
           ],
@@ -88,11 +89,11 @@ describe("child thread 列表 API", () => {
     });
 
     const list = await listChildThreads(48_301, "ses/needs encoding", gatewayWorkspaceKey({ gateway_id: "gateway-test", workspace_id: "00000000-0000-4000-8000-000000000001" }));
-    expect(list.parent_session_id).toBe("ses_parent");
+    expect(list.parent_session_id).toBe("ses/needs encoding");
     expect(list.total).toBe(1);
     expect(list.items[0]?.thread_id).toBe("thr_child_1");
     expect(list.items[0]?.admission_state).toBe("bound");
-    expect(list.items[0]?.status).toBe("running");
+    expect(list.items[0]?.activity.status).toBe("running");
     expect(requestUrl).toContain(
       "/api/v1/sessions/ses%2Fneeds%20encoding/child-threads",
     );
@@ -103,11 +104,11 @@ describe("child thread 列表 API", () => {
   test("协议状态未知时直接失败", async () => {
     installFetchMock(() => Response.json({
       data: {
-        parent_session_id: "ses_parent",
+        parent_session_id: "ses_parent", generation: "a", revision: 1, removed_thread_ids: [],
         items: [{
           thread_id: "thr_child_1",
           created_at: "2026-09-15T12:00:00Z",
-          status: "stalled",
+          activity: { thread_id: "thr_child_1", status: "stalled", paused: false },
         }],
         total: 1,
       },
@@ -116,7 +117,7 @@ describe("child thread 列表 API", () => {
 
     await expect(
       listChildThreads(48_304, "ses_parent", gatewayWorkspaceKey({ gateway_id: "gateway-test", workspace_id: "00000000-0000-4000-8000-000000000001" })),
-    ).rejects.toThrow("child thread status 协议值无效");
+    ).rejects.toThrow("Thread 活动协议值无效");
   });
 
   test("404：父会话不存在时透明抛出 HttpRequestError", async () => {

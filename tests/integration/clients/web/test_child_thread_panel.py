@@ -7,13 +7,18 @@ import json
 import os
 import shutil
 import subprocess
+import uuid
+from collections import Counter
+from datetime import datetime
 from pathlib import Path
+from time import perf_counter
 
 import commentjson
 import httpx
 import pytest
 
 from app.gateway.credentials import FederationCredentialStore
+from configs.installer import install_bundled_plugins
 from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import (
     source_workbench_assets,
@@ -84,6 +89,16 @@ def integration_backend_process(
     configuration_path = Path(integration_workspace_config_path)
     configuration = commentjson.loads(configuration_path.read_text(encoding="utf-8"))
     configuration["settings"]["workspace"]["logging"] = {"llm_requests": {"retention": {"max_records": 16}}}
+    team_env = {}
+    if request.param == "team-split":
+        team_env["BACKYARD_RUNTIME_MANIFEST"] = str(request.getfixturevalue("team_runtime_manifest_path"))
+        install_bundled_plugins(
+            backyard_home=Path(integration_workspace_root_path).parent / "backyard-home",
+            packages=[request.getfixturevalue("team_bundled_package")],
+        )
+        configuration["settings"]["workspace"]["plugins"] = {"runtime": {"entries": [
+            {"package_id": "backyard.team", "package_version": "@bundled", "plugin_id": "team", "enabled": True},
+        ]}}
     configuration_path.write_text(json.dumps(configuration, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     replay_config = prepare_e2e_model_stream_config(
@@ -93,36 +108,117 @@ def integration_backend_process(
         mode="replay",
     )
     gateway_port = integration_ports_for_file(Path(request.node.path)).port(22)
-    backend = start_backend_process(
-        workspace_root=integration_workspace_root_path,
-        port=integration_backend_port,
-        log_name="child-thread-integration-backend",
-        asgi_app="tests.support.e2e_control.backend_app:app",
-        env_overrides={
-            **deletion_control.environment,
-            "BACKYARD_GATEWAY_URL": f"http://127.0.0.1:{gateway_port}",
-            "BACKYARD_TEST_MODEL_STREAM_CONFIG": str(replay_config),
-            # 模型请求使用显式回放，仍经过真实 Agent 与 task 工具。
-            "OPENCODE_ZEN_API_KEY": "model-stream-replay-test-key",
-        },
-    )
+    trace = context.run_root / "artifacts/directory-opens.jsonl"
+    directory = request.param == "directory"
+    trace.parent.mkdir(parents=True, exist_ok=True)
+
+    def launch(*, initial: bool):
+        return start_backend_process(
+            workspace_root=integration_workspace_root_path, port=integration_backend_port,
+            log_name="child-thread-integration-backend", refresh_user_configuration=initial,
+            asgi_app=("tests.integration.clients.web.directory_backend:app" if directory
+                      else "tests.support.e2e_control.backend_app:app"),
+            env_overrides={
+                **team_env,
+                **deletion_control.environment,
+                "BACKYARD_DIRECTORY_TRACE": str(trace),
+                "BACKYARD_GATEWAY_URL": f"http://127.0.0.1:{gateway_port}",
+                "BACKYARD_TEST_MODEL_STREAM_CONFIG": str(replay_config),
+                "OPENCODE_ZEN_API_KEY": "model-stream-replay-test-key",
+            },
+        )
+
+    backend = launch(initial=True)
+
+    def restart():
+        nonlocal backend
+        close_backend_process(backend)
+        backend = launch(initial=False)
+
     try:
-        yield backend.process
+        yield team_env, trace, restart
     finally:
         close_backend_process(backend)
 
 
+async def _verify_directory_restart(client, result, trace, restart, artifacts):
+    def phase(name):
+        with trace.open("a", encoding="utf-8") as stream:
+            stream.write(json.dumps({"phase": name}) + "\n")
+
+    path = f"/api/v1/sessions/{result['sessionId']}"
+    phase("unobserved-fork")
+    mode = "full_rollout_copy"
+    point = (await client.get(f"{path}/fork-source-point", params={"mode": mode})).raise_for_status().json()["data"]
+    response = await client.post(f"{path}/fork-context", json={
+        "idempotency_key": str(uuid.uuid4()), "mode": mode, "title": "无人观察时新增",
+        "source_uri": point["source_uri"], "source_view_id": point["source_view_id"],
+        "source_view_revision": point["source_view_revision"], "target_container_uri": point["child_container_uri"],
+    })
+    added = response.raise_for_status().json()["data"]["thread_id"]
+    phase("restart")
+    start = perf_counter()
+    await asyncio.to_thread(restart)
+    startup_ms = (perf_counter() - start) * 1000
+    phase("after-restart")
+    start = perf_counter()
+    order, requests = [], []
+    params = {}
+    while True:
+        page = (await client.get(f"{path}/child-threads", params=params)).raise_for_status()
+        data = page.json()["data"]
+        requests.append(page.headers["x-request-id"])
+        order.extend((datetime.fromisoformat(row["sort_at"]), row["thread_id"]) for row in data["items"])
+        assert len(order) <= result["directory"]["size"] + 2
+        if not data["next_cursor"]:
+            break
+        params = {"cursor": data["next_cursor"]}
+    read_ms = (perf_counter() - start) * 1000
+    # 受控时钟下新成员可与原行同刻，按真实时间和 ID 双降序验证。
+    assert order == sorted(order, reverse=True)
+    assert [tid for _, tid in order if tid != added] == result["directory"]["ordered"]
+    assert sum(tid == added for _, tid in order) == 1
+    counts = Counter()
+    recovery = Counter()
+    current = "startup"
+    for line in trace.read_text(encoding="utf-8").splitlines():
+        entry = json.loads(line)
+        if "phase" in entry:
+            current = entry["phase"]
+            if current == "setup":
+                counts.clear()
+                recovery.clear()
+            counts[current] += 0
+        else:
+            counts[current] += 1
+            if current == "restart":
+                owners = ("execution_queue_snapshot", "recover_internal_interrupts", "pending_runtime_wakeups",
+                          "recover_prepared_forks", "recover_directory")
+                recovery[next((name for name in reversed(owners) if name in entry["calls"]), "other")] += 1
+    (artifacts / "directory-restart.json").write_text(json.dumps({
+        "opens": counts, "recovery": recovery, "startupMs": startup_ms, "readMs": read_ms, "requestIds": requests,
+    }, indent=2), encoding="utf-8")
+    assert counts["setup"] and counts["unobserved-fork"]
+    assert recovery["recover_directory"] == 0
+    for name in ("first", "warm", "closed", "reopen", "fresh", "after-restart"):
+        assert name in counts and counts[name] == 0, counts
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize("scenario", ["delegate", "deletion"])
+@pytest.mark.parametrize(
+    ("scenario", "integration_backend_process"),
+    [pytest.param(name, "directory" if name.startswith("directory-") else name, id=name)
+     for name in ("delegate", "deletion", "directory-2", "directory-128", "team-split")],
+    indirect=["integration_backend_process"],
+)
 async def test_child_thread_panel_through_real_web_surface(
     request: pytest.FixtureRequest,
     scenario: str,
     integration_workspace_root_path: str,
-    integration_backend_process: object,
+    integration_backend_process: tuple,
     integration_backend_port: int,
     deletion_control: E2ETestControlHarness,
 ) -> None:
-    del integration_backend_process
     project_root = Path.cwd().resolve()
     workspace_root = Path(integration_workspace_root_path).resolve()
     web_assets = source_workbench_assets(request, os.getenv("BACKYARD_SOURCE_WEB_ASSETS"))
@@ -142,12 +238,14 @@ async def test_child_thread_panel_through_real_web_surface(
     peer = FederationCredentialStore(storage_path=home / "state/gateway/credentials/federation.json").issue(
         connection_id="thread-deletion-peer", peer_gateway_id="gateway_thread_deletion_peer", issued_via_ssh_pairing=True,
     ) if scenario == "deletion" else None
+    team_env, trace, restart = integration_backend_process
     gateway = start_gateway_process(
         workspace_root=workspace_root,
         default_backend_url=backend_url,
         port=port,
         backyard_home=home,
         extra_env={
+            **team_env,
             "BACKYARD_WEB_ASSETS": str(web_assets),
         },
     )
@@ -181,6 +279,7 @@ async def test_child_thread_panel_through_real_web_surface(
                 "BACKYARD_BROWSER_SCREENSHOT_PATH": str(screenshot_path),
                 "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium_path,
                 "BACKYARD_CHILD_THREAD_SCENARIO": scenario,
+                "BACKYARD_DIRECTORY_TRACE": str(trace),
             }
         )
         if os.getenv("BACKYARD_CHILD_THREAD_CONTRAST") == "1":
@@ -208,6 +307,22 @@ async def test_child_thread_panel_through_real_web_surface(
         )
         result = json.loads(result_path.read_text(encoding="utf-8"))
         assert result["classification"] == "Integration"
+        if scenario == "team-split":
+            assert result["teamSplit"]["peerScroll"] > 0
+            assert [len(order) for order in result["teamSplit"]["orders"]] == [2, 3]
+            assert len(result["teamSplit"]["remaining"]) == 2
+            return
+        if scenario.startswith("directory-"):
+            sample = result["directory"]
+            assert len(sample["reads"]) == 20
+            assert sample["firstMs"] <= 3000 and sample["p95"] <= 500 and sample["max"] <= 1500, sample
+            async with httpx.AsyncClient(
+                base_url=f"http://127.0.0.1:{gateway.port}", timeout=60,
+                headers={**LOCAL_TOKEN_HEADERS, "X-Backyard-Workspace-Id": workspace_id,
+                         "X-Backyard-Target-Gateway-Id": gateway_id},
+            ) as client:
+                await _verify_directory_restart(client, result, trace, restart, artifacts)
+            return
         if scenario == "deletion":
             deletion = result["deletion"]
             assert deletion["childThreadId"] and deletion["requestId"]

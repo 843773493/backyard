@@ -445,7 +445,7 @@ export class SettingsEditor2 extends EditorPane {`);
     this.refreshTOCTree();
     this.updateSettingsCategoryFilter();
     if (this.searchingSettings) return;
-    this.showDefinitions(!pickScope && !settingsGroup && !this.settingsSection && (category === 'providers' || category === 'agents' || category === 'modelPlans') ? category : undefined, id, false, modelId, options.revealAgentTools);
+    this.showDefinitions(!pickScope && !settingsGroup && !this.settingsSection && (category === 'providers' || category === 'agents' || category === 'modelPlans' || category === 'voice') ? category : undefined, id, false, modelId, options.revealAgentTools);
     if (pickScope) this.managementView.hide();
     else this.managementView.show(category, this.targetSettingsContext.target, { ...options, settingsSection: this.settingsSection }, Boolean(this.settingsKey), management);
     if (this.currentSettingsModel) this.renderTree(undefined, true);
@@ -483,6 +483,7 @@ export class SettingsEditor2 extends EditorPane {`);
   private activateSettingsSection(element: SettingsTreeGroupElement): void {
     const category = this.settingsNavigation.categoryForNode(element);
     if (!category) return;
+    if (this.tocTree.isCollapsible(element)) this.tocTree.expand(element);
     void this.settingsNavigation.openCategory(category.id, this.settingsNavigation.groupId(element.id))
       .catch(error => { if (!isCancellationError(error)) this.notificationService.error(error); });
   }
@@ -522,7 +523,10 @@ export class SettingsEditor2 extends EditorPane {`);
       const scrollTop = this.tocTree.scrollTop;
       this.tocTree.setChildren(null, this.settingsNavigation.decorate(root, group => createTOCIterator(group, this.tocTree)));
       const section = this.settingsSection ?? this.settingsNavigation.selectedGroup;
-      const selected = (section ? this.settingsNavigation.navigationNode(section) : undefined) ?? this.settingsNavigation.selectedNode;
+      const selected = this.settingsNavigation.navigationNode(section) ?? this.settingsNavigation.selectedNode;
+      if (selected !== this.settingsNavigation.selectedNode && this.tocTree.getSelection()[0] !== selected) {
+        this.tocTree.expand(this.settingsNavigation.selectedNode);
+      }
       this.tocTree.setSelection([selected]);
       this.tocTree.scrollTop = scrollTop;
       this.updateSettingsCategoryFilter();`);

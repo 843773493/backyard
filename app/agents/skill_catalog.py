@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any, cast
@@ -21,7 +21,7 @@ from app.core.execution_identity import get_current_gateway_id
 from app.core.failures import failure_detail
 from app.core.path_utils import get_workspace_root
 from app.core.workspace_identity import load_or_create_workspace_id
-from app.schemas.gateway.skill_sources import PluginSkillSourceDTO
+from app.schemas.gateway.skill_sources import PluginSkillSourceDTO, PublishedPluginDTO
 from app.services.business.resource_derivations.skills import (
     SkillCatalogLoader,
     SkillDerivationEntry,
@@ -45,6 +45,7 @@ from app.services.infrastructure.resource_platform.sources.gateway_skill_sources
 )
 from app.services.infrastructure.resource_platform.sources.skill_source_identity import (
     CODEX_WORKSPACE_SKILL_ROOT,
+    plugin_mention_id,
 )
 from app.services.infrastructure.resource_platform.sources.workspace_file_resources import (
     WorkspaceFileResourceRegistry,
@@ -105,6 +106,8 @@ class PublishedSkillCatalog:
     directory_ids: Mapping[str, str]
     gateway_id: str | None
     agents_md_file_uris: tuple[str, ...]
+    workspace_id: str | None = None
+    plugins: Mapping[str, PublishedPluginDTO] = field(default_factory=dict)
 
     @property
     def catalog_revision(self) -> str:
@@ -135,6 +138,8 @@ class _SkillSourceBatch:
     revisions: Mapping[str, _AcceptedSkillRevision]
     sources: tuple[SkillCatalogSource, ...]
     diagnostic: str | None
+    plugins: Mapping[str, PublishedPluginDTO]
+    workspace_id: str | None
 
     def observed_revision(self, source_id: str) -> _AcceptedSkillRevision:
         return self.revisions[source_id]
@@ -213,6 +218,8 @@ def _accepted_skill_sources(
     """一次性捕获 typed owner 已接受的目录和 raw revision；零 I/O、零解析。"""
     revisions: dict[str, _AcceptedSkillRevision] = {}
     sources: list[SkillCatalogSource] = []
+    workspace_id = None
+    plugins: dict[str, PublishedPluginDTO] = {}
     diagnostics: list[str] = []
     for layer, directory_id in directory_ids.items():
         if layer == "network":
@@ -237,6 +244,12 @@ def _accepted_skill_sources(
                 revisions[directory_id] = _AcceptedSkillRevision("", "", False, "Gateway Skill source unavailable")
             else:
                 revisions[directory_id] = _AcceptedSkillRevision(remote.revision, "", remote.available, remote.error_code)
+                workspace_id = remote.workspace_id
+                for plugin in remote.plugins:
+                    key = plugin_mention_id(gateway_id, remote.workspace_id, plugin)
+                    if key in plugins:
+                        raise _SkillSourceError("Gateway 发布了重复插件引用")
+                    plugins[key] = plugin
                 for entry in remote.entries:
                     source = SkillCatalogSource(
                         entry.layer, entry.name, None, entry.display_uri, entry.entry_identity, entry.source_id, directory_id, entry.priority,
@@ -278,7 +291,7 @@ def _accepted_skill_sources(
                 if source not in sources:
                     sources.append(source)
                 revisions[source.source_id] = _AcceptedSkillRevision("", "", False, boundary.error)
-    return _SkillSourceBatch(MappingProxyType(revisions), tuple(sources), "; ".join(diagnostics) or None)
+    return _SkillSourceBatch(MappingProxyType(revisions), tuple(sources), "; ".join(diagnostics) or None, MappingProxyType(plugins), workspace_id)
 
 
 def _publish_workspace_skill_catalog(
@@ -317,7 +330,7 @@ def _publish_workspace_skill_catalog(
             source_ids=tuple(sorted(directory_ids.values())),
             dependency_resource_ids=tuple(sorted(current_ids)),
             loader_version=SkillCatalogLoader.version,
-        ), SkillCatalogLoader(derivations), expected=previous_descriptor)
+        ), SkillCatalogLoader(derivations, tuple(sorted(batch.plugins))), expected=previous_descriptor)
         graph.publish_all()
         catalog_snapshot = registry.snapshot(catalog_id)
         entries: list[SkillCatalogEntry] = []
@@ -337,7 +350,8 @@ def _publish_workspace_skill_catalog(
     return PublishedSkillCatalog(
         catalog_snapshot=catalog_snapshot, entries=tuple(entries),
         source_paths=source_paths, activation_bodies=activation_bodies,
-        sources=batch.sources, directory_ids=directory_ids, gateway_id=gateway_id,
+        sources=batch.sources, directory_ids=directory_ids, gateway_id=gateway_id, plugins=batch.plugins,
+        workspace_id=batch.workspace_id,
         agents_md_file_uris=agents_md_file_uris,
     )
 

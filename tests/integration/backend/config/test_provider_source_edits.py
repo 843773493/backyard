@@ -13,6 +13,7 @@ from fastapi import FastAPI, HTTPException
 from httpx import ASGITransport, AsyncClient
 
 from app.api import config as config_api
+from app.api.agents import model_plans_router
 from app.api.deps import get_config_service, verify_local_token
 from app.core.mounted_workspaces import MountedWorkspace
 from app.core.trace_middleware import TraceMiddleware
@@ -99,6 +100,7 @@ async def provider_case(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Asyn
         app.add_middleware(TraceMiddleware)
         app.exception_handler(HTTPException)(workspace_http_exception_handler)
         app.include_router(config_api.router, prefix="/api/v1")
+        app.include_router(model_plans_router, prefix="/api/v1/workspaces/{workspace_id}")
         app.dependency_overrides[verify_local_token] = lambda: "test-token"
         app.dependency_overrides[get_config_service] = lambda: service
         try:
@@ -116,6 +118,70 @@ def _request(document: dict, payload: dict[str, object], key: str) -> dict:
             "base_file_digest": document["file_digest"], "base_layer_revision": document["layer_revision"],
             "base_layer_digest": document["layer_digest"], "expected_active_revision": document["active_revision"],
             "expected_active_digest": document["active_digest"], "idempotency_key": key}
+
+
+async def test_voice_settings_source_inheritance_and_cas(provider_case: ProviderCase, monkeypatch: pytest.MonkeyPatch) -> None:
+    case = provider_case
+    monkeypatch.delenv("TEST_VOICE_API_KEY", raising=False)
+    document = await case.document()
+    payload = parse_source_text(document["jsonc"])
+    workspace = payload["settings"]["workspace"]
+    voice_ref = {"provider_id": "edit-voice", "model_id": "main"}
+    workspace["voice"] = {"transcription": {"model": voice_ref}}
+    workspace["llm"]["providers"]["edit-voice"] = {"config_ref": "#/profiles/voice-provider", "models": {"main": {
+        "model": "voice-source-test", "config_ref": "#/profiles/voice-model",
+    }}}
+    payload["profiles"].update({
+        "voice-provider": {"extends": "context:workspace", "settings": {"model_options": {
+            "custom_llm_provider": "openai", "endpoint": "https://voice.example/v1", "api_key": "${TEST_VOICE_API_KEY}",
+        }}},
+        "voice-model": {"extends": "context:provider/edit-voice", "settings": {"model_options": {
+            "mode": "audio_transcription", "supported_endpoints": ["/v1/audio/transcriptions"],
+        }}},
+    })
+    preview = await case.client.post(URL + "/preflight", params=voice_ref, json=_request(document, payload, "preview-voice"))
+    assert preview.status_code == 200, preview.text
+    preview_data = preview.json()["data"]
+    assert any(model["model_ref"] == voice_ref and not model["voice"]["coding"] for model in preview_data["voice_models"])
+    assert preview_data["model_options"]["voice"]["transcription_status"] == "available"
+    assert "api_mode" not in preview_data["model_options"]["options"]
+    assert preview_data["active_model_options"] is None
+    await case.save(payload, "set-parent-voice")
+
+    async def effective() -> dict:
+        response = await case.client.get("/api/v1/config")
+        assert response.status_code == 200, response.text
+        return response.json()["data"]["voice"]["transcription"]
+
+    assert await effective() == {"model": voice_ref, "status": "available", "reason": None}
+    plans = await case.client.get(f"/api/v1/workspaces/{document['workspace_id']}/model-plans", params={"include_models": "true"})
+    assert plans.status_code == 200, plans.text
+    data = plans.json()["data"]
+    assert voice_ref in [model["model_ref"] for model in data["voice_models"]]
+    assert voice_ref not in [model["model_ref"] for model in data["configured_models"]]
+    assert case.service.get_llm_model(ModelReferenceDTO.model_validate(PRIMARY))["model"] == "primary-model"
+    with pytest.raises(ValueError, match="TEST_VOICE_API_KEY 未设置"):
+        await case.service.prepare_voice_model("transcription")
+    monkeypatch.setenv("TEST_VOICE_API_KEY", "isolated-unit-token")
+    assert (await case.service.prepare_voice_model("transcription"))["api_key"] == "isolated-unit-token"
+
+    workspace_url = "/api/v1/config/sources/workspace_root_mutable_override"
+    workspace_document = await case.document(url=workspace_url)
+    draft = parse_source_text(workspace_document["jsonc"])
+    draft.setdefault("settings", {}).setdefault("workspace", {})["voice"] = {"transcription": {"model": None}}
+    invalid = deepcopy(draft)
+    invalid["settings"]["workspace"]["voice"]["transcription"]["model"] = {"provider_id": "edit-voice"}
+    incomplete = await case.client.post(workspace_url + "/preflight", json=_request(workspace_document, invalid, "partial-reference"))
+    assert incomplete.status_code == 422, incomplete.text
+
+    stale = _request(workspace_document, draft, "stale-voice")
+    await case.save(draft, "disable-workspace-voice", url=workspace_url)
+    assert await effective() == {"model": None, "status": "disabled", "reason": None}
+    conflict = await case.client.put(workspace_url, json=stale)
+    assert conflict.status_code == 409, conflict.text
+    del draft["settings"]["workspace"]["voice"]["transcription"]["model"]
+    await case.save(draft, "inherit-workspace-voice", url=workspace_url)
+    assert await effective() == {"model": voice_ref, "status": "available", "reason": None}
 
 
 async def test_source_validation_delivers_safe_issues_with_original_source_uri(

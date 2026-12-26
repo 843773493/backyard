@@ -1,5 +1,6 @@
 import { execFileSync, spawn } from 'node:child_process';
-import { rm, writeFile } from 'node:fs/promises';
+import { rmSync } from 'node:fs';
+import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 import { pinnedUpstreamCommit, transformedSourcePaths } from './sourceTransform.mjs';
 import { extensionDependencies } from './dependencies.mjs';
@@ -15,9 +16,11 @@ if (values['project-root'] !== undefined && !isAbsolute(values['project-root']))
 const repository = values['project-root'] ?? execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: root, encoding: 'utf8' }).trim();
 const commit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: join(root, 'upstream'), encoding: 'utf8' }).trim();
 if (commit !== pinnedUpstreamCommit) throw new Error(`上游版本不匹配：${commit}`);
-// 放在统一构建产物目录，避免 Bun 发现镜像中的测试，也不与生产 build 清理 dist 竞态。
-const output = join(repository, 'out/build/workbench-typecheck');
-await rm(output, { recursive: true, force: true });
+// 各次检查只清理自己的投影，避免同时运行的编译器读到被替换的源文件。
+const buildRoot = join(repository, 'out/build');
+await mkdir(buildRoot, { recursive: true });
+const output = await mkdtemp(join(buildRoot, 'workbench-typecheck-'));
+process.once('exit', () => rmSync(output, { recursive: true, force: true }));
 const { projectedRoot, targets } = await projectTypecheckSources({ repository, root, output,
   paths: transformedSourcePaths, commit });
 const configuration = join(projectedRoot, 'tsconfig_typecheck.jsonc');

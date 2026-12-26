@@ -31,10 +31,13 @@ class RegistryProjectionMixin:
             key: self._route_signature(target) for key, target in self._targets.items()
         }
         for key, signature in signatures.items():
-            if previous_signatures.get(key) != signature or changed_connections.intersection(
-                self._targets[key].remote_gateway_connection_ids
-            ):
+            previous = previous_signatures.get(key)
+            if previous is None or previous[:-1] != signature[:-1]:
                 self.invalidate_route(key)
+                continue
+            links = set(self._targets[key].remote_gateway_connection_ids)
+            for identity in (set(previous[-1]) ^ links) | (changed_connections & links):
+                self.invalidate_route(key, connection_id=identity)
         for key in previous_signatures.keys() - signatures.keys():
             self.invalidate_route(key)
         self._route_signatures = signatures
@@ -100,7 +103,10 @@ class RegistryProjectionMixin:
                 )
         for key, target in staged.items():
             existing = self._targets.get(key)
-            if existing is not None and self._route_signature(existing) == self._route_signature(target):
+            if existing is not None and self._route_signature(existing)[:-1] == self._route_signature(target)[:-1] and (
+                existing.backend_url == target.backend_url
+                or len(existing.remote_gateway_connection_ids) > 1 or len(target.remote_gateway_connection_ids) > 1
+            ):
                 target.target_generation = target.target_generation or existing.target_generation
                 target.runtime_lease_id = target.runtime_lease_id or existing.runtime_lease_id
             else:
@@ -149,14 +155,19 @@ class RegistryProjectionMixin:
                 f"current={existing_connection.source_owner}, "
                 f"requested={connection.source_owner}"
             )
-        self._targets = self._stage_remote_projections(
+        staged = self._stage_remote_projections(
             projections={connection.connection_id: projections},
             connections={connection.connection_id: connection},
             replacing_connection_ids={connection.connection_id},
             replacing_runtime=replacing_runtime,
         )
         staged_targets = {target.key: target for target in projections}
-        self._remote_gateway_connections[connection.connection_id] = preserve_reverse_access(existing_connection, connection)
+        connection = preserve_reverse_access(existing_connection, connection)
+        if (runtime is previous_runtime and runtime is not None and not activate
+                and existing_connection == connection and staged == self._targets):
+            return self._remote_projection_publication((connection.connection_id,), tuple(staged_targets))
+        self._targets = staged
+        self._remote_gateway_connections[connection.connection_id] = connection
         if activate and staged_targets:
             self._active_workspace = next(iter(staged_targets))
         elif self._active_workspace not in self._targets:

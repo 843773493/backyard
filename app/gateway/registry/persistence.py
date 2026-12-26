@@ -276,9 +276,22 @@ class RegistryPersistenceMixin:
         """owner 停止时移除原回调，不让关闭后的 owner 接收提交。"""
         if observer in self._commit_observers:
             self._commit_observers.remove(observer)
+    def add_directory_observer(self, observer: Callable[[], None]) -> None:
+        self._directory_observers.add(observer)
+
+    def remove_directory_observer(self, observer: Callable[[], None]) -> None:
+        self._directory_observers.discard(observer)
+
+    def _notify_directory_observers(self) -> None:
+        # 运行态只更新目录镜像，不触发持久化提交后的插件、联邦端口等依赖重建。
+        self._directory_sequence += 1
+        for observer in tuple(self._directory_observers):
+            observer()
+
     def _notify_commit_observers(self) -> None:
         """在单点提交后通知观察者；端口重投影失败必须响亮失败，不得静默。"""
 
-        self._directory_sequence += 1
+        self._sync_connection_generations()
+        self._notify_directory_observers()
         for observer in self._commit_observers:
             observer()

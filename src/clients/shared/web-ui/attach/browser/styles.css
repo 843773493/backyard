@@ -1459,3 +1459,14 @@ button:focus-visible,
   #browse-browser-captures, #view-browser-activity, #close-browser, #delete-browser) {
   display: none;
 }
+#website-fill-dialog { overflow-wrap: anywhere; }
+#website-fill-picker { min-width: 0; }
+#website-fill-credential {
+  display: block;
+  width: 100%;
+  margin-top: 6px;
+  padding: 5px;
+  color: var(--bkyd-input-foreground);
+  background: var(--bkyd-input-background);
+  border: 1px solid var(--bkyd-input-border);
+}

@@ -4,9 +4,9 @@ import { chromium } from 'playwright';
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
-  options: { selector: { type: 'string' }, cdp: { type: 'string' }, help: { type: 'boolean' } },
+  options: { 'same-origin': { type: 'boolean' }, selector: { type: 'string' }, cdp: { type: 'string' }, help: { type: 'boolean' } },
 });
-const usage = '用法: bun run check:theme-contrast -- <页面 URL> [--selector <CSS 或 "宿主 >> Shadow DOM 内 CSS">] [--cdp <Chromium 调试地址>]';
+const usage = '用法: bun run check:theme-contrast -- <页面 URL> [--selector <CSS 或 "宿主 >> Shadow DOM 内 CSS">] [--cdp <Chromium 调试地址>] [--same-origin]';
 if (values.help) {
   console.log(usage);
 } else {
@@ -31,6 +31,11 @@ if (values.help) {
         undefined, { timeout: 20_000 });
     }
     const builder = new AxeBuilder({ page }).withRules(['color-contrast']);
+    // Electron 的调试端点不支持 Target.createTarget，显式限定同源后由 axe 在原文档完成分析。
+    if (values['same-origin']) {
+      builder.setLegacyMode();
+      console.log('仅检查当前文档和同源 frame。');
+    }
     if (values.selector) {
       const scopes = values.selector.split(/\s+>>\s+/);
       builder.include(scopes.length === 1 ? scopes[0] : { fromShadowDom: scopes });

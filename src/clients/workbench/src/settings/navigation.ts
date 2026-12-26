@@ -1,3 +1,4 @@
+import { gatewayRequestKey } from '../../../web/src/api/workspaceIdentity.js';
 import { workspaceLabels } from '../../../web/src/components/workspace/workspaceOptions.js';
 import { CancellationTokenSource, type CancellationToken } from '../../upstream/src/vs/base/common/cancellation.js';
 import { CancellationError, isCancellationError } from '../../upstream/src/vs/base/common/errors.js';
@@ -27,15 +28,13 @@ import { SearchDropdown, type SearchDropdownChoice } from '../controls/searchDro
 import './navigation.css';
 
 type ScopeChoice = SearchDropdownChoice & { scope: SettingsScope; workspaceId?: string };
-const targetKey = (target: ManagementTarget) => JSON.stringify([target.gateway_id, target.gateway_connection_id]);
 const compactCategories = settingsCategories.flatMap(category => {
   const label = t(category.label);
-  return [
-    { category: category.id, text: label, section: undefined },
-    ...settingsSections(category).map(section => ({
-      category: category.id, text: label + ' › ' + settingsGroupLabel(section), section,
-    })),
-  ];
+  const sections = settingsSections(category);
+  return (sections.length ? sections : [undefined]).map((section, index) => ({
+    category: category.id, text: section ? label + ' › ' + settingsGroupLabel(section) : label, section,
+    description: index === 0 ? t(`settings.index.${category.id}`) : undefined,
+  }));
 });
 
 /** 功能沿原 TOC 导航；范围只决定当前功能编辑哪个正式来源，不改变运行或导航状态。 */
@@ -142,7 +141,7 @@ export class SettingsCategoryNavigation extends Disposable {
   }
   private async findSection(): Promise<void> {
     const item = await this.quick.pick(compactCategories.map(choice => ({
-      label: choice.text, description: choice.section ? undefined : t(`settings.index.${choice.category}`),
+      label: choice.text, description: choice.description,
       choice,
     })), { placeHolder: t('settings.index.placeholder'), matchOnDescription: true });
     if (item && !this._store.isDisposed) await this.openCategory(item.choice.category, item.choice.section);
@@ -172,7 +171,9 @@ export class SettingsCategoryNavigation extends Disposable {
   get selectedGroup(): AgentSharedGroup | undefined { return this.group; }
   get selectedNode(): SettingsTreeGroupElement { return this.nodes[settingsCategories.findIndex(item => item.id === this.category)]; }
   groupId(id: string): string | undefined { return this.nodeGroups.get(id)?.groupId; }
-  navigationNode(id: string): SettingsTreeGroupElement | undefined {
+  navigationNode(id?: string): SettingsTreeGroupElement | undefined {
+    id ??= compactCategories.find(item => item.category === this.category)?.section;
+    if (!id) return undefined;
     return this.tocGroups.get(`backyard.settings.navigation.${this.category}.${id}`);
   }
   private workspaces(target: ManagementTarget) {
@@ -187,7 +188,7 @@ export class SettingsCategoryNavigation extends Disposable {
     const uri = 'source_baseline' in source.document ? source.document.source_baseline[source.location.source_key]?.uri : undefined;
     this.scope = settingsSourceScope(source.location, { layer: source.document.layer, uri });
     this.workspaceId = this.scope === 'workspace' ? source.location.workspace_id : undefined;
-    if (this.workspaceId) this.rememberedWorkspaces.set(targetKey(this.currentTarget()), this.workspaceId);
+    if (this.workspaceId) this.rememberedWorkspaces.set(gatewayRequestKey(this.currentTarget()), this.workspaceId);
     this.update();
   }
   get supportsSource(): boolean { return isLocalSettingsCategory(this.category) || this.accepts(this.category, this.scope); }
@@ -288,7 +289,7 @@ export class SettingsCategoryNavigation extends Disposable {
       onSelect: choice => {
         if (choice.scope === this.scope && choice.workspaceId === this.workspaceId) return;
         this.run(async () => {
-          if (targetKey(target) !== targetKey(this.currentTarget()) || category !== this.category
+          if (gatewayRequestKey(target) !== gatewayRequestKey(this.currentTarget()) || category !== this.category
             || choice.workspaceId && !this.workspaces(target).some(workspace => workspace.workspace_id === choice.workspaceId)) {
             throw new Error(t('workbench.managementTarget.accessChanged'));
           }
@@ -302,6 +303,7 @@ export class SettingsCategoryNavigation extends Disposable {
       .finally(() => { if (!this._store.isDisposed) this.update(); });
   }
   async openCategory(category: SettingsCategory, section?: string): Promise<void> {
+    if (section === compactCategories.find(item => item.category === category)?.section) section = undefined;
     this.opening.value?.cancel();
     const activeSource = Boolean(this.context.target);
     const needsSource = this.accepts(category, this.scope) && (this.scope !== 'workspace' || Boolean(this.workspaceId));
@@ -313,7 +315,7 @@ export class SettingsCategoryNavigation extends Disposable {
     this.changed(section ?? null);
   }
   private selectTarget(target: ManagementTarget): Promise<void> {
-    const workspaceId = this.scope === 'workspace' ? this.rememberedWorkspaces.get(targetKey(target)) : undefined;
+    const workspaceId = this.scope === 'workspace' ? this.rememberedWorkspaces.get(gatewayRequestKey(target)) : undefined;
     return this.open(this.category, target, this.scope, workspaceId);
   }
   private async open(category: SettingsCategory, target: ManagementTarget | undefined, scope: SettingsScope, workspaceId?: string, select = true, section?: string): Promise<void> {
@@ -354,7 +356,7 @@ export class SettingsCategoryNavigation extends Disposable {
         this.scope = scope;
         this.workspaceId = workspaceId;
         this.lastLocation = captured?.location;
-        if (scope === 'workspace' && workspaceId) this.rememberedWorkspaces.set(targetKey(target), workspaceId);
+        if (scope === 'workspace' && workspaceId) this.rememberedWorkspaces.set(gatewayRequestKey(target), workspaceId);
         selectManagementTarget('settings', target, workspace);
         this.update();
       } else if (initialDefault && captured) this.rememberSource();

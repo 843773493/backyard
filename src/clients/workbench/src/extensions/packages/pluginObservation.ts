@@ -1,6 +1,8 @@
+import { sharedObservation } from '../../../../web/src/api/stream/sharedObservation.js';
+import { gatewayRequestKey } from '../../../../web/src/api/workspaceIdentity.js';
 import { consumeRealtimeSubscription } from '../../../../web/src/api/stream/realtime.js';
 import { defineRealtimeEvent } from '../../../../../shared/realtime.js';
-import type { PluginTarget } from '../../../../web/src/types/protocol_generated/backyard/gateway/v2/service_plugin.js';
+import type { PluginTarget } from '@backyard/protocol/json/gateway/v2/service_plugin';
 
 interface Source {
   target: PluginTarget;
@@ -17,13 +19,9 @@ type Snapshot =
   | { state: 'ready'; value: unknown }
   | { state: 'error'; error: unknown };
 type Listener = (snapshot: Snapshot) => void;
-interface Observation {
-  snapshot: Snapshot;
-  listeners: Set<Listener>;
-  stop: AbortController;
-}
-
-const observations = new Map<string, Observation>();
+const observe = sharedObservation<Listener, { snapshot: Snapshot }>(
+  () => ({ snapshot: { state: 'waiting' } }), (state, receive) => receive(state.snapshot),
+);
 
 /** 同一页面内的同一来源和授权范围共用一个逻辑订阅。 */
 export function observePluginService(source: Source, listener: Listener): () => void {
@@ -33,34 +31,23 @@ export function observePluginService(source: Source, listener: Listener): () => 
   if (source.workspaceId) parameters.set('workspace_id', source.workspaceId);
   parameters.sort();
   const requestPath = parameters.size ? path + '?' + parameters : path;
-  const key = JSON.stringify([source.target.gateway_id, source.target.gateway_connection_id, requestPath]);
-  let observation = observations.get(key);
-  if (!observation) {
-    const state: Observation = { snapshot: { state: 'waiting' }, listeners: new Set(), stop: new AbortController() };
-    observations.set(key, state);
-    observation = state;
+  const key = JSON.stringify([gatewayRequestKey(source.target), requestPath]);
+  const view = new AbortController();
+  void observe(key, listener, view.signal, (signal, state, notify) => {
     const headers: Record<string, string> = { 'X-Backyard-Target-Gateway-Id': source.target.gateway_id };
     if (source.target.gateway_connection_id) headers['X-Backyard-Gateway-Connection-Id'] = source.target.gateway_connection_id;
     if (source.workspaceId) headers['X-Backyard-Workspace-Id'] = source.workspaceId;
     const publish = (snapshot: Snapshot) => {
-      if (state.stop.signal.aborted) return;
       state.snapshot = snapshot;
-      for (const notify of state.listeners) notify(snapshot);
+      notify(receive => receive(snapshot));
     };
     const value = defineRealtimeEvent(data => data, value => publish({ state: 'ready', value }));
-    void consumeRealtimeSubscription(0, () => ({ path: requestPath, headers }), {
-      signal: state.stop.signal,
+    publish({ state: 'waiting' });
+    return consumeRealtimeSubscription(0, () => ({ path: requestPath, headers }), {
+      signal, target: source.target,
       onDisconnected: () => publish({ state: 'waiting' }),
       events: { snapshot: value, changed: value },
-    }).catch(error => publish({ state: 'error', error }));
-  }
-  const current = observation;
-  current.listeners.add(listener);
-  listener(current.snapshot);
-  return () => {
-    if (current.listeners.delete(listener) && !current.listeners.size) {
-      observations.delete(key);
-      current.stop.abort();
-    }
-  };
+    });
+  }, { port: 0, target: source.target }).catch(error => { if (!view.signal.aborted) listener({ state: 'error', error }); });
+  return () => view.abort();
 }

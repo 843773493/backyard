@@ -4,7 +4,7 @@ import { BusyLabel, useDelayedBusy } from '../../../../web/src/components/feedba
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { t } from '../../../../shared/core/i18n/index.js';
 import { localWallpaperKeys, themeSelectionKeys, type SceneSelection } from '../../../../web/src/theme/appearance.js';
-import type { PluginInventoryResultDTO } from '../../../../web/src/types/protocol_generated/backyard/gateway/v2/service_plugin.js';
+import type { PluginInventoryResultDTO } from '@backyard/protocol/json/gateway/v2/service_plugin';
 import { installedThemes } from '../../extensions/packages/pluginInventory.js';
 import { pluginThemeAssetUrl } from '../../extensions/packages/pluginThemes.js';
 import { browseWallpaperLibrary, configureWallpaperDirectory, wallpaperAssetUrl, type WallpaperCatalog } from '../../theme/wallpaperLibrary.js';

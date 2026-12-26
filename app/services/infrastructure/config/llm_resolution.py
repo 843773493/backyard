@@ -7,6 +7,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any, cast
 
+import httpx
 from jsonschema import Draft202012Validator, ValidationError
 from referencing import Registry
 
@@ -19,13 +20,24 @@ from app.agents.providers.request_parameters import (
     validate_configured_parameters,
     validate_extra_body,
 )
-from app.runtime.model_metadata import apply_model_metadata, model_metadata
+from app.runtime.model_metadata import (
+    VOICE_MODEL_MODES,
+    apply_model_metadata,
+    model_metadata,
+)
 from app.schemas.gateway.secrets import ResolvedSecret
+from app.schemas.internal_v2.agent import (
+    ConfiguredModelDTO,
+    VoiceModelCapabilitiesDTO,
+    VoiceModelStatus,
+)
 from app.schemas.internal_v2.config import (
     ConfigModelInspectionDTO,
     ConfigModelOptionOriginDTO,
     ConfigPlanModelOptionsDTO,
     ConfigProviderInspectionDTO,
+    ConfigVoiceDTO,
+    ConfigVoiceSelectionDTO,
 )
 from app.schemas.internal_v2.model_reference import ModelReferenceDTO
 from app.services.infrastructure.config.llm_catalog import (
@@ -36,6 +48,7 @@ from app.services.infrastructure.config.source_document import (
     inspect_config_nodes,
     redact_source_payload,
 )
+from app.services.infrastructure.provider_usage.service import ProviderUsage
 from configs.inheritance import ConfigGraph
 from configs.inheritance.values import ConfigValue, ResolvedNode, json_pointer, thaw
 from configs.network import ExplicitProxy, NetworkSettings
@@ -43,6 +56,11 @@ from configs.network import ExplicitProxy, NetworkSettings
 _REASONING_FORMAT = ("model_options", "api_mode", "supports_reasoning")
 _REASONING_CAPABILITY = ("model_options", "api_mode", "model_info", "supports_reasoning")
 _REQUEST_PARAMETERS = ("model_options", "request_options", "parameters")
+_VOICE_FIELDS = ("mode", "supported_endpoints")
+_VOICE_CONTRACTS = {
+    "transcription": ("audio_transcription", "/v1/audio/transcriptions"),
+    "realtime": ("realtime", "/v1/live/sessions"),
+}
 
 
 def _reasoning_format_overrides_inherited_capability(node: ResolvedNode) -> bool:
@@ -82,7 +100,7 @@ def _parameter_source_keys(
 @dataclass(slots=True)
 class _ModelOptions:
     values: dict[str, Any]
-    protocol: ApiProtocol
+    protocol: ApiProtocol | None
     parameter_keys: dict[str, str]
 
 
@@ -92,9 +110,11 @@ class LlmResolution:
     def __init__(
         self, *, graph_provider: Callable[[], ConfigGraph],
         schema_provider: Callable[[], Mapping[str, Any]],
+        provider_usage: ProviderUsage | None = None,
     ) -> None:
         self._graph_provider = graph_provider
         self._schema_provider = schema_provider
+        self._provider_usage = provider_usage
         self._resolved_validator: Draft202012Validator | None = None
         self._secrets: ContextVar[dict[str, ResolvedSecret] | None] = ContextVar(
             f"llm_secrets_{id(self)}", default=None,
@@ -170,12 +190,98 @@ class LlmResolution:
             raise ValueError(f"ModelReference 引用了不存在的 Model: provider_id={reference.provider_id}, model_id={reference.model_id}")
         return models[reference.model_id]
 
+    def voice_capabilities(
+        self, graph: ConfigGraph, reference: ModelReferenceDTO, *, node: ResolvedNode | None = None,
+    ) -> VoiceModelCapabilitiesDTO:
+        definition = self.model_definition(graph, reference)
+        node = node if node is not None else graph.resolve_model(reference.provider_id, reference.model_id)
+        options, catalog = self._model_metadata(graph, node, definition["model"])
+        values, sources = {}, {}
+        for field in _VOICE_FIELDS:
+            if field in options:
+                values[field] = thaw(options[field])
+                sources[field] = "provider"
+            elif field in catalog:
+                values[field] = catalog[field]
+                sources[field] = "litellm"
+
+        def capability(purpose: str) -> tuple[VoiceModelStatus, str | None]:
+            mode, endpoint = _VOICE_CONTRACTS[purpose]
+            if ("mode" in values and values["mode"] != mode
+                    or "supported_endpoints" in values and endpoint not in values["supported_endpoints"]):
+                return "unsupported", f"需要模型用途 {mode} 及端点 {endpoint}"
+            if options["custom_llm_provider"] != "openai" or options.get("auth") is not None:
+                return "unsupported", "当前语音适配器需要使用 API Key 的 OpenAI 连接"
+            if any(field not in values for field in _VOICE_FIELDS):
+                return "unknown", "目录缺少模型用途或端点，请在模型节点显式声明"
+            endpoint_url = httpx.URL(options["endpoint"])
+            if (endpoint_url.scheme not in {"http", "https"} or not endpoint_url.host
+                    or endpoint_url.userinfo or endpoint_url.query or endpoint_url.fragment):
+                return "unsupported", "语音 Provider endpoint 必须是无内嵌凭据、查询参数或片段的 HTTP(S) 服务地址"
+            if not options.get("api_key"):
+                return "unsupported", "语音 Provider 需要配置 API Key"
+            return "available", None
+
+        transcription_status, transcription_reason = capability("transcription")
+        realtime_status, realtime_reason = capability("realtime")
+        return VoiceModelCapabilitiesDTO(**values, sources=sources,
+            coding=self._coding_model(options, catalog),
+            transcription_status=transcription_status, transcription_reason=transcription_reason,
+            realtime_status=realtime_status, realtime_reason=realtime_reason)
+
+    @staticmethod
+    def _model_metadata(graph: ConfigGraph, node: ResolvedNode, model: str) -> tuple[Mapping[str, Any], dict[str, object]]:
+        options = node.settings["model_options"]
+        catalog = model_metadata(options["custom_llm_provider"], model, owner_key=graph.owner_id) or {}
+        return options, catalog
+
+    @staticmethod
+    def _coding_model(options: Mapping[str, Any], catalog: Mapping[str, object]) -> bool:
+        return (options.get("mode", catalog.get("mode")) not in VOICE_MODEL_MODES
+                and options.get("api_mode", {}).get("protocol") is not None)
+
+    def list_configured_voice_models(self, graph: ConfigGraph) -> list[ConfiguredModelDTO]:
+        result = []
+        for provider_id, provider in sorted(self._workspace(graph)["llm"]["providers"].items()):
+            for model_id, model in sorted(provider["models"].items()):
+                ref = ModelReferenceDTO(provider_id=provider_id, model_id=model_id)
+                result.append(ConfiguredModelDTO(model_ref=ref, model=model["model"], name=model.get("name"),
+                    provider_name=provider.get("name"), voice=self.voice_capabilities(graph, ref)))
+        return result
+
+    def _voice_selection(self, graph: ConfigGraph, purpose: str) -> ConfigVoiceSelectionDTO:
+        value = self._workspace(graph).get("voice", {}).get(purpose, {}).get("model")
+        if value is None:
+            return ConfigVoiceSelectionDTO(status="disabled")
+        ref = ModelReferenceDTO.model_validate(dict(value))
+        capabilities = self.voice_capabilities(graph, ref)
+        return ConfigVoiceSelectionDTO(model=ref, status=getattr(capabilities, f"{purpose}_status"),
+                                       reason=getattr(capabilities, f"{purpose}_reason"))
+
+    def voice_settings(self, graph: ConfigGraph) -> ConfigVoiceDTO:
+        return ConfigVoiceDTO(transcription=self._voice_selection(graph, "transcription"),
+                              realtime=self._voice_selection(graph, "realtime"))
+
+    def resolve_voice_model(self, graph: ConfigGraph, purpose: str) -> dict[str, Any]:
+        if purpose not in _VOICE_CONTRACTS:
+            raise ValueError(f"不支持的语音用途: {purpose}")
+        selection = self._voice_selection(graph, purpose)
+        if selection.status != "available" or selection.model is None:
+            raise ValueError(selection.reason or f"未选择语音模型: {purpose}")
+        ref = selection.model
+        node = graph.resolve_model(ref.provider_id, ref.model_id)
+        recipe = self._connection_options(node)
+        return {**recipe, "provider_id": ref.provider_id, "model_id": ref.model_id,
+                "model": self.model_definition(graph, ref)["model"], "proxy_environment": graph.proxy_environment}
+
     def resolve_model_reference(
         self, graph: ConfigGraph, reference: ModelReferenceDTO | Mapping[str, object],
         *, expand_credentials: bool = True,
     ) -> dict[str, Any]:
         model_ref = reference if isinstance(reference, ModelReferenceDTO) else ModelReferenceDTO.model_validate(dict(reference))
         options, _, _ = self._resolve_model(graph, model_ref)
+        origin = graph.resolve_scope().origins.locate(("workspace", "llm", "providers", model_ref.provider_id, "config_ref"))
+        options.values["provider_source"] = graph.source_keys[origin.source_uri]
         return self._expand_model_credentials(options.values) if expand_credentials else options.values
 
     def _resolve_model(
@@ -185,6 +291,8 @@ class LlmResolution:
         if not isinstance(definition, Mapping) or not isinstance(definition.get("model"), str) or not definition["model"]:
             raise ValueError(f"Model 缺少有效服务端名称: provider_id={reference.provider_id}, model_id={reference.model_id}")
         node = graph.resolve_model(reference.provider_id, reference.model_id)
+        if not self._coding_model(*self._model_metadata(graph, node, definition["model"])):
+            raise ValueError(f"模型不具备编程方案或聊天探测的协议: {reference.provider_id}/{reference.model_id}")
         options = self._node_options(graph, node, model_name=definition["model"])
         resolved = options.values
         resolved["proxy_environment"] = graph.proxy_environment
@@ -196,7 +304,8 @@ class LlmResolution:
     def resolve_provider(self, graph: ConfigGraph, provider_id: str) -> dict[str, Any]:
         """发现只消费 Provider 节点，不借用任意 Model。"""
         self._provider_definition(graph, provider_id)
-        resolved = self._node_options(graph, graph.resolve_provider(provider_id)).values
+        node = graph.resolve_provider(provider_id)
+        resolved = self._provider_options(graph, node).values
         resolved["proxy_environment"] = graph.proxy_environment
         resolved["provider_id"] = provider_id
         return self._expand_model_credentials(resolved)
@@ -213,18 +322,44 @@ class LlmResolution:
 
     def list_models(self, graph: ConfigGraph, *, expand_credentials: bool = True) -> list[dict[str, Any]]:
         providers = self._workspace(graph)["llm"]["providers"]
-        return [self.resolve_model_reference(graph, ModelReferenceDTO(provider_id=provider_id, model_id=model_id),
-                                             expand_credentials=expand_credentials)
-                for provider_id, provider in providers.items() for model_id in provider["models"]]
+        result = []
+        for provider_id, provider in providers.items():
+            for model_id, model in provider["models"].items():
+                reference = ModelReferenceDTO(provider_id=provider_id, model_id=model_id)
+                node = graph.resolve_model(provider_id, model_id)
+                if self._coding_model(*self._model_metadata(graph, node, model["model"])):
+                    result.append(self.resolve_model_reference(graph, reference, expand_credentials=expand_credentials))
+        return result
 
     def get_model(self, reference: ModelReferenceDTO | Mapping[str, object]) -> dict[str, Any]:
         return self.resolve_model_reference(self._graph_provider(), reference)
+
+    @staticmethod
+    def _connection_options(node: ResolvedNode) -> dict[str, Any]:
+        """语音只消费实际连接、HTTP 请求头和代理配置。"""
+        options = node.settings["model_options"]
+        result = {key: thaw(options[key]) for key in ("endpoint", "custom_llm_provider", "api_key", "auth") if key in options}
+        headers = options.get("request_options", {}).get("default_headers")
+        if headers is not None:
+            result["request_options"] = {"default_headers": normalize_request_headers(thaw(headers))}
+        result["network"] = thaw(node.settings["network"])
+        return result
+
+    def _provider_options(self, graph: ConfigGraph, node: ResolvedNode) -> _ModelOptions:
+        options = node.settings["model_options"]
+        if options.get("api_mode", {}).get("protocol") is not None:
+            return self._node_options(graph, node)
+        connection = self._connection_options(node)
+        connection.update({key: thaw(options[key]) for key in _VOICE_FIELDS if key in options})
+        return _ModelOptions(connection, None, {})
 
     def _node_options(self, graph: ConfigGraph, node: ResolvedNode, *, model_name: str | None = None) -> _ModelOptions:
         options = node.settings["model_options"]
         if not isinstance(options, Mapping):
             raise TypeError("模型节点 model_options 必须是对象")
         base = cast(dict[str, Any], thaw(options))
+        for key in _VOICE_FIELDS:
+            base.pop(key, None)
         api_mode = base.get("api_mode")
         declared_reasoning_format = isinstance(api_mode, dict) and "supports_reasoning" in api_mode
         if declared_reasoning_format and _reasoning_format_overrides_inherited_capability(node):
@@ -257,16 +392,23 @@ class LlmResolution:
         return _ModelOptions(resolved, mode.protocol, parameter_keys)
 
     def inspect_model_reference(self, graph: ConfigGraph, reference: ModelReferenceDTO) -> ConfigModelInspectionDTO:
-        options, node, definition = self._resolve_model(graph, reference)
+        definition = self.model_definition(graph, reference)
+        node = graph.resolve_model(reference.provider_id, reference.model_id)
+        capabilities = self.voice_capabilities(graph, reference, node=node)
+        options = (self._node_options(graph, node, model_name=definition["model"]) if capabilities.coding
+                   else _ModelOptions(self._connection_options(node), None, {}))
+        options.values.update({key: thaw(node.settings["model_options"][key])
+                               for key in _VOICE_FIELDS if key in node.settings["model_options"]})
+        options.values["model"] = definition["model"]
         return ConfigModelInspectionDTO(
-            model_ref=reference, model=options.values["model"],
+            model_ref=reference, model=definition["model"], voice=capabilities,
             **self._inspect_node(graph, node, options, config_ref=definition["config_ref"]),
         )
 
     def inspect_provider(self, graph: ConfigGraph, provider_id: str) -> ConfigProviderInspectionDTO:
         definition = self._provider_definition(graph, provider_id)
         node = graph.resolve_provider(provider_id)
-        resolved = self._node_options(graph, node)
+        resolved = self._provider_options(graph, node)
         return ConfigProviderInspectionDTO(provider_id=provider_id,
             **self._inspect_node(graph, node, resolved, config_ref=definition["config_ref"]))
 
@@ -278,7 +420,7 @@ class LlmResolution:
                        for wire, key in options.parameter_keys.items()}
             parameters = options.values.get("request_options", {}).get("parameters", {})
             result.append(ConfigPlanModelOptionsDTO(
-                model_ref=reference, protocol=options.protocol, parameter_sources=sources,
+                model_ref=reference, protocol=cast(ApiProtocol, options.protocol), parameter_sources=sources,
                 parameters=cast(dict[str, object], redact_source_payload(parameters, ("settings", *_REQUEST_PARAMETERS))),
             ))
         return result
@@ -291,7 +433,9 @@ class LlmResolution:
         parameter_keys = model_options.parameter_keys
         origins: list[ConfigModelOptionOriginDTO] = []
         catalog = model_metadata(resolved["custom_llm_provider"], resolved["model"], owner_key=graph.owner_id) if "model" in resolved else None
-        raw_mode = node.settings["model_options"]["api_mode"]
+        if catalog is not None and catalog.get("mode") not in {"chat", "responses"}:
+            catalog = None
+        raw_mode = node.settings["model_options"].get("api_mode", {}) if protocol is not None else {}
         derived_capability = "supports_reasoning" in raw_mode and (
             "supports_reasoning" not in raw_mode.get("model_info", {}) or _reasoning_format_overrides_inherited_capability(node)
         )
@@ -329,7 +473,7 @@ class LlmResolution:
 
         inherited = public_settings(node.parent.settings) if node.parent is not None else {}
         inherited_request = inherited.get("model_options", {}).get("request_options", {})
-        if node.parent is not None and "parameters" in inherited_request:
+        if protocol is not None and node.parent is not None and "parameters" in inherited_request:
             parameters = inherited_request["parameters"]
             inherited_request["parameters"] = {
                 wire: parameters[key] for wire, key in _parameter_source_keys(node.parent, parameters, protocol).items()
@@ -349,7 +493,10 @@ class LlmResolution:
 
     def expand_model(self, model: Mapping[str, Any]) -> dict[str, Any]:
         """在已绑定的执行凭据作用域内展开单个已解析模型。"""
-        return self._expand_model_credentials(dict(model))
+        expanded = self._expand_model_credentials(dict(model))
+        if self._provider_usage is not None and "model_id" in expanded:
+            expanded["_provider_usage"] = self._provider_usage
+        return expanded
 
     def _expand_model_credentials(self, model: dict[str, Any]) -> dict[str, Any]:
         api_key = model.get("api_key", "")
@@ -370,6 +517,7 @@ class LlmResolution:
             if secret_id not in prepared:
                 raise ValueError(f"模型所需命名密钥未准备: {secret_id}")
             expanded["api_key"] = prepared[secret_id].value.get_secret_value()
+            expanded["credential_version"] = str(prepared[secret_id].revision)
         elif api_key.startswith("${") and api_key.endswith("}"):
             var_name = api_key[2:-1]
             env_value = os.environ.get(var_name)

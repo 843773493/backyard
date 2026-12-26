@@ -5,7 +5,7 @@ import { act, create } from 'react-test-renderer';
 import { readFileSync } from 'node:fs';
 import { parse } from 'jsonc-parser';
 import { t } from '../../../../shared/core/i18n/index.js';
-import { ConfigSourceDocumentDTO, ConfigSourcePreflightDTO } from '../../types/protocol_generated/backyard/workspace/v2/public.js';
+import { ConfigSourceDocumentDTO, ConfigSourcePreflightDTO } from '@backyard/protocol/json/workspace/v2/public';
 import { ConfigurationEntities } from './ConfigurationEntities';
 import { localProfilePath } from './configurationDefinition';
 import { ConfigurationProxyFields } from './ConfigurationProxyFields.js';
@@ -109,19 +109,26 @@ test('节点归属未准备时禁用参数但允许修正引用，同文本版�
   const props = { ...callbacks, isNodeReady: () => false, onPrepareOptions: prepare };
   let view: ReturnType<typeof create>;
   await act(async () => {
-    view = create(<ConfigurationEntities selectedId="team" selectedModelId="main" draftVersion={7}
+    view = create(<ConfigurationEntities selectedId="team" selectedModelId="main" draftVersion={7} submissionPending={false}
       draft={providerDraft({ endpoint: 'https://example.com/v1' })} document={document} {...props} onEditOptions={() => {}} />);
     await flush();
   });
   expect(prepare.mock.calls).toHaveLength(1);
   expect(view!.root.findAllByProps({ 'data-search-key': 'model_options.endpoint' })[0].findByType('input').props.disabled).toBe(true);
   expect(view!.root.findAllByProps({ 'data-search-key': 'config_ref' })[0].findByType('input').props.disabled).toBe(false);
-  await act(async () => {
+  const update = (source: ConfigSourceDocumentDTO, submissionPending = false) => act(async () => {
     view!.update(<ConfigurationEntities selectedId="team" selectedModelId="main" draftVersion={7}
-      draft={providerDraft({ endpoint: 'https://example.com/v1' })} document={{ ...document }} {...props} onEditOptions={() => {}} />);
+      draft={providerDraft({ endpoint: 'https://example.com/v1' })} document={source} {...props}
+      submissionPending={submissionPending} onEditOptions={() => {}} />);
     await flush();
   });
+  await update({ ...document });
   expect(prepare.mock.calls).toHaveLength(2);
+  const saved = { ...document };
+  await update(saved, true);
+  expect(prepare.mock.calls).toHaveLength(2);
+  await update(saved);
+  expect(prepare.mock.calls).toHaveLength(3);
   view!.unmount();
 });
 
@@ -221,7 +228,7 @@ test('Tab 补全继承的 JSON 供继续编辑，应用后才提交字段', () =
   expect(JSON.parse(element.value)).toEqual(inherited);
   expect(onEdit).not.toHaveBeenCalled();
   element.value = '{"reasoning_content": false}';
-  view.root.findAllByType('form')[0].props.onSubmit({ preventDefault, currentTarget: { elements: { namedItem: () => element } } });
+  view.root.findAllByType('form').find(form => form.findAllByProps({ 'aria-label': t('configuration.options.reasoning') }).length)!.props.onSubmit({ preventDefault, currentTarget: { elements: { namedItem: () => element } } });
   expect(onEdit.mock.calls).toEqual([[['api_mode', 'supports_reasoning'], { reasoning_content: false }]]);
   view.unmount();
 });
@@ -291,7 +298,7 @@ test('编辑继承模型写入精确身份，凭据操作沿相同目标', () =>
   expect(input.props.disabled).toBe(false); input.props.onChange({ target: { value: 'changed-upstream' } });
   expect(onEdit.mock.calls).toEqual([['team', ['models', 'alternate', 'model'], 'changed-upstream']]);
   view.root.findByProps({ 'data-model-id': 'alternate' }).findAllByType('button').find(button => button.children.includes(t('configuration.entities.setSecret')))!.props.onClick();
-  expect(onSetSecret.mock.calls).toEqual([['team', 'alternate']]); view.unmount();
+  expect(onSetSecret.mock.calls).toEqual([['team', 'alternate', '']]); view.unmount();
 });
 
 test('协议切换替换本地reasoning整块，恢复继承保留streaming覆盖', () => {

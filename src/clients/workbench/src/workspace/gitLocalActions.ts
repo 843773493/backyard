@@ -31,7 +31,7 @@ import picomatch from 'picomatch/posix';
 import { t } from '../../../shared/core/i18n/index.js';
 import { gatewayWorkspaceKey, gatewayWorkspaceOwner, type WorkspaceRouteOwner } from '../../../web/src/api/workspaceIdentity.js';
 import { getWorkspaceFileRoots } from '../../../web/src/api/workspaceFilesystem.js';
-import type { WorkspaceGitHeadDTO, WorkspaceGitHistoryRef, WorkspaceGitHistoryRefsDTO, WorkspaceGitLocalActionDTO, WorkspaceGitLocalActionRequest, WorkspaceGitNetworkOptionsDTO, WorkspaceGitWorktree, WorkspaceGitWorktreesDTO } from '../../../web/src/types/protocol_generated/backyard/workspace/v2/public.js';
+import type { WorkspaceGitHeadDTO, WorkspaceGitHistoryRef, WorkspaceGitHistoryRefsDTO, WorkspaceGitLocalActionDTO, WorkspaceGitLocalActionRequest, WorkspaceGitNetworkOptionsDTO, WorkspaceGitWorktree, WorkspaceGitWorktreesDTO } from '@backyard/protocol/json/workspace/v2/public';
 import { gitComparisonScheme, gitComparisonSource, gitRepositoryPath } from '../resources/gitComparisonDocuments.js';
 import { gateway } from './agentApi.js';
 import { IWorkspaceBrowser } from './browseWorkspace.js';

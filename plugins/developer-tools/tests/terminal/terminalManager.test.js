@@ -16,7 +16,7 @@ import {
   TerminalManager,
   matchesTerminalProcessIdentity,
 } from "../../src/terminal/server/terminalManager.js";
-import { validateWorkspaceId, verifyWorkspaceIdentity } from "../../src/terminal/server/workspaceIdentity.js";
+import { validateWorkspaceId, verifyWorkspacePaths } from "@backyard/plugin-sdk/workspace";
 import { TerminalSession, validateTerminalRecord } from "../../src/terminal/server/terminalSession.js";
 
 const workspaceRunRoot = testWorkspace(import.meta.url);
@@ -27,7 +27,7 @@ after(async () => {
   rmSync(workspaceRunRoot, { recursive: true, force: true });
 });
 function createManager(options) {
-  const manager = new TerminalManager(options);
+  const manager = new TerminalManager({ ...options, stateDir: path.join(options.workspaceRoot, ".bkyd", "terminal-manager") });
   managers.add(manager);
   return manager;
 }
@@ -561,8 +561,10 @@ test("Terminal 显式 UUID 必填且与权威身份文件保持一致", async ()
     assert.throws(() => validateWorkspaceId(workspaceId), /标准 UUID/);
   }
   const root = createTerminalTestWorkspace();
-  await verifyWorkspaceIdentity(root, "00000000-0000-4000-8000-000000000001");
-  await assert.rejects(verifyWorkspaceIdentity(root, "00000000-0000-4000-8000-000000000002"), /权威身份文件不一致/);
+  const verify = workspaceId => verifyWorkspacePaths({ workspaceRoot: root, workspaceId,
+    stateDir: path.join(root, ".bkyd", "terminal-manager"), identityFile: path.join(root, ".bkyd", "workspace-identity.json") });
+  await verify("00000000-0000-4000-8000-000000000001");
+  await assert.rejects(verify("00000000-0000-4000-8000-000000000002"), /权威身份文件不一致/);
   const manager = createManager({ workspaceRoot: root, workspaceId: "00000000-0000-4000-8000-000000000001" });
   await assert.rejects(manager.create({ workspaceId: "00000000-0000-4000-8000-000000000002" }), /身份不匹配/);
 });

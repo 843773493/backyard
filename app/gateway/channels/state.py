@@ -206,7 +206,11 @@ class ChannelStateOwner:
             state.revision,
             tuple(sorted(state.bindings.values(), key=lambda item: chat_state_key(item.chat))),
             tuple(sorted(
-                (item.delivery for item in state.deliveries.values()),
+                (item.delivery.model_copy(update={
+                    "target": item.target,
+                    "binding_revision": item.binding_revision,
+                    "direction": "inbound" if item.binding is None else "outbound",
+                }) for item in state.deliveries.values()),
                 key=lambda item: (item.updated_at, item.operation_id),
                 reverse=True,
             )),

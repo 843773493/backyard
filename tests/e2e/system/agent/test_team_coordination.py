@@ -13,7 +13,10 @@ import pytest
 from app.core.path_utils import get_session_path_resolver
 from configs.installer import install_bundled_plugins
 from plugins.team.tools import TEAM_TOOL_SPECS
-from tests.support.api_helpers import with_message_run_operation_id
+from tests.support.api_helpers import (
+    wait_for_opened_message,
+    with_message_run_operation_id,
+)
 from tests.support.api_waiters import wait_for_job_done
 from tests.support.ports import e2e_ports_for_file
 from tests.support.processes.gateway import (
@@ -108,7 +111,7 @@ async def _run_turn(
         }),
     )
     assert response.status_code == 200, response.text
-    job_id = response.json()["data"]["job_id"]
+    job_id = (await wait_for_opened_message(client, response.json()["data"]))["job_id"]
     await wait_for_job_done(client, job_id, max_attempts=max_attempts)
     return job_id
 
@@ -217,12 +220,20 @@ def _read_team_board(control_path: Path, session_id: str, team_id: str) -> dict[
 async def _child_threads(
     client: httpx.AsyncClient, session_id: str
 ) -> list[dict[str, object]]:
-    response = await client.get(f"/api/v1/sessions/{session_id}/child-threads")
-    assert response.status_code == 200, response.text
-    data = response.json()["data"]
-    assert data["parent_session_id"] == session_id
-    assert data["total"] == len(data["items"])
-    return data["items"]
+    items: list[dict[str, object]] = []
+    cursor = None
+    while True:
+        response = await client.get(
+            f"/api/v1/sessions/{session_id}/child-threads", params={"cursor": cursor} if cursor else {},
+        )
+        assert response.status_code == 200, response.text
+        data = response.json()["data"]
+        assert data["parent_session_id"] == session_id
+        items.extend(data["items"])
+        cursor = data["next_cursor"]
+        if not cursor:
+            assert data["total"] == len(items) == len({item["thread_id"] for item in items})
+            return items
 
 
 async def _session_ids(client: httpx.AsyncClient) -> set[str]:
@@ -324,13 +335,12 @@ async def test_parent_creates_reviewer_and_drives_review_cycle(
     reviewer_thread_id = operation["child_thread_id"]
     member = operation["member"]
     assert member["thread_id"] == reviewer_thread_id
-    assert member["delegation_id"] == operation["child_delegation_id"]
-    assert member["role"] == "reviewer" and member["source"] == "delegated"
-    assert operation["board"]["session_id"] == session_id
+    assert member["role"] == "reviewer" and member["source"] == "joined"
+    assert operation["team_id"] == team_id and "board" not in operation
     children = await _child_threads(client, session_id)
     assert len(children) == 1
     assert children[0]["thread_id"] == reviewer_thread_id
-    assert children[0]["delegation_id"] == operation["child_delegation_id"]
+    assert children[0]["delegation_id"] is None
     # 成员与任务均以 Session control ledger 为权威，board 不保存第二份成员投影。
     assert _read_team_board(control_path, session_id, team_id)["members"] == []
 
@@ -409,7 +419,7 @@ async def test_parent_reuses_refined_reviewer_child_without_creating_another(
     children_before = await _child_threads(client, session_id)
     assert len(children_before) == 1
     assert children_before[0]["thread_id"] == reviewer_thread_id
-    assert children_before[0]["delegation_id"] == member["child_delegation_id"]
+    assert children_before[0]["delegation_id"] is None
 
     rules_job_id = await _run_required_tool_turn(
         client,
@@ -485,6 +495,6 @@ async def test_parent_reuses_refined_reviewer_child_without_creating_another(
     assert "update_team_task" in reviewer_tools
     children_after = await _child_threads(client, session_id)
     assert {child["thread_id"] for child in children_after} == {reviewer_thread_id}
-    assert children_after[0]["delegation_id"] == member["child_delegation_id"]
+    assert children_after[0]["delegation_id"] is None
     assert await _session_ids(client) == sessions_before
     assert target.read_text(encoding="utf-8") == "final\n"

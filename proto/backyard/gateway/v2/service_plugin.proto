@@ -173,6 +173,87 @@ message PluginThemeContribution {
   optional PluginThemeControls controls = 6;
 }
 
+// 资源路径相对包根，能力引用只解析同一插件声明。
+message PluginPresentationContribution {
+  optional string developer = 1;
+  optional string summary = 2;
+  optional string description = 3;
+  optional string icon = 4;
+  optional string dark_icon = 5;
+  repeated string screenshots = 6;
+  repeated string categories = 7;
+  repeated string keywords = 8;
+  repeated string capabilities = 9;
+  optional string help_url = 10;
+  optional string privacy_url = 11;
+  repeated string examples = 12;
+  optional string setup_skill_id = 13;
+  repeated string skill_ids = 14;
+  repeated string tool_ids = 15;
+  repeated string service_ids = 16;
+  repeated string channel_ids = 17;
+}
+
+message PluginPresentationImageRequest {
+  string gateway_id = 1;
+  optional string gateway_connection_id = 2;
+  string package_id = 3;
+  string package_version = 4;
+  string plugin_id = 5;
+  string image = 6;
+  string digest = 7;
+}
+
+message PluginHookContribution {
+  uint32 version = 1;
+  string id = 2;
+  string event = 3;
+  string service_id = 4;
+  string purpose = 5;
+  repeated string tool_ids = 6;
+}
+
+message PluginHookEvent {
+  uint32 version = 1;
+  string hook_id = 2;
+  string event = 3;
+  string workspace_id = 4;
+  string session_id = 5;
+  string thread_id = 6;
+  string operation_id = 7;
+  optional string status = 8;
+  optional string tool_id = 9;
+  optional string source = 10;
+}
+
+message PluginHookReply {
+  string decision = 1;
+  optional string reason = 2;
+}
+
+message PluginHookAuthorization {
+  string package_id = 1;
+  string package_version = 2;
+  string plugin_id = 3;
+  PluginHookContribution hook = 4;
+  string state = 5;
+  string package_digest = 6;
+}
+
+message PluginHookAuthorizations {
+  repeated PluginHookAuthorization items = 1;
+}
+
+message PluginTemplateContribution {
+  string id = 1;
+  string kind = 2;
+  int32 format_version = 3;
+  string name = 4;
+  google.protobuf.Struct values = 5;
+  repeated string depends_on = 6;
+  bool shareable = 7;
+}
+
 message PluginContributions {
   repeated PluginCommandContribution commands = 1;
   repeated PluginMenuContribution menus = 2;
@@ -183,6 +264,9 @@ message PluginContributions {
   repeated PluginSkillContribution skills = 7;
   repeated PluginChannelContribution channels = 8;
   repeated PluginThemeContribution themes = 9;
+  optional PluginPresentationContribution presentation = 10;
+  repeated PluginHookContribution hooks = 11;
+  repeated PluginTemplateContribution templates = 12;
 }
 
 message ServicePluginManifest {
@@ -206,6 +290,7 @@ message PluginPackageManifest {
   int32 extension_contract_version = 6;
   repeated ServicePluginManifest plugins = 7;
   PluginPackageTarget target = 8;
+  optional bool redistributable = 9;
 }
 
 message PluginRuntimeTarget {
@@ -365,9 +450,20 @@ message PluginInstallOperationDTO {
   optional string error = 6;
 }
 
+message RuntimePluginArtifact {
+  PluginPackageManifest manifest = 1;
+  string digest = 2;
+}
+
+message RuntimePluginCatalog {
+  repeated RuntimePluginArtifact items = 1;
+  repeated string errors = 2;
+}
+
 message PluginInventoryResultDTO {
   repeated InstalledPluginPackageDTO packages = 1;
   PluginSourceStatusDTO sources = 2;
+  RuntimePluginCatalog runtime_catalog = 3;
 }
 
 message PluginSlotStatusDTO {
@@ -441,7 +537,7 @@ message PluginConfigurationSchemasDTO {
   repeated PluginConfigurationSchemaDTO plugins = 3;
 }
 
-// 私有值只进入所属配置 owner 的受限文件；普通配置和回执保存引用。
+// 私有值只进入所属 Gateway 的加密库；普通配置和回执保存引用。
 message PluginPrivateInputReference {
   string kind = 1;
   string gateway_id = 2;
@@ -450,6 +546,8 @@ message PluginPrivateInputReference {
   string plugin_id = 5;
   string parameter_pointer = 6;
   string version = 7;
+  string source_key = 8;
+  string package_version = 9;
 }
 
 message PluginPrivateInputWriteRequest {
@@ -474,6 +572,8 @@ message InstallPluginRequest {
   optional string source_id = 7;
   PluginSourceArtifact artifact = 8;
   optional string catalog_revision = 9;
+  optional string runtime_digest = 10;
+  PluginShareSelection shared = 11;
 }
 
 message PluginVersionRequest {
@@ -505,4 +605,50 @@ message PluginServiceReference {
   string instance_id = 5;
   string service_id = 6;
   optional string workspace_id = 7;
+}
+
+// 仅供本机工作区插件启动时核对，不进入公开实例状态。
+message PluginWorkspacePaths {
+  string instance_id = 1;
+  string workspace_id = 2;
+  string plugin_id = 3;
+  string workspace_root = 4;
+  string identity_file = 5;
+  string state_dir = 6;
+}
+
+message PluginShareItem {
+  string package_id = 1;
+  string package_version = 2;
+  string digest = 3;
+  PluginPackageTarget target = 4;
+  optional string plugin_id = 5;
+  optional string template_id = 6;
+  optional bool compatible = 7;
+}
+
+message PluginShareSelection {
+  string gateway_id = 1;
+  optional string gateway_connection_id = 2;
+  PluginShareItem item = 3;
+}
+
+message PluginShareCatalogRequest {
+  string gateway_id = 1;
+  optional string gateway_connection_id = 2;
+  optional int32 cursor = 3;
+}
+
+message PluginShareCatalogDTO {
+  string gateway_id = 1;
+  string recipient_gateway_id = 2;
+  repeated PluginShareItem items = 3;
+  optional int32 next_cursor = 4;
+}
+
+message PluginShareTemplateDTO {
+  string gateway_id = 1;
+  string recipient_gateway_id = 2;
+  PluginShareItem item = 3;
+  PluginTemplateContribution template = 4;
 }

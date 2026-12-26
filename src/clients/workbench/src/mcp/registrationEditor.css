@@ -1,0 +1,20 @@
+.mcp-registration { max-width: 720px; margin: auto; padding: clamp(12px, 4%, 36px); height: 100%; overflow: auto; overflow-wrap: anywhere; }
+.mcp-registration fieldset { margin: 0; padding: 0; min-width: 0; border: 0; }
+.mcp-registration label, .mcp-registration details { display: block; margin-block: 14px; }
+.mcp-registration summary { cursor: pointer; }
+.mcp-registration :is(input:not([type=checkbox]), select, textarea) {
+  display: block; width: 100%; margin-top: 5px; padding: 6px 8px;
+  border: 1px solid var(--bkyd-input-border, var(--bkyd-panel-border));
+  color: var(--bkyd-input-foreground); background: var(--bkyd-input-background);
+}
+.mcp-registration textarea { min-height: 4em; resize: vertical; }
+.mcp-registration button {
+  border: 1px solid var(--bkyd-button-border, transparent); padding: 6px 12px;
+  color: var(--bkyd-button-secondary-foreground); background: var(--bkyd-button-secondary-background);
+}
+.mcp-registration button:hover:not(:disabled) { background: var(--bkyd-button-secondary-hover-background); }
+.mcp-registration .primary { color: var(--bkyd-button-foreground); background: var(--bkyd-button-background); }
+.mcp-registration .primary:hover:not(:disabled) { background: var(--bkyd-button-primary-hover-background); }
+.mcp-registration [role=alert] { color: var(--bkyd-error-foreground); background: var(--bkyd-error-background); padding: 8px; }
+.mcp-actions, .mcp-secret { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.mcp-secret label { flex: 1 1 150px; min-width: 0; }

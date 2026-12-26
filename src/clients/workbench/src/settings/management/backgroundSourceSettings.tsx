@@ -3,7 +3,7 @@ import { useState, useSyncExternalStore } from 'react';
 import { t } from '../../../../shared/core/i18n/index.js';
 import GatewayBackgroundAssets from '../../../../web/src/components/workspace/gateway/GatewayBackgroundAssets.js';
 import { type AppearanceSettings, type BackgroundOverride, type SceneFit } from '../../../../web/src/theme/appearance.js';
-import type { PluginInventoryResultDTO } from '../../../../web/src/types/protocol_generated/backyard/gateway/v2/service_plugin.js';
+import type { PluginInventoryResultDTO } from '@backyard/protocol/json/gateway/v2/service_plugin';
 import { installedThemes } from '../../extensions/packages/pluginInventory.js';
 import { sceneWallpaperStatus, type SceneWallpaperStatus } from '../../theme/sceneWallpaper.js';
 import { WallpaperLibrarySetting, sceneMatches, sourceLabels } from './wallpaperLibrarySetting.js';

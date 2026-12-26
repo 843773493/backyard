@@ -1,3 +1,4 @@
+import { gatewayRequestKey } from '../../../web/src/api/workspaceIdentity.js';
 import { workspaceLabels } from '../../../web/src/components/workspace/workspaceOptions.js';
 import { getActiveElement, isHTMLElement } from '../../upstream/src/vs/base/browser/dom.js';
 import { AnchorAlignment } from '../../upstream/src/vs/base/browser/ui/contextview/contextview.js';
@@ -44,7 +45,8 @@ const workspaceScopeWhen = ContextKeyExpr.or(
   ContextKeyExpr.and(ContextKeyExpr.equals('activePanel', 'workbench.panel.output'),
     ContextKeyExpr.equals('backyardOutputWorkspaceScoped', true)),
 );
-const targetScopeWhen = ContextKeyExpr.or(workspaceScopeWhen, ContextKeyExpr.equals('activePanel', gatewayServicePanels.diagnostics));
+const targetScopeWhen = ContextKeyExpr.or(workspaceScopeWhen, ContextKeyExpr.equals('activePanel', gatewayServicePanels.diagnostics),
+  ContextKeyExpr.equals('activePanel', gatewayServicePanels.channels));
 
 /** 鼠标和键盘均由原生动作运行器执行，触发按钮同时是菜单锚点。 */
 class ScopeActionViewItem extends MenuEntryActionViewItem {
@@ -153,7 +155,7 @@ class PanelToolbar extends Disposable {
     const targets = await listManagementTargets(signal);
     if (!targets.length) throw new Error(t('gateway.connections.invalidDirectory'));
     return targets.map(target => ({
-      id: JSON.stringify([target.gateway_id, target.gateway_connection_id]),
+      id: gatewayRequestKey(target),
       label: managementTargetDisplayName(target), description: target.connection_error ?? target.gateway_connection_id,
       checked: sameTarget(target, current),
       select: () => selectManagementTarget('panel', target),
@@ -269,7 +271,9 @@ class PanelToolbar extends Disposable {
         }));
         const options = control.kind === 'select' ? control.options : [{ label: control.label }, ...control.alternatives!];
         options.forEach((option, optionIndex) => {
-          const optionId = `${id}.${'value' in option ? encodeURIComponent(option.value) : optionIndex}`;
+          // 同一主动作切换单按钮和分体按钮时保持命令 ID，原生工具栏更新前的点击也交给当前面板。
+          const optionId = control.kind === 'action' && optionIndex === 0
+            ? id : `${id}.${'value' in option ? encodeURIComponent(option.value) : optionIndex}`;
           productMenu.add(CommandsRegistry.registerCommand(optionId, () => {
             const latest = activeControl();
             if (!latest || latest.disabled) return;

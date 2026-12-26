@@ -56,7 +56,9 @@ class GatewayInstanceResources:
     def __init__(
         self, instance_id: str, settings: StatisticsRuntimeSettings,
         *, process_roots: Callable[[], Iterable[tuple[str, int]]],
+        on_sample: Callable[[int, float, int, bool], None] | None = None,
     ) -> None:
+        self._on_sample = on_sample
         self._instance_id = instance_id
         self._settings = settings
         self._process_roots = process_roots
@@ -72,12 +74,12 @@ class GatewayInstanceResources:
         return self
 
     async def __aexit__(self, *_: object) -> None:
-        await self._stop()
+        await self.pause()
 
     async def apply(self, settings: StatisticsRuntimeSettings) -> None:
         if self._timer is not None and self._settings == settings:
             return
-        await self._stop()
+        await self.pause()
         self._settings = settings
         if not settings.enabled:
             self._publish("disabled")
@@ -95,7 +97,7 @@ class GatewayInstanceResources:
         self._sample(group)
         self._timer = asyncio.create_task(self._collect(group), name="gateway-instance-resources")
 
-    async def _stop(self) -> None:
+    async def pause(self) -> None:
         if self._timer is not None:
             self._timer.cancel()
             await asyncio.gather(self._timer, return_exceptions=True)
@@ -140,6 +142,8 @@ class GatewayInstanceResources:
             elapsed = now - previous[2]
             if 0 < elapsed <= 2 * self._settings.collection_interval_ms / 1000:
                 percent = (cpu_us - previous[1]) / (elapsed * 10_000)
+        if self._on_sample is not None:
+            self._on_sample(generation, cpu_us / 1_000_000, memory_bytes, percent is not None)
         self._set_snapshot(GatewayInstanceResourcesDTO(
             instance_id=self._instance_id, status="sample", sampled_at=datetime.now(UTC).isoformat(),
             memory_bytes=memory_bytes, cpu_seconds=cpu_us / 1_000_000, cpu_percent=percent,

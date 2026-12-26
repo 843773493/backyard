@@ -84,6 +84,48 @@ def test_catalog_capabilities_are_defaults_for_real_model_reference(model_config
     assert inferred.definition == "builtin" and inferred.source_key == "api_mode.supports_reasoning"
 
 
+def test_voice_selection_freezes_connection_and_explicit_endpoint_override_beats_refresh(
+    model_config, resolver_factory, monkeypatch,
+):
+    catalog = {}
+    monkeypatch.setattr("app.runtime.model_metadata.local_model_catalog", lambda **_: catalog)
+    workspace = model_config["settings"]["workspace"]
+    workspace["voice"] = {"transcription": {"model": REF.model_dump()}}
+    options = model_config["profiles"]["model"]["settings"]["model_options"]
+    resolver, graph = resolver_factory(model_config)
+    assert resolver.voice_settings(graph).transcription.status == "unknown"
+    catalog["upstream-general"] = {"litellm_provider": "openai", "mode": "audio_transcription",
+        "supported_endpoints": ["/v1/realtime/transcription_sessions"]}
+    assert resolver.voice_settings(graph).transcription.status == "unsupported"
+    assert resolver.list_models(graph) == []
+
+    options["mode"] = "audio_transcription"
+    options["supported_endpoints"] = ["/v1/audio/transcriptions"]
+    resolver, graph = resolver_factory(model_config)
+    assert resolver.voice_settings(graph).transcription.status == "available"
+    frozen = resolver.resolve_voice_model(graph, "transcription")
+    assert frozen["request_options"] == {"default_headers": {"x-route": "model"}}
+    assert "api_mode" not in frozen
+    assert frozen["model"] == "upstream-general"
+    assert frozen["endpoint"] == "https://models.example/v1"
+    assert frozen["api_key"] == "${BACKYARD_UNIT_MISSING_KEY}"
+    with pytest.raises(ValueError, match="不具备编程方案"):
+        resolver.resolve_plan_member(graph, REF, {})
+    assert resolver.inspect_model_reference(graph, REF).voice.sources == {
+        "mode": "provider", "supported_endpoints": "provider",
+    }
+    catalog["upstream-general"].update(mode="realtime", supported_endpoints=["/v1/realtime"])
+    assert resolver.voice_settings(graph).transcription.status == "available"
+    options.pop("mode")
+    options.pop("supported_endpoints")
+    resolver, graph = resolver_factory(model_config)
+    assert resolver.voice_settings(graph).transcription.status == "unsupported"
+    assert resolver.voice_capabilities(graph, REF).realtime_status == "unsupported"
+
+    catalog["upstream-general"]["supported_endpoints"] = ["/v1/live/sessions"]
+    assert resolver.voice_capabilities(graph, REF).realtime_status == "available"
+
+
 def test_explicit_capabilities_override_catalog_and_unknown_model_stays_usable(model_config, resolver_factory, known_model_catalog):
     options = model_config["profiles"]["provider"]["settings"]["model_options"]
     options["api_mode"] = {"protocol": "responses", "model_info": {"supports_vision": False, "max_input_tokens": 64000}}
@@ -359,8 +401,10 @@ async def test_credential_batch_includes_only_selected_api_and_proxy_references(
             assert connection == 'target-transport'
 
         async def resolve(self, references):
-            batches.append(references)
-            return {reference: ResolvedSecret(revision=1, value='value') for reference in references}
+            batches.append([reference.id for reference in references])
+            assert [ref.binding.purpose for ref in references] == ["model", "proxy"]
+            assert [ref.binding.target for ref in references] == [selected["endpoint"], "http://proxy.example:3128"]
+            return {reference.id: ResolvedSecret(revision=1, value='value') for reference in references}
 
     monkeypatch.setattr(gateway_client_common, 'GatewayTransportConnection', lambda **_kwargs: 'target-transport')
     monkeypatch.setattr(client, 'GatewaySecretsClient', Secrets)

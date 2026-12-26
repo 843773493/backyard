@@ -83,7 +83,7 @@ async def test_unverified_receipt_cannot_succeed_or_release_the_original_operati
     async def returned(*args, **kwargs):
         active, = terminal_owner.leases.leases_for_resource(rid)
         seen.append(active)
-        return {"terminal": runtime, "output": "retained"} if entry in {"read", "claim", "finish"} else runtime
+        return {"terminal": runtime, "output": "retained", "sequence": 1, "decoder_state": "text"} if entry in {"read", "claim", "finish"} else runtime
 
     # 只损坏原 operation 的回执；重启后的独立详情读取应收到健康快照。
     with monkeypatch.context() as patch:
@@ -116,7 +116,7 @@ async def test_verified_current_receipt_preserves_envelope_and_normal_operation_
     rid, runtime = resource
 
     async def returned(*args, **kwargs):
-        return {"terminal": runtime, "output": "retained"} if entry in {"read", "claim", "finish"} else runtime
+        return {"terminal": runtime, "output": "retained", "sequence": 1, "decoder_state": "text"} if entry in {"read", "claim", "finish"} else runtime
 
     monkeypatch.setattr(terminal_owner.transport, reply_method, returned, raising=False)
     async with terminal_owner.owner.operation(

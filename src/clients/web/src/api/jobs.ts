@@ -1,3 +1,4 @@
+import { sharedObservation } from "./stream/sharedObservation";
 import type {
   APIResponse,
   Job,
@@ -19,80 +20,46 @@ interface ExecutionObserver {
   control?: (snapshot: ThreadExecutionControlDTO) => void;
   pending?: (snapshot: PendingRequestList) => void;
   disconnected?: () => void;
-  finish: (error?: unknown) => void;
 }
-interface ExecutionObservation {
-  controller: AbortController;
-  observers: Set<ExecutionObserver>;
-  control?: ThreadExecutionControlDTO;
-  pending?: PendingRequestList;
-}
-const observations = new Map<string, ExecutionObservation>();
+
+const observeExecution = sharedObservation<ExecutionObserver, {
+  control?: ThreadExecutionControlDTO; pending?: PendingRequestList;
+}>(() => ({}), (state, listener) => {
+  if (state.control) listener.control?.(state.control);
+  if (state.pending) listener.pending?.(state.pending);
+});
 
 /** 同一 Thread 的控制与队列消费者共享一个逻辑订阅；每个视图独立释放。 */
 export function observeThreadExecution(port: number, workspaceId: string, sessionId: string, threadId: string,
-  callbacks: Pick<ExecutionObserver, 'control' | 'pending' | 'disconnected'>, signal: AbortSignal): Promise<void> {
-  if (signal.aborted) return Promise.resolve();
+  callbacks: ExecutionObserver, signal: AbortSignal): Promise<void> {
   const key = JSON.stringify([port, workspaceId, sessionId, threadId]);
-  let source = observations.get(key);
-  const start = !source;
-  if (!source) {
-    source = { controller: new AbortController(), observers: new Set() };
-    observations.set(key, source);
-  }
-  const current = source;
-  return new Promise<void>((resolve, reject) => {
-    const listener: ExecutionObserver = { ...callbacks, finish: error => {
-      if (!current.observers.delete(listener)) return;
-      signal.removeEventListener('abort', abort);
-      if (!current.observers.size) {
-        current.controller.abort();
-        if (observations.get(key) === current) observations.delete(key);
-      }
-      error === undefined ? resolve() : reject(error);
-    } };
-    const abort = () => listener.finish();
-    current.observers.add(listener);
-    signal.addEventListener('abort', abort, { once: true });
-    try {
-      if (current.control) callbacks.control?.(current.control);
-      if (current.pending) callbacks.pending?.(current.pending);
-    } catch (error) { listener.finish(error); }
-    if (start) {
-      const decode = (data: unknown, frame: RealtimeFrame) => {
-        const value = data;
-        const valid = frame.event === 'control' ? validateThreadExecutionControlDTO(value)
-          : validatePendingRequestListDTO(value);
-        if (!valid) throw new Error('Thread 执行事件不符合公开合同');
-        const owner = value as { session_id: string; thread_id: string };
-        if (owner.session_id !== sessionId || owner.thread_id !== threadId) throw new Error('Thread 执行事件归属不匹配');
-        return value;
-      };
-      const publish = (kind: 'control' | 'pending', value: unknown) => {
-        if (kind === 'control') current.control = value as ThreadExecutionControlDTO;
-        else current.pending = value as PendingRequestList;
-        for (const observer of [...current.observers]) {
-          try {
-            if (kind === 'control') observer.control?.(current.control!);
-            else observer.pending?.(current.pending!);
-          } catch (error) { observer.finish(error); }
-        }
-      };
-      const query = new URLSearchParams({ session_id: sessionId, thread_id: threadId });
-      void consumeRealtimeSubscription(port, () => ({ path: `/api/v1/jobs/control/events?${query}`, headers: workspaceHeader(workspaceId) }), {
-        signal: current.controller.signal, onDisconnected: () => {
-          current.control = undefined;
-          current.pending = undefined;
-          for (const observer of current.observers) observer.disconnected?.();
-        }, events: {
-          control: defineRealtimeEvent(decode, value => publish('control', value)),
-          pending: defineRealtimeEvent(decode, value => publish('pending', value)),
-        },
-      }).then(() => {
-        const error = current.controller.signal.aborted ? undefined : new Error('Thread 执行观察流已结束');
-        for (const observer of [...current.observers]) observer.finish(error);
-      }, error => { for (const observer of [...current.observers]) observer.finish(error); });
-    }
+  return observeExecution(key, callbacks, signal, (sourceSignal, state, notify) => {
+    const decode = (data: unknown, frame: RealtimeFrame) => {
+      const value = data;
+      const valid = frame.event === 'control' ? validateThreadExecutionControlDTO(value)
+        : validatePendingRequestListDTO(value);
+      if (!valid) throw new Error('Thread 执行事件不符合公开合同');
+      const owner = value as { session_id: string; thread_id: string };
+      if (owner.session_id !== sessionId || owner.thread_id !== threadId) throw new Error('Thread 执行事件归属不匹配');
+      return value;
+    };
+    const query = new URLSearchParams({ session_id: sessionId, thread_id: threadId });
+    return consumeRealtimeSubscription(port, () => ({ path: `/api/v1/jobs/control/events?${query}`, headers: workspaceHeader(workspaceId) }), {
+      signal: sourceSignal, onDisconnected: () => {
+        state.control = undefined;
+        state.pending = undefined;
+        notify(observer => observer.disconnected?.());
+      }, events: {
+        control: defineRealtimeEvent(decode, value => {
+          const control = state.control = value as ThreadExecutionControlDTO;
+          notify(observer => observer.control?.(control));
+        }),
+        pending: defineRealtimeEvent(decode, value => {
+          const pending = state.pending = value as PendingRequestList;
+          notify(observer => observer.pending?.(pending));
+        }),
+      },
+    });
   });
 }
 

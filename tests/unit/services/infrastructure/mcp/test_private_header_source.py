@@ -30,7 +30,7 @@ class SourceConfigPaths(TypedDict):
 
 
 @pytest.fixture
-def private_source(empty_workspace_scope: tuple[str, Path], tmp_path: Path, monkeypatch):
+async def private_source(mcp_vault, empty_workspace_scope: tuple[str, Path], tmp_path: Path, monkeypatch):
     import app.services.infrastructure.config_service.config_source_layers as source_layers
 
     workspace_id, root = empty_workspace_scope
@@ -47,7 +47,8 @@ def private_source(empty_workspace_scope: tuple[str, Path], tmp_path: Path, monk
         service = ConfigService(**kwargs, workspace_state_store=store)
         service.get_snapshot()
         service.validate_workspace_config()
-        reference = McpPrivateInputStore(workspace_root=root).write(
+        reference = await McpPrivateInputStore(workspace_root=root, config_service=service).write(
+            gateway_id=GATEWAY,
             server_id="secure", header_name="Authorization", endpoint="https://service.test/mcp", value=SecretStr(SECRET),
         )
         yield workspace_id, service, store, reference, path, kwargs, initial
@@ -83,8 +84,8 @@ async def test_reference_survives_source_candidate_cas_save_and_cold_snapshot(pr
     assert SECRET not in saved.model_dump_json() and "backyard-redacted:" not in saved.jsonc
     restarted = ConfigService(**kwargs, workspace_state_store=store)
     assert restarted.get_mcp_config()["servers"]["secure"]["headers"]["Authorization"] == reference.model_dump(mode="json")
-    cold_private_store = McpPrivateInputStore(workspace_root=kwargs["workspace_root"])
-    assert cold_private_store.resolve(
+    cold_private_store = McpPrivateInputStore(workspace_root=kwargs["workspace_root"], config_service=restarted)
+    assert await cold_private_store.resolve(
         reference, server_id="secure", header_name="Authorization", endpoint="https://service.test/mcp",
     ) == SECRET
     assert SECRET not in path.read_text(encoding="utf-8")

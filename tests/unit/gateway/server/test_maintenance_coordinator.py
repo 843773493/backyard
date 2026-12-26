@@ -8,7 +8,7 @@ import pytest
 
 from app.gateway.server.maintenance_coordinator import (
     MaintenanceCoordinator,
-    MaintenanceTask,
+    MaintenanceUnit,
 )
 from app.schemas.update_status import MaintenanceUnitDTO
 
@@ -44,7 +44,7 @@ async def test_schedule_runs_task_once_and_returns_summary(running_coordinator: 
         runs.append(1)
         return "removed 2"
 
-    task = MaintenanceTask("retention", run)
+    task = MaintenanceUnit("retention", run)
     running_coordinator.register(task)
     running_coordinator.schedule("retention")
     await _until(lambda: len(runs) == 1)
@@ -59,7 +59,7 @@ async def test_pause_blocks_new_runs_until_resume(running_coordinator: Maintenan
     async def run() -> None:
         runs.append(1)
 
-    running_coordinator.register(MaintenanceTask("retention", run))
+    running_coordinator.register(MaintenanceUnit("retention", run))
     running_coordinator.set_paused(True)
     running_coordinator.schedule("retention")
     await _until(lambda: _unit(running_coordinator, "retention").state == "paused")
@@ -77,7 +77,7 @@ async def test_failure_waits_for_explicit_retry(running_coordinator: Maintenance
         if len(attempts) == 1:
             raise RuntimeError("清理失败：引用不明")
 
-    running_coordinator.register(MaintenanceTask("retention", run))
+    running_coordinator.register(MaintenanceUnit("retention", run))
     running_coordinator.schedule("retention")
     await _until(lambda: _unit(running_coordinator, "retention").state == "error")
     status = _unit(running_coordinator, "retention")
@@ -106,8 +106,8 @@ async def test_tasks_run_single_flight(running_coordinator: MaintenanceCoordinat
     async def second() -> None:
         order.append("second")
 
-    running_coordinator.register(MaintenanceTask("first", first))
-    running_coordinator.register(MaintenanceTask("second", second))
+    running_coordinator.register(MaintenanceUnit("first", first))
+    running_coordinator.register(MaintenanceUnit("second", second))
     running_coordinator.schedule("first")
     running_coordinator.schedule("second")
     await _until(lambda: order == ["first:start"])
@@ -124,9 +124,9 @@ def test_duplicate_registration_is_rejected() -> None:
     async def run() -> None:
         return None
 
-    coordinator.register(MaintenanceTask("retention", run))
+    coordinator.register(MaintenanceUnit("retention", run))
     with pytest.raises(ValueError, match="重复登记"):
-        coordinator.register(MaintenanceTask("retention", run))
+        coordinator.register(MaintenanceUnit("retention", run))
 
 async def test_round_budget_stops_starting_new_tasks() -> None:
     coordinator = MaintenanceCoordinator(round_budget_seconds=0)
@@ -138,8 +138,8 @@ async def test_round_budget_stops_starting_new_tasks() -> None:
     async def second() -> None:
         order.append("second")
 
-    coordinator.register(MaintenanceTask("first", first))
-    coordinator.register(MaintenanceTask("second", second))
+    coordinator.register(MaintenanceUnit("first", first))
+    coordinator.register(MaintenanceUnit("second", second))
     coordinator.schedule("first")
     coordinator.schedule("second")
     # 预算为 0：本回合只跑一个任务，剩余任务保持待办给下一回合。
@@ -157,8 +157,8 @@ async def test_round_budget_allows_continuing_when_remaining() -> None:
     async def task(owner: str) -> None:
         order.append(owner)
 
-    coordinator.register(MaintenanceTask("a", lambda: task("a")))
-    coordinator.register(MaintenanceTask("b", lambda: task("b")))
+    coordinator.register(MaintenanceUnit("a", lambda: task("a")))
+    coordinator.register(MaintenanceUnit("b", lambda: task("b")))
     coordinator.schedule("a")
     coordinator.schedule("b")
     assert await coordinator.run_round() is True
@@ -173,7 +173,7 @@ async def test_paused_round_does_not_run() -> None:
     async def run() -> None:
         raise AssertionError("暂停时不应执行任务")
 
-    coordinator.register(MaintenanceTask("retention", run))
+    coordinator.register(MaintenanceUnit("retention", run))
     coordinator.set_paused(True)
     coordinator.schedule("retention")
     assert await coordinator.run_round() is False
@@ -190,7 +190,7 @@ async def test_failure_text_is_bounded_and_keeps_last_result() -> None:
             raise RuntimeError("清理失败：" + "引用不明" * 2000)
         return "removed 1 of 2"
 
-    task = MaintenanceTask("retention", run)
+    task = MaintenanceUnit("retention", run)
     coordinator.register(task)
     coordinator.schedule("retention")
     await coordinator.run_round(budget_seconds=5.0)
@@ -219,8 +219,8 @@ async def test_pause_does_not_interrupt_running_task() -> None:
     async def second() -> None:
         order.append("second")
 
-    coordinator.register(MaintenanceTask("first", first))
-    coordinator.register(MaintenanceTask("second", second))
+    coordinator.register(MaintenanceUnit("first", first))
+    coordinator.register(MaintenanceUnit("second", second))
     coordinator.schedule("first")
     round_task = asyncio.create_task(coordinator.run_round(budget_seconds=5.0))
     await _until(lambda: order == ["first:start"])
@@ -243,14 +243,14 @@ async def test_restart_rediscovers_pending_task_from_owner_registration() -> Non
         return "removed 0 of 0"
 
     before_restart = MaintenanceCoordinator()
-    before_restart.register(MaintenanceTask("retention", run))
+    before_restart.register(MaintenanceUnit("retention", run))
     before_restart.set_paused(True)
     before_restart.schedule("retention")
     assert runs == []
 
     # 调度器不持久化队列：重启后由原 owner 重新登记，待办才重新出现。
     after_restart = MaintenanceCoordinator()
-    task = MaintenanceTask("retention", run)
+    task = MaintenanceUnit("retention", run)
     after_restart.register(task)
     assert _unit(after_restart, "retention").state == "current"
     after_restart.schedule("retention")
@@ -259,3 +259,40 @@ async def test_restart_rediscovers_pending_task_from_owner_registration() -> Non
     await after_restart.run_round(budget_seconds=5.0)
     assert runs == [1, 1]
     assert task.runs == 2
+
+
+@pytest.mark.parametrize("fail", [False, True])
+async def test_trigger_during_run_is_coalesced_until_resume_or_retry(fail: bool) -> None:
+    coordinator = MaintenanceCoordinator()
+    started, release = asyncio.Event(), asyncio.Event()
+    calls = 0
+
+    async def run() -> None:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            started.set()
+            await release.wait()
+            if fail:
+                raise RuntimeError("清理失败")
+
+    coordinator.register(MaintenanceUnit("cleanup", run))
+    coordinator.schedule("cleanup")
+    first = asyncio.create_task(coordinator.run_round())
+    await started.wait()
+    coordinator.schedule("cleanup")
+    coordinator.schedule("cleanup")
+    assert not await coordinator.run_round()
+    coordinator.set_paused(True)
+    release.set()
+    await first
+    assert _unit(coordinator, "cleanup").state == ("error" if fail else "paused")
+    assert not await coordinator.run_round()
+    coordinator.set_paused(False)
+    if fail:
+        assert not await coordinator.run_round()
+        coordinator.retry("cleanup")
+    assert calls == 1
+    assert not await coordinator.run_round()
+    assert not await coordinator.run_round()
+    assert calls == 2

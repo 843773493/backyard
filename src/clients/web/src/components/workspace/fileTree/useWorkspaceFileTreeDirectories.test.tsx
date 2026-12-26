@@ -83,6 +83,7 @@ function mountHarness(port: number, expectsRequest = true): {
     const api = useWorkspaceFileTreeDirectories({
       port,
       workspaceId: WORKSPACE_KEY,
+      activeRef: useRef(true),
       expandedPathsRef,
       shortcutTreePathsRef,
       activeFilePathRef,
@@ -245,7 +246,7 @@ describe("workspace 文件树目录缓存", () => {
     expect(statuses).toContain("文件树加载失败: 目录读取失败");
   });
 
-  test("全树重同步丢弃缓存并只重取已有缓存的展开路径", async () => {
+  test("重同步保留展开目录的可见条目，只丢弃折叠缓存，不读取冷目录", async () => {
     const port = 49_605;
     installWindow(port);
     const requestedPaths: string[] = [];
@@ -272,6 +273,9 @@ describe("workspace 文件树目录缓存", () => {
       // ghost 已展开但从未加载过，不得因为它被展开就补发请求。
       handle.commitExpanded([treePath("src"), treePath("ghost")]);
       handle.reloadExpandedDirectories([workspaceRootUri]);
+      expect(handle.directoriesRef.current[treePath("src")]).toMatchObject({
+        loading: true, items: [{ path: treePath("src/a.ts") }],
+      });
       await Promise.resolve();
     });
     expect(requestedPaths.filter((path) => path === treePath("src")).length).toBe(2);
@@ -362,14 +366,16 @@ describe("workspace 文件树目录缓存", () => {
     });
   });
 
-  test("403 权限失败时目录错误与状态栏都保留后端拒绝原因", async () => {
+  test("403 撤权清除旧目录及后代内容，目录错误与状态栏都保留后端拒绝原因", async () => {
     const port = 49_612;
+    let denied = false;
     installWindow(port);
     globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = requestUrl(input, init);
       if (url.pathname === "/api/gateway/auth/local-credential") {
         return apiResponse({ token: "token" });
       }
+      if (!denied) return apiResponse({ path: url.searchParams.get("path"), items: [fileNode(treePath("src/private"))] });
       return new Response(JSON.stringify({ detail: "文件树路径无访问权限: root" }), {
         status: 403,
         statusText: "Forbidden",
@@ -380,7 +386,12 @@ describe("workspace 文件树目录缓存", () => {
     const { handle, statuses } = mountHarness(port);
     await act(async () => {
       await handle.loadDirectory(workspaceRootUri);
+      await handle.loadDirectory(treePath("src"));
+      denied = true;
+      await handle.loadDirectory(workspaceRootUri, true);
     });
+    expect(handle.directoriesRef.current[treePath("src")]).toBeUndefined();
+    expect(handle.directoriesRef.current[workspaceRootUri]).toMatchObject({ items: [], directoryKey: null });
     const entry = handle.directoriesRef.current[workspaceRootUri] as { error?: string };
     expect(entry.error).toBe("文件树路径无访问权限: root");
     expect(statuses).toContain("文件树加载失败: 文件树路径无访问权限: root");

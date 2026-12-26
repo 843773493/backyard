@@ -6475,7 +6475,7 @@ async function runEmptyForkUi(surface) {
   await threadSurface(emptyChild).getByTestId("composer-input").waitFor({ state: "visible" });
   const emptySummary = (await ownerApi(empty, `/api/v1/sessions/${empty.sessionId}/child-threads`)).data.items.find((item) => item.thread_id === emptyChild.threadId);
   assert.ok(emptySummary);
-  assert.equal(emptySummary.status, "idle");
+  assert.equal(emptySummary.activity.status, "idle");
   assert.equal(emptySummary.runtime.execution_state, "idle");
   assert.deepEqual(await graphLifecycle(emptyChild), { compiled: [], built: [], acquired: [], closed: [] });
   assert.deepEqual(await readRollout(emptyChild, "SELECT execution_id FROM executions"), []);
@@ -6638,7 +6638,7 @@ async function runDefaultChildForkUi(surface) {
   assert.deepEqual((await ownerApi(source, `/api/v1/sessions/${source.sessionId}/main-thread`)).data, main);
   const summary = (await ownerApi(source, `/api/v1/sessions/${source.sessionId}/child-threads`)).data.items.find((item) => item.thread_id === child.threadId);
   assert.ok(summary);
-  assert.equal(summary.status, "idle");
+  assert.equal(summary.activity.status, "idle");
   assert.equal(summary.runtime.execution_state, "idle");
   assert.deepEqual(await graphLifecycle(child), { compiled: [], built: [], acquired: [], closed: [] }, "创建等待消息的分支不能主动建图或执行");
   assert.deepEqual(await readRollout(source, "SELECT model_call_id,session_id,thread_id FROM model_calls ORDER BY model_call_id"), callsBefore);

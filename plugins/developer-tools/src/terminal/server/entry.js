@@ -1,3 +1,5 @@
+import { fromJson } from "@bufbuild/protobuf";
+import { TerminalReadRequestSchema } from "@backyard/plugin-sdk/generated/backyard/terminal/v1/terminal_pb.js";
 import { createRuntimeLogger } from "@backyard/plugin-sdk/logging";
 import { verifyRuntimeControlToken } from "@backyard/plugin-sdk/control";
 import { createPluginRuntimeManagement } from "@backyard/plugin-sdk/runtime";
@@ -8,8 +10,8 @@ import http from "node:http";
 import { WebSocket, WebSocketServer } from "ws";
 import { encodeTerminalServerMessage } from "@backyard/plugin-sdk/terminal-protocol";
 import { parseTerminalClientMessage, rejectTerminalMessageType } from "./terminalInput.js";
-import { TerminalManager, resolveWorkspaceRoot } from "./terminalManager.js";
-import { validateWorkspaceId } from "./workspaceIdentity.js";
+import { TerminalManager } from "./terminalManager.js";
+import { pluginWorkspace, validateWorkspaceId } from "@backyard/plugin-sdk/workspace";
 
 const logger = createRuntimeLogger("terminal", "terminal.backend");
 
@@ -109,17 +111,11 @@ async function main() {
     || !identity.services.some((service) => service.service_id === "socket" && service.protocol === "websocket")) {
     throw new Error("Terminal 插件实例身份或服务声明与固定工作区合同不符");
   }
-  const workspaceRoot = resolveWorkspaceRoot();
-  const workspaceId = validateWorkspaceId(process.env.BACKYARD_WORKSPACE_ID);
-  if (workspaceId !== identity.workspace_id) {
-    throw new Error("Terminal 插件工作区与管理实例身份不一致");
-  }
+  const workspace = await pluginWorkspace(identity);
+  const { workspaceId } = workspace;
   const workspaceLogger = logger.withContext({ workspace_id: workspaceId });
   const readJson = createJsonRequestReader(workspaceLogger);
-  const manager = new TerminalManager({
-    workspaceRoot,
-    workspaceId,
-  });
+  const manager = new TerminalManager(workspace);
   await manager.init();
   const observations = new Set();
 
@@ -239,7 +235,8 @@ async function main() {
         }
 
         if (request.method === "POST" && action === "read") {
-          sendJson(response, 200, { data: await manager.read(terminalId) });
+          const read = fromJson(TerminalReadRequestSchema, await readJson(request));
+          sendJson(response, 200, { data: await manager.read(terminalId, read) });
           return;
         }
 

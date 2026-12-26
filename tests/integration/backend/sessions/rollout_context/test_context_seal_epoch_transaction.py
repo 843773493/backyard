@@ -520,7 +520,7 @@ def test_tail_source_delta_applies_the_exact_prior_revision_with_same_root(regis
         desired_tool_compatibility_key=preparation.prefix_state.tool_compatibility_key,
     )
     preparation = replace(preparation, prefix_state=state, source_revisions=(
-        AppliedSourceRevision(stored.source_id, revision, "decision:delta", stored.latest_revision),
+        AppliedSourceRevision(stored.source_id, revision, frame.item_refs[0].ref_id, stored.latest_revision),
     ))
     before = _source_rows(connection)
     snapshot = _seal(registry_db, (plan, preparation))

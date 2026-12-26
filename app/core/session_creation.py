@@ -239,6 +239,7 @@ class SessionCreationService:
         if not isinstance(workspace_id, str) or not workspace_id:
             raise ValueError(f"workspace_id 不能为空: {workspace_id!r}")
         self._store = store
+        self.on_main_thread_created: Callable[[str, str, str], None] | None = None
         self._sessions_root = sessions_root.expanduser().resolve()
         # service 与 catalog store 必须指向同一物理根（staging/日期桶定位
         # 与 catalog locator 一致的前提），不一致 fail fast。
@@ -425,6 +426,8 @@ class SessionCreationService:
                         "已保留，调用方必须先释放真实 retention，再显式 abort/quarantine: "
                         f"key={current.session_creation_idempotency_key!r}: {error}"
                     ) from error
+                if self.on_main_thread_created is not None:
+                    self.on_main_thread_created(current.session_id, current.main_thread_id, current.main_thread_id)
                 # catalog 已发布；回调仍持有目标 gate，失败必须保留已发布事实和原错误。
                 if on_published is not None:
                     await on_published(current)

@@ -383,7 +383,7 @@ registerAction2(class extends Action2 {
 `;
   return pruneUnusedImportsAndConstants(path,
     `import { installServicePluginPackage } from ${JSON.stringify(join(root, 'src/extensions/packages/pluginInstallation.js'))};\n`
-      + `import type { PluginTarget } from ${JSON.stringify(join(root, '../web/src/types/protocol_generated/backyard/gateway/v2/service_plugin.js'))};\n` + contents);
+      + `import type { PluginTarget } from '@backyard/protocol/json/gateway/v2/service_plugin';\n` + contents);
 }
 
 function transformNotebookLegacyConsumers(root, path, source, replaceOnce) {

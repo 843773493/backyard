@@ -45,10 +45,14 @@ from app.agents.structured_tool_call_middleware import StructuredToolCallMiddlew
 from app.agents.summarization.tool_middleware import (
     CompactionToolsMiddleware,
 )
-from app.agents.tool_confirmation_middleware import ToolConfirmationMiddleware
+from app.agents.tool_confirmation_middleware import (
+    ToolApprovals,
+    ToolConfirmationMiddleware,
+)
 from app.agents.tool_identity import ToolDefinitionLike, tool_definition_name
 from app.agents.tool_invocation_context import ToolInvocationContextMiddleware
 from app.agents.tool_output_middleware import ToolOutputMiddleware
+from app.agents.tools.settings import SettingsSession
 from app.agents.workspace_filesystem_tools import configure_workspace_filesystem_tools
 from app.domain.itemized.hashing import sha256_jcs
 from app.domain.itemized.mutation_intents import MutationIntentOwner
@@ -172,6 +176,8 @@ def build_deep_agent_middleware(
     tool_invocation_context_middleware: ToolInvocationContextMiddleware,
     tool_output_middleware: ToolOutputMiddleware,
     custom_tool_confirmation_names: frozenset[str] = frozenset(),
+    settings_session: SettingsSession | None = None,
+    tool_approvals: ToolApprovals | None = None,
 ) -> list[AgentMiddleware]:
     middleware_stack: list[AgentMiddleware] = [
         tool_invocation_context_middleware,
@@ -195,9 +201,10 @@ def build_deep_agent_middleware(
     if filesystem_middleware.tools:
         middleware_stack.append(filesystem_middleware)
 
-    if custom_tool_confirmation_names or interrupt_on:
+    if custom_tool_confirmation_names or interrupt_on or tool_approvals is not None:
         middleware_stack.append(
-            ToolConfirmationMiddleware(custom_tool_confirmation_names, interrupt_on=interrupt_on)
+            ToolConfirmationMiddleware(custom_tool_confirmation_names, interrupt_on=interrupt_on,
+                                       settings_session=settings_session, tool_approvals=tool_approvals)
         )
 
     middleware_stack.extend([

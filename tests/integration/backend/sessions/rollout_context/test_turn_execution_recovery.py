@@ -14,6 +14,7 @@ from hashlib import sha256
 from pathlib import Path
 from time import perf_counter
 from types import SimpleNamespace
+from unittest.mock import Mock
 from uuid import uuid4
 
 import pytest
@@ -24,6 +25,7 @@ from app.core.checkpoint_config import build_checkpoint_config
 from app.core.execution_admission_context import execution_admission_scope
 from app.core.job_event_bus import EventType
 from app.core.path_utils import get_session_path_resolver
+from app.core.session_control_thread_catalog import activity
 from app.core.session_thread_context import session_thread_owner_scope
 from app.domain.context_compaction import estimate_utf8_text_tokens
 from app.domain.itemized.derived_execution import ComposerPredictionHistoryPolicy
@@ -80,6 +82,13 @@ from tests.support.workspaces import prepare_test_workspace
 
 SESSION_ID = "ses_019c205391bb7a4b81b6728df70f63e6"
 EMPTY_TOOL_SET = ToolSetSnapshot(selection_revision=sha256_jcs({}), tools=())
+
+
+@pytest.fixture
+def directory_writes(monkeypatch):
+    register = Mock(wraps=activity.register_activity)
+    monkeypatch.setattr(activity, "register_activity", register)
+    return register
 
 
 @pytest.fixture
@@ -1055,7 +1064,9 @@ def test_interrupted_turn_resumes_after_restart_without_new_user_root(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("chunk_size", [8, 4, 1], ids=["one-chunk", "two-chunks", "eight-chunks"])
 async def test_partial_stream_item_and_provider_source_survive_runtime_restart(frozen_provider_activation,
+    directory_writes, chunk_size,
     tmp_path: Path,
     session_bundle_factory,
     execution_scope,
@@ -1103,30 +1114,11 @@ async def test_partial_stream_item_and_provider_source_survive_runtime_restart(f
             **frozen_provider_activation(saver, plan_creation_idempotency_key='partial-stream:create', model_call_id=model_call_id),
         )
         await runtime.start_model(model_call_id, "test-provider")
-        await runtime.accept_message_chunk(
-            AIMessageChunk(
-                content=[
-                    {
-                        "id": "answer-partial",
-                        "index": 0,
-                        "type": "text",
-                        "text": "流式前半",
-                    }
-                ]
-            )
-        )
-        await runtime.accept_message_chunk(
-            AIMessageChunk(
-                content=[
-                    {
-                        "id": "answer-partial",
-                        "index": 0,
-                        "type": "text",
-                        "text": "流式后半",
-                    }
-                ]
-            )
-        )
+        text = "流式前半流式后半"
+        for offset in range(0, len(text), chunk_size):
+            await runtime.accept_message_chunk(AIMessageChunk(content=[{
+                "id": "answer-partial", "index": 0, "type": "text", "text": text[offset:offset + chunk_size],
+            }]))
         await runtime.fail_model(
             code="user_interrupt",
             message="用户在 provider 输出中断开流",
@@ -1135,6 +1127,8 @@ async def test_partial_stream_item_and_provider_source_survive_runtime_restart(f
         )
         await writer.commit("stream.interrupted", {"interrupt_request_id": "interrupt-partial-restart", "status": "interrupted"})
 
+    # 只有准入登记一次。请求封存、模型事件和文本分片均不改目录。
+    directory_writes.assert_called_once()
     partial_items = [
         item
         for item in saver._storage.storage.read_items(SESSION_ID, thread)
@@ -1220,6 +1214,7 @@ async def test_partial_stream_item_and_provider_source_survive_runtime_restart(f
     ids=["default", "explicit"],
 )
 def test_acceptance_root_identity_survives_checkpoint_seal_and_restart(frozen_provider_activation,
+    directory_writes,
     frozen_provider_wire,
     tmp_path: Path,
     session_bundle_factory,
@@ -1351,6 +1346,7 @@ def test_acceptance_root_identity_survives_checkpoint_seal_and_restart(frozen_pr
     with sqlite3.connect(database_path) as connection:
         assert tuple(connection.iterdump()) == sealed_dump
     assert jsonl_path.read_bytes() == accepted_jsonl
+    directory_writes.assert_called_once()
 
 
 def test_checkpoint_root_projection_preserves_acceptance_turn_ordinal(

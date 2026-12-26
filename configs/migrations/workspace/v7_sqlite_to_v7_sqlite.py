@@ -123,19 +123,38 @@ def migrate_v7_workspace_snapshot(
     workspace_root: Path, user: Path, project_root: Path | None,
     file_digests: dict[str | None, str | None],
 ) -> tuple[dict[str, object], dict[str, object], str]:
+    inline = resolve_config_resource_source("workspace_inline.jsonc", project_root=project_root)
+    candidate, result = _retire_workspace_snapshot(payload, baseline, inline=inline, file_digests=file_digests)
+    revision = verified_snapshot_revision(candidate, result, workspace_root=workspace_root, user=user, project_root=project_root)
+    return candidate, result, revision
+
+
+def verified_snapshot_revision(
+    candidate: dict[str, object], baseline: dict[str, object], *,
+    workspace_root: Path, user: Path, project_root: Path | None,
+    previous: tuple[dict[str, object], str | None] | None = None,
+) -> str:
     from app.services.infrastructure.config_service import ConfigService
 
     inline = resolve_config_resource_source("workspace_inline.jsonc", project_root=project_root)
-    candidate, result = _retire_workspace_snapshot(payload, baseline, inline=inline, file_digests=file_digests)
     read_workspace_id(workspace_root)
     service = ConfigService(config_path=user, workspace_root=workspace_root, inline_config_path=inline)
     service._schema = read_jsonc_object(resolve_config_resource_source("workspace_schema.jsonc", project_root=project_root))
-    snapshot = service._build_frozen_snapshot(cast(dict, restore_environment_secret_references(candidate)), result)
+    snapshot = service._build_frozen_snapshot(cast(dict, restore_environment_secret_references(candidate)), baseline)
     settings = thaw(snapshot.graph.resolve_scope().settings)
     graph_payload = {**settings["workspace"], "network": settings["network"], "config_version": 7}
     if prepare_config_for_persistence(bound_plugin_configuration(graph_payload)) != candidate:
-        raise ValueError("Workspace 退役内置字段后正文与冻结来源不一致，保留原件")
-    return candidate, result, snapshot.revision
+        raise ValueError("Workspace 维护后正文与冻结来源不一致，保留原件")
+    if previous is not None:
+        # 私有引用转换不改变 Provider/Model 选项，用冻结图的有效投影反核旧摘要。
+        payload, digest = previous
+        effective = thaw(snapshot.effective_values)
+        for key in ("mcp", "plugins"):
+            if key in payload:
+                effective[key] = restore_environment_secret_references(payload[key])
+        if config_revision(effective) != digest:
+            raise ValueError("Workspace 私有输入原快照摘要不一致，保留原件")
+    return snapshot.revision
 
 
 def migrate_v7_request_log_snapshot(

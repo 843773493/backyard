@@ -81,6 +81,7 @@ def issue_federation_token(
     peer_gateway_id: str,
     expected_gateway_id: str | None = None,
     owner_runtime: bool = False,
+    renew: bool = False,
 ) -> dict[str, str]:
     if not 1 <= gateway_port <= 65535:
         raise ValueError("Gateway 配对端口必须在 1 到 65535 之间")
@@ -88,6 +89,8 @@ def issue_federation_token(
     gateway_id = target.gateway_id
     if gateway_id == peer_gateway_id:
         raise ValueError(f"端口 {gateway_port} 指向发起配对的 Gateway 自身")
+    if renew and expected_gateway_id is None:
+        raise ValueError("SSH 续期必须验证原 Gateway 身份")
     if expected_gateway_id is not None and gateway_id != expected_gateway_id:
         raise ValueError(
             f"端口 {gateway_port} 的 Gateway 身份已变更：预期 {expected_gateway_id}，实际 {gateway_id}"
@@ -100,7 +103,7 @@ def issue_federation_token(
             [str(target.python), "-E", "-B", "-m", "app.gateway.federation_pairing",
              "--owner-runtime=required", "--json", "--gateway-port", str(gateway_port),
              "--connection-id", connection_id, "--peer-gateway-id", peer_gateway_id,
-             "--expected-gateway-id", gateway_id],
+             *(["--renew"] if renew else []), "--expected-gateway-id", gateway_id],
             cwd=target.application_root, stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE, encoding="utf-8", check=True, timeout=20,
         )
@@ -110,7 +113,7 @@ def issue_federation_token(
     ).issue(
         connection_id=connection_id,
         peer_gateway_id=peer_gateway_id,
-        issued_via_ssh_pairing=True,
+        issued_via_ssh_pairing=True, renew=renew,
     )
     # 签发来源只保存在被连 Gateway 的本地凭据记录，不随令牌返回给拨号端。
     return {
@@ -127,6 +130,7 @@ def main() -> None:
     parser.add_argument("--connection-id", required=True)
     parser.add_argument("--peer-gateway-id", required=True)
     parser.add_argument("--expected-gateway-id")
+    parser.add_argument("--renew", action="store_true", help="只续期仍受授权的原 SSH 配对")
     parser.add_argument("--owner-runtime", choices=("delegate", "required"), default="delegate",
                         help="由端口所属运行时签发；required 禁止再次转交")
     parser.add_argument("--json", action="store_true")
@@ -136,7 +140,7 @@ def main() -> None:
             gateway_port=arguments.gateway_port,
             connection_id=arguments.connection_id,
             peer_gateway_id=arguments.peer_gateway_id,
-            expected_gateway_id=arguments.expected_gateway_id,
+            expected_gateway_id=arguments.expected_gateway_id, renew=arguments.renew,
             owner_runtime=arguments.owner_runtime == "required",
         )
     except (OSError, TypeError, ValueError, subprocess.SubprocessError, httpx.HTTPError, psutil.Error) as error:

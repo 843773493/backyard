@@ -89,7 +89,7 @@ class GatewaySessionCatalogSearchService:
         self._workspace_errors: dict[tuple[str, str], str] = {}
         self._confirmed_at: dict[GatewaySearchWorkspaceOwnerDTO, datetime] = {}
         self._dirty_since: dict[GatewaySearchWorkspaceOwnerDTO, datetime] = {}
-        self._in_flight: dict[tuple[GatewaySearchWorkspaceOwnerDTO, object], asyncio.Task[_CatalogSnapshot]] = {}
+        self._in_flight: dict[tuple[GatewaySearchWorkspaceOwnerDTO, object, float], asyncio.Task[_CatalogSnapshot]] = {}
         self._stop_event = asyncio.Event()
         self._wake_event = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
@@ -348,7 +348,10 @@ class GatewaySessionCatalogSearchService:
             raise RuntimeError(f"会话目录同步期间登记归属已改变: {target.workspace_id}")
 
     def _get_or_start_catalog_sync(self, target: WorkspaceTarget, *, request_id: str) -> asyncio.Task[_CatalogSnapshot]:
+        if self._stop_event.is_set():
+            raise RuntimeError("会话目录同步正在关闭")
         owner = workspace_owner(target)
+        timeout = self._request_timeout_seconds
         reference = ExitStack()
         route_error: Exception | None = None
         try:
@@ -356,7 +359,7 @@ class GatewaySessionCatalogSearchService:
         except (LookupError, OSError, RuntimeError, ValueError) as error:
             route = None
             route_error = error
-        key = (owner, route.read_scope if route is not None else None)
+        key = (owner, route.read_scope if route is not None else request_id, timeout)
         pending = self._in_flight.get(key)
         if pending is not None and not pending.done():
             reference.close()
@@ -369,7 +372,8 @@ class GatewaySessionCatalogSearchService:
                     if route_error is not None:
                         raise route_error
                     assert route is not None
-                    return await self._confirm_catalog_snapshot(target, route)
+                    async with asyncio.timeout(timeout):
+                        return await self._confirm_catalog_snapshot(target, route, timeout)
             except Exception as error:
                 message = (
                     f"会话目录同步失败: workspace_id={target.workspace_id}, request_id={request_id}, "
@@ -403,13 +407,13 @@ class GatewaySessionCatalogSearchService:
     async def _sync_workspace(self, target: WorkspaceTarget, *, request_id: str) -> _CatalogSnapshot:
         return await asyncio.shield(self._get_or_start_catalog_sync(target, request_id=request_id))
 
-    async def _confirm_catalog_snapshot(self, target: WorkspaceTarget, route: WorkspaceQueryRoute) -> _CatalogSnapshot:
+    async def _confirm_catalog_snapshot(self, target: WorkspaceTarget, route: WorkspaceQueryRoute, timeout: float) -> _CatalogSnapshot:
         owner = workspace_owner(target)
         self._require_owner(target, owner)
         base = f"{route.base_url}/api/v1/session-catalog"
         observed = self._snapshots.get(owner)
         response = await route.read(lambda: self._http_client.get(
-            f"{base}/version", headers=route.headers, timeout=self._request_timeout_seconds,
+            f"{base}/version", headers=route.headers, timeout=timeout,
             params={"after_catalog_revision": observed.catalog_revision} if observed is not None else None,
         ))
         response.raise_for_status()
@@ -425,6 +429,8 @@ class GatewaySessionCatalogSearchService:
             if since is not None and now - since >= _CHECKPOINT_INTERVAL:
                 await run_sync_shielded(self._save_snapshot, cached)
                 self._dirty_since.pop(owner, None)
+            route.require_active()
+            self._require_owner(target, owner)
             self._confirmed_at[owner] = now
             self._workspace_errors.pop(target.key, None)
             return cached
@@ -451,7 +457,7 @@ class GatewaySessionCatalogSearchService:
                 return applied
         response = await route.read(lambda: self._http_client.get(
             f"{base}/export", headers=route.headers,
-            params={"minimum_catalog_revision": version.catalog_revision}, timeout=self._request_timeout_seconds,
+            params={"minimum_catalog_revision": version.catalog_revision}, timeout=timeout,
         ))
         response.raise_for_status()
         exported = await run_sync_shielded(lambda: SessionCatalogExportDTO.model_validate(response.json()["data"]))

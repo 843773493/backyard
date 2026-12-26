@@ -6,8 +6,8 @@ import type {
   TurnHistoryLoadRequest,
   TurnHistoryPage,
 } from "../../types/backend";
-import type { ContextNoticeAnchorDTO, TurnMessageSearchRequest, TurnMessageSearchResultsDTO, TurnMessageReferenceDTO, TurnMessageLocationDTO, TurnToolResultDTO, TurnMessageMatchDTO, ThreadItemLocationDTO } from "../../types/protocol_generated/backyard/workspace/v2/public";
-import type { ThreadItemInspectionDTO, ThreadItemInspectionRequest } from "../../types/protocol_generated/backyard/workspace/v2/public";
+import type { ContextNoticeAnchorDTO, TurnMessageSearchRequest, TurnMessageSearchResultsDTO, TurnMessageReferenceDTO, TurnMessageLocationDTO, TurnToolResultDTO, TurnMessageMatchDTO, ThreadItemLocationDTO } from "@backyard/protocol/json/workspace/v2/public";
+import type { ThreadItemInspectionDTO, ThreadItemInspectionRequest } from "@backyard/protocol/json/workspace/v2/public";
 import {
   HttpRequestError,
   requestJson,
@@ -88,7 +88,7 @@ export type LoadTurnDetails = (
 ) => Promise<void>;
 
 export type TurnHistoryLoadRequestPayload = Omit<TurnHistoryLoadRequest, "include"> & {
-  include?: TurnHistoryInclude[] | ["user_preview"];
+  include?: TurnHistoryInclude[] | ["input_preview"];
 };
 
 export class StaleTurnCursorHttpError extends Error {

@@ -1,3 +1,4 @@
+import { errorSummary } from '../../../web/src/utils/errorMessage.js';
 import { URI } from '../../upstream/src/vs/base/common/uri.js';
 import { t } from '../../../shared/core/i18n/index.js';
 import { Sequencer } from '../../upstream/src/vs/base/common/async.js';
@@ -18,8 +19,8 @@ import type { IEditorResolverService } from '../../upstream/src/vs/workbench/ser
 import type { IWorkingCopyBackupService } from '../../upstream/src/vs/workbench/services/workingCopy/common/workingCopyBackup.js';
 import { newWriteableStream, ReadableStreamEvents } from '../../upstream/src/vs/base/common/stream.js';
 import { IFileService, FileSystemProviderCapabilities, IFileSystemProviderWithFileReadWriteCapability, IFileSystemProviderWithFileReadStreamCapability, IFileReadStreamOptions, IFileWriteOptions, IStat, FileType, IFileChange, FileChangeType, createFileSystemProviderError, FileSystemProviderErrorCode, FileOperationError, FileOperationResult, toFileSystemProviderErrorCode } from '../../upstream/src/vs/platform/files/common/files.js';
-import type { WorkspaceDirectoryRevisionDTO, WorkspaceFileContentDTO, WorkspaceFileReferencesDTO } from '../../../web/src/types/protocol_generated/backyard/workspace/v2/public.js';
-import type { ResourceNavigationResultDTO } from '../../../web/src/types/protocol_generated/backyard/workspace/v2/public.js';
+import type { WorkspaceDirectoryRevisionDTO, WorkspaceFileContentDTO, WorkspaceFileReferencesDTO } from '@backyard/protocol/json/workspace/v2/public';
+import type { ResourceNavigationResultDTO } from '@backyard/protocol/json/workspace/v2/public';
 import type { WorkspaceOwner, WorkspaceRouteOwner } from '../../../web/src/api/workspaceIdentity.js';
 import { AUDIO_PREVIEW_EDITOR_ID, IMAGE_PREVIEW_EDITOR_ID, VIDEO_PREVIEW_EDITOR_ID } from '../../upstream/src/vs/workbench/contrib/mediaPreview/common/mediaPreview.js';
 import { gatewayWorkspaceKey, workspaceRequestKey } from '../../../web/src/api/workspaceIdentity.js';
@@ -580,7 +581,7 @@ class WorkspaceFiles implements IFileSystemProviderWithFileReadWriteCapability, 
     void workspaceContext.ensureGatewayReady().then(() => {
       if (!disposed) watch = this.watchReady(resource);
     }).catch(error => {
-      if (!disposed) this.watchErrors.fire(`文件监听失败：${error instanceof Error ? error.message : String(error)}`);
+      if (!disposed) this.watchErrors.fire(errorSummary(error, t('fileTree.watch.failed')));
     });
     return toDisposable(() => { disposed = true; watch?.dispose(); });
   }
@@ -594,7 +595,7 @@ class WorkspaceFiles implements IFileSystemProviderWithFileReadWriteCapability, 
       this.watches.set(key, watch);
       const active = watch;
       void this.watchPath(source, active, requestKey).catch(error => {
-        if (!active.controller.signal.aborted) this.watchErrors.fire(`文件监听失败：${error instanceof Error ? error.message : String(error)}`);
+        if (!active.controller.signal.aborted) this.watchErrors.fire(errorSummary(error, t('fileTree.watch.failed')));
       });
     }
     const name = this.key(resource), entry = watch.resources.get(name) ?? { resource, references: 0 };

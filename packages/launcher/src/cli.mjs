@@ -361,6 +361,7 @@ export async function main(args, { onReady } = {}) {
           onReady(url) { openBrowser = false; ready(url); },
           gatewayStdout: gatewayLog.stdout,
           gatewayStderr: gatewayLog.stderr,
+          gatewayLogIdentity: () => gatewayLog.sink,
           authorizeStop,
           onNpmUpdate: updates && (async payload => {
             verifyRuntimeControlToken(payload.token, token());

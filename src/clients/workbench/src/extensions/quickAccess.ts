@@ -9,7 +9,7 @@ import { INotificationService } from '../../upstream/src/vs/platform/notificatio
 import { PickerQuickAccessProvider, TriggerAction, type IPickerQuickAccessItem } from '../../upstream/src/vs/platform/quickinput/browser/pickerQuickAccess.js';
 import type { IQuickPick } from '../../upstream/src/vs/platform/quickinput/common/quickInput.js';
 import { IViewsService } from '../../upstream/src/vs/workbench/services/views/common/viewsService.js';
-import type { PluginInventoryResultDTO, PluginTarget } from '../../../web/src/types/protocol_generated/backyard/gateway/v2/service_plugin.js';
+import type { PluginInventoryResultDTO, PluginTarget } from '@backyard/protocol/json/gateway/v2/service_plugin';
 import { onGatewayTokenInvalidated } from '../../../web/src/api/http.js';
 import { errorDiagnostic, errorMessage } from '../../../web/src/utils/errorMessage.js';
 import { failureSummary } from '../../../shared/core/failurePresentation.js';
@@ -77,7 +77,7 @@ export class ManagePluginQuickAccessProvider extends PickerQuickAccessProvider<P
     try {
       this.check(query);
       const inventory = await (query.inventory ??= gateway.request<PluginInventoryResultDTO>('/api/gateway/service-plugins/inventory', {
-        method: 'POST', body: JSON.stringify(query.target), signal: query.controller.signal,
+        method: 'POST', target: query.target, body: JSON.stringify(query.target), signal: query.controller.signal,
       }));
       if (token.isCancellationRequested || query.invalidated) return [];
       return inventory.packages.flatMap(pkg => (pkg.manifest?.plugins ?? []).flatMap(plugin => {

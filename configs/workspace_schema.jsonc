@@ -697,7 +697,7 @@
         "executable": {
           "type": "string",
           "default": "",
-          "description": "Node 可执行文件；为空时由运行时按既有环境规则解析。"
+          "description": "Node 可执行文件。空串或 node 使用随包 Node，相对路径基于目标工作区根目录。"
         }
       }
     },
@@ -709,6 +709,11 @@
           "type": "string",
           "const": "debugpy",
           "default": "debugpy"
+        },
+        "executable": {
+          "type": "string",
+          "default": "",
+          "description": "项目 Python 可执行文件。空串使用随包 Python，相对路径基于目标工作区根目录。"
         },
         "debugpy_host": {
           "type": "string",
@@ -961,6 +966,16 @@
         }
       ]
     },
+    "mcpRegistration": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["registration_id", "display_name", "created_by"],
+      "properties": {
+        "registration_id": { "type": "string", "pattern": "^[a-f0-9]{32}$" },
+        "display_name": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "created_by": { "enum": ["agent", "user"] }
+      }
+    },
     "mcpPluginServer": {
       "type": "object",
       "additionalProperties": false,
@@ -969,12 +984,24 @@
         "service"
       ],
       "properties": {
+        "registration": { "$ref": "#/$defs/mcpRegistration" },
         "enabled": {
           "type": "boolean",
           "default": false
         },
         "transport": {
           "const": "plugin"
+        },
+        "stdio": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["command"],
+          "properties": {
+            "command": { "type": "string", "minLength": 1 },
+            "args": { "type": "array", "items": { "type": "string" } },
+            "cwd": { "type": "string", "minLength": 1 },
+            "env": { "type": "object", "additionalProperties": { "type": "string" } }
+          }
         },
         "service": {
           "$ref": "#/$defs/mcpServiceReference"
@@ -1026,6 +1053,7 @@
       "additionalProperties": false,
       "required": [
         "kind",
+        "gateway_id",
         "workspace_id",
         "server_id",
         "header_name",
@@ -1034,6 +1062,7 @@
       ],
       "description": "仅引用工作区私有凭据的不可变版本；精确绑定 Server、header 名与展开后的 endpoint。更换任一身份必须重新写入，不迁移明文。",
       "properties": {
+        "gateway_id": { "type": "string", "pattern": "^gateway_[0-9a-f]{32}$" },
         "kind": {
           "const": "mcp_private_header"
         },
@@ -1074,6 +1103,7 @@
         "url"
       ],
       "properties": {
+        "registration": { "$ref": "#/$defs/mcpRegistration" },
         "enabled": {
           "type": "boolean",
           "default": false
@@ -1500,6 +1530,12 @@
                     "enum": [
                       "send_channel_message",
                       "connections.manage",
+                      "workbench_settings",
+                      "workspace_management",
+                      "search_settings",
+                      "read_settings",
+                      "preview_settings",
+                      "apply_settings",
                       "read_context",
                       "search_context",
                       "discover_workspaces",
@@ -1723,6 +1759,17 @@
           "minLength": 1,
           "description": "LiteLLM custom_llm_provider 参数，例如 openai、openrouter、anthropic。"
         },
+        "mode": {
+          "type": "string",
+          "minLength": 1,
+          "description": "模型用途，沿用 LiteLLM mode。显式值覆盖同 Provider、同模型的目录值。"
+        },
+        "supported_endpoints": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1 },
+          "description": "覆盖 LiteLLM 的完整端点声明列表，仅用于能力匹配。"
+        },
         "api_mode": {
           "type": "object",
           "additionalProperties": false,
@@ -1936,9 +1983,11 @@
           "$ref": "#/$defs/connectionModelOptions"
         },
         {
+          "required": ["api_mode"],
           "properties": {
             "api_mode": {
               "required": [
+                "protocol",
                 "model_info",
                 "supports_reasoning"
               ]
@@ -1984,6 +2033,17 @@
         "model_id": {
           "type": "string",
           "pattern": "^[a-zA-Z0-9._-]{1,64}$"
+        }
+      }
+    },
+    "voiceSelection": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "model": {
+          "oneOf": [{ "$ref": "#/$defs/modelReference" }, { "type": "null" }],
+          "x-merge": "replace",
+          "description": "选择模型，null 关闭此项，省略继承。"
         }
       }
     },
@@ -2128,6 +2188,14 @@
                 }
               }
             }
+          }
+        },
+        "voice": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "transcription": { "$ref": "#/$defs/voiceSelection" },
+            "realtime": { "$ref": "#/$defs/voiceSelection" }
           }
         },
         "llm": {
@@ -2482,16 +2550,8 @@
         {
           "required": [
             "endpoint",
-            "custom_llm_provider",
-            "api_mode"
-          ],
-          "properties": {
-            "api_mode": {
-              "required": [
-                "protocol"
-              ]
-            }
-          }
+            "custom_llm_provider"
+          ]
         },
         {
           "if": {
@@ -2500,11 +2560,13 @@
             ]
           },
           "then": {
+            "required": ["api_mode"],
             "properties": {
               "custom_llm_provider": {
                 "const": "chatgpt"
               },
               "api_mode": {
+                "required": ["protocol"],
                 "properties": {
                   "protocol": {
                     "const": "responses"
@@ -2521,8 +2583,10 @@
         },
         {
           "if": {
+            "required": ["api_mode"],
             "properties": {
               "api_mode": {
+                "required": ["protocol"],
                 "properties": {
                   "protocol": {
                     "const": "anthropic_messages"
@@ -2601,6 +2665,9 @@
         },
         "llm": {
           "$ref": "#/$defs/workspaceSettings/properties/llm"
+        },
+        "voice": {
+          "$ref": "#/$defs/workspaceSettings/properties/voice"
         },
         "session_history": {
           "$ref": "#/$defs/workspaceSettings/properties/session_history"
@@ -2776,6 +2843,18 @@
       "identity_key": null
     },
     {
+      "pattern": "/voice",
+      "policy": "immediate_read",
+      "activation_scope": "current",
+      "identity_key": null
+    },
+    {
+      "pattern": "/voice/**",
+      "policy": "immediate_read",
+      "activation_scope": "current",
+      "identity_key": null
+    },
+    {
       "pattern": "/default_agent",
       "policy": "next_session",
       "activation_scope": "next_session",
@@ -2915,6 +2994,30 @@
     },
     {
       "pattern": "/mcp/servers/*/enabled",
+      "policy": "immediate_read",
+      "activation_scope": "current",
+      "identity_key": null
+    },
+    {
+      "pattern": "/mcp/servers/*/registration",
+      "policy": "immediate_read",
+      "activation_scope": "current",
+      "identity_key": null
+    },
+    {
+      "pattern": "/mcp/servers/*/registration/**",
+      "policy": "immediate_read",
+      "activation_scope": "current",
+      "identity_key": null
+    },
+    {
+      "pattern": "/mcp/servers/*/stdio",
+      "policy": "immediate_read",
+      "activation_scope": "current",
+      "identity_key": null
+    },
+    {
+      "pattern": "/mcp/servers/*/stdio/**",
       "policy": "immediate_read",
       "activation_scope": "current",
       "identity_key": null

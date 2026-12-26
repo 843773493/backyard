@@ -142,6 +142,15 @@ def load_bundled_plugin_versions(manifest_path: Path | str | None = None) -> dic
             for entry in _load_manifest(path).get("bundled_plugins", ())}
 
 
+def optional_plugin_archives() -> list[tuple[Path, str]]:
+    """可选 ZIP 仅供所选发行运行时显式安装，不参与内置包自动发布。"""
+    if not os.environ.get(MANIFEST_ENV):
+        return []
+    manifest = _resolve_manifest_path(None)
+    return [(manifest.parent / entry["archive"], entry["digest"])
+            for entry in _load_manifest(manifest).get("optional_plugins", ())]
+
+
 def bundled_plugin_source(package_id: str, package_version: str) -> tuple[Path, bool]:
     """按当前发行清单选择确切源制品，返回路径与是否为归档。"""
     manifest = _resolve_manifest_path(None)

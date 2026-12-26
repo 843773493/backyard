@@ -130,7 +130,10 @@ def _restore_tool_definition(
     payload = read_payload(snapshot, binding)
     if (not isinstance(payload, Mapping)
             or set(payload) not in ({"description", "input_schema", "kind", "group_id"},
-                                    {"description", "input_schema", "kind", "group_id", "skill_associations"})
+                                    {"description", "input_schema", "kind", "group_id", "skill_associations"},
+                                    {"description", "input_schema", "kind", "group_id", "skill_associations", "plugin_refs"})
+            or not isinstance(payload.get("plugin_refs", []), list)
+            or not all(isinstance(ref, str) for ref in payload.get("plugin_refs", []))
             or any(not isinstance(payload[key], str) for key in ("description", "kind", "group_id"))
             or not isinstance(payload["input_schema"], dict) or sha256_jcs(payload) != binding.revision
             or extension_schema_hash(payload["input_schema"]) != member.schema_hash):
@@ -145,7 +148,7 @@ def _restore_tool_definition(
         metadata=ToolMetadata(member.member_id, member.member_kind, payload["kind"], payload["group_id"]),
         schema_hash=member.schema_hash, server_id=member.server_id, provenance=binding,
         description=payload["description"], _input_schema_json=canonical_json_bytes(payload["input_schema"]),
-        skill_associations=associations,
+        skill_associations=associations, plugin_refs=tuple(payload.get("plugin_refs", [])),
         _resource_includes_skill_associations="skill_associations" in payload,
         # TODO: 历史 v2 没有连接身份，只沿原合同恢复定义；v3 执行入口仍拒绝其 lineage。
         readiness=member_readiness(member) if lineage_id == EXTENSION_CATALOG_SOURCE_ID else "ready",

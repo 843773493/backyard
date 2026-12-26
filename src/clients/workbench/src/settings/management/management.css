@@ -225,3 +225,6 @@
   .settings-editor .settings-management-actions { max-width: 100%; overflow-x: auto; }
 }
 .gateway-settings-content, .settings-form-content, .appearance-settings { padding-inline: 16px; }
+.settings-vault { overflow-wrap: anywhere; }
+.settings-vault article { padding-block: 10px; border-bottom: 1px solid var(--vscode-widget-border); }
+.settings-vault article p { margin-block: 6px 0; }

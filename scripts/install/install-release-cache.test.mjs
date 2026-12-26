@@ -82,6 +82,7 @@ async function observeLocalRelease(scriptUrl, targetPlatform, scenario) {
     ["src/clients/workbench/src/main.ts", "workbench"],
     ["src/shared/sseRuntimeValidators.js", "shared before\n"],
     ["plugins/example.ts", "service"], ["packages/ui/package.json", "{}"], ["packages/launcher/package.json", "{}"],
+    ["packages/protocol/package.json", "{}"],
     ["packages/process-runtime/AGENTS.md", "process runtime"], ["scripts/build-process-runtime.mjs", "build runtime"],
     ["packaging/runtime/example.mjs", "runtime"], ["scripts/install/prepare-npm-runtime.mjs", "postinstall"],
     ["scripts/release/package-runtime.mjs", "build"],

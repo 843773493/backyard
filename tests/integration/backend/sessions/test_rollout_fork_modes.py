@@ -1850,6 +1850,13 @@ async def test_default_fork_publishes_idle_child_without_interrupting_running_ma
         assert result.session.session_id == source.session_id
         assert result.thread_id != main_thread
         child = result.thread_id
+        directory = await fork_context.sessions.list_child_threads(
+            source.session_id, thread_ids=[child],
+            read_residency=production_fork_container.thread_residency_tracker.snapshots,
+            waiting_for_user=production_fork_container.agent_execution_service.tool_approvals.waiting_for_user,
+        )
+        assert directory.items[0].activity.status == "idle"
+        assert directory.items[0].sort_at == directory.items[0].created_at
         assert {row.thread_id for row in control.list_child_thread_rows()} == {
             *(row.thread_id for row in children_before), child,
         }

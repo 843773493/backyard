@@ -1,5 +1,22 @@
-import { app, BrowserWindow, nativeImage, Notification } from 'electron';
+import { app, BrowserWindow, nativeImage, Notification, shell } from 'electron';
 import { execFile } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
+
+/** @param {string} value */
+function toastText(value) {
+  return value.toWellFormed().replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g, '\uFFFD')
+    .replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+}
+
+/** @param {string} title @param {string} body @param {string} icon @param {boolean} sound */
+function windowsReplyToast(title, body, icon, sound) {
+  const audio = sound ? '<audio src="ms-winsoundevent:Notification.Default"/>' : '<audio silent="true"/>';
+  // 自定义 Toast 会覆盖 Electron 的其余通知选项。横幅和声音仍遵循 Windows 勿扰与应用权限。
+  return '<toast duration="long"><visual><binding template="ToastGeneric">'
+    + '<text>' + toastText(title) + '</text><text>' + toastText(body) + '</text>'
+    + '<image placement="appLogoOverride" src="' + toastText(pathToFileURL(icon).href) + '"/>'
+    + '</binding></visual>' + audio + '</toast>';
+}
 
 // Windows 的任务栏叠加图只有 16×16，按像素绘制避免依赖系统字体或额外窗口。
 const digits = [
@@ -56,7 +73,7 @@ export function attachThreadAttention(window, origin, icon, registerWindowsShort
     else window.setOverlayIcon(count ? overlayIcon(count) : null, description);
     renderedCount = count;
   };
-  const trusted = (/** @type {Electron.IpcMainEvent} */ event) => {
+  const trusted = (/** @type {Electron.IpcMainEvent | Electron.IpcMainInvokeEvent} */ event) => {
     const frame = event.senderFrame;
     return frame && frame === contents.mainFrame && frame.origin === origin && new URL(frame.url).pathname === '/';
   };
@@ -68,10 +85,15 @@ export function attachThreadAttention(window, origin, icon, registerWindowsShort
   });
   const pending = new AbortController();
   contents.once('destroyed', () => pending.abort());
+  // 最小化后的 WebContents 仍可能报聚焦，只有可见窗口能阻止系统通知。
+  const inForeground = () => BrowserWindow.getAllWindows().some(view => view.isVisible() && !view.isMinimized() && view.isFocused());
+  if (registerWindowsShortcut) contents.ipc.handle('backyard:open-notification-settings', event => {
+    if (!trusted(event)) throw new Error('当前页面无权打开 Windows 通知设置');
+    return shell.openExternal('ms-settings:notifications');
+  });
   if (linux || registerWindowsShortcut) contents.ipc.on('backyard:unread-session-notification', (event, title, body, sound) => {
     if (!trusted(event)) return;
-    // 最小化后的 WebContents 仍可能报聚焦，只有可见窗口能阻止系统通知。
-    if (BrowserWindow.getAllWindows().some(view => view.isVisible() && !view.isMinimized() && view.isFocused())) return;
+    if (inForeground()) return;
     if (typeof title !== 'string' || !title.trim() || title.length > 128 || typeof body !== 'string' || typeof sound !== 'boolean') return;
     const subtitle = body.slice(0, 180);
     if (linux) {
@@ -89,8 +111,8 @@ export function attachThreadAttention(window, origin, icon, registerWindowsShort
       return;
     }
     void registerWindowsShortcut?.().then(() => {
-      if (pending.signal.aborted) return;
-      const notification = new Notification({ title, body: subtitle, icon, silent: !sound });
+      if (pending.signal.aborted || inForeground()) return;
+      const notification = new Notification({ toastXml: windowsReplyToast(title, subtitle, icon, sound) });
       notification.once('click', openWorkbench);
       notification.once('failed', (_event, error) => console.error('显示新回复通知失败', error));
       notification.show();

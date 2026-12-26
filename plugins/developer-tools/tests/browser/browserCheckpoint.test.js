@@ -49,6 +49,24 @@ describe("浏览器检查点的运行时失败", () => {
 });
 
 describe("浏览器检查点恢复地址", () => {
+  test("显式导航不访问已失效的活动页，仍恢复其他页，普通唤醒仍报告故障", async () => {
+    const visited = [];
+    const session = {
+      id: "browser_test", record: {}, acquireRuntime: async () => {}, releaseRuntime: async () => {},
+      createRuntimePage: async id => ({
+        goto: async url => { visited.push(url); if (id === "old") throw new Error("旧服务已关闭"); },
+        evaluate: async () => { expect(id).toBe("other"); },
+      }),
+      registerPage: async () => ({}), bindContextPageEvents() {},
+      activatePage: async id => { expect(id).toBe("old"); },
+    };
+    const checkpoint = { version: 1, browser_id: session.id, active_page_id: "old",
+      pages: [{ page_id: "other", url: "https://example.org/" }, { page_id: "old", url: "http://127.0.0.1:42617/" }] };
+    await restoreBrowserCheckpoint(session, checkpoint, { replaceActivePage: true });
+    expect(visited).toEqual(["https://example.org/"]);
+    await expect(restoreBrowserCheckpoint(session, checkpoint)).rejects.toMatchObject({ code: "browser_checkpoint_page_restore_failed" });
+  });
+
   test("普通SPA优先恢复pushState后的实际地址", () => {
     expect(checkpointRestoreUrl({
       url: "https://example.test/app/current-route",

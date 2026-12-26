@@ -53,6 +53,9 @@ from app.core.session_control_store.thread_creation_record import (
 from app.core.session_control_thread_catalog.deletion import (
     THREAD_DELETE_OPERATIONS_DDL,
 )
+from app.core.session_control_thread_catalog.migrations.v33_sqlite_to_v34_sqlite import (
+    add_directory_columns,
+)
 from app.core.session_control_thread_catalog.thread_catalog import (
     LIFECYCLE_FENCE_TABLE_DDL,
     THREAD_ARCHIVE_DDLS,
@@ -70,22 +73,30 @@ class SchemaInitMixin:
     """session-control 库的当前 schema 幂等建表方法族。"""
 
     def _initialize(self) -> None:
-        """只为全新库/当前 schema 幂等建表，单事务提交完整表结构。
+        """新库单事务建表，重开当前库只核对必需列。
 
         schema 版本已在连接设置 journal/WAL 前验证；不升级旧生成数据。
         """
         current = int(self._connection.execute("PRAGMA user_version").fetchone()[0])
+        if current == self.SCHEMA_VERSION:
+            self._require_thread_catalog_columns()
+            return
         self._begin_immediate()
         try:
+            # 另一创建者可能已在等待写锁期间提交新库。
+            if self._connection.execute("PRAGMA user_version").fetchone()[0] == self.SCHEMA_VERSION:
+                self._require_thread_catalog_columns()
+                self._connection.execute("ROLLBACK")
+                return
             self._connection.execute(THREAD_CATALOG_TABLE_DDL)
-            if current == 0:
-                for statement in THREAD_ARCHIVE_DDLS:
-                    self._connection.execute(statement)
-                self._connection.execute(load_sql(
-                    "app.core.session_control_thread_catalog", "migrations/thread_catalog_revision_title.sql",
-                ))
-                _execute_migration_sql(self._connection, THREAD_DELETE_OPERATIONS_DDL)
-            self._require_thread_catalog_graph_binding_columns()
+            for statement in THREAD_ARCHIVE_DDLS:
+                self._connection.execute(statement)
+            self._connection.execute(load_sql(
+                "app.core.session_control_thread_catalog", "migrations/thread_catalog_revision_title.sql",
+            ))
+            _execute_migration_sql(self._connection, THREAD_DELETE_OPERATIONS_DDL)
+            add_directory_columns(self._connection)
+            self._require_thread_catalog_columns()
             self._connection.execute(LIFECYCLE_FENCE_TABLE_DDL)
             self._connection.execute(_THREAD_CREATION_RECORDS_TABLE_DDL)
             self._connection.execute(_IDX_THREAD_CREATION_DELEGATION_DDL)
@@ -104,8 +115,7 @@ class SchemaInitMixin:
             self._connection.execute(THREAD_OWNER_BINDINGS_TABLE_DDL)
             self._connection.execute(COMMUNICATION_OUTBOX_TABLE_DDL)
             self._connection.execute(COMMUNICATION_INBOX_TABLE_DDL)
-            if current == 0:
-                add_collaboration_columns(self._connection)
+            add_collaboration_columns(self._connection)
             self._connection.execute(REMOTE_OBSERVATIONS_DDL)
             self._connection.execute(REMOTE_OBSERVATION_PAGES_DDL)
             self._connection.execute(REMOTE_OBSERVATION_KEY_DDL)
@@ -118,8 +128,7 @@ class SchemaInitMixin:
             self._connection.execute(BACKGROUND_CONSUMPTIONS_DDL)
             self._connection.execute(COPY_ATTACHMENT_SETTLEMENT_DDL)
             self._connection.execute(FORK_RETENTION_RELEASE_DDL)
-            if current != self.SCHEMA_VERSION:
-                self._connection.execute(f"PRAGMA user_version = {self.SCHEMA_VERSION}")
+            self._connection.execute(f"PRAGMA user_version = {self.SCHEMA_VERSION}")
         except BaseException:
             self._connection.execute("ROLLBACK")
             raise

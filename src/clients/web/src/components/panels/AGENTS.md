@@ -12,7 +12,7 @@
 - `components/panels/bottomPanel/`：原版工作区面板复用的终端、服务输出与 Browser 内容；标签和外壳由 Workbench 提供。
 - `components/panels/sessionPanels/`：会话导航、Session 内的 Thread 列表与选定报告展示。
 - `components/panels/inspectionPanels/`：事件视图、请求视图与 Agent State 只读诊断面板。
-- `components/overlays/`：AnchoredOverlay、WarmActionDialog、SessionNameDialog 与 SessionContextForkDialog 等覆盖层和对话框；锚定定位实现按需加载。
+- `components/overlays/`：AnchoredOverlay、WarmActionDialog、SessionNameDialog 与 SessionContextForkDialog 等覆盖层和对话框；锚定定位仅在浮层打开时挂载。
 
 # 可修改内容
 

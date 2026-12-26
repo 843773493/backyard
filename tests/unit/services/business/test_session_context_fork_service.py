@@ -588,3 +588,72 @@ async def test_remote_fork_exposes_unreachable_target_without_local_creation(
     assert len(fork_boundary.transport.calls) == 1
     fork_boundary.main_owner.assert_not_awaited()
     fork_boundary.child_owner.assert_not_awaited()
+
+
+@pytest.mark.parametrize("short_first", [True, False])
+async def test_exact_source_point_shares_only_same_actor_and_revision(fork_boundary, monkeypatch, short_first):
+    import asyncio
+
+    from backyard_plugin_sdk.request_context import (
+        get_current_request_id,
+        reset_current_request_id,
+        set_current_request_id,
+    )
+
+    from app.core.execution_identity import (
+        reset_current_navigation_actor,
+        set_current_navigation_actor,
+    )
+
+    service = fork_boundary.service
+    blocked, release = asyncio.Event(), asyncio.Event()
+    calls = []
+
+    async def read(*args):
+        calls.append(get_current_request_id())
+        blocked.set()
+        await release.wait()
+        return "point"
+
+    monkeypatch.setattr(service, "_read_source_point", read)
+
+    async def request(identity, revision=7, actor="alice"):
+        auth = set_current_navigation_actor(actor)
+        token = set_current_request_id(identity)
+        try:
+            point = await service.source_point(session_id=SOURCE_SESSION_ID, thread_id=SOURCE_THREAD_ID, quick=True,
+                                               upper_bound_item_id="item-a", source_view_id="view", source_view_revision=revision)
+            return point, get_current_request_id()
+        finally:
+            reset_current_request_id(token)
+            reset_current_navigation_actor(auth)
+
+    async with asyncio.timeout(5):
+        first = asyncio.create_task(request("short" if short_first else "long"))
+        await blocked.wait()
+        second = asyncio.create_task(request("long" if short_first else "short"))
+        await asyncio.sleep(0)
+        short, long = (first, second) if short_first else (second, first)
+        short.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await short
+        assert len(calls) == 1
+        others = [asyncio.create_task(request(name, revision, actor)) for name, revision, actor in (
+            ("version", 8, "alice"), ("permission", 7, "bob"), ("unknown-a", None, "alice"), ("unknown-b", None, "alice"),
+        )]
+        await asyncio.sleep(0)
+        release.set()
+        assert await long == ("point", "long")
+        assert len(await asyncio.gather(*others)) == 4
+        assert len(calls) == 5
+        assert not service._source_waiters and not service._source_reads
+        release.clear()
+        blocked.clear()
+        last = asyncio.create_task(request("last"))
+        await blocked.wait()
+        last.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await last
+        assert not service._source_waiters and not service._source_reads
+        release.set()
+        assert await request("next") == ("point", "next")

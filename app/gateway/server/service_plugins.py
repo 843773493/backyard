@@ -5,9 +5,10 @@ from __future__ import annotations
 import asyncio
 import logging
 import zipfile
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import ExitStack
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Annotated
 
 import httpx
@@ -24,6 +25,12 @@ from app.gateway.auth import (
 )
 from app.gateway.plugins.dependencies import compatible_package_target
 from app.gateway.plugins.package_retention import BundledPackageRetention
+from app.gateway.plugins.sharing import (
+    prepare_export,
+    require_grant,
+    share_catalog,
+    shared_template,
+)
 from app.gateway.plugins.sources import enabled_source, read_catalog, source_status
 from app.gateway.plugins.workspaces import WorkspacePluginPrepareUnknown
 from app.gateway.proxy_upstream import (
@@ -61,6 +68,11 @@ from app.schemas.gateway.plugin_installation import (
     PluginInstallOperationRequest,
     PluginInventoryRequest,
     PluginInventoryResultDTO,
+    PluginShareCatalogDTO,
+    PluginShareCatalogRequest,
+    PluginShareItem,
+    PluginShareSelection,
+    PluginShareTemplateDTO,
     PluginSourceCatalogDTO,
     PluginSourceCatalogRequest,
 )
@@ -77,6 +89,7 @@ from app.schemas.gateway.service_plugin import (
     PluginConfigurationSchemaDTO,
     PluginConfigurationSchemasDTO,
     PluginConfigurationSchemasRequest,
+    PluginPresentationImageRequest,
     PluginRuntimeStatusDTO,
     PluginSlotStatusDTO,
     PluginTarget,
@@ -116,8 +129,12 @@ async def workspace_parameter_schemas(workspace_id: CanonicalWorkspaceId, bindin
         if target.connection_kind != "local" or any(binding.workspace_id != workspace_id for binding in bindings):
             raise ValueError("插件参数声明必须属于认证交付的原生工作区")
         owner = request.app.state.service_plugins
-        plugins = [PluginParameterSchema(binding=binding,
-            configuration_schema=owner.declaration(binding).contributes.configuration) for binding in bindings]
+        plugins = []
+        for binding in bindings:
+            declaration, digest = owner.declaration_with_digest(binding)
+            contributes = declaration.contributes
+            plugins.append(PluginParameterSchema(binding=binding, package_digest=digest, configuration_schema=contributes.configuration,
+                                                 hooks=contributes.hooks))
     except (ValueError, LookupError, FileNotFoundError) as error:
         raise HTTPException(409, str(error)) from error
     return APIResponse(data=WorkspacePluginSchemas(gateway_id=registry.gateway_id,
@@ -284,6 +301,7 @@ async def write_gateway_private_input(payload: PluginPrivateInputWriteRequest, r
         values = plugin_parameters(document.source_effective).get(payload.package_id, {}).get(payload.plugin_id, {})
         validate_private_input(schema, values, payload.parameter_pointer, payload.value.get_secret_value())
         reference = await run_sync_shielded(lambda: owner.private_inputs.write(package_id=payload.package_id,
+            source_key=payload.source_key, package_version=payload.package_version,
             plugin_id=payload.plugin_id, parameter_pointer=payload.parameter_pointer, value=payload.value))
     except (ValueError, LookupError, FileNotFoundError) as error:
         raise HTTPException(409, str(error)) from error
@@ -429,6 +447,28 @@ async def _installed_package_events(payload: PluginConfigurationSchemasRequest |
                 references.close()
 
 
+@router.post("/api/gateway/service-plugins/presentation-image", response_class=Response)
+async def presentation_image(payload: PluginPresentationImageRequest, request: Request,
+    auth: Annotated[GatewayAuthContext, Depends(verify_gateway_access)],
+    owner: Annotated[GatewayPluginRuntime, Depends(plugin_owner)],
+) -> Response:
+    response = await relay(request, payload, auth)
+    if response is not None:
+        if response.is_error:
+            raise relay_http_error(response, gateway_id=payload.gateway_id, request_id=get_request_id(request))
+        content, media_type = response.content, response.headers["content-type"]
+        if media_type not in {"image/png", "image/webp", "image/jpeg", "image/gif"}:
+            raise HTTPException(502, "目标 Gateway 返回的插件图片格式不受支持")
+    else:
+        try:
+            content, media_type = await asyncio.to_thread(owner.packages.presentation_image, payload)
+        except FileNotFoundError as error:
+            raise HTTPException(404, str(error)) from error
+        except (OSError, ValueError) as error:
+            raise HTTPException(409, str(error)) from error
+    return Response(content, media_type=media_type, headers={"X-Content-Type-Options": "nosniff"})
+
+
 @router.post("/api/gateway/service-plugins/inventory")
 async def inventory(payload: PluginInventoryRequest, request: Request,
     auth: Annotated[GatewayAuthContext, Depends(verify_gateway_access)],
@@ -451,6 +491,7 @@ async def _inventory_snapshot(request: Request, auth: GatewayAuthContext,
     data = PluginInventoryResultDTO(packages=[InstalledPluginPackageDTO.model_validate({
         **package.model_dump(), "bundled_state": retention.bundled_state(package),
     }) for package in packages],
+        runtime_catalog=await asyncio.to_thread(owner.packages.runtime_catalog),
         sources=source_status(request.app.state.gateway_config_reload.config.payload))
     return data
 
@@ -460,18 +501,22 @@ async def install(payload: InstallPluginRequest, request: Request,
     auth: Annotated[GatewayAuthContext, Depends(verify_gateway_access)],
     owner: Annotated[GatewayPluginRuntime, Depends(plugin_owner)],
 ) -> APIResponse[PluginInstallOperationDTO]:
+    if payload.shared and (auth.kind != "local" or payload.gateway_id != owner.gateway_id):
+        raise HTTPException(403, "共享安装须在目标 Gateway 直接选择已授权的来源连接，禁止第三端中继")
     # 原生路径是明确目标机器参数；联邦调用不能借本跳路径安装。
     response = await relay(request, payload, auth)
     if response is not None:
         if response.is_error:
             raise relay_http_error(response, gateway_id=payload.gateway_id, request_id=get_request_id(request))
         return APIResponse[PluginInstallOperationDTO].model_validate(response.json())
-    if payload.source_id is None and auth.kind != "local":
+    if payload.path and auth.kind != "local":
         raise HTTPException(422, "远端安装必须选择自有来源制品，不接受远端原生路径安装")
     if payload.path and not Path(payload.path).is_absolute():
         raise HTTPException(422, "本地包入口必须是目标机器的明确绝对路径")
     try:
-        operation = await request.app.state.plugin_installations.start(payload)
+        selection = payload.shared
+        operation = await request.app.state.plugin_installations.start(payload,
+            shared_stream=(lambda: _shared_archive_stream(request, auth, selection)) if selection else None)
     except (ValueError, FileNotFoundError, zipfile.BadZipFile) as error:
         raise HTTPException(422, str(error)) from error
     except RuntimeError as error:
@@ -549,7 +594,18 @@ async def cleanup_bundled(payload: PluginCleanupRequest, request: Request,
             raise relay_http_error(response, gateway_id=payload.gateway_id, request_id=get_request_id(request))
         return APIResponse[PluginCleanupResult].model_validate(response.json())
 
-    entries = await request.app.state.plugin_package_retention.collect(confirmed=payload.confirmed)
+    def check_access() -> None:
+        try:
+            current = verify_gateway_access(request.headers.get("X-Local-Token"),
+                                            request.headers.get("X-Backyard-Federation-Token"))
+        except HTTPException as error:
+            raise HTTPException(403, "插件清理期间原授权已失效，请重新预览") from error
+        if current != auth or request.app.state.registry.gateway_id != payload.gateway_id:
+            raise HTTPException(403, "插件清理期间原授权或目标已变化，请重新预览")
+
+    entries = await request.app.state.plugin_package_retention.collect(
+        confirmed=payload.confirmed, check_access=check_access,
+    )
     return APIResponse(data=PluginCleanupResult(entries=entries), request_id=get_request_id(request))
 
 
@@ -739,3 +795,133 @@ async def restart(payload: RestartPluginRequest, request: Request,
         raise HTTPException(409, str(error)) from error
     data = PluginSlotStatusDTO.model_validate(result)
     return APIResponse[PluginSlotStatusDTO](data=data, request_id=get_request_id(request))
+
+
+def _recipient(auth: GatewayAuthContext, gateway_id: str) -> str:
+    if auth.kind == "local":
+        return gateway_id
+    if not auth.peer_gateway_id:
+        raise HTTPException(403, "共享读取需要已认证的接收 Gateway 身份")
+    return auth.peer_gateway_id
+
+
+@router.post("/api/gateway/service-plugins/shared-catalog")
+async def shared_catalog(payload: PluginShareCatalogRequest, request: Request,
+    auth: Annotated[GatewayAuthContext, Depends(verify_gateway_access)],
+    owner: Annotated[GatewayPluginRuntime, Depends(plugin_owner)],
+) -> APIResponse[PluginShareCatalogDTO]:
+    remote = await relay(request, payload, auth)
+    request_id = get_request_id(request)
+    if remote is not None:
+        if remote.is_error:
+            raise relay_http_error(remote, gateway_id=payload.gateway_id, request_id=request_id)
+        result = APIResponse[PluginShareCatalogDTO].model_validate_json(remote.content)
+        page = result.data
+        if (result.request_id != request_id or page is None or page.gateway_id != payload.gateway_id
+                or page.recipient_gateway_id != owner.gateway_id):
+            raise HTTPException(409, "共享目录请求、来源或接收方不匹配")
+        def compatible_items() -> list[PluginShareItem]:
+            return [item.model_copy(update={"compatible": compatible_package_target(item.target)})
+                    for item in page.items]
+        page.items[:] = await run_sync_shielded(compatible_items)
+        return result
+    config = request.app.state.gateway_config_reload
+    snapshot = config.config
+    page = await run_sync_shielded(share_catalog, owner.packages, snapshot.payload,
+        owner.gateway_id, _recipient(auth, owner.gateway_id), payload.cursor or 0)
+    if snapshot is not config.config:
+        raise HTTPException(409, "共享配置已变化，请刷新目录")
+    return APIResponse(data=page, request_id=request_id)
+
+
+@router.post("/api/gateway/service-plugins/shared-template")
+async def read_shared_template(payload: PluginShareSelection, request: Request,
+    auth: Annotated[GatewayAuthContext, Depends(verify_gateway_access)],
+    owner: Annotated[GatewayPluginRuntime, Depends(plugin_owner)],
+) -> APIResponse[PluginShareTemplateDTO]:
+    remote = await relay(request, payload, auth)
+    request_id = get_request_id(request)
+    if remote is not None:
+        if remote.is_error:
+            raise relay_http_error(remote, gateway_id=payload.gateway_id, request_id=request_id)
+        result = APIResponse[PluginShareTemplateDTO].model_validate_json(remote.content)
+        data = result.data
+        if (result.request_id != request_id or data is None or data.gateway_id != payload.gateway_id
+                or data.recipient_gateway_id != owner.gateway_id or data.item != payload.item
+                or not data.template.shareable or data.template.id != payload.item.template_id):
+            raise HTTPException(409, "共享模板来源、接收方或声明不匹配")
+        return result
+    recipient = _recipient(auth, owner.gateway_id)
+    config = request.app.state.gateway_config_reload
+    try:
+        require_grant(config.config.payload, recipient, payload.item)
+        template = await run_sync_shielded(shared_template, owner.packages, payload.item)
+        require_grant(config.config.payload, recipient, payload.item)
+    except (PermissionError, FileNotFoundError, ValueError) as error:
+        raise HTTPException(403, "模板未授权、已变化或不可分享") from error
+    return APIResponse(data=PluginShareTemplateDTO(gateway_id=owner.gateway_id,
+        recipient_gateway_id=recipient, item=payload.item, template=template), request_id=request_id)
+
+
+@router.post("/api/gateway/service-plugins/shared-archive")
+async def export_shared_archive(payload: PluginShareSelection, request: Request,
+    auth: Annotated[GatewayAuthContext, Depends(verify_gateway_access)],
+    owner: Annotated[GatewayPluginRuntime, Depends(plugin_owner)],
+) -> StreamingResponse:
+    if payload.gateway_id != owner.gateway_id or payload.gateway_connection_id or payload.item.template_id:
+        raise HTTPException(403, "只能从原生 Gateway 下载所选完整制品")
+    recipient = _recipient(auth, owner.gateway_id)
+    config = request.app.state.gateway_config_reload
+    item = payload.item
+    try:
+        grant = require_grant(config.config.payload, recipient, item)
+    except PermissionError as error:
+        raise HTTPException(403, str(error)) from error
+    directory = TemporaryDirectory(dir=owner.packages.root, prefix=".share-")
+    copy = Path(directory.name) / "archive.zip"
+    try:
+        await run_sync_shielded(prepare_export, owner.packages, grant, item, copy)
+        snapshot = config.config
+        require_grant(snapshot.payload, recipient, item)
+        length = copy.stat().st_size
+    except BaseException as error:
+        directory.cleanup()
+        if isinstance(error, (ValueError, OSError, zipfile.BadZipFile, KeyError)):
+            raise HTTPException(409, "共享已撤销、原件不可用、禁止再分发或制品校验失败") from error
+        raise
+
+    async def stream() -> AsyncIterator[bytes]:
+        nonlocal snapshot
+        try:
+            with copy.open("rb") as source:
+                while chunk := await run_sync_shielded(source.read, 256 * 1024):
+                    if snapshot is not config.config:
+                        snapshot = config.config
+                        require_grant(snapshot.payload, recipient, item)
+                    yield chunk
+        finally:
+            directory.cleanup()
+
+    return StreamingResponse(stream(), media_type="application/zip", headers={
+        "Cache-Control": "no-store", "Content-Length": str(length),
+        "Content-Disposition": f'attachment; filename="{item.package_id}-{item.package_version}.zip"',
+    })
+
+
+async def _shared_archive_stream(request: Request, auth: GatewayAuthContext,
+                                 selection: PluginShareSelection) -> AsyncGenerator[bytes]:
+    with management_gateway_route(request, gateway_id=selection.gateway_id,
+            gateway_connection_id=selection.gateway_connection_id, auth=auth, streaming=True) as route:
+        if route is None:
+            raise ValueError("共享来源必须是另一 Gateway")
+        client = request.app.state.streaming_http_client
+        async with client.stream("POST", route.base_url + "/api/gateway/service-plugins/shared-archive",
+                headers=route.headers, json=selection.model_dump(mode="json", exclude={"gateway_connection_id"}),
+                timeout=UPSTREAM_RESPONSE_HEADERS_TIMEOUT_SECONDS, follow_redirects=False) as response:
+            if (response.status_code != 200 or response.headers.get("content-type") != "application/zip"
+                    or response.headers.get("X-Request-ID") != get_request_id(request)):
+                raise ValueError(f"来源 Gateway 拒绝共享或完整制品响应不匹配，HTTP {response.status_code}")
+            async for chunk in response.aiter_bytes(256 * 1024):
+                check_management_route(request, route)
+                yield chunk
+            check_management_route(request, route)

@@ -1,3 +1,5 @@
 {
-  "composerPrimaryAction": "composer.primary_action"
+  "composerPrimaryAction": "composer.primary_action",
+  "composerDictation": "composer.dictation",
+  "composerCall": "composer.call"
 }

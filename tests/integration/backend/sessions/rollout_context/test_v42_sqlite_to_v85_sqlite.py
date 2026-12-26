@@ -26,6 +26,9 @@ from app.services.infrastructure.rollout_checkpoint_runtime import (
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
+from app.services.infrastructure.rollout_context.execution.directory import (
+    read_directory_activity,
+)
 from app.services.infrastructure.rollout_context.storage.migrations.v42_sqlite_to_v43_sqlite import (
     upgrade_rollout_v42,
 )
@@ -193,7 +196,10 @@ def test_upgrade_compacts_in_one_publication(registry_db, source_version, interr
         if source_version == 82:
             assert saver.execution_queue_snapshot(session, thread) == queue_snapshot
         assert saver._storage.executions.local_internal_interrupts(session, thread) == ()
-        assert saver._storage.executions.child_thread_list_state(session, thread, None)[0] is not None
+        with storage.read_connection(session, thread, stable_metadata=True) as connection:
+            assert read_directory_activity(
+                connection, session, thread, None, deferred_version=storage._deferred_rollout_version(connection),
+            ).accepted_at is not None
         assert index.read_bytes() == original
         assert cold_index.read_bytes() == cold_bytes
 

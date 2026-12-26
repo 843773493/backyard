@@ -1,4 +1,4 @@
-import type { TurnMessageMatchDTO } from '../../../web/src/types/protocol_generated/backyard/workspace/v2/public.js';
+import type { TurnMessageMatchDTO } from '@backyard/protocol/json/workspace/v2/public';
 import { OpenForkSourceContext } from "../../../web/src/components/chat/ForkOriginActions.js";
 import { TranscriptVisibilityContext } from "../../../web/src/components/chat/TranscriptViewContext.js";
 import { t } from '../../../shared/core/i18n/index.js';
@@ -8,6 +8,7 @@ import { nodeKey, type TranscriptNodeKey, type DisclosureOverrides } from '../..
 import { EditorPaneSelectionChangeReason } from '../../upstream/src/vs/workbench/common/editor.js';
 import type { ThreadLocation } from './threadPane.js';
 import { DisposableStore, toDisposable, type IDisposable } from '../../upstream/src/vs/base/common/lifecycle.js';
+import { readVoicePreferences } from '../settings/models/voicePreferences.js';
 import { ComposerUserPreferencesContext } from '../../../web/src/components/composer/Composer.js';
 import type { ModelPickerRequest } from '../../../web/src/state/modelPlanState.js';
 import { ComposerModelPicker } from './modelPicker.js';
@@ -17,10 +18,19 @@ import { ILogService } from '../../upstream/src/vs/platform/log/common/log.js';
 import { ILayoutService } from '../../upstream/src/vs/platform/layout/browser/layoutService.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../upstream/src/vs/platform/storage/common/storage.js';
 import type { ComposerEditorController } from '../../../web/src/hooks/composer/useComposerInputHistory.js';
-import type { GatewayWorkspace, Session } from '../../../web/src/types/backend.js';
-import { ThreadInput } from './threadInput.js';
+import type { GatewayWorkspace, Session, TurnSummary } from '../../../web/src/types/backend.js';
+import { ThreadInput, threadOpenOptions } from './threadInput.js';
+import { gateway } from '../workspace/agentApi.js';
+import { workspaceRequestKey } from '../../../web/src/api/workspaceIdentity.js';
+import { sessionActionCommands } from '../search/sessionActions.js';
+import { SIDE_GROUP } from '../../upstream/src/vs/workbench/services/editor/common/editorService.js';
+import { findTranscriptNode } from '../../../web/src/components/chat/transcriptGeometry.js';
+import type { ChatItemMenuAction } from '../../../web/src/components/chat/itemContextMenu.js';
 import type { IEditorService } from '../../upstream/src/vs/workbench/services/editor/common/editorService.js';
-import type { INotificationService } from '../../upstream/src/vs/platform/notification/common/notification.js';
+import { isCancellationError } from '../../upstream/src/vs/base/common/errors.js';
+import { copyTextToClipboard } from '../../../web/src/utils/clipboard.js';
+import { errorDiagnostic, errorSummary, isErrorReported } from '../../../web/src/utils/errorMessage.js';
+import { Severity, type INotificationService } from '../../upstream/src/vs/platform/notification/common/notification.js';
 import { ReactSurface } from '../react/surface.js';
 import { WorkspaceCodePreviewContext, type WorkspaceCodePreviewRenderer } from '../../../web/src/components/workspace/preview/WorkspaceCodePreview.js';
 import { createCodePreviewRenderer } from './codePreview.js';
@@ -187,6 +197,84 @@ export class ThreadEditorSurface {
       restore();
     });
   }
+  get readingTurn(): string | undefined {
+    const location = this.location;
+    if (location?.kind === 'message') return location.match.turn_id ?? undefined;
+    if (location && location.kind !== 'viewport') return undefined;
+    const position = location?.position ?? this.viewport?.capture();
+    if (position?.follow_latest) return 'latest';
+    const key = position?.reading_anchor?.node_key;
+    if (!key) return undefined;
+    const ref = key.source_ref;
+    if (ref.kind === 'turn') return ref.id;
+    if (ref.kind === 'context' && ref.process?.kind === 'turn') return ref.process.id;
+    return findTranscriptNode(this.surface.content, key)?.element.closest<HTMLElement>('.chat-turn')?.dataset.turnId;
+  }
+  readonly bindOutlineHover = (element: HTMLElement, text: string, date: string) =>
+    this.itemMenu.bindHover(element, () => [{ label: date, value: text }], 'side');
+
+  async openTurnToSide(turnId: string): Promise<void> {
+    const position = transcriptNodePosition(nodeKey({ kind: 'turn', id: turnId }, 'header'));
+    await this.editors.openEditor(new ThreadInput(this.input.owner), threadOpenOptions(this.input.owner.gatewayConnectionId,
+      { pinned: true, backyardViewport: position }), SIDE_GROUP);
+  }
+
+  showOutlineMenu(turn: TurnSummary, source: HTMLElement, anchor: ChatItemMenuRequest['anchor']): void {
+    const owner = this.input.owner, input = turn.input_summary, root = turn.root_input_item_id;
+    const action = (id: string, label: string, run: ChatItemMenuAction['run']): ChatItemMenuAction =>
+      ({ id, label, tooltip: '', run });
+    const actions = [
+      action('turnStart', t('quickAccess.outline.start'), () => { this.revealTurn(turn.turn_id); }),
+    ];
+    const final = turn.final_item_id;
+    if (final) actions.push(action('turnFinal', t('quickAccess.outline.final'), () => {
+      this.revealTranscriptNode(nodeKey({ kind: 'item', id: final }, 'body'));
+    }));
+    actions.push(action('turnSide', t('quickAccess.outline.side'), () => this.openTurnToSide(turn.turn_id)));
+    const sessionId = input?.source_session_id, threadId = input?.source_thread_id;
+    if (sessionId && threadId) actions.push(action('turnOrigin', t('quickAccess.outline.origin'), async () => {
+      const position = input?.source_turn_id
+        ? transcriptNodePosition(nodeKey({ kind: 'turn', id: input.source_turn_id }, 'header')) : undefined;
+      const gatewayId = input?.source_gateway_id ?? owner.gatewayId;
+      const workspaceId = input?.source_workspace_id ?? owner.workspaceId;
+      const target = await gateway.resolveWorkspaceTarget({ gatewayId, workspaceId,
+        gatewayConnectionId: gatewayId === owner.gatewayId ? owner.gatewayConnectionId : undefined });
+      const gatewayConnectionId = target.gateway_connection_id;
+      await this.editors.openEditor(new ThreadInput({ gatewayId, workspaceId, gatewayConnectionId,
+        workspaceKey: workspaceRequestKey(target), sessionId, threadId, title: threadId }),
+        threadOpenOptions(gatewayConnectionId, { pinned: true, backyardViewport: position }), this.groupId);
+    }));
+    if (input?.channel_account_id && input.source_gateway_id === owner.gatewayId) {
+      actions.push(action('turnChannel', t('quickAccess.outline.openChannel'), async () => {
+        await this.commands.executeCommand('backyard.settings.channels', { gateway_id: owner.gatewayId,
+          gateway_connection_id: owner.gatewayConnectionId, name: owner.gatewayId,
+          connection_kind: owner.gatewayConnectionId ? 'remote_gateway' : 'local' }, input.channel_account_id);
+      }));
+    }
+    const task = input?.task_id ?? input?.goal_id;
+    if (task) actions.push(action('turnTask', t(input?.goal_id ? 'quickAccess.outline.openGoal' : 'quickAccess.outline.openTask'),
+      () => this.input.revealTask(task, this.groupId)));
+    const terminal = input?.terminal_id;
+    if (terminal) actions.push(action('turnTerminal', t('quickAccess.outline.openTerminal'),
+      () => this.itemActions.revealTerminal(owner, this.groupId, terminal)));
+    if (root && input?.preview) actions.push({ ...action('copyInput', t('quickAccess.outline.copy'),
+      () => this.itemActions.copyInput(owner, this.groupId, root)), separatorBefore: true });
+    const fork = async (itemId: string, anchorMode: 'before' | 'inclusive') => {
+      await this.commands.executeCommand(sessionActionCommands.fork, {
+        owner, sessionId: owner.sessionId, source: { threadId: owner.threadId, itemId, anchorMode,
+          sourceViewId: turn.source_view_id, sourceViewRevision: turn.source_view_revision },
+      });
+    };
+    const forks = [];
+    if (root) forks.push(action('forkBefore', t('quickAccess.outline.before'), () => fork(root, 'before')));
+    if (final && turn.status === 'completed') forks.push(action('forkThrough', t('quickAccess.outline.through'), () => fork(final, 'inclusive')));
+    this.showItemMenu({ source, anchor, actions, label: t('quickAccess.outline.ariaLabel'),
+      target: root ? { sessionId: owner.sessionId, threadId: owner.threadId, itemIds: [{ id: root,
+        kind: input?.source === 'user' || input?.source === 'channel' ? 'user_input' : 'task_input' }] } : undefined,
+      submenus: forks.length ? [{ id: 'turnFork', label: t('quickAccess.outline.fork'), actions: forks }] : undefined,
+    }, true);
+  }
+
   revealTurn(turnId: string, preview = false): IDisposable {
     return this.revealTranscriptNode(nodeKey({ kind: 'turn', id: turnId }, 'header'), preview);
   }
@@ -239,26 +327,35 @@ export class ThreadEditorSurface {
   dispose(): void { this.bindings.dispose(); this.modelPicker.dispose(); this.itemMenu.dispose(); this.itemActions.dispose(); this.viewport?.cancel(); this.viewport = undefined; this.draft = undefined; this.surface.dispose(); }
   private readonly onPickModel = (request: ModelPickerRequest) => this.modelPicker.show(this.input.owner, request);
   private readonly onUpdate = () => this.render();
-  private readonly onError = (message: string) => this.notifications.error(t('thread.host.ownerError', this.input.owner.title, this.input.owner.sessionId, this.input.owner.threadId, message));
+  private readonly onError = (error: unknown) => {
+    if (isCancellationError(error) || isErrorReported(error)) return;
+    const { title, sessionId, threadId } = this.input.owner;
+    const summary = errorSummary(error, Array.from(errorSummary(title)).slice(0, 48).join(''));
+    this.notifications.prompt(Severity.Error, summary, [{
+      label: t('shell.copyDiagnostic'), keepOpen: true,
+      run: () => copyTextToClipboard(t('thread.host.ownerError', errorSummary(title), sessionId, threadId, errorDiagnostic(error)))
+        .catch(cause => this.notifications.error(errorSummary(cause, t('chat.actions.copyFailed')))),
+    }]);
+  };
   private readonly reportComposerDiagnostic = (message: string) => this.log.error(
     `[workspace=${this.input.owner.workspaceId} session=${this.input.owner.sessionId} thread=${this.input.owner.threadId}] ${message}`);
   private readonly closeItemMenu = () => { this.itemMenu.hide(); };
-  private readonly showItemMenu = (request: ChatItemMenuRequest): void => {
+  private readonly showItemMenu = (request: ChatItemMenuRequest, outline = false): void => {
     if (!request.target) { this.itemMenu.show(request); return; }
     this.itemMenu.show({ ...request, actions: [...request.actions, ...this.itemActions.actions(request, this.input.owner, this.groupId, (result, owner) => {
       if (owner.sessionId !== this.input.owner.sessionId || owner.threadId !== this.input.owner.threadId) {
         const options: import('./threadPane.js').ThreadEditorOptions = { backyardLogRecord: true,
           ...(result.request_log ? { backyardRequestLog: result.request_log } : { backyardTrace: result.trace }) };
-        void this.editors.openEditor(new ThreadInput(owner), options, this.groupId).catch((cause: unknown) => this.onError(String(cause)));
+        void this.editors.openEditor(new ThreadInput(owner), options, this.groupId).catch(this.onError);
       } else if (result.request_log) this.revealLocation({ kind: 'request', match: result.request_log, recordOnly: true });
       else if (result.trace) this.revealLocation({ kind: 'trace', match: result.trace, recordOnly: true });
-    })] });
+    }).filter(action => !outline || action.id !== 'openItemContent')] });
   };
   private readonly openItemContent = (target: NonNullable<ChatItemMenuRequest['target']>, contentName?: string): void => {
     const owner = { ...this.input.owner, sessionId: target.sessionId, threadId: target.threadId };
-    void this.itemActions.openContent(owner, this.groupId, target, contentName).catch(cause => this.onError(String(cause)));
+    void this.itemActions.openContent(owner, this.groupId, target, contentName).catch(this.onError);
   };
-  private readonly openModelRequest: NonNullable<React.ContextType<typeof OpenModelRequestContext>> = target =>
+  private readonly openModelRequest: (target: import('../../../web/src/state/tokenUsage.js').ModelRequestTarget) => Promise<void> = target =>
     this.itemActions.openModelRequest(this.input.owner, this.groupId, target);
   private readonly openForkSource = (uri: string, label?: string) => this.itemActions.openForkSource(uri, this.groupId, label);
   private render(): void {
@@ -266,6 +363,11 @@ export class ThreadEditorSurface {
     const navigation: SearchNavigation | undefined = this.findMatch ? { kind: 'message', match: this.findMatch }
       : this.location?.kind === 'viewport' ? undefined : this.location;
     this.surface.render(<ComposerUserPreferencesContext.Provider value={{
+      voice: {
+        read: () => readVoicePreferences(this.storage),
+        reveal: () => { void this.editors.openEditor(this.input, { pinned: true }, this.groupId).catch(this.onError); },
+        report: this.onError,
+      },
       defaultStopAction: this.storage.getBoolean(composerInterruptPreference, StorageScope.PROFILE, false) ? 'interrupt' : 'pause',
       defaultEnterAction: this.storage.getBoolean(composerSteerPreference, StorageScope.PROFILE, false) ? 'steer' : 'queue',
       setDefaultStopAction: this.setDefaultStopAction,

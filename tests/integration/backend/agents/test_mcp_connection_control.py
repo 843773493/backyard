@@ -93,6 +93,7 @@ async def test_first_oauth_remains_discoverable_and_connect_uses_real_call_ident
             "name": "probe", "arguments": {"proof": "sibling-still-ready"},
         }
         assert json.loads(results[7]["content"])["operation"]["status"] == "cancelled"
+        assert "所有使用该 Server 的 Agent 和用户" in json.loads(results[6]["content"])["impact"]
         disconnected = json.loads(results[6]["content"])["operation"]
         disconnected_id = software_tool_operation_id("mcp_disconnect", session, thread, call_ids[6], "debug-e2e-call-6")
         assert disconnected["operation_id"] == disconnected_id

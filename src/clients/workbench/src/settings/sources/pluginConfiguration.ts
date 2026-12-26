@@ -6,7 +6,7 @@ import { IQuickInputService } from '../../../upstream/src/vs/platform/quickinput
 import { INotificationService } from '../../../upstream/src/vs/platform/notification/common/notification.js';
 import { IDialogService } from '../../../upstream/src/vs/platform/dialogs/common/dialogs.js';
 import type { ServicesAccessor } from '../../../upstream/src/vs/platform/instantiation/common/instantiation.js';
-import type { PluginBinding, PluginTarget, PluginPrivateInputReference, PluginPrivateInputWriteRequest } from '../../../../web/src/types/protocol_generated/backyard/gateway/v2/service_plugin.js';
+import type { PluginBinding, PluginTarget, PluginPrivateInputReference, PluginPrivateInputWriteRequest } from '@backyard/protocol/json/gateway/v2/service_plugin';
 import { gatewayWorkspaceRequestHeaders } from '../../../../web/src/api/http.js';
 import type { GatewayRequestTarget, GatewayWorkspaceRequestTarget } from '../../../../web/src/api/workspaceIdentity.js';
 import { gateway } from '../../workspace/agentApi.js';
@@ -32,7 +32,7 @@ const targetHeader = (gatewayId: string) => ({ 'X-Backyard-Target-Gateway-Id': g
 const sameBinding = (a: Pick<PluginBinding, 'package_id' | 'plugin_id'>, b: Pick<PluginBinding, 'package_id' | 'plugin_id'>) =>
   a.package_id === b.package_id && a.plugin_id === b.plugin_id;
 
-function updateJsonc(text: string, path: (string | number)[], value: unknown): string {
+export function updateJsonc(text: string, path: (string | number)[], value: unknown): string {
   const errors: ParseError[] = [];
   const root = parseTree(text, errors);
   if (errors.length || root?.type !== 'object') throw new Error(t('plugins.invalidJsonc'));
@@ -115,7 +115,7 @@ function privateParameterStatus(document: ConfigDocument, binding: Configuration
     value !== null && typeof value === 'object' ? (value as Record<string, unknown>)[part] : undefined, root);
   const state = (value: unknown): string => {
     if (value === undefined) return t('plugins.notConfigured');
-    if (value && typeof value === 'object' && 'kind' in value && value.kind === 'plugin_private_file') return t('plugins.privateFileConfigured');
+    if (value && typeof value === 'object' && 'kind' in value && value.kind === 'plugin_secret') return t('plugins.secretReferenceConfigured');
     if (typeof value === 'string' && /^(?:\$\{[A-Za-z_][A-Za-z0-9_]*\}|env:[A-Za-z_][A-Za-z0-9_]*)$/.test(value)) return t('plugins.environmentConfigured');
     return t('plugins.configured');
   };
@@ -124,7 +124,8 @@ function privateParameterStatus(document: ConfigDocument, binding: Configuration
   const sources = [...new Set(document.origins.filter(origin => origin.path === path
     || origin.path.startsWith(path + '/') || path.startsWith(origin.path + '/')).map(origin => origin.source_key))];
   return t('plugins.privateSourceStatus', document.source_key, state(at(parse(document.jsonc), sourceDocumentPath(document, parts))), state(at(document.source_effective)))
-    + t('plugins.activeValueStatus', sources.length ? t('plugins.sourcesSuffix', sources.join(t('plugins.listSeparator'))) : '', state(at(document.effective)))
+    + t('plugins.activeValueStatus', sources.length ? t('plugins.sourcesSuffix', sources.join(t('plugins.listSeparator'))) : '',
+      'workspace_id' in document && document.workspace_id ? state(at(document.effective)) : t('plugins.gatewayActiveHidden'))
     + t('plugins.privateRevisionsStatus', document.active_revision ?? t('plugins.none'), document.status?.pending_revision ?? t('plugins.none'));
 }
 
@@ -169,7 +170,7 @@ async function chooseBindingSource(owner: ConfigurationSourceOwner, sources: Sou
 
 type SourceSaveResult = { document: SourceDocument } | { error: Error };
 
-async function saveSourceEdit(owner: ConfigurationSourceOwner,
+export async function saveSourceEdit(owner: ConfigurationSourceOwner,
   intent: ReturnType<ConfigurationSourceOwner['intent']>): Promise<SourceSaveResult> {
   try {
     return { document: await owner.save(intent) };
@@ -331,15 +332,16 @@ export async function manageConfig(scope: Scope, gatewayTarget: PluginTarget, wo
         ? `/api/v1/workspaces/${encodeURIComponent(workspaceTarget.workspace_id)}/config/plugin-private-inputs`
         : '/api/gateway/service-plugins/private-inputs';
       const reference = await gateway.request<PluginPrivateInputReference>(privatePath, {
-        method: 'POST', headers: workspaceTarget ? gatewayWorkspaceRequestHeaders(workspaceTarget)
+        method: 'POST', target: writeTarget, headers: workspaceTarget ? gatewayWorkspaceRequestHeaders(workspaceTarget)
           : targetHeader(gatewayTarget.gateway_id),
         body: JSON.stringify(writeTarget),
       });
-      if (reference.kind !== 'plugin_private_file' || reference.gateway_id !== gatewayTarget.gateway_id
+      if (reference.kind !== 'plugin_secret' || reference.gateway_id !== gatewayTarget.gateway_id
         || (reference.workspace_id ?? null) !== (workspaceTarget?.workspace_id ?? null) || reference.package_id !== binding.package_id
         || reference.plugin_id !== binding.plugin_id || reference.parameter_pointer !== privateParameter.pointer
-        || !reference.version) throw new Error(t('plugins.privateReceiptMismatch'));
-      // 写入已受理；只向冻结的原来源提交其回执，避免留下无主秘密文件。
+        || reference.source_key !== writeTarget.source_key || reference.package_version !== writeTarget.package_version
+        || !/^[a-f0-9]{32}$/.test(reference.version)) throw new Error(t('plugins.privateReceiptMismatch'));
+      // 写入已受理；只向冻结的原来源提交其回执，避免留下未绑定的凭据。
       privateInputConfirmed = true;
       storedValue = reference;
     }

@@ -2,7 +2,7 @@ import { afterEach, expect, spyOn, test } from 'bun:test';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import * as api from '../../../../api/gateway/channels.js';
 import { restoreGatewayTestEnvironment } from '../../../../tests/fixtures/session/gatewayEnvironment.js';
-import type { ChannelGatewayTarget, ChannelSnapshotDTO } from '../../../../types/protocol_generated/backyard/gateway/v2/channels.js';
+import type { ChannelGatewayTarget, ChannelSnapshotDTO } from '@backyard/protocol/json/gateway/v2/channels';
 import { useChannelSnapshot } from './useChannelSnapshot.js';
 
 const restores: Array<() => void> = [];

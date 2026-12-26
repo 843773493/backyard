@@ -1,5 +1,5 @@
 import { mountInstallationUpdate, type InstallationUpdateSnapshot } from './shell/installationUpdateView.js';
-import { getGatewayToken, invalidateGatewayToken } from '../../web/src/api/http.js';
+import { requestJson } from '../../web/src/api/http.js';
 import { setLocaleResources } from '../../shared/core/i18n/index.js';
 import en from '../../shared/core/i18n/messages/en.json';
 import zh from '../../shared/core/i18n/messages/zh-cn.json';
@@ -18,17 +18,9 @@ let sawBackendUnavailable = false;
 
 async function request(method: 'GET' | 'POST', body?: string): Promise<InstallationUpdateSnapshot> {
   const path = '/api/gateway/maintenance/installation-update';
-  let token = await getGatewayToken(0);
-  let response = await fetch(path, { method, body, credentials: 'include', cache: 'no-store',
-    headers: { 'X-Local-Token': token, ...(body ? { 'Content-Type': 'application/json' } : {}) } });
-  if (response.status === 401) {
-    invalidateGatewayToken(0);
-    token = await getGatewayToken(0);
-    if (method === 'GET') response = await fetch(path, { method, credentials: 'include', cache: 'no-store',
-      headers: { 'X-Local-Token': token } });
-  }
-  if (!response.ok) throw new Error(`HTTP ${response.status}: ${await response.text()}`);
-  const envelope = await response.json() as { data?: InstallationUpdateSnapshot };
+  const envelope = await requestJson<{ data?: InstallationUpdateSnapshot }>(0, path, {
+    method, body, credentials: 'include', cache: 'no-store',
+  });
   if (!envelope.data) throw new Error('更新状态缺少 data');
   return envelope.data;
 }

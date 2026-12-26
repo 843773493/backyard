@@ -1033,10 +1033,14 @@ async def test_real_initialized_child_file_tool_reaches_canonical_commit(
     case.response_chunks = model_reply
     await _complete_job(case, session_id, main_thread_id, timeout_seconds=20)
     container = case.runner.container
-    children = await container.session_service.list_child_threads(
-        session_id, read_execution_states=container.rollout_checkpoint_runtime.saver.child_thread_list_states,
-        read_residency=case.tracker.snapshot,
-    )
+
+    async def directory():
+        return await container.session_service.list_child_threads(
+            session_id,
+            read_residency=case.tracker.snapshots, waiting_for_user=container.agent_execution_service.tool_approvals.waiting_for_user,
+        )
+
+    children = await directory()
     assert len(children.items) == 1
     thread_id = children.items[0].thread_id
     initial_job = next(job for job in case.runner.container.job_service._jobs.values() if job.thread_id == thread_id)
@@ -1044,8 +1048,26 @@ async def test_real_initialized_child_file_tool_reaches_canonical_commit(
     await asyncio.wait_for(asyncio.shield(initial_job.task), 20)
     assert initial_job.status == JobStatus.completed, initial_job.error_message
     initial_generation = case.tracker.snapshot(session_id, thread_id).generation
+    original = (await directory()).items[0]
+    assert original.report_status == "completed"
+    assert original.report_turn_id
+
+    async def observe_followup():
+        current = (await directory()).items[0]
+        assert current.report_turn_id == original.report_turn_id
+        assert current.report_status == "completed"
+        assert current.activity.status == "running"
+        assert current.activity.job_id == case.model_admissions[-1].job_id
+        assert current.activity.execution_id != original.report_execution_id
+
     child_user_turn_started = True
-    await _complete_job(case, session_id, thread_id, timeout_seconds=20)
+    case.before_model_reply = observe_followup
+    followup = await _complete_job(case, session_id, thread_id, timeout_seconds=20)
+    settled = (await directory()).items[0]
+    assert settled.activity.status == "completed"
+    assert settled.activity.execution_id == followup.execution_id
+    assert settled.report_turn_id == original.report_turn_id
+    assert settled.sort_at > original.sort_at
     assert len(case.model_requests) == 5
     assert len(case.compiled) == 2
     assert case.tracker.snapshot(session_id, thread_id).generation == initial_generation

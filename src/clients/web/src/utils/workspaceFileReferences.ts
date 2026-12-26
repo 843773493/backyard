@@ -63,6 +63,15 @@ function workspaceFileExtension(path: string): string {
   return extensionSegments[extensionSegments.length - 1]?.toLowerCase() ?? "";
 }
 
+/** 仅分派到产物读取入口，URI、归属与时效交给浏览器 owner 校验。 */
+export function isBrowserCaptureReference(path: string): boolean {
+  return /^backyard:\/\/(?:[^/]+\/)?workspace\/[^/]+\/resources\/browser-captures\/[^/]+$/.test(path);
+}
+
+export function isHtmlFileReference(path: string): boolean {
+  return /\.html?$/i.test(path) && /\/resources\/files\//.test(path);
+}
+
 export function isWorkspaceTextFilePath(path: string): boolean {
   return !NON_TEXT_FILE_EXTENSIONS.has(workspaceFileExtension(path));
 }
@@ -76,6 +85,7 @@ export function isLikelyWorkspaceFileReference(target: string, explicitLink = fa
       && !/^(?:backyard|file):\/\//i.test(normalized) && !/^[A-Za-z]:/.test(normalized)) {
     return false;
   }
+  if (isBrowserCaptureReference(normalized)) return true;
   // 二进制仅从显式 Markdown 链接进入下载动作；裸文本和行内代码保持原来的文本识别范围。
   if (!isWorkspaceTextFilePath(normalized) && !/[\\/]$/.test(normalized)) {
     return explicitLink;

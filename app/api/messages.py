@@ -15,7 +15,7 @@ from fastapi import (
     Request,
     Response,
 )
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import ValidationError
 
 from app.abstractions.job_service import JobServiceProtocol
@@ -55,6 +55,12 @@ from app.domain.itemized.execution_queue import (
     MessageSubmissionConflictError,
     QueueOrderConflictError,
 )
+from app.protocol.event_stream import (
+    EVENT_HEARTBEAT_INTERVAL_SECONDS,
+    EVENT_MEDIA_TYPE,
+    EVENT_NO_CACHE_HEADERS,
+    stream_events_with_heartbeat,
+)
 from app.protocol.gateway_http import MESSAGE_SUBMISSION_OUTCOME_HEADER
 from app.schemas.canonical_params import CanonicalSessionId, CanonicalThreadId
 from app.schemas.internal_v2.common import APIResponse, CursorPage
@@ -68,6 +74,9 @@ from app.schemas.internal_v2.communication import (
 from app.schemas.internal_v2.message import (
     AgentStateMessagesDTO,
     AttachmentRef,
+    ClientActionReadyDTO,
+    ClientActionReplyDTO,
+    ClientActionRequestDTO,
     ComposerInputAccepted,
     MessageDTO,
     MessageReplayAccepted,
@@ -82,6 +91,7 @@ from app.schemas.internal_v2.pending_request import (
     PendingRequestWithdrawalDTO,
     PendingRequestWithdrawalRequest,
 )
+from app.schemas.internal_v2.sse import event_responses
 from app.schemas.internal_v2.turn import ThreadAttachmentListDTO
 from app.services.business.communication.errors import DIRECTED_TARGET_INELIGIBLE
 from app.services.business.job.service import JobAdmissionClosedError
@@ -101,6 +111,37 @@ from app.services.orchestration.session_turn_replay_service import (
 
 router = APIRouter(prefix="/sessions", tags=["messages"])
 logger = logging.getLogger(__name__)
+
+
+@router.get(
+    "/client-actions/events", response_class=StreamingResponse,
+    responses=event_responses("当前窗口的定向动作", {"ready": ClientActionReadyDTO, "action": ClientActionRequestDTO}),
+)
+async def stream_client_actions(
+    _: Annotated[str, Depends(verify_local_token)],
+    orchestrator: Annotated[SessionMessageOrchestrator, Depends(get_session_orchestrator)],
+):
+    return StreamingResponse(
+        stream_events_with_heartbeat(
+            orchestrator.client_actions.subscribe(),
+            heartbeat_interval_seconds=EVENT_HEARTBEAT_INTERVAL_SECONDS, close_source_on_exit=True,
+        ),
+        media_type=EVENT_MEDIA_TYPE, headers=EVENT_NO_CACHE_HEADERS,
+    )
+
+
+@router.post("/client-actions/reply", response_model=APIResponse[None])
+async def reply_client_action(
+    payload: ClientActionReplyDTO,
+    _: Annotated[str, Depends(verify_local_token)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    orchestrator: Annotated[SessionMessageOrchestrator, Depends(get_session_orchestrator)],
+):
+    try:
+        orchestrator.client_actions.reply(payload)
+    except PermissionError as error:
+        raise HTTPException(403, detail=str(error)) from error
+    return APIResponse(data=None, request_id=request_id)
 
 
 @router.put("/{session_id}/threads/{thread_id}/pending-requests/order", response_model=APIResponse[PendingRequestListDTO])
@@ -264,19 +305,24 @@ async def _submit_composer_message(
     payload: MessageRunRequest,
     *,
     thread_id: str | None = None,
+    client_channel: str | None = None,
 ) -> ComposerInputAccepted:
     not_received = False
     try:
-        result = await session_orchestrator.submit_user_message(session_id, payload, thread_id=thread_id)
+        result = await session_orchestrator.submit_user_message(
+            session_id, payload, thread_id=thread_id, client_channel=client_channel,
+        )
         if isinstance(result, ComposerInputNotReceived):
             not_received = True
             raise result.error
         return result
     except (
         SessionArchiveConflictError, ThreadSelectionChangedError, SessionDeletionPendingError,
-        MessageSubmissionConflictError, KeyError, NotFoundError, ValueError, JobAdmissionClosedError,
+        MessageSubmissionConflictError, KeyError, NotFoundError, ValueError, JobAdmissionClosedError, PermissionError,
     ) as error:
-        if isinstance(error, (SessionArchiveConflictError, ThreadSelectionChangedError)):
+        if isinstance(error, PermissionError):
+            failure = HTTPException(status_code=403, detail=str(error))
+        elif isinstance(error, (SessionArchiveConflictError, ThreadSelectionChangedError)):
             failure = state_conflict_error(error)
         elif isinstance(error, (SessionDeletionPendingError, MessageSubmissionConflictError)):
             failure = state_conflict_http_error(error)
@@ -304,8 +350,9 @@ async def submit_session_composer_input(
     _: Annotated[str, Depends(verify_local_token)],
     request_id: Annotated[str, Depends(get_request_id)],
     session_orchestrator: Annotated[SessionMessageOrchestrator, Depends(get_session_orchestrator)],
+    client_channel: Annotated[str | None, Header(alias="X-Backyard-Client-Channel")] = None,
 ):
-    result = await _submit_composer_message(session_orchestrator, session_id, payload)
+    result = await _submit_composer_message(session_orchestrator, session_id, payload, client_channel=client_channel)
     return APIResponse(message="ok", data=result, request_id=request_id)
 
 
@@ -318,8 +365,9 @@ async def submit_thread_composer_input(
     session_id: CanonicalSessionId, thread_id: CanonicalThreadId, payload: MessageRunRequest,
     _: Annotated[str, Depends(verify_local_token)], request_id: Annotated[str, Depends(get_request_id)],
     session_orchestrator: Annotated[SessionMessageOrchestrator, Depends(get_session_orchestrator)],
+    client_channel: Annotated[str | None, Header(alias="X-Backyard-Client-Channel")] = None,
 ):
-    result = await _submit_composer_message(session_orchestrator, session_id, payload, thread_id=thread_id)
+    result = await _submit_composer_message(session_orchestrator, session_id, payload, thread_id=thread_id, client_channel=client_channel)
     return APIResponse(data=result, request_id=request_id)
 
 

@@ -38,10 +38,12 @@ from app.api.message_stream import router as message_stream_router
 from app.api.messages import router as messages_router
 from app.api.node_debug import router as node_debug_router
 from app.api.persistent_tasks import router as persistent_tasks_router
+from app.api.provider_usage import router as provider_usage_router
 from app.api.resources import router as resources_router
 from app.api.runtime import router as runtime_router
 from app.api.runtime_control import router as runtime_control_router
 from app.api.search import router as search_router
+from app.api.service_plugins import hooks_router
 from app.api.service_plugins import router as service_plugins_router
 from app.api.session_activity import router as session_activity_router
 from app.api.session_navigation import (
@@ -57,6 +59,7 @@ from app.api.thread_notices import router as thread_notices_router
 from app.api.tools import router as tools_router
 from app.api.update_status import router as update_status_router
 from app.api.user_questions import router as user_questions_router
+from app.api.voice import router as voice_router
 from app.api.workspace import router as workspace_router
 from app.api.workspace_file_transfers import router as workspace_file_transfers_router
 from app.backend_lifecycle import BackendLifespan
@@ -68,7 +71,11 @@ from app.core.http_cache import NoStoreErrorsMiddleware
 from app.core.mounted_workspaces import MountedWorkspaceRegistry
 from app.core.path_utils import get_backyard_home
 from app.core.shielded_cleanup import run_sync_shielded
-from app.core.trace_middleware import TraceMiddleware, http_failure_headers
+from app.core.trace_middleware import (
+    TraceMiddleware,
+    http_error_response,
+    http_failure_headers,
+)
 from app.protocol.codecs.http_validation import request_validation_error_response
 from app.runtime.model_stream import configure_model_stream_from_environment
 from app.runtime.runtime_ports import DEFAULT_RUNTIME_CLOCK_PORTS
@@ -183,26 +190,7 @@ async def workspace_http_exception_handler(
     request: Request,
     error: HTTPException,
 ) -> JSONResponse:
-    """让工作区 API 的 HTTP 错误也遵守 request_id 响应约定。"""
-    request_id = get_request_id(request)
-    # HTTPException.headers 允许业务错误附带 WWW-Authenticate 等协议 header。
-    # 复制后只覆盖可能伪造/过期的 X-Request-ID，保证异常响应自身也满足
-    # body.request_id == headers.X-Request-ID；TraceMiddleware 返回时会再次写入同一值。
-    response_headers = {
-        key: value
-        for key, value in (error.headers or {}).items()
-        if key.lower() != "x-request-id"
-    }
-    response_headers["X-Request-ID"] = request_id
-    response_headers = {**http_failure_headers(request, error), **response_headers}
-    return JSONResponse(
-        status_code=error.status_code,
-        headers=response_headers,
-        content={
-            "detail": error.detail,
-            "request_id": request_id,
-        },
-    )
+    return http_error_response(request, error)
 
 
 app.add_exception_handler(RequestValidationError, request_validation_error_response)
@@ -237,6 +225,7 @@ async def health(request: Request):
 
 
 workspace_routers = (
+    hooks_router,
     user_questions_router,
     thread_notices_router,
     workspace_health_router,
@@ -259,6 +248,8 @@ workspace_routers = (
     tools_router,
     artifacts_router,
     config_router,
+    provider_usage_router,
+    voice_router,
     compaction_policy_router,
     node_debug_router,
     message_stream_router,

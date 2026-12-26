@@ -212,7 +212,7 @@ Provider 模型行的“用此模型创建方案”在该来源的**同一**文�
 
 ### 客户端模型方案状态和选择器的文件名
 
-`web/src/state/modelPlanState.ts` 提供模型方案目录、偏好和改选的待确认状态。Composer、设置页和欢迎页共用其中的目录，发送入口消费改选状态。已打开的 Thread 标签持有共享目录观察，切换标签时 Composer 重新挂载仍使用原目录；关闭标签或失去原连接时释放该标签持有的观察。Workbench 的 `sessions/modelPicker.ts` 实现原生选择器。[共享状态](../../../src/clients/web/src/state/modelPlanState.ts#L41) · [Workbench 选择器](../../../src/clients/workbench/src/sessions/modelPicker.ts#L51)
+[工作区目录](../../../src/clients/web/src/api/workspaceDirectories.ts)共享已生效的模型方案与 Agent。`web/src/state/modelPlanState.ts` 维护偏好和改选的待确认状态。Composer、设置页和欢迎页共用其中的目录，发送入口消费改选状态。已打开的 Thread 标签持有共享目录观察，切换标签时 Composer 重新挂载仍使用原目录；关闭标签或失去原连接时释放该标签持有的观察。Workbench 的 `sessions/modelPicker.ts` 实现原生选择器。[共享状态](../../../src/clients/web/src/state/modelPlanState.ts) · [Workbench 选择器](../../../src/clients/workbench/src/sessions/modelPicker.ts#L51)
 
 ## Risks / Trade-offs
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from contextlib import aclosing
 from pathlib import Path
+from typing import TypeVar
 
 from app.core.execution_identity import get_current_gateway_id
 from app.core.resource_uri import resource_display_uri
@@ -16,6 +17,8 @@ from app.schemas.internal_v2.node_debug import (
     NodeDebugConfigurationsSnapshotDTO,
     NodeDebugLaunchProfileDTO,
 )
+
+_Draft = TypeVar("_Draft", NodeDebugConfigurationDraftRequest, NodeDebugConfigurationInput, NodeDebugConfigurationDTO)
 
 
 class NodeDebugConfigurationControlMixin:
@@ -41,9 +44,21 @@ class NodeDebugConfigurationControlMixin:
     def get_workspace_configuration(self, configuration_id: str) -> NodeDebugConfigurationDTO:
         return self._configuration_registry.get(configuration_id)
 
+    def _resolve_draft(self, draft: _Draft) -> _Draft:
+        if not draft.script_path and not draft.launch_profile_name:
+            return draft
+        _, profile = self._get_typed_debug_runtime_config().resolve_profile(
+            draft.launch_profile_name, draft.script_path,
+        )
+        if draft.script_path:
+            return draft
+        if not profile.program:
+            raise ValueError(f"调试模板 {draft.launch_profile_name} 缺少 program，请指定目标文件")
+        return draft.model_copy(update={"script_path": profile.program})
+
     def create_workspace_configuration(self, draft: NodeDebugConfigurationDraftRequest) -> NodeDebugConfigurationDTO:
         self._require_configuration_writer()
-        return self._configuration_registry.create(draft)
+        return self._configuration_registry.create(self._resolve_draft(draft))
 
     async def update_workspace_configuration(
         self, configuration_id: str, draft: NodeDebugConfigurationDraftRequest, expected_revision: int,
@@ -51,7 +66,7 @@ class NodeDebugConfigurationControlMixin:
         owner = (None, configuration_id)
         async with self._admit_run(owner), self._owner_lock(owner):
             saved = self._configuration_registry.update(
-                configuration_id, draft, expected_revision=expected_revision,
+                configuration_id, self._resolve_draft(draft), expected_revision=expected_revision,
             )
             if saved.revision != expected_revision:
                 self._notify_configuration_summary(configuration_id)
@@ -64,7 +79,7 @@ class NodeDebugConfigurationControlMixin:
         self, configuration: NodeDebugConfigurationInput | NodeDebugConfigurationDTO, *, name: str | None = None,
     ) -> NodeDebugConfigurationDTO:
         self._require_configuration_writer()
-        return self._configuration_registry.import_configuration(configuration, name=name or configuration.name)
+        return self._configuration_registry.import_configuration(self._resolve_draft(configuration), name=name or configuration.name)
 
     async def delete_workspace_configuration(self, configuration_id: str, expected_revision: int) -> NodeDebugConfigurationDTO:
         owner = (None, configuration_id)
@@ -126,10 +141,7 @@ class NodeDebugConfigurationControlMixin:
                     name=name,
                     adapter=profile.adapter,
                     runtime=profile.runtime,
-                    supported=(
-                        profile.adapter == "node_inspector"
-                        and profile.runtime == "node"
-                    ),
+                    supported=debug_config.supports(profile),
                     program=(self._configuration_factory.resolve_workspace_path(
                         profile.program, script=True,
                     )[1] if profile.program.strip() else ""),
@@ -142,11 +154,12 @@ class NodeDebugConfigurationControlMixin:
         return NodeDebugCapabilitiesDTO(
             enabled=debug_config.enabled,
             default_adapter=debug_config.default_adapter,
-            supported_adapters=["node_inspector"],
+            supported_adapters=[adapter for adapter in ("node_inspector", "debugpy")
+                                if any(p.supported and p.adapter == adapter for p in profiles)],
             launch_profiles=profiles,
         )
 
-    def resolve_launch_profile_name(self, launch_profile_name: str | None) -> str:
+    def resolve_launch_profile_name(self, launch_profile_name: str | None, path: str | None = None) -> str:
         """把方案/请求里的 profile 名称解析为实际生效的 profile 名称。
 
         Agent 工具面需要在启动前核对“显式 profile 与方案解析结果一致”，
@@ -154,6 +167,6 @@ class NodeDebugConfigurationControlMixin:
         复制默认 profile 名称形成第二套语义。本方法只读配置，不触碰运行时。
         """
         resolved_name, _ = self._get_typed_debug_runtime_config().resolve_profile(
-            launch_profile_name
+            launch_profile_name, path
         )
         return resolved_name

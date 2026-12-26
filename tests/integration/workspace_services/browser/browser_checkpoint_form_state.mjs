@@ -2,6 +2,9 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { fileURLToPath } from "node:url";
+import { readFile } from "node:fs/promises";
+import path from "node:path";
+import { BrowserStateStore } from "../../../../plugins/developer-tools/src/browser/server/browserStateStore.js";
 import { BrowserSession } from "../../../../plugins/developer-tools/src/browser/server/browserSession.js";
 import {
   captureBrowserCheckpoint,
@@ -14,7 +17,13 @@ const run = await TestRunContext.fromTestFile(fileURLToPath(import.meta.url)).pr
 const runtimeDirectory = run.runtimeDir;
 for (const name of ["TMPDIR", "TMP", "TEMP"]) process.env[name] = runtimeDirectory;
 const results = [];
+let obsoleteVisits = 0;
 const server = createServer((request, response) => {
+  if (request.url === "/obsolete") {
+    obsoleteVisits++;
+    request.socket.destroy();
+    return;
+  }
   const rows = Number(new URL(request.url, "http://localhost").searchParams.get("rows"));
   response.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(`<!doctype html>
     <html><head><title>检查点表单</title></head><body><section><fieldset>
@@ -23,6 +32,7 @@ const server = createServer((request, response) => {
       <select multiple><option value="a">a</option><option value="b">b</option><option value="c">c</option></select>
       <input type="checkbox"><input value="同类兄弟">
     </fieldset></section><section><input id="中文 空格" value="转义ID"><textarea id="field:with.dot">转义符号</textarea></section>
+    ${rows === 2 ? '<input id="p" type="password"><input id="o" autocomplete="one-time-code"><input id="a" data-backyard-credential><input name="smsCode">' : ""}
     <div style="height:2000px"></div></body></html>`);
 });
 await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -30,8 +40,56 @@ run.addCleanup("表单HTTP服务", () => new Promise((resolve, reject) =>
   server.close((error) => error ? reject(error) : resolve())));
 const pool = new BrowserRuntimePool();
 run.addCleanup("Chromium运行时池", () => pool.shutdown());
-const manager = { runtimePool: pool, persist: async () => undefined, schedulePersist: () => undefined };
+const manager = { runtimePool: pool, persist: async () => undefined, schedulePersist: () => undefined,
+  notifyWorkspaceChange() {} };
 const scenarios = [
+  ["登录态加密冷恢复，密码、验证码和受控字段双向排除", 2, async session => {
+    const secret = randomUUID();
+    const ordinary = randomUUID();
+    const origin = new URL(session.page.url()).origin;
+    await session.context.addCookies([{ name: "login", value: secret, url: origin, httpOnly: true }]);
+    await session.page.evaluate(({ secret, ordinary }) => {
+      localStorage.setItem("login", secret);
+      sessionStorage.setItem("login", secret);
+      document.querySelector("input").value = ordinary;
+      for (const input of document.querySelectorAll("#p,#o,#a,[name=smsCode]")) input.value = secret;
+    }, { secret, ordinary });
+    const checkpoint = await captureBrowserCheckpoint(session);
+    assert(!JSON.stringify(await session.readSummary()).includes(secret));
+    const saved = checkpoint.pages[0];
+    assert(!JSON.stringify(saved.controls).includes(secret));
+    assert.equal(saved.controls[0].value, ordinary);
+    // 旧定位符现指向敏感控件，恢复仍须拒绝。
+    for (const selector of ["#p", "#o", "#a", "[name=smsCode]"]) saved.controls.push({ selector, value: secret });
+    const paths = { workspaceRoot: run.workspaceRoot, workspaceId: session.record.workspace_id,
+      stateDir: path.join(run.runtimeDir, "browser-manager") };
+    const store = new BrowserStateStore(paths);
+    await store.writeCheckpoint(session.id, checkpoint);
+    const bytes = await readFile(store.checkpointPath(session.id));
+    assert(!bytes.includes(secret) && !bytes.includes(ordinary));
+    await session.releaseRuntime();
+    await restoreBrowserCheckpoint(session, await new BrowserStateStore(paths).readCheckpoint(session.id));
+    assert.equal((await session.context.cookies(origin)).find(cookie => cookie.name === "login")?.value, secret);
+    assert(await session.page.evaluate(({ secret, ordinary }) => localStorage.getItem("login") === secret
+      && sessionStorage.getItem("login") === secret && document.querySelector("input").value === ordinary
+      && [...document.querySelectorAll("#p,#o,#a,[name=smsCode]")].every(element => element.value === ""), { secret, ordinary }));
+    return { encryptedBytes: bytes.length };
+  }],
+  ["显式导航冷唤醒不访问已失效的旧站点", 1, async session => {
+    const next = new URL("/new", session.page.url()).href;
+    await session.page.evaluate(() => history.replaceState(null, "", "/obsolete"));
+    const checkpoint = await captureBrowserCheckpoint(session);
+    assert.equal(new URL(checkpoint.pages[0].url).pathname, "/obsolete");
+    await session.releaseRuntime();
+    session.record.resource_state = "discarded";
+    session.manager.stateStore = { readCheckpoint: async () => checkpoint };
+    await session.operationQueue.enqueue({ actor: "agent", action: "navigate:url", transportOwnerRevision: 1 },
+      () => session.goto(next));
+    assert.equal(session.page.url(), next);
+    assert.equal(session.activePageId, checkpoint.active_page_id);
+    assert.equal(obsoleteVisits, 0);
+    return { obsoleteVisits };
+  }],
   ["混合控件定位、状态与存储经释放和恢复保持", 8, async (session) => {
     await session.page.evaluate(() => {
       for (const [index, control] of [...document.querySelectorAll("input, textarea, select")].entries()) {

@@ -28,7 +28,7 @@ import { IViewDescriptorService } from '../../upstream/src/vs/workbench/common/v
 import { t } from '../../../shared/core/i18n/index.js';
 import { gatewayWorkspaceKey, gatewayWorkspaceOwner } from '../../../web/src/api/workspaceIdentity.js';
 import { browserViewKey, readBrowserView, subscribeBrowserViews, updateBrowserView } from '../../../web/src/state/browserViewStore.js';
-import type { NodeDebugConfigurationDTO, NodeDebugConfigurationsSnapshotDTO, NodeDebugRunReferenceDTO } from '../../../web/src/types/protocol_generated/backyard/workspace/v2/public.js';
+import type { NodeDebugConfigurationDTO, NodeDebugConfigurationsSnapshotDTO, NodeDebugRunReferenceDTO } from '@backyard/protocol/json/workspace/v2/public';
 import { workspaceHeader } from '../../../web/src/api/http.js';
 import { consumeRealtimeSubscription } from '../../../web/src/api/stream/realtime.js';
 import { defineRealtimeEvent, RealtimeProtocolError } from '../../../../shared/realtime.js';

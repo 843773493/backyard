@@ -12,6 +12,8 @@ from threading import Event
 from app.core.identifier import create_prefixed_id
 from app.core.job_event_bus import JobEventBus
 from app.core.path_utils import workspace_context
+from app.core.session_control_store import SessionControlStore
+from app.core.session_control_thread_catalog import activity
 from app.core.workspace_identity import load_or_create_workspace_id
 from app.domain.itemized.execution_queue import ExecutionQueueInput
 from app.schemas.internal_v2.common import MessageRole
@@ -65,6 +67,23 @@ async def run(root: Path, mode: str, barrier: str) -> None:
             now = datetime.now(UTC)
             message = MessageDTO(message_id=create_prefixed_id("msg"), session_id=session, thread_id=thread,
                                  role=MessageRole.user, content=f"不可变输入 {index}", created_at=now, updated_at=now)
+            if index == 1 and barrier.startswith("directory_"):
+                # 第一项已提交。手动结束进程，绕开全部事务清理和应用退出逻辑。
+                (root / "identities.json").write_text(json.dumps({
+                    "session": session, "thread": thread, "jobs": [*identities, {
+                        "job_id": identity.job_id, "turn_id": identity.turn_id, "content": message.content,
+                    }],
+                }))
+                if barrier == "directory_registered":
+                    def exit_after_registration(*args, registered=activity.register_activity):
+                        registered(*args)
+                        os._exit(85)
+
+                    activity.register_activity = exit_after_registration
+                elif barrier == "directory_committed":
+                    activity.settle_activity = lambda *_: os._exit(86)
+                elif barrier == "directory_settled":
+                    SessionControlStore.notify_change = lambda *_args, **_kwargs: os._exit(87)
             messages.accept_user_message(message, execution_identity=identity, queue_input=ExecutionQueueInput(
                 execution_binding=identity, message_id=message.message_id, agent_id="default", model_plan_id="default",
                 queue_dispatch_policy="after_execution", gateway_id=None, request_id=None, created_at=now.isoformat()))
@@ -101,6 +120,17 @@ async def run(root: Path, mode: str, barrier: str) -> None:
             message_stream_store=MessageStreamStore(path_resolver=workspace.resolver), terminal_status_writer=saver,
             pending_tool_checkpoint_id=checkpoint, execution_queue_service=store)
         with workspace_context(workspace.workspace_id, workspace.workspace_root):
+            if barrier.startswith("directory_"):
+                if mode == "interrupt_recovery":
+                    activity.settle_activity = lambda *_: os._exit(88)
+                await saver.recover_internal_interrupts()
+                frozen = json.loads((root / "identities.json").read_text())
+                with workspace.resolver.control_access.open(frozen["session"], read_only=True) as control:
+                    pending, _, state = activity.current_activity(control, frozen["thread"])
+                    assert pending is None
+                    assert state.turn_id == frozen["jobs"][0 if barrier == "directory_registered" else 1]["turn_id"]
+                    if mode == "recover":
+                        assert state.phase == "queued" and state.job_id == frozen["jobs"][0]["job_id"]
             await runtime.reconcile_stale_executions()
             await jobs.start_restored_executions()
     for _ in range(1000):

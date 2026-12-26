@@ -51,7 +51,14 @@
             "gateway-context",
             "web-search-fetch",
             "skill-creator",
-            "agent-memory"
+            "agent-memory",
+            "backyard-settings",
+            "backyard-diagnostics",
+            "workbench-settings",
+            "workspace-management",
+            "model-management",
+            "agent-management",
+            "plugin-management"
           ],
           "sources": [],
           "gateway_updates": {
@@ -135,9 +142,15 @@
             "confirmation_required": [],
             "custom": [
               { "tool_id": "send_channel_message" },
+              { "tool_id": "workbench_settings", "skills": ["workbench-settings"] },
+              { "tool_id": "workspace_management", "skills": ["workspace-management"] },
+              { "tool_id": "search_settings", "skills": ["backyard-settings", "model-management", "agent-management"] },
+              { "tool_id": "read_settings", "skills": ["backyard-settings", "model-management", "agent-management", "backyard-diagnostics"] },
+              { "tool_id": "preview_settings", "skills": ["backyard-settings", "model-management", "agent-management"] },
+              { "tool_id": "apply_settings", "skills": ["backyard-settings", "model-management", "agent-management"] },
               { "tool_id": "create_skill", "skills": ["skill-creator"] },
               {
-                "tool_id": "connections.manage"
+                "tool_id": "connections.manage", "skills": ["plugin-management"]
               },
               {
                 "tool_id": "read_context"
@@ -596,9 +609,17 @@
           "python": {
             "adapter": "debugpy",
             "debugpy_host": "127.0.0.1",
-            "debugpy_port": 0
+            "debugpy_port": 0,
+            "executable": ""
           },
           "launch_profiles": {
+            "python-default": {
+              "adapter": "debugpy",
+              "runtime": "python",
+              "program": "",
+              "working_directory": "",
+              "args": []
+            },
             "node-default": {
               "adapter": "node_inspector",
               "runtime": "node",

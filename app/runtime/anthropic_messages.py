@@ -11,6 +11,7 @@ from uuid import uuid4
 import httpx
 
 from app.runtime.litellm_runtime import _import_litellm
+from app.services.infrastructure.provider_usage.capture import observe_native_usage
 
 
 def complete_anthropic_messages(
@@ -22,15 +23,27 @@ def complete_anthropic_messages(
     from litellm.litellm_core_utils.litellm_logging import Logging
     from litellm.litellm_core_utils.streaming_handler import CustomStreamWrapper
     from litellm.litellm_core_utils.url_utils import ensure_api_route
-    from litellm.llms.anthropic.chat.handler import AnthropicChatCompletion, make_sync_call
+    from litellm.llms.anthropic.chat.handler import (
+        AnthropicChatCompletion,
+        make_sync_call,
+    )
+    from litellm.llms.anthropic.chat.transformation import (
+        ANTHROPIC_TOOL_NAME_REVERSE_MAP_KEY,
+    )
     from litellm.llms.anthropic.common_utils import process_anthropic_headers
-    from litellm.llms.anthropic.chat.transformation import ANTHROPIC_TOOL_NAME_REVERSE_MAP_KEY
     from litellm.secret_managers.main import get_secret_bool
     from litellm.utils import get_optional_params
 
     model, messages = body["model"], body["messages"]
     stream = bool(body.get("stream"))
-    config = sdk.AnthropicConfig()
+
+    class ObservedAnthropicConfig(sdk.AnthropicConfig):
+        def calculate_usage(self, usage_object: Mapping[str, Any], *args: Any, **kwargs: Any) -> Any:
+            # 复用 SDK 已解码的原生字段，随后仍由 SDK 补齐原消息合同所需用量。
+            observe_native_usage(usage_object)
+            return super().calculate_usage(usage_object, *args, **kwargs)
+
+    config = ObservedAnthropicConfig()
     # TODO: LiteLLM 提供接收最终 Messages body 的公开 completion API 后，替换此内部传输入口。
     # 仅还原响应解码选项，不将历史正文再次交给 Chat→Messages 转换。
     no_log = params.get("no-log") is True
@@ -67,13 +80,13 @@ def complete_anthropic_messages(
             "complete_input_dict": body, "api_base": api_base, "headers": headers,
         })
     timeout = params.get("timeout") or sdk.request_timeout
-    common = dict(
-        model=model, messages=messages, api_base=api_base, custom_prompt_dict={},
-        model_response=sdk.ModelResponse(), print_verbose=sdk.print_verbose, encoding=None,
-        api_key=api_key, logging_obj=logging, stream=stream, _is_function_call=False,
-        data=body, json_mode=json_mode, optional_params=options, litellm_params=response_params,
-        headers=headers, timeout=timeout, client=client,
-    )
+    common = {
+        "model": model, "messages": messages, "api_base": api_base, "custom_prompt_dict": {},
+        "model_response": sdk.ModelResponse(), "print_verbose": sdk.print_verbose, "encoding": None,
+        "api_key": api_key, "logging_obj": logging, "stream": stream, "_is_function_call": False,
+        "data": body, "json_mode": json_mode, "optional_params": options, "litellm_params": response_params,
+        "headers": headers, "timeout": timeout, "client": client,
+    }
     handler = AnthropicChatCompletion()
     if asynchronous:
         async def send():
@@ -81,7 +94,7 @@ def complete_anthropic_messages(
                 if stream:
                     return await handler.acompletion_stream_function(**common)
                 return await handler.acompletion_function(provider_config=config, **common)
-            except Exception as error:
+            except Exception as error:  # noqa: BLE001 — 统一由 SDK 将适配器错误映射为 Provider 异常。
                 raise _provider_error(model, error)
         return send()
     try:
@@ -105,7 +118,7 @@ def complete_anthropic_messages(
             logging_obj=logging, api_key=api_key, request_data=body, messages=messages,
             optional_params=options, litellm_params=response_params, encoding=None, json_mode=json_mode,
         )
-    except Exception as error:
+    except Exception as error:  # noqa: BLE001 — 统一由 SDK 将适配器错误映射为 Provider 异常。
         raise _provider_error(model, error)
 
 

@@ -47,7 +47,6 @@ def main() -> None:
         / "web"
         / "src"
         / "types"
-        / "protocol_generated"
         / "sse_runtime_schemas.json"
     )
     target.parent.mkdir(parents=True, exist_ok=True)

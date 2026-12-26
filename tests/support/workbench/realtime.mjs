@@ -1,3 +1,13 @@
+/** 初始化时保留真实入口连接，供验收主动断线。离线模拟不会关闭已建立的 WS。 */
+export function captureRealtimeSocket() {
+  window.WebSocket = class extends window.WebSocket {
+    constructor(...args) {
+      super(...args);
+      if (new URL(this.url).pathname === '/api/gateway/realtime') window.observedRealtimeSocket = this;
+    }
+  };
+}
+
 /** 直接观察产品 WS 的真实控制帧，不把订阅误计为 HTTP 连接。 */
 export function observeRealtime(page, { subscribe = () => {}, headers = () => {}, data = () => {}, end = () => {} } = {}) {
   const active = new Map();

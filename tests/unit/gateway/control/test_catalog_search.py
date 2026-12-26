@@ -730,3 +730,33 @@ async def test_mirror_103_cannot_confirm_105_or_absence_and_revoked_owner(catalo
         with pytest.raises(RuntimeError, match="登记归属已改变"):
             catalog_service.browse_mirror(target, path=["session-catalog", "children"], query=httpx.QueryParams(), request_id="req_revoked")
         assert OWNER not in catalog_service._snapshots
+
+
+@pytest.mark.parametrize("timeouts", [(2, 10), (10, 2)])
+async def test_catalog_sync_separates_bound_upstream_budgets(catalog_service, catalog_snapshot, timeouts):
+    target = catalog_service._registry.upsert(replace(_offline_target(), backend_url="http://workspace.test", managed=False))
+    catalog_service._snapshots[OWNER] = catalog_snapshot
+    requested = []
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def respond(request):
+        requested.append((request.headers["X-Request-ID"], request.extensions["timeout"]["read"]))
+        entered.set()
+        await release.wait()
+        return httpx.Response(200, json={"data": {"workspace_id": OWNER.workspace_id, "catalog_revision": 7,
+                                                 "projection_revision": "config-one"}})
+
+    async with asyncio.timeout(5), httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        catalog_service._http_client = client
+        tasks = []
+        for index, timeout in enumerate(timeouts):
+            catalog_service.update_runtime_config(refresh_interval_seconds=10, max_concurrency=2, request_timeout_seconds=timeout)
+            entered.clear()
+            tasks.append(asyncio.create_task(catalog_service._sync_workspace(target, request_id=f"req_{index}")))
+            await entered.wait()
+        release.set()
+        assert await asyncio.gather(*tasks) == [catalog_snapshot, catalog_snapshot]
+        assert requested == [("req_0", timeouts[0]), ("req_1", timeouts[1])]
+        await catalog_service.stop()
+        with pytest.raises(RuntimeError, match="正在关闭"):
+            await catalog_service._sync_workspace(target, request_id="closed")

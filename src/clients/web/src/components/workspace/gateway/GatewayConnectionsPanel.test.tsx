@@ -1,17 +1,17 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import * as gatewayApi from "../../../gatewayApi";
-import type { GatewayManagementDirectoryDTO } from "../../../types/protocol_generated/backyard/gateway/v2/public";
+import type { GatewayManagementDirectoryDTO } from "@backyard/protocol/json/gateway/v2/public";
 import { apiSuccessResponse, installGatewayFetch, restoreGatewayTestEnvironment } from "../../../tests/fixtures/session/gatewayEnvironment";
 import WarmConfirmProvider from "../../shell/WarmConfirmProvider";
 import GatewayConnectionsPanel from "./GatewayConnectionsPanel";
 
 const restores: Array<() => void> = [];
 afterEach(() => { restores.splice(0).forEach(restore => restore()); restoreGatewayTestEnvironment(); });
-const directory: GatewayManagementDirectoryDTO = { local_gateway_id: "gateway_local", revision: 1, items: [
+const directory: GatewayManagementDirectoryDTO = { local_gateway_id: "gateway_local", instance_id: "entry", sequence: 1, revision: 1, items: [
   { gateway_id: "gateway_manual", name: "开发机", connection_kind: "remote_gateway", gateway_connection_id: "rgw_manual", source_owner: "manual", enabled: true,
-    configuration_revision: "draft-1", host: "dev.invalid", port: 22, username: "developer", ssh_config_host: "dev", remote_gateway_port: 9014, status: "connected" },
-  { gateway_id: "gateway_config", name: "配置连接", connection_kind: "remote_gateway", gateway_connection_id: "rgw_config", source_owner: "config", enabled: true, status: "connected" },
+    configuration_revision: "draft-1", host: "dev.invalid", port: 22, username: "developer", ssh_config_host: "dev", remote_gateway_port: 9014, generation: 1, attempt: 0, actions: ["reconnect"], status: "connected" },
+  { gateway_id: "gateway_config", name: "配置连接", connection_kind: "remote_gateway", gateway_connection_id: "rgw_config", source_owner: "config", enabled: true, generation: 1, attempt: 0, actions: ["reconnect"], status: "connected" },
 ] };
 const noop = async () => undefined;
 async function flush() { for (let index = 0; index < 12; index++) await Promise.resolve(); }
@@ -29,7 +29,7 @@ async function render(refresh = noop, reveal?: { id: string }) {
   await act(async () => {
     renderer = create(<WarmConfirmProvider><GatewayConnectionsPanel apiPort={8014} gatewayId="gateway_local" workspaces={[]}
       revision={0} reveal={reveal} adding={false} onCloseAdd={() => {}} mutateWorkspaceDirectory={noop} refreshWorkspaceDirectory={refresh}
-      onRemoteGatewayReconnected={() => {}} onOpenConfiguration={noop} onOpenLogs={() => {}} onShowActions={() => {}} /></WarmConfirmProvider>);
+      onOpenConfiguration={noop} onOpenLogs={() => {}} onShowActions={() => {}} /></WarmConfirmProvider>);
     await flush();
   });
   return renderer;
@@ -55,7 +55,7 @@ test("改名只提交原连接修订；成功不补读目录，配置来源不�
     reads.push(path);
     if (path === "/api/gateway/remote-gateways/rgw_manual" && method === "PATCH") {
       writes.push(JSON.parse(String(init?.body)));
-      return apiSuccessResponse({ ...directory, revision: 2, items: [{ ...directory.items[0], name: "修改后", configuration_revision: "draft-2" }, directory.items[1]] });
+      return apiSuccessResponse({ ...directory, sequence: 2, revision: 2, items: [{ ...directory.items[0], name: "修改后", configuration_revision: "draft-2" }, directory.items[1]] });
     }
     return sshList(path);
   });
@@ -77,7 +77,7 @@ test("改名只提交原连接修订；成功不补读目录，配置来源不�
 test("已提交参数与界面刷新失败分开；目录推送不抹掉提示也不恢复旧草稿", async () => {
   const stream = observe();
   installGatewayFetch(({ path, method }) => path === "/api/gateway/remote-gateways/rgw_manual" && method === "PATCH"
-    ? apiSuccessResponse({ ...directory, revision: 2, items: [{ ...directory.items[0], remote_gateway_port: 9914, configuration_revision: "draft-2" }] }) : sshList(path));
+    ? apiSuccessResponse({ ...directory, sequence: 2, revision: 2, items: [{ ...directory.items[0], remote_gateway_port: 9914, configuration_revision: "draft-2" }] }) : sshList(path));
   const renderer = await render(async () => { throw new Error("工作区目录读取失败"); });
   try {
     await act(async () => { button(renderer, "编辑连接").props.onClick(); await flush(); });
@@ -86,7 +86,7 @@ test("已提交参数与界面刷新失败分开；目录推送不抹掉提示�
     await act(async () => { renderer.root.findByType("form").props.onSubmit({ preventDefault() {} }); await flush(); });
     expect(renderer.root.findAllByType("form")).toHaveLength(0);
     expect(renderer.root.findByProps({ role: "alert" }).children.join("")).toContain("已连接，但界面同步失败");
-    await act(async () => { stream.publish({ ...directory, revision: 3 }); });
+    await act(async () => { stream.publish({ ...directory, sequence: 3, revision: 3 }); });
     expect(renderer.root.findByProps({ role: "alert" }).children.join("")).toContain("工作区目录读取失败");
     await act(async () => { stream.publish({ ...directory, revision: 1, items: [] }); });
     expect(button(renderer, "编辑连接")).toBeDefined();

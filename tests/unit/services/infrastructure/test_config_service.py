@@ -32,6 +32,7 @@ from app.schemas.internal_v2.model_reference import ModelReferenceDTO
 from app.services.infrastructure.config import ConfigRestartRequiredError
 from app.services.infrastructure.config.contracts import ConfigPublication
 from app.services.infrastructure.config.snapshot import ConfigSnapshot
+from app.services.infrastructure.config.source_document import parse_source_text
 from app.services.infrastructure.config.state import (
     ConfigConflictError,
     ConfigEventCursorGoneError,
@@ -1108,7 +1109,7 @@ async def test_get_public_config_fails_when_default_agent_provider_is_missing(
     service = ConfigService(config_dir=Path.cwd() / "configs", config_path=config_path)
 
     with pytest.raises(
-        ValueError, match="引用了不存在的 Provider: missing"
+        ValueError, match="source=workspace_mutable_override, field=/llm/model_plans/default/primary, 模型引用在声明来源不可用: missing/default"
     ):
         await service.get()
 
@@ -1361,8 +1362,8 @@ async def test_resolve_llm_model_only_prepares_selected_model_secret(
     monkeypatch.setenv("EMBEDDING_API_KEY", "embedding-secret")
     resolved_ids = []
 
-    async def resolve(self, ids):
-        resolved_ids.extend(ids)
+    async def resolve(self, uses):
+        resolved_ids.extend(use.id for use in uses)
         return {secret_id: ResolvedSecret(revision=7, value="gateway-embedding-secret")}
 
     monkeypatch.setattr(GatewaySecretsClient, "resolve", resolve)
@@ -3582,3 +3583,663 @@ async def test_frozen_model_recipe_keeps_options_across_new_configuration(
     assert prepared["endpoint"] == "https://example.com/v1"
     assert prepared["api_key"] == "after-rotation"
     assert recipe["api_key"] == "env:TEST_API_KEY"
+
+
+@pytest.fixture
+def assisted_settings_workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest):
+    monkeypatch.setenv("TEST_API_KEY", "do-not-expose-this-key")
+    config = _base_config()
+    workspace = config["settings"]["workspace"]
+    workspace["agents"]["default"]["derived_tasks"] = {"session_naming": {
+        "suggestion": {"enabled": True}, "automatic": {"enabled": False, "model_plan_id": "default"},
+    }}
+    workspace["llm"]["model_plans"]["other"] = dict(workspace["llm"]["model_plans"]["default"])
+    path = _write_workspace_config(tmp_path, config)
+    root = tmp_path / "workspace"
+    source = _initialize_workspace_config(root)
+    load_or_create_workspace_id(root)
+    if hasattr(request, "param"):
+        source.write_text(json.dumps({"config_version": WORKSPACE_CONFIG_VERSION, "extends": "user:workspace_local",
+                                      "settings": {"workspace": {"plugins": request.param}}}))
+    source.write_text("// 保留注释\n" + source.read_text())
+    with WorkspaceStateStore(workspace_root=root) as store:
+        service = ConfigService(config_dir=Path.cwd() / "configs", config_path=path,
+                                workspace_root=root, workspace_state_store=store)
+        service.validate_workspace_config()
+        yield service, source
+
+
+@pytest.mark.asyncio
+async def test_unavailable_bundled_skill_group_rejected_before_source_write(assisted_settings_workspace):
+    service, source = assisted_settings_workspace
+    document = service.get_source_document(source_key="workspace_root_mutable_override", gateway_id="gateway-test")
+    original = source.read_bytes()
+    payload = parse_source_text(document.jsonc)
+    payload["settings"].setdefault("workspace", {})["resources"] = {
+        "skill_sources": {"bundled_groups": ["not-a-bundled-skill"]},
+    }
+    request = ConfigSourceEditRequest(
+        gateway_id=document.gateway_id, workspace_id=document.workspace_id, source_key=document.source_key,
+        jsonc=json.dumps(payload), base_file_digest=document.file_digest,
+        base_layer_revision=document.layer_revision, base_layer_digest=document.layer_digest,
+        expected_active_revision=document.active_revision, expected_active_digest=document.active_digest,
+        idempotency_key="missing-bundled-skill",
+    )
+    for operation in (service.preflight_source_edit, service.save_source_edit):
+        with pytest.raises(ValueError, match="not-a-bundled-skill"):
+            await operation(source_key=document.source_key, gateway_id=document.gateway_id, request=request)
+        assert source.read_bytes() == original
+
+
+@pytest.mark.asyncio
+async def test_assisted_settings_source_edit_and_restore(assisted_settings_workspace) -> None:
+    from app.services.infrastructure.config.assisted_settings import (
+        WORKSPACE_SOURCE,
+        SettingsChange,
+        apply_settings,
+        preview_settings,
+        query_settings,
+    )
+
+    service, source = assisted_settings_workspace
+
+    def read():
+        return service.get_source_document(source_key=WORKSPACE_SOURCE, gateway_id="gateway-test")
+
+    original = source.read_bytes()
+    doc = read()
+    options = query_settings(doc, "default", domain="model_plan", query="默认测试方案")
+    assert [item["id"] for item in options["items"]] == ["default", "other"]
+    assert query_settings(doc, "default", domain="model_plan", limit=1)["next_offset"] == 1
+    assert "do-not-expose" not in json.dumps(query_settings(doc, "default", domain="provider", identity="primary"))
+    with pytest.raises(ValueError, match="稳定 ID"):
+        query_settings(doc, "default", domain="model", identity="missing/default")
+    change = SettingsChange(task="automatic", enabled=True, model_plan_id="default")
+    with pytest.raises(ValueError, match="不可写"):
+        await preview_settings(service, doc.model_copy(update={"writable": False}), "default", change, "read-only")
+    with pytest.raises(ValueError):
+        await preview_settings(service, doc, "default", SettingsChange(task="automatic", model_plan_id="missing"), "invalid")
+    preview = await preview_settings(service, doc, "default", change, "preview")
+    assert "https://example.com/v1" in preview.details["outbound"]
+    assert source.read_bytes() == original and "do-not-expose" not in repr(preview)
+    saved = await apply_settings(service, read(), "default", preview, "preview")
+    assert saved.edit.state == "active" and saved.edit.source_saved
+    assert source.read_text().startswith("// 保留注释")
+    naming = service.get_agent_derived_tasks("default").session_naming
+    assert naming.automatic.enabled and naming.suggestion.enabled
+    clear = SettingsChange(task="automatic", clear_override=True)
+    preview = await preview_settings(service, read(), "default", clear, "clear")
+    assert '/enabled": false' in preview.details["effective_diff"]
+    source.write_text("// 其他客户端\n" + source.read_text())
+    with pytest.raises(ConfigConflictError):
+        await apply_settings(service, read(), "default", preview, "clear")
+    assert source.read_text().startswith("// 其他客户端")
+    with pytest.raises(ConfigConflictError):
+        await preview_settings(service, read(), "default", clear, "before-reload")
+    await service.reload()
+    preview = await preview_settings(service, read(), "default", clear, "retry")
+    await apply_settings(service, read(), "default", preview, "retry")
+    naming = service.get_agent_derived_tasks("default").session_naming
+    assert not naming.automatic.enabled and naming.automatic.model_plan_id == "default"
+    assert naming.suggestion.enabled and "// 其他客户端" in source.read_text()
+
+
+@pytest.fixture
+def settings_call_context(assisted_settings_workspace):
+    from unittest.mock import MagicMock
+
+    from app.agents.tool_confirmation_middleware import ToolApprovals
+    from app.agents.tools.settings import SettingsSession
+    from app.core.execution_admission_context import execution_admission_scope
+    from app.core.execution_identity import (
+        reset_current_gateway_id,
+        set_current_gateway_id,
+    )
+    from app.core.session_thread_context import session_thread_owner_scope
+    from app.domain.itemized.execution_admission import ExecutionAdmission
+    from app.domain.itemized.mutation_intents import MutationIntentOwner
+
+    service, source = assisted_settings_workspace
+    context = MagicMock()
+    context.settings_session = SettingsSession(service, "default")
+    context.tool_approvals = ToolApprovals()
+    context.invocation_context.require_tool_call_id.return_value = "apply"
+    owner = MutationIntentOwner("session", "thread")
+    admission = ExecutionAdmission("session", "thread", "execution", "job", "id", "turn", "turn-id")
+    token = set_current_gateway_id("gateway_" + "a" * 32)
+    try:
+        with session_thread_owner_scope(owner, langgraph_thread_id="thread"), execution_admission_scope(
+            admission, langgraph_thread_id="thread",
+        ):
+            yield service, source, context, admission
+    finally:
+        reset_current_gateway_id(token)
+
+
+@pytest.mark.asyncio
+async def test_assisted_settings_approval_is_bound_and_consumed(settings_call_context, monkeypatch) -> None:
+    from unittest.mock import MagicMock
+
+    from langchain_core.messages import AIMessage
+
+    from app.agents import tool_confirmation_middleware as review
+    from app.agents.tools import settings
+    from app.agents.tools.extension_invocation import (
+        create_extension_catalog_resolver_from_tools,
+        create_extension_tool_invoker_tool,
+    )
+    from app.core.execution_admission_context import execution_admission_scope
+    from app.core.session_thread_context import session_thread_owner_scope
+    from app.domain.itemized.mutation_intents import MutationIntentOwner
+
+    service, source, context, admission = settings_call_context
+    original = source.read_bytes()
+    middleware = review.ToolConfirmationMiddleware(frozenset(), settings_session=context.settings_session,
+                                                    tool_approvals=context.tool_approvals)
+    preview = settings.create_preview_settings_tool(context)
+    apply = settings.create_apply_settings_tool(context)
+    tools = [preview, apply, settings.create_read_settings_tool(context), settings.create_search_settings_tool(context)]
+    disabled = set()
+    envelope = create_extension_tool_invoker_tool(
+        tools, is_tool_execution_enabled=lambda tool: tool.name not in disabled,
+        catalog_binding_resolver=create_extension_catalog_resolver_from_tools(tools),
+    )
+
+    async def invoke(name: str, **arguments):
+        return await envelope.ainvoke({"tool_name": name, "arguments": arguments})
+
+    captured = []
+
+    def approve(request):
+        captured.append(request)
+        return {"decisions": [{"type": "approve"}]}
+
+    monkeypatch.setattr(review, "interrupt", approve)
+    intent = {"task": "automatic", "enabled": True, "model_plan_id": "default"}
+    assert (await invoke("search_settings", query="自动命名"))["items"][0]["id"] == "automatic"
+    assert (await invoke("search_settings", query="automatic"))["items"][0]["id"] == "automatic"
+    current = await invoke("read_settings", domain="task", identity="automatic")
+    assert current["items"][0]["effective"] == {"enabled": False, "model_plan_id": "default"}
+    result = await invoke("preview_settings", **intent)
+    arguments = {"preview_id": result["preview_id"]}
+    state = {"messages": [AIMessage(content="", tool_calls=[{
+        "name": "invoke_extension_tool", "args": {"tool_name": "apply_settings", "arguments": arguments},
+        "id": "apply", "type": "tool_call",
+    }])]}
+    with execution_admission_scope(replace(admission, execution_id="other"), langgraph_thread_id="thread"):
+        middleware.after_model(state, MagicMock())
+        assert not captured and "缺少" in await apply.ainvoke(arguments)
+    with (
+        session_thread_owner_scope(MutationIntentOwner("other", "thread"), langgraph_thread_id="thread"),
+        execution_admission_scope(replace(admission, session_id="other"), langgraph_thread_id="thread"),
+    ):
+        middleware.after_model(state, MagicMock())
+        assert not captured and "缺少" in await apply.ainvoke(arguments)
+    with execution_admission_scope(replace(admission, execution_origin="internal", turn_id=None), langgraph_thread_id="thread"):
+        assert "用户" in await apply.ainvoke(arguments)
+    assert "授权" in await apply.ainvoke(arguments) and source.read_bytes() == original
+    for decision in ({"type": "respond", "message": "已批准"},
+                     {"type": "edit", "edited_action": {"name": "apply_settings", "args": {"preview_id": "a" * 32}}}):
+        monkeypatch.setattr(review, "interrupt", MagicMock(return_value={"decisions": [decision]}))
+        with pytest.raises(ValueError, match="not allowed"):
+            middleware.after_model(state, MagicMock())
+        assert "授权" in await apply.ainvoke(arguments) and source.read_bytes() == original
+    monkeypatch.setattr(review, "interrupt", approve)
+    middleware.after_model(state, MagicMock())
+    action, = captured[0]["action_requests"]
+    assert action["name"] == "apply_settings" and action["args"] == arguments
+    assert json.loads(action["description"])["effective_diff"] == result["effective_diff"]
+    assert captured[0]["review_configs"][0]["allowed_decisions"] == ["approve", "reject"]
+    calls = []
+    save = service.save_source_edit
+
+    async def lose_response(**kwargs):
+        calls.append(await save(**kwargs))
+        raise TimeoutError("response lost")
+
+    monkeypatch.setattr(service, "save_source_edit", lose_response)
+    disabled.add("apply_settings")
+    assert "禁用" in await invoke("apply_settings", **arguments)
+    assert not calls
+    disabled.clear()
+    middleware.after_model(state, MagicMock())
+    receipt = await invoke("apply_settings", **arguments)
+    assert receipt["state"] == "active" and receipt["saved"]
+    context.settings_session = settings.SettingsSession(service, "default")
+    assert await apply.ainvoke(arguments) == receipt and len(calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_assisted_settings_related_definitions_are_atomic(assisted_settings_workspace) -> None:
+    from app.services.infrastructure.config.assisted_settings import (
+        WORKSPACE_SOURCE,
+        SettingsChange,
+        apply_settings,
+        preview_settings,
+    )
+
+    service, source = assisted_settings_workspace
+    doc = service.get_source_document(source_key=WORKSPACE_SOURCE, gateway_id="gateway-test")
+    before = source.read_bytes()
+    payload = {
+        "providers": {"second": {"name": "本地", "connection": {
+            "endpoint": "https://example.test/v1", "custom_llm_provider": "openai", "protocol": "chat_completions",
+        }}},
+        "models": [{"provider_id": "second", "model_id": "small", "model": "gpt-4o-mini"}],
+        "model_plans": {"routine": {"name": "日常", "primary": {"provider_id": "second", "model_id": "small"}},
+                        "complex": {"name": "推理", "primary": PRIMARY_MODEL.model_dump()}},
+        "agents": {"writer": {"name": "写作", "system_prompt": "按用户指定的语种写作", "model_plan_id": "complex",
+                              "tasks": {task: {"enabled": True, "model_plan_id": "routine"}
+                                        for task in ("automatic", "idle", "composer_predictions")}}},
+    }
+    change = SettingsChange.model_validate(payload)
+    preview = await preview_settings(service, doc, "default", change, "together")
+    assert "https://example.test/v1" in preview.details["outbound"]
+    assert "输入草稿" in preview.details["outbound"] and "会话历史" in preview.details["outbound"]
+    assert source.read_bytes() == before
+    with pytest.raises(ValueError):
+        invalid = SettingsChange.model_validate({**payload, "models": []})
+        await preview_settings(service, doc, "default", invalid, "invalid")
+    assert source.read_bytes() == before
+    for blocked in ({"agents": {"default": {"tools": {"allowlist": []}}}}, {"mcp": {"servers": {}}},
+                    {"providers": {"primary": {"name": "冒用", "api_key": "secret"}}}):
+        with pytest.raises(ValueError):
+            SettingsChange.model_validate(blocked)
+    saved = await apply_settings(service, doc, "default", preview, "together")
+    assert saved.edit.state == "active" and service.resolve_agent_model_plan_id("writer") == "complex"
+    tasks = service.get_agent_derived_tasks("writer")
+    assert tasks.composer_predictions.model_plan_id == "routine"
+    assert tasks.idle_compaction.model.model_plan_id == "routine"
+    assert tasks.session_naming.automatic.model_plan_id == "routine"
+    frozen = service.freeze_model_plan_binding("writer", "routine")
+    runtime, credentials = await service.prepare_frozen_model_plan_binding(frozen)
+    assert not credentials and runtime["models"][0]["provider_id"] == "second"
+
+    # 共享层需在原设置入口单独处理，不得将已确认的工作区意图改投到共享来源。
+    shared = service.get_source_document(source_key="workspace_mutable_override", gateway_id="gateway-test")
+    with pytest.raises(ValueError, match="不可写"):
+        await preview_settings(service, shared, "default", change, "other-source")
+    local = service.get_source_document(source_key=WORKSPACE_SOURCE, gateway_id="gateway-test")
+    edit = SettingsChange.model_validate({
+        "providers": {"second": {"name": "工作区服务"}},
+        "models": [{"provider_id": "second", "model_id": "small", "name": "工作区模型"}],
+        "model_plans": {"routine": {"name": "工作区方案"}},
+        "agents": {"writer": {"system_prompt": "简短回答", "model_plan_id": "routine"}},
+    })
+    preview = await preview_settings(service, local, "default", edit, "edit")
+    updated = await apply_settings(service, local, "default", preview, "edit")
+    assert updated.edit.state == "active" and service.resolve_agent_model_plan_id("writer") == "routine"
+    assert updated.effective["agents"]["writer"]["instructions"]["system_prompt"] == "简短回答"
+    assert updated.effective["llm"]["providers"]["second"]["models"]["small"]["name"] == "工作区模型"
+    assert updated.effective["llm"]["model_plans"]["routine"]["name"] == "工作区方案"
+    assert service.get_source_document(source_key=shared.source_key, gateway_id="gateway-test").jsonc == shared.jsonc
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("state", ["unknown", "pending_restart"])
+async def test_assisted_settings_unconfirmed_commit_is_never_replayed(settings_call_context, monkeypatch, state):
+    from app.agents.tools import settings
+
+    service, source, context, _ = settings_call_context
+    original = source.read_bytes()
+    calls = []
+
+    async def require_restart(*_args):
+        calls.append("pending_restart")
+        raise ConfigRestartRequiredError("restart required", changed_sections=("agents",))
+
+    async def lost(**_kwargs):
+        calls.append("unknown")
+        raise TimeoutError("unknown")
+
+    if state == "unknown":
+        monkeypatch.setattr(service, "save_source_edit", lost)
+    else:
+        monkeypatch.setattr(service, "_candidate_applier", require_restart)
+    result = await settings.create_preview_settings_tool(context).ainvoke({"task": "automatic", "enabled": True})
+    arguments = {"preview_id": result["preview_id"]}
+    context.tool_approvals.approve("apply_settings", "apply", arguments)
+    tool = settings.create_apply_settings_tool(context)
+    receipt = await tool.ainvoke(arguments)
+    assert receipt["state"] == state
+    if state == "unknown":
+        assert "缺少" in await tool.ainvoke(arguments) and source.read_bytes() == original
+    else:
+        assert receipt["restart_required"] and receipt["saved"]
+        assert await tool.ainvoke(arguments) == receipt and source.read_bytes() != original
+    assert calls == [state]
+
+
+@pytest.mark.asyncio
+async def test_assisted_settings_diagnostics_only_bound_metering(settings_call_context, tmp_path, monkeypatch):
+    from datetime import UTC, datetime, timedelta
+    from unittest.mock import Mock
+
+    import httpx
+    from pydantic import ValidationError
+
+    from app.agents.tools.extension_invocation import (
+        create_extension_catalog_resolver_from_tools,
+        create_extension_tool_invoker_tool,
+    )
+    from app.agents.tools.settings import SettingsSession, create_read_settings_tool
+    from app.core.execution_identity import (
+        reset_current_gateway_id,
+        set_current_gateway_id,
+    )
+    from app.core.failures import mark_provider_failure
+    from app.runtime.provider_errors import ProviderStreamFailure
+    from app.services.infrastructure.llm_request_log_reader import LLMRequestLogReader
+    from app.services.infrastructure.provider_usage.capture import (
+        UsageTarget,
+        capture,
+        observe_response,
+    )
+    from app.services.infrastructure.provider_usage.models import UsageDimensions
+    from app.services.infrastructure.provider_usage.store import UsageStore
+
+    service, _, context, admission = settings_call_context
+    binding = context.invocation_context.thread_binding
+    binding.session_id, binding.thread_id = admission.session_id, admission.thread_id
+    store = UsageStore(tmp_path, "workspace", "gateway_" + "a" * 32)
+    try:
+        context.settings_session = SettingsSession(service, "default", store.diagnostics)
+        tool = create_read_settings_tool(context)
+        target = UsageTarget(Mock(), UsageDimensions(
+            model="sensitive-model", provider_source="sensitive-source", provider_id="primary",
+            credential_ref="sensitive-ref", purpose="agent",
+        ), "default", "openai")
+        with capture(target) as call, call.sending():
+            call.sent("example.test")
+            observe_response(httpx.Response(429, stream=httpx.ByteStream(b"sensitive-error")))
+        failed = target.service.submit.call_args.args[0]
+        assert failed.error_kind == "transient"
+        with pytest.raises(ProviderStreamFailure), capture(target) as call:
+            call.sent("example.test")
+            raise mark_provider_failure(ProviderStreamFailure({"code": "context_length_exceeded"}))
+        assert target.service.submit.call_args.args[0].error_kind == "context"
+        now = datetime.now(UTC)
+        start = now - timedelta(minutes=10)
+        success = failed.model_copy(update={
+            "attempt_id": "b"*32, "started_at": start.isoformat(), "status": "succeeded", "error_kind": None,
+            "quantities": {"input_tokens": 42, "cache_read_tokens": 0, "sensitive-key": 2},
+        })
+        other = failed.model_copy(update={"attempt_id": "c"*32, "thread_id": "other"})
+        store.commit([failed, success, other, failed.model_copy(update={"session_id": "other", "attempt_id": "d"*32})])
+        monkeypatch.setattr(LLMRequestLogReader, "_directory", Mock(side_effect=AssertionError("读取了原始日志")))
+        monkeypatch.setattr(service, "get_source_document", Mock(side_effect=AssertionError("读取了设置正文")))
+        request = {"domain": "diagnostics", "identity": "recent"}
+        envelope = create_extension_tool_invoker_tool(
+            [tool], catalog_binding_resolver=create_extension_catalog_resolver_from_tools([tool]),
+        )
+        result = await envelope.ainvoke({"tool_name": "read_settings", "arguments": request})
+        assert "sensitive" not in repr(result)
+        error, ok = result["items"]
+        assert error["status"] == "failed" and error["error_kind"] == "transient"
+        assert error["quantities"]["cache_read_tokens"] is None
+        assert ok["quantities"]["cache_read_tokens"] == 0 and ok["quantities"]["input_tokens"] == 42
+        assert (await tool.ainvoke(dict(request, identity=failed.attempt_id)))["items"] == [error]
+        assert not (await tool.ainvoke(dict(request, identity=other.attempt_id)))["items"]
+        assert (await tool.ainvoke(dict(request, start=start.isoformat(), end=failed.started_at)))["items"] == [ok]
+        for delta in (-31, -2, 1):
+            assert "时间范围" in await tool.ainvoke(dict(request, start=(now + timedelta(days=delta)).isoformat()))
+        with pytest.raises(ValidationError):
+            await tool.ainvoke(dict(request, thread_id="other"))
+        store.commit([success.model_copy(update={"attempt_id": f"{i:032x}"}) for i in range(21)])
+        page = await tool.ainvoke(request)
+        assert len(page["items"]) == 20 and page["more"]
+        token = set_current_gateway_id("gateway_" + "b" * 32)
+        try:
+            assert "没有匹配" in await tool.ainvoke(request)
+        finally:
+            reset_current_gateway_id(token)
+        context.invocation_context.thread_binding = None
+        assert "无法访问" in await tool.ainvoke(request)
+        monkeypatch.setattr(service, "resolve_agent_tool_policy", Mock(return_value=Mock(enabled_extension_names=())))
+        assert "无权" in await tool.ainvoke(request)
+    finally:
+        store.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("assisted_settings_workspace", [{
+    "runtime": {"entries": [
+        {"package_id": "proof", "package_version": "1.0.0", "plugin_id": "probe", "enabled": True},
+        {"package_id": "off", "package_version": "1.0.0", "plugin_id": "probe", "enabled": False},
+    ]},
+    "configuration": {"values": {"proof": {"probe": {
+        "count": 2, "quiet": True, "hidden": 4321, "command": "do-not-expose",
+    }}}},
+}], indirect=True)
+async def test_assisted_settings_bound_plugin_fields(settings_call_context, monkeypatch):
+    from types import SimpleNamespace
+
+    from app.agents.tools import settings
+    from app.agents.tools.connections import create_connections_tool
+    from app.services.infrastructure.config.assisted_settings import SettingsChange
+
+    service, source, context, _ = settings_call_context
+    original = source.read_bytes()
+    schema = {"type": "object", "additionalProperties": False, "properties": {
+        "count": {"type": "integer", "minimum": 1, "x-backyard-agent": "read-write"},
+        "quiet": {"type": "boolean", "x-backyard-agent": "read"},
+        "hidden": {"type": "integer", "writeOnly": True, "x-backyard-agent": "read-write"},
+        "command": {"type": "string", "x-backyard-agent": "read-write"},
+        "env": {"type": "object", "x-backyard-agent": "read-write"},
+        "unset": {"type": "boolean"},
+    }}
+    calls = []
+    client = httpx.AsyncClient
+
+    def respond(request):
+        operation = request.url.path.rsplit("/", 1)[-1]
+        calls.append(operation)
+        payload = json.loads(request.content)
+        if operation == "schemas":
+            binding, = payload
+            assert binding["package_id"] == "proof" and binding["enabled"]
+            data = {"gateway_id": "gateway_" + "a" * 32, "workspace_id": binding["workspace_id"],
+                    "plugins": [{"binding": binding, "package_digest": "a" * 64, "configuration_schema": schema}]}
+        elif operation == "validate":
+            assert payload["parameters"]["proof"]["probe"]["count"] == 3
+            data = True
+        else:
+            assert operation == "refresh"
+            data = {"workspace_id": payload["bindings"][0]["workspace_id"], "state": "waiting"}
+        return httpx.Response(200, json={"code": 0, "data": data, "request_id": request.headers["X-Request-ID"]})
+
+    monkeypatch.setattr(workspace_plugins_module.httpx, "AsyncClient",
+                        lambda **kwargs: client(transport=httpx.MockTransport(respond), **kwargs))
+    monkeypatch.setattr(workspace_plugins_module, "get_gateway_local_token", lambda: "test-token")
+    search = settings.create_search_settings_tool(context)
+    read = settings.create_read_settings_tool(context)
+    preview = settings.create_preview_settings_tool(context)
+    apply = settings.create_apply_settings_tool(context)
+    identity = "proof/1.0.0/probe"
+    found = await search.ainvoke({"domain": "plugin", "query": "count"})
+    item, = found["items"]
+    assert item["id"] == identity and set(item["fields"]) == {"count", "quiet"}
+    assert not item["fields"]["quiet"]["writable"]
+    current = await read.ainvoke({"domain": "plugin", "identity": identity})
+    assert current["items"][0]["effective"] == {"count": 2, "quiet": True}
+    assert "4321" not in json.dumps(current) and "do-not-expose" not in json.dumps(current)
+    assert calls == ["schemas", "schemas"]
+    change = {"identity": identity, "field": "count", "value": 3}
+    for field in ("quiet", "hidden", "command", "env", "unset"):
+        assert "冲突" in await preview.ainvoke({"plugin": {**change, "field": field}})
+    with pytest.raises(ValueError):
+        SettingsChange(plugin={**change, "value": {"hidden": 42}})
+    with pytest.raises(ValueError):
+        SettingsChange(plugin=change, task="automatic", enabled=True)
+    context.mcp_connection_service.workspace_id = current["workspace_id"]
+    stdio = {"operation": "register", "operation_id": "stdio", "preview_id": "unapproved",
+             "target": {"gateway_id": current["gateway_id"], "workspace_id": current["workspace_id"]},
+             "definition": {"transport": "stdio", "enabled": True, "command": "unapproved"}}
+    assert "批准" in await create_connections_tool(context).ainvoke({"request": stdio})
+    context.mcp_connection_service.registrations.submit.assert_not_called()
+    with monkeypatch.context() as patch:
+        granted = {"read_settings", "search_settings", "preview_settings"}
+        patch.setattr(service, "resolve_agent_tool_policy", lambda _: SimpleNamespace(enabled_extension_names=granted))
+        listed = await search.ainvoke({"domain": "plugin"})
+        assert listed["items"][0]["writable_source"] is None
+        granted.remove("read_settings")
+        assert not (await search.ainvoke({"domain": "plugin"}))["items"]
+        assert "无权" in await preview.ainvoke({"plugin": change})
+    for revoked in (True, False):
+        result = await preview.ainvoke({"plugin": change})
+        assert identity in result["scope"] and "4321" not in json.dumps(result)
+        arguments = {"preview_id": result["preview_id"]}
+        context.tool_approvals.approve("apply_settings", "apply", arguments)
+        if revoked:
+            schema["properties"]["count"]["x-backyard-agent"] = "read"
+            assert "冲突" in await apply.ainvoke(arguments)
+            assert source.read_bytes() == original
+            schema["properties"]["count"]["x-backyard-agent"] = "read-write"
+        else:
+            assert (await apply.ainvoke(arguments))["saved"]
+    assert "do-not-expose" in source.read_text() and "4321" in source.read_text()
+    assert (await read.ainvoke({"domain": "plugin", "identity": identity}))["items"][0]["saved"]["count"] == 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["discover", "test"])
+async def test_assisted_settings_probe_requires_single_approval(settings_call_context, monkeypatch, action):
+    from types import SimpleNamespace
+
+    import httpx
+
+    from app.agents.tools import settings
+    from app.services.infrastructure.config_service import config_llm_probe as probes
+
+    _, source, context, _ = settings_call_context
+    original = source.read_bytes()
+    calls = []
+    marker = "do-not-expose-this-key"
+
+    class Model:
+        async def astream(self, prompt):
+            calls.append(prompt)
+            yield SimpleNamespace(text="ok " + marker, usage_metadata=None)
+
+        async def aclose(self):
+            pass
+
+    async def send(_client, request, **_kwargs):
+        assert request.headers["Authorization"] == "Bearer " + marker
+        calls.append(str(request.url))
+        return httpx.Response(200, json={"data": [{"id": "model-a"}]}, request=request)
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", send)
+    monkeypatch.setattr(probes, "build_model_from_provider", lambda *_args, **_kwargs: Model())
+    target = {"action": action, "provider_id": "primary"}
+    if action == "test":
+        target["model_id"] = "default"
+    approval = await settings.create_preview_settings_tool(context).ainvoke({"model_action": target})
+    assert "https://example.com/v1/" in approval["outbound"] and "费用" in approval["activation"]
+    assert marker not in str(approval)
+    args = {"preview_id": approval["preview_id"]}
+    tool = settings.create_apply_settings_tool(context)
+    assert "授权" in await tool.ainvoke(args) and not calls
+    context.tool_approvals.approve("apply_settings", "apply", args)
+    receipt = await tool.ainvoke(args)
+    assert marker not in str(receipt) and receipt["observed_at"]
+    assert receipt["state"] == ("complete" if action == "discover" else "passed")
+    assert "缺少" in await tool.ainvoke(args)
+    assert calls == ["https://example.com/v1/models" if action == "discover" else probes.MODEL_TEST_PROMPT]
+    assert source.read_bytes() == original
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("state", ["cancelled", "selected", "conflict"])
+async def test_assisted_settings_credential_reference(settings_call_context, monkeypatch, state):
+    from app.agents.tools import settings
+    from app.services.infrastructure.config import assisted_models
+
+    _, source, context, _ = settings_call_context
+    tool = settings.create_apply_settings_tool(context)
+
+    async def confirm(change):
+        preview = await settings.create_preview_settings_tool(context).ainvoke(change)
+        args = {"preview_id": preview["preview_id"]}
+        context.tool_approvals.approve("apply_settings", "apply", args)
+        return await tool.ainvoke(args)
+
+    endpoint = "https://example.test/v1"
+    created = await confirm({"providers": {"second": {"name": "模型测试", "connection": {
+        "endpoint": endpoint, "custom_llm_provider": "openai", "protocol": "chat_completions",
+    }}}, "models": [{"provider_id": "second", "model_id": "small", "model": "small"}]})
+    assert created["saved"]
+    before = source.read_text()
+    ref = "secret:sec_" + "b" * 32
+    calls = []
+
+    async def choose(kind, payload):
+        calls.append(kind)
+        assert payload["provider_id"] == "second" and payload["endpoint"] == endpoint
+        if state == "conflict":
+            source.write_text(before + "\n// 并发修改")
+        return {"state": "cancelled" if state == "cancelled" else "selected", "reference": ref,
+                "extra": "do-not-expose-this-key"}
+
+    monkeypatch.setattr(assisted_models, "request_client_action", choose)
+    result = await confirm({"model_action": {"action": "credential", "provider_id": "second"}})
+    assert calls == ["model.credential"]
+    assert "do-not-expose-this-key" not in str(result) and ref not in str(result) and not result["verified"]
+    if state == "selected":
+        assert result["credential_bound"] and result["saved"] and ref in source.read_text()
+    elif state == "conflict":
+        assert result["state"] == "reference_failed" and result["credential_bound"]
+        assert source.read_text() == before + "\n// 并发修改"
+    else:
+        assert result["state"] == "cancelled" and source.read_text() == before
+
+
+@pytest.mark.asyncio
+async def test_assisted_settings_chatgpt_requires_original_login(settings_call_context, monkeypatch):
+    from app.agents.tools import settings
+    from app.services.infrastructure.config import assisted_models
+    from app.services.infrastructure.config.llm_catalog import CHATGPT_TEMPLATE
+
+    _, source, context, _ = settings_call_context
+    tool = settings.create_apply_settings_tool(context)
+    preview = settings.create_preview_settings_tool(context)
+
+    async def confirm(change):
+        intent = await preview.ainvoke(change)
+        args = {"preview_id": intent["preview_id"]}
+        context.tool_approvals.approve("apply_settings", "apply", args)
+        return await tool.ainvoke(args)
+
+    endpoint, protocol = CHATGPT_TEMPLATE
+    connection = {"endpoint": "https://example.test/v1", "custom_llm_provider": "chatgpt", "protocol": protocol}
+    change = {"providers": {"codex": {"name": "Codex", "connection": connection}}}
+    assert "无效" in await preview.ainvoke(change)
+    connection["endpoint"] = endpoint
+    assert (await confirm(change))["saved"]
+    before = source.read_text()
+    calls = []
+
+    async def choose(kind, payload):
+        calls.append(kind)
+        assert payload["oauth"] and payload["endpoint"] == endpoint
+        return {"state": "login_required"}
+
+    monkeypatch.setattr(assisted_models, "request_client_action", choose)
+    result = await confirm({"model_action": {"action": "credential", "provider_id": "codex"}})
+    assert result == {"state": "login_required", "verified": False} and calls == ["model.credential"]
+    assert source.read_text() == before
+
+
+@pytest.mark.asyncio
+async def test_assisted_settings_probe_rejects_changed_source(settings_call_context, monkeypatch):
+    from app.agents.tools import settings
+
+    service, source, context, _ = settings_call_context
+    preview = await settings.create_preview_settings_tool(context).ainvoke({
+        "model_action": {"action": "discover", "provider_id": "primary"},
+    })
+    args = {"preview_id": preview["preview_id"]}
+    context.tool_approvals.approve("apply_settings", "apply", args)
+    source.write_text(source.read_text() + "\n// 来源基线变化")
+    monkeypatch.setattr(service, "discover_llm_models", lambda *_a, **_kw: pytest.fail("过期确认不能发起发现请求"))
+    assert "冲突" in await settings.create_apply_settings_tool(context).ainvoke(args)

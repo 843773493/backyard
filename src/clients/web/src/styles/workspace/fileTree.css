@@ -337,7 +337,11 @@ button.files-tree-item:hover {
 
 .files-tree-row.active {
   background: var(--bkyd-active-selection-background);
-  color: var(--bkyd-text-primary);
+  color: var(--bkyd-active-selection-foreground);
+}
+
+.files-tree-row.active .files-tree-meta {
+  color: inherit;
 }
 
 .files-tree-item.muted {

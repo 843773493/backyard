@@ -8,7 +8,7 @@ import type { INotificationService } from '../../../upstream/src/vs/platform/not
 import { DEFAULT_API_REQUEST_TIMEOUT_MS } from '../../../../web/src/api/http.js';
 import { watchPluginRuntimeStatus } from '../../../../web/src/api/pluginRuntimeStatus.js';
 import { watchConfigChanges } from '../../../../web/src/api/configSources.js';
-import type { PluginBinding, PluginInventoryResultDTO, PluginRuntimeStatusDTO, PluginTarget } from '../../../../web/src/types/protocol_generated/backyard/gateway/v2/service_plugin.js';
+import type { PluginBinding, PluginInventoryResultDTO, PluginRuntimeStatusDTO, PluginTarget } from '@backyard/protocol/json/gateway/v2/service_plugin';
 import type { GatewayWorkspaceRequestTarget } from '../../../../web/src/api/workspaceIdentity.js';
 import { createManagementTargetLifecycle, managementGateway } from '../../workspace/managementTarget.js';
 import type { ICommandService } from '../../../upstream/src/vs/platform/commands/common/commands.js';
@@ -39,6 +39,7 @@ export function pluginIcon(plugin: PackagePlugin): string {
   }
 }
 export function pluginDescription(plugin: PackagePlugin, manifest: PackageManifest): string {
+  if (plugin.contributes?.presentation?.summary) return plugin.contributes.presentation.summary;
   switch (pluginService(plugin)) {
     case 'terminal': return t('plugins.description.terminal');
     case 'browser': return t('plugins.description.browser');
@@ -251,7 +252,7 @@ export function pluginActions(state: PluginScope, manifest: PackageManifest, plu
           workspace_attempt_id: status.workspace_attempt_id, workspace_config_revision: status.workspace_config_revision,
           operation_id: generateUuid() };
         action('plugin.recover', t(status.binding.enabled ? 'plugins.retryStart' : 'plugins.retryStop'), () =>
-          gateway.request('/api/gateway/service-plugins/restart', { method: 'POST', body: JSON.stringify(envelope) }), false);
+          gateway.request('/api/gateway/service-plugins/restart', { method: 'POST', target, body: JSON.stringify(envelope) }), false);
       }
     }
     return actions;
@@ -286,7 +287,7 @@ export function pluginActions(state: PluginScope, manifest: PackageManifest, plu
     }
     if (status?.revision && plugin.runtime && binding?.enabled && status.binding?.package_version === manifest.version) {
       action('plugin.restart', t('plugins.restartInstance'), () => gateway.request('/api/gateway/service-plugins/restart', {
-        method: 'POST', body: JSON.stringify({ ...target, package_id: manifest.package_id, package_version: manifest.version,
+        method: 'POST', target, body: JSON.stringify({ ...target, package_id: manifest.package_id, package_version: manifest.version,
           plugin_id: plugin.id, revision: status.revision, ...(workspace ? { workspace_id: workspace.workspace_id } : {}) }),
       }));
     }

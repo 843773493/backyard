@@ -4,8 +4,9 @@ import asyncio
 import hashlib
 import json
 import logging
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+import time
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import replace
 from typing import TYPE_CHECKING, cast
 from uuid import uuid4
@@ -20,6 +21,7 @@ from app.protocol.federation import (
     FEDERATION_CAPABILITY_DENIED,
     FederationError,
 )
+from app.schemas.gateway.management_targets import GatewayConnectionStateDTO
 
 from .core import RemoteGatewayRoute, WorkspaceTarget
 
@@ -27,6 +29,10 @@ if TYPE_CHECKING:
     from . import GatewayWorkspaceRegistry
 
 logger = logging.getLogger(__name__)
+
+
+class RemoteGatewayUnavailable(LookupError):
+    """连接已登记，但当前运行代次不能接收业务请求。"""
 
 
 class RemoteGatewayConfigOwnedError(PermissionError):
@@ -37,10 +43,80 @@ def preserve_reverse_access(
     current: RemoteGatewayConnection | None, proposed: RemoteGatewayConnection,
 ) -> RemoteGatewayConnection:
     access = current.reverse_access if current is not None and current.remote_gateway_id == proposed.remote_gateway_id else None
-    return replace(proposed, reverse_access=access)
+    return proposed if proposed.reverse_access == access else replace(proposed, reverse_access=access)
 
 
 class RegistryRemoteMixin:
+    @contextmanager
+    def reserve_pairing(self, *connection_ids: str) -> Iterator[None]:
+        # 只排斥同一连接的并发签发，不让慢 SSH 阻塞无关连接。
+        if self._pairing_connections.intersection(connection_ids):
+            raise ValueError("同一连接正在配对或续期，请等待原操作完成")
+        self._pairing_connections.update(connection_ids)
+        try:
+            yield
+        finally:
+            self._pairing_connections.difference_update(connection_ids)
+
+    @property
+    def directory_version(self) -> tuple[str, int]:
+        return self._directory_epoch, self._directory_sequence
+
+    def _sync_connection_generations(self) -> None:
+        # 删除重建、启停、参数和物理隧道变动才换代。显示名、游标、反向授权独立。
+        for key in self._connection_generations.keys() - self._remote_gateway_connections.keys():
+            del self._connection_generations[key]
+            self._connection_states.pop(key, None)
+        for key, item in self._remote_gateway_connections.items():
+            identity = (item.remote_gateway_id, item.enabled, item.host, item.port, item.username,
+                        item.ssh_config_host, item.private_key_path, item.remote_gateway_port,
+                        item.remote_pair_command, item.protocol_version, item.source_owner,
+                        id(self._remote_gateway_runtimes.get(key)) if item.enabled else None)
+            if key not in self._connection_generations or self._connection_generations[key][0] != identity:
+                self._connection_generations[key] = identity, self._directory_sequence + 1
+                self._connection_states.pop(key, None)
+
+    def connection_generation(self, connection_id: str) -> int:
+        self.remote_gateway_connection(connection_id)
+        return self._connection_generations[connection_id][1]
+
+    def publish_connection_state(self, connection_id: str, state: GatewayConnectionStateDTO) -> None:
+        if self.connection_generation(connection_id) != state.generation:
+            raise LookupError("连接代次已失效")
+        retry_at = None if state.retry_after_ms is None else time.monotonic() + state.retry_after_ms / 1000
+        if self._connection_states.get(connection_id) == (state, retry_at):
+            return
+        self._connection_states[connection_id] = state, retry_at
+        self._notify_directory_observers()
+
+    def connection_state(self, connection_id: str) -> GatewayConnectionStateDTO:
+        item = self.remote_gateway_connection(connection_id)
+        if connection_id in self._connection_states:
+            state, retry_at = self._connection_states[connection_id]
+            if retry_at is None:
+                return state
+            return state.model_copy(update={"retry_after_ms": max(0, round((retry_at - time.monotonic()) * 1000))})
+        return GatewayConnectionStateDTO(
+            generation=self.connection_generation(connection_id), attempt=0,
+            status="disabled" if not item.enabled else "connected" if connection_id in self._remote_gateway_runtimes and not item.connection_error else "connecting",
+            connection_error=item.connection_error,
+            actions=["reconnect"] if item.enabled else ["enable"] if item.source_owner == "manual" else [],
+        )
+
+    def reusable_tunnel(self, connection_id: str) -> WorkspaceRuntime | None:
+        runtime = self._remote_gateway_runtimes.get(connection_id)
+        if runtime is not None:
+            try:
+                runtime.assert_healthy()
+            except RuntimeError:
+                return None
+        return runtime
+
+    def require_connection_access(self, connection_id: str) -> None:
+        current = self._connection_states.get(connection_id)
+        if current is not None and current[0].status != "connected" and current[0].failure_scope != "rpc":
+            raise RemoteGatewayUnavailable(current[0].connection_error or "远程 Gateway 正在恢复")
+
     @asynccontextmanager
     async def authorize_reverse_access(
         self, connection_id: str, gateway_id: str, fingerprint: str, interrupt_wait: bool,
@@ -167,9 +243,7 @@ class RegistryRemoteMixin:
             if previous_runtime is not None and previous_runtime is not runtime:
                 self._retire_remote_gateway_runtime(connection.connection_id, previous_runtime)
             self._remote_gateway_runtimes[connection.connection_id] = runtime
-            for target in self._targets.values():
-                if connection.connection_id in target.remote_gateway_connection_ids:
-                    self.invalidate_route(target.key)
+            self.invalidate_connection_routes(connection.connection_id)
         self._save(
             owner="remote_projection",
             remote_gateway_connection_ids=(connection.connection_id,),
@@ -209,22 +283,24 @@ class RegistryRemoteMixin:
         return RemoteGatewayRoute(connection, runtime.service_urls["workspace_api"], runtime.route_generation)
 
     def remote_gateway_url(self, connection_id: str) -> str:
+        self.require_connection_access(connection_id)
         return self.remote_gateway_route(connection_id).base_url
     def remote_gateway_connections(self) -> tuple[RemoteGatewayConnection, ...]:
         return tuple(self._remote_gateway_connections.values())
 
-    def disable_remote_gateway(self, connection_id: str, expected_revision: str) -> WorkspaceRuntime | None:
-        connection = self.assert_remote_connection_revision(connection_id, expected_revision)
+    def assert_connection_requests_drained(self, connection_id: str) -> None:
         registry = cast("GatewayWorkspaceRegistry", self)
         if any(requests for (identity, _), (requests, _) in registry._remote_gateway_reference_counts.items()
                if identity == connection_id):
-            raise ValueError("连接仍有活动请求，请结束相关操作后停用")
+            raise ValueError("连接仍有活动请求，请结束相关操作后停用或编辑")
+
+    def disable_remote_gateway(self, connection_id: str, expected_revision: str) -> WorkspaceRuntime | None:
+        connection = self.assert_remote_connection_revision(connection_id, expected_revision)
+        self.assert_connection_requests_drained(connection_id)
         self._remote_gateway_connections[connection_id] = replace(connection, enabled=False, connection_error=None)
         self._save(owner="remote_projection", remote_gateway_connection_ids=(connection_id,))
         # 观察只持有本入口的租约；停用不向远端 Backend 发送停止业务任务的命令。
-        for target in self._targets.values():
-            if connection_id in target.remote_gateway_connection_ids:
-                self.invalidate_route(target.key)
+        self.invalidate_connection_routes(connection_id)
         runtime = self._remote_gateway_runtimes.pop(connection_id, None)
         if runtime is not None:
             self._register_retired_remote_gateway_runtime(connection_id, runtime)
@@ -353,7 +429,8 @@ class RegistryRemoteMixin:
             raise RuntimeError(f"Gateway 不能删除仍有管理请求引用的远端连接: {connection_id}")
         affected = tuple(target for target in self._targets.values() if connection_id in target.remote_gateway_connection_ids)
         for target in affected:
-            self._assert_route_references_drained(target.key)
+            if len(target.remote_gateway_connection_ids) == 1:
+                self._assert_route_references_drained(target.key)
         return affected
 
     def remove_remote_gateway(self, connection_id: str) -> None:
@@ -384,6 +461,6 @@ class RegistryRemoteMixin:
         finally:
             if self._last_committed_snapshot is not previous_commit:
                 for target in affected:
-                    self.invalidate_route(target.key)
+                    self.invalidate_route(target.key, connection_id=connection_id)
                 self._route_signatures = {key: self._route_signature(target) for key, target in self._targets.items()}
         self._cleanup_remote_gateway_if_unused(connection_id)

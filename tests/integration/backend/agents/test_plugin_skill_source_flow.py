@@ -26,8 +26,10 @@ from tests.support.plugin_package import install_plugin_async
 from tests.support.ports import integration_ports_for_file
 from tests.support.processes.gateway import (
     LOCAL_TOKEN_HEADERS,
+    GatewayProcess,
     close_gateway_process,
     start_gateway_process,
+    wait_for_gateway_json,
 )
 from tests.support.skill_sources.plugin_source import (
     BODIES,
@@ -130,12 +132,22 @@ def _configure_model(path: Path, gateway_url: str) -> None:
     workspace_settings["llm"]["model_plans"] = {"default": {
         "name": "默认方案", "primary": {"provider_id": "plugin-skill", "model_id": "default"}, "fallbacks": [],
     }}
-    for agent in workspace_settings["agents"].values():
-        agent["tools"]["custom"] = [{"tool_id": "test_tool_2", "skills": [NAME]}]
+    workspace_settings["agents"]["default"]["tools"]["custom"] = [{"tool_id": "test_tool_2", "skills": [NAME]}]
     workspace_settings.setdefault("runtime", {}).setdefault("gateway", {})["connection"] = {
         "url": gateway_url, "timeout_seconds": 5,
     }
     path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n")
+
+
+async def _wait_workspace(gateway: GatewayProcess, workspace: Path) -> str:
+    workspace_id = json.loads((workspace / ".bkyd/workspace-identity.json").read_text())["workspace_id"]
+    await asyncio.to_thread(
+        wait_for_gateway_json, f"http://127.0.0.1:{gateway.port}/api/v1/workspace",
+        LOCAL_TOKEN_HEADERS["X-Local-Token"], gateway.process,
+        lambda response: isinstance(response.get("data"), dict) and response["data"].get("workspace_id") == workspace_id,
+        timeout_seconds=60,
+    )
+    return workspace_id
 
 
 async def _session(client: httpx.AsyncClient, workspace_id: str) -> tuple[str, str]:
@@ -185,8 +197,7 @@ async def test_plugin_skill_install_binding_navigation_frozen_call_and_uninstall
     try:
         async with httpx.AsyncClient(base_url=base_url, headers=LOCAL_TOKEN_HEADERS, timeout=75, trust_env=False) as client:
             gateway_id = (await _data(await client.get("/api/gateway/health")))["gateway_id"]
-            await _data(await client.get("/api/v1/workspace"))
-            workspace_id = json.loads((workspace / ".bkyd/workspace-identity.json").read_text())["workspace_id"]
+            workspace_id = await _wait_workspace(gateway, workspace)
             managed = await _data(await client.post("/api/gateway/managed-workspaces", json={
                 "root_path": str(second), "name": "Plugin Skill second", "create_directory": False,
             }))
@@ -332,7 +343,7 @@ async def test_plugin_skill_tracked_version_switch_untrack_and_cold_uninstalled_
     try:
         async with httpx.AsyncClient(base_url=base_url, headers=LOCAL_TOKEN_HEADERS, timeout=75, trust_env=False) as client:
             gateway_id = (await _data(await client.get("/api/gateway/health")))["gateway_id"]
-            workspace_id = (await _data(await client.get("/api/v1/workspace")))["workspace_id"]
+            workspace_id = await _wait_workspace(gateway, workspace)
             archive = artifacts / "tracked-v1.zip"
             _archive(archive, "1.0.0")
             await install_plugin_async(lambda path, payload: client.post(path, json=payload),
@@ -424,6 +435,7 @@ async def test_plugin_skill_tracked_version_switch_untrack_and_cold_uninstalled_
 
         close_gateway_process(gateway)
         gateway = start("gateway-restarted")
+        await _wait_workspace(gateway, workspace)
         async with httpx.AsyncClient(base_url=base_url, headers=LOCAL_TOKEN_HEADERS, timeout=75, trust_env=False) as client:
             assert await read_context_markers() == frozen_markers
             retained = plugin_model.plan(session_id, thread_id, load=False)

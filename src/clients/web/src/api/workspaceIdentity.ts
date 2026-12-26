@@ -10,6 +10,11 @@ export type GatewayRequestTarget = Readonly<
   & Partial<Pick<GatewayWorkspaceRequestTarget, "workspace_id">>
 >;
 
+/** 仅区分到达 Gateway 的路径，不包含任何工作区或凭据。 */
+export function gatewayRequestKey(target: Pick<GatewayRequestTarget, "gateway_id" | "gateway_connection_id">): string {
+  return JSON.stringify([target.gateway_id, target.gateway_connection_id]);
+}
+
 export interface WorkspaceOwner {
   gatewayId: string;
   workspaceId: string;

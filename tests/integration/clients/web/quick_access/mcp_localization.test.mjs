@@ -53,7 +53,7 @@ for (const locale of ['zh-cn', 'en']) test(`${locale} 首次求值及详情使�
     await page.goto(`${server.url}?locale=${locale}`);
     const result = await page.evaluate(async () => {
       const { WorkspaceMcpServer, CancellationToken, renderMarkdown } = await import('/mcp-localization.mjs');
-      const data = { server_id: '用户服务 {0}', enabled: true, status: 'ready', transport: 'streamable_http',
+      const data = { server_id: '用户服务 {0}', display_name: '用户服务 {0}', registration_id: 'original', created_by: 'config', persistent: true, available_actions: ['disconnect'], enabled: true, status: 'ready', transport: 'streamable_http',
         tools: [{ remote_name: '原工具 {0}', description: "Cannot find module '/home/alice/中文.js' {0}" }] };
       const original = JSON.stringify(data), calls = [];
       let operation;
@@ -69,21 +69,21 @@ for (const locale of ['zh-cn', 'en']) test(`${locale} 首次求值及详情使�
       const readmeText = rendered.element.textContent;
       rendered.dispose();
       await model.stop();
-      data.status = 'unavailable'; await model.start();
+      data.status = 'unavailable'; data.available_actions = ['connect']; await model.start();
       operation = { status: 'waiting_user' }; await model.stop(); await model.authorize();
-      data.status = 'ready'; operation = undefined;
+      data.status = 'ready'; data.available_actions = ['disconnect']; operation = undefined;
       const unchanged = JSON.stringify(data) === original;
       catalog.snapshot.error = '原始服务错误 /home/alice {0}';
-      const rawError = model.statusLabel;
+      const rawError = model.statusLabel, diagnostic = await model.getReadme(CancellationToken.None);
       delete catalog.snapshot.error;
       data.status = 'unknown-original-status';
-      return { language: document.documentElement.lang, ready, description, readme, readmeText, calls, unchanged, rawError, unknown: model.statusLabel };
+      return { language: document.documentElement.lang, ready, description, readme, readmeText, calls, unchanged, rawError, diagnostic, unknown: model.statusLabel };
     });
     evidence.push({ locale, result, errors });
     expect(errors).toEqual([]);
     expect(result.language).toBe(locale);
     expect(result.ready).toBe(locale === 'en' ? 'Connected' : '连接可用');
-    expect(result.description).toContain(locale === 'en' ? 'Known tools: 1' : '1 个已知工具');
+    expect(result.description).toContain(locale === 'en' ? '1 known tools' : '1 个已知工具');
     expect(result.readme).toContain(locale === 'en' ? '## MCP Service' : '## MCP 服务');
     expect(result.readme).toContain(locale === 'en' ? 'Target Tool Summary' : '目标工具摘要');
     expect(result.readmeText).toContain('用户服务 {0}');
@@ -91,7 +91,9 @@ for (const locale of ['zh-cn', 'en']) test(`${locale} 首次求值及详情使�
     expect(result.readmeText).toContain('{0}');
     expect(result.calls).toEqual(['disconnect', 'connect', 'cancel', 'authorize'].map(action => ['用户服务 {0}', action]));
     expect(result.unchanged).toBe(true);
-    expect(result.rawError).toBe('原始服务错误 /home/alice {0}');
+    expect(result.rawError).toBe(locale === 'en' ? 'Connection status unknown (catalog unavailable)' : '连接状态未知（目录读取失败）');
+    expect(result.diagnostic).toContain('原始服务错误');
+    expect(result.diagnostic).toContain('/home/alice');
     expect(result.unknown).toBe('unknown-original-status');
   } finally { await page.close(); }
 });

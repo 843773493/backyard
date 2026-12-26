@@ -46,9 +46,20 @@ app/core/
 专用存储子包内部的 SQL、schema、投影与读写 owner 见各子包对应的 `AGENTS.md`。
 ```
 
+## 任务归属与周期维护
+
+- 随实例关闭的长期协程由所属 [LifetimeScope](../../sdk/python/src/backyard_plugin_sdk/lifecycle.py) 持有，例如 `scope.start_task(observe, label="observe")`。传入可调用对象，先取消并排空再释放依赖。当前函数内能结清的短期并发留在原调用方。
+- 固定间隔的工作加入 SDK [start_maintenance](../../sdk/python/src/backyard_plugin_sdk/maintenance.py) 的原任务集合，例如 `MaintenanceTask("prune", interval_ms, False, prune)`。工作区装配见 [workspace_lifecycle.py](../workspace_lifecycle.py)，清理资格和引用检查留在数据 owner。Gateway 可暂停的[按需维护](../gateway/server/AGENTS.md#按需维护)另有调度语义。
+- 需要重启后恢复的 Thread 工作走[后台工作注册器](../services/orchestration/background_work/AGENTS.md)，工作区持久任务走[原编排](../services/orchestration/persistent_tasks/AGENTS.md)。进程内句柄不能代替持久回执。
+
+## 共享读取与收尾
+
+- [start_in_flight_read](in_flight_read.py) 仅合并未完成的等价读取。各请求先鉴权，由 owner 的实例范围与键共同保证目标、授权、代次、版本和查询条件等价。不能证明时独立读。等待者独立取消时参考 [MCP 基线读取](../services/infrastructure/mcp/connection_service.py) 的 `await asyncio.shield(pending)`，owner 仍负责观察失败和关闭。不要合并写入或当作结果缓存。
+- 异步清理用 SDK 的 `await run_cleanup_shielded(cleanup)`，默认等待清理完成而不重抛等待期间收到的取消。需要随后传播该取消时传 `propagate_cancel=True`。必须等同步 worker 完成才能释放准入时用 [run_sync_shielded](shielded_cleanup.py)，例如 `await run_sync_shielded(store.prune)`。不要用清理保护包住整个可取消的业务请求。
+
 ## 共享原语与专用子包说明
 
-- 进程内 `LifetimeScope`、异步收尾和周期调度由 `backyard_plugin_sdk.lifecycle`／`maintenance` 唯一实现；request_id 上下文由 SDK `request_context` 持有，Trace 中间件只绑定和恢复。工作区六项维护由 `app/workspace_lifecycle.py` 静态装配，先排空再关闭依赖；fork 恢复、Terminal steering、Gateway 与 federation 自身维护继续沿原 owner。
+- 进程内生命周期、异步收尾和周期调度由 `backyard_plugin_sdk.lifecycle`／`maintenance` 唯一实现。request_id 上下文由 SDK `request_context` 持有，Trace 中间件只绑定和恢复。fork 恢复、Terminal steering、Gateway 与 federation 自身维护继续沿原 owner。
 - `execution_identity.py` 持有执行作用域的 Gateway 和操作者身份。HTTP 中间件负责从传输解析并绑定，独立后台执行由创建方从原业务事实显式传入。
 - `child_process_state.py`：资源账本使用的进程身份与退出状态值；它不创建或管理进程。Gateway 的进程生命周期继续由 `app/gateway/runtime/` 负责。
 - `http_cache.py`：对显式登记的 HTTP 路由模板统一设置失败响应 no-store，Backend 与 Gateway 共用；沿 Starlette 的路由模板匹配，不解析资源 URI、不处理权限或正文校验器，不改变其它接口策略。
@@ -62,7 +73,6 @@ app/core/
 - `resource_uri.py`：资源 URI 的唯一纯 grammar、值对象与构造器，供 domain、Gateway 和 infrastructure 直接消费。只校验逻辑地址，不访问 catalog、正文、文件系统或网络；资源绑定、revision、能力和联邦策略仍归各自 owner。旧 `resource_platform/virtual_resources/grammar.py` 下线，不增加重导出 shim 或第二解析器。
 - `filesystem/` 提供原生路径、同步、同目录原子发布和显式私有访问。普通发布遵循目录权限，私有读取校验实际句柄，数据 owner 决定何时使用私有权限及只读保护。
 - `search_deadline.py`：Gateway 与各领域查询共用端到端期限，区分传输中的 UTC 时间和实际执行的单调时钟。
-- `in_flight_read.py`：按 owner 提供的等价键获取或启动任务，任务完成时释放引用。授权、范围、等待者取消和关闭仍由调用方结算。
 - `time_schedule.py`：interval/cron、时区及skip/run_latest/catch_up的纯计划点计算，Gateway旧生成器与工作区持久任务共用；不保存游标、不调度执行。
 - `update_units.py`：升级单元的唯一声明与只读投影（`UpdateUnit`/`UpdateRegistry`），供 Gateway 与工作区后端按同一形状汇总状态。只做声明、依赖/漂移校验与状态投影，不含执行句柄、不调度、不读库；执行仍由各数据 owner 的既有迁移入口负责。
 - `key_lock_pool.py`：进程内 per-key 串行锁的中立实现（`KeyLockPool` 固定分片锁池）。

@@ -4,7 +4,7 @@ import { useState } from 'react';
 import { t } from '../../../../../../shared/core/i18n/index.js';
 import { changeChannelBinding } from '../../../../api/gateway/channels.js';
 import type { GatewayWorkspaceRequestTarget } from '../../../../api/workspaceIdentity.js';
-import type { ChannelChatIdentity } from '../../../../types/protocol_generated/backyard/gateway/v2/channels.js';
+import type { ChannelChatIdentity } from '@backyard/protocol/json/gateway/v2/channels';
 import WarmActionDialog from '../../../overlays/WarmActionDialog.js';
 import { useChannelSnapshot } from './useChannelSnapshot.js';
 import { channelChats, chatKey, chatKind, shortId } from './presentation.js';

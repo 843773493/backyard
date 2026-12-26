@@ -1,10 +1,15 @@
 """v2 executions 的显式持久化 owner；只通过注入的基础存储与兄弟 owner 工作。"""
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import TYPE_CHECKING
 
+from app.core.session_control_thread_catalog import activity
 from app.services.infrastructure.rollout_context.execution.composer_queue import (
     RolloutComposerQueueMixin,
+)
+from app.services.infrastructure.rollout_context.execution.directory import (
+    read_directory_activity,
 )
 from app.services.infrastructure.rollout_context.execution.dispatch import (
     RolloutExecutionDispatchMixin,
@@ -53,6 +58,8 @@ from app.services.infrastructure.rollout_context.execution.turns import (
 )
 
 if TYPE_CHECKING:
+    from sqlite3 import Connection
+
     from app.services.infrastructure.rollout_context.store import RolloutContextStore
 
 
@@ -75,5 +82,19 @@ class RolloutExecutionStore(
     CanonicalItemCommitMixin,
 ):
     def __init__(self, context: RolloutContextStore) -> None:
+        self.on_input_accepted: Callable[[str, str, str, str], None] | None = None
+        self.on_turn_finished: Callable[[str, str, str, str], None] | None = None
         self._context = context
         self._storage = context.storage
+
+    def commit_execution(self, connection: Connection, session_id: str, thread_id: str) -> None:
+        """原写锁覆盖三次提交。用本事务即将提交的事实排除幂等重试和队尾变化。"""
+        with self._storage._path_resolver.control_access.open(session_id) as control:
+            pending, report_id, previous = activity.current_activity(control, thread_id)
+            updated = read_directory_activity(connection, session_id, thread_id, report_id)
+            if pending is None and previous == updated:
+                self._storage._commit_connection(connection)
+                return
+            token = activity.register_activity(control, thread_id, report_id)
+            self._storage._commit_connection(connection)
+            activity.settle_activity(control, thread_id, token, report_id, updated)

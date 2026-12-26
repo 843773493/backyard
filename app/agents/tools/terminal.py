@@ -140,7 +140,7 @@ async def _read_pending_output(
     terminal_id: str,
     input_accepted: bool = False,
     known_terminal_status: object = None,
-) -> tuple[str, dict[str, Any]]:
+) -> tuple[str, dict[str, Any], bool]:
     try:
         read = await terminal_client.read_terminal(terminal_id, observe_wait=invocation_context.observe_wait)
     except _TERMINAL_OPERATION_ERRORS as error:
@@ -168,7 +168,7 @@ async def _read_pending_output(
             "[... 早期终端输出已超出重放窗口，以下为当前缓冲区快照 ...]\n"
             f"{output}"
         )
-    return output, terminal
+    return output, terminal, read["can_complete"]
 
 
 def create_exec_command_tool(
@@ -308,7 +308,7 @@ def create_exec_command_tool(
             with invocation_context.observe_wait(wait_seconds):
                 deadline = asyncio.get_running_loop().time() + wait_seconds
                 while True:
-                    pending_output, latest_terminal = await _read_pending_output(
+                    pending_output, latest_terminal, _ = await _read_pending_output(
                         terminal_client=terminal_client,
                         invocation_context=invocation_context,
                         terminal_id=terminal_id,
@@ -372,12 +372,14 @@ def create_write_stdin_tool(
 
     @tool("write_stdin")
     async def write_stdin(
-        session_id: Annotated[str, Field(description="exec_command 或 list_terminal_sessions 返回的终端资源 ID，不是聊天 Session。")],
+        session_id: Annotated[str, Field(description="同一工作区内的终端资源 ID，可由其他会话提供，不是聊天 Session。")],
         chars: Annotated[str, Field(description="空字符串只续读；非空向原终端发送输入。")] = "",
+        keep_in_workspace: Annotated[bool, Field(description="显式保留原终端到工作区，不重启或关联。不指定时保持原范围。")] = False,
         yield_time_ms: Annotated[int, Field(ge=0, description="等待本次输出的窗口，不是命令超时。")] = DEFAULT_WRITE_STDIN_YIELD_TIME_MS,
         max_output_tokens: Annotated[int, Field(gt=0)] | None = None,
     ) -> dict[str, Any]:
-        """用 exec_command 返回的 session_id 继续同一终端。chars="" 只读新增输出；非空则写入后读取。
+        """凭 session_id 直接接手同一工作区的终端，无需关联。chars="" 按本 Thread 位置只读新增输出；非空则写入后读取。
+        同一 PTY 的输出包含其他人的操作。独立后台命令只读。keep_in_workspace 会在读写前保留原实例。
 
         等待窗口结束不意味着命令结束；交互 Shell 存活不代表有命令在跑。max_output_tokens 限制输出预览。
         """
@@ -387,6 +389,14 @@ def create_write_stdin_tool(
                 empty_poll=not chars,
             )
             started_at = monotonic()
+            if keep_in_workspace:
+                try:
+                    await terminal_client.promote(session_id)
+                except _TERMINAL_OPERATION_ERRORS as error:
+                    raise _terminal_failure(
+                        stage="promote", terminal_id=session_id, submission="not_dispatched",
+                        error=f"未确认终端保留到工作区，未发送输入。请先核对原终端。{error}",
+                    ) from error
             if chars:
                 try:
                     terminal = await terminal_client.get_resource(session_id)
@@ -414,7 +424,7 @@ def create_write_stdin_tool(
             with invocation_context.observe_wait(wait_seconds):
                 deadline = asyncio.get_running_loop().time() + wait_seconds
                 while True:
-                    pending_output, latest_terminal = await _read_pending_output(
+                    pending_output, latest_terminal, can_complete = await _read_pending_output(
                         terminal_client=terminal_client,
                         invocation_context=invocation_context,
                         terminal_id=session_id,
@@ -442,7 +452,10 @@ def create_write_stdin_tool(
                 max_output_tokens=max_output_tokens,
                 exit_code=exit_code,
             )
-            await _settle_terminal_result(terminal_client, result, input_accepted=bool(chars))
+            if keep_in_workspace:
+                result["retention_scope"] = latest_terminal["retention_scope"]
+            if can_complete:
+                await _settle_terminal_result(terminal_client, result, input_accepted=bool(chars))
             return result
 
     write_stdin.handle_tool_error = True
@@ -458,7 +471,7 @@ def create_list_terminal_sessions_tool(context: CustomToolFactoryContext) -> Bas
     ) -> dict[str, Any]:
         """找回当前 Thread 的终端 session_id 和可复用的工作目录 workdir_uri。
 
-        默认仅列活动执行。include_completed 包含已结束项，最多 64 条。
+        未列出不代表终端不存在，可按 ID 接手，勿重发命令。默认仅列活动执行。include_completed 包含已结束项，最多 64 条。
         """
         async with _terminal_operation(context.terminal_resource_owner, context.invocation_context) as terminal_client:
             terminals = await terminal_client.list_resources()
@@ -493,11 +506,11 @@ def create_list_terminal_sessions_tool(context: CustomToolFactoryContext) -> Bas
 
 
 def create_kill_terminal_tool(context: CustomToolFactoryContext) -> BaseTool:
-    """创建终止当前 Thread 可操作的终端执行的工具。"""
+    """创建按 ID 停止同一工作区终端的工具。"""
 
     @tool("kill_terminal")
     async def kill_terminal(session_id: Annotated[str, Field(description="精确终端资源 ID，不是聊天 Session。")]) -> dict[str, Any]:
-        """停止指定终端的进程树，可能中断任务，保留终端记录。只查输出用 write_stdin，不用停止试探状态或自动腾名额。"""
+        """按 ID 停止同一工作区指定终端的进程树，可能中断任务，保留终端记录。只查输出用 write_stdin，不用停止试探状态或自动腾名额。"""
         async with _terminal_operation(context.terminal_resource_owner, context.invocation_context) as terminal_client:
             try:
                 terminal = await terminal_client.get_resource(session_id)
@@ -523,7 +536,7 @@ def create_kill_terminal_tool(context: CustomToolFactoryContext) -> BaseTool:
                         ),
                     ) from error
                 terminal = stopped["terminal"]
-            final_output, terminal = await _read_pending_output(
+            final_output, terminal, _ = await _read_pending_output(
                 terminal_client=terminal_client,
                 invocation_context=context.invocation_context,
                 terminal_id=session_id,

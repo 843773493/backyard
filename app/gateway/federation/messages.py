@@ -7,6 +7,7 @@ visited set、hop/transit 上限与 target/operation 解析都在这里，避免
 
 from __future__ import annotations
 
+import math
 import time
 
 from app.gateway.federation.grants import (
@@ -18,6 +19,7 @@ from app.gateway.federation.grants import (
 from app.protocol.federation import (
     FEDERATION_DEADLINE_EXCEEDED,
     FEDERATION_GRANT_KIND_MISMATCH,
+    FEDERATION_MALFORMED_FRAME,
     FEDERATION_TRANSIT_LIMIT_EXCEEDED,
     FederationError,
 )
@@ -135,6 +137,8 @@ def require_target(payload: dict[str, object]) -> FederationGrantTarget:
 def remaining_deadline(deadline_at: float | None) -> float:
     if deadline_at is None:
         return FEDERATION_DEADLINE_SECONDS
+    if not math.isfinite(deadline_at):
+        raise FederationError(FEDERATION_MALFORMED_FRAME, "联邦执行期限必须为有限 UTC 时间戳")
     remaining = deadline_at - time.time()
     if remaining <= 0:
         raise FederationError(FEDERATION_DEADLINE_EXCEEDED, "联邦操作已超过总 deadline")

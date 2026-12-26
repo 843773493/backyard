@@ -1,8 +1,8 @@
 import { createRuntimeLogger } from "@backyard/plugin-sdk/logging";
 
 import path from "node:path";
-import { mkdir, open, opendir, readFile, readdir, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
-import { randomUUID } from "node:crypto";
+import { lstat, mkdir, open, opendir, readFile, readdir, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from "node:crypto";
 
 const logger = createRuntimeLogger("browser", "browser.browserStateStore");
 
@@ -31,6 +31,9 @@ export const DEFAULT_CHECKPOINT_LIMITS = Object.freeze({
   workspaceCheckpointMaxBytes: 2 * 1024 * 1024 * 1024,
 });
 
+// BCP2 = 版本标识 + 96 位随机数 + 128 位认证标签 + 加密 JSON。旧明文不能当作密文读取。
+export const CHECKPOINT_FORMAT = Buffer.from("BCP2");
+export const CHECKPOINT_OVERHEAD = CHECKPOINT_FORMAT.length + 12 + 16;
 const CHECKPOINT_SCAN_BATCH_SIZE = 64;
 export const SCREENSHOT_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 
@@ -65,24 +68,26 @@ function sameCheckpointSizes(left, right) {
  */
 
 export class BrowserStateStore {
-  constructor({ workspaceRoot, workspaceId, gatewayId, checkpointLimits = DEFAULT_CHECKPOINT_LIMITS }) {
+  constructor({ workspaceRoot, stateDir, workspaceId, gatewayId, checkpointLimits = DEFAULT_CHECKPOINT_LIMITS }) {
     this.workspaceRoot = path.resolve(workspaceRoot);
     this.workspaceId = workspaceId;
     this.gatewayId = gatewayId;
-    this.stateDir = path.join(this.workspaceRoot, ".bkyd", "browser-manager");
+    this.stateDir = stateDir;
     this.screenshotDir = path.join(this.stateDir, "screenshots");
     this.downloadDir = path.join(this.stateDir, "downloads");
     this.captureDir = path.join(this.stateDir, "captures");
     this.captureStagingDir = path.join(this.captureDir, ".pending");
     this.checkpointDir = path.join(this.stateDir, "checkpoints");
+    this.checkpointKeyPath = path.join(this.stateDir, "checkpoint.key");
     this.profileDir = path.join(this.stateDir, "profiles");
     this.stateFile = path.join(this.stateDir, "browsers.json");
     this.checkpointLimits = { ...DEFAULT_CHECKPOINT_LIMITS, ...checkpointLimits };
-    // 配额索引记录序列化文件的字节数（含末尾换行），不是内容hash或检查点版本。
+    // 配额索引记录密文文件的完整字节数，不是内容hash或检查点版本。
     /** @type {Map<string, number> | null} */
     this.checkpointSizeBytesByBrowserId = null;
     // 读、写、删除及配额查询共用串行尾部；失败不阻断下一次显式操作。
     this.checkpointOperationTail = Promise.resolve();
+    this.checkpointFormatVerified = false;
   }
 
   checkpointPath(browserId) {
@@ -97,7 +102,48 @@ export class BrowserStateStore {
     return path.join(this.profileDir, browserId);
   }
 
-  async readCheckpoint(browserId) {
+  async checkpointKey(create) {
+    const file = this.checkpointKeyPath;
+    if (create) {
+      try {
+        await writeFile(file, randomBytes(32), { flag: "wx", mode: 0o600 });
+      } catch (error) {
+        if (error.code !== "EEXIST") throw error;
+      }
+    }
+    const metadata = await lstat(file);
+    if (!metadata.isFile() || metadata.size !== 32 || (process.platform !== "win32" &&
+        ((metadata.mode & 0o077) !== 0 || metadata.uid !== process.getuid()))) {
+      throw new Error("浏览器检查点密钥不是仅当前账户可用的有效密钥");
+    }
+    return readFile(file);
+  }
+
+  checkpointBinding(browserId) {
+    return Buffer.from(JSON.stringify([CHECKPOINT_FORMAT.toString(), this.gatewayId, this.workspaceId, browserId]));
+  }
+
+  encodeCheckpoint(browserId, serialized, key) {
+    const nonce = randomBytes(12);
+    const cipher = createCipheriv("aes-256-gcm", key, nonce);
+    cipher.setAAD(this.checkpointBinding(browserId));
+    const body = cipher.update(serialized);
+    const final = cipher.final();
+    return Buffer.concat([CHECKPOINT_FORMAT, nonce, cipher.getAuthTag(), body, final]);
+  }
+
+  async decodeCheckpoint(browserId, bytes) {
+    if (bytes.length < CHECKPOINT_OVERHEAD || !bytes.subarray(0, 4).equals(CHECKPOINT_FORMAT)) {
+      throw new SyntaxError("检查点格式不受支持，请保留原件并核实来源版本");
+    }
+    const key = await this.checkpointKey(false);
+    const decipher = createDecipheriv("aes-256-gcm", key, bytes.subarray(4, 16));
+    decipher.setAAD(this.checkpointBinding(browserId));
+    decipher.setAuthTag(bytes.subarray(16, CHECKPOINT_OVERHEAD));
+    return Buffer.concat([decipher.update(bytes.subarray(CHECKPOINT_OVERHEAD)), decipher.final()]);
+  }
+
+  async readCheckpoint(browserId, summary) {
     const filePath = this.checkpointPath(browserId);
     const execution = this.checkpointOperationTail.then(async () => {
       let stage = "目录核验";
@@ -118,9 +164,12 @@ export class BrowserStateStore {
           );
         }
         stage = "正文读取";
-        const serialized = await readFile(filePath, "utf8");
+        const bytes = await readFile(filePath);
         stage = "正文解析";
-        return JSON.parse(serialized);
+        const checkpoint = JSON.parse((await this.decodeCheckpoint(browserId, bytes)).toString("utf8"));
+        // 离线加密改变文件大小，冷启动成功后由 Manager 的原 persist 一并发布。
+        if (summary) summary.size_bytes = bytes.length;
+        return checkpoint;
       } catch (error) {
         if (error?.code === "ENOENT" && ["文件检查", "正文读取"].includes(stage)) {
           this.checkpointSizeBytesByBrowserId?.delete(browserId);
@@ -145,8 +194,8 @@ export class BrowserStateStore {
   }
 
   async writeCheckpoint(browserId, checkpoint) {
-    const serialized = `${JSON.stringify(checkpoint)}\n`;
-    const sizeBytes = Buffer.byteLength(serialized, "utf8");
+    const serialized = Buffer.from(JSON.stringify(checkpoint));
+    const sizeBytes = CHECKPOINT_OVERHEAD + serialized.length;
     if (sizeBytes > this.checkpointLimits.perCheckpointMaxBytes) {
       throw checkpointQuotaError(
         "browser_checkpoint_too_large",
@@ -184,8 +233,13 @@ export class BrowserStateStore {
         }
         stage = "目录创建";
         await mkdir(this.checkpointDir, { recursive: true });
+        stage = "检查点密钥与原件核验";
+        const key = await this.checkpointKey(!this.checkpointSizeBytesByBrowserId.size);
+        if (this.checkpointSizeBytesByBrowserId.has(browserId)) {
+          await this.decodeCheckpoint(browserId, await readFile(filePath));
+        }
         stage = "正文写入";
-        await writeFile(temporaryFile, serialized, "utf8");
+        await writeFile(temporaryFile, this.encodeCheckpoint(browserId, serialized, key), { flag: "wx", mode: 0o600 });
         stage = "文件发布";
         await rename(temporaryFile, filePath);
       } catch (error) {
@@ -208,6 +262,7 @@ export class BrowserStateStore {
           { cause },
         );
         wrapped.code = error?.code || "browser_checkpoint_write_failed";
+        wrapped.preserveCheckpoint = this.checkpointSizeBytesByBrowserId?.has(browserId);
         throw wrapped;
       }
       this.checkpointSizeBytesByBrowserId.set(browserId, sizeBytes);
@@ -263,6 +318,20 @@ export class BrowserStateStore {
     const execution = this.checkpointOperationTail.then(async () => {
       if (this.checkpointSizeBytesByBrowserId === null) {
         await this.ensureCheckpointSizes();
+        // 旧运行记录没有外层格式声明，全部主文件核实后才能随本轮状态发布。
+        if (!this.checkpointFormatVerified) {
+          for (const id of this.checkpointSizeBytesByBrowserId.keys()) {
+            const file = await open(this.checkpointPath(id), "r");
+            try {
+              const header = Buffer.alloc(CHECKPOINT_FORMAT.length);
+              await file.read(header);
+              if (!header.equals(CHECKPOINT_FORMAT)) throw new Error(`浏览器检查点需先离线迁移，保留原件: ${id}`);
+            } finally {
+              await file.close();
+            }
+          }
+          this.checkpointFormatVerified = true;
+        }
         return;
       }
       const actual = await this.scanCheckpointSizes({ cleanupTemporaryFiles: false });
@@ -360,6 +429,10 @@ export class BrowserStateStore {
         || parsed.schema_version !== browserRecordsVersion(parsed.browsers)) {
         throw new Error("浏览器状态文件格式错误");
       }
+      if (parsed.checkpoint_format !== undefined && parsed.checkpoint_format !== CHECKPOINT_FORMAT.toString()) {
+        throw new Error("浏览器检查点格式声明不受支持");
+      }
+      this.checkpointFormatVerified = parsed.checkpoint_format !== undefined;
       const ids = new Set();
       for (const record of parsed.browsers) {
         this.validateRecord(record);
@@ -398,6 +471,7 @@ export class BrowserStateStore {
   async write(stateSnapshot) {
     for (const record of stateSnapshot.browsers) this.validateRecord(record);
     const stateFilePayload = { ...stateSnapshot,
+      ...(this.checkpointFormatVerified && { checkpoint_format: CHECKPOINT_FORMAT.toString() }),
       schema_version: browserRecordsVersion(stateSnapshot.browsers), workspace_id: this.workspaceId };
     const serialized = `${JSON.stringify(stateFilePayload, null, 2)}\n`;
     const temporaryFile = `${this.stateFile}.${process.pid}.${randomUUID()}.tmp`;

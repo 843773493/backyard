@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from collections import defaultdict, deque
 from collections.abc import Callable, Coroutine, Mapping
 from dataclasses import replace
 from typing import TYPE_CHECKING, Literal
@@ -31,7 +32,10 @@ from app.services.infrastructure.rollout_context.checkpoint.saver import (
 from app.services.mapping.itemized.thread_seed import frozen_thread_seed
 from app.services.orchestration.event_stream.contracts import SuccessfulToolCall
 from app.services.orchestration.execution_step.ports import CompletionObligation
-from app.services.orchestration.runtime_source_dispatcher import RuntimeSourceDispatcher
+from app.services.orchestration.runtime_source_dispatcher import (
+    RuntimeSourceDispatcher,
+    background_result_identity,
+)
 
 if TYPE_CHECKING:
     from app.services.orchestration.communication.service import (
@@ -49,6 +53,64 @@ def _explicit_report_identity(admission_idempotency_key: str) -> str:
 
 def _automatic_report_identity(admission_idempotency_key: str) -> str:
     return f"subagent-result:{admission_idempotency_key}"
+
+
+def read_delegation_tree(
+    control: SessionControlStore, saver: RolloutCheckpointSaver, session_id: str, roots: set[str],
+) -> list[dict[str, object]]:
+    """只读成员发出的委派，不把同 Session 的平级团队、普通 Fork 或成员启动当作子任务。"""
+    children = defaultdict(list)
+    for intent, parent, delegation_id, report in control.active_delegations():
+        if intent.session_id != session_id:
+            raise RuntimeError("委派不属于当前 Session")
+        children[parent].append((intent, delegation_id, report))
+    pending = deque((root, 0) for root in sorted(roots))
+    seen = set(roots)
+    rows = []
+    while pending:
+        parent, depth = pending.popleft()
+        for intent, delegation_id, report in children.get(parent, ()):
+            child = intent.thread_id
+            if child in seen:
+                continue
+            seen.add(child)
+            pending.append((child, depth + 1))
+            bound = intent.state == "bound"
+            outcome = saver.runtime_execution_outcome(session_id, child, intent.execution_binding_id) if bound else None
+            key = intent.admission_idempotency_key
+            delivery = "not_requested"
+            disposition = None
+            if report and bound:
+                operation, _ = background_result_identity(session_id, parent, _automatic_report_identity(key))
+                receipt = saver.composer_queue_receipt(session_id, parent, operation)
+                delivery = "pending"
+                if receipt is None:
+                    outgoing = control.get_communication_outbox(_explicit_report_identity(key))
+                    if outgoing is not None:
+                        try:
+                            inbox = control.get_communication_inbox(outgoing.communication_id)
+                        except KeyError:
+                            delivery = "not_delivered" if outgoing.state in {"failed", "cancelled"} else "unconfirmed"
+                        else:
+                            if inbox.target_thread_id != parent:
+                                raise RuntimeError("委派报告回执与原父线程不一致")
+                            receipt = saver.composer_queue_receipt(session_id, parent, inbox.admission_id)
+                            if inbox.state in {"failed", "cancelled"} or inbox.terminal_outcome == "withdrawn":
+                                delivery = "not_delivered"
+                if receipt is not None:
+                    disposition = receipt.disposition
+                    delivery = {"queued": "queued", "pending_steering": "queued", "opened": "delivered",
+                                "applied": "delivered", "withdrawn": "not_delivered",
+                                "not_applied": "not_delivered"}[disposition]
+            elif report:
+                delivery = "cancelled" if intent.state == "cancelled" else "awaiting_admission"
+            rows.append({
+                "thread_id": child, "parent_thread_id": parent, "depth": depth + 1,
+                "delegation_id": delegation_id, "admission_state": intent.state,
+                "execution_id": intent.execution_binding_id if bound else None, "execution_outcome": outcome,
+                "delivery_state": delivery, "disposition": disposition,
+            })
+    return rows
 
 
 def explicit_report_operation(

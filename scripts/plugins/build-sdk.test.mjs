@@ -19,6 +19,9 @@ for (const language of ["node", "python"]) {
     mkdirSync(path.join(root, "resources/logging"), { recursive: true });
     cpSync(path.join(projectRoot, "LICENSE"), path.join(root, "LICENSE"));
     cpSync(path.join(projectRoot, "sdk", language), path.join(root, "sdk", language), { recursive: true, filter: file => !["node_modules", "dist", "build"].includes(path.basename(file)) });
+    if (language === "node") cpSync("packages/protocol", path.join(root, "packages/protocol"), {
+      recursive: true, filter: file => path.basename(file) !== "node_modules",
+    });
     for (const file of ["build-sdk.mjs", "prepare-product-sdk.mjs", "export-python-requirements.mjs"]) {
       cpSync(path.join(projectRoot, "scripts/plugins", file), path.join(root, "scripts/plugins", file));
     }
@@ -133,6 +136,16 @@ for (const language of ["node", "python"]) {
     const first = buildPluginSdk(options);
     expect(first.version).not.toBe("1.2.3");
     const original = readFileSync(first.archive);
+    if (language === "node") {
+      const protocol = path.join(root, "packages/protocol/json/backyard/gateway/v2/service_plugin.ts");
+      const content = readFileSync(protocol);
+      const development = { ...options, development: true };
+      const baseline = buildPluginSdk(development);
+      writeFileSync(protocol, content + "\nexport const protocolProbe = 1;\n");
+      expect(buildPluginSdk(development).digest).not.toBe(baseline.digest);
+      writeFileSync(protocol, content);
+      expect(buildPluginSdk(development)).toEqual(baseline);
+    }
     const productManifest = path.join(root, "package.json");
     const product = JSON.parse(readFileSync(productManifest, "utf8"));
     writeFileSync(productManifest, JSON.stringify({ ...product, version: "1.2.4" }, null, 2) + "\n");
@@ -291,5 +304,34 @@ for (const language of ["node", "python"]) {
       expect(probe.stdout).toContain("updated SDK content");
     }
     writeFileSync(path.join(artifacts, "archives.json"), JSON.stringify({ first, second, changed }, null, 2));
-  }, 120_000);
+  }, language === "node" ? 240_000 : 120_000);
 }
+
+test("相同 SDK 输入并发构建只发布一份完整归档", async () => {
+  const outputRoot = path.join(runRoot, "parallel");
+  const workers = [0, 1].map(index => Bun.spawn([process.execPath, "-e", `
+    import { buildPluginSdk } from "./scripts/plugins/build-sdk.mjs";
+    import { existsSync, writeFileSync } from "node:fs";
+    const outputRoot = ${JSON.stringify(outputRoot)};
+    const spawn = Bun.spawnSync;
+    Bun.spawnSync = (command, options) => {
+      if (command[1]?.endsWith("build.mjs")) {
+        writeFileSync(outputRoot + "/ready-${index}", "");
+        const deadline = Date.now() + 15000;
+        while (!existsSync(outputRoot + "/ready-${1 - index}")) {
+          if (Date.now() > deadline) throw new Error("等待另一构建进入编译阶段超时");
+          Bun.sleepSync(20);
+        }
+      }
+      return spawn(command, options);
+    };
+    console.log(JSON.stringify(buildPluginSdk({ projectRoot: process.cwd(), language: "node", development: true, outputRoot })));
+  `], { stdout: "pipe", stderr: "pipe" }));
+  const results = await Promise.all(workers.map(async worker => {
+    const [exit, stdout, stderr] = await Promise.all([worker.exited, worker.stdout.text(), worker.stderr.text()]);
+    expect(exit, stderr).toBe(0);
+    return JSON.parse(stdout);
+  }));
+  expect(results[0]).toEqual(results[1]);
+  expect(buildPluginSdk({ projectRoot, language: "node", development: true, outputRoot })).toEqual(results[0]);
+}, 30_000);

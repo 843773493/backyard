@@ -196,7 +196,7 @@ class ChannelRegistrationFlowDTO(_message.Message):
     def __init__(self, flow_id: _Optional[str] = ..., provider: _Optional[_Union[ChannelProviderIdentity, _Mapping]] = ..., registration_method: _Optional[str] = ..., status: _Optional[str] = ..., next_action: _Optional[str] = ..., authorization_uri: _Optional[str] = ..., qr_code_data: _Optional[str] = ..., next_poll_at: _Optional[str] = ..., expires_at: _Optional[str] = ..., candidate: _Optional[_Union[ChannelRegistrationCandidateDTO, _Mapping]] = ..., failure: _Optional[_Union[ChannelFailureDTO, _Mapping]] = ...) -> None: ...
 
 class ChannelDeliveryDTO(_message.Message):
-    __slots__ = ("source_message_id", "chat", "operation_id", "turn_id", "status", "sent_segments", "total_segments", "updated_at", "failure", "platform_message_ids")
+    __slots__ = ("source_message_id", "chat", "operation_id", "turn_id", "status", "sent_segments", "total_segments", "updated_at", "failure", "platform_message_ids", "target", "binding_revision", "direction")
     SOURCE_MESSAGE_ID_FIELD_NUMBER: _ClassVar[int]
     CHAT_FIELD_NUMBER: _ClassVar[int]
     OPERATION_ID_FIELD_NUMBER: _ClassVar[int]
@@ -207,6 +207,9 @@ class ChannelDeliveryDTO(_message.Message):
     UPDATED_AT_FIELD_NUMBER: _ClassVar[int]
     FAILURE_FIELD_NUMBER: _ClassVar[int]
     PLATFORM_MESSAGE_IDS_FIELD_NUMBER: _ClassVar[int]
+    TARGET_FIELD_NUMBER: _ClassVar[int]
+    BINDING_REVISION_FIELD_NUMBER: _ClassVar[int]
+    DIRECTION_FIELD_NUMBER: _ClassVar[int]
     source_message_id: str
     chat: ChannelChatIdentity
     operation_id: str
@@ -217,7 +220,10 @@ class ChannelDeliveryDTO(_message.Message):
     updated_at: str
     failure: ChannelFailureDTO
     platform_message_ids: _containers.RepeatedScalarFieldContainer[str]
-    def __init__(self, source_message_id: _Optional[str] = ..., chat: _Optional[_Union[ChannelChatIdentity, _Mapping]] = ..., operation_id: _Optional[str] = ..., turn_id: _Optional[str] = ..., status: _Optional[str] = ..., sent_segments: _Optional[int] = ..., total_segments: _Optional[int] = ..., updated_at: _Optional[str] = ..., failure: _Optional[_Union[ChannelFailureDTO, _Mapping]] = ..., platform_message_ids: _Optional[_Iterable[str]] = ...) -> None: ...
+    target: ChannelBindingTarget
+    binding_revision: int
+    direction: str
+    def __init__(self, source_message_id: _Optional[str] = ..., chat: _Optional[_Union[ChannelChatIdentity, _Mapping]] = ..., operation_id: _Optional[str] = ..., turn_id: _Optional[str] = ..., status: _Optional[str] = ..., sent_segments: _Optional[int] = ..., total_segments: _Optional[int] = ..., updated_at: _Optional[str] = ..., failure: _Optional[_Union[ChannelFailureDTO, _Mapping]] = ..., platform_message_ids: _Optional[_Iterable[str]] = ..., target: _Optional[_Union[ChannelBindingTarget, _Mapping]] = ..., binding_revision: _Optional[int] = ..., direction: _Optional[str] = ...) -> None: ...
 
 class ChannelSnapshotDTO(_message.Message):
     __slots__ = ("gateway_id", "revision", "configuration_revision", "writable_source_keys", "providers", "accounts", "chats", "bindings", "deliveries", "flows")

@@ -5,12 +5,12 @@ import PanelFeedback from '../../feedback/PanelFeedback.js';
 import { t, formatNumber } from "../../../../../shared/core/i18n/index.js";
 import { formatLocalTimestamp } from "../../../utils/format";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { readPersistentTask, type PersistentTaskDTO, type PersistentTaskConfigurationDTO, type TaskThreadTargetDTO } from "../../../api/persistentTasks";
+import { isSettledTask, isTerminalTask, readPersistentTask, type PersistentTaskDTO, type PersistentTaskConfigurationDTO, type TaskThreadTargetDTO } from "../../../api/persistentTasks";
 import type { GatewayWorkspaceRequestTarget } from "../../../api/workspaceIdentity";
 import { getSessionMainThread } from "../../../api/session/sessions";
 import { getWorkspace } from "../../../api/workspace";
 import { usePersistentTasks } from "../../../hooks/persistentTasks/usePersistentTasks";
-import { availableTaskActions, isSettledTask, isTerminalTask, type DispatchPersistentTaskAction, type PersistentTaskAction, type PersistentTaskActionSource, type TaskMutation } from "../../../hooks/persistentTasks/taskActions";
+import { availableTaskActions, type DispatchPersistentTaskAction, type PersistentTaskAction, type PersistentTaskActionSource, type TaskMutation } from "../../../hooks/persistentTasks/taskActions";
 import { errorMessage } from "../../../utils/errorMessage";
 import TooltipButton from "../../overlays/TooltipButton";
 import ListFeedback from '../../feedback/ListFeedback.js';
@@ -29,18 +29,20 @@ const persistentTaskTemplates = [
   ["custom", "settings-gear", "tasks.template.custom", "tasks.template.customHint"],
 ] as const;
 export type TaskViewIntent = { sequence: number } & (
-  { action: "list" } | { action: Exclude<PersistentTaskAction, TaskMutation>; task: PersistentTaskDTO }
+  { action: "list" } | { action: "details"; taskId: string } | { action: Exclude<PersistentTaskAction, TaskMutation>; task: PersistentTaskDTO }
 );
-export default function PersistentTaskPanel({ apiPort, target, sessionId, goalSessionId, hostError, onOpenSession, onOpenThread, onAction, intent, active = true }: {
+export default function PersistentTaskPanel({ apiPort, target, sessionId, goalSessionId, hostError, onOpenSession, onOpenThread, onAction, intent, reading, active = true }: {
   apiPort: number; target: GatewayWorkspaceRequestTarget; sessionId?: string; goalSessionId: string | null;
   onOpenThread: (target: TaskThreadTargetDTO) => Promise<void>;
   hostError?: string; onOpenSession: (sessionId: string) => Promise<void>;
   active?: boolean;
   onAction: DispatchPersistentTaskAction;
   intent?: TaskViewIntent;
+  reading?: { taskId?: string; history?: string[] };
 }) {
-  const [showHistory, setShowHistory] = useState(false);
-  const [positions, setPositions] = useState<string[]>([]);
+  const [showHistory, setShowHistory] = useState(Boolean(reading?.history));
+  const [positions, setPositions] = useState<string[]>(reading?.history ?? []);
+  const [restore, setRestore] = useState(reading?.taskId);
   const [lifecycle, setLifecycle] = useState("");
   const [kind, setKind] = useState("");
   const [sessionFilter, setSessionFilter] = useState<string>();
@@ -57,6 +59,11 @@ export default function PersistentTaskPanel({ apiPort, target, sessionId, goalSe
   const historyPageButton = useRef<HTMLButtonElement>(null);
   const focusedHistory = useRef<number>();
   const task = state.selected;
+  useLayoutEffect(() => {
+    if (!reading) return;
+    reading.history = showHistory ? positions : undefined;
+    reading.taskId = task?.task_id ?? restore;
+  }, [reading, task, positions, showHistory, restore]);
   const [pagingTask, setPagingTask] = useState<string>();
   const history = state.history;
   const editable = task?.application_type === "persistent_task" && task.configuration;
@@ -112,12 +119,15 @@ export default function PersistentTaskPanel({ apiPort, target, sessionId, goalSe
     catch (cause) { setNavigationError(errorMessage(cause)); return false; }
   };
   const back = () => { setEditor(null); state.select(""); };
+  const restoreId = !intent && !task && !editor && active && (!showHistory || state.catalog) ? restore : undefined;
+  useEffect(() => { if (intent || task || editor) setRestore(undefined); }, [intent, task, editor]);
   useEffect(() => {
-    if (!intent || !state.loaded) return;
+    if (!state.loaded || (!intent && !restoreId)) return;
     setNavigationError(null);
-    if (intent.action === "list") { back(); setShowHistory(false); setLifecycle(""); setKind(""); resetPage(); return; }
+    if (intent?.action === "list") { back(); setShowHistory(false); setLifecycle(""); setKind(""); resetPage(); return; }
     const controller = new AbortController();
     const reveal = (current: PersistentTaskDTO) => {
+      if (!intent) { state.select(current.task_id, current); return; }
       if (intent.action === "edit") {
         const problem = intent.task.configuration && configurationProblem(intent.task.configuration);
         if (problem || !availableTaskActions(current).includes("edit")) {
@@ -128,13 +138,16 @@ export default function PersistentTaskPanel({ apiPort, target, sessionId, goalSe
       // 编辑保存仍使用用户选择时的原 revision，详情使用当前快照。
       void source(intent.action === "edit" ? intent.task : current).run(intent.action);
     };
-    const current = state.items.find(item => item.task_id === intent.task.task_id);
+    const taskId = intent ? ("taskId" in intent ? intent.taskId : intent.task.task_id) : restoreId;
+    if (!taskId) return;
+    // 任务可能已结算或移出原页，当前列表和分页都不能证明它已删除。
+    const current = state.items.find(item => item.task_id === taskId) ?? state.catalog?.items.find(item => item.task_id === taskId);
     if (current) reveal(current);
-    else void readPersistentTask(apiPort, target, intent.task.task_id, controller.signal, scopedSession)
+    else void readPersistentTask(apiPort, target, taskId, controller.signal, scopedSession)
       .then(value => { if (!controller.signal.aborted) reveal(value); })
-      .catch(cause => { if (!controller.signal.aborted) setNavigationError(errorMessage(cause)); });
+      .catch(cause => { if (!controller.signal.aborted) { setNavigationError(errorMessage(cause)); setRestore(undefined); } });
     return () => controller.abort();
-  }, [intent?.sequence, state.loaded, scopedSession]);
+  }, [intent?.sequence, state.loaded, scopedSession, restoreId]);
   useEffect(() => {
     if (intent?.action !== "history" || task?.task_id !== intent.task.task_id || focusedHistory.current === intent.sequence) return;
     focusedHistory.current = intent.sequence;

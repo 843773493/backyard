@@ -138,7 +138,7 @@ export class TerminalConnection {
       this.lastSentCols = null;
       this.lastSentRows = null;
       this.onMode("detached");
-      if (event.code === 4009) {
+      if (event.code === 4009 || event.code === 1008) {
         this.desiredAttached = false;
         this.onRevoked();
       }

@@ -25,6 +25,26 @@ test("Insiders 本地签发可重试，显式授权时可将相同产物发布�
   }
   await put(path.join(repository, ".gitignore"), "out/\n");
   await put(path.join(repository, "package.json"), JSON.stringify({ version }));
+  // 审查业务和装配的独立测试使用真实候选与检查器。此装具只替换 Agent 工具
+  // 装配及其检查器，保留 Git 冻结、正式签发闸门、制品完整性和发布入口。
+  for (const file of ["app/__init__.py", "configs/__init__.py", "resources/skills/fixture/SKILL.md",
+    "sdk/python/src/fixture.py", "packages/process-runtime/bindings/python/fixture.py",
+    "src/shared/fixture.mjs", "plugins/fixture/fixture.mjs", "tests/unit/agents/tools/test_web_tools.py",
+    "packaging/runtime/bundled-plugin-builds.json"]) {
+    await put(path.join(repository, file), "");
+  }
+  await put(path.join(repository, "scripts/release/inspect_agent_capabilities.py"), `
+import hashlib, json, sys
+from pathlib import Path
+coverage = {"tools": {}, "skills": {"sample/SKILL.md": []}, "plugins": {}, "errors": []}
+if sys.argv[4]:
+    with Path(sys.argv[4]).open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    if digest != sys.argv[5]:
+        raise ValueError("发行组件不符合清单")
+    coverage["application_archive_sha256"] = digest
+print(json.dumps(coverage))
+`);
   // 用同候选的小型构建产物代替耗时的原生打包，签发和 npm pack 走真实入口。
   await put(path.join(repository, "scripts/release/package-runtime.mjs"), `
     import { cp } from "node:fs/promises";
@@ -116,9 +136,24 @@ test("Insiders 本地签发可重试，显式授权时可将相同产物发布�
   }
   const args = ["--no-env-file", entry, "--windows", windows, "--destination", destination,
     "--sequence", "1", "--expires-at", new Date(Date.now() + 300_000).toISOString()];
+  const inspectionEnv = { ...process.env,
+    UV_PROJECT_ENVIRONMENT: path.resolve(".venv"),
+    PATH: bin + path.delimiter + process.env.PATH,
+  };
+  const evidence = path.join(workspace, "agent-review.json");
+  const reviews = {};
+  for (const target of ["linux-x64", desktopTarget, "windows-npm-x64"]) {
+    const report = spawnSync(process.execPath, [path.resolve("scripts/release/policy.mjs"), "agent-capabilities", "--target", target],
+      { cwd: projectRoot, env: inspectionEnv, encoding: "utf8", timeout: 10_000 });
+    expect(report.status, report.stderr).toBe(1);
+    const { fingerprint, findings } = JSON.parse(report.stdout);
+    expect(findings.map(item => item.id)).toEqual(["missing-release-baseline"]);
+    reviews[target] = { fingerprint, decisions: { "missing-release-baseline": { status: "verified", reason: "隔离签发流程装具" } } };
+  }
+  await put(evidence, JSON.stringify({ reviews }));
   const run = (...extra) => spawnSync(process.execPath, [...args, ...extra], {
     cwd: projectRoot, encoding: "utf8", timeout: 35_000,
-    env: { ...process.env, PATH: bin + path.delimiter + process.env.PATH,
+    env: { ...inspectionEnv,
       npm_config_registry: "http://127.0.0.1:1/", npm_config_fetch_retries: "0",
       npm_config_cache: path.join(workspace, "npm-cache") },
   });
@@ -134,7 +169,7 @@ test("Insiders 本地签发可重试，显式授权时可将相同产物发布�
   expect(missingWindowsNpm.stderr).toContain(path.join(windows, "runtime", "component-release", "manifest.unsigned.json"));
   expect(await readdir(destination)).toEqual(["existing.txt"]);
 
-  const failed = run("--signing-key", signingKey, "--linux", linux);
+  const failed = run("--signing-key", signingKey, "--linux", linux, "--agent-capability-evidence", evidence);
   expect(failed.status).not.toBe(0);
   expect(failed.stderr).toContain("发行组件不符合清单");
   expect(await readdir(destination)).toEqual(["existing.txt"]);
@@ -143,6 +178,11 @@ test("Insiders 本地签发可重试，显式授权时可将相同产物发布�
   expect(await readdir(path.join(linux, "component-release"))).not.toContain("npm-tarballs");
 
   await writeFile(archive, original);
+  const unreviewed = run("--signing-key", signingKey, "--linux", linux);
+  expect(unreviewed.status).not.toBe(0);
+  expect(unreviewed.stderr).toContain("missing-release-baseline");
+  expect(await readdir(destination)).toEqual(["existing.txt"]);
+  args.push("--agent-capability-evidence", evidence);
   const successful = run("--signing-key", signingKey, "--linux", linux);
   expect(successful.status).toBe(0);
   expect(successful.stderr.trim().split("\n")).toEqual([

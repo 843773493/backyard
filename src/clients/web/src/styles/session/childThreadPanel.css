@@ -88,7 +88,7 @@
 .child-thread-status {
   --child-thread-status-color: var(--bkyd-text-muted);
   flex: 0 0 auto;
-  max-width: 74px;
+  max-width: 55%;
   overflow: hidden;
   padding: 1px 5px;
   border-radius: 8px;
@@ -116,7 +116,9 @@
 }
 
 /* 状态配色与 resource-status-* 一致：pending=警告、running=成功、failed=危险。 */
-.child-thread-status-idle,
+.child-thread-status-waiting_user,
+.child-thread-status-paused,
+.child-thread-status-queued,
 .child-thread-status-pending {
   --child-thread-status-color: var(--bkyd-status-warning);
 }

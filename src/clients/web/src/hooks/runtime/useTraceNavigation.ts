@@ -1,7 +1,7 @@
 import { t } from "../../../../shared/core/i18n/index.js";
 import { useEffect, useState } from "react";
 import { locateTrace, type LocatedTrace } from "../../api/session/sessionMessages";
-import type { TraceMatchDTO } from "../../types/protocol_generated/backyard/workspace/v2/public";
+import type { TraceMatchDTO } from "@backyard/protocol/json/workspace/v2/public";
 import { errorMessage } from "../../utils/errorMessage";
 
 export interface TraceNavigation {

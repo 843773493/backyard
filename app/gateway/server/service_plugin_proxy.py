@@ -183,10 +183,13 @@ async def _route(references: ExitStack, connection: HTTPConnection, auth: Gatewa
     if instance_id is not None and header_instance is not None and instance_id != header_instance:
         raise ValueError("插件实例路径与请求头身份冲突")
     selected_instance = instance_id or header_instance
+    expected_digest = connection.headers.get("X-Backyard-Plugin-Package-Digest")
     if remote is not None:
         if debug_control:
             raise PermissionError("调试运行控制必须由原生 Gateway 转发")
         headers.update(remote.headers)
+        if expected_digest is not None:
+            headers["X-Backyard-Plugin-Package-Digest"] = expected_digest
         url = build_upstream_url(remote.base_url, (), connection.url.path.lstrip("/"))
         return _ServiceRoute(url.copy_merge_params(tuple(query)), headers, remote.stopped, selected_instance or "", gateway_id, True)
     # 工作区插件与 Backend 路由换代分离；Backend 单独重启不能退役原服务连接。
@@ -218,6 +221,8 @@ async def _route(references: ExitStack, connection: HTTPConnection, auth: Gatewa
         else:
             endpoint = owner.service_endpoint(binding, service_id=service_id,
                 instance_id=selected_instance, websocket=websocket)
+    if expected_digest is not None and expected_digest != endpoint.package_digest:
+        raise LookupError("插件制品已变化，请重新核对原授权")
     headers.update({"X-Local-Token": endpoint.token, "X-Request-ID": get_request_id(connection),
                     "X-Backyard-Gateway-Id": gateway_id})
     if workspace_id is not None:

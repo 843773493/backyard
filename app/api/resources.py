@@ -18,7 +18,10 @@ from app.abstractions.browser_resources import (
     BrowserPluginDisabled,
     BrowserRequestError,
 )
-from app.abstractions.state_conflict import SessionArchiveConflictError
+from app.abstractions.state_conflict import (
+    ClientStateConflictError,
+    SessionArchiveConflictError,
+)
 from app.abstractions.terminal.resources import (
     TERMINAL_EXECUTION_CAPACITY_CODE,
     TerminalPluginDisabled,
@@ -57,7 +60,10 @@ from app.protocol.event_stream import (
 )
 from app.protocol.federation import FederationError
 from app.schemas.canonical_params import CanonicalSessionId, CanonicalThreadId
-from app.schemas.gateway.skill_sources import GatewaySkillSourcesMetadataDTO
+from app.schemas.gateway.skill_sources import (
+    GatewaySkillSourcesMetadataDTO,
+    PluginSkillSourceDTO,
+)
 from app.schemas.internal_v2.common import APIResponse
 from app.schemas.internal_v2.message import ComposerSkillDTO
 from app.schemas.internal_v2.resource_navigation import (
@@ -228,6 +234,26 @@ async def list_composer_skills(
     _: str = Depends(verify_local_token), request_id: str = Depends(get_request_id),
 ) -> APIResponse[list[ComposerSkillDTO]]:
     return APIResponse(data=await service.list_composer_skills(query), request_id=request_id)
+
+
+@router.get("/composer-plugins", response_model=APIResponse[list[ComposerSkillDTO]], summary="选择本条消息的插件来源")
+async def list_composer_plugins(
+    service: Annotated[MessageService, Depends(get_message_service)],
+    query: Annotated[str, Query(max_length=256)] = "",
+    _: str = Depends(verify_local_token), request_id: str = Depends(get_request_id),
+) -> APIResponse[list[ComposerSkillDTO]]:
+    return APIResponse(data=await service.list_composer_plugins(query), request_id=request_id)
+
+
+@router.post("/composer-skills/setup", response_model=APIResponse[ComposerSkillDTO], summary="定位插件声明的配置 Skill")
+async def resolve_setup_skill(
+    body: PluginSkillSourceDTO, service: Annotated[MessageService, Depends(get_message_service)],
+    _: str = Depends(verify_local_token), request_id: str = Depends(get_request_id),
+) -> APIResponse[ComposerSkillDTO]:
+    try:
+        return APIResponse(data=await service.resolve_setup_skill(body), request_id=request_id)
+    except ClientStateConflictError as error:
+        raise state_conflict_error(error) from error
 
 
 @router.get("/local-skills", response_model=APIResponse[LocalSkillsMetadataDTO], summary="发现工作区本地 Skill 文件")

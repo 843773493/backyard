@@ -1,8 +1,8 @@
 import type {
-  McpAuthorizationCallbackDTO, McpAuthorizationResponseDTO, McpConnectionOperationDTO,
+  McpRegistrationRequestDTO, McpRegistrationResponseDTO, McpAuthorizationCallbackDTO, McpAuthorizationResponseDTO, McpConnectionOperationDTO,
   McpConnectionOperationListResponseDTO, McpConnectionOperationResponseDTO, McpServerDTO, McpServerListResponseDTO,
   McpPrivateHeaderRefDTO, McpPrivateHeaderWriteRequestDTO, McpPrivateHeaderWriteResponseDTO,
-} from "../types/protocol_generated/backyard/workspace/v2/public";
+} from "@backyard/protocol/json/workspace/v2/public";
 import type { GatewayWorkspaceRequestTarget } from "./workspaceIdentity";
 import { gatewayWorkspaceRequestHeaders, requestJson, unwrapApiData } from "./http";
 
@@ -14,7 +14,7 @@ import {
 
 export type { McpConnectionOperationDTO, McpServerDTO };
 
-type McpResponse = McpServerListResponseDTO | McpConnectionOperationListResponseDTO | McpConnectionOperationResponseDTO | McpAuthorizationResponseDTO
+type McpResponse = McpRegistrationResponseDTO | McpServerListResponseDTO | McpConnectionOperationListResponseDTO | McpConnectionOperationResponseDTO | McpAuthorizationResponseDTO
   | McpPrivateHeaderWriteResponseDTO;
 
 async function request<T extends McpResponse>(port: number, target: GatewayWorkspaceRequestTarget, path: string, init: RequestInit = {}): Promise<T> {
@@ -29,6 +29,20 @@ async function request<T extends McpResponse>(port: number, target: GatewayWorks
     throw new Error("MCP 管理响应不属于请求的 Gateway／工作区");
   }
   return response;
+}
+
+export async function requestMcpRegistration(target: GatewayWorkspaceRequestTarget, intent: McpRegistrationRequestDTO,
+  phase: "preview" | "submit" | "receipt", signal: AbortSignal) {
+  const path = phase === "receipt" ? `registrations/${encodeURIComponent(intent.operation_id)}`
+    : phase === "preview" ? "registrations/preview" : "registrations";
+  const response = await request<McpRegistrationResponseDTO>(0, target, path,
+    phase === "receipt" ? { signal } : { method: "POST", body: JSON.stringify(intent), signal });
+  const data = unwrapApiData({ ...response, data: response.data ?? null });
+  if (!data.server_id || !data.preview_id || data.action !== intent.action ||
+      (intent.server_id && data.server_id !== intent.server_id) || (intent.preview_id && data.preview_id !== intent.preview_id)) {
+    throw new Error("MCP 注册响应与本次操作不匹配");
+  }
+  return data;
 }
 
 export async function getMcpCatalog(port: number, target: GatewayWorkspaceRequestTarget, { refresh = true, signal }: { refresh?: boolean; signal?: AbortSignal } = {}) {
@@ -73,7 +87,7 @@ export async function writeMcpPrivateHeader(port: number, target: GatewayWorkspa
     method: "POST", body: JSON.stringify(payload), signal,
   });
   const reference = unwrapApiData({ ...response, data: response.data ?? null });
-  if (reference.kind !== "mcp_private_header" || reference.workspace_id !== target.workspace_id
+  if (reference.kind !== "mcp_private_header" || reference.gateway_id !== target.gateway_id || reference.workspace_id !== target.workspace_id
     || reference.server_id !== payload.server_id || reference.header_name.toLowerCase() !== payload.header_name.toLowerCase()
     || reference.endpoint !== payload.endpoint) {
     throw new Error("MCP 私有 Header 写入响应不属于本次目标或请求");

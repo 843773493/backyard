@@ -1,3 +1,4 @@
+import { errorSummary } from '../../../web/src/utils/errorMessage.js';
 import { workspaceRequestKey } from "../../../web/src/api/workspaceIdentity.js";
 import { AbstractEditorWithViewState } from '../../upstream/src/vs/workbench/browser/parts/editor/editorWithViewState.js';
 import { ITextResourceConfigurationService } from '../../upstream/src/vs/editor/common/services/textResourceConfiguration.js';
@@ -35,7 +36,7 @@ import type { DisclosureOverrides } from '../../../web/src/state/timeline/transc
 import { ThreadFind } from './threadFind.js';
 import { showFileTreeMenu } from '../resources/fileOpenMenu.js';
 import './thread.css';
-import type { LLMRequestLogMatchDTO, TraceMatchDTO } from '../../../web/src/types/protocol_generated/backyard/workspace/v2/public.js';
+import type { LLMRequestLogMatchDTO, TraceMatchDTO } from '@backyard/protocol/json/workspace/v2/public';
 import type { GatewayWorkspace, Session } from '../../../web/src/types/backend.js';
 
 import type { TurnNavigationTarget } from "../../../web/src/api/session/sessionTurnHistory.js";
@@ -140,7 +141,7 @@ export class ThreadPane extends AbstractEditorWithViewState<ThreadPaneViewState>
     parent.append(this.root);
     this._register(this.contextKeys.createScoped(this.root)).createKey('backyardThreadFocus', true);
     const acknowledge = (event: Event) => {
-      if (event.isTrusted && this.current) threadAttention.acknowledge(this.current.resource.toString());
+      if (event.isTrusted && this.current) threadAttention.acknowledge(this.current.owner);
     };
     this._register(addDisposableListener(this.root, 'pointerdown', acknowledge, true));
     this._register(addDisposableListener(this.root, 'keydown', acknowledge, true));
@@ -212,7 +213,7 @@ export class ThreadPane extends AbstractEditorWithViewState<ThreadPaneViewState>
       if (this.current !== input) return;
       if (choice.action === 'browse') browse?.();
       else void this.editorService.openEditor(new ThreadInput({ ...owner, threadId: choice.id, title: choice.title! }),
-        threadOpenOptions(owner.gatewayConnectionId, { pinned: true }), this.group).catch(error => this.notifications.error(error));
+        threadOpenOptions(owner.gatewayConnectionId, { pinned: true }), this.group).catch(error => this.notifications.error(errorSummary(error)));
     };
     const publish = (rows: Choice[], message?: string, preserveScroll = false) => {
       if (picker) {
@@ -248,7 +249,7 @@ export class ThreadPane extends AbstractEditorWithViewState<ThreadPaneViewState>
           items.length ? undefined : t('thread.archive.noMatches'), Boolean(next));
       } catch (error) {
         if (request.signal.aborted) return;
-        publish([action('retry', t('thread.archive.retry')), ...browseChoice], error instanceof Error ? error.message : String(error));
+        publish([action('retry', t('thread.archive.retry')), ...browseChoice], errorSummary(error));
       } finally {
         if (picker && !request.signal.aborted) picker.busy = false;
       }

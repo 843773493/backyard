@@ -113,12 +113,13 @@ class NodeDebugDAPSession:
     async def _dispatch(
         self, command: str, args: dict[str, object],
     ) -> dict[str, object]:
+        python = self._runtime.debugger_binding is not None and self._runtime.debugger_binding.type == "debugpy"
         if command == "initialize":
             return {
                 "supportsConfigurationDoneRequest": True,
-                "supportsConditionalBreakpoints": True,
-                "supportsHitConditionalBreakpoints": True,
-                "supportsLogPoints": True,
+                "supportsConditionalBreakpoints": not python,
+                "supportsHitConditionalBreakpoints": not python,
+                "supportsLogPoints": not python,
                 "supportsEvaluateForHovers": True,
                 "supportsTerminateRequest": True,
                 "supportTerminateDebuggee": True,
@@ -156,7 +157,7 @@ class NodeDebugDAPSession:
         if command == "source":
             raise ValueError("当前调试器不提供 sourceReference；请通过源码资源 URI 读取文件")
         if command == "threads":
-            return {"threads": [{"id": 1, "name": "Node.js"}]}
+            return {"threads": [{"id": 1, "name": "Python" if python else "Node.js"}]}
         if command == "stackTrace":
             frame_ids = {binding[0]: frame_id for frame_id, binding in self._frames.items()}
             frames = []

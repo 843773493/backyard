@@ -23,6 +23,18 @@ if TYPE_CHECKING:
     from app.services.business.session_service import SessionService
 
 
+class TeamInputRejected(ValueError):
+    """参数在操作产生副作用前被拒绝。"""
+
+
+class TeamAssignmentConflict(ClientStateConflictError):
+    """相同操作键已登记不同的分派内容。"""
+
+
+class TeamPermissionDenied(PermissionError):
+    """成员或协调者资格不满足操作要求。"""
+
+
 def wakeup_follows_archive(
     control: SessionControlStore, sessions: SessionService, session_id: str, revision: int, thread_id: str,
 ) -> bool:
@@ -59,14 +71,14 @@ def find_member(
         if member.thread_id == thread_id and member.status != "cancelled":
             return member
     if required:
-        raise PermissionError(f"Thread 不是团队成员: {thread_id}")
+        raise TeamPermissionDenied(f"Thread 不是团队成员: {thread_id}")
     return None
 
 
 def require_active_member(board: TeamBoardDTO, thread_id: str) -> TeamMemberDTO:
     member = find_member(board, thread_id)
     if member is None or member.status != "active":
-        raise PermissionError(
+        raise TeamPermissionDenied(
             f"团队成员尚未激活: team_id={board.team_id} thread_id={thread_id}"
         )
     return member
@@ -75,7 +87,7 @@ def require_active_member(board: TeamBoardDTO, thread_id: str) -> TeamMemberDTO:
 def require_coordinator(board: TeamBoardDTO, thread_id: str) -> None:
     require_active_member(board, thread_id)
     if board.coordinator_thread_id != thread_id:
-        raise PermissionError("只有团队协调者可以执行此操作")
+        raise TeamPermissionDenied("只有团队协调者可以执行此操作")
 
 
 def communication_scope(
@@ -175,7 +187,7 @@ def find_task(board: TeamBoardDTO, task_id: str) -> TeamTaskDTO:
 def required_text(value: str, field_name: str) -> str:
     normalized = value.strip()
     if not normalized:
-        raise ValueError(f"{field_name} 不能为空")
+        raise TeamInputRejected(f"{field_name} 不能为空")
     return normalized
 
 
@@ -185,9 +197,9 @@ def normalize_plan_reference(value: str) -> str:
     if (any(part in {"", ".", ".."} for part in path.split("/"))
             or re.search(r"[\\:\x00-\x1f]", path)
             or len(reference) > 1024):
-        raise ValueError("plan_reference 必须是工作区相对文件路径")
+        raise TeamInputRejected("plan_reference 必须是工作区相对文件路径")
     if separator:
         lines = re.fullmatch(r"L([1-9][0-9]{0,8})(?:-L([1-9][0-9]{0,8}))?", location)
         if lines is None or (lines[2] is not None and int(lines[2]) < int(lines[1])):
-            raise ValueError("计划条目行号必须使用 #L42 或按顺序书写的 #L42-L48")
+            raise TeamInputRejected("计划条目行号必须使用 #L42 或按顺序书写的 #L42-L48")
     return reference

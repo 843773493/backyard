@@ -18,6 +18,28 @@ function normalizePermissions(directory) {
   }
 }
 
+// 先准备完整目录再原子发布。同一输入并发完成时只接受逐字节相同的胜出归档。
+function publishArchive(archive, directory) {
+  const name = path.basename(archive);
+  const destination = path.join(directory, name);
+  mkdirSync(path.dirname(directory), { recursive: true });
+  const prepared = mkdtempSync(path.join(path.dirname(directory), ".publish-"));
+  try {
+    cpSync(archive, path.join(prepared, name));
+    try {
+      renameSync(prepared, directory);
+    } catch (error) {
+      if (!["EEXIST", "ENOTEMPTY", "EPERM", "EACCES"].includes(error.code) || !existsSync(destination)) throw error;
+      if (readdirSync(directory).length !== 1 || !readFileSync(destination).equals(readFileSync(archive))) {
+        throw new Error(`SDK 并发构建产物不一致: ${destination}`, { cause: error });
+      }
+    }
+  } finally {
+    rmSync(prepared, { recursive: true, force: true });
+  }
+  return destination;
+}
+
 export function pluginSdkVersion(language, manifest) {
   const version = language === "node" ? JSON.parse(manifest).version : /^version\s*=\s*"([^"]+)"/m.exec(manifest)?.[1];
   if (typeof version !== "string" || !version) throw new Error(`SDK 缺少包版本: ${language}`);
@@ -43,6 +65,7 @@ export function buildPluginSdk({ projectRoot, language, outputRoot = path.join(p
     }
   }
   readDirectory(sdkRoot);
+  if (language === "node") readDirectory(path.join(projectRoot, "packages/protocol"));
   const version = pluginSdkVersion(language, inputs.get(language === "node" ? "package.json" : "pyproject.toml").toString("utf8"));
   inputs.set("LICENSE", readFileSync(path.join(projectRoot, "LICENSE")));
   const resource = path.join("src", language === "python" ? "backyard_plugin_sdk/resources" : "resources/logging", "runtime-contract.json");
@@ -56,9 +79,9 @@ export function buildPluginSdk({ projectRoot, language, outputRoot = path.join(p
   const cache = path.join(outputRoot, "inputs", language, input.digest("hex"));
   function publish(archive) {
     const digest = createHash("sha256").update(readFileSync(archive)).digest("hex");
-    const destination = path.join(outputRoot, language, digest, path.basename(archive));
-    mkdirSync(path.dirname(destination), { recursive: true });
-    if (!existsSync(destination)) cpSync(archive, destination, { errorOnExist: true, force: false });
+    const directory = path.join(outputRoot, language, digest);
+    const destination = path.join(directory, path.basename(archive));
+    if (!existsSync(destination)) publishArchive(archive, directory);
     return { language, version, digest, archive: destination };
   }
   if (existsSync(cache)) {
@@ -79,15 +102,17 @@ export function buildPluginSdk({ projectRoot, language, outputRoot = path.join(p
     if (language === "node") {
       // 构建只读取冻结输入；临时依赖链接用于标准解析，归档前移除。
       symlinkSync(path.join(sdkRoot, "node_modules"), path.join(source, "node_modules"), process.platform === "win32" ? "junction" : "dir");
+      symlinkSync(path.join(sdkRoot, "node_modules"), path.join(stage, "node_modules"), process.platform === "win32" ? "junction" : "dir");
       run(nodeExecutable, [path.join(source, "build.mjs"), ...(development ? [] : ["--release"])], stage);
       unlinkSync(path.join(source, "node_modules"));
+      unlinkSync(path.join(stage, "node_modules"));
       normalizePermissions(path.join(source, "dist"));
       const manifestPath = path.join(source, "package.json");
       const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
       for (const entry of Object.values(manifest.exports)) {
         if (typeof entry !== "object") continue;
         if (development) delete entry.types;
-        else entry.types = entry.types.replace("./src/", "./dist/").replace(/\.[jt]s$/, ".d.ts");
+        else if (entry.types.startsWith("./src/")) entry.types = entry.types.replace("./src/", "./dist/").replace(/\.[jt]s$/, ".d.ts");
       }
       writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + "\n");
       run(bunExecutable, ["pm", "pack", "--ignore-scripts", "--destination", stage], source);
@@ -97,13 +122,7 @@ export function buildPluginSdk({ projectRoot, language, outputRoot = path.join(p
     const archives = readdirSync(stage).filter((name) => name.endsWith(language === "python" ? ".whl" : ".tgz"));
     if (archives.length !== 1) throw new Error(`SDK 构建未生成唯一归档: ${archives}`);
     const archive = path.join(stage, archives[0]);
-    const result = publish(archive);
-    mkdirSync(path.dirname(cache), { recursive: true });
-    const prepared = path.join(stage, "cache");
-    mkdirSync(prepared);
-    renameSync(archive, path.join(prepared, archives[0]));
-    renameSync(prepared, cache);
-    return result;
+    return publish(publishArchive(archive, cache));
   } finally {
     rmSync(stage, { recursive: true, force: true });
   }

@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from fastapi import Header, HTTPException, Request
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.core.gateway_credentials import get_gateway_local_token
 from app.core.path_utils import get_gateway_root
@@ -11,6 +12,33 @@ from app.gateway.credentials import FederationCredentialStore
 
 LOCAL_TOKEN = "local-dev-token"
 LOCAL_TOKEN_COOKIE_NAME = "backyard_local_token"
+
+
+class LocalAuthRejected(HTTPException):
+    """只在入口本地认证依赖拒绝本次凭据时产生。"""
+
+
+class LocalAuthEvidenceMiddleware:
+    """任何下游响应都不能携带入口认证证明，包括透明转发的流式响应。"""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def forward(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                name = b"x-backyard-local-auth-rejected"
+                headers = [(k, v) for k, v in message.get("headers", ()) if k.lower() != name]
+                if message["status"] == 401 and scope["state"].get("local_auth_rejected"):
+                    headers.append((name, scope["state"]["request_id"].encode("latin-1")))
+                message = {**message, "headers": headers}
+            await send(message)
+
+        await self.app(scope, receive, forward)
 
 
 @dataclass(frozen=True, slots=True)
@@ -21,7 +49,7 @@ class GatewayAuthContext:
 
 def verify_gateway_token(x_local_token: str | None = Header(default=None)) -> str:
     if x_local_token != get_gateway_local_token():
-        raise HTTPException(status_code=401, detail="invalid local token")
+        raise LocalAuthRejected(status_code=401, detail="invalid local token")
     return x_local_token
 
 
@@ -33,7 +61,7 @@ def verify_gateway_access(
         return GatewayAuthContext(kind="local")
     if x_backyard_federation_token is None:
         if x_local_token is not None:
-            raise HTTPException(status_code=401, detail="invalid local token")
+            raise LocalAuthRejected(status_code=401, detail="invalid local token")
         raise HTTPException(status_code=401, detail="缺少 Gateway 访问凭据")
     return _authenticate_inbound(x_backyard_federation_token)
 

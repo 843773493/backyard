@@ -84,16 +84,19 @@ def scripted_model_replay(request: pytest.FixtureRequest) -> Iterator[ScriptedMo
 def _plan_debug_calls(
     state: ScriptedModelState, session_id: str, thread_id: str, *, discover: bool = False, save_only: bool = False,
 ) -> None:
+    python = state.fixture_path.endswith(".py")
+    expression = "state.increment()" if python else "state.counter += 1"
+    name = "Python 计数流程调试" if python else "计数流程调试"
     scripted_calls = (
         ("list_debug_configurations", {}, None),
         ("list_breakpoints", {}, None),
         (
             "create_debug_configuration",
             {
-                "name": "仅保存调试配置" if save_only else "计数流程调试",
+                "name": "仅保存调试配置" if save_only else name,
                 "fileFullPath": state.fixture_path,
                 "workingDirectory": state.working_directory,
-                "configurationName": "node-default",
+                "configurationName": "python-default" if python else "node-default",
                 "arguments": [],
             },
             None,
@@ -112,13 +115,13 @@ def _plan_debug_calls(
         ),
         (
             "evaluate_expression",
-            {"expression": "state.counter += 1"},
+            {"expression": expression},
             "入口断点停在 state.counter += 2 之前，这里负责累加入口计数；先把当前计数加一。",
         ),
         ("continue_execution", {}, None),
         (
             "evaluate_expression",
-            {"expression": "state.counter += 1"},
+            {"expression": expression},
             "worker 断点停在 state.counter += 10 之前，这里负责被调模块的增量；先把共享计数加一。",
         ),
         ("continue_execution", {}, None),
@@ -200,6 +203,10 @@ def scripted_gateway_process(
     config_path = Path(integration_workspace_config_path)
     config = _json_object(commentjson.loads(config_path.read_text(encoding="utf-8")))
     workspace_settings = _json_object(_json_object(config["settings"])["workspace"])
+    if getattr(request, "param", None):
+        agents = _json_object(workspace_settings.setdefault("agents", {}))
+        default = _json_object(agents.setdefault("default", {}))
+        _json_object(default.setdefault("tools", {}))["confirmation_required"] = request.param
     llm = _json_object(workspace_settings["llm"])
     providers = _json_object(llm["providers"])
     providers["debug-e2e"] = {
@@ -228,6 +235,11 @@ def scripted_gateway_process(
     runtime = _json_object(workspace_settings.setdefault("runtime", {}))
     debug = _json_object(runtime.setdefault("debug", {}))
     launch_profiles = _json_object(debug.setdefault("launch_profiles", {}))
+    launch_profiles["python-capability-entry"] = {
+        "adapter": "debugpy", "runtime": "python",
+        "program": str(workspace_root / "debug_prompt_fixture.py"),
+        "working_directory": str(workspace_root), "args": [],
+    }
     launch_profiles["capability-entry"] = {
         "adapter": "node_inspector", "runtime": "node",
         "program": str(workspace_root / "debug-prompt-fixture.mjs"),
@@ -302,7 +314,34 @@ async def scripted_client(
         yield client
 
 
-def _write_debug_fixture(workspace_root: Path) -> tuple[Path, Path]:
+def _write_debug_fixture(workspace_root: Path, *, python: bool = False) -> tuple[Path, Path]:
+    if python:
+        worker_path = workspace_root / "debug_prompt_worker.py"
+        worker_path.write_text(
+            """def compute(state):
+    state.counter += 10
+    return state.counter
+
+class State:
+    counter = 1
+
+    def increment(self):
+        self.counter += 1
+        return self.counter
+""",
+            encoding="utf-8",
+        )
+        fixture_path = workspace_root / "debug_prompt_fixture.py"
+        fixture_path.write_text(
+            """from debug_prompt_worker import State, compute
+state = State()
+state.counter += 2
+print('{"result":%d}' % compute(state))
+""",
+            encoding="utf-8",
+        )
+        return fixture_path, worker_path
+
     worker_path = workspace_root / "debug-prompt-worker.mjs"
     worker_path.write_text(
         """export function compute(state) {

@@ -17,6 +17,7 @@ from app.abstractions.workspace_resources import (
     ResourceAdmissionTimeout,
     ResourceAssociationMissing,
     ResourceRequestNotDispatched,
+    ResourceSnapshot,
 )
 from app.core.shielded_cleanup import run_sync_shielded
 from app.services.business.workspace_resources.records import (
@@ -154,8 +155,15 @@ class ResourceOperations:
             if self._close_task is None or self._close_task.done():
                 await self._admission.aclose()
 
+    async def promote(self, resource_id: str) -> ResourceSnapshot:
+        async with self._resource(resource_id) as record:
+            return await self._owner._command_record(
+                record, "promote", record.owner_revision, self._thread,
+                self._holder_id, self._operation_id, self._lease_refs[resource_id],
+            )
+
     @asynccontextmanager
-    async def _resource(self, resource_id: str) -> AsyncIterator[OwnedResourceRecord]:
+    async def _resource(self, resource_id: str, *, source_only: bool = False) -> AsyncIterator[OwnedResourceRecord]:
         self._assert_open()
         # 只限制本次资源准入；锁继续覆盖真实调用，不能把准入到期当作外部终止。
         # TODO(5.4)：其它同步 writer、不合作取消与整个工具operation总期限仍须原owner核实。
@@ -166,14 +174,16 @@ class ResourceOperations:
                     try:
                         lock = self._owner._resource_lock(resource_id)
                     except KeyError as error:
-                        raise ResourceRequestNotDispatched("找不到指定资源；请重新查询当前 Thread 的资源身份。") from error
+                        raise ResourceRequestNotDispatched("找不到指定资源；请核对目标工作区和资源 ID。") from error
                     await self._owner.recover((resource_id,))
                     await access.enter_async_context(lock)
                     self._assert_open()
                     record = self._owner._require_owned_resource_record(resource_id)
                     self._owner._verified(record, before_dispatch=True)
-                    if self._thread not in record.thread_associations:
-                        raise ResourceAssociationMissing(f"外部资源 不属于当前精确 Thread 关联: {resource_id}")
+                    if source_only and (record.source_thread != self._thread or self._thread not in record.thread_associations):
+                        raise ResourceAssociationMissing(f"终端回执不属于当前来源 Thread: {resource_id}")
+                    if self._thread is None or record.status in {"deleted", "deleting", "stopping", "creating"}:
+                        raise ResourceRequestNotDispatched(f"资源当前不能操作: {resource_id}, status={record.status}")
                     if resource_id not in self._lease_refs:
                         await self._acquire_lease(record, creating=False)
                         self._assert_open()

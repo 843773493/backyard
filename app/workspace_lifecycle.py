@@ -18,6 +18,7 @@ from backyard_plugin_sdk.lifecycle import LifetimeScope
 from backyard_plugin_sdk.maintenance import MaintenanceTask, start_maintenance
 
 from app.core.exceptions import NotFoundError
+from app.core.execution_identity import get_current_gateway_id
 from app.core.failures import report_failure
 from app.core.gateway_credentials import get_gateway_local_token
 from app.core.path_utils import workspace_context
@@ -221,6 +222,7 @@ async def _drain_workspace_jobs(container: AppContainer) -> None:
 class WorkspaceLifespan:
     def __init__(self, container: AppContainer) -> None:
         self.container = container
+        self._usage_scope = LifetimeScope(f"provider-usage:{container.workspace_id}")
         self._maintenance_scope = LifetimeScope(f"workspace-maintenance:{container.workspace_id}")
         self._close_requested = asyncio.Event()
         self._close_result: asyncio.Future[None] | None = None
@@ -231,6 +233,7 @@ class WorkspaceLifespan:
         self._owner: asyncio.Task[None] | None = None
         self._steps: deque[tuple[str, CloseAction]] = deque([
             ("team.close_admission", container.team_lifecycle.close_admission),
+            ("voice_calls.close", container.voice_calls.close),
             ("search.close", container.workspace_search_service.aclose),
             ("navigation_operations.stop", container.session_catalog_service.operations.stop),
             ("thread_archives.close", container.session_service.close_thread_archives),
@@ -246,6 +249,7 @@ class WorkspaceLifespan:
             ("delegated_result_delivery.stop", container.delegated_result_delivery.stop),
             ("communication.unregister", partial(container.job_event_bus.unregister_durable_listener, container.session_communication_service.observations.on_event)),
             ("communication.stop", container.session_communication_service.stop),
+            ("plugin_hooks.close", container.plugin_hooks.close),
             ("config.close", container.config_service.close),
             ("background_tasks.stop", container.background_task_registry.stop),
             ("runtime.shutdown", container.agent_execution_service.shutdown),
@@ -254,6 +258,8 @@ class WorkspaceLifespan:
             ("workspace_git.stop", container.workspace_service.git.stop),
             ("resource_platform.close", container.resource_platform.close),
             ("tool_test.shutdown", container.tool_test_service.shutdown),
+            ("provider_usage.close", container.provider_usage.aclose),
+            ("provider_usage.scope", self._usage_scope.close),
             ("trace_recorder.stop", container.trace_event_recorder.stop),
             ("trace_store.close", container.trace_event_store.close),
             ("mcp_connections.close", container.mcp_connection_service.close),
@@ -467,6 +473,22 @@ class WorkspaceLifespan:
         container = self.container
         operations = container.session_catalog_service.operations
         with workspace_context(container.workspace_id, container.workspace_root, session_catalog=container.session_catalog):
+            with _workspace_startup_stage(container, "provider_usage.open"):
+                # 外接 Backend 也有进程代次，只有托管启动合同指定了可接收账目的 Gateway。
+                managed_gateway = os.environ.get("BACKYARD_GATEWAY_ID")
+                generation = os.environ["BACKYARD_BACKEND_GENERATION"] if managed_gateway else None
+                await container.provider_usage.start(
+                    gateway_id=managed_gateway or get_current_gateway_id() or "",
+                    gateway_url=GatewayTransportConnection(
+                        gateway_url=os.environ.get("BACKYARD_GATEWAY_URL"), config_service=container.config_service,
+                    ).resolve_gateway_url() if generation else None,
+                    headers={
+                        "X-Local-Token": get_gateway_local_token(),
+                        "X-Backyard-Backend-Generation": generation,
+                    } if generation else {},
+                    scope=self._usage_scope,
+                )
+            container.plugin_hooks.start()
             await self._start_mcp()
             with _workspace_startup_stage(container, "workspace_file_resource_registry.start"):
                 await container.workspace_file_resource_registry.start()

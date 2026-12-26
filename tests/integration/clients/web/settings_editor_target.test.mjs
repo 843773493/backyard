@@ -2,7 +2,7 @@ import { definitionObject, definitionValue } from '../../../../src/clients/web/s
 import { t } from '../../../../src/clients/shared/core/i18n/index.js';
 import { workspaceLabels } from '../../../../src/clients/web/src/components/workspace/workspaceOptions.js';
 import { agentSharedGroups, clientSettingsSections, isAppearanceSection, isLocalSettingsCategory, settingsCategories, settingsCategory, settingsGroupLabel, settingsSections } from '../../../../src/clients/workbench/src/settings/categories.js';
-import { requireGatewayWorkspaceRequestTarget } from '../../../../src/clients/web/src/api/workspaceIdentity.js';
+import { gatewayRequestKey, requireGatewayWorkspaceRequestTarget } from '../../../../src/clients/web/src/api/workspaceIdentity.js';
 import { HttpRequestError } from '../../../../src/clients/web/src/api/http.js';
 import { errorSummary } from '../../../../src/clients/web/src/utils/errorMessage.js';
 import { comparePluginVersionsNewestFirst } from '../../../../src/clients/workbench/src/extensions/packages/pluginInventory.js';
@@ -28,6 +28,7 @@ import { StopWatch } from '../../../../src/clients/workbench/upstream/src/vs/bas
 import { ConfigurationTarget } from '../../../../src/clients/workbench/upstream/src/vs/platform/configuration/common/configuration.js';
 import { ServiceCollection } from '../../../../src/clients/workbench/upstream/src/vs/platform/instantiation/common/serviceCollection.js';
 import { ConfigurationScope } from '../../../../src/clients/workbench/upstream/src/vs/platform/configuration/common/configurationRegistry.js';
+import { createValidator } from '../../../../src/clients/workbench/upstream/src/vs/workbench/services/preferences/common/preferencesValidation.js';
 import { SettingMatchType } from '../../../../src/clients/workbench/upstream/src/vs/workbench/services/preferences/common/preferences.js';
 import { MODIFIED_SETTING_TAG, POLICY_SETTING_TAG, AGENTS_WINDOW_SETTING_TAG, ENABLE_LANGUAGE_FILTER,
   EMBEDDINGS_SEARCH_PROVIDER_NAME, LLM_RANKED_SEARCH_PROVIDER_NAME, STRING_MATCH_SEARCH_PROVIDER_NAME,
@@ -108,10 +109,10 @@ const { Settings2EditorModel, DefaultSettings } = evaluate(modelParsed,
 const { sourceDocumentPath, settingsSourceScope, sourceFanoutStatus } = evaluate(await source('src/settings/sources/sourceOwner.ts', true), ['sourceDocumentPath', 'settingsSourceScope', 'sourceFanoutStatus'], {});
 const { settingsEditorIdentity, settingsHistoryLocation, parseSettingsLocation, SourceSettings } =
   evaluate(await source('src/settings/sources/editor.ts', true),
-    ['object', 'at', 'fieldMessages', 'settingsEditorIdentity', 'settingsHistoryLocation', 'parseSettingsLocation', 'SourceDefaults', 'SourceSettings'], {
+    ['object', 'at', 'requestLogBaseLimit', 'fieldMessages', 'settingsEditorIdentity', 'settingsHistoryLocation', 'parseSettingsLocation', 'SourceDefaults', 'SourceSettings'], {
       Disposable, Emitter, URI, settingsGroupLabel, ConfigurationScope, ConfigurationTarget: { USER_LOCAL: 3, USER_REMOTE: 4, DEFAULT: 7 }, IConfigurationService,
       DefaultSettings, Settings2EditorModel, nullRange, parse, parseTree, findNodeAtLocation, setProperty, applyEdits, configSourceEditorUri,
-      sourceDocumentPath, comparePluginVersionsNewestFirst,
+      sourceDocumentPath, comparePluginVersionsNewestFirst, createValidator,
       configSourceFiles: files => files.getProvider(),
       inspectActiveConfigOptions: async (_target, selector) => {
         if (selector.provider_id !== 'active' || selector.model_id !== 'current') throw new Error('所选定义尚未发布');
@@ -172,10 +173,10 @@ let chooseCredentialImplementation = async () => '';
 const { ConfigurationEntityView } = evaluate(await source('src/settings/models/entities.tsx', true), ['ConfigurationEntityView'],
   { Disposable, definitionObject, definitionValue, parse, sourcePlanOptions, generateUuid: () => '00000000-0000-4000-8000-000000000001',
     agentDraftPath, sourceAgentEntries },
-  ['create', 'createAgent', 'input', 'check', 'assertDraftParent']);
+  ['create', 'createAgent', 'input', 'check', 'assertDraftParent', 'editVoice']);
 const { ProviderSettings } = evaluate(await source('src/settings/models/providers.tsx', true), ['ProviderSettings'],
   { Disposable, definitionObject, definitionValue, generateUuid: () => '00000000-0000-4000-8000-000000000001',
-    localProfilePath: () => undefined, chooseProviderCredential: (...args) => chooseCredentialImplementation(...args) },
+    localProfilePath: () => undefined, chooseCredential: (...args) => chooseCredentialImplementation(...args) },
   ['create', 'inputName', 'addModel', 'createModelNode', 'copyDefinition', 'setSecret', 'check', 'nodeKey', 'rememberNode',
     'nodeReady', 'editNode', 'editNodeFields', 'selectProvider', 'commitConnection']);
 const parseSearchQuery = evaluate(await source('workbench/contrib/preferences/browser/settingsTreeModels.ts'),
@@ -535,6 +536,7 @@ function makeTextFileModel(initial, notifyReverted) {
     getVersionId: () => version,
     getPositionAt: offset => { const lines = value.slice(0, offset).split('\n'); return { lineNumber: lines.length, column: lines.at(-1).length + 1 }; },
     getFullModelRange: () => ({ startLineNumber: 1, startColumn: 1, endLineNumber: 1, endColumn: value.length + 1 }),
+    pushStackElement() {},
     pushEditOperations(_selections, operations) { setValue(operations[0].text); },
   };
   const setValue = next => {
@@ -682,7 +684,8 @@ scenario('分类和目标独立选择，不支持的分类不自动改来源；G
   const local = { gateway_id: 'gateway-entry', connection_kind: 'local', name: '本地' };
   const remote = { gateway_id: 'gateway-remote', gateway_connection_id: 'ssh-remote', connection_kind: 'remote_gateway', name: '远端' };
   const alternate = { ...remote, gateway_connection_id: 'ssh-alternate', name: '远端备用连接' };
-  const { SettingsCategoryNavigation } = evaluate(await source('src/settings/navigation.ts', true), ['targetKey', 'compactCategories', 'SettingsCategoryNavigation'], {
+  const { SettingsCategoryNavigation } = evaluate(await source('src/settings/navigation.ts', true), ['compactCategories', 'SettingsCategoryNavigation'], {
+    gatewayRequestKey,
     Disposable, MutableDisposable, toDisposable, CancellationTokenSource, isCancellationError, CancellationError, ITargetSettingsContext, agentSharedGroups, clientSettingsSections, isLocalSettingsCategory, settingsCategories, settingsCategory, settingsGroupLabel, settingsSections, settingsSourceScope, workspaceLabels,
     ObjectTreeElementCollapseState: { PreserveOrExpanded: 2 },
     IInstantiationService: serviceIdentifier(), IContextViewService: serviceIdentifier(), ILayoutService: serviceIdentifier(),
@@ -740,13 +743,14 @@ scenario('分类和目标独立选择，不支持的分类不自动改来源；G
     expect(clientNavigation[0].collapsed).toBe(2);
     expect(clientNavigation.slice(1).every(node => node.collapsed === undefined)).toBe(true);
     expect(clientNavigation[0].children.map(({ element }) => pane.groupId(element.id))).toEqual([...clientSettingsSections]);
-    const clientBranch = clientNavigation[0].children[1];
+    const clientSection = clientSettingsSections.indexOf('commonlyUsed');
+    const clientBranch = clientNavigation[0].children[clientSection];
     expect(clientBranch.element).not.toBe(clientRoot.children[0]);
     pane.context.target = active;
     pane.setCategory('providers');
     const providerRoot = group('provider-root', [group('llm')]);
     const providerNavigation = pane.decorate(providerRoot, () => []);
-    expect(providerNavigation[0].children[1].element).toBe(clientBranch.element);
+    expect(providerNavigation[0].children[clientSection].element).toBe(clientBranch.element);
     expect(providerNavigation[0].element.children).toEqual([]);
     expect(pane.categoryForNode(clientBranch.element).id).toBe('client');
     expect(pane.currentGroup(clientBranch.element.id)).toBeUndefined();
@@ -885,6 +889,19 @@ scenario('普通设置不读取业务来源；来源层和保存详情折叠在�
   } finally { fixture.source.dispose(); }
 });
 
+scenario('语音选择以完整引用写入同一来源，关闭与恢复继承分别写 null 和删除', () => {
+  const edits = [];
+  const source = { readDraft: () => ({}), document: { jsonc: '{}' }, editPath: (path, value) => edits.push([path, value]) };
+  const view = Object.assign(new ConfigurationEntityView(), { source });
+  const reference = { provider_id: 'provider-1', model_id: 'same-name' };
+  view.editVoice('transcription', reference);
+  view.editVoice('realtime', null);
+  view.editVoice('realtime', undefined);
+  expect(edits).toEqual([[['voice', 'transcription', 'model'], reference],
+    [['voice', 'realtime', 'model'], null], [['voice', 'realtime', 'model'], undefined]]);
+  view.dispose();
+});
+
 scenario('创建同名 Agent 使用独立稳定 ID，取消选择方案不编辑来源', async () => {
   for (const confirmed of [false, true]) {
     const edits = [];
@@ -894,7 +911,7 @@ scenario('创建同名 Agent 使用独立稳定 ID，取消选择方案不编辑
     const source = { readDraft: () => draft,
       model: { textEditorModel: { getVersionId: () => 1 } },
       document: { workspace_id: 'workspace', source_key: 'workspace', jsonc: JSON.stringify(draft),
-        source_inherited_origins: [],
+        source_inherited_origins: [], voice_models: [],
         source_inherited: { llm: { model_plans }, agents: { coder: { name: '本层名称', instructions: { system_prompt_file: 'backyard-source://gateway/prompt.md' } } } },
       }, editDocumentPaths: paths => edits.push(...paths) };
     const view = Object.assign(new ConfigurationEntityView(), { kind: 'agents', visible: true, source, check() {}, render() {},
@@ -1025,15 +1042,16 @@ function childServices(source, configurationCalls) {
   return { child, configurationService };
 }
 
+const modelBinding = { purpose: 'model', provider_id: 'team', target: 'https://models.example/v1' };
 const secretFunctions = ['reference', 'creationKey', 'pendingCreations', 'writeCreations', 'forgetCreation',
-  'isWriteRejected', 'targetName', 'createSecret', 'recoverCreation', 'chooseProviderCredential', 'manageSecrets'];
+  'isWriteRejected', 'targetName', 'inputSecret', 'writeSecret', 'credentialDetails', 'bindingLabel', 'createSecret', 'recoverCreation', 'chooseCredential', 'manageSecrets'];
 
 scenario('命名密钥入口的目标提示与请求沿同一条明确连接，连接失效不借用同 Gateway 的其它连接', async () => {
   const primary = { gateway_id: 'gateway-remote', gateway_connection_id: 'ssh-primary', name: '主连接' };
   const alternate = { ...primary, gateway_connection_id: 'ssh-alternate', name: '备用连接' };
   const clients = [], prompts = [];
   const lifetime = { signal: new AbortController().signal, token: CancellationToken.None, check() {}, dispose() {} };
-  const { chooseProviderCredential, manageSecrets } = evaluate(await source('src/settings/secrets.ts', true),
+  const { chooseCredential, manageSecrets } = evaluate(await source('src/settings/secrets.ts', true),
     secretFunctions, {
       StorageScope: { WORKSPACE: 1 },
       SecretsClient: class {
@@ -1045,7 +1063,7 @@ scenario('命名密钥入口的目标提示与请求沿同一条明确连接，�
     });
   const quick = { async pick(_items, options) { prompts.push(options); return undefined; } };
   const storage = { getObject(_key, _scope, fallback) { return fallback; } };
-  for (const invoke of [target => chooseProviderCredential(target, quick, lifetime, storage), target => manageSecrets(target, quick, {}, storage)]) {
+  for (const invoke of [target => chooseCredential(target, quick, lifetime, storage, modelBinding), target => manageSecrets(target, quick, {}, storage)]) {
     await invoke(alternate);
     expect(JSON.stringify(prompts.at(-1))).toContain(alternate.name);
     expect(JSON.stringify(prompts.at(-1))).not.toContain(primary.name);
@@ -1066,7 +1084,7 @@ scenario('密钥创建预定 ID，丢回执后只读原目标恢复，持久展�
     async flush() { requests.push({ method: 'FLUSH', state: [...state.values()] }); } };
   const lifetime = { signal: new AbortController().signal, token: CancellationToken.None, check() {}, dispose() {} };
   const id = 'sec_00000000000040008000000000000001';
-  const item = { id, name: '共享 Key', revision: 3, updated_at: 'updated' };
+  const item = { id, purpose: 'model', bindings: [modelBinding], name: '共享 Key', revision: 3, updated_at: 'updated' };
   let listItems = [item];
   const module = evaluate(await source('src/settings/secrets.ts', true), secretFunctions, {
     generateUuid: () => '00000000-0000-4000-8000-000000000001',
@@ -1081,29 +1099,29 @@ scenario('密钥创建预定 ID，丢回执后只读原目标恢复，持久展�
   });
   const answers = ['共享 Key', 'transient-secret-value'];
   const quick = { async input() { return answers.shift(); }, async pick(items) { return items.find(item => item.action === 'create'); } };
-  await expect(module.chooseProviderCredential(target, quick, lifetime, storage)).rejects.toThrow(t('settings.secrets.creationUnknown', id));
+  await expect(module.chooseCredential(target, quick, lifetime, storage, modelBinding)).rejects.toThrow(t('settings.secrets.creationUnknown', id));
   expect(requests.filter(item => item.method === 'POST')).toEqual([{ method: 'POST', target,
-    payload: { id, name: '共享 Key', value: 'transient-secret-value' } }]);
+    payload: { id, purpose: 'model', bindings: [modelBinding], name: '共享 Key', value: 'transient-secret-value' } }]);
   expect(requests.map(item => item.method)).toEqual(['GET', 'FLUSH', 'POST']);
   expect(requests[1].state.map(value => JSON.parse(value))).toEqual([[{ kind: 'create', id }]]);
   expect(JSON.stringify([...state])).not.toContain('transient-secret-value');
   expect([...state.values()].map(value => JSON.parse(value))).toEqual([[{ kind: 'create', id }]]);
-  await module.chooseProviderCredential(sibling, { async pick(items) {
+  await module.chooseCredential(sibling, { async pick(items) {
     expect(items.some(item => item.action?.startsWith('recover:'))).toBe(false);
     return undefined;
-  } }, lifetime, storage);
+  } }, lifetime, storage, modelBinding);
   listItems = [];
-  await expect(module.chooseProviderCredential(target, { async pick(items) {
+  await expect(module.chooseCredential(target, { async pick(items) {
     return items.find(item => item.action === 'recover:' + id);
-  } }, lifetime, storage)).rejects.toThrow(t('settings.secrets.creationNotFound', id));
+  } }, lifetime, storage, modelBinding)).rejects.toThrow(t('settings.secrets.creationNotFound', id));
   expect(state.size).toBe(1);
   listItems = [item];
   let picks = 0;
-  const recovered = await module.chooseProviderCredential(target, { async pick(items) {
+  const recovered = await module.chooseCredential(target, { async pick(items) {
     if (++picks === 1) return items.find(item => item.action === 'recover:' + id);
     expect(items[0].detail).toBe(t('settings.secrets.revision', 3, 'updated'));
     return items[0];
-  } }, lifetime, storage);
+  } }, lifetime, storage, modelBinding);
   expect(recovered).toBe('secret:' + id);
   expect(state.size).toBe(0);
   expect(requests.filter(item => item.method === 'POST')).toHaveLength(1);
@@ -1123,7 +1141,7 @@ scenario('密钥创建的明确拒绝不保留未知操作，恢复身份未落�
     });
     const inputs = ['Key', 'transient-secret'];
     await expect(createSecret({ async create() { calls.push('POST'); throw failure; } }, target, '原目标',
-      { async input() { return inputs.shift(); } }, { check() {} }, storage)).rejects.toBe(failure);
+      { async input() { return inputs.shift(); } }, { check() {} }, storage, 'model', [modelBinding])).rejects.toBe(failure);
     expect(calls).toEqual(storageFails ? ['FLUSH'] : ['FLUSH', 'POST']);
     expect([...state.values()]).toEqual(storageFails ? [[{ kind: 'create', id }]] : []);
   }
@@ -1132,7 +1150,7 @@ scenario('密钥创建的明确拒绝不保留未知操作，恢复身份未落�
 scenario('密钥更新或删除区分明确拒绝与丢回执，当前版本或缺失不能冒充原操作成功', async () => {
   for (const [action, rejected] of [['rename', false], ['rename', true], ['delete', false], ['delete', true]]) {
     const target = { gateway_id: 'gateway-A', gateway_connection_id: 'route-A', name: '原目标' };
-    const item = { id: 'sec_' + '1'.repeat(32), name: 'Key', revision: 1, updated_at: 'before' };
+    const item = { id: 'sec_' + '1'.repeat(32), name: 'Key', purpose: 'model', bindings: [modelBinding], revision: 1, updated_at: 'before' };
     const lifetime = { signal: new AbortController().signal, token: CancellationToken.None, check() {}, dispose() {} };
     const calls = []; let reads = 0, picks = 0;
     const failure = rejected ? new HttpRequestError(409, 'Conflict', 'original revision rejected', '/api/gateway/secrets', 'req_rejected')
@@ -1952,4 +1970,61 @@ test('设置目录晚到与同分类范围刷新不能覆盖用户已选管理�
   expect(view.request.settingsSection).toBe('ui');
   view.show('runtime', { location: { gateway_id: 'remote' } });
   expect(view.request.settingsSection).toBeUndefined();
+});
+
+scenario('凭据按用途隔离，换址须用户确认，绑定和解绑只更新原修订', async () => {
+  const target = { gateway_id: 'gateway-A', gateway_connection_id: 'route-A' };
+  const lifetime = { signal: new AbortController().signal, token: CancellationToken.None, check() {}, dispose() {} };
+  const storage = { getObject: () => [], remove() {} };
+  const item = { id: 'sec_' + '1'.repeat(32), name: '共享模型凭据', revision: 3,
+    purpose: 'model', bindings: [modelBinding], updated_at: 'updated' };
+  const proxy = { ...item, id: 'sec_' + '2'.repeat(32), name: '代理口令', purpose: 'proxy', bindings: [] };
+  const next = { ...modelBinding, target: 'https://new.example/v1' };
+  const writes = [];
+  const { chooseCredential, manageSecrets } = evaluate(await source('src/settings/secrets.ts', true), secretFunctions, {
+    StorageScope: { WORKSPACE: 1 }, listManagementTargets: async () => [target], managementTargetDisplayName: () => '测试',
+    createManagementTargetLifecycle: () => lifetime,
+    SecretsClient: class {
+      async list() { return { items: [item, proxy] }; }
+      async update(id, change) {
+        writes.push({ id, change });
+        item.bindings = change.replace_bindings.items;
+        item.revision++;
+        return this.list();
+      }
+    },
+  });
+  const onSubmit = [];
+  await chooseCredential(target, { async pick(items) {
+    expect(items.filter(entry => entry.action.startsWith('secret:')).map(entry => entry.action)).toEqual(['secret:' + proxy.id]);
+    expect(items.map(entry => entry.action)).not.toContain('environment');
+  } }, lifetime, storage, { purpose: 'proxy', username: 'team', target: 'https://proxy.example' });
+  for (const accept of [false, true]) {
+    let step = 0;
+    const ref = await chooseCredential(target, { async pick(items) {
+      expect(JSON.stringify(items)).not.toContain(proxy.name);
+      if (++step === 1) {
+        expect(items.map(entry => entry.action)).toEqual(['secret:' + item.id, 'create']);
+        return items.find(option => option.action === 'secret:' + item.id);
+      }
+      expect(items[0].detail).toContain(next.target);
+      return accept ? items[0] : undefined;
+    } }, lifetime, storage, next, { vaultOnly: true, beforeWrite: async () => { onSubmit.push({ step, writes: writes.length }); } });
+    expect(onSubmit).toEqual(accept ? [{ step: 2, writes: 0 }] : []);
+    expect(ref).toBe(accept ? 'secret:' + item.id : undefined);
+    expect(writes).toHaveLength(accept ? 1 : 0);
+  }
+  expect(writes[0]).toEqual({ id: item.id, change: { expected_revision: 3, name: item.name,
+    replace_bindings: { items: [modelBinding, next] } } });
+  await manageSecrets(target, { async pick(items) { return items.find(entry => entry.binding === next); } },
+    { async confirm({ detail }) { expect(detail).toContain(next.target); return { confirmed: true }; } }, storage, item.id);
+  expect(writes[1]).toEqual({ id: item.id, change: { expected_revision: 4, name: item.name,
+    replace_bindings: { items: [modelBinding] } } });
+});
+
+test('设置快速导航的动态分类说明在两种语言中均可加载', async () => {
+  for (const locale of ['en', 'zh-cn']) {
+    const catalog = JSON.parse(await readFile(`src/clients/shared/core/i18n/messages/${locale}.json`, 'utf8'));
+    for (const { id } of settingsCategories) expect(catalog[`settings.index.${id}`]).toBeTruthy();
+  }
 });

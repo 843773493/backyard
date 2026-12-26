@@ -26,6 +26,7 @@ const FIXED_BUILD_INPUTS = Object.freeze([
   "src/clients/workbench",
   "plugins",
   "packages/ui",
+  "packages/protocol",
   "packages/launcher",
   "packages/process-runtime",
   "packaging/runtime",

@@ -19,7 +19,7 @@ function createBrowserManagerWithStateWriter(writer, options = {}) {
     workspaceRoot,
     { recursive: true },
   );
-  const manager = new BrowserManager({ workspaceRoot, workspaceId: WORKSPACE_ID,
+  const manager = new BrowserManager({ workspaceRoot, stateDir: path.join(workspaceRoot, ".bkyd", "browser-manager"), workspaceId: WORKSPACE_ID,
     memoryMonitor: { availableMemoryBytes: async () => 4 * 1024 ** 3 }, ...options });
   if (writer !== null) manager.stateStore.write = writer;
   return manager;
@@ -45,7 +45,7 @@ test("取消创建阻止原排队创建，冷重启及更高版本不能重新�
     release.resolve();
     expect((await rejected)?.message).toContain("唯一身份");
   }
-  const cold = new BrowserManager({ workspaceRoot: manager.workspaceRoot, workspaceId: WORKSPACE_ID });
+  const cold = new BrowserManager({ workspaceRoot: manager.workspaceRoot, stateDir: path.join(manager.workspaceRoot, ".bkyd", "browser-manager"), workspaceId: WORKSPACE_ID });
   await cold.init();
   expect(cold.get(options.browserId).snapshot().reconciliation_status).toBe("verified");
   expect((await cold.cancelCreation(options.browserId, 1)).outcome).toBe("not_created");
@@ -139,7 +139,7 @@ for (const afterPublish of [false, true]) {
     expect(starts).toBe(0);
     expect(original.creationReceipt).toEqual({ resource_id: options.browserId, workspace_id: WORKSPACE_ID,
       owner_revision: 1, outcome: "not_created" });
-    const cold = new BrowserManager({ workspaceRoot: manager.workspaceRoot, workspaceId: WORKSPACE_ID });
+    const cold = new BrowserManager({ workspaceRoot: manager.workspaceRoot, stateDir: path.join(manager.workspaceRoot, ".bkyd", "browser-manager"), workspaceId: WORKSPACE_ID });
     await cold.init();
     expect(cold.get(options.browserId).toRecord()).toMatchObject({ status: "failed", reconciliation_status: "verified",
       release_reason: "browser_creation_not_dispatched", runtime_generation: null });
@@ -180,7 +180,7 @@ test("Browser冷创建意图不能用空context假报关闭或删除", async () 
   } });
   manager.browsersById.set(session.id, session);
   await manager.persist();
-  const cold = new BrowserManager({ workspaceRoot: manager.workspaceRoot, workspaceId: WORKSPACE_ID });
+  const cold = new BrowserManager({ workspaceRoot: manager.workspaceRoot, stateDir: path.join(manager.workspaceRoot, ".bkyd", "browser-manager"), workspaceId: WORKSPACE_ID });
   await cold.init();
   const before = readFileSync(cold.stateStore.stateFile);
   for (const action of ["close", "delete"]) {

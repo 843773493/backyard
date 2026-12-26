@@ -80,6 +80,7 @@ from app.services.infrastructure.config_service.config_workspace_plugins import 
     ConfigWorkspacePluginsMixin,
 )
 from app.services.infrastructure.events.event_channel_service import EventChannelService
+from app.services.infrastructure.provider_usage.service import ProviderUsage
 from app.services.infrastructure.workspace_state_store import WorkspaceStateStore
 from configs.installer import resolve_config_resource_source
 
@@ -113,6 +114,7 @@ class ConfigService(ConfigSourceLayersMixin,
         workspace_state_store: WorkspaceStateStore | None = None,
         source_owner: WorkspaceSourceOwner | None = None,
         source_owner_workspace_id: str | None = None,
+        provider_usage: ProviderUsage | None = None,
         event_channel_service: EventChannelService | None = None,
         startup_mount: MountedWorkspace | None = None,
         instruction_file_resolver: InstructionFileResolver | None = None,
@@ -210,6 +212,7 @@ class ConfigService(ConfigSourceLayersMixin,
             config_domain=self._CONFIG_DOMAIN,
         )
         self._llm_resolution = LlmResolution(
+            provider_usage=provider_usage,
             graph_provider=lambda: self._require_snapshot().graph,
             schema_provider=self._load_schema,
         )

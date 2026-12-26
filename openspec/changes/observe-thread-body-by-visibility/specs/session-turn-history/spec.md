@@ -38,13 +38,17 @@
 - **WHEN** 用户展开已获得提交锚点的工具项，当前历史水位已达到或越过锚点的提交水位
 - **THEN** 后端直接补读请求所指的工具 Item，不等待整轮结算；同一调用的其它历史载体不会代替该 Item 的身份
 
-### Requirement: 独立读取用户消息预览
+### Requirement: 独立读取轮次输入预览
 
-Turn 历史 owner SHALL 支持单独请求 `user_preview`，沿同一可见 Turn 与用户消息顺序读取预览，每条预览至多 500 字符。分页游标 SHALL 绑定原视图和投影选择。
+Turn 历史 owner SHALL 支持单独请求 `input_preview`，沿同一可见 Turn 顺序批量读取本页可见的根输入。每轮 `input_summary` 给出来源、至多 200 个字符的可见正文、截断状态、附件数和可验证的来源定位。无公开正文时只展示来源或附件信息，禁止用模型内部提示补位。分页游标 SHALL 绑定原视图和投影选择。
 
-#### Scenario: 读取一页用户消息预览
-- **WHEN** 调用方在 `tail` 或 `before` 分页中单独请求 `user_preview`，或继续读取绑定该选择的游标
-- **THEN** `summaries` 只交付 Turn 定位和用户预览，`items` 为空，助手、工具及上下文标记投影省略
+#### Scenario: 读取一页轮次输入预览
+- **WHEN** 调用方在 `tail` 或 `before` 分页中单独请求 `input_preview`，或继续读取绑定该选择的游标
+- **THEN** `summaries` 只交付 Turn 定位、可见最终回复定位与输入预览，`items` 为空，助手、工具及上下文标记投影省略
+
+#### Scenario: 复制一段被裁剪的输入
+- **WHEN** 用户从大纲复制有可见文本的输入
+- **THEN** 沿同一 Thread 的 Item 检查入口以 `input_text` 定点读取完整可见输入，不返回附件字节、生成的控制信息或额外历史
 
 ### Requirement: 过程历史按阅读窗口读取并可直达 Thread 尾部
 

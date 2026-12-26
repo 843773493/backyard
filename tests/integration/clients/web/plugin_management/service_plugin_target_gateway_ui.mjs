@@ -224,7 +224,7 @@ try {
   await pick('自有来源');
   await pick('target-ui');
   await inputQuick(input.packageId);
-  await pick(`${input.packageId}@3.0.0`);
+  await pick(`${input.packageId}@3.0.0`); await pick('确认安装此制品');
   await installAccepted;
   assert.equal(result.installation.response_status, 200, JSON.stringify(result.installation));
   assert.equal(result.installation.request_id, result.installation.response_request_id);

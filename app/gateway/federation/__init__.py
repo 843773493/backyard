@@ -237,7 +237,7 @@ def obtain_pairing_credential_over_ssh(
         "--peer-gateway-id", local_gateway_id, "--json",
     ]
     if expected_gateway_id is not None:
-        arguments.extend(["--expected-gateway-id", validate_gateway_id(expected_gateway_id)])
+        arguments.extend(["--renew", "--expected-gateway-id", validate_gateway_id(expected_gateway_id)])
     command = build_ssh_command(
         host=host,
         port=port,
@@ -349,6 +349,10 @@ async def start_remote_gateway_tunnel(
     )
 
 
+class RemoteIdentityError(RuntimeError):
+    """对端身份或协议验证失败，禁止自动重拨。"""
+
+
 async def discover_remote_gateway(
     *,
     gateway_url: str,
@@ -376,33 +380,33 @@ async def discover_remote_gateway(
     workspaces = _response_data(workspaces_response)
     remote_version = manifest.get("protocol_version")
     if remote_version != FEDERATION_PROTOCOL_VERSION:
-        raise RuntimeError(
+        raise RemoteIdentityError(
             "远程 Gateway 协议不兼容: "
             f"local={FEDERATION_PROTOCOL_VERSION}, remote={remote_version}"
         )
     remote_gateway_id = manifest.get("gateway_id")
     if not isinstance(remote_gateway_id, str):
-        raise RuntimeError("远程 Gateway manifest 缺少 gateway_id")
+        raise RemoteIdentityError("远程 Gateway manifest 缺少 gateway_id")
     if expected_remote_gateway_id and remote_gateway_id != expected_remote_gateway_id:
-        raise RuntimeError(
+        raise RemoteIdentityError(
             "远程 Gateway 身份发生变化: "
             f"expected={expected_remote_gateway_id}, actual={remote_gateway_id}"
         )
     if remote_gateway_id == credential.peer_gateway_id:
-        raise RuntimeError("拒绝连接自身 Gateway，联邦连接会形成循环")
+        raise RemoteIdentityError("拒绝连接自身 Gateway，联邦连接会形成循环")
     if verify_identity and (
         workspaces.get("identities_verified") is not True
         or workspaces.get("gateway_id") != remote_gateway_id
         or workspaces.get("protocol_version") != remote_version
     ):
-        raise RuntimeError("远端未提供同一 Gateway／协议的原生身份核验结果，不能以缓存登记替代")
+        raise RemoteIdentityError("远端未提供同一 Gateway／协议的原生身份核验结果，不能以缓存登记替代")
     raw_items = workspaces.get("items")
     if not isinstance(raw_items, list):
-        raise RuntimeError("远程 Gateway workspaces 响应缺少 items 数组")
+        raise RemoteIdentityError("远程 Gateway workspaces 响应缺少 items 数组")
     direct_items: list[dict[str, object]] = []
     for item in raw_items:
         if not isinstance(item, dict):
-            raise RuntimeError("远程 Gateway workspace 项必须是对象")
+            raise RemoteIdentityError("远程 Gateway workspace 项必须是对象")
         if item.get("connection_kind") != "local":
             continue
         direct_items.append(FederationWorkspaceDTO.model_validate(item).model_dump())

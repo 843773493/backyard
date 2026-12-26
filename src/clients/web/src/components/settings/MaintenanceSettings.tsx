@@ -1,3 +1,4 @@
+import { errorSummary } from '../../utils/errorMessage.js';
 import PanelFeedback from '../feedback/PanelFeedback.js';
 import { BusyLabel } from '../feedback/ActionButton.js';
 import { useEffect, useRef, useState } from 'react';
@@ -41,7 +42,7 @@ export function MaintenanceSettings({ load, pause, retry }: MaintenanceActions) 
     loadRef.current(controller.signal).then(value => {
       if (!controller.signal.aborted) setStatus(value);
     }).catch((reason: unknown) => {
-      if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : String(reason));
+      if (!controller.signal.aborted) setError(errorSummary(reason));
     }).finally(() => {
       if (!controller.signal.aborted) setLoading(false);
     });
@@ -53,7 +54,7 @@ export function MaintenanceSettings({ load, pause, retry }: MaintenanceActions) 
     try {
       await action();
     } catch (actionError) {
-      setError(actionError instanceof Error ? actionError.message : String(actionError));
+      setError(errorSummary(actionError));
     } finally {
       setActionBusy(false);
     }
@@ -101,12 +102,12 @@ export function MaintenanceSettings({ load, pause, retry }: MaintenanceActions) 
             : t(`settings.maintenance.resource.${unit.resource}`)}
         </td>
         <td>{unit.current ?? '-'} → {unit.target ?? '-'}</td>
-        <td className={stateClass(unit.state)} title={unit.error ?? undefined}>
+        <td className={stateClass(unit.state)}>
           {t(`settings.maintenance.state.${unit.state}`)}
           {unit.blocked_by.length > 0
             ? <div className="maintenance-blocked">{t('settings.maintenance.blockedBy')}: {unit.blocked_by.join(', ')}</div>
             : null}
-          {unit.error ? <div className="maintenance-error">{unit.error}</div> : null}
+          {unit.error ? <div className="maintenance-error">{errorSummary(unit.error)}</div> : null}
           {retry && unit.can_retry
             ? <button type="button" disabled={disabled}
               onClick={() => void runAction(async () => {

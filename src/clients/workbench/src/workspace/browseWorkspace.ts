@@ -20,7 +20,7 @@ import { gatewayWorkspaceKey, gatewayWorkspaceOwner, workspaceRequestKey } from 
 import { streamWorkspaceFileEvents } from '../../../web/src/api/stream/workspaceFileEvents.js';
 import { onGatewayTokenInvalidated } from '../../../web/src/api/http.js';
 import type { GatewayWorkspace } from '../../../web/src/types/backend.js';
-import type { WorkspaceGitRepositoryDTO, WorkspaceGitStatusDTO, WorkspaceGitUnsafeRepositoryDTO } from '../../../web/src/types/protocol_generated/backyard/workspace/v2/public.js';
+import type { WorkspaceGitRepositoryDTO, WorkspaceGitStatusDTO, WorkspaceGitUnsafeRepositoryDTO } from '@backyard/protocol/json/workspace/v2/public';
 import { resourceFileRootUri } from '../../../web/src/utils/workspaceFileReferences.js';
 import { workspaceContext } from './workspaceContext.js';
 import { setWorkspaceFileConnection, workspaceFileSource, workspaceFileUri } from './workspaceFiles.js';

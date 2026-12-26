@@ -12,6 +12,7 @@ import {
 } from '../../../../../shared/realtime.js';
 import { gatewayWorkspaceKey } from '../workspaceIdentity';
 import { observeWorkspaceResources } from '../workspaceResources';
+import { controlSessionResource, getSessionResources, observeSessionResources } from "../session/sessionResources";
 import { observeThreadExecution } from '../jobs';
 import { openRealtimeSubscription } from '../../../../../shared/realtime.js';
 import type { RealtimeEventDefinition } from '../../../../../shared/realtime.js';
@@ -716,4 +717,363 @@ test('稳定窗口从订阅建立后计时，响应头前等待不能重置预�
   expect(outcome).toBeInstanceOf(RealtimeConnectionExhaustedError);
   controller.abort();
   await finished;
+});
+
+test("百条观察共用一次退避，十一条取消，八十九条有界恢复", async () => {
+  jest.useFakeTimers();
+  const controllers = Array.from({ length: 100 }, () => new AbortController());
+  let active = 0, peak = 0;
+  const sent: string[] = [];
+  backend(async url => {
+    sent.push(url.pathname);
+    peak = Math.max(peak, ++active);
+    await Promise.resolve();
+    active--;
+    return new Response(new ReadableStream());
+  });
+  const work = controllers.map((controller, i) => consumeRealtimeSubscription(49233, () => ({
+    path: "/watch/" + i,
+  }), { signal: controller.signal, events: {}, retryLimit: 0 }));
+  try {
+    await flushMicrotasks(1000);
+    expect(sent).toHaveLength(100);
+    sent.length = 0;
+    RealtimeTestSocket.sockets[0]!.close();
+    await flushMicrotasks();
+    controllers.slice(0, 11).forEach(controller => controller.abort());
+    jest.advanceTimersByTime(999);
+    await flushMicrotasks();
+    expect(RealtimeTestSocket.sockets).toHaveLength(1);
+    jest.advanceTimersByTime(1);
+    await flushMicrotasks(1000);
+    expect(RealtimeTestSocket.sockets).toHaveLength(2);
+    expect(sent).toEqual(controllers.slice(11).map((_, index) => "/watch/" + (index + 11)));
+    expect(peak).toBe(8);
+  } finally {
+    controllers.forEach(controller => controller.abort());
+    await Promise.all(work);
+  }
+  expect(RealtimeTestSocket.sockets.at(-1)?.readyState).toBe(3);
+});
+
+test.each([0, 2])("单项预算 %i 仅在实际重试时扣次", async retryLimit => {
+  jest.useFakeTimers();
+  let sends = 0;
+  backend(() => { sends++; return new Response(null, { status: 503 }); });
+  const result = consumeRealtimeSubscription(49234, () => ({ path: "/busy" }),
+    { events: {}, retryLimit }).catch(error => error);
+  await flushMicrotasks();
+  for (let i = 0; i < retryLimit; i++) {
+    jest.advanceTimersByTime(1000 * 2 ** i);
+    await flushMicrotasks();
+  }
+  expect(await result).toBeInstanceOf(RealtimeConnectionExhaustedError);
+  expect(sends).toBe(1 + retryLimit);
+});
+
+test("无效重试或空闲参数在请求工厂之前拒绝", async () => {
+  for (const options of [{ retryLimit: 7 }, { retryLimit: -1 }, { retryLimit: 0.5 },
+    { idleTimeoutMs: NaN }, { idleTimeoutMs: 0 }, { idleTimeoutMs: Infinity }]) {
+    await expect(consumeRealtimeSubscription(49235, () => { throw new Error("不应发起请求"); },
+      { events: {}, ...options })).rejects.toBeInstanceOf(RangeError);
+  }
+  expect(RealtimeTestSocket.sockets).toHaveLength(0);
+});
+
+test('文件传输在完整页结束后才回放，页中更新按最新修订合并，页外事件仍独立交付', async () => {
+  const { observeWorkspaceFileTransfers } = await import('../workspaceFileTransfers');
+  const workspace = gatewayWorkspaceKey({ gatewayId: 'entry', workspaceId: 'workspace' });
+  let output!: ReadableStreamDefaultController<Uint8Array>;
+  let starts = 0, stops = 0;
+  backend(() => new Response(new ReadableStream<Uint8Array>({
+    start(controller) { starts++; output = controller; }, cancel() { stops++; },
+  }), { headers: { 'Content-Type': 'application/x-ndjson' } }));
+  const send = (event: string, data: unknown) => output.enqueue(new TextEncoder().encode(
+    JSON.stringify({ type: 'event', event, data, id: null }) + '\n'));
+  const record = (id: string, seq: number, revision: number) =>
+    ({ receipt: { operation_id: id, queue_seq: seq, receipt_revision: revision }, files: [] });
+  const seen: number[][] = [[], [], []], outside: string[] = [], failures: unknown[] = [];
+  const subscribe = (index: number) => observeWorkspaceFileTransfers(49319, workspace, {
+    update(items) { seen[index].push(items[0].receipt.receipt_revision); },
+    outsidePage(item) { outside.push(item.receipt.operation_id); },
+    error(error) { failures.push(error); },
+  });
+  const release = [subscribe(0)];
+  try {
+    await until(() => !!output);
+    send('snapshot_begin', null);
+    send('snapshot_item', record('a', 10, 1));
+    send('transfer', record('a', 10, 3));
+    send('transfer', record('a', 10, 2));
+    send('transfer', record('older', 2, 1));
+    await flushMicrotasks();
+    release.push(subscribe(1));
+    expect(seen).toEqual([[], [], []]);
+    send('snapshot_end', { before: 10 });
+    await until(() => outside.length === 2);
+    release.push(subscribe(2));
+    expect(starts).toBe(1);
+    expect(seen).toEqual([[3], [3], [3]]);
+    expect(outside).toEqual(['older', 'older']);
+    expect(failures).toEqual([]);
+  } finally { release.forEach(close => close()); }
+  await until(() => stops === 1);
+});
+
+test('调试摘要分屏共享，断线撤销旧暂停，恢复与重开仅等完整首帧，最后视图释放', async () => {
+  const { observeNodeDebugSummary } = await import('../nodeDebug');
+  const streams: ReadableStreamDefaultController<Uint8Array>[] = [], requests: string[] = [];
+  backend(url => {
+    requests.push(url.pathname + url.search);
+    return new Response(new ReadableStream<Uint8Array>({ start(stream) { streams.push(stream); } }),
+      { headers: { 'Content-Type': 'application/x-ndjson' } });
+  });
+  const workspace = gatewayWorkspaceKey({ gatewayId: 'gateway', workspaceId: 'workspace' });
+  const owner = { session_id: 'session', thread_id: '1'.repeat(32) };
+  const open = () => {
+    const controller = new AbortController(), values: (string | undefined)[] = [];
+    const done = observeNodeDebugSummary(49969, workspace, owner.session_id, owner.thread_id, controller.signal,
+      value => values.push(value?.run_id ?? value?.status));
+    return { values, close() { controller.abort(); return done; } };
+  };
+  const send = (run?: string) => streams.at(-1)!.enqueue(new TextEncoder().encode(JSON.stringify({
+    type: 'event', event: 'state', id: null, data: run ? { ...owner, run_id: run, status: 'paused',
+      paused_path: run + '.py', paused_line: 2 } : { ...owner, status: 'idle' },
+  }) + '\n'));
+  jest.useFakeTimers();
+  const first = open();
+  await flushMicrotasks();
+  send('A');
+  await flushMicrotasks();
+  const second = open();
+  expect(second.values).toEqual(['A']);
+  expect(streams).toHaveLength(1);
+  RealtimeTestSocket.sockets[0]!.close();
+  await flushMicrotasks();
+  expect(first.values).toEqual(['A', undefined]);
+  expect(second.values).toEqual(first.values);
+  await first.close();
+  jest.advanceTimersByTime(1000);
+  await flushMicrotasks();
+  expect(streams).toHaveLength(2);
+  const split = open();
+  expect(split.values).toEqual([undefined]);
+  send('B');
+  await flushMicrotasks();
+  expect(split.values).toEqual([undefined, 'B']);
+  expect(second.values).toEqual(['A', undefined, 'B']);
+  await second.close();
+  send();
+  await flushMicrotasks();
+  expect(split.values.at(-1)).toBe('idle');
+  await split.close();
+  await flushMicrotasks();
+  expect(RealtimeTestSocket.sockets.at(-1)?.readyState).toBe(3);
+  const reopened = open();
+  await flushMicrotasks();
+  expect(reopened.values).toEqual([]);
+  expect(requests).toEqual(Array(3).fill('/api/v1/debug/node/summary-events?' + new URLSearchParams(owner)));
+  await reopened.close();
+});
+
+test('握手饱和后目录优先，过期释放名额，撤权和再次断线不发送旧队列', async () => {
+  jest.useFakeTimers();
+  const url = 'ws://127.0.0.1:49401/api/gateway/realtime';
+  const lifetime = new AbortController();
+  const paths: string[] = [];
+  const blocked = new Map<string, () => void>();
+  backend((url, init) => {
+    paths.push(url.pathname);
+    if (!url.pathname.startsWith('/slow/')) return new Response(new ReadableStream());
+    return new Promise((resolve, reject) => {
+      blocked.set(url.pathname, () => resolve(new Response(new ReadableStream())));
+      init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true });
+    });
+  });
+  const open = (path: string, timeout = 2000, check?: () => void) =>
+    openRealtimeSubscription(url, 'token', { path }, lifetime.signal, timeout, check).catch(error => error);
+  const directory = '/api/gateway/management/gateways/events';
+  const work = Array.from({ length: 8 }, (_, index) => open('/slow/' + index, index ? 2000 : 100));
+  try {
+    await flushMicrotasks();
+    expect(paths).toHaveLength(8);
+    let revoked = false;
+    const queued = open('/revoked', 2000, () => { if (revoked) throw new Error('目标已撤权'); });
+    const next = open('/slow/next');
+    const priority = open(directory);
+    revoked = true;
+    jest.advanceTimersByTime(100);
+    await flushMicrotasks();
+    expect(await work[0]).toBeInstanceOf(RealtimeDisconnectedError);
+    expect((await priority).ok).toBe(true);
+    expect((await queued).message).toBe('目标已撤权');
+    expect(paths.slice(8)).toEqual([directory, '/slow/next']);
+    const late = open('/late');
+    RealtimeTestSocket.sockets[0]!.close();
+    await flushMicrotasks();
+    blocked.forEach(finish => finish());
+    await flushMicrotasks();
+    expect(await late).toBeInstanceOf(RealtimeDisconnectedError);
+    expect(await next).toBeInstanceOf(RealtimeDisconnectedError);
+    expect(paths).toHaveLength(10);
+  } finally {
+    lifetime.abort();
+    await Promise.all(work);
+  }
+});
+
+test('已重试五次时父连接断开，待办只在重连实发时扣最后一次，健康观察继续', async () => {
+  jest.useFakeTimers();
+  const lifetime = new AbortController();
+  const requests: string[] = [];
+  backend(url => {
+    requests.push(url.pathname);
+    return url.pathname === '/busy' ? new Response(null, { status: 503 }) : new Response(new ReadableStream());
+  });
+  const observe = (path: string) => consumeRealtimeSubscription(49402, () => ({ path }),
+    { events: {}, signal: lifetime.signal });
+  const healthy = observe('/healthy');
+  let failure: unknown;
+  const busy = observe('/busy').catch(error => { failure = error; });
+  try {
+    await flushMicrotasks();
+    for (const delay of [1000, 2000, 4000, 8000, 16000]) {
+      jest.advanceTimersByTime(delay);
+      await flushMicrotasks();
+    }
+    expect(requests.filter(path => path === '/busy')).toHaveLength(6);
+    RealtimeTestSocket.sockets[0]!.close();
+    await flushMicrotasks();
+    jest.advanceTimersByTime(999);
+    await flushMicrotasks();
+    expect(RealtimeTestSocket.sockets).toHaveLength(1);
+    expect(failure).toBeUndefined();
+    jest.advanceTimersByTime(1);
+    await flushMicrotasks();
+    expect(failure).toBeInstanceOf(RealtimeConnectionExhaustedError);
+    jest.advanceTimersByTime(30_000);
+    await flushMicrotasks();
+    expect(requests.filter(path => path === '/busy')).toHaveLength(7);
+    expect(requests.filter(path => path === '/healthy')).toHaveLength(2);
+    expect(RealtimeTestSocket.sockets).toHaveLength(2);
+    expect(RealtimeTestSocket.sockets[1]!.readyState).toBe(1);
+  } finally {
+    lifetime.abort();
+    await Promise.all([healthy, busy]);
+  }
+  expect(RealtimeTestSocket.sockets.at(-1)?.readyState).toBe(3);
+});
+
+test("会话两个 Thread 共用一份清单，精确解除关联，未知范围合并，底部观察独立退出", async () => {
+  const workspace = gatewayWorkspaceKey({ gatewayId: "gateway-test", workspaceId: "00000000-0000-4000-8000-000000000001" });
+  const subscriptions: string[] = [], releases: string[] = [], reads: string[][] = [];
+  let session!: ReadableStreamDefaultController<Uint8Array>;
+  const frame = (ids: string[] | null) => new TextEncoder().encode(JSON.stringify({
+    type: "event", event: "resources_changed", id: null, data: { resource_ids: ids },
+  }) + "\n");
+  const hold = Promise.withResolvers<void>();
+  backend(async url => {
+    if (url.pathname.endsWith("/events")) {
+      subscriptions.push(url.pathname);
+      return new Response(new ReadableStream<Uint8Array>({
+        start(controller) {
+          if (url.pathname.includes("/sessions/")) session = controller;
+          controller.enqueue(frame(null));
+        },
+        cancel() { releases.push(url.pathname); },
+      }), { headers: { "Content-Type": "application/x-ndjson" } });
+    }
+    if (url.pathname.endsWith("/control")) return Response.json({ request_id: "deleted", data: { status: "deleted" } });
+    const ids = url.searchParams.getAll("resource_id");
+    reads.push(ids);
+    if (ids.length) await hold.promise;
+    const items = (ids.length ? [] : reads.length === 1 ? ["a", "b"] : reads.length === 3 ? ["c"] : ["d"]).map(resource_id => ({
+      resource_id, kind: "terminal", created_at: "2026-12-26",
+    }));
+    return Response.json({ request_id: "session-list", data: { session_id: "s", items } });
+  });
+  const a = new AbortController(), b = new AbortController(), bottom = new AbortController();
+  const first: string[][] = [], second: string[][] = [];
+  const open = (view: AbortController, lists: string[][]) =>
+    observeSessionResources(49941, workspace, "s", view.signal, read => {
+      void read.then(result => lists.push(result.items.map(item => item.resource_id)));
+    });
+  const tasks = [open(a, first), observeWorkspaceResources(49941, workspace, () => {}, bottom.signal)];
+  try {
+    await until(() => first.length === 1 && subscriptions.length === 2);
+    tasks.push(open(b, second));
+    await until(() => second.length === 1);
+    expect(reads).toEqual([[]]);
+    expect(subscriptions.sort()).toEqual(["/api/v1/resources/events", "/api/v1/sessions/s/resources/events"]);
+    session.enqueue(frame(["a"]));
+    await until(() => reads.length === 2);
+    session.enqueue(frame(["b"]));
+    session.enqueue(frame(null));
+    session.enqueue(frame(["c"]));
+    await flushMicrotasks();
+    a.abort();
+    await tasks[0];
+    expect(releases).toEqual([]);
+    hold.resolve();
+    await until(() => second.length === 3);
+    expect(second).toEqual([["a", "b"], ["b"], ["c"]]);
+    expect(reads).toEqual([[], ["a"], []]);
+    await controlSessionResource(49941, "s", "terminal", "c", "delete", workspace);
+    session.enqueue(frame(["other"]));
+    await until(() => second.length === 4);
+    expect(reads.at(-1)).toEqual([]);
+    expect(second.at(-1)).toEqual(["d"]);
+    await getSessionResources(49941, "s", workspace);
+    session.enqueue(frame(["other"]));
+    await until(() => second.length === 5);
+    expect(reads.at(-1)).toEqual(["other"]);
+    expect(second.at(-1)).toEqual(["d"]);
+    b.abort();
+    await until(() => releases.length === 1);
+    expect(releases[0]).toBe("/api/v1/sessions/s/resources/events");
+  } finally {
+    hold.resolve();
+    a.abort(); b.abort(); bottom.abort();
+    await Promise.all(tasks);
+  }
+  await until(() => releases.length === 2);
+});
+
+test("断线后立即补读新清单，上一代迟到结果不回放", async () => {
+  const workspace = gatewayWorkspaceKey({ gatewayId: "gateway-test", workspaceId: "00000000-0000-4000-8000-000000000001" });
+  const hold = Promise.withResolvers<void>();
+  let reads = 0;
+  backend(async url => {
+    if (url.pathname.endsWith("/events")) {
+      return new Response(new ReadableStream({ start(controller) {
+        controller.enqueue(new TextEncoder().encode(JSON.stringify({
+          type: "event", event: "resources_changed", id: null, data: { resource_ids: null },
+        }) + "\n"));
+      } }), { headers: { "Content-Type": "application/x-ndjson" } });
+    }
+    const number = ++reads;
+    if (number === 1) await hold.promise;
+    return Response.json({ request_id: "list", data: { session_id: "s", items: [{ resource_id: String(number) }] } });
+  });
+  const view = new AbortController(), seen: string[] = [];
+  const open = () => observeSessionResources(49941, workspace, "s", view.signal, (read, signal) => {
+    void read.then(list => seen.push(list.items[0]!.resource_id), () => seen.push(signal.aborted ? "取消" : "失败"));
+  });
+  const tasks = [open()];
+  try {
+    await until(() => reads === 1);
+    RealtimeTestSocket.sockets[0]!.close();
+    await new Promise(resolve => setTimeout(resolve, 1050));
+    await until(() => seen.includes("2"));
+    hold.resolve();
+    await until(() => seen.includes("取消"));
+    tasks.push(open());
+    await until(() => seen.length === 3);
+    expect(seen.sort()).toEqual(["2", "2", "取消"]);
+    expect(reads).toBe(2);
+  } finally {
+    view.abort();
+    hold.resolve();
+    await Promise.all(tasks);
+  }
 });

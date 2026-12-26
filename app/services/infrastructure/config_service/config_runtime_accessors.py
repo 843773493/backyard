@@ -213,6 +213,10 @@ class ConfigRuntimeAccessorsMixin:
             default_host="127.0.0.1",
         )
         python["adapter"] = "debugpy"
+        executable = raw_python.get("executable", "")
+        if not isinstance(executable, str):
+            raise TypeError("runtime.debug.python.executable 必须是字符串")
+        python["executable"] = executable
 
         raw_profiles = raw_debug.get("launch_profiles", {})
         if raw_profiles is None:
@@ -235,7 +239,7 @@ class ConfigRuntimeAccessorsMixin:
                 )
             profile_runtime = raw_profile.get(
                 "runtime",
-                "node" if profile_adapter == "node_inspector" else "",
+                {"node_inspector": "node", "debugpy": "python"}.get(profile_adapter, ""),
             )
             if not isinstance(profile_runtime, str) or not profile_runtime.strip():
                 raise ValueError(
@@ -269,20 +273,11 @@ class ConfigRuntimeAccessorsMixin:
                 "args": list(args),
             }
 
-        if not profiles:
-            default_runtime = {
-                "node_inspector": "node",
-                "debugpy": "python",
-                "dap": "",
-                "vscode": "vscode",
-            }[default_adapter]
-            profiles["node-default"] = {
-                "adapter": default_adapter,
-                "runtime": default_runtime,
-                "program": "",
-                "working_directory": "",
-                "args": [],
-            }
+        for runtime_name, adapter in (("node", "node_inspector"), ("python", "debugpy")):
+            profiles.setdefault(f"{runtime_name}-default", {
+                "adapter": adapter, "runtime": runtime_name, "program": "",
+                "working_directory": "", "args": [],
+            })
 
         return {
             "enabled": enabled,

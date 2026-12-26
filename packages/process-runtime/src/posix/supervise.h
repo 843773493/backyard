@@ -135,7 +135,15 @@ int main(int argc, char *argv[])
         argument += stable_owner_argument_count + 1;
         if (strcmp(argv[argument], "--")) return fail(receipt, EINVAL);
     }
-    if (!strcmp(argv[argument], "--require-process-tree")) return fail(receipt, ENOTSUP);
+    if (!strcmp(argv[argument], "--require-process-tree")) {
+#ifdef __linux__
+        if (access(adopted_children_path, R_OK) < 0) return fail(receipt, ENOTSUP);
+        require_process_tree = true;
+        if (++argument >= argc || strcmp(argv[argument], "--")) return fail(receipt, EINVAL);
+#else
+        return fail(receipt, ENOTSUP);
+#endif
+    }
     if (!strcmp(argv[argument], "--pty") && argc >= 8 && !strcmp(argv[6], "--")) {
         return supervise_pty(owner, receipt, argv + 4, argv + 7);
     }

@@ -23,6 +23,7 @@ from app.gateway.plugins.packages import PluginPackageStore
 from app.gateway.registry import GatewayWorkspaceRegistry, WorkspaceTarget
 from app.gateway.runtime.service_plugins.runtime import GatewayPluginRuntime
 from app.gateway.runtime.skill_sources import GatewaySkillSourceOwner
+from app.gateway.secrets.vault import SecretVault
 from app.gateway.server.service_plugins import router
 
 GATEWAY_ID = "gateway_" + "a" * 32
@@ -39,7 +40,7 @@ async def plugin_configuration_gateway(
     await skill_sources.start()
     packages = PluginPackageStore(tmp_path / "packages")
     owner = GatewayPluginRuntime(
-        home=tmp_path,
+        secret_vault=SecretVault(tmp_path / "secrets", gateway_id=GATEWAY_ID), home=tmp_path,
         gateway_id=GATEWAY_ID,
         packages=packages,
         settings=dict,
@@ -224,6 +225,7 @@ async def test_schema_events_follow_publication_until_route_removal_or_disconnec
     tmp_path: Path, workspace_id: str | None, inventory: bool,
 ) -> None:
     app, owner, registry = plugin_configuration_gateway
+    initial_observers = list(registry._commit_observers)
     incoming: asyncio.Queue[Message] = asyncio.Queue()
     outgoing: asyncio.Queue[Message] = asyncio.Queue()
     payload = {"gateway_id": GATEWAY_ID, **({} if inventory else {"workspace_id": workspace_id})}
@@ -272,7 +274,7 @@ async def test_schema_events_follow_publication_until_route_removal_or_disconnec
             assert ended["data"]["status"] == 503
         await asyncio.wait_for(running, 3)
         assert owner.packages._change_observers == ()
-        assert registry._commit_observers == []
+        assert registry._commit_observers == initial_observers
         assert owner.slots == {}
     finally:
         running.cancel()

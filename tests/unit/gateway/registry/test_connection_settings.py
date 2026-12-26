@@ -17,12 +17,17 @@ from starlette.requests import Request
 
 from app.core.trace_middleware import TraceMiddleware
 from app.gateway import remote_connection_test, remote_gateway
-from app.gateway.auth import GatewayAuthContext, verify_gateway_token
+from app.gateway.auth import (
+    GatewayAuthContext,
+    verify_gateway_access,
+    verify_gateway_token,
+)
 from app.gateway.config import ConfiguredRemoteGateway, GatewayConfig
 from app.gateway.credentials import FederationCredential, FederationCredentialStore
 from app.gateway.federation import RemoteGatewayConnection
 from app.gateway.registry import GatewayWorkspaceRegistry
 from app.gateway.routes import (
+    diagnostic_history,
     remote_connections,
     workspaces,
     workspaces_lifecycle,
@@ -36,6 +41,7 @@ from app.gateway.runtime.workspace import WorkspaceRuntime
 from app.gateway.server import plugin_commands, service_plugins
 from app.gateway.ssh_config import list_user_ssh_hosts
 from app.gateway.ssh_connections import ResolvedSshConnection
+from app.schemas.gateway.diagnostics import GatewayDiagnosticHistoryQuery
 from app.schemas.gateway.plugin_commands import PluginContributionTarget
 from app.schemas.gateway.service_plugin import (
     PluginConfigurationSchemasRequest,
@@ -46,7 +52,7 @@ from app.schemas.gateway.ssh import AddRemoteGatewayRequest, RemoteGatewayTestRe
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('action', ['disable', 'remove'])
-@pytest.mark.parametrize('feed', ['logs', 'configuration-schemas', 'status', 'commands'])
+@pytest.mark.parametrize('feed', ['logs', 'history', 'configuration-schemas', 'status', 'commands'])
 async def test_remote_observer_does_not_block_disable_or_stop_other_entry(
     registry: GatewayWorkspaceRegistry, connection: RemoteGatewayConnection, credential: FederationCredential,
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, action: str, feed: str,
@@ -96,9 +102,11 @@ async def test_remote_observer_does_not_block_disable_or_stop_other_entry(
                 app.state.streaming_http_client = streaming
                 app.state.http_client = normal
                 app.state.service_plugins = SimpleNamespace(client=normal)
-                scope = {'type': 'http', 'asgi': {'spec_version': '2.4'}, 'method': 'GET' if feed == 'logs' else 'POST',
-                    'path': '/api/gateway/diagnostics/logs/stream' if feed == 'logs' else f'/api/gateway/service-plugins/{feed}/events',
-                    'scheme': 'http', 'headers': [], 'query_string': b'log_id=gateway&gateway_connection_id=rgw_settings', 'app': app}
+                diagnostic = feed in ('logs', 'history')
+                args = b'kind=resources&window_ms=60000' if feed == 'history' else b'log_id=gateway'
+                scope = {'type': 'http', 'asgi': {'spec_version': '2.4'}, 'method': 'GET' if diagnostic else 'POST',
+                    'path': f'/api/gateway/diagnostics/{feed}/stream' if diagnostic else f'/api/gateway/service-plugins/{feed}/events',
+                    'scheme': 'http', 'headers': [], 'query_string': args + b'&gateway_connection_id=rgw_settings', 'app': app}
                 request = Request(scope)
                 request.state.request_id = 'req_remote_log_lifecycle'
                 target = {'gateway_id': connection.remote_gateway_id, 'gateway_connection_id': connection.connection_id}
@@ -106,6 +114,10 @@ async def test_remote_observer_does_not_block_disable_or_stop_other_entry(
                 if feed == 'logs':
                     response = await stream_log(request, auth, owner, 'gateway',
                                                 target_gateway_id=connection.remote_gateway_id, gateway_connection_id=connection.connection_id)
+                elif feed == 'history':
+                    response = await diagnostic_history.stream_diagnostic_history(request, GatewayDiagnosticHistoryQuery(
+                        kind='resources', window_ms=60000, gateway_connection_id=connection.connection_id,
+                    ), connection.remote_gateway_id, auth)
                 elif feed == 'configuration-schemas':
                     response = await service_plugins.configuration_schema_events(PluginConfigurationSchemasRequest(**target), request, auth, app.state.service_plugins)
                 elif feed == 'status':
@@ -134,7 +146,7 @@ async def test_remote_observer_does_not_block_disable_or_stop_other_entry(
                 assert registry.remote_gateway_connections() == ()
             await asyncio.wait_for(tasks[0], 1)
             assert bodies[0].closed.is_set() and not bodies[1].closed.is_set()
-            assert registry._remote_gateway_reference_counts == {} and registry._commit_observers == []
+            assert registry._remote_gateway_reference_counts == {} and registry._directory_observers == set()
             assert registry._retired_remote_gateway_runtimes == {}
             assert other.remote_gateway_url(connection.connection_id) == 'http://existing'
             assert not tasks[1].done()
@@ -144,7 +156,7 @@ async def test_remote_observer_does_not_block_disable_or_stop_other_entry(
             await asyncio.gather(*tasks, return_exceptions=True)
             other.close()
     assert all(body.closed.is_set() for body in bodies)
-    assert other._remote_gateway_reference_counts == {} and other._commit_observers == []
+    assert other._remote_gateway_reference_counts == {} and other._directory_observers == set()
 
 
 @pytest.fixture
@@ -178,6 +190,43 @@ def application(registry: GatewayWorkspaceRegistry) -> FastAPI:
 @pytest.fixture
 def credential(registry: GatewayWorkspaceRegistry) -> FederationCredential:
     return FederationCredential(connection_id='rgw_settings', peer_gateway_id=registry.gateway_id, token='test-only', expires_at=datetime.now(UTC) + timedelta(days=1))
+
+
+@pytest.mark.asyncio
+async def test_history_routes_only_to_selected_gateway(
+    application: FastAPI, registry: GatewayWorkspaceRegistry, connection: RemoteGatewayConnection,
+    credential: FederationCredential, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    application.include_router(diagnostic_history.router)
+    application.state.registry = registry
+    application.dependency_overrides[verify_gateway_access] = lambda: GatewayAuthContext(kind='local')
+    monkeypatch.setattr(FederationCredentialStore, 'get', lambda *_: credential)
+    returned_gateway = connection.remote_gateway_id
+
+    def upstream(request: httpx.Request) -> httpx.Response:
+        assert request.headers['X-Backyard-Target-Gateway-Id'] == connection.remote_gateway_id
+        assert request.headers['X-Backyard-Federation-Token'] == credential.token
+        assert 'gateway_connection_id' not in request.url.params
+        assert request.url.params['instance_id'] == 'worker'
+        return httpx.Response(200, json={'request_id': request.headers['X-Request-ID'], 'data': {
+            'gateway_id': returned_gateway, 'start_ms': 10, 'end_ms': 20,
+            'resources': [], 'http': [], 'http_totals': [], 'events': [], 'has_more': False,
+            'enabled': False, 'coverage_start_ms': None, 'last_sample_ms': None, 'error': None,
+        }})
+
+    async with (httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as transport,
+                httpx.AsyncClient(transport=httpx.ASGITransport(app=application), base_url='http://test') as client):
+        application.state.http_client = transport
+        params = {'kind': 'events', 'window_ms': 10, 'end_ms': 20, 'instance_id': 'worker',
+                  'gateway_connection_id': connection.connection_id}
+        path = '/api/gateway/diagnostics/history'
+        headers = {'X-Backyard-Target-Gateway-Id': connection.remote_gateway_id}
+        page = await client.get(path, headers=headers, params=params)
+        assert page.status_code == 200, page.text
+        assert page.json()['request_id'] == page.headers['X-Request-ID']
+        returned_gateway = registry.gateway_id
+        assert (await client.get(path, headers=headers, params=params)).status_code == 502
+        assert (await client.get(path, headers=headers, params=params | {'gateway_connection_id': 'other'})).status_code == 404
 
 
 def test_alias_listing_never_resolves_all_hosts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -292,13 +341,13 @@ async def test_two_observers_share_commits_and_close_independently(registry: Gat
         registry.update_remote_gateway_metadata(replace(registry.remote_gateway_connection('rgw_settings'), name='共享状态'), registry.remote_connection_revision('rgw_settings'))
         assert json.loads(await anext(left))['data'] == json.loads(await anext(right))['data']
         await left.aclose()
-        assert len(registry._commit_observers) == 1
+        assert len(registry._directory_observers) == 1
         registry.update_remote_gateway_metadata(replace(registry.remote_gateway_connection('rgw_settings'), name='第二端继续'), registry.remote_connection_revision('rgw_settings'))
         assert json.loads(await anext(right))['data']['items'][1]['name'] == '第二端继续'
     finally:
         await left.aclose()
         await right.aclose()
-    assert registry._commit_observers == []
+    assert registry._directory_observers == set()
 
 
 @pytest.fixture

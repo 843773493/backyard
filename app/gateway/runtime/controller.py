@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import zlib
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Literal
@@ -12,6 +11,7 @@ import httpx
 from app.core.failures import failure_detail, mark_public_failure
 from app.core.gateway_credentials import get_gateway_local_token
 from app.core.identifier import create_uuid_hex
+from app.core.key_lock_pool import KeyLockPool
 from app.gateway.auth import LOCAL_TOKEN
 from app.gateway.registry import (
     GatewayWorkspaceRegistry,
@@ -42,7 +42,6 @@ from app.schemas.internal_v2.config import (
     ConfigStartupContractDTO,
 )
 
-_LOCK_SHARDS = 64
 logger = logging.getLogger(__name__)
 
 
@@ -70,12 +69,7 @@ class GatewayWorkspaceRuntimeController(ManagedBackendGroupActions):
         self._health_request_timeout_seconds = health_request_timeout_seconds
         self._health_poll_interval_seconds = health_poll_interval_seconds
         self._connection_drain_timeout_seconds = connection_drain_timeout_seconds
-        # 固定分片锁池：workspace_id 来自路由路径参数，长驻单例若按 id 建锁会随
-        # 历史/探针 id 无界增长。同族缺陷（eade5389/bdd6ecd1）统一用固定分片池，
-        # crc32 而非 hash() 以保证跨进程确定；同 id 恒得同一把锁，互斥语义不变。
-        self._locks: tuple[asyncio.Lock, ...] = tuple(
-            asyncio.Lock() for _ in range(_LOCK_SHARDS)
-        )
+        self._locks = KeyLockPool()
 
     async def stop_when_idle(
         self, request_shutdown: Callable[[], Awaitable[None]], *, request_id: str,
@@ -464,33 +458,32 @@ class GatewayWorkspaceRuntimeController(ManagedBackendGroupActions):
         }
         return GatewayRuntimeRestartResultDTO.model_validate({**result, "forced": forced}) if restart else GatewayRuntimeStateResultDTO.model_validate(result)
 
-    async def reconnect_ssh(self, workspace_id: WorkspaceSelector) -> None:
-        async with self._lock(workspace_id):
-            target = self._registry.resolve(workspace_id)
-            if target.connection_kind != "remote_gateway":
-                raise ValueError("只有远程 Gateway 工作区可以重新连接 SSH 隧道")
-            connection_id = self._registry.remote_connection_for_target(target).connection_id
+    async def reconnect_ssh(self, workspace_id: WorkspaceSelector, *, gateway_connection_id: str | None = None) -> None:
+        target = self._registry.resolve(workspace_id)
+        if target.connection_kind != "remote_gateway":
+            raise ValueError("只有远程 Gateway 工作区可以重新连接 SSH 隧道")
+        connection_id = self._registry.remote_connection_for_target(target, connection_id=gateway_connection_id).connection_id
+        try:
+            await reconnect_remote_gateway(
+                registry=self._registry,
+                connection_id=connection_id,
+                log_dir=self._log_dir,
+                health_request_timeout_seconds=self._health_request_timeout_seconds,
+                health_poll_interval_seconds=self._health_poll_interval_seconds,
+            )
+        except RemoteProjectionPublishedError as error:
             try:
-                await reconnect_remote_gateway(
-                    registry=self._registry,
-                    connection_id=connection_id,
-                    log_dir=self._log_dir,
-                    health_request_timeout_seconds=self._health_request_timeout_seconds,
-                    health_poll_interval_seconds=self._health_poll_interval_seconds,
+                await self.reconcile_registry_dependents()
+            # 异步对账普通失败附加原错；取消必须传播给请求调用方。
+            except Exception as secondary_error:  # noqa: BLE001
+                note = (
+                    "远程 Gateway 新 URL 已提交，但依赖资源对账失败: "
+                    f"{secondary_error}"
                 )
-            except RemoteProjectionPublishedError as error:
-                try:
-                    await self.reconcile_registry_dependents()
-                # 异步对账普通失败附加原错；取消必须传播给请求调用方。
-                except Exception as secondary_error:  # noqa: BLE001
-                    note = (
-                        "远程 Gateway 新 URL 已提交，但依赖资源对账失败: "
-                        f"{secondary_error}"
-                    )
-                    error.original_error.add_note(note)
-                    error.add_note(note)
-                raise
-            await self.reconcile_registry_dependents()
+                error.original_error.add_note(note)
+                error.add_note(note)
+            raise
+        await self.reconcile_registry_dependents()
 
     async def probe_external_backend(self, workspace_id: WorkspaceSelector) -> None:
         async with self._lock(workspace_id):
@@ -523,8 +516,7 @@ class GatewayWorkspaceRuntimeController(ManagedBackendGroupActions):
 
     def _lock(self, workspace_id: WorkspaceSelector) -> asyncio.Lock:
         gateway_id, native_workspace_id = self._registry.workspace_key(workspace_id)
-        shard = zlib.crc32(f"{gateway_id}/{native_workspace_id}".encode()) % _LOCK_SHARDS
-        return self._locks[shard]
+        return self._locks.lock_for(f"{gateway_id}/{native_workspace_id}")
 
     async def _delegated_probe(self, target: WorkspaceTarget) -> None:
         connection_id = self._registry.remote_connection_for_target(target).connection_id

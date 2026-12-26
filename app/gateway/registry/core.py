@@ -10,15 +10,19 @@ from uuid import uuid4
 from app.core.identifier import validate_gateway_id
 from app.core.workspace_identity import validate_workspace_id
 from app.gateway.control.gateway_state import GatewayStateStore
+from app.gateway.control.provider_usage import UsageLedger, usage_path
 from app.gateway.credentials import load_or_create_gateway_id
 from app.gateway.federation import RemoteGatewayConnection
 from app.gateway.runtime.managed_backend import ManagedBackendOwner
 from app.gateway.runtime.workspace import WorkspaceRuntime
 from app.gateway.service_types import GatewayServiceName
+from app.schemas.gateway.management_targets import GatewayConnectionStateDTO
 from app.schemas.gateway.workspaces import GatewayConnectionKind
 
 if TYPE_CHECKING:
+    from app.gateway.federation.channel_owner import FederationChannelOwner
     from app.gateway.registry import GatewayWorkspaceRegistry
+    from app.gateway.runtime.diagnostic_events import DiagnosticEvents
 
 
 _REGISTRY_SCHEMA_VERSION: Annotated[
@@ -194,11 +198,17 @@ class RegistryCoreMixin:
         self._state_store = state_store
         self._runtime_logging_config = runtime_logging_config
         self.gateway_id = validate_gateway_id(gateway_id) if gateway_id is not None else load_or_create_gateway_id(storage_path.with_name("identity.json"))
+        self.provider_usage = UsageLedger(self.gateway_id, usage_path())
         self._targets: dict[WorkspaceKey, WorkspaceTarget] = {}
         self._active_workspace: WorkspaceKey | None = None
         self._registry_revision = 0
         self._directory_epoch = uuid4().hex
         self._directory_sequence = 0
+        self._pairing_connections: set[str] = set()
+        self._connection_generations: dict[str, tuple[tuple[object, ...], int]] = {}
+        self._connection_states: dict[str, tuple[GatewayConnectionStateDTO, float | None]] = {}
+        self.connection_owner: FederationChannelOwner | None = None
+        self.diagnostic_events: DiagnosticEvents | None = None
         self._workspace_startup_counts: dict[str, int] = {}
         self._order_customized = False
         self._runtimes: dict[str, WorkspaceRuntime] = {}
@@ -209,14 +219,17 @@ class RegistryCoreMixin:
         self._retired_remote_gateway_runtimes: dict[str, list[WorkspaceRuntime]] = {}
         self._deferred_registry_batches: dict[int, GatewayRegistryBatchHandle] = {}
         self._runtime_generation: str | None = None
-        self._route_revisions: dict[WorkspaceKey, int] = {}
-        self._route_change_events: dict[WorkspaceKey, asyncio.Event] = {}
+        self._route_revisions: dict[tuple[WorkspaceKey, str | None], int] = {}
+        self._route_change_events: dict[tuple[WorkspaceKey, str | None], asyncio.Event] = {}
         # 普通请求、专用长流、可重连的实时观察。
         self._route_reference_counts: dict[WorkspaceKey, tuple[int, int, int]] = {}
         self._remote_gateway_reference_counts: dict[tuple[str, int], tuple[int, int]] = {}
         self._route_signatures: dict[WorkspaceKey, tuple[object, ...]] = {}
+        self._directory_observers: set[Callable[[], None]] = set()
         self._commit_observers: list[Callable[[], None]] = []
+        self.add_commit_observer(self.provider_usage.notify)
         self._load()
+        self._sync_connection_generations()
         self._route_signatures = {
             workspace_id: self._route_signature(target)
             for workspace_id, target in self._targets.items()

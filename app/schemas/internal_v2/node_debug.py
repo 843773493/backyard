@@ -2,9 +2,16 @@ from __future__ import annotations
 
 from datetime import datetime
 from pathlib import PurePosixPath, PureWindowsPath
-from typing import Annotated, Generic, Literal, TypeVar
+from typing import Annotated, Generic, Literal, Self, TypeVar
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, PlainSerializer
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    PlainSerializer,
+    model_validator,
+)
 
 from app.core.resource_uri import parse_resource_uri
 from app.schemas.canonical_params import CanonicalThreadId, CanonicalWorkspaceId
@@ -166,7 +173,7 @@ class NodeDebugStartRequest(BaseModel):
 
     session_id: str = Field(min_length=1)
     thread_id: CanonicalThreadId | None = None
-    path: str = Field(min_length=1)
+    path: str = ""
     working_directory: str | None = None
     launch_profile_name: str | None = Field(default=None, min_length=1)
     args: list[str] = Field(default_factory=list)
@@ -530,6 +537,9 @@ NodeDebugLaunchPhase = Literal[
 ]
 
 
+DebugProfileDefaults = frozenset[Literal["program", "working_directory", "args"]]
+
+
 class _NodeDebugRunClaimFields(BaseModel):
     """精确 run 的冻结启动事实；两种归属使用各自的存储位置。"""
 
@@ -542,7 +552,9 @@ class _NodeDebugRunClaimFields(BaseModel):
     debugger_binding: NodeDebugBindingSnapshotDTO
     script_path: str = Field(min_length=1)
     args: list[str] = Field(default_factory=list)
-    node_executable: str = Field(min_length=1)
+    node_executable: str | None = Field(default=None, min_length=1, exclude_if=lambda value: value is None)
+    python_executable: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    profile_defaults: DebugProfileDefaults = Field(default_factory=frozenset, exclude_if=lambda value: not value)
     working_directory: str = ""
     launch_profile_name: str | None = None
     breakpoints: list[NodeDebugBreakpointDTO] = Field(default_factory=list)
@@ -550,6 +562,13 @@ class _NodeDebugRunClaimFields(BaseModel):
     reconcile_reason: str | None = None
     created_at: datetime
     updated_at: datetime
+
+    @model_validator(mode="after")
+    def check_target_executable(self) -> Self:
+        python = self.debugger_binding.type == "debugpy"
+        if (self.python_executable is not None) != python or (self.node_executable is not None) == python:
+            raise ValueError("调试运行必须且只能冻结与插件类型匹配的解释器")
+        return self
 
 
 class NodeDebugLaunchClaimDTO(_NodeDebugRunClaimFields):

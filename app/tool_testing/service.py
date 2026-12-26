@@ -20,6 +20,7 @@ from app.runtime.provider_model import build_model_from_provider
 from app.schemas.internal_v2.model_reference import ModelReferenceDTO
 from app.schemas.internal_v2.tool_test import (
     ToolTestAttemptDTO,
+    ToolTestHistoryDTO,
     ToolTestModelResultDTO,
     ToolTestRunDTO,
     ToolTestStartRequest,
@@ -197,6 +198,9 @@ class ToolTestService:
         channel = self._changes.find_channel(channel_name("tool.test", run_id))
         if channel is not None:
             channel.publish(self._progress(run) if run is not None else False)
+
+    def history(self, tool_name: str) -> ToolTestHistoryDTO:
+        return self._store.history(tool_name)
 
     def list(
         self, *, tool_name: str | None = None, limit: int = 20

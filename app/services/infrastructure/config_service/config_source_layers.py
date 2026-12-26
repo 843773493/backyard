@@ -31,6 +31,9 @@ from app.core.user_identity import user_scope_id
 from app.core.workspace_identity import load_or_create_workspace_id
 from app.runtime.network_proxy import capture_proxy_environment
 from app.schemas.internal_v2.config import ConfigSourceBaselineDTO
+from app.services.infrastructure.config.plugin_private_inputs import (
+    check_private_input_source,
+)
 from app.services.infrastructure.config.source_owner import shared_workspace_source_key
 from app.services.infrastructure.config.source_uri import (
     config_file_uri,
@@ -267,6 +270,7 @@ class ConfigSourceLayersMixin:
             _, layer = self._source_identity(path, locations=locations)
             file = graph.dependencies[path]
             document = cast(dict[str, object], thaw(graph.source_documents[uri]))
+            check_private_input_source(document, key)
             source_configs[path] = document
             business = cast(dict[str, object], document["settings"]).get("workspace", {})
             if layer in {"user", "user_local"} and workspace_plugin_entries(business):

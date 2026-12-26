@@ -16,7 +16,9 @@ from app.services.mapping.itemized.content_blocks import (
     reasoning_content_rows,
 )
 from app.services.mapping.itemized.provider_history import visible_text
-from app.services.mapping.user_message_content_projection import message_skill_metadata
+from app.services.mapping.user_message_content_projection import (
+    message_reference_metadata,
+)
 
 
 def _text_content(name: str, text: str) -> ThreadItemContentDTO:
@@ -83,11 +85,12 @@ def item_contents(item: CanonicalItemRecord, *, tool_output: str | None = None, 
         text = block.get("text")
         if not isinstance(text, str):
             continue
-        skill = message_skill_metadata(block) if item.semantic_kind == "user_input" and not preserve_text else None
+        skill = message_reference_metadata(block) if item.semantic_kind == "user_input" and not preserve_text else None
         if skill is None:
             texts.append(text)
         else:
-            skills.append(ThreadItemContentDTO(name=f"${skill['name']}", language="plaintext",
+            prefix = "@@" if "plugin_id" in skill else "$"
+            skills.append(ThreadItemContentDTO(name=f"{prefix}{skill['name']}", language="plaintext",
                 content=text, encoding="utf-8"))
     if preserve_text and item.semantic_kind == "assistant_output":
         texts = [visible_text(blocks)]

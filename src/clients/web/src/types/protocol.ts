@@ -1,8 +1,8 @@
 // Web 端公开业务协议的 TypeScript 适配类型。
 // 结构和字段名来自 .proto 生成绑定；这里只处理 JSON API 的字符串枚举、可空时间和动态对象。
-import type * as WorkspaceProtocol from "./protocol_generated/backyard/workspace/v2/public";
-import type * as JobProtocol from "./protocol_generated/backyard/workspace/v2/job";
-import type { AttachmentRef as GeneratedAttachmentRef } from "./protocol_generated/backyard/workspace/v2/message";
+import type * as WorkspaceProtocol from "@backyard/protocol/json/workspace/v2/public";
+import type * as JobProtocol from "@backyard/protocol/json/workspace/v2/job";
+import type { AttachmentRef as GeneratedAttachmentRef } from "@backyard/protocol/json/workspace/v2/message";
 import type { TraceEventDTO } from "../protocol/jsonTypes";
 
 export type JsonObject = Record<string, unknown>;
@@ -101,14 +101,13 @@ export type ControlAction =
   | "append_instruction"
   | "retry";
 
-export type ChildThreadStatus = "idle" | "pending" | "running" | "completed" | "failed";
-
-export function parseChildThreadStatus(value: unknown): ChildThreadStatus {
-  if (value === "idle" || value === "pending" || value === "running" || value === "completed" || value === "failed") {
-    return value;
-  }
-  throw new Error(`child thread status 协议值无效: ${String(value)}`);
-}
+export const threadActivityStatuses = ["idle", "pending", "running", "waiting_user", "paused", "queued",
+  "completed", "interrupted", "cancelled", "failed"] as const;
+export type ThreadActivity = Omit<WorkspaceProtocol.ThreadActivityDTO, "status" | "job_id" | "execution_id"> & {
+  status: typeof threadActivityStatuses[number];
+  job_id?: string | null;
+  execution_id?: string | null;
+};
 
 export type SessionForkMode = "view_prefix_fork" | "last_completed_turn_fork" | "full_rollout_copy";
 export type SessionForkCreationKind = "new_session_main" | "new_child_thread";
@@ -187,7 +186,8 @@ export type ChildThreadSummary = Omit<
   | "subagent_type"
   | "title"
   | "admission_state"
-  | "status"
+  | "activity"
+  | "sort_at"
   | "runtime"
   | "report_execution_id"
   | "report_status"
@@ -197,7 +197,8 @@ export type ChildThreadSummary = Omit<
   subagent_type?: string | null;
   title?: string | null;
   admission_state?: string | null;
-  status: ChildThreadStatus;
+  activity: ThreadActivity;
+  sort_at: string;
   runtime?: Omit<WorkspaceProtocol.ChildThreadRuntimeDTO, "last_activity_at" | "idle_deadline"> & {
     last_activity_at: string | null;
     idle_deadline: string | null;
@@ -205,7 +206,9 @@ export type ChildThreadSummary = Omit<
   report_execution_id?: string | null;
   report_status?: InternalExecutionStatus | null;
 };
-export type ChildThreadList = Omit<WorkspaceProtocol.ChildThreadListDTO, "items"> & {
+export type ChildThreadList = Omit<WorkspaceProtocol.ChildThreadListDTO, "items" | "main_activity" | "next_cursor"> & {
+  next_cursor?: string | null;
+  main_activity?: ThreadActivity | null;
   items: ChildThreadSummary[];
 };
 
@@ -668,8 +671,9 @@ export type TurnPage = Omit<WorkspaceProtocol.TurnPageDTO, "items" | "next_curso
 };
 export type TurnSummary = Omit<
   WorkspaceProtocol.TurnSummaryDTO,
-  "created_at" | "updated_at" | "completed_at" | "started_at" | "source_message_ids" | "merged_job_ids" | "user_messages" | "thinking_blocks" | "tool_summary" | "response_items" | "activity_stats" | "last_model_request" | "first_model_request"
+  "input_summary" | "created_at" | "updated_at" | "completed_at" | "started_at" | "source_message_ids" | "merged_job_ids" | "user_messages" | "thinking_blocks" | "tool_summary" | "response_items" | "activity_stats" | "last_model_request" | "first_model_request"
 > & {
+  input_summary?: WorkspaceProtocol.TurnInputSummaryDTO | null;
   created_at: string;
   updated_at: string;
   completed_at?: string | null;

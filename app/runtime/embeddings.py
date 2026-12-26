@@ -5,6 +5,7 @@ from contextlib import AsyncExitStack
 from dataclasses import dataclass
 
 from app.runtime.network_proxy import ProxyRoutes
+from app.services.infrastructure.provider_usage.capture import UsageTarget, capture
 
 
 @dataclass(frozen=True, slots=True)
@@ -19,6 +20,7 @@ class LiteLLMEmbeddingComputer:
     custom_llm_provider: str
     default_headers: Mapping[str, str]
     proxy_routes: ProxyRoutes
+    usage_target: UsageTarget | None = None
 
     @classmethod
     def from_model(
@@ -63,6 +65,7 @@ class LiteLLMEmbeddingComputer:
             custom_llm_provider=custom_llm_provider,
             default_headers=normalized_headers,
             proxy_routes=resolved["proxy_routes"],
+            usage_target=UsageTarget.resolve(resolved if model is None else {**resolved, "model": model}, "embedding"),
         )
 
     async def compute(self, inputs: Sequence[str]) -> list[list[float]]:
@@ -98,17 +101,19 @@ class LiteLLMEmbeddingComputer:
                     raise NotImplementedError(f"Embedding 适配族尚未接入网络策略: {self.custom_llm_provider}")
                 client = build_provider_http_handler(is_async=True, routes=self.proxy_routes, no_auth=False)
                 scope.push_async_callback(client.client.aclose)
-            response = await litellm.aembedding(
-                model=self.model,
-                input=list(inputs),
-                api_base=self.endpoint,
-                api_key=self.api_key,
-                custom_llm_provider=self.custom_llm_provider,
-                extra_headers=self.default_headers,
-                client=client,
-                max_retries=3,
-                timeout=60,
-            )
+            with capture(self.usage_target) as meter, meter.sending():
+                response = await litellm.aembedding(
+                    model=self.model,
+                    input=list(inputs),
+                    api_base=self.endpoint,
+                    api_key=self.api_key,
+                    custom_llm_provider=self.custom_llm_provider,
+                    extra_headers=self.default_headers,
+                    client=client,
+                    max_retries=3,
+                    timeout=60,
+                )
+                meter.observe(response)
         response_items = response.data
         if len(response_items) != input_count:
             raise RuntimeError(

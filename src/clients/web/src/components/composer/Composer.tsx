@@ -28,6 +28,9 @@ import {
 import type { ConversationContentView } from "../../types/frontend";
 import type { ComposerAdmissionDelivery, Message } from "../../types/backend";
 import { attachmentsFromMessage, composerAttachmentInput, type ComposerAttachment } from "../../state/composerDrafts/attachments";
+import { VoiceStatus } from "./ComposerVoice";
+import { useComposerVoice } from "../../hooks/composer/useComposerVoice";
+import type { VoicePreferences } from "../../hooks/composer/voiceMedia";
 import ComposerActionButtons from "./ComposerActionButtons";
 import { useComposerSelection } from "./ComposerSelectionControls";
 import ComposerInput from "./ComposerInput";
@@ -59,6 +62,7 @@ const caretAtEnd = (element: HTMLTextAreaElement) =>
 
 
 interface ComposerUserPreferences {
+  voice?: { read: () => VoicePreferences; reveal: () => void; report: (message: string) => void };
   defaultStopAction: "pause" | "interrupt";
   defaultEnterAction: "queue" | "steer";
   setDefaultStopAction: (action: "pause" | "interrupt") => void;
@@ -79,6 +83,7 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, 
   const preferences = useContext(ComposerUserPreferencesContext);
   const {
     state,
+    onManageConfiguration,
     setStatus,
     sendMessage,
     threadWrite,
@@ -510,6 +515,33 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, 
       && !composerReferenceAt(input, input.length, input.length),
     input: textareaRef, draft: input, revision: visibleDraft.revision, onError: reportDiagnostic,
   });
+  const configureVoice = onManageConfiguration ? () => onManageConfiguration("voice", "") : undefined;
+  const writable = draft.ready && !entry && !pendingDraft && !composing && !backendBlocked && !readOnly && !accessDenied;
+  const voice = useComposerVoice(preferences?.voice && currentWorkspaceId && currentSessionId && selectedThreadId ? {
+    target: { port: state.apiPort ?? DEFAULT_BACKEND_PORT, workspace: currentWorkspaceId, session: currentSessionId, thread: selectedThreadId },
+    title: [state.currentSession?.title, selectedThreadId].filter(Boolean).join(" · "),
+    input: textareaRef, revision: visibleDraft.revision, writable, active: status?.active ?? true,
+    blocked: backendBlocked || submitBlocked, revoked: Boolean(readOnly || accessDenied), preferences: preferences.voice.read,
+    reveal: preferences.voice.reveal, report: preferences.voice.report,
+    confirm: () => confirm({ title: t("voice.composer.call"), message: t("voice.composer.consent"), confirmText: t("voice.composer.start") }),
+    insert: async (text, start, end) => {
+      const revision = crypto.randomUUID();
+      const caret = start + text.length;
+      const content = input.slice(0, start) + text + input.slice(end);
+      if (composerDraftExceedsLimit(content)) throw new Error(t("composer.draft.tooLong"));
+      let applied = false;
+      await draft.edit(current => {
+        applied = current.revision === visibleDraft.revision && current.content === input;
+        return applied ? { ...current, content, revision, caret: [caret, caret] } : current;
+      }, acceptedDraftRevision);
+      const element = textareaRef.current;
+      if (applied && element && element.value === content && currentScopeKeyRef.current === currentThreadScopeKey) {
+        element.focus({ preventScroll: true });
+        element.setSelectionRange(caret, caret);
+      }
+      return applied;
+    },
+  } : undefined);
   const acceptPrediction = () => {
     const suffix = prediction.suggestion;
     const element = textareaRef.current;
@@ -533,7 +565,8 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, 
   const selectedInputId = entry?.id;
   useEffect(() => {
     onDraftReady?.(readOnly || !appendDraft ? undefined : {
-      append: selectedInputId ? text => appendInput(selectedInputId, text) : text => appendDraft(text, acceptedDraftRevision),
+      append: selectedInputId ? (text, skill) => appendInput(selectedInputId, text, skill)
+        : (text, skill) => appendDraft(text, skill, acceptedDraftRevision),
       recallRecent: inputHistory.recallRecent,
     });
     return () => onDraftReady?.(undefined);
@@ -911,7 +944,7 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, 
               references.capture();
             },
           }}
-          onAttachFiles={attachFiles}
+          onConfigureVoice={configureVoice} onAttachFiles={attachFiles}
           attachments={{ attachments, apiPort: state.apiPort ?? DEFAULT_BACKEND_PORT, workspaceId: currentWorkspaceId,
             sessionId: readOnly || accessDenied || historyReadBlocked ? null : currentSessionId, progress: attachmentUpload.progress,
             onRemove: slotId => { attachmentUpload.remove(slotId); setComposerNotice(""); }, onRetry: attachmentUpload.retry }}
@@ -925,7 +958,10 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, 
             empty={{ command: `/${slashMenuQuery}`, title: t("composer.slash.missing"), description: t("composer.slash.hint") }}
           /> : references.menu}
           prediction={prediction.suggestion}
-          afterInput={<ComposerSkillChips skills={skills} onRemove={id => setSkills(current => current.filter(skill => skill.id !== id))} />}
+          afterInput={<>
+            <ComposerSkillChips skills={skills} onRemove={id => setSkills(current => current.filter(skill => skill.id !== id))} />
+            {configureVoice && <VoiceStatus state={voice} writable={writable} configure={configureVoice} />}
+          </>}
           toolbarLeft={<>
             <ComposerViewControl
               controlRef={viewMenuRef}
@@ -947,6 +983,7 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, 
                 : t("composer.sendHint")} · {t("composer.steer.shortcut", appleKeyboard ? "⌘+Enter" : "Ctrl+Enter")}</div>}
           </>}
           actions={<ComposerActionButtons
+            voice={voice} writable={writable} callBlocked={submitBlocked || selectionLocked}
             key={currentThreadScopeKey}
             hasContent={hasContent}
             backendBlocked={backendBlocked}

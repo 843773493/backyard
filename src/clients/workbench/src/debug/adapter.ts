@@ -5,9 +5,10 @@ import type { DebugModel } from '../../upstream/src/vs/workbench/contrib/debug/c
 import type { IConfig, IDebugSession } from '../../upstream/src/vs/workbench/contrib/debug/common/debug.js';
 import { URI } from '../../upstream/src/vs/base/common/uri.js';
 import { getGatewayToken, LIFECYCLE_REQUEST_TIMEOUT_MS, onGatewayTokenInvalidated, type HttpFailureContext } from '../../../web/src/api/http.js';
+import { admitConnection, onConnectionInvalidated } from '../../../web/src/api/gateway/connectionDirectory.js';
 import { waitForWorkspaceStartup } from '../workspace/workspaceContext.js';
 import { errorMessage } from '../../../web/src/utils/errorMessage.js';
-import type { NodeDebugBindingSnapshotDTO } from '../../../web/src/types/protocol_generated/backyard/workspace/v2/public.js';
+import type { NodeDebugBindingSnapshotDTO } from '@backyard/protocol/json/workspace/v2/public';
 import type { ThreadOwner } from '../workspace/agentApi.js';
 import { scopedBreakpointSessionData } from './breakpoints.js';
 import { withWorkspaceFileConnection, workspaceFileSource, workspaceFileUri } from '../workspace/workspaceFiles.js';
@@ -75,9 +76,21 @@ export class PluginDebugAdapter extends AbstractDebugAdapter {
     const { owner, runId } = this.context;
     // 启动已提交而 UI 被关闭时保留真实 run，不重放也不自动停止。
     if (this.stopped) throw new Error(t('workbench.debug.viewClosed'));
-    await waitForWorkspaceStartup({ gateway_id: owner.gatewayId, workspace_id: owner.workspaceId,
-      gateway_connection_id: owner.gatewayConnectionId }, this.lifetime.signal, performance.now() + LIFECYCLE_REQUEST_TIMEOUT_MS);
+    const target = { gateway_id: owner.gatewayId, gateway_connection_id: owner.gatewayConnectionId };
+    const deadline = performance.now() + LIFECYCLE_REQUEST_TIMEOUT_MS;
+    const signal = AbortSignal.any([this.lifetime.signal, AbortSignal.timeout(LIFECYCLE_REQUEST_TIMEOUT_MS)]);
+    const release = onConnectionInvalidated(0, target, () => {
+      const reason = t('gateway.connections.accessChanged');
+      this.lifetime.abort(new Error(reason));
+      this.socket?.close(4009, reason);
+    });
+    this.resources.add({ dispose: release });
+    signal.throwIfAborted();
+    await admitConnection(0, target, true, signal);
+    await waitForWorkspaceStartup({ ...target, workspace_id: owner.workspaceId }, signal, deadline);
+    signal.throwIfAborted();
     const token = await getGatewayToken(0);
+    signal.throwIfAborted();
     if (this.stopped) throw new Error(t('workbench.debug.viewClosed'));
     const url = new URL(`/api/v1/debug/node/runs/${encodeURIComponent(runId)}/dap`, location.href);
     url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -116,7 +129,10 @@ export class PluginDebugAdapter extends AbstractDebugAdapter {
     });
     socket.addEventListener('close', event => {
       this.releaseToken?.(); this.releaseToken = undefined;
-      if (!this.stopped) this._onError.fire(this.failure('websocket_closed', t('workbench.debug.connectionClosed', event.code, event.reason)));
+      release();
+      // DAP 的帧、变量引用只在本次会话内有效。通过原生附加重新核实 run，不续发旧控制帧。
+      if (!this.stopped) this._onError.fire(this.failure('websocket_closed',
+        t('workbench.debug.connectionClosed', event.code, event.reason) + ' · ' + t('workbench.debug.attachRun') + ' ' + runId));
       this._onExit.fire(null);
     }, { once: true });
     await new Promise<void>((resolve, reject) => {

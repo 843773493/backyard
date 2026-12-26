@@ -187,7 +187,8 @@ function writeRuntimeMetadata({ chromiumExecutable, bundledPlugins }) {
       workspace_schema: "application/configs/workspace_schema.jsonc",
     },
     skill_resources: "application/resources/skills",
-    bundled_plugins: bundledPlugins,
+    bundled_plugins: bundledPlugins.bundled,
+    optional_plugins: bundledPlugins.optional,
     web_assets: "web",
     chromium_executable: path.relative(runtimePackageRoot, chromiumExecutable),
     node: {

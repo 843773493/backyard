@@ -299,3 +299,77 @@ async def test_orchestrator_fails_closed_when_session_lacks_main_thread(attachme
                 operation_id=new_message_operation_id(),
             ),
         )
+
+
+@pytest.fixture
+def client_action_scope(queued_composer):
+    from app.core.execution_admission_context import execution_admission_scope
+    from app.core.execution_identity import (
+        reset_current_gateway_id,
+        set_current_gateway_id,
+    )
+    from app.core.session_thread_context import session_thread_owner_scope
+    from app.domain.itemized.execution_admission import ExecutionAdmission
+    from app.domain.itemized.mutation_intents import MutationIntentOwner
+
+    token = set_current_gateway_id("gateway_" + "a" * 32)
+    owner = MutationIntentOwner("session", "thread")
+    admission = ExecutionAdmission("session", "thread", "execution", "job", "id", "turn", "turn-id")
+    try:
+        with session_thread_owner_scope(owner, langgraph_thread_id="thread"), execution_admission_scope(
+            admission, langgraph_thread_id="thread",
+        ):
+            yield queued_composer[0]
+    finally:
+        reset_current_gateway_id(token)
+
+
+@pytest.mark.parametrize("outcome", ["cancelled", "offline", "lost"])
+async def test_workbench_action_stays_with_first_submission(client_action_scope, outcome):
+    import json
+    from contextlib import aclosing
+
+    from app.schemas.internal_v2.message import ClientActionReplyDTO
+    from app.services.infrastructure.client_actions import request_client_action
+    from app.services.orchestration.session_messages import ComposerInputNotReceived
+
+    orchestrator = client_action_scope
+    actions = orchestrator.client_actions
+    request = MessageRunRequest(message=MessageCreateRequest(content="关闭声音"),
+                                run=RunOptions(delivery="after_execution"), operation_id=new_message_operation_id())
+    payload = {"action": "set", "setting": "sound", "value": False}
+    assert await request_client_action("workbench_settings", payload) == {"state": "unavailable"}
+    with pytest.raises(ValueError):
+        await request_client_action("execute_command", {})
+    async with aclosing(actions.subscribe()) as first, aclosing(actions.subscribe()) as second:
+        original, observer = [json.loads(await anext(stream))["data"]["channel"] for stream in (first, second)]
+
+        async def send(channel):
+            return await orchestrator.submit_user_message("session", request, thread_id="thread", client_channel=channel)
+
+        forged = await send("0" * 64)
+        assert isinstance(forged, ComposerInputNotReceived) and isinstance(forged.error, PermissionError)
+        accepted = await send(original)
+        assert accepted == await send(observer)
+        assert original not in accepted.model_dump_json()
+        with actions.execution("session", "thread", accepted.message_id, "job"):
+            task = asyncio.create_task(request_client_action("workbench_settings", payload))
+            action = json.loads(await asyncio.wait_for(anext(first), 2))["data"]
+            assert action["payload"] == payload and action["operation_id"] == request.operation_id
+            reply = ClientActionReplyDTO(channel=original, action_id=action["action_id"], phase="begin", result={})
+            with pytest.raises(PermissionError):
+                actions.reply(reply.model_copy(update={"channel": observer}))
+            with pytest.raises(PermissionError):
+                actions.reply(reply.model_copy(update={"phase": "finish", "result": {"state": "selected"}}))
+            if outcome == "lost":
+                actions.reply(reply)
+                with pytest.raises(PermissionError):
+                    actions.reply(reply)
+            if outcome == "cancelled":
+                actions.reply(reply.model_copy(update={"phase": "finish", "result": {"state": "cancelled"}}))
+            await first.aclose()
+            assert await task == {"state": {"offline": "unavailable", "lost": "unknown", "cancelled": "cancelled"}[outcome]}
+            with pytest.raises(PermissionError):
+                actions.reply(reply)
+        with actions.execution("session", "thread", accepted.message_id, "job"):
+            assert await request_client_action("workbench_settings", payload) == {"state": "unavailable"}

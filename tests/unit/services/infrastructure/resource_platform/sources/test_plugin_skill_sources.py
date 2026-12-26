@@ -11,6 +11,7 @@ from threading import Event
 import pytest
 from pydantic import JsonValue
 
+from app.core.filesystem import atomic_write_private
 from app.gateway.plugins.packages import PluginPackageStore
 from app.gateway.runtime.service_plugins.runtime import (
     GatewayPluginRuntime,
@@ -18,6 +19,7 @@ from app.gateway.runtime.service_plugins.runtime import (
     _ProcessRecord,
 )
 from app.gateway.runtime.skill_sources import GatewaySkillSourceOwner
+from app.gateway.secrets.vault import SecretVault
 from app.schemas.gateway.service_plugin import PluginBinding
 from app.schemas.internal_v2.resource_navigation import ResourceNavigationRequest
 from app.services.infrastructure.resource_platform.sources.resource_navigation import (
@@ -64,7 +66,7 @@ async def skill_case(tmp_path: Path):
     owner = GatewaySkillSourceOwner(gateway_id=GATEWAY, skills_root=tmp_path / "home/skills")
     await owner.start()
     packages = PluginPackageStore(tmp_path / "packages")
-    runtime = GatewayPluginRuntime(home=tmp_path / "home", gateway_id=GATEWAY,
+    runtime = GatewayPluginRuntime(secret_vault=SecretVault(tmp_path / "secrets", gateway_id=GATEWAY), home=tmp_path / "home", gateway_id=GATEWAY,
         packages=packages, workspace_root=lambda _: tmp_path, settings=dict, skill_sources=owner)
     try:
         yield SkillCase(owner, runtime, packages, tmp_path)
@@ -81,6 +83,9 @@ async def test_conflict_rejects_candidate_without_replacing_publication_and_unch
     await case.runtime.apply_scope([first], revision="first", workspace_id=WORKSPACE_A)
     accepted = case.owner.snapshot(workspace_id=WORKSPACE_A)
     entry, = accepted.entries
+    [plugin] = accepted.plugins
+    assert plugin.package_id == first.package_id and plugin.scope == "workspace"
+    assert case.owner.snapshot(workspace_id=WORKSPACE_B).plugins == ()
     second = case.install("proof.second")
     with pytest.raises(ValueError, match="名称冲突"):
         case.runtime.validate_bindings([first, second], workspace_id=WORKSPACE_A)
@@ -140,7 +145,7 @@ async def test_adopted_parameters_are_rehydrated_from_owner_without_restarting(
         created_at=1.0, instance_id="same-instance", base_url="http://127.0.0.1:12345", token="private")
     path = case.runtime._record(case.runtime.key(binding))
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(record.model_dump_json())
+    atomic_write_private(path, record.model_dump_json(), sync_file=False, sync_directory=False)
     assert "owner-only-value" not in path.read_text()
 
     async def adopted(original: _ProcessRecord) -> PluginSlot:
@@ -189,6 +194,7 @@ async def test_cancelled_read_holds_package_until_real_io_finishes_and_disable_r
         await case.runtime.apply_scope([binding.model_copy(update={"enabled": False})],
                                        revision="disabled", workspace_id=WORKSPACE_A)
         assert case.owner.snapshot(workspace_id=WORKSPACE_A).entries == ()
+        assert case.owner.snapshot(workspace_id=WORKSPACE_A).plugins == ()
         assert case.owner.read_references("proof.read", "1.0.0")
         with pytest.raises(ResourceUriResolveError, match="未开启"):
             await case.owner.navigate(ResourceNavigationRequest(uri=uri, operation="read"), workspace_id=WORKSPACE_A)

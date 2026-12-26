@@ -59,6 +59,7 @@ function sourceFixture(targetPlatform, scenario) {
   mkdirSync(path.join(root, "src/clients/shared"), { recursive: true });
   mkdirSync(path.join(root, "scripts/plugins"), { recursive: true });
   mkdirSync(path.join(root, "sdk"), { recursive: true });
+  mkdirSync(path.join(root, "packages/protocol"), { recursive: true });
   mkdirSync(path.join(root, "packaging/archives"), { recursive: true });
   mkdirSync(path.join(root, "packaging/installers"), { recursive: true });
   return root;
@@ -226,8 +227,11 @@ describe("构建输入指纹的文件读取", () => {
       writeFileSync(source, "# 修改后的 SDK 实现\n");
       const updatedSdk = fingerprint();
       expect(updatedSdk).not.toBe(original);
+      writeFileSync(path.join(projectRoot, "packages/protocol/package.json"), "{}");
+      const updatedProtocol = fingerprint();
+      expect(updatedProtocol).not.toBe(updatedSdk);
       writeFileSync(path.join(projectRoot, "packages/process-runtime/src/linux/supervise.c"), "/* modified */\n");
-      expect(fingerprint()).not.toBe(updatedSdk);
+      expect(fingerprint()).not.toBe(updatedProtocol);
     });
 
     test(`${targetPlatform}在POSIX和Windows路径规则下使用相同顺序及指纹`, () => {

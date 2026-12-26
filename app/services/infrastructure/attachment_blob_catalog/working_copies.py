@@ -13,11 +13,13 @@ from pathlib import Path
 import portalocker
 
 from app.core.filesystem import (
+    atomic_write,
     fsync_directory,
     native_io_path,
     restrict_private_path_access,
 )
 from app.core.session_lifecycle_gate import OperationHolderGate, _CrossProcessFileLock
+from app.runtime.image_preparation import prepare_image
 from app.services.infrastructure.attachment_blob_catalog.catalog import (
     AttachmentBlobCatalog,
 )
@@ -25,7 +27,6 @@ from app.services.infrastructure.attachment_blob_catalog.directories import (
     _read_file_version,
     protect_original,
     remove_directory,
-    save_file_version,
     verify_content,
 )
 from app.services.infrastructure.attachment_blob_catalog.locator import (
@@ -84,10 +85,6 @@ class WorkingCopiesMixin:
 
     def _directory_access_held(self, attachment_id: str) -> bool:
         return self._directory_operations.lock_for(attachment_id).path in getattr(_held_directories, "paths", set())
-
-    def ensure_directory(self, attachment_id: str) -> Path:
-        with self.directory_access(attachment_id):
-            return self._ensure_held_directory(attachment_id)
 
     def _ensure_held_directory(self, attachment_id: str) -> Path:
         record = self._catalog.get_directory(attachment_id)
@@ -176,13 +173,27 @@ class WorkingCopiesMixin:
         verify_content(resolve_file_version(self._attachments_root, version.digest), version.digest, version.length, attachment_id)
         return version
 
-    def _save_directory_versions(self, attachment_id: str, root: Path) -> None:
-        for version in self._file_versions(attachment_id):
-            content = resolve_attachment_file(root, tuple(version.relative_path.split("/")))
-            if version.role == "preview" and not native_io_path(content).exists():
-                continue
-            save_file_version(self._attachments_root, content, digest=version.digest, length=version.length, attachment_id=attachment_id)
-        self._require_saved_original(attachment_id)
+    def _ensure_preview(self, attachment_id: str, root: Path) -> None:
+        """持目录 holder 重建明确登记的缓存。同名文件由原校验路径处理，绝不覆盖。"""
+        if native_io_path(root / "preview/512.webp").exists():
+            return
+        version = self._catalog.file_version(attachment_id, "preview/512.webp")
+        if version is None:
+            return
+        original = self._require_saved_original(attachment_id)
+        frozen = native_io_path(resolve_file_version(self._attachments_root, version.digest))
+        if frozen.exists():
+            content = frozen.read_bytes()
+        else:
+            with native_io_path(resolve_file_version(self._attachments_root, original.digest)).open("rb") as stream:
+                content = prepare_image(stream, max_edge=512).data
+        verify_content(content, version.digest, version.length, attachment_id)
+        self._publish_preview(resolve_attachment_file(root, ("preview", "512.webp")), content)
+
+    @staticmethod
+    def _publish_preview(path: Path, content: bytes) -> None:
+        atomic_write(path, content, exclusive=True,
+                     prepare_file=lambda candidate, fd: restrict_private_path_access(candidate, descriptor=fd))
 
     def _matches_initial_baseline(self, attachment_id: str, root: Path, *, partial: bool = False) -> bool:
         physical = native_io_path(root)

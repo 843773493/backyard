@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as api from "../../api/persistentTasks";
 import type { GatewayWorkspaceRequestTarget } from "../../api/workspaceIdentity";
 import { errorMessage } from "../../utils/errorMessage";
-import { inCurrentTaskList, isSettledTask, requestTaskMutation, settleTaskOperation, type TaskMutation } from "./taskActions";
+import { requestTaskMutation, settleTaskOperation, type TaskMutation } from "./taskActions";
 
 type CatalogPage = api.TaskCatalogPage;
 export function usePersistentTasks(port: number, target: GatewayWorkspaceRequestTarget, sessionId?: string, active = true,
@@ -27,7 +27,7 @@ export function usePersistentTasks(port: number, target: GatewayWorkspaceRequest
   ] : view.items;
   const selected = selection.scope === scope ? items.find(item => item.task_id === selection.id) ?? selection.task ?? null : null;
   const [history, setHistory] = useState({ scope, taskId: "", runs: [] as api.PersistentTaskRunSummaryDTO[], nextBefore: undefined as string | undefined, loading: false, error: null as string | null });
-  const historyRequest = useRef<AbortController>();
+  const historyRequest = useRef<{ controller: AbortController; taskId: string; changes: Map<string, api.PersistentTaskRunSummaryDTO> }>();
   const latestHistory = useRef(history); latestHistory.current = history;
   const taskId = selected?.task_id ?? "";
 
@@ -53,7 +53,6 @@ export function usePersistentTasks(port: number, target: GatewayWorkspaceRequest
         const task = next.items.find(item => item.task_id === previous.id);
         return previous.scope === scope && task ? { ...previous, task } : previous;
       });
-      if (receivedSnapshot) invalidateCatalog(epoch => epoch + 1);
       if (!receivedSnapshot || next.history_invalidated !== false) setHistorySnapshot({ reader });
       receivedSnapshot = true;
       observer.current?.({ snapshot: next });
@@ -61,15 +60,13 @@ export function usePersistentTasks(port: number, target: GatewayWorkspaceRequest
     const changed = (next: api.PersistentTaskChangedDTO) => {
       if (!valid()) return;
       scope.observation += 1;
-      setView((previous) => ({ ...previous, items: next.task && inCurrentTaskList(next.task)
-        ? previous.items.some((item) => item.task_id === next.task_id)
-          ? previous.items.map((item) => item.task_id === next.task_id ? next.task! : item)
-          : [...previous.items, next.task]
-        : previous.items.filter((item) => item.task_id !== next.task_id) }));
+      setView(previous => ({ ...previous, items: api.currentTaskItems(previous.items, next) }));
       setSelection(previous => previous.scope === scope && previous.id === next.task_id
         ? next.task ? { ...previous, task: next.task } : { scope, id: "" } : previous);
-      if (!next.task || isSettledTask(next.task)) invalidateCatalog(epoch => epoch + 1);
+      if (!next.task || api.isSettledTask(next.task)) invalidateCatalog(epoch => epoch + 1);
       const run = next.run;
+      const request = historyRequest.current;
+      if (run && request?.taskId === run.task_id) request.changes.set(run.run_id, run);
       if (run) setHistory((previous) => {
         if (previous.scope !== scope || previous.taskId !== run.task_id) return previous;
         const existing = previous.runs.some((item) => item.run_id === run.run_id);
@@ -92,7 +89,7 @@ export function usePersistentTasks(port: number, target: GatewayWorkspaceRequest
   }, [port, owner, scope, version, sessionId, active]);
 
   useEffect(() => {
-    if (!active || !page) return;
+    if (!active || !page || historySnapshot?.reader !== scope.reader) return;
     const controller = new AbortController();
     void api.listPersistentTasks(port, owner, controller.signal, sessionId, page).then(next => {
       if (!controller.signal.aborted && current.current === scope) {
@@ -110,16 +107,15 @@ export function usePersistentTasks(port: number, target: GatewayWorkspaceRequest
       }
     });
     return () => controller.abort();
-  }, [active, port, owner, scope, sessionId, page, catalogEpoch]);
+  }, [active, port, owner, scope, sessionId, page, catalogEpoch, historySnapshot]);
 
   const readHistory = useCallback((before?: string) => {
     if (!active || !taskId || current.current !== scope || historySnapshot?.reader !== scope.reader) return;
-    historyRequest.current?.abort();
+    historyRequest.current?.controller.abort();
     const controller = new AbortController();
-    historyRequest.current = controller;
+    const changes = new Map<string, api.PersistentTaskRunSummaryDTO>();
+    historyRequest.current = { controller, taskId, changes };
     const baseline = latestHistory.current;
-    const baselineById = new Map(baseline.scope === scope && baseline.taskId === taskId
-      ? baseline.runs.map((run) => [run.run_id, run]) : []);
     setHistory((previous) => ({ ...previous, scope, taskId,
       runs: previous.scope === scope && previous.taskId === taskId ? previous.runs : [],
       nextBefore: previous.scope === scope && previous.taskId === taskId ? previous.nextBefore : undefined,
@@ -130,25 +126,28 @@ export function usePersistentTasks(port: number, target: GatewayWorkspaceRequest
         if (previous.scope !== scope || previous.taskId !== taskId) return previous;
         const oldest = items[0]?.run_sequence;
         // 新旧窗口有重叠时保留已读的旧页。脱节时从新页游标继续，避免跳过中间记录。
-        const older = !before && nextBefore && oldest !== undefined && items.some((run) => baselineById.has(run.run_id))
+        const older = !before && nextBefore && oldest !== undefined && baseline.scope === scope && baseline.taskId === taskId
+          && baseline.runs.some(run => run.run_sequence === oldest)
           ? previous.runs.filter((run) => run.run_sequence < oldest) : [];
         const runs = new Map((before ? previous.runs : older).map((run) => [run.run_id, run]));
         for (const run of items) runs.set(run.run_id, run);
         // 请求期间到达的实时更新优先，避免较早开始的分页响应覆盖新状态。
-        for (const run of previous.runs) {
-          if (baselineById.get(run.run_id) !== run && (oldest === undefined || run.run_sequence >= oldest)) runs.set(run.run_id, run);
+        for (const run of changes.values()) {
+          if (oldest === undefined || run.run_sequence >= oldest) runs.set(run.run_id, run);
         }
         return { scope, taskId, runs: [...runs.values()].sort((a, b) => a.run_sequence - b.run_sequence),
           nextBefore: older.length ? previous.nextBefore : nextBefore, loading: false, error: null };
       });
     }, (cause: unknown) => {
       if (!controller.signal.aborted && current.current === scope) setHistory((previous) => ({ ...previous, loading: false, error: errorMessage(cause) }));
+    }).finally(() => {
+      if (historyRequest.current?.controller === controller) historyRequest.current = undefined;
     });
   }, [port, owner, scope, taskId, active, historySnapshot]);
 
   useEffect(() => {
     readHistory();
-    return () => historyRequest.current?.abort();
+    return () => { historyRequest.current?.controller.abort(); historyRequest.current = undefined; };
   }, [readHistory, version]);
 
   const act = useCallback(async (operation: () => Promise<api.PersistentTaskDTO | null>, reconnect = false, selectReceipt = true) => {
@@ -162,10 +161,10 @@ export function usePersistentTasks(port: number, target: GatewayWorkspaceRequest
       if (valid()) {
         if (scope.observation === observation) {
           setView((previous) => ({ ...previous, items: [
-            ...(inCurrentTaskList(result) ? [result] : []), ...previous.items.filter(item => item.task_id !== result.task_id),
+            ...(api.inCurrentTaskList(result) ? [result] : []), ...previous.items.filter(item => item.task_id !== result.task_id),
           ] }));
           setSelection(previous => selectReceipt || previous.id === result.task_id ? { scope, id: result.task_id, task: result } : previous);
-          if (isSettledTask(result)) invalidateCatalog(epoch => epoch + 1);
+          if (api.isSettledTask(result)) invalidateCatalog(epoch => epoch + 1);
         } else if (selectReceipt) {
           setSelection(previous => previous.id === result.task_id ? previous : { scope, id: result.task_id, task: result });
         }

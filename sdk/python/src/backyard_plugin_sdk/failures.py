@@ -6,7 +6,7 @@ import json
 import re
 import traceback
 from collections import deque
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from itertools import chain, islice
 from typing import TypedDict
 
@@ -22,6 +22,7 @@ DIAGNOSTIC_BYTES = 64 * 1024
 MAX_FRAMES = 64
 _MARKER = "…[已截断]"
 _SECRET = "[redacted]"
+_ABSOLUTE_LOCATION = re.compile(r"(?:[A-Za-z]:[\\/]|/|\\\\)")
 _AUTH = re.compile(r"(?im)\b(authorization|proxy-authorization|cookie|set-cookie)\s*[:=]\s*[^\r\n]+")
 _BEARER = re.compile(r"(?i)\bBearer\s+[^\s,;\"']+")
 _FIELDS = re.compile(r"(?i)([\"']?(?:api[_-]?key|access[_-]?token|token|password|secret|client[_-]?secret)[\"']?\s*[:=]\s*)([\"'])(.*?)\2|([?&](?:api[_-]?key|access[_-]?token|token|password|secret)=)[^&#\s]+")
@@ -115,6 +116,9 @@ def validation_issues(error: BaseException, *, secrets: Iterable[str] = ()) -> l
             path_exact = False
         for part in islice(location, 32):
             selected = part if isinstance(part, int) else _clip(redact_failure_text(str(part), secrets=secrets), 256)
+            # 动态字典键可能是被拒绝的本机路径，不能当作字段名交付。
+            if isinstance(part, str) and _ABSOLUTE_LOCATION.match(part):
+                selected = "<path>"
             path_exact &= isinstance(part, (str, int)) and selected == part
             path_bytes += _size(selected)
             if path_bytes > 1024:
@@ -152,7 +156,8 @@ def failure_message(error: BaseException, *, secrets: Iterable[str] = (), max_by
 
 
 def public_error(error: BaseException, *, code: str = "unknown_error", stage: str | None = None,
-                 secrets: Iterable[str] = (), max_bytes: int = PUBLIC_ERROR_BYTES) -> PublicError:
+                 secrets: Iterable[str] = (), max_bytes: int = PUBLIC_ERROR_BYTES,
+                 project_message: Callable[[BaseException], str] | None = None) -> PublicError:
     """构造既有公共 Error 形状，预算不足立即停止原因遍历。"""
     secrets = tuple(secrets)
     limit = min(max_bytes, PUBLIC_ERROR_BYTES)
@@ -167,8 +172,13 @@ def public_error(error: BaseException, *, code: str = "unknown_error", stage: st
         details: dict[str, object] = {"error_type": _json_text(redact_failure_text(type(current).__name__, secrets=secrets), 128)}
         if stage and depth == 0:
             details["stage"] = _json_text(redact_failure_text(stage, secrets=secrets), 256)
+        # 各原因节点先按领域选择公开说明，再统一执行脱敏与 JSON 预算。
+        message = (
+            bounded_failure_text(project_message(current), secrets=secrets, max_bytes=budget // 2)
+            if project_message else failure_message(current, secrets=secrets, max_bytes=budget // 2)
+        )
         result: PublicError = {"code": _json_text(redact_failure_text(current_code, secrets=secrets), 256),
-                               "message": failure_message(current, secrets=secrets, max_bytes=min(MESSAGE_BYTES, budget // 2)),
+                               "message": message,
                                "details": details}
         # 为 JSON 转义与截断事实预留空间；仅序列化已经有界的候选。
         while _size(result) + 64 > budget:

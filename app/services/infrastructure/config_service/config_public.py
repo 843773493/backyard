@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 from app.domain.model_plan import ExecutionModelPlanBinding, ModelPlan
 from app.runtime.network_proxy import ProxyRoutes
-from app.schemas.gateway.secrets import ResolvedSecret
+from app.schemas.gateway.secrets import ResolvedSecret, SecretBinding, SecretUse
 from app.schemas.internal_v2.agent import (
     ConfiguredModelDTO,
     ModelPlanDTO,
@@ -168,6 +168,7 @@ class ConfigPublicMixin:
             allow_shell_tools=allow_shell_tools,
             ignored_paths=ignored_paths,
             auto_summarize=auto_summarize,
+            voice=self._llm_resolution.voice_settings(snapshot.graph),
             metadata={
                 "default_agent_id": self.get_default_agent_id(),
                 "source": "workspace",
@@ -250,13 +251,11 @@ class ConfigPublicMixin:
             primary, *fallbacks = (reference for reference, _ in LlmResolution.plan_members(workspace, plan_id))
             plans.append(ModelPlanDTO(model_plan_id=plan_id, name=plan["name"], primary=describe(primary),
                                      fallbacks=[describe(ref) for ref in fallbacks]))
-        models = ([
-            describe(ModelReferenceDTO(provider_id=provider_id, model_id=model_id))
-            for provider_id, provider in sorted(providers.items())
-            for model_id in sorted(provider["models"])
-        ] if include_models else None)
+        voice_models = self._llm_resolution.list_configured_voice_models(snapshot.graph) if include_models else None
+        models = ([model for model in voice_models if model.voice is not None and model.voice.coding]
+                  if voice_models is not None else None)
         return ModelPlansDTO(workspace_id=snapshot.graph.owner_id, active_revision=active.active_revision,
-                             active_digest=active.effective_digest, plans=plans, configured_models=models)
+                             active_digest=active.effective_digest, plans=plans, configured_models=models, voice_models=voice_models)
 
     def get_active_options_inspection(
         self, *, gateway_id: str, provider_id: str, model_id: str | None = None,
@@ -296,6 +295,38 @@ class ConfigPublicMixin:
     def get_llm_model(self, model: ModelReferenceDTO) -> dict[str, Any]:
         return self._llm_resolution.get_model(model)
 
+    def get_voice_model(self, purpose: str) -> dict[str, Any]:
+        return self._llm_resolution.resolve_voice_model(self._require_snapshot().graph, purpose)
+
+    async def prepare_voice_model(self, purpose: str) -> dict[str, Any]:
+        model = self.get_voice_model(purpose)
+        credentials = await self.prepare_llm_credentials([model])
+        with self.use_llm_credentials(credentials):
+            expanded = self._llm_resolution.expand_model(model)
+        if not expanded["api_key"]:
+            raise ValueError("语音 Provider 的 API Key 为空")
+        return expanded
+
+    @staticmethod
+    def llm_credential_uses(providers: list[dict[str, Any]]) -> list[SecretUse]:
+        """运行时解析和离线升级共用模型与代理的精确绑定，不展开秘密。"""
+        references: list[SecretUse] = []
+        for provider in providers:
+            key = provider.get("api_key")
+            if isinstance(key, str) and key.startswith("secret:"):
+                references.append(SecretUse(id=key.removeprefix("secret:"), binding=SecretBinding(
+                    purpose="model", provider_id=provider["provider_id"], target=provider["endpoint"],
+                )))
+            for name in ("network", "auth_network"):
+                if name not in provider:
+                    continue
+                proxy = NetworkSettings.model_validate(provider[name]).proxy
+                if isinstance(proxy, ExplicitProxy) and proxy.auth is not None:
+                    references.append(SecretUse(id=proxy.auth.password.removeprefix("secret:"), binding=SecretBinding(
+                        purpose="proxy", target=proxy.url, username=proxy.auth.username,
+                    )))
+        return list(dict.fromkeys(references))
+
     async def prepare_llm_credentials(self, providers: list[dict[str, Any]]) -> dict[str, ResolvedSecret]:
         from app.services.infrastructure.gateway_client_common import (
             GatewayTransportConnection,
@@ -304,18 +335,7 @@ class ConfigPublicMixin:
             GatewaySecretsClient,
         )
 
-        references: list[str] = []
-        for provider in providers:
-            key = provider.get("api_key")
-            if isinstance(key, str) and key.startswith("secret:"):
-                references.append(key.removeprefix("secret:"))
-            for name in ("network", "auth_network"):
-                if name not in provider:
-                    continue
-                proxy = NetworkSettings.model_validate(provider[name]).proxy
-                if isinstance(proxy, ExplicitProxy) and proxy.auth is not None:
-                    references.append(proxy.auth.password.removeprefix("secret:"))
-        references = list(dict.fromkeys(references))
+        references = self.llm_credential_uses(providers)
         if not references:
             return {}
         return await GatewaySecretsClient(GatewayTransportConnection(config_service=cast("ConfigService", self))).resolve(references)

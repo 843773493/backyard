@@ -15,6 +15,7 @@ import httpx
 import psutil
 import pytest
 
+from app.protocol.gateway_http import TARGET_GATEWAY_ID_HEADER
 from app.schemas.gateway.service_plugin import PluginSlotStatusDTO
 from tests.harness.python.run_context import TestRunContext
 from tests.support.plugin_package import (
@@ -53,6 +54,12 @@ def test_multi_plugin_package_install_enable_restart_switch_and_uninstall(
         assert payload.get("request_id") == request_id
         evidence.append({"path": path, "status": response.status_code, "body": payload})
         return response
+
+    def plugin_events() -> list[dict]:
+        page = client.get("/api/gateway/diagnostics/history", params={"kind": "events", "window_ms": 86_400_000},
+            headers={TARGET_GATEWAY_ID_HEADER: gateway_id}).raise_for_status().json()["data"]
+        evidence.append({"events": page["events"]})
+        return [event for event in page["events"] if event["kind"] == "plugin"]
 
     def inventory() -> dict[str, object]:
         return exchange("POST", "/api/gateway/service-plugins/inventory", target).raise_for_status().json()["data"]
@@ -102,7 +109,7 @@ def test_multi_plugin_package_install_enable_restart_switch_and_uninstall(
                     "ui": {"tools": {"inspect": {"activity": {"running": {"en": "Inspecting"}}}}}}],
                     "skills": [{"id": "instructions", "path": f"skills/{runtime}"}],
                     "configuration": {"type": "object", "additionalProperties": False,
-                        "properties": {"credentialValue": {"type": "string", "minLength": 8, "writeOnly": True}}}},
+                        "properties": {"label": {"type": "string"}, "credentialValue": {"type": "string", "minLength": 8, "writeOnly": True}}}},
                  "runtime": runtime, "entrypoint": ["nested/custom/entry.py", mode] if runtime == "python" else ["another/plugin.mjs"],
                  "management_protocol_version": 1} for runtime in ("python", "node")] + [
                 {"id": "declarations", "name": "无进程配置", "instance_scope": "gateway",
@@ -193,7 +200,8 @@ def test_multi_plugin_package_install_enable_restart_switch_and_uninstall(
         assert private_value not in json.dumps(source_document)
         assert private_value not in json.dumps(states())
         private_path = (context.backyard_home_for_node(request.node.nodeid)
-            / "credentials/plugins" / f"{reference['version']}.json")
+            / "state/gateway/credentials/secrets/vault.json")
+        assert private_value not in private_path.read_text() and reference["version"] in private_path.read_text()
         unavailable_private_path = private_path.with_suffix(".unavailable")
         before_missing_input = states()
         before_python = before_missing_input["python"]
@@ -220,6 +228,7 @@ def test_multi_plugin_package_install_enable_restart_switch_and_uninstall(
         assert echo(python).status_code == 409
         assert states()["node"]["instance"] == node["instance"]
         assert installed_content() == original_content, "运行、导入本地模块和重启不能修改已安装包"
+        assert not plugin_events()
         crash_path = (f"/api/gateway/service-plugins/probe.tools/python/instances/"
             f"{python_new['instance']['instance_id']}/services/echo/crash?package_version=1.0.0")
         assert client.post(crash_path).status_code == 502
@@ -233,19 +242,29 @@ def test_multi_plugin_package_install_enable_restart_switch_and_uninstall(
             "package_id": "probe.tools", "package_version": "1.0.0", "plugin_id": "python",
             "revision": python_new["revision"]}).raise_for_status().json()["data"]
         assert recovered["state"] == "ready" and recovered["instance"] != python_new["instance"]
+        crash, = plugin_events()
+        assert crash["instance_id"] == python_new["instance"]["instance_id"]
+        assert crash["recovered_ms"] >= crash["at_ms"] and not crash["log_expired"]
+        assert crash["log_name"] in python_new["log_id"]
         install("2.0.0")
         assert states()["python"]["binding"]["package_version"] == "1.0.0"
         assert skill_versions()["python"] == "1.0.0", "安装新版不能切换说明版本"
-        switched = bind(entries("2.0.0"))
+        next_reference = exchange("POST", "/api/gateway/service-plugins/private-inputs",
+            {**private_request, "package_version": "2.0.0"}).raise_for_status().json()["data"]
+        assert next_reference["version"] != reference["version"]
+        switched = bind(entries("2.0.0"), {"credentialValue": next_reference})
         assert skill_versions() == {"python": "2.0.0", "node": "2.0.0"}
         assert echo(switched["python"]).raise_for_status().json()["version"] == "2.0.0"
         assert echo(python_new).status_code == 409
-        disabled = bind(entries("2.0.0", python_enabled=False))
+        assert echo(switched["python"]).raise_for_status().json()["credential_digest"] == digest
+        # 切到后续测试版本前显式解除固定凭据，普通参数仍须跨版本保留。
+        disabled = bind(entries("2.0.0", python_enabled=False), {"label": "preserve-me"})
         assert disabled["python"]["state"] == "stopped"
         assert not psutil.pid_exists(switched["python"]["instance"]["process_id"])
         assert echo(switched["python"]).status_code == 409
         assert states()["python"]["binding"]["enabled"] is False
         assert skill_versions() == {"node": "2.0.0"}, "关闭插件须撤销新说明准入"
+        assert plugin_events() == [crash], "正常切版与停用不应产生崩溃"
         install("3.0.0", "bad-ready")
         source_path = "/api/gateway/config/sources/gateway_mutable_override"
         original_document = exchange("GET", source_path).raise_for_status().json()["data"]
@@ -272,6 +291,10 @@ def test_multi_plugin_package_install_enable_restart_switch_and_uninstall(
         before_failure = bind(entries("2.0.0"))["python"]
         failed = bind(entries("3.0.0"))
         assert failed["python"]["state"] == "failed"
+        restart_failure, previous_crash = plugin_events()
+        assert previous_crash == crash
+        assert restart_failure["reason"] == "restart_failed" and restart_failure["recovered_ms"] is None
+        assert restart_failure["log_name"] in failed["python"]["log_id"] and not restart_failure["log_expired"]
         assert failed["python"]["binding"]["enabled"] is True
         assert failed["python"]["log_id"] and failed["python"]["instance"] is None
         diagnostic = client.get("/api/gateway/diagnostics", params={

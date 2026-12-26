@@ -48,10 +48,10 @@ export async function verifyNativeOutput(page, owner, result, logs) {
   await expect(panel.locator('.output-view .monaco-editor')).toBeVisible();
   const targetPicker = panel.getByRole('button', { name: /^选择面板目标/ });
   const workspacePicker = panel.getByRole('button', { name: /^选择面板工作区/ });
-  const menu = page.locator('.context-view .monaco-menu:visible');
+  const menu = page.getByRole('listbox', { name: /^选择面板(目标|工作区)/ });
   await targetPicker.press('Enter');
   await expect(targetPicker).toHaveAttribute('aria-expanded', 'true');
-  await expect(menu.getByText('本地', { exact: true })).toBeVisible();
+  await expect(menu.getByRole('option', { name: '本地', exact: true })).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(menu).toBeHidden();
   await expect(targetPicker).toBeFocused();
@@ -62,7 +62,7 @@ export async function verifyNativeOutput(page, owner, result, logs) {
     return url.pathname === '/api/gateway/diagnostics/logs' && url.searchParams.get('workspace_id') === owner.workspaceId
       && !url.searchParams.has('log_id');
   });
-  await menu.getByText(owner.workspaceName, { exact: true }).click({ delay: 150 });
+  await menu.getByRole('option').filter({ hasText: owner.workspaceName }).click({ delay: 150 });
   await expect(menu).toBeHidden();
   const response = await scoped;
   const body = await response.json();

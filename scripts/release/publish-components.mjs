@@ -7,11 +7,13 @@ import { publishComponentRelease } from "../../packaging/runtime/component-relea
 import { packRuntimeNpmPackages, readPreviousNpmComponents } from "../../packaging/runtime/component-npm.mjs";
 import { assertReleaseSource, migrationComparison } from "./source-policy.mjs";
 import { repositoryContext } from "../launch/worktree/repository.mjs";
+import { requireAgentCapabilities } from "./agent-capabilities.mjs";
 
 const { values } = parseArgs({ options: {
   help: { type: "boolean", short: "h" },
   "project-root": { type: "string" },
   "component-source": { type: "string" },
+  "agent-capability-evidence": { type: "string" },
   "destination": { type: "string" },
   "signing-key": { type: "string" },
   "npm": { type: "boolean" },
@@ -26,6 +28,7 @@ const { values } = parseArgs({ options: {
 if (values.help) {
   console.log(`用法：bun run release:components --component-source <未签名组件目录> --destination <签发产物目录>
   [--project-root <release checkout>] [--signing-key <Ed25519 私钥文件>] [--development]
+  [--agent-capability-evidence <文件>]
   [--npm] [--channel <名称> --sequence <递增序号> --expires-at <UTC ISO 时间> [--isolated-channel]]
   [--from <Linux 在线来源完整 SHA>] [--compatibility-evidence <审查记录文件>]
 
@@ -116,6 +119,10 @@ if (linuxChannel) {
 }
 const signed = await publishComponentRelease({
   source, destination,
+  ...(release.purpose === "release-candidate" && {
+    applicationDigest: requireAgentCapabilities(root, release.commit, manifest.target, values["agent-capability-evidence"], source)
+      .coverage.application_archive_sha256,
+  }),
   privateKey: await readFile(path.resolve(signingKeyFile)),
   channel: values.channel && {
     name: values.channel,

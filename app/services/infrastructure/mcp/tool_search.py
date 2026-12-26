@@ -136,8 +136,15 @@ async def search_tool_catalog(
         "policy": policy_revision, "query": query, "tool_ids": tool_ids,
         "limit": limit, "max_response_bytes": max_response_bytes,
     })
+    plugin_query = query is not None and query.startswith("plugin:v1:")
     if tool_ids is not None:
         candidates = [(name, ["精确工具 ID"]) for name in tool_ids]
+    elif plugin_query:
+        # 同一正式工具只返回一次，按各自的冻结来源匹配，仍服从调用时 Agent 的有效策略。
+        selected = set(query.split())
+        candidates = [(name, sorted(selected.intersection(definition.plugin_refs)))
+                      for name, definition in sorted(definitions.items())
+                      if policies[name].model_discoverable and not selected.isdisjoint(definition.plugin_refs)]
     else:
         # 查询只分词一次；连续中文任务句按双字片段匹配，不请求模型或 embedding。
         phrase = _normalized(query or "")
@@ -154,7 +161,7 @@ async def search_tool_catalog(
         "results": [], "next_cursor": None,
         "skill_associations": [
             item.to_dict() for item in catalog.skill_associations
-            if item.tool_id not in definitions
+            if not plugin_query and item.tool_id not in definitions
             and (tool_ids is None or item.tool_id in tool_ids)
         ],
     }

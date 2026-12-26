@@ -321,3 +321,79 @@ class DevelopmentRuntimeRestartDTO(BaseModel):
     previous_process_id: int = Field(gt=0)
     helper_process_id: int = Field(gt=0)
     delay_ms: int = Field(ge=0)
+
+
+class GatewayDiagnosticHistoryQuery(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["resources", "http", "events"]
+    window_ms: int = Field(gt=0, le=90 * 86400000)
+    end_ms: int | None = Field(default=None, gt=0, le=253402300799999)
+    instance_id: str | None = Field(default=None, min_length=1, max_length=512)
+    gateway_connection_id: str | None = Field(default=None, min_length=1, max_length=512)
+    limit: int = Field(default=50, ge=1, le=100)
+    offset: int = Field(default=0, ge=0, le=1000000)
+
+    @model_validator(mode="after")
+    def validate_window(self) -> Self:
+        if self.kind != "events" and self.window_ms > 30 * 86400000:
+            raise ValueError("运行统计最多保留 30 天")
+        if self.offset and not self.end_ms:
+            raise ValueError("翻页需要指定原查询的截止时间")
+        return self
+
+
+class GatewayResourceSampleDTO(BaseModel):
+    instance_id: str
+    source: str
+    generation: str
+    at_ms: int
+    precision: Literal["sample", "minute", "hour"]
+    samples: int
+    observed_ms: FiniteFloat
+    cpu_percent: FiniteFloat | None
+    memory_bytes: int | None
+    peak_bytes: int | None
+    process_count: int | None
+
+
+class GatewayHttpTotalsDTO(BaseModel):
+    scope: Literal["all", "proxy"]
+    requests: int
+    failures: int
+    duration_ms: FiniteFloat
+    p50_ms: int | None
+    p95_ms: int | None
+
+
+class GatewayHttpHourDTO(GatewayHttpTotalsDTO):
+    instance_id: str
+    at_ms: int
+
+
+class GatewayRuntimeIncidentDTO(BaseModel):
+    at_ms: int
+    instance_id: str
+    service: str
+    kind: Literal["gateway", "backend", "plugin"]
+    reason: Literal["exit", "signal", "restart_failed"]
+    exit_code: int | None
+    signal: str | None
+    recovered_ms: int | None
+    log_name: str | None
+    log_expired: bool
+
+
+class GatewayDiagnosticHistoryDTO(BaseModel):
+    gateway_id: CanonicalGatewayId
+    start_ms: int
+    end_ms: int
+    resources: list[GatewayResourceSampleDTO]
+    http: list[GatewayHttpHourDTO]
+    events: list[GatewayRuntimeIncidentDTO]
+    http_totals: list[GatewayHttpTotalsDTO]
+    enabled: bool
+    has_more: bool
+    coverage_start_ms: int | None
+    last_sample_ms: int | None
+    error: str | None

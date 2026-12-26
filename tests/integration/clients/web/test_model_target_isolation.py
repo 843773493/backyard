@@ -77,7 +77,8 @@ async def test_same_model_names_keep_native_target_preferences_and_credentials(
     for gateway_id, value in zip(network.gateway_ids, values, strict=True):
         created = await asyncio.to_thread(hub.post, "/api/gateway/secrets",
             headers={"X-Backyard-Target-Gateway-Id": gateway_id},
-            json={"id": model_target_configuration, "name": "同名共享密钥", "value": value})
+            json={"id": model_target_configuration, "name": "同名共享密钥", "value": value, "purpose": "model",
+                  "bindings": [{"purpose": "model", "provider_id": "primary", "target": catalog.endpoint}]})
         assert created.status_code == 200, created.text
         receipt = created.json()
         assert receipt["data"]["gateway_id"] == gateway_id

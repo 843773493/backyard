@@ -198,8 +198,10 @@ export function useInlineTurnHistory({
       scheduled = setTimeout(() => { scheduled = undefined; void refresh(); }, 120);
     };
     const release = observeTranscript(apiPort, { workspaceRequestKey: workspaceId, sessionId, threadId }, {
-      position: version => {
+      position: (version, initial) => {
         if (!current()) return;
+        if (initial && latestVersion) setLive(prior => prior?.stream.turnStreamId === version.active_turn_stream_id
+          || prior && isTerminalStatus(prior.stream.streamStatus) ? prior : undefined);
         const previous = latestVersion;
         latestVersion = version;
         if (!version.active_turn_stream_id || version.active_turn_stream_id !== previous?.active_turn_stream_id

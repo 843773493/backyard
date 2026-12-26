@@ -18,6 +18,7 @@ from app.core.path_utils import (
     get_session_path,
     get_session_path_resolver,
     get_sessions_dir,
+    get_workspace_root,
     initialize_directories,
     workspace_context,
 )
@@ -29,6 +30,8 @@ from app.schemas.internal_v2.session import (
 )
 from app.services.business.session_navigation.service import SessionCatalogService
 from app.services.business.session_service import SessionService
+from app.services.infrastructure.provider_usage.models import UsageAttempt
+from app.services.infrastructure.provider_usage.store import UsageStore
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
@@ -550,6 +553,28 @@ class TestSessionService:
 
         with pytest.raises(NotFoundError):
             await self.service.get(created.session_id)
+
+    @pytest.mark.asyncio
+    async def test_delete_session_keeps_workspace_metering(self):
+        created = await self.service.create(SessionCreateRequest(title="Delete metered session"))
+        store = UsageStore(get_workspace_root(), self.workspace_id, "gateway-test")
+        try:
+            store.commit([UsageAttempt(
+                attempt_id="request", session_id=created.session_id, thread_id=created.thread_id,
+                provider_id="p", provider_source="workspace", purpose="agent", model="m", model_id="m",
+                status="succeeded", started_at=datetime.now(UTC).isoformat(), quantities={"output_tokens": 20},
+            )])
+            before = store.page()
+            result = await self._delete_catalog_session(created.session_id)
+            assert result.state == "committed"
+            with pytest.raises(NotFoundError):
+                await self.service.get(created.session_id)
+            assert store.page() == before
+            day = before["groups"][0]["day"]
+            row, = store.details(start_day=day, end_day=day)
+            assert row.session_id == created.session_id and row.quantities == {"output_tokens": 20}
+        finally:
+            store.close()
 
     @pytest.mark.asyncio
     async def test_delete_nonexistent_session(self):

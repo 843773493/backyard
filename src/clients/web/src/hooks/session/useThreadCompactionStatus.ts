@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { observeThreadCompaction } from "../../api/session/sessions";
 import type { ThreadNoticeOwner } from "../../api/threadNotices";
-import type { ThreadCompactionStatusDTO } from "../../types/protocol_generated/backyard/workspace/v2/public";
+import type { ThreadCompactionStatusDTO } from "@backyard/protocol/json/workspace/v2/public";
 import { errorMessage } from "../../utils/errorMessage";
 
 export function useThreadCompactionStatus(owner: ThreadNoticeOwner | undefined, report: (message: string) => void) {

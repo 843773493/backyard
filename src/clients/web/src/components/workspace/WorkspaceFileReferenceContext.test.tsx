@@ -10,6 +10,7 @@ import { workspaceReferenceActions } from "../chat/WorkspaceFileReferenceLink";
 import type { WorkspaceFileSelection } from "../../utils/workspaceFileReferences";
 import { restoreGlobalDescriptor } from "../../tests/testGlobals";
 import MarkdownContent from "../chat/MarkdownContent";
+import { isLikelyWorkspaceFileReference } from "../../utils/workspaceFileReferences";
 import { gatewayWorkspaceKey } from "../../api/workspaceIdentity";
 
 const port = 49_601;
@@ -92,6 +93,7 @@ function installBackend(
           },
         });
       }
+      if (url.pathname === "/api/v1/resources/browser-captures/download") return content(url);
       if (url.pathname === "/api/v1/workspace/files/reference-target") {
         contentPaths.push(url.searchParams.get("path") ?? "");
         return content(url);
@@ -109,7 +111,8 @@ interface Harness {
   context: NonNullable<ReturnType<typeof useWorkspaceFileReferenceContext>>;
 }
 
-async function renderProvider(onCopyUri: (uri: string, selection?: WorkspaceFileSelection) => Promise<void> = async () => {}): Promise<Harness> {
+async function renderProvider(onCopyUri: (uri: string, selection?: WorkspaceFileSelection) => Promise<void> = async () => {},
+  markdown?: string): Promise<Harness> {
   const holder: {
     context: ReturnType<typeof useWorkspaceFileReferenceContext>;
   } = { context: null };
@@ -129,6 +132,7 @@ async function renderProvider(onCopyUri: (uri: string, selection?: WorkspaceFile
         onCopyUri={onCopyUri}
       >
         <Capture />
+        {markdown && <MarkdownContent value={markdown} />}
       </WorkspaceFileReferenceProvider>,
     );
   });
@@ -181,6 +185,27 @@ function fileContent(path = `${workspaceRoot}/broken.ts`): Response {
 }
 
 describe("文件引用固定目标与 URI 回执", () => {
+  test("带 Gateway 的工具截图仅在预览时读取产物，不查询文件或展示编辑动作", async () => {
+    installWindow();
+    const path = `backyard://${OWNER.gatewayId}/workspace/${OWNER.workspaceId}/resources/browser-captures/browser_${"a".repeat(32)}-screenshot_${"b".repeat(32)}.png`;
+    let reads = 0;
+    const { contentPaths } = installBackend(url => {
+      expect(url.searchParams.get("uri")).toBe(path);
+      reads++;
+      return new Response("image bytes", { headers: { "Content-Type": "image/png" } });
+    });
+    const { renderer, context } = await renderProvider(undefined, `[桌面截图](${path})`);
+    expect(isLikelyWorkspaceFileReference(path)).toBe(true);
+    expect((await workspaceReferenceActions(context, path)).map(action => action.id))
+      .toEqual(["previewMedia", "copyResourceUri", "downloadFile"]);
+    expect(reads).toBe(0);
+    const link = renderer.root.findByProps({ className: "chat-file-reference" });
+    await act(async () => { link.props.onClick(); });
+    expect(renderer.root.findByType("img").props.src).toStartWith("blob:");
+    expect(reads).toBe(1);
+    expect(contentPaths).toEqual([]);
+    renderer.unmount();
+  });
   test("Windows 目录保留后端返回的卷根标签与目标 URI", async () => {
     installWindow();
     const target = String.raw`C:\Program Files`;

@@ -83,12 +83,18 @@ try {
     return value.data;
   }, { path, options, owner });
   result.initialization = [];
-  for (const path of ['/api/gateway/health', '/api/gateway/workspaces', '/api/v1/workspace']) {
+  for (const path of ['/api/gateway/health', '/api/gateway/workspaces']) {
     result.initialization.push({ path, data: await api(path) });
   }
   const active = result.initialization[1].data.active_workspace;
   const owner = { gatewayId: active.gateway_id, workspaceId: active.workspace_id };
   result.owner = owner;
+  const waitForStartup = target => expect.poll(async () => {
+    const directory = await api('/api/gateway/workspaces');
+    return directory.items.find(item => item.gateway_id === target.gatewayId && item.workspace_id === target.workspaceId)?.starting;
+  }, { timeout: 45_000 }).toBe(false);
+  await waitForStartup(owner);
+  result.initialization.push({ path: '/api/v1/workspace', data: await api('/api/v1/workspace', {}, owner) });
   const workspaceName = result.initialization[1].data.items.find(item =>
     item.gateway_id === owner.gatewayId && item.workspace_id === owner.workspaceId)?.name;
   assert(workspaceName, '活动工作区必须有可在 UI 中选择的登记名称');
@@ -118,7 +124,10 @@ try {
     return ready?.state;
   }, { timeout: 45_000 }).toBe('ready');
   result.instance = ready.instance;
-  if (input.scenario === 'native-ux') {
+  if (input.scenario === 'python') {
+    const { inspectPythonDebug } = await import('./debug_native_ux.mjs');
+    await inspectPythonDebug({ page, api, owner, result });
+  } else if (input.scenario === 'native-ux') {
     const { inspectNativeDebugUX } = await import('./debug_native_ux.mjs');
     await inspectNativeDebugUX({ page, browser, baseUrl: input.baseUrl, api, owner, result, artifacts: input.artifacts, cdpPort: input.cdpPort,
       workspaceName });
@@ -126,10 +135,13 @@ try {
   const session = await api('/api/v1/sessions', { method: 'POST', body: { title: 'Debug UI shared run' } }, owner);
   const thread = await api(`/api/v1/sessions/${session.session_id}/main-thread`, {}, owner);
   Object.assign(owner, { sessionId: session.session_id, threadId: thread.thread_id });
-  if (input.scenario === 'native-collaboration') {
+  if (input.scenario === 'summary') {
+    const { inspectSummaryRecovery } = await import('./debug_native_shared_runs.mjs');
+    await inspectSummaryRecovery({ api, page, result, owner });
+  } else if (input.scenario.endsWith('-collaboration')) {
     await inspectSharedRuns({ api, browser, baseUrl: input.baseUrl, page, result, owner, workspaceName,
       sessionsRow: `catalog-node-${JSON.stringify([owner.gatewayId, owner.workspaceId])}-${owner.sessionId}`,
-      replay: input.collaborationInteractions });
+      replay: input.collaborationInteractions, python: input.scenario === 'python-collaboration' });
   } else {
   const registered = await api('/api/gateway/managed-workspaces', { method: 'POST', body: {
     root_path: input.siblingWorkspace, name: 'Debug sibling workspace', create_directory: false,
@@ -137,6 +149,7 @@ try {
   const sibling = registered.items.find(item => item.gateway_id === owner.gatewayId && item.name === 'Debug sibling workspace');
   assert(sibling); assert.notEqual(sibling.workspace_id, owner.workspaceId);
   const otherOwner = { gatewayId: owner.gatewayId, workspaceId: sibling.workspace_id };
+  await waitForStartup(otherOwner);
   await bindDebugger(otherOwner, input.installedVersion, 'debug-ui-enable-sibling');
   let siblingReady;
   await expect.poll(async () => {
@@ -225,9 +238,10 @@ try {
   await threadPane.getByTestId('composer-input').click();
   result.phase = 'stale-launch-after-version-change';
   const originalPlugin = ready;
-  const originalDeclaration = (await api(`/api/v1/debug/node/debugger-contributions?workspace_id=${owner.workspaceId}`, {}, owner)).debuggers[0];
+  const originalDeclaration = (await api(`/api/v1/debug/node/debugger-contributions?workspace_id=${owner.workspaceId}`, {}, owner)).debuggers.find(item => item.type === 'node');
   await installPlugin(api, { gateway_id: owner.gatewayId, path: input.upgradedPackage });
   const promptForScript = async () => {
+    await quick.getByText('node-default', { exact: true }).click();
     const path = quick.locator('input:visible').first();
     await expect(path).toBeFocused();
     await path.fill('debug-ui.mjs');
@@ -253,7 +267,7 @@ try {
     const siblingState = (await api('/api/gateway/service-plugins/status', { method: 'POST', body: { gateway_id: owner.gatewayId } }))
       .plugins.find(item => item.binding.workspace_id === otherOwner.workspaceId && item.binding.plugin_id === 'debugging');
     assert.equal(siblingState.instance.instance_id, siblingReady.instance.instance_id);
-    const declaration = async target => (await api(`/api/v1/debug/node/debugger-contributions?workspace_id=${target.workspaceId}`, {}, target)).debuggers[0];
+    const declaration = async target => (await api(`/api/v1/debug/node/debugger-contributions?workspace_id=${target.workspaceId}`, {}, target)).debuggers.find(item => item.type === 'node');
     const currentDeclaration = await declaration(owner), siblingDeclaration = await declaration(otherOwner);
     assert.equal(currentDeclaration.package_version, '0.2.0'); assert.equal(currentDeclaration.label, 'Node.js v2');
     assert.deepEqual(currentDeclaration.configuration_schema.properties.v2Only, { type: 'string' });
@@ -268,9 +282,9 @@ try {
     assert.equal(sent.debugger_registration_id, originalDeclaration.registration_id);
     assert.equal(sent.session_id, owner.sessionId); assert.equal(sent.thread_id, owner.threadId);
     assert.equal(failure.request_id, response.headers()['x-request-id']);
-    assert(JSON.stringify(failure).includes('冻结的 Node Debug 插件注册已失效'));
+    assert(JSON.stringify(failure).includes('冻结的 node 调试插件注册已失效'));
     const outcome = await staleLaunching;
-    assert.match(outcome.error, /冻结的 Node Debug 插件注册已失效/);
+    assert.match(outcome.error, /冻结的 node 调试插件注册已失效/);
     const unchanged = await state();
     assert.equal(unchanged.status, 'idle'); assert.equal(unchanged.run_id ?? null, null);
     assert.equal((await otherState()).status, 'idle');
@@ -349,7 +363,7 @@ try {
   const toggleResources = threadPane.getByRole('button', { name: '切换会话资源' });
   if (await toggleResources.getAttribute('aria-expanded') !== 'true') await toggleResources.click();
   await threadPane.getByRole('tab', { name: '调试', exact: true }).click();
-  const summary = threadPane.getByRole('region', { name: 'Node 源码调试' });
+  const summary = threadPane.getByRole('region', { name: '源码调试' });
   await expect(summary).toContainText('已暂停');
   await expect(summary).toContainText('debug-ui.mjs:2');
   await expect(summary.getByRole('button')).toHaveCount(1);

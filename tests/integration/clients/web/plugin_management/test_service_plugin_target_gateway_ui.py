@@ -521,3 +521,51 @@ def test_workbench_extension_title_target_keeps_remote_plugin_state_on_original_
         "final_instances": [final_a["instance"], final_b["instance"]],
         "result": result,
     }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def test_workbench_plugin_sharing(target_gateway_network: TargetGatewayNetwork) -> None:
+    """A 从 B 预览非秘密模板并取消，再通过原安装操作取得完整包。"""
+    network = target_gateway_network
+    context = network.context
+    target, source = network.clients
+    a, b = network.gateway_ids
+    topology = json.loads((context.artifacts_dir / "topology.json").read_text())
+    target.post("/api/gateway/remote-gateways", json={
+        "name": "共享源 B", "host": "127.0.0.1", "port": 22, "username": "sharing-browser",
+        "private_key_path": topology["private_key"], "remote_gateway_port": topology["ports"][3],
+    }).raise_for_status()
+    archive = context.artifacts_dir / "shared.zip"
+    manifest = {"manifest_version": 1, "package_id": "sharing.browser", "version": "1.0.0", "name": "共享验证",
+        "extension_contract_version": 1, "redistributable": True,
+        "plugins": [{"id": "example", "name": "示例", "instance_scope": "gateway",
+            "requires": [{"extension_point": "templates", "version": 1}],
+            "contributes": {"templates": [{"id": "summary", "name": "自动摘要", "kind": "configuration",
+                "format_version": 1, "values": {"auto_summarize": True}, "shareable": True}]}}]}
+    with ZipFile(archive, "w") as package:
+        package.writestr("plugin.jsonc", json.dumps(manifest))
+    _install(source, b, archive)
+    item = {"recipient_gateway_id": a, "package_id": manifest["package_id"], "package_version": manifest["version"],
+            "digest": "sha256:" + hashlib.sha256(archive.read_bytes()).hexdigest()}
+
+    def share(config):
+        config.setdefault("settings", {}).setdefault("gateway", {}).setdefault("plugins", {})["sharing"] = {"entries": [
+            {**item, "archive_path": str(archive)}, {**item, "plugin_id": "example", "template_id": "summary"},
+        ]}
+
+    _save_gateway_config(source, b, share, "browser-share")
+    command = [*bounded_command_args(context.project_root), "--memory-limit-kb", "4194304", "--timeout-seconds", "150",
+        "--", "bun", str(Path(__file__).with_name("plugin_sharing.mjs"))]
+    chromium = os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH") or shutil.which("chromium")
+    assert chromium
+    with chromium_temporary_environment(context.runtime_root_for_node("sharing") / "chromium-tmp") as temporary:
+        result = subprocess.run(command, cwd=context.project_root, capture_output=True, text=True, timeout=170, check=False,
+            env=os.environ | temporary | {"PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium,
+                "BACKYARD_BROWSER_ARTIFACTS": str(context.artifacts_dir),
+                "BACKYARD_SHARING_FIXTURE": json.dumps({"url": str(target.base_url), "a": a, "b": b, "digest": item["digest"]})})
+    (context.artifacts_dir / "browser.log").write_text(result.stdout + result.stderr, encoding="utf-8")
+    assert result.returncode == 0, result.stderr
+    inventory = target.post("/api/gateway/service-plugins/inventory", json={"gateway_id": a}).raise_for_status()
+    installed, = [row for row in inventory.json()["data"]["packages"] if row["manifest"]["package_id"] == manifest["package_id"]]
+    assert "sha256:" + installed["digest"] == item["digest"]
+    status = target.post("/api/gateway/service-plugins/status", json={"gateway_id": a}).raise_for_status()
+    assert not status.json()["data"]["configured_bindings"]

@@ -69,10 +69,13 @@ class _ToolSchema(BaseModel):
 
 
 def require_workspace_file_write_permission(
-    target: ParsedResourceUri, permissions: list[FilesystemPermission] | None,
+    target: ParsedResourceUri, permissions: list[FilesystemPermission] | None, native_path: str | None,
 ) -> None:
-    relative = "/".join(target.tail_segments[1:])
-    if _check_fs_permission(permissions or [], "write", "/" + relative) == "deny":
+    # 目录绑定可以从不同层级开始，不能借更短的 URI 后缀绕过原生绝对路径拒绝规则。
+    paths = ["/" + "/".join(target.tail_segments[1:])]
+    if native_path is not None and target.scope == "gateway":
+        paths.append(native_path)
+    if any(_check_fs_permission(permissions or [], "write", path) == "deny" for path in paths):
         raise ResourceUriResolveError("capability_denied", "文件目标被当前工具写入规则拒绝")
 
 
@@ -98,7 +101,7 @@ class WorkspaceReadFileSchema(_ToolSchema):
 
 class WorkspaceWriteFileSchema(_ToolSchema):
     file_path: str = Field(
-        description="Destination file path; prefer a workspace-relative path."
+        description="New file path relative to the workspace, an absolute path on this machine (including outside the workspace), or a writable file URI."
     )
     content: str = Field(description="Text content to write.")
     runtime: Annotated[object, InjectedToolArg]
@@ -106,7 +109,7 @@ class WorkspaceWriteFileSchema(_ToolSchema):
 
 class WorkspaceEditFileSchema(_ToolSchema):
     file_path: str = Field(
-        description="File path to edit; prefer a workspace-relative path."
+        description="Existing file path relative to the workspace, an absolute path on this machine (including outside the workspace), or a writable file URI."
     )
     old_string: str = Field(description="Exact text to replace.")
     new_string: str = Field(description="Replacement text; must differ from old_string.")
@@ -320,8 +323,8 @@ def configure_workspace_filesystem_tools(
         except (OSError, RuntimeError, ValueError, httpx.HTTPError, FederationError) as error:
             return _path_error("read_file", runtime, error)
 
-    def authorize_write(uri: str) -> None:
-        require_workspace_file_write_permission(parse_resource_uri(uri), middleware._permissions)
+    def authorize_write(uri: str, native_path: str | None) -> None:
+        require_workspace_file_write_permission(parse_resource_uri(uri), middleware._permissions, native_path)
 
     def mutation_message(tool_name: str, result: dict[str, object], runtime: ToolRuntime[None, FilesystemState]) -> ToolMessage:
         return ToolMessage(content=json.dumps(result, ensure_ascii=False, separators=(",", ":")),

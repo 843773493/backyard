@@ -19,13 +19,15 @@ export class RealtimeDisconnectedError extends TypeError {
 export class RealtimeConnectionExhaustedError extends Error {}
 export function isTemporaryRealtimeStatus(status: number): boolean;
 export function runWithRealtimeReconnect(
-  operation: (markEstablished: () => void) => Promise<void>,
+  operation: (markEstablished: () => void, sent: () => void) => Promise<void>,
   signal?: AbortSignal,
+  options?: { retryLimit?: number; url?: string },
 ): Promise<void>;
 export class RealtimeTransportError extends Error {
   constructor(status: number, message: string, requestId: string | null, context?: {
     detail?: unknown; subscriptionId?: number; path?: string; cause?: unknown;
   });
+  readonly localAuthRejected?: boolean;
   readonly status: number;
   readonly requestId: string | null;
   readonly detail?: unknown;
@@ -38,6 +40,7 @@ export function openRealtimeSubscription(
   request: RealtimeSubscriptionRequest,
   signal?: AbortSignal,
   headerTimeoutMs?: number,
+  onSend?: () => void,
 ): Promise<RealtimeSubscription>;
 export function invalidateRealtimeConnection(url: string): void;
 
@@ -45,12 +48,13 @@ export interface RealtimeFrame { type: "event"; event: string; id: string | null
 export class RealtimeProtocolError extends Error {}
 export interface RealtimeEventDefinition<T = unknown> {
   decode(data: unknown, frame: RealtimeFrame): T;
-  handle(value: T, frame: RealtimeFrame): void | Promise<void>;
+  handle(value: T, frame: RealtimeFrame, signal: AbortSignal): void | Promise<void>;
 }
 export function defineRealtimeEvent<T>(decode: (data: unknown, frame: RealtimeFrame) => T,
-  handle: (value: T, frame: RealtimeFrame) => void): RealtimeEventDefinition;
+  handle: (value: T, frame: RealtimeFrame, signal: AbortSignal) => void): RealtimeEventDefinition;
 export interface RealtimeSubscription {
   status: number; ok: boolean; headers: Headers; errorBody?: string;
+  signal?: AbortSignal;
   events: ReadableStream<RealtimeFrame | { type: "heartbeat" }>;
 }
 export interface ConsumeRealtimeEventsOptions {

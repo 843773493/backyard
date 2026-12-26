@@ -224,7 +224,8 @@ async def test_gateway_pool_closes_once_on_startup_failure(
     else:
         lifespan_case.channel_owner.start.side_effect = failure
     with pytest.raises(RuntimeError) as raised:
-        async with gateway_lifespan.lifespan(lifespan_case.app):
+        async with gateway_lifespan.lifespan(lifespan_case.app) as state:
+            await state["after_http_startup"]()
             pytest.fail("启动失败不能进入就绪状态")
     assert raised.value is failure
     assert lifespan_case.clients

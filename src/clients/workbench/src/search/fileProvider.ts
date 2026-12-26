@@ -9,10 +9,10 @@ import type { ISearchResult } from '../../upstream/src/vs/workbench/contrib/sear
 import { IEditorService } from '../../upstream/src/vs/workbench/services/editor/common/editorService.js';
 import { IUriIdentityService } from '../../upstream/src/vs/platform/uriIdentity/common/uriIdentity.js';
 import { DEFAULT_MAX_SEARCH_RESULTS, IFileMatch, IFileQuery, IFolderQuery, isFilePatternMatch, ISearchComplete, ISearchProgressItem, ISearchRange, ISearchResultProvider, ITextQuery, ITextSearchMatch, ITextSearchPreviewOptions, QueryType, TextSearchCompleteMessageType, TextSearchMatch } from '../../upstream/src/vs/workbench/services/search/common/search.js';
-import type { ResourceNavigationContextDTO, ResourceNavigationMatchDTO } from '../../../web/src/types/protocol_generated/backyard/workspace/v2/public.js';
+import type { ResourceNavigationContextDTO, ResourceNavigationMatchDTO } from '@backyard/protocol/json/workspace/v2/public';
 import { streamFederatedSearch, searchBranchKey } from '../../../web/src/api/stream/federatedSearch.js';
-import type { FederatedSearchContinuationDTO, FederatedSearchEventDTO } from '../../../web/src/types/protocol_generated/backyard/search/v1/public.js';
-import type { GatewaySearchScopeDTO } from '../../../web/src/types/protocol_generated/backyard/gateway/v2/public.js';
+import type { FederatedSearchContinuationDTO, FederatedSearchEventDTO } from '@backyard/protocol/json/search/v1/public';
+import type { GatewaySearchScopeDTO } from '@backyard/protocol/json/gateway/v2/public';
 import { onGatewayTokenInvalidated } from '../../../web/src/api/http.js';
 import { workspaceRequestTargetFromKey, type GatewayWorkspaceRequestTarget } from '../../../web/src/api/workspaceIdentity.js';
 import { withWorkspaceFileConnection, workspaceFileRequestKey, workspaceFileSource, workspaceFileUri } from '../workspace/workspaceFiles.js';

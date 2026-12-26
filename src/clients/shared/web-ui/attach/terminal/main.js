@@ -1,4 +1,4 @@
-import { attachServiceUrl } from "./serviceAddress.js";
+import { attachServiceUrl, bindAttachRun, createAttachGateway } from "./serviceAddress.js";
 import { stripCommandMarkerLines } from "@backyard/plugin-sdk/terminal-command-markers";
 import { installTerminalUserActions } from "./terminalUserActions.js";
 import { TerminalConnection } from "./terminalConnection.js";
@@ -16,8 +16,8 @@ const ownerApiBase = window.location.origin;
 let ownerResource = null;
 let resumeLoading = false;
 let lastActionError = null;
-let gatewayToken = null;
-let backendRequestHeaders = {};
+const gateway = createAttachGateway({ workspaceId, targetGatewayId, gatewayConnectionId });
+const confirmRun = bindAttachRun("terminal");
 const embedded = params.get("embedded") === "1";
 
 const terminalIdElement = document.querySelector("#terminal-id");
@@ -94,24 +94,10 @@ function setAttachButtonMode(mode) {
 
 function backendWsUrl(service) {
   return attachServiceUrl(service, { workspaceId, targetGatewayId, gatewayConnectionId }, {
-    pluginId: "terminal", serviceId: "socket", path: "terminal", socketToken: gatewayToken,
+    pluginId: "terminal", serviceId: "socket", path: "terminal", socketToken: gateway.token,
   }).href;
 }
 
-async function initializeGatewayAuth() {
-  if (!workspaceId || !targetGatewayId) throw new Error("请从明确 Gateway 和工作区的终端资源入口打开");
-  const response = await fetch(`${window.location.origin}/api/gateway/auth/local-credential`);
-  if (!response.ok) throw new Error(`获取 Gateway 本地凭据失败: ${response.status}`);
-  const payload = await response.json();
-  const token = payload.data?.token;
-  if (typeof token !== "string" || !token) throw new Error("Gateway 本地凭据响应缺少 token");
-  gatewayToken = token;
-  backendRequestHeaders = {
-    "X-Local-Token": token, "X-Backyard-Workspace-Id": workspaceId,
-    "X-Backyard-Target-Gateway-Id": targetGatewayId,
-    ...(gatewayConnectionId ? { "X-Backyard-Gateway-Connection-Id": gatewayConnectionId } : {}),
-  };
-}
 
 function setStatus(message, error = false) {
   statusLine.textContent = message;
@@ -282,10 +268,10 @@ function resizeRemote() {
 }
 
 async function ownerRequest(suffix = "", body = undefined) {
-  const response = await fetch(`${ownerApiBase}/api/v1/resources/${encodeURIComponent(terminalId)}${suffix}`, {
-    method: body === undefined ? "GET" : "POST",
+  const response = await gateway.request(`${ownerApiBase}/api/v1/resources/${encodeURIComponent(terminalId)}${suffix}`, {
+    method: body === undefined ? "GET" : "POST", signal: AbortSignal.timeout(15000),
     cache: "no-store",
-    headers: { ...backendRequestHeaders, "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
   }).catch(error => { throw Object.assign(error, { retryable: true }); });
   if (!response.ok) throw Object.assign(
@@ -407,15 +393,15 @@ async function startStatusObservation() {
       await observeHostResources(controller);
       return;
     }
-    await runWithRealtimeReconnect(async markEstablished => {
-      const url = new URL('/api/gateway/realtime', ownerApiBase);
-      url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
-      const response = await openRealtimeSubscription(url.href, gatewayToken, {
+    const url = new URL('/api/gateway/realtime', ownerApiBase);
+    url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+    await runWithRealtimeReconnect(async (markEstablished, sent) => {
+      const response = await openRealtimeSubscription(url.href, gateway.token, {
         path: '/api/v1/resources/events', headers: {
           'X-Backyard-Workspace-ID': workspaceId, 'X-Backyard-Target-Gateway-ID': targetGatewayId,
           ...(gatewayConnectionId ? { 'X-Backyard-Gateway-Connection-Id': gatewayConnectionId } : {}),
         },
-      }, controller.signal);
+      }, controller.signal, undefined, sent);
       if (!response.ok) {
         await response.events.cancel();
         throw new RealtimeTransportError(response.status,
@@ -433,7 +419,7 @@ async function startStatusObservation() {
         }) },
       });
       if (!controller.signal.aborted) throw new RealtimeDisconnectedError("终端状态订阅意外结束");
-    }, controller.signal);
+    }, controller.signal, { url: url.href });
   } catch (error) {
     if (!controller.signal.aborted) setStatus(error instanceof Error ? error.message : String(error), true);
   } finally {
@@ -453,6 +439,7 @@ async function requestTransportGrant() {
     }
     const thread = querySession ? { session_id: querySession, thread_id: queryThread } : undefined;
     grant = await ownerRequest("/transport-grant", { expected_revision: ownerResource.owner_revision, thread });
+    confirmRun(grant);
     acceptOwnerResource(grant.resource);
     lastActionError = null;
   } catch (error) {
@@ -618,7 +605,7 @@ window.addEventListener("message", event => {
 });
 
 async function resumeVisibleTerminal() {
-  if (!visible || !gatewayToken || resumeLoading) return;
+  if (!visible || !gateway.token || resumeLoading) return;
   // 首次正文尚未返回时切换工作区，仍由原恢复取得快照并检查最新可见性。
   resumeLoading = true;
   try {
@@ -709,7 +696,7 @@ deleteButton.addEventListener("click", async () => {
   await ownerCommand("delete");
 });
 
-void initializeGatewayAuth()
+void gateway.initialize()
   .then(() => {
     // HTML 加载不代表模块及 xterm 初始化成功，只有本页真正可用后才通知宿主。
     announceAppearance();

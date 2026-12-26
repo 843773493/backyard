@@ -59,3 +59,16 @@ async def test_same_key_critical_section_is_serialized(
 
     await asyncio.gather(*(worker() for _ in range(20)))
     assert peak == 1
+
+
+async def test_cancelled_waiter_does_not_own_or_release_lock(key_lock_pool: KeyLockPool) -> None:
+    lock = key_lock_pool.lock_for("key")
+    async with lock:
+        waiting = asyncio.create_task(key_lock_pool.lock_for("key").acquire())
+        await asyncio.sleep(0)
+        waiting.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waiting
+        assert lock.locked()
+        assert not KeyLockPool().lock_for("key").locked()
+    assert not lock.locked()

@@ -132,6 +132,10 @@ message ChannelDeliveryDTO {
   string updated_at = 8;
   optional ChannelFailureDTO failure = 9;
   repeated string platform_message_ids = 10;
+  // 近期记录快照沿原投递冻结的目标查询，不随当前绑定迁移。
+  optional ChannelBindingTarget target = 11;
+  optional int64 binding_revision = 12;
+  optional string direction = 13;
 }
 
 message ChannelSnapshotDTO {

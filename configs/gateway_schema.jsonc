@@ -438,6 +438,37 @@
                 }
               }
             },
+            "sharing": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "entries": {
+                  "description": "按接收 Gateway、版本和 SHA-256 选择原始 ZIP 或已安装插件的可分享模板。数组整体替换，删除即撤销。仅本地导出时接收方填本机 Gateway ID。",
+                  "type": "array",
+                  "default": [],
+                  "maxItems": 1024,
+                  "uniqueItems": true,
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["recipient_gateway_id", "package_id", "package_version", "digest"],
+                    "properties": {
+                      "recipient_gateway_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+                      "package_id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$" },
+                      "package_version": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9.+_-]{0,127}$" },
+                      "digest": { "type": "string", "pattern": "^sha256:[a-f0-9]{64}$" },
+                      "archive_path": { "type": "string", "minLength": 1, "pattern": "[.]zip$" },
+                      "plugin_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+                      "template_id": { "type": "string", "minLength": 1, "maxLength": 96 }
+                    },
+                    "oneOf": [
+                      { "required": ["archive_path"], "not": { "anyOf": [{ "required": ["plugin_id"] }, { "required": ["template_id"] }] } },
+                      { "required": ["plugin_id", "template_id"], "not": { "required": ["archive_path"] } }
+                    ]
+                  }
+                }
+              }
+            },
             "sources": {
               "type": "object",
               "additionalProperties": false,

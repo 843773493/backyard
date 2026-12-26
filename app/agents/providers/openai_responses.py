@@ -39,6 +39,7 @@ from app.agents.providers.litellm_chat import (
 )
 from app.agents.providers.litellm_stream_types import (
     _as_dict,
+    _close_sync_stream,
     _ResponsesToolCall,
     _StreamPartState,
 )
@@ -88,6 +89,7 @@ from app.runtime.litellm_runtime import (
 )
 from app.runtime.network_proxy import ProxyRoutes
 from app.runtime.provider_errors import ProviderStreamFailure, classify_provider_failure
+from app.services.infrastructure.provider_usage.capture import capture
 from app.services.mapping.agent_content_mapper import extract_reasoning_summary
 from app.services.mapping.itemized.provider_request import (
     project_ai_message_content,
@@ -685,7 +687,9 @@ class BackyardOpenAIResponsesModel(BackyardLiteLLMChatModel):
         if self.streaming:
             return super()._generate(messages, stop=stop, run_manager=run_manager, stream=stream, **kwargs)
         payload = self._responses_payload(messages, stop, kwargs)
-        response = self._send_responses(payload, model_call_id=str(run_manager.run_id) if run_manager else None)
+        with capture(self._usage_target) as meter, meter.sending():
+            response = self._send_responses(payload, model_call_id=str(run_manager.run_id) if run_manager else None)
+            meter.observe(response)
         try:
             return self._complete_response(response, kwargs.get("response_format"))
         except Exception as error:
@@ -702,7 +706,9 @@ class BackyardOpenAIResponsesModel(BackyardLiteLLMChatModel):
         if self.streaming:
             return await super()._agenerate(messages, stop=stop, run_manager=run_manager, stream=stream, **kwargs)
         payload = self._responses_payload(messages, stop, kwargs)
-        response = await self._asend_responses(payload, stream=False, model_call_id=str(run_manager.run_id) if run_manager else None)
+        with capture(self._usage_target) as meter, meter.sending():
+            response = await self._asend_responses(payload, stream=False, model_call_id=str(run_manager.run_id) if run_manager else None)
+            meter.observe(response)
         try:
             result = self._complete_response(response, kwargs.get("response_format"))
         except Exception as error:
@@ -719,72 +725,80 @@ class BackyardOpenAIResponsesModel(BackyardLiteLLMChatModel):
         **kwargs: Any,
     ) -> Iterator[ChatGenerationChunk]:
         payload = self._responses_payload(messages, stop, kwargs)
-        stream = self._send_responses(payload, model_call_id=str(run_manager.run_id) if run_manager else None)
-        apply_upstream_call_details(stream)
-        current_index = current_output_index = current_sub_index = -1
-        part_state = _StreamPartState()
-        original_schema = kwargs.get("response_format")
-        delta_sink = get_current_model_delta_sink()
-        try:
-            iterator = iter(stream)
-        except ScopeCancelledError:
-            raise
-        except Exception as error:
-            self._record_responses_error(error, payload)
-            raise
-        terminal_received = False
-        while True:
+        with capture(self._usage_target) as meter:
+            with meter.sending():
+                stream = self._send_responses(payload, model_call_id=str(run_manager.run_id) if run_manager else None)
             try:
-                event = next(iterator)
-            except StopIteration:
-                if not terminal_received:
-                    error = RuntimeError(
-                        "Responses 流协议错误: EOF 前未收到 "
-                        "response.completed/response.incomplete terminal event"
-                    )
+                apply_upstream_call_details(stream)
+                current_index = current_output_index = current_sub_index = -1
+                part_state = _StreamPartState()
+                original_schema = kwargs.get("response_format")
+                delta_sink = get_current_model_delta_sink()
+                try:
+                    iterator = iter(stream)
+                except ScopeCancelledError:
+                    raise
+                except Exception as error:
                     self._record_responses_error(error, payload)
-                    raise error
-                break
-            except ScopeCancelledError:
-                raise
-            except Exception as error:
-                self._record_responses_error(error, payload)
-                raise
-            try:
-                (
-                    current_index,
-                    current_output_index,
-                    current_sub_index,
-                    generation_chunk,
-                ) = self._convert_response_event(
-                    event,
-                    current_index=current_index,
-                    current_output_index=current_output_index,
-                    current_sub_index=current_sub_index,
-                    part_state=part_state,
-                    original_schema=original_schema,
-                )
-            except Exception as error:
-                self._record_responses_error(error, payload)
-                raise
-            if getattr(event, "type", None) in {"response.completed", "response.incomplete"}:
-                terminal_received = True
-            if generation_chunk is None:
-                continue
-            if (
-                message_chunk_has_semantic_delta(generation_chunk.message)
-                and delta_sink is not None
-            ):
-                raise RuntimeError(
-                    "同步 Responses 模型流不能承载异步消息流 delta hook；"
-                    "AgentLoop 必须使用异步模型流"
-                )
-            if run_manager:
-                run_manager.on_llm_new_token(
-                    _message_chunk_token(generation_chunk.message),
-                    chunk=generation_chunk,
-                )
-            yield generation_chunk
+                    raise
+                terminal_received = False
+                while True:
+                    try:
+                        with meter.sending():
+                            event = next(iterator)
+                    except StopIteration:
+                        if not terminal_received:
+                            error = RuntimeError(
+                                "Responses 流协议错误: EOF 前未收到 "
+                                "response.completed/response.incomplete terminal event"
+                            )
+                            self._record_responses_error(error, payload)
+                            raise error
+                        break
+                    except ScopeCancelledError:
+                        raise
+                    except Exception as error:
+                        self._record_responses_error(error, payload)
+                        raise
+                    meter.observe(event, streaming=True)
+                    try:
+                        (
+                            current_index,
+                            current_output_index,
+                            current_sub_index,
+                            generation_chunk,
+                        ) = self._convert_response_event(
+                            event,
+                            current_index=current_index,
+                            current_output_index=current_output_index,
+                            current_sub_index=current_sub_index,
+                            part_state=part_state,
+                            original_schema=original_schema,
+                        )
+                    except Exception as error:
+                        self._record_responses_error(error, payload)
+                        raise
+                    if getattr(event, "type", None) in {"response.completed", "response.incomplete"}:
+                        terminal_received = True
+                    if generation_chunk is None:
+                        continue
+                    if (
+                        message_chunk_has_semantic_delta(generation_chunk.message)
+                        and delta_sink is not None
+                    ):
+                        raise RuntimeError(
+                            "同步 Responses 模型流不能承载异步消息流 delta hook；"
+                            "AgentLoop 必须使用异步模型流"
+                        )
+                    if run_manager:
+                        run_manager.on_llm_new_token(
+                            _message_chunk_token(generation_chunk.message),
+                            chunk=generation_chunk,
+                        )
+                    yield generation_chunk
+            finally:
+                _close_sync_stream(getattr(stream, "response", None))
+                _close_sync_stream(stream)
 
     async def _astream(
         self,
@@ -834,98 +848,102 @@ class BackyardOpenAIResponsesModel(BackyardLiteLLMChatModel):
             provider_id,
             self.model,
         )
-        stream = await self._asend_responses(raw_payload, stream=True, model_call_id=model_call_id)
-        apply_upstream_call_details(stream)
-        logger.info(
-            "Responses provider stream open complete: provider=%s model=%s",
-            provider_id,
-            self.model,
-        )
-        original_schema = kwargs.get("response_format")
-        current_index = current_output_index = current_sub_index = -1
-        part_state = _StreamPartState()
-        scope = get_current_turn_execution_scope()
-        signal = scope.effective_cancellation_signal if scope else None
-
-        async def close_response_stream() -> None:
-            await close_async_stream(stream)
-            response = getattr(stream, "response", None)
-            if response is not None and response is not stream:
-                await close_async_stream(response)
-
-        try:
-            cancelable_stream = CancelableStream(
-                stream,
-                signal,
-                close_upstream_stream=close_response_stream,
+        with capture(self._usage_target) as meter:
+            with meter.sending():
+                stream = await self._asend_responses(raw_payload, stream=True, model_call_id=model_call_id)
+            apply_upstream_call_details(stream)
+            logger.info(
+                "Responses provider stream open complete: provider=%s model=%s",
+                provider_id,
+                self.model,
             )
-        except ScopeCancelledError:
-            raise
-        except Exception as error:
-            self._record_responses_error(error, raw_payload)
-            raise
-        terminal_received = False
-        async with cancelable_stream:
-            iterator = aiter(cancelable_stream)
-            while True:
-                try:
-                    event = await anext(iterator)
-                except StopAsyncIteration:
-                    if not terminal_received:
-                        error = RuntimeError(
-                            "Responses 流协议错误: EOF 前未收到 "
-                            "response.completed/response.incomplete terminal event"
-                        )
+            original_schema = kwargs.get("response_format")
+            current_index = current_output_index = current_sub_index = -1
+            part_state = _StreamPartState()
+            scope = get_current_turn_execution_scope()
+            signal = scope.effective_cancellation_signal if scope else None
+
+            async def close_response_stream() -> None:
+                await close_async_stream(stream)
+                response = getattr(stream, "response", None)
+                if response is not None and response is not stream:
+                    await close_async_stream(response)
+
+            try:
+                cancelable_stream = CancelableStream(
+                    stream,
+                    signal,
+                    close_upstream_stream=close_response_stream,
+                )
+            except ScopeCancelledError:
+                raise
+            except Exception as error:
+                self._record_responses_error(error, raw_payload)
+                raise
+            terminal_received = False
+            async with cancelable_stream:
+                iterator = aiter(cancelable_stream)
+                while True:
+                    try:
+                        with meter.sending():
+                            event = await anext(iterator)
+                    except StopAsyncIteration:
+                        if not terminal_received:
+                            error = RuntimeError(
+                                "Responses 流协议错误: EOF 前未收到 "
+                                "response.completed/response.incomplete terminal event"
+                            )
+                            self._record_responses_error(error, raw_payload)
+                            raise error
+                        break
+                    except ScopeCancelledError:
+                        raise
+                    except Exception as error:
                         self._record_responses_error(error, raw_payload)
-                        raise error
-                    break
-                except ScopeCancelledError:
-                    raise
-                except Exception as error:
-                    self._record_responses_error(error, raw_payload)
-                    raise
-                if scope is not None:
-                    scope.raise_if_cancelled()
-                try:
-                    (
-                        current_index,
-                        current_output_index,
-                        current_sub_index,
-                        generation_chunk,
-                    ) = self._convert_response_event(
-                        event,
-                        current_index=current_index,
-                        current_output_index=current_output_index,
-                        current_sub_index=current_sub_index,
-                        part_state=part_state,
-                        original_schema=original_schema,
-                    )
-                except Exception as error:
-                    self._record_responses_error(error, raw_payload)
-                    raise
-                if getattr(event, "type", None) in {"response.completed", "response.incomplete"}:
-                    terminal_received = True
-                if generation_chunk is None:
-                    continue
-                if (
-                    message_chunk_has_semantic_delta(generation_chunk.message)
-                    and delta_sink is not None
-                ):
-                    if model_call_id is None:
-                        await delta_sink.accept_message_chunk(generation_chunk.message)
-                    else:
-                        await delta_sink.accept_message_chunk(
-                            generation_chunk.message,
-                            model_call_id=model_call_id,
+                        raise
+                    meter.observe(event, streaming=True)
+                    if scope is not None:
+                        scope.raise_if_cancelled()
+                    try:
+                        (
+                            current_index,
+                            current_output_index,
+                            current_sub_index,
+                            generation_chunk,
+                        ) = self._convert_response_event(
+                            event,
+                            current_index=current_index,
+                            current_output_index=current_output_index,
+                            current_sub_index=current_sub_index,
+                            part_state=part_state,
+                            original_schema=original_schema,
                         )
-                if delta_sink is not None:
-                    record_visible_model_text(generation_chunk.message.text)
-                if run_manager:
-                    await run_manager.on_llm_new_token(
-                        _message_chunk_token(generation_chunk.message),
-                        chunk=generation_chunk,
-                    )
-                yield generation_chunk
+                    except Exception as error:
+                        self._record_responses_error(error, raw_payload)
+                        raise
+                    if getattr(event, "type", None) in {"response.completed", "response.incomplete"}:
+                        terminal_received = True
+                    if generation_chunk is None:
+                        continue
+                    if (
+                        message_chunk_has_semantic_delta(generation_chunk.message)
+                        and delta_sink is not None
+                    ):
+                        if model_call_id is None:
+                            await delta_sink.accept_message_chunk(generation_chunk.message)
+                        else:
+                            await delta_sink.accept_message_chunk(
+                                generation_chunk.message,
+                                model_call_id=model_call_id,
+                            )
+                    if delta_sink is not None:
+                        record_visible_model_text(generation_chunk.message.text)
+                    if run_manager:
+                        await run_manager.on_llm_new_token(
+                            _message_chunk_token(generation_chunk.message),
+                            chunk=generation_chunk,
+                        )
+                    yield generation_chunk
 
 
 def build_openai_responses_model(

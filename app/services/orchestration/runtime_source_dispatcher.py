@@ -70,6 +70,11 @@ _CONTEXT_RECOVERY_REF = "runtime-context:v1:"
 _WAKEUP_RECOVERY_REF = "runtime-wakeup:"
 
 
+def background_result_identity(session_id: str, thread_id: str, idempotency_key: str) -> tuple[str, str]:
+    digest = runtime_source_operation_digest(session_id, thread_id, idempotency_key)
+    return f"result:{digest}", f"rmsg_{digest}"
+
+
 class RuntimeSourceDispatcher:
     def __init__(
         self, *, saver: RolloutCheckpointSaver,
@@ -92,8 +97,7 @@ class RuntimeSourceDispatcher:
     ) -> ComposerQueueReceipt:
         """与普通待发共用队列和封存事务。入队不分配 Turn，也不打断原请求。"""
         validate_internal_message(message.content, message.metadata)
-        digest = runtime_source_operation_digest(session_id, thread_id, idempotency_key)
-        operation_id = f"result:{digest}"
+        operation_id, message_id = background_result_identity(session_id, thread_id, idempotency_key)
         submission_hash = sha256_jcs({
             "source_id": source_id, "batch": batch, "source_execution_id": source_execution_id,
             "content": message.content, "metadata": message.metadata,
@@ -114,7 +118,7 @@ class RuntimeSourceDispatcher:
                     if authorize is not None:
                         authorize()
                     receipt = self._saver.enqueue_background_result(
-                        session_id, thread_id, operation_id=operation_id, message_id=f"rmsg_{digest}",
+                        session_id, thread_id, operation_id=operation_id, message_id=message_id,
                         message=message, submission_hash=submission_hash, source_id=source_id,
                         batch=batch, source_execution_id=source_execution_id,
                         agent_id=selection.agent_id, model_plan_id=selection.model_plan_id,
@@ -137,8 +141,8 @@ class RuntimeSourceDispatcher:
     def background_result_receipt(
         self, session_id: str, thread_id: str, *, idempotency_key: str,
     ) -> ComposerQueueReceipt | None:
-        digest = runtime_source_operation_digest(session_id, thread_id, idempotency_key)
-        return self._saver.composer_queue_receipt(session_id, thread_id, f"result:{digest}")
+        operation_id, _ = background_result_identity(session_id, thread_id, idempotency_key)
+        return self._saver.composer_queue_receipt(session_id, thread_id, operation_id)
 
     async def recover_background_result(
         self, session_id: str, thread_id: str, *, idempotency_key: str,

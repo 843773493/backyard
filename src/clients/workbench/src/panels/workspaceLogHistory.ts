@@ -1,5 +1,5 @@
 import type { GatewayDiagnosticLog } from '../../../web/src/types/backend.js';
-import type { GatewayDiagnosticLogRangeDTO, GatewayDiagnosticLogWindowDTO } from '../../../web/src/types/protocol_generated/backyard/gateway/v2/public.js';
+import type { GatewayDiagnosticLogRangeDTO, GatewayDiagnosticLogWindowDTO } from '@backyard/protocol/json/gateway/v2/public';
 
 const pageBytes = 64 * 1024;
 const windowBytes = 256 * 1024;

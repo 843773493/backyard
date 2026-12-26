@@ -20,10 +20,12 @@ from app.gateway.server.management_routes import (
 )
 from app.protocol.gateway_http import TARGET_GATEWAY_ID_HEADER
 from app.schemas.gateway.secrets import (
+    CreateBoundSecretRequest,
     CreateSecretRequest,
     GatewaySecretDTO,
     GatewaySecretsDTO,
     ResolveSecretsRequest,
+    SecretBinding,
     SecretId,
     UpdateSecretRequest,
 )
@@ -68,6 +70,16 @@ async def _relay(request: Request, auth: GatewayAuthContext, connection_id: str 
         raise HTTPException(409, "密钥管理目标或回执无效") from error
 
 
+def _check_scope(request: Request, bindings) -> bool:
+    registry = request.app.state.registry
+    return all(binding.workspace_id is None or registry.has_target((registry.gateway_id, binding.workspace_id))
+               for binding in bindings)
+
+
+def _workspace_plugin(binding: SecretBinding, gateway_id: str) -> bool:
+    return binding.purpose == "plugin" and binding.workspace_id is not None and binding.target == gateway_id
+
+
 async def _manage(request: Request, auth: GatewayAuthContext, connection_id: str | None, vault: SecretVault,
                   action: str, secret_id: str | None = None, payload: CreateSecretRequest | UpdateSecretRequest | None = None,
                   expected_revision: int | None = None) -> APIResponse[GatewaySecretsDTO] | APIResponse[GatewaySecretDTO] | Response:
@@ -77,10 +89,19 @@ async def _manage(request: Request, auth: GatewayAuthContext, connection_id: str
 
     def operate():
         if isinstance(payload, CreateSecretRequest):
-            return vault.create(secret_id=payload.id, name=payload.name, value=payload.value.get_secret_value())
+            if payload.purpose in {"mcp_header", "plugin"}:
+                raise PermissionError("固定版本须由所属业务入口创建")
+            if not _check_scope(request, payload.bindings):
+                raise PermissionError("工作区未获授权")
+            return vault.create(payload)
+        if secret_id is not None and not any(
+            item.id == secret_id and _check_scope(request, item.bindings) for item in vault.list()
+        ):
+            raise KeyError(secret_id)
         if isinstance(payload, UpdateSecretRequest):
             return vault.update(secret_id, expected_revision=payload.expected_revision, name=payload.name,
-                                value=payload.value.get_secret_value() if payload.value is not None else None)
+                                value=payload.value.get_secret_value() if payload.value is not None else None,
+                                replace_bindings=payload.replace_bindings)
         if action == "delete":
             return vault.delete(secret_id, expected_revision=expected_revision)
         return vault.list()
@@ -91,10 +112,15 @@ async def _manage(request: Request, auth: GatewayAuthContext, connection_id: str
         raise HTTPException(404, "命名密钥不存在") from error
     except SecretConflictError as error:
         raise HTTPException(409, str(error)) from error
+    except PermissionError as error:
+        raise HTTPException(403, "凭据绑定、权限或密文校验失败") from error
+    except ValueError as error:
+        raise HTTPException(422, "凭据格式、版本或用途不正确，请核对绑定与原库来源") from error
     if action in {"update", "delete"} and secret_id is not None:
         request.app.state.external_http_transport.invalidate_secret(secret_id)
     if isinstance(payload, CreateSecretRequest):
         return APIResponse(data=GatewaySecretDTO(gateway_id=request.app.state.gateway_id, item=items), request_id=get_request_id(request))
+    items = [item for item in items if _check_scope(request, item.bindings)]
     return APIResponse(data=GatewaySecretsDTO(gateway_id=request.app.state.gateway_id, items=items), request_id=get_request_id(request))
 
 
@@ -134,11 +160,52 @@ async def delete_secret(request: Request, response: Response, secret_id: SecretI
              dependencies=[Depends(verify_gateway_token), Depends(verify_local_control_request)])
 async def resolve_secrets(request: Request, payload: ResolveSecretsRequest,
                           vault: Annotated[SecretVault, Depends(get_secret_vault)]):
+    if (payload.gateway_id != vault.gateway_id or any(
+        (use.binding.purpose not in {"model", "proxy", "mcp_header"} and not _workspace_plugin(use.binding, vault.gateway_id))
+        or not _check_scope(request, [use.binding])
+        for use in payload.uses
+    )):
+        raise HTTPException(403, "凭据目标或用途未获授权")
     try:
-        resolved = await run_sync_shielded(vault.resolve, payload.ids)
+        resolved = await run_sync_shielded(vault.resolve, payload.uses)
+    except SecretConflictError as error:
+        raise HTTPException(409, str(error)) from error
+    except PermissionError as error:
+        raise HTTPException(403, "凭据绑定或密文校验失败") from error
     except KeyError as error:
         raise HTTPException(404, f"命名密钥不存在: {error.args[0]}") from error
     # SecretStr 的普通序列化始终遮罩；仅受信服务的这一出口显式解包。
     return Response(content=APIResponse(data={"gateway_id": request.app.state.gateway_id,
         "items": {key: {"revision": item.revision, "value": item.value.get_secret_value()} for key, item in resolved.items()}},
         request_id=get_request_id(request)).model_dump_json(), media_type="application/json", headers={"Cache-Control": "no-store"})
+
+
+@router.post("/api/gateway/internal/secrets/create", include_in_schema=False,
+             dependencies=[Depends(verify_gateway_token), Depends(verify_local_control_request)])
+async def create_bound_secret(request: Request, response: Response, payload: CreateBoundSecretRequest,
+                              vault: Annotated[SecretVault, Depends(get_secret_vault)]) -> APIResponse[GatewaySecretDTO]:
+    response.headers["Cache-Control"] = "no-store"
+    if (payload.gateway_id != vault.gateway_id or (payload.purpose != "mcp_header" and not (payload.bindings and _workspace_plugin(payload.bindings[0], vault.gateway_id)))
+            or not _check_scope(request, payload.bindings)):
+        raise HTTPException(403, "凭据创建目标或用途未获授权")
+    try:
+        item = await run_sync_shielded(vault.create, CreateSecretRequest.model_validate(payload.model_dump(exclude={"gateway_id"})))
+    except SecretConflictError as error:
+        raise HTTPException(409, str(error)) from error
+    return APIResponse(data=GatewaySecretDTO(gateway_id=vault.gateway_id, item=item), request_id=get_request_id(request))
+
+
+@router.post("/api/gateway/internal/secrets/release-plugin", include_in_schema=False,
+             dependencies=[Depends(verify_gateway_token), Depends(verify_local_control_request)])
+async def release_plugin_versions(request: Request, payload: ResolveSecretsRequest,
+                                  vault: Annotated[SecretVault, Depends(get_secret_vault)]):
+    if payload.gateway_id != vault.gateway_id or any(
+        not _workspace_plugin(use.binding, vault.gateway_id) or not _check_scope(request, [use.binding])
+        for use in payload.uses
+    ):
+        raise HTTPException(403, "插件凭据释放目标未获授权")
+    try:
+        removed = await run_sync_shielded(vault.release_plugin_versions, payload.uses)
+    except PermissionError as error:
+        raise HTTPException(403, "插件凭据绑定或密文校验失败") from error
+    return APIResponse(data={"gateway_id": vault.gateway_id, "removed": removed}, request_id=get_request_id(request))

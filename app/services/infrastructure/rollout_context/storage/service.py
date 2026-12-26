@@ -11,7 +11,12 @@ import hashlib
 import sqlite3
 import threading
 from collections.abc import AsyncIterator, Callable, Iterator, Mapping, Sequence
-from contextlib import AbstractContextManager, asynccontextmanager, contextmanager
+from contextlib import (
+    AbstractContextManager,
+    asynccontextmanager,
+    contextmanager,
+    nullcontext,
+)
 from pathlib import Path
 from typing import Protocol
 
@@ -21,8 +26,6 @@ from app.core.config_migration_guard import (
     ROLLOUT_V86_MIGRATION_JOURNAL,
 )
 from app.core.path_utils import get_session_path_resolver
-from app.core.session_control_primitives import CONTROL_DATABASE_NAME
-from app.core.session_control_store import SessionControlStore
 from app.core.session_thread_context import require_current_session_thread_owner
 from app.core.shielded_cleanup import run_sync_shielded
 from app.core.sqlite_state import utc_now_text
@@ -71,8 +74,12 @@ from app.services.infrastructure.rollout_context.storage.primitives import (
     _RolloutOperationLock,
     _RolloutSQLiteConnection,
 )
+from app.services.infrastructure.rollout_context.storage.rollout_index_reads import (
+    DeferredRolloutUpgrade,
+)
 from app.services.infrastructure.rollout_context.storage.rollout_maintenance_owner import (
     RolloutMaintenanceOwner,
+    reconcile_jsonl_tail,
 )
 from app.services.infrastructure.rollout_context.storage.schema import (
     DEFERRED_ROLLOUT_SCHEMA_VERSIONS,
@@ -191,9 +198,7 @@ class RolloutStorage(
         (session_id, thread_id) 独占。checkpoint_ns 不是 owner 维度。
         thread_id 缺省时经 thread catalog 显式解析 main thread。
 
-        字面量 `main`、Session ID 或缺失 Thread 只允许在入口显式解析一次；
-        此处将缺省 main 映射到 catalog 中冻结的真实 ID，之后所有路径都由该
-        `(session_id, thread_id)` 解析，不保留第二套旧物理布局。
+        显式传入的 Thread 身份由 ForkPathScope 校验，拒绝别名和 Session ID。
         """
         resolved_thread_id = self.fork_paths.thread_identity(session_id, thread_id)
         thread_node = self.fork_paths.thread_node(session_id, resolved_thread_id)
@@ -304,24 +309,36 @@ class RolloutStorage(
     @asynccontextmanager
     async def read_lease(
         self, session_id: str, thread_id: str, checkpoint_ns: str, *, allow_unmaterialized: bool,
-    ) -> AsyncIterator[None]:
+        with_snapshot: bool = False,
+    ) -> AsyncIterator[RolloutReadSnapshot | None]:
         try:
             lock = self.read_lock(session_id, thread_id, checkpoint_ns)
         except RolloutNotMaterializedError:
             if not allow_unmaterialized:
                 raise
-            yield
+            yield None
             return
-        async with lock:
-            if not await run_sync_shielded(
-                self._rollout_upgrade_pending_under_lock, session_id, thread_id, checkpoint_ns,
-            ):
-                yield
+        for upgraded in (False, True):
+            if upgraded:
+                # 必须先释放共享锁，让独占转换和同步首读使用同一条队列。
+                await run_sync_shielded(self._upgrade_thread_rollout, session_id, thread_id, checkpoint_ns)
+            async with lock:
+                snapshot = None
+                if with_snapshot:
+                    # 同一 Task 重入读锁。直接由快照的只读事务判定升级，不再为探测另开库。
+                    try:
+                        snapshot = self._maintenance_owner._open_read_snapshot(session_id, thread_id, checkpoint_ns)
+                    except DeferredRolloutUpgrade:
+                        if upgraded:
+                            raise
+                        continue
+                elif not upgraded and await run_sync_shielded(
+                    self._rollout_upgrade_pending_under_lock, session_id, thread_id, checkpoint_ns,
+                ):
+                    continue
+                with snapshot or nullcontext():
+                    yield snapshot
                 return
-        # 必须先释放共享锁，让独占转换和同步首读使用同一条队列。
-        await run_sync_shielded(self._upgrade_thread_rollout, session_id, thread_id, checkpoint_ns)
-        async with lock:
-            yield
 
     @contextmanager
     def write_connection(
@@ -455,11 +472,11 @@ class RolloutStorage(
     def _commit_connection(self, connection: sqlite3.Connection) -> None:
         return self._maintenance_owner._commit_connection(connection)
 
-    def notify_thread_task_changed(self, session_id: str, thread_id: str) -> None:
-        if thread_id != self.main_thread_id(session_id):
-            control_path = self.fork_paths.session_node(session_id) / CONTROL_DATABASE_NAME
-            SessionControlStore.notify_change(control_path, topic="child_threads")
-            SessionControlStore.notify_change(control_path, topic="teams")
+    def reconcile_execution_tail(self, connection: sqlite3.Connection, session_id: str, thread_id: str) -> None:
+        """调用方持有 Thread 写锁，按已校验的读取快照回收业务提交前崩溃留下的尾部。"""
+        path = self.jsonl_path(session_id, thread_id=thread_id)
+        offset = connection.execute("SELECT committed_jsonl_offset FROM database_meta WHERE singleton_id=1").fetchone()[0]
+        reconcile_jsonl_tail(path, offset)
 
     def _is_removed_rollout_layout(self, root: Path) -> bool:
         return self._maintenance_owner._is_removed_rollout_layout(root)

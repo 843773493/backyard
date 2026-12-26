@@ -576,9 +576,11 @@ def test_team_disable_preserves_sibling_active_job(workspace_plugin_case, team_m
         pytest.fail("共享 Backend 团队状态未收敛")
 
     gateway_id = send("GET", "/api/gateway/health")["gateway_id"]
-    primary = next(row for row in send("GET", "/api/gateway/workspaces")["items"] if row["system_default"])
     send("POST", "/api/gateway/workspaces/local", {"root_path": str(roots[1]), "name": "普通运行任务"})
-    sibling = next(row for row in send("GET", "/api/gateway/workspaces")["items"] if row["name"] == "普通运行任务")
+    # 首次挂载会等待后端启动，须在挂载完成后从同一份快照比较两个工作区的代次。
+    workspaces = send("GET", "/api/gateway/workspaces")["items"]
+    primary = next(row for row in workspaces if row["system_default"])
+    sibling = next(row for row in workspaces if row["name"] == "普通运行任务")
     assert primary["backend_generation"] == sibling["backend_generation"]
 
     def slot(workspace_id, state):

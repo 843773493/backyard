@@ -11,6 +11,7 @@ from ssl import SSLContext
 from types import MappingProxyType
 
 import httpx
+from httpx._utils import URLPattern
 
 from configs.network import (
     DirectProxy,
@@ -92,6 +93,13 @@ class ProxyRoutes:
             return cls(())
         routes.update((pattern, None) for pattern in patterns)
         return cls(tuple(routes.items()))
+
+    def proxy_for(self, url: httpx.URL) -> httpx.Proxy | None:
+        """与 HTTPX mounts 使用同一优先级，供同目标的 WebSocket 附接。"""
+        for pattern, proxy in sorted(self.routes, key=lambda route: URLPattern(route[0])):
+            if URLPattern(pattern).matches(url):
+                return proxy
+        return None
 
     def async_mounts(self, *, verify: SSLContext) -> dict[str, httpx.AsyncBaseTransport | None]:
         return {pattern: None if proxy is None else httpx.AsyncHTTPTransport(proxy=proxy, verify=verify, trust_env=False)

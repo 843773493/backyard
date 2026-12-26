@@ -9,6 +9,7 @@ from collections.abc import Callable, Iterator
 from contextlib import ExitStack, closing, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import lru_cache
 from importlib.resources import files
 from pathlib import Path
 from typing import BinaryIO, Final, Self
@@ -49,8 +50,9 @@ def sqlite_transaction(
         raise
 
 
+@lru_cache
 def load_sql(package: str, resource: str) -> str:
-    """读取随 owner 分发的 SQL；资产缺失或不可读时直接报错。"""
+    """复用随进程版本固定的 SQL 资产，首次读取失败直接报错。"""
     return files(package).joinpath(resource).read_text(encoding="utf-8")
 
 

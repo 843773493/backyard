@@ -7,7 +7,6 @@ server/
 ├── entry.js                      HTTP/WebSocket 入口与服务退出
 ├── terminalInput.js              WebSocket解析、原JSON数值规范化与协议失败公开边界
 ├── terminalManager.js            工作区终端集合、容量与持久化协调
-├── workspaceIdentity.js          UUID格式与权威工作区身份文件核对
 ├── terminalSession.js            单个终端的交互及状态转换
 ├── terminalExitCode.js           退出码单一归一入口（无符号 32 位；未知为 null）
 ├── processes/                    PTY启停协调、操作系统进程与隔离PTY宿主
@@ -37,7 +36,7 @@ server/
 
 `TerminalManager.terminalsById`按`terminal_id`保存`TerminalSession`资源实例，含仍保留的非运行记录；它不是聊天Session或Thread集合。管理器内部资源集合与跨层业务身份用具体资源名区分，不保留旧字段别名。
 
-工作区身份校验归`workspaceIdentity.js`；Manager、后端入口与attach静态服务直接引用，不为取得校验函数而加载Session或PTY管理链。该模块只验证显式UUID并读取现有权威身份文件，不创建身份、管理终端或补默认工作区。
+工作区入口使用 `@backyard/plugin-sdk/workspace` 的 `pluginWorkspace`，仅按当前实例的宿主分配核验身份和目录，再交给 Manager。
 
 `TerminalSession`表示按`terminal_id`定位的Node执行记录，不是聊天会话。`os_pid`是PTY执行根，`pty_worker_pid`是当前原生监督器，`process_session_id`是操作系统SID/Darwin sess；进程身份、信号和退出确认统一归[processes/](processes/AGENTS.md)，不与资源状态、聊天Session或输出消费状态混用。
 
@@ -63,7 +62,7 @@ server/
 
 本地记录的`created_at/started_at/ended_at`是UTC ISO时间。输出事件的`timestamp`是Session接收消息的观察时刻，同次切块共享，重放沿用；顺序始终由`sequence`决定，不能用时间戳或进程启动标记代替。
 
-Session内部用`outputSequence`表示已产生的最后输出，`modelReadThroughOutputSequence`表示模型已读到的位置（包含该条），`commandOutputBaselineSequence`表示命令写入前最后已有的输出。最后者不是该命令的首条输出，也不单独提供唯一命令代际；完成处理按`TerminalCompletionComparison`联合核对事件与基线。公开/落盘字段仍为`sequence/model_output_sequence/command_start_sequence`，完成请求中的`commandStartSequence`沿用同一基线含义，不与 UI ACK 或传输授权版本混用。
+Session内部用`outputSequence`表示已产生的最后输出，`commandOutputBaselineSequence`表示命令写入前最后已有的输出。最后者不是该命令的首条输出，也不单独提供唯一命令代际；完成处理按`TerminalCompletionComparison`联合核对事件与基线。公开/落盘字段为`sequence/command_start_sequence`。Workspace owner 按终端与读者在内存维护序号和 VT 解码状态，旧的 `model_output_sequence` 不能证明任何读者的进度，完成请求中的`commandStartSequence`沿用同一基线含义，不与 UI ACK 或传输授权版本混用。
 
 监督器与 Node 流处理 PTY 字节传递及背压。Session 产生输出 `sequence` 供 UI 累计确认，聊天消息 ID 归业务层。
 

@@ -129,6 +129,13 @@ from app.core.session_control_store.migrations.v30_sqlite_to_v33_sqlite import (
     # backyard.source:_PRECISE_THREAD_DELETION_SOURCE
     upgrade_control_v30_to_v33,
 )
+from app.core.session_control_thread_catalog.activity import DirectoryActivity
+from app.core.session_control_thread_catalog.migrations.v33_sqlite_to_v34_sqlite import (
+    # backyard.migrations:session.control.sqlite:33:34
+    # backyard.plan:thread-deletion
+    # backyard.source:_PRECISE_THREAD_DELETION_SOURCE
+    initialize_directory,
+)
 from app.core.session_control_thread_catalog.thread_catalog import (
     read_fence_row,
     read_published_child_thread_locator,
@@ -136,6 +143,9 @@ from app.core.session_control_thread_catalog.thread_catalog import (
 from app.core.session_subtree_delete import session_delete_isolation_directory
 from app.core.sqlite_state import sqlite_file_uri
 from app.core.workspace_identity import read_workspace_id
+from app.services.infrastructure.rollout_context.execution.directory import (
+    read_directory_activity,
+)
 from app.services.infrastructure.rollout_context.storage.migrations.fork_indexes import (
     needs_fork_indexes,
     upgrade_fork_indexes,
@@ -595,28 +605,28 @@ def preview_rollout_storage(workspace: Path) -> SessionHistoryPlan | None:
     return preview_rollout_schema_upgrades(workspace).storage
 
 
-def preview_session_control_versions(workspace: Path) -> tuple[tuple[Path, int], ...]:
+def preview_session_control_versions(workspace: Path) -> tuple[tuple[Path, int, str, str], ...]:
     """通过当前 Catalog 只读定位控制库，供同一次启动的多个预检复用。"""
     versions = []
-    for _session_id, _main, control in _registered_session_controls(workspace, allow_older_catalog=True):
+    for session_id, main, control in _registered_session_controls(workspace, allow_older_catalog=True):
         with closing(_readonly(control)) as source:
             version = source.execute("PRAGMA user_version").fetchone()[0]
             if 25 <= version <= SessionControlStore.SCHEMA_VERSION:
                 pending = unsettled_legacy_communication(source, schema_version=version)
                 if pending is not None:
                     raise UnsupportedHistorySchemaError(f"旧 Thread 通信尚未结算，保留原件: {pending} ({control})")
-            versions.append((control, version))
+            versions.append((control, version, session_id, main))
     return tuple(versions)
 
 
 def preview_thread_reasoning_effort(
-    workspace: Path, *, sources: tuple[tuple[Path, int], ...] | None = None,
+    workspace: Path, *, sources: tuple[tuple[Path, int, str, str], ...] | None = None,
 ) -> SessionHistoryPlan | None:
     """把已交付的 control v27／v28 升到 v29。"""
     if sources is None:
         sources = preview_session_control_versions(workspace)
     databases = []
-    for control, version in sources:
+    for control, version, _, _ in sources:
         if version in {*_THREAD_DELETION_UPGRADES, SessionControlStore.SCHEMA_VERSION}:
             continue
         if version not in {27, 28}:
@@ -630,23 +640,61 @@ def preview_thread_reasoning_effort(
 
 
 def preview_thread_deletion(
-    workspace: Path, *, sources: tuple[tuple[Path, int], ...] | None = None,
+    workspace: Path, *, sources: tuple[tuple[Path, int, str, str], ...] | None = None,
 ) -> SessionHistoryPlan | None:
     if sources is None:
         sources = preview_session_control_versions(workspace)
     databases = []
     source_commit = _PRECISE_THREAD_DELETION_SOURCE
-    for control, version in sources:
+    for control, version, session_id, main in sources:
         if version not in _THREAD_DELETION_UPGRADES:
             continue
         with closing(_readonly(control)) as source:
             if source.execute("PRAGMA user_version").fetchone()[0] != version:
                 raise UnsupportedHistorySchemaError(f"控制库预检期间结构已改变，保留原件: {control}")
             _require_thread_deletion_source(source, control, version)
-            databases.append((control, _THREAD_DELETION_UPGRADES[version]))
+            states = _directory_sources(source, control, version, session_id, main)
+            databases.append((control, partial(_upgrade_directory_candidate, version=version, states=states)))
             if version == 29:
                 source_commit = _THREAD_DELETION_SOURCE
     return SessionHistoryPlan(workspace, tuple(databases), (), source_commit) if databases else None
+
+
+def _directory_sources(
+    source: sqlite3.Connection, control: Path, version: int, session_id: str, main: str,
+) -> dict[str, DirectoryActivity]:
+    """沿原升级预检核对已发布历史。绝不为只读目录升级、创建或重放 Rollout。"""
+    reports = {row[0]: (row[1], row[2]) for row in source.execute(
+        "SELECT i.thread_id,i.execution_binding_id,i.state FROM thread_execution_intents i "
+        "JOIN thread_catalog t USING(thread_id) WHERE t.kind='child'" + (" AND t.deletion_revision IS NULL" if version == 30 else "")
+    )}
+    states = {}
+    for thread_id, path in _registered_session_rollouts(source, control, main):
+        if version == 30 and source.execute(
+            "SELECT 1 FROM thread_catalog WHERE thread_id=? AND deletion_revision IS NOT NULL", (thread_id,),
+        ).fetchone():
+            continue
+        with closing(_readonly(path)) as rollout:
+            schema = _rollout_index_version(rollout, path, session_id, thread_id)
+            if schema not in {40, 41, *ROLLOUT_STORAGE_UPGRADES, ROLLOUT_SCHEMA_VERSION}:
+                raise UnsupportedHistorySchemaError(f"Thread 目录无法核实 Rollout v{schema}，保留原件: {path}")
+            report_id, _ = reports.get(thread_id, (None, None))
+            states[thread_id] = read_directory_activity(
+                rollout, session_id, thread_id, report_id,
+                deferred_version=None if schema == ROLLOUT_SCHEMA_VERSION else schema,
+            )
+    for thread_id, (_, status) in reports.items():
+        if status == "bound" and (thread_id not in states or states[thread_id].report_outcome is None):
+            raise UnsupportedHistorySchemaError(f"Thread 原委派报告缺少历史，保留原件: {thread_id}")
+    return states
+
+
+def _upgrade_directory_candidate(
+    connection: sqlite3.Connection, *, version: int, states: dict[str, DirectoryActivity],
+) -> None:
+    # v33 仅是这次候选的中间结构。未登记的独立 v33 库不从此处进入。
+    _THREAD_DELETION_UPGRADES[version](connection)
+    initialize_directory(connection, states)
 
 
 def _require_thread_deletion_source(connection: sqlite3.Connection, control: Path, version: int) -> None:
@@ -663,7 +711,8 @@ def _upgrade_deleting_control(connection: sqlite3.Connection) -> None:
     if version in {27, 28}:
         upgrade_control_to_v29(connection)
         version = 29
-    _THREAD_DELETION_UPGRADES[version](connection)
+    # 已删除会话只恢复原删除收尾，不再发布可见目录。
+    _upgrade_directory_candidate(connection, version=version, states={})
 
 
 def preview_pending_delete_controls(workspace: Path) -> SessionHistoryPlan | None:

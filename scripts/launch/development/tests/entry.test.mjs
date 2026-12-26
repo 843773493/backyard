@@ -20,6 +20,8 @@ for (const split of [false, true]) {
     const roots = [...new Set([root, backend])];
     const originals = new Map();
     for (const target of roots) {
+      cpSync("packages/protocol", path.join(target, "packages/protocol"), { recursive: true,
+        filter: file => path.basename(file) !== "node_modules" });
       cpSync("sdk/node", path.join(target, "sdk/node"), { recursive: true,
         filter: file => !["node_modules", "dist", "build"].includes(path.basename(file)) });
       const source = path.join(target, "sdk/node/src/index.ts");

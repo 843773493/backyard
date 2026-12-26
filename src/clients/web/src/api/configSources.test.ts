@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { discardConfigPending, discoverLlmModels, getConfigSourceDocument, listConfigSources, preflightConfigSource, retryConfigPending, saveConfigSource, testLlmModel } from "./configSources";
 import { HttpRequestError } from "./http";
-import { ConfigModelInspectionDTO, ConfigProviderInspectionDTO, ConfigSourceDocumentDTO, LlmDiscoverResultDTO, type LlmTestRequest } from "../types/protocol_generated/backyard/workspace/v2/public";
+import { ConfigModelInspectionDTO, ConfigProviderInspectionDTO, ConfigSourceDocumentDTO, LlmDiscoverResultDTO, type LlmTestRequest } from "@backyard/protocol/json/workspace/v2/public";
 
 const originalFetch = globalThis.fetch;
 const target = { gateway_id: "gateway_00000000000040008000000000000001", workspace_id: "00000000-0000-4000-8000-000000000001" };

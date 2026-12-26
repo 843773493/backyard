@@ -81,7 +81,7 @@ class CloseBrowserInput(BaseModel):
 class PageIdInput(BaseModel):
     pageId: str = Field(
         description=(
-            "浏览器实例 ID，使用 openBrowserPage 的 pageId 或 listBrowserPage 的 pages[].pageId。"
+            "同一工作区的浏览器实例 ID，无需关联。可使用 openBrowserPage 的 pageId 或 listBrowserPage 的 pages[].pageId。"
             "改变标签页不改变 pageId；不要填写 activePageId、tabId 或底层 page_id。"
         )
     )
@@ -341,7 +341,7 @@ def create_list_browser_page_tool(context: CustomToolFactoryContext) -> BaseTool
         coroutine=list_browser_page, name="listBrowserPage",
         metadata={"product_tool_contract": ("listBrowserPage", 1),
                   "ui": context.config_service.get_plugin_tool_ui("listBrowserPage", plugin_id="browser", service_id="http")},
-        description="只读列出当前精确 Thread 已关联的浏览器，返回稳定 pageId 和标签页摘要。",
+        description="只读列出当前精确 Thread 已关联的浏览器，返回稳定 pageId 和标签页摘要。未列出仍可凭同一工作区的 pageId 操作。",
         args_schema=ListBrowserPageInput,
     )
 
@@ -422,7 +422,7 @@ def create_close_browser_tool(context: CustomToolFactoryContext) -> BaseTool:
         metadata={"product_tool_contract": ("closeBrowser", 1),
                   "ui": context.config_service.get_plugin_tool_ui("closeBrowser", plugin_id="browser", service_id="http")},
         description=(
-            "停止当前 Thread 所属且仍已关联的普通 Thread 浏览器及其所有标签，保留记录，不删除。"
+            "按 ID 停止同一工作区内 Thread 范围的普通浏览器及其所有标签，保留记录，不删除。"
             "不要停止工作区资源、原生持久浏览器或用户正在连接的实例；保护拒绝后等待或与用户协调。"
         ),
         args_schema=CloseBrowserInput,

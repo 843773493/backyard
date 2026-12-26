@@ -1,4 +1,4 @@
-import { Emitter } from '../../upstream/src/vs/base/common/event.js';
+import { gatewayRequestKey } from '../../../web/src/api/workspaceIdentity.js';
 import { Disposable, MutableDisposable, toDisposable } from '../../upstream/src/vs/base/common/lifecycle.js';
 import { addDisposableListener } from '../../upstream/src/vs/base/browser/dom.js';
 import type { IHoverService } from '../../upstream/src/vs/platform/hover/browser/hover.js';
@@ -12,39 +12,19 @@ import { workspaceContext } from './workspaceContext.js';
 import { appendSearchTrigger, SearchDropdown } from '../controls/searchDropdown.js';
 
 type Directory = { targets: ManagementTarget[] } | { error: unknown };
-const directoryChanged = new Emitter<Directory>();
-let directory: Directory = { targets: [] };
-let watch: AbortController | undefined;
-
-/** 同一窗口的选择器共用 Gateway 目录观察，不各自轮询。 */
 function observeDirectory(accept: (value: Directory) => void) {
-  const listener = directoryChanged.event(accept);
-  accept(directory);
-  if (!watch) {
-    const controller = watch = new AbortController();
-    const publish = (next: Directory) => {
-      directory = next;
-      directoryChanged.fire(next);
-    };
-    const release = onGatewayTokenInvalidated(0, () => publish({ targets: [] }));
-    controller.signal.addEventListener('abort', release, { once: true });
-    void watchGatewayManagementTargets(0, snapshot => {
-      if (!controller.signal.aborted) publish({ targets: managementDirectoryTargets(snapshot) });
-    }, controller.signal).catch(error => {
-      if (!controller.signal.aborted) publish({ error });
-    });
-  }
-  return toDisposable(() => {
-    listener.dispose();
-    if (!directoryChanged.hasListeners()) {
-      watch?.abort();
-      watch = undefined;
-      directory = { targets: [] };
-    }
+  const controller = new AbortController();
+  const release = onGatewayTokenInvalidated(0, reason => {
+    if (reason !== 'refresh') accept({ targets: [] });
   });
+  void watchGatewayManagementTargets(0, snapshot => {
+    accept({ targets: managementDirectoryTargets(snapshot) });
+  }, controller.signal).catch(error => {
+    if (!controller.signal.aborted) accept({ error });
+  });
+  return toDisposable(() => { release(); controller.abort(); });
 }
 
-const targetKey = (target: ManagementTarget) => JSON.stringify([target.gateway_id, target.gateway_connection_id]);
 
 export class ManagementTargetSelect extends Disposable {
   private readonly trigger: ReturnType<typeof appendSearchTrigger>;
@@ -66,12 +46,12 @@ export class ManagementTargetSelect extends Disposable {
     this._register(addDisposableListener(this.trigger.button, 'click', () => {
       const current = this.current ?? this.targets[0];
       const items = this.targets.map(target => ({
-        id: targetKey(target), label: managementTargetDisplayName(target), description: target.connection_error ?? target.gateway_connection_id,
+        id: gatewayRequestKey(target), label: managementTargetDisplayName(target), description: target.connection_error ?? target.gateway_connection_id,
       }));
       this.menu.toggle(this.trigger.button, {
-        label, searchLabel: t('workbench.managementTarget.search'), items, selected: current && targetKey(current),
+        label, searchLabel: t('workbench.managementTarget.search'), items, selected: current && gatewayRequestKey(current),
         onSelect: ({ id }) => {
-          const latest = this.targets.find(target => targetKey(target) === id);
+          const latest = this.targets.find(target => gatewayRequestKey(target) === id);
           if (latest && this.targets.some(item => item.connection_kind === 'local' && item.gateway_id === workspaceContext.getSnapshot().gatewayId)) onSelect(latest);
           else this.onError(new Error(t('workbench.managementTarget.accessChanged')));
         },

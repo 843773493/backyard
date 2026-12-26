@@ -7,23 +7,25 @@ import os
 import re
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from copy import deepcopy
-from pathlib import Path
-from typing import cast
+from typing import TYPE_CHECKING, Protocol, cast
 
 from jsonschema import Draft202012Validator, validators
 from jsonschema.exceptions import ValidationError
 from pydantic import JsonValue, Secret
 from pydantic import ValidationError as ModelValidationError
 
-from app.core.filesystem import (
-    atomic_write_private,
-    fsync_directory,
-    native_io_path,
-    open_private_file,
-    restrict_private_path_access,
-)
 from app.core.identifier import create_uuid_hex
+from app.schemas.gateway.secrets import (
+    CreateSecretRequest,
+    ResolvedSecret,
+    SecretBinding,
+    SecretMetadataDTO,
+    SecretUse,
+)
 from configs.plugin_parameters import PluginPrivateInputReference
+
+if TYPE_CHECKING:
+    from app.services.infrastructure.config_service import ConfigService
 
 _ENV_REFERENCE = re.compile(r"^(?:\$\{([A-Za-z_][A-Za-z0-9_]*)\}|env:([A-Za-z_][A-Za-z0-9_]*))$")
 _PRIVATE_ONE_OF_AMBIGUITY = "插件私有输入的 oneOf 分支不能唯一确定"
@@ -36,7 +38,7 @@ def _environment_name(value: object) -> str | None:
 
 
 def _is_reference(value: object) -> bool:
-    return isinstance(value, dict) and value.get("kind") == "plugin_private_file"
+    return isinstance(value, dict) and value.get("kind") == "plugin_secret"
 
 
 def private_input_references(value: object) -> tuple[PluginPrivateInputReference, ...]:
@@ -50,34 +52,25 @@ def private_input_references(value: object) -> tuple[PluginPrivateInputReference
     return ()
 
 
-def remove_unreferenced_plugin_private_inputs(
-    directory: Path,
-    *,
-    candidates: Iterable[PluginPrivateInputReference],
-    retained: Iterable[PluginPrivateInputReference],
-) -> tuple[str, ...]:
-    """回收配置 owner 本次释放、且所有当前快照均不再引用的不可变值。"""
-    directory = native_io_path(directory)
-    retained_versions = {
-        (reference.gateway_id, reference.workspace_id, reference.version)
-        for reference in retained
-    }
-    removed: list[str] = []
-    for reference in candidates:
-        identity = reference.gateway_id, reference.workspace_id, reference.version
-        if identity in retained_versions:
-            continue
-        path = directory / f"{reference.version}.json"
-        if not path.exists():
-            continue
-        if path.is_symlink() or not path.is_file():
-            raise RuntimeError("插件私有输入清理目标不是普通文件")
-        path.chmod(0o600)
-        path.unlink()
-        removed.append(reference.version)
-    if removed:
-        fsync_directory(directory)
-    return tuple(removed)
+def check_private_input_source(document: object, source_key: str) -> None:
+    if any(reference.source_key != source_key for reference in private_input_references(document)):
+        raise ValueError("插件凭据引用不属于当前配置来源")
+
+
+def _use(reference: PluginPrivateInputReference) -> SecretUse:
+    return SecretUse(id="sec_" + reference.version, binding=SecretBinding(
+        purpose="plugin", target=reference.gateway_id, workspace_id=reference.workspace_id,
+        layer=reference.source_key, package_id=reference.package_id, plugin_id=reference.plugin_id,
+        parameter=reference.parameter_pointer, package_version=reference.package_version, version=reference.version,
+    ))
+
+
+class _PluginCredentials(Protocol):
+    gateway_id: str
+
+    def create(self, request: CreateSecretRequest) -> SecretMetadataDTO: ...
+    def resolve(self, uses: list[SecretUse]) -> dict[str, ResolvedSecret]: ...
+    def release_plugin_versions(self, uses: list[SecretUse]) -> list[str]: ...
 
 
 def has_parameter_references(value: object) -> bool:
@@ -114,7 +107,7 @@ def _source_constraint(name: str, validate: Callable | None) -> Callable:
     def check(validator, constraint, instance, schema) -> Iterator[ValidationError]:
         if name == "writeOnly":
             if constraint and not (_is_reference(instance) or _environment_name(instance)):
-                yield ValidationError("writeOnly 参数必须使用插件私有文件引用")
+                yield ValidationError("writeOnly 参数必须使用插件凭据引用")
         elif not (schema.get("writeOnly") and (_is_reference(instance) or _environment_name(instance))) and validate is not None:
             yield from validate(validator, constraint, instance, schema)
     return check
@@ -185,13 +178,13 @@ def validate_private_input(schema: Mapping[str, object] | None, source: dict[str
         if isinstance(current, dict):
             location.append(part)
             if index == len(parts) - 1:
-                current[part] = {"kind": "plugin_private_file"}
+                current[part] = {"kind": "plugin_secret"}
             else:
                 current = current.setdefault(part, {})
         elif isinstance(current, list) and re.fullmatch(r"0|[1-9][0-9]*", part) and int(part) < len(current):
             location.append(int(part))
             if index == len(parts) - 1:
-                current[int(part)] = {"kind": "plugin_private_file"}
+                current[int(part)] = {"kind": "plugin_secret"}
             else:
                 current = current[int(part)]
         else:
@@ -206,35 +199,43 @@ def validate_private_input(schema: Mapping[str, object] | None, source: dict[str
 
 
 class PluginPrivateInputStore:
-    def __init__(self, *, directory: Path, gateway_id: str, workspace_id: str | None) -> None:
-        self.directory = native_io_path(directory)
-        self.gateway_id, self.workspace_id = gateway_id, workspace_id
+    def __init__(self, *, vault: _PluginCredentials, workspace_id: str | None) -> None:
+        self.vault = vault
+        self.gateway_id, self.workspace_id = vault.gateway_id, workspace_id
 
-    def write(self, *, package_id: str, plugin_id: str, parameter_pointer: str,
-              value: Secret[JsonValue]) -> PluginPrivateInputReference:
-        reference = PluginPrivateInputReference(gateway_id=self.gateway_id, workspace_id=self.workspace_id,
-            package_id=package_id, plugin_id=plugin_id, parameter_pointer=parameter_pointer, version=create_uuid_hex())
-        self.directory.mkdir(parents=True, exist_ok=True)
-        restrict_private_path_access(self.directory, is_directory=True)
-        path = self.directory / f"{reference.version}.json"
-        atomic_write_private(path, json.dumps({"reference": reference.model_dump(mode="json"),
-            "value": value.get_secret_value()}, ensure_ascii=False).encode(),
-            inherit=True, exclusive=True, readonly=True)
-        return reference
-
-    def remove_unreferenced(self, *, candidates: tuple[PluginPrivateInputReference, ...],
-                            retained: tuple[PluginPrivateInputReference, ...]) -> tuple[str, ...]:
-        """只删除本次配置变更明确释放、且来源/active/pending 都不再引用的版本。"""
-        owner = self.gateway_id, self.workspace_id
-        return remove_unreferenced_plugin_private_inputs(
-            self.directory,
-            candidates=tuple(reference for reference in candidates
-                             if (reference.gateway_id, reference.workspace_id) == owner),
-            retained=tuple(reference for reference in retained
-                           if (reference.gateway_id, reference.workspace_id) == owner),
+    @classmethod
+    def workspace(cls, service: ConfigService, *, gateway_id: str, workspace_id: str) -> PluginPrivateInputStore:
+        from app.services.infrastructure.gateway_client_common import (
+            GatewayTransportConnection,
+        )
+        from app.services.infrastructure.gateway_secrets.client import (
+            WorkspacePluginSecrets,
         )
 
-    def resolve(self, values: dict[str, JsonValue], *, package_id: str, plugin_id: str,
+        return cls(vault=WorkspacePluginSecrets(GatewayTransportConnection(config_service=service), gateway_id),
+                   workspace_id=workspace_id)
+
+    def write(self, *, package_id: str, plugin_id: str, parameter_pointer: str, source_key: str,
+              package_version: str, value: Secret[JsonValue]) -> PluginPrivateInputReference:
+        reference = PluginPrivateInputReference(gateway_id=self.gateway_id, workspace_id=self.workspace_id,
+            package_id=package_id, plugin_id=plugin_id, parameter_pointer=parameter_pointer, version=create_uuid_hex(),
+            source_key=source_key, package_version=package_version)
+        use = _use(reference)
+        self.vault.create(CreateSecretRequest(id=use.id, purpose="plugin", bindings=(use.binding,),
+            name=f"Plugin {plugin_id[:80]} {reference.version[:12]}",
+            value=json.dumps(value.get_secret_value(), ensure_ascii=False, allow_nan=False)))
+        return reference
+
+    def remove_unreferenced(self, *, candidates: Iterable[PluginPrivateInputReference],
+                            retained: Iterable[PluginPrivateInputReference]) -> tuple[str, ...]:
+        """只回收当前 owner 明确释放且不被来源、活动或待应用快照引用的版本。"""
+        owner = self.gateway_id, self.workspace_id
+        keep = {ref.version for ref in retained if (ref.gateway_id, ref.workspace_id) == owner}
+        uses = [_use(ref) for ref in candidates
+                if (ref.gateway_id, ref.workspace_id) == owner and ref.version not in keep]
+        return tuple(key.removeprefix("sec_") for key in self.vault.release_plugin_versions(uses)) if uses else ()
+
+    def resolve(self, values: dict[str, JsonValue], *, package_id: str, plugin_id: str, package_version: str,
                 schema: Mapping[str, object] | None) -> dict[str, JsonValue]:
         secret_paths = {tuple(map(str, error.absolute_path))
                         for error in _private_errors(schema, values)}
@@ -251,22 +252,17 @@ class PluginPrivateInputStore:
                 except ModelValidationError:
                     raise ValueError("插件私有引用结构无效") from None
                 if (reference.gateway_id, reference.workspace_id, reference.package_id,
-                    reference.plugin_id, reference.parameter_pointer) != (
-                        self.gateway_id, self.workspace_id, package_id, plugin_id, pointer):
+                    reference.plugin_id, reference.parameter_pointer, reference.package_version) != (
+                        self.gateway_id, self.workspace_id, package_id, plugin_id, pointer, package_version):
                     raise ValueError("插件私有引用不属于当前目标、插件或参数位置")
-                path = self.directory / f"{reference.version}.json"
+                use = _use(reference)
                 try:
-                    with open_private_file(path) as stream:
-                        saved = json.load(stream)
-                except FileNotFoundError:
+                    resolved = self.vault.resolve([use])[use.id]
+                except KeyError:
                     raise ValueError(f"插件私有输入版本不存在: {reference.version}") from None
-                except (json.JSONDecodeError, UnicodeDecodeError):
-                    raise ValueError("插件私有输入文件 JSON 无效") from None
-                if not isinstance(saved, dict):
-                    raise ValueError("插件私有输入文件结构无效")
-                if saved.get("reference") != reference.model_dump(mode="json") or "value" not in saved:
-                    raise ValueError("插件私有输入文件与引用身份不一致")
-                return cast(JsonValue, saved["value"])
+                except PermissionError:
+                    raise ValueError("插件凭据与精确目标或不可变版本不一致") from None
+                return cast(JsonValue, json.loads(resolved.value.get_secret_value()))
             if isinstance(value, dict):
                 return {key: visit(child, pointer + "/" + key.replace("~", "~0").replace("/", "~1"))
                         for key, child in value.items()}

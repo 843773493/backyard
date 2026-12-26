@@ -54,7 +54,7 @@ test('数组秘密引用按原 JSONC 数字索引保存和清除，保留兄弟�
   const location = privateParameterLocation(doc, binding, '/entries/0/a~1b~0c');
   expect(location.path.slice(-3)).toEqual(['entries', 0, 'a/b~c']);
   expect(location.current).toBe('old-reference');
-  const reference = { kind: 'plugin_private_file', parameter_pointer: '/entries/0/a~1b~0c', version: 'new' };
+  const reference = { kind: 'plugin_secret', parameter_pointer: '/entries/0/a~1b~0c', version: 'new' };
   const saved = parse(updateJsonc(doc.jsonc, location.path, reference));
   const value = saved.settings.workspace.plugins.configuration.values[binding.package_id][binding.plugin_id];
   expect(value.entries).toEqual([{ 'a/b~c': reference, label: 'first' }, { label: 'sibling' }]);

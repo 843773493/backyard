@@ -9,7 +9,6 @@ import sqlite3
 from collections.abc import AsyncIterator, Callable, Iterable
 from contextlib import (
     AsyncExitStack,
-    ExitStack,
     asynccontextmanager,
     closing,
     nullcontext,
@@ -203,6 +202,12 @@ class CheckpointForkSource:
         session_path = resolver.resolve_prepared_session_node(record)
         thread_id = record.main_thread_id
         resolver.resolve_prepared_thread_node(record, thread_id)
+        self.verify_prepared_control(record, session_path)
+        return MutationIntentOwner(session_id=record.session_id, thread_id=thread_id)
+
+    @staticmethod
+    def verify_prepared_control(record: SessionCreationRecord, session_path: Path) -> None:
+        thread_id = record.main_thread_id
         control_path = session_path / CONTROL_DATABASE_NAME
         if not control_path.is_file() or control_path.is_symlink():
             error = RuntimeError(
@@ -215,11 +220,10 @@ class CheckpointForkSource:
         control_store = SessionControlStore(control_path, read_only=True)
         try:
             # 校验保留原列完整性约束，但不能补建损坏控制库或切换其 journal。
-            control_store._require_thread_catalog_graph_binding_columns()
+            control_store._require_thread_catalog_columns()
             control_store.verify_matches_catalog_main_thread(thread_id)
         finally:
             control_store.close()
-        return MutationIntentOwner(session_id=record.session_id, thread_id=thread_id)
 
 
     def _require_thread_owner(
@@ -252,11 +256,11 @@ class CheckpointForkSource:
             raise ValueError("fork_owner_overlap: 冻结 source 资源域与实际 owner 不一致")
         async with (
             self._source_read_admission(source_session_id),
-            self._context_reader.read_lease(source_session_id, source_owner.thread_id, checkpoint_ns,
-                                            allow_unmaterialized=mode == "view_prefix_fork"),
+            self._storage.storage.read_lease(
+                source_session_id, source_owner.thread_id, checkpoint_ns,
+                allow_unmaterialized=mode == "view_prefix_fork", with_snapshot=True,
+            ) as live,
         ):
-            self.resolve_thread_owner(source_session_id, source_owner.thread_id)
-
             def resolve(connection=None) -> ForkSourceSelection:
                 return self._resolve_fork_source(
                     source_session_id=source_session_id, source_thread_id=source_owner.thread_id,
@@ -270,7 +274,6 @@ class CheckpointForkSource:
             captured_root = direct_target_root or snapshot_root / source_session_id
             prefix = mode != "full_rollout_copy"
             storage = self._storage.storage
-            inherited = storage.fork_history_segments(source_session_id, source_owner.thread_id)
 
             def freeze(
                 live: RolloutReadSnapshot, selection: ForkSourceSelection,
@@ -308,16 +311,13 @@ class CheckpointForkSource:
                         return freeze(live, selection, inherited[:index], segment)
                 return None
 
-            if prefix:
-                with ExitStack() as closing_snapshots:
-                    try:
-                        live = closing_snapshots.enter_context(self._context_reader.open_snapshot(
-                            source_session_id, source_owner.thread_id, checkpoint_ns,
-                        ))
-                    except RolloutNotMaterializedError:
-                        if mode != "view_prefix_fork" or not inherited:
-                            raise
-                        live = None
+            with live or nullcontext():
+                with storage._path_resolver.thread_resolution_scope():
+                    self.resolve_thread_owner(source_session_id, source_owner.thread_id)
+                    inherited = storage.fork_history_segments(source_session_id, source_owner.thread_id)
+                if live is None and not inherited:
+                    raise RolloutNotMaterializedError(f"rollout 尚未物化: {source_session_id}/{source_owner.thread_id}")
+                if prefix:
                     selection = None
                     if mode == "view_prefix_fork" and inherited:
                         logical_view = self._context_reader.active_view_id(live) if live else f"fork:{source_owner.thread_id}"
@@ -332,10 +332,10 @@ class CheckpointForkSource:
                         point, rollout_snapshot = await run_sync_shielded(freeze_local)
                     else:
                         raise ValueError("source-mismatch: 点击 Item 不属于冻结前缀")
-            else:
-                # 完整复制在触及大文件前拒绝已失效的来源坐标。读租约覆盖随后复制。
-                with self._context_reader.open_snapshot(source_session_id, source_owner.thread_id, checkpoint_ns) as head:
-                    point = (await run_sync_shielded(resolve, head.connection)).point
+                else:
+                    # 完整复制在触及大文件前拒绝已失效的来源坐标。读租约覆盖随后复制。
+                    point = (await run_sync_shielded(resolve, live.connection)).point
+            if not prefix:
                 rollout_snapshot = await run_sync_shielded(
                     capture_fork_rollout_snapshot, self._storage, source_session_id=source_session_id,
                     source_thread_id=source_owner.thread_id, captured_root=captured_root,
@@ -610,26 +610,24 @@ class CheckpointForkSource:
         anchor_mode: str = "inclusive", checkpoint_ns: str = "",
     ) -> RolloutForkResult:
         """预览来源；prefix 的实际冻结只在 capture 一致快照中完成。"""
-        async with self._source_read_admission(source_session_id):
-            source_owner = self._require_thread_owner(source_session_id, source_owner)
-            if source_view_id is None and source_view_revision is None and anchor_item_id is None:
-                await run_sync_shielded(
-                    self._storage.storage.initialize_empty_source,
-                    source_owner.session_id, source_owner.thread_id, checkpoint_ns,
-                )
-            async with self._context_reader.read_lease(
-                source_session_id, source_owner.thread_id, checkpoint_ns,
-            ):
-                with self._storage.storage.read_connection(source_session_id, source_owner.thread_id, checkpoint_ns) as connection:
-                    selection = await run_sync_shielded(
-                        self._resolve_fork_source,
-                        source_session_id=source_session_id, source_thread_id=source_owner.thread_id,
+        def read_point() -> RolloutForkResult:
+            storage = self._storage.storage
+            # 与展示预检一样，由同步快照在同一把读锁下判定首次升级和读取切点。
+            with storage._path_resolver.thread_resolution_scope():
+                owner = self._require_thread_owner(source_session_id, source_owner)
+                if source_view_id is None and source_view_revision is None and anchor_item_id is None:
+                    storage.initialize_empty_source(source_session_id, owner.thread_id, checkpoint_ns)
+                with storage.read_connection(source_session_id, owner.thread_id, checkpoint_ns) as connection:
+                    return self._resolve_fork_source(
+                        source_session_id=source_session_id, source_thread_id=owner.thread_id,
                         mode=mode, source_view_id=source_view_id,
                         source_view_revision=source_view_revision if mode != "view_prefix_fork" else None,
                         anchor_item_id=anchor_item_id, anchor_mode=anchor_mode, checkpoint_ns=checkpoint_ns,
                         read_connection=connection,
-                    )
-                    return selection.point
+                    ).point
+
+        async with self._source_read_admission(source_session_id):
+            return await run_sync_shielded(read_point)
 
     async def read_full_copy_point(
         self, source_owner: MutationIntentOwner,
@@ -805,6 +803,7 @@ class CheckpointForkSource:
                 anchor_item_id=item_id if mode == "view_prefix_fork" else None,
                 anchor_mode=anchor_mode, checkpoint_ns="", read_connection=connection,
                 boundary_conflict=boundary_conflict, allow_tool_item_fork=True, frozen_segment=frozen, read_snapshot=snapshot,
+                display_only=True,
             )
             resources = self._project_display_resources(
                 connection, source_owner=source_owner, preceding=preceding,
@@ -821,8 +820,7 @@ class CheckpointForkSource:
 
         requested_items = group_item_ids or [anchor for anchor in (item_id, upper_bound_item_id) if anchor is not None]
 
-        def read_inherited() -> tuple[RolloutForkResult, tuple[SessionForkResourceSourceDTO, ...], str | None, str | None] | None:
-            segments = self._context_reader.shared_fork_segments(source_session_id, thread_id)
+        def read_inherited(segments: tuple[SharedForkSegment, ...]) -> tuple[RolloutForkResult, tuple[SessionForkResourceSourceDTO, ...], str | None, str | None] | None:
             if not segments:
                 return None
             logical_view = f"fork:{thread_id}"
@@ -856,23 +854,26 @@ class CheckpointForkSource:
                         )
             return None
 
+        def read_display() -> tuple[RolloutForkResult, tuple[SessionForkResourceSourceDTO, ...], str | None, str | None]:
+            storage = self._storage.storage
+            # 同步快照自己持有共享文件锁并处理首次升级，定位、等待与关闭均在同一 worker。
+            with storage._path_resolver.thread_resolution_scope():
+                self._require_thread_owner(source_session_id, source_owner)
+                preceding = self._context_reader.shared_fork_segments(source_session_id, thread_id)
+                if mode == "view_prefix_fork" and (requested_items or turn_id is not None):
+                    inherited = read_inherited(preceding)
+                    if inherited is not None:
+                        return inherited
+                if source_view_id is None and turn_id is None and item_id is None:
+                    storage.initialize_empty_source(source_session_id, thread_id, "")
+                try:
+                    with storage.read_connection(source_session_id, thread_id) as connection:
+                        return read_point(connection, source_view_id, item_id, preceding=preceding)
+                except RolloutNotMaterializedError as error:
+                    raise ValueError("source-mismatch: 点击位置不属于已提交的来源历史") from error
+
         async with self._source_read_admission(source_session_id):
-            source_owner = self._require_thread_owner(source_session_id, source_owner)
-            if mode == "view_prefix_fork" and (requested_items or turn_id is not None):
-                inherited = await run_sync_shielded(read_inherited)
-                if inherited is not None:
-                    return inherited
-            if source_view_id is None and turn_id is None and item_id is None:
-                await run_sync_shielded(
-                    self._storage.storage.initialize_empty_source, source_session_id, thread_id, "",
-                )
-            try:
-                async with self._context_reader.read_lease(source_session_id, thread_id):
-                    preceding = self._context_reader.shared_fork_segments(source_session_id, thread_id)
-                    with self._storage.storage.read_connection(source_session_id, thread_id) as connection:
-                        return await run_sync_shielded(read_point, connection, source_view_id, item_id, preceding=preceding)
-            except RolloutNotMaterializedError as error:
-                raise ValueError("source-mismatch: 点击位置不属于已提交的来源历史") from error
+            return await run_sync_shielded(read_display)
 
     @staticmethod
     def _tool_group_anchor(
@@ -1063,6 +1064,7 @@ class CheckpointForkSource:
         read_connection: sqlite3.Connection | None = None,
         frozen_segment: SharedForkSegment | None = None,
         read_snapshot: RolloutReadSnapshot | None = None,
+        display_only: bool = False,
     ) -> ForkSourceSelection:
         """三种公开 mode 共用同一冻结索引解析入口。"""
         if mode not in {"last_completed_turn_fork", "view_prefix_fork", "full_rollout_copy"}:
@@ -1235,31 +1237,36 @@ class CheckpointForkSource:
                             raise ValueError("fork_source_not_selectable: 该历史位置前没有可分支内容") from error
                         anchor_item_id, cutoff = nearest
                         anchor_mode = "inclusive"
-                selected_checkpoint = connection.execute(
-                    "WITH RECURSIVE lineage(view_id) AS (SELECT ? UNION "
-                    "SELECT view.parent_view_id FROM context_views view JOIN lineage "
-                    "ON view.view_id=lineage.view_id WHERE view.parent_view_id IS NOT NULL), "
-                    f"prefix AS MATERIALIZED ({prefix_sql}), "
-                    "executions AS MATERIALIZED (SELECT DISTINCT item.execution_id FROM prefix "
-                    "CROSS JOIN item_catalog item USING(item_id) WHERE item.execution_id IS NOT NULL), "
-                    "candidates AS MATERIALIZED (SELECT cp.checkpoint_id,cp.view_id,cp.commit_id "
-                    "FROM lineage CROSS JOIN checkpoints cp USING(view_id) "
-                    "WHERE cp.checkpoint_ns=? AND cp.status='active' "
-                    "AND (? IS NULL OR cp.commit_id<=?) "
-                    "AND (json_type(cp.metadata_json,'$.backyard_execution_binding') IS NULL OR "
-                    "json_extract(cp.metadata_json,'$.backyard_execution_binding.execution_id') IN (SELECT execution_id FROM executions))), "
-                    "incompatible_views AS MATERIALIZED (SELECT views.view_id FROM "
-                    "(SELECT DISTINCT view_id FROM candidates) views WHERE EXISTS ("
-                    "SELECT 1 FROM context_view_item_blocks refs CROSS JOIN context_membership_item_ids member USING(block_id) "
-                    "WHERE refs.view_id=views.view_id AND member.visible=1 AND member.context_selected=1 "
-                    "AND member.item_id NOT IN (SELECT item_id FROM prefix))) "
-                    "SELECT cp.checkpoint_id FROM candidates cp WHERE cp.view_id NOT IN (SELECT view_id FROM incompatible_views) "
-                    "ORDER BY cp.commit_id DESC LIMIT 1",
-                    (source_view_id, *prefix_parameters, checkpoint_ns,
-                     frozen_segment.commit_cutoff if frozen_segment else None,
-                     frozen_segment.commit_cutoff if frozen_segment else None),
-                ).fetchone()
-                source_checkpoint_id = selected_checkpoint[0] if selected_checkpoint is not None else None
+                # 精确 Item 允许没有可复用的 checkpoint。预览只展示切点和资源，
+                # 具体 seed 由提交时的冻结快照选择；完成边界仍须验证 checkpoint。
+                if display_only and mode == "view_prefix_fork":
+                    source_checkpoint_id = None
+                else:
+                    selected_checkpoint = connection.execute(
+                        "WITH RECURSIVE lineage(view_id) AS (SELECT ? UNION "
+                        "SELECT view.parent_view_id FROM context_views view JOIN lineage "
+                        "ON view.view_id=lineage.view_id WHERE view.parent_view_id IS NOT NULL), "
+                        f"prefix AS MATERIALIZED ({prefix_sql}), "
+                        "executions AS MATERIALIZED (SELECT DISTINCT item.execution_id FROM prefix "
+                        "CROSS JOIN item_catalog item USING(item_id) WHERE item.execution_id IS NOT NULL), "
+                        "candidates AS MATERIALIZED (SELECT cp.checkpoint_id,cp.view_id,cp.commit_id "
+                        "FROM lineage CROSS JOIN checkpoints cp USING(view_id) "
+                        "WHERE cp.checkpoint_ns=? AND cp.status='active' "
+                        "AND (? IS NULL OR cp.commit_id<=?) "
+                        "AND (json_type(cp.metadata_json,'$.backyard_execution_binding') IS NULL OR "
+                        "json_extract(cp.metadata_json,'$.backyard_execution_binding.execution_id') IN (SELECT execution_id FROM executions))), "
+                        "incompatible_views AS MATERIALIZED (SELECT views.view_id FROM "
+                        "(SELECT DISTINCT view_id FROM candidates) views WHERE EXISTS ("
+                        "SELECT 1 FROM context_view_item_blocks refs CROSS JOIN context_membership_item_ids member USING(block_id) "
+                        "WHERE refs.view_id=views.view_id AND member.visible=1 AND member.context_selected=1 "
+                        "AND member.item_id NOT IN (SELECT item_id FROM prefix))) "
+                        "SELECT cp.checkpoint_id FROM candidates cp WHERE cp.view_id NOT IN (SELECT view_id FROM incompatible_views) "
+                        "ORDER BY cp.commit_id DESC LIMIT 1",
+                        (source_view_id, *prefix_parameters, checkpoint_ns,
+                         frozen_segment.commit_cutoff if frozen_segment else None,
+                         frozen_segment.commit_cutoff if frozen_segment else None),
+                    ).fetchone()
+                    source_checkpoint_id = selected_checkpoint[0] if selected_checkpoint is not None else None
                 if mode == "last_completed_turn_fork" and source_checkpoint_id is None:
                     raise ValueError("source-mismatch: 完成截止点缺少同 lineage、成员和执行绑定的 checkpoint")
             point = RolloutForkResult(

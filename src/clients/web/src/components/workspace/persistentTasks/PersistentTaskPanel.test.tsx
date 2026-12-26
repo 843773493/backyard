@@ -38,18 +38,23 @@ test('任务编辑首次保留原版本，冲突重读后保留草稿并允许�
     return records[0];
   });
   restores.push(() => watch.mockRestore(), () => list.mockRestore(), () => history.mockRestore(), () => update.mockRestore());
-  await act(async () => {
-    renderer = create(<WarmConfirmProvider><PersistentTaskPanel apiPort={0} target={{ gateway_id: "gateway-test", workspace_id: 'backend' }}
-      onAction={(action, source, configuration) => source.run(action, configuration)} sessionId="session" goalSessionId="session" onOpenSession={async () => {}} onOpenThread={async () => {}} /></WarmConfirmProvider>);
-  });
+  const panel = (active: boolean) => <WarmConfirmProvider><PersistentTaskPanel active={active} apiPort={0} target={{ gateway_id: "gateway-test", workspace_id: 'backend' }}
+    onAction={(action, source, configuration) => source.run(action, configuration)} sessionId="session" goalSessionId="session" onOpenSession={async () => {}} onOpenThread={async () => {}} /></WarmConfirmProvider>;
+  await act(async () => { renderer = create(panel(true)); });
   const root = () => renderer!.root;
   const button = (text: string) => root().findAllByType('button').find(node => node.children.includes(text))!;
-  await act(async () => { root().findAllByType('button').find(node => node.props['aria-pressed'] === false)!.props.onClick(); });
+  await act(async () => { root().findAllByType('button').find(node => node.props['aria-label'] === '编辑目标')!.props.onClick(); });
   await act(async () => { button('编辑任务').props.onClick(); });
   await act(async () => { root().findByProps({ 'aria-label': '提示内容' }).props.onChange({ target: { value: '用户未保存草稿' } }); });
-  // 在编辑期间发布新版本：首次提交仍必须冲突，不能用 SSE 的新 revision 静默覆盖。
+  await act(async () => { renderer!.update(panel(false)); });
+  expect(watch.mock.calls[0][2].aborted).toBe(true);
+  // 在暂停观察期间发布新版本，重连后首次提交仍须核验编辑时的原 revision。
   records = [{ ...initial, revision: 2, configuration: { ...initial.configuration!, context: { ...initial.configuration!.context!, content: '远端修改' } } }];
+  await act(async () => { renderer!.update(panel(true)); });
+  expect(watch).toHaveBeenCalledTimes(2);
   await act(async () => { publish?.(snapshot()); });
+  expect(versions).toEqual([]);
+  expect(root().findByProps({ 'aria-label': '提示内容' }).props.value).toBe('用户未保存草稿');
   await act(async () => { root().findByType('form').props.onSubmit({ preventDefault() {} }); });
   expect(versions).toEqual([1]);
   expect(root().findByProps({ 'aria-label': '提示内容' }).props.value).toBe('用户未保存草稿');

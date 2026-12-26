@@ -14,7 +14,7 @@ import { IWorkingCopyService } from '../../upstream/src/vs/workbench/services/wo
 import { gitStashPick } from '../../upstream/extensions/git/src/commands.js';
 import { t } from '../../../shared/core/i18n/index.js';
 import { gatewayWorkspaceKey, type WorkspaceRouteOwner } from '../../../web/src/api/workspaceIdentity.js';
-import type { WorkspaceGitLocalActionRequest, WorkspaceGitStashEntry, WorkspaceGitStashesDTO } from '../../../web/src/types/protocol_generated/backyard/workspace/v2/public.js';
+import type { WorkspaceGitLocalActionRequest, WorkspaceGitStashEntry, WorkspaceGitStashesDTO } from '@backyard/protocol/json/workspace/v2/public';
 import { gateway } from './agentApi.js';
 import type { WorkspaceGitProvider } from './sourceControl.js';
 import type { GitArtifact } from './gitArtifacts.js';

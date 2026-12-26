@@ -175,11 +175,11 @@ async def test_background_task_starts_with_independent_context(process_case: Bac
             task_id="bgt_independent-context", agent_id="agent",
             descriptor=BackgroundTaskDescriptor(kind=handler.kind, version=handler.version, payload={}),
         )
-        assert registry.residency_blockers(process_case.session_id, process_case.thread_id)
+        assert registry.residency_blockers(process_case.session_id, (process_case.thread_id,))[process_case.thread_id]
         await registry.get_task(process_case.session_id, handle.task_id)
         assert observed == [None]
         assert inherited.get() == "old-pinned-job"
-        assert registry.residency_blockers(process_case.session_id, process_case.thread_id) == ()
+        assert registry.residency_blockers(process_case.session_id, (process_case.thread_id,))[process_case.thread_id] == ()
     finally:
         inherited.reset(token)
         await registry.stop()

@@ -58,17 +58,6 @@ class McpServiceReferenceDTO(BaseModel):
     service_id: str = Field(min_length=1)
 
 
-class McpServerDTO(BaseModel):
-    server_id: str
-    transport: Literal["streamable_http"]
-    enabled: bool
-    status: Literal["disabled", "ready", "failed", "authorization_required", "unavailable"]
-    tools: list[McpToolDTO] = Field(default_factory=list)
-    connection_ref: str | None = Field(default=None, pattern=r"^mcp-connection:v1:[0-9a-f]{32}:[1-9][0-9]*$")
-    service: McpServiceReferenceDTO | None = None
-    unavailable_reason: str | None = None
-
-
 class McpConnectionOperationDTO(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -157,11 +146,77 @@ class McpPrivateHeaderRefDTO(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
     kind: Literal["mcp_private_header"] = "mcp_private_header"
+    gateway_id: CanonicalGatewayId
     workspace_id: CanonicalWorkspaceId
     server_id: str = Field(pattern=r"^[a-zA-Z][a-zA-Z0-9._-]{1,63}$")
     header_name: str = Field(min_length=1, max_length=256, pattern=r"^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
     endpoint: McpPrivateHeaderEndpoint
     version: str = Field(pattern=r"^[0-9a-f]{32}$")
+
+
+class McpServerDefinitionDTO(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+
+    transport: Literal["streamable_http", "plugin", "stdio"]
+    enabled: bool
+    display_name: str | None = Field(default=None, min_length=1, max_length=128)
+    url: McpPrivateHeaderEndpoint | None = None
+    headers: dict[str, McpPrivateHeaderRefDTO] = Field(default_factory=dict)
+    plain_headers: dict[str, str] = Field(default_factory=dict, repr=False)
+    redirect_uri: str | None = None
+    service: McpServiceReferenceDTO | None = None
+    command: str | None = Field(default=None, min_length=1)
+    args: list[str] = Field(default_factory=list)
+    cwd: str | None = Field(default=None, min_length=1)
+    env: dict[str, str] = Field(default_factory=dict)
+
+
+McpRegistrationAction = Literal["register", "edit", "retain", "remove", "stop", "enable", "disable"]
+
+
+class McpRegistrationRequestDTO(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+
+    target: McpWorkspaceTargetDTO
+    operation_id: str = Field(min_length=1, max_length=128, pattern=r"^[a-zA-Z0-9_:-]+$")
+    action: McpRegistrationAction
+    server_id: str | None = Field(default=None, pattern=r"^[a-zA-Z][a-zA-Z0-9._-]{1,63}$")
+    registration_id: str | None = None
+    persistent: bool | None = None
+    definition: McpServerDefinitionDTO | None = None
+    preview_id: str | None = None
+
+
+class McpRegistrationDTO(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    server_id: str
+    registration_id: str
+    preview_id: str
+    persistent: bool
+    display_name: str
+    action: McpRegistrationAction
+
+
+class McpRegistrationResponseDTO(_McpResponse):
+    data: McpRegistrationDTO
+
+
+class McpServerDTO(BaseModel):
+    server_id: str
+    transport: Literal["streamable_http"]
+    enabled: bool
+    status: Literal["disabled", "ready", "failed", "authorization_required", "unavailable"]
+    tools: list[McpToolDTO] = Field(default_factory=list)
+    connection_ref: str | None = Field(default=None, pattern=r"^mcp-connection:v1:[0-9a-f]{32}:[1-9][0-9]*$")
+    service: McpServiceReferenceDTO | None = None
+    unavailable_reason: str | None = None
+    display_name: str
+    persistent: bool
+    registration_id: str
+    available_actions: list[str]
+    created_by: Literal["agent", "user", "config"]
+    definition: McpServerDefinitionDTO | None = None
 
 
 def _private_header_value(value: SecretStr) -> SecretStr:

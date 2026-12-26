@@ -23,13 +23,13 @@ export async function skillSourcesContract(mode) {
   const targets = selected.map((owner, i) => ({ gateway_id: owner.gatewayId, workspace_id: owner.workspaceId, name: `工作区 ${i}`, status: 'ready' }));
   workspaceContext.publish({ ...previous, gatewayId: owners[0].gatewayId, loading: false, error: null,
     workspaces: targets, activeId: gatewayWorkspaceKey(owners[0]) });
-  let provider, lifetime, picker, round = 0, active = 0, maximum = 0, aborted = 0, released = 0, releaseRead, releaseParse, parallelReleased = false;
+  let provider, lifetime, picker, round = 1, active = 0, maximum = 0, aborted = 0, released = 0, releaseRead, releaseParse, parallelReleased = false;
   const parallel = [], ok = data => Response.json({ code: 0, request_id: 'skill-source-contract', data }, { headers: { 'X-Request-ID': 'skill-source-contract' } });
   installSessionApiFetchMock(({ path, method, init }) => {
     const headers = new Headers(init?.headers), gateway = headers.get('X-Backyard-Target-Gateway-Id');
     const body = init?.body ? JSON.parse(String(init.body)) : undefined;
     requests.push({ path, method, gateway, body, round });
-    if (path === '/api/gateway/workspaces') { round++; return ok({ items: targets, active_workspace: targets[0] }); }
+    if (path === '/api/gateway/workspaces') throw new Error('已有工作区目录不应重复查询');
     if (path === '/api/gateway/resource-addresses/parse') {
       const owner = mode === 'gateway-skill-owner-mismatch' ? owners[0] : owners.find(item => item.gatewayId === body.resource_gateway_id) ?? owners[1];
       const gatewayScope = body.uri.startsWith('backyard://gateway/');
@@ -88,7 +88,7 @@ export async function skillSourcesContract(mode) {
     return response.finally(() => { active--; });
   });
   const quick = { onShow: Event.None, quickAccess: { show(value, options) {
-    shows.push({ value, options }); picker.value = value; lifetime = provider.provide(picker, cancellation.token, options.providerOptions);
+    round++; shows.push({ value, options }); picker.value = value; lifetime = provider.provide(picker, cancellation.token, options.providerOptions);
   } }, async pick(items) {
     picker.hide();
     return mode === 'scope-pending' || mode === 'scope-change' ? [items.find(item => item.owner?.gatewayId === owners[1].gatewayId)] : undefined;
@@ -131,7 +131,6 @@ export async function skillSourcesContract(mode) {
       await until(() => releaseRead && picker.items.some(item => item.label === 'AGENTS.md' && item.id.startsWith(gatewayWorkspaceKey(owners[1]))));
       busyWhilePartial = picker.busy;
       snapshots.push(rows());
-      const count = requests.length;
       picker.value = 'resource ag'; changes.fire(picker.value);
       const chosen = picker.items.find(item => item.label === 'AGENTS.md' && item.id.startsWith(gatewayWorkspaceKey(owners[1])));
       picker.activeItems = picker.selectedItems = [chosen];
@@ -143,10 +142,7 @@ export async function skillSourcesContract(mode) {
       }
       releaseRead();
       if (mode === 'progressive-close' || mode === 'progressive-identity') await new Promise(resolve => setTimeout(resolve, 20));
-      else {
-        await until(() => !picker.busy);
-        if (requests.length !== count) throw new Error('增量筛选重复发现来源');
-      }
+      else await until(() => !picker.busy);
     } else if (['close', 'identity', 'gateway', 'filter-pending', 'scope-pending', 'local-close'].includes(mode)) {
       await until(() => releaseRead);
       if (mode === 'close' || mode === 'local-close') { rowsBeforeCancel = rows(); lifetime.dispose(); }
@@ -160,7 +156,7 @@ export async function skillSourcesContract(mode) {
     } else await until(() => !picker.busy && picker.items.length > 0);
     if (mode === 'reuse' || mode === 'local-reuse' || mode === 'gateway-skill-reuse') for (const value of ['同', '同名', 'NO_MATCH', 'ag', '']) await filter(value);
     if (mode === 'reopen' || mode === 'gateway-skill-reopen') {
-      snapshots.push(rows()); lifetime.dispose(); lifetime = provider.provide(picker, cancellation.token, { searchOwners: selected });
+      snapshots.push(rows()); lifetime.dispose(); round++; lifetime = provider.provide(picker, cancellation.token, { searchOwners: selected });
       await until(() => !picker.busy && round === 2); snapshots.push(rows());
     }
     if (['scope-change', 'scope-cancel'].includes(mode)) {

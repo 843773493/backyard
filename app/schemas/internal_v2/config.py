@@ -6,7 +6,23 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.core.config_sources import ConfigSourceLayer, ConfigSourceURI
 from app.schemas.config_nodes import ConfigNodeInspectionDTO
+from app.schemas.internal_v2.agent import (
+    ConfiguredModelDTO,
+    VoiceModelCapabilitiesDTO,
+    VoiceModelStatus,
+)
 from app.schemas.internal_v2.model_reference import ModelReferenceDTO
+
+
+class ConfigVoiceSelectionDTO(BaseModel):
+    model: ModelReferenceDTO | None = None
+    status: VoiceModelStatus | Literal["disabled"]
+    reason: str | None = None
+
+
+class ConfigVoiceDTO(BaseModel):
+    transcription: ConfigVoiceSelectionDTO
+    realtime: ConfigVoiceSelectionDTO
 
 
 class ConfigDTO(BaseModel):
@@ -17,6 +33,7 @@ class ConfigDTO(BaseModel):
     ignored_paths: list[str] = Field(default_factory=list)
     auto_summarize: bool = True
     metadata: dict[str, Any] = Field(default_factory=dict)
+    voice: ConfigVoiceDTO | None = None
 
 
 class ConfigSourceDTO(BaseModel):
@@ -214,6 +231,7 @@ class ConfigSourceDocumentDTO(BaseModel):
     status: ConfigReloadStatusDTO
     edit: ConfigSourceEditDTO | None
     fanout: ConfigSourceFanoutDTO | None = None
+    voice_models: list[ConfiguredModelDTO] = Field(default_factory=list)
 
 
 class ConfigModelOptionOriginDTO(BaseModel):
@@ -240,6 +258,7 @@ class ConfigOptionsInspectionDTO(BaseModel):
 class ConfigModelInspectionDTO(ConfigOptionsInspectionDTO):
     model_ref: ModelReferenceDTO
     model: str
+    voice: VoiceModelCapabilitiesDTO | None = None
 
 
 class ConfigPlanModelOptionsDTO(BaseModel):
@@ -272,6 +291,7 @@ class ConfigSourcePreflightDTO(BaseModel):
     active_model_options: ConfigModelInspectionDTO | None = None
     provider_options: ConfigProviderInspectionDTO | None = None
     active_provider_options: ConfigProviderInspectionDTO | None = None
+    voice_models: list[ConfiguredModelDTO] = Field(default_factory=list)
 
 
 class ConfigDefinitionCopyEditDTO(BaseModel):

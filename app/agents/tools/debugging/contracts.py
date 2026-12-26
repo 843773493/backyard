@@ -38,7 +38,7 @@ class StartDebuggingInput(_StrictDebugInput):
     )
     testName: str | None = Field(
         default=None,
-        description="可选的测试名称；当前 Node Inspector adapter 暂不支持单测试启动。",
+        description="可选的测试名称；当前源码调试器 暂不支持单测试启动。",
     )
     configurationName: str | None = Field(
         default=None,
@@ -61,7 +61,7 @@ class ListDebugConfigurationsInput(_StrictDebugInput):
 class CreateDebugConfigurationInput(_StrictDebugInput):
     name: str = Field(min_length=1, max_length=80, description="调试方案显示名。")
     fileFullPath: str = Field(
-        description="目标 JavaScript 路径；优先使用工作区相对路径。"
+        description="目标 JavaScript 或 Python 路径；优先使用工作区相对路径。"
     )
     workingDirectory: str = Field(
         description="目标程序目录；优先使用工作区相对路径，用 . 表示 workspace 根目录。"

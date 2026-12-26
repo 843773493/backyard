@@ -24,21 +24,25 @@ _sym_db = _symbol_database.Default()
 
 
 
-DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n!backyard/gateway/v2/secrets.proto\x12\x13\x62\x61\x63kyard.gateway.v2\"\x91\x01\n\x11SecretMetadataDTO\x12\x0e\n\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n\x04name\x18\x02 \x01(\tR\x04name\x12\x1a\n\x08revision\x18\x03 \x01(\x04R\x08revision\x12\x1d\n\ncreated_at\x18\x04 \x01(\tR\tcreatedAt\x12\x1d\n\nupdated_at\x18\x05 \x01(\tR\tupdatedAt\"p\n\x11GatewaySecretsDTO\x12\x1d\n\ngateway_id\x18\x01 \x01(\tR\tgatewayId\x12<\n\x05items\x18\x02 \x03(\x0b\x32&.backyard.gateway.v2.SecretMetadataDTOR\x05items\"m\n\x10GatewaySecretDTO\x12\x1d\n\ngateway_id\x18\x01 \x01(\tR\tgatewayId\x12:\n\x04item\x18\x02 \x01(\x0b\x32&.backyard.gateway.v2.SecretMetadataDTOR\x04item\"O\n\x13\x43reateSecretRequest\x12\x12\n\x04name\x18\x01 \x01(\tR\x04name\x12\x14\n\x05value\x18\x02 \x01(\tR\x05value\x12\x0e\n\x02id\x18\x03 \x01(\tR\x02id\"{\n\x13UpdateSecretRequest\x12+\n\x11\x65xpected_revision\x18\x01 \x01(\x04R\x10\x65xpectedRevision\x12\x12\n\x04name\x18\x02 \x01(\tR\x04name\x12\x19\n\x05value\x18\x03 \x01(\tH\x00R\x05value\x88\x01\x01\x42\x08\n\x06_valueb\x06proto3')
+DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n!backyard/gateway/v2/secrets.proto\x12\x13\x62\x61\x63kyard.gateway.v2\"\xea\x04\n\rSecretBinding\x12\x18\n\x07purpose\x18\x01 \x01(\tR\x07purpose\x12\x16\n\x06target\x18\x02 \x01(\tR\x06target\x12$\n\x0bprovider_id\x18\x03 \x01(\tH\x00R\nproviderId\x88\x01\x01\x12\x1f\n\x08username\x18\x04 \x01(\tH\x01R\x08username\x88\x01\x01\x12&\n\x0cworkspace_id\x18\x05 \x01(\tH\x02R\x0bworkspaceId\x88\x01\x01\x12 \n\tserver_id\x18\x06 \x01(\tH\x03R\x08serverId\x88\x01\x01\x12$\n\x0bheader_name\x18\x07 \x01(\tH\x04R\nheaderName\x88\x01\x01\x12\x1d\n\x07version\x18\x08 \x01(\tH\x05R\x07version\x88\x01\x01\x12\x19\n\x05layer\x18\t \x01(\tH\x06R\x05layer\x88\x01\x01\x12\"\n\npackage_id\x18\n \x01(\tH\x07R\tpackageId\x88\x01\x01\x12 \n\tplugin_id\x18\x0b \x01(\tH\x08R\x08pluginId\x88\x01\x01\x12!\n\tparameter\x18\x0c \x01(\tH\tR\tparameter\x88\x01\x01\x12,\n\x0fpackage_version\x18\r \x01(\tH\nR\x0epackageVersion\x88\x01\x01\x42\x0e\n\x0c_provider_idB\x0b\n\t_usernameB\x0f\n\r_workspace_idB\x0c\n\n_server_idB\x0e\n\x0c_header_nameB\n\n\x08_versionB\x08\n\x06_layerB\r\n\x0b_package_idB\x0c\n\n_plugin_idB\x0c\n\n_parameterB\x12\n\x10_package_version\"J\n\x0eSecretBindings\x12\x38\n\x05items\x18\x01 \x03(\x0b\x32\".backyard.gateway.v2.SecretBindingR\x05items\"\xeb\x01\n\x11SecretMetadataDTO\x12\x0e\n\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n\x04name\x18\x02 \x01(\tR\x04name\x12\x1a\n\x08revision\x18\x03 \x01(\x04R\x08revision\x12\x1d\n\ncreated_at\x18\x04 \x01(\tR\tcreatedAt\x12\x1d\n\nupdated_at\x18\x05 \x01(\tR\tupdatedAt\x12\x18\n\x07purpose\x18\x06 \x01(\tR\x07purpose\x12>\n\x08\x62indings\x18\x07 \x03(\x0b\x32\".backyard.gateway.v2.SecretBindingR\x08\x62indings\"p\n\x11GatewaySecretsDTO\x12\x1d\n\ngateway_id\x18\x01 \x01(\tR\tgatewayId\x12<\n\x05items\x18\x02 \x03(\x0b\x32&.backyard.gateway.v2.SecretMetadataDTOR\x05items\"m\n\x10GatewaySecretDTO\x12\x1d\n\ngateway_id\x18\x01 \x01(\tR\tgatewayId\x12:\n\x04item\x18\x02 \x01(\x0b\x32&.backyard.gateway.v2.SecretMetadataDTOR\x04item\"\xa9\x01\n\x13\x43reateSecretRequest\x12\x12\n\x04name\x18\x01 \x01(\tR\x04name\x12\x14\n\x05value\x18\x02 \x01(\tR\x05value\x12\x0e\n\x02id\x18\x03 \x01(\tR\x02id\x12\x18\n\x07purpose\x18\x04 \x01(\tR\x07purpose\x12>\n\x08\x62indings\x18\x05 \x03(\x0b\x32\".backyard.gateway.v2.SecretBindingR\x08\x62indings\"\xe5\x01\n\x13UpdateSecretRequest\x12+\n\x11\x65xpected_revision\x18\x01 \x01(\x04R\x10\x65xpectedRevision\x12\x12\n\x04name\x18\x02 \x01(\tR\x04name\x12\x19\n\x05value\x18\x03 \x01(\tH\x00R\x05value\x88\x01\x01\x12S\n\x10replace_bindings\x18\x04 \x01(\x0b\x32#.backyard.gateway.v2.SecretBindingsH\x01R\x0freplaceBindings\x88\x01\x01\x42\x08\n\x06_valueB\x13\n\x11_replace_bindingsb\x06proto3')
 
 _globals = globals()
 _builder.BuildMessageAndEnumDescriptors(DESCRIPTOR, _globals)
 _builder.BuildTopDescriptorsAndMessages(DESCRIPTOR, 'backyard.gateway.v2.secrets_pb2', _globals)
 if not _descriptor._USE_C_DESCRIPTORS:
   DESCRIPTOR._loaded_options = None
-  _globals['_SECRETMETADATADTO']._serialized_start=59
-  _globals['_SECRETMETADATADTO']._serialized_end=204
-  _globals['_GATEWAYSECRETSDTO']._serialized_start=206
-  _globals['_GATEWAYSECRETSDTO']._serialized_end=318
-  _globals['_GATEWAYSECRETDTO']._serialized_start=320
-  _globals['_GATEWAYSECRETDTO']._serialized_end=429
-  _globals['_CREATESECRETREQUEST']._serialized_start=431
-  _globals['_CREATESECRETREQUEST']._serialized_end=510
-  _globals['_UPDATESECRETREQUEST']._serialized_start=512
-  _globals['_UPDATESECRETREQUEST']._serialized_end=635
+  _globals['_SECRETBINDING']._serialized_start=59
+  _globals['_SECRETBINDING']._serialized_end=677
+  _globals['_SECRETBINDINGS']._serialized_start=679
+  _globals['_SECRETBINDINGS']._serialized_end=753
+  _globals['_SECRETMETADATADTO']._serialized_start=756
+  _globals['_SECRETMETADATADTO']._serialized_end=991
+  _globals['_GATEWAYSECRETSDTO']._serialized_start=993
+  _globals['_GATEWAYSECRETSDTO']._serialized_end=1105
+  _globals['_GATEWAYSECRETDTO']._serialized_start=1107
+  _globals['_GATEWAYSECRETDTO']._serialized_end=1216
+  _globals['_CREATESECRETREQUEST']._serialized_start=1219
+  _globals['_CREATESECRETREQUEST']._serialized_end=1388
+  _globals['_UPDATESECRETREQUEST']._serialized_start=1391
+  _globals['_UPDATESECRETREQUEST']._serialized_end=1620
 # @@protoc_insertion_point(module_scope)

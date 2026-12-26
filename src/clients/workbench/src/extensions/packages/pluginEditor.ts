@@ -27,13 +27,16 @@ import { ActionBar } from '../../../upstream/src/vs/base/browser/ui/actionbar/ac
 import { Action } from '../../../upstream/src/vs/base/common/actions.js';
 import { Button } from '../../../upstream/src/vs/base/browser/ui/button/button.js';
 import { defaultButtonStyles } from '../../../upstream/src/vs/platform/theme/browser/defaultStyles.js';
-import type { PluginInventoryResultDTO, PluginTarget } from '../../../../web/src/types/protocol_generated/backyard/gateway/v2/service_plugin.js';
+import type { PluginInventoryResultDTO, PluginTarget } from '@backyard/protocol/json/gateway/v2/service_plugin';
 import type { GatewayWorkspaceRequestTarget } from '../../../../web/src/api/workspaceIdentity.js';
 import { IConfigurationService } from '../../../upstream/src/vs/platform/configuration/common/configuration.js';
 import { ICommandService } from '../../../upstream/src/vs/platform/commands/common/commands.js';
 import type { Scope } from '../../settings/sources/pluginConfiguration.js';
 import { gateway } from '../../workspace/agentApi.js';
 import { workspaceContext } from '../../workspace/workspaceContext.js';
+import { renderPluginPresentation } from './pluginPresentation.js';
+import { renderPluginTemplates } from './pluginTemplates.js';
+import { renderPluginHooks } from './pluginHooks.js';
 import { PluginScope, pluginActions, pluginStateLabel, pluginIcon, pluginDescription } from './pluginScope.js';
 import { pluginDisplayVersion } from './pluginInventory.js';
 import { observePluginService } from './pluginObservation.js';
@@ -52,7 +55,7 @@ export class PluginEditorInput extends EditorInput {
     this.target = { ...target };
     this.workspace = workspace ? { ...workspace, gateway_connection_id: target.gateway_connection_id } : undefined;
     this.resource = URI.from({ scheme: 'backyard-plugin-editor', path: '/' + encodeURIComponent(JSON.stringify([
-      target.gateway_id, workspace?.workspace_id, scope, packageId, version, pluginId,
+      target.gateway_id, target.gateway_connection_id, workspace?.workspace_id, scope, packageId, version, pluginId,
     ])) });
   }
   get typeId(): string { return PluginEditorInput.ID; }
@@ -105,12 +108,13 @@ class PluginEditorPane extends AbstractEditorWithViewState<PluginEditorViewState
     const cancellation = token.onCancellationRequested(() => this.presentation.clear());
     try {
       const inventory = await gateway.request<PluginInventoryResultDTO>('/api/gateway/service-plugins/inventory', {
-        method: 'POST', body: JSON.stringify(state.target), signal: state.lifecycle.signal,
+        method: 'POST', target: state.target, body: JSON.stringify(state.target), signal: state.lifecycle.signal,
       });
       if (token.isCancellationRequested || this.input !== input) return;
-      const manifest = inventory.packages.find(item => item.manifest?.package_id === input.packageId && item.manifest.version === input.version)?.manifest;
+      const installed = inventory.packages.find(item => item.manifest?.package_id === input.packageId && item.manifest.version === input.version);
+      const manifest = installed?.manifest;
       const plugin = manifest?.plugins.find(item => item.id === input.pluginId && item.instance_scope === (input.scope === 'gateway' ? 'gateway' : 'workspace'));
-      if (!manifest || !plugin) throw new Error(t('plugins.versionUnavailable', input.packageId, input.pluginId, input.version));
+      if (!installed || !manifest || !plugin) throw new Error(t('plugins.versionUnavailable', input.packageId, input.pluginId, input.version));
       await state.load();
       if (token.isCancellationRequested || this.input !== input) return;
       state.observeInventory(inventory);
@@ -171,6 +175,10 @@ class PluginEditorPane extends AbstractEditorWithViewState<PluginEditorViewState
         .find(item => item.gateway_connection_id === target.gateway_connection_id);
       const targetLabel = target.gateway_id === snapshot.gatewayId ? t('workbench.managementTarget.local') : connection?.name ?? target.gateway_id;
       identity.textContent = `${targetLabel} / ${owner.textContent}`;
+      renderPluginPresentation(overview, icon, input, plugin, installed.digest, state, this.presentation,
+        this.instantiationService, this.commands, this.themeService);
+      renderPluginTemplates(overview, input, plugin, state, this.presentation, this.notifications, this.commands, this.quickInput);
+      renderPluginHooks(overview, input, plugin, installed.digest, state, this.presentation, this.notifications);
       const themes = plugin.contributes?.themes ?? [];
       const diagnostics = append(overview, $('details.service-plugin-diagnostics')) as HTMLDetailsElement;
       diagnostics.open = viewState?.diagnosticsOpen ?? false;

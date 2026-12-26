@@ -1,0 +1,103 @@
+syntax = "proto3";
+
+package backyard.gateway.v2;
+
+// 原始累计值按 UTC 日合并。金额是十进制文本，按币种分开。
+message ProviderUsageMetricsDTO {
+  uint64 attempts = 1;
+  uint64 succeeded = 2;
+  uint64 failed = 3;
+  uint64 cancelled = 4;
+  uint64 unknown = 5;
+  uint64 retries = 6;
+  uint64 fallbacks = 7;
+  uint64 cache_samples = 8;
+  uint64 cache_read_tokens = 9;
+  uint64 cache_input_tokens = 10;
+  uint64 speed_samples = 11;
+  uint64 speed_output_tokens = 12;
+  uint64 speed_elapsed_ms = 13;
+  uint64 upstream_samples = 14;
+  uint64 reference_samples = 15;
+  map<string, uint64> quantities = 16;
+  map<string, uint64> quantity_samples = 17;
+  map<string, string> upstream = 18;
+  map<string, string> reference = 19;
+  repeated uint64 first_output_ms = 20;
+  repeated uint64 elapsed_ms = 21;
+  uint32 bucket_version = 22;
+  uint64 pending = 23;
+}
+
+message ProviderUsageSourceDTO {
+  string workspace_id = 1;
+  string started_at = 2;
+  string synced_at = 3;
+  bool has_gap = 4;
+  bool closed = 5;
+  bool removed = 6;
+  bool pending = 7;
+}
+
+message ProviderUsageDayDTO {
+  string day = 1;
+  ProviderUsageMetricsDTO metrics = 2;
+}
+
+message ProviderUsageProviderDTO {
+  string provider_id = 1;
+  string provider_source = 2;
+  ProviderUsageMetricsDTO metrics = 3;
+}
+
+message ProviderUsageCredentialDTO {
+  optional string credential_ref = 1;
+  optional string credential_version = 2;
+}
+
+message ProviderUsageDTO {
+  string gateway_id = 1;
+  repeated ProviderUsageSourceDTO sources = 2;
+  ProviderUsageMetricsDTO metrics = 3;
+  repeated ProviderUsageDayDTO days = 4;
+  repeated ProviderUsageProviderDTO providers = 5;
+  repeated string models = 6;
+  repeated string purposes = 7;
+  repeated ProviderUsageCredentialDTO credentials = 8;
+}
+
+message ProviderUsageGroupDTO {
+  string day = 1;
+  string provider_id = 2;
+  string provider_source = 3;
+  string model = 4;
+  string purpose = 5;
+  optional string credential_ref = 6;
+  optional string credential_version = 7;
+  uint64 revision = 8;
+  ProviderUsageMetricsDTO metrics = 9;
+}
+
+message ProviderUsageSyncRequest {
+  string gateway_id = 1;
+  string generation = 2;
+  uint64 after_revision = 3;
+  uint64 revision = 4;
+  uint64 latest_revision = 5;
+  string started_at = 6;
+  bool has_gap = 7;
+  bool closed = 8;
+  repeated ProviderUsageGroupDTO groups = 9;
+  uint64 open_epoch = 10;
+  string open_id = 11;
+}
+
+message ProviderUsageSyncReceipt {
+  string gateway_id = 1;
+  uint64 revision = 2;
+}
+
+message ProviderUsageChangedDTO {
+  string gateway_id = 1;
+  string revision = 2;
+}

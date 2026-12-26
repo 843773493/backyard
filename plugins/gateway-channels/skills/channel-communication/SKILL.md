@@ -3,7 +3,9 @@ name: channel-communication
 description: 向当前 Thread 已绑定的 QQ、飞书及其它聊天通道发送进展、阻塞问题、结论或主动通知。
 ---
 
-使用产品唯一工具 `send_channel_message`，通过 `invoke_extension_tool` 执行。
+首次配置或检查授权时，先确认目标 Gateway 和平台。在插件详情的「通道」入口查看账号状态，缺少权限时说明所需操作。通过设置预览变更并等待用户确认，扫码或手工输入秘密由用户在授权界面完成。取消时停止配置并保留未授权状态。账号保存、连接、绑定聊天分别核对实际回执，配置引导期间不发送测试消息。
+
+需要向已绑定聊天发送消息时，使用产品唯一工具 `send_channel_message`，通过 `invoke_extension_tool` 执行。
 `tool_bindings` 关联产品工具；以下 schema 由其参数模型生成，并由定向测试核对一致性。
 
 - 通道输入开始处理、取得重要进展、遇到阻塞及完成时主动发送，让用户及时看到状态。

@@ -3,13 +3,28 @@ import { join } from 'node:path';
 export const outlineSourcePaths = [
   'src/vs/workbench/services/outline/browser/outline.ts',
   'src/vs/workbench/contrib/codeEditor/browser/quickaccess/gotoSymbolQuickAccess.ts',
+  'src/vs/workbench/contrib/outline/browser/outlinePane.ts',
 ];
 
 /** 原非文本 Provider 消费分页大纲更新，继续使用原过滤、预览和取消机制。 */
 export function transformOutline(root, path, source, replaceOnce) {
   if (path === join(root, 'upstream', outlineSourcePaths[0])) {
+    source = replaceOnce(source, 'export interface IOutline<E> {',
+      'export interface IOutline<E> {\n\tshowContextMenu?(entry: E, source: HTMLElement, anchor: HTMLElement | { x: number; y: number }): void;');
     return replaceOnce(source, 'export interface IQuickPickOutlineElement<E> {',
       'export interface IQuickPickOutlineElement<E> {\n\treadonly acceptInPlace?: boolean;');
+  }
+  if (path === join(root, 'upstream', outlineSourcePaths[2])) {
+    return replaceOnce(source, 'ctxFocused.bindTo(tree.contextKeyService);', `ctxFocused.bindTo(tree.contextKeyService);
+        if (newOutline.showContextMenu) {
+            this._editorControlDisposables.add(tree.onContextMenu(event => {
+                if (!event.element) { return; }
+                event.browserEvent.preventDefault();
+                const anchor = event.anchor;
+                newOutline.showContextMenu?.(event.element, tree.getHTMLElement(),
+                    'posx' in anchor ? { x: anchor.posx, y: anchor.posy } : anchor);
+            }));
+        }`);
   }
   if (path !== join(root, 'upstream', outlineSourcePaths[1])) return source;
   let contents = replaceOnce(source, 'interface INavigablePickEntry {',

@@ -7,7 +7,7 @@
 - `api/http.ts`（上级目录）：统一请求屏障（Gateway 本机凭据、重试、超时）与 JSON 解包。本包所有模块都基于它发起请求，不自带传输层。
 - `api/session/`（上级目录）：工作区后端会话域 API（`/api/v1/*`），不含 Gateway 控制面契约。
 - `api/stream/`（上级目录）：共享实时 WebSocket 入口、领域 SSE 消费与快照校验；控制面新增常驻事件也必须走该入口，不能另开连接。
-- `types/`：后端协议类型的权威来源，本包只消费不定义。
+- `@backyard/protocol` 与 `types/`：公开协议和应用投影，本包只消费不定义。
 
 # 可修改内容
 
@@ -18,7 +18,7 @@
 
 - 不维护 React 展示状态或会话业务状态；本包只做请求与响应转换。
 - 不把共享 HTTP 传输逻辑复制进本包；传输能力只来自 `api/http.ts`。
-- 不定义后端协议类型的权威来源；协议类型只能来自 `src/clients/web/src/types/`。
+- 不定义后端协议类型的权威来源；公开协议使用 `@backyard/protocol`，应用投影来自 `src/clients/web/src/types/`。
 
 # 规范
 

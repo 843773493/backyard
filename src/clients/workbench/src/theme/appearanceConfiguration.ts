@@ -18,7 +18,7 @@ import type { SettingsCategoryOptions } from '../settings/categories.js';
 import { upgradeAppearanceSelection } from '../../../web/src/theme/migrations/v1_json_to_v2_json.js';
 import { ConfigurationTarget, type IConfigurationService } from '../../upstream/src/vs/platform/configuration/common/configuration.js';
 import { DEFAULT_APPEARANCE, readAppearanceSettings, surfaceRoles, ornamentRoles, themeSelectionKeys, localWallpaperKeys, localWallpaperSources, type AppearanceSettings } from '../../../web/src/theme/appearance.js';
-import { assetIdPattern, buttonSlots } from '../../../web/src/theme/buttonTextures.js';
+import { assetIdPattern, buttonSlots, voiceSlots } from '../../../web/src/theme/buttonTextures.js';
 import { APPEARANCE_SETTING, MAX_BACKGROUND_BLUR, readAppearanceBackground } from '../../../web/src/theme/backgroundImage.js';
 
 const appearanceWrites = new Sequencer();
@@ -39,6 +39,13 @@ const buttonStyleSchema: IJSONSchema = {
       properties: { mode: { enum: ['image'] }, gateway_id: { type: 'string', minLength: 1 },
         asset_id: { type: 'string', pattern: assetIdPattern }, slice: { type: 'integer', minimum: 1 } } },
   ] } },
+};
+const voiceButtonStyleSchema: IJSONSchema = {
+  ...buttonStyleSchema,
+  properties: { ...buttonStyleSchema.properties, icon_image: {
+    type: 'object', additionalProperties: false, required: ['gateway_id', 'asset_id'],
+    properties: { gateway_id: { type: 'string', minLength: 1 }, asset_id: { type: 'string', pattern: assetIdPattern } },
+  } },
 };
 const themeIdentity = {
   type: 'object', additionalProperties: false, required: [...themeSelectionKeys],
@@ -63,7 +70,7 @@ Registry.as<IConfigurationRegistry>(Extensions.Configuration).registerConfigurat
               button: { type: 'object', additionalProperties: false, properties: {
                 default: buttonStyleSchema,
                 slots: { type: 'object', additionalProperties: false,
-                  properties: Object.fromEntries(buttonSlots.map(slot => [slot, buttonStyleSchema])) },
+                  properties: Object.fromEntries(buttonSlots.map(slot => [slot, voiceSlots.includes(slot) ? voiceButtonStyleSchema : buttonStyleSchema])) },
               } },
             } },
             background: {

@@ -218,10 +218,10 @@ def _capture_prefix_files(
     except sqlite3.IntegrityError as error:
         error.add_note(f"冻结前缀引用不完整: {connection.execute('PRAGMA frozen.foreign_key_check').fetchmany(8)!r}")
         raise
+    # 提交后直接在已附加的目标库核对边界，避免重新打开并解析整个索引。
+    size = emitted_size if export_source is not None else (stage / "rollout.jsonl").stat().st_size
+    offset = validate_commit_boundary(connection, size, database="frozen")
     connection.execute("DETACH DATABASE frozen")
-    with closing(sqlite3.connect(sqlite_file_uri(index) + "?mode=ro", uri=True)) as destination:
-        size = emitted_size if export_source is not None else (stage / "rollout.jsonl").stat().st_size
-        offset = validate_commit_boundary(destination, size)
     files.extend((
         ForkSnapshotFile("index.sqlite", index.stat().st_size, None if direct_to_target else _file_sha256(index)),
         ForkSnapshotFile("rollout.jsonl", emitted_size, None),

@@ -18,7 +18,7 @@ import { INotificationService } from '../../../upstream/src/vs/platform/notifica
 import { IDialogService } from '../../../upstream/src/vs/platform/dialogs/common/dialogs.js';
 import { ICommandService } from '../../../upstream/src/vs/platform/commands/common/commands.js';
 import { IProgressService, type IProgressRunner } from '../../../upstream/src/vs/platform/progress/common/progress.js';
-import type { PluginInventoryResultDTO, PluginRuntimeStatusDTO, PluginTarget } from '../../../../web/src/types/protocol_generated/backyard/gateway/v2/service_plugin.js';
+import type { PluginInventoryResultDTO, PluginRuntimeStatusDTO, PluginTarget } from '@backyard/protocol/json/gateway/v2/service_plugin';
 import { gateway } from '../../workspace/agentApi.js';
 import { createManagementTargetLifecycle, managementGateway, onDidChangeExtensionManagementTarget, selectManagementTarget } from '../../workspace/managementTarget.js';
 import { ManagementTargetSelect } from '../../workspace/managementTargetSelect.js';
@@ -28,10 +28,11 @@ import type { GatewayWorkspaceRequestTarget } from '../../../../web/src/api/work
 import { manageConfig, setPluginBindings, type Scope } from '../../settings/sources/pluginConfiguration.js';
 
 import { PluginScope, pluginActions, pluginStateLabel, pluginIcon, pluginDescription } from './pluginScope.js';
-import { installedPluginGroups, pluginDisplayVersion, type InstalledPlugin } from './pluginInventory.js';
+import { channelNames, gatewayRuntimePackages, installedPluginGroups, pluginDisplayVersion, type InstalledPlugin } from './pluginInventory.js';
 import { PluginEditorInput } from './pluginEditor.js';
-import { installPackageFromView, uninstallPackageFromView, pluginGatewayLabel } from './pluginInstallation.js';
+import { recommendPlugins, installPluginAcquisition, installPackageFromView, uninstallPackageFromView, pluginGatewayLabel } from './pluginInstallation.js';
 import { updatePlugins } from './pluginUpdates.js';
+import { browseSharedPlugins } from './pluginSharing.js';
 import { cleanupBundledPlugins } from './pluginCleanup.js';
 import { IEditorService, SIDE_GROUP } from '../../../upstream/src/vs/workbench/services/editor/common/editorService.js';
 import { DisposableStore } from '../../../upstream/src/vs/base/common/lifecycle.js';
@@ -180,6 +181,13 @@ export class ServicePluginPackagesView extends ViewPane {
             }), state.lifecycle.entryGatewayId);
           } finally { this.updating = false; }
         }),
+        new Action('plugins.recommend', t('plugins.recommend.title'), undefined, Boolean(state?.inventory),
+          () => this.runOperation(async () => {
+            if (!state || state !== this.state) throw new Error(t('plugins.managementTargetChanged'));
+            await recommendPlugins(state, this.quickInput, this.notifications, this.progress, async (packageId, version, pluginId, name) => {
+              await this.editors.openEditor(new PluginEditorInput(state.target, state.workspace, state.scope, packageId, version, pluginId, name));
+            });
+          })),
         new Action('plugins.install', t('plugins.installPackage'), undefined, true,
           () => this.runOperation(() => this.commands.executeCommand('backyard.plugins.installPackage', target))),
         new Action('plugins.cleanupBundled', t('plugins.cleanupBundled'), undefined, Boolean(state?.inventory),
@@ -194,6 +202,13 @@ export class ServicePluginPackagesView extends ViewPane {
       ];
       actions.push(new Action('plugins.sources', t('plugins.manageSources'), undefined, true,
         () => this.runOperation(() => this.commands.executeCommand('backyard.plugins.manageSources', target))));
+      actions.push(new Action('plugins.sharing', t('plugins.share.manage'), undefined, true,
+        () => this.runOperation(() => this.commands.executeCommand('backyard.plugins.manageSources', target, 'sharing'))));
+      if (target.gateway_id === state?.lifecycle.entryGatewayId) {
+        actions.push(new Action('plugins.browseShared', t('plugins.share.browse'), undefined, true,
+          () => this.runOperation(() => browseSharedPlugins({ quickInput: this.quickInput, commands: this.commands,
+            notifications: this.notifications, progress: this.progress }, target.gateway_id))));
+      }
       this.pluginMenus.showContextMenu({ getAnchor: () => toolbar.domNode.querySelector<HTMLElement>('.action-item:last-child')!, getActions: () => actions,
         onHide: () => actions.forEach(action => action.dispose()) });
     }));
@@ -214,7 +229,7 @@ export class ServicePluginPackagesView extends ViewPane {
     for (const list of this.lists) list.layout(list.length * pluginRowHeight, width);
   }
 
-  async openPlugin(target: PluginTarget, packageId: string, version: string, pluginId: string, scope: 'gateway' | 'workspace'): Promise<void> {
+  async openScope(target: PluginTarget, scope: 'gateway' | 'workspace'): Promise<void> {
     const checkTarget = () => {
       const current = managementGateway('extensions');
       if (current.gateway_id !== target.gateway_id || current.gateway_connection_id !== target.gateway_connection_id) {
@@ -227,6 +242,10 @@ export class ServicePluginPackagesView extends ViewPane {
     this.search('');
     await this.refresh();
     checkTarget();
+  }
+
+  async openPlugin(target: PluginTarget, packageId: string, version: string, pluginId: string, scope: 'gateway' | 'workspace'): Promise<void> {
+    await this.openScope(target, scope);
     if (scope === 'workspace' && !this.workspaceTarget) throw new Error(t('plugins.chooseWorkspaceFirst'));
     await this.editors.openEditor(new PluginEditorInput(target, this.workspaceTarget, scope, packageId, version, pluginId, pluginId));
   }
@@ -378,12 +397,12 @@ export class ServicePluginPackagesView extends ViewPane {
     const pluginTarget: PluginTarget = { gateway_id: target.gateway_id, gateway_connection_id: target.gateway_connection_id };
     const state = this.state = new PluginScope(scope, pluginTarget, workspace, this.configurationService);
     const [inventory] = await Promise.all([
-      gateway.request<PluginInventoryResultDTO>('/api/gateway/service-plugins/inventory', { method: 'POST', body: JSON.stringify(pluginTarget) }),
+      gateway.request<PluginInventoryResultDTO>('/api/gateway/service-plugins/inventory', { method: 'POST', target: pluginTarget, body: JSON.stringify(pluginTarget) }),
       state.load(),
     ]);
     if (this.content !== container || revision !== this.refreshRevision) return;
-    const packageVersions = (value: PluginInventoryResultDTO) => JSON.stringify(value.packages.map(item =>
-      [item.manifest?.package_id, item.manifest?.version, item.digest, item.bundled_state]));
+    const packageVersions = (value: PluginInventoryResultDTO) => JSON.stringify([value.runtime_catalog, value.packages.map(item =>
+      [item.manifest?.package_id, item.manifest?.version, item.digest, item.bundled_state])]);
     state.observeInventory(inventory);
     let renderedPackages = packageVersions(inventory);
     const boundVersions = () => JSON.stringify(state.bindings);
@@ -422,14 +441,42 @@ export class ServicePluginPackagesView extends ViewPane {
     const pluginScope = scope === 'gateway' ? 'gateway' : 'workspace';
     const bindings = scopeBindings.filter(item => scope === 'workspace'
       ? item.workspace_id === workspace?.workspace_id : item.workspace_id == null);
+    const sections = new Map<string, HTMLElement>();
+    if (scope === 'gateway') {
+      for (const error of inventory.runtime_catalog?.errors ?? []) {
+        append(container, $('p', { role: 'alert' })).textContent = t('plugins.runtimeArtifactError', error);
+      }
+      for (const { manifest, digest, installed } of gatewayRuntimePackages(inventory)) {
+        const section = append(container, $('section.service-plugin-package'));
+        sections.set(manifest.package_id, section);
+        const platforms = manifest.plugins.map(channelNames).filter(Boolean).join(' · ');
+        section.dataset.search = [manifest.package_id, manifest.name, manifest.version, platforms].join(' ').toLocaleLowerCase();
+        const heading = append(section, $('h3'));
+        append(heading, $('span')).textContent = manifest.name;
+        const availability = installed ? t('plugins.runtimeInstalled') : t('plugins.runtimeAvailable');
+        append(section, $('p')).textContent = [availability, pluginDisplayVersion(manifest.version), platforms].filter(Boolean).join(' · ');
+        if (installed) continue;
+        const bar = this.packageActions.add(new ActionBar(append(heading, $('div'))));
+        const install = this.packageActions.add(new Action('plugin.runtime.install', t('plugins.runtimeInstall'), undefined, true,
+          () => this.runTargetOperation(async lifecycle => {
+            install.enabled = false;
+            try {
+              await installPluginAcquisition(pluginTarget, { runtime_digest: digest, path: '', development_directory: false,
+                artifact: undefined }, this.progress, this.notifications, () => { lifecycle.check(); state.lifecycle.check(); });
+            } finally { install.enabled = true; }
+          }, entryGatewayId)));
+        bar.push(install, { icon: false, label: true });
+      }
+    }
     for (const group of installedPluginGroups(inventory, bindings, pluginScope)) {
       const { manifest } = group;
       const matching = group.plugins.map(item => item.plugin);
       if (!matching.length) continue;
-      const packageSection = append(container, $('section.service-plugin-package'));
-      packageSection.dataset.search = `${manifest.package_id} ${manifest.name} ${manifest.description ?? ''} ${group.plugins.map(({ plugin }) => `${plugin.id} ${plugin.name}`).join(' ')}`.toLocaleLowerCase();
-      const packageHeading = append(packageSection, $('h3'));
-      append(packageHeading, $('span')).textContent = manifest.name;
+      const packageSection = sections.get(manifest.package_id) ?? append(container, $('section.service-plugin-package'));
+      packageSection.dataset.search = [packageSection.dataset.search, manifest.package_id, manifest.name, manifest.description,
+        ...group.plugins.flatMap(({ plugin }) => [plugin.id, plugin.name, channelNames(plugin)])].join(' ').toLocaleLowerCase();
+      const packageHeading = packageSection.querySelector('h3') ?? append(packageSection, $('h3'));
+      if (!packageHeading.firstChild) append(packageHeading, $('span')).textContent = manifest.name;
       packageHeading.title = manifest.package_id;
       const packageMenu = append(packageHeading, $('div'));
       const packageBar = this.packageActions.add(new ActionBar(packageMenu));
@@ -497,7 +544,7 @@ export class ServicePluginPackagesView extends ViewPane {
               try {
                 lifecycle.check();
                 current = await gateway.request<PluginRuntimeStatusDTO>('/api/gateway/service-plugins/status',
-                  { method: 'POST', body: JSON.stringify(pluginTarget) });
+                  { method: 'POST', target: pluginTarget, body: JSON.stringify(pluginTarget) });
                 lifecycle.check();
               }
               catch (error) { readError = errorMessage(error); }
@@ -560,7 +607,10 @@ export class ServicePluginPackagesView extends ViewPane {
             const header = append(append(body, $('.header-container')), $('.header'));
             const open = append(header, $('span.name'));
             open.textContent = plugin.name;
-            append(body, $('.description.ellipsis')).textContent = pluginDescription(plugin, manifest);
+            const platforms = channelNames(plugin);
+            append(body, $('.description.ellipsis')).textContent = platforms
+              ? [t('plugins.installedPackage'), pluginDisplayVersion(manifest.version), platforms].join(' · ')
+              : pluginDescription(plugin, manifest);
             const footer = append(body, $('.footer'));
             const publisher = append(footer, $('.publisher-container.ellipsis'));
             const gearBar = template.disposables.add(new ActionBar(footer));
@@ -660,7 +710,7 @@ export class ServicePluginPackagesView extends ViewPane {
 }
 
 /** 下载源仍编辑 Gateway 正式来源；数组覆盖、预检和保存由原 Settings owner 负责。 */
-export async function manageServicePluginSources(accessor: ServicesAccessor, explicitTarget?: PluginTarget): Promise<void> {
+export async function manageServicePluginSources(accessor: ServicesAccessor, explicitTarget?: PluginTarget, section: 'sources' | 'sharing' = 'sources'): Promise<void> {
   const parent = accessor.get(IInstantiationService), editors = accessor.get(IEditorService);
   const groups = accessor.get(IEditorGroupsService), groupId = groups.activeGroup.id;
   const lifecycle = createManagementTargetLifecycle(t('plugins.settingsTargetChanged'));
@@ -670,7 +720,7 @@ export async function manageServicePluginSources(accessor: ServicesAccessor, exp
     const captured = await captureSettingsLocation(parent, lifecycle.token, target, {});
     lifecycle.check();
     if (!groups.getGroup(groupId)) throw new Error(t('workbench.settings.originGroupClosed'));
-    const options: ISettingsEditorOptions = { pinned: true, query: 'plugins.sources.entries' };
+    const options: ISettingsEditorOptions = { pinned: true, query: 'plugins.' + section + '.entries' };
     if (captured) await editors.openEditor(parent.createInstance(SettingsEditor2Input, captured.location, captured.document), { ...options, sourceGroup: groupId });
   } finally { lifecycle.dispose(); }
 }

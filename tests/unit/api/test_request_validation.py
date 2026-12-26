@@ -22,7 +22,7 @@ from app.core.path_utils import workspace_context
 from app.core.trace_middleware import TraceMiddleware
 from app.gateway.auth import verify_gateway_token
 from app.gateway.main import app as gateway_app
-from app.gateway.routes._shared import get_registry
+from app.gateway.routes._shared import get_registry, get_workspace_runtime_controller
 from app.main import app as workspace_app
 
 _REQUEST_ID = "request-validation-contract"
@@ -49,6 +49,7 @@ def validation_client(request: pytest.FixtureRequest, monkeypatch: pytest.Monkey
             yield
 
     for dependency, override in ((get_workspace_service, lambda: owner), (get_registry, lambda: owner),
+                                 (get_workspace_runtime_controller, lambda: owner),
                                  (verify_local_token, lambda: "test-token"), (verify_gateway_token, lambda: "test-token"),
                                  (workspace_container_scope, bind_workspace)):
         monkeypatch.setitem(application.dependency_overrides, dependency, override)

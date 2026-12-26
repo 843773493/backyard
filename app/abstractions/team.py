@@ -71,6 +71,8 @@ class TeamCoordinationProtocol(Protocol):
 
     async def list_teams(self, *, requester_session_id: str, requester_thread_id: str) -> TeamListDTO: ...
 
+    async def board_activity(self, *, requester_session_id: str, requester_thread_id: str, team_id: str) -> dict[str, object]: ...
+
     async def get_board(
         self,
         *,
@@ -119,6 +121,7 @@ class TeamCoordinationProtocol(Protocol):
         depends_on_task_ids: list[str],
         start_assignee: bool,
         plan_reference: str | None = None,
+        requester_tool_call_id: str | None = None,
     ) -> TeamTaskOperationDTO: ...
 
     async def update_task(

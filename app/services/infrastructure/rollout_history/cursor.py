@@ -136,8 +136,8 @@ class HistoryCursorMixin:
             and cls._canonical_include(request.include) != decoded.effective_include
         ):
             raise InvalidTurnCursorError("历史游标 effective_include 与请求不一致")
-        if request.include is None and "user_preview" in decoded.effective_include:
-            request.validate_user_preview_selection()
+        if request.include is None and "input_preview" in decoded.effective_include:
+            request.validate_input_preview_selection()
         if request.direction == "around":
             if decoded.query_mode != "window":
                 raise InvalidTurnCursorError("around 请求与历史游标 query_mode 不一致")

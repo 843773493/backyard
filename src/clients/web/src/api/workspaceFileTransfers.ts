@@ -1,10 +1,11 @@
+import { sharedObservation } from "./stream/sharedObservation";
 import { sha512 } from "@noble/hashes/sha2.js";
 import { defineRealtimeEvent } from "../../../../shared/realtime.js";
-import { BULK_FILE_OPERATION_TIMEOUT_MS, getApiBaseUrl, requestGatewayResponse, requestJson, unwrapApiData, workspaceHeader } from "./http";
+import { BULK_FILE_OPERATION_TIMEOUT_MS, requestGatewayContent, requestJson, unwrapApiData, workspaceHeader } from "./http";
 import { consumeRealtimeSubscription } from "./stream/realtime";
 import { validateSseError } from "../sse/sseRuntimeSchemas";
 import type { WorkspaceUploadEntry } from "./workspaceFilesystem";
-import { gatewayWorkspaceKey, workspaceOwnerFromKey } from "./workspaceIdentity";
+import { gatewayWorkspaceKey, workspaceOwnerFromKey, workspaceRequestTargetFromKey } from "./workspaceIdentity";
 import type { APIResponse, AttachmentRef, WorkspaceFileMutationIntent, WorkspaceFileOperationReceipt } from "../types/backend";
 import { browserUuid } from "../utils/browserUuid";
 
@@ -134,38 +135,48 @@ type TransferObserver = {
   error: (error: unknown) => void;
 };
 
-const observations = new Map<string, {
-  controller: AbortController;
-  observers: Set<TransferObserver>;
-  items?: readonly FileTransferView[];
-}>();
+const observeTransferPage = sharedObservation<TransferObserver, { items?: readonly FileTransferView[] }>(
+  () => ({}), (state, listener) => { if (state.items) listener.update(state.items, true); },
+);
 
 export function observeWorkspaceFileTransfers(port: number, workspace: string, observer: TransferObserver): () => void {
-  const key = JSON.stringify([getApiBaseUrl(port), workspace]);
-  let observation = observations.get(key);
-  if (!observation) {
-    const current = { controller: new AbortController(), observers: new Set<TransferObserver>(), items: undefined as readonly FileTransferView[] | undefined };
-    observations.set(key, current);
-    observation = current;
+  const controller = new AbortController();
+  const key = JSON.stringify([port, workspace]);
+  void observeTransferPage(key, observer, controller.signal, (signal, current, notify) => {
     const publish = (items: readonly FileTransferView[], snapshot = false) => {
       current.items = items;
-      for (const listener of current.observers) listener.update(items, snapshot);
+      notify(listener => listener.update(items, snapshot));
     };
-    const { signal } = current.controller;
     let page: FileTransferView[] | undefined;
     let before: number | null = null;
-    void consumeRealtimeSubscription(port, () => {
+    const changes = new Map<string, FileTransferView>();
+    const apply = (event: FileTransferView) => {
+      const items = current.items ?? [];
+      const prior = items.find(item => item.receipt.operation_id === event.receipt.operation_id);
+      if (prior && prior.receipt.receipt_revision >= event.receipt.receipt_revision) return;
+      if (before !== null && event.receipt.queue_seq < before) {
+        notify(listener => listener.outsidePage?.(event));
+        return;
+      }
+      const next = items.filter(item => item !== prior);
+      next.push(event);
+      next.sort((left, right) => right.receipt.queue_seq - left.receipt.queue_seq);
+      if (next.indexOf(event) < 100) publish(next.slice(0, 100));
+      else notify(listener => listener.outsidePage?.(event));
+    };
+    return consumeRealtimeSubscription(port, () => {
       page = undefined;
+      changes.clear();
       return { path: ROOT + "/events", headers: workspaceHeader(workspace) };
     }, {
       signal,
       onDisconnected: error => {
         current.items = undefined;
-        for (const listener of current.observers) listener.disconnected?.(error);
+        notify(listener => listener.disconnected?.(error));
       },
       events: {
         error: defineRealtimeEvent(validateSseError, error => { throw new Error(error.message); }),
-        snapshot_begin: defineRealtimeEvent(() => null, () => { page = []; }),
+        snapshot_begin: defineRealtimeEvent(() => null, () => { page = []; current.items = undefined; changes.clear(); }),
         snapshot_item: defineRealtimeEvent(transferView, item => {
           if (!page || page.length >= 100) throw new Error("文件传输现态超出声明范围");
           page.push(item);
@@ -177,44 +188,33 @@ export function observeWorkspaceFileTransfers(port: number, workspace: string, o
         }, boundary => {
           if (!page) throw new Error("文件传输现态未建立");
           before = boundary;
-          const prior = new Map(current.items?.map(item => [item.receipt.operation_id, item]));
-          publish(page.map(item => {
-            const previous = prior.get(item.receipt.operation_id);
-            return previous && previous.receipt.receipt_revision > item.receipt.receipt_revision ? previous : item;
-          }), true);
+          // 页内的更新先合到基线。先发布旧页再补事件会让并发加入的视图看到倒退的回执。
+          const latest = new Map(page.map(item => [item.receipt.operation_id, item]));
           page = undefined;
+          for (const [id, change] of changes) {
+            const prior = latest.get(id);
+            if (prior && prior.receipt.receipt_revision >= change.receipt.receipt_revision) continue;
+            if (before === null || change.receipt.queue_seq >= before) latest.set(id, change);
+          }
+          const items = [...latest.values()].sort((a, b) => b.receipt.queue_seq - a.receipt.queue_seq).slice(0, 100);
+          publish(items, true);
+          const visible = new Set(items.map(item => item.receipt.operation_id));
+          for (const [id, change] of changes) {
+            if (!visible.has(id)) notify(listener => listener.outsidePage?.(change));
+          }
+          changes.clear();
         }),
         transfer: defineRealtimeEvent(transferView, event => {
-          const items = current.items ?? [];
-          const prior = items.find(item => item.receipt.operation_id === event.receipt.operation_id);
-          if (prior && prior.receipt.receipt_revision >= event.receipt.receipt_revision) return;
-          if (before !== null && event.receipt.queue_seq < before) {
-            for (const listener of current.observers) listener.outsidePage?.(event);
-            return;
-          }
-          const next = items.filter(item => item !== prior);
-          next.push(event);
-          next.sort((left, right) => right.receipt.queue_seq - left.receipt.queue_seq);
-          if (next.indexOf(event) < 100) publish(next.slice(0, 100));
-          else for (const listener of current.observers) listener.outsidePage?.(event);
+          if (page) {
+            const id = event.receipt.operation_id;
+            if ((changes.get(id)?.receipt.receipt_revision ?? -1) < event.receipt.receipt_revision) changes.set(id, event);
+          } else if (current.items) apply(event);
+          else throw new Error("文件传输变化早于现态页");
         }),
       },
-    }).catch(error => {
-      if (signal.aborted) return;
-      observations.delete(key);
-      current.items = undefined;
-      for (const listener of current.observers) listener.error(error);
     });
-  }
-  const active = observation;
-  active.observers.add(observer);
-  if (active.items) observer.update(active.items, true);
-  return () => {
-    active.observers.delete(observer);
-    if (active.observers.size > 0) return;
-    active.controller.abort();
-    if (observations.get(key) === active) observations.delete(key);
-  };
+  }, { port, target: workspaceRequestTargetFromKey(workspace) }).catch(error => { if (!controller.signal.aborted) observer.error(error); });
+  return () => controller.abort();
 }
 
 export function controlFileTransfer(port: number, workspace: string, operationId: string, action: "pause" | "cancel") {
@@ -260,12 +260,11 @@ async function sendRecordedUpload<T extends TransferReceipt>(port: number, works
       for (const hash of missing) {
         const offset = file.hashes.indexOf(hash) * width;
         if (offset < 0) throw new Error("目标返回了未登记的文件分片");
-        const response = await requestGatewayResponse(port, ROOT + part + "chunk", {
+        const { confirmed: confirmedChunkHash } = await requestGatewayContent(port, ROOT + part + "chunk", {
           method: "POST", headers: { ...workspaceHeader(workspace), ...headers,
             "Content-Type": "application/octet-stream", "X-Backyard-Upload-Hash": hash },
           body: entry.file.slice(offset, offset + width), signal, timeoutMs: LONG_UPLOAD_REQUEST_MS,
-        });
-        const { confirmed: confirmedChunkHash } = unwrapApiData(await response.json() as APIResponse<{ confirmed: string }>);
+        }, async response => unwrapApiData(await response.json() as APIResponse<{ confirmed: string }>));
         if (confirmedChunkHash !== hash) throw new Error("目标没有确认本次发送的分片");
       }
     }

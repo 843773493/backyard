@@ -9,10 +9,11 @@ import { errorDiagnostic, errorSummary } from '../../utils/errorMessage.js';
 import { failureSummary } from '../../../../shared/core/failurePresentation.js';
 import { discoverLlmModels, getConfigSourceDocument, testLlmModel } from '../../api/configSources.js';
 import { observeSecretMetadata, SecretsClient } from '../../api/secrets.js';
-import type { GatewaySecretsDTO } from '../../types/protocol_generated/backyard/gateway/v2/secrets.js';
-import type { GatewayWorkspaceRequestTarget } from '../../api/workspaceIdentity.js';
+import type { GatewaySecretsDTO } from '@backyard/protocol/json/gateway/v2/secrets';
+import TestHistory from './TestHistory.js';
+import { workspaceRequestKey, type GatewayWorkspaceRequestTarget } from '../../api/workspaceIdentity.js';
 import { ConfigSourceBaselineDTO, type ConfigSourceDocumentDTO, type LlmDiscoverRequest, type LlmDiscoverResultDTO,
-  type LlmDiscoveredModelDTO, type LlmProbeObservationDTO, type LlmTestResultDTO, type LlmTestStartDTO } from '../../types/protocol_generated/backyard/workspace/v2/public.js';
+  type LlmDiscoveredModelDTO, type LlmProbeObservationDTO, type LlmTestResultDTO, type LlmTestStartDTO } from '@backyard/protocol/json/workspace/v2/public';
 
 export interface ModelProbeEditor {
   target: GatewayWorkspaceRequestTarget;
@@ -151,13 +152,14 @@ export function ModelConnectionProbe({ providerId, providerName, models, selecte
   useEffect(() => { setObservedDocument(document); }, [document]);
   useEffect(() => {
     setKnownSecrets(undefined);
-    return observeSecretMetadata(editor.target.gateway_id, snapshot => setKnownSecrets(previous => {
+    return observeSecretMetadata(editor.target, snapshot => setKnownSecrets(previous => {
+      if (!snapshot) return undefined;
       if ('items' in snapshot) return snapshot;
       const created = snapshot.item;
       if (!previous || !created) return previous;
       return { ...previous, items: [...previous.items.filter(item => item.id !== created.id), created] };
     }));
-  }, [editor.target.gateway_id]);
+  }, [editor.target.gateway_id, editor.target.gateway_connection_id]);
   useEffect(() => {
     // 编辑使旧目录失效；测试保留其冻结观察，按版本明确显示过期。
     discovery.current?.abort();
@@ -368,6 +370,8 @@ export function ModelConnectionProbe({ providerId, providerName, models, selecte
       {missing.length ? <p>{t('configuration.probe.notReturned', missing.map(model => modelName(model.id)).join(', '))}</p> : null}
     </details> : null}
     {content.renderModels(testAction)}
+    {selectedModelId && <TestHistory key={JSON.stringify([workspaceRequestKey(editor.target), providerId, selectedModelId])}
+      target={editor.target} source={{ providerId, modelId: selectedModelId, testing: Boolean(testing) }} />}
     <details className="configuration-probe-more"><summary>{t('configuration.probe.diagnostics')}</summary>
     {content.upstreamDiscovery !== false ? <label><input type="checkbox" checked={editor.autoDiscover} onChange={event => editor.onAutoDiscover(event.target.checked)} /> {t('configuration.probe.autoDiscover')}</label> : null}
     <label className="configuration-entity-field">{t('configuration.probe.inputMode')}

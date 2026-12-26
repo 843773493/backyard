@@ -1,10 +1,10 @@
 import { failureSummary } from "../../../../shared/core/failurePresentation";
-import { useMemo, useRef } from "react";
+import { useMemo, useRef, useState, type ReactNode } from "react";
 import { t } from "../../../../shared/core/i18n/index.js";
 import type {
   WorkspaceFileContent,
 } from "../../types/backend";
-import type { WorkspaceFileSelection } from "../../utils/workspaceFileReferences";
+import { isHtmlFileReference, type WorkspaceFileSelection } from "../../utils/workspaceFileReferences";
 import { formatByteSize } from "../../utils/format";
 import WorkspaceMarkdownPreview from "./preview/WorkspaceMarkdownPreview";
 import WorkspaceCodePreview from "./preview/WorkspaceCodePreview";
@@ -67,6 +67,7 @@ interface WorkspaceFilePreviewAreaProps {
   onSaveEdit: () => Promise<void>;
   onOpenWorkspacePath: (path: string, fragment?: string) => Promise<void>;
   onOpenInEditor?: (path: string, selection: WorkspaceFileSelection | null) => void;
+  renderHtml?: (path: string, revision: string) => ReactNode;
   onClose?: () => void;
 }
 
@@ -93,6 +94,7 @@ export default function WorkspaceFilePreviewArea({
   onSaveEdit,
   onOpenWorkspacePath,
   onOpenInEditor,
+  renderHtml,
   onClose,
 }: WorkspaceFilePreviewAreaProps) {
   const activeTab = useMemo(
@@ -116,6 +118,10 @@ export default function WorkspaceFilePreviewArea({
   const scope = `${workspaceName || t("workspace.auxiliary.currentWorkspace")} · ${sessionTitle || t("workspace.auxiliary.currentSession")}`;
   const markdownActiveFile = activeTab?.previewType === "file" &&
     activeTab.language === "markdown";
+  const [htmlMode, setHtmlMode] = useState<{ path: string; selection: WorkspaceFileSelection | null; source: boolean }>();
+  const html = activeTab?.previewType === "file" && renderHtml && isHtmlFileReference(activeTab.path);
+  const source = html ? (htmlMode?.path === activeTab.path && htmlMode.selection === activeTab.selection ? htmlMode.source : Boolean(activeTab.selection)) : markdownSourceVisible;
+  const chooseSource = (show: boolean) => html ? setHtmlMode({ path: activeTab.path, selection: activeTab.selection, source: show }) : onMarkdownSourceChange(show);
   return (
     <section
       className={`workspace-preview-panel${visible ? "" : " preserve-mounted-hidden"}`}
@@ -144,23 +150,23 @@ export default function WorkspaceFilePreviewArea({
               <span className="workspace-preview-meta">
                 {activeTab.language} · {formatByteSize(activeTab.size)}
               </span>
-              {activeTab.language === "markdown" ? (
-                <div className="workspace-preview-mode-switch" role="group" aria-label={t("workspace.preview.markdown.viewMode")}>
+              {(markdownActiveFile || html) && !editingActiveFile ? (
+                <div className="workspace-preview-mode-switch" role="group" aria-label={t(html ? "workspace.preview.html.viewMode" : "workspace.preview.markdown.viewMode")}>
                   <button
                     type="button"
-                    className={markdownSourceVisible ? "active" : ""}
-                    aria-pressed={markdownSourceVisible}
-                    onClick={() => onMarkdownSourceChange(true)}
+                    className={source ? "active" : ""}
+                    aria-pressed={source}
+                    onClick={() => chooseSource(true)}
                   >
                     {t("workspace.preview.markdown.source")}
                   </button>
                   <button
                     type="button"
-                    className={!markdownSourceVisible ? "active" : ""}
-                    aria-pressed={!markdownSourceVisible}
-                    onClick={() => onMarkdownSourceChange(false)}
+                    className={!source ? "active" : ""}
+                    aria-pressed={!source}
+                    onClick={() => chooseSource(false)}
                   >
-                    {t("workspace.preview.markdown.preview")}
+                    {t(html ? "workspace.preview.html.page" : "workspace.preview.markdown.preview")}
                   </button>
                 </div>
               ) : null}
@@ -199,7 +205,8 @@ export default function WorkspaceFilePreviewArea({
         ) : null}
         {activeTab?.previewType === "file" ? (
           <>
-            {markdownActiveFile && !markdownSourceVisible && !editingActiveFile ? (
+            {html && !source && !editingActiveFile ? renderHtml(activeTab.path, activeTab.revision)
+              : markdownActiveFile && !markdownSourceVisible && !editingActiveFile ? (
               <WorkspaceMarkdownPreview
                 apiPort={apiPort}
                 workspaceId={workspaceId}

@@ -18,12 +18,12 @@ import { SyncDescriptor } from '../../upstream/src/vs/platform/instantiation/com
 import { IViewsService } from '../../upstream/src/vs/workbench/services/views/common/viewsService.js';
 import { CONFIGURATION_ACTION, CONFIGURATION_VIEW_ID, DebugConfigurationPane, listWorkspaceConfigurations, pickDebugWorkspace, workspaceConfigurations,
   type ConfigurationAction } from './configurationPane.js';
-import { fromScope, selectBreakpointConfiguration } from './breakpoints.js';
+import { fromScope, scriptDebugger, selectBreakpointConfiguration } from './breakpoints.js';
 import { IQuickInputService } from '../../upstream/src/vs/platform/quickinput/common/quickInput.js';
 import { IEditorService } from '../../upstream/src/vs/workbench/services/editor/common/editorService.js';
 import type { DebugModel } from '../../upstream/src/vs/workbench/contrib/debug/common/debugModel.js';
 import { IDebugService, VIEWLET_ID, type IDebugAdapterFactory } from '../../upstream/src/vs/workbench/contrib/debug/common/debug.js';
-import type { NodeDebugCapabilitiesDTO, NodeDebugConfigurationDTO, NodeDebugDebuggerContributionsDTO, NodeDebugStartRequest, NodeDebugStateDTO, NodeDebugRunReferenceDTO, NodeDebugConfigurationDraftRequest, WorkspaceFileRootsDTO } from '../../../web/src/types/protocol_generated/backyard/workspace/v2/public.js';
+import type { NodeDebugCapabilitiesDTO, NodeDebugConfigurationDTO, NodeDebugDebuggerContributionsDTO, NodeDebugStartRequest, NodeDebugStateDTO, NodeDebugRunReferenceDTO, NodeDebugConfigurationDraftRequest, WorkspaceFileRootsDTO } from '@backyard/protocol/json/workspace/v2/public';
 import { onGatewayTokenInvalidated } from '../../../web/src/api/http.js';
 import { gateway, type ThreadOwner } from '../workspace/agentApi.js';
 import { ThreadPane } from '../sessions/threadPane.js';
@@ -192,15 +192,19 @@ async function openPluginDebug(accessor: ServicesAccessor, request: 'launch' | '
         await selectAndAttach(debug, notification, selection, run, name, { assertOwner });
         return;
       }
-      const binding = await readyDebugger(owner);
-      const path = await quick.input({ title: t('workbench.debug.targetScript'), prompt: owner.title,
-        placeHolder: t('workbench.debug.scriptPathHint'), validateInput: async value => value.trim() ? undefined : t('workbench.debug.scriptPathRequired') });
+      const choice = await pickLaunchProfile(quick, owner);
+      if (!choice) return;
+      const { profile, binding } = choice;
+      const path = profile.program || await quick.input({
+        title: t('workbench.debug.targetScript'), prompt: owner.title + ' · ' + binding.label,
+        placeHolder: t('workbench.debug.scriptPathHint'),
+        validateInput: async value => scriptDebugger(value.trim()) === binding.type ? undefined : t('workbench.debug.scriptPathRequired', binding.label),
+      });
       if (!path) return;
       assertOwner();
-      const start = { session_id: owner.sessionId, thread_id: owner.threadId,
-        path, args: [], breakpoints: [], debugger_registration_id: binding.registration_id };
-      const run = await startThreadRun(owner, start);
-      await selectAndAttach(debug, notification, { ...owner, source: 'thread' }, run, path, { assertOwner });
+      const run = await startThreadRun(owner, { session_id: owner.sessionId, thread_id: owner.threadId,
+        path: path.trim(), launch_profile_name: profile.name, args: [], breakpoints: [], debugger_registration_id: binding.registration_id });
+      await selectAndAttach(debug, notification, { ...owner, source: 'thread' }, run, run.script_path, { assertOwner });
     } finally { releaseToken(); }
 }
 
@@ -219,13 +223,30 @@ function threadRunReference(state: NodeDebugStateDTO, registrationId?: string): 
     thread_id: state.thread_id, debugger_binding: state.debugger_binding, error_message: state.error_message };
 }
 
-async function readyDebugger(owner: DebugTarget) {
-  const published = await gateway.request<NodeDebugDebuggerContributionsDTO>(
-    `/api/v1/debug/node/debugger-contributions?workspace_id=${encodeURIComponent(owner.workspaceId)}`, {}, workspaceRequestKey(owner));
+async function pickLaunchProfile(quick: IQuickInputService, owner: DebugTarget, current?: NodeDebugConfigurationDTO) {
+  const key = workspaceRequestKey(owner);
+  const [published, capabilities] = await Promise.all([
+    gateway.request<NodeDebugDebuggerContributionsDTO>(
+      `/api/v1/debug/node/debugger-contributions?workspace_id=${encodeURIComponent(owner.workspaceId)}`, {}, key),
+    gateway.request<NodeDebugCapabilitiesDTO>('/api/v1/debug/node/capabilities', {}, key),
+  ]);
   if (published.gateway_id !== owner.gatewayId || published.workspace_id !== owner.workspaceId) throw new Error(t('workbench.debug.declarationOwnerMismatch'));
-  const candidates = published.debuggers.filter(item => item.type === 'node');
-  if (candidates.length !== 1) throw new Error(t('workbench.debug.noDebugger'));
-  return candidates[0];
+  const options = capabilities.launch_profiles.map(profile => {
+    const type = profile.adapter === 'node_inspector' ? 'node' : profile.adapter;
+    const candidates = published.debuggers.filter(item => item.type === type);
+    const binding = capabilities.enabled && profile.supported && capabilities.supported_adapters.includes(profile.adapter)
+      && candidates.length === 1 ? candidates[0] : undefined;
+    return { label: profile.name, description: binding?.label ?? profile.runtime, profile, binding,
+      detail: binding ? profile.program : t('workbench.debug.noDebugger', owner.title, profile.runtime) };
+  });
+  if (!options.length) throw new Error(t('workbench.debug.noDebugger', owner.title, capabilities.default_adapter));
+  const activeItem = options.find(option => option.label === current?.launch_profile_name)
+    ?? options.find(option => option.binding && (current?.script_path
+      ? option.binding.type === scriptDebugger(current.script_path) : option.profile.adapter === capabilities.default_adapter));
+  const picked = await quick.pick(options, { title: owner.title + ' · ' + t('debug.config.profile'), activeItem });
+  if (!picked) return;
+  if (!picked.binding) throw new Error(picked.detail);
+  return { profile: picked.profile, binding: picked.binding };
 }
 
 async function selectAndAttach(debug: IDebugService, notification: INotificationService, owner: DebugSelection,
@@ -234,7 +255,7 @@ async function selectAndAttach(debug: IDebugService, notification: INotification
   const binding = run.debugger_binding;
   const matchesScope = owner.source === 'thread' ? run.session_id === owner.sessionId && run.thread_id === owner.threadId
     : !run.session_id && !run.thread_id && run.configuration_id === owner.configurationId;
-  if (!matchesScope || !binding || binding.gateway_id !== owner.gatewayId || binding.workspace_id !== owner.workspaceId) {
+  if (!matchesScope || !binding || binding.type !== scriptDebugger(run.script_path) || binding.gateway_id !== owner.gatewayId || binding.workspace_id !== owner.workspaceId) {
     throw new Error(t('workbench.debug.launchReceiptMismatch'));
   }
   if (!['paused', 'running'].includes(run.status)) throw new Error(run.error_message ?? t('workbench.debug.noAttachableRun'));
@@ -253,7 +274,8 @@ async function selectAndAttach(debug: IDebugService, notification: INotification
     pluginDebug: { launchId: crypto.randomUUID(), owner, debugger: binding, rootUris: [roots.workspace_uri, roots.filesystem_uri], runId: run.run_id } };
   const resources = new DisposableStore();
   resources.add(debug.getAdapterManager().registerPluginDebugger(binding.registration_id, {
-    type: config.type, label: 'Node.js', languages: ['javascript', 'javascriptreact'],
+    type: config.type, ...(binding.type === 'debugpy' ? { label: 'Python', languages: ['python'] }
+      : { label: 'Node.js', languages: ['javascript', 'javascriptreact'] }),
   }, factoryFor(debug)));
   resources.add(debug.onDidEndSession(event => {
     const ended = (event.session.configuration as Partial<PluginDebugConfiguration>).pluginDebug;
@@ -374,25 +396,18 @@ CommandsRegistry.registerCommand(CONFIGURATION_ACTION, async (accessor, action: 
 });
 
 async function editDebugConfiguration(quick: IQuickInputService, dialog: IDialogService, owner: DebugTarget, current?: NodeDebugConfigurationDTO): Promise<Omit<NodeDebugConfigurationDraftRequest, 'breakpoints'> | undefined> {
-  const { launch_profiles } = await gateway.request<NodeDebugCapabilitiesDTO>('/api/v1/debug/node/capabilities', {}, workspaceRequestKey(owner));
-  const supported = launch_profiles.filter(profile => profile.supported);
-  let profile = supported.find(item => item.name === current?.launch_profile_name) ?? supported[0];
-  if (supported.length > 1 || (current?.launch_profile_name && current.launch_profile_name !== profile?.name)) {
-    const options = supported.map(item => ({ label: item.name, description: item.runtime, item }));
-    const picked = await quick.pick(options,
-      { title: t('debug.config.profile'), activeItem: options.find(option => option.item === profile) });
-    if (!picked) return;
-    profile = picked.item;
-  }
+  const choice = await pickLaunchProfile(quick, owner, current);
+  if (!choice) return;
+  const { profile, binding } = choice;
   const labels = [t('workbench.debug.configurationName'), t('workbench.debug.targetScript'),
     t('workbench.debug.workingDirectory'), t('workbench.debug.arguments')];
-  let values = [current?.name ?? '', current?.script_path ?? profile?.program ?? '',
-    (current?.working_directory ?? profile?.working_directory) || '.', JSON.stringify(current?.args ?? profile?.args ?? [])];
+  let values = [current?.name ?? '', current?.script_path ?? profile.program ?? '',
+    (current?.working_directory ?? profile.working_directory) || '.', JSON.stringify(current?.args ?? profile.args ?? [])];
   let error = '';
   for (;;) {
     const result = await dialog.input({
       message: t(current ? 'workbench.debug.editConfiguration' : 'workbench.debug.createConfiguration'),
-      detail: [owner.title, labels.join(' · '), error].filter(Boolean).join('\n'),
+      detail: [owner.title, binding.label + ' · ' + profile.name, labels.join(' · '), error].filter(Boolean).join('\n'),
       inputs: labels.map((placeholder, index) => ({ placeholder, value: values[index] })),
       primaryButton: t('debug.breakpoint.save'),
     });
@@ -400,6 +415,7 @@ async function editDebugConfiguration(quick: IQuickInputService, dialog: IDialog
     values = result.values;
     const [name, script, directory, args] = values.map(value => value.trim());
     if (!name || !script) { error = t('workbench.debug.configurationRequired'); continue; }
+    if (scriptDebugger(script) !== binding.type) { error = t('workbench.debug.scriptPathRequired', binding.label); continue; }
     let parsed: unknown;
     try { parsed = JSON.parse(args); } catch { /* 无效 JSON 与错误类型使用同一提示。 */ }
     if (!Array.isArray(parsed) || !parsed.every(item => typeof item === 'string')) {
@@ -407,6 +423,6 @@ async function editDebugConfiguration(quick: IQuickInputService, dialog: IDialog
       continue;
     }
     return { name, script_path: script, working_directory: directory || '.', args: parsed,
-      launch_profile_name: profile?.name ?? current?.launch_profile_name };
+      launch_profile_name: profile.name };
   }
 }

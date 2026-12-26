@@ -23,7 +23,7 @@ class PluginServiceDescriptor(BaseModel):
     model_config = ConfigDict(extra="ignore", strict=True, frozen=True)
 
     service_id: str = Field(min_length=1, pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
-    service_type: Literal["mcp", "terminal", "browser", "debug", "channel"]
+    service_type: Literal["mcp", "terminal", "browser", "debug", "channel", "hook"]
     protocol: Literal["streamable-http", "http", "websocket", "dap"]
 
     @model_validator(mode="after")
@@ -34,6 +34,7 @@ class PluginServiceDescriptor(BaseModel):
             "browser": {"http", "websocket"},
             "debug": {"dap"},
             "channel": {"http"},
+            "hook": {"http"},
         }
         if self.protocol not in allowed[self.service_type]:
             raise ValueError("服务协议与 service_type 不匹配")

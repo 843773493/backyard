@@ -15,7 +15,7 @@ import { createDeferredResult, flushReactEffects } from "../../tests/fixtures/se
 import SessionResourceExplorer from "./SessionResourceExplorer";
 import { gatewayWorkspaceKey } from "../../api/workspaceIdentity";
 import { sessionScopeKey } from "../../state/session/sessionScope";
-import { FederatedSearchEventDTO } from "../../types/protocol_generated/backyard/search/v1/public";
+import { FederatedSearchEventDTO } from "@backyard/protocol/json/search/v1/public";
 
 const WORKSPACE_ID = "00000000-0000-0000-0000-000000000001";
 const WORKSPACE_KEY = gatewayWorkspaceKey({ gateway_id: "gateway-test", workspace_id: WORKSPACE_ID });

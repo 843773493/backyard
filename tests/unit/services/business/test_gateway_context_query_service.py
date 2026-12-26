@@ -322,7 +322,7 @@ async def test_gateway_inventory_preserves_remote_gateway_authority(remote_works
     remote_id = _workspace_id(remote_workspace_index)
     transport = _FakeTransport([local_id, remote_id])
     remote_gateway = GatewayRemoteConnectionSummaryDTO(
-        gateway_connection_id="connection-remote",
+        gateway_connection_id="connection-remote", status="connected", generation=1, attempt=0, actions=["reconnect"],
         gateway_id=REMOTE_GATEWAY_ID, name="remote", host="remote.example", port=22,
         username="test", remote_gateway_port=8014,
     )

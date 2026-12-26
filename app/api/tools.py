@@ -26,6 +26,7 @@ from app.schemas.internal_v2.tool import (
     ToolSelectionPatchRequest,
 )
 from app.schemas.internal_v2.tool_test import (
+    ToolTestHistoryDTO,
     ToolTestRunDTO,
     ToolTestRunListDTO,
     ToolTestStartRequest,
@@ -90,6 +91,16 @@ async def list_tool_tests(
 ):
     result = ToolTestRunListDTO(items=test_service.list(tool_name=tool_name, limit=limit))
     return APIResponse(data=result, request_id=request_id)
+
+
+@router.get("/tests/history", response_model=APIResponse[ToolTestHistoryDTO], summary="查询工具最近五轮脱敏测试结果")
+def tool_test_history(
+    tool_name: str = Query(pattern=r"^[A-Za-z0-9_-][A-Za-z0-9_.-]*$"),
+    _: str = Depends(verify_local_token),
+    request_id: str = Depends(get_request_id),
+    test_service: ToolTestService = Depends(get_tool_test_service),
+):
+    return APIResponse(data=test_service.history(tool_name), request_id=request_id)
 
 
 @router.get(

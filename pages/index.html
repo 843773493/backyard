@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="Backyard 是面向本地项目的开源 AI 编程工作台。在同一个窗口读代码、尝试不同方案、审查差异并运行测试。">
+    <meta name="theme-color" content="#f3f2e9">
+    <title>Backyard — 开源 AI 编程工作台</title>
+    <link rel="icon" type="image/png" href="./favicon.png">
+    <link rel="stylesheet" href="./styles.css">
+    <script type="module" src="./main.js"></script>
+  </head>
+  <body>
+    <a class="skip-link" href="#main">跳至内容</a>
+    <header class="site-header" id="top">
+      <div class="wrap masthead">
+        <a class="brand" href="#top" aria-label="Backyard 首页">
+          <svg aria-hidden="true" width="31" height="31" viewBox="0 0 32 32" fill="none">
+            <rect width="32" height="32" fill="currentColor"/>
+            <path d="M5 22 13 10l4 6 3-4 7 10H5Z" stroke="#e5ef72" stroke-width="1.6" stroke-linejoin="round"/>
+          </svg>
+          Backyard
+        </a>
+        <nav class="site-nav" aria-label="主导航">
+          <a href="#workbench">工作台</a>
+          <a href="#get-started">快速上手</a>
+          <a class="repo-link" href="https://github.com/843773493/backyard">GitHub <span aria-hidden="true">↗</span></a>
+        </nav>
+      </div>
+    </header>
+
+    <main id="main" tabindex="-1">
+      <section class="hero" aria-labelledby="hero-title">
+        <svg class="terrain" aria-hidden="true" viewBox="0 0 840 530" fill="none" preserveAspectRatio="xMaxYMid slice">
+          <defs>
+            <pattern id="terrain-grid" width="28" height="28" patternUnits="userSpaceOnUse">
+              <path d="M28 0H0v28" stroke="currentColor" stroke-opacity=".22"/>
+            </pattern>
+          </defs>
+          <path d="M0 0h840v530H0z" fill="url(#terrain-grid)"/>
+          <path d="M-40 435 155 331 240 340 343 244 413 264 516 139 560 173 637 68 678 116 704 108 815 260 875 255v275H-40Z" fill="currentColor" fill-opacity=".12"/>
+          <g stroke="currentColor" stroke-width="1.25">
+            <path d="M-40 435 155 331 240 340 343 244 413 264 516 139 560 173 637 68 678 116 704 108 815 260 875 255"/>
+            <path d="m72 413 92-59 91 8 94-94 68 23 103-124 44 33 73-103 39 47 20-8 118 149 70-1"/>
+            <path d="m115 426 64-48 87 5 87-88 76 21 94-115 41 25 75-93 37 39 15-3 117 142 70 2"/>
+            <path d="m171 436 47-36 63 6 79-85 78 20 87-106 48 22 70-83 31 36 15-4 109 132 88 10"/>
+            <path d="m232 447 67-16 68-81 79 16 83-102 44 19 75-77 25 33 13-5 109 130 83 15"/>
+            <path d="m305 457 67-80 82 15 80-95 46 12 69-70 44 46 95 106 91 14"/>
+            <path d="m371 462 34-54 59 11 76-90 49 8 64-67 32 36 94 111 95 12"/>
+            <path d="m434 469 44-24 66-82 54 2 59-66 118 137 97 19"/>
+            <path d="m528 462 34-63 50-2 48-66 107 130 105 18"/>
+            <path d="m603 462 54-93 66 81 42 34 108 19"/>
+          </g>
+        </svg>
+        <div class="wrap">
+          <div class="hero-intro">
+            <div>
+              <p class="kicker hero-kicker" lang="en"><span class="signal" aria-hidden="true"></span> BACKYARD / AI CODING WORKBENCH</p>
+              <h1 id="hero-title">从读懂代码，<br><em>到验证改动。</em></h1>
+            </div>
+            <div class="hero-detail">
+              <p>Backyard 是面向本地项目的开源 AI 编程工作台。和助手一起读代码、试方案，在同一个窗口看差异、跑测试。</p>
+              <a class="action" href="https://github.com/843773493/backyard/releases">查看发行版本 <span aria-hidden="true">↗</span></a>
+            </div>
+          </div>
+
+          <figure class="workbench-shot">
+            <div class="shot-label" aria-hidden="true"><span class="shot-index">FIG. 01</span><span>BACKYARD / WORKBENCH</span><span class="shot-theme">雪山湖泊主题</span></div>
+            <img src="./backyard-workbench.webp" width="2244" height="1320" fetchpriority="high" alt="Backyard 工作台：左侧是项目文件与会话，中间是助手对话，右侧显示代码差异，底部终端显示两项测试通过。">
+            <figcaption><strong>现场记录 01</strong><span>给徒步路线按距离排序：从助手对话，到代码差异，再到终端测试结果。</span></figcaption>
+          </figure>
+        </div>
+      </section>
+
+      <section class="workbench section-pad wrap" id="workbench" tabindex="-1" aria-labelledby="workbench-title">
+        <header class="section-heading">
+          <p class="kicker" lang="en">01 / THE WORKBENCH</p>
+          <h2 id="workbench-title">动手，也能接手。</h2>
+          <p>把工作交给助手之前和之后，你都可以回到具体的代码。</p>
+        </header>
+        <dl class="field-list">
+          <div><dt><span aria-hidden="true">01</span>从一段代码开始</dt><dd>把文件或选中的代码带进对话，请助手解释实现、追查报错或着手修改，也能回看它调用过的工具。</dd></div>
+          <div><dt><span aria-hidden="true">02</span>从一条消息分支</dt><dd>打开旧会话接着做。想换一种实现，就从某条消息开启会话分支，不必从头交代上下文。</dd></div>
+          <div><dt><span aria-hidden="true">03</span>用差异和测试验收</dt><dd>将会话、编辑器和文件差异分屏查看；不只听助手说改了什么，还能核对每行改动，再到终端跑测试。</dd></div>
+          <div><dt><span aria-hidden="true">04</span>按任务选模型</dt><dd>在工作台配置自己的模型 Provider，根据手头的任务选择要用的模型。</dd></div>
+        </dl>
+      </section>
+
+      <section class="start section-pad" id="get-started" tabindex="-1" aria-labelledby="start-title">
+        <div class="wrap">
+          <header class="section-heading">
+            <p class="kicker" lang="en">02 / FIRST SESSION</p>
+            <h2 id="start-title">从手头的一件事开始。</h2>
+          </header>
+          <ol class="steps">
+            <li><h3>打开项目目录</h3><p>在欢迎页选择项目目录，把它作为工作区。</p></li>
+            <li><h3>配置模型</h3><p>打开「模型与 Provider」，填写服务所需的模型名、API 地址和密钥等信息。</p></li>
+            <li><h3>新建会话</h3><p>选一个要解决的问题，试试把下面的提示词发给助手。</p></li>
+          </ol>
+          <div class="prompt">
+            <div class="prompt-header">
+              <p class="kicker">示例 / 排查失败测试</p>
+              <button class="copy" type="button" data-copy="starter-prompt" hidden>复制示例</button>
+            </div>
+            <code id="starter-prompt">先帮我找出这条测试为什么失败，告诉我需要改哪几行。先给出判断依据，不要修改文件。</code>
+            <span class="copy-status" data-copy-status role="status"></span>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div class="wrap footer-line">
+        <p><strong>Backyard</strong> <span>开源 AI 编程工作台</span></p>
+        <div class="footer-links">
+          <a href="https://github.com/843773493/backyard/releases">发行版本 <span aria-hidden="true">↗</span></a>
+          <a href="https://github.com/843773493/backyard">GitHub 仓库 <span aria-hidden="true">↗</span></a>
+        </div>
+      </div>
+    </footer>
+  </body>
+</html>

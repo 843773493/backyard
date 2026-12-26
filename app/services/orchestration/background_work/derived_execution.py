@@ -48,6 +48,7 @@ from app.domain.itemized.resource_activation import ResourceActivationPolicySnap
 from app.prompting import internal_message_factory
 from app.runtime.agent_runtime import build_model_plan_candidates
 from app.services.infrastructure.config_service import ConfigService
+from app.services.infrastructure.provider_usage.capture import usage_purpose
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
@@ -246,7 +247,9 @@ class DerivedExecutionHandler:
                     execution_id=self.execution_id(frozen), admission_idempotency_key=f"derived-admission:{frozen.plan_id}",
                     derived_reference=reference),
             )
+            detail = "naming_suggestion" if "naming_suggestion_revision" in payload else log_purpose
             with (
+                usage_purpose("derived", detail or "derived"),
                 session_thread_owner_scope(MutationIntentOwner(frozen.session_id, frozen.thread_id), langgraph_thread_id=frozen.thread_id),
                 execution_admission_scope(admission, langgraph_thread_id=frozen.thread_id),
             ):

@@ -1,5 +1,6 @@
 import { errorDiagnostic, errorMessage } from '../../../../../src/clients/web/src/utils/errorMessage.js';
 import { copyTextToClipboard } from '../../../../../src/clients/web/src/utils/clipboard.js';
+import { localPluginMatches } from '../../../../../src/clients/workbench/src/extensions/packages/pluginInventory.js';
 import { t } from '../../../../../src/clients/shared/core/i18n/index.js';
 import { afterAll, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
@@ -133,8 +134,6 @@ function createInstallCommand(request, picks, inputs, observed, options = {}) {
   const activePluginInstallations = options.activePluginInstallations ?? new Map();
   const installationKey = localizedFunction(`${declaration('installationKey')}\nreturn installationKey;`)();
   const installationFailureText = localizedFunction(`${declaration('installationFailureText')}\nreturn installationFailureText;`)();
-  const runPluginInstallation = localizedFunction('activePluginInstallations', 'installationKey',
-    `${declaration('runPluginInstallation')}\nreturn runPluginInstallation;`)(activePluginInstallations, installationKey);
   const pluginGatewayLabel = localizedFunction(`${declaration('pluginGatewayLabel')}\nreturn pluginGatewayLabel;`)();
   const notifications = options.notifications ?? { info() {}, error() {} };
   const observe = localizedFunction('gateway', 'timeout', 'ProgressLocation', 'DEFAULT_API_REQUEST_TIMEOUT_MS', 'readInstallation', 'errorsText', 'installationFailureText', 'pluginGatewayLabel',
@@ -148,18 +147,19 @@ function createInstallCommand(request, picks, inputs, observed, options = {}) {
   const lifecycle = options.lifecycle ?? { gatewayId: 'entry-gateway', context: new Set(), auth: new Set() };
   const context = { getSnapshot: () => ({ gatewayId: lifecycle.gatewayId }),
     subscribe(listener) { lifecycle.context.add(listener); return () => lifecycle.context.delete(listener); } };
-  const createManagementTargetLifecycle = localizedFunction('CancellationTokenSource', 'workspaceContext', 'onGatewayTokenInvalidated',
+  const createManagementTargetLifecycle = localizedFunction('CancellationTokenSource', 'workspaceContext', 'onGatewayTokenInvalidated', 'onConnectionInvalidated',
     `${managementDeclaration('createManagementTargetLifecycle')}\nreturn createManagementTargetLifecycle;`)(
     CancellationTokenSource, context, (_port, listener) => {
       lifecycle.auth.add(listener);
       return () => lifecycle.auth.delete(listener);
-    });
+    }, options.onConnectionInvalidated ?? (() => () => {}));
   const install = localizedFunction('GatewayRequestError', 'createManagementTargetLifecycle', 'gateway', 'generateUuid', 'observeInstallation', 'errorsText', 'requireInstallationOwner',
-    'readInstallation', 'installationKey', 'runPluginInstallation', 'installationFailureText', 'pluginGatewayLabel',
-    `${declaration('installPackageFromView')}\nreturn installPackageFromView;`)(
+    'readInstallation', 'installationKey', 'activePluginInstallations', 'installationFailureText', 'pluginGatewayLabel', 'onDidChangeExtensionManagementTarget',
+    `
+${['installPackageFromView', 'installPluginAcquisition', 'selectSourceArtifact', 'confirmPlugin', 'readPluginCatalog'].map(name => declaration(name)).join('\n')}\nreturn installPackageFromView;`)(
     GatewayRequestError, createManagementTargetLifecycle, gateway, options.generateUuid ?? (() => 'operation-original'), observeInstallation,
-    error => error instanceof Error ? error.message : String(error), requireOwner, read, installationKey, runPluginInstallation,
-    installationFailureText, pluginGatewayLabel);
+    error => error instanceof Error ? error.message : String(error), requireOwner, read, installationKey, activePluginInstallations,
+    installationFailureText, pluginGatewayLabel, options.onTargetChange ?? (() => ({ dispose() {} })));
   const quickInputToken = {}, notificationToken = {}, progressToken = {};
   const run = localizedFunction('managementGateway', 'IQuickInputService', 'INotificationService', 'IProgressService', 'installPackageFromView', 'workspaceContext',
     `${declaration('installServicePluginPackage')}\nreturn installServicePluginPackage;`)(
@@ -214,7 +214,7 @@ test('插件绑定读取使用实际来源目录，无内置层时仍能取得 G
         source_effective: { plugins: { runtime: { entries: [binding] }, workspace_defaults: { entries: [{ ...binding, enabled: false }] } } } };
     }
   }
-  const read = localizedFunction('ConfigurationSourceOwner', `${configurationDeclaration('bindingsAt')}\n${configurationDeclaration('readPluginBindings')}\nreturn readPluginBindings;`)(Owner);
+  const read = localizedFunction('ConfigurationSourceOwner', `${configurationDeclaration('bindingsAt')}\n${configurationDeclaration('readBindingDocument')}\n${configurationDeclaration('readPluginBindingState')}\n${configurationDeclaration('readPluginBindings')}\nreturn readPluginBindings;`)(Owner);
   const gateway = { gateway_id: 'gateway-original', gateway_connection_id: 'route-original' };
   expect(await read('gateway', gateway)).toEqual([binding]);
   expect(await read('workspace', { ...gateway, workspace_id: 'workspace-a' })).toEqual([{ ...binding, workspace_id: 'workspace-a' }]);
@@ -596,7 +596,7 @@ test('卸载菜单在发起确认与请求流程前立即禁用，结算后恢�
   const click = classCallback('ServicePluginPackagesView', 'drawPackages', 'uninstallPackageFromView', {
     uninstall, entryGatewayId: 'entry-gateway', pluginTarget: { gateway_id: 'gateway-original' },
     manifest: { package_id: 'sample', version: '1.0.0' }, uninstallPackageFromView: async () => {},
-    group: { versions: [{ package_id: 'sample', version: '1.0.0' }] }, state: { lifecycle: { token: {} } },
+    removable: [{ package_id: 'sample', version: '1.0.0' }], state: { lifecycle: { token: {} } },
   });
   const pending = click.call({ runTargetOperation() { operationStarted = !uninstall.enabled; return release.promise; } });
   expect(uninstall.enabled).toBe(false); expect(operationStarted).toBe(true);
@@ -706,20 +706,21 @@ test('动作跟随来源绑定，pending 期望不被旧 active 状态覆盖，�
 });
 
 function runtimeScope(workspaceId, gatewayId = 'gateway-original') {
-  const streams = [], errors = [], rendered = [], reads = [];
+  const streams = [], errors = [], rendered = [], reads = [], configs = [];
   const controller = new AbortController();
   const Scope = localizedFunction('Disposable', 'toDisposable', 'Emitter', 'DeferredPromise', 'raceTimeout',
-    'DEFAULT_API_REQUEST_TIMEOUT_MS', 'createManagementTargetLifecycle', 'watchPluginRuntimeStatus', 'readPluginBindings', 'pluginError',
+    'DEFAULT_API_REQUEST_TIMEOUT_MS', 'createManagementTargetLifecycle', 'watchPluginRuntimeStatus', 'readPluginBindingState', 'watchConfigChanges',
     `${declaration('PluginScope', scopePath, scopeSource)}\nreturn PluginScope;`)(Disposable, toDisposable, Emitter, DeferredPromise, raceTimeout, 1000,
     () => ({ signal: controller.signal, dispose() { controller.abort(); } }),
     (target, signal, next) => new Promise((resolve, reject) => {
       streams.push({ target, signal, next, reject }); signal.addEventListener('abort', resolve, { once: true });
-    }), async (scope, target) => { reads.push({ scope, target }); return []; }, error => error.message);
+    }), async (scope, target) => { reads.push({ scope, target }); return { desired: [], active: [], restartRequired: false }; },
+    async (target, signal, next) => { configs.push({ target, signal, next }); next(); });
   const target = { gateway_id: gatewayId };
   const state = new Scope(workspaceId ? 'workspace' : 'gateway', target,
     workspaceId ? { ...target, workspace_id: workspaceId } : undefined, { onDidChangeConfiguration: () => toDisposable(() => {}) });
   state.onDidChange(() => rendered.push(state.runtime));
-  return { state, streams, errors, rendered, reads };
+  return { state, streams, errors, rendered, reads, configs };
 }
 const snapshot = { plugins: [], configured_bindings: [], workspace_configurations: [] };
 
@@ -735,7 +736,7 @@ test('管理初始化等同一状态流首快照，后续投影更新；释放�
 
 test('仅本范围 active 绑定变化重读来源；兄弟与实例变化不重订阅或重读库存', async () => {
   for (const workspaceId of [undefined, 'workspace-a']) {
-    const { state, streams, reads, errors } = runtimeScope(workspaceId);
+    const { state, streams, reads, errors, configs } = runtimeScope(workspaceId);
     const binding = { package_id: 'sample', plugin_id: 'command', package_version: '1.0.0', enabled: true, workspace_id: workspaceId };
     const first = { ...snapshot, configured_bindings: [binding] };
     const initial = state.load(); streams[0].next(first); await initial; expect(reads).toHaveLength(1);
@@ -743,6 +744,10 @@ test('仅本范围 active 绑定变化重读来源；兄弟与实例变化不重
     streams[0].next({ ...first, configured_bindings: [binding, sibling], plugins: [{ revision: 'instance-next' }] });
     expect(reads).toHaveLength(1);
     streams[0].next({ ...first, configured_bindings: [{ ...binding, enabled: false }, sibling] });
+    if (workspaceId) {
+      expect(reads).toHaveLength(1);
+      configs[0].next({ changed_paths: ['/plugins/runtime/entries'] });
+    }
     await Promise.resolve(); expect(reads).toHaveLength(2); expect(streams).toHaveLength(1);
     expect(streams[0].signal.aborted).toBe(false); expect(errors).toEqual([]); state.dispose();
   }
@@ -835,13 +840,18 @@ test('重启提交前核入口，已经提交后不因入口变化改投目标',
   await action.run(); expect(calls).toHaveLength(1);
 });
 
-test('秘密写入已返回原 owner 回执后，入口失效仍提交该回执而不产生无主引用', async () => {
+test.each([
+  ['合法回执在入口失效后仍向原来源提交', null],
+  ['拒绝不同来源', { source_key: 'other' }],
+  ['拒绝不同插件版本', { package_version: '2.0.0' }],
+  ['拒绝无效秘密版本', { version: 'invalid' }],
+])('秘密写入回执 %s', async (_label, mismatch) => {
   const state = { gatewayId: 'entry-gateway', context: new Set(), auth: new Set() };
   const harness = managementLifecycleHarness(state);
   const lifecycle = harness.create('原 Gateway 已改变', 'entry-gateway');
   const target = { gateway_id: 'gateway-original', gateway_connection_id: 'connection-original' };
-  const reference = { kind: 'plugin_private_file', gateway_id: target.gateway_id, package_id: 'sample', plugin_id: 'sample.plugin',
-    parameter_pointer: '/credential', version: 'private-version-original' };
+  const reference = { kind: 'plugin_secret', gateway_id: target.gateway_id, package_id: 'sample', plugin_id: 'sample.plugin',
+    parameter_pointer: '/credential', source_key: 'gateway-source-original', package_version: '1.0.0', version: 'a'.repeat(32) };
   const calls = [], notifications = [];
   const document = { writable: true, source_key: 'gateway-source-original', jsonc: '{}', effective: {},
     file_digest: 'file-original', layer_revision: 1, layer_digest: 'layer-original', active_revision: 1, active_digest: 'active-original',
@@ -862,11 +872,11 @@ test('秘密写入已返回原 owner 回执后，入口失效仍提交该回执�
     `${configurationDeclaration('manageConfig')}\nreturn manageConfig;`)(
     class { constructor() { return owner; } }, async () => ({ source_key: 'gateway-source-original' }),
     (a, b) => a.package_id === b.package_id && a.plugin_id === b.plugin_id, () => [], () => ({}), saveSourceEdit,
-    () => ({ path: ['credential'], current: undefined }), () => '秘密值已隐藏', () => '{"credential":{"kind":"plugin_private_file"}}',
+    () => ({ path: ['credential'], current: undefined }), () => '秘密值已隐藏', () => '{"credential":{"kind":"plugin_secret"}}',
     { async request(path, options) {
       calls.push({ kind: 'private-input', path, options });
       harness.invalidateGateway('entry-other');
-      return reference;
+      return { ...reference, ...mismatch };
     } }, () => ({}), () => ({ 'X-Backyard-Target-Gateway-Id': target.gateway_id }),
     { info: message => notifications.push(message), error: message => notifications.push(message) });
   let picks = 0;
@@ -876,9 +886,15 @@ test('秘密写入已返回原 owner 回执后，入口失效仍提交该回执�
   };
 
   try {
-    await manage('gateway', target, undefined, quickInput, { info: message => notifications.push(message),
+    const operation = manage('gateway', target, undefined, quickInput, { info: message => notifications.push(message),
       error: message => notifications.push(message) }, { package_id: 'sample', plugin_id: 'sample.plugin', package_version: '1.0.0' },
     null, false, { pointer: '/credential', schema: { type: 'string' } }, lifecycle.check, lifecycle.token, lifecycle.signal);
+    if (mismatch) {
+      await expect(operation).rejects.toThrow(t('plugins.privateReceiptMismatch'));
+      expect(calls.some(call => call.kind === 'preflight' || call.kind === 'save')).toBe(false);
+      return;
+    }
+    await operation;
   } finally { lifecycle.dispose(); }
 
   const secretWrite = calls.find(call => call.kind === 'private-input');
@@ -889,7 +905,7 @@ test('秘密写入已返回原 owner 回执后，入口失效仍提交该回执�
   expect(JSON.parse(secretWrite.options.body)).toMatchObject({ gateway_id: 'gateway-original', source_key: 'gateway-source-original' });
   expect(preflight.signal).toBeUndefined();
   expect(save.signal).toBeUndefined();
-  expect(save.intent.jsonc).toBe('{"credential":{"kind":"plugin_private_file"}}');
+  expect(save.intent.jsonc).toBe('{"credential":{"kind":"plugin_secret"}}');
   expect(save.intent.idempotency_key).toBe('edit-original');
   expect(picks).toBe(2);
   expect(notifications.some(message => message.includes('来源已保存'))).toBe(true);
@@ -988,7 +1004,8 @@ test('Quick Access 打开工作区插件详情时提示先选择工作区', asyn
   const owner = parsed.statements.find(statement => statement.name?.text === 'ServicePluginPackagesView');
   const method = owner?.members.find(member => ts.isMethodDeclaration(member) && member.name?.getText(parsed) === 'openPlugin');
   if (!method) throw new Error(`实际源码缺少 ${sourcePath}#ServicePluginPackagesView.openPlugin`);
-  const compiled = ts.transpile(`class View { ${ts.createPrinter().printNode(ts.EmitHint.Unspecified, method, parsed)} }`,
+  const openScope = owner.members.find(member => member.name?.getText(parsed) === 'openScope');
+  const compiled = ts.transpile(`class View { ${openScope.getText(parsed)} ${method.getText(parsed)} }`,
     { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None });
   class PluginInput { constructor(...args) { this.args = args; } }
   const target = { gateway_id: 'gateway-original', gateway_connection_id: 'route-original' };
@@ -1002,4 +1019,71 @@ test('Quick Access 打开工作区插件详情时提示先选择工作区', asyn
   expect(opened).toEqual([]);
   await view.openPlugin(target, 'sample', '1.0.0', 'probe', 'gateway');
   expect(opened[0].args).toEqual([target, undefined, 'gateway', 'sample', '1.0.0', 'probe', 'probe']);
+});
+
+test('本地推荐优先列出绑定版本与状态，再按页显示随附制品；拒绝不写入，无来源不联网', async () => {
+  const manifest = (version, id) => ({ package_id: id, name: id, version, plugins: [
+    { id, name: id, instance_scope: 'gateway', contributes: { skills: [], services: [], themes: [], channels: [],
+      presentation: { keywords: ['文件'], capabilities: ['归档'], categories: [] } } }] });
+  const inventory = { packages: ['1.0.0', '2.0.0'].map(v => ({ manifest: manifest(v, 'local') })),
+    runtime_catalog: { items: Array.from({ length: 21 }, (_, n) => ({ manifest: manifest('1.0.0', 'bundle' + n), digest: 'digest' + n })) } };
+  const state = { inventory, scope: 'gateway', bindings: [{ package_id: 'local', plugin_id: 'local', package_version: '1.0.0' }],
+    target: { gateway_id: 'entry' }, summary: () => '已停用', lifecycle: { entryGatewayId: 'entry' } };
+  const reports = [], displays = [], installed = [];
+  const recommend = localizedFunction('localPluginMatches', 'createManagementTargetLifecycle', 'installPluginAcquisition',
+    ['pluginGatewayLabel', 'confirmPlugin', 'recommendPlugins'].map(name => declaration(name)).join('\n') + '\nreturn recommendPlugins;')(
+    localPluginMatches, () => ({ check() {}, dispose() {} }), (...args) => installed.push(args));
+  const quick = { input: async () => '文件 归档', pick: async items => {
+    displays.push(items);
+    return displays.length === 1 ? items.at(-1) : items[0];
+  } };
+  const notify = { info: text => reports.push(text) };
+  await recommend(state, quick, notify, {}, () => { throw new Error('不得调用插件'); });
+  expect(displays[0]).toHaveLength(21);
+  expect(displays[0][0]).toMatchObject({ description: '已安装 · 已停用', detail: '匹配“文件 · 归档”' });
+  expect(displays[0][0].label).toContain('local@1.0.0');
+  expect(displays[1]).toHaveLength(2);
+  expect(displays[2][1].detail).toContain('digest19');
+  expect(installed).toEqual([]);
+  await recommend(state, { input: async () => '无匹配' }, notify, {}, () => {});
+  expect(reports).toEqual([t('plugins.recommend.empty')]);
+});
+
+test('来源仅收到明确检索条件；确认后切换路由、同版更换摘要或改版都不安装', async () => {
+  const source = { source_id: 'proof', enabled: true };
+  const artifact = { package_id: 'archive', package_version: '1.0.0', digest: 'digest-1', filename: 'a.zip', url: 'https://example.org/a.zip' };
+  for (const action of ['cancel', 'route', 'selection', 'digest', 'version', 'accept']) {
+    const calls = [], observed = [];
+    let invalidate, switchTarget;
+    const command = createInstallCommand(async (path, body) => {
+      calls.push(path.split('/').at(-1));
+      if (path.endsWith('/inventory')) return { sources: { entries: [source] } };
+      if (path.endsWith('/source-catalog')) {
+        expect(body).toEqual({ gateway_id: 'gateway-original', gateway_connection_id: 'connection-original',
+          source_id: 'proof', query: 'archive', compatible_only: true });
+        const current = calls.length === 3 ? action : '';
+        return { gateway_id: body.gateway_id, source_id: 'proof', catalog_revision: 'r1',
+          items: [{ ...artifact, ...(current === 'digest' ? { digest: 'digest-2' } : current === 'version' ? { package_version: '2.0.0' } : {}) }] };
+      }
+      expect(body.artifact).toEqual(artifact);
+      expect(body.catalog_revision).toBe('r1');
+      return operation();
+    }, [{ kind: 'source' }, { source }, { label: 'archive@1.0.0', artifact }, { accept: action !== 'cancel' }], ['archive'], observed, {
+      onConnectionInvalidated: (_port, target, callback) => { expect(target.gateway_connection_id).toBe('connection-original'); invalidate = callback; return () => {}; },
+      onTargetChange: callback => { switchTarget = callback; return { dispose() {} }; },
+      beforeInput(dialog, _token, items) {
+        if (dialog.prompt) expect(dialog.prompt).toContain('proof');
+        if (!items?.some(item => item.accept)) return;
+        expect(dialog.title).toContain('connection-original');
+        expect(items[1].detail).toContain('proof · digest-1');
+        if (action === 'route') invalidate();
+        if (action === 'selection') switchTarget();
+      },
+    });
+    if (['route', 'selection'].includes(action)) await expect(command()).rejects.toThrow('原 Gateway');
+    else if (['digest', 'version'].includes(action)) await expect(command()).rejects.toThrow(t('plugins.recommend.changed'));
+    else await command();
+    expect(calls.filter(path => path === 'install')).toHaveLength(action === 'accept' ? 1 : 0);
+    expect(calls.filter(path => path === 'source-catalog')).toHaveLength(['route', 'selection', 'cancel'].includes(action) ? 1 : 2);
+  }
 });

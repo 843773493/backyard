@@ -19,6 +19,7 @@ import { copyTextToClipboard } from "../../../utils/clipboard";
 import TooltipButton, { TooltipText } from "../../overlays/TooltipButton";
 import GatewayRuntimeObservation from "./GatewayRuntimeObservation";
 import GatewayInstanceResourcesView from "./GatewayInstanceResourcesView";
+import GatewayDiagnosticHistory from "./GatewayDiagnosticHistory";
 
 interface GatewayDiagnosticsPanelProps {
   apiPort: number;
@@ -59,7 +60,7 @@ export default function GatewayDiagnosticsPanel({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const [copyNotice, setCopyNotice] = useActionFeedback();
-  const [page, setPage] = useState<"logs" | "process" | "monitor" | "storage">("logs");
+  const [page, setPage] = useState<"logs" | "process" | "monitor" | "history" | "storage">("logs");
   const [query, setQuery] = useState("");
   const [actionError, setActionError] = useState<unknown>(null);
   // 诊断范围可被连续切换；只有最后一次发起的响应才允许写入展示态，否则先发后到的
@@ -145,7 +146,7 @@ export default function GatewayDiagnosticsPanel({
         <nav aria-label={t("gateway.control.diagnostics")}>
           {([
             ["logs", "gateway.diagnostics.logEntries"], ["process", "gateway.diagnostics.processLogSettings"],
-            ["monitor", "gateway.observation.title"], ["storage", "gateway.storage.title"],
+            ["monitor", "gateway.observation.title"], ["history", "gateway.history.title"], ["storage", "gateway.storage.title"],
           ] as const).map(([id, label]) => (
             <TooltipButton key={id} type="button" aria-label={t(label)} tooltip={t(label)}
               aria-pressed={page === id} onClick={() => setPage(id)}>
@@ -176,6 +177,8 @@ export default function GatewayDiagnosticsPanel({
       {diagnostics ? (
         <>
           <div className="gateway-diagnostics-content" key={page}>
+          {page === "history" && visible && <GatewayDiagnosticHistory key={scopeKey} port={apiPort}
+            diagnostics={diagnostics} onOpenLog={onOpenLog} />}
           {page === "storage" && <section className="gateway-diagnostics-runtime" aria-label={t("gateway.storage.title")}>
             <h3>{t("gateway.storage.title")}</h3>
             <p>{t("gateway.storage.controlDirectory")} <code>{diagnostics.control_directory ?? t("gateway.storage.unreported")}</code></p>

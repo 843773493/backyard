@@ -425,3 +425,51 @@
   background: var(--bkyd-panel-background);
   box-shadow: 0 8px 24px color-mix(in srgb, var(--bkyd-text-primary) 18%, transparent);
 }
+
+.composer-voice-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  margin-block: 4px;
+  color: var(--bkyd-text-primary);
+  font-size: var(--bkyd-font-size-small);
+  overflow-wrap: anywhere;
+}
+.composer-voice-status > span {
+  min-width: 0;
+  max-height: 5em;
+  overflow: auto;
+}
+.composer-voice-status > .composer-voice-caption:not(:empty) {
+  flex-basis: 100%;
+  white-space: pre-wrap;
+}
+.composer-voice-status canvas { width: 56px; height: 20px; }
+.composer-voice-status button { max-width: 100%; white-space: normal; }
+.composer-voice-button {
+  position: relative;
+  flex: 0 0 30px;
+  width: 30px;
+  height: 30px;
+}
+[data-bkyd-button-slot="composer.dictation"] {
+  --bkyd-button-texture: var(--backyard-theme-button-texture-composer-dictation, var(--backyard-theme-button-texture-default, none));
+  --voice-icon: var(--backyard-theme-button-texture-composer-dictation-icon);
+  --voice-icon-visibility: var(--backyard-theme-button-texture-composer-dictation-icon-visibility, visible);
+}
+[data-bkyd-button-slot="composer.call"] {
+  --bkyd-button-texture: var(--backyard-theme-button-texture-composer-call, var(--backyard-theme-button-texture-default, none));
+  --voice-icon: var(--backyard-theme-button-texture-composer-call-icon);
+  --voice-icon-visibility: var(--backyard-theme-button-texture-composer-call-icon-visibility, visible);
+}
+.composer-voice-button::before {
+  content: "";
+  position: absolute;
+  inset: 4px;
+  pointer-events: none;
+  background: var(--voice-icon, none) center / contain no-repeat;
+}
+
+.composer-voice-button > :is(.codicon, svg) { visibility: var(--voice-icon-visibility); }

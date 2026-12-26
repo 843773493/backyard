@@ -111,6 +111,24 @@ class FileSourceObservation:
             raise RuntimeError("文件来源观察任务意外退出")
 
 
+def skill_entry_path(entry_dir: Path, *, reference: str, required: bool) -> Path | None:
+    """预检发行组与运行期目录登记共用同一文件边界。"""
+    if entry_dir.is_symlink():
+        raise mark_source_rejection(RuntimeError(f"Skill entry 不允许 symlink: {reference}"))
+    if not entry_dir.is_dir():
+        if required:
+            raise mark_source_rejection(RuntimeError(f"发行包内置 Skill 组目录不存在: {reference}"))
+        return None
+    path = entry_dir / "SKILL.md"
+    if path.is_symlink():
+        raise mark_source_rejection(RuntimeError(f"SKILL.md 不允许 symlink: {reference}"))
+    if not path.is_file():
+        if required:
+            raise mark_source_rejection(RuntimeError(f"发行包内置 Skill 组缺少 SKILL.md: {reference}"))
+        return None
+    return path
+
+
 class WorkspaceFileResourceRegistry:
     """共享工作区文件快照 registry。
 
@@ -329,19 +347,10 @@ class WorkspaceFileResourceRegistry:
                 candidates = tuple(sorted(root.iterdir())) if root.is_dir() else ()
             for entry_dir in candidates:
                 entry_reference = f"{reference}, skill={entry_dir.name}"
-                if entry_dir.is_symlink():
-                    raise mark_source_rejection(RuntimeError(f"Skill entry 不允许 symlink: {entry_reference}"))
-                if not entry_dir.is_dir():
-                    if handle.declared_entries is not None:
-                        raise mark_source_rejection(RuntimeError(f"发行包内置 Skill 组目录不存在: {entry_reference}"))
-                    continue
-                entry_watch_roots.append(entry_dir.absolute())
-                path = entry_dir / "SKILL.md"
-                if path.is_symlink():
-                    raise mark_source_rejection(RuntimeError(f"SKILL.md 不允许 symlink: {entry_reference}"))
-                if not path.is_file():
-                    if handle.declared_entries is not None:
-                        raise mark_source_rejection(RuntimeError(f"发行包内置 Skill 组缺少 SKILL.md: {entry_reference}"))
+                path = skill_entry_path(entry_dir, reference=entry_reference, required=handle.declared_entries is not None)
+                if entry_dir.is_dir():
+                    entry_watch_roots.append(entry_dir.absolute())
+                if path is None:
                     continue
                 if handle.scope_id is None:
                     raise mark_source_rejection(RuntimeError("gateway scope 的 scope_id 需要真实的 gateway_id，当前来源 owner 尚未绑定"))

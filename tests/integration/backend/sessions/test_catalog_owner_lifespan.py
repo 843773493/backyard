@@ -11,7 +11,7 @@ import pytest
 
 from app import container as container_module
 from app.container import WorkspaceContainerRegistry
-from app.core import path_utils
+from app.core import session_catalog_components
 from app.core.mounted_workspaces import MountedWorkspace, MountedWorkspaceRegistry
 from app.core.path_utils import (
     catalog_provider_scope,
@@ -121,8 +121,8 @@ def test_partial_component_failure_closes_store_and_preserves_prior_mount(
     def fail_resolver(**_kwargs):
         raise RuntimeError("resolver 构造失败")
 
-    monkeypatch.setattr(path_utils, "SessionCatalogStore", capture_store)
-    monkeypatch.setattr(path_utils, "SessionCatalogPathResolver", fail_resolver)
+    monkeypatch.setattr(session_catalog_components, "SessionCatalogStore", capture_store)
+    monkeypatch.setattr(session_catalog_components, "SessionCatalogPathResolver", fail_resolver)
     with pytest.raises(RuntimeError, match="resolver 构造失败"):
         registry.get_catalog_components(
             second.workspace_root / ".bkyd" / "sessions", second.workspace_id

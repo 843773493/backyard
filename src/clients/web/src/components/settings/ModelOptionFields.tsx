@@ -1,5 +1,6 @@
 import { useId, useRef, type FormEvent, type ReactNode } from 'react';
 import { t } from '../../../../shared/core/i18n/index.js';
+import type { VoiceModelCapabilitiesDTO } from '@backyard/protocol/json/workspace/v2/public';
 import { settingCompletion } from './settingCompletion.js';
 import { SearchDropdownField } from '../overlays/SearchDropdownField.js';
 
@@ -224,12 +225,13 @@ export function ModelRequestParameterFields({ schema, protocol, local, inherited
 }
 
 /** 只编辑当前来源的明确选项；有效选项和协议一致性仍由原 Backend resolver 决定。 */
-export function ModelOptionFields({ schema, parameterSchema, read, inherited, disabled, onEdit, scope, advanced, capabilityDefault, capabilityFeedback }: {
+export function ModelOptionFields({ schema, parameterSchema, read, inherited, disabled, onEdit, scope, advanced, capabilityDefault, capabilityFeedback, voice }: {
   schema: OptionSchema; parameterSchema?: OptionSchema; read: (path: OptionPath) => unknown; inherited: (path: OptionPath) => unknown;
   disabled: boolean; onEdit: (path: OptionPath, value: unknown) => void;
   scope: 'provider' | 'model'; advanced?: ReactNode;
   capabilityDefault?: (key: string) => CapabilityDefault | undefined;
   capabilityFeedback?: ReactNode;
+  voice?: VoiceModelCapabilitiesDTO;
 }) {
   const fieldsId = useId();
   const apiMode = schema.properties?.api_mode?.properties;
@@ -283,6 +285,18 @@ export function ModelOptionFields({ schema, parameterSchema, read, inherited, di
     </div>
     <div className="configuration-model-options">
       {advanced}
+      {scope === 'model' && <details className="configuration-option-section">
+        <summary>{t('voice.settings.title')}</summary>
+        <p>{t('voice.settings.fieldsHint')}</p>
+        <label className="configuration-entity-field">{t('voice.settings.mode')}
+          <input aria-label={t('voice.settings.mode')} disabled={disabled} value={String(read(['mode']) ?? '')}
+            placeholder={voice?.mode ?? t('voice.settings.unknown')} onChange={event => onEdit(['mode'], event.currentTarget.value || undefined)} />
+          <small>{voice?.sources.mode ?? t('voice.settings.unknown')}</small>
+        </label>
+        <JsonOption label={t('voice.settings.endpoints')} value={read(['supported_endpoints'])}
+          inherited={inherited(['supported_endpoints']) ?? (voice?.sources.supported_endpoints === 'litellm' ? voice.supported_endpoints : undefined)}
+          inheritedSource={voice?.sources.supported_endpoints} disabled={disabled} onEdit={value => onEdit(['supported_endpoints'], value)} />
+      </details>}
       <details className="configuration-option-section"><summary>{t('configuration.options.capabilities')}</summary>
       <div className="feedback-row">
         <p>{t('configuration.catalog.autoCapabilities')}</p>

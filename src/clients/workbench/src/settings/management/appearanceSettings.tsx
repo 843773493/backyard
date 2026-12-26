@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { t } from '../../../../shared/core/i18n/index.js';
 import { watchPluginInventory } from '../../../../web/src/api/pluginInventory.js';
-import type { PluginInventoryResultDTO } from '../../../../web/src/types/protocol_generated/backyard/gateway/v2/service_plugin.js';
+import type { PluginInventoryResultDTO } from '@backyard/protocol/json/gateway/v2/service_plugin';
 import type { AppearanceSettings, BackgroundOverride, PluginThemeSelection } from '../../../../web/src/theme/appearance.js';
 import { BackgroundSourceSettings } from './backgroundSourceSettings.js';
 import { PluginThemeSetting } from './pluginThemeSetting.js';

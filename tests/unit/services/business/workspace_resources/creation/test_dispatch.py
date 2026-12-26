@@ -77,7 +77,7 @@ async def test_lost_creation_receipt_keeps_exact_lease_after_failed_unknown_and_
     assert resource_owner.transport.records[rid]["status"] == "running"
     recovered_owner = resource_owner.restart() if restart else owner
     current = await recovered_owner.get_resource(rid)
-    assert current["reconciliation_status"] != "verified" and current["available_actions"] == ["stop"]
+    assert current["reconciliation_status"] != "verified" and current["available_actions"] == (["stop", "terminal-appearance"] if owner.kind == "terminal" else ["stop"])
     retained = resource_owner.leases.get_lease(lease.lease_id)
     assert retained is not None
     assert (retained.lease_id, retained.resource_id, retained.operation_id, retained.turn_stream_id,

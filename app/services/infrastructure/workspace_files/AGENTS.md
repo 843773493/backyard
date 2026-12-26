@@ -26,6 +26,8 @@
 
 # 规范
 
+- `write_file/edit_file/apply_patch` 共用目标端文本写入入口，普通本机绝对路径和同机 Gateway 绑定的 files URI 默认可写，受 OS、工具权限与显式受限环境约束。补丁内文件名始终相对所选根，移动源与目的逐项核权。跨 Gateway 的条件发布仍只接收已授权的 Workspace URI。
+
 - 附件目录数据访问、文本发布及文件 operation 始终持原精确目录 holder，操作结束按原待处理事实结清；目录观察恢复只解析稳定 locator，不重建无活动操作的 released 工作副本。观察锁内的 staging 根只读取原 operation 绑定，不反向获取附件 holder。
 
 - operation 冻结明确的 workspace、scope、root、规范路径及认证 actor；不因工作区切换改投，也不把代理选项当成免认证。

@@ -3,7 +3,7 @@ import { t } from "../../../../shared/core/i18n/index.js";
 import type { TimelineItem } from "../../state/timeline/timelineTypes";
 import type { QuickForkDestination } from "../../types/frontend";
 import { copyTextToClipboard } from "../../utils/clipboard";
-import type { ContextContentReferenceDTO } from "../../types/protocol_generated/backyard/workspace/v2/public";
+import type { ContextContentReferenceDTO } from "@backyard/protocol/json/workspace/v2/public";
 import type { AttachmentRef } from "../../types/backend";
 import { terminalToolTarget } from "../../state/display/toolDisplay";
 

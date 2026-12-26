@@ -14,7 +14,10 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from app.core.workspace_identity import load_or_create_workspace_id
+from app.core.workspace_identity import (
+    load_or_create_workspace_id,
+    plugin_workspace_paths,
+)
 from configs.runtime import read_jsonc_object
 from tests.harness.python.process_output import spawn_logged_process
 from tests.support.processes.workspace import (
@@ -107,6 +110,10 @@ def start_developer_tools_plugin(
             "telemetry": {"enabled": False, "sample_ratio": 1, "sample_buffer_limit": 256},
             "statistics": {"enabled": False, "collection_interval_ms": 5000}}),
     }
+    if plugin_id in {"terminal", "browser"}:
+        env["BACKYARD_PLUGIN_WORKSPACE"] = plugin_workspace_paths(
+            workspace, workspace_id=workspace_id, plugin_id=plugin_id, instance_id=instance_id,
+        )
     process, logs = spawn_logged_process(
         [node_bin, str(prepared_package_root.resolve() / entrypoint), *arguments],
         cwd=working_directory,

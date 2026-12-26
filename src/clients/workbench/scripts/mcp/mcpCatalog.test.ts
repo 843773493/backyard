@@ -1,18 +1,21 @@
 import { afterEach, beforeEach, expect, spyOn, test } from 'bun:test';
 import * as api from '../../../web/src/api/mcpConnections.js';
 import * as authorization from '../../src/mcp/authorizationWindow.js';
+import * as directory from '../../../web/src/api/gateway/connectionDirectory.js';
+import { changeRegistration } from '../../src/mcp/configuration.js';
+import type { IDialogService } from '../../upstream/src/vs/platform/dialogs/common/dialogs.js';
 import { WorkspaceMcpCatalog, type McpWorkspaceRequestTarget } from '../../src/mcp/catalog.js';
 import { WorkspaceMcpServer } from '../../src/mcp/server.js';
 import { CancellationToken } from '../../upstream/src/vs/base/common/cancellation.js';
 import type { GatewayWorkspaceRequestTarget } from '../../../web/src/api/workspaceIdentity.js';
-import type { McpServerListResponseDTO } from '../../../web/src/types/protocol_generated/backyard/workspace/v2/public.js';
+import type { McpServerListResponseDTO } from '@backyard/protocol/json/workspace/v2/public';
 import * as gatewayApi from '../../../web/src/gatewayApi.js';
 import * as browserSettings from '../../../web/src/hooks/settings/browserUiSettings.js';
 import { createDefaultWebUiSettings } from '../../../web/src/state/uiSettings/preferences.js';
 import type { GatewayWorkspaceList } from '../../../web/src/types/backend.js';
 import { workspaceContext } from '../../src/workspace/workspaceContext.js';
 import { gatewayWorkspaceKey } from '../../../web/src/api/workspaceIdentity.js';
-import { PluginRuntimeStatusDTO } from '../../../web/src/types/protocol_generated/backyard/gateway/v2/service_plugin.js';
+import { PluginRuntimeStatusDTO } from '@backyard/protocol/json/gateway/v2/service_plugin';
 import { McpConnectionState } from '../../upstream/src/vs/workbench/contrib/mcp/common/mcpTypes.js';
 import { CancellationError } from '../../upstream/src/vs/base/common/errors.js';
 import { HttpRequestError } from '../../../web/src/api/http.js';
@@ -20,7 +23,7 @@ import { errorDiagnostic, isErrorReported, ReportedError } from '../../../web/sr
 
 const target = { gateway_id: 'gateway-a', workspace_id: '00000000-0000-4000-8000-000000000001' };
 const other = { gateway_id: 'gateway-b', workspace_id: '00000000-0000-4000-8000-000000000002' };
-const server: api.McpServerDTO = { server_id: 'secure', transport: 'streamable_http', enabled: true, status: 'authorization_required', tools: [] };
+const server: api.McpServerDTO = { server_id: 'secure', display_name: 'secure', registration_id: 'instance-a', persistent: true, created_by: 'config', available_actions: ['connect'], transport: 'streamable_http', enabled: true, status: 'authorization_required', tools: [] };
 const operation: api.McpConnectionOperationDTO = { operation_id: 'op-a', connection_id: 'connection-a', server_id: 'secure', action: 'connect', status: 'waiting_user', stage: 'authorize', created_at: 1, updated_at: 1, deadline: 300 };
 function envelope(owner = target, servers = [server], generation = 1): McpServerListResponseDTO {
   return { code: 0, message: 'ok', request_id: 'request-mcp', protocol_version: 1, target: { kind: 'workspace', ...owner }, catalog_revision: 'sha256:' + 'a'.repeat(64), catalog_generation: generation, data: servers };
@@ -48,10 +51,35 @@ afterEach(() => {
   Object.values(mocks).forEach(mock => mock.mockRestore());
 });
 
+for (const replaced of [true, false]) test(`重新连接等待原断开回执与目录收敛，注册替换=${replaced}`, async () => {
+  const catalog = create();
+  const connected = { ...server, status: 'ready', available_actions: ['disconnect'] };
+  catalog.snapshot = { catalog: envelope(target, [connected]), operations: [] };
+  const item = model(catalog);
+  const receipt = { ...operation, action: 'disconnect', status: 'pending', deadline: Date.now() / 1000 + 10 };
+  mocks.submit.mockResolvedValueOnce(receipt);
+  const completion = item.reconnect();
+  await Bun.sleep(0);
+  expect(mocks.submit.mock.calls.map(call => call[3])).toEqual(['disconnect']);
+  catalog.snapshot = { catalog: envelope(target, [connected]), operations: [{ ...receipt, status: 'succeeded' }] };
+  item.changed();
+  await Bun.sleep(0);
+  expect(mocks.submit).toHaveBeenCalledTimes(1);
+  catalog.snapshot.catalog = envelope(target, [replaced ? { ...server, registration_id: 'instance-b' } : server]);
+  item.changed();
+  if (replaced) {
+    await expect(completion).rejects.toThrow();
+    expect(mocks.submit).toHaveBeenCalledTimes(1);
+  } else {
+    await completion;
+    expect(mocks.submit.mock.calls.map(call => call[3])).toEqual(['disconnect', 'connect']);
+  }
+});
+
 for (const workspaceId of [undefined, target.workspace_id]) test(`插件运行与工作区连接独立展示，断开不会改变 ${workspaceId ? '专属' : '共享'}实例`, async () => {
   const catalog = create();
   const service = { gateway_id: target.gateway_id, workspace_id: workspaceId, package_id: 'tools', package_version: '1.0.0', plugin_id: 'mcp', service_id: 'http' };
-  mocks.read.mockResolvedValue(envelope(target, [{ ...server, status: 'ready', service }]));
+  mocks.read.mockResolvedValue(envelope(target, [{ ...server, available_actions: ['disconnect'], status: 'ready', service }]));
   await catalog.refresh();
   const binding = { ...service, enabled: true };
   catalog.pluginRuntime = { snapshot: PluginRuntimeStatusDTO.fromPartial({ plugins: [
@@ -117,6 +145,19 @@ test('相同Gateway与工作区经不同Backend或连接读取的旧对象保留
   original.gateway_connection_id = 'current-connection'; original.backend_id = 'current-backend';
   await servers[0]!.start();
   expect(mocks.submit.mock.calls[0]![1]).toEqual({ ...target, backend_id: 'original-backend', gateway_connection_id: 'original-connection' });
+});
+
+test('同名服务重新注册后，旧对象不可打开新连接或代为授权', async () => {
+  const catalog = create();
+  await catalog.refresh();
+  const original = model(catalog);
+  catalog.snapshot = { catalog: envelope(target, [{ ...server, registration_id: 'replacement' }]), operations: [operation] };
+  expect(original.data).toBeUndefined();
+  expect(original.id).not.toBe(model(catalog).id);
+  expect(original.canAuthorize).toBe(false);
+  await expect(original.start()).rejects.toThrow('不可发起连接');
+  await expect(original.authorize()).rejects.toThrow();
+  expect(mocks.submit).not.toHaveBeenCalled();
 });
 
 test('筛选等待活动订阅的完整基线，后续筛选复用镜像', async () => {
@@ -204,7 +245,7 @@ test('操作收尾保留已排队主动刷新的句柄，旧读取不能清除�
   const read = catalog.refresh(), explicit = catalog.refresh({ refresh: true });
   const action = catalog.act('secure', 'connect');
   await submitted.promise;
-  passive.resolve(envelope(target, [{ ...server, status: 'ready' }], 99));
+  passive.resolve(envelope(target, [{ ...server, available_actions: ['disconnect'], status: 'ready' }], 99));
   await activeStarted.promise;
   active.resolve(envelope(target, [server], 2));
   await Promise.all([read, explicit, action]);
@@ -226,7 +267,7 @@ test('提交前的迟到目录不能覆盖成功回执，收尾无需再次读�
   const action = catalog.act('secure', 'connect');
   await submitted.promise;
   await Promise.resolve();
-  late.resolve(envelope(target, [{ ...server, status: 'ready' }], 99));
+  late.resolve(envelope(target, [{ ...server, available_actions: ['disconnect'], status: 'ready' }], 99));
   await Promise.all([read, action]);
   expect(published.some(catalog => catalog.catalog_generation === 99)).toBe(false);
   expect(catalog.snapshot.catalog?.catalog_generation).toBe(1);
@@ -277,7 +318,7 @@ test('提交回执未知时只重读真实状态，OAuth 拒绝错误同样保�
   const catalog = create();
   await catalog.refresh();
   mocks.submit.mockRejectedValueOnce(new Error('unknown response'));
-  mocks.read.mockResolvedValueOnce(envelope(target, [{ ...server, status: 'ready' }], 2));
+  mocks.read.mockResolvedValueOnce(envelope(target, [{ ...server, available_actions: ['disconnect'], status: 'ready' }], 2));
   await expect(catalog.act('secure', 'connect')).rejects.toThrow('unknown response');
   expect(catalog.server('secure')?.status).toBe('ready');
   expect(mocks.submit).toHaveBeenCalledTimes(1);
@@ -305,7 +346,7 @@ test.each(['cancelled', 'expired', 'failed'] as const)('原操作 %s 不被旧 s
 test('兄弟服务等待授权不会改变 ready 服务的 Stop 派生；只改变 actionError 也发布更新', async () => {
   const catalog = create();
   await catalog.refresh();
-  catalog.snapshot = { catalog: envelope(target, [server, { ...server, server_id: 'schema', status: 'ready' }]), operations: [operation] };
+  catalog.snapshot = { catalog: envelope(target, [server, { ...server, server_id: 'schema', available_actions: ['disconnect'], status: 'ready' }]), operations: [operation] };
   const secure = model(catalog), schema = model(catalog, 'schema');
   expect(secure.isPending).toBe(true);
   expect(schema.isPending).toBe(false);
@@ -322,7 +363,7 @@ test('兄弟服务等待授权不会改变 ready 服务的 Stop 派生；只改�
 test('原 start 对 ready／pending 幂等，不重复提交；禁用、移除及读取错误明确拒绝', async () => {
   const catalog = create();
   await catalog.refresh();
-  catalog.snapshot = { catalog: envelope(target, [{ ...server, status: 'ready' }]), operations: [] };
+  catalog.snapshot = { catalog: envelope(target, [{ ...server, available_actions: ['disconnect'], status: 'ready' }]), operations: [] };
   const item = model(catalog);
   await item.start();
   catalog.snapshot = { catalog: envelope(), operations: [operation] };
@@ -330,7 +371,7 @@ test('原 start 对 ready／pending 幂等，不重复提交；禁用、移除�
   await item.start();
   expect(mocks.submit).not.toHaveBeenCalled();
   for (const snapshot of [
-    { catalog: envelope(target, [{ ...server, enabled: false, status: 'disabled' as const }]), operations: [] },
+    { catalog: envelope(target, [{ ...server, available_actions: [], enabled: false, status: 'disabled' as const }]), operations: [] },
     { catalog: envelope(target, []), operations: [] },
     { catalog: envelope(), operations: [], error: 'owner unavailable' },
   ]) {
@@ -406,13 +447,55 @@ function workspaceList(owner = target): GatewayWorkspaceList {
     connection_kind: 'local', status: 'ready', active: true, managed: true, removable: true, system_default: false,
     services: {}, checked_at: '2026-11-05T00:00:00Z', affected_workspace_ids: [], remote_gateways: [] }] };
 }
+test.each(['route', 'entry', 'receipt'])('MCP 注册确认期间身份变化与原提交对账 %s', async mode => {
+  const saved = workspaceContext.getSnapshot();
+  const route = { ...target, gateway_connection_id: 'route-a' };
+  const initial = { gatewayId: 'entry', workspaces: workspaceList().items, activeId: gatewayWorkspaceKey(target),
+    loading: false, error: null, settings: null };
+  workspaceContext.publish(initial);
+  let invalidate: (() => void) | undefined;
+  const observer = spyOn(directory, 'onConnectionInvalidated').mockImplementation((_port, owner, cancel) => {
+    expect(owner).toEqual(route);
+    invalidate = cancel;
+    return () => { invalidate = undefined; };
+  });
+  const response = { server_id: 'test', registration_id: 'original', preview_id: 'preview',
+    action: 'retain', persistent: true, display_name: 'Test' };
+  const transport = spyOn(api, 'requestMcpRegistration').mockImplementation(async (owner, intent, phase) => {
+    expect(owner).toEqual(route);
+    if (phase === 'submit') throw new Error('提交响应丢失');
+    if (phase === 'receipt') expect(intent.preview_id).toBe('preview');
+    return response;
+  });
+  const dialogs = { async confirm() {
+    if (mode === 'route') invalidate!();
+    if (mode === 'entry') workspaceContext.publish({ ...initial, gatewayId: 'another-entry' });
+    return { confirmed: true };
+  } } as IDialogService;
+  try {
+    const action = changeRegistration(route, 'entry', dialogs, 'retain', { server_id: 'test', registration_id: 'original' });
+    if (mode === 'receipt') {
+      expect(await action).toEqual(response);
+      expect(transport.mock.calls.map(call => call[2])).toEqual(['preview', 'submit', 'receipt']);
+      expect(new Set(transport.mock.calls.map(call => call[1].operation_id)).size).toBe(1);
+    } else {
+      await expect(action).rejects.toThrow();
+      expect(transport).toHaveBeenCalledTimes(1);
+    }
+    expect(invalidate).toBeUndefined();
+  } finally {
+    transport.mockRestore();
+    observer.mockRestore();
+    workspaceContext.publish(saved);
+  }
+});
 function setupContext() {
   const saved = workspaceContext.getSnapshot();
   workspaceContext.publish({ gatewayId: null, workspaces: [], activeId: null, settings: null, loading: true, error: null });
   const list = spyOn(gatewayApi, 'listGatewayWorkspaces').mockResolvedValue(workspaceList());
   const settings = spyOn(browserSettings, 'getBrowserUiSettings').mockResolvedValue(createDefaultWebUiSettings());
   const identity = spyOn(browserSettings, 'browserGatewayId').mockResolvedValue(target.gateway_id);
-  return { list, restore() { list.mockRestore(); settings.mockRestore(); identity.mockRestore(); workspaceContext.publish(saved); } };
+  return { list, identity, settings, restore() { list.mockRestore(); settings.mockRestore(); identity.mockRestore(); workspaceContext.publish(saved); } };
 }
 
 test('MCP 与外部视图并发刷新共用原 workspaceContext 请求，等待真实目标发布后一起结算', async () => {
@@ -427,6 +510,7 @@ test('MCP 与外部视图并发刷新共用原 workspaceContext 请求，等待�
     expect(workspaceContext.getSnapshot().loading).toBe(true);
     response.resolve(workspaceList());
     await Promise.all([a, b]);
+    expect(fixture.settings).toHaveBeenCalledTimes(1);
     expect(workspaceContext.getSnapshot()).toMatchObject({ loading: false, error: null, activeId: gatewayWorkspaceKey(target) });
   } finally { fixture.restore(); }
 });
@@ -443,15 +527,17 @@ test('旧目标在读取期间切换，下一次显式读取取得当前 owner',
     await read;
     expect(workspaceContext.getSnapshot().loading).toBe(true);
     expect(workspaceContext.getSnapshot().workspaces).toEqual([]);
+    fixture.identity.mockResolvedValueOnce(other.gateway_id);
     const retry = workspaceContext.refresh();
     latest.resolve(workspaceList(other));
     await retry;
     expect(workspaceContext.getSnapshot()).toMatchObject({ loading: false, error: null, activeId: gatewayWorkspaceKey(other) });
+    expect(workspaceContext.getSnapshot().gatewayId).toBe(other.gateway_id);
     expect(fixture.list).toHaveBeenCalledTimes(2);
   } finally { fixture.restore(); }
 });
 
-test.each(['success', 'error', 'loading-error'] as const)('已发布的导航 %s 结算不会被被淘汰请求覆盖或补造成功', async outcome => {
+test.each(['success', 'error', 'loading-error'] as const)('已发布的导航 %s 结算不会被旧请求覆盖或补造成功', async outcome => {
   const fixture = setupContext();
   try {
     const stale = Promise.withResolvers<GatewayWorkspaceList>();
@@ -477,5 +563,25 @@ test('workspaceContext 真实读取失败发布原错误，下一次显式刷新
     await workspaceContext.refresh();
     expect(workspaceContext.getSnapshot()).toMatchObject({ loading: false, error: null, activeId: gatewayWorkspaceKey(target) });
     expect(fixture.list).toHaveBeenCalledTimes(2);
+  } finally { fixture.restore(); }
+});
+
+test('旧入口读取在切换后报错，新入口的并发刷新不复用该失败', async () => {
+  const fixture = setupContext();
+  const stale = Promise.withResolvers<GatewayWorkspaceList>();
+  try {
+    workspaceContext.publish({ ...workspaceContext.getSnapshot(), gatewayId: target.gateway_id });
+    fixture.list.mockReturnValueOnce(stale.promise).mockResolvedValueOnce(workspaceList(other));
+    const original = workspaceContext.refresh();
+    await Promise.resolve();
+    workspaceContext.publish({ ...workspaceContext.getSnapshot(), gatewayId: other.gateway_id });
+    fixture.identity.mockResolvedValueOnce(other.gateway_id);
+    const next = workspaceContext.refresh();
+    expect(next).not.toBe(original);
+    stale.reject(new Error('旧入口失败'));
+    await Promise.all([original, next]);
+    expect(fixture.list).toHaveBeenCalledTimes(2);
+    expect(workspaceContext.getSnapshot()).toMatchObject({ gatewayId: other.gateway_id, loading: false,
+      error: null, activeId: gatewayWorkspaceKey(other) });
   } finally { fixture.restore(); }
 });

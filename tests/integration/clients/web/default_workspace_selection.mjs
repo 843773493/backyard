@@ -58,7 +58,7 @@ try {
     await target.click();
     await dialog.locator(".backyard-search-dropdown").getByText(fixture.target.name, { exact: true }).click();
     await dialog.getByRole("button", { name: "预览范围" }).click();
-    await expect(dialog.getByText("3 个会话（3 个已归档），1 个文件夹")).toBeVisible();
+    await expect(dialog.getByText("3 个会话（3 个已归档），1 个分组")).toBeVisible();
     // 让真实 Gateway 拒绝过期预览；没有回执的首次拒绝不能把目标锁死。
     const migrationEndpoint = url => url.pathname.includes("/migrations/");
     const staleConfirmation = async route => {
@@ -73,7 +73,7 @@ try {
     await expect(target).toBeEnabled();
     await first.unroute(migrationEndpoint, staleConfirmation);
     await dialog.getByRole("button", { name: "预览范围" }).click();
-    await expect(dialog.getByText("3 个会话（3 个已归档），1 个文件夹")).toBeVisible();
+    await expect(dialog.getByText("3 个会话（3 个已归档），1 个分组")).toBeVisible();
     const requests = [];
     const track = request => {
       const path = new URL(request.url()).pathname;
@@ -108,7 +108,7 @@ try {
     await expect(catalogRow(second, root)).toBeVisible({ timeout: 15_000 });
     await expect(existing).toBeVisible();
     const revision = Math.max(payload.data.root.catalog_revision, ...payload.data.entries.map(entry => entry.catalog_revision));
-    await dialog.getByRole("button", { name: "定位导入文件夹" }).click();
+    await dialog.getByRole("button", { name: "定位导入分组" }).click();
     await expect(catalogRow(first, root)).toBeVisible();
     expect(requests.some(({ url }) => {
       const path = new URL(url);

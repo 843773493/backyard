@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import MagicMock
 from uuid import uuid4
@@ -33,6 +34,7 @@ from app.core.execution_identity import (
     set_current_gateway_id,
 )
 from app.schemas.internal_v2.node_debug import (
+    NodeDebugBreakpointRequest,
     NodeDebugConfigurationDraftRequest,
     NodeDebugControlActionRequest,
 )
@@ -735,7 +737,7 @@ async def test_node_logpoint_reports_invalid_interpolation_without_pausing(
 
 
 @pytest.mark.asyncio
-async def test_node_debug_rejects_unimplemented_adapter(
+async def test_debug_rejects_python_template_for_javascript(
     integration_workspace_root_path: str,
     debug_plugin_gateway: DeveloperToolsGateway,
 ) -> None:
@@ -862,15 +864,22 @@ async def test_node_inspector_agent_results_enforce_least_privilege_and_redactio
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("language", ["javascript", "python"])
 async def test_human_and_agent_share_cross_file_debug_runtime(
     integration_workspace_root_path: str,
     integration_workspace_config_path: str,
     debug_plugin_gateway: DeveloperToolsGateway,
+    language: str,
 ) -> None:
     workspace_root = Path(integration_workspace_root_path).resolve()
-    entry_path, worker_path, entry_line, worker_line = _write_cross_file_debug_fixture(
-        workspace_root
-    )
+    if language == "python":
+        entry_path = workspace_root / "debug_entry.py"
+        worker_path = workspace_root / "debug_worker.py"
+        entry_path.write_text("from debug_worker import increment\nprint(increment(23))\n", encoding="utf-8")
+        worker_path.write_text("def increment(value):\n    return value + 1\n", encoding="utf-8")
+        entry_line = worker_line = 2
+    else:
+        entry_path, worker_path, entry_line, worker_line = _write_cross_file_debug_fixture(workspace_root)
     config_service = ConfigService(
         config_dir=Path.cwd() / "configs",
         config_path=Path(integration_workspace_config_path),
@@ -885,8 +894,8 @@ async def test_human_and_agent_share_cross_file_debug_runtime(
             "fileFullPath": entry_path.name,
             "breakpoints": [{"path": entry_path.name, "line": entry_line}, {"path": worker_path.name, "line": worker_line}],
         }))
-        assert started["state"]["status"] == "paused"
-        assert started["state"]["call_stack"][0]["path"] == "debug-entry.mjs"
+        assert started["ok"] and started["state"]["status"] == "paused", started
+        assert started["state"]["call_stack"][0]["path"] == entry_path.name
         assert started["state"]["call_stack"][0]["line"] == entry_line
 
         # 人类通过 Web API 使用的同一服务直接继续，不需要接管或交接。
@@ -898,7 +907,7 @@ async def test_human_and_agent_share_cross_file_debug_runtime(
             ),
         )
         assert human_state.status == "paused"
-        assert human_state.call_stack[0].path == "debug-worker.mjs"
+        assert human_state.call_stack[0].path == worker_path.name
         assert human_state.call_stack[0].line == worker_line
         assert human_state.actions[-1].actor == "human"
 
@@ -908,6 +917,22 @@ async def test_human_and_agent_share_cross_file_debug_runtime(
             )
         )
         assert values["variables"][0]["value"] == "23"
+        allowed = {"evaluate_expression"}
+        targets = [tools["evaluate_expression"]]
+        invoker = create_extension_tool_invoker_tool(
+            targets, catalog_binding_resolver=create_extension_catalog_resolver_from_tools(targets),
+            is_tool_execution_enabled=lambda tool: tool.name in allowed,
+        )
+        request = {"tool_name": "evaluate_expression", "arguments": {"expression": "value + 1"}}
+        evaluation = _payload(await invoker.ainvoke(request))
+        assert evaluation["ok"] and evaluation["state"]["last_evaluation"]["value"] == "24", evaluation
+        after = await service.get_state(TEST_SESSION_ID, TEST_THREAD_ID)
+        assert after.run_id == human_state.run_id and after.actions[-1].actor == "ai"
+        allowed.clear()
+        assert "已被策略禁用" in await invoker.ainvoke(request)
+        denied = await service.get_state(TEST_SESSION_ID, TEST_THREAD_ID)
+        assert denied.status == "paused" and denied.run_id == after.run_id
+        assert denied.evaluations == after.evaluations and len(denied.evaluations) == 1
         completed = _payload(await tools["continue_execution"].ainvoke({}))
         assert completed["state"]["status"] in {"running", "exited"}
     finally:
@@ -1147,3 +1172,46 @@ async def test_node_debug_config_integration_profile_override_and_default(
     assert config["command_timeout_seconds"] == 2.0
     assert config["launch_profiles"]["node-test"]["args"] == ["--from-profile"]
     assert config["node"]["inspector_port"] == 0
+
+
+@pytest.mark.asyncio
+async def test_python_restart_resolves_only_inherited_template_fields(
+    integration_workspace_root_path: str, integration_workspace_config_path: str,
+    debug_plugin_gateway: DeveloperToolsGateway,
+) -> None:
+    root = Path(integration_workspace_root_path).resolve()
+    config = ConfigService(config_path=integration_workspace_config_path, workspace_root=root)
+    service = _debug_service(root, config, debug_plugin_gateway)
+    base = config.get_snapshot()
+    versions = []
+    for version in ("before", "after"):
+        directory = root / version
+        directory.mkdir(exist_ok=True)
+        script = directory / "entry.py"
+        script.write_text("import sys\nprint(sys.argv[1])\n", encoding="utf-8")
+        settings = base.to_dict()
+        settings["runtime"]["debug"]["launch_profiles"]["hot"] = {
+            "adapter": "debugpy", "runtime": "python", "program": f"{version}/entry.py",
+            "working_directory": version, "args": [version],
+        }
+        versions.append(replace(base, canonical_json=json.dumps(settings)))
+
+    try:
+        with config.use_snapshot(versions[0]):
+            started = await service.start(
+                session_id=TEST_SESSION_ID, thread_id=TEST_THREAD_ID, path="", launch_profile_name="hot",
+                args=[], breakpoints=[NodeDebugBreakpointRequest(path=f"{v}/entry.py", line=2)
+                                     for v in ("before", "after")],
+            )
+        assert started.status == "paused" and started.script_path == "before/entry.py"
+        with config.use_snapshot(versions[1]):
+            frozen = await service.get_state(TEST_SESSION_ID, TEST_THREAD_ID)
+            assert frozen.run_id == started.run_id and frozen.working_directory == "before"
+            assert frozen.args == ["before"] and frozen.status == "paused"
+            restarted = await service.restart(TEST_SESSION_ID, thread_id=TEST_THREAD_ID, expected_run_id=started.run_id)
+            assert restarted.run_id != started.run_id and restarted.debugger_binding == started.debugger_binding
+            assert restarted.status == "paused" and restarted.script_path == "after/entry.py"
+            assert restarted.args == ["after"] and restarted.working_directory == "after"
+            assert service.list_workspace_configurations() == []
+    finally:
+        await service.close()

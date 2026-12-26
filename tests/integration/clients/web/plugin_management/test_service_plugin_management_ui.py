@@ -303,6 +303,8 @@ async def test_service_plugin_management_ui_installs_and_edits_each_owner(
             assert result["sourceUpdate"]["artifact"]["digest"] == plugin_source["artifact"]["digest"]
             assert result["sourceUpdate"]["status"] == "succeeded"
             assert plugin_source["calls"] == [
+                # 提交前用原检索词复核用户确认的目录页及制品。
+                {"path": "/catalog", "query": {"query": ["ui.preference-probe"]}},
                 {"path": "/catalog", "query": {"query": ["ui.preference-probe"]}},
                 {"path": "/plugin.zip", "query": {}},
             ]

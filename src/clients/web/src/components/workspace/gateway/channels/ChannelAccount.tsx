@@ -1,9 +1,10 @@
+import ChannelDelivery from './ChannelDelivery.js';
 import TooltipButton, { TooltipText } from '../../../overlays/TooltipButton.js';
 import PanelFeedback from '../../../feedback/PanelFeedback.js';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { t } from '../../../../../../shared/core/i18n/index.js';
 import { changeChannelAccount, changeChannelBinding } from '../../../../api/gateway/channels.js';
-import type { ChannelAccountDTO, ChannelBindingTarget, ChannelConfigMutation, ChannelGatewayTarget, ChannelProviderDTO, ChannelSnapshotDTO } from '../../../../types/protocol_generated/backyard/gateway/v2/channels.js';
+import type { ChannelAccountDTO, ChannelBindingTarget, ChannelConfigMutation, ChannelGatewayTarget, ChannelProviderDTO, ChannelSnapshotDTO } from '@backyard/protocol/json/gateway/v2/channels';
 import type { GatewayWorkspace } from '../../../../types/backend.js';
 import { errorMessage } from '../../../../utils/errorMessage.js';
 import { useWarmConfirm } from '../../../shell/WarmConfirmProvider.js';
@@ -23,6 +24,7 @@ export function ChannelChat({ chat, target, workspaces, mutate, onOpenThread }: 
     setBusy(true); setError(undefined);
     try { await action(); } catch (cause) { setError(errorMessage(cause)); } finally { setBusy(false); }
   };
+  const [detailsOpen, setDetailsOpen] = useState(false);
   const binding = chat.binding, destination = binding?.target;
   const workspace = workspaces.find(item => item.gateway_id === destination?.gateway_id && item.workspace_id === destination?.workspace_id);
   const latest = chat.deliveries.reduce<ChatRow['deliveries'][number] | undefined>((latest, item) =>
@@ -50,20 +52,19 @@ export function ChannelChat({ chat, target, workspaces, mutate, onOpenThread }: 
       <time dateTime={latest.updated_at} title={new Date(latest.updated_at).toLocaleString()}>{new Date(latest.updated_at).toLocaleTimeString()}</time>
     </p> : null}
     {latest?.status === 'unknown' ? <p className="gateway-channel-hint">{t('channels.unknownHint')}</p> : null}
-    <details className="gateway-channel-details"><summary>{t('channels.details')}</summary>
+    <details className="gateway-channel-details" onToggle={event => setDetailsOpen(event.currentTarget.open)}><summary>{t('channels.details')}</summary>
       <dl><dt>{t('channels.chatIdentity')}</dt><dd>{chat.identity.conversation_id}</dd>
         {destination ? <><dt>{t('channels.target')}</dt><dd>{destination.gateway_id} / {destination.workspace_id} / {destination.session_id} / {destination.thread_id}</dd></> : null}
         {chat.observedAt ? <><dt>{t('channels.lastReceived')}</dt><dd>{new Date(chat.observedAt).toLocaleString()}</dd></> : null}
       </dl>
-      {chat.deliveries.map(delivery => <div className="gateway-channel-delivery-detail" key={delivery.operation_id}>
-        <span>{channelState(delivery.status)} · {delivery.sent_segments}/{delivery.total_segments} · {new Date(delivery.updated_at).toLocaleString()}</span>
-        {delivery.failure ? <p className="gateway-channel-error">{delivery.failure.message}</p> : null}
-      </div>)}
+      {detailsOpen && chat.deliveries.map(delivery => <ChannelDelivery key={delivery.operation_id}
+        delivery={delivery} target={target} onOpenThread={owner => void run(() => onOpenThread(owner))} />)}
     </details>
   </div>;
 }
 
-export default function ChannelAccount({ account, provider, chats, target, snapshot, workspaces, config, mutate, onRegister, onShowActions, onOpenThread, filtering }: {
+export default function ChannelAccount({ account, provider, chats, target, snapshot, workspaces, config, mutate, onRegister, onShowActions, onOpenThread, filtering, onOpenAccount, reveal }: {
+  onOpenAccount?: (id: string) => void; reveal?: { id: string };
   filtering: boolean; account: ChannelAccountDTO; provider?: ChannelProviderDTO; chats: ChatRow[]; target: ChannelGatewayTarget; snapshot: ChannelSnapshotDTO;
   workspaces: GatewayWorkspace[]; config: () => ChannelConfigMutation; mutate: ReturnType<typeof useChannelSnapshot>['mutate'];
   onRegister: (selection: ChannelRegistration) => void; onShowActions: (anchor: HTMLElement, actions: ConnectionMenuAction[]) => void;
@@ -72,6 +73,13 @@ export default function ChannelAccount({ account, provider, chats, target, snaps
   const [busy, setBusy] = useState(false), [error, setError] = useState<string>();
   const confirm = useWarmConfirm();
   const [expanded, setExpanded] = useState(true);
+  const heading = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!reveal) return;
+    setExpanded(true);
+    heading.current?.focus();
+    heading.current?.scrollIntoView({ block: 'nearest' });
+  }, [reveal]);
   const active = account.connect_enabled;
   const writable = snapshot.writable_source_keys.length > 0;
   const transitioning = account.connection_state === 'stopping';
@@ -85,7 +93,7 @@ export default function ChannelAccount({ account, provider, chats, target, snaps
   };
   return <article className="gateway-channel-account" data-account-id={account.account_id} aria-busy={busy}>
     <div className="gateway-channel-account-heading">
-      <button type="button" className="gateway-channel-account-expand" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>
+      <button ref={heading} type="button" className="gateway-channel-account-expand" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>
         <span className={`codicon codicon-chevron-${expanded ? 'down' : 'right'}`} aria-hidden="true" />
         <span className="gateway-channel-avatar codicon codicon-account" aria-hidden="true" />
         <span className="gateway-channel-info"><strong>{account.display_name || account.platform_identity}</strong>{account.platform_identity !== account.display_name ? <small title={account.platform_identity}>{account.platform_identity}</small> : null}</span>
@@ -95,6 +103,8 @@ export default function ChannelAccount({ account, provider, chats, target, snaps
         {(error || account.failure) && <PanelFeedback message={[error, account.failure?.message].filter(Boolean).join("\n")} />}
         <button type="button" disabled={busy || transitioning || !writable || !active && account.connection_state === 'unavailable'}
           onClick={() => void run(active ? 'stop' : 'start')}>{t(active ? 'channels.stop' : 'channels.start')}</button>
+        {onOpenAccount && <button type="button" className="gateway-channel-icon-button" aria-label={t('channels.accountSettings')}
+          onClick={() => onOpenAccount(account.account_id)}><span className="codicon codicon-settings-gear" aria-hidden="true" /></button>}
         <button type="button" className="gateway-channel-icon-button" aria-label={t('channels.accountActions')} disabled={busy}
           onClick={event => onShowActions(event.currentTarget, [
             { id: 'credentials', label: t('channels.replaceCredentials'), enabled: writable && provider?.runtime_state === 'ready' && provider.registration_methods.includes('credentials'),

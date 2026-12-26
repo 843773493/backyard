@@ -36,7 +36,7 @@ async function scenario(phase) {
   await cp(path.join(run.projectRoot, "tests/fixtures/workspaces/default_test_workspace"), workspaceRoot, { recursive: true });
   await mkdir(path.join(workspaceRoot, ".bkyd"), { recursive: true });
   await writeFile(path.join(workspaceRoot, ".bkyd/workspace-identity.json"), JSON.stringify({ workspace_id: workspaceId }));
-  const manager = new BrowserManager({ workspaceRoot, workspaceId });
+  const manager = new BrowserManager({ workspaceRoot, stateDir: path.join(workspaceRoot, ".bkyd", "browser-manager"), workspaceId });
   const browserId = `browser_${randomUUID().replaceAll("-", "")}`;
   const navigation = { entered: barrier(), response: barrier() };
   const action = barrier();
@@ -164,7 +164,7 @@ async function scenario(phase) {
       assert.equal(peerCheckpoint.pages[0].controls.find((control) => control.selector === "#field").value, "peer-completed");
     }
 
-    restored = new BrowserManager({ workspaceRoot, workspaceId });
+    restored = new BrowserManager({ workspaceRoot, stateDir: path.join(workspaceRoot, ".bkyd", "browser-manager"), workspaceId });
     await restored.init();
     const recovered = restored.get(browserId);
     assert.equal(recovered.record.resource_state, "discarded");
@@ -198,7 +198,7 @@ async function creationDuringShutdown(phase) {
   await cp(path.join(run.projectRoot, "tests/fixtures/workspaces/default_test_workspace"), workspaceRoot, { recursive: true });
   await mkdir(path.join(workspaceRoot, ".bkyd"), { recursive: true });
   await writeFile(path.join(workspaceRoot, ".bkyd/workspace-identity.json"), JSON.stringify({ workspace_id: workspaceId }));
-  const manager = new BrowserManager({ workspaceRoot, workspaceId });
+  const manager = new BrowserManager({ workspaceRoot, stateDir: path.join(workspaceRoot, ".bkyd", "browser-manager"), workspaceId });
   const browserId = `browser_${randomUUID().replaceAll("-", "")}`;
   const navigation = { entered: barrier(), response: barrier() };
   const peerAction = barrier();
@@ -296,7 +296,7 @@ async function creationDuringShutdown(phase) {
     assert.equal(manager.runtimePool.browser, null);
     const checkpoint = await manager.stateStore.readCheckpoint(browserId);
     assert.equal(checkpoint.pages[0].controls.find((control) => control.selector === "#field").value, "initial");
-    restored = new BrowserManager({ workspaceRoot, workspaceId });
+    restored = new BrowserManager({ workspaceRoot, stateDir: path.join(workspaceRoot, ".bkyd", "browser-manager"), workspaceId });
     await restored.init();
     const recovered = restored.get(browserId);
     assert.equal(recovered.record.resource_state, "discarded");
@@ -326,7 +326,7 @@ async function checkpointCleanupFailure() {
   await cp(path.join(run.projectRoot, "tests/fixtures/workspaces/default_test_workspace"), workspaceRoot, { recursive: true });
   await mkdir(path.join(workspaceRoot, ".bkyd"), { recursive: true });
   await writeFile(path.join(workspaceRoot, ".bkyd/workspace-identity.json"), JSON.stringify({ workspace_id: workspaceId }));
-  const manager = new BrowserManager({ workspaceRoot, workspaceId });
+  const manager = new BrowserManager({ workspaceRoot, stateDir: path.join(workspaceRoot, ".bkyd", "browser-manager"), workspaceId });
   const firstId = `browser_${randomUUID().replaceAll("-", "")}`;
   const secondId = `browser_${randomUUID().replaceAll("-", "")}`;
   const conflict = manager.stateStore.checkpointPath(firstId);
@@ -379,7 +379,7 @@ async function checkpointCleanupFailure() {
     assert.equal(manager.runtimePool.browser, null);
     assert.deepEqual(await manager.stateStore.readCheckpoint(secondId), peerCheckpoint);
     await manager.shutdown();
-    restored = new BrowserManager({ workspaceRoot, workspaceId });
+    restored = new BrowserManager({ workspaceRoot, stateDir: path.join(workspaceRoot, ".bkyd", "browser-manager"), workspaceId });
     await restored.init();
     assert.equal(restored.get(firstId).record.status, "lost");
     const recovered = restored.get(secondId);
@@ -399,7 +399,7 @@ async function shutdownOwnerObservation() {
   await cp(path.join(run.projectRoot, "tests/fixtures/workspaces/default_test_workspace"), workspaceRoot, { recursive: true });
   await mkdir(path.join(workspaceRoot, ".bkyd"), { recursive: true });
   await writeFile(path.join(workspaceRoot, ".bkyd/workspace-identity.json"), JSON.stringify({ workspace_id: workspaceId }));
-  const manager = new BrowserManager({ workspaceRoot, workspaceId });
+  const manager = new BrowserManager({ workspaceRoot, stateDir: path.join(workspaceRoot, ".bkyd", "browser-manager"), workspaceId });
   const entered = barrier(), release = barrier(), peerDone = barrier();
   let closing, restored;
   const releasedContexts = [];
@@ -461,7 +461,7 @@ async function shutdownOwnerObservation() {
     assert.equal(first.record.release_reason, "integration_original_owner");
     assert.equal(releasedContexts.length, 2);
     for (const [index, id] of ids.entries()) assert.deepEqual(await readFile(manager.stateStore.checkpointPath(id)), checkpointBytes[index]);
-    restored = new BrowserManager({ workspaceRoot, workspaceId });
+    restored = new BrowserManager({ workspaceRoot, stateDir: path.join(workspaceRoot, ".bkyd", "browser-manager"), workspaceId });
     await restored.init();
     const values = [];
     for (const [index, id] of ids.entries()) {

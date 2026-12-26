@@ -1,7 +1,7 @@
 import { defineRealtimeEvent, RealtimeProtocolError } from "../../../../shared/realtime.js";
 import { validateThreadNoticeState } from "../../../../shared/sseRuntimeValidators.js";
 import type { APIResponse } from "../types/backend";
-import type { ThreadActivityNoticePage, ThreadNoticeState } from "../types/protocol_generated/backyard/workspace/v2/public";
+import type { ThreadActivityNoticePage, ThreadNoticeState } from "@backyard/protocol/json/workspace/v2/public";
 import { requestJson, unwrapApiData, workspaceHeader } from "./http";
 import { consumeRealtimeSubscription } from "./stream/realtime";
 

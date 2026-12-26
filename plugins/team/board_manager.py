@@ -31,6 +31,8 @@ from .messages import (
 from .rules import (
     RESOLUTION_STATUSES,
     TASK_TRANSITIONS,
+    TeamAssignmentConflict,
+    TeamInputRejected,
     find_member,
     find_task,
     normalize_plan_reference,
@@ -203,14 +205,15 @@ class TeamBoardManager:
         start_assignee: bool,
         plan_reference: str | None,
         source_execution_id: str | None = None,
+        operation_id: str | None = None,
     ) -> tuple[TeamBoardDTO, TeamTaskDTO, int]:
         if cycle < 1:
-            raise ValueError("cycle 必须大于等于 1")
+            raise TeamInputRejected("cycle 必须大于等于 1")
         description = required_text(description, "description")
         if plan_reference is not None:
             plan_reference = normalize_plan_reference(plan_reference)
             if len(description) > 1024:
-                raise ValueError("引用计划时，任务分工说明不能超过 1024 字符")
+                raise TeamInputRejected("引用计划时，任务分工说明不能超过 1024 字符")
         async with self._lock(team_id):
             board = self.get_for_coordinator(
                 team_id=team_id,
@@ -218,28 +221,45 @@ class TeamBoardManager:
                 thread_id=requester_thread_id,
             )
             require_active_member(board, assignee_thread_id)
+            title = required_text(title, "title")
+            depends_on_task_ids = list(dict.fromkeys(depends_on_task_ids))
+            if operation_id is not None:
+                with self._store.control(requester_session_id, read_only=True) as control:
+                    original = control.collaboration_fanout_for_event(operation_id)
+                if original is not None:
+                    event = json.loads(original.event_json)
+                    payload = event["payload"]
+                    if event["team_id"] != team_id or event["type"] != "task.assigned":
+                        raise TeamAssignmentConflict("同一分派操作的团队或类型冲突")
+                    prior = find_task(board, payload["task_id"])
+                    if (prior.assignee_thread_id, prior.title, prior.description, prior.phase, prior.cycle,
+                        prior.depends_on_task_ids, prior.plan_reference, payload["start_assignee"]) != (
+                        assignee_thread_id, title, description, phase, cycle, depends_on_task_ids, plan_reference, start_assignee,
+                    ):
+                        raise TeamAssignmentConflict("同一分派操作的任务内容冲突")
+                    return board, prior, original.ledger_revision
             tasks = {task.task_id: task for task in board.tasks}
             missing = [task_id for task_id in depends_on_task_ids if task_id not in tasks]
             if missing:
-                raise ValueError(f"依赖任务不存在: {missing}")
+                raise TeamInputRejected(f"依赖任务不存在: {missing}")
             incomplete = [
                 task_id
                 for task_id in depends_on_task_ids
                 if tasks[task_id].status != "completed"
             ]
             if incomplete:
-                raise ValueError(f"依赖任务尚未完成: {incomplete}")
+                raise TeamInputRejected(f"依赖任务尚未完成: {incomplete}")
             now = self._now()
             task = TeamTaskDTO(
                 task_id=create_prefixed_id("ttask"),
-                title=required_text(title, "title"),
+                title=title,
                 description=description,
                 plan_reference=plan_reference,
                 phase=phase,
                 cycle=cycle,
                 assignee_thread_id=assignee_thread_id,
                 status="in_progress",
-                depends_on_task_ids=list(dict.fromkeys(depends_on_task_ids)),
+                depends_on_task_ids=depends_on_task_ids,
                 updated_by_thread_id=requester_thread_id,
                 created_at=now,
                 updated_at=now,
@@ -249,7 +269,7 @@ class TeamBoardManager:
                 board,
                 self._event(
                     board,
-                    event_type="task.assigned",
+                    event_type="task.assigned", event_id=operation_id,
                     actor_thread_id=requester_thread_id,
                     payload={
                         "task_id": task.task_id,
@@ -533,9 +553,10 @@ class TeamBoardManager:
         event_type: str,
         actor_thread_id: str,
         payload: dict[str, object],
+        event_id: str | None = None,
     ) -> TeamEventDTO:
         return TeamEventDTO(
-            event_id=create_prefixed_id("tevt"),
+            event_id=event_id or create_prefixed_id("tevt"),
             team_id=board.team_id,
             session_id=board.session_id,
             type=event_type,

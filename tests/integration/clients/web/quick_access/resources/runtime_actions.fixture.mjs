@@ -8,6 +8,7 @@ import { INotificationService } from '../../../../../../src/clients/workbench/up
 import { IEditorService } from '../../../../../../src/clients/workbench/upstream/src/vs/workbench/services/editor/common/editorService.js';
 import { IViewsService } from '../../../../../../src/clients/workbench/upstream/src/vs/workbench/services/views/common/viewsService.js';
 import { IMcpService } from '../../../../../../src/clients/workbench/upstream/src/vs/workbench/contrib/mcp/common/mcpTypes.js';
+import '../../../../../../src/clients/workbench/src/mcp/commands.js';
 import { WorkspaceMcpService } from '../../../../../../src/clients/workbench/src/mcp/service.js';
 import { ResourceQuickAccess } from '../../../../../../src/clients/workbench/src/resources/quickAccess.js';
 import { resourceActionCommand, resourceFocusCommand } from '../../../../../../src/clients/workbench/src/resources/runtimeActions.js';
@@ -35,7 +36,7 @@ export async function runtimeActionContract(mode) {
   const initial = { ...previous, gatewayId: 'control-gateway', loading: false, error: null, workspaces: targets,
     activeId: ownerSelection ? null : gatewayWorkspaceKey(owners[0]) };
   workspaceContext.publish(initial);
-  let records = owners.map((_, i) => ['terminal', 'browser'].map(kind => record(kind, i))), releaseRoutes, releaseWrite, releaseChoice, releaseRead, aborted = false;
+  let records = owners.map((_, i) => ['terminal', 'browser'].map(kind => record(kind, i))), releaseWrite, releaseChoice, releaseRead, aborted = false;
   if (mode === 'empty-title') for (const list of records) list.find(item => item.kind === 'browser').metadata.title = '';
   let active = 0, maximum = 0;
   const ok = data => {
@@ -57,7 +58,6 @@ export async function runtimeActionContract(mode) {
       return ok({ ...thread, items: [], source_view_id: null, source_view_revision: 0, next_after: null });
     }
     if (path === '/api/gateway/workspaces') {
-      if (mode === 'freeze' && releaseRoutes === undefined && requests.some(item => item.phase === 'command')) return new Promise(resolve => { releaseRoutes = () => resolve(ok({ items: targets })); });
       return ok({ items: targets });
     }
     const deferSource = () => new Promise((_, reject) => {
@@ -175,6 +175,7 @@ export async function runtimeActionContract(mode) {
       if (!valid) throw new Error('异步使用 ServicesAccessor');
       if (service === IQuickInputService) return quick;
       if (service === IEditorService) return editors;
+      if (service === IViewsService) return { openView() { throw new Error('普通 MCP 打开命令不应切换管理面板'); } };
       if (service === IMcpService) return mcpService;
       if (service === ICommandService) return commands;
       if (service === INotificationService) return notifications;
@@ -244,7 +245,7 @@ export async function runtimeActionContract(mode) {
         workspaceContext.publish(initial);
         return { revealResource() { throw new Error('身份失效后不得定位资源'); } };
       } };
-      await handler({ get: service => service === IViewsService ? views : {} },
+      await handler({ get: service => service === IViewsService ? views : service === IEditorService ? { findEditors: () => [] } : {} },
         { owner: owners[1], resource: records[1][0] }).catch(cause => errors.push(String(cause)));
     } else if (['action-cancel', 'action-gateway-returned', 'identity', 'picker-attach', 'accepted-close'].includes(mode)) {
       picker.items[2].trigger(0, picker.keyMods);
@@ -267,8 +268,10 @@ export async function runtimeActionContract(mode) {
       requests.push({ phase: 'command' });
       const operation = commands.executeCommand(resourceActionCommand(mode === 'illegal-attach' ? 'attach' : action), ownerSelection ? undefined : target).catch(cause => errors.push(String(cause)));
       if (mode === 'freeze') {
-        await until(() => releaseRoutes); target.owner.gatewayId = owners[0].gatewayId; target.resource.owner_revision = 99;
-        editors.activeEditor = undefined; workspaceContext.publish({ ...initial, activeId: gatewayWorkspaceKey(owners[0]) }); releaseRoutes();
+        // 工作区镜像已有目录，直接在命令第一次 await 返回前改动调用者参数。
+        if (requests.some(item => item.method === 'POST')) throw new Error('尚未核对路由就已写入');
+        target.owner.gatewayId = owners[0].gatewayId; target.resource.owner_revision = 99;
+        editors.activeEditor = undefined; workspaceContext.publish({ ...initial, activeId: gatewayWorkspaceKey(owners[0]) });
       }
       if (mode === 'reference-identity') { await until(() => releaseRead); invalidateGatewayToken(0); releaseRead(); }
       result = await operation;

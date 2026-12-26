@@ -13,16 +13,19 @@ from pathlib import Path
 import httpx
 import pytest
 import uvicorn
+from backyard_plugin_sdk.lifecycle import LifetimeScope
 from fastapi import FastAPI
 
 from app.api import config as config_api
-from app.api.deps import get_config_service, verify_local_token
+from app.api import provider_usage as usage_api
+from app.api.deps import get_config_service, get_provider_usage, verify_local_token
 from app.core.path_utils import workspace_context
 from app.core.trace_middleware import TraceMiddleware
 from app.core.workspace_identity import load_or_create_workspace_id
 from app.schemas.gateway.secrets import ResolvedSecret
 from app.schemas.internal_v2.llm_probe import LlmDiscoverRequest
 from app.services.infrastructure.config_service import ConfigService
+from app.services.infrastructure.provider_usage.service import ProviderUsage
 from app.services.infrastructure.workspace_state_store import WorkspaceStateStore
 from app.testing.model_stream import (
     chat_completion_frames,
@@ -163,6 +166,7 @@ class ProbeCase:
     payload: dict
     source: Path
     user_source: Path
+    usage: ProviderUsage
 
     def draft(self, *, provider_id: str = "team") -> dict:
         document = self.service.get_source_document(source_key=SOURCE, gateway_id=GATEWAY)
@@ -210,14 +214,19 @@ async def probe_case(request: pytest.FixtureRequest, catalog: Catalog, tmp_path:
     source.write_text(json.dumps(payload), encoding="utf-8")
     user_source = tmp_path / "workspace.jsonc"
     store = WorkspaceStateStore(workspace_root=workspace)
+    usage = ProviderUsage(workspace, workspace_id)
+    usage_scope = LifetimeScope("model-probe-usage")
+    await usage.start(gateway_id=GATEWAY, gateway_url=None, headers={}, scope=usage_scope)
     with workspace_context(workspace_id, workspace):
         service = ConfigService(config_dir=Path.cwd() / "configs", config_path=user_source,
-            workspace_root=workspace, workspace_state_store=store)
+            workspace_root=workspace, workspace_state_store=store, provider_usage=usage)
         service.validate_workspace_config()
         app = FastAPI()
         app.add_middleware(TraceMiddleware)
         app.include_router(config_api.router, prefix="/api/v1")
+        app.include_router(usage_api.router, prefix="/api/v1")
         app.dependency_overrides[get_config_service] = lambda: service
+        app.dependency_overrides[get_provider_usage] = lambda: usage
         app.dependency_overrides[verify_local_token] = lambda: "test-token"
         listener = socket.socket()
         listener.bind(("127.0.0.1", 0))
@@ -233,12 +242,14 @@ async def probe_case(request: pytest.FixtureRequest, catalog: Catalog, tmp_path:
                     await asyncio.sleep(0.001)
             async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}",
                 headers={"X-Backyard-Gateway-Id": GATEWAY, "X-Request-ID": "catalog-request"}) as client:
-                yield ProbeCase(service, store, client, payload, source, user_source)
+                yield ProbeCase(service, store, client, payload, source, user_source, usage)
         finally:
             server.should_exit = True
             await asyncio.wait_for(serving, 3)
             listener.close()
             await service.close()
+            await usage.aclose()
+            await usage_scope.close()
             store.close()
 
 
@@ -260,11 +271,18 @@ async def test_new_provider_without_models_uses_real_directory_and_never_saves(p
     body = response.json()
     result = body["data"]
     assert response.headers["X-Request-ID"] == body["request_id"] == "catalog-request"
-    assert result["complete"] and result["models"] == [{"model": "upstream-main", "name": None, "metadata": None}]
+    assert result["complete"]
+    model, = result["models"]
+    assert model["model"] == "upstream-main" and model["name"] is None
+    # 测试草稿显式声明空推理格式。目录沿配置来源投影该能力，不能误标为上游实测。
+    assert model["metadata"]["supports_reasoning"] is False
+    assert model["metadata"]["sources"] == {"supports_reasoning": "provider"}
+    assert model["metadata"]["catalog_provider"] is None
     assert result["observation"]["source_baseline"] == request["expected_source_baseline"]
     assert result["observation"]["mode"] == "draft" and result["observation"]["edit_version"] == 3
     assert catalog.requests[0][0] == "/v1/models"
     assert probe_case.source.read_bytes() == original and probe_case.rows() == before
+    assert probe_case.usage.store.page()["revision"] == 0
 
 
 async def test_directory_enriches_available_models_and_catalog_is_not_account_authorization(
@@ -516,7 +534,8 @@ async def test_model_probe_uses_real_adapter_and_single_request(
     assert inspected["options"]["endpoint"] == defaults["endpoint"]
     assert inspected["options"]["api_mode"]["protocol"] == protocol
     assert catalog.requests == [] and probe_case.rows() == before
-    response = await probe_case.client.post("/api/v1/config/llm/test", json=request)
+    # 冷启动需要加载实际 SDK，客户端等到模型测试自己的绝对期限。
+    response = await probe_case.client.post("/api/v1/config/llm/test", json=request, timeout=65)
     assert response.status_code == 200, response.text
     events = [json.loads(block.split("data: ", 1)[1]) for block in response.text.strip().split("\n\n") if "data: " in block]
     assert response.text.startswith("event: start\n") and "event: delta\n" in response.text
@@ -540,6 +559,25 @@ async def test_model_probe_uses_real_adapter_and_single_request(
     assert wire["temperature"] == 0 and "top_p" not in wire
     assert "max_output_tokens" not in wire and (protocol == "anthropic_messages" or "max_tokens" not in wire)
     assert probe_case.rows() == before and probe_case.source.read_bytes() == original
+    groups = probe_case.usage.store.page()["groups"]
+    assert len(groups) == 1
+    group = groups[0]
+    assert group["purpose"] == "model_test" and group["provider_source"] == SOURCE
+    metrics = group["metrics"]
+    assert metrics["attempts"] == metrics["succeeded"] == 1
+    assert metrics["quantities"]["input_tokens"] == 3 and metrics["quantities"]["output_tokens"] == 5
+    assert sum(metrics["first_output_ms"]) == int(streaming)
+    assert sum(metrics["elapsed_ms"]) == 1
+    assert metrics["upstream"] == metrics["reference"] == {}
+    response = await probe_case.client.get("/api/v1/provider-usage/details", params={
+        "start_day": group["day"], "end_day": group["day"],
+    })
+    assert response.status_code == 200, response.text
+    assert "fixture-model-key" not in response.text and catalog.text not in response.text
+    attempt, = response.json()["data"]["items"]
+    assert attempt["operation_id"] and attempt["test_status"] == "passed"
+    assert attempt["session_id"] is None and attempt["thread_id"] is None and attempt["credential_ref"] is None
+    assert len(catalog.requests) == 1
 
 
 @pytest.mark.parametrize("streaming", [True, False])
@@ -650,3 +688,42 @@ async def test_model_probe_retryable_http_error_never_retries(
     result = json.loads(response.text.strip().split("\n\n")[-1].split("data: ", 1)[1])
     assert result["status"] == "failed" and result["error"]["status_code"] == 500
     assert len(catalog.model_requests) == 1
+
+
+async def test_assisted_model_actions_use_published_target_without_chat_or_remote_text(
+    probe_case: ProbeCase, catalog: Catalog,
+) -> None:
+    from app.services.infrastructure.config.assisted_models import (
+        ModelAction,
+        preview_model_action,
+        run_model_probe,
+    )
+    from app.services.infrastructure.config_service.config_llm_probe import (
+        MODEL_TEST_PROMPT,
+    )
+
+    service = probe_case.service
+    document = service.get_source_document(source_key=SOURCE, gateway_id=GATEWAY)
+    discovery = await preview_model_action(service, document, ModelAction(action="discover", provider_id="team"))
+    test = await preview_model_action(service, document, ModelAction(action="test", provider_id="team", model_id="main"))
+    assert not catalog.requests
+    assert catalog.endpoint + "/models" in discovery.details["outbound"]
+    assert catalog.endpoint + "/chat/completions" in test.details["outbound"]
+    assert MODEL_TEST_PROMPT in test.details["outbound"]
+    models = await run_model_probe(service, discovery, "directory-id")
+    assert models["models"] == ["upstream-main"] and models["observed_at"]
+    result = await run_model_probe(service, test, "probe-id")
+    assert result["state"] == "passed" and result["observed_at"] and catalog.text not in str(result)
+    assert [path for path, _ in catalog.requests] == ["/v1/models", "/v1/chat/completions"]
+    assert catalog.model_requests[0]["messages"] == [{"role": "user", "content": MODEL_TEST_PROMPT}]
+    assert len(probe_case.usage.model_tests(provider_id="team", model_id="main")) == 1
+
+
+async def test_discovery_rejects_reflected_credentials(probe_case: ProbeCase, catalog: Catalog) -> None:
+    marker = "synthetic-credential-marker"
+    catalog.pages = [{"data": [{"id": "model-" + marker}]}]
+    payload = {**probe_case.draft(), "credential_input": {"provider_id": "team", "scope": "provider", "value": marker}}
+    response = await probe_case.client.post(URL, json=payload)
+    result = response.json()["data"]
+    assert not result["complete"] and result["error"]["category"] == "protocol"
+    assert not result["models"] and marker not in response.text

@@ -232,13 +232,15 @@ def read_evidence(
     else:
         assert boundary.view_id is not None
         view_id = boundary.view_id
-    with history_time_read_budget(connection, deadline):
+    with history_time_read_budget(connection, deadline, tool_ids=True) as check:
         if request.cursor is not None:
             _require_retained_boundary(indexed, boundary)
+        check()
         summaries, gaps, limited = history_compaction_scope(
             connection, view_id=view_id, item_upper=boundary.item_upper, visible_upper=boundary.visible_upper,
             checkpoint_ns=snapshot.checkpoint_ns, limit=_MAX_CANDIDATES,
         )
+        check()
         rows = history_time_candidates(
             connection, view_id=view_id, item_upper=boundary.item_upper, commit_upper=boundary.commit_upper,
             visible_upper=boundary.visible_upper,

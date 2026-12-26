@@ -16,6 +16,7 @@ import commentjson
 import httpx
 import psutil
 
+from app.core.filesystem import atomic_write_private
 from tests.harness.python.run_context import observe_test_path
 from tests.support.gateway_config import prepare_test_home
 from tests.support.processes.scope import register_test_process, unregister_test_process
@@ -170,8 +171,7 @@ def start_gateway_process(
     gateway_root = backyard_home / "state" / "gateway"
     credential_path = gateway_root / "credentials" / "local-token"
     credential_path.parent.mkdir(parents=True, exist_ok=True)
-    credential_path.write_text(f"{TEST_LOCAL_CONTROL_TOKEN}\n", encoding="utf-8")
-    credential_path.chmod(0o600)
+    atomic_write_private(credential_path, f"{TEST_LOCAL_CONTROL_TOKEN}\n")
     if ssh_tunnel_port_range is not None:
         env["BACKYARD_GATEWAY_SSH_TUNNEL_PORT_MIN"] = str(ssh_tunnel_port_range[0])
         env["BACKYARD_GATEWAY_SSH_TUNNEL_PORT_MAX"] = str(ssh_tunnel_port_range[1])

@@ -21,6 +21,9 @@ from app.services.infrastructure.rollout_context.fork.validation import (
 from app.services.infrastructure.rollout_context.storage.catalog.history_scope import (
     current_scope,
 )
+from app.services.infrastructure.rollout_context.storage.primitives import (
+    RolloutReadSnapshot,
+)
 from app.services.infrastructure.rollout_context.storage.transaction import strict_text
 
 
@@ -144,50 +147,45 @@ class ForkMaterializationJournalMixin:
         """退出 source snapshot scope 后，仅由目标 journal 完成 retention。"""
         if self._storage.fork_paths.source_snapshot(target_session_id) is not None:
             raise RuntimeError("fork completion target 不能是 source snapshot")
-        with self._storage._connect(target_thread_id, checkpoint_ns,
-                           session_id=target_session_id, read_only=True) as connection:
-            row = connection.execute(
-                "SELECT fork_id, source_session_id, source_checkpoint_id, source_view_id, "
-                "relationship, status, target_session_id, target_thread_id, checkpoint_ns, "
-                "source_snapshot_sha256 FROM fork_materializations WHERE materialization_id = ?",
-                (materialization_id,),
-            ).fetchone()
-        if row is None or row[6:9] != (target_session_id, target_thread_id, checkpoint_ns):
-            raise RuntimeError("fork completion journal target scope 不一致")
-        fork_id = required_text(row[0], field="fork_materializations.fork_id")
-        source_session_id = required_text(row[1], field="fork_materializations.source_session_id")
-        if self._storage.fork_paths.source_snapshot(source_session_id) is not None:
-            raise RuntimeError("fork retention 必须在 source snapshot scope 释放后完成")
-        optional_text(row[2], field="fork_materializations.source_checkpoint_id")
-        optional_text(row[3], field="fork_materializations.source_view_id")
-        relationship = one_of_text(row[4], {"pinned", "detached"}, field="fork_materializations.relationship")
-        status = one_of_text(row[5], {"target_committed", "committed"}, field="fork_materializations.status")
-        required_sha256(row[9], field="fork_materializations.source_snapshot_sha256")
-        if status == "committed":
-            self._storage._active_fork_materializations.discard((target_session_id, target_thread_id, checkpoint_ns))
-            return fork_id
-        if relationship == "pinned":
-            claim = self._catalog_store().get_fork_retention_claim(fork_id)
-            if (claim.source_session_id, claim.target_session_id, claim.state) != (
-                source_session_id, target_session_id, "active",
-            ):
-                raise RuntimeError("pinned fork completion 必须先由异步 owner 激活原 source claim")
-        with (
-            self._storage._lock(
-                target_thread_id, checkpoint_ns, session_id=target_session_id
-            ),
-            self._storage._connect(
-                target_thread_id, checkpoint_ns, session_id=target_session_id
-            ) as connection,
-        ):
-            result = connection.execute(
-                "UPDATE fork_materializations SET status = 'committed', committed_at = ?, error_message = NULL WHERE materialization_id = ? AND status = 'target_committed'",
-                (_now(), materialization_id),
-            )
-            if result.rowcount != 1:
-                raise RuntimeError(
-                    f"fork materialization 未进入 committed: {materialization_id}"
+        with self._storage._lock(target_thread_id, checkpoint_ns, session_id=target_session_id):
+            if not self._storage.index_path(target_session_id, checkpoint_ns, thread_id=target_thread_id).is_file():
+                raise RuntimeError("fork completion 缺少目标索引")
+            with self._storage._connect(target_thread_id, checkpoint_ns, session_id=target_session_id) as connection:
+                connection.execute("BEGIN IMMEDIATE")
+                row = connection.execute(
+                    "SELECT fork_id, source_session_id, source_checkpoint_id, source_view_id, "
+                    "relationship, status, target_session_id, target_thread_id, checkpoint_ns, "
+                    "source_snapshot_sha256 FROM fork_materializations WHERE materialization_id = ?",
+                    (materialization_id,),
+                ).fetchone()
+                if row is None or row[6:9] != (target_session_id, target_thread_id, checkpoint_ns):
+                    raise RuntimeError("fork completion journal target scope 不一致")
+                fork_id = required_text(row[0], field="fork_materializations.fork_id")
+                source_session_id = required_text(row[1], field="fork_materializations.source_session_id")
+                if self._storage.fork_paths.source_snapshot(source_session_id) is not None:
+                    raise RuntimeError("fork retention 必须在 source snapshot scope 释放后完成")
+                optional_text(row[2], field="fork_materializations.source_checkpoint_id")
+                optional_text(row[3], field="fork_materializations.source_view_id")
+                relationship = one_of_text(row[4], {"pinned", "detached"}, field="fork_materializations.relationship")
+                status = one_of_text(row[5], {"target_committed", "committed"}, field="fork_materializations.status")
+                required_sha256(row[9], field="fork_materializations.source_snapshot_sha256")
+                if status == "committed":
+                    self._storage._active_fork_materializations.discard((target_session_id, target_thread_id, checkpoint_ns))
+                    return fork_id
+                if relationship == "pinned":
+                    claim = self._catalog_store().get_fork_retention_claim(fork_id)
+                    if (claim.source_session_id, claim.target_session_id, claim.state) != (
+                        source_session_id, target_session_id, "active",
+                    ):
+                        raise RuntimeError("pinned fork completion 必须先由异步 owner 激活原 source claim")
+                result = connection.execute(
+                    "UPDATE fork_materializations SET status = 'committed', committed_at = ?, error_message = NULL WHERE materialization_id = ? AND status = 'target_committed'",
+                    (_now(), materialization_id),
                 )
+                if result.rowcount != 1:
+                    raise RuntimeError(
+                        f"fork materialization 未进入 committed: {materialization_id}"
+                    )
         self._storage._active_fork_materializations.discard(
             (target_session_id, target_thread_id, checkpoint_ns)
         )
@@ -209,6 +207,7 @@ class ForkMaterializationJournalMixin:
         fork_id: str,
         materialization_id: str,
         source_snapshot_sha256: str,
+        snapshot: RolloutReadSnapshot,
     ) -> tuple[str, str]:
         """从唯一 committed journal 复核完整 source/target capture 合同。"""
         target_session_id = required_text(target_session_id, field="target_session_id")
@@ -229,7 +228,7 @@ class ForkMaterializationJournalMixin:
         if not isinstance(checkpoint_ns, str):
             raise TypeError("checkpoint_ns 必须是字符串")
         with self._storage.read_connection(
-            target_session_id, target_thread_id, checkpoint_ns,
+            target_session_id, target_thread_id, checkpoint_ns, snapshot=snapshot,
         ) as connection:
             rows = connection.execute(
                 "SELECT materialization_id, fork_id, source_session_id, "

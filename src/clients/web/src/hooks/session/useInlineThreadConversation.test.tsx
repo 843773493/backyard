@@ -18,7 +18,8 @@ useRealtimeSocket();
 const HISTORY_FIELDS = ["user", "metadata", "reasoning_summary", "tool_summary", "final_response", "internal"];
 const CHILDREN: ChildThreadSummary[] = [1, 2].map((index) => ({
   thread_id: `thr_019fca6474007000800000000000000${index}`,
-  created_at: "2026-10-08T00:00:00Z", status: "completed", archive_operation: undefined,
+  created_at: "2026-10-08T00:00:00Z", sort_at: "2026-10-08T00:00:00Z",
+  activity: { thread_id: `thr_019fca6474007000800000000000000${index}`, status: "completed", paused: false }, archive_operation: undefined,
   report_execution_id: `execution-${index}`, report_turn_id: `report-turn-${index}`, report_status: "completed",
 }));
 let current: ReturnType<typeof useInlineThreadConversation>;

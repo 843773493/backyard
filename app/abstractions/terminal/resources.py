@@ -7,6 +7,8 @@ from contextlib import AbstractAsyncContextManager
 from pathlib import Path
 from typing import Protocol, TypedDict
 
+from backyard.terminal.v1.terminal_pb2 import TerminalReadCursor
+
 from app.abstractions.workspace_resources import (
     ResourceChanges,
     ResourceRequestError,
@@ -91,7 +93,9 @@ class TerminalTransport(ResourceTransport, Protocol):
         independent: IndependentTerminalCommand | None = None,
     ) -> TerminalSnapshot: ...
 
-    async def read_terminal(self, terminal_id: str) -> TerminalSnapshot: ...
+    async def read_terminal(
+        self, terminal_id: str, *, cursor: TerminalReadCursor | None = None, observe_completion: bool = False,
+    ) -> TerminalSnapshot: ...
 
     async def write_terminal(
         self, *, terminal_id: str, data: str, source: str = "agent",

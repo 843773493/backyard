@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { verifyConnectionThemes } from '../../../support/workbench/scenarios/gateway_connections.mjs';
 import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { chromium } from 'playwright';
@@ -13,7 +14,8 @@ const pending = new Set(), cleanupErrors = [];
 let failure;
 
 try {
-  browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH, headless: true });
+  browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH, headless: true,
+    args: [`--remote-debugging-port=${fixture.cdpPort}`] });
   context = await browser.newContext({ viewport: { width: 1450, height: 1000 } });
   page = await context.newPage();
   page.setDefaultTimeout(15000);
@@ -254,6 +256,9 @@ try {
   await expect(row('手动连接 B')).toHaveCount(0);
   assert.deepEqual(result.pageErrors, []);
   assert.deepEqual(result.unexpectedCalls, []);
+  result.phase = 'connection-status-themes';
+  await verifyConnectionThemes(page, artifacts, fixture.cdpPort);
+  assert.deepEqual(result.pageErrors, []);
   result.phase = 'completed';
 } catch (error) {
   failure = error;

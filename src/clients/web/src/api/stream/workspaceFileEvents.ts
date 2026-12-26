@@ -1,5 +1,5 @@
 import type { WorkspaceFileStreamBatch } from "../../types/backend";
-import type { WorkspaceGitAutoFetch } from "../../types/protocol_generated/backyard/workspace/v2/public";
+import type { WorkspaceGitAutoFetch } from "@backyard/protocol/json/workspace/v2/public";
 import { defineRealtimeEvent, REALTIME_IDLE_TIMEOUT_MS } from "../../../../../shared/realtime.js";
 import {
   validateSseError,

@@ -4,10 +4,10 @@ import {
   watchMcpCatalog, cancelMcpOperation, getMcpCatalog, listMcpOperations, submitMcpOperation,
   type McpConnectionOperationDTO, type McpServerDTO,
 } from '../../../web/src/api/mcpConnections.js';
-import type { McpServerListResponseDTO } from '../../../web/src/types/protocol_generated/backyard/workspace/v2/public.js';
+import type { McpServerListResponseDTO } from '@backyard/protocol/json/workspace/v2/public';
 import type { GatewayWorkspaceRequestTarget } from '../../../web/src/api/workspaceIdentity.js';
 import { authorizeMcpInWindow } from './authorizationWindow.js';
-import type { PluginRuntimeStatusDTO } from '../../../web/src/types/protocol_generated/backyard/gateway/v2/service_plugin.js';
+import type { PluginRuntimeStatusDTO } from '@backyard/protocol/json/gateway/v2/service_plugin';
 import { CancellationError } from '../../upstream/src/vs/base/common/errors.js';
 
 export type McpWorkspaceRequestTarget = GatewayWorkspaceRequestTarget & { backend_id?: string };
@@ -139,7 +139,7 @@ export class WorkspaceMcpCatalog {
     }
   }
 
-  async act(serverId: string, action: 'connect' | 'disconnect' | 'authorize' | 'cancel'): Promise<void> {
+  async act(serverId: string, action: 'connect' | 'disconnect' | 'authorize' | 'cancel'): Promise<McpConnectionOperationDTO> {
     if (this.controller.signal.aborted) throw new Error(t('workbench.mcp.workspaceRemoved'));
     if (this.busy) throw new Error(t('workbench.mcp.requestBusy'));
     if (!this.server(serverId)) throw new Error(t('workbench.mcp.catalogServerRemoved'));
@@ -149,8 +149,8 @@ export class WorkspaceMcpCatalog {
     this.changed();
     const operation = this.operation(serverId);
     let failure: unknown;
+    let result: McpConnectionOperationDTO | undefined;
     try {
-      let result: McpConnectionOperationDTO;
       if (action === 'authorize' || action === 'cancel') {
         if (!operation || !pendingMcpOperation(operation)) throw new Error(t('workbench.mcp.noPendingOperation'));
         result = action === 'authorize'
@@ -187,7 +187,8 @@ export class WorkspaceMcpCatalog {
       this.busy = false;
       if (!this.controller.signal.aborted) this.changed();
     }
-    if (failure !== undefined) throw failure;
+    if (failure !== undefined || !result) throw failure;
+    return result;
   }
 
   dispose(): void {

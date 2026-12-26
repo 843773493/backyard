@@ -86,6 +86,7 @@ class SkillCatalogLoader:
 
     version: ClassVar[str] = "skill-catalog:v2"
     entries: tuple[SkillDerivationEntry, ...]
+    plugin_refs: tuple[str, ...] = ()
 
     def __call__(self, inputs: Mapping[str, SemanticInput]) -> SemanticPayload:
         layer_priority = {"inline": 0, "network": 1, "gateway": 2, "workspace": 3}
@@ -119,6 +120,7 @@ class SkillCatalogLoader:
             priority_by_name[name] = priority
         return SemanticPayload(
             payload={
+                **({"plugin_refs": list(self.plugin_refs)} if self.plugin_refs else {}),
                 "entries": [
                     effective_by_name[name] for name in sorted(effective_by_name)
                 ]

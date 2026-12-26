@@ -8,6 +8,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol, TypeAlias
+from uuid import uuid4
 
 import anyio
 import httpx
@@ -127,6 +128,41 @@ class _McpServerSession:
 
 
 @asynccontextmanager
+async def _managed_command(client: httpx.AsyncClient, url: str, server: McpServerConfig) -> AsyncIterator[str]:
+    if server.stdio is None:
+        yield url
+        return
+    base = httpx.URL(url)
+    path = f"{base.path}managed/{server.server_id}/{uuid4().hex}"
+    lease = base.copy_with(path=path + "/lease")
+    client.headers["X-Backyard-Resource-Owner"] = "workspace-mcp"
+    async with client.stream("POST", lease, json=server.stdio, timeout=None) as response:
+        response.raise_for_status()
+        frames = response.aiter_lines()
+        if await anext(frames) != "ready":
+            raise RuntimeError("MCP 插件未确认专属命令启动")
+        closing = False
+
+        async def watch_command() -> None:
+            async for frame in frames:
+                if not closing or frame != "stopped":
+                    raise RuntimeError("MCP stdio 命令异常结束")
+            if not closing:
+                raise RuntimeError("MCP stdio 命令管理流已中断")
+
+        async with anyio.create_task_group() as group:
+            group.start_soon(watch_command)
+            try:
+                yield str(base.copy_with(path=path))
+            finally:
+                closing = True
+                with anyio.CancelScope(shield=True):
+                    stopped = await client.delete(lease, timeout=15)
+                    stopped.raise_for_status()
+                group.cancel_scope.cancel()
+
+
+@asynccontextmanager
 async def production_mcp_session_factory(
     server: McpServerConfig,
     on_tools_list_changed: McpChangeNotifyCallback,
@@ -213,20 +249,19 @@ async def production_mcp_session_factory(
             raise ValueError("MCP 外部 HTTP 配置缺少 Streamable HTTP endpoint")
         external_url = connection["url"]
         endpoint_headers = dict(connection.get("headers") or {})
+        if config_service is None:
+            raise ValueError("外部 MCP 连接缺少 Gateway 配置 owner")
         if server.private_headers:
             if workspace_root is None:
                 raise ValueError("MCP 私有 header session 必须显式指定所属工作区")
-            store = McpPrivateInputStore(workspace_root=workspace_root)
+            store = McpPrivateInputStore(workspace_root=workspace_root, config_service=config_service)
             for reference in server.private_headers:
-                endpoint_headers[reference.header_name] = await asyncio.to_thread(
-                    store.resolve,
+                endpoint_headers[reference.header_name] = await store.resolve(
                     reference,
                     server_id=server.server_id,
                     header_name=reference.header_name,
                     endpoint=external_url,
                 )
-        if config_service is None:
-            raise ValueError("外部 MCP 连接缺少 Gateway 配置 owner")
         gateway_url = GatewayTransportConnection(
             gateway_url=os.environ.get("BACKYARD_GATEWAY_URL"),
             config_service=config_service,
@@ -267,7 +302,8 @@ async def production_mcp_session_factory(
                     group.start_soon(watch_plugin_route)
                 try:
                     async with (
-                        streamable_http_client(session_url, http_client=client) as (read, write, _),
+                        _managed_command(client, session_url, server) as endpoint,
+                        streamable_http_client(endpoint, http_client=client) as (read, write, _),
                         CancellableMcpClientSession(read, write, message_handler=message_handler) as session,
                     ):
                         await session.initialize()

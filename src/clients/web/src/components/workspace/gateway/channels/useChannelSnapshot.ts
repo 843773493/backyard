@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { t } from '../../../../../../shared/core/i18n/index.js';
 import { getChannelSnapshot, watchChannelSnapshot } from '../../../../api/gateway/channels.js';
 import { onGatewayTokenInvalidated } from '../../../../api/http.js';
-import type { ChannelGatewayTarget, ChannelSnapshotDTO } from '../../../../types/protocol_generated/backyard/gateway/v2/channels.js';
+import type { ChannelGatewayTarget, ChannelSnapshotDTO } from '@backyard/protocol/json/gateway/v2/channels';
 import { errorMessage } from '../../../../utils/errorMessage.js';
 
 type ChannelObservation = { controller: AbortController; observe: () => void; failed: boolean; read: number };
@@ -25,7 +25,9 @@ export function useChannelSnapshot(target: ChannelGatewayTarget, refreshRevision
     const current: ChannelObservation = { controller, failed: false, read: 0, observe() {
       current.failed = false;
       void watchChannelSnapshot(target, controller.signal, next => {
-        if (!controller.signal.aborted) accept(next);
+        if (!controller.signal.aborted) { accept(next); setError(undefined); }
+      }, cause => {
+        if (!controller.signal.aborted) setError(errorMessage(cause));
       }).catch(cause => {
         if (controller.signal.aborted) return;
         current.failed = true;

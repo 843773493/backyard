@@ -270,6 +270,25 @@ async function verifyHistoryBootstrap(page, expectCache, open) {
       mountedComposer = await composer.elementHandle();
       await composer.fill(offlineDraft);
       await expect(thread.getByTestId("composer-send")).toHaveAttribute("aria-disabled", "true");
+      if (process.env.BACKYARD_BROWSER_VIEW_SCENARIO === "cached-composer") {
+        // 首次校准尚未完成时切走，检查面板仍应独立显示，回到对话必须重新校准。
+        const chooseView = async label => {
+          await thread.locator("#viewModeButton").click();
+          await page.getByRole("menuitemradio", { name: new RegExp("^" + label) }).click();
+        };
+        for (const [label, panel] of [["请求视图", ".request-log-panel"], ["上下文状态", ".agent-state-panel"], ["事件视图", ".event-queue-panel"]]) {
+          await chooseView(label);
+          await expect(thread.locator(panel)).toBeVisible();
+          await expect(cached).toBeHidden();
+          await expect(thread.getByText(/正在显示本机历史缓存/)).toBeHidden();
+          await expect(thread.getByTestId("composer-send")).toHaveAttribute("aria-disabled", "true");
+        }
+        const previousRequests = heldRequests.length;
+        await chooseView("默认视图");
+        await waitUntil(() => heldRequests.length > previousRequests, "返回对话后重新读取未确认的历史");
+        await expect(cached).toBeVisible();
+        await expect(sync).toBeVisible();
+      }
     } else {
       await expect(cached).toHaveCount(0);
       await expect(thread.locator(".chat-turn")).toHaveCount(0);

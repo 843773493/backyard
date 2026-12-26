@@ -20,6 +20,7 @@ from app.core.config_sources import (
     read_stable_config_file,
     verify_stable_config_file,
 )
+from app.core.env import get_project_root
 from app.core.filesystem import atomic_write
 from app.core.workspace_identity import read_workspace_id
 from app.schemas.internal_v2.config import (
@@ -64,6 +65,9 @@ from app.services.infrastructure.config.state import (
 )
 from app.services.infrastructure.config.workspace_plugins import (
     project_workspace_plugin_versions,
+)
+from app.services.infrastructure.resource_platform.sources.workspace_file_resources import (
+    skill_entry_path,
 )
 from configs.inheritance.values import ResolvedNode, json_pointer, thaw
 
@@ -282,6 +286,7 @@ class ConfigSourceEditMixin:
             source_effective=cast(dict[str, object], redact_source_payload(project_workspace_plugin_versions(source_effective))),
             source_inherited=cast(dict[str, object], redact_source_payload(inherited_payload)),
             source_inherited_origins=inherited_origins,
+            voice_models=service._llm_resolution.list_configured_voice_models(graph.at_scope(selected) if selected else graph),
             nodes=inspect_config_nodes(graph, graph.nodes),
             layers=[ConfigSourceLayerViewDTO(
                 source_key=key, layer=details[key][0], precedence=details[key][1],
@@ -350,6 +355,17 @@ class ConfigSourceEditMixin:
             import_sources=False)
         if not any(source.source_key == source_key for source in candidate.source_details):
             raise ConfigConflictError("编辑后来源已不在实际父链中，拒绝写入退役来源")
+        groups = candidate.read_only["resources"]["skill_sources"]["bundled_groups"]
+        added = set(groups).difference(service.get_bundled_skill_groups())
+        if added:
+            root = get_project_root() / "resources" / "skills"
+            if root.is_symlink():
+                raise ValueError("发行包 Skill 根目录不允许 symlink")
+            for group in sorted(added):
+                try:
+                    skill_entry_path(root / group, reference=f"skill={group}", required=True)
+                except RuntimeError as exc:
+                    raise ValueError(str(exc)) from exc
         verify_stable_config_file(file)
         return text, candidate
 
@@ -441,10 +457,10 @@ class ConfigSourceEditMixin:
             verify_stable_config_file(dependency)
         return snapshot
 
-    async def preflight_source_edit(
+    async def preflight_source_snapshot(
         self, *, source_key: str, gateway_id: str, request: ConfigSourceEditRequest,
-        model_ref: ModelReferenceDTO | None = None, provider_id: str | None = None,
-    ) -> ConfigSourcePreflightDTO:
+    ) -> ConfigSnapshot:
+        """来源编辑与受限设置预览共享同一次候选校验，正文只在配置模块使用。"""
         service = cast("ConfigService", self)
         _, candidate = self._preflight_source_edit(source_key, gateway_id, request)
         await service._validate_gateway_workspace_plugin_bindings(
@@ -453,12 +469,24 @@ class ConfigSourceEditMixin:
         )
         with service._mcp_configuration_guard(service._require_snapshot().to_dict(), candidate.to_dict()):
             pass
+        return candidate
+
+    async def preflight_source_edit(
+        self, *, source_key: str, gateway_id: str, request: ConfigSourceEditRequest,
+        model_ref: ModelReferenceDTO | None = None, provider_id: str | None = None,
+    ) -> ConfigSourcePreflightDTO:
+        service = cast("ConfigService", self)
+        candidate = await self.preflight_source_snapshot(source_key=source_key, gateway_id=gateway_id, request=request)
         active = service._require_snapshot()
         active_config = active.to_dict()
         if provider_id is None and model_ref is not None:
             provider_id = model_ref.provider_id
         active_models = (active_config["llm"]["providers"].get(model_ref.provider_id, {}).get("models", {})
                          if model_ref is not None else {})
+        candidate_graph = candidate.graph
+        path, _, _ = self._source_target(source_key)
+        scope = next((node for node in candidate_graph.resolve_scope().chain
+                      if node.location.path == path and not node.location.pointer), None)
         return ConfigSourcePreflightDTO(
             document=self.get_source_document(source_key=source_key, gateway_id=gateway_id),
             candidate=cast(dict[str, object], redact_source_payload(candidate.to_dict())),
@@ -474,6 +502,8 @@ class ConfigSourceEditMixin:
                 if provider_id is not None else None,
             active_provider_options=service._llm_resolution.inspect_provider(active.graph, provider_id)
                 if provider_id is not None and provider_id in active_config["llm"]["providers"] else None,
+            voice_models=service._llm_resolution.list_configured_voice_models(
+                candidate_graph.at_scope(scope) if scope else candidate_graph),
         )
 
     def prepare_definition_copy(
@@ -529,6 +559,7 @@ class ConfigSourceEditMixin:
 
     async def save_source_edit(
         self, *, source_key: str, gateway_id: str, request: ConfigSourceEditRequest,
+        expected_candidate_digest: str | None = None,
     ) -> ConfigSourceDocumentDTO:
         service = cast("ConfigService", self)
         path, _, store = self._source_target(source_key)
@@ -548,6 +579,8 @@ class ConfigSourceEditMixin:
             previous_file.raw_bytes.decode("utf-8") if previous_file.raw_bytes is not None else "{}\n"
         )
         text, candidate = self._preflight_source_edit(source_key, gateway_id, request, pending)
+        if expected_candidate_digest is not None and candidate.revision != expected_candidate_digest:
+            raise ConfigConflictError("预览候选已变化，请重新预览")
         verify_stable_config_file(previous_file)
 
         # 原校验入口按绑定／参数变化判断；空参数也不能绕过写文件前的版本准入。
@@ -579,6 +612,8 @@ class ConfigSourceEditMixin:
                 # 配置图已冻结并预检；提交前只重查期间可能变化的本地默认值。
                 service._validate_workspace_session_defaults(candidate)
                 file = self._check_source_edit(source_key, gateway_id, request, accepted)
+                if expected_candidate_digest is not None:
+                    service._verify_snapshot_sources(candidate)
                 if accepted is None:
                     service._prepare_candidate(service._require_snapshot(), candidate, idempotency_key=request.idempotency_key, source_edit=intent)
                 verify_stable_config_file(file)

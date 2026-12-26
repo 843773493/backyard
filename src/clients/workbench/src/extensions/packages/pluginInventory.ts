@@ -1,5 +1,5 @@
 import { compareBuild } from 'oss-semver-7.5.2';
-import type { PluginBinding, PluginInventoryResultDTO, PluginPackageManifest, ServicePluginManifest } from '../../../../web/src/types/protocol_generated/backyard/gateway/v2/service_plugin.js';
+import type { PluginBinding, PluginInventoryResultDTO, PluginPackageManifest, ServicePluginManifest } from '@backyard/protocol/json/gateway/v2/service_plugin';
 import type { PluginThemeSelection } from '../../../../web/src/theme/appearance.js';
 
 export interface InstalledPlugin {
@@ -51,6 +51,20 @@ export function installedPluginGroups(inventory: PluginInventoryResultDTO, bindi
   });
 }
 
+/** 发行制品只参与目录展示，不能成为绑定或主题的安装事实。 */
+export function gatewayRuntimePackages(inventory: PluginInventoryResultDTO) {
+  return (inventory.runtime_catalog?.items ?? []).flatMap(({ manifest, digest }) => {
+    if (!manifest || !manifest.plugins.some(plugin => plugin.instance_scope === 'gateway')) return [];
+    const installed = inventory.packages.find(item => item.manifest?.package_id === manifest.package_id
+      && item.manifest.version === manifest.version);
+    return [{ manifest, digest, installed: Boolean(installed) }];
+  });
+}
+
+export function channelNames(plugin: ServicePluginManifest): string {
+  return plugin.contributes?.channels?.map(channel => channel.name).join(' · ') ?? '';
+}
+
 /** 先确定每个包的最新版本，再枚举贡献；不从旧包复活已删除的主题。 */
 export function installedThemes(inventory: PluginInventoryResultDTO, gatewayId: string) {
   return installedPluginGroups(inventory, [], 'gateway').flatMap(({ manifest }) => manifest.plugins.flatMap(plugin =>
@@ -58,4 +72,27 @@ export function installedThemes(inventory: PluginInventoryResultDTO, gatewayId: 
       selection: { gateway_id: gatewayId, package_id: manifest.package_id, plugin_id: plugin.id, theme_id: theme.id } satisfies PluginThemeSelection,
       version: manifest.version, packageName: manifest.name, theme,
     }))));
+}
+
+/** 从当前范围的绑定版本开始，仅在用户翻页时继续匹配随附清单。 */
+export function* localPluginMatches(inventory: PluginInventoryResultDTO, bindings: readonly PluginBinding[],
+  scope: string, query: string) {
+  const terms = [...new Set(query.toLowerCase().split(/\s+/).filter(Boolean))];
+  function* match({ manifest, plugin }: InstalledPlugin, digest?: string) {
+    const view = plugin.contributes?.presentation;
+    const fields = [plugin.name, plugin.id, manifest.name, manifest.package_id, channelNames(plugin),
+      ...view?.keywords ?? [], ...view?.capabilities ?? [], ...view?.categories ?? [],
+      ...plugin.contributes?.skills.flatMap(skill => [skill.id, ...skill.tool_bindings.map(item => item.tool_id)]) ?? [],
+      ...plugin.contributes?.services.map(item => item.service_type) ?? [], view?.summary, manifest.description];
+    const matches = terms.map(term => fields.find(value => value?.toLowerCase().includes(term)));
+    if (matches.every(Boolean)) yield { manifest, plugin, digest, reason: [...new Set(matches)].join(' · ').slice(0, 200) };
+  }
+  for (const group of installedPluginGroups(inventory, bindings, scope)) {
+    for (const item of group.plugins) yield* match(item);
+  }
+  for (const { manifest, digest } of inventory.runtime_catalog?.items ?? []) {
+    if (!manifest || inventory.packages.some(item => item.manifest?.package_id === manifest.package_id
+      && item.manifest.version === manifest.version)) continue;
+    for (const plugin of manifest.plugins) if (plugin.instance_scope === scope) yield* match({ manifest, plugin }, digest);
+  }
 }

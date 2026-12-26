@@ -1,10 +1,13 @@
+import { useRealtimeSocket } from "../../../../../../../tests/harness/js/realtime-socket";
 import { afterEach, describe, expect, test } from "bun:test";
 import React from "react";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import { VirtuosoMockContext } from "react-virtuoso";
-import { fileTreeNodeFixture } from "./workspaceFileTreeTestFixtures";
+import { fileTreeWatchResponse, fileTreeNodeFixture } from "./workspaceFileTreeTestFixtures";
 import { gatewayWorkspaceKey } from "../../../api/workspaceIdentity";
 
+
+useRealtimeSocket();
 
 const OWNER = { gatewayId: "gateway_00000000000040008000000000000001", workspaceId: "00000000-0000-4000-8000-000000000001" };
 const WORKSPACE_KEY = gatewayWorkspaceKey(OWNER);
@@ -48,7 +51,7 @@ function installWindow(port: number): void {
   Object.defineProperty(globalThis, "window", {
     configurable: true,
     value: {
-      location: { port: String(port) },
+      location: { port: String(port), origin: `http://127.0.0.1:${port}` },
       setTimeout: globalThis.setTimeout.bind(globalThis),
       clearTimeout: globalThis.clearTimeout.bind(globalThis),
       addEventListener: () => {},
@@ -86,6 +89,7 @@ async function mount(
       expect(headers.get("X-Backyard-Workspace-Id")).toBe(OWNER.workspaceId);
     }
     if (url.pathname === "/api/gateway/auth/local-credential") return apiResponse({ token: "t" });
+    if (url.pathname === "/api/v1/workspace/files/events" && JSON.parse(String(init?.body)).paths) return fileTreeWatchResponse(init);
     if (url.pathname === "/api/v1/workspace/files/roots") return apiResponse({ workspace_uri: ROOT, filesystem_uri: FILESYSTEM, filesystem_label: "/" });
     const path = url.searchParams.get("path") || ROOT;
     return apiResponse({
@@ -93,7 +97,7 @@ async function mount(
       path,
       items: path === ROOT
         ? items
-        : [fileTreeNodeFixture(`${ROOT}/file-999.ts`, "file", 999)],
+        : [fileTreeNodeFixture(`${path}/file-999.ts`, "file", 999)],
       truncated: false,
       next_cursor: null,
     });
@@ -143,6 +147,21 @@ afterEach(() => {
 });
 
 describe("工作区文件树虚拟滚动扁平行", () => {
+  test("普通和虚拟文件树使用列表提示，展示可读路径并保留原 URI 供操作", async () => {
+    const small = await mount(49_806, null, [FILESYSTEM]);
+    const large = await mount(49_807, null, [ROOT]);
+    for (const [renderer, paths] of [
+      [small, [[ROOT, "project"], [FILESYSTEM, "/"], [`${FILESYSTEM}/file-999.ts`, "/file-999.ts"]]],
+      [large, [[ROOT, "project"], [`${ROOT}/big`, "project › big"], [`${ROOT}/file-0.ts`, "project › file-0.ts"]]],
+    ] as const) {
+      for (const [path, label] of paths) {
+        const [row] = rowFor(renderer, path);
+        expect(row.props.title).toBeUndefined();
+        expect(row.parent?.props).toMatchObject({ tooltipMode: "list", tooltip: label });
+      }
+    }
+  });
+
   test("超过阈值时扁平行渲染活动文件与目录折叠标记", async () => {
     const port = 49_801;
     const renderer = await mount(port, `${ROOT}/file-7.ts`, [ROOT]);

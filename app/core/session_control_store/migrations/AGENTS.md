@@ -23,3 +23,4 @@
 - `v28_sqlite_to_v29_sqlite.py` 为会话控制库增加 Thread 级思考强度列；消息、检查点与其它会话数据保持原样。
 - `v29_sqlite_to_v33_sqlite.py` 承接固定来源 `20b8a459125d71f836cf74f7844ef8ce8176f08a` 的子 Thread 删除升级。使用当前删除回执和 Fork 引用索引。统一信箱保留消息 ID、顺序、来源和正文。有旧团队记录或既有邮箱消费回执时，预检保留原件并报告未定义的转换。
 - `v30_sqlite_to_v33_sqlite.py` 承接固定来源 `1fc779962ab5c42223cb4572e068a35924602632`，保留旧精确删除回执及收尾进度，复用 v33 的信箱与 Fork 索引转换。
+- 上述 v29、v30 转换在同一候选继续调用 [Thread 目录 v34 初始化](../../session_control_thread_catalog/migrations/v33_sqlite_to_v34_sqlite.py)，不单独发布中间库。

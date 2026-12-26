@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from app.core.session_catalog_store import SessionCreationRecord
 from app.core.session_control_primitives import CONTROL_DATABASE_NAME
 from app.core.session_control_store import SessionControlStore
@@ -22,11 +24,16 @@ from app.services.infrastructure.rollout_context.checkpoint.fork_source import (
     RolloutForkResult,
 )
 
+if TYPE_CHECKING:
+    from app.services.infrastructure.rollout_context.checkpoint.saver import (
+        RolloutCheckpointSaver,
+    )
+
 
 class CheckpointForkRecovery:
-    def __init__(self, *, storage, source: CheckpointForkSource) -> None:
+    def __init__(self, *, storage, checkpoint: RolloutCheckpointSaver) -> None:
         self._storage = storage
-        self._source = source
+        self._checkpoint = checkpoint
 
     async def begin_pinned_fork_retention_claim(self, capture: ForkSourceCaptureRecord) -> int:
         """capture identity 已预分配；在 source 短 gate 内建立同一 preparing claim。"""
@@ -119,14 +126,17 @@ class CheckpointForkRecovery:
             or result.source_snapshot_sha256 is None
         ):
             raise RuntimeError("fork 物化结果缺少 committed journal identity/hash")
-        with self._storage.storage.fork_paths.prepared_fork_target_scope(record):
-            target_owner = self._source.resolve_prepared_main_thread_owner(record)
-            materialization_id, fork_id = (
-                self._storage.forks.read_committed_fork_materialization(
+        # 路径作用域已核验 preparing 记录及主 Thread 目录。控制库仍独立复核，
+        # journal 与上下文只读取一份已提交的目标快照。
+        storage = self._storage.storage
+        with storage.fork_paths.prepared_fork_target_scope(record) as session_path:
+            CheckpointForkSource.verify_prepared_control(record, session_path)
+            with storage.open_read_snapshot(record.session_id, record.main_thread_id, checkpoint_ns) as snapshot:
+                materialization_id, fork_id = self._storage.forks.read_committed_fork_materialization(
                     target_session_id=record.session_id,
                     source_session_id=source_session_id,
                     source_thread_id=source_owner.thread_id,
-                    target_thread_id=target_owner.thread_id,
+                    target_thread_id=record.main_thread_id, snapshot=snapshot,
                     source_checkpoint_id=result.source_checkpoint_id,
                     source_view_id=result.source_view_id,
                     fork_mode=mode,
@@ -136,7 +146,10 @@ class CheckpointForkRecovery:
                     materialization_id=result.materialization_id,
                     source_snapshot_sha256=result.source_snapshot_sha256,
                 )
-            )
+                self._checkpoint.reconcile_context(
+                    record.session_id, record.main_thread_id, operation="fork",
+                    checkpoint_ns=checkpoint_ns, snapshot=snapshot,
+                )
         return ForkCompletionProof(
             target_session_id=record.session_id,
             fork_id=fork_id,

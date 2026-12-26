@@ -20,7 +20,7 @@ import { installGatewayTestWindow } from "../../tests/fixtures/session/gatewayBr
 import { createDeferredResult } from "../../tests/fixtures/session/asyncControl";
 import SessionResourceExplorer, { type SessionResourceExplorerActions } from "./SessionResourceExplorer";
 import { gatewayWorkspaceKey } from "../../api/workspaceIdentity";
-import { FederatedSearchEventDTO } from "../../types/protocol_generated/backyard/search/v1/public";
+import { FederatedSearchEventDTO } from "@backyard/protocol/json/search/v1/public";
 import { setLocaleResources } from "../../../../shared/core/i18n/index.js";
 import chinese from "../../../../shared/core/i18n/messages/zh-cn.json";
 

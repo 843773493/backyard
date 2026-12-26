@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { gatewayWorkspaceRequestHeaders, workspaceHeader } from "./http";
 import {
+  gatewayRequestKey,
   gatewayWorkspaceKey,
   gatewayWorkspaceOwner,
   nullableGatewayWorkspaceKey,
@@ -42,6 +43,8 @@ describe("Gateway 与 UUID 的唯一工作区身份", () => {
     });
     expect(gatewayWorkspaceKey(route)).toBe(gatewayWorkspaceKey(remoteWorkspace));
     const explicit = { ...route, gateway_connection_id: "alternate-connection" };
+    expect(gatewayRequestKey(route)).not.toBe(gatewayRequestKey(explicit));
+    expect(gatewayRequestKey(remoteWorkspace)).not.toBe(gatewayRequestKey(route));
     const key = workspaceRequestKey(explicit);
     expect(workspaceHeader(key)).toEqual(gatewayWorkspaceRequestHeaders(explicit));
     expect(workspaceOwnerFromKey(key)).toEqual(gatewayWorkspaceOwner(remoteWorkspace));

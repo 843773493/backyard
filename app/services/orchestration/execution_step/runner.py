@@ -94,6 +94,7 @@ from app.services.infrastructure.mcp.extension_catalog import (
 from app.services.infrastructure.message_stream_store import (
     MessageStreamWriter,
 )
+from app.services.infrastructure.provider_usage.capture import usage_purpose
 from app.services.orchestration.event_stream.contracts import AgentEventStreamResult
 from app.services.orchestration.event_stream.model_events import (
     last_model_token_usage,
@@ -702,33 +703,34 @@ class StepRunner:
 
             config["metadata"] = {GRAPH_EXECUTION_METADATA: graph_execution_metadata(admission, graph_binding)}
             batch_token = current_extension_dispatch_batch.set(extension_batch)
-            retry_result = await run_agent_with_retries(
-                agent=agent,
-                checkpointer=checkpointer,
-                admission=admission,
-                session_id=session_id,
-                thread_id=thread_id,
-                resolved_agent_id=resolved_agent_id,
-                job_id=job_id,
-                turn_id=turn_id,
-                config=config,
-                next_input_messages=next_input_messages,
-                extension_skill_names_resolver=extension_skill_names_for_tool_call,
-                publish=event_publisher.publish,
-                workspace_root=self.ports.workspace_root,
-                model_timeout_seconds=self.ports.model_timeout_seconds,
-                message_stream_runtime=message_stream_runtime,
-                turn_scope=turn_scope,
-                progress_reporter=progress_reporter,
-                requested_custom_tool_names=requested_custom_tool_names,
-                completion_obligation=completion_obligation,
-                finalize=finalize_result,
-                resume_from_checkpoint=resume_checkpoint_id is not None,
-                approval_waiter=lambda snapshot: self.ports.tool_approvals.wait(
-                    snapshot, job_id=job_id, session_id=session_id,
-                    thread_id=thread_id, inbox=control_inbox,
-                ),
-            )
+            with usage_purpose("agent", "delegation" if queue_record.task_trigger == "delegation" else "agent"):
+                retry_result = await run_agent_with_retries(
+                    agent=agent,
+                    checkpointer=checkpointer,
+                    admission=admission,
+                    session_id=session_id,
+                    thread_id=thread_id,
+                    resolved_agent_id=resolved_agent_id,
+                    job_id=job_id,
+                    turn_id=turn_id,
+                    config=config,
+                    next_input_messages=next_input_messages,
+                    extension_skill_names_resolver=extension_skill_names_for_tool_call,
+                    publish=event_publisher.publish,
+                    workspace_root=self.ports.workspace_root,
+                    model_timeout_seconds=self.ports.model_timeout_seconds,
+                    message_stream_runtime=message_stream_runtime,
+                    turn_scope=turn_scope,
+                    progress_reporter=progress_reporter,
+                    requested_custom_tool_names=requested_custom_tool_names,
+                    completion_obligation=completion_obligation,
+                    finalize=finalize_result,
+                    resume_from_checkpoint=resume_checkpoint_id is not None,
+                    approval_waiter=lambda snapshot: self.ports.tool_approvals.wait(
+                        snapshot, job_id=job_id, session_id=session_id,
+                        thread_id=thread_id, inbox=control_inbox,
+                    ),
+                )
             final_text = retry_result.final_text
             has_final_output = retry_result.has_final_output
             turn_token_usage_parts = list(retry_result.token_usage_parts)

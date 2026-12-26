@@ -118,7 +118,7 @@ async def test_native_source_urls_use_the_same_file_owner_as_file_urls(
                 params={"workspace_id": workspace_id},
             )
             assert contributions.status_code == 200, contributions.text
-            debugger = contributions.json()["data"]["debuggers"]
+            debugger = [item for item in contributions.json()["data"]["debuggers"] if item["type"] == "node"]
             assert len(debugger) == 1, debugger
             registration_id = debugger[0]["registration_id"]
             created = await client.post("/api/v1/sessions", json={"title": "Inspector 源码寻址"})

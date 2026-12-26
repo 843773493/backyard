@@ -184,7 +184,7 @@ describe("原文件逐块读取", () => {
       requests++;
       expect(init?.signal?.aborted).toBe(false);
       return new Headers(init?.headers).get("X-Local-Token") === "stale"
-        ? Response.json({ detail: "invalid local token" }, { status: 401 })
+        ? Response.json({ detail: "本机凭据过期" }, { status: 401, headers: { "X-Request-ID": "auth-rejected", "X-Backyard-Local-Auth-Rejected": "auth-rejected" } })
         : new Response("完整正文");
     }, { preconnect: originalFetch.preconnect });
     const chunks: Uint8Array<ArrayBuffer>[] = [];

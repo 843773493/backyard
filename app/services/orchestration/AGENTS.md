@@ -80,3 +80,5 @@ orchestration/
 - 协作和持久任务的普通排队或引导经 `RuntimeSourceDispatcher.submit_source_input` 受理，由该入口在写准入释放后通知 Thread 调度并返回原操作回执。已受理、待继续交接的操作使用 `recover_source_input`；只读回执查询不触发调度。
 - Agent驻留服务由唯一关闭任务等待原扫描及tracker排空，每次调用最多观察30秒；观察取消或到期保留原任务和关闭准入，扫描结算前不清句柄或缓存。关闭期原错不按周期重试消耗，迟到失败先交回观察者，再允许显式重试剩余关闭；不能重启扫描或另建资源事实源。
 - Agent驻留周期扫描由本服务向 SDK `start_maintenance` 注册，原维护 scope 持有并排空；保留启动等待首次检查、60秒周期及空执行上下文。SDK 返回的原任务仅供故障观察和排空，维护任务退出不得作为 Job 准入条件；owner 关闭和 runtime 自身准入仍须核实。不读取 scope 私有任务集合，不另建定时循环或移入 Workspace 通用任务列表。
+
+- 委派层次由 delegated_result_delivery.read_delegation_tree 从 Session 控制库的有效委派父边投影。准入、原执行终态和结果回传分别核实；自动回报与显式定向回报读取原操作的 Composer 回执。已有队列记录不表示已开轮，读取看板不得触发投递。

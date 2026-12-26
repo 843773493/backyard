@@ -11,7 +11,7 @@ preview/
 └── MermaidDiagram.tsx                 Mermaid 懒加载与图表渲染
 ```
 
-工作区 Markdown 图片在进入视口附近后才读取文件 Blob；组件卸载时中止未完成请求并回收对象 URL。外链图片交给浏览器的 `loading="lazy"`，不经过工作区文件 API。
+工作区 Markdown 图片在进入视口附近后才读取 Blob，浏览器截图 URI 走 readBrowserCapture，普通文件走 getWorkspaceRawFileBlob；组件卸载时中止未完成请求并回收对象 URL。外链图片交给浏览器的 `loading="lazy"`，不经过工作区文件 API。
 
 # 可修改内容
 

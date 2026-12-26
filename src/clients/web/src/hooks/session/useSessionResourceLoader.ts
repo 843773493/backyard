@@ -1,4 +1,4 @@
-import { observeSessionResources } from "../../api/workspaceResources";
+import { observeSessionResources } from "../../api/session/sessionResources";
 import { useCallback, useEffect, useRef } from "react";
 import {
   controlSessionResource as apiControlSessionResource,
@@ -8,6 +8,7 @@ import type {
   Session,
   SessionResourceAction,
   SessionResourceKind,
+  SessionResourceList,
 } from "../../types/backend";
 import {
   actionLabelForKind,
@@ -18,7 +19,7 @@ import type { RefreshOptions, SetAppState } from "../contentViewLoaderTypes";
 import { errorMessage } from "../../utils/errorMessage";
 
 export type SessionResourceRefreshResult = "loaded" | "failed" | "stale";
-type SessionResourceRefreshOptions = RefreshOptions & { resourceIds?: ReadonlySet<string> };
+type SessionResourceRefreshOptions = RefreshOptions & { observed?: Promise<SessionResourceList>; signal?: AbortSignal };
 
 /** 可见资源面板只观察 owner 提交，清单通过原读取链刷新。 */
 export function useSessionResourceObservation({ apiPort, active, workspaceRequestKey, sessionId, refresh, onStatusChange }: {
@@ -32,30 +33,12 @@ export function useSessionResourceObservation({ apiPort, active, workspaceReques
   useEffect(() => {
     if (!active || !sessionId || !workspaceRequestKey) return;
     const controller = new AbortController();
-    let reading = false;
-    let needsSnapshot = true;
-    let pending: Set<string> | null | undefined;
-    const changed = async (ids: string[] | null) => {
-      if (ids?.length === 0) return;
-      if (ids === null) pending = null;
-      else if (pending !== null) {
-        pending ??= new Set();
-        for (const id of ids) pending.add(id);
-        if (pending.size > 128) pending = null;
-      }
-      if (reading) return;
-      reading = true;
-      try {
-        do {
-          const resourceIds = needsSnapshot ? undefined : pending ?? undefined;
-          pending = undefined;
-          const result = await refresh(sessionId, { silent: true, resourceIds });
-          needsSnapshot = result !== "loaded";
-          if (result === "failed") onStatusChange("后台连接刷新失败，请查看运行与连接中的错误详情");
-        } while (pending !== undefined && !controller.signal.aborted);
-      } finally { reading = false; }
-    };
-    void observeSessionResources(apiPort, workspaceRequestKey, sessionId, controller.signal, ids => void changed(ids)).catch(error => {
+    void observeSessionResources(apiPort, workspaceRequestKey, sessionId, controller.signal, (observed, connection) => {
+      const signal = AbortSignal.any([controller.signal, connection]);
+      void refresh(sessionId, { silent: true, observed, signal }).then(result => {
+        if (result === "failed" && !controller.signal.aborted) onStatusChange("后台连接刷新失败，请查看运行与连接中的错误详情");
+      });
+    }).catch(error => {
       if (!controller.signal.aborted) onStatusChange(errorMessage(error));
     });
     return () => controller.abort();
@@ -76,10 +59,7 @@ export function useSessionResourceLoader({
 }) {
   const requestIdRef = useRef(0);
   const ownerRef = useRef({ apiPort, workspaceRequestKey, sessionId: currentSession?.session_id });
-  const inFlightRefreshRef = useRef<{
-    key: string;
-    promise: Promise<SessionResourceRefreshResult>;
-  } | null>(null);
+  const latestRefreshRef = useRef<{ request: Promise<SessionResourceRefreshResult>; pending: boolean; observed: boolean } | null>(null);
 
   if (
     ownerRef.current.apiPort !== apiPort
@@ -88,30 +68,22 @@ export function useSessionResourceLoader({
   ) {
     ownerRef.current = { apiPort, workspaceRequestKey, sessionId: currentSession?.session_id };
     requestIdRef.current += 1;
-    inFlightRefreshRef.current = null;
+    latestRefreshRef.current = null;
   }
 
   const invalidateSessionResources = useCallback(() => {
     ownerRef.current = { ...ownerRef.current };
     requestIdRef.current += 1;
-    inFlightRefreshRef.current = null;
+    latestRefreshRef.current = null;
   }, []);
 
   const readSessionResources = useCallback(
     async (sessionId: string, options: SessionResourceRefreshOptions, failureStatus: string | null) => {
       const owner = ownerRef.current;
       if (owner.sessionId !== sessionId || owner.apiPort !== apiPort || owner.workspaceRequestKey !== workspaceRequestKey) return "stale" as const;
-      const { resourceIds } = options;
-      const requestKey = JSON.stringify([workspaceRequestKey, sessionId, resourceIds ? [...resourceIds].sort() : null]);
-      const existing = inFlightRefreshRef.current;
-      // 控制失败必须新读 owner，不能复用动作之前已经在途的旧结果。
-      if (failureStatus === null && !options.force && existing?.key === requestKey) {
-        return existing.promise;
-      }
-      if (resourceIds && existing) {
-        await existing.promise;
-        if (ownerRef.current !== owner) return "stale";
-      }
+      const existing = latestRefreshRef.current;
+      // 控制失败和新的提交事件不能复用先前的读取。
+      if (failureStatus === null && !options.force && !options.observed && existing?.pending) return existing.request;
       const silent = options.silent === true;
       const requestId = requestIdRef.current + 1;
       requestIdRef.current = requestId;
@@ -128,8 +100,8 @@ export function useSessionResourceLoader({
         });
 
         try {
-          const resources = await getSessionResources(apiPort, sessionId, workspaceRequestKey, resourceIds);
-          if (ownerRef.current !== owner || requestId !== requestIdRef.current) return "stale";
+          const resources = await (options.observed ?? getSessionResources(apiPort, sessionId, workspaceRequestKey));
+          if (options.signal?.aborted || ownerRef.current !== owner || requestId !== requestIdRef.current) return "stale";
           setState((prev) => {
             if (
               ownerRef.current !== owner ||
@@ -139,8 +111,7 @@ export function useSessionResourceLoader({
               return prev;
             }
             const previousCount = prev.sessionResources.length;
-            const items = resourceIds ? [...prev.sessionResources.filter(item => item.kind === "background_task"
-              || !resourceIds.has(item.resource_id)), ...resources.items].sort((left, right) => right.created_at.localeCompare(left.created_at)) : resources.items;
+            const items = resources.items;
             const nextCount = items.length;
             const status =
               silent && previousCount === nextCount
@@ -160,7 +131,7 @@ export function useSessionResourceLoader({
           return "loaded";
         } catch (error) {
           const message = errorMessage(error);
-          if (ownerRef.current !== owner || requestId !== requestIdRef.current) return "stale";
+          if (options.signal?.aborted || ownerRef.current !== owner || requestId !== requestIdRef.current) return "stale";
           setState((prev) => {
             if (
               ownerRef.current !== owner ||
@@ -179,14 +150,17 @@ export function useSessionResourceLoader({
           return "failed";
         }
       })();
-      inFlightRefreshRef.current = { key: requestKey, promise: request };
-      try {
-        return await request;
-      } finally {
-        if (inFlightRefreshRef.current?.promise === request) {
-          inFlightRefreshRef.current = null;
-        }
+      let latest = { request, pending: true, observed: !!options.observed };
+      latestRefreshRef.current = latest;
+      let result = await request;
+      latest.pending = false;
+      // 新建连接后，提交事件可能先完成更新。跟随同一 owner 更新的观察结果，不重复请求或写回旧清单。
+      while (options.force && ownerRef.current === owner && latestRefreshRef.current?.observed
+        && latestRefreshRef.current !== latest) {
+        latest = latestRefreshRef.current;
+        result = await latest.request;
       }
+      return ownerRef.current === owner && latestRefreshRef.current === latest ? result : "stale" as const;
     },
     [apiPort, workspaceRequestKey, setState],
   );
@@ -239,9 +213,9 @@ export function useSessionResourceLoader({
 
       if (ownerRef.current !== owner) return;
       // 完整控制回执已经更新 owner，之前发出的清单不得再覆盖它。
-      const interruptedRead = inFlightRefreshRef.current !== null;
+      const interruptedRead = latestRefreshRef.current?.pending;
       requestIdRef.current += 1;
-      inFlightRefreshRef.current = null;
+      latestRefreshRef.current = null;
       setState((prev) => {
         if (ownerRef.current !== owner || prev.currentSession?.session_id !== sessionId) {
           return prev;

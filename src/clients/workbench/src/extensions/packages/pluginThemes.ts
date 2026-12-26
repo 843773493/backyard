@@ -5,7 +5,7 @@ import { Action2, MenuId, registerAction2 } from '../../../upstream/src/vs/platf
 import { IConfigurationService } from '../../../upstream/src/vs/platform/configuration/common/configuration.js';
 import type { ServicesAccessor } from '../../../upstream/src/vs/platform/instantiation/common/instantiation.js';
 import { IQuickInputService } from '../../../upstream/src/vs/platform/quickinput/common/quickInput.js';
-import type { PluginInventoryResultDTO } from '../../../../web/src/types/protocol_generated/backyard/gateway/v2/service_plugin.js';
+import type { PluginInventoryResultDTO } from '@backyard/protocol/json/gateway/v2/service_plugin';
 import { gateway } from '../../workspace/agentApi.js';
 import { createManagementTargetLifecycle } from '../../workspace/managementTarget.js';
 import { workspaceContext } from '../../workspace/workspaceContext.js';
@@ -107,7 +107,7 @@ registerAction2(class extends Action2 {
     const lifecycle = createManagementTargetLifecycle(t('appearance.themeGatewayChanged'), gatewayId);
     try {
       const inventory = await gateway.request<PluginInventoryResultDTO>('/api/gateway/service-plugins/inventory', {
-        method: 'POST', body: JSON.stringify({ gateway_id: gatewayId }), signal: lifecycle.signal,
+        method: 'POST', target: { gateway_id: gatewayId }, body: JSON.stringify({ gateway_id: gatewayId }), signal: lifecycle.signal,
       });
       const choices = installedThemes(inventory, gatewayId);
       await pickPluginTheme(configuration, quickInput, lifecycle.signal, () => choices);

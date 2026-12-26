@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections import defaultdict
+from collections.abc import Callable
+from contextlib import ExitStack
 
 import httpx
 from portalocker.exceptions import LockException
@@ -22,6 +24,7 @@ from app.gateway.runtime.service_plugins.runtime import (
 )
 from app.gateway.runtime.skill_sources import GatewaySkillSourceOwner
 from app.schemas.gateway.plugin_installation import (
+    PluginCleanupConfirmation,
     PluginCleanupEntry,
     PluginCleanupVersion,
 )
@@ -124,74 +127,112 @@ class BundledPackageRetention:
     def _reference_incomplete(entry: PluginCleanupEntry) -> bool:
         return any(reason.startswith(("references-unavailable:", "remove-failed:")) for reason in entry.reasons)
 
-    async def collect(self, *, confirmed: list[PluginCleanupVersion] | None = None,
+    async def collect(self, *, confirmed: list[PluginCleanupConfirmation] | None = None,
+                      check_access: Callable[[], None] | None = None,
                       automatic: bool = False) -> list[PluginCleanupEntry]:
         if not self._current:
             return []
         owner = self._service_plugins
-        selected = None if confirmed is None else {(item.package_id, item.package_version) for item in confirmed}
-        async with self._gateway_config_reload.mutation_guard(), self._registry.backend_topology_lock:
-            packages = [pkg for pkg in await asyncio.to_thread(owner.packages.inventory)
-                        if pkg.manifest.package_id in self._current]
-            installed = {_key(pkg) for pkg in packages}
-            rollback: dict[str, InstalledPluginPackage] = {}
-            protection: dict[tuple[str, str], list[str]] = {}
-            for pkg in packages:
-                package_id, version = _key(pkg)
-                current = self._current[package_id]
-                if current == version:
-                    protection[_key(pkg)] = ["current"]
-                elif pkg.bundled_at_ns is None:
-                    protection[_key(pkg)] = ["unknown-origin"]
-                elif (package_id, current) not in installed:
-                    protection[_key(pkg)] = ["current-missing"]
-                elif package_id not in rollback or pkg.bundled_at_ns > (rollback[package_id].bundled_at_ns or 0):
-                    rollback[package_id] = pkg
-            protection.update({_key(pkg): ["rollback"] for pkg in rollback.values()})
-            candidates = [pkg for pkg in packages if _key(pkg) not in protection
-                          and (selected is None or _key(pkg) in selected)]
-            if automatic and not candidates:
-                return []
-            references = self._configuration_references() if candidates else defaultdict(list)
-            reference_failure = None
-            versions = [PluginCleanupVersion(package_id=pkg.manifest.package_id, package_version=pkg.manifest.version)
-                        for pkg in candidates if _has_workspace_scope(pkg)]
+        selected = None if confirmed is None else {
+            (item.package_id, item.package_version): item.installation_id for item in confirmed
+        }
+        packages = [pkg for pkg in await asyncio.to_thread(owner.packages.inventory)
+                    if pkg.manifest.package_id in self._current]
+        installed = {_key(pkg) for pkg in packages}
+        rollback: dict[str, InstalledPluginPackage] = {}
+        protection: dict[tuple[str, str], list[str]] = {}
+        for pkg in packages:
+            package_id, version = _key(pkg)
+            current = self._current[package_id]
+            if current == version:
+                protection[_key(pkg)] = ["current"]
+            elif pkg.bundled_at_ns is None:
+                protection[_key(pkg)] = ["unknown-origin"]
+            elif (package_id, current) not in installed:
+                protection[_key(pkg)] = ["current-missing"]
+            elif package_id not in rollback or pkg.bundled_at_ns > (rollback[package_id].bundled_at_ns or 0):
+                rollback[package_id] = pkg
+        protection.update({_key(pkg): ["rollback"] for pkg in rollback.values()})
+        candidates = [pkg for pkg in packages if _key(pkg) not in protection
+                      and (selected is None or _key(pkg) in selected)]
+        if automatic and not candidates:
+            return []
+        for package in candidates:
+            key = _key(package)
+            if selected is not None and selected[key] != package.installation_id:
+                protection[key] = ["installation-changed:请重新预览"]
+        candidates = [pkg for pkg in candidates if _key(pkg) not in protection]
+        versions = [PluginCleanupVersion(package_id=pkg.manifest.package_id, package_version=pkg.manifest.version)
+                    for pkg in candidates if _has_workspace_scope(pkg)]
+        removing = automatic or selected is not None
+        sizes: dict[tuple[str, str], int] = {}
+        result: list[PluginCleanupEntry] = []
+        with ExitStack() as routes:
+            # 一批准备与提交共用原查询期限。路由冻结后，慢查询、磁盘统计均不占共享锁。
+            query = None
+            deadline = asyncio.get_running_loop().time() + 12
+            workspace_references: dict[tuple[str, str], list[str]] = {}
             if versions:
                 try:
-                    async with asyncio.timeout(12):
-                        workspace_references = await self._workspace_plugin_bindings.read_references(versions)
+                    async with self._gateway_config_reload.mutation_guard(), self._registry.backend_topology_lock:
+                        query = routes.enter_context(self._workspace_plugin_bindings.reference_query(versions))
+                    async with asyncio.timeout_at(deadline):
+                        workspace_references = await query()
                 except _CHECK_ERRORS as error:
-                    # 原 Backend 不可读只阻止工作区作用域包，其他旧包仍可核引用。
-                    reference_failure = f"references-unavailable:{type(error).__name__}: {error}"
-                else:
-                    for key, reasons in workspace_references.items():
-                        references[key].extend(reasons)
-            result: list[PluginCleanupEntry] = []
-            for pkg in candidates if automatic else packages:
-                package_id, version = _key(pkg)
-                if selected is not None and _key(pkg) not in selected:
-                    continue
-                reasons = protection.get(_key(pkg)) or self._package_references(pkg, references)
-                if not reasons and reference_failure and _has_workspace_scope(pkg):
-                    reasons = [reference_failure]
-                outcome = "retained" if reasons else "eligible"
-                bytes_to_reclaim = 0
-                if not reasons:
+                    query = None
+                    for version in versions:
+                        protection[version.package_id, version.package_version] = [
+                            f"references-unavailable:{type(error).__name__}: {error}"
+                        ]
+            if not automatic:
+                for pkg in candidates:
+                    key = _key(pkg)
+                    if key not in protection and not workspace_references.get(key):
+                        try:
+                            sizes[key] = await asyncio.to_thread(_size, pkg)
+                        except _CHECK_ERRORS as error:
+                            protection[key] = [f"remove-failed:{type(error).__name__}: {error}"]
+
+            async with self._gateway_config_reload.mutation_guard(), self._registry.backend_topology_lock:
+                references = self._configuration_references() if candidates else defaultdict(list)
+                # 工作区回执没有覆盖 pending 变动的修订，阴性结果必须在原锁内由配置 owner 再确认。
+                if removing and query is not None and any(
+                    _has_workspace_scope(pkg) and _key(pkg) not in protection
+                    and not workspace_references.get(_key(pkg))
+                    for pkg in candidates
+                ):
                     try:
-                        if not automatic:
-                            bytes_to_reclaim = await asyncio.to_thread(_size, pkg)
-                        if automatic or selected is not None:
-                            # 大小统计期间可能产生新读取；删除前再核进程与读取引用。
-                            reasons = self._package_references(pkg, references)
-                            if reasons:
-                                outcome = "retained"
-                            else:
-                                await run_sync_shielded(owner.packages.uninstall, package_id, version,
-                                    bundled_at_ns=pkg.bundled_at_ns)
-                                owner.release_uninstalled(package_id, version)
-                                outcome = "removed"
+                        async with asyncio.timeout_at(deadline):
+                            workspace_references = await query()
                     except _CHECK_ERRORS as error:
-                        outcome, reasons = "retained", [f"remove-failed:{type(error).__name__}: {error}"]
-                result.append(PluginCleanupEntry(package_id=package_id, package_version=version,
-                    state=outcome, reasons=reasons, bytes=bytes_to_reclaim if outcome != "retained" else 0))
-            return result
+                        for version in versions:
+                            protection[version.package_id, version.package_version] = [
+                                f"references-unavailable:{type(error).__name__}: {error}"
+                            ]
+                for key, reasons in workspace_references.items():
+                    references[key].extend(reasons)
+                inventory = {_key(pkg): pkg for pkg in packages}
+                for pkg in candidates if automatic else packages:
+                    key = _key(pkg)
+                    package_id, version = key
+                    if selected is not None and key not in selected:
+                        continue
+                    reasons = protection.get(key) or self._package_references(pkg, references)
+                    outcome = "retained" if reasons else "eligible"
+                    if removing and not reasons:
+                        if check_access is not None:
+                            check_access()
+                        try:
+                            await run_sync_shielded(
+                                owner.packages.uninstall, package_id, version, installation_id=pkg.installation_id,
+                                protected=(inventory[package_id, self._current[package_id]], rollback[package_id]),
+                            )
+                            owner.release_uninstalled(package_id, version)
+                            outcome = "removed"
+                        except _CHECK_ERRORS as error:
+                            outcome, reasons = "retained", [f"remove-failed:{type(error).__name__}: {error}"]
+                    result.append(PluginCleanupEntry(
+                        package_id=package_id, package_version=version, installation_id=pkg.installation_id,
+                        state=outcome, reasons=reasons, bytes=sizes.get(key, 0) if outcome != "retained" else 0,
+                    ))
+        return result

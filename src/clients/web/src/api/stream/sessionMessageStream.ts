@@ -76,7 +76,7 @@ export async function streamThreadTranscript(
         if (!validateTranscriptSnapshotReferenceDTO(data) || !Number.isSafeInteger(ref.event_seq)
           || frame.id !== String(ref.event_seq)) throw new Error("Thread 正文快照引用无效");
         return ref;
-      }, async ref => {
+      }, async (ref, _frame, signal) => {
         const notices = pendingNotices;
         pendingNotices = undefined;
         if (notices && (notices.turn_id !== ref.turn_id || notices.turn_stream_id !== ref.turn_stream_id
@@ -86,15 +86,16 @@ export async function streamThreadTranscript(
         let data: Record<string, unknown>;
         try {
           data = unwrapApiData(await requestJson<APIResponse<Record<string, unknown>>>(port, path, {
-            headers: workspaceHeader(owner.workspaceRequestKey), signal: options.signal,
+            headers: workspaceHeader(owner.workspaceRequestKey), signal,
           }));
         } catch (error) {
+          if (signal.aborted) return;
           if (isTransientNetworkError(error) || error instanceof HttpRequestError && (error.status === 404 || error.status === 410)) {
             throw new RealtimeDisconnectedError("Thread 正文快照已失效或暂不可达，需要重新确认当前流", { cause: error, path });
           }
           throw error;
         }
-        if (options.signal.aborted) return;
+        if (signal.aborted) return;
         const { session_id, thread_id, turn_id, turn_stream_id, ...payload } = data;
         if (session_id !== owner.sessionId || thread_id !== owner.threadId
           || turn_id !== ref.turn_id || turn_stream_id !== ref.turn_stream_id

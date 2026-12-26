@@ -341,7 +341,8 @@ class ExecutionQueueService:
             attachments=[AttachmentRef.model_validate(ref) for ref in display.attachments],
             message_created_at=frozen.created_at,
             message_metadata={"updated_at": frozen.created_at, "backyard_model_plan_id": frozen.model_plan_id,
-                              **({"message_skills": list(display.skills)} if display.skills else {})},
+                              **({"message_skills": list(display.skills)} if display.skills else {}),
+                              **({"message_plugins": list(display.plugins)} if display.plugins else {})},
         )
 
     @staticmethod

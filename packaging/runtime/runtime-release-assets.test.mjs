@@ -240,13 +240,24 @@ async function observeBuilderPackageStaging(builderUrl, mode, launcherSourceRoot
   } } });
   // 执行原builder全文；仅替换下载、依赖、应用复制和外部命令边界。
   const module = new SourceTextModule(fs.readFileSync(new URL(builderUrl), "utf8"), { identifier: builderUrl, context });
-  await module.link(async (specifier) => {
+  async function link(specifier) {
     if (specifier === "./bundled-plugins.mjs") {
       const url = new URL(specifier, builderUrl);
-      return new SourceTextModule(fs.readFileSync(url, "utf8"), { identifier: url.href, context });
+      return new SourceTextModule(fs.readFileSync(url, "utf8"), {
+        identifier: url.href, context,
+        async importModuleDynamically(name) {
+          const plugin = await link(name);
+          await plugin.link(link);
+          await plugin.evaluate();
+          return plugin;
+        },
+      });
     }
     let exports;
-    if (specifier === "./pinned-archive-download.mjs") exports = {
+    if (specifier === "./bundled-plugin-builds.json") exports = {
+      default: JSON.parse(fs.readFileSync(new URL(specifier, builderUrl), "utf8")),
+    };
+    else if (specifier === "./pinned-archive-download.mjs") exports = {
       downloadPinnedPosixPython: async () => { downloadCalls.push("linux-python"); return "fixture-python.tgz"; },
       downloadPinnedPosixNode: async () => { downloadCalls.push("linux-node"); return "fixture-node.tgz"; },
       downloadPinnedWindowsPython: async () => { downloadCalls.push("windows-python"); return "fixture-python.tgz"; },
@@ -283,6 +294,9 @@ async function observeBuilderPackageStaging(builderUrl, mode, launcherSourceRoot
     };
     else if (specifier === "../../scripts/plugins/pack-developer-tools.mjs") exports = {
       packDeveloperTools: mockPluginPack("developer-tools"),
+    };
+    else if (specifier === "../../scripts/plugins/pack-gateway-channels.mjs") exports = {
+      packGatewayChannels: mockPluginPack("gateway-channels"),
     };
     else if (specifier === "../../scripts/plugins/pack-mcp-stdio.mjs") exports = {
       packMcpStdio: mockPluginPack("mcp-stdio"),
@@ -368,7 +382,8 @@ async function observeBuilderPackageStaging(builderUrl, mode, launcherSourceRoot
     return new SyntheticModule(Object.keys(exports), function () {
       for (const [name, value] of Object.entries(exports)) this.setExport(name, value);
     }, { context });
-  });
+  }
+  await module.link(link);
   if (mode === "windows-cross") {
     await assert.rejects(module.evaluate(), (error) => {
       assert.match(error.message, /windows-x64 构建器不支持当前模式: host=linux-x64 cross=true/);
@@ -464,7 +479,10 @@ async function observeBuilderPackageStaging(builderUrl, mode, launcherSourceRoot
   assert.equal(fs.readFileSync(nodeExecutable, "utf8"), "fixture-node");
   assert.equal(fs.readFileSync(path.join(runtimePackageRoot, "node/LICENSE"), "utf8"), "fixture-license");
   assert.deepEqual(downloadCalls, mode === "linux" ? ["linux-python", "linux-node"] : ["windows-python", "windows-node"]);
-  const expectedPluginOptions = ["developer-tools", "mcp-stdio", "team"].map(name => [name, {
+  assert.equal(runtimeManifest.optional_plugins.length, 1);
+  assert.equal(runtimeManifest.optional_plugins[0].archive, "application/resources/plugins/gateway-channels.zip");
+  assert.match(runtimeManifest.optional_plugins[0].digest, /^sha256:[a-f0-9]{64}$/);
+  const expectedPluginOptions = ["developer-tools", "mcp-stdio", "team", "gateway-channels"].map(name => [name, {
     projectRoot: fixtureRoot, output: path.join(runtimePackageRoot, "application/resources/plugins", `${name}.zip`),
     target: expectedTarget, bundled: true,
     bunExecutable, nodeExecutable, uvExecutable, pythonExecutable,

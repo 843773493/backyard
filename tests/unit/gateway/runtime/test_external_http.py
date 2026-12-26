@@ -12,6 +12,7 @@ import pytest
 from app.gateway.runtime.consumer_protocol import GatewayRuntimeConsumerTransaction
 from app.gateway.runtime.external_http import GatewayExternalHTTPTransport
 from app.gateway.secrets.vault import SecretVault
+from app.schemas.gateway.secrets import CreateSecretRequest, SecretBinding
 
 SECRET_ID = "sec_" + "1" * 32
 
@@ -50,7 +51,7 @@ async def endpoint():
 
 @pytest.fixture
 def vault(tmp_path: Path) -> SecretVault:
-    return SecretVault(tmp_path / "secrets")
+    return SecretVault(tmp_path / "secrets", gateway_id="gateway_" + "1" * 32)
 
 
 @pytest.fixture
@@ -123,7 +124,8 @@ async def test_same_effective_route_reuses_pool(owner, endpoint):
 @pytest.mark.asyncio
 async def test_secret_rotation_changes_next_call_and_deletion_never_reuses_old_password(owner, vault, endpoint):
     url, requests = endpoint
-    vault.create(secret_id=SECRET_ID, name="proxy", value="first")
+    vault.create(CreateSecretRequest(id=SECRET_ID, name="proxy", value="first", purpose="proxy",
+                                     bindings=(SecretBinding(purpose="proxy", target=url, username="user"),)))
     await owner.start({"proxy": {"mode": "explicit", "url": url,
         "auth": {"username": "user", "password": "secret:" + SECRET_ID}}})
     previous = owner._active
@@ -163,7 +165,8 @@ async def test_secret_rotation_of_prepared_candidate_affects_first_call(owner, v
     import asyncio
 
     url, requests = endpoint
-    vault.create(secret_id=SECRET_ID, name="proxy", value="first")
+    vault.create(CreateSecretRequest(id=SECRET_ID, name="proxy", value="first", purpose="proxy",
+                                     bindings=(SecretBinding(purpose="proxy", target=url, username="user"),)))
     await owner.start({"proxy": {"mode": "direct"}})
     stage = owner.stage(payload={"proxy": {"mode": "explicit", "url": url,
         "auth": {"username": "user", "password": "secret:" + SECRET_ID}}},

@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import errno
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -44,18 +46,30 @@ def test_session_defaults_io_errors_preserve_type_errno_cause_and_original(
 ):
     case = defaults_case
     method = {"stat": "exists", "read": "read_text", "mkdir": "mkdir", "write": "write_text", "replace": "replace"}[stage]
-    temporary = case.path.with_suffix(".json.tmp")
-    target = case.path.parent if stage == "mkdir" else (temporary if stage in {"write", "replace"} else case.path)
+    target = case.path.parent if stage == "mkdir" else case.path
     actual = getattr(Path, method)
     fault = OSError(error_number, f"private-input.txt {case.root}", str(target), None, str(target))
 
     def fail(path, *args, **kwargs):
-        if path == target:
+        destination = args[0] if stage == "replace" else path
+        if destination == target:
             raise fault
         return actual(path, *args, **kwargs)
 
     with monkeypatch.context() as patch:
-        patch.setattr(Path, method, fail)
+        if stage == "write":
+            open_stream = os.fdopen
+
+            def failing_stream(*args, **kwargs):
+                stream = open_stream(*args, **kwargs)
+                handle = MagicMock(wraps=stream)
+                handle.__exit__.side_effect = stream.__exit__
+                handle.write.side_effect = fault
+                return handle
+
+            patch.setattr(os, "fdopen", failing_stream)
+        else:
+            patch.setattr(Path, method, fail)
         with pytest.raises(type(fault)) as caught:
             if stage in {"stat", "read"}:
                 case.service.get_workspace_default_agent_id()
@@ -68,12 +82,11 @@ def test_session_defaults_io_errors_preserve_type_errno_cause_and_original(
     assert f"stage={'read' if stage in {'stat', 'read'} else 'write'}" in message
     assert str(case.root) not in message and "private-input.txt" not in message
     assert case.path.read_bytes() == case.original
-    # 未提交的临时正文沿用原策略，读路径不得将其当成当前默认值。
-    assert temporary.exists() == (stage == "replace")
+    assert not list(case.path.parent.glob(f".{case.path.name}.*"))
     assert case.service.get_workspace_default_agent_id() == "reviewer"
     case.service.set_workspace_default_agent("default")
     assert case.service.get_workspace_default_agent_id() == "default"
-    assert not temporary.exists()
+    assert not list(case.path.parent.glob(f".{case.path.name}.*"))
 
 
 @pytest.mark.parametrize("failure", [

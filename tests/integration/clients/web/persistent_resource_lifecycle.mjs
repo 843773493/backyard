@@ -140,11 +140,8 @@ async function terminalPanel() {
   return panel;
 }
 async function chooseNativeMenuItem(page, label) {
-  const item = page.getByRole("menuitem", { name: label, exact: true });
-  // ActionBar 通过菜单实际导航记录当前动作，直接给 DOM 节点派发按键不会更新该索引。
-  await item.hover();
-  await expect(item).toBeFocused();
-  await page.keyboard.press("Enter");
+  // Code OSS 菜单显示 100 ms 后才接收 mouseup，避免打开菜单时误选。
+  await page.getByRole("menuitem", { name: label, exact: true }).click({ delay: 150 });
 }
 async function command(surface, label, action, resourceId, {
   expectedStatus = 200, expectedOwner, beforeConfirm, expectedRevision, menuTrigger, menuChoice,
@@ -156,7 +153,10 @@ async function command(surface, label, action, resourceId, {
       && new URL(reply.url()).pathname === `/api/v1/resources/${resourceId}/${action}`),
     (async () => {
       if (menuTrigger) {
-        await chooseNativeMenuItem(page, label);
+        const item = page.getByRole("menuitem", { name: label, exact: true });
+        await item.hover();
+        await expect(item).toBeFocused();
+        await page.keyboard.press("Enter");
       } else {
         await surface.getByRole("button", { name: label, exact: true }).click();
       }
@@ -198,7 +198,7 @@ async function browserRow(popup, resourceId) {
     const toggle = row.locator(".resource-tree-chevron");
     if (await toggle.getAttribute("aria-expanded") === "false") await toggle.click();
   }
-  const row = rows.filter({ has: page.locator(`[title="${resourceId}"]`) });
+  const row = rows.filter({ has: page.getByText(`ID ${resourceId}`, { exact: true }) });
   await row.waitFor({ state: "visible" });
   return row;
 }
@@ -246,8 +246,8 @@ async function terminalPid(frame, marker) {
   await expect(frame.locator("#attach-toggle")).toHaveClass(/is-attached/);
   const input = frame.locator(".xterm-helper-textarea");
   const command = process.platform === "win32"
-    ? `node -p "'BOX_'+'TEAM_${marker}_'+process.ppid"`
-    : `printf 'BOX_%s_${marker}_%s\\n' 'TEAM' "$$"`;
+    ? `node -p "'BACK'+'YARD_${marker}_'+process.ppid"`
+    : `printf 'BACK%s_${marker}_%s\\n' 'YARD' "$$"`;
   await input.pressSequentially(command);
   await input.press("Enter");
   const output = frame.locator(".xterm-rows");
@@ -824,7 +824,7 @@ try {
     await chooseNativeMenuItem(page, "显示全部终端");
     assert.ok((await ownedResourceReply(await all)).items.some(item => item.resource_id === temporary.resource_id));
     await expect(terminalRow(panel, temporary.resource_id)).toBeVisible();
-    await more.press("Enter");
+    await more.click();
     await chooseNativeMenuItem(page, "仅显示已保留的终端");
     await expect(terminalRow(panel, temporary.resource_id)).toHaveCount(0);
     const process = activeThread.locator(".chat-turn-activity > .chat-process-header > .chat-thinking-toggle").last();
@@ -857,7 +857,7 @@ try {
     // 底部面板等待 owner 核实 PTY 退出，不以子命令的退出码提前切走。
     await expect(terminalRow(panel, retained.resource_id)).toContainText("命令已结束", { timeout: 20000 });
     await expect(panel.locator(".terminal-panel-frame")).toHaveCount(0);
-    const output = panel.getByRole("region", { name: "终端输出", exact: true });
+    const output = panel.getByRole("region", { name: "终端历史输出（只读）", exact: true });
     await expect(output).toHaveAttribute("aria-busy", "false");
     await expect(output.locator(".xterm-rows")).toContainText("BACKYARD_RETAINED_SHELL");
     result.completed_command_output = true;
@@ -880,15 +880,24 @@ try {
     result.real_model_job_completed = true;
     result.source = source;
     result.job_id = jobId;
+    const initialList = page.waitForResponse(reply => reply.request().method() === "GET"
+      && new URL(reply.url()).pathname === "/api/v1/resources"
+      && new URL(reply.url()).searchParams.get("kind") === "terminal");
     const panel = await terminalPanel();
+    assert.deepEqual((await ownedResourceReply(await initialList)).items, []);
+    // 资源回执先于原生 ViewTitle 的菜单重建到达。确认可刷新后再打开分体按钮。
+    await panelToolbar.locator(".title-actions .codicon-toolbar-more").click();
+    await expect(page.getByRole("menuitem", { name: "刷新当前工作区终端", exact: true })).toBeEnabled();
+    await page.keyboard.press("Escape");
+    await panelToolbar.getByRole("button", { name: "新建交互终端", exact: true })
+      .and(panelToolbar.locator("[aria-haspopup]")).press("Enter");
+    const createThread = page.getByRole("menuitem", { name: "新建交互终端（随当前线程释放）", exact: true });
+    await createThread.hover();
+    await expect(createThread).toBeFocused();
     const [terminalReply] = await Promise.all([
-      page.waitForResponse((reply) => reply.request().method() === "POST"
+      page.waitForResponse(reply => reply.request().method() === "POST"
         && new URL(reply.url()).pathname === "/api/v1/resources/terminals"),
-      (async () => {
-        await panelToolbar.getByRole("button", { name: "新建交互终端", exact: true })
-          .and(panelToolbar.locator("[aria-haspopup]")).click();
-        await chooseNativeMenuItem(page, "新建交互终端（随当前线程释放）");
-      })(),
+      page.keyboard.press("Enter"),
     ]);
     const terminal = await ownedResourceReply(terminalReply);
     assert.deepEqual(terminal.source_thread, source);
@@ -905,7 +914,7 @@ try {
     await connections.getByRole("button", { name: "新建连接", exact: true }).click();
     const createdPromise = page.waitForResponse((reply) => reply.request().method() === "POST"
       && new URL(reply.url()).pathname === "/api/v1/resources/browsers");
-    await page.getByRole("menuitem", { name: /新建浏览器/ }).click();
+    await chooseNativeMenuItem(page, /新建浏览器/);
     const created = await createdPromise;
     assert.equal(created.status(), 200, await created.text());
     const resource = (await created.json()).data;
@@ -1099,6 +1108,9 @@ try {
         await chooseColorTheme(theme);
         await menu.click({ delay: 150 });
         await expect(newTerminal).toBeVisible();
+        await page.locator(".menubar-menu-items-holder").filter({ has: newTerminal }).first().screenshot({
+          path: `${artifacts}/terminal-menu-${theme.startsWith("Light") ? "light" : "dark"}.png`,
+        });
         if (contrastPort) {
           const contrast = await promisify(execFile)("bun", ["run", "check:theme-contrast", "--", page.url(),
             "--cdp", `http://127.0.0.1:${contrastPort}`, "--selector", ".menubar-menu-items-holder"], { timeout: 35000 });

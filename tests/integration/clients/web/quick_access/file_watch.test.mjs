@@ -1,4 +1,4 @@
-import { afterAll, test, spyOn } from 'bun:test';
+import { afterAll, beforeEach, afterEach, test } from 'bun:test';
 import { useRealtimeSocket } from '../../../../harness/js/realtime-socket.ts';
 useRealtimeSocket();
 import { expect } from 'playwright/test';
@@ -16,17 +16,19 @@ await build({ entryPoints: [resolve('tests/integration/clients/web/quick_access/
   bundle: true, format: 'esm', platform: 'browser', target: 'es2024', logLevel: 'silent',
   tsconfig: join(root, 'tsconfig.jsonc'), plugins: [buildSourcePlugin(root, sourceTransform(root, { commit: pinnedUpstreamCommit }, []))] });
 const { fileProvider, FileChangeType, FileSystemProviderErrorCode, toFileSystemProviderErrorCode,
-  gateway, workspaceFileUri, gatewayWorkspaceKey, installSessionApiFetchMock, unwrapSessionApiFetch,
+  workspaceFileUri, installSessionApiFetchMock, unwrapSessionApiFetch,
   invalidateGatewayToken, workspaceContext } = await import(pathToFileURL(bundle).href);
+const original = workspaceContext.getSnapshot();
+beforeEach(() => workspaceContext.publish({ ...original, gatewayId: 'gateway-test' }));
+afterEach(() => workspaceContext.publish(original));
 const owner = workspaceId => ({ gatewayId: 'gateway-test', workspaceId });
 const rootUri = id => `backyard://gateway-test/workspace/${id}/resources/files/root`;
 const uri = (id, name, root = rootUri(id)) => workspaceFileUri(owner(id), root + '/' + name, root);
 const encoder = new TextEncoder();
-const receipt = { boundary: '真实注册入口、Provider及共享WS内的领域SSE解码；仅路由解析和HTTP响应为显式资产', checks: [] };
+const receipt = { boundary: '真实注册入口、Provider 与共享 WebSocket 事件解码；仅入口身份和HTTP响应为显式资产', checks: [] };
 
 async function withTransport(callback) {
   const connections = [], handles = [], provider = fileProvider(), events = [], errors = [];
-  const routes = spyOn(gateway, 'resolveWorkspace').mockImplementation(async target => gatewayWorkspaceKey(target));
   handles.push(provider.onDidChangeFile(changes => events.push(changes.map(change => ({ uri: change.resource.toString(), type: change.type })))),
     provider.onDidWatchError(error => errors.push(error)));
   installSessionApiFetchMock(async ({ path, init }) => {
@@ -42,7 +44,7 @@ async function withTransport(callback) {
   const watch = resource => { const handle = provider.watch(resource, { recursive: false, excludes: [] }); handles.push(handle); return handle; };
   const changes = (connection, items, overflow = false) => connection.controller.enqueue(encoder.encode(
     JSON.stringify({ type: "event", event: "changes", id: null, data: { overflow, changes: items,
-      directories: [], invalidated_roots: [] } }) + "\n"));
+      directories: [], invalidated_roots: [], operation_ids: [] } }) + "\n"));
   let failure;
   try {
     await callback({ connections, events, errors, watch, changes });
@@ -53,18 +55,19 @@ async function withTransport(callback) {
       for (const handle of handles.reverse()) handle.dispose();
       await expect.poll(() => connections.every(item => item.cancelled)).toBe(true);
     } catch (error) { failure = failure ? new AggregateError([failure, error], '监听验收与清理均失败') : error;
-    } finally { unwrapSessionApiFetch(); routes.mockRestore(); }
+    } finally { unwrapSessionApiFetch(); }
   }
   if (failure) throw failure;
 }
 
-test('初次连接不报更新，真实删除／编辑仍转发，同根监听按引用共享', async () => {
+test('初次连接不报更新，真实删除／编辑仍转发，相同路径按引用共享', async () => {
   await withTransport(async ({ connections, events, watch, changes }) => {
     const a = uri('A', 'a.txt'), b = uri('A', 'b.txt');
     const first = watch(a), second = watch(a); watch(b);
-    await expect.poll(() => connections.length).toBe(1);
+    await expect.poll(() => connections.length).toBe(2);
     const connection = connections[0];
-    expect(connection.request.paths).toEqual([rootUri('A')]);
+    expect(connection.request.paths).toEqual([rootUri('A') + '/a.txt']);
+    expect(connections[1].request.paths).toEqual([rootUri('A') + '/b.txt']);
     changes(connection, [{ kind: 'delete', path: rootUri('A') + '/a.txt' }]);
     await expect.poll(() => events.length).toBeGreaterThan(0);
     expect(events).toEqual([[{ uri: a.toString(), type: FileChangeType.DELETED }]]);
@@ -73,11 +76,12 @@ test('初次连接不报更新，真实删除／编辑仍转发，同根监听�
     await expect.poll(() => events.length).toBe(2);
     expect(events[1]).toEqual([{ uri: a.toString(), type: FileChangeType.UPDATED }]);
     second.dispose();
-    changes(connection, [{ kind: 'edit', path: rootUri('A') + '/b.txt' }]);
+    await expect.poll(() => connection.cancelled).toBe(true);
+    changes(connections[1], [{ kind: 'edit', path: rootUri('A') + '/b.txt' }]);
     await expect.poll(() => events.length).toBe(3);
     expect(events[2]).toEqual([{ uri: b.toString(), type: FileChangeType.UPDATED }]);
-    expect(connections).toHaveLength(1);
-    receipt.checks.push('首次0伪更新；真实删除/编辑；同根单连接与引用释放');
+    expect(connections).toHaveLength(2);
+    receipt.checks.push('首次0伪更新；真实删除/编辑；同路径单订阅与引用释放');
   });
 });
 
@@ -99,7 +103,7 @@ test('新增根不重建已有订阅，溢出保留失效且不污染其它owner
     await expect.poll(() => connections.length).toBe(3);
     expect(connections[0].cancelled).toBe(false); expect(independent.cancelled).toBe(false);
     const added = connections[2];
-    expect(added.request.paths).toEqual([nestedRoot]);
+    expect(added.request.paths).toEqual([nestedRoot + '/b.txt']);
     changes(added, [{ kind: 'delete', path: nestedRoot + '/b.txt' }]);
     await expect.poll(() => events.length).toBe(3);
     expect(events[2]).toEqual([{ uri: nested.toString(), type: FileChangeType.DELETED }]);
@@ -111,10 +115,9 @@ test('新增根不重建已有订阅，溢出保留失效且不污染其它owner
   });
 });
 
-/** 元数据和 raw 使用真实请求链；只有 HTTP 数据、错误及路由解析为具名装具。 */
+/** 元数据和 raw 使用真实请求链；只有 HTTP 数据、错误及入口身份为具名装具。 */
 async function withMetadata(callback) {
   const provider = fileProvider(), calls = [], state = { status: 200, body: 'old A', size: 5, mtime: 1 };
-  const routes = spyOn(gateway, 'resolveWorkspace').mockImplementation(async target => gatewayWorkspaceKey(target));
   const hash = value => createHash('sha256').update(value).digest('hex');
   installSessionApiFetchMock(async ({ path, init, url, method }) => {
     const owner = new Headers(init.headers).get('X-Backyard-Workspace-Id');
@@ -138,7 +141,7 @@ async function withMetadata(callback) {
     throw new Error(`元数据装具收到未声明请求: ${method} ${path}`);
   });
   try { await callback({ provider, state, calls, hash }); }
-  finally { unwrapSessionApiFetch(); routes.mockRestore(); }
+  finally { unwrapSessionApiFetch(); }
 }
 
 test('stat 保持轻量实时描述，not-found／权限错误恢复后按原身份重新读取', async () => {
@@ -186,6 +189,10 @@ for (const phase of ['response', 'body', 'eof']) {
       const hash = value => createHash('sha256').update(value).digest('hex');
       let body = 'initial A', readingSignal;
       installSessionApiFetchMock(async ({ path, init }) => {
+        if (path === '/api/gateway/health' && (change === 'initial-gateway' || change === 'credential' && calls.length === 2)) {
+          return Response.json({ code: 0, message: 'ok', data: { gateway_id: 'gateway-test' }, request_id: 'gateway-ready' },
+            { headers: { 'X-Request-ID': 'gateway-ready' } });
+        }
         calls.push(path);
         if (path !== '/api/v1/workspace/files/raw') throw new Error(`读取出现额外请求：${path}`);
         readingSignal = init.signal;
@@ -209,7 +216,7 @@ for (const phase of ['response', 'body', 'eof']) {
       });
       try {
         expect(new TextDecoder().decode(await provider.readFile(resource))).toBe('initial A');
-        expect(provider.revisionForBackup(resource)).toBe(hash('initial A'));
+        expect(provider.expectedRevisionOf(resource)).toBe(hash('initial A'));
         body = 'late A';
         const pending = provider.readFile(resource).then(bytes => ({ bytes }), error => ({ error }));
         await entered.promise;
@@ -224,20 +231,20 @@ for (const phase of ['response', 'body', 'eof']) {
         if (change === 'active-workspace' || change === 'initial-gateway') {
           expect(result.error).toBeUndefined();
           expect(new TextDecoder().decode(result.bytes)).toBe(body);
-          expect(provider.revisionForBackup(resource)).toBe(hash(body));
+          expect(provider.expectedRevisionOf(resource)).toBe(hash(body));
           expect(aborted).toBe(false);
         } else {
           expect(result.error).toBeInstanceOf(Error);
           expect(result.error.message).toContain('Gateway');
           expect(result.bytes).toBeUndefined();
-          expect(provider.revisionForBackup(resource)).toBe(hash('initial A'));
+          expect(provider.expectedRevisionOf(resource)).toBe(hash('initial A'));
           expect(aborted).toBe(true);
         }
         expect(calls).toEqual(['/api/v1/workspace/files/raw', '/api/v1/workspace/files/raw']);
         if (phase === 'eof') {
           // 旧读取结清后，新代仍可读取；完成的信号不再保留身份订阅。
           expect(new TextDecoder().decode(await provider.readFile(resource))).toBe(body);
-          expect(provider.revisionForBackup(resource)).toBe(hash(body));
+          expect(provider.expectedRevisionOf(resource)).toBe(hash(body));
           workspaceContext.publish({ ...workspaceContext.getSnapshot(), gatewayId: 'gateway-other' });
           workspaceContext.publish({ ...workspaceContext.getSnapshot(), gatewayId: 'gateway-test' });
           invalidateGatewayToken(0);

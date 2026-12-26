@@ -2,12 +2,14 @@ import { useState } from 'react';
 import { t } from '../../../../shared/core/i18n/index.js';
 
 type ProxyDefinition = Record<string, unknown>;
+export type ChooseProxyCredential = (target: string, username: string, apply: (reference: string) => void) => void;
 const proxyModes = ['environment', 'direct', 'explicit'] as const;
 const bypassHosts = (input: string) => input.split(',').map(host => host.trim()).filter(Boolean);
 
 /** proxy 是 schema 声明的原子块，模式切换和字段编辑都提交完整本地块。 */
-export function ConfigurationProxyFields({ local, inherited, disabled, allowInherit = true, onChange }: {
+export function ConfigurationProxyFields({ local, inherited, disabled, allowInherit = true, onChooseCredential, onChange }: {
   local?: ProxyDefinition; inherited?: ProxyDefinition; disabled: boolean; allowInherit?: boolean;
+  onChooseCredential?: ChooseProxyCredential;
   onChange: (value: ProxyDefinition | undefined) => void;
 }) {
   const value = local ?? inherited;
@@ -46,7 +48,13 @@ export function ConfigurationProxyFields({ local, inherited, disabled, allowInhe
         {t('configuration.node.proxyAuth')}</label>
       {auth ? <>
         {field(t('configuration.node.proxyUsername'), 'username', auth.username, username => onChange({ ...value, auth: { ...auth, username } }))}
-        {field(t('configuration.node.proxyPasswordReference'), 'password', auth.password, password => onChange({ ...value, auth: { ...auth, password } }))}
+        <div className="configuration-credential-controls">
+          <span>{typeof auth.password === 'string' && /^secret:sec_[0-9a-f]{32}$/.test(auth.password)
+            ? auth.password : t('configuration.entities.credentialMissing')}</span>
+          <button type="button" disabled={disabled || !onChooseCredential || !value.url || !auth.username}
+            onClick={() => onChooseCredential?.(String(value.url), String(auth.username),
+              password => onChange({ ...value, auth: { ...auth, password } }))}>{t('settings.secrets.proxy')}</button>
+        </div>
       </> : null}
     </> : null}
     <p>{t('configuration.node.networkScope')}</p>

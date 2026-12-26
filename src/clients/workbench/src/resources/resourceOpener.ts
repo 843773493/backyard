@@ -10,7 +10,7 @@ import type { IResourceEditorInput, ITextEditorOptions } from '../../upstream/sr
 import { IEditorService, ACTIVE_GROUP, SIDE_GROUP } from '../../upstream/src/vs/workbench/services/editor/common/editorService.js';
 import { IEditorGroupsService } from '../../upstream/src/vs/workbench/services/editor/common/editorGroupsService.js';
 import { IEditorResolverService } from '../../upstream/src/vs/workbench/services/editor/common/editorResolverService.js';
-import type { GatewayResourceAddressDTO } from '../../../web/src/types/protocol_generated/backyard/gateway/v2/public.js';
+import type { GatewayResourceAddressDTO } from '@backyard/protocol/json/gateway/v2/public';
 import { gateway, type ThreadOwner } from '../workspace/agentApi.js';
 import { inspectItem } from '../sessions/itemActions.js';
 import { ThreadInput, threadOpenOptions } from '../sessions/threadInput.js';

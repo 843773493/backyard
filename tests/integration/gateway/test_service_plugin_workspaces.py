@@ -212,8 +212,9 @@ def test_workspace_plugins_follow_owner_configuration_and_independent_lifecycle(
         assert private_value not in document.text
         assert private_reference["version"] in document.text
         assert private_value not in (workspaces[0] / ".bkyd/workspace.jsonc").read_text(encoding="utf-8")
-        private_file = workspaces[0] / ".bkyd/credentials/plugins" / (private_reference["version"] + ".json")
-        assert json.loads(private_file.read_text(encoding="utf-8"))["value"] == private_value
+        assert not (workspaces[0] / ".bkyd/credentials/plugins").exists()
+        private_file = context.backyard_home_for_node(request.node.nodeid) / "state/gateway/credentials/secrets/vault.json"
+        assert private_value not in private_file.read_text() and private_reference["version"] in private_file.read_text()
         changed_a = _wait_for(lambda value: (item := status_for(value, workspace_a_id)) is not None
             and item["state"] == "ready" and item["instance"]["instance_id"] != ready_a["instance"]["instance_id"])
         assert_process_exited(ready_a["instance"]["process_id"])
@@ -268,7 +269,17 @@ def test_workspace_plugins_follow_owner_configuration_and_independent_lifecycle(
         assert wait_binding(workspace_a_id, "ready")["instance"] == ready_a["instance"]
         assert wait_binding(workspace_b_id, "ready")["instance"] == ready_b["instance"]
         assert call(ready_a)["version"] == call(ready_b)["version"] == "1.0.0"
-        write_binding(workspace_a_id, [binding_for("probe.tools", version="2.0.0")], "workspace-a-plugin-switch")
+        write_binding(workspace_a_id, [binding_for("probe.tools", version="2.0.0")],
+                      "workspace-a-plugin-version-mismatch", expected_status=409)
+        next_reference = exchange("POST", f"/api/v1/workspaces/{workspace_a_id}/config/plugin-private-inputs", {
+            "gateway_id": target_gateway, "workspace_id": workspace_a_id, "package_id": "probe.tools",
+            "plugin_id": "probe", "package_version": "2.0.0", "source_key": "workspace_root_mutable_override",
+            "parameter_pointer": "/credentialValue", "value": private_value,
+        }).raise_for_status().json()["data"]
+        assert next_reference["version"] != private_reference["version"]
+        private_reference = next_reference
+        write_binding(workspace_a_id, [binding_for("probe.tools", version="2.0.0")], "workspace-a-plugin-switch",
+                      {"label": "A changed", "credentialValue": private_reference})
         switched_a = wait_binding(workspace_a_id, "ready", version="2.0.0")
         assert PluginSlotStatusDTO.model_validate(switched_a).binding.package_version == "2.0.0"
         assert call(switched_a)["version"] == "2.0.0"
@@ -355,7 +366,7 @@ def test_workspace_plugins_follow_owner_configuration_and_independent_lifecycle(
         assert not (packages / "1.0.0").exists()
         inventory = exchange("POST", "/api/gateway/service-plugins/inventory", {"gateway_id": target_gateway}).raise_for_status().json()["data"]
         assert not any(item["manifest"]["package_id"] == "probe.tools" for item in inventory["packages"])
-        assert private_file.is_file() and json.loads(private_file.read_text(encoding="utf-8"))["value"] == private_value
+        assert private_value not in private_file.read_text() and private_reference["version"] in private_file.read_text()
         assert private_reference["version"] in exchange("GET", source_path).raise_for_status().text
         assert all(workspace.is_dir() for workspace in workspaces), "卸载只删除包版本，用户配置、秘密及工作区保留"
     finally:

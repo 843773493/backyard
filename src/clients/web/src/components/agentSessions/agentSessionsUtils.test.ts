@@ -37,7 +37,7 @@ describe("工作区故障展示", () => {
       status: "offline",
       runtime_action: "reconnect_remote_gateway",
       connection_error: "LookupError: 远程 Gateway 隧道尚未连接: rgw_secret",
-      remote_gateways: [{ gateway_connection_id: "rgw_secret", gateway_id: "gateway_remote", name: "GPU Gateway", host: "10.0.0.8", port: 22, username: "user", ssh_config_host: "gpu-dev", remote_gateway_port: 8014, restart_required: false }],
+      remote_gateways: [{ gateway_connection_id: "rgw_secret", gateway_id: "gateway_remote", name: "GPU Gateway", host: "10.0.0.8", port: 22, username: "user", ssh_config_host: "gpu-dev", remote_gateway_port: 8014, restart_required: false, status: "connected", generation: 1, attempt: 0, actions: [] }],
     });
 
     expect(workspaceFailurePresentation(remote)).toEqual({

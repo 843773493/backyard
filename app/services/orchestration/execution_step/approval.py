@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import Literal, cast
@@ -86,8 +87,13 @@ class _ApprovalWait:
 class ToolApprovalService:
     """只保存活动等待句柄；请求归原 checkpoint，决定归原控制 inbox。"""
 
-    def __init__(self) -> None:
+    def __init__(self, notify_waiting: Callable[[str, str], None] | None = None) -> None:
+        self._notify_waiting = notify_waiting
         self._waiting: dict[str, _ApprovalWait] = {}
+
+    def waiting_for_user(self, session_id: str, thread_id: str, job_id: str) -> bool:
+        waiting = self._waiting.get(job_id)
+        return waiting is not None and (waiting.requests[0].session_id, waiting.requests[0].thread_id) == (session_id, thread_id)
 
     def list(self, job_id: str) -> list[ToolApprovalDTO]:
         waiting = self._waiting.get(job_id)
@@ -110,6 +116,8 @@ class ToolApprovalService:
         activity = current_activity_runtime()
         activity_id = f"{inbox.turn_stream_id}:approval:{':'.join(entry.approval_id for entry in requests)}"
         try:
+            if self._notify_waiting:
+                self._notify_waiting(session_id, thread_id)
             if activity is not None:
                 await activity.started(
                     activity_id=activity_id, kind="approval.wait", summary="等待用户确认工具操作",
@@ -127,6 +135,8 @@ class ToolApprovalService:
             return result
         finally:
             del self._waiting[job_id]
+            if self._notify_waiting:
+                self._notify_waiting(session_id, thread_id)
 
     async def submit(self, job_id: str, request: ToolApprovalSubmitRequest) -> ToolApprovalCommandDTO:
         waiting = self._waiting.get(job_id)

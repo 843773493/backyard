@@ -3,7 +3,7 @@ import React from "react";
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from "react-test-renderer";
 
 import * as sessionContext from "../../api/session/sessionContext";
-import type { SessionContextReadResultDTO } from "../../types/protocol_generated/backyard/workspace/v2/public";
+import type { SessionContextReadResultDTO } from "@backyard/protocol/json/workspace/v2/public";
 import { JSON_DISPLAY_TEXT_LIMIT } from "../../utils/jsonDisplay";
 import type { ContextItem } from "../../state/contextInspection/pagination";
 import { SearchDropdownField } from "../overlays/SearchDropdownField";

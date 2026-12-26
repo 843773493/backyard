@@ -4,6 +4,7 @@ import { spawnSync } from "node:child_process";
 import { accessSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { createPublicKey } from "node:crypto";
 import { assertReleaseSource } from "../source-policy.mjs";
+import { requireAgentCapabilities } from "../agent-capabilities.mjs";
 import { openPackageCache, rememberPackageComponents } from "./package-cache.mjs";
 import { COMPONENT_PROTOCOL } from "../../../packages/launcher/src/configuration/component-manifest.mjs";
 import { productEdition } from "../../../packages/launcher/src/configuration/product-edition.mjs";
@@ -15,6 +16,7 @@ export async function packageProduct(product, args = process.argv.slice(2)) {
     platform: { type: "string" },
     "project-root": { type: "string" },
     "output-root": { type: "string" },
+    "agent-capability-evidence": { type: "string" },
     "reuse-components-from": { type: "string" },
     "windows-artifacts": { type: "string" },
     "with-standalone-runtime-packages": { type: "boolean" },
@@ -48,6 +50,7 @@ ${description}
                        仅支持本机构建，不支持交叉构建
   --project-root <目录> 源码 checkout 根目录，默认 BACKYARD_PROJECT_ROOT 或当前目录
   --output-root <目录>  全部构建与验收产物根；默认 out/packaging/${product === "runtime" ? "<目标>" : "electron"}
+  --agent-capability-evidence <文件>  正式发行的 Agent 能力审核证据
   --development        根/实验 checkout 试装；制品及摘要就绪后返回
   --insiders           构建 Backyard Insiders；使用独立安装身份与 npm 包
 ${desktopOptions}  --skip-runtime-installer  Windows 跳过独立后台 EXE，保留 npm 包与后台 ZIP${installerHelp}
@@ -138,6 +141,12 @@ ${desktopOptions}  --skip-runtime-installer  Windows 跳过独立后台 EXE，�
   }
   const buildsRuntime = product === "runtime" || withStandaloneRuntimePackages;
   const buildsWindowsDesktop = windowsDesktop && windowsArtifacts !== "portable";
+  const runtimeTarget = target === "windows-x64" ? "windows-npm-x64" : target;
+  const evidence = values["agent-capability-evidence"];
+  if (!development) {
+    if (buildsWindowsDesktop) requireAgentCapabilities(projectRoot, source.commit, target, evidence);
+    if (buildsRuntime) requireAgentCapabilities(projectRoot, source.commit, runtimeTarget, evidence);
+  }
   const cache = !development && (buildsRuntime || buildsWindowsDesktop)
     ? await openPackageCache(projectRoot, edition.id, target) : null;
   let installStagingDir = null;
@@ -158,10 +167,10 @@ ${desktopOptions}  --skip-runtime-installer  Windows 跳过独立后台 EXE，�
     const localRuntime = existsSync(path.join(runtimeComponents, "manifest.unsigned.json"));
     const runtimeReuse = (windowsDesktop ? previousSibling : reuseFrom) ?? (localRuntime ? null : cache?.runtime.components);
     const runtimeReuseArgs = runtimeReuse ? ["--reuse-components-from", runtimeReuse] : [];
-    const runtimeTarget = target === "windows-x64" ? "windows-npm-x64" : target;
     if (product === "runtime") {
       const builder = target === "windows-x64" ? target : "posix";
       run(`packaging/runtime/build-${builder}.mjs`, outputRoot, [...installStagingArgs, ...runtimeReuseArgs, ...runtimeInstallerArgs]);
+      if (!development) requireAgentCapabilities(projectRoot, source.commit, runtimeTarget, evidence, runtimeComponents);
       rmSync(path.join(outputRoot, "stage"), { recursive: true, force: true });
       if (installStagingDir) rmSync(installStagingDir, { recursive: true, force: true });
       reportReady(path.join(outputRoot, "build-result.json"));
@@ -198,6 +207,10 @@ ${desktopOptions}  --skip-runtime-installer  Windows 跳过独立后台 EXE，�
       ...installStagingArgs, ...(development ? ["--development"] : []), ...(windowsArtifacts ? ["--windows-artifacts", windowsArtifacts] : []),
       ...desktopReuseArgs,
     ]);
+    if (!development) {
+      if (desktopComponents) requireAgentCapabilities(projectRoot, source.commit, target, evidence, desktopComponents);
+      if (buildsRuntime) requireAgentCapabilities(projectRoot, source.commit, runtimeTarget, evidence, runtimeComponents);
+    }
     reportReady(path.join(outputRoot, "release.json"));
     if (!development && !installStagingDir && withStandaloneRuntimePackages) {
       run("packaging/runtime/verification/verify-posix.mjs", runtimeOutput);

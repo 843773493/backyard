@@ -664,6 +664,7 @@ class RolloutExecutionsMixin:
                     "UPDATE database_meta SET history_view_revision=history_view_revision+1, updated_at=? WHERE singleton_id=1",
                     (_now(),),
                 )
-            self._storage._commit_connection(connection)
-        self._storage.notify_thread_task_changed(session_id, owner_thread_id)
+            self.commit_execution(connection, session_id, owner_thread_id)
+        if self.on_turn_finished is not None and turn_status != TurnStatus.UNKNOWN.value:
+            self.on_turn_finished(session_id, owner_thread_id, turn_id, turn_status)
         return commit_id

@@ -1,100 +1,69 @@
-"""工作区 MCP HTTP Header 私有文件 owner；持久配置只引用不可变版本。"""
+"""MCP Header 由原 Gateway 密钥库加密，工作区只发布精确不可变引用。"""
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING
 
-from pydantic import (
-    BaseModel,
-    ConfigDict,
-    Field,
-    SecretStr,
-    TypeAdapter,
-    field_serializer,
-    model_validator,
-)
+from pydantic import SecretStr, TypeAdapter
 
-from app.core.filesystem import (
-    atomic_write_private,
-    native_io_path,
-    open_private_file,
-    restrict_private_path_access,
-)
 from app.core.identifier import create_uuid_hex
 from app.core.workspace_identity import read_workspace_id
+from app.schemas.gateway.secrets import SecretBinding, SecretUse
 from app.schemas.internal_v2.mcp import (
     McpPrivateHeaderRefDTO,
     McpPrivateHeaderValue,
 )
+from app.services.infrastructure.gateway_client_common import GatewayTransportConnection
+from app.services.infrastructure.gateway_secrets.client import GatewaySecretsClient
+
+if TYPE_CHECKING:
+    from app.services.infrastructure.config_service import ConfigService
 
 _HEADER_VALUE = TypeAdapter(McpPrivateHeaderValue)
 
 
-class _PrivateInput(BaseModel):
-    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+def require_header_binding(reference: McpPrivateHeaderRefDTO, *, workspace_root: Path, server_id: str,
+                           header_name: str, endpoint: str) -> None:
+    expected = (read_workspace_id(workspace_root), server_id, header_name, endpoint)
+    actual = (reference.workspace_id, reference.server_id, reference.header_name, reference.endpoint)
+    if actual != expected:
+        raise ValueError("MCP 私有 header 引用不属于当前工作区、Server、header 或精确 endpoint")
 
-    schema_version: Literal[1] = 1
-    reference: McpPrivateHeaderRefDTO
-    value: SecretStr = Field(repr=False)
 
-    @model_validator(mode="after")
-    def validate_value(self) -> _PrivateInput:
-        _HEADER_VALUE.validate_python(self.value)
-        return self
-
-    @field_serializer("value")
-    def private_value(self, value: SecretStr) -> str:
-        # 此模型只负责私有文件序列化，公开回执使用独立的引用模型。
-        return value.get_secret_value()
+def _use(reference: McpPrivateHeaderRefDTO) -> SecretUse:
+    return SecretUse(
+        id="sec_" + reference.version,
+        binding=SecretBinding(
+            purpose="mcp_header", workspace_id=reference.workspace_id, server_id=reference.server_id,
+            header_name=reference.header_name, target=reference.endpoint, version=reference.version,
+        ),
+    )
 
 
 class McpPrivateInputStore:
-    def __init__(self, *, workspace_root: Path) -> None:
+    def __init__(self, *, workspace_root: Path, config_service: ConfigService) -> None:
         self._workspace_root = workspace_root
-        self._directory = native_io_path(workspace_root / ".bkyd" / "credentials")
+        self._client = GatewaySecretsClient(GatewayTransportConnection(
+            config_service=config_service, gateway_url=os.environ.get("BACKYARD_GATEWAY_URL"),
+        ))
 
-    def require_binding(
-        self, reference: McpPrivateHeaderRefDTO, *, server_id: str, header_name: str, endpoint: str,
-    ) -> None:
-        expected = (read_workspace_id(self._workspace_root), server_id, header_name, endpoint)
-        actual = (reference.workspace_id, reference.server_id, reference.header_name, reference.endpoint)
-        if actual != expected:
-            raise ValueError("MCP 私有 header 引用不属于当前工作区、Server、header 或精确 endpoint")
-
-    def _path(self, reference: McpPrivateHeaderRefDTO) -> Path:
-        return self._directory / "mcp-headers" / f"{reference.version}.json"
-
-    def write(self, *, server_id: str, header_name: str, endpoint: str, value: SecretStr) -> McpPrivateHeaderRefDTO:
+    async def write(self, *, gateway_id: str, server_id: str, header_name: str, endpoint: str,
+                    value: SecretStr) -> McpPrivateHeaderRefDTO:
         reference = McpPrivateHeaderRefDTO(
-            workspace_id=read_workspace_id(self._workspace_root), server_id=server_id,
-            header_name=header_name, endpoint=endpoint, version=create_uuid_hex(),
+            gateway_id=gateway_id, workspace_id=read_workspace_id(self._workspace_root),
+            server_id=server_id, header_name=header_name, endpoint=endpoint, version=create_uuid_hex(),
         )
-        self._publish(reference, value)
+        use = _use(reference)
+        await self._client.create_bound(
+            use, name=f"MCP {server_id} {header_name[:32]} {reference.version[:12]}",
+            value=_HEADER_VALUE.validate_python(value), gateway_id=gateway_id,
+        )
         return reference
 
-    def _publish(self, reference: McpPrivateHeaderRefDTO, value: SecretStr) -> None:
-        credential = _PrivateInput(reference=reference, value=value)
-        path = self._path(reference)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        restrict_private_path_access(self._directory, is_directory=True)
-        restrict_private_path_access(path.parent, is_directory=True)
-        # 仅私有文件保留原值；原子写完成后才向调用方交付引用。
-        atomic_write_private(path, credential.model_dump_json().encode("utf-8"), inherit=True, exclusive=True)
-
-    def resolve(
-        self, reference: McpPrivateHeaderRefDTO, *, server_id: str, header_name: str, endpoint: str,
-    ) -> str:
-        self.require_binding(reference, server_id=server_id, header_name=header_name, endpoint=endpoint)
-        return self._load(reference)
-
-    def _load(self, reference: McpPrivateHeaderRefDTO) -> str:
-        path = self._path(reference)
-        try:
-            with open_private_file(path) as file:
-                credential = _PrivateInput.model_validate_json(file.read())
-        except FileNotFoundError as error:
-            raise ValueError(f"MCP 私有输入版本不存在: version={reference.version}") from error
-        if credential.reference != reference:
-            raise ValueError("MCP 私有输入文件与精确引用身份不一致")
-        return credential.value.get_secret_value()
+    async def resolve(self, reference: McpPrivateHeaderRefDTO, *, server_id: str, header_name: str, endpoint: str) -> str:
+        require_header_binding(reference, workspace_root=self._workspace_root, server_id=server_id,
+                               header_name=header_name, endpoint=endpoint)
+        secret = await self._client.resolve_bound(_use(reference), gateway_id=reference.gateway_id)
+        return _HEADER_VALUE.validate_python(secret.value).get_secret_value()

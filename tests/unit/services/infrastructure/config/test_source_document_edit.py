@@ -131,7 +131,7 @@ def test_public_source_keeps_exact_comments_spacing_and_string_escapes(preparsed
 
 @pytest.mark.parametrize("preparsed", [False, True])
 def test_header_reference_stays_public_beside_literal_secret(preparsed: bool) -> None:
-    reference = {"kind": "mcp_private_header", "workspace_id": "11111111-1111-4111-8111-111111111111",
+    reference = {"kind": "mcp_private_header", "gateway_id": "gateway_" + "a" * 32, "workspace_id": "11111111-1111-4111-8111-111111111111",
         "server_id": "secure", "header_name": "Authorization", "endpoint": "https://mcp.example/server", "version": "2" * 32}
     original = '// 保留\n' + json.dumps({"settings": {"workspace": {"mcp": {"servers": {"secure": {
         "headers": {"Authorization": reference, "X-Plain": "private-header"},

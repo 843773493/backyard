@@ -883,23 +883,6 @@ class RuntimeExecutionOwnerMixin:
     ) -> dict[str, TurnExecutionState]:
         return self._storage.executions.turn_execution_states(session_id, thread_id, turn_ids)
 
-    def child_thread_list_states(
-        self, session_id: str, children: Mapping[str, str | None],
-    ) -> tuple[dict[str, datetime], dict[str, tuple[str, str | None]]]:
-        """同批复用已核验的线程路径，分别返回最近任务时间与初始执行状态。"""
-        resolver = self._storage.storage._path_resolver
-        executions = self._storage.executions
-        times, reports = {}, {}
-        with resolver.thread_resolution_scope():
-            resolver.resolve_thread_nodes(session_id, list(children))
-            for thread_id, report_id in children.items():
-                accepted_at, report = executions.child_thread_list_state(session_id, thread_id, report_id)
-                if accepted_at is not None:
-                    times[thread_id] = accepted_at
-                if report is not None:
-                    reports[thread_id] = report
-        return times, reports
-
     def execution_progress(self, session_id: str, thread_id: str, *, job_id: str, execution_id: str) -> RuntimeExecutionProgress:
         return self._storage.executions.execution_progress(session_id, thread_id, job_id=job_id, execution_id=execution_id)
 

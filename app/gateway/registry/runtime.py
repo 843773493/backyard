@@ -51,6 +51,27 @@ class RegistryRuntimeMixin:
     def backend_owners(self) -> tuple[ManagedBackendOwner, ...]:
         return tuple(self._backend_owners.values())
 
+    def require_usage_writer(self, workspace_id: str, generation: str) -> None:
+        target = self.resolve((self.gateway_id, workspace_id))
+        if target.connection_kind != "local" or not target.managed:
+            raise PermissionError("仅本机托管工作区可以同步用量")
+        for owner in self.backend_owners():
+            contract = owner.starting_contract or owner.contract
+            if (contract.generation == generation and workspace_id in contract.workspace_ids
+                    and owner.process is not None and owner.process.is_alive()):
+                return
+        raise PermissionError("工作区计量写入者与当前 Backend 代次不符")
+
+    def usage_presence(self) -> tuple[set[str], set[str]]:
+        registered = {workspace_id for gateway_id, workspace_id in self._targets if gateway_id == self.gateway_id}
+        # 按实际 Backend owner 核一次，不逐工作区探测或打开业务目录。
+        running = {
+            workspace_id for owner in self.backend_owners()
+            if owner.process is not None and owner.process.is_alive()
+            for workspace_id in (owner.starting_contract or owner.contract).workspace_ids
+        }
+        return registered, running
+
     def shared_backend_owner(self) -> ManagedBackendOwner | None:
         owners = self.backend_owners()
         if len(owners) > 1:
@@ -453,7 +474,7 @@ class RegistryRuntimeMixin:
             self._workspace_startup_counts[workspace_id] = count + 1
             changed |= count == 0
         if changed:
-            self._notify_commit_observers()
+            self._notify_directory_observers()
 
     def finish_workspace_startup(self, workspace_ids: Iterable[str]) -> None:
         changed = False
@@ -465,7 +486,7 @@ class RegistryRuntimeMixin:
             elif count > 1:
                 self._workspace_startup_counts[workspace_id] = count - 1
         if changed:
-            self._notify_commit_observers()
+            self._notify_directory_observers()
 
     def has_runtime(self, workspace_id: WorkspaceSelector) -> bool:
         target = self.resolve(workspace_id)

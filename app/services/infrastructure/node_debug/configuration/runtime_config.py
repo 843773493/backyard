@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from pathlib import Path
 
 
 @dataclass(frozen=True, slots=True)
@@ -9,6 +10,22 @@ class NodeDebugNodeRuntimeConfig:
     inspector_host: str
     inspector_port: int
     executable: str
+
+
+@dataclass(frozen=True, slots=True)
+class PythonRuntimeConfig:
+    debugpy_host: str
+    debugpy_port: int
+    executable: str
+
+
+def script_runtime(path: str) -> str:
+    suffix = Path(path).suffix.lower()
+    if suffix == ".py":
+        return "python"
+    if suffix in {".js", ".mjs", ".cjs"}:
+        return "node"
+    raise ValueError("源码调试只支持 .js、.mjs、.cjs 和 .py 文件")
 
 
 @dataclass(frozen=True, slots=True)
@@ -26,6 +43,7 @@ class NodeDebugRuntimeConfig:
     default_adapter: str
     command_timeout_seconds: float
     node: NodeDebugNodeRuntimeConfig
+    python: PythonRuntimeConfig
     launch_profiles: dict[str, NodeDebugLaunchProfileConfig]
 
     @classmethod
@@ -51,18 +69,69 @@ class NodeDebugRuntimeConfig:
             default_adapter=default_adapter,
             command_timeout_seconds=float(timeout),
             node=node,
+            python=_python_config(value.get("python")),
             launch_profiles=profiles,
         )
 
+    def supports(self, profile: NodeDebugLaunchProfileConfig) -> bool:
+        return self.enabled and (
+            (profile.adapter, profile.runtime) == ("node_inspector", "node")
+            or ((profile.adapter, profile.runtime) == ("debugpy", "python")
+                and self.python.debugpy_host in {"127.0.0.1", "localhost"}
+                and self.python.debugpy_port == 0)
+        )
+
     def resolve_profile(
-        self,
-        requested_name: str | None,
+        self, requested_name: str | None, path: str | None = None,
     ) -> tuple[str, NodeDebugLaunchProfileConfig]:
-        profile_name = requested_name or "node-default"
-        profile = self.launch_profiles.get(profile_name)
+        if not self.enabled:
+            raise RuntimeError("源码调试能力未启用: runtime.debug.enabled=false")
+        if requested_name:
+            name = requested_name
+        elif path:
+            name = f"{script_runtime(path)}-default"
+        else:
+            candidates = [key for key, profile in self.launch_profiles.items()
+                          if profile.program and self.supports(profile)]
+            preferred = [key for key in candidates if self.launch_profiles[key].adapter == self.default_adapter]
+            matches = preferred or candidates
+            if len(matches) > 1:
+                raise ValueError("多个调试模板提供 program，请显式指定 configurationName")
+            default_name = "python-default" if self.default_adapter == "debugpy" else "node-default"
+            name = matches[0] if matches else default_name
+        profile = self.launch_profiles.get(name)
         if profile is None:
-            raise TypeError(f"调试启动配置不存在: {profile_name}")
-        return profile_name, profile
+            raise TypeError(f"调试启动配置不存在: {name}")
+        source = f"runtime.debug.launch_profiles.{name}"
+        if not self.supports(profile):
+            if profile.adapter == "debugpy" and profile.runtime == "python":
+                raise ValueError("runtime.debug.python 不支持该端点，请使用 debugpy_host=127.0.0.1，debugpy_port=0")
+            raise ValueError(f"{source} 不支持 adapter={profile.adapter}, runtime={profile.runtime}")
+        program = path or profile.program
+        if program and script_runtime(program) != profile.runtime:
+            raise ValueError(f"{source} 的 {profile.adapter} 不支持目标文件: {program}")
+        return name, profile
+
+    def executable(self, runtime: str, workspace_root: Path) -> str:
+        configured = self.python.executable if runtime == "python" else self.node.executable
+        if not configured or (runtime == "node" and configured == "node"):
+            return "" if runtime == "python" else "node"
+        # 仅拼接目标根目录，展开符号链接会使虚拟环境丢失自身前缀。
+        path = workspace_root / configured
+        if not path.is_absolute():
+            raise ValueError(f"runtime.debug.{runtime}.executable 无法按目标工作区解析: {configured}")
+        return str(path)
+
+
+def _python_config(value: object) -> PythonRuntimeConfig:
+    if not isinstance(value, Mapping):
+        raise TypeError("runtime.debug.python 配置无效")
+    host = value.get("debugpy_host")
+    port = value.get("debugpy_port")
+    executable = value.get("executable")
+    if not isinstance(host, str) or not isinstance(executable, str) or type(port) is not int:
+        raise TypeError("runtime.debug.python 配置字段无效")
+    return PythonRuntimeConfig(host, port, executable)
 
 
 def _node_config(value: object) -> NodeDebugNodeRuntimeConfig:

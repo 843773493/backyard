@@ -9,8 +9,8 @@ import { CommandsRegistry } from '../../upstream/src/vs/platform/commands/common
 import { ContextKeyExpr, Parser, type ContextKeyExpression, type IContextKeyService } from '../../upstream/src/vs/platform/contextkey/common/contextkey.js';
 import type { ServicesAccessor } from '../../upstream/src/vs/platform/instantiation/common/instantiation.js';
 import { KeybindingsRegistry } from '../../upstream/src/vs/platform/keybinding/common/keybindingsRegistry.js';
-import type { PluginCommandPublication, PluginCommandRegistration, PluginContributionTarget, PluginCommandSnapshotDTO } from '../../../web/src/types/protocol_generated/backyard/gateway/v2/plugin_commands.js';
-import type { PluginCommandContribution } from '../../../web/src/types/protocol_generated/backyard/gateway/v2/service_plugin.js';
+import type { PluginCommandPublication, PluginCommandRegistration, PluginContributionTarget, PluginCommandSnapshotDTO } from '@backyard/protocol/json/gateway/v2/plugin_commands';
+import type { PluginCommandContribution } from '@backyard/protocol/json/gateway/v2/service_plugin';
 import { t } from '../../../shared/core/i18n/index.js';
 
 export const pluginGatewayContextKey = 'backyard.pluginGateway';

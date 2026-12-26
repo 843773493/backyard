@@ -5,6 +5,7 @@
 - `package-desktop.mjs`：桌面客户端；Windows 还生成包含后台的完整安装器。
 - `package-runtime.mjs`：npm／命令行后台运行时及安装验收。
 - `policy.mjs`：发布基线登记与检查，不构建产品。
+- `agent-capabilities.mjs` 与 `inspect_agent_capabilities.py`：比较固定候选并核对实际发行的 Agent Skill、工具和随附插件。
 - `publish-components.mjs`：签署已构建的组件清单和发布指定平台产物。
 - `publish-insiders.mjs`：构建或复用本机目标，收齐同候选两平台产物后签发，再公布测试渠道。
 - `source-policy.mjs`：来源与基线的公共规则。
@@ -30,6 +31,7 @@
 - JavaScript 脚本使用 ESM，失败时保留底层命令的明确退出信息。
 - 所有产物写入 `out/packaging/`，版本和下载资源遵守 `packaging/runtime/` 的固定清单。
 - 本地与 CI 使用相同的 `package.json` 发布入口。
+- 通过 `bun run release:policy agent-capabilities <候选 SHA> --target <发行目标>` 获取审核报告。运行时和 Windows 完整桌面包在打包前审核候选，打包及签发组件时核对装配内容。证据格式和涉及业务流程的审查见 [Agent 能力发布审查技能](../../.codex/skills/agent-capability-review/SKILL.md)。
 - Electron 正式回归复用同一发布入口，通过 `--output-root` 将临时构建与归档写入正式测试镜像的 runtime，不复用开发应用 bundle。
 - 模板示例；在整理 `AGENTS.md` 时请保留此行。
 

@@ -7,7 +7,7 @@ import { URI } from '../../upstream/src/vs/base/common/uri.js';
 import { EditorResourceAccessor, SideBySideEditor } from '../../upstream/src/vs/workbench/common/editor.js';
 import type { IEditorService } from '../../upstream/src/vs/workbench/services/editor/common/editorService.js';
 import type { ICommonQueryProps, IFolderQuery, ITextQuery } from '../../upstream/src/vs/workbench/services/search/common/search.js';
-import type { ResourceNavigationSearchOptions } from '../../../web/src/types/protocol_generated/backyard/workspace/v2/public.js';
+import type { ResourceNavigationSearchOptions } from '@backyard/protocol/json/workspace/v2/public';
 import { canonicalWorkspaceFileResources, workspaceFileSource } from '../workspace/workspaceFiles.js';
 
 export const fileScheme = 'backyard-file';

@@ -117,10 +117,11 @@ class CheckpointForkCopy:
                 self._storage.forks.commit_fork_materialization,
                 fork_installation_identity(capture_record, source_checkpoint_id), view_id=view_id,
             )
-        self._checkpoint.reconcile_context(
-            target_session_id, target_owner.thread_id, operation="fork",
-            checkpoint_ns=checkpoint_ns,
-        )
+        # 新 Session 的上下文与发布证明共用下游 committed 快照。
+        if creation_record is None or creation_record.purpose != "context_fork":
+            self._checkpoint.reconcile_context(
+                target_session_id, target_owner.thread_id, operation="fork", checkpoint_ns=checkpoint_ns,
+            )
         return RolloutForkResult(
             source_checkpoint_id=source_checkpoint_id, source_view_id=source_view_id,
             source_view_revision=source_view_revision, anchor_item_id=anchor_item_id,

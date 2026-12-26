@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+  fileTreeWidth,
   DEFAULT_MAIN_AREA_RATIOS,
   resizeThreadResources,
   resolveMainAreaRatios,
@@ -26,4 +27,10 @@ describe("会话资源布局", () => {
     expect(ratio * 800).toBeCloseTo(resources);
     expect((1 - ratio) * 800).toBeCloseTo(chat);
   });
+});
+
+test("文件树优先给文档留空间，拖动限宽但不改变宽屏偏好", () => {
+  expect(fileTreeWidth(700, 530)).toBe(380);
+  expect(fileTreeWidth(1200, 530)).toBe(530);
+  expect(fileTreeWidth(800, -200)).toBe(160);
 });

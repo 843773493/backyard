@@ -21,7 +21,7 @@ async function createStore(t) {
   const workspaceRoot = path.join(workspaceRunRoot, randomUUID());
   const workspaceId = "00000000-0000-4000-8000-000000000001";
   await mkdir(workspaceRoot, { recursive: true });
-  return new BrowserStateStore({ workspaceRoot, workspaceId });
+  return new BrowserStateStore({ workspaceRoot, stateDir: path.join(workspaceRoot, ".bkyd", "browser-manager"), workspaceId });
 }
 
 function stateSnapshot(store, title) {
@@ -123,7 +123,7 @@ test("状态发布和清理都失败时保留两份原异常，后续显式保�
   assert.deepEqual((await readdir(store.stateDir)).sort(), failedFiles);
 });
 
-test("损坏检查点保留JSON解析异常，显式删除后读取可继续", async (t) => {
+test("损坏检查点保留格式异常，显式删除后读取可继续", async (t) => {
   const store = await createStore(t);
   await mkdir(store.checkpointDir, { recursive: true });
   await writeFile(store.checkpointPath("browser_broken"), "{invalid JSON");
@@ -301,6 +301,7 @@ for (const checkpoint of [false, true]) {
     if (checkpoint) assert.equal((await store.checkpointBudgetSnapshot()).used_bytes, oldBytes.length);
     const remnants = (await readdir(path.dirname(file))).filter(name => name.endsWith(".tmp"));
     assert.equal(remnants.length, 1);
+    if (checkpoint) assert(!(await readFile(path.join(store.checkpointDir, remnants[0]))).includes("不能发布"));
     await save("显式重试");
     assert.deepEqual(checkpoint ? await store.readCheckpoint(browserId) : await store.readRecords(), checkpoint ? { title: "显式重试" } : stateSnapshot(store, "显式重试").browsers);
     assert.deepEqual((await readdir(path.dirname(file))).filter(name => name.endsWith(".tmp")), remnants);

@@ -9,7 +9,7 @@ from typing import get_args
 import pytest
 
 from app.main import app
-from app.schemas.internal_v2.session import ChildThreadStatus, ChildThreadSummaryDTO
+from app.schemas.internal_v2.session import ChildThreadSummaryDTO, ThreadActivityStatus
 from tests.contracts.api.openapi_snapshots import (
     OPENAPI_SNAPSHOTS,
     load_openapi_snapshot,
@@ -24,14 +24,9 @@ def test_child_thread_status_has_one_authoritative_openapi_field(
     schemas = openapi_document["components"]["schemas"]  # type: ignore[index]
     schema = schemas["ChildThreadSummaryDTO"]  # type: ignore[index]
 
-    assert "status" in schema["required"]  # type: ignore[index]
-    assert schema["properties"]["status"]["enum"] == [  # type: ignore[index]
-        "idle",
-        "pending",
-        "running",
-        "completed",
-        "failed",
-    ]
+    assert "status" not in schema["properties"]
+    assert {"activity", "sort_at"} <= set(schema["required"])
+    assert schemas["ThreadActivityDTO"]["properties"]["status"]["enum"] == list(get_args(ThreadActivityStatus))
 
 
 @pytest.mark.parametrize("snapshot", OPENAPI_SNAPSHOTS)
@@ -58,11 +53,5 @@ def test_child_thread_status_proto_and_pydantic_fields_match() -> None:
         )
     }
     assert fields == set(ChildThreadSummaryDTO.model_fields)
-    assert re.search(r"^\s*string status = 9;", match.group("body"), re.MULTILINE)
-    assert get_args(ChildThreadStatus) == (
-        "idle",
-        "pending",
-        "running",
-        "completed",
-        "failed",
-    )
+    assert 'reserved "status";' in match.group("body")
+    assert "reserved 9;" in match.group("body")

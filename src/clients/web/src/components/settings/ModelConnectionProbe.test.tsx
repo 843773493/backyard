@@ -2,9 +2,11 @@ import React from 'react';
 import { afterEach, expect, mock, test } from 'bun:test';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { t } from '../../../../shared/core/i18n/index.js';
-import { ConfigSourceDocumentDTO, type LlmDiscoverRequest, type LlmTestResultDTO } from '../../types/protocol_generated/backyard/workspace/v2/public.js';
+import { ConfigSourceDocumentDTO, type LlmDiscoverRequest, type LlmTestResultDTO } from '@backyard/protocol/json/workspace/v2/public';
 import { ModelConnectionProbe, type ModelProbeEditor } from './ModelConnectionProbe.js';
-import { SecretsClient } from '../../api/secrets.js';
+import { SecretsClient, observeSecretMetadata } from '../../api/secrets.js';
+import { observeConnectionDirectory } from '../../api/gateway/connectionDirectory.js';
+import { GatewayManagementDirectoryDTO } from '@backyard/protocol/json/gateway/v2/public';
 
 const originalFetch = globalThis.fetch;
 const target = { gateway_id: 'gateway_00000000000040008000000000000001', workspace_id: '00000000-0000-4000-8000-000000000001' };
@@ -304,12 +306,12 @@ test('选择时的空密钥目录吸收随后创建回执，新Key测试不会�
     methods.push(init.method ?? 'GET');
     if (url.pathname.endsWith('/llm/test')) return modelTestResponse(JSON.parse(String(init.body)), { source: 'vault', secret_id: id, revision: 1 });
     return ok(init.method === 'POST' ? { gateway_id: target.gateway_id,
-      item: { id, name: '新Key', revision: 1, created_at: 'now', updated_at: 'now' } } : { gateway_id: target.gateway_id, items: [] });
+      item: { id, purpose: 'model', bindings: [], name: '新Key', revision: 1, created_at: 'now', updated_at: 'now' } } : { gateway_id: target.gateway_id, items: [] });
   });
   await act(async () => {
     const client = new SecretsClient(target);
     await client.list();
-    await client.create({ id, name: '新Key', value: 'temporary-value' });
+    await client.create({ id, purpose: 'model', bindings: [], name: '新Key', value: 'temporary-value' });
   });
   await click('configuration.probe.test.stream');
   expect(JSON.stringify(view!.toJSON())).toContain(t('configuration.probe.status.passed'));
@@ -359,8 +361,9 @@ test('批量正常返回的失败保留逐项结果和完整原因，默认摘�
   expect(calls).toEqual(['main', 'backup']);
   const rows = view!.root.findAllByProps({ className: 'configuration-probe-result' });
   expect(rows).toHaveLength(2);
-  expect(view!.root.findByProps({ className: 'configuration-probe-more' }).findAllByProps({ className: 'configuration-probe-result' }))
-    .toEqual(rows);
+  const diagnostics = view!.root.findAllByProps({ className: 'configuration-probe-more' })
+    .find(group => group.findAllByType('summary').some(summary => summary.children.includes(t('configuration.probe.diagnostics'))));
+  expect(diagnostics?.findAllByProps({ className: 'configuration-probe-result' })).toEqual(rows);
   const failed = rows.find(row => row.props['data-probe-model'] === 'main')!;
   const summary = failed.findByProps({ role: 'alert' }).children.join('');
   expect(Array.from(summary).length).toBeLessThanOrEqual(160);
@@ -372,4 +375,39 @@ test('批量正常返回的失败保留逐项结果和完整原因，默认摘�
   expect(passed.findAllByType('button').some(item => item.children.includes(t('configuration.probe.applyMode')))).toBe(true);
   expect(fixture.onApplyMode).not.toHaveBeenCalled();
   expect(fixture.editor.jsonc).toBe('// 当前来源原文\n{}');
+});
+
+test('凭据元数据按连接隔离，迟到列表不覆盖更新，撤权清空并阻止继续请求', async () => {
+  const route = { ...target, gateway_connection_id: 'route-A' };
+  const controller = new AbortController();
+  const directory = observeConnectionDirectory(0, () => {}, controller.signal);
+  const publish = (sequence: number, status: string) => directory.publish(GatewayManagementDirectoryDTO.fromPartial({
+    instance_id: 'gateway-instance', sequence, local_gateway_id: 'entry',
+    items: ['route-A', 'route-B'].map(id => ({ gateway_id: route.gateway_id, gateway_connection_id: id,
+      generation: 1, status: id === 'route-A' ? status : 'connected' })),
+  }));
+  publish(1, 'connected');
+  const observed: (number | undefined)[] = [];
+  const dispose = observeSecretMetadata(route, snapshot => observed.push(snapshot && 'items' in snapshot ? snapshot.items[0]?.revision : undefined));
+  const pending = Promise.withResolvers<Response>();
+  const metadata = (revision: number) => ok({ gateway_id: route.gateway_id, items: [{ id: 'key', revision }] });
+  const calls: string[] = [];
+  respond((url, init) => {
+    const id = url.searchParams.get('gateway_connection_id')!;
+    calls.push(id);
+    return id === 'route-B' ? metadata(9) : init.method === 'PUT' ? metadata(2) : pending.promise;
+  });
+  try {
+    const client = new SecretsClient(route);
+    const stale = client.list();
+    await new SecretsClient({ ...route, gateway_connection_id: 'route-B' }).list();
+    await client.update('key', { expected_revision: 1, name: 'changed' });
+    pending.resolve(metadata(1));
+    await stale;
+    expect(observed).toEqual([2]);
+    publish(2, 'blocked');
+    expect(observed).toEqual([2, undefined]);
+    await expect(client.list()).rejects.toThrow();
+    expect(calls).toEqual(['route-A', 'route-B', 'route-A']);
+  } finally { dispose(); controller.abort(); }
 });

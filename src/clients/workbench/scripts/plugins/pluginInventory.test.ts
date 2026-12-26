@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
-import { PluginBinding, PluginInventoryResultDTO } from '../../../web/src/types/protocol_generated/backyard/gateway/v2/service_plugin.js';
-import { comparePluginUpdateCandidates, installedPluginGroups, installedThemes, pluginDisplayVersion } from '../../src/extensions/packages/pluginInventory.js';
+import { PluginBinding, PluginInventoryResultDTO } from '@backyard/protocol/json/gateway/v2/service_plugin';
+import { channelNames, gatewayRuntimePackages, comparePluginUpdateCandidates, installedPluginGroups, installedThemes, pluginDisplayVersion } from '../../src/extensions/packages/pluginInventory.js';
 
 function inventory(versions: string[]) {
   return PluginInventoryResultDTO.fromPartial({ packages: versions.map(version => ({ manifest: {
@@ -67,4 +67,27 @@ test('内容指纹不参与内置版本新旧判断，也不替换真正更高�
     expect(comparePluginUpdateCandidates({ version: current }, { version: previous })).toBe(0);
     expect(comparePluginUpdateCandidates({ version: current, bundledCurrent: true }, { version: '0.3.0' })).toBeGreaterThan(0);
   }
+});
+
+test('发行通道制品与两个独立插件按包和版本关联，不依赖实例、账号和绑定', () => {
+  const manifest = (id: string, version: string, platforms: string[]) => ({
+    package_id: id, version, plugins: [{ id: 'channels', instance_scope: 'gateway',
+      contributes: { channels: platforms.map(name => ({ name })) } }],
+  });
+  const current = manifest('first', '2.0.0', ['QQ', '飞书']);
+  const source = PluginInventoryResultDTO.fromPartial({
+    runtime_catalog: { items: [{ manifest: current, digest: 'digest' }] },
+    packages: [{ manifest: manifest('second', '1.0.0', ['Example']) }],
+  });
+  expect(gatewayRuntimePackages(source)[0].installed).toBe(false);
+  expect(installedPluginGroups(source, [], 'gateway')).toHaveLength(1);
+  source.packages.push(...PluginInventoryResultDTO.fromPartial({ packages: [
+    { manifest: manifest('first', '1.0.0', ['QQ']) }, { manifest: current },
+  ] }).packages);
+  expect(gatewayRuntimePackages(source)[0].installed).toBe(true);
+  const groups = installedPluginGroups(source, [], 'gateway');
+  expect(groups.map(group => channelNames(group.plugins[0].plugin))).toEqual(['Example', 'QQ · 飞书']);
+  source.packages.pop();
+  expect(gatewayRuntimePackages(source)[0].installed).toBe(false);
+  expect(installedPluginGroups(source, [], 'gateway')[1].manifest.version).toBe('1.0.0');
 });

@@ -1,15 +1,16 @@
+import { sharedObservation } from "./stream/sharedObservation";
 import { defineRealtimeEvent, RealtimeProtocolError } from "../../../../shared/realtime.js";
 import { HttpRequestError } from "./http";
-import { gatewayWorkspaceKey, type GatewayRequestTarget } from "./workspaceIdentity";
+import { gatewayRequestKey, gatewayWorkspaceKey, workspaceRequestKey, type GatewayRequestTarget } from "./workspaceIdentity";
 import { consumeRealtimeSubscription } from "./stream/realtime";
 import { validateConfigEventDTO, validateGatewayConfigEventDTO } from "../../../../shared/sseRuntimeValidators.js";
 import type { APIResponse, ConfigSourcesDTO } from "../types/backend";
-import type { ConfigDefinitionCopyDTO, ConfigDefinitionSyncExportDTO, ConfigDefinitionSyncPreviewDTO, ConfigDefinitionSyncRequest } from "../types/protocol_generated/backyard/workspace/v2/public.js";
-import type { ConfigReloadStatusDTO, ConfigSourceDocumentDTO, ConfigSourceEditRequest, ConfigSourcePreflightDTO, LlmDiscoverRequest, LlmTestRequest, LlmTestStartDTO, LlmTestDeltaDTO, LlmTestResultDTO } from "../types/protocol_generated/backyard/workspace/v2/public";
-import { LlmProbeObservationDTO, LlmDiscoverResultDTO, LlmModelCatalogDTO } from "../types/protocol_generated/backyard/workspace/v2/public";
-import type { LlmProvidersDTO } from "../types/protocol_generated/backyard/workspace/v2/public";
+import type { ConfigDefinitionCopyDTO, ConfigDefinitionSyncExportDTO, ConfigDefinitionSyncPreviewDTO, ConfigDefinitionSyncRequest } from "@backyard/protocol/json/workspace/v2/public";
+import type { ConfigReloadStatusDTO, ConfigSourceDocumentDTO, ConfigSourceEditRequest, ConfigSourcePreflightDTO, LlmDiscoverRequest, LlmTestRequest, LlmTestStartDTO, LlmTestDeltaDTO, LlmTestResultDTO } from "@backyard/protocol/json/workspace/v2/public";
+import { LlmProbeObservationDTO, LlmDiscoverResultDTO, LlmModelCatalogDTO } from "@backyard/protocol/json/workspace/v2/public";
+import type { LlmProvidersDTO, ModelTestHistoryDTO } from "@backyard/protocol/json/workspace/v2/public";
 import type { GatewayWorkspaceRequestTarget } from "./workspaceIdentity";
-import type { ConfigActiveOptionsInspectionDTO, ConfigPlanModelOptionsDTO } from "../types/protocol_generated/backyard/workspace/v2/public";
+import type { ConfigActiveOptionsInspectionDTO, ConfigPlanModelOptionsDTO } from "@backyard/protocol/json/workspace/v2/public";
 import { gatewayWorkspaceRequestHeaders, requestGatewayResponse, requestJson, unwrapApiData } from "./http";
 import { consumeSseResponse, decodeJsonSseData, defineSseEvent, SseProtocolError } from "../sse/sseClient";
 import { validateLlmTestStartDTO, validateLlmTestDeltaDTO, validateLlmTestResultDTO } from "../../../../shared/sseRuntimeValidators.js";
@@ -271,50 +272,23 @@ export async function discardConfigPending(port: number, target: GatewayWorkspac
 }
 
 /** 配置正文仍由原来源读取；提交事件只使订阅范围失效。 */
-type ConfigChange = { active_revision?: number | null; source: string; result: string; changed_paths: string[]; applied_paths: string[] };
-type ConfigChangeObserver = {
-  changed: (event?: ConfigChange) => void;
-  finish: (error?: unknown) => void;
-};
-const configObservations = new Map<string, {
-  controller: AbortController;
-  observers: Set<ConfigChangeObserver>;
-  connected: boolean;
-}>();
+export type ConfigChange = { active_revision?: number | null; source: string; result: string; changed_paths: string[]; applied_paths: string[] };
+type ConfigChangeListener = (event?: ConfigChange) => void;
+const observeConfig = sharedObservation<{ changed: ConfigChangeListener; disconnected?: () => void }, { connected: boolean }>(
+  () => ({ connected: false }), (state, listener) => { if (state.connected) listener.changed(); },
+);
 
-/** 同目标的配置消费者共用逻辑订阅与游标，各自退出时只释放自己的观察。 */
-export function watchConfigChanges(target: GatewayRequestTarget, signal: AbortSignal, changed: ConfigChangeObserver["changed"]): Promise<void> {
-  if (signal.aborted) return Promise.resolve();
-  const key = JSON.stringify([target.gateway_id, target.workspace_id, target.gateway_connection_id]);
-  const existing = configObservations.get(key);
-  const source = existing ?? { controller: new AbortController(), observers: new Set<ConfigChangeObserver>(), connected: false };
-  if (!existing) configObservations.set(key, source);
-  return new Promise((resolve, reject) => {
-    const observer: ConfigChangeObserver = { changed, finish: error => {
-      if (!source.observers.delete(observer)) return;
-      signal.removeEventListener("abort", abort);
-      if (!source.observers.size) {
-        configObservations.delete(key);
-        source.controller.abort();
-      }
-      if (error === undefined) resolve(); else reject(error);
-    } };
-    const abort = () => observer.finish();
-    source.observers.add(observer);
-    signal.addEventListener("abort", abort, { once: true });
-    const notify = (listener: ConfigChangeObserver, event?: ConfigChange) => {
-      try { listener.changed(event); } catch (error) { listener.finish(error); }
-    };
-    if (source.connected) notify(observer);
-    if (!existing) void streamConfigChanges({ ...target }, source.controller.signal, event => {
-      if (!event) source.connected = true;
-      for (const listener of [...source.observers]) notify(listener, event);
-    }).then(() => { for (const listener of [...source.observers]) listener.finish(); },
-      error => { for (const listener of [...source.observers]) listener.finish(error); });
-  });
+export function watchConfigChanges(target: GatewayRequestTarget, signal: AbortSignal, changed: ConfigChangeListener, disconnected?: () => void): Promise<void> {
+  const key = target.workspace_id ? workspaceRequestKey({ ...target, workspace_id: target.workspace_id })
+    : "gateway:" + gatewayRequestKey(target);
+  return observeConfig(key, { changed, disconnected }, signal, (sourceSignal, state, notify) =>
+    streamConfigChanges({ ...target }, sourceSignal, event => {
+      state.connected = true;
+      notify(listener => listener.changed(event));
+    }, () => { state.connected = false; notify(listener => listener.disconnected?.()); }));
 }
 
-async function streamConfigChanges(target: GatewayRequestTarget, signal: AbortSignal, changed: ConfigChangeObserver["changed"]): Promise<void> {
+async function streamConfigChanges(target: GatewayRequestTarget, signal: AbortSignal, changed: ConfigChangeListener, disconnected: () => void): Promise<void> {
   let cursor = 0;
   const observe = (signal: AbortSignal) => consumeRealtimeSubscription(0, () => {
     const query = new URLSearchParams({ after: String(cursor) });
@@ -324,7 +298,7 @@ async function streamConfigChanges(target: GatewayRequestTarget, signal: AbortSi
     }
     if (target.gateway_connection_id) query.set('gateway_connection_id', target.gateway_connection_id);
     return { path: `/api/gateway/config/events/stream?${query}`, headers: { 'X-Backyard-Target-Gateway-Id': target.gateway_id } };
-  }, { signal, onConnected: () => changed(), events: { config: defineRealtimeEvent((data, frame) => {
+  }, { signal, target, onConnected: () => changed(), onDisconnected: disconnected, events: { config: defineRealtimeEvent((data, frame) => {
     const value = data;
     const validate = target.workspace_id ? validateConfigEventDTO : validateGatewayConfigEventDTO;
     if (!validate(value) || !frame.id || !Number.isSafeInteger(Number(frame.id))) throw new RealtimeProtocolError('配置事件格式无效');
@@ -347,7 +321,7 @@ async function streamConfigChanges(target: GatewayRequestTarget, signal: AbortSi
     await new Promise<void>((resolve, reject) => {
       const update = () => {
         if (signal.aborted) { resolve(); return; }
-        if (readWorkspaceObservationState(scope).paused) { current?.abort(); return; }
+        if (readWorkspaceObservationState(scope).paused) { disconnected(); current?.abort(); return; }
         if (current) return;
         const connection = current = new AbortController();
         const settled = (result: () => void) => {
@@ -368,4 +342,12 @@ async function streamConfigChanges(target: GatewayRequestTarget, signal: AbortSi
     signal.removeEventListener("abort", stop);
     current?.abort();
   }
+}
+
+export async function modelTestHistory(target: GatewayWorkspaceRequestTarget, providerId: string, modelId: string,
+  signal: AbortSignal): Promise<ModelTestHistoryDTO> {
+  const query = new URLSearchParams({ provider_id: providerId, model_id: modelId });
+  return unwrapApiData(await requestJson<APIResponse<ModelTestHistoryDTO>>(0, `/api/v1/config/llm/test/history?${query}`, {
+    headers: gatewayWorkspaceRequestHeaders(target), cache: 'no-store', signal,
+  }));
 }

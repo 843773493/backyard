@@ -1080,7 +1080,7 @@ def test_activity_outline_pages_and_item_body_share_frozen_binding(membership_pr
     while True:
         assert page.items[0].activity_stats == expected_stats
         parts = page.items[0].response_items
-        assert len(parts) <= 256
+        assert len(parts) <= 100
         assert all(part.projection == "summary" and not part.text for part in parts)
         seen.extend(part.source.item_id for part in parts)
         if not page.before_cursor:
@@ -1176,12 +1176,23 @@ def test_structured_turn_pages_keep_reasoning_and_true_group_coordinates(members
     assert all(not part.text for part in first_group)
     second_group = next(part for part in parts if part.source.item_id == items[-1].item_id)
     assert second_group.source.activity_group_item_id == items[-1].item_id
-    seen = {part.id for part in parts}
-    assert page.before_cursor
-    earlier = saver.load_history(admission.session_id, admission.thread_id,
-        TurnHistoryLoadRequest(direction="before", cursor=page.before_cursor))
-    assert not seen & {part.id for part in earlier.items[0].response_items}
-    assert len(seen | {part.id for part in earlier.items[0].response_items}) == 305
+    seen = set()
+    # 活动轮廓每页最多 100 项，沿实际游标核完整的 305 项及跨页分组。
+    while True:
+        current = page.items[0].response_items
+        ids = {part.id for part in current}
+        assert 0 < len(ids) == len(current) <= 100
+        assert seen.isdisjoint(ids)
+        seen.update(ids)
+        assert len(seen) <= 305
+        for part in current:
+            if part.source.item_id in first_group_ids:
+                assert part.source.activity_group_item_id == items[1].item_id
+        if page.before_cursor is None:
+            break
+        page = saver.load_history(admission.session_id, admission.thread_id,
+            TurnHistoryLoadRequest(direction="before", cursor=page.before_cursor))
+    assert len(seen) == 305
     detail = saver.load_history(admission.session_id, admission.thread_id,
         TurnHistoryLoadRequest(turn_ids=[admission.turn_id], item_ids=[items[-1].item_id],
             include=["text", "reasoning_detail"], **binding))

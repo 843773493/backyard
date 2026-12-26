@@ -1,87 +1,95 @@
 import { t } from '../../../shared/core/i18n/index.js';
-import { Severity, type INotificationHandle, type INotificationService } from '../../upstream/src/vs/platform/notification/common/notification.js';
-import type { IQuickInputService } from '../../upstream/src/vs/platform/quickinput/common/quickInput.js';
-import type { GatewayWorkspaceRequestTarget } from '../../../web/src/api/workspaceIdentity.js';
+import type { IDialogService } from '../../upstream/src/vs/platform/dialogs/common/dialogs.js';
 import { HttpRequestError } from '../../../web/src/api/http.js';
 import { errorMessage } from '../../../web/src/utils/errorMessage.js';
-import { getConfigSourceDocument, preflightConfigSource, saveConfigSource } from '../../../web/src/api/configSources.js';
-import type { ConfigSourceDocumentDTO } from '../../../web/src/types/protocol_generated/backyard/workspace/v2/public.js';
+import { requestMcpRegistration, writeMcpPrivateHeader } from '../../../web/src/api/mcpConnections.js';
+import type { McpRegistrationRequestDTO, McpServerDefinitionDTO } from '@backyard/protocol/json/workspace/v2/public';
+import type { McpWorkspaceRequestTarget } from './catalog.js';
+import { createManagementTargetLifecycle } from '../workspace/managementTarget.js';
+import { workspaceContext } from '../workspace/workspaceContext.js';
 
-export const mcpConfigurationSourceKey = 'workspace_root_mutable_override';
+export const registrationActions = {
+  register: t('workbench.mcp.addService'), edit: t('workbench.mcp.editService'),
+  retain: t('workbench.mcp.retain'), remove: t('workbench.mcp.remove'),
+  stop: t('workbench.mcp.stopProcess'), enable: t('workbench.mcp.enableAutomatic'), disable: t('workbench.mcp.disableAutomatic'),
+};
 
-export async function saveMcpWorkspaceConfiguration(route: GatewayWorkspaceRequestTarget, document: ConfigSourceDocumentDTO,
-  jsonc: string, quickInput: IQuickInputService, notifications: INotificationService, signal: AbortSignal,
-  check: () => void, summary: string): Promise<void> {
-  const idempotencyKey = crypto.randomUUID();
-  const intent = {
-    gateway_id: route.gateway_id, workspace_id: route.workspace_id, source_key: mcpConfigurationSourceKey, jsonc,
-    base_file_digest: document.file_digest, base_layer_revision: document.layer_revision,
-    base_layer_digest: document.layer_digest, expected_active_revision: document.active_revision,
-    expected_active_digest: document.active_digest, idempotency_key: idempotencyKey,
+export class RegistrationUnknown extends Error {}
+
+/** 从预览到确认和对账，始终使用同一工作区及原操作身份。 */
+export async function changeRegistration(route: McpWorkspaceRequestTarget, entryGatewayId: string, dialogs: IDialogService,
+  action: keyof typeof registrationActions, change: Pick<McpRegistrationRequestDTO, 'server_id' | 'registration_id' | 'persistent' | 'definition'>,
+  secrets = new Map<string, string>()) {
+  const lifecycle = createManagementTargetLifecycle(t('workbench.mcp.configurationAccessChanged'), entryGatewayId, route);
+  const { signal } = lifecycle;
+  const { gateway_id, workspace_id } = route;
+  const target = { kind: 'workspace', gateway_id, workspace_id };
+  const intent: McpRegistrationRequestDTO = { target, action, operation_id: crypto.randomUUID(), ...change };
+  const check = () => {
+    lifecycle.check();
+    const workspace = workspaceContext.getSnapshot().workspaces.find(item =>
+      item.gateway_id === gateway_id && item.workspace_id === workspace_id && item.backend_id === route.backend_id);
+    if (!workspace || (!route.gateway_connection_id && workspace.status !== 'ready')) throw new Error(t('workbench.mcp.workspaceChanged'));
+    return workspace;
   };
-  check();
-  const preflight = await preflightConfigSource(0, route, intent, signal);
-  check();
-  const confirmation = await quickInput.pick([
-    { label: t('workbench.mcp.cancel') }, { label: t('workbench.mcp.confirmSave'), save: true, description: summary,
-      detail: preflight.changed_paths.join(' · ') },
-  ], { title: t('workbench.mcp.confirmConfiguration') });
-  check();
-  if (!confirmation?.save) return;
   try {
-    const saved = await saveConfigSource(0, route, intent, signal);
+    const workspace = check();
+    let preview = await requestMcpRegistration(route, intent, 'preview', signal);
     check();
-    notifications.info(`${saved.edit?.source_saved ? t('workbench.mcp.sourceSaved') : t('workbench.mcp.sourceUnconfirmed')} · ${saved.edit?.state ?? t('workbench.mcp.unknownState')} · ${summary}`);
-  } catch (cause) {
+    const definition = change.definition;
+    const { confirmed } = await dialogs.confirm({
+      message: registrationActions[action],
+      detail: [
+        t('workbench.mcp.workspaceOwner', workspace.name, gateway_id, workspace_id),
+        `${preview.display_name} · ${preview.server_id} · ${t(preview.persistent ? 'workbench.mcp.persistent' : 'workbench.mcp.temporary')}`,
+        definition ? describeDefinition(definition, secrets) : t(`workbench.mcp.impact.${action}`),
+      ].join('\n'),
+      primaryButton: registrationActions[action],
+    });
+    if (!confirmed) return;
     check();
-    let observation = t('workbench.mcp.submissionNotQueried');
-    try {
-      const queried = await getConfigSourceDocument(0, route, mcpConfigurationSourceKey, { idempotencyKey, signal });
-      check();
-      observation = queried.edit ? t('workbench.mcp.sourceState', queried.edit.state, queried.edit.source_saved, queried.edit.layer_imported)
-        : t('workbench.mcp.submissionNotFound', idempotencyKey);
-      if (queried.edit) {
-        notifications.info(`${observation} · ${summary}`);
-        return;
-      }
-    } catch (readError) {
-      check();
-      observation = t('workbench.mcp.sourceReadFailed', errorMessage(readError), idempotencyKey);
-    }
-    if (cause instanceof HttpRequestError && cause.status >= 400 && cause.status < 500) {
-      throw new Error(t('workbench.mcp.saveRejected', errorMessage(cause), observation), { cause });
-    }
-    if (!await notificationAction(notifications, Severity.Warning,
-      t('workbench.mcp.saveUnconfirmed', errorMessage(cause), observation), t('workbench.mcp.querySubmission'), signal)) return;
-    check();
-    for (;;) {
+    if (definition && secrets.size) {
+      const server_id = preview.server_id;
+      intent.server_id = server_id;
       try {
-        const queried = await getConfigSourceDocument(0, route, mcpConfigurationSourceKey, { idempotencyKey, signal });
-        check();
-        if (queried.edit) {
-          notifications.info(t('workbench.mcp.sourceStateSummary', queried.edit.state, queried.edit.source_saved, queried.edit.layer_imported, summary));
-          return;
+        for (const [header_name, value] of secrets) {
+          definition.headers[header_name] = await writeMcpPrivateHeader(0, route,
+            { target, server_id, header_name, value, endpoint: definition.url! }, signal);
+          check();
         }
-      } catch (readError) {
-        check();
-        observation = t('workbench.mcp.submissionQueryFailed', errorMessage(readError), idempotencyKey);
+      } catch (error) {
+        throw new RegistrationUnknown(t('workbench.mcp.privateHeaderUnconfirmed', workspace.name, server_id, errorMessage(error)));
       }
-      if (!await notificationAction(notifications, Severity.Warning,
-        t('workbench.mcp.submissionStillMissing', observation), t('workbench.mcp.continueQuery'), signal)) return;
+      preview = await requestMcpRegistration(route, intent, 'preview', signal);
       check();
     }
-  }
+    intent.preview_id = preview.preview_id;
+    try {
+      return await requestMcpRegistration(route, intent, 'submit', signal);
+    } catch (error) {
+      if (error instanceof HttpRequestError && error.status >= 400 && error.status < 500) throw error;
+      try {
+        return await requestMcpRegistration(route, intent, 'receipt', signal);
+      } catch (readError) {
+        throw new RegistrationUnknown(t('workbench.mcp.registrationUnknown', intent.operation_id, errorMessage(error), errorMessage(readError)));
+      }
+    }
+  } catch (cause) {
+    if (secrets.size && intent.server_id && [...secrets.keys()].some(key => change.definition?.headers[key])) {
+      throw new RegistrationUnknown(t('workbench.mcp.privateHeaderPartial', intent.server_id, errorMessage(cause)));
+    }
+    throw cause;
+  } finally { lifecycle.dispose(); }
 }
 
-function notificationAction(notifications: INotificationService, severity: Severity, text: string, label: string,
-  signal: AbortSignal): Promise<boolean> {
-  signal.throwIfAborted();
-  return new Promise((resolve, reject) => {
-    let handle: INotificationHandle;
-    const finish = (selected: boolean) => { signal.removeEventListener('abort', abort); resolve(selected); };
-    const abort = () => { signal.removeEventListener('abort', abort); reject(signal.reason); handle.close(); };
-    handle = notifications.prompt(severity, text, [{ label, run: () => finish(true) }], { sticky: true, onCancel: () => finish(false) });
-    signal.addEventListener('abort', abort, { once: true });
-    if (signal.aborted) abort();
-  });
+function describeDefinition(definition: McpServerDefinitionDTO, secrets: Map<string, string>) {
+  const service = definition.service;
+  return [
+    definition.url, definition.redirect_uri,
+    service && `${service.package_id}@${service.package_version} · ${service.plugin_id}/${service.service_id}`,
+    definition.command && JSON.stringify([definition.command, ...definition.args]),
+    definition.cwd, ...Object.entries(definition.env).map(([name, ref]) => `${name}=${ref}`),
+    ...Object.keys(definition.plain_headers), ...Object.keys(definition.headers), ...secrets.keys(),
+    t(definition.enabled ? 'workbench.mcp.enableAutomatic' : 'workbench.mcp.disableAutomatic'),
+  ].filter(Boolean).join('\n');
 }

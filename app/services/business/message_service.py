@@ -16,6 +16,7 @@ from langgraph.checkpoint.base import BaseCheckpointSaver, CheckpointTuple
 
 from app.abstractions.job_executor import JobRuntimeStateProtocol
 from app.abstractions.session_context import AgentContextState
+from app.abstractions.state_conflict import ClientStateConflictError
 from app.core.checkpoint_config import build_checkpoint_config
 from app.core.identifier import create_prefixed_id
 from app.core.session_thread_context import session_thread_owner_scope
@@ -40,6 +41,7 @@ from app.domain.itemized.records import (
     InternalDisplayProvenance,
     user_input_payload,
 )
+from app.schemas.gateway.skill_sources import PluginSkillSourceDTO, PublishedPluginDTO
 from app.schemas.internal_v2.common import CursorPage, MessageRole
 from app.schemas.internal_v2.message import (
     AgentStateMessagesDTO,
@@ -64,6 +66,9 @@ from app.services.infrastructure.attachment_blob_catalog.store import (
 from app.services.infrastructure.attachment_content_service import (
     AttachmentContentService,
 )
+from app.services.infrastructure.resource_platform.sources.skill_source_identity import (
+    plugin_skill_identity,
+)
 from app.services.infrastructure.rollout_context.checkpoint.codec.message_channel import (
     acheckpoint_messages,
 )
@@ -85,12 +90,16 @@ from app.services.mapping.message_content import (
     is_user_visible_message,
 )
 from app.services.mapping.user_message_content_projection import (
-    message_skill_blocks,
-    message_skill_metadata,
+    message_reference_blocks,
+    message_reference_metadata,
 )
 
 if TYPE_CHECKING:
     from app.agents.skill_catalog import PublishedSkillCatalog
+
+
+def _plugin_label(plugin: PublishedPluginDTO) -> str:
+    return f"{plugin.name[:96]} · {plugin.package_id}/{plugin.plugin_id} · {plugin.package_version} · {plugin.scope}"
 
 
 class MessageService:
@@ -126,17 +135,66 @@ class MessageService:
         return [ComposerSkillDTO(id=entry.entry_identity, name=entry.name, description=entry.description)
                 for entry in sorted(matches, key=lambda entry: (not entry.name.casefold().startswith(folded), entry.name))[:32]]
 
-    async def _freeze_message_skills(
+    async def list_composer_plugins(self, query: str) -> list[ComposerSkillDTO]:
+        catalog = await self._read_skill_catalog()
+        folded = query.casefold()
+        labels = ((_plugin_label(plugin), key) for key, plugin in catalog.plugins.items())
+        matches = sorted((pair for pair in labels if folded in pair[0].casefold()),
+                         key=lambda pair: (not pair[0].casefold().startswith(folded), pair))
+        return [ComposerSkillDTO(id=key, name=label, description=str(catalog.gateway_id))
+                for label, key in matches[:32]]
+
+    async def resolve_setup_skill(self, requested: PluginSkillSourceDTO) -> ComposerSkillDTO:
+        """只选择当前有效目录中属于指定制品的 Skill，同名遮蔽时拒绝改投。"""
+        catalog = await self._read_skill_catalog()
+        if catalog.gateway_id and not requested.tool_bindings:
+            _, identity, _ = plugin_skill_identity(catalog.gateway_id, requested)
+            for entry in catalog.entries:
+                if entry.entry_identity == identity:
+                    return ComposerSkillDTO(id=identity, name=entry.name, description=entry.description)
+        raise ClientStateConflictError("指定版本的插件 Skill 已不可用或被同名来源遮蔽，请重新检查插件和工作区")
+
+    async def _freeze_message_references(
         self, message: MessageCreateRequest, retained: tuple[dict[str, object], ...],
     ) -> tuple[dict[str, object], ...]:
-        if message.skill_selection is None:
-            return retained
-        requested = message.skill_selection.skill_refs
         frozen = {metadata["id"]: block for block in retained
-                  if (metadata := message_skill_metadata(block)) is not None}
+                  if (metadata := message_reference_metadata(block)) is not None}
+        selection = message.skill_selection
+        if selection is None:
+            requested = [key for key in frozen if not key.startswith("plugin:")]
+            plugins = [key for key in frozen if key.startswith("plugin:")]
+        else:
+            requested, plugins = selection.skill_refs, selection.plugin_refs
+        if any(key.startswith("plugin:") for key in requested):
+            raise ValueError("插件引用必须通过插件选择提交")
+        if plugins and message.metadata.get("channel_source") is not None:
+            raise ValueError("外部消息不能指定用户插件选择")
         missing = set(requested) - frozen.keys()
-        if missing:
+        if missing or plugins:
             catalog = await self._read_skill_catalog()
+            effective = {entry.entry_identity for entry in catalog.entries} if plugins else set()
+            for key in plugins:
+                plugin = catalog.plugins.get(key)
+                if plugin is None:
+                    raise ValueError("所选插件已停用、切版或不属于当前目标，请重新选择")
+                label = _plugin_label(plugin)
+                skills = {source.name: source.entry_identity for source in catalog.sources
+                          if source.entry_identity in effective and source.plugin is not None
+                          and source.plugin.package_id == plugin.package_id and source.plugin.plugin_id == plugin.plugin_id
+                          and source.plugin.package_version == plugin.package_version
+                          and source.plugin.package_digest == plugin.package_digest
+                          and (source.plugin.workspace_id is None) == (plugin.scope == "gateway")}
+                names = sorted(skills)[:32]
+                frozen[key] = {
+                    "type": "text",
+                    "text": (f"用户仅为本条输入选择了插件 {plugin.package_id}/{plugin.plugin_id} "
+                             f"({plugin.scope}, {plugin.package_version})。按需用 search_tools(query=\"{key}\") "
+                             "查找当前允许的工具。此选择不授予权限。"
+                             + (f"可按需用 skill_load 加载关联技能：{', '.join(names)}。" if names else "")),
+                    "metadata": {**plugin.model_dump(), "origin": "generated", "kind": "message_plugin",
+                                 "id": key, "name": label, "revision": plugin.package_digest,
+                                 "skill_entries": {name: skills[name] for name in names}},
+                }
             for entry in catalog.entries:
                 if entry.entry_identity in missing:
                     frozen[entry.entry_identity] = {
@@ -148,7 +206,7 @@ class MessageService:
                     }
             if missing - frozen.keys():
                 raise ValueError("所选技能已不是当前有效来源，请重新选择")
-        return tuple(frozen[identity] for identity in requested)
+        return tuple(frozen[identity] for identity in (*requested, *plugins))
 
     def _resolve_main_thread_id(self, session_id: str) -> str:
         """解析会话的权威 main thread id；缺指针时保持 KeyError 语义。"""
@@ -213,8 +271,8 @@ class MessageService:
                 "委派、跨会话和团队消息的来源请写入 metadata"
             )
         thread_id = thread_id or self._resolve_main_thread_id(session_id)
-        skill_blocks = await self._freeze_message_skills(
-            message_create, message_skill_blocks(retained_skill_content),
+        skill_blocks = await self._freeze_message_references(
+            message_create, message_reference_blocks(retained_skill_content),
         ) if message_create.skill_selection is not None or retained_skill_content is not None else ()
         message_id = create_prefixed_id("msg")
         attachments = message_create.attachments
@@ -230,8 +288,11 @@ class MessageService:
         now = datetime.now(UTC)
         metadata = dict(message_create.metadata)
         metadata.pop("message_skills", None)
-        if skill_blocks:
-            metadata["message_skills"] = [message_skill_metadata(block) for block in skill_blocks]
+        metadata.pop("message_plugins", None)
+        for block in skill_blocks:
+            if (reference := message_reference_metadata(block)) is not None:
+                field = "message_plugins" if "plugin_id" in reference else "message_skills"
+                metadata.setdefault(field, []).append(reference)
         result = MessageDTO(
             message_id=message_id,
             session_id=session_id,
@@ -326,6 +387,7 @@ class MessageService:
         metadata.pop("display_content", None)
         metadata.pop("backyard_model_plan_id", None)
         metadata.pop("message_skills", None)
+        metadata.pop("message_plugins", None)
         built = UserContentBuilder(attachment_service=AttachmentContentService(
             workspace_root=self._workspace_root, attachment_store=self._attachment_store,
         )).build(

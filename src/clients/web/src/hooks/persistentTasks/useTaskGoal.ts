@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createSerialOperationQueue, createSnapshotReadCoordinator, SnapshotReadSupersededError } from "../../../../shared/core/syncState";
 import { clearSessionGoal, getSessionGoalOperation, updateSessionGoal } from "../../api/session/sessionGoals";
-import { listPersistentTasks, watchPersistentTasks, type PersistentTaskSnapshot, type PersistentTaskDTO } from "../../api/persistentTasks";
-import { inCurrentTaskList } from "./taskActions";
+import { currentTaskItems, listPersistentTasks, watchPersistentTasks, type PersistentTaskSnapshot, type PersistentTaskDTO } from "../../api/persistentTasks";
 import { workspaceRequestTargetFromKey, type WorkspaceRequestSelection } from "../../api/workspaceIdentity";
 import { assertGoalOwner, parseSessionGoal, parseSessionGoalSnapshot } from "../../protocol/sessionGoal";
 import type { SessionGoalOperationResultDTO, SessionGoalSnapshotDTO, SessionGoalUpdateRequest } from "../../types/backend";
@@ -92,11 +91,7 @@ export function useTaskGoal(port: number, workspaceId: WorkspaceRequestSelection
       void watchPersistentTasks(port, target, reader.signal, publish, event => {
         if (reader.signal.aborted) return;
         scope.reads.invalidate(key);
-        setView(previous => ({ ...previous, items: event.task && inCurrentTaskList(event.task)
-          ? previous.items.some(item => item.task_id === event.task_id)
-            ? previous.items.map(item => item.task_id === event.task_id ? event.task! : item)
-            : [...previous.items, event.task]
-          : previous.items.filter(item => item.task_id !== event.task_id) }));
+        setView(previous => ({ ...previous, items: currentTaskItems(previous.items, event) }));
         if (event.task?.goal?.session_id === sessionId) {
           const goal = parseSessionGoal(event.task.goal);
           apply({ session_id: sessionId, thread_id: goal.thread_id, goal,
@@ -111,11 +106,9 @@ export function useTaskGoal(port: number, workspaceId: WorkspaceRequestSelection
     };
     connect();
     document.addEventListener("visibilitychange", connect);
-    window.addEventListener("online", connect);
     return () => {
       controller?.abort();
       document.removeEventListener("visibilitychange", connect);
-      window.removeEventListener("online", connect);
     };
   }, [port, target, sessionId, active, Boolean(seed), scope, key, connection, accept, apply, valid]);
 

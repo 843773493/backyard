@@ -146,6 +146,8 @@ class TeamThreadDTO(BaseModel):
 
 
 class SessionTeamDirectoryDTO(BaseModel):
+    generation: str
+    revision: int
     session_id: str
     items: list[TeamBoardSummaryDTO]
     threads: list[TeamThreadDTO] = Field(default_factory=list)

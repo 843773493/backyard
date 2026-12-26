@@ -13,6 +13,12 @@ from app.runtime.model_stream import (
     model_stream_sync_transport,
 )
 from app.runtime.network_proxy import ProxyRoutes
+from app.services.infrastructure.provider_usage.capture import (
+    observe_async_response,
+    observe_async_send,
+    observe_response,
+    observe_send,
+)
 
 
 class _NoAuthentication(httpx.Auth):
@@ -60,7 +66,8 @@ def _async_client_factory(*, routes: ProxyRoutes, auth: httpx.Auth | None) -> Ca
                 lambda proxy=proxy: httpx.AsyncHTTPTransport(proxy=proxy, verify=verify, trust_env=False),
             ) for pattern, proxy in routes.routes
         }
-        return httpx.AsyncClient(transport=transport, trust_env=False, verify=verify, mounts=mounts, auth=auth)
+        return httpx.AsyncClient(event_hooks={"request": [observe_async_send], "response": [observe_async_response]},
+                                transport=transport, trust_env=False, verify=verify, mounts=mounts, auth=auth)
 
     return create_client
 
@@ -73,7 +80,8 @@ def _sync_client(*, routes: ProxyRoutes, auth: httpx.Auth | None) -> httpx.Clien
             lambda proxy=proxy: httpx.HTTPTransport(proxy=proxy, verify=verify, trust_env=False),
         ) for pattern, proxy in routes.routes
     }
-    return httpx.Client(transport=transport, trust_env=False, verify=verify, mounts=mounts, auth=auth)
+    return httpx.Client(event_hooks={"request": [observe_send], "response": [observe_response]},
+                       transport=transport, trust_env=False, verify=verify, mounts=mounts, auth=auth)
 
 
 def build_provider_http_handler(*, is_async: bool, routes: ProxyRoutes, no_auth: bool) -> AsyncHTTPHandler | HTTPHandler:

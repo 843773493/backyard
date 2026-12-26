@@ -14,6 +14,7 @@ from app.gateway.federation import FEDERATION_PROTOCOL_VERSION, RemoteGatewayCon
 from app.gateway.registry import GatewayWorkspaceRegistry
 from app.gateway.routes import remote_connections, workspaces
 from app.protocol.federation import FEDERATION_AUTHORIZATION_REVOKED, FederationError
+from app.schemas.gateway.management_targets import GatewayConnectionStateDTO
 
 
 @pytest.fixture
@@ -121,3 +122,29 @@ async def test_reverse_access_authenticates_local_decision_and_cancels_owned_wai
 
     await assert_denied("key-1", "reverse_access_blocked")
     await assert_denied("key-2", "reverse_access_confirmation_required")
+
+
+async def test_retry_countdown_only_advances_directory_on_state_transition(
+    management_registry: GatewayWorkspaceRegistry, management_app: FastAPI, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    registry = management_registry
+    key = "rgw_manual"
+    now = 100
+    monkeypatch.setattr("app.gateway.registry.remote.time.monotonic", lambda: now)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=management_app), base_url="http://gateway") as client:
+        async def directory():
+            return (await client.get("/api/gateway/management/gateways")).raise_for_status().json()["data"]
+
+        before = await directory()
+        registry.publish_connection_state(key, GatewayConnectionStateDTO(
+            generation=registry.connection_generation(key), attempt=3, status="reconnecting",
+            retry_after_ms=4000, failure_scope="gateway", actions=["reconnect"],
+        ))
+        changed = await directory()
+        now += 1
+        later = await directory()
+    assert before["instance_id"] == changed["instance_id"] == later["instance_id"]
+    assert before["revision"] == changed["revision"] == later["revision"]
+    assert before["sequence"] + 1 == changed["sequence"] == later["sequence"]
+    assert changed["items"][1]["retry_after_ms"] == 4000
+    assert later["items"][1]["retry_after_ms"] == 3000

@@ -17,6 +17,8 @@ from backyard_plugin_sdk.logging import (
     runtime_log_path_identity,
 )
 
+from app.core.search_deadline import bounded_seconds
+
 LogQueryLimit = Literal["result_limit", "scan_limit", "byte_limit", "deadline", "item_size_limit"]
 MAX_LOG_QUERY_LINES = 512
 MAX_LOG_QUERY_BYTES = 8 * 1024 * 1024
@@ -77,7 +79,7 @@ class LogQueryBudget:
 
     @classmethod
     def create(cls, deadline_at: float | None = None) -> LogQueryBudget:
-        return cls(monotonic() + min(1.0, max(0.0, deadline_at - time()) if deadline_at is not None else 1.0))
+        return cls(monotonic() + bounded_seconds(1.0, deadline_at, utc_now=time()))
 
     @property
     def limited_reason(self) -> LogQueryLimit | None:

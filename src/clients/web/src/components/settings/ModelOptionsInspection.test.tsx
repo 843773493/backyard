@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, mock, test } from 'bun:test';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { setLocaleResources, t } from '../../../../shared/core/i18n/index.js';
 import chinese from '../../../../shared/core/i18n/messages/zh-cn.json';
-import { ConfigActiveOptionsInspectionDTO, ConfigModelInspectionDTO, ConfigSourcePreflightDTO } from '../../types/protocol_generated/backyard/workspace/v2/public.js';
+import { ConfigActiveOptionsInspectionDTO, ConfigModelInspectionDTO, ConfigSourcePreflightDTO } from '@backyard/protocol/json/workspace/v2/public';
 import type { ConfigurationSelector } from './configurationDefinition.js';
 import { ModelOptionsInspection } from './ModelOptionsInspection.js';
 import { HttpRequestError } from '../../api/http.js';

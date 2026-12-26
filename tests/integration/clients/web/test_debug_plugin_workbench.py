@@ -56,20 +56,23 @@ def _extension_call(tool: str, **arguments: object) -> tuple[str, dict[str, obje
     return ("invoke_extension_tool", {"tool_name": tool, "arguments": arguments})
 
 
-def _native_collaboration_interactions() -> dict[str, list[dict[str, object]]]:
+def _native_collaboration_interactions(python: bool) -> dict[str, list[dict[str, object]]]:
+    entry = "main.py" if python else "debug-ui.mjs"
+    step = "step_into" if python else "step_over"
     return {
         "workspace": _model_interactions([
-            ("search_tools", {"tool_ids": ["list_debug_runs", "select_debug_run", "get_variables_values", "step_over"], "limit": 10}),
+            ("search_tools", {"tool_ids": ["list_debug_runs", "select_debug_run", "get_variables_values", step, "evaluate_expression"], "limit": 10}),
             _extension_call("list_debug_runs"),
             _extension_call("select_debug_run", runReference="WORKSPACE_RUN_REFERENCE"),
-            _extension_call("get_variables_values", variableNames=["state"], scope="local"),
-            _extension_call("step_over"),
+            _extension_call("get_variables_values", variableNames=["value" if python else "state"], scope="local"),
+            _extension_call(step),
+            *([_extension_call("evaluate_expression", expression="value + 1")] if python else []),
             _extension_call("select_debug_run", runReference=None),
         ], prefix="debug-native-workspace"),
         "thread": _model_interactions([
             ("search_tools", {"tool_ids": ["start_debugging"], "limit": 10}),
-            _extension_call("start_debugging", fileFullPath="debug-ui.mjs", workingDirectory=".",
-                breakpoints=[{"path": "debug-ui.mjs", "line": 2}]),
+            _extension_call("start_debugging", fileFullPath=entry, workingDirectory=".",
+                breakpoints=[{"path": entry, "line": 2}]),
         ], prefix="debug-native-thread"),
         "afterStop": _model_interactions([], prefix="debug-native-after-stop"),
         "unchanged": _model_interactions([], prefix="debug-native-unchanged"),
@@ -105,7 +108,7 @@ def _model_interactions(
     return interactions
 
 
-@pytest.mark.parametrize("scenario", ["base", "native-collaboration", "native-ux"])
+@pytest.mark.parametrize("scenario", ["base", "native-collaboration", "native-ux", "python", "summary", "python-collaboration"])
 def test_workbench_debug_ui_and_agent_share_plugin_run(
     request: pytest.FixtureRequest, scenario: str, debug_model: ModelStreamReplay,
     debug_gateway_port: int, prepared_developer_tools_package: Path,
@@ -139,11 +142,11 @@ def test_workbench_debug_ui_and_agent_share_plugin_run(
         "name": "默认方案", "primary": {"provider_id": "debug-ui", "model_id": "default"}, "fallbacks": [],
     }}
     for agent in workspace_settings["agents"].values():
-        if "custom" in agent["tools"]:
+        if "custom" in agent.get("tools", {}):
             agent["tools"]["custom"] = [tool for tool in agent["tools"]["custom"]
                 if tool.get("name") in {"get_variables_values", "evaluate_expression", *(
-                    ("list_debug_runs", "select_debug_run", "step_over", "start_debugging")
-                    if scenario == "native-collaboration" else ()
+                    ("list_debug_runs", "select_debug_run", "step_over", "step_into", "start_debugging")
+                    if scenario in {"native-collaboration", "python-collaboration"} else ()
                 )}]
     workspace_settings.setdefault("runtime", {}).setdefault("gateway", {})["connection"] = {"url": base_url, "timeout_seconds": 5}
     configuration.write_text(json.dumps(source, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -151,6 +154,13 @@ def test_workbench_debug_ui_and_agent_share_plugin_run(
         "const state = { counter: 1 };\nstate.counter += 2;\nstate.counter += 3;\nconsole.log('debug-result', state.counter);\nsetInterval(() => {}, 1000);\n",
         encoding="utf-8",
     )
+    if scenario in {"python", "python-collaboration"}:
+        (workspace / "main.py").write_text(
+            "from helper import increment\nvalue = 41\nanswer = increment(value)\nprint(answer)\n", encoding="utf-8",
+        )
+        (workspace / "helper.py").write_text(
+            "def increment(value):\n    result = value + 1\n    return result\n", encoding="utf-8",
+        )
     legacy_launch = workspace / ".vscode" / "launch.json"
     legacy_document = json.dumps({"version": "0.2.0", "configurations": [
         {"name": "Legacy launch file sentinel", "type": "node", "request": "launch", "program": "debug-ui.mjs"},
@@ -175,7 +185,8 @@ def test_workbench_debug_ui_and_agent_share_plugin_run(
     if scenario == "base":
         upgraded_manifest = commentjson.loads((prepared_developer_tools_package / "plugin.jsonc").read_text(encoding="utf-8"))
         upgraded_manifest["version"] = "0.2.0"
-        debugger = next(plugin for plugin in upgraded_manifest["plugins"] if plugin["id"] == "debugging")["contributes"]["debuggers"][0]
+        debugging = next(plugin for plugin in upgraded_manifest["plugins"] if plugin["id"] == "debugging")
+        debugger = next(item for item in debugging["contributes"]["debuggers"] if item["type"] == "node")
         debugger["label"] = "Node.js v2"
         debugger["configuration_schema"]["properties"]["v2Only"] = {"type": "string"}
         with ZipFile(upgraded_archive, "w", compression=ZIP_STORED) as archive:
@@ -199,7 +210,7 @@ def test_workbench_debug_ui_and_agent_share_plugin_run(
                         "scenario": scenario,
                         "cdpPort": integration_ports_for_file(Path(request.node.path)).port(21)
                         if scenario == "native-ux" else None,
-                        "collaborationInteractions": _native_collaboration_interactions(),
+                        "collaborationInteractions": _native_collaboration_interactions(scenario == "python-collaboration"),
                         "installedVersion": prepared_developer_tools_package.name,
                         "siblingWorkspace": str(sibling_workspace)})})
         (context.artifacts_dir / "browser.stdout.raw").write_text(result.stdout, encoding="utf-8")
@@ -208,6 +219,14 @@ def test_workbench_debug_ui_and_agent_share_plugin_run(
         assert result.returncode == 0, result.stdout + result.stderr
         receipt = json.loads((context.artifacts_dir / "debug-ui.json").read_text(encoding="utf-8"))
         assert receipt["phase"] == "complete" and receipt["pageErrors"] == []
+        if scenario == "summary":
+            assert receipt["summary"]["subscriptions"] == 3
+            assert receipt["summary"]["runs"][0] != receipt["summary"]["runs"][1]
+            return
+        if scenario == "python":
+            assert receipt["python"]["files"] == ["main.py", "helper.py"]
+            assert receipt["python"]["bindings"] == ["debugpy", "node"]
+            return
         if scenario == "native-ux":
             assert legacy_launch.read_text(encoding="utf-8") == legacy_document
             stages = receipt["ux"]["stages"]
@@ -220,7 +239,7 @@ def test_workbench_debug_ui_and_agent_share_plugin_run(
             assert claim["run_id"] == stopped["runId"] and claim["phase"] == "settled"
             assert not psutil.pid_exists(claim["pid"])
             return
-        if scenario == "native-collaboration":
+        if scenario in {"native-collaboration", "python-collaboration"}:
             assert receipt["workspaceExited"] and receipt["workspaceRun"]["duplicateReused"]
             assert receipt["nativeCollaboration"]["breakpointWritesAtAttach"] == 0
             assert receipt["nativeCollaboration"]["retainedAfterWindowClosed"]

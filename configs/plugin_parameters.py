@@ -11,14 +11,16 @@ PluginParameters = dict[str, dict[str, dict[str, JsonValue]]]
 
 
 class PluginPrivateInputReference(BaseModel):
-    """原配置 owner 的不可变私有文件引用，不承载原生路径或秘密。"""
+    """原配置 owner 的不可变凭据引用，不承载原生路径或秘密。"""
 
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True, hide_input_in_errors=True)
-    kind: Literal["plugin_private_file"] = "plugin_private_file"
+    kind: Literal["plugin_secret"] = "plugin_secret"
     gateway_id: str = Field(min_length=1)
     workspace_id: str | None = None
     package_id: str = Field(min_length=1)
     plugin_id: str = Field(min_length=1)
+    source_key: str = Field(min_length=1)
+    package_version: str = Field(min_length=1)
     parameter_pointer: str = Field(pattern=r"^(?:/(?:[^~/]|~[01])*)+$")
     version: str = Field(pattern=r"^[a-f0-9]{32}$")
 

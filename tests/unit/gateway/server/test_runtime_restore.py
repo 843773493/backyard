@@ -379,162 +379,37 @@ async def test_gateway_non_root_start_failure_keeps_intent_and_restores_other_ta
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("restore_state_store", [True], indirect=True)
-async def test_gateway_remote_restore_persists_failure_facts_and_retries_original_connection(
-    startup_case, persisted_targets, restore_state_store, monkeypatch, caplog,
-    restore_error: Exception, restore_sink_error: OSError | None,
-    list_workspace_http,
-) -> None:
-    persisted, _ = persisted_targets
-    connections = []
-    projections: dict[str, tuple[WorkspaceTarget, ...]] = {}
-    for index, name in enumerate(("failed", "healthy"), start=1):
-        connection = RemoteGatewayConnection(
-            connection_id="rgw_" + str(index) * 32, name=name,
-            host=f"{name}.example.com", port=22, username="developer",
-            private_key_path=None, ssh_config_host=name, remote_gateway_port=8014,
-            remote_gateway_id="gateway_" + str(index) * 32,
-            protocol_version=FEDERATION_PROTOCOL_VERSION, source_owner="manual",
-        )
-        targets = tuple(WorkspaceTarget(
-            gateway_id=connection.remote_gateway_id,
-            workspace_id=f"00000000-0000-4000-8000-{member + 2:012d}",
-            name=f"{name}-{member}", root_path=None,
-            backend_url=f"http://127.0.0.1:{43000 + index}", connection_kind="remote_gateway",
-            owner="remote_projection", remote_gateway_connection_ids=(connection.connection_id,),
-            remote_service_names=("workspace_api",),
-        ) for member in range(2 if name == "failed" else 1))
-        projections[connection.connection_id] = targets
-        persisted.apply_remote_projection_snapshot(connection=connection, projections=targets)
-        connections.append(connection)
-    failed, healthy = connections
-    attempts: list[str] = []
-    fail_restore = True
-
-    async def reconnect(*, registry, connection_id: str, **_options):
-        attempts.append(connection_id)
-        if connection_id == failed.connection_id and fail_restore:
-            raise restore_error
-        targets = projections[connection_id]
-        registry.apply_remote_projection_snapshot(
-            connection=replace(registry.remote_gateway_connection(connection_id), connection_error=None), projections=targets,
-            runtime=WorkspaceRuntime(service_urls={"workspace_api": targets[0].backend_url}),
-        )
-        return targets
-
-    monkeypatch.setattr(bootstrap, "reconnect_remote_gateway", reconnect)
-    registry = await bootstrap.create_registry(state_store=restore_state_store)
-    assert attempts == [failed.connection_id, healthy.connection_id]
-    expected = f"恢复远程 Gateway 失败: connection_id={failed.connection_id}: stage=remote_gateway_restore, error={type(restore_error).__name__}"
-    if isinstance(restore_error, OSError):
-        expected += ", errno=5"
-    expected += f", reason={restore_error}"
-    if restore_sink_error is not None:
-        expected += ", diagnostic_sink_error=OSError"
-    failed_keys = tuple(target.key for target in projections[failed.connection_id])
-    assert all(registry.resolve(key).connection_error == expected for key in failed_keys)
-    healthy_target = projections[healthy.connection_id][0]
-    assert registry.resolve_service_url(healthy_target.key, "workspace_api") == healthy_target.backend_url
-    if restore_sink_error is not None:
-        assert any(str(restore_sink_error) in note for note in restore_error.__notes__)
-    else:
-        assert any(
-            f"\n{type(restore_error).__name__}: {restore_error}\n" in record.getMessage()
-            for record in caplog.records if record.name == "app.core.failures"
-        )
-    listed = await list_workspace_http(registry)
-    by_owner = {(item["gateway_id"], item["workspace_id"]): item for item in listed.json()["data"]["items"]}
-    assert all(by_owner[key]["connection_error"] == expected and by_owner[key]["status"] == "offline" for key in failed_keys)
-    assert by_owner[healthy_target.key]["status"] == "ready"
-    assert "restore-log-sink" not in listed.text
-    registry.close()
-    restore_state_store.close()
-    with GatewayStateStore(path=startup_case.gateway_root / "restore.sqlite") as cold_state:
-        cold = GatewayWorkspaceRegistry(storage_path=startup_case.gateway_root / "workspaces.json", state_store=cold_state)
-        assert all(cold.resolve(key).connection_error == expected for key in failed_keys)
-        assert cold.remote_gateway_connection(failed.connection_id) == replace(failed, connection_error=expected)
-        assert "restore-log-sink" not in (await list_workspace_http(cold)).text
-        fail_restore = False
-        restored = await bootstrap.create_registry(state_store=cold_state)
-        assert attempts == [failed.connection_id, healthy.connection_id] * 2
-        assert all(restored.resolve(key).connection_error is None for key in failed_keys)
-        assert all(restored.resolve_service_url(key, "workspace_api") == projections[failed.connection_id][0].backend_url for key in failed_keys)
-        assert all(restored.resolve(key).key == key for key in failed_keys)
-        assert all(restored.resolve(key).remote_gateway_connection_ids == (failed.connection_id,) for key in failed_keys)
-        assert restored.resolve(healthy_target.key).connection_error is None
-        restored.close()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("restore_state_store", [True], indirect=True)
-async def test_unchanged_configured_remote_cold_restore_keeps_offline_owner_and_active(
-    startup_case: StartupCase, configured_remote_restore_case, restore_state_store,
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, list_workspace_http,
+@pytest.mark.parametrize("configured_remote_restore_case", ["manual", "config"], indirect=True)
+async def test_remote_cold_restore_keeps_registration_and_active_without_dial(
+    configured_remote_restore_case, restore_state_store, monkeypatch: pytest.MonkeyPatch, list_workspace_http,
 ) -> None:
     config, connections, projections = configured_remote_restore_case
-    failed, healthy = connections
-    offline = httpx.ConnectError("configured peer offline: /private/remote-restore")
-    prepared: list[str] = []
-    attempts: list[str] = []
-    fail_restore = True
+    if connections[0].source_owner == "manual":
+        config = replace(config, workspaces=())
 
-    async def prepare(*, configured: ConfiguredRemoteGateway, **_options: object):
-        prepared.append(configured.connection_id)
-        raise offline
+    async def unexpected(**_options):
+        pytest.fail("首次目录读取之前不得等待 SSH 或远程握手")
 
-    async def reconnect(*, registry: GatewayWorkspaceRegistry, connection_id: str, **_options: object):
-        attempts.append(connection_id)
-        if connection_id == failed.connection_id and fail_restore:
-            raise offline
-        targets = projections[connection_id]
-        registry.apply_remote_projection_snapshot(
-            connection=replace(registry.remote_gateway_connection(connection_id), connection_error=None), projections=targets,
-            runtime=WorkspaceRuntime(service_urls={"workspace_api": targets[0].backend_url}),
-        )
-        return targets
-
-    monkeypatch.setattr(remote_gateway, "_prepare_remote_gateway", prepare)
-    monkeypatch.setattr(bootstrap, "reconnect_remote_gateway", reconnect)
+    monkeypatch.setattr(remote_gateway, "_prepare_remote_gateway", unexpected)
+    monkeypatch.setattr(bootstrap, "reconnect_remote_gateway", unexpected)
     registry = await bootstrap.create_registry(gateway_config=config, state_store=restore_state_store)
-    expected = f"恢复远程 Gateway 失败: connection_id={failed.connection_id}: stage=remote_gateway_restore, error=ConnectError, reason={offline}"
-    failed_targets = projections[failed.connection_id]
-    active = failed_targets[1].key
-    assert prepared == []
-    assert attempts == [failed.connection_id, healthy.connection_id]
-    assert registry.active_workspace == active
-    assert registry.remote_gateway_connection(failed.connection_id) == replace(failed, connection_error=expected)
-    assert any(
-        f"\nConnectError: {offline}\n" in record.getMessage()
-        for record in caplog.records if record.name == "app.core.failures"
-    )
-    for target in failed_targets:
-        current = registry.resolve(target.key)
-        assert current.connection_error == expected
-        assert replace(current, connection_error=target.connection_error) == target
-    listed = await list_workspace_http(registry)
-    by_owner = {(item["gateway_id"], item["workspace_id"]): item for item in listed.json()["data"]["items"]}
-    assert listed.json()["data"]["active_workspace"] == {"gateway_id": active[0], "workspace_id": active[1]}
-    assert all(by_owner[target.key]["status"] == "offline" and by_owner[target.key]["connection_error"] == expected for target in failed_targets)
-    assert by_owner[projections[healthy.connection_id][0].key]["status"] == "ready"
-    registry.close()
-    restore_state_store.close()
-    with GatewayStateStore(path=startup_case.gateway_root / "restore.sqlite") as cold_state:
-        cold = GatewayWorkspaceRegistry(storage_path=startup_case.gateway_root / "workspaces.json", state_store=cold_state)
-        assert cold.active_workspace == active
-        assert cold.remote_gateway_connection(failed.connection_id) == replace(failed, connection_error=expected)
-        for target in failed_targets:
-            current = cold.resolve(target.key)
-            assert current.connection_error == expected
-            assert replace(current, connection_error=target.connection_error) == target
-        cold.close()
-        fail_restore = False
-        restored = await bootstrap.create_registry(gateway_config=config, state_store=cold_state)
-        assert attempts == [failed.connection_id, healthy.connection_id] * 2
-        assert prepared == []
-        assert restored.active_workspace == active
-        assert restored.remote_gateway_connection(failed.connection_id) == failed
-        assert all(restored.resolve(target.key) == target for target in failed_targets)
-        assert all(restored.resolve_service_url(target.key, "workspace_api") == target.backend_url for target in failed_targets)
-        restored.close()
+    try:
+        active = projections[connections[0].connection_id][1].key
+        assert registry.active_workspace == active
+        assert registry.remote_gateway_connections() == connections
+        listed = await list_workspace_http(registry)
+        data = listed.json()["data"]
+        assert data["active_workspace"] == {"gateway_id": active[0], "workspace_id": active[1]}
+        by_owner = {(item["gateway_id"], item["workspace_id"]): item for item in data["items"]}
+        for targets in projections.values():
+            for target in targets:
+                assert registry.resolve(target.key) == target
+                item = by_owner[target.key]
+                assert item["status"] == "offline"
+                assert item["connection_error"] is None
+                assert item["remote_gateways"][0]["status"] == "connecting"
+    finally:
+        registry.close()
 
 
 @pytest.mark.asyncio
@@ -601,10 +476,8 @@ async def test_configured_remote_with_manual_connection_requires_reconciliation(
     configured_remote_restore_case, restore_state_store, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     config, _, _ = configured_remote_restore_case
-    offline = httpx.ConnectError("configured peer offline")
-
     async def prepare(**_options: object):
-        raise offline
+        pytest.fail("人工来源冲突必须在签发凭据前拒绝")
 
     async def reconnect(**_options: object):
         raise AssertionError("不同来源的同 ID 连接不能走普通冷恢复")
@@ -613,7 +486,8 @@ async def test_configured_remote_with_manual_connection_requires_reconciliation(
     monkeypatch.setattr(bootstrap, "reconnect_remote_gateway", reconnect)
     with pytest.raises(GatewayRuntimeConsumerApplyError) as raised:
         await bootstrap.create_registry(gateway_config=config, state_store=restore_state_store)
-    assert raised.value.original_error is offline
+    assert isinstance(raised.value.original_error, ValueError)
+    assert "人工远程连接冲突" in str(raised.value.original_error)
 
 
 @pytest.mark.asyncio

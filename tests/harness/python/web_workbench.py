@@ -26,7 +26,7 @@ def validate_source_workbench_assets(project_root: Path, assets: Path) -> dict[s
     """只在装具准备阶段校验显式注入的当前源码制品。"""
     result = subprocess.run(
         ["bun", "src/clients/workbench/scripts/build-receipt.mjs", str(project_root), str(assets)],
-        cwd=project_root, capture_output=True, text=True, timeout=30, check=False,
+        cwd=project_root, capture_output=True, text=True, timeout=WORKBENCH_BUILD_TIMEOUT_SECONDS, check=False,
     )
     if result.returncode:
         raise RuntimeError(f"当前源码 Workbench 预构建制品校验失败: {assets}\n{result.stderr}")

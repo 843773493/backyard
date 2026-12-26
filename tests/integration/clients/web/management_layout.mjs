@@ -96,6 +96,15 @@ try {
     await contrast('settings-' + scheme, '.settings-editor.backyard-settings');
     await providers.getByRole('button', { name: /跳到模型列表/ }).click();
     await expect(providers.locator('.configuration-models-section')).toBeInViewport();
+    const tree = settings.locator('.settings-toc-container');
+    await tree.getByText('Agent 管理', { exact: true }).click();
+    await expect(tree.locator('.monaco-list-row.selected .settings-toc-entry')).toHaveText('Agent 列表');
+    const agents = settings.locator('.configuration-agents');
+    await expect(agents.locator('.configuration-agent-defaults')).toBeVisible();
+    await agents.getByText('高级设置与来源', { exact: true }).click();
+    await expect(agents.getByRole('button', { name: '打开来源 JSONC', exact: true })).toBeVisible();
+    await shot('agent-settings-' + scheme, settings);
+    await contrast('agent-settings-' + scheme, '.settings-editor.backyard-settings');
     await settings.getByRole('button', { name: '查找分类' }).click();
     await quick.locator('input').first().fill('代理');
     await quick.locator('.monaco-list-row').filter({ hasText: '网络' }).first().click();
@@ -116,7 +125,11 @@ try {
     await page.setViewportSize({ width: 560, height: 730 });
     const compact = settings.locator('.settings-compact-navigation select');
     await expect(compact).toBeVisible();
-    for (const text of await compact.locator('option').allTextContents()) {
+    const options = await compact.locator('option').allTextContents();
+    assert(options.includes('Agent 管理 › Agent 列表'));
+    assert(!options.includes('Agent 管理') && !options.includes('界面与编辑器'));
+    assert(!options.some(text => text.startsWith('插件 › ') || text.startsWith('连接与远程目标 › ')));
+    for (const text of options) {
       const [parent, child] = text.split(' › ');
       assert.notEqual(child, parent, '分类与子组重名 ' + text);
     }

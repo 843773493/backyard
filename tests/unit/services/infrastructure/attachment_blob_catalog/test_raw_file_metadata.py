@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import errno
 from collections.abc import AsyncIterator
@@ -18,9 +19,13 @@ from fastapi import FastAPI
 
 from app.api import workspace
 from app.api.deps import get_workspace_service, verify_local_token
-from app.core.resource_uri import file_uri_child
+from app.core.resource_uri import file_uri_child, parse_resource_uri
 from app.core.trace_middleware import TraceMiddleware
 from app.schemas.internal_v2.message import AttachmentRef
+from app.services.infrastructure.attachment_blob_catalog import working_copies
+from app.services.infrastructure.attachment_blob_catalog.locator import (
+    resolve_file_version,
+)
 from app.services.infrastructure.attachment_blob_catalog.store import (
     AttachmentBlobStore,
 )
@@ -137,3 +142,49 @@ async def test_head_opens_for_permission_check_but_never_reads(raw_case: RawCase
                                              headers={"X-Request-ID": "raw-permission-denied"})
         assert response.status_code == 500
         assert response.headers["X-Request-ID"] == "raw-permission-denied"
+
+
+@pytest.mark.parametrize("changed_encoder", [False, True])
+async def test_released_preview_is_metadata_only_until_first_body(
+    raw_case: RawCase, monkeypatch: pytest.MonkeyPatch, changed_encoder: bool,
+) -> None:
+    case = raw_case
+    store = case.store
+    parsed = parse_resource_uri(case.preview)
+    identity = parsed.tail_segments[0]
+    path = store.resolve_directory_uri(parsed)
+    preview = path.read_bytes()
+    version = store._catalog.file_version(identity, "preview/512.webp")
+    assert version is not None
+    frozen = resolve_file_version(store._attachments_root, version.digest)
+    assert not frozen.exists()
+    store.release_session_references(SESSION)
+    assert store._try_process_directory(identity, store._leases)
+    assert not path.parent.parent.exists() and not frozen.exists()
+    encode = working_copies.prepare_image
+    calls = 0
+
+    def count(source, *, max_edge):
+        nonlocal calls
+        calls += 1
+        result = encode(source, max_edge=max_edge)
+        return type(result)(b"other", result.content_type) if changed_encoder else result
+
+    monkeypatch.setattr(working_copies, "prepare_image", count)
+    response = await case.client.head("/api/v1/workspace/files/raw", params={"path": case.preview})
+    assert response.status_code == 200 and int(response.headers["content-length"]) == len(preview)
+    assert calls == 0 and not path.parent.parent.exists()
+    if changed_encoder:
+        with pytest.raises(RuntimeError, match="冻结版本不一致"):
+            store.read(None, case.preview)
+        assert not path.exists() and not frozen.exists()
+        assert store._catalog.file_version(identity, "preview/512.webp") == version
+        assert store.read(None, case.ref.file_id).data == case.content
+        return
+    results = await asyncio.gather(*(asyncio.to_thread(store.read, None, case.preview) for _ in range(3)))
+    assert calls == 1 and all(result.data == preview for result in results)
+    assert path.read_bytes() == preview and not frozen.exists()
+    path.write_bytes(b"user changes")
+    with pytest.raises(RuntimeError, match="冻结版本不一致"):
+        store.read(None, case.preview)
+    assert path.read_bytes() == b"user changes"

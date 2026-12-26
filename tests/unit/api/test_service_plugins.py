@@ -33,7 +33,6 @@ def _workspace_source(entries: list | None = None) -> str:
 
 @pytest.fixture
 async def creation_config(empty_workspace_scope: tuple[str, Path], tmp_path: Path, monkeypatch):
-    import app.services.infrastructure.config_service.config_reload as reload_module
     import app.services.infrastructure.config_service.config_source_layers as source_layers
 
     workspace_id, root = empty_workspace_scope
@@ -55,8 +54,12 @@ async def creation_config(empty_workspace_scope: tuple[str, Path], tmp_path: Pat
         data = {"workspace_id": workspace_id, "state": "ready"} if request.url.path.endswith("/refresh") else True
         return httpx.Response(200, json={"code": 0, "data": data, "request_id": request.headers["X-Request-ID"]})
 
-    client = httpx.AsyncClient
-    monkeypatch.setattr(reload_module.httpx, "AsyncClient", lambda **kwargs: client(transport=httpx.MockTransport(respond), **kwargs))
+    async def send(_client, request, **_options):
+        response = respond(request)
+        response.request = request
+        return response
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", send)
     with WorkspaceStateStore(workspace_root=root) as store:
         service = ConfigService(config_dir=directory, inline_config_path=inline, config_path=directory / "workspace.jsonc",
             workspace_root=root, workspace_state_store=store)

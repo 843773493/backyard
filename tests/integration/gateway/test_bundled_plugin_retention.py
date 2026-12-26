@@ -94,7 +94,8 @@ def test_cleanup_keeps_configuration_rollback_and_unknown_origins(plugin_control
     assert preview["0.9.0"]["reasons"] == ["unknown-origin"]
     assert preview["1.2.0"]["state"] == "eligible" and preview["1.2.0"]["bytes"] > 0
     assert preview["1.0.1"]["reasons"] == ["rollback"]
-    receipt = post("cleanup-bundled", confirmed=[{"package_id": PACKAGE, "package_version": version}
+    receipt = post("cleanup-bundled", confirmed=[{"package_id": PACKAGE, "package_version": version,
+        "installation_id": preview[version]["installation_id"]}
         for version in ("1.2.0", "1.0.0", "0.9.0", "1.3.0")])
     assert {item["package_version"]: item["state"] for item in receipt["entries"]} == {
         "0.9.0": "retained", "1.0.0": "retained", "1.2.0": "removed", "1.3.0": "retained",
@@ -105,7 +106,9 @@ def test_cleanup_keeps_configuration_rollback_and_unknown_origins(plugin_control
     _publish(home, context.artifacts_dir, "1.0.2", scope="workspace")
     _publish(home, context.artifacts_dir, "1.1.1")
     _publish(home, context.artifacts_dir, "1.0.3")
-    partial = post("cleanup-bundled", confirmed=[{"package_id": PACKAGE, "package_version": version}
+    latest = {item["package_version"]: item for item in post("cleanup-bundled")["entries"]}
+    partial = post("cleanup-bundled", confirmed=[{"package_id": PACKAGE, "package_version": version,
+        "installation_id": latest[version]["installation_id"]}
         for version in ("1.0.2", "1.1.1")])
     entries = {item["package_version"]: item for item in partial["entries"]}
     assert entries["1.0.2"]["state"] == "retained"

@@ -1,5 +1,5 @@
 import { t } from '../../../../shared/core/i18n/index.js';
-import type { PluginBinding, PluginInventoryResultDTO, PluginPackageManifest, PluginSourceArtifact, PluginTarget } from '../../../../web/src/types/protocol_generated/backyard/gateway/v2/service_plugin.js';
+import type { PluginBinding, PluginInventoryResultDTO, PluginPackageManifest, PluginSourceArtifact, PluginTarget } from '@backyard/protocol/json/gateway/v2/service_plugin';
 import type { GatewayWorkspaceRequestTarget } from '../../../../web/src/api/workspaceIdentity.js';
 import { errorDiagnostic } from '../../../../web/src/utils/errorMessage.js';
 import type { IDialogService } from '../../../upstream/src/vs/platform/dialogs/common/dialogs.js';
@@ -26,7 +26,7 @@ export async function updatePlugins(target: PluginTarget, scope: Scope, workspac
   const contains = (manifest: PluginPackageManifest, binding: PluginBinding) =>
     manifest.plugins.some(plugin => plugin.id === binding.plugin_id && plugin.instance_scope === pluginScope);
   const inventory = () => gateway.request<PluginInventoryResultDTO>('/api/gateway/service-plugins/inventory',
-    { method: 'POST', body: JSON.stringify({ ...target, compatible_only: true }), signal });
+    { method: 'POST', target, body: JSON.stringify({ ...target, compatible_only: true }), signal });
   const failures: string[] = [];
   const skipped: string[] = [];
   const { plan, configuredSources } = await progress.withProgress({

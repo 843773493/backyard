@@ -14,7 +14,6 @@ import { t } from "../../../../../shared/core/i18n/index.js";
 import { Virtuoso, type VirtuosoHandle } from "react-virtuoso";
 import TooltipButton, { TooltipText } from "../../overlays/TooltipButton";
 import {
-  decodeFileTreePath,
   DEFAULT_BACKEND_PORT,
   getWorkspaceFileRoots,
 } from "../../../api";
@@ -30,9 +29,6 @@ import { useWorkspaceFileWatch } from "../../../hooks/workspace/useWorkspaceFile
 import { errorMessage } from "../../../utils/errorMessage";
 import { formatByteSize } from "../../../utils/format";
 import { resourceFileRootUri } from "../../../utils/workspaceFileReferences";
-import {
-  restoreDirectoriesInOrder,
-} from "./workspaceFileTreeCache";
 import { useWorkspaceFileTreeDirectories } from "./useWorkspaceFileTreeDirectories";
 import {
   useWorkspaceFileTreeContextMenu,
@@ -50,6 +46,7 @@ import {
 import {
   referenceForTreePath,
   changedPathToTreePath,
+  fileTreePathLabel,
   isExpandedBranch,
   isTreePathInside,
   parentFileTreePath,
@@ -112,8 +109,8 @@ interface WorkspaceFileTreeNotification {
   message: string;
 }
 
-function visibleBranches(expanded: ReadonlySet<string>, shortcuts: ReadonlySet<string>, root?: string): string[] {
-  return [...expanded].filter(path => path && (!root || isTreePathInside(path, root)) && isExpandedBranch(path, expanded, shortcuts));
+function visibleBranches(expanded: ReadonlySet<string>, shortcuts: ReadonlySet<string>): string[] {
+  return [...expanded].filter(path => path && isExpandedBranch(path, expanded, shortcuts));
 }
 
 function fileIcon(node: WorkspaceFileNode): string {
@@ -222,7 +219,6 @@ export default function WorkspaceFileTree({
   const shortcutTreePathsRef = useRef(shortcutTreePaths);
   const activeFilePathRef = useRef(activeFilePath);
   const activeRef = useRef(active);
-  const previousActiveRef = useRef(active);
   const expandedPathsRef = useRef(expandedPaths);
   const pendingExpandedPersistenceRef = useRef<{
     callback: (paths: string[]) => void;
@@ -236,7 +232,6 @@ export default function WorkspaceFileTree({
 
   const {
     directories,
-    directoriesRef,
     updateDirectories,
     loadDirectory,
     reloadExpandedDirectories,
@@ -249,6 +244,7 @@ export default function WorkspaceFileTree({
   } = useWorkspaceFileTreeDirectories({
     port,
     workspaceId,
+    activeRef,
     expandedPathsRef,
     shortcutTreePathsRef,
     activeFilePathRef,
@@ -334,7 +330,7 @@ export default function WorkspaceFileTree({
   );
   const [syncError, setSyncError] = useState<string>();
   const watch = useWorkspaceFileWatch({
-    active: active && roots !== null && (!shortcutControls || shortcutControls.entries !== undefined),
+    active: active && roots !== null && shortcutsReady,
     port,
     workspaceId,
     paths: watchedDirectories,
@@ -348,7 +344,7 @@ export default function WorkspaceFileTree({
       const changes = [...pendingFileChangesRef.current.values()];
       pendingFileChangesRef.current.clear();
       const changedParents = new Set<string>();
-      let nextExpanded = new Set(expandedPathsRef.current);
+      const nextExpanded = new Set(expandedPathsRef.current);
       let expandedChanged = false;
 
       // 删除必须先让对应子树整体失效：丢弃缓存并中止在途请求，
@@ -376,28 +372,8 @@ export default function WorkspaceFileTree({
         scheduleExpandedPathsPersistenceRef.current([...nextExpanded].sort());
       }
 
-      // 权威增量只按受影响父目录收敛：丢弃受影响子树缓存，再重取其中仍然可见的
-      // 展开目录（自父到子）。已折叠或被删除的缓存只丢弃、不补发请求，等下次
-      // 展开再取，避免把已删除目录重新拉回。
-      const reloadPaths = new Set<string>();
-      for (const parentPath of changedParents) {
-        invalidateDirectoriesUnder(parentPath);
-        if (!activeRef.current) {
-          continue;
-        }
-        for (const expandedPath of searchWorkspace ? visibleBranches(nextExpanded, shortcutTreePathsRef.current, parentPath) : nextExpanded) {
-          if (isTreePathInside(expandedPath, parentPath)) {
-            reloadPaths.add(expandedPath);
-          }
-        }
-      }
-      if (reloadPaths.size > 0) {
-        void restoreDirectoriesInOrder(
-          [...reloadPaths],
-          (path) => loadDirectory(path, true),
-          parentFileTreePath,
-        );
-      }
+      // 文件变化只影响直接父目录的列表，未变化的展开子目录继续使用原缓存。
+      if (changedParents.size) reloadExpandedDirectories([...changedParents], true);
     };
 
     const handleFileChanges = (event: Event) => {
@@ -437,24 +413,15 @@ export default function WorkspaceFileTree({
       pendingFileChangesRef.current.clear();
     };
   }, [
-    loadDirectory,
+    reloadExpandedDirectories,
     reconcileDirectories,
     acceptSnapshots,
     onStatusChange,
     invalidateDirectoriesUnder,
     workspaceId,
-    workspaceRoot, ROOT_PATH, FILESYSTEM_ROOT_PATH, roots?.filesystem_label, searchWorkspace,
   ]);
 
   const referenceForPath = referenceForTreePath;
-
-  const displayPathForTreePath = useCallback((treePath: string): string => {
-    const location = decodeFileTreePath(treePath);
-    if (location.scope === "filesystem" || workspaceRoot) {
-      return referenceForPath(treePath);
-    }
-    return location.path || rootLabel;
-  }, [referenceForPath, rootLabel, workspaceRoot]);
 
   useEffect(() => {
     abortAllDirectoryRequests();
@@ -463,22 +430,11 @@ export default function WorkspaceFileTree({
     if (restoredPaths.size === 0) restoredPaths.add(roots.workspace_uri);
     commitExpandedPaths(restoredPaths);
     resetDirectories();
-    if (activeRef.current) {
-      void restoreDirectoriesInOrder(
-        searchWorkspace ? visibleBranches(restoredPaths, shortcutTreePathsRef.current) : [...restoredPaths],
-        (path) => loadDirectory(path),
-        parentFileTreePath,
-      );
-    }
-    return () => {
-      abortAllDirectoryRequests();
-    };
-  }, [abortAllDirectoryRequests, loadDirectory, resetDirectories, workspaceId, roots, searchWorkspace]);
+    return () => { abortAllDirectoryRequests(); };
+  }, [abortAllDirectoryRequests, commitExpandedPaths, resetDirectories, workspaceId, roots]);
 
   useEffect(() => {
-    if (!roots) return;
-    const resumedAfterPause = !previousActiveRef.current && active;
-    previousActiveRef.current = active;
+    // 首开和切回均由浅观察登记后的首帧按组读取，避免先读再取消。
     activeRef.current = active;
     if (!active) {
       const abortedPaths = abortAllDirectoryRequests();
@@ -492,19 +448,8 @@ export default function WorkspaceFileTree({
         }
         return next;
       });
-      return;
     }
-    const expanded = expandedPathsRef.current;
-    const pathsToRestore = (searchWorkspace ? visibleBranches(expanded, shortcutTreePathsRef.current) : [...expanded]).filter((path) => {
-      const entry = directoriesRef.current[path];
-      return resumedAfterPause || !entry;
-    });
-    void restoreDirectoriesInOrder(
-      pathsToRestore,
-      (path) => loadDirectory(path, resumedAfterPause),
-      parentFileTreePath,
-    );
-  }, [abortAllDirectoryRequests, active, loadDirectory, updateDirectories, roots, searchWorkspace]);
+  }, [abortAllDirectoryRequests, active, updateDirectories]);
 
   const [locatedReveal, setLocatedReveal] = useState<WorkspaceFileTreeReveal>();
   useEffect(() => {
@@ -513,36 +458,28 @@ export default function WorkspaceFileTree({
       path => path && isTreePathInside(reveal.path, path),
     );
     if (!root) return;
-    let current = true;
     setSearchQuery("");
     const entries: string[] = [];
     for (let path = reveal.path; path !== root; path = parentFileTreePath(path)) entries.unshift(path);
     const parents = entries.length ? [root, ...entries.slice(0, -1)] : [];
     const next = new Set([...expandedPathsRef.current, ...parents, ...(reveal.directory ? [reveal.path] : [])]);
-    commitExpandedPaths(next);
-    scheduleExpandedPathsPersistenceRef.current([...next].sort());
-    const locate = async () => {
-      for (const [index, parent] of parents.entries()) {
-        if (!current) return;
-        if (!directoriesRef.current[parent]?.directoryKey && !await loadDirectory(parent)) return;
-        const child = entries[index];
-        while (current && !directoriesRef.current[parent]?.items.some(item => item.path === child)) {
-          if (!directoriesRef.current[parent]?.nextCursor) {
-            reveal.missing();
-            return;
-          }
-          if (!await loadDirectory(parent, false, true)) return;
-        }
-      }
-      if (current && reveal.directory && !directoriesRef.current[reveal.path]?.directoryKey) {
-        await loadDirectory(reveal.path);
-      }
-      if (current) setLocatedReveal(reveal);
-    };
-    void locate();
-    return () => { current = false; };
+    if (next.size !== expandedPathsRef.current.size) {
+      commitExpandedPaths(next);
+      scheduleExpandedPathsPersistenceRef.current([...next].sort());
+      return;
+    }
+    // 展开后等同组首帧提供目录基线，定位只负责为目标继续翻页。
+    for (const [index, parent] of parents.entries()) {
+      const entry = directories[parent];
+      if (!entry?.directoryKey || entry.loading || entry.error) return;
+      if (entry.items.some(item => item.path === entries[index])) continue;
+      if (entry.nextCursor) void loadDirectory(parent, false, true);
+      else reveal.missing();
+      return;
+    }
+    if (!reveal.directory || directories[reveal.path]?.directoryKey) setLocatedReveal(reveal);
   }, [active, roots, ROOT_PATH, FILESYSTEM_ROOT_PATH, shortcutRevealRoot, shortcutsReady, revealedRoot,
-    reveal, locatedReveal, directoriesRef, commitExpandedPaths, loadDirectory]);
+    reveal, locatedReveal, directories, expandedPaths, commitExpandedPaths, loadDirectory]);
 
   const focusRevealedRow = useCallback((row: HTMLButtonElement | null) => {
     if (!reveal || locatedReveal !== reveal || !row) return;
@@ -581,23 +518,6 @@ export default function WorkspaceFileTree({
     }
     commitExpandedPaths(next);
     scheduleExpandedPathsPersistence([...next].sort());
-    if (!wasExpanded) {
-      const cached = directoriesRef.current[path];
-      if (cached) {
-        updateDirectories((current) => ({
-          ...current,
-          [path]: {
-            ...cached,
-            lastAccessedAt: Date.now(),
-          },
-        }));
-      }
-      if (searchWorkspace) {
-        void restoreDirectoriesInOrder(visibleBranches(next, shortcutTreePaths, path), (branch) => loadDirectory(branch), parentFileTreePath);
-      } else if (!cached) {
-        void loadDirectory(path);
-      }
-    }
     onStatusChange(status);
   };
 
@@ -723,6 +643,10 @@ export default function WorkspaceFileTree({
     menu.dropFiles(directory, files);
   };
 
+  const pathLabel = (uri: string) => fileTreePathLabel(uri,
+    isTreePathInside(uri, ROOT_PATH) ? rootLabel
+      : isTreePathInside(uri, FILESYSTEM_ROOT_PATH) ? filesystemLabel : revealedRoot?.label ?? "");
+
   const renderNodeButton = (
     node: WorkspaceFileNode,
     depth: number,
@@ -732,20 +656,18 @@ export default function WorkspaceFileTree({
     const decoration = decorations?.get(node.path);
     const label = workspaceQuery && node.path.startsWith(ROOT_PATH + "/")
       ? decodeURIComponent(node.path.slice(ROOT_PATH.length + 1)) : node.name;
-    const detail = displayPathForTreePath(node.path);
 
     return (
       <TooltipButton
+        tooltipMode="list"
+        tooltip={[pathLabel(node.path), decoration?.label].filter(Boolean).join("\n")}
         type="button"
         ref={reveal?.path === node.path ? focusRevealedRow : undefined}
         className={`files-tree-item files-tree-row${isDirectory ? " directory" : ""}${activeFilePath === node.path ? " active" : ""}`}
         data-file-uri={node.path}
         aria-expanded={isDirectory ? expanded : undefined}
-        tooltip={[workspaceQuery ? label : detail, decoration?.label].filter(Boolean).join(" · ")}
         style={{ paddingLeft: `${8 + depth * 14}px` }}
-        aria-label={workspaceQuery
-          ? [workspaceQuery ? label : displayPathForTreePath(node.path), decoration?.label].filter(Boolean).join(" · ")
-          : decoration ? `${node.name} · ${decoration.label}` : undefined}
+        aria-label={decoration ? `${label} · ${decoration.label}` : workspaceQuery ? label : undefined}
         onClick={(event) => { if (!searchWorkspace || event.detail < 2) handleNodeClick(node); }}
         onDoubleClick={searchWorkspace && !isDirectory ? () => handleNodeClick(node, true) : undefined}
         onDrop={(event) => dropFiles(event, isDirectory ? node.path : parentFileTreePath(node.path))}
@@ -882,10 +804,12 @@ export default function WorkspaceFileTree({
     if (row.kind === "root") {
       return (
         <TooltipButton
+          tooltipMode="list"
+          tooltip={row.icon === "shortcut" ? pathLabel(row.treePath) : row.label}
           type="button"
           ref={reveal?.path === row.treePath ? focusRevealedRow : undefined}
           className={`files-tree-item root files-tree-row${activeFilePath === row.treePath ? " active" : ""}`}
-          data-file-uri={row.treePath} tooltip={row.title}
+          data-file-uri={row.treePath}
           aria-expanded={row.expanded}
           onClick={() => toggleDirectory(row.treePath, row.title)}
           onDrop={(event) => dropFiles(event, row.treePath)}
@@ -1094,10 +1018,12 @@ export default function WorkspaceFileTree({
             <div className="files-tree-shortcut" key={shortcut.path}>
               <div className="files-tree-quick-row">
                 <TooltipButton
+                  tooltipMode="list"
+                  tooltip={pathLabel(shortcut.path)}
                   type="button"
                   ref={reveal?.path === treePath ? focusRevealedRow : undefined}
                   className={`files-tree-item root files-tree-row files-tree-favorite-main${activeFilePath === treePath ? " active" : ""}`}
-                  data-file-uri={shortcut.path} tooltip={shortcut.path}
+                  data-file-uri={shortcut.path}
                   aria-expanded={expanded}
                   onClick={() => toggleDirectory(treePath, shortcut.path)}
                   onDrop={(event) => dropFiles(event, treePath)}
@@ -1117,10 +1043,12 @@ export default function WorkspaceFileTree({
           );
         })}
         <TooltipButton
+          tooltipMode="list"
+          tooltip={rootLabel}
           type="button"
           ref={reveal?.path === ROOT_PATH ? focusRevealedRow : undefined}
           className={`files-tree-item root files-tree-row${activeFilePath === ROOT_PATH ? " active" : ""}`}
-          data-file-uri={ROOT_PATH} tooltip={workspaceRoot || rootLabel}
+          data-file-uri={ROOT_PATH}
           disabled={!roots}
           aria-expanded={rootExpanded}
           onClick={() => toggleDirectory(
@@ -1138,10 +1066,12 @@ export default function WorkspaceFileTree({
         </TooltipButton>
         {rootExpanded ? renderDirectory(ROOT_PATH, 0) : null}
         <TooltipButton
+          tooltipMode="list"
+          tooltip={filesystemLabel}
           type="button"
           ref={reveal?.path === FILESYSTEM_ROOT_PATH ? focusRevealedRow : undefined}
           className={`files-tree-item root files-tree-row${activeFilePath === FILESYSTEM_ROOT_PATH ? " active" : ""}`}
-          data-file-uri={FILESYSTEM_ROOT_PATH} tooltip={filesystemLabel}
+          data-file-uri={FILESYSTEM_ROOT_PATH}
           disabled={!roots}
           aria-expanded={filesystemRootExpanded}
           onClick={() => toggleDirectory(FILESYSTEM_ROOT_PATH, filesystemLabel)}

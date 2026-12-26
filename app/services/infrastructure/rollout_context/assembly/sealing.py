@@ -303,5 +303,8 @@ class ContextAssemblySealMixin(ContextAssemblyManifestMixin):
                 connection, snapshot, registration=registration,
                 header_detail_ref=detail_key, checkpoint_ns=checkpoint_ns,
             )
-            self._storage._commit_connection(connection)
+            if boundary_inputs:
+                self._context.executions.commit_execution(connection, session_id, thread_id)
+            else:
+                self._storage._commit_connection(connection)
             return ContextAssemblySealReceipt(commit_id, seal.snapshot)

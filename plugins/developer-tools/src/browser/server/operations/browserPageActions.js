@@ -4,6 +4,16 @@ const PLAYWRIGHT_ACTION_TIMEOUT_RESERVE_MS = 250;
 const STALE_SELECTOR_WAIT_TIMEOUT_MS = 1_500;
 const MAX_SUMMARY_ELEMENTS = 80;
 
+// 只传静态选择器给各次页面调用，页面状态变化后仍按实际控件判断。
+export const SENSITIVE_FORM_SELECTOR = [
+  'input[type="password" i]', 'input[type="hidden" i]', 'input[type="file" i]', '[data-backyard-credential]',
+  ...["autocomplete", "id", "name", "aria-label", "placeholder"].flatMap(attribute =>
+    ["password", "passwd", "pwd", "passcode", "one-time", "onetime", "one_time", "otp", "mfa", "2fa", "cvv", "cvc",
+      "cc-csc", "verification", "sms-code", "smscode", "sms_code", "security-code", "securitycode", "auth-code",
+      "authcode", "密码", "口令", "验证码", "动态码"].map(hint => `[${attribute}*="${hint}" i]`)),
+  'input[name="pin" i]', 'input[id="pin" i]',
+].join(",");
+
 // 标签页的 ref 索引只保存当前可定位项；清空索引不能让已发出的编号重新指向其他元素。
 // 在 await 前预留本次最多需要的连续编号，摘要与元素检查共用同一分配入口。
 const nextElementRefNumbers = new WeakMap();
@@ -127,7 +137,7 @@ export async function runWithStaleSelectorRecovery(
 
 export async function readBrowserSummary(page, refSelectors, documentRevision = 0) {
   const firstElementRefNumber = reserveElementRefNumbers(refSelectors, MAX_SUMMARY_ELEMENTS);
-  const result = await page.evaluate(({ revision, firstRefNumber, maxElements }) => {
+  const result = await page.evaluate(({ revision, firstRefNumber, maxElements, sensitiveSelector }) => {
     const refAttribute = "data-backyard-ref";
     let nextElementRefNumber = firstRefNumber;
 
@@ -143,6 +153,7 @@ export async function readBrowserSummary(page, refSelectors, documentRevision = 
     }
 
     function summaryLabelOf(element) {
+      if (element.matches(sensitiveSelector)) return "";
       // 优先级按原始值判定；已有标签或表单值时不读取无关的完整正文。
       return String(
         element.getAttribute("aria-label")
@@ -213,6 +224,7 @@ export async function readBrowserSummary(page, refSelectors, documentRevision = 
   }, {
     revision: documentRevision,
     firstRefNumber: firstElementRefNumber,
+    sensitiveSelector: SENSITIVE_FORM_SELECTOR,
     maxElements: MAX_SUMMARY_ELEMENTS,
   });
 
@@ -260,9 +272,9 @@ export async function inspectPageElement(page, refSelectors, { x, y }, documentR
     throw new Error(`元素命中坐标必须是有限数字: x=${x}, y=${y}`);
   }
   const newElementRef = `r${documentRevision}_e${reserveElementRefNumbers(refSelectors, 1)}`;
-  const result = await page.evaluate(({ pointX, pointY, revision, newRef }) => {
+  const result = await page.evaluate(({ pointX, pointY, revision, newRef, sensitiveSelector }) => {
     const element = document.elementFromPoint(pointX, pointY);
-    if (!(element instanceof Element)) {
+    if (!(element instanceof Element) || element.matches(sensitiveSelector) || element.querySelector(sensitiveSelector)) {
       return null;
     }
 
@@ -507,7 +519,7 @@ export async function inspectPageElement(page, refSelectors, { x, y }, documentR
       },
       innerText: element.textContent || "",
     };
-  }, { pointX: x, pointY: y, revision: documentRevision, newRef: newElementRef });
+  }, { pointX: x, pointY: y, revision: documentRevision, newRef: newElementRef, sensitiveSelector: SENSITIVE_FORM_SELECTOR });
 
   if (result) {
     refSelectors.set(result.ref, { selector: result.selector, documentRevision });

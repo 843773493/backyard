@@ -184,7 +184,7 @@ async def communication_case(request: pytest.FixtureRequest) -> AsyncIterator[Co
         backend = await asyncio.to_thread(
             start_backend_process, workspace_root=str(workspace), port=ports.port(0),
             log_name="communication-backend", env_overrides=environment,
-            asgi_app="tests.support.e2e_control.communication_backend_app:app",
+            asgi_app=getattr(request, "param", {}).get("backend_asgi_app", "tests.support.e2e_control.communication_backend_app:app"),
         )
         gateway = None
         case = None

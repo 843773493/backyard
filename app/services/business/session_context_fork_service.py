@@ -26,6 +26,7 @@ from app.agents.graph_binding import (
 )
 from app.core.execution_identity import (
     get_current_gateway_id,
+    get_current_navigation_actor,
     require_current_gateway_id,
     reset_current_gateway_id,
     set_current_gateway_id,
@@ -152,6 +153,7 @@ class SessionContextForkService:
         self._source_reads: dict[
             tuple[str | int | None, ...], asyncio.Task[SessionForkSourcePointDTO]
         ] = {}
+        self._source_waiters: dict[asyncio.Task[SessionForkSourcePointDTO], int] = {}
         self.workspace_copy = WorkspaceSessionCopyOwner(
             session_service, thread_creation_factory, checkpointer.forks, transport,
         )
@@ -194,22 +196,34 @@ class SessionContextForkService:
         if group_item_ids is not None and thread_id is None:
             raise ValueError("工具整组分支必须携带实际展示的来源 Thread")
         if (
-            quick and upper_bound_item_id is not None and source_view_id is not None
+            quick and upper_bound_item_id is not None and source_view_id is not None and source_view_revision is not None
             and turn_id is None and item_id is None and group_item_ids is None
             and mode == "view_prefix_fork" and anchor_mode == "inclusive"
         ):
             # 各请求仍经路由鉴权；同一精确切点的重叠读取共用临时结果，
             # 完成后释放，提交仍重新核对来源并独立持久化。
-            key = (get_current_gateway_id(), session_id, thread_id,
+            key = (get_current_gateway_id(), get_current_navigation_actor(), session_id, thread_id,
                    source_view_id, source_view_revision, upper_bound_item_id)
-            return await asyncio.shield(start_in_flight_read(
+            pending = start_in_flight_read(
                 self._source_reads, key,
                 lambda: self._read_source_point(
                     session_id, thread_id, None, None, upper_bound_item_id, None,
                     source_view_id, source_view_revision, mode, anchor_mode, quick,
                 ),
                 name="fork-source-point",
-            ))
+            )
+            self._source_waiters[pending] = self._source_waiters.get(pending, 0) + 1
+            try:
+                return await asyncio.shield(pending)
+            finally:
+                self._source_waiters[pending] -= 1
+                if not self._source_waiters[pending]:
+                    del self._source_waiters[pending]
+                    if not pending.done():
+                        # 最后一个请求离开时先撤下共享入口，再排空仍占用存储的 worker。
+                        del self._source_reads[key]
+                        pending.cancel()
+                        await asyncio.gather(pending, return_exceptions=True)
         return await self._read_source_point(
             session_id, thread_id, turn_id, item_id, upper_bound_item_id,
             group_item_ids, source_view_id, source_view_revision, mode, anchor_mode, quick,
@@ -633,9 +647,9 @@ class SessionContextForkService:
             source_thread_id = session.thread_id
             if source_thread_id is None:
                 raise RuntimeError("fork 来源 Session 缺少权威 main Thread")
-        source_owner = self._checkpointer.forks.source.resolve_thread_owner(source_session_id, source_thread_id)
         point = await self._checkpointer.forks.source.preflight_fork(
-            source_session_id=source_session_id, source_owner=source_owner, mode=request.mode,
+            source_session_id=source_session_id, source_owner=MutationIntentOwner(source_session_id, source_thread_id),
+            mode=request.mode,
             source_view_id=request.source_view_id, source_view_revision=request.source_view_revision,
             anchor_item_id=request.anchor_item_id, anchor_mode=request.anchor_mode,
         ) if request.item_selector is None else None

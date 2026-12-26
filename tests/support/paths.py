@@ -29,7 +29,7 @@ def chromium_temporary_environment(temporary: Path) -> Iterator[dict[str, str]]:
             # Junction 不要求符号链接权限；只创建别名，正文仍归正式 runtime。
             subprocess.run(
                 ["cmd.exe", "/d", "/c", "mklink", "/J", str(alias), str(temporary.resolve())],
-                check=True, capture_output=True, text=True, timeout=10,
+                check=True, capture_output=True, timeout=10,
             )
             short_path = str(alias)
         else:

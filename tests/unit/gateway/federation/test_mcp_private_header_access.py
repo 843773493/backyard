@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from unittest.mock import Mock
 
 import httpx
 import pytest
@@ -71,7 +72,15 @@ async def private_header_access(
     gateway_id = load_or_create_gateway_id(gateway_root / "identity.json")
     backend_id = load_or_create_backend_id(home)
     workspace_id, root = empty_workspace_scope
-    owner = McpCatalogOwner(raw_config={"servers": {}}, workspace_root=root,
+    from app.services.infrastructure.gateway_secrets.client import GatewaySecretsClient
+
+    async def create_bound(self, use, **kwargs):
+        assert kwargs["gateway_id"] == gateway_id
+        assert use.binding.workspace_id == workspace_id and use.binding.purpose == "mcp_header"
+        return Mock(id=use.id, bindings=(use.binding,))
+
+    monkeypatch.setattr(GatewaySecretsClient, "create_bound", create_bound)
+    owner = McpCatalogOwner(raw_config={"servers": {}}, workspace_root=root, config_service=Mock(),
         event_service=EventChannelService(), leases=ExternalResourceLeaseLedger())
     backend = FastAPI()
     backend.add_middleware(TraceMiddleware)

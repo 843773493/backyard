@@ -13,7 +13,7 @@ from pydantic import BaseModel, ValidationError
 
 from app.core.exceptions import ForbiddenError
 from app.core.execution_identity import get_current_gateway_id
-from app.core.resource_uri import parse_resource_uri, resource_display_uri
+from app.core.resource_uri import file_uri_child, file_uri_root, parse_resource_uri
 from app.services.infrastructure.resource_platform.navigation_contract import (
     ResourceFileOperationError,
 )
@@ -28,7 +28,7 @@ class PreviewScope(BaseModel):
     workspace_id: str
     resource_id: str
     revision: int
-    directory: tuple[str, ...]
+    directory_uri: str
     entry: str
 
 
@@ -62,23 +62,22 @@ def source_for_html(
     workspace: WorkspaceService, uri: str, *, resource_id: str, revision: int, callback: str,
 ) -> PreviewSource:
     parsed = parse_resource_uri(uri, local_gateway_id=get_current_gateway_id())
-    if (parsed.gateway_authority is not None or parsed.scope != "workspace" or parsed.scope_id != workspace.workspace_id
+    if (parsed.gateway_authority is not None or (parsed.scope == "workspace" and parsed.scope_id != workspace.workspace_id)
             or parsed.kind != "files" or len(parsed.tail_segments) < 2
             or Path(parsed.tail_segments[-1]).suffix.lower() not in {".html", ".htm"}):
-        raise ForbiddenError("请选择当前目标工作区的 HTML 文件")
-    directory, entry = parsed.tail_segments[1:-1], parsed.tail_segments[-1]
+        raise ForbiddenError("请选择目标机器上的 HTML 文件")
+    directory = file_uri_child(file_uri_root(parsed.display_uri), *parsed.tail_segments[1:-1])
+    entry = parsed.tail_segments[-1]
     scope = PreviewScope(workspace_id=workspace.workspace_id, resource_id=resource_id, revision=revision,
-                         directory=directory, entry=entry)
+                         directory_uri=directory, entry=entry)
     prepare_preview_file(workspace, scope, (entry,))
     return PreviewSource(scope, callback)
 
 
 def prepare_preview_file(workspace: WorkspaceService, scope: PreviewScope, segments: tuple[str, ...]) -> PreparedFileDownload:
-    source = resource_display_uri(
-        scope="workspace", scope_id=scope.workspace_id, kind="files", tail_segments=("root", *scope.directory, *segments),
-    )
+    source = file_uri_child(scope.directory_uri, *segments)
     download = workspace.prepare_file_download(path=source, archive_directory=False)
-    directory = Path(workspace.root_path).resolve(strict=True).joinpath(*scope.directory)
+    directory = workspace.file_paths.native(scope.directory_uri)
     if not download.path.is_relative_to(directory):
         raise ForbiddenError("HTML 预览文件越出选中文档的目录")
     if download.metadata.st_size > MAX_PREVIEW_FILE_BYTES:

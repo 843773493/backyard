@@ -14,13 +14,13 @@ from typing import Literal
 from app.core.failures import bounded_failure_text
 from app.schemas.update_status import MaintenancePauseResultDTO, MaintenanceUnitDTO
 
-MaintenanceTaskState = Literal["current", "pending", "running", "error", "paused"]
+MaintenanceUnitState = Literal["current", "pending", "running", "error", "paused"]
 
 DEFAULT_ROUND_BUDGET_SECONDS = 20.0
 
 
 @dataclass(slots=True)
-class MaintenanceTask:
+class MaintenanceUnit:
     """一个可被调度的维护动作；`run` 必须是幂等的既有维护入口。"""
 
     owner_id: str
@@ -38,12 +38,12 @@ class MaintenanceCoordinator:
         if round_budget_seconds < 0:
             raise ValueError("维护回合预算不能为负数")
         self._budget = round_budget_seconds
-        self._tasks: dict[str, MaintenanceTask] = {}
+        self._tasks: dict[str, MaintenanceUnit] = {}
         self._paused = False
         self._running: str | None = None
         self._wake = asyncio.Event()
 
-    def register(self, task: MaintenanceTask) -> None:
+    def register(self, task: MaintenanceUnit) -> None:
         if task.owner_id in self._tasks:
             raise ValueError(f"维护任务重复登记: {task.owner_id}")
         self._tasks[task.owner_id] = task
@@ -74,14 +74,14 @@ class MaintenanceCoordinator:
             paused=self._paused, pause_action="resume" if self._paused else "pause",
         )
 
-    def _unit(self, task: MaintenanceTask) -> MaintenanceUnitDTO:
+    def _unit(self, task: MaintenanceUnit) -> MaintenanceUnitDTO:
         state = self._state(task)
         return MaintenanceUnitDTO(
             owner_id=task.owner_id, tier="content", resource="gateway",
             state=state, error=task.last_error, can_retry=state == "error",
         )
 
-    def _state(self, task: MaintenanceTask) -> MaintenanceTaskState:
+    def _state(self, task: MaintenanceUnit) -> MaintenanceUnitState:
         if self._running == task.owner_id:
             return "running"
         if task.last_error is not None:
@@ -104,7 +104,7 @@ class MaintenanceCoordinator:
 
     async def run_round(self, *, budget_seconds: float | None = None) -> bool:
         """执行一个任务；返回是否还能在本回合继续（预算未用尽且未暂停）。"""
-        if self._paused:
+        if self._paused or self._running is not None:
             return False
         owner_id = self._next_triggered()
         if owner_id is None:
@@ -117,6 +117,8 @@ class MaintenanceCoordinator:
 
     async def _execute(self, owner_id: str) -> None:
         task = self._tasks[owner_id]
+        # 领取时消费本轮触发，执行期间的新触发留给下一轮。
+        task.triggered = False
         self._running = owner_id
         try:
             task.last_result = await task.run()
@@ -124,7 +126,6 @@ class MaintenanceCoordinator:
         except Exception as error:  # noqa: BLE001 - 失败必须保留并等待显式重试
             task.last_error = bounded_failure_text(f"{type(error).__name__}: {error}", max_bytes=512)
         finally:
-            task.triggered = False
             self._running = None
 
     def _next_triggered(self) -> str | None:

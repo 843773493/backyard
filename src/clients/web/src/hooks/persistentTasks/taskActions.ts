@@ -23,15 +23,12 @@ export interface PersistentTaskActionSource {
 export type DispatchPersistentTaskAction = (action: PersistentTaskAction, source: PersistentTaskActionSource,
   configuration?: api.PersistentTaskConfigurationDTO) => Promise<boolean>;
 
-export const isTerminalTask = (task: api.PersistentTaskDTO) => task.lifecycle === "terminated" || task.lifecycle === "complete";
-export const isSettledTask = (task: api.PersistentTaskDTO) => task.application_type === "persistent_task" && isTerminalTask(task) && !task.terminal_pending;
-export const inCurrentTaskList = (task: api.PersistentTaskDTO) => !isSettledTask(task) || Boolean(task.keep_visible);
 
 export function availableTaskActions(task: api.PersistentTaskDTO): PersistentTaskAction[] {
   const actions: PersistentTaskAction[] = ["details", "history"];
   if (task.application_type !== "persistent_task" || !task.configuration) return actions;
-  if (isSettledTask(task)) return [...actions, task.keep_visible ? "archive" : "keep_visible"];
-  if (isTerminalTask(task)) return actions;
+  if (api.isSettledTask(task)) return [...actions, task.keep_visible ? "archive" : "keep_visible"];
+  if (api.isTerminalTask(task)) return actions;
   return [...actions, task.lifecycle === "active" ? "pause" : "resume", "edit",
     ...(task.lifecycle === "active" ? ["check" as const] : []), "checkOnly", "terminate"];
 }

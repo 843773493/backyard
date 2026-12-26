@@ -1,0 +1,30 @@
+.provider-usage {
+  height: 100%; overflow: auto; overflow-wrap: anywhere; padding: clamp(10px, 3%, 28px);
+  max-width: 1120px; margin-inline: auto; font-variant-numeric: tabular-nums;
+}
+.provider-usage :is(header, nav, .usage-ranges) { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-block: 12px; }
+.provider-usage h2 { font-size: 1.4em; margin: 0; }
+.provider-usage h3 { font-size: 1.12em; }
+.provider-usage header button { margin-inline-start: auto; }
+.provider-usage :is(input, button) {
+  min-width: 0; max-width: 100%; min-height: 28px; padding: 4px 9px; border-radius: var(--bkyd-radius-small);
+  border: 1px solid var(--bkyd-button-secondary-border, transparent);
+  background: var(--bkyd-button-secondary-background); color: var(--bkyd-button-secondary-foreground);
+}
+.provider-usage button:hover:enabled { background: var(--bkyd-button-secondary-hover-background); }
+.provider-usage nav button[aria-pressed=true] { color: var(--bkyd-button-foreground); background: var(--bkyd-button-background); font-weight: 600; }
+.provider-usage :is(input, .backyard-search-trigger) {
+  color: var(--bkyd-input-foreground); background: var(--bkyd-input-background); border-color: var(--bkyd-input-border, var(--bkyd-panel-border));
+}
+.provider-usage .backyard-search-trigger { display: flex; width: 100%; align-items: center; justify-content: space-between; gap: 6px; margin-top: 5px; }
+.provider-usage .backyard-search-trigger span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.provider-usage .backyard-search-trigger:hover:enabled { color: var(--bkyd-button-secondary-foreground); }
+.provider-usage :is(.usage-filters, dl) { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 172px), 1fr)); gap: 12px; }
+.provider-usage :is(label, dl > div) { min-width: 0; }
+.provider-usage :is(dl > div, article, nav, .usage-day) { padding-block: 10px; border-top: 1px solid var(--bkyd-panel-border); }
+.provider-usage dd { margin: 6px 0 0; }
+.provider-usage small { display: block; margin-top: 5px; color: var(--bkyd-text-muted); }
+.provider-usage summary { cursor: pointer; }
+.provider-usage .usage-day { display: grid; grid-template-columns: minmax(0, 100px) minmax(0, 1fr); gap: 8px; }
+.provider-usage .usage-day span { display: block; background: var(--bkyd-focus-border); height: 4px; margin-bottom: 6px; }
+.provider-usage [role=alert] { padding: 8px; color: var(--bkyd-error-foreground); background: var(--bkyd-error-background); }

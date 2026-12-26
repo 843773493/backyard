@@ -40,3 +40,14 @@ message TerminalJsonMessage {
   string type = 1;
   google.protobuf.Struct payload = 2;
 }
+
+// 调用方按读者保存游标，服务端只持有一份有界输出。
+message TerminalReadCursor {
+  uint32 sequence = 1;
+  string decoder_state = 2;
+}
+
+message TerminalReadRequest {
+  TerminalReadCursor cursor = 1;
+  bool observe_completion = 2;
+}

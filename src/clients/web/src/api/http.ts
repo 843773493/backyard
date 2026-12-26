@@ -1,3 +1,4 @@
+import { admitConnection, onConnectionInvalidated, requestConnection, type ConnectionTarget } from "./gateway/connectionDirectory";
 import type { APIResponse, CursorPage } from "../types/backend";
 import { gatewayWorkspaceOwner, workspaceRequestTargetFromKey, type GatewayWorkspaceRequestTarget, type WorkspaceOwner, type WorkspaceRequestSelection } from "./workspaceIdentity";
 import { abortReason, awaitWithAbort } from "../utils/abortable";
@@ -51,8 +52,8 @@ export const BULK_FILE_OPERATION_TIMEOUT_MS = 60_000;
  */
 export const RAW_RESPONSE_HEADER_TIMEOUT_MS = 90_000;
 
-type RequestJsonInit = RequestInit & {
-  timeoutMs?: number;
+type GatewayRequestInit = RequestInit & { timeoutMs?: number; target?: ConnectionTarget };
+export type RequestJsonInit = GatewayRequestInit & {
   onResponse?: (requestId: string | null) => void;
 };
 
@@ -217,18 +218,12 @@ export async function readHttpErrorDetail(response: Response, signal?: AbortSign
   return { diagnostic: jsonBodyDiagnosticMessage(trimmed) };
 }
 
-function normalizeHeaders(headers: HeadersInit | undefined): Record<string, string> {
-  if (!headers) return {};
-  if (headers instanceof Headers) return Object.fromEntries(headers.entries());
-  if (Array.isArray(headers)) return Object.fromEntries(headers);
-  return headers;
-}
-
-async function isInvalidGatewayToken(response: Response): Promise<boolean> {
-  if (response.status !== 401) return false;
-  const body = await response.clone().json().catch(() => null) as { detail?: unknown; message?: unknown } | null;
-  const detail = body?.detail ?? body?.message;
-  return typeof detail === "string" && detail.includes("invalid local token");
+/** 本机认证在转发前拒绝，证明必须绑定本次响应及调用方指定的请求身份。 */
+export function isLocalAuthRejection(response: Pick<Response, "status" | "headers">, request: Headers): boolean {
+  const id = response.headers.get("X-Request-ID");
+  const expected = request.get("X-Request-ID");
+  return response.status === 401 && !!id && (expected === null || expected === id)
+    && response.headers.get("X-Backyard-Local-Auth-Rejected") === id;
 }
 
 interface RequestAbortState {
@@ -290,6 +285,7 @@ export function getApiBaseUrl(port: number): string {
   return `http://${DEFAULT_BACKEND_HOST}:${port}`;
 }
 
+const identityGeneration = new Map<number, number>();
 const gatewayTokenByPort = new Map<number, Promise<string>>();
 type GatewayTokenInvalidationReason = "invalidated" | "refresh";
 const gatewayTokenInvalidations = new Map<number, Set<(reason: GatewayTokenInvalidationReason) => void>>();
@@ -307,8 +303,9 @@ export function onGatewayTokenInvalidated(port: number, listener: (reason: Gatew
 
 export function invalidateGatewayToken(port: number, reason: GatewayTokenInvalidationReason = "invalidated", expected?: Promise<string>): void {
   if (expected && gatewayTokenByPort.get(port) !== expected) return;
+  if (reason === "invalidated") identityGeneration.set(port, (identityGeneration.get(port) ?? 0) + 1);
   gatewayTokenByPort.delete(port);
-  for (const listener of gatewayTokenInvalidations.get(port) ?? []) listener(reason);
+  for (const listener of [...(gatewayTokenInvalidations.get(port) ?? [])]) listener(reason);
 }
 
 let startingLocalGateway: Promise<string> | undefined;
@@ -423,13 +420,13 @@ export function isWorkspaceStartupRejection(error: unknown): error is HttpReques
 
 /**
  * 带凭据请求的唯一实现：收口本地凭据获取与
- * 401 `invalid local token` 刷新重试、统一的 HttpRequestError。凭据与重试逻辑只
+ * 本机明确未转发后的凭据刷新、统一的 HttpRequestError。凭据与重试逻辑只
  * 存在于这里，任何入口都必须经由它，不得另写一份。
  */
 async function runGatewayRequest<T>(
   port: number,
   path: string,
-  init: (RequestInit & { timeoutMs?: number }) | undefined,
+  init: GatewayRequestInit | undefined,
   consume: (response: Response, signal: AbortSignal | undefined) => T | Promise<T>,
   transport: (url: string, init: RequestInit) => Promise<Response> = fetch,
 ): Promise<T> {
@@ -440,12 +437,13 @@ async function runGatewayRequest<T>(
 async function sendGatewayRequest<T>(
   port: number,
   path: string,
-  init: (RequestInit & { timeoutMs?: number }) | undefined,
+  init: GatewayRequestInit | undefined,
   consume: (response: Response, signal: AbortSignal | undefined) => T | Promise<T>,
   transport: (url: string, init: RequestInit) => Promise<Response>,
 ): Promise<T> {
   const {
     timeoutMs,
+    target,
     signal,
     headers,
     ...fetchInit
@@ -454,13 +452,28 @@ async function sendGatewayRequest<T>(
   const timeoutErrorMessage = `请求超时: ${path}`;
   const abortState = createRequestAbortState(signal, timeoutMs, timeoutErrorMessage);
   let response: Response | null = null;
+  let releaseRoute: (() => void) | undefined;
 
   try {
     // 本机凭据由 Gateway 持久保存；明确失效时只重新获取并重试一次。
+    const generation = identityGeneration.get(port);
+    const requestHeaders = new Headers(headers);
+    const read = ["GET", "HEAD"].includes(fetchInit.method?.toUpperCase() ?? "GET");
+    const selected = requestConnection(requestHeaders, target);
+    const admission = admitConnection(port, selected, read, abortState.signal);
+    if (admission) await admission;
+    // 原连接删除后可以用同一 ID 重建。等待凭据期间不可把写入转交给新代。
+    let routeChanged = false;
+    if (!read && selected?.gateway_connection_id) {
+      releaseRoute = onConnectionInvalidated(port, selected, () => { routeChanged = true; });
+    }
     let tokenPromise = getGatewayToken(port);
-    const requestHeaders = new Headers(normalizeHeaders(headers));
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const localToken = await awaitWithAbort(tokenPromise, abortState.signal);
+      abortState.signal?.throwIfAborted();
+      if (identityGeneration.get(port) !== generation) throw new Error("Gateway 身份已变化，未发送请求");
+      if (routeChanged) throw new Error("Gateway 连接已变化，未发送请求");
+      admitConnection(port, selected, false, abortState.signal);
       requestHeaders.set("X-Local-Token", localToken);
       response = await awaitWithAbort(
         transport(`${getApiBaseUrl(port)}${path}`, {
@@ -471,7 +484,11 @@ async function sendGatewayRequest<T>(
         }),
         abortState.signal,
       );
-      if (attempt === 0 && await awaitWithAbort(isInvalidGatewayToken(response), abortState.signal)) {
+      if (attempt === 0 && isLocalAuthRejection(response, requestHeaders)
+        && identityGeneration.get(port) === generation && !(fetchInit.body instanceof ReadableStream)) {
+        await response.body?.cancel();
+        abortState.signal?.throwIfAborted();
+        response = null;
         invalidateGatewayToken(port, "refresh", tokenPromise);
         tokenPromise = getGatewayToken(port);
         continue;
@@ -506,6 +523,7 @@ async function sendGatewayRequest<T>(
     if (abortState.didTimeout() && !(error instanceof HttpRequestError)) throw new Error(timeoutErrorMessage);
     throw error;
   } finally {
+    releaseRoute?.();
     abortState.cleanup();
   }
 }
@@ -518,7 +536,7 @@ async function sendGatewayRequest<T>(
 export async function requestGatewayResponse(
   port: number,
   path: string,
-  init?: RequestInit & { timeoutMs?: number },
+  init?: GatewayRequestInit,
 ): Promise<Response> {
   // 默认给「建连 + 发送请求体 + 等待响应头」一个有限上限；调用方显式传 timeoutMs
   // 时仍以其为准。runGatewayRequest 的 consume 在这里是同步的，响应头一到就返回
@@ -529,6 +547,13 @@ export async function requestGatewayResponse(
     { timeoutMs: RAW_RESPONSE_HEADER_TIMEOUT_MS, ...init },
     (response) => response,
   );
+}
+
+/** 有限正文与发送、凭据刷新共用单次请求期限。长连接仍只限制建连。 */
+export function requestGatewayContent<T>(port: number, path: string, init: GatewayRequestInit,
+  consume: (response: Response) => Promise<T>): Promise<T> {
+  return runGatewayRequest(port, path, { timeoutMs: RAW_RESPONSE_HEADER_TIMEOUT_MS, ...init },
+    (response, signal) => awaitWithAbort(consume(response), signal));
 }
 
 export async function requestJson<T>(
@@ -542,19 +567,14 @@ export async function requestJson<T>(
     headers,
     ...fetchInit
   } = init ?? {};
+  const requestHeaders = new Headers(headers);
+  if (!(fetchInit.body instanceof FormData) && !requestHeaders.has("Content-Type")) {
+    requestHeaders.set("Content-Type", "application/json");
+  }
   return await runGatewayRequest(
     port,
     path,
-    {
-      ...fetchInit,
-      timeoutMs,
-      headers: {
-        ...normalizeHeaders(headers),
-        ...(fetchInit.body instanceof FormData
-          ? {}
-          : { "Content-Type": "application/json" }),
-      },
-    },
+    { ...fetchInit, timeoutMs, headers: requestHeaders },
     async (response, signal) => {
       onResponse?.(response.headers.get("X-Request-ID"));
       return response.status === 204

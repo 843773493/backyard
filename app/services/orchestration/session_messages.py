@@ -19,6 +19,7 @@ from app.schemas.internal_v2.message import (
 )
 from app.services.business.message_service import MessageService
 from app.services.business.session_service import SessionService
+from app.services.infrastructure.client_actions import ClientActions
 
 _RESERVED_INTERNAL_METADATA_KEYS = frozenset(
     {
@@ -46,7 +47,9 @@ class SessionMessageOrchestrator:
         job_service: JobServiceProtocol,
         attachment_holder: OperationHolderGate,
         wake_model_for_steering: Callable[[str, str], None],
+        client_actions: ClientActions | None = None,
     ) -> None:
+        self.client_actions = client_actions or ClientActions()
         self._message_service = message_service
         self._session_service = session_service
         self._job_service = job_service
@@ -66,6 +69,7 @@ class SessionMessageOrchestrator:
 
     async def submit_user_message(
         self, session_id: str, payload: MessageRunRequest, *, thread_id: str | None = None,
+        client_channel: str | None = None,
     ) -> ComposerInputAccepted | ComposerInputNotReceived:
         """幂等冻结 Composer 输入；只有 dispatch owner 能将队首提升为执行。"""
         self._reject_internal_metadata_on_user_path(payload.message.metadata)
@@ -100,6 +104,8 @@ class SessionMessageOrchestrator:
                 )
                 message = await self._message_service.prepare_user_input(session_id, payload.message, thread_id=target)
                 async with self._session_service.session_write_admission(session_id, thread_id=target):
+                    if client_channel is not None:
+                        self.client_actions.bind(client_channel, session_id, target, message.message_id, payload.operation_id)
                     admission_started = True
                     return await run_sync_shielded(
                         self._message_service.enqueue_composer_input, message, operation_id=payload.operation_id,

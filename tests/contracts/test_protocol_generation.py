@@ -40,6 +40,7 @@ def test_resource_navigation_wire_keeps_bounded_request_and_lightweight_nodes() 
         "cursor": 6, "timeout_ms": 7, "scan_limit": 8, "max_response_bytes": 9,
         "read_format": 10, "line_offset": 11, "max_lines": 12,
         "search_mode": 13, "file_glob": 14, "max_snippet_bytes": 15, "search_options": 16,
+        "read_rules": 17, "response_envelope_bytes": 18, "response_uri_prefix_bytes": 19,
     }
     request = public_pb2.ResourceNavigationRequest(
         uri="backyard://workspace/ws-1/resources/files/root", operation="search",
@@ -85,7 +86,8 @@ def test_resource_navigation_wire_keeps_bounded_request_and_lightweight_nodes() 
         "node": 1, "entries": 2, "content": 3, "truncated": 4,
         "next_cursor": 5, "truncation_reason": 6, "view": 7,
         "content_encoding": 8, "media_type": 9, "mime_type": 10, "line_offset": 11,
-        "matches": 12, "contexts": 14,
+        "matches": 12, "contexts": 14, "coverage": 15, "counts": 16,
+        "skip_counts": 17, "skip_examples": 18, "effective_depth": 19,
     }
     listing = public_pb2.ResourceNavigationResultDTO(node=root, entries=[file], truncated=True,
         next_cursor="opaque-next", truncation_reason="entry_limit", view="live")
@@ -283,7 +285,11 @@ def test_text_mutation_wire_binds_one_command_and_preserves_unknown_observations
     file = response.receipt.files.add(path=decoded.edit.target, state="unknown")
     assert not file.HasField("exists") and not file.HasField("intended_version")
     parsed = public_pb2.TextMutationTransferDTO.FromString(response.SerializeToString())
-    assert parsed.receipt.effect == "unknown" and parsed.snapshots == []
+    assert parsed.receipt.effect == "unknown" and parsed.receipt.files[0] == file
+    shape = descriptor_pb2.DescriptorProto()
+    parsed.DESCRIPTOR.CopyToProto(shape)
+    assert "snapshots" in shape.reserved_name
+    assert any(span.start <= 2 < span.end for span in shape.reserved_range)
 
 
 def test_fork_transfer_uses_only_frozen_file_coordinates() -> None:

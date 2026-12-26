@@ -1,12 +1,11 @@
 import { openRealtimeObservation } from "@backyard/plugin-sdk/realtime";
 import path from "node:path";
 import { randomBytes } from "node:crypto";
-import { readFile, readlink, rm } from "node:fs/promises";
-import { existsSync, statSync } from "node:fs";
+import { readlink, rm } from "node:fs/promises";
 import { hostname } from "node:os";
 import { formatFailureDiagnostic } from "@backyard/plugin-sdk/failures";
 import { startMaintenance } from "@backyard/plugin-sdk/maintenance";
-import { validateWorkspaceId } from "./workspaceIdentity.js";
+import { validateWorkspaceId } from "@backyard/plugin-sdk/workspace";
 import { BrowserSession } from "./browserSession.js";
 import { DEFAULT_OPERATION_DRAIN_TIMEOUT_MS, drainBrowserExecutions } from "./browserRuntime.js";
 import { BrowserStateStore } from "./browserStateStore.js";
@@ -52,33 +51,6 @@ function checkpointPageSummaries(checkpoint) {
   }));
 }
 
-export function resolveWorkspaceRoot() {
-  if (process.env.BACKYARD_BROWSER_WORKSPACE_ROOT) {
-    return path.resolve(process.env.BACKYARD_BROWSER_WORKSPACE_ROOT);
-  }
-  if (process.env.WORKSPACE_ROOT) {
-    return path.resolve(process.env.WORKSPACE_ROOT);
-  }
-  throw new Error(
-    "BrowserManager 启动必须显式提供 workspace root："
-      + "请传入 --workspace-root、BACKYARD_BROWSER_WORKSPACE_ROOT 或 WORKSPACE_ROOT。",
-  );
-}
-
-export function resolveRequiredWorkspaceRoot(args) {
-  const raw = args.has("workspace-root")
-    ? args.get("workspace-root")
-    : resolveWorkspaceRoot();
-  if (typeof raw !== "string" || raw.trim() === "" || raw === "true") {
-    throw new Error("--workspace-root 必须提供有效路径值");
-  }
-  const resolved = path.resolve(raw);
-  if (!existsSync(resolved) || !statSync(resolved).isDirectory()) {
-    throw new Error(`--workspace-root 必须指向已存在的目录: ${resolved}`);
-  }
-  return resolved;
-}
-
 /**
  * Node 持有的一次性浏览器传输授权；领域关联的合法性由工作区 owner 核实。
  * @typedef {object} BrowserTransportGrant
@@ -90,7 +62,7 @@ export function resolveRequiredWorkspaceRoot(args) {
 
 export class BrowserManager {
   constructor({
-    workspaceRoot = resolveWorkspaceRoot(),
+    workspaceRoot, stateDir,
     workspaceId,
     gatewayId,
     runtimePool = null,
@@ -98,9 +70,9 @@ export class BrowserManager {
     maxLogicalBrowsersPerWorkspace = DEFAULT_MAX_LOGICAL_BROWSERS_PER_WORKSPACE,
     checkpointReservationBytes = DEFAULT_CHECKPOINT_RESERVATION_BYTES,
   } = {}) {
-    this.workspaceRoot = path.resolve(workspaceRoot);
+    this.workspaceRoot = workspaceRoot;
     this.workspaceId = validateWorkspaceId(workspaceId);
-    this.stateStore = new BrowserStateStore({ workspaceRoot: this.workspaceRoot, workspaceId: this.workspaceId, gatewayId });
+    this.stateStore = new BrowserStateStore({ workspaceRoot, stateDir, workspaceId: this.workspaceId, gatewayId });
     /** @type {Map<string, BrowserSession>} 以browser_id定位浏览器资源实例，不是聊天Session集合。 */
     this.browsersById = new Map();
     this.stateObservers = new Set();
@@ -183,10 +155,6 @@ export class BrowserManager {
   }
 
   async init() {
-    const identity = JSON.parse(await readFile(path.join(this.workspaceRoot, ".bkyd", "workspace-identity.json"), "utf8"));
-    if (validateWorkspaceId(identity.workspace_id) !== this.workspaceId) {
-      throw new Error("Browser 工作区 UUID 与权威身份文件不一致");
-    }
     const records = await this.stateStore.readRecords();
     await this.stateStore.pruneAbandonedCaptures();
     await this.stateStore.verifyCheckpointSizes();
@@ -215,7 +183,7 @@ export class BrowserManager {
         || Boolean(record.checkpoint)
       );
       if (canRecoverFromCheckpoint) {
-        const checkpoint = await this.stateStore.readCheckpoint(record.browser_id);
+        const checkpoint = await this.stateStore.readCheckpoint(record.browser_id, record.checkpoint);
         if (checkpoint) {
           const recoveredAt = nowIso();
           record.status = "running";
@@ -746,7 +714,7 @@ export class BrowserManager {
         else await session.checkpointForManagerShutdown(reason, options);
       } catch (error) {
         let failure = error;
-        if (session.persistent || error.code === "browser_shutdown_operation_drain_timeout") {
+        if (session.persistent || error.preserveCheckpoint || error.code === "browser_shutdown_operation_drain_timeout") {
           canShutdownRuntime = false;
         } else {
           try {

@@ -98,4 +98,4 @@ def test_web_types_do_not_retain_the_old_generated_dto_tree() -> None:
         PROJECT_ROOT / "src" / "clients" / "web" / "src" / "types" / "protocol.ts"
     ).read_text(encoding="utf-8")
     assert 'from "./protocol"' in backend_types
-    assert "protocol_generated" in protocol_types
+    assert "@backyard/protocol/json/" in protocol_types

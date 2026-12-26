@@ -11,6 +11,7 @@ from typing import BinaryIO, TypedDict
 import portalocker
 
 from app.abstractions.tool_selection import ToolSelectionSnapshot
+from app.core.filesystem import atomic_write
 
 _TOOL_SELECTION_LOCK_TIMEOUT_SECONDS = 10.0
 _TOOL_SELECTION_LOCK_POLL_INTERVAL_SECONDS = 0.05
@@ -143,13 +144,10 @@ class ToolSelectionStore:
         return normalized
 
     def _write(self, payload: dict[str, object]) -> None:
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = self._path.with_suffix(".json.tmp")
-        temporary.write_text(
-            json.dumps(payload, ensure_ascii=False, indent=2),
-            encoding="utf-8",
+        atomic_write(
+            self._path, json.dumps(payload, ensure_ascii=False, indent=2),
+            sync_file=False, sync_directory=False,
         )
-        temporary.replace(self._path)
 
     @contextmanager
     def _file_lock(self, *, shared: bool) -> Iterator[None]:

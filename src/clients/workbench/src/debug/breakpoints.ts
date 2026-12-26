@@ -8,7 +8,7 @@ import { validateNodeDebugConfigurationDTO } from '../../../../shared/sseRuntime
 import { defineRealtimeEvent, RealtimeProtocolError } from '../../../../shared/realtime.js';
 import { consumeRealtimeSubscription } from '../../../web/src/api/stream/realtime.js';
 import { workspaceHeader } from '../../../web/src/api/http.js';
-import type { NodeDebugConfigurationDTO, NodeDebugBreakpointPatchRequest, NodeDebugUpdateBreakpointParams, WorkspaceFileRootsDTO } from '../../../web/src/types/protocol_generated/backyard/workspace/v2/public.js';
+import type { NodeDebugConfigurationDTO, NodeDebugBreakpointPatchRequest, NodeDebugUpdateBreakpointParams, WorkspaceFileRootsDTO } from '@backyard/protocol/json/workspace/v2/public';
 import type { URI } from '../../upstream/src/vs/base/common/uri.js';
 import type { ITextModel } from '../../upstream/src/vs/editor/common/model.js';
 import type { IBreakpoint, IBreakpointData, IBreakpointUpdateData, IDebugService } from '../../upstream/src/vs/workbench/contrib/debug/common/debug.js';
@@ -163,23 +163,35 @@ export async function selectBreakpointConfiguration(
   return selected === selection && selection.snapshot !== undefined;
 }
 
-export function allowsBackyardBreakpoint(model: ITextModel): boolean {
-  const state = selected;
-  if (!state?.connected || !state.snapshot || !state.root || !/\.(c|m)?js$/i.test(model.uri.path)) return false;
-  const source = workspaceFileSource(model.uri);
+export function scriptDebugger(path: string) {
+  if (/\.py$/i.test(path)) return 'debugpy';
+  if (/\.[cm]?js$/i.test(path)) return 'node';
+  return undefined;
+}
+
+function matchesSource(state: SelectedConfiguration, uri: URI): boolean {
+  const type = scriptDebugger(uri.path);
+  if (!type || !state.root || type !== scriptDebugger(state.snapshot?.script_path ?? '')) return false;
+  const source = workspaceFileSource(uri);
   return source.gatewayId === state.target.gatewayId && source.workspaceId === state.target.workspaceId
     && source.path.startsWith(state.root + '/');
 }
 
+export function allowsBackyardBreakpoint(model: ITextModel): boolean {
+  return !!selected?.connected && matchesSource(selected, model.uri);
+}
+
 function checkedSelection(uri: URI): SelectedConfiguration {
-  const state = selected;
-  if (!state?.connected || !state.snapshot || !state.root) throw new Error(t('workbench.debug.selectBreakpointConfiguration'));
-  const source = workspaceFileSource(uri);
-  if (source.gatewayId !== state.target.gatewayId || source.workspaceId !== state.target.workspaceId
-    || !source.path.startsWith(state.root + '/') || !/\.(c|m)?js$/i.test(uri.path)) {
-    throw new Error(t('workbench.debug.breakpointSourceMismatch'));
+  if (!selected?.connected || !selected.snapshot) throw new Error(t('workbench.debug.selectBreakpointConfiguration'));
+  if (!matchesSource(selected, uri)) throw new Error(t('workbench.debug.breakpointSourceMismatch'));
+  return selected;
+}
+
+function checkBreakpointMode(uri: URI, point: IBreakpointUpdateData): void {
+  if (point.triggeredBy || point.mode || (scriptDebugger(uri.path) === 'debugpy'
+    && (point.condition || point.hitCondition || point.logMessage || (point.column ?? 1) !== 1))) {
+    throw new Error(t('workbench.debug.breakpointModeUnsupported'));
   }
-  return state;
 }
 
 function fileDigest(model: ITextModel | null): string {
@@ -233,7 +245,7 @@ export async function toggleBackyardBreakpointLines(model: ITextModel, lines: re
 
 export async function addBackyardBreakpoints(uri: URI, model: ITextModel | null, points: IBreakpointData[]): Promise<IBreakpoint[]> {
   const state = checkedSelection(uri), source = workspaceFileSource(uri);
-  if (points.some(point => point.triggeredBy || point.mode)) throw new Error(t('workbench.debug.breakpointModeUnsupported'));
+  for (const point of points) checkBreakpointMode(uri, point);
   const value = await patch(state, { add: points.map(point => ({
     path: source.path, line: point.lineNumber, column: point.column ?? 1, enabled: point.enabled,
     condition: point.condition, hit_condition: hitCondition(point.hitCondition), log_message: point.logMessage,
@@ -248,7 +260,7 @@ export async function updateBackyardBreakpoints(uri: URI, model: ITextModel | nu
   const state = checkedSelection(uri);
   const points = state.snapshot?.breakpoints ?? [];
   await patch(state, { update: [...updates].map(([id, point]) => {
-    if (point.triggeredBy || point.mode) throw new Error(t('workbench.debug.breakpointModeUnsupported'));
+    checkBreakpointMode(uri, point);
     const breakpointId = storedBreakpointId(state, id);
     if (!points.some(item => item.breakpoint_id === breakpointId)) throw new Error(t('workbench.debug.breakpointConfigurationRemoved'));
     return { breakpoint_id: breakpointId, line: point.lineNumber, column: point.column,

@@ -22,6 +22,7 @@ const { values } = parseArgs({ options: {
   "expires-at": { type: "string" },
   from: { type: "string", multiple: true },
   "compatibility-evidence": { type: "string" },
+  "agent-capability-evidence": { type: "string" },
   "publish-npm": { type: "boolean" },
   "publish-github": { type: "string" },
   help: { type: "boolean", short: "h" },
@@ -31,7 +32,7 @@ if (values.help) {
   --destination <本地镜像来源目录> [--signing-key <测试私钥>]
   --sequence <递增序号> --expires-at <UTC ISO 时间>
   [--from <允许 Linux npm 在线升级的旧提交 SHA>] [--publish-npm] [--project-root <release checkout>]
-  [--compatibility-evidence <Linux 在线升级验收记录>]
+  [--compatibility-evidence <Linux 在线升级验收记录>] [--agent-capability-evidence <文件>]
   [--publish-github <owner/repo>]
 
 省略本机产物路径时执行原生打包，另一个目标须提供同一提交的产物。
@@ -87,6 +88,8 @@ const linuxCandidate = { target: "linux-x64", source: path.join(linux, "componen
 const desktopCandidate = { target: "windows-x64", source: path.join(windows, "component-release"), build: buildWindows };
 const windowsNpmCandidate = { target: "windows-npm-x64", source: path.join(windows, "runtime/component-release"), build: buildWindows };
 const targets = [linuxCandidate, desktopCandidate, ...(publishNpm ? [windowsNpmCandidate] : [])];
+const evidenceArgs = values["agent-capability-evidence"]
+  ? ["--agent-capability-evidence", path.resolve(values["agent-capability-evidence"])] : [];
 async function verifyCandidate({ target, source }) {
   const manifest = JSON.parse(await readFile(path.join(source, "manifest.unsigned.json"), "utf8"));
   readComponentManifest(manifest, target, version, edition.id);
@@ -107,7 +110,7 @@ await Promise.all(targets.filter(({ build }) => !build).map(verifyCandidate));
 await mkdir(destination, { recursive: true });
 const staging = await mkdtemp(path.join(destination, ".insiders-"));
 try {
-  if (buildLinux) run(path.join(root, "scripts/release/package-runtime.mjs"), ["--insiders", "--output-root", linux]);
+  if (buildLinux) run(path.join(root, "scripts/release/package-runtime.mjs"), ["--insiders", "--output-root", linux, ...evidenceArgs]);
   if (buildWindows) {
     const publicKey = process.env.BACKYARD_COMPONENT_PUBLIC_KEY?.trim();
     if (!publicKey) throw new Error("Windows Insiders 打包需要在 .env 设置 BACKYARD_COMPONENT_PUBLIC_KEY");
@@ -115,7 +118,7 @@ try {
     await writeFile(publicFile, publicKey);
     run(path.join(root, "scripts/release/package-desktop.mjs"), ["--insiders",
       ...(publishNpm ? ["--with-standalone-runtime-packages", "--skip-runtime-installer"] : []), "--output-root", windows,
-      "--windows-channel-public-key", publicFile]);
+      "--windows-channel-public-key", publicFile, ...evidenceArgs]);
     if (publishNpm) {
       run(path.join(root, "packaging/runtime/verification/verify-windows-x64.mjs"), ["--output-root", path.join(windows, "runtime")]);
     }
@@ -159,7 +162,7 @@ try {
   const componentScript = fileURLToPath(new URL("./publish-components.mjs", import.meta.url));
   function signComponent({ source }, ...args) {
     return JSON.parse(run(componentScript, ["--project-root", root, "--component-source", source,
-      "--destination", storage, "--signing-key", path.resolve(signingKey), ...args], true));
+      "--destination", storage, "--signing-key", path.resolve(signingKey), ...evidenceArgs, ...args], true));
   }
   const linuxReview = values["compatibility-evidence"];
   const linuxNpm = signComponent(linuxCandidate, "--npm", ...channelArgs, ...linuxSources,

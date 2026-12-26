@@ -20,11 +20,13 @@ from uuid import uuid4
 import pytest
 from pydantic import ValidationError
 
+from app.abstractions.state_conflict import ClientStateConflictError
 from app.agents.graph_binding import (
     DEEP_AGENT_CAPABILITY_PROFILE,
     DEEP_AGENT_GRAPH_BINDING,
     compute_capability_profile_hash,
 )
+from app.core.exceptions import NotFoundError
 from app.core.execution_admission_context import execution_admission_scope
 from app.core.identifier import create_prefixed_id
 from app.core.job_event_bus import JobEventBus
@@ -334,6 +336,14 @@ async def test_member_team_summary_does_not_decode_tasks_from_another_team(team_
     board, = await service.list_summaries(requester_session_id=SESSION, requester_thread_id=member)
     assert board.team_id == case.board.team_id
     assert [row.thread_id for row in board.members] == [case.main, member]
+    other_session = create_prefixed_id("ses")
+    seed_catalog_session_bundle(case.root, other_session)
+    with pytest.raises(NotFoundError, match="团队不存在"):
+        await service.get_board(
+            requester_session_id=other_session,
+            requester_thread_id=case.sessions.path_resolver.main_thread_id(other_session),
+            team_id=board.team_id,
+        )
     with pytest.raises(ValidationError):
         await service.list_summaries(requester_session_id=SESSION, requester_thread_id=case.main)
 
@@ -1045,19 +1055,12 @@ async def test_original_wakeup_receipt_recovers_without_second_admission_or_job(
         await recovered.stop()
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("missing_receipt", [False, True], ids=["board-write", "wakeup-receipt"])
-async def test_committed_team_disable_retries_original_withdrawal_after_board_write_fails(team_case, monkeypatch, missing_receipt):
-    case = team_case
-    child = await create_member(case, "disable-queued-member")
+async def _paused_assignment(case, child, execute, monkeypatch):
     messages = MessageService(main_thread_resolver=case.sessions.path_resolver.main_thread_id,
                               checkpointer=case.saver, workspace_root=case.workspace)
     queue = ExecutionQueueService(sessions_dir=case.root, owner=case.saver, input_reader=messages.accepted_job_message)
 
-    async def unexpected_execution(job):
-        pytest.fail(f"暂停中的原 Job 不应开始执行: {job.job_id}")
-
-    jobs = JobService(job_event_bus=JobEventBus(), job_executor=SimpleNamespace(run=unexpected_execution),
+    jobs = JobService(job_event_bus=JobEventBus(), job_executor=SimpleNamespace(run=execute),
         input_owner=messages, execution_queue_service=queue, terminal_status_writer=case.saver,
         session_lifecycle_guard=case.sessions.path_resolver.resolve_session_node_for_runtime,
         queue_write_admission=case.sessions.session_write_admission)
@@ -1072,6 +1075,84 @@ async def test_committed_team_disable_retries_original_withdrawal_after_board_wr
     assign = partial(service.assign_task, requester_session_id=SESSION, requester_thread_id=case.main,
         team_id=case.board.team_id, assignee_thread_id=child, title="旧团队排队任务", description="停用后结算",
         phase="test", cycle=1, depends_on_task_ids=[], start_assignee=True)
+    return queue, jobs, dispatcher, service, assign
+
+
+@pytest.mark.asyncio
+async def test_claimed_team_assignment_recovers_missing_source_receipt_after_disable(team_case, monkeypatch):
+    case = team_case
+    child = await create_member(case, "claimed-before-disable")
+    executions = []
+    started, finish = asyncio.Event(), asyncio.Event()
+
+    async def execute(job):
+        executions.append(job.job_id)
+        job.progress_reporter("agent_loop_ready")
+        started.set()
+        await finish.wait()
+        admission = (await queue.record(SESSION, child, job.job_id)).cursor.admission
+        case.saver.converge_execution(SESSION, thread_id=child, turn_id=admission.turn_id,
+            execution_id=admission.execution_id, outcome="completed_empty", turn_status="completed_empty")
+        return ""
+
+    queue, jobs, dispatcher, _, assign = await _paused_assignment(case, child, execute, monkeypatch)
+
+    def fail_source_receipt(*args, **kwargs):
+        raise OSError("团队账本回执写入中断")
+
+    with monkeypatch.context() as fault:
+        fault.setattr(SessionControlStore, "record_collaboration_wakeup_receipt", fail_source_receipt)
+        with pytest.raises(RuntimeError, match="目标线程调度失败") as failure:
+            await assign()
+        assert str(failure.value.__cause__) == "团队账本回执写入中断"
+    original, = (row for row in case.control.list_collaboration_fanouts() if row.wakeup_json is not None)
+    task, = case.store.get(SESSION, case.board.team_id).tasks
+    wakeup = dispatcher.submitted(SESSION, child, idempotency_key=f"team-assignment:{task.task_id}")
+    receipt = MessageRunAccepted.model_validate_json(case.saver.runtime_wakeup_dispatch_receipt(wakeup))
+    try:
+        await jobs.control_thread_advancement(SESSION, child, action="resume", expected_execution_id=None)
+        await asyncio.wait_for(started.wait(), timeout=10)
+        claimed = await queue.record(SESSION, child, receipt.job_id)
+        assert claimed.claim_generation == 1 and claimed.cursor.admission.turn_id == receipt.turn_id
+        pending = case.control.get_collaboration_fanout(original.ledger_revision)
+        assert pending.state == "pending" and pending.wakeup_receipt_json is None
+        await case.fanout.close_admission()
+        with pytest.raises(ClientStateConflictError, match="暂不能提交团队操作"):
+            await assign()
+        await case.fanout.stop()
+    finally:
+        finish.set()
+        await jobs.settle_jobs([receipt.job_id])
+
+    await settle_disabled(sessions=case.sessions, queue=queue, jobs=jobs, saver=case.saver, dispatcher=dispatcher)
+    recovered = TeamFanoutService(sessions=case.sessions, dispatcher=dispatcher, publication_lock=case.lock)
+    await recovered.start()
+    try:
+        assert await recovered.dispatch(SESSION, original.ledger_revision) == receipt.job_id
+        with closing(SessionControlStore(case.control.database_path, read_only=True)) as cold:
+            settled = cold.get_collaboration_fanout(original.ledger_revision)
+        assert settled.state == "completed"
+        assert MessageRunAccepted.model_validate_json(settled.wakeup_receipt_json) == receipt
+        restored, = case.store.get(SESSION, case.board.team_id).tasks
+        assert (restored.task_id, restored.assigned_job_id, restored.assigned_turn_id) == (
+            task.task_id, receipt.job_id, receipt.turn_id,
+        )
+        terminal = await queue.record(SESSION, child, receipt.job_id)
+        assert (terminal.phase, terminal.claim_generation, terminal.outcome) == ("terminal", 1, "completed_empty")
+        assert executions == [receipt.job_id]
+    finally:
+        await recovered.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("missing_receipt", [False, True], ids=["board-write", "wakeup-receipt"])
+async def test_committed_team_disable_retries_original_withdrawal_after_board_write_fails(team_case, monkeypatch, missing_receipt):
+    case = team_case
+    child = await create_member(case, "disable-queued-member")
+    async def unexpected_execution(job):
+        pytest.fail(f"暂停中的原 Job 不应开始执行: {job.job_id}")
+
+    queue, jobs, dispatcher, service, assign = await _paused_assignment(case, child, unexpected_execution, monkeypatch)
     if missing_receipt:
         finish = case.saver.finish_runtime_wakeup
 

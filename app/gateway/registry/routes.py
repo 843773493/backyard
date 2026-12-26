@@ -135,6 +135,7 @@ class RegistryRoutesMixin:
     def remote_gateway_route_identity(self, connection_id: str) -> tuple[object, object]:
         registry = cast("GatewayWorkspaceRegistry", self)
         connection = registry.remote_gateway_connection(connection_id)
+        registry.require_connection_access(connection_id)
         runtime = registry._remote_gateway_runtimes.get(connection_id)
         if runtime is None:
             raise LookupError("远端 Gateway 管理隧道尚未连接")
@@ -242,6 +243,7 @@ class RegistryRoutesMixin:
         """冻结管理请求的当前隧道，换代后仍持有原运行时直到请求结束。"""
         registry = cast("GatewayWorkspaceRegistry", self)
         connection = registry.remote_gateway_connection(connection_id)
+        registry.require_connection_access(connection_id)
         runtime = registry._remote_gateway_runtimes.get(connection_id)
         if not connection.enabled or connection.connection_error is not None or runtime is None:
             raise LookupError(f"远程 Gateway 连接不可用: {connection_id}")
@@ -271,24 +273,25 @@ class RegistryRoutesMixin:
     def _route_signature(target: WorkspaceTarget) -> tuple[object, ...]:
         return (
             target.connection_kind,
-            target.backend_url.rstrip("/"),
+            target.remote_backend_generation if target.connection_kind == "remote_gateway" else target.backend_url.rstrip("/"),
             target.key,
             target.remote_gateway_connection_ids,
         )
-    def route_lease(self, workspace_id: WorkspaceSelector) -> WorkspaceRouteLease:
+    def route_lease(self, workspace_id: WorkspaceSelector, *, connection_id: str | None = None) -> WorkspaceRouteLease:
         workspace_id = self.workspace_key(workspace_id)
-        self.resolve(workspace_id)
-        revision = self._route_revisions.get(workspace_id, 0)
-        invalidated = self._route_change_events.get(workspace_id)
+        target = self.resolve(workspace_id)
+        if connection_id is None and len(target.remote_gateway_connection_ids) == 1:
+            connection_id = target.remote_gateway_connection_ids[0]
+        key = (workspace_id, connection_id)
+        invalidated = self._route_change_events.get(key)
         if invalidated is None:
             invalidated = asyncio.Event()
-            self._route_change_events[workspace_id] = invalidated
+            self._route_change_events[key] = invalidated
         return WorkspaceRouteLease(
-            gateway_id=workspace_id[0],
-            workspace_id=workspace_id[1],
-            revision=revision,
-            invalidated=invalidated,
+            gateway_id=workspace_id[0], workspace_id=workspace_id[1],
+            revision=self._route_revisions.get(key, 0), invalidated=invalidated,
         )
+
     def acquire_route_reference(
         self,
         workspace_id: WorkspaceSelector,
@@ -303,15 +306,18 @@ class RegistryRoutesMixin:
         owner = self.backend_owner(workspace_id) if target.managed and target.connection_kind == "local" else None
         if owner is not None and owner.sealed_member == target.workspace_id:
             raise LookupError(f"工作区正在卸载: {target.workspace_id}")
-        lease = self.route_lease(workspace_id)
         if target.connection_kind == "remote_gateway":
             connection = self.remote_connection_for_target(target, connection_id=gateway_connection_id)
+            self.require_connection_access(connection.connection_id)
+            lease = self.route_lease(workspace_id, connection_id=connection.connection_id)
             runtime = self._remote_gateway_runtimes.get(connection.connection_id)
             # 离线目录镜像仍保留工作区引用，但没有隧道可引用。
             if connection.enabled and runtime is not None:
                 reference = RemoteGatewayReference(connection.connection_id, runtime)
                 self._hold_remote_gateway_reference(reference, streaming=streaming)
                 lease = replace(lease, remote=reference)
+        else:
+            lease = self.route_lease(workspace_id)
         requests, streams, observations = self._route_reference_counts.get(workspace_id, (0, 0, 0))
         if streaming:
             streams += 1
@@ -386,16 +392,18 @@ class RegistryRoutesMixin:
                 f"workspace_id={workspace_id}, requests={request_count}, "
                 f"streams={stream_count}"
             )
-    def invalidate_route(self, workspace_id: WorkspaceSelector) -> None:
-        """使现有代理租约失效，强制长连接重新解析当前工作区路由。"""
-        workspace_id = self.workspace_key(workspace_id)
-        self._route_revisions[workspace_id] = (
-            self._route_revisions.get(workspace_id, 0) + 1
-        )
-        previous = self._route_change_events.get(workspace_id)
-        if previous is not None:
-            previous.set()
-        self._route_change_events[workspace_id] = asyncio.Event()
+    def invalidate_connection_routes(self, connection_id: str) -> None:
+        for target in self._targets.values():
+            if connection_id in target.remote_gateway_connection_ids:
+                self.invalidate_route(target.key, connection_id=connection_id)
+
+    def invalidate_route(self, workspace_id: WorkspaceSelector, *, connection_id: str | None = None) -> None:
+        workspace = self.workspace_key(workspace_id)
+        for key in tuple(self._route_change_events):
+            if key[0] == workspace and (connection_id is None or key[1] in (None, connection_id)):
+                self._route_revisions[key] = self._route_revisions.get(key, 0) + 1
+                self._route_change_events.pop(key).set()
+
     def resolve_service_url(
         self,
         workspace_id: WorkspaceSelector,

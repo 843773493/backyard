@@ -83,8 +83,16 @@ async def enable_developer_tools_plugins(
     await wait_for_workspace_plugin_handoff(client, gateway_id=gateway_id, workspace_id=workspace_id)
     headers = {"X-Backyard-Workspace-Id": workspace_id, "X-Backyard-Target-Gateway-Id": gateway_id}
     source_path = f"/api/v1/workspaces/{workspace_id}/config/sources/workspace_root_mutable_override"
-    loaded = await client.get(source_path, headers=headers)
-    loaded.raise_for_status()
+    # 插件交接可先于托管 Backend 的路由就绪，只等待该工作区明确的启动回执。
+    async with asyncio.timeout(30):
+        while True:
+            loaded = await client.get(source_path, headers=headers)
+            detail = loaded.json().get("detail") if loaded.status_code == 503 else None
+            if not (isinstance(detail, dict) and detail.get("code") == "workspace_starting"
+                    and detail.get("workspace_id") == workspace_id and detail.get("gateway_id") == gateway_id):
+                loaded.raise_for_status()
+                break
+            await asyncio.sleep(0.2)
     document = loaded.json()["data"]
     config = commentjson.loads(document["jsonc"])
     workspace = config["settings"]["workspace"]

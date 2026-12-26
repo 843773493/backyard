@@ -55,7 +55,7 @@ async def test_thread_outline_pages_preview_cancel_and_accept(
         url=f"http://127.0.0.1:{endpoint}/v1/chat/completions", frames=chat_completion_frames(
             response_id=f"thread-outline-{index}", model=model,
             deltas=[{"role": "assistant", "content": f"已完成第 {index} 次执行\n" + "大纲定位验收内容\n" * 16}],
-            finish_reason="stop")).raw["interactions"])[0] for index in range(24)]
+            finish_reason="stop")).raw["interactions"])[0] for index in range(25)]
     result_path = context.artifacts_dir / "thread-outline.json"
     command = ["node", "tests/integration/clients/web/quick_access/thread_outline.mjs"]
     supervised_command = [*bounded_command_args(context.project_root), "--memory-limit-kb", "4194304",
@@ -84,7 +84,7 @@ async def test_thread_outline_pages_preview_cancel_and_accept(
         assert completed.returncode == 0, f"{completed.stdout}\n{completed.stderr}\n{result_path}"
         receipt = json.loads(result_path.read_text())
         for key in ("coverageAndExplicitPage", "previewRestored", "previewNotPersisted", "groupsIsolated", "unloadedTurnAccepted",
-                    "noBusinessSearch", "preciseChildHistory", "emptyThreadOutline"):
+                    "noBusinessSearch", "preciseChildHistory", "emptyThreadOutline", "outlineMenu", "liveOutline"):
             assert receipt[key], key
         assert receipt["pageErrors"] == []
     finally:

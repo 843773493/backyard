@@ -4,6 +4,7 @@ import { pipeline } from "node:stream/promises";
 import { verifyRuntimeControlToken } from "@backyard/plugin-sdk/control";
 import { createJsonRequestReader } from "@backyard/plugin-sdk/http";
 import { BrowserTransportGrantRejected } from "../browserManager.js";
+import { websiteFill } from "../resources/websiteFill.js";
 import { SCREENSHOT_RETENTION_MS } from "../browserStateStore.js";
 import { activityFacts, isAgentRequest, normalizePathname, requestWorkspace } from "./requestContext.js";
 
@@ -92,11 +93,17 @@ function requestActor(request) {
 
 async function runHttpOperation(request, browser, action, callback, { visible = true, queued = true, target } = {}) {
   try {
-    if (!["close", "delete"].includes(action)) browser.assertReconciled();
+    if (!["close", "delete"].includes(action)) {
+      browser.assertPublicAccess();
+      browser.assertReconciled();
+    }
     assertAgentAccessAllowed(request, browser);
-    const entry = browser.persistent && target ? browser.requireTab(target.tab_id, target.runtime_generation) : undefined;
+    // 普通浏览器允许省略目标；一旦明确指定，入队和实际执行都须核对同一标签和代次。
+    const targeted = target && (browser.persistent || target.tab_id !== undefined || target.runtime_generation !== undefined);
+    const generation = browser.persistent ? target?.runtime_generation : target?.runtime_generation ?? browser.chromiumInstanceGeneration;
+    const entry = targeted ? browser.requireTab(target.tab_id, generation) : undefined;
     const execute = () => {
-      if (entry) browser.requireTab(entry.pageId, target.runtime_generation);
+      if (entry) browser.requireTab(entry.pageId, generation);
       return callback(entry);
     };
     const actor = requestActor(request);
@@ -177,6 +184,14 @@ export function createBrowserHttpServer({ plugin, manager, workspaceId, workspac
       const businessPath = pathname.slice("/services/http".length);
       verifyRuntimeControlToken(request.headers["x-local-token"], plugin.token);
       requestWorkspace(request, url, workspaceId);
+      const fill = businessPath.match(/^\/api\/browsers\/(browser_[0-9a-f]{32})\/website-fill$/);
+      if (fill && request.method === "POST" && request.headers["x-backyard-resource-owner"] === "gateway-website-fill") {
+        const browser = manager.get(fill[1]);
+        const payload = await readJson(request);
+        const data = await websiteFill(browser, payload);
+        sendJson(response, 200, { data });
+        return;
+      }
       const artifactRequest = /^\/api\/browsers\/[^/]+\/(downloads|screenshots)\/[^/]+$/.test(businessPath);
       if (!artifactRequest) requireOwner(request);
       if (request.method === "GET" && businessPath === "/api/browsers/events") {

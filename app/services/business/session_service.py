@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import logging
 import sqlite3
@@ -16,6 +17,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar
 
 from backyard_plugin_sdk.lifecycle import LifetimeScope
+from pydantic import BaseModel, ConfigDict
 
 from app.abstractions.job_service import JobServiceProtocol
 from app.abstractions.session_context import ForkTargetAgentUnavailableError
@@ -25,6 +27,7 @@ from app.abstractions.state_conflict import (
 )
 from app.agents.graph_binding import DEEP_AGENT_GRAPH_BINDING
 from app.core.exceptions import NotFoundError
+from app.core.execution_identity import require_current_gateway_id
 from app.core.failures import failure_detail
 from app.core.identifier import create_uuid_hex
 from app.core.key_lock_pool import KeyLockPool
@@ -46,7 +49,13 @@ from app.core.session_control_store.contracts import (
     ThreadSelection,
     ThreadSelectionChangedError,
 )
+from app.core.session_control_thread_catalog.activity import DirectoryActivity
 from app.core.session_control_thread_catalog.deletion import committed_delete
+from app.core.session_control_thread_catalog.directory import (
+    DirectoryPendingError,
+    read_directory_page,
+    read_directory_states,
+)
 from app.core.session_control_thread_catalog.search import (
     ThreadCatalogRevisionChangedError,
     ThreadDirectoryScope,
@@ -78,9 +87,12 @@ from app.schemas.internal_v2.session import (
     SessionControlResultDTO,
     SessionCreatedDTO,
     SessionCreateRequest,
+    SessionDirectoryChangeDTO,
     SessionDTO,
     SessionForkBranchContext,
     SessionListResultDTO,
+    ThreadActivityDTO,
+    ThreadActivityStatus,
     ThreadArchiveRequest,
     ThreadArchiveResultDTO,
     ThreadSelectionDTO,
@@ -104,6 +116,18 @@ from app.services.mapping.trace_event_mapper import trace_event_to_dto
 
 if TYPE_CHECKING:
     from app.services.business.thread_idle_compaction import ThreadIdleCompaction
+
+
+class _ChildThreadCursor(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    gateway_id: str
+    workspace_id: str
+    session_id: str
+    session_revision: int
+    directory_revision: int
+    sort_at: str
+    thread_id: str
 
 
 class SessionService:
@@ -591,7 +615,7 @@ class SessionService:
                         session_revision=payload.expected_session_node_revision,
                         thread_revision=payload.expected_thread_catalog_revision,
                     )
-                    control.notify_thread_directory_change(path)
+                    control.notify_thread_directory_change(path, affected=(thread_id,))
                 elif (existing["archived"], existing["session_node_revision"], existing["thread_catalog_revision"]) != (
                     payload.archived, payload.expected_session_node_revision, payload.expected_thread_catalog_revision,
                 ):
@@ -655,7 +679,7 @@ class SessionService:
                 path = self._path_resolver.resolve_session_node(session_id) / CONTROL_DATABASE_NAME
                 with closing(SessionControlStore(path)) as control:
                     control.update_thread_archive(sequence, state=state, error_detail=error_detail)
-                SessionControlStore.notify_thread_directory_change(path)
+                SessionControlStore.notify_thread_directory_change(path, affected=(thread_id,))
 
             async with self.archive_admission(session_id):
                 await run_sync_shielded(commit)
@@ -815,26 +839,73 @@ class SessionService:
             limit=limit,
         )
 
-    async def session_control_changes(self, session_id: str, *, directory: str):
-        path = self._path_resolver.resolve_session_node(session_id) / "session-control.sqlite"
-        async for _ in SessionControlStore.changes(path, topic=directory):
-            yield None
+    def directory_position(self, session_id: str, directory: str) -> dict[str, str | int]:
+        path = self._path_resolver.resolve_session_control_path(session_id)
+        generation, revision = SessionControlStore.directory_position(path, directory)
+        return {"generation": generation, "revision": revision}
+
+    async def session_control_changes(self, session_id: str, *, directory: str) -> AsyncIterator[SessionDirectoryChangeDTO]:
+        path = self._path_resolver.resolve_session_control_path(session_id)
+        async with aclosing(SessionControlStore.directory_changes(path, directory)) as changes:
+            async for generation, previous, revision, affected in changes:
+                yield SessionDirectoryChangeDTO(
+                    generation=generation, previous_revision=previous, revision=revision, resource_ids=affected,
+                )
 
     async def list_child_threads(
-        self, session_id: str, *, report_thread_id: str | None = None,
-        read_execution_states: Callable[
-            [str, Mapping[str, str | None]], tuple[dict[str, datetime], dict[str, tuple[str, str | None]]],
-        ],
-        read_residency: Callable[[str, str], ThreadResidencySnapshot],
+        self, session_id: str, *, report_thread_id: str | None = None, thread_ids: list[str] | None = None,
+        cursor: str | None = None, limit: int = 64,
+        read_residency: Callable[[str, tuple[str, ...]], dict[str, ThreadResidencySnapshot]],
+        waiting_for_user: Callable[[str, str, str], bool],
     ) -> ChildThreadListDTO:
-        """同一次 Session 读准入内完成目录、执行和报告投影。"""
+        """一次读准入覆盖普通目录、精确补读和独立报告。水位取在所有业务读取之前。"""
         async with self.session_read_admission(session_id):
-            await self.get(session_id)
-            result = await run_sync_shielded(
-                self._read_child_thread_directory, session_id, report_thread_id, read_execution_states,
-            )
+            session = await self.get(session_id)
+            selected = (report_thread_id,) if report_thread_id else tuple(dict.fromkeys(thread_ids)) if thread_ids else None
+            main = session.thread_id if not report_thread_id and (selected is None or session.thread_id in selected) else None
+            previous = None
+            if cursor is not None:
+                try:
+                    previous = _ChildThreadCursor.model_validate_json(base64.b64decode(
+                        cursor + "=" * (-len(cursor) % 4), altchars=b"-_", validate=True,
+                    ))
+                except ValueError as error:
+                    raise RuntimeError("Thread 目录续点格式无效") from error
+                if selected is not None or (previous.gateway_id, previous.workspace_id, previous.session_id,
+                                            previous.session_revision) != (
+                    require_current_gateway_id("子线程目录"), self.workspace_id, session_id, session.node_revision,
+                ):
+                    raise RuntimeError("stale_thread_directory_cursor: 来源或会话已变化，请重新读取")
+            # 读事务不等写方。后端切换执行和跨库提交期间只重取受影响的页。
+            for delay in (0.01, 0.03, 0.08, 0.2, None):
+                try:
+                    result = await run_sync_shielded(
+                        self._read_child_thread_directory, session, main, selected, report_thread_id, previous, limit,
+                    )
+                    activities = [item.activity for item in result.items]
+                    if result.main_activity is not None:
+                        activities.append(result.main_activity)
+                    for activity in activities:
+                        if activity.status != "running":
+                            continue
+                        active = self._job_service.active_thread_execution_admission(
+                            session_id, activity.thread_id,
+                        ) if self._job_service else None
+                        if not active or (active.job_id, active.execution_id) != (activity.job_id, activity.execution_id):
+                            raise DirectoryPendingError(f"Thread 运行状态待核实，请重试: {activity.thread_id}")
+                        if waiting_for_user(session_id, activity.thread_id, active.job_id):
+                            activity.status = "waiting_user"
+                    break
+                except DirectoryPendingError:
+                    if delay is None:
+                        raise
+                    await asyncio.sleep(delay)
+            thread_ids_in_view = tuple(item.thread_id for item in result.items)
+            with self._path_resolver.thread_resolution_scope():
+                self._path_resolver.resolve_thread_nodes(session_id, thread_ids_in_view)
+                residency = read_residency(session_id, thread_ids_in_view)
             for item in result.items:
-                snapshot = read_residency(session_id, item.thread_id)
+                snapshot = residency[item.thread_id]
                 item.runtime = ChildThreadRuntimeDTO(
                     residency=snapshot.residency, cold_eligible=snapshot.cold_eligible,
                     execution_state=snapshot.execution_state, last_activity_at=snapshot.last_activity_at,
@@ -843,74 +914,89 @@ class SessionService:
                 )
             return result
 
-    def _read_child_thread_directory(
-        self, session_id: str, report_thread_id: str | None,
-        read_execution_states: Callable[
-            [str, Mapping[str, str | None]], tuple[dict[str, datetime], dict[str, tuple[str, str | None]]],
-        ],
-    ) -> ChildThreadListDTO:
-        with self._path_resolver.thread_resolution_scope():
-            result = self._list_child_threads(session_id, report_thread_id)
-            if not result.items:
-                return result
-            task_times, reports = read_execution_states(session_id, {
-                item.thread_id: item.report_execution_id if item.admission_state == "bound" else None
-                for item in result.items
-            })
-        for item in result.items:
-            if item.report_execution_id is not None and item.admission_state == "bound":
-                item.report_status, item.report_turn_id = reports[item.thread_id]
-                if item.report_status in {"completed", "completed_empty"}:
-                    item.status = "completed"
-                elif item.report_status in {"failed", "cancelled", "interrupted", "execution_lost"}:
-                    item.status = "failed"
-        result.items.sort(key=lambda item: (task_times.get(item.thread_id, item.created_at), item.thread_id), reverse=True)
-        return result
+    @staticmethod
+    def _activity(thread_id: str, state: DirectoryActivity, *, pending: bool = False) -> ThreadActivityDTO:
+        status: ThreadActivityStatus
+        if state.phase == "started":
+            status = "running"
+        elif state.paused:
+            status = "paused"
+        elif state.phase in ("claimed", "queued"):
+            status = "queued"
+        elif pending:
+            status = "pending"
+        elif state.outcome in ("completed", "completed_empty"):
+            status = "completed"
+        elif state.outcome in ("failed", "execution_lost"):
+            status = "failed"
+        elif state.outcome in ("interrupted", "cancelled"):
+            status = state.outcome
+        elif state.outcome is None:
+            status = "idle"
+        else:
+            raise RuntimeError(f"Thread 本地轮次状态未结算: thread_id={thread_id}, outcome={state.outcome}")
+        return ThreadActivityDTO(thread_id=thread_id, status=status, paused=state.paused,
+                                 execution_id=state.execution_id, job_id=state.job_id)
 
-    def _list_child_threads(self, session_id: str, report_thread_id: str | None = None) -> ChildThreadListDTO:
-        with self._path_resolver.control_access.open(session_id, read_only=True) as control, control.read_transaction():
-            whole_list = report_thread_id is None
-            threads = control.list_child_thread_rows(include_archived=not whole_list, thread_id=report_thread_id)
+    def _read_child_thread_directory(
+        self, session: SessionDTO, main: str | None, selected: tuple[str, ...] | None, report_thread_id: str | None,
+        previous: _ChildThreadCursor | None, limit: int,
+    ) -> ChildThreadListDTO:
+        session_id = session.session_id
+        position = self.directory_position(session_id, "child_threads")
+        with self._path_resolver.control_access.open(session_id, read_only=True) as control, control.read_transaction() as connection:
+            page = read_directory_page(
+                connection, selected=selected, report=report_thread_id is not None, limit=limit,
+                after=(previous.sort_at, previous.thread_id) if previous else None,
+                expected_revision=previous.directory_revision if previous else None,
+            )
+            if report_thread_id and not page.rows:
+                raise NotFoundError({"session_id": session_id, "thread_id": report_thread_id})
+            keys = tuple(row["thread_id"] for row in page.rows)
+            by_id = {thread.thread_id: thread for thread in control.list_child_thread_rows(
+                include_archived=report_thread_id is not None, thread_ids=keys,
+            )}
             archive_operations = {
                 row["thread_id"]: self._archive_receipt(row)
-                for row in control.active_thread_archive_operations() if row["state"] in {"running", "rejected"}
-            } if whole_list else {}
-            intents = {
-                intent.thread_id: intent
-                for intent in control.list_initial_execution_intents(active_threads_only=whole_list, thread_id=report_thread_id)
+                for row in control.active_thread_archive_operations(keys) if row["state"] in {"running", "rejected"}
+            } if not report_thread_id else {}
+            intents = {intent.thread_id: intent for intent in control.list_initial_execution_intents(thread_ids=keys)}
+            reports = {
+                key: intent.execution_binding_id if (intent := intents.get(key)) and intent.state == "bound" else None
+                for key in keys
             }
-            forks = {
-                record.child_thread_id: record
-                for record in control.list_fork_thread_creations(state="published", active_threads_only=True)
-            } if whole_list else {}
-        self._path_resolver.resolve_thread_nodes(session_id, [thread.thread_id for thread in threads])
+            if main:
+                reports[main] = None
+            states = read_directory_states(connection, reports)
+        next_cursor = None
+        if page.more:
+            last = page.rows[-1]
+            next_cursor = base64.urlsafe_b64encode(_ChildThreadCursor(
+                gateway_id=require_current_gateway_id("子线程目录"), workspace_id=self.workspace_id,
+                session_id=session_id, session_revision=session.node_revision, directory_revision=page.revision,
+                sort_at=last["directory_sort_at"], thread_id=last["thread_id"],
+            ).model_dump_json().encode()).decode().rstrip("=")
         items: list[ChildThreadSummaryDTO] = []
-        for thread in threads:
-            intent = intents.get(thread.thread_id)
-            fork = forks.get(thread.thread_id)
-            items.append(
-                ChildThreadSummaryDTO(
-                    thread_id=thread.thread_id,
-                    created_at=thread.created_at,
-                    delegation_id=thread.delegation_id,
-                    subagent_type=thread.subagent_type,
-                    title=thread.title,
-                    admission_state=(intent.state if intent is not None else None),
-                    report_execution_id=intent.execution_binding_id if intent is not None else None,
-                    status=(
-                        "running"
-                        if intent is not None and intent.state == "bound"
-                        else "failed"
-                        if intent is not None and intent.state == "cancelled"
-                        else "idle" if fork is not None else "pending"
-                    ),
-                    archive_operation=archive_operations.get(thread.thread_id),
-                )
-            )
+        for key in keys:
+            thread = by_id[key]
+            intent = intents.get(key)
+            state = states[thread.thread_id]
+            items.append(ChildThreadSummaryDTO(
+                thread_id=thread.thread_id, created_at=thread.created_at, sort_at=state.accepted_at or thread.created_at,
+                delegation_id=thread.delegation_id, subagent_type=thread.subagent_type, title=thread.title,
+                admission_state=intent.state if intent else None,
+                report_execution_id=intent.execution_binding_id if intent else None,
+                report_status=state.report_outcome if reports[key] else None,
+                report_turn_id=state.report_turn_id if reports[key] else None,
+                activity=self._activity(thread.thread_id, state, pending=(
+                    intent is not None and intent.state == "pending" and intent.initial_state == "running"
+                )),
+                archive_operation=archive_operations.get(thread.thread_id),
+            ))
         return ChildThreadListDTO(
-            parent_session_id=session_id,
-            items=items,
-            total=len(items),
+            parent_session_id=session_id, items=items, total=page.total, next_cursor=next_cursor, **position,
+            main_activity=self._activity(main, states[main]) if main else None,
+            removed_thread_ids=[key for key in selected or () if key not in reports],
         )
 
     async def thread_name_page(

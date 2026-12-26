@@ -180,6 +180,8 @@ class ModelAttempt:
     admission: tuple[int, bool] | None = None
     started_at: float | None = None
     sends: int = 0
+    previous_dispatch: bool = False
+    dispatched: bool = False
     visible_text: bool = False
     response_rejected: bool = False
     retry_error: Exception | None = None

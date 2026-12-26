@@ -493,7 +493,7 @@ try {
       await pick('自有来源'); await pick('proof'); await inputQuick('ui.preference-probe');
       const installing = page.waitForRequest(request => request.method() === 'POST'
         && new URL(request.url()).pathname.endsWith('/service-plugins/install'));
-      await pick('ui.preference-probe@1.1.0');
+      await pick('ui.preference-probe@1.1.0'); await pick('确认安装此制品');
       const request = (await installing).postDataJSON();
       assert.equal(request.gateway_id, active.gateway_id);
       assert.equal(request.source_id, 'proof'); assert.equal(request.catalog_revision, 'catalog-v1');
@@ -1008,7 +1008,7 @@ try {
     { headers: { 'X-Backyard-Workspace-Id': active.workspace_id } });
   assert.equal(gatewayDocument.effective.plugins.configuration.values['ui.preference-probe']['gateway-preference'].label, 'Gateway 独立参数');
   assert.equal(workspaceDocument.effective.plugins.configuration.values['ui.preference-probe']['workspace-preference'].label, '工作区独立参数');
-  assert.equal(workspaceDocument.effective.plugins.configuration.values['ui.preference-probe']['workspace-preference'].credential.kind, 'plugin_private_file');
+  assert.equal(workspaceDocument.effective.plugins.configuration.values['ui.preference-probe']['workspace-preference'].credential.kind, 'plugin_secret');
   assert.equal(gatewayDocument.effective.plugins.configuration.values['ui.preference-probe']['gateway-preference'].credential, undefined);
   assert.equal(result.privateInputWrites.length, 2);
   assert.ok(result.privateInputWrites.every(write => write.status === 200 && write.returnedReference
@@ -1147,7 +1147,7 @@ try {
   const mcpView = page.locator('.part.sidebar .pane-body').filter({ has: page.locator('.mcp-servers-list') });
   const mcpEmpty = mcpView.locator('.message-container .message');
   await expect(mcpEmpty).toBeVisible();
-  await expect(mcpEmpty).toContainText(/当前工作区尚未配置 MCP 连接|No MCP connections configured in this workspace/);
+  await expect(mcpEmpty).toContainText(/此工作区尚未添加 MCP 服务|No MCP services in this workspace/);
   await expect(view.getByRole('button', { name: '插件包操作', exact: true })).toBeHidden();
   await page.evaluate(() => globalThis.workbench.commands.executeCommand('workbench.extensions.action.installedExtensions'));
   await expect(mcpView).toBeHidden();

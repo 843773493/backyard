@@ -43,6 +43,7 @@ from tests.support.terminal_runtime.gateway_owner import (
 from tests.support.terminal_runtime.startup_failure import is_executing
 from tests.support.workspace_tool_runtime import (
     WorkspaceToolRuntime,
+    workspace_tool_session,
 )
 
 
@@ -660,3 +661,165 @@ async def test_real_tracker_same_generation_retry_requires_confirmed_pty_termina
     assert owner._leases.leases_for_resource(rid) == []
     assert (session_id, thread_id) not in tracker._states
     assert await owner.list_resources() == []
+
+@pytest.mark.skipif(sys.platform != "linux", reason="核对真实 PTY、Shell 与持有者进程")
+async def test_handoff_by_id_keeps_distinct_readers_and_source_cleanup(terminal_runtime: WorkspaceToolRuntime) -> None:
+    container, sid, source = terminal_runtime
+    owner = container.terminal_resource_owner
+    execute = create_exec_command_tool(sid, terminal_owner=owner, invocation_context=source)
+    original = await execute.ainvoke({
+        "cmd": "echo HANDOFF_READY; read value; echo RECEIVED_$value; exit 7", "yield_time_ms": 250,
+    })
+    rid = original["session_id"]
+    read = create_write_stdin_tool(sid, terminal_owner=owner, invocation_context=source)
+    output = original["output"]
+    async with asyncio.timeout(10):
+        while "HANDOFF_READY" not in output:
+            output += (await read.ainvoke({"session_id": rid, "yield_time_ms": 250}))["output"]
+    before = await owner.get_resource(rid)
+    async with workspace_tool_session(container) as (_, peer_sid, peer):
+        write = create_write_stdin_tool(peer_sid, terminal_owner=owner, invocation_context=peer)
+        async with owner.operation(session_id=peer_sid, thread_id=peer.thread_binding.thread_id,
+                                   holder_id="handoff", operation_id="discover") as operation:
+            assert await operation.list_resources() == []
+        reply = await write.ainvoke({"session_id": rid, "chars": "FROM_B\r", "yield_time_ms": 1500})
+        assert "HANDOFF_READY" in reply["output"] and "RECEIVED_FROM_B" in reply["output"]
+        assert reply["exit_code"] == 7
+        async with asyncio.timeout(10):
+            while (finished := await owner.get_resource(rid))["status"] == "running":
+                await asyncio.sleep(0.05)
+        assert finished["status"] == "completed" and not finished["completion_observed_by_model"]
+        assert finished["thread_associations"] == before["thread_associations"]
+        assert finished["owner_revision"] == before["owner_revision"]
+        assert (await write.ainvoke({"session_id": rid}))["output"] == ""
+    reply = await read.ainvoke({"session_id": rid})
+    assert "RECEIVED_FROM_B" in reply["output"] and "HANDOFF_READY" not in reply["output"]
+    assert reply["exit_code"] == 7
+    assert (await owner.get_resource(rid))["status"] == "deleted"
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="核对真实 PTY 和 Shell")
+async def test_peer_promotes_without_joining_or_restarting(terminal_runtime: WorkspaceToolRuntime) -> None:
+    container, sid, source = terminal_runtime
+    owner = container.terminal_resource_owner
+    original = await owner.create_terminal(
+        session_id=sid, thread_id=source.thread_binding.thread_id,
+        holder_id="handoff", operation_id="shell",
+    )
+    rid = original["terminal_id"]
+    async with workspace_tool_session(container) as (_, peer_sid, peer):
+        write = create_write_stdin_tool(peer_sid, terminal_owner=owner, invocation_context=peer)
+        kept = await write.ainvoke({"session_id": rid, "keep_in_workspace": True})
+        assert kept["retention_scope"] == "workspace"
+        assert await owner.cleanup_session(peer_sid, action="stop") == 0
+        assert (await owner.get_resource(rid))["thread_associations"] == original["thread_associations"]
+    await owner.cleanup_session(sid)
+    after = await owner.get_resource(rid)
+    assert after["os_pid"] == original["os_pid"] and after["status"] == "running"
+    assert after["thread_associations"] == [] and after["source_thread"] == original["source_thread"]
+    async with (
+        workspace_tool_session(container) as (_, peer_sid, peer),
+        owner.operation(session_id=peer_sid, thread_id=peer.thread_binding.thread_id,
+                        holder_id="handoff", operation_id="kill") as operation,
+    ):
+        assert (await operation.kill_terminal(rid))["killed"]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="本机 Linux PTY 与 Chromium")
+async def test_two_viewers_and_two_agents_share_one_output(
+    request: pytest.FixtureRequest, terminal_workspace_root_path: str, prepared_developer_tools_package: Path,
+) -> None:
+    from time import monotonic
+
+    import psutil
+
+    from app.services.business.workspace_resources.records import ThreadRef
+    from tests.support.paths import chromium_temporary_environment
+    from tests.support.workspace_tool_runtime import workspace_tool_runtime
+
+    root = Path(terminal_workspace_root_path)
+    run = TestRunContext.from_test_file(Path(request.node.path))
+    artifact = run.artifacts_dir
+    marker = uuid4().hex
+    async with (
+        developer_tools_gateway_for_workspace(
+            workspace_root=root, artifacts_dir=artifact, gateway_port=integration_ports_for_file(Path(request.node.path)).port(40),
+            backyard_home=run.backyard_home_for_node(request.node.nodeid), plugin_id="terminal",
+            prepared_package_root=prepared_developer_tools_package,
+        ) as gateway,
+        workspace_tool_runtime(root) as (container, sid, source),
+    ):
+        owner = container.terminal_resource_owner
+        tid = source.thread_binding.thread_id
+        shell = await owner.create_terminal(session_id=sid, thread_id=tid, holder_id="views", operation_id="start")
+        rid = shell["terminal_id"]
+        grants = [await owner.transport_grant(
+            rid, expected_revision=shell["owner_revision"], thread=ThreadRef(sid, tid),
+            holder_id="views", operation_id=f"grant-{i}",
+        ) for i in range(3)]
+        process = psutil.Process(int(gateway.instance["process_id"]))
+
+        async def memory():
+            snapshot = await owner.get_resource(rid)
+            return {"owner_rss": psutil.Process().memory_info().rss, "plugin_rss": process.memory_info().rss,
+                    "buffer_bytes": len(snapshot["buffer"].encode()), "client_count": snapshot["client_count"]}
+
+        before = await memory()
+        url = f"{gateway.websocket_url}&target_gateway_id={gateway.gateway_id}&token={gateway.client.headers['X-Local-Token']}"
+        with chromium_temporary_environment(run.runtime_root_for_node(request.node.nodeid) / "chromium") as temporary:
+            viewers = await asyncio.create_subprocess_exec(
+                "node", "tests/support/terminal_runtime/terminal_readers.mjs", stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE, env={**os.environ, **temporary,
+                    "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH") or shutil.which("chromium")},
+            )
+            try:
+                viewers.stdin.write((json.dumps({"terminalId": rid, "url": url, "marker": marker,
+                    "grants": [grant["grant_token"] for grant in grants]}) + "\n").encode())
+                attached = json.loads(await asyncio.wait_for(viewers.stdout.readline(), 15))
+                first = create_write_stdin_tool(sid, terminal_owner=owner, invocation_context=source)
+                assert "USER_" + marker in (await first.ainvoke({"session_id": rid}))["output"]
+                async with workspace_tool_session(container) as (_, peer_sid, peer):
+                    second = create_write_stdin_tool(peer_sid, terminal_owner=owner, invocation_context=peer)
+                    assert "USER_" + marker in (await second.ainvoke({"session_id": rid}))["output"]
+                    after = await memory()
+                    assert after["client_count"] == 2
+                    ids, durations = [], []
+
+                    async def observe(response: httpx.Response) -> None:
+                        if response.request.url.path.endswith("/read"):
+                            ids.append(response.headers["X-Request-ID"])
+
+                    hooks = container.terminal_plugin_client._http_client.event_hooks["response"]
+                    hooks.append(observe)
+                    try:
+                        for index in range(20):
+                            started = monotonic()
+                            reply = await second.ainvoke({"session_id": rid})
+                            durations.append(round((monotonic() - started) * 1000, 2))
+                            assert reply["status"] == "interactive" and reply["output"] == ""
+                    finally:
+                        hooks.remove(observe)
+                    assert len(set(ids)) == len(ids) == len(durations)
+                    assert after["buffer_bytes"] == (await memory())["buffer_bytes"]
+                    await second.ainvoke({"session_id": rid, "chars": f"printf 'AGENT_%s\\n' '{marker}'\r"})
+                    viewers.stdin.write(b"continue\n")
+                    viewers.stdin.close()
+                    reopened = json.loads(await asyncio.wait_for(viewers.stdout.readline(), 15))
+                    assert await asyncio.wait_for(viewers.wait(), 10) == 0
+                assert await owner.cleanup_session(peer_sid, action="stop") == 0
+                assert await owner.cleanup_session(peer_sid) == 0
+                assert (await owner.get_resource(rid))["os_pid"] == shell["os_pid"]
+                assert (await memory())["client_count"] == 0
+                tail = (await first.ainvoke({"session_id": rid}))["output"]
+                assert "PEER_" + marker in tail and "AGENT_" + marker in tail
+                assert (await owner.get_resource(rid))["thread_associations"] == shell["thread_associations"]
+                ordered = sorted(durations)
+                report = {"before": before, "after": after, "request_ids": ids, "durations_ms": durations,
+                          "p50": ordered[9], "p95": ordered[18], "max": ordered[19], **attached, **reopened,
+                          "head": (await asyncio.to_thread(subprocess.check_output, ["git", "rev-parse", "HEAD"], text=True)).strip()}
+                (artifact / "terminal-readers.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+                assert ordered[18] <= 500 and ordered[19] <= 1500
+            finally:
+                if viewers.returncode is None:
+                    viewers.terminate()
+                    await viewers.wait()

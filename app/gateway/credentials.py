@@ -42,6 +42,7 @@ class FederationCredentialStore:
         peer_gateway_id: str,
         lifetime: timedelta = timedelta(days=30),
         issued_via_ssh_pairing: bool = False,
+        renew: bool = False,
     ) -> FederationCredential:
         credential = FederationCredential(
             connection_id=connection_id,
@@ -50,11 +51,12 @@ class FederationCredentialStore:
             expires_at=datetime.now(UTC) + lifetime,
             issued_via_ssh_pairing=issued_via_ssh_pairing,
         )
-        self.put(credential)
-        return credential
+        issued = self._update_credential(connection_id, credential, renew=renew)
+        assert issued is not None
+        return issued
 
-    def put(self, credential: FederationCredential) -> None:
-        self._update_credential(credential.connection_id, credential)
+    def put(self, credential: FederationCredential, *, expected: FederationCredential | None = None) -> None:
+        self._update_credential(credential.connection_id, credential, expected=expected)
 
     def get(self, connection_id: str) -> FederationCredential:
         credential = self._load().get(connection_id)
@@ -97,17 +99,31 @@ class FederationCredentialStore:
     def remove(self, connection_id: str) -> None:
         self._update_credential(connection_id, None)
 
-    def _update_credential(self, connection_id: str, credential: FederationCredential | None) -> None:
+    def _update_credential(
+        self, connection_id: str, credential: FederationCredential | None, *, renew: bool = False,
+        expected: FederationCredential | None = None,
+    ) -> FederationCredential | None:
         # SSH 配对命令与 Gateway 可能并发写同一文件；原子替换只保护读者，
         # 读改写须共同持有独立锁文件，不能锁住即将被替换的凭据 inode。
         self._storage_path.parent.mkdir(parents=True, exist_ok=True)
         with portalocker.Lock(self._storage_path.with_suffix(".lock"), mode="a+b", timeout=10):
             credentials = self._load()
+            if expected is not None and credentials.get(connection_id) != expected:
+                raise PermissionError("续期期间原配对凭据已变化，请重新核验")
             if credential is not None:
+                if renew:
+                    current = credentials.get(connection_id)
+                    if (current is None or not current.issued_via_ssh_pairing or not credential.issued_via_ssh_pairing
+                            or current.peer_gateway_id != credential.peer_gateway_id):
+                        raise PermissionError("原 SSH 配对已撤销或归属变化，拒绝自动续期")
+                    # 上次签发响应丢失时交回已签发的有效凭据，不再次替换对端授权。
+                    if not current.expired:
+                        return current
                 credentials[connection_id] = credential
             elif credentials.pop(connection_id, None) is None:
                 return
             self._save(credentials)
+            return credential
 
     def _load(self) -> dict[str, FederationCredential]:
         stream = open_private_file(

@@ -37,8 +37,7 @@ src/
 │   ├── mcpConnections.ts        工作区 MCP 操作与私有回调 API
 │   ├── toolTesting.ts              工具测试接口类型
 │   ├── openapi/                   生成的 OpenAPI schema
-│   ├── protocol_buf_generated/    生成的 Protobuf TypeScript 绑定
-│   └── protocol_generated/        生成的协议类型与运行时校验 schema
+│   └── sse_runtime_schemas.json   应用事件校验 schema，公开绑定从 @backyard/protocol 导入
 ├── utils/                         可复用浏览器工具
 │   ├── markdown/                  Markdown 渲染与链接目标解析
 │   ├── media/                     媒体附件构造与归一

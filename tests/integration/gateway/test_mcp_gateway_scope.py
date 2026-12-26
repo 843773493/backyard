@@ -5,12 +5,13 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-from dataclasses import replace
 from pathlib import Path
 
-import httpx
-
-from tests.support.mcp.gateway_scope import bind_gateway_mcp, gateway_mcp_package
+from tests.support.mcp.gateway_scope import (
+    bind_gateway_mcp,
+    gateway_mcp_package,
+    sibling_mcp_workspace,
+)
 from tests.support.mcp.plugin_lifecycle import (
     McpPluginCase,
     _agent_call,
@@ -18,10 +19,6 @@ from tests.support.mcp.plugin_lifecycle import (
     _publish,
 )
 from tests.support.plugin_package import install_plugin_async
-from tests.support.workspaces import (
-    install_test_workspace_config,
-    prepare_default_test_workspace,
-)
 
 
 async def test_gateway_mcp_shares_process_without_merging_workspace_sessions(
@@ -36,22 +33,8 @@ async def test_gateway_mcp_shares_process_without_merging_workspace_sessions(
     await install_plugin_async(lambda path, body: case.client.post(path, json=body),
         gateway_id=case.gateway_id, path=str(package), expected_digest=digest)
     slot = await bind_gateway_mcp(case)
-    second = prepare_default_test_workspace(workspace_root=case.workspace_root / "second-project",
-        template_root=Path.cwd() / "tests/fixtures/workspaces/default_test_workspace", fresh_identity=True)
-    second_config = install_test_workspace_config(workspace_root=second,
-        config_path=Path.cwd() / "configs/tests/workspace/default.jsonc",
-        schema_path=Path.cwd() / "configs/workspace_schema.jsonc")
-    # 两个工作区使用同一回放提供方，身份与业务存储仍由各自产品入口创建。
-    second_config.write_bytes((case.workspace_root / ".bkyd/workspace.jsonc").read_bytes())
-    response = await case.client.post("/api/gateway/managed-workspaces", json={
-        "root_path": str(second), "name": "Shared MCP second", "create_directory": False})
-    response.raise_for_status()
-    second_id = next(item["workspace_id"] for item in response.json()["data"]["items"] if item["name"] == "Shared MCP second")
-    headers = case.client.headers.copy()
-    headers["X-Backyard-Workspace-Id"] = second_id
-    async with httpx.AsyncClient(base_url=case.client.base_url, headers=headers, cookies=case.client.cookies,
-                                 timeout=90, trust_env=False) as client:
-        sibling = replace(case, client=client, workspace_id=second_id, workspace_root=second)
+    async with sibling_mcp_workspace(case) as sibling:
+        second_id = sibling.workspace_id
         service = {"gateway_id": case.gateway_id, "package_id": "backyard.mcp-stdio",
             "package_version": case.package_version, "plugin_id": "stdio", "service_id": "mcp"}
         for index, owner in enumerate((case, sibling)):
@@ -62,7 +45,7 @@ async def test_gateway_mcp_shares_process_without_merging_workspace_sessions(
             response = await owner.client.get("/api/v1/mcp/servers", params={"refresh": "false"})
             response.raise_for_status()
             server, = response.json()["data"]
-            assert server["status"] == "ready", server
+            assert server["status"] == "ready" and "stop" not in server["available_actions"], server
             assert server["service"] == {**service, "workspace_id": None}
             assert {tool["remote_name"] for tool in server["tools"]} == {"probe", "second"}
             catalogs.append(server)

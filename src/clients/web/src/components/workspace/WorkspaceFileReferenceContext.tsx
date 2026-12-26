@@ -18,17 +18,21 @@ import { getFileTransferHost } from "../../utils/fileTransferHost";
 import { copyTextToClipboardFromPromise } from "../../utils/clipboard";
 import type { WorkspaceFileContent, WorkspaceFileNode } from "../../types/backend";
 import {
+  isBrowserCaptureReference,
   isExplicitWorkspaceFileTarget,
   parseWorkspaceFileReference,
   type WorkspaceFileSelection,
   type WorkspaceFileReference,
 } from "../../utils/workspaceFileReferences";
+import { browserCaptureDownload, readBrowserCapture } from "../../api/workspaceResources";
+import { TranscriptMediaViewer } from "../chat/TranscriptMedia";
+import { previewLifetime } from "../../hooks/media/preview";
 import { errorMessage } from "../../utils/errorMessage";
 
 export type ResolvedWorkspaceReference = {
   status: "resolved";
   reference: WorkspaceFileReference;
-  kind: "file" | "directory";
+  kind: "file" | "directory" | "capture";
   rootLabel?: string;
   previewable: boolean;
   nativeReveal: boolean;
@@ -151,6 +155,25 @@ async function lookupReference<T>(
   }
 }
 
+function CaptureViewer({ port, workspace, uri, onClose }: {
+  port: number; workspace: string; uri: string; onClose: () => void;
+}) {
+  const [source, setSource] = React.useState<string>();
+  const [error, setError] = React.useState<string>();
+  useEffect(() => {
+    const preview = previewLifetime(port, workspace, cause => {
+      setSource(undefined);
+      setError(errorMessage(cause));
+    });
+    void readBrowserCapture(port, workspace, uri, preview.signal).then(blob => {
+      setSource(preview.display(blob));
+    }).catch(cause => { if (!preview.signal.aborted) setError(errorMessage(cause)); });
+    return preview.close;
+  }, [port, workspace, uri]);
+  return <TranscriptMediaViewer kind={uri.endsWith(".webm") ? "video" : "image"}
+    name={uri.slice(uri.lastIndexOf("/") + 1)} source={source} error={error} onClose={onClose} />;
+}
+
 export function WorkspaceFileReferenceProvider({
   apiPort,
   workspaceId,
@@ -170,12 +193,17 @@ export function WorkspaceFileReferenceProvider({
   onOpenBrowser?: (url: string) => Promise<void>;
   children: React.ReactNode;
 }) {
+  const [capture, setCapture] = React.useState<{ uri: string; workspaceId: string | null; apiPort: number }>();
+  useEffect(() => setCapture(undefined), [workspaceId, apiPort]);
   const resolve = useCallback(
     async (target: string, exact = false, previewText = true): Promise<WorkspaceFileReferenceResolution> => {
       if (!workspaceId) return { status: "error", message: t("workspace.fileReference.missingWorkspace") };
       try {
         const reference = parseWorkspaceFileReference(target);
         if (!reference) return { status: "missing" };
+        if (isBrowserCaptureReference(reference.path)) {
+          return { status: "resolved", kind: "capture", previewable: true, nativeReveal: false, reference };
+        }
         const entry = await lookupReference(apiPort, workspaceId, reference.path, exact,
           path => getWorkspaceFileReferenceTarget(apiPort, path, workspaceId, previewText));
         if (entry.kind !== "file" && entry.kind !== "directory") {
@@ -200,6 +228,10 @@ export function WorkspaceFileReferenceProvider({
 
   const downloadReference = useCallback(async ({ kind, reference: { path } }: ResolvedWorkspaceReference) => {
     if (!workspaceId) throw new Error(t("workspace.fileReference.missingWorkspace"));
+    if (kind === "capture") {
+      await getFileTransferHost().downloadWorkspaceFile(browserCaptureDownload(apiPort, workspaceId, path));
+      return;
+    }
     const segment = decodeURIComponent(path.slice(path.lastIndexOf("/") + 1));
     await getFileTransferHost().downloadWorkspaceFile(createWorkspaceFileDownloadRequest(
       apiPort, path, kind === "directory" ? `${segment}.zip` : segment, workspaceId));
@@ -209,17 +241,18 @@ export function WorkspaceFileReferenceProvider({
   }, [onRevealInFiles]);
 
   const openIntent = useRef(0);
-  useEffect(() => () => { openIntent.current++; }, [workspaceId]);
+  useEffect(() => () => { openIntent.current++; }, [workspaceId, apiPort]);
   const openReference = useCallback(async (target: string,
     { exact, allowDownload, signal }: { exact?: boolean; allowDownload?: boolean; signal?: AbortSignal } = {}) => {
     const intent = ++openIntent.current;
     const result = await resolve(target, exact);
     if (openIntent.current !== intent || signal?.aborted || result.status !== "resolved") return result;
-    if (result.kind === "directory") revealInFiles(result);
+    if (result.kind === "capture") setCapture({ uri: result.reference.path, workspaceId, apiPort });
+    else if (result.kind === "directory") revealInFiles(result);
     else if (result.content) onOpenInFiles(result.content, result.reference);
     else if (allowDownload && !result.previewable) await downloadReference(result);
     return result;
-  }, [downloadReference, onOpenInFiles, revealInFiles, resolve]);
+  }, [apiPort, workspaceId, downloadReference, onOpenInFiles, revealInFiles, resolve]);
   const value = useMemo(() => ({
     apiPort, workspaceId, resolve, openReference, openInEditor: onOpenInEditor, download, downloadReference, revealInFiles,
     openBrowser: onOpenBrowser,
@@ -240,6 +273,8 @@ export function WorkspaceFileReferenceProvider({
   return (
     <WorkspaceFileReferenceContext.Provider value={value}>
       {children}
+      {workspaceId && capture?.workspaceId === workspaceId && capture.apiPort === apiPort && <CaptureViewer key={capture.uri} port={apiPort} workspace={workspaceId}
+        uri={capture.uri} onClose={() => setCapture(undefined)} />}
     </WorkspaceFileReferenceContext.Provider>
   );
 }

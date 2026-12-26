@@ -118,6 +118,7 @@ export function useTurnBootstrap({
     const readingAnchor = isInitialScope || resumed ? readInitialAnchor?.() : undefined;
     const cachedTimeline = getCurrentTimeline();
     const hasReadyCachedTimeline = cachedTimeline?.scopeKey === sessionCacheKey
+      && !cachedTimeline.restoredFromCache
       && (cachedTimeline.phase === "ready" || (resumingMountedWindow && cachedTimeline.phase === "bootstrapping"))
       && cachedTimeline.projectionState === "ready";
     const automaticReload = previousReloadNonce !== undefined && previousReloadNonce !== reloadNonce;

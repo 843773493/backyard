@@ -21,7 +21,9 @@ from .workspace_resource import WorkspaceResourceDTO
 
 TitleSource = Literal["default", "user", "auto"]
 SessionForkMode = Literal["last_completed_turn_fork", "view_prefix_fork", "full_rollout_copy"]
-ChildThreadStatus = Literal["idle", "pending", "running", "completed", "failed"]
+ThreadActivityStatus = Literal[
+    "idle", "pending", "queued", "running", "waiting_user", "paused", "completed", "failed", "interrupted", "cancelled",
+]
 SessionForkCreationKind = Literal["new_session_main", "new_child_thread"]
 SessionForkResourceAction = Literal["reuse_reference", "retain_reference", "copy_snapshot", "omit", "unsupported"]
 
@@ -408,6 +410,21 @@ class ChildThreadRuntimeDTO(BaseModel):
     blockers: list[ChildThreadBlockerDTO]
 
 
+class SessionDirectoryChangeDTO(BaseModel):
+    resource_ids: list[str] | None
+    generation: str
+    previous_revision: int | None
+    revision: int
+
+
+class ThreadActivityDTO(BaseModel):
+    thread_id: str
+    status: ThreadActivityStatus
+    paused: bool
+    job_id: str | None = None
+    execution_id: str | None = None
+
+
 class ChildThreadSummaryDTO(BaseModel):
     """同一 Session 下子 Thread 的目录、初始执行及报告投影。"""
 
@@ -418,9 +435,8 @@ class ChildThreadSummaryDTO(BaseModel):
     subagent_type: str | None = None
     title: str | None = None
     admission_state: str | None = None
-    status: ChildThreadStatus = Field(
-        description="子线程合成展示状态：初始 intent pending→pending、bound→running、cancelled→failed；已发布 fork→idle；报告 execution 有终态 outcome 时 completed/completed_empty→completed，其它已知失败终态→failed。bound 只表示 admission 已绑定，不保证 Job 已开始。",
-    )
+    activity: ThreadActivityDTO
+    sort_at: datetime
     runtime: ChildThreadRuntimeDTO | None = None
     report_execution_id: str | None = None
     report_status: str | None = None
@@ -428,9 +444,14 @@ class ChildThreadSummaryDTO(BaseModel):
 
 
 class ChildThreadListDTO(BaseModel):
+    generation: str
+    revision: int
+    main_activity: ThreadActivityDTO | None = None
+    removed_thread_ids: list[str] = Field(default_factory=list)
     parent_session_id: str
     items: list[ChildThreadSummaryDTO] = Field(default_factory=list)
     total: int
+    next_cursor: str | None = None
 
 
 class SessionMainThreadDTO(BaseModel):

@@ -15,14 +15,21 @@ from app.domain.itemized.hashing import sha256_jcs
 from app.schemas.internal_v2.mcp import (
     McpConnectionOperationDTO,
     McpPrivateHeaderRefDTO,
+    McpRegistrationRequestDTO,
     McpServerDTO,
+    McpWorkspaceTargetDTO,
 )
+from app.services.infrastructure.config.state import ConfigConflictError
 from app.services.infrastructure.mcp import connection_service
 from app.services.infrastructure.mcp.catalog_owner import (
     McpCatalogOwner,
     McpManagementSnapshot,
 )
-from app.services.infrastructure.mcp.config import McpOAuthConfig, McpServerConfig
+from app.services.infrastructure.mcp.config import (
+    McpOAuthConfig,
+    McpServerConfig,
+    parse_mcp_server_configs,
+)
 from app.services.infrastructure.mcp.connection_service import McpConnectionService
 from app.services.infrastructure.mcp.operation_store import McpConnectionOperationStore
 from app.services.infrastructure.workspace_state_store import WorkspaceStateStore
@@ -60,7 +67,9 @@ def connection_case(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Connecti
     owner = Mock(spec=McpCatalogOwner)
     owner.server_configuration.return_value = server
     owner.list_servers.return_value = [
-        McpServerDTO(server_id="remote", transport="streamable_http", enabled=True, status="ready")
+        McpServerDTO(server_id="remote", transport="streamable_http", enabled=True, status="ready",
+                     registration_id="registration", created_by="config", display_name="remote", persistent=True,
+                     available_actions=["disconnect"])
     ]
     operations = Mock(spec=McpConnectionOperationStore)
     operations.get.return_value = operation
@@ -91,6 +100,7 @@ def test_private_header_exact_version_participates_in_original_operation_admissi
 ) -> None:
     case = connection_case
     reference = McpPrivateHeaderRefDTO(
+        gateway_id="gateway_" + "a" * 32,
         workspace_id="00000000-0000-4000-8000-000000000001",
         server_id="remote",
         header_name="X-Secret",
@@ -217,3 +227,49 @@ async def test_management_baseline_settles_cancelled_waiters_failure_and_owner_c
             await pending
     case.owner.management_snapshot.assert_not_called()
     assert not case.service._baseline_reads
+
+
+@pytest.fixture
+def registration_case(connection_case: ConnectionCase):
+    target = McpWorkspaceTargetDTO(gateway_id="gateway_" + "a" * 32, workspace_id="00000000-0000-4000-8000-000000000001")
+    case = connection_case
+    case.service._workspace_id = target.workspace_id
+    case.owner.server_ids.return_value = ()
+    case.owner.parse_registration.side_effect = lambda key, raw: parse_mcp_server_configs({"servers": {key: raw}}, workspace_root=None)[0]
+    body = McpRegistrationRequestDTO.model_validate({
+        "target": target, "action": "register", "operation_id": "issue", "server_id": "remote", "persistent": False,
+        "definition": {"transport": "streamable_http", "enabled": False, "url": "https://service.test/mcp"},
+    })
+    return case, target, body
+
+
+async def test_registration_cancellation_after_admission_preserves_exact_receipt(registration_case):
+    case, target, body = registration_case
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def publish(server_id, server):
+        entered.set()
+        await release.wait()
+
+    case.owner.publish_temporary.side_effect = publish
+    service = case.service.registrations
+    preview = await service.preview(body, target)
+    confirmed = body.model_copy(update={"preview_id": preview.preview_id})
+    pending = asyncio.create_task(service.submit(confirmed, target))
+    await asyncio.wait_for(entered.wait(), timeout=5)
+    pending.cancel()
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await pending
+    assert service.receipt(body.operation_id, target) == preview == await service.submit(confirmed, target)
+    case.owner.publish_temporary.assert_awaited_once()
+
+
+async def test_registration_cannot_overwrite_inherited_service(registration_case):
+    case, target, body = registration_case
+    document = case.owner.registration_config.get_source_document.return_value
+    document.source_inherited = {"mcp": {"servers": {"remote": {"enabled": False}}}}
+    with pytest.raises(ConfigConflictError, match="上层来源"):
+        await case.service.registrations.preview(body.model_copy(update={"persistent": True}), target)
+    case.owner.registration_config.save_source_edit.assert_not_called()
+    case.owner.publish_temporary.assert_not_awaited()

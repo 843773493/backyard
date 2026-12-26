@@ -246,3 +246,41 @@ async def test_commit_observation_is_shared_across_handles_and_never_reads_idle_
             await asyncio.gather(*pending, return_exceptions=True)
             await first.aclose()
             await second.aclose()
+
+
+async def test_directory_observers_coalesce_only_within_lifetime_and_reset_on_overflow(tmp_path):
+    import asyncio
+    from contextlib import aclosing
+
+    path = tmp_path / "session-control.sqlite"
+    topic = "child_threads"
+    async with aclosing(SessionControlStore.directory_changes(path, topic)) as first:
+        generation, previous, revision, ids = await anext(first)
+        assert (previous, revision, ids) == (None, 0, None)
+        async with aclosing(SessionControlStore.directory_changes(path, topic)) as second:
+            assert await anext(second) == (generation, None, 0, None)
+            SessionControlStore.notify_thread_directory_change(path, affected=("b",))
+            SessionControlStore.notify_thread_directory_change(path, affected=("a", "b"))
+            assert await asyncio.wait_for(anext(first), 1) == (generation, 0, 2, ["a", "b"])
+            assert SessionControlStore.directory_position(path, topic) == (generation, 2)
+            SessionControlStore.notify_change(path, topic=topic, affected=tuple(map(str, range(127))))
+            assert await asyncio.wait_for(anext(second), 1) == (generation, 0, 3, None)
+            assert len((await asyncio.wait_for(anext(first), 1))[3]) == 127
+        SessionControlStore.notify_change(path, topic=topic, affected=("c",))
+        assert await asyncio.wait_for(anext(first), 1) == (generation, 3, 4, ["c"])
+    async with aclosing(SessionControlStore.directory_changes(path, topic)) as fresh:
+        assert (await anext(fresh))[0] != generation
+    assert not path.exists()
+
+
+def test_reopen_current_control_does_not_start_schema_write(tmp_path, monkeypatch):
+    path = tmp_path / "session-control.sqlite"
+    with closing(SessionControlStore(path)):
+        pass
+
+    def unexpected_write(self):
+        pytest.fail("重开当前控制库不应再次创建结构")
+
+    monkeypatch.setattr(SessionControlStore, "_begin_immediate", unexpected_write)
+    with closing(SessionControlStore(path)) as reopened:
+        assert reopened.connection.execute("PRAGMA user_version").fetchone()[0] == reopened.SCHEMA_VERSION

@@ -11,7 +11,7 @@ import { createEditorOpenError, EditorInputCapabilities, type IResourceDiffEdito
 import { TextResourceEditorInput } from '../../upstream/src/vs/workbench/common/editor/textResourceEditorInput.js';
 import { onGatewayTokenInvalidated } from '../../../web/src/api/http.js';
 import type { WorkspaceRouteOwner } from '../../../web/src/api/workspaceIdentity.js';
-import type { WorkspaceGitComparisonDTO } from '../../../web/src/types/protocol_generated/backyard/workspace/v2/public.js';
+import type { WorkspaceGitComparisonDTO } from '@backyard/protocol/json/workspace/v2/public';
 import { resourceFileRootUri } from '../../../web/src/utils/workspaceFileReferences.js';
 import { withWorkspaceFileConnection, workspaceComparisonResources, workspaceFileRequestKey } from '../workspace/workspaceFiles.js';
 import { gateway } from '../workspace/agentApi.js';

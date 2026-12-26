@@ -1,3 +1,5 @@
+import { fileTreeWatchResponse } from "./workspaceFileTreeTestFixtures";
+import { useRealtimeSocket } from "../../../../../../../tests/harness/js/realtime-socket";
 import { afterEach, describe, expect, test } from "bun:test";
 import React from "react";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
@@ -5,6 +7,8 @@ import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import WorkspaceFileTreeWithFavorites from "./WorkspaceFileTreeWithFavorites";
 import { restoreGlobalDescriptor } from "../../../tests/testGlobals";
 import { gatewayWorkspaceKey } from "../../../api/workspaceIdentity";
+
+useRealtimeSocket();
 
 const OWNER = { gatewayId: "gateway_00000000000040008000000000000001", workspaceId: "00000000-0000-4000-8000-000000000001" };
 const WORKSPACE_KEY = gatewayWorkspaceKey(OWNER);
@@ -23,7 +27,7 @@ function installWindow(port: number): void {
   Object.defineProperty(globalThis, "window", {
     configurable: true,
     value: {
-      location: { port: String(port) },
+      location: { port: String(port), origin: `http://127.0.0.1:${port}` },
       setTimeout: globalThis.setTimeout.bind(globalThis),
       clearTimeout: globalThis.clearTimeout.bind(globalThis),
       addEventListener: (type: string, listener: Listener) => {
@@ -96,6 +100,7 @@ async function mountTree(
     if (url.pathname === "/api/gateway/auth/local-credential") {
       return apiResponse({ token: "token" });
     }
+    if (url.pathname === "/api/v1/workspace/files/events" && JSON.parse(String(init?.body)).paths) return fileTreeWatchResponse(init);
     if (url.pathname === "/api/v1/workspace/files/roots") {
       handle.rootsRequests += 1;
       if (handle.holdRoots) {

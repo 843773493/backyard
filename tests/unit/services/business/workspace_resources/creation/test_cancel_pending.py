@@ -36,7 +36,7 @@ async def test_pending_creation_requires_exact_durable_receipt_and_new_managemen
     original, = resource_owner.leases.leases_for_resource(rid)
     owner = resource_owner.restart()
     current = await owner.get_resource(rid)
-    assert current["reconciliation_status"] == "unknown" and current["available_actions"] == ["stop"]
+    assert current["reconciliation_status"] == "unknown" and current["available_actions"] == (["stop", "terminal-appearance"] if owner.kind == "terminal" else ["stop"])
     cancel = transport.cancel_creation
     calls = []
 
@@ -108,7 +108,7 @@ async def test_unverified_native_start_keeps_creation_intent_until_management_ca
     owner = resource_owner.restart()
     restored = await owner.get_resource(rid)
     assert restored["status"] == "creating" and restored["reconciliation_status"] == "unknown"
-    assert restored["available_actions"] == ["stop"]
+    assert restored["available_actions"] == (["stop", "terminal-appearance"] if owner.kind == "terminal" else ["stop"])
     stored = owner._store.get(rid)
     assert stored is not None and stored.status == "creating"
     revision = stored.owner_revision

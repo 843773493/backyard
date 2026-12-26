@@ -1,7 +1,7 @@
 import { observeRealtime } from "../../../support/workbench/realtime.mjs";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdir, unlink, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, unlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import process from "node:process";
 import { promisify } from "node:util";
@@ -9,7 +9,7 @@ import { chromium } from "playwright";
 import { expect } from "playwright/test";
 import { TestRunContext } from "../../../harness/js/run-context.mjs";
 import { parseTaggedContextSources } from "../../../support/context_sources.mjs";
-import { openSessionThreads } from "../../../support/workbench/session-navigation.mjs";
+import { openSessionTeams, openSessionThreads } from "../../../support/workbench/session-navigation.mjs";
 import { testControl } from "../../../support/e2e_control/browser_client.mjs";
 
 function requiredEnvironment(name) {
@@ -163,6 +163,165 @@ async function forkChildren(sessionId, headers, title, count) {
     children.push(data.thread_id);
   }
   return children;
+}
+
+async function measureDirectory(headers, size) {
+  const phase = name => appendFile(requiredEnvironment("BACKYARD_DIRECTORY_TRACE"), JSON.stringify({ phase: name }) + "\n");
+  const cdp = await page.context().newCDPSession(page);
+  const heap = {};
+  const sampleHeap = async name => {
+    await cdp.send("HeapProfiler.collectGarbage");
+    heap[name] = { ...await cdp.send("Runtime.getHeapUsage"), rows: await rows.count() };
+  };
+  await phase("setup");
+  const ids = await forkChildren(result.sessionId, headers, "目录抽样", size);
+  await phase("first");
+  const path = `/api/v1/sessions/${result.sessionId}/child-threads`;
+  const started = performance.now();
+  const panel = await openThreadNavigation();
+  const rows = panel.locator(".child-thread-item:not(.child-thread-owner-item)");
+  await expect(rows.first().locator(".child-thread-main")).toBeEnabled();
+  const firstPageMs = performance.now() - started;
+  await expect(rows).toHaveCount(size);
+  const firstMs = performance.now() - started;
+  const visibleIds = () => rows.evaluateAll(nodes => nodes.map(node => node.dataset.threadId));
+  const ordered = await visibleIds();
+  assert.deepEqual(ordered.toSorted(), ids.toSorted());
+  const token = await localToken(page);
+  const reads = [];
+  result.directory = { size, firstPageMs, firstMs, reads, heap };
+  await sampleHeap("full");
+  await phase("warm");
+  for (let i = 0; i < 20; i++) {
+    const sample = await page.evaluate(async ({ path, token, workspace, gateway, ordered }) => {
+      const start = performance.now();
+      const pages = [];
+      const ids = [];
+      let cursor = null;
+      do {
+        const response = await fetch(cursor ? path + "?" + new URLSearchParams({ cursor }) : path, { headers: {
+          "X-Local-Token": token, "X-Backyard-Workspace-Id": workspace, "X-Backyard-Target-Gateway-Id": gateway,
+        } });
+        const bytes = await response.arrayBuffer();
+        const body = JSON.parse(new TextDecoder().decode(bytes));
+        if (!response.ok || !body.request_id || body.request_id !== response.headers.get("x-request-id")
+            || body.data.total !== ordered.length || !body.data.items.length || body.data.items.length > 64) {
+          throw new Error("目录分页响应错误 " + JSON.stringify(body));
+        }
+        ids.push(...body.data.items.map(row => row.thread_id));
+        if (ids.length > ordered.length) throw new Error("目录续读重复返回成员");
+        pages.push({ ms: performance.now() - start, bytes: bytes.byteLength, requestId: body.request_id });
+        cursor = body.data.next_cursor;
+      } while (cursor);
+      return { ms: performance.now() - start, pages, bytes: pages.reduce((n, item) => n + item.bytes, 0),
+        ok: JSON.stringify(ids) === JSON.stringify(ordered) };
+    }, { path, token, workspace: expectedWorkspaceId, gateway: expectedGatewayId, ordered });
+    reads.push(sample);
+    assert.ok(sample.ok && sample.pages.length === Math.ceil(size / 64));
+  }
+  const sorted = reads.map(read => read.ms).sort((a, b) => a - b);
+  Object.assign(result.directory, { p50: sorted[9], p95: sorted[18], max: sorted[19] });
+  await parentThread.getByRole("tab", { name: "文件", exact: true }).click();
+  await expect(panel).toBeHidden();
+  await phase("closed");
+  await sampleHeap("closed");
+  await phase("reopen");
+  const reopen = performance.now();
+  await openThreadNavigation();
+  await expect(rows).toHaveCount(size);
+  await expect(rows.first().locator(".child-thread-main")).toBeEnabled();
+  result.directory.reopenMs = performance.now() - reopen;
+  await expect(panel).toHaveAttribute("aria-busy", "false");
+  result.directory.verifiedMs = performance.now() - reopen;
+  await sampleHeap("reopened");
+  await cdp.detach();
+  await phase("change");
+  const updates = [];
+  const recordRead = request => {
+    const url = new URL(request.url());
+    if (url.pathname === path) updates.push(url.searchParams.getAll("thread_id"));
+  };
+  page.on("request", recordRead);
+  const change = performance.now();
+  const [added] = await forkChildren(result.sessionId, headers, "新增一条", 1);
+  await expect(rows).toHaveCount(size + 1);
+  page.off("request", recordRead);
+  Object.assign(result.directory, { updates, changeMs: performance.now() - change });
+  await phase("fresh");
+  const fresh = [];
+  let url = path;
+  while (url) {
+    const { data } = await api(page, url);
+    fresh.push(...data.items.map(row => row.thread_id));
+    assert.ok(fresh.length <= size + 1);
+    url = data.next_cursor ? path + "?" + new URLSearchParams({ cursor: data.next_cursor }) : null;
+  }
+  assert.deepEqual(await visibleIds(), fresh);
+  result.directory.ordered = fresh;
+  await checkThreadListContrast();
+  await writeFile(resultPath, JSON.stringify(result, null, 2));
+  assert.deepEqual(updates, [[added]]);
+  assert.deepEqual(pageErrors, []);
+}
+
+async function verifySplitTeams(headers) {
+  const owner = { workspaceId: expectedWorkspaceId, sessionId: result.sessionId };
+  const path = `/api/v1/sessions/${result.sessionId}/teams`;
+  const [one, two] = await forkChildren(result.sessionId, headers, "成员", 32);
+  const { data: team } = await api(page, path, { method: "POST", headers, body: JSON.stringify({ name: "分屏验收" }) });
+  await openThreadNavigation();
+  await page.evaluate(() => globalThis.workbench.commands.executeCommand("workbench.action.splitEditorRight"));
+  await expect(parentThread).toHaveCount(2);
+  const right = await openSessionTeams(page, owner);
+  const left = parentThread.first().locator(".child-thread-panel");
+  const peerContext = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
+  scope.addCleanup("团队观察端", () => peerContext.close());
+  const peer = await peerContext.newPage();
+  await openWorkbenchPage(peer);
+  await peer.locator(`button[data-session-id="${result.sessionId}"]`).dblclick();
+  const peerThreads = await openSessionThreads(peer, owner);
+  const peerList = peerThreads.locator(".child-thread-children");
+  const localList = left.locator(".child-thread-children");
+  await expect(peerList.locator(".child-thread-item")).toHaveCount(32);
+  const peerScroll = await peerList.evaluate(node => {
+    node.scrollTop = node.scrollHeight;
+    return node.scrollTop;
+  });
+  assert.ok(peerScroll > 0);
+  assert.equal(await localList.evaluate(node => node.scrollTop), 0);
+  await peerList.locator(`[data-thread-id="${one}"] .child-thread-main`).click();
+  await expect(peer.locator(`section.backyard-thread[data-thread-id="${one}"]`)).toBeVisible();
+  await expect(left.locator('.child-thread-owner-item [aria-current="page"]')).toBeVisible();
+  await expect(right).toBeVisible();
+  const other = await openSessionTeams(peer, owner);
+  const panels = [right, other];
+  const members = panel => panel.locator("[data-team-member-thread-id]");
+  const order = panel => members(panel).evaluateAll(rows => rows.map(row => row.dataset.teamMemberThreadId));
+  const orders = [];
+  for (const [sender, id] of [[page, two], [peer, one]]) {
+    const { data } = await api(sender, `${path}/${team.team_id}/members/${id}/join`, { method: "POST", headers });
+    const expected = data.members.map(member => member.thread_id);
+    for (const panel of panels) {
+      await expect.poll(() => order(panel)).toEqual(expected);
+      await expect(members(panel).locator('[data-activity-status="idle"]')).toHaveCount(expected.length);
+    }
+    orders.push(expected);
+  }
+  await api(peer, `/api/v1/jobs/control?session_id=${result.sessionId}&thread_id=${one}`, {
+    method: "POST", headers, body: JSON.stringify({ action: "pause", operation_id: crypto.randomUUID().replaceAll("-", "") }),
+  });
+  await expect(left.locator(`[data-thread-id="${one}"]`)).toHaveAttribute("data-activity-status", "paused");
+  for (const panel of panels) {
+    await expect(panel.locator(`[data-team-member-thread-id="${one}"] [data-activity-status]`))
+      .toHaveAttribute("data-activity-status", "paused");
+  }
+  await peerContext.close();
+  const { data } = await api(page, `${path}/${team.team_id}/members/${two}/leave`, { method: "POST", headers });
+  await expect.poll(() => order(right)).toEqual(data.members.map(member => member.thread_id));
+  await expect(left.locator(`[data-thread-id="${two}"]`)).toBeVisible();
+  result.teamSplit = { peerScroll, orders, remaining: await order(right) };
+  await writeFile(resultPath, JSON.stringify(result, null, 2));
+  assert.deepEqual(pageErrors, []);
 }
 
 async function verifyQueueDeletion(headers) {
@@ -738,6 +897,9 @@ async function run() {
   assert.equal(selected.model_plan_id, "default");
 
   await selectSession(page, result.sessionId, 1);
+  const directorySize = process.env.BACKYARD_CHILD_THREAD_SCENARIO?.match(/^directory-(\d+)$/);
+  if (process.env.BACKYARD_CHILD_THREAD_SCENARIO === "team-split") return verifySplitTeams(workspaceHeaders);
+  if (directorySize) return measureDirectory(workspaceHeaders, Number(directorySize[1]));
   if (deletionOnly) {
     const path = `/api/v1/sessions/${result.sessionId}`;
     const title = "同名 Thread";
@@ -897,6 +1059,37 @@ async function run() {
   const status = item.locator(".child-thread-status");
   // 父 Turn 先结算，子 Thread 回报通过原实时订阅继续推进。
   await expect(status).toHaveText("已完成", { timeout: 60_000 });
+  // 正在看主线程，子线程的回复只亮在自己的目录行。
+  await expect(item.locator(".child-thread-main .session-status-unread")).toBeVisible();
+  const sessionButton = page.locator(`button[data-session-id="${result.sessionId}"]`);
+  await expect(sessionButton).toBeVisible();
+  await expect(sessionButton.locator("..").locator(".session-status-unread")).toHaveCount(0);
+  // 只延迟原 GET，不伪造快照。切回首帧必须在重新确认之前可见。
+  const directory = `**/api/v1/sessions/${result.sessionId}/child-threads`;
+  const release = Promise.withResolvers();
+  let reads = 0;
+  const hold = async route => {
+    reads++;
+    await release.promise;
+    await route.continue();
+  };
+  await parentThread.getByRole("tab", { name: "文件", exact: true }).click();
+  await expect(panel).toBeHidden();
+  await page.route(directory, hold);
+  const started = performance.now();
+  try {
+    await openThreadNavigation();
+    await expect(item).toHaveAttribute("data-activity-status", "completed");
+    await expect(item.locator(".child-thread-main .session-status-unread")).toBeVisible();
+    await expect(item.locator(".child-thread-main")).toBeEnabled();
+    result.directory = { cachedVisibleMs: performance.now() - started };
+  } finally {
+    release.resolve();
+  }
+  await expect(panel).toHaveAttribute("aria-busy", "false");
+  await page.unroute(directory, hold);
+  assert.ok(reads <= 1, "同一次目录切回不应重复全读");
+  Object.assign(result.directory, { reads, verifiedMs: performance.now() - started });
   const title = (await item.locator(".child-thread-copy strong").innerText()).trim();
   const statusText = (await status.innerText()).trim();
   const childThreadId = await item.getAttribute("data-thread-id");
@@ -947,8 +1140,8 @@ async function run() {
   const childState = (await api(page, `/api/v1/sessions/${result.sessionId}/child-threads`, { headers: workspaceHeaders }))
     .data.items.find(child => child.thread_id === childThreadId);
   assert.equal(childState?.report_status, "completed", "固定回放的子线程报告必须已完成");
-  assert.equal(childState.status, "completed", "子线程状态必须反映已完成的报告");
-  assert.equal(statusText, "已完成", "索引状态必须与后端报告终态一致");
+  assert.equal(childState.activity.status, "completed", "子线程当前活动必须反映最近本地轮次");
+  assert.equal(statusText, "已完成", "索引状态必须与后端当前活动一致");
   assert.ok(metaText.includes("general-purpose"), `child 项元信息缺少 subagent_type: ${metaText}`);
   result.childThread = {
     childThreadId,
@@ -975,7 +1168,7 @@ async function run() {
   await debugTab.click();
   await waitUntil(childDebugSubscription, "子 Thread 调试状态的精确实时订阅");
   await expect(debugTab).toHaveAttribute("aria-selected", "true");
-  const debugOwner = childThread.getByRole("region", { name: "Node 源码调试" });
+  const debugOwner = childThread.getByRole("region", { name: "源码调试" });
   await expect(debugOwner.getByRole("status")).toContainText("未启动", { timeout: 30_000 });
   await expect(debugOwner.getByRole("button", { name: "在运行和调试中打开" })).toBeVisible();
   result.navigation = {
@@ -986,7 +1179,10 @@ async function run() {
   await childThread.getByRole("tab", { name: "文件", exact: true }).click();
   await selectSession(page, result.sessionId, 1);
   const reopenedPanel = await openThreadNavigation();
-  await reopenedPanel.locator(`.child-thread-item[data-thread-id="${childThreadId}"] .child-thread-main`).click();
+  const reopenedChild = reopenedPanel.locator(`.child-thread-item[data-thread-id="${childThreadId}"] .child-thread-main`);
+  await expect(reopenedChild).toBeVisible();
+  await expect(reopenedChild.locator(".session-status-unread")).toHaveCount(0);
+  await reopenedChild.click();
   await debugTab.click();
   await expect(debugTab).toHaveAttribute("aria-selected", "true");
   await expect(debugOwner).toBeVisible();

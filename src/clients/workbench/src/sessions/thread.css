@@ -1,5 +1,11 @@
 @import '../../../web/src/styles/session/sessionStatusIcon.css';
 
+.backyard-outline-row { display:flex; gap:6px; align-items:center; min-width:0; height:100%; padding-inline:4px; }
+.backyard-outline-row > :first-child:not(:last-child) { font-variant-numeric:tabular-nums; color:var(--vscode-descriptionForeground); }
+.backyard-outline-row > :last-child { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.backyard-outline-row.reading { box-shadow:inset 2px 0 var(--vscode-focusBorder); font-weight:600; }
+.monaco-list-row.selected .backyard-outline-row > :first-child { color:inherit; }
+
 .backyard-thread{--backyard-thread-toolbar-height:28px;position:relative;display:flex;flex-direction:column;box-sizing:border-box;color:var(--bkyd-text-body);background:var(--bkyd-page-background);overflow:hidden}
 
 .backyard-thread > .backyard-react-surface {

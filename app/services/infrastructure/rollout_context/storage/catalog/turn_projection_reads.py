@@ -127,8 +127,10 @@ class TurnProjectionReadMixin:
             f"AND root.role='user' WHERE t.turn_id IN ({placeholders})",
             ids,
         ).fetchall()
+        input_preview = include == {"input_preview"}
         v2_turns = connection.execute(
             _TURN_EXECUTIONS_SQL, {
+                "input_preview": input_preview,
                 "session_id": snapshot.session_id, "thread_id": snapshot.thread_id,
                 "view_id": view_id, "turn_ids": json.dumps(ids), "context_cutoff": context_cutoff,
                 "checkpoint_id": frozen_segment.checkpoint_id if frozen_segment else None, "commit_cutoff": commit_cutoff,
@@ -176,8 +178,7 @@ class TurnProjectionReadMixin:
         activity_bounds: dict[str, tuple[int | None, int | None]] = {}
         coordinates = []
         page_limit = min(activity_limit if activity_limit is not None else 256, 256)
-        user_preview = include == {"user_preview"}
-        activity_coordinates = () if user_preview else connection.execute(_ACTIVITY_COORDINATES_SQL, {
+        activity_coordinates = () if input_preview else connection.execute(_ACTIVITY_COORDINATES_SQL, {
             "view_id": view_id, "turn_ids": json.dumps(ids),
             "item_ids": json.dumps(item_ids) if item_ids is not None else None,
             "before_item": activity_before,
@@ -389,7 +390,7 @@ class TurnProjectionReadMixin:
             projection["composer_operation_id"] = composer_operation_id
             # 历史 Turn 以旧应用类型名持久化；对外统一为持久任务语义。
             projection["task_trigger"] = normalize_task_trigger(task_trigger)
-            if not user_preview and model_requests and (status != "completed_empty" or not truncated):
+            if not input_preview and model_requests and (status != "completed_empty" or not truncated):
                 projection.update(json.loads(model_requests))
             started = _required_datetime(started_at, field="executions.started_at") if started_at is not None else None
             created = _required_datetime(created_at, field="turn_records.created_at")
@@ -470,6 +471,20 @@ class TurnProjectionReadMixin:
                 projection["final_source"] = None
         for turn_id in truncated_turns:
             result[turn_id]["status"] = "truncated"
+        if input_preview:
+            # 轮次仍可见不代表其根输入可见。只允许定点读取当前页、当前冻结范围内的根。
+            visible_roots = dict(connection.execute(
+                "SELECT tr.turn_id,root.item_id FROM turn_records tr "
+                "CROSS JOIN item_catalog root ON root.item_id=tr.root_input_item_id "
+                "CROSS JOIN context_view_items member ON member.item_id=root.item_id "
+                f"WHERE tr.turn_id IN ({placeholders}) AND member.view_id=? AND member.visible=1 "
+                "AND member.source_kind='canonical' AND root.turn_id=tr.turn_id AND root.turn_scope='turn_root' "
+                "AND (? IS NULL OR member.context_selected=1 AND member.context_ordinal<=? AND root.commit_id<=?)",
+                (*ids, view_id, context_cutoff, context_cutoff, commit_cutoff),
+            ))
+            for turn_id, projection in result.items():
+                projection["root_input_item_id"] = visible_roots.get(turn_id)
+            return result
         # 历史沿同一可见 Item 坐标；live 另使用原结算的首次封存调用。
         # Composer 已应用输入只消费队列原回执，不从创建时间推断其所在批次。
         for row in connection.execute(

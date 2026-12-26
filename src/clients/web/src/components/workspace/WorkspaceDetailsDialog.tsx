@@ -97,11 +97,16 @@ export default function WorkspaceDetailsDialog({ target, workspaces, onClose, on
             })}</ul></dd></div>
             <div><dt>{t("gateway.workspaceDetails.registration")}</dt><dd>{t(workspace.managed ? "gateway.workspaceDetails.managed" : "gateway.workspaceDetails.external")}{workspace.system_default ? ` · ${t("gateway.workspaceDetails.systemDefault")}` : ""}</dd></div>
             <div><dt>{t("gateway.workspaceDetails.checkedAt")}</dt><dd>{workspace.checked_at}</dd></div>
-            <div className="workspace-dialog-wide"><dt>{t("gateway.workspaceDetails.connections")}</dt><dd>{t(workspace.connection_kind === "remote_gateway" ? "gateway.workspaceDetails.remote" : "gateway.workspaceDetails.local")}{workspace.remote_gateways.map(connection => <p key={connection.gateway_connection_id}>
-              {connection.name} <code>{connection.gateway_connection_id}</code> · {connection.username}@{connection.host}:{connection.port}
-              {action("settings", t("gateway.workspaceDetails.settings"), () => onOpenSettings(workspace, connection.gateway_connection_id))}
-              {action("logs:" + connection.gateway_connection_id, t("gateway.workspaceDetails.logs"), () => onOpenLogs(workspace, connection.gateway_connection_id))}
-            </p>)}</dd></div>
+            <div className="workspace-dialog-wide"><dt>{t("gateway.workspaceDetails.connections")}</dt><dd>
+              {t(workspace.connection_kind === "remote_gateway" ? "gateway.workspaceDetails.remote" : "gateway.workspaceDetails.local")}
+              {workspace.remote_gateways.map(connection => <div className="workspace-details-connection" key={connection.gateway_connection_id}>
+                {connection.name} <code>{connection.gateway_connection_id}</code> · {connection.username}@{connection.host}:{connection.port}
+                <div className="gateway-control-actions">
+                  {action("settings", t("gateway.workspaceDetails.settings"), () => onOpenSettings(workspace, connection.gateway_connection_id))}
+                  {action("logs:" + connection.gateway_connection_id, t("gateway.workspaceDetails.logs"), () => onOpenLogs(workspace, connection.gateway_connection_id))}
+                </div>
+              </div>)}
+            </dd></div>
           </> : null}
         </dl>
         {!workspace ? <p className="workspace-dialog-error bkyd-error-notice" role="alert">{t("gateway.workspaceDetails.unavailable")}</p> : null}

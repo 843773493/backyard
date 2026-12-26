@@ -39,11 +39,23 @@ message ModelReferenceDTO {
   string model_id = 2;
 }
 
+message VoiceModelCapabilitiesDTO {
+  optional string mode = 1;
+  repeated string supported_endpoints = 2;
+  map<string, string> sources = 3;
+  string transcription_status = 4;
+  string realtime_status = 5;
+  bool coding = 6;
+  optional string transcription_reason = 7;
+  optional string realtime_reason = 8;
+}
+
 message ConfiguredModelDTO {
   ModelReferenceDTO model_ref = 1;
   string model = 2;
   optional string name = 3;
   optional string provider_name = 4;
+  optional VoiceModelCapabilitiesDTO voice = 5;
 }
 
 message ModelPlanDTO {
@@ -59,6 +71,7 @@ message ModelPlansDTO {
   string active_digest = 3;
   repeated ModelPlanDTO plans = 4;
   repeated ConfiguredModelDTO configured_models = 5;
+  repeated ConfiguredModelDTO voice_models = 6;
 }
 
 message AgentStateMessagesDTO {
@@ -76,6 +89,17 @@ message ArtifactDTO {
   optional google.protobuf.Struct metadata = 6;
 }
 
+message ConfigVoiceSelectionDTO {
+  optional ModelReferenceDTO model = 1;
+  string status = 2;
+  optional string reason = 3;
+}
+
+message ConfigVoiceDTO {
+  ConfigVoiceSelectionDTO transcription = 1;
+  ConfigVoiceSelectionDTO realtime = 2;
+}
+
 message ConfigDTO {
   string default_model = 1;
   string default_orchestration = 2;
@@ -84,6 +108,7 @@ message ConfigDTO {
   repeated string ignored_paths = 5;
   optional bool auto_summarize = 6;
   optional google.protobuf.Struct metadata = 7;
+  optional ConfigVoiceDTO voice = 8;
 }
 
 message CompactionCatalogStateDTO {
@@ -270,6 +295,7 @@ message ConfigSourceDocumentDTO {
   repeated backyard.common.v1.ConfigNodeInspectionDTO nodes = 25;
   // 选定来源实际父节点中的实体定义归属；不根据文件层级重算。
   repeated ConfigSourceOriginDTO source_inherited_origins = 26;
+  repeated ConfiguredModelDTO voice_models = 27;
 }
 
 message LlmCredentialInput {
@@ -332,6 +358,8 @@ message LlmModelMetadataDTO {
   optional string catalog_provider = 9;
   // 输入与输出合计的总上下文窗口；不代表请求输出上限。
   optional int64 context_window = 10;
+  optional string mode = 11;
+  repeated string supported_endpoints = 12;
 }
 
 message LlmModelCatalogDTO {
@@ -425,6 +453,7 @@ message ConfigSourcePreflightDTO {
   optional ConfigModelInspectionDTO active_model_options = 6;
   optional ConfigProviderInspectionDTO provider_options = 7;
   optional ConfigProviderInspectionDTO active_provider_options = 8;
+  repeated ConfiguredModelDTO voice_models = 9;
 }
 
 message ConfigDefinitionCopyEditDTO {
@@ -493,6 +522,7 @@ message ConfigModelInspectionDTO {
   google.protobuf.Struct inherited_settings = 11;
   google.protobuf.Struct network = 12;
   bool shared = 13;
+  optional VoiceModelCapabilitiesDTO voice = 14;
 }
 
 message ConfigPlanModelOptionsDTO {
@@ -589,12 +619,19 @@ message ChildThreadListDTO {
   int64 total = 3;
   reserved 4, 5;
   reserved "teams";
+  optional ThreadActivityDTO main_activity = 6;
+  repeated string removed_thread_ids = 7;
+  string generation = 8;
+  int64 revision = 9;
+  optional string next_cursor = 10;
 }
 
 message SessionTeamDirectoryDTO {
   string session_id = 1;
   repeated TeamBoardSummaryDTO items = 2;
   repeated TeamThreadDTO threads = 3;
+  string generation = 4;
+  int64 revision = 5;
 }
 
 message TeamThreadDTO {
@@ -863,13 +900,30 @@ message ChildThreadSummaryDTO {
   optional string subagent_type = 5;
   optional string title = 6;
   optional string admission_state = 8;
-  // 子线程合成展示状态；bound 仅表示初始 admission 已绑定，不保证 Job 已开始。
-  string status = 9;
+  reserved 9;
+  reserved "status";
   optional ChildThreadRuntimeDTO runtime = 10;
   optional string report_execution_id = 11;
   optional string report_status = 12;
   optional string report_turn_id = 13;
   ArchiveOperationDTO archive_operation = 14;
+  ThreadActivityDTO activity = 15;
+  google.protobuf.Timestamp sort_at = 16;
+}
+
+message ThreadActivityDTO {
+  string thread_id = 1;
+  string status = 2;
+  bool paused = 3;
+  optional string job_id = 4;
+  optional string execution_id = 5;
+}
+
+message SessionDirectoryChangeDTO {
+  google.protobuf.ListValue resource_ids = 1;
+  string generation = 2;
+  optional int64 previous_revision = 3;
+  int64 revision = 4;
 }
 
 message ChildThreadBlockerDTO {
@@ -1113,6 +1167,56 @@ message McpServerDTO {
   reserved 7;
   optional string unavailable_reason = 8;
   optional McpServiceReferenceDTO service = 9;
+  string display_name = 10;
+  bool persistent = 11;
+  string registration_id = 12;
+  repeated string available_actions = 13;
+  string created_by = 14;
+  optional McpServerDefinitionDTO definition = 15;
+}
+
+message McpServerDefinitionDTO {
+  string transport = 1;
+  bool enabled = 2;
+  optional string display_name = 3;
+  optional string url = 4;
+  map<string, McpPrivateHeaderRefDTO> headers = 5;
+  optional string redirect_uri = 6;
+  optional McpServiceReferenceDTO service = 7;
+  optional string command = 8;
+  repeated string args = 9;
+  optional string cwd = 10;
+  map<string, string> env = 11;
+  map<string, string> plain_headers = 12;
+}
+
+message McpRegistrationRequestDTO {
+  McpWorkspaceTargetDTO target = 1;
+  string operation_id = 2;
+  string action = 3;
+  optional string server_id = 4;
+  optional string registration_id = 5;
+  optional bool persistent = 6;
+  optional McpServerDefinitionDTO definition = 7;
+  optional string preview_id = 8;
+}
+
+message McpRegistrationDTO {
+  string server_id = 1;
+  string registration_id = 2;
+  string preview_id = 3;
+  bool persistent = 4;
+  string display_name = 5;
+  string action = 6;
+}
+
+message McpRegistrationResponseDTO {
+  int32 code = 1;
+  string message = 2;
+  McpRegistrationDTO data = 3;
+  string request_id = 4;
+  McpWorkspaceTargetDTO target = 5;
+  uint32 protocol_version = 6;
 }
 
 message McpToolDTO {
@@ -1169,6 +1273,7 @@ message McpPrivateHeaderRefDTO {
   string header_name = 4;
   string endpoint = 5;
   string version = 6;
+  string gateway_id = 7;
 }
 
 // 仅通过受保护的 no-store POST 交付私有值，禁止复制到日志或普通配置。
@@ -1230,6 +1335,8 @@ message McpAuthorizationResponseDTO {
 
 message MessageSkillSelection {
   repeated string skill_refs = 1;
+  // 由目标目录签发，绑定 Gateway、工作区、范围、包、插件、版本和制品摘要。
+  repeated string plugin_refs = 2;
 }
 
 message ComposerSkillDTO {
@@ -4116,6 +4223,24 @@ message TurnResponseSourceDTO {
   optional TurnMessageGroupSourceDTO message_group = 19;
 }
 
+// 大纲只返回根输入的可见文本与可核验的导航引用，来源私有提示不出端。
+message TurnInputSummaryDTO {
+  string source = 1;
+  string preview = 2;
+  bool truncated = 3;
+  int64 attachment_count = 4;
+  optional string source_session_id = 5;
+  optional string source_thread_id = 6;
+  optional string source_turn_id = 7;
+  optional string task_id = 8;
+  optional string terminal_id = 9;
+  optional string goal_id = 10;
+  optional string source_gateway_id = 11;
+  optional string source_workspace_id = 12;
+  optional string channel_account_id = 13;
+  optional string source_name = 14;
+}
+
 message TurnSummaryDTO {
   string turn_id = 1;
   string job_id = 2;
@@ -4163,6 +4288,8 @@ message TurnSummaryDTO {
   TurnModelRequestDTO last_model_request = 37;
   TurnModelRequestDTO first_model_request = 38;
   optional string composer_operation_id = 39;
+  TurnInputSummaryDTO input_summary = 40;
+  optional string final_item_id = 41;
 }
 
 // 从同一次请求的已提交消息组投影，缺少上游事实时保持未知。
@@ -4832,7 +4959,7 @@ message ContextContentReferenceDTO {
 message ThreadItemInspectionRequest {
   optional string item_id = 1;
   optional string message_id = 2;
-  // content_metadata 返回格式／资源引用；content 供编辑器打开；raw_content 保留 canonical Item 文本原文。
+  // content_metadata 返回格式／资源引用；content 供编辑器打开；raw_content 保留 canonical Item 文本原文；input_text 只返回根输入可展示的文本。
   string operation = 3;
   optional ContextContentReferenceDTO content_ref = 4;
 }
@@ -4883,4 +5010,92 @@ message WorkspaceFileReferenceTargetDTO {
   optional WorkspaceFileContentDTO preview = 4;
   bool previewable = 5;
   bool native_reveal = 6;
+}
+
+message ToolTestHistoryModelDTO {
+  ModelReferenceDTO model_ref = 1;
+  string status = 2;
+  int64 completed = 3;
+  int64 passed = 4;
+  optional double success_rate = 5;
+}
+
+message ToolTestHistoryRunDTO {
+  string run_id = 1;
+  string tool_name = 2;
+  google.protobuf.Timestamp created_at = 3;
+  string status = 4;
+  repeated ToolTestHistoryModelDTO models = 5;
+}
+
+message ToolTestHistoryDTO {
+  repeated ToolTestHistoryRunDTO items = 1;
+}
+
+message ModelTestHistoryItemDTO {
+  string operation_id = 1;
+  string started_at = 2;
+  string status = 3;
+  int64 attempts = 4;
+  optional int64 first_text_ms = 5;
+  optional int64 duration_ms = 6;
+  bool incomplete = 7;
+}
+
+message ModelTestHistoryDTO {
+  repeated ModelTestHistoryItemDTO items = 1;
+}
+
+message UsageAttempt {
+  string provider_id = 1;
+  string provider_source = 2;
+  string model = 3;
+  string purpose = 4;
+  optional string credential_ref = 5;
+  optional string credential_version = 6;
+  string attempt_id = 7;
+  string model_id = 8;
+  string started_at = 9;
+  string status = 10;
+  optional int64 elapsed_ms = 11;
+  optional int64 first_output_ms = 12;
+  map<string, int64> quantities = 13;
+  map<string, string> upstream = 14;
+  map<string, string> reference = 15;
+  optional string reference_source = 16;
+  bool retry = 17;
+  bool fallback = 18;
+  optional string session_id = 19;
+  optional string thread_id = 20;
+  optional string operation_id = 21;
+  optional string test_status = 22;
+  optional int64 test_elapsed_ms = 23;
+  optional int64 test_first_text_ms = 24;
+  optional string error_kind = 25;
+}
+
+message ProviderUsageDetailsDTO {
+  repeated UsageAttempt items = 1;
+  optional string next_cursor = 2;
+}
+
+// 绑定只在原实时订阅内有效，不保存到消息、队列或历史回执。
+message ClientActionReadyDTO {
+  string channel = 1;
+}
+
+message ClientActionRequestDTO {
+  string action_id = 1;
+  string operation_id = 2;
+  string session_id = 3;
+  string thread_id = 4;
+  string kind = 5;
+  google.protobuf.Struct payload = 6;
+}
+
+message ClientActionReplyDTO {
+  string channel = 1;
+  string action_id = 2;
+  string phase = 3;
+  google.protobuf.Struct result = 4;
 }

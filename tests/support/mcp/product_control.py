@@ -107,6 +107,13 @@ def product_case(request: pytest.FixtureRequest, product_workspace, free_tcp_por
                     base_url=gateway_url, timeout=30,
                     headers={**LOCAL_TOKEN_HEADERS, "X-Workspace-ID": case.mount.workspace_id},
                 ) as client:
+                    async with asyncio.timeout(60):
+                        while True:
+                            result = await client.get("/api/v1/health")
+                            if result.status_code != 503 or result.json().get("detail", {}).get("code") != "workspace_starting":
+                                result.raise_for_status()
+                                break
+                            await asyncio.sleep(0.2)
                     yield client, replay, case
             finally:
                 try:

@@ -13,6 +13,7 @@ from pydantic import ValidationError
 
 from app.core.failures import failure_detail
 from app.core.path_utils import get_gateway_root
+from app.core.search_deadline import bounded_seconds
 from app.gateway.control.diagnostic_logs import (
     locate_diagnostic_log,
     query_diagnostic_logs,
@@ -104,7 +105,7 @@ async def read_diagnostic_log_target(
         registry.remote_connection_for_target(target, connection_id=connection.connection_id)
     credential = FederationCredentialStore(storage_path=get_gateway_root() / "credentials/federation.json").get(connection.connection_id)
     deadline = payload.deadline_at if isinstance(payload, GatewayDiagnosticLogQueryRequest) else None
-    remaining = min(15.0, deadline - time()) if deadline is not None else 15.0
+    remaining = bounded_seconds(15.0, deadline, utc_now=time())
     if remaining <= 0:
         raise httpx.ReadTimeout("远端运行日志查询总期限已到，未分发请求")
     reference = registry.acquire_remote_gateway_reference(connection.connection_id)

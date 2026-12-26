@@ -201,6 +201,10 @@ class ChannelDeliveryDTO(_ChannelValue):
     updated_at: str = Field(min_length=1)
     failure: ChannelFailureDTO | None = None
     platform_message_ids: list[str] = Field(default_factory=list)
+    # 仅快照展开所属记录的冻结目标，KV 和工具结果不重复保存。
+    target: ChannelBindingTarget | None = Field(default=None, exclude_if=lambda value: value is None)
+    binding_revision: int | None = Field(default=None, ge=1, exclude_if=lambda value: value is None)
+    direction: Literal["inbound", "outbound"] | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class ChannelSnapshotDTO(_ChannelValue):

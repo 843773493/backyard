@@ -8,7 +8,7 @@ Browser 领域 owner，负责创建及真实工具调用；共用工作区资源
 browser_resources/
 ├── owner.py       Browser 领域状态与生命周期，委托共享资源 owner 处理通用保留和释放
 ├── captures.py    已发布用户截图和录制的目录、URI 与读取资格
-├── html_preview.py 同机 HTML 文件能力，限目标工作区、资源版本和同一目录树
+├── html_preview.py 同机 HTML 文件能力，允许当前工作区或本机 Gateway 绑定的 files；只签发文档父目录及其子树，绑定工作区、浏览器与资源版本
 └── operations.py  单次受信 Browser 调用，持有 operation lease 并核实外部回执
 ```
 

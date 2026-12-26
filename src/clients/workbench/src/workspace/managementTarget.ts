@@ -6,14 +6,15 @@ import type { ServicesAccessor } from '../../upstream/src/vs/platform/instantiat
 import { IQuickInputService } from '../../upstream/src/vs/platform/quickinput/common/quickInput.js';
 import { t } from '../../../shared/core/i18n/index.js';
 import actionTitles from '../../../shared/core/i18n/actionTitles.en.json';
+import { onConnectionInvalidated, type ConnectionTarget } from '../../../web/src/api/gateway/connectionDirectory.js';
 import { onGatewayTokenInvalidated } from '../../../web/src/api/http.js';
-import type { GatewayManagementDirectoryDTO, GatewayManagementTargetDTO } from '../../../web/src/types/protocol_generated/backyard/gateway/v2/public.js';
+import type { GatewayManagementDirectoryDTO, GatewayManagementTargetDTO } from '@backyard/protocol/json/gateway/v2/public';
 import { listGatewayManagementTargets } from '../../../web/src/gatewayApi.js';
 import { workspaceContext } from './workspaceContext.js';
 import type { GatewayWorkspace } from '../../../web/src/types/backend.js';
 
 type ManagementScope = 'extensions' | 'settings' | 'panel';
-export type ManagementTarget = GatewayManagementTargetDTO;
+export type ManagementTarget = Pick<GatewayManagementTargetDTO, 'gateway_id' | 'gateway_connection_id' | 'name' | 'connection_kind' | 'connection_error' | 'ssh_config_host' | 'host'> & Partial<Pick<GatewayManagementTargetDTO, 'status' | 'failure_scope'>>;
 const selections = new Map<ManagementScope, { entryGatewayId: string; target: ManagementTarget }>();
 const selecting = new Map<ManagementScope, AbortController>();
 const workspaceSelections = new Map<string, string>();
@@ -26,14 +27,17 @@ const panelManagementChanged = new Emitter<void>();
 export const onDidChangePanelManagementTarget = panelManagementChanged.event;
 
 /** 管理操作绑定页面 Gateway 和凭据；管理选择改变不会改变操作 owner。 */
-export function createManagementTargetLifecycle(message: string, expectedEntryGatewayId?: string) {
+export function createManagementTargetLifecycle(message: string, expectedEntryGatewayId?: string, route?: ConnectionTarget, parent?: AbortSignal) {
   const entryGatewayId = workspaceContext.getSnapshot().gatewayId;
   if (!entryGatewayId) throw new Error(t('workbench.managementTarget.gatewayNotReady'));
   if (expectedEntryGatewayId && entryGatewayId !== expectedEntryGatewayId) throw new Error(message);
   const cancellation = new CancellationTokenSource();
   const controller = new AbortController();
   const invalidate = () => { cancellation.cancel(); controller.abort(new Error(message)); };
-  const releaseAuth = onGatewayTokenInvalidated(0, invalidate);
+  const releaseRoute = route && onConnectionInvalidated(0, route, invalidate);
+  if (parent?.aborted) invalidate();
+  else parent?.addEventListener('abort', invalidate, { once: true });
+  const releaseAuth = onGatewayTokenInvalidated(0, reason => { if (reason !== 'refresh') invalidate(); });
   const releaseContext = workspaceContext.subscribe(() => {
     if (workspaceContext.getSnapshot().gatewayId !== entryGatewayId) invalidate();
   });
@@ -48,7 +52,10 @@ export function createManagementTargetLifecycle(message: string, expectedEntryGa
     token: cancellation.token,
     signal: controller.signal,
     check,
-    dispose() { releaseAuth(); releaseContext(); cancellation.dispose(); controller.abort(); },
+    dispose() {
+      parent?.removeEventListener('abort', invalidate);
+      releaseRoute?.(); releaseAuth(); releaseContext(); cancellation.dispose(); controller.abort();
+    },
   };
 }
 
@@ -160,7 +167,7 @@ for (const scope of ['extensions', 'settings'] as const) registerAction2(class e
     selecting.set(scope, controller);
     controller.signal.addEventListener('abort', () => cancellation.cancel(), { once: true });
     const invalidate = () => { controller.abort(new Error(t('workbench.managementTarget.accessChanged'))); cancellation.cancel(); };
-    const releaseUser = onGatewayTokenInvalidated(0, invalidate);
+    const releaseUser = onGatewayTokenInvalidated(0, reason => { if (reason !== 'refresh') invalidate(); });
     const releaseContext = workspaceContext.subscribe(() => { if (workspaceContext.getSnapshot().gatewayId !== entry) invalidate(); });
     try {
       const targets = await listManagementTargets(controller.signal);

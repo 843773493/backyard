@@ -14,7 +14,10 @@ import pytest
 from backyard_process_runtime import bounded_command_args
 
 from tests.harness.python.run_context import TestRunContext
-from tests.harness.python.web_workbench import validate_source_workbench_assets
+from tests.harness.python.web_workbench import source_workbench_assets
+from tests.harness.python.web_workbench import (
+    web_workbench_assets as web_workbench_assets,  # noqa: PLC0414
+)
 from tests.support.paths import chromium_temporary_environment
 from tests.support.target_gateway_network import TargetGatewayNetwork
 
@@ -26,8 +29,7 @@ def ownership_scene(
 ) -> Path:
     """启动前只准备本场景输入；两工作区由原网络装具复制同一显式父引用。"""
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
-    assets = Path(os.environ["BACKYARD_SETTINGS_OWNER_WEB_ASSETS"]).resolve(strict=True)
-    validate_source_workbench_assets(context.project_root, assets)
+    assets = source_workbench_assets(request, os.getenv("BACKYARD_SETTINGS_OWNER_WEB_ASSETS"))
     assert (assets / "version.json").is_file()
     monkeypatch.setenv("BACKYARD_WEB_ASSETS", str(assets))
     monkeypatch.setenv("LITELLM_LOCAL_MODEL_COST_MAP", "true")

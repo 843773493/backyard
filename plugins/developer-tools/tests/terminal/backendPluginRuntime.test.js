@@ -46,7 +46,11 @@ test("Terminal 仅以 Gateway 插件身份启动，并保护 HTTP 与 WebSocket 
     env: {
       ...process.env,
       BACKYARD_PROJECT_ROOT: packageRoot,
-      WORKSPACE_ROOT: workspaceRoot,
+      BACKYARD_PLUGIN_WORKSPACE: JSON.stringify({
+        instance_id: instanceId, workspace_id: workspaceId, plugin_id: "terminal", workspace_root: workspaceRoot,
+        identity_file: path.join(workspaceRoot, ".bkyd", "workspace-identity.json"),
+        state_dir: path.join(workspaceRoot, ".bkyd", "terminal-manager"),
+      }),
       BACKYARD_WORKSPACE_ID: workspaceId,
       BACKYARD_RUNTIME_CONTROL_TOKEN: token,
       BACKYARD_RUNTIME_OBSERVATION: JSON.stringify({

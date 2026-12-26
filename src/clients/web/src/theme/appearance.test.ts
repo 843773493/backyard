@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test';
+import { mergeButtonTextures, voiceSlots } from "./buttonTextures";
 import { mergeAppearanceSurfaces, readAppearanceSettings, resolveSurfaceMaterial, resolveComposerOrnament, ornamentRoles } from './appearance';
 
 const selection = { gateway_id: 'gateway', package_id: 'theme', plugin_id: 'lake', theme_id: 'lake' };
@@ -84,4 +85,18 @@ describe('Composer 五组装饰', () => {
   ])('拒绝不完整、错角色或非 HTTP 装饰 %j', surfaces => {
     expect(() => readAppearanceSettings({ overrides: { surfaces } })).toThrow();
   });
+});
+
+test("听写与通话图标分别覆盖和清除，保留边框纹理", () => {
+  const icon = { gateway_id: "gw", asset_id: "b".repeat(64) };
+  for (const slot of voiceSlots) {
+    const read = (enabled: boolean) => {
+      const style = { border_texture: { mode: "none" }, ...(enabled ? { icon_image: icon } : {}) };
+      const appearance = readAppearanceSettings({ overrides: { controls: { button: { slots: { [slot]: style } } } } });
+      return mergeButtonTextures(undefined, appearance.overrides.controls?.button);
+    };
+    expect(read(true).get(slot + ".icon")?.asset).toEqual({ kind: "user", gatewayId: "gw", assetId: icon.asset_id });
+    expect(read(false).has(slot + ".icon")).toBeFalse();
+    expect(read(false).get(slot)).toBeNull();
+  }
 });

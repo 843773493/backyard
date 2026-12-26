@@ -250,3 +250,16 @@ test("超长调用参数按上限截断并保留省略标记", () => {
   expect(display.parametersText?.endsWith("…")).toBe(true);
   expect(display.parametersText?.length).toBeLessThanOrEqual(1201);
 });
+
+test("仅真实的连接管理注册结果携带工作区和原注册身份，预览及同形的其它结果不提供动作", () => {
+  const registration = { server_id: "server", registration_id: "frozen", display_name: "工具库", persistent: false, action: "register" };
+  const result = { authorization_layer: "server", registration, target: { gateway_id: "gateway", workspace_id: "workspace" } };
+  const project = (name: string, value: Record<string, unknown>) => deriveToolRowDisplay(
+    newProtocolToolItem("invoke_extension_tool", { tool_name: name }, value), false).mcp;
+  expect(project("connections.manage", result)).toEqual({ gatewayId: "gateway", workspaceId: "workspace", serverId: "server",
+    registrationId: "frozen", displayName: "工具库", persistent: false });
+  expect(project("other", result)).toBeUndefined();
+  expect(project("connections.manage", { ...result, registration: undefined, preview: registration })).toBeUndefined();
+  expect(project("connections.manage", { ...result, registration: { ...registration, registration_id: "" } })).toBeUndefined();
+  expect(project("connections.manage", { ...result, registration: { ...registration, action: "remove" } })).toBeUndefined();
+});

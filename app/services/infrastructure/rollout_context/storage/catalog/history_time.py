@@ -2,18 +2,15 @@
 
 import json
 import sqlite3
-from collections.abc import Iterator
-from contextlib import contextmanager
-from time import monotonic
 
-from app.domain.itemized.identity.item_projection import ItemProjectionIdentity
-from app.domain.itemized.identity.tool_call_identity import provider_tool_call_id
 from app.services.infrastructure.rollout_context.storage.catalog.view_ancestry import (
     is_view_ancestor,
 )
 from app.services.infrastructure.rollout_context.storage.catalog.view_items.store import (
     read_last_visible_ordinal,
 )
+
+from .read_budget import read_budget
 
 
 def history_time_bounds(connection: sqlite3.Connection, view_id: str) -> tuple[int, int, int]:
@@ -32,24 +29,8 @@ def history_view_retained(
     return row == (branch_id,) and is_view_ancestor(connection, view_id, active_view_id)
 
 
-@contextmanager
-def history_time_read_budget(connection: sqlite3.Connection, deadline: float) -> Iterator[None]:
-    expired = False
-
-    def check_deadline() -> int:
-        nonlocal expired
-        expired = monotonic() >= deadline
-        return int(expired)
-
-    connection.set_progress_handler(check_deadline, 1000)
-    try:
-        yield
-    except sqlite3.OperationalError as error:
-        if expired:
-            raise TimeoutError("历史取材达到 SQLite 读取期限") from error
-        raise
-    finally:
-        connection.set_progress_handler(None, 0)
+def history_time_read_budget(connection: sqlite3.Connection, deadline: float, *, tool_ids: bool = False):
+    return read_budget(connection, deadline, "历史取材达到 SQLite 读取期限", tool_ids=tool_ids)
 
 
 def history_compaction_scope(
@@ -112,8 +93,6 @@ def history_time_candidates(
     checkpoint_ns: str, summary_ids: tuple[str, ...],
 ) -> list[tuple[int, int, str, int, bool]]:
     order, seek = ("DESC", "<") if reverse else ("ASC", ">")
-    connection.create_function("history_provider_tool_id", 2, lambda model, call:
-        provider_tool_call_id(ItemProjectionIdentity(model_call_id=model), call), deterministic=True)
     # SQLite 只能在分开查询时对同一时刻中的 item_sequence 真正 seek。
     return connection.execute(
         f"""
@@ -183,9 +162,9 @@ def history_time_candidates(
                   AND prior.turn_id IS result.turn_id AND prior.execution_id IS result.execution_id
                   AND prior.item_sequence<result.item_sequence
                   AND prior.tool_call_id IN (
-                      history_provider_tool_id(json_extract(result.identity,'$.model_call_id'),result.tool_call_id),
+                      catalog_tool_call_id(json_extract(result.identity,'$.model_call_id'),result.tool_call_id),
                       json_extract(result.identity,'$.model_call_id') || ':tool-call:' ||
-                        history_provider_tool_id(json_extract(result.identity,'$.model_call_id'),result.tool_call_id)
+                        catalog_tool_call_id(json_extract(result.identity,'$.model_call_id'),result.tool_call_id)
                   )
                   AND COALESCE(json_extract(prior.projection_manifest_json,'$.source_manifest.protection'),'public')='public'
                   AND EXISTS (

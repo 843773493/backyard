@@ -39,7 +39,7 @@ _TOOL_REGISTRATIONS: dict[str, _ToolRegistration] = {
         action_name="list_debug_configurations",
     ),
     "list_debug_runs": _ToolRegistration(
-        description="发现当前 Thread 和本工作区有权附加的 Node 调试运行；不启动或改变运行。",
+        description="发现当前 Thread 和本工作区有权附加的 JavaScript 或 Python 调试运行；不启动或改变运行。",
         input_model=_NoArgumentInput,
         action_name="list_debug_runs",
     ),

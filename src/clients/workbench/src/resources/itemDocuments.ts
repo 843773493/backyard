@@ -4,7 +4,7 @@ import { workspaceRequestTargetFromKey } from '../../../web/src/api/workspaceIde
 import { onGatewayTokenInvalidated } from '../../../web/src/api/http.js';
 import { workspaceContext } from '../workspace/workspaceContext.js';
 import { t } from '../../../shared/core/i18n/index.js';
-import type { ContextContentReferenceDTO, ThreadItemContentDTO, ThreadItemInspectionDTO } from '../../../web/src/types/protocol_generated/backyard/workspace/v2/public.js';
+import type { ContextContentReferenceDTO, ThreadItemContentDTO, ThreadItemInspectionDTO } from '@backyard/protocol/json/workspace/v2/public';
 import { URI } from '../../upstream/src/vs/base/common/uri.js';
 import { VSBuffer } from '../../upstream/src/vs/base/common/buffer.js';
 import type { CancellationToken } from '../../upstream/src/vs/base/common/cancellation.js';

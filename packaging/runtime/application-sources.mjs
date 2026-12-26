@@ -82,6 +82,9 @@ export function copyApplicationSources(projectRoot, applicationRoot, { nativeBro
   cpSync(path.join(projectRoot, "LICENSE"), path.join(applicationRoot, "LICENSE"));
   // 只交付 attach 页面实际引用的静态文件，不把前端开发依赖树带进运行时。
   for (const relative of [
+    // 启动预检早于插件安装，只运行本次发行自带的检查点 owner。
+    "plugins/developer-tools/src/browser/server/browserStateStore.js",
+    "plugins/developer-tools/src/browser/server/migrations/v1_json_to_v2_bcp.js",
     "packages/ui/src/action-button/button.css",
     "node_modules/@xterm/xterm/LICENSE",
     "node_modules/@xterm/xterm/css/xterm.css",

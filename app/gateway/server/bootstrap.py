@@ -345,32 +345,15 @@ async def _complete_registry_startup(
             configured_active_workspace_key = target.key
             break
 
-    for connection in registry.remote_gateway_connections():
-        if not connection.enabled:
-            continue
-        if connection.connection_id in configured_connections and not restore_configured_connections:
-            continue
-        try:
-            await reconnect_remote_gateway(
-                registry=registry,
-                connection_id=connection.connection_id,
-                log_dir=get_runtime_log_root(),
-                health_request_timeout_seconds=(
-                    resolved_gateway_config.gateway_process_health_request_timeout_seconds
-                ),
-                health_poll_interval_seconds=(
-                    resolved_gateway_config.gateway_process_health_poll_interval_seconds
-                ),
-            )
-        except Exception as error:  # noqa: BLE001 — 独立记录各远端恢复失败，继续其它连接。
-            message = failure_detail(
-                error, stage="remote_gateway_restore",
-                label=f"恢复远程 Gateway 失败: connection_id={connection.connection_id}",
-            )
-            registry.mark_remote_gateway_error(connection.connection_id, message)
-            for target in registry.targets():
-                if connection.connection_id in target.remote_gateway_connection_ids:
-                    registry.mark_connection_error(target.key, message)
+    # 普通冷启动由 listener 就绪后的连接 owner 独立恢复；接管验证仍在原提交期限内执行。
+    if preserve_existing_managed_runtimes:
+        for connection in registry.remote_gateway_connections():
+            if connection.enabled and connection.connection_id not in configured_connections:
+                await reconnect_remote_gateway(
+                    registry=registry, connection_id=connection.connection_id, log_dir=get_runtime_log_root(),
+                    health_request_timeout_seconds=resolved_gateway_config.gateway_process_health_request_timeout_seconds,
+                    health_poll_interval_seconds=resolved_gateway_config.gateway_process_health_poll_interval_seconds,
+                )
 
     requested_active_workspace_key = (
         configured_active_workspace_key

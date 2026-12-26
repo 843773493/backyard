@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal, Protocol, TypeAlias
@@ -50,7 +50,9 @@ class ThreadResidencySnapshot:
 
 
 class ResidencyBlockerSource(Protocol):
-    def residency_blockers(self, session_id: str, thread_id: str) -> Sequence[ResidencyBlocker]: ...
+    def residency_blockers(
+        self, session_id: str, thread_ids: tuple[str, ...],
+    ) -> Mapping[str, Sequence[ResidencyBlocker]]: ...
 
 
 class ThreadGenerationSnapshot(Protocol):

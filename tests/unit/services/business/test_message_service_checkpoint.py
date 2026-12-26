@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage
 
+from app.abstractions.state_conflict import ClientStateConflictError
 from app.agents.skill_catalog import build_workspace_skill_catalog
 from app.core.execution_admission_context import execution_admission_scope
 from app.core.path_utils import get_session_path_resolver
@@ -18,6 +20,7 @@ from app.domain.itemized.execution_admission import InternalExecutionIntent
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.domain.itemized.records import user_input_payload
 from app.prompting import PromptSection, internal_message_factory
+from app.schemas.gateway.skill_sources import PluginSkillSourceDTO, PublishedPluginDTO
 from app.schemas.internal_v2.message import (
     AttachmentRef,
     MessageCreateRequest,
@@ -26,6 +29,10 @@ from app.schemas.internal_v2.message import (
 from app.services.business.message_service import MessageService
 from app.services.infrastructure.resource_platform.registry.semantic_registry import (
     ResourceRegistry,
+)
+from app.services.infrastructure.resource_platform.sources.skill_source_identity import (
+    plugin_mention_id,
+    plugin_skill_identity,
 )
 from app.services.infrastructure.resource_platform.sources.workspace_file_resources import (
     WorkspaceFileResourceRegistry,
@@ -38,6 +45,12 @@ from app.services.infrastructure.rollout_context.checkpoint.message_codec import
 )
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
+)
+from app.services.infrastructure.rollout_context.checkpoint.seal.preparation import (
+    _check_plugin_mentions,
+)
+from app.services.infrastructure.rollout_context.runtime.context_sources.models import (
+    SkillCatalogActivationSnapshot,
 )
 from app.services.infrastructure.workspace_file_watch_service import (
     WorkspaceFileWatchService,
@@ -52,6 +65,92 @@ from app.services.mapping.message_content import (
 from tests.support.message_service import accept_queued_message, build_message_service
 
 MESSAGE_TIME = "2026-07-14T00:00:00+00:00"
+
+
+async def test_plugin_setup_resolves_only_current_artifact_not_same_name(tmp_path):
+    workspace = tmp_path / "workspace"
+    skill = workspace / ".bkyd/skills/setup/SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("---\nname: setup\ndescription: Local setup\n---\nlocal body", encoding="utf-8")
+    files = WorkspaceFileResourceRegistry(workspace_root=workspace,
+        watch_service=WorkspaceFileWatchService(workspace_root=workspace))
+    local = build_workspace_skill_catalog(workspace, registry=ResourceRegistry(), file_registry=files,
+                                          bundled_skill_groups=(), include_agents_md=False)
+    gateway = "gateway_" + "1" * 32
+    target = PluginSkillSourceDTO(package_id="sample", plugin_id="channel", package_version="1.0.0",
+                                  package_digest="a" * 64, contribution_id="setup")
+    _, identity, _ = plugin_skill_identity(gateway, target)
+    [entry] = local.entries
+    current = replace(local, gateway_id=gateway)
+
+    async def catalog():
+        return current
+
+    messages = build_message_service(tmp_path, workspace_root=workspace, skill_catalog=catalog)
+    with pytest.raises(ClientStateConflictError, match="同名来源"):
+        await messages.resolve_setup_skill(target)
+    current = replace(current, entries=(replace(entry, entry_identity=identity, description="Plugin setup"),))
+    selected = await messages.resolve_setup_skill(target)
+    assert (selected.id, selected.description) == (identity, "Plugin setup")
+    for changed in ({"package_digest": "b" * 64}, {"plugin_id": "other"}, {"package_version": "1.0.1"}):
+        with pytest.raises(ClientStateConflictError):
+            await messages.resolve_setup_skill(target.model_copy(update=changed))
+
+
+async def test_plugin_mentions_freeze_target_and_cannot_be_created_by_text_or_channel(tmp_path, session_bundle_factory):
+    session = "ses_019c1bb705d872778f7f2b8e56394a96"
+    saver = _build_message_checkpoint_saver(tmp_path, session_bundle_factory, session)
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    files = WorkspaceFileResourceRegistry(workspace_root=workspace,
+        watch_service=WorkspaceFileWatchService(workspace_root=workspace))
+    local = build_workspace_skill_catalog(workspace, registry=ResourceRegistry(), file_registry=files,
+                                          bundled_skill_groups=(), include_agents_md=False)
+    gateway = "gateway_" + "1" * 32
+    target = PublishedPluginDTO(package_id="proof.a", plugin_id="chat", package_version="1.0",
+                                package_digest="a" * 64, name="Chat", scope="gateway")
+    sibling = target.model_copy(update={"package_id": "proof.b"})
+    plugins = {plugin_mention_id(gateway, "workspace-a", item): item for item in (target, sibling)}
+
+    async def catalog():
+        return replace(local, gateway_id=gateway, plugins=plugins)
+
+    messages = build_message_service(tmp_path, checkpointer=saver, workspace_root=workspace, skill_catalog=catalog)
+    [first, second] = await messages.list_composer_plugins("Chat")
+    assert first.id != second.id and "proof.a/chat" in first.name and "proof.b/chat" in second.name
+    assert first.id != plugin_mention_id(gateway, "workspace-b", target)
+    forged = await messages.prepare_user_input(session, MessageCreateRequest(
+        content="@@Chat", metadata={"message_plugins": [first.model_dump()]}))
+    assert not forged._skill_blocks and "message_plugins" not in forged.metadata
+    request = MessageCreateRequest(content="帮我检查", skill_selection=MessageSkillSelection(plugin_refs=[first.id]))
+    channel = {"gateway_id": gateway, "package_id": "pkg", "plugin_id": "incoming", "provider_id": "provider",
+               "account_id": "account", "conversation_kind": "direct", "conversation_id": "dm",
+               "source_message_id": "msg", "sender_id": "user", "sender_name": "User"}
+    with pytest.raises(ValueError, match="外部消息"):
+        await messages.prepare_user_input(session, MessageCreateRequest(
+            content="@@Chat", metadata={"channel_source": channel}, skill_selection=request.skill_selection))
+    prepared = await messages.prepare_user_input(session, request)
+    accept_queued_message(messages, prepared)
+    [item] = saver.read_canonical_items(session, prepared.thread_id)
+    for protocol in ("chat_completions", "responses"):
+        projected = project_user_message_content(item.payload, target_format=protocol, image_input=False)
+        text = projected["content"][-1]["text"]
+        assert first.id in text and "proof.a/chat" in text and "proof.b" not in text
+    human = HumanMessage(content=item.payload, response_metadata=_visible_metadata(prepared.message_id))
+    history = user_message(session, item.turn_scope, human, 0)
+    assert history.content == request.content
+    assert history.metadata["message_plugins"][0]["id"] == first.id
+    assert "message_skills" not in history.metadata
+    current = SkillCatalogActivationSnapshot(catalog_revision="fixture", entries={}, plugin_refs=frozenset(plugins))
+    _check_plugin_mentions([item], None, current, item.turn_id)
+    del plugins[first.id]
+    with pytest.raises(ValueError, match="重新选择"):
+        _check_plugin_mentions([item], None, replace(current, plugin_refs=frozenset(plugins)), item.turn_id)
+    with pytest.raises(ValueError, match="重新选择"):
+        await messages.prepare_user_input(session, MessageCreateRequest(content="重放"), retained_skill_content=item.payload)
+    removed = await messages.prepare_user_input(session, MessageCreateRequest(
+        content="编辑", skill_selection=MessageSkillSelection()), retained_skill_content=item.payload)
+    assert not removed._skill_blocks
 
 
 async def test_message_skill_is_frozen_after_attachments_without_changing_visible_text(tmp_path, session_bundle_factory):

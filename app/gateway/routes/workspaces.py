@@ -64,19 +64,20 @@ async def list_management_gateways(
 
 def management_directory(registry: GatewayWorkspaceRegistry) -> GatewayManagementDirectoryDTO:
     """只投影登记与运行 owner 的状态，不执行网络健康检查或磁盘扫描。"""
-    items = [GatewayManagementTargetDTO(gateway_id=registry.gateway_id, name="本地", connection_kind="local")]
+    items = [GatewayManagementTargetDTO(gateway_id=registry.gateway_id, name="本地", connection_kind="local", status="connected", generation=0, attempt=0, actions=[])]
     items.extend(GatewayManagementTargetDTO(gateway_id=connection.remote_gateway_id, name=connection.name,
         connection_kind="remote_gateway", gateway_connection_id=connection.connection_id,
-        connection_error=connection.connection_error, source_owner=connection.source_owner,
+        source_owner=connection.source_owner,
         remote_gateway_port=connection.remote_gateway_port, host=connection.host, port=connection.port,
         username=connection.username, ssh_config_host=connection.ssh_config_host, private_key_path=connection.private_key_path,
         configuration_revision=registry.remote_connection_revision(connection.connection_id),
         enabled=connection.enabled,
         reverse_access_status=connection.reverse_access.status if connection.reverse_access else None,
         reverse_access_revision=connection.reverse_access.revision if connection.reverse_access else None,
-        status="disconnected" if not connection.enabled else "error" if connection.connection_error else "connected" if connection.connection_id in registry._remote_gateway_runtimes else "disconnected",
+        **registry.connection_state(connection.connection_id).model_dump(),
         ) for connection in registry.remote_gateway_connections())
-    return GatewayManagementDirectoryDTO(local_gateway_id=registry.gateway_id, items=items, revision=registry.registry_revision)
+    instance_id, sequence = registry.directory_version
+    return GatewayManagementDirectoryDTO(instance_id=instance_id, sequence=sequence, local_gateway_id=registry.gateway_id, items=items, revision=registry.registry_revision)
 
 
 @router.get("/api/gateway/management/gateways/events", response_class=StreamingResponse, responses=event_responses(
@@ -89,14 +90,14 @@ async def watch_management_gateways(
 ):
     async def snapshots():
         changed = asyncio.Event()
-        registry.add_commit_observer(changed.set)
+        registry.add_directory_observer(changed.set)
         try:
             while True:
                 changed.clear()
                 yield encode_event("snapshot", management_directory(registry))
                 await changed.wait()
         finally:
-            registry.remove_commit_observer(changed.set)
+            registry.remove_directory_observer(changed.set)
 
     return StreamingResponse(stream_events_with_heartbeat(snapshots(), heartbeat_interval_seconds=EVENT_HEARTBEAT_INTERVAL_SECONDS,
         close_source_on_exit=True), media_type="application/x-ndjson", headers=EVENT_NO_CACHE_HEADERS)
@@ -126,7 +127,7 @@ async def watch_workspaces(
 
     async def snapshots():
         changed = asyncio.Event()
-        registry.add_commit_observer(changed.set)
+        registry.add_directory_observer(changed.set)
         try:
             while True:
                 changed.clear()
@@ -134,7 +135,7 @@ async def watch_workspaces(
                 yield encode_event("snapshot", data)
                 await changed.wait()
         finally:
-            registry.remove_commit_observer(changed.set)
+            registry.remove_directory_observer(changed.set)
 
     return StreamingResponse(stream_events_with_heartbeat(snapshots(), heartbeat_interval_seconds=EVENT_HEARTBEAT_INTERVAL_SECONDS,
         close_source_on_exit=True), media_type="application/x-ndjson", headers=EVENT_NO_CACHE_HEADERS)

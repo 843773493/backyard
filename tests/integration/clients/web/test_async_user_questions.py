@@ -34,7 +34,7 @@ async def test_composer_status_through_real_workbench(chat_backend, chat_backend
     await run_composer_status(chat_backend, chat_backend_backyard_home, chat_loop_web_assets, request, scenario)
 
 
-async def run_composer_status(chat_backend, chat_backend_backyard_home, chat_loop_web_assets, request, scenario, *, retirement=False):
+async def run_composer_status(chat_backend, chat_backend_backyard_home, chat_loop_web_assets, request, scenario, *, retirement=False, recovery=False):
     backend_url, workspace, replay = chat_backend
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     ports = integration_ports_for_file(Path(request.node.path))
@@ -47,6 +47,8 @@ async def run_composer_status(chat_backend, chat_backend_backyard_home, chat_loo
     timeout_seconds = 320 if scenario == "composer_status_notices" else 150
     script = "async_user_questions" if scenario == "composer_stop_session" else scenario
     scenario_env = {"BACKYARD_BROWSER_STOP_SESSION_CDP_PORT": str(ports.port(21))} if scenario == "composer_stop_session" else {}
+    if recovery:
+        scenario_env["BACKYARD_STREAM_RECOVERY"] = "1"
     if scenario == "async_user_questions" and not retirement:
         scenario_env["BACKYARD_BROWSER_QUESTIONS_CDP_PORT"] = str(ports.port(21))
     command = [*bounded_command_args(context.project_root), "--memory-limit-kb", "4194304", "--timeout-seconds", str(timeout_seconds), "--",
@@ -68,7 +70,7 @@ async def run_composer_status(chat_backend, chat_backend_backyard_home, chat_loo
     assert result.returncode == 0, result.stdout + result.stderr
     actual = json.loads(result_path.read_text())
     assert actual["phase"] == "complete" and actual["pageErrors"] == []
-    if retirement:
+    if retirement or recovery:
         return actual
     if scenario == "composer_stop_session":
         assert actual["idleSessionStop"]["requestId"]

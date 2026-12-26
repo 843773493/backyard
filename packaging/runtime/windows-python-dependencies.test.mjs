@@ -146,7 +146,7 @@ async function observeBuilderDependencyCall(builderUrl, mode) {
   fs.writeFileSync(path.join(projectRoot, "package.json"), '{"version":"fixture"}\n');
   fs.writeFileSync(path.join(projectRoot, "pyproject.toml"), "fixture");
   for (const relative of ["app", "configs", "resources", "sdk", "src/shared", "src/clients/shared", "src/clients/web", "src/clients/workbench",
-    "plugins", "packages/ui", "src/clients/shared/web-ui/attach/terminal", "src/clients/shared/web-ui/attach/browser",
+    "plugins", "packages/ui", "packages/protocol", "src/clients/shared/web-ui/attach/terminal", "src/clients/shared/web-ui/attach/browser",
     "packages/launcher", "packaging/runtime", "packaging/archives", "packaging/installers", "scripts/plugins"]) {
     fs.mkdirSync(path.join(projectRoot, relative), { recursive: true });
     fs.writeFileSync(path.join(projectRoot, relative, "fixture.txt"), relative);
@@ -155,6 +155,8 @@ async function observeBuilderDependencyCall(builderUrl, mode) {
     ["LICENSE", "fixture license\n"],
     ["packages/ui/src/action-button/button.css", "fixture button"],
     ["packages/process-runtime/bindings/python/backyard_process_runtime.py", "# fixture binding\n"],
+    ["plugins/developer-tools/src/browser/server/browserStateStore.js", "// store"],
+    ["plugins/developer-tools/src/browser/server/migrations/v1_json_to_v2_bcp.js", "// migration"],
     ["packages/process-runtime/bindings/node/process-runtime.mjs", "// fixture binding\n"],
     ["bun.lock", "fixture lock\n"], ["uv.lock", "fixture lock\n"],
     ["scripts/release/package-runtime.mjs", "export {};\n"],

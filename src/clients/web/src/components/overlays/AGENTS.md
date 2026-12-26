@@ -4,8 +4,7 @@
 
 ```text
 overlays/
-├── AnchoredOverlay.tsx           轻量入口；默认关闭时不加载定位引擎
-├── AnchoredOverlayFloating.tsx   首次打开时加载的 Floating UI 定位实现
+├── AnchoredOverlay.tsx           随组件加载 Floating UI，打开时挂载定位逻辑，断线提示不依赖额外下载
 ├── TooltipButton.tsx             原生按钮与鼠标／键盘提示
 ├── dialogs.css                  共用对话框及会话表单布局
 ├── ModalDialog.tsx               模态边界、嵌套浮层与焦点恢复

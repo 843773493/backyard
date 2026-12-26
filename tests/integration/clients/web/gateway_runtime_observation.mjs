@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { captureRealtimeSocket, observeRealtime } from '../../../support/workbench/realtime.mjs';
 import path from 'node:path';
 import { applyEdits, modify } from 'jsonc-parser';
 import { chromium } from 'playwright';
@@ -11,9 +14,16 @@ assert(artifacts, '必须指定正式产物目录');
 const result = { phase: 'initialization', pageErrors: [], unexpectedCalls: [], initialization: [], apiSamples: [], diagnosticsReads: 0 };
 let browser, page;
 try {
-  browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH, headless: true });
+  browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH, headless: true,
+    args: ['--remote-debugging-port=' + fixture.cdpPort] });
   page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
   page.setDefaultTimeout(15000);
+  await page.addInitScript(captureRealtimeSocket);
+  const snapshots = [];
+  observeRealtime(page, { data(request, frame, bytes) {
+    if (request.path.startsWith('/api/gateway/diagnostics/history/stream?') && frame.type === 'event')
+      snapshots.push({ path: request.path, bytes, gateway: frame.data.gateway_id });
+  } });
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
   page.on('pageerror', error => result.pageErrors.push(error.message));
   page.on('request', request => {
@@ -141,7 +151,10 @@ try {
   for (const name of ['工作区后端', '日志与诊断', '重启本地开发环境', '在输出中查看日志']) {
     await expect(editor.getByRole('button', { name, exact: true })).toHaveCount(0);
   }
-  for (const title of ['产品日志与保留', 'Gateway 遥测', 'Gateway 运行统计']) await expect(editor.getByText(title, { exact: true })).toBeVisible();
+  for (const title of ['产品日志与保留', 'Gateway 遥测', 'Gateway 运行统计']) {
+    await categories.getByText(title, { exact: true }).click();
+    await expect(editor.locator('.settings-group-title-label').filter({ hasText: title })).toBeVisible();
+  }
   const source = (await api(sourceUrl)).data;
   let jsonc = source.jsonc;
   for (const field of ['telemetry', 'statistics']) jsonc = applyEdits(jsonc, modify(jsonc, ['settings', 'gateway', field, 'runtime', 'enabled'], true,
@@ -188,6 +201,59 @@ try {
   assert(!('control_directory' in summary) && !('log_directory' in summary));
   result.summarySafe = true;
   result.summary = summary;
+  result.phase = 'runtime-history';
+  const history = panel.getByRole('region', { name: '运行历史', exact: true });
+  const historyButton = panel.getByRole('button', { name: '运行历史', exact: true });
+  await historyButton.focus();
+  await historyButton.press('Enter');
+  await expect(history).toContainText('采样峰值', { timeout: 15000 });
+  const started = performance.now();
+  await history.getByLabel('时间范围').selectOption('720');
+  await expect(history).toContainText('采样峰值');
+  await expect(history.getByRole('button', { name: '查询' })).toBeEnabled();
+  result.historyFirstAvailableMs = performance.now() - started;
+  assert(result.historyFirstAvailableMs <= 3000);
+  const other = await browser.newPage();
+  await other.goto(fixture.baseUrl, { waitUntil: 'domcontentloaded' });
+  await other.waitForFunction(() => !!globalThis.workbench?.commands?.executeCommand);
+  await other.evaluate(() => globalThis.workbench.commands.executeCommand('backyard.gateway.diagnostics'));
+  await other.getByRole('button', { name: '运行历史', exact: true }).click();
+  const otherHistory = other.getByRole('region', { name: '运行历史', exact: true });
+  await otherHistory.getByLabel('时间范围').selectOption('720');
+  await expect(otherHistory).toContainText('采样峰值');
+  const beforeDisconnect = snapshots.length;
+  const readsBeforeHistory = result.diagnosticsReads;
+  await page.evaluate(() => window.observedRealtimeSocket.close());
+  await expect.poll(() => snapshots.length, { timeout: 15000 }).toBeGreaterThan(beforeDisconnect);
+  await expect(history).toContainText('采样峰值');
+  await expect(otherHistory).toContainText('采样峰值');
+  await other.context().close();
+  await history.getByRole('button', { name: 'HTTP', exact: true }).click();
+  await expect(history).toContainText('全部请求');
+  await expect(history).toContainText('P95');
+  await history.getByRole('button', { name: '异常记录' }).click();
+  await expect(history).toContainText('此范围没有已确认的异常记录');
+  assert.equal(result.diagnosticsReads, readsBeforeHistory);
+  assert(snapshots.every(frame => frame.gateway === fixture.gatewayId && frame.bytes <= 524288));
+  result.historySnapshots = snapshots;
+  await history.getByRole('button', { name: '资源', exact: true }).click();
+  await expect(history).toContainText('采样峰值');
+  for (const [theme, scheme] of [['Light Modern', 'vs'], ['Dark Modern', 'vs-dark']]) {
+    const selecting = command('workbench.action.selectTheme');
+    await quick.locator('input').first().fill(theme);
+    await quick.locator('.monaco-list-row').filter({ hasText: theme }).first().click();
+    await selecting;
+    await expect(page.locator('.monaco-workbench').first()).toHaveClass(new RegExp('(?:^| )' + scheme + '(?: |$)'));
+    const { stdout, stderr } = await promisify(execFile)('bun', ['run', 'check:theme-contrast', '--', page.url(),
+      '--cdp', 'http://127.0.0.1:' + fixture.cdpPort, '--selector', '.part.panel .backyard-react-surface >> .gateway-diagnostic-history'],
+    { timeout: 30000 });
+    await writeFile(path.join(artifacts, 'history-' + scheme + '.log'), stdout + stderr);
+    await page.setViewportSize({ width: 560, height: 800 });
+    await expect(history).toBeVisible();
+    assert(await history.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+    await page.screenshot({ path: path.join(artifacts, 'history-' + scheme + '.png') });
+    await page.setViewportSize({ width: 1440, height: 1000 });
+  }
   const storage = panel.getByRole('region', { name: '存储位置与保留' });
   await panel.getByRole('button', { name: '存储位置与保留' }).click();
   await expect(storage).toContainText(fixture.gatewayControl);

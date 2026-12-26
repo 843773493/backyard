@@ -1,7 +1,7 @@
 // Integration：完整生产页面、Gateway 与文件 owner；文件引用场景由本地 Provider 桩回显 Markdown。
 import assert from "node:assert/strict";
 import { dirname, join } from "node:path";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { chromium } from "playwright";
 import { expect } from "playwright/test";
 import { filePreviewEditor, pasteEditorText, readFilePreviewText } from "../../../../support/workbench/file-preview.mjs";
@@ -56,7 +56,8 @@ try {
         const payload = fixture.missing && response.status() === 404 && requested === fixture.missing
           ? serialized.replaceAll(JSON.stringify(requested).slice(1, -1), "") : serialized;
         assert.ok(!payload.includes(JSON.stringify(fixture.directory).slice(1, -1)), "文件响应泄露原生绝对目录");
-        exchanges.push({ url: response.url(), status: response.status(), body });
+        exchanges.push({ url: response.url(), status: response.status(), body,
+          reads: JSON.parse(response.headers()["x-test-backend-fs-reads"] ?? "null") });
       })().catch(cause => { throw new Error(`读取验收响应失败: ${request.method()} ${request.url()}`, { cause }); });
       // 正文读取可能早于断言失败。先注册处理，检查点仍会报告原错误。
       void captured.catch(() => {});
@@ -153,7 +154,50 @@ try {
     await expect.poll(async () => (await editor.locator(".view-line").allTextContents())
       .join("\n").replaceAll("\u00a0", " ").trimEnd()).toBe(content.trimEnd());
   };
-  if (fixture.workspace_favorite) {
+  if (fixture.reactivation) {
+    const folder = join(fixture.directory, "tree-resume");
+    const tree = thread.getByRole("tree", { name: "工作区文件树" });
+    const toggle = thread.getByRole("button", { name: "切换会话资源", exact: true });
+    await tree.getByText("tree-resume", { exact: true }).click();
+    await expect(tree.getByText("first.txt", { exact: true })).toBeVisible();
+    const samples = [];
+    let name = "first.txt";
+    for (let index = 0; index < 20; index++) {
+      await toggle.click();
+      await expect(tree).toBeHidden();
+      if (index % 2) {
+        const next = "external-" + index + ".txt";
+        await rename(join(folder, name), join(folder, next));
+        name = next;
+      }
+      await Promise.all(pending);
+      const offset = exchanges.length;
+      const settings = page.waitForResponse(response => new URL(response.url()).pathname === `/api/v1/sessions/${fixture.session_id}/file-tree-settings`);
+      const synced = page.waitForResponse(response => {
+        const url = new URL(response.url());
+        return url.pathname === "/api/v1/workspace/files" && url.searchParams.get("path") === fixture.reactivation + "/tree-resume";
+      });
+      const started = performance.now();
+      await toggle.click();
+      await tree.waitFor({ state: "visible" });
+      const visible_ms = performance.now() - started;
+      const response = await synced;
+      const { data } = await response.json();
+      const complete_ms = performance.now() - started;
+      assert.deepEqual(data.items.map(item => item.name), [name]);
+      await expect(tree.getByText(name, { exact: true })).toBeEnabled();
+      await expect(tree).toHaveAttribute("aria-busy", "false");
+      const usable_ms = performance.now() - started;
+      // 收藏设置单独延迟读取，下一轮切换前也须结清，不能把取消算作去重。
+      assert.equal((await (await settings).json()).code, 0);
+      await Promise.all(pending);
+      const lists = exchanges.slice(offset).filter(item => new URL(item.url).pathname === "/api/v1/workspace/files")
+        .map(({ body, reads }) => ({ path: body.data.path, count: body.data.items.length, bytes: Buffer.byteLength(JSON.stringify(body)),
+          request_id: body.request_id, scans: reads?.["os.scandir"] }));
+      samples.push({ changed: Boolean(index % 2), visible_ms, complete_ms, usable_ms, lists });
+    }
+    await writeFile(output, JSON.stringify({ samples, page_errors: pageErrors, failed_requests: failedRequests }, null, 2));
+  } else if (fixture.workspace_favorite) {
     const settings = await (await sessionFavoritesResponse).json();
     assert.equal(settings.code, 0);
     const sessionFavorite = thread.locator(".files-tree-shortcut").locator("[data-file-uri=" + JSON.stringify(fixture.workspace_favorite) + "]");

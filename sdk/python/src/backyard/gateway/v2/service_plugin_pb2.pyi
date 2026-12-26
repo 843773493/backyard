@@ -311,8 +311,152 @@ class PluginThemeContribution(_message.Message):
     controls: PluginThemeControls
     def __init__(self, id: _Optional[str] = ..., name: _Optional[str] = ..., colors: _Optional[_Mapping[str, str]] = ..., background: _Optional[_Union[PluginThemeBackground, _Mapping]] = ..., surfaces: _Optional[_Mapping[str, PluginThemeSurface]] = ..., controls: _Optional[_Union[PluginThemeControls, _Mapping]] = ...) -> None: ...
 
+class PluginPresentationContribution(_message.Message):
+    __slots__ = ("developer", "summary", "description", "icon", "dark_icon", "screenshots", "categories", "keywords", "capabilities", "help_url", "privacy_url", "examples", "setup_skill_id", "skill_ids", "tool_ids", "service_ids", "channel_ids")
+    DEVELOPER_FIELD_NUMBER: _ClassVar[int]
+    SUMMARY_FIELD_NUMBER: _ClassVar[int]
+    DESCRIPTION_FIELD_NUMBER: _ClassVar[int]
+    ICON_FIELD_NUMBER: _ClassVar[int]
+    DARK_ICON_FIELD_NUMBER: _ClassVar[int]
+    SCREENSHOTS_FIELD_NUMBER: _ClassVar[int]
+    CATEGORIES_FIELD_NUMBER: _ClassVar[int]
+    KEYWORDS_FIELD_NUMBER: _ClassVar[int]
+    CAPABILITIES_FIELD_NUMBER: _ClassVar[int]
+    HELP_URL_FIELD_NUMBER: _ClassVar[int]
+    PRIVACY_URL_FIELD_NUMBER: _ClassVar[int]
+    EXAMPLES_FIELD_NUMBER: _ClassVar[int]
+    SETUP_SKILL_ID_FIELD_NUMBER: _ClassVar[int]
+    SKILL_IDS_FIELD_NUMBER: _ClassVar[int]
+    TOOL_IDS_FIELD_NUMBER: _ClassVar[int]
+    SERVICE_IDS_FIELD_NUMBER: _ClassVar[int]
+    CHANNEL_IDS_FIELD_NUMBER: _ClassVar[int]
+    developer: str
+    summary: str
+    description: str
+    icon: str
+    dark_icon: str
+    screenshots: _containers.RepeatedScalarFieldContainer[str]
+    categories: _containers.RepeatedScalarFieldContainer[str]
+    keywords: _containers.RepeatedScalarFieldContainer[str]
+    capabilities: _containers.RepeatedScalarFieldContainer[str]
+    help_url: str
+    privacy_url: str
+    examples: _containers.RepeatedScalarFieldContainer[str]
+    setup_skill_id: str
+    skill_ids: _containers.RepeatedScalarFieldContainer[str]
+    tool_ids: _containers.RepeatedScalarFieldContainer[str]
+    service_ids: _containers.RepeatedScalarFieldContainer[str]
+    channel_ids: _containers.RepeatedScalarFieldContainer[str]
+    def __init__(self, developer: _Optional[str] = ..., summary: _Optional[str] = ..., description: _Optional[str] = ..., icon: _Optional[str] = ..., dark_icon: _Optional[str] = ..., screenshots: _Optional[_Iterable[str]] = ..., categories: _Optional[_Iterable[str]] = ..., keywords: _Optional[_Iterable[str]] = ..., capabilities: _Optional[_Iterable[str]] = ..., help_url: _Optional[str] = ..., privacy_url: _Optional[str] = ..., examples: _Optional[_Iterable[str]] = ..., setup_skill_id: _Optional[str] = ..., skill_ids: _Optional[_Iterable[str]] = ..., tool_ids: _Optional[_Iterable[str]] = ..., service_ids: _Optional[_Iterable[str]] = ..., channel_ids: _Optional[_Iterable[str]] = ...) -> None: ...
+
+class PluginPresentationImageRequest(_message.Message):
+    __slots__ = ("gateway_id", "gateway_connection_id", "package_id", "package_version", "plugin_id", "image", "digest")
+    GATEWAY_ID_FIELD_NUMBER: _ClassVar[int]
+    GATEWAY_CONNECTION_ID_FIELD_NUMBER: _ClassVar[int]
+    PACKAGE_ID_FIELD_NUMBER: _ClassVar[int]
+    PACKAGE_VERSION_FIELD_NUMBER: _ClassVar[int]
+    PLUGIN_ID_FIELD_NUMBER: _ClassVar[int]
+    IMAGE_FIELD_NUMBER: _ClassVar[int]
+    DIGEST_FIELD_NUMBER: _ClassVar[int]
+    gateway_id: str
+    gateway_connection_id: str
+    package_id: str
+    package_version: str
+    plugin_id: str
+    image: str
+    digest: str
+    def __init__(self, gateway_id: _Optional[str] = ..., gateway_connection_id: _Optional[str] = ..., package_id: _Optional[str] = ..., package_version: _Optional[str] = ..., plugin_id: _Optional[str] = ..., image: _Optional[str] = ..., digest: _Optional[str] = ...) -> None: ...
+
+class PluginHookContribution(_message.Message):
+    __slots__ = ("version", "id", "event", "service_id", "purpose", "tool_ids")
+    VERSION_FIELD_NUMBER: _ClassVar[int]
+    ID_FIELD_NUMBER: _ClassVar[int]
+    EVENT_FIELD_NUMBER: _ClassVar[int]
+    SERVICE_ID_FIELD_NUMBER: _ClassVar[int]
+    PURPOSE_FIELD_NUMBER: _ClassVar[int]
+    TOOL_IDS_FIELD_NUMBER: _ClassVar[int]
+    version: int
+    id: str
+    event: str
+    service_id: str
+    purpose: str
+    tool_ids: _containers.RepeatedScalarFieldContainer[str]
+    def __init__(self, version: _Optional[int] = ..., id: _Optional[str] = ..., event: _Optional[str] = ..., service_id: _Optional[str] = ..., purpose: _Optional[str] = ..., tool_ids: _Optional[_Iterable[str]] = ...) -> None: ...
+
+class PluginHookEvent(_message.Message):
+    __slots__ = ("version", "hook_id", "event", "workspace_id", "session_id", "thread_id", "operation_id", "status", "tool_id", "source")
+    VERSION_FIELD_NUMBER: _ClassVar[int]
+    HOOK_ID_FIELD_NUMBER: _ClassVar[int]
+    EVENT_FIELD_NUMBER: _ClassVar[int]
+    WORKSPACE_ID_FIELD_NUMBER: _ClassVar[int]
+    SESSION_ID_FIELD_NUMBER: _ClassVar[int]
+    THREAD_ID_FIELD_NUMBER: _ClassVar[int]
+    OPERATION_ID_FIELD_NUMBER: _ClassVar[int]
+    STATUS_FIELD_NUMBER: _ClassVar[int]
+    TOOL_ID_FIELD_NUMBER: _ClassVar[int]
+    SOURCE_FIELD_NUMBER: _ClassVar[int]
+    version: int
+    hook_id: str
+    event: str
+    workspace_id: str
+    session_id: str
+    thread_id: str
+    operation_id: str
+    status: str
+    tool_id: str
+    source: str
+    def __init__(self, version: _Optional[int] = ..., hook_id: _Optional[str] = ..., event: _Optional[str] = ..., workspace_id: _Optional[str] = ..., session_id: _Optional[str] = ..., thread_id: _Optional[str] = ..., operation_id: _Optional[str] = ..., status: _Optional[str] = ..., tool_id: _Optional[str] = ..., source: _Optional[str] = ...) -> None: ...
+
+class PluginHookReply(_message.Message):
+    __slots__ = ("decision", "reason")
+    DECISION_FIELD_NUMBER: _ClassVar[int]
+    REASON_FIELD_NUMBER: _ClassVar[int]
+    decision: str
+    reason: str
+    def __init__(self, decision: _Optional[str] = ..., reason: _Optional[str] = ...) -> None: ...
+
+class PluginHookAuthorization(_message.Message):
+    __slots__ = ("package_id", "package_version", "plugin_id", "hook", "state", "package_digest")
+    PACKAGE_ID_FIELD_NUMBER: _ClassVar[int]
+    PACKAGE_VERSION_FIELD_NUMBER: _ClassVar[int]
+    PLUGIN_ID_FIELD_NUMBER: _ClassVar[int]
+    HOOK_FIELD_NUMBER: _ClassVar[int]
+    STATE_FIELD_NUMBER: _ClassVar[int]
+    PACKAGE_DIGEST_FIELD_NUMBER: _ClassVar[int]
+    package_id: str
+    package_version: str
+    plugin_id: str
+    hook: PluginHookContribution
+    state: str
+    package_digest: str
+    def __init__(self, package_id: _Optional[str] = ..., package_version: _Optional[str] = ..., plugin_id: _Optional[str] = ..., hook: _Optional[_Union[PluginHookContribution, _Mapping]] = ..., state: _Optional[str] = ..., package_digest: _Optional[str] = ...) -> None: ...
+
+class PluginHookAuthorizations(_message.Message):
+    __slots__ = ("items",)
+    ITEMS_FIELD_NUMBER: _ClassVar[int]
+    items: _containers.RepeatedCompositeFieldContainer[PluginHookAuthorization]
+    def __init__(self, items: _Optional[_Iterable[_Union[PluginHookAuthorization, _Mapping]]] = ...) -> None: ...
+
+class PluginTemplateContribution(_message.Message):
+    __slots__ = ("id", "kind", "format_version", "name", "values", "depends_on", "shareable")
+    ID_FIELD_NUMBER: _ClassVar[int]
+    KIND_FIELD_NUMBER: _ClassVar[int]
+    FORMAT_VERSION_FIELD_NUMBER: _ClassVar[int]
+    NAME_FIELD_NUMBER: _ClassVar[int]
+    VALUES_FIELD_NUMBER: _ClassVar[int]
+    DEPENDS_ON_FIELD_NUMBER: _ClassVar[int]
+    SHAREABLE_FIELD_NUMBER: _ClassVar[int]
+    id: str
+    kind: str
+    format_version: int
+    name: str
+    values: _struct_pb2.Struct
+    depends_on: _containers.RepeatedScalarFieldContainer[str]
+    shareable: bool
+    def __init__(self, id: _Optional[str] = ..., kind: _Optional[str] = ..., format_version: _Optional[int] = ..., name: _Optional[str] = ..., values: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ..., depends_on: _Optional[_Iterable[str]] = ..., shareable: _Optional[bool] = ...) -> None: ...
+
 class PluginContributions(_message.Message):
-    __slots__ = ("commands", "menus", "keybindings", "configuration", "services", "debuggers", "skills", "channels", "themes")
+    __slots__ = ("commands", "menus", "keybindings", "configuration", "services", "debuggers", "skills", "channels", "themes", "presentation", "hooks", "templates")
     COMMANDS_FIELD_NUMBER: _ClassVar[int]
     MENUS_FIELD_NUMBER: _ClassVar[int]
     KEYBINDINGS_FIELD_NUMBER: _ClassVar[int]
@@ -322,6 +466,9 @@ class PluginContributions(_message.Message):
     SKILLS_FIELD_NUMBER: _ClassVar[int]
     CHANNELS_FIELD_NUMBER: _ClassVar[int]
     THEMES_FIELD_NUMBER: _ClassVar[int]
+    PRESENTATION_FIELD_NUMBER: _ClassVar[int]
+    HOOKS_FIELD_NUMBER: _ClassVar[int]
+    TEMPLATES_FIELD_NUMBER: _ClassVar[int]
     commands: _containers.RepeatedCompositeFieldContainer[PluginCommandContribution]
     menus: _containers.RepeatedCompositeFieldContainer[PluginMenuContribution]
     keybindings: _containers.RepeatedCompositeFieldContainer[PluginKeybindingContribution]
@@ -331,7 +478,10 @@ class PluginContributions(_message.Message):
     skills: _containers.RepeatedCompositeFieldContainer[PluginSkillContribution]
     channels: _containers.RepeatedCompositeFieldContainer[PluginChannelContribution]
     themes: _containers.RepeatedCompositeFieldContainer[PluginThemeContribution]
-    def __init__(self, commands: _Optional[_Iterable[_Union[PluginCommandContribution, _Mapping]]] = ..., menus: _Optional[_Iterable[_Union[PluginMenuContribution, _Mapping]]] = ..., keybindings: _Optional[_Iterable[_Union[PluginKeybindingContribution, _Mapping]]] = ..., configuration: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ..., services: _Optional[_Iterable[_Union[PluginServiceContribution, _Mapping]]] = ..., debuggers: _Optional[_Iterable[_Union[PluginDebuggerContribution, _Mapping]]] = ..., skills: _Optional[_Iterable[_Union[PluginSkillContribution, _Mapping]]] = ..., channels: _Optional[_Iterable[_Union[PluginChannelContribution, _Mapping]]] = ..., themes: _Optional[_Iterable[_Union[PluginThemeContribution, _Mapping]]] = ...) -> None: ...
+    presentation: PluginPresentationContribution
+    hooks: _containers.RepeatedCompositeFieldContainer[PluginHookContribution]
+    templates: _containers.RepeatedCompositeFieldContainer[PluginTemplateContribution]
+    def __init__(self, commands: _Optional[_Iterable[_Union[PluginCommandContribution, _Mapping]]] = ..., menus: _Optional[_Iterable[_Union[PluginMenuContribution, _Mapping]]] = ..., keybindings: _Optional[_Iterable[_Union[PluginKeybindingContribution, _Mapping]]] = ..., configuration: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ..., services: _Optional[_Iterable[_Union[PluginServiceContribution, _Mapping]]] = ..., debuggers: _Optional[_Iterable[_Union[PluginDebuggerContribution, _Mapping]]] = ..., skills: _Optional[_Iterable[_Union[PluginSkillContribution, _Mapping]]] = ..., channels: _Optional[_Iterable[_Union[PluginChannelContribution, _Mapping]]] = ..., themes: _Optional[_Iterable[_Union[PluginThemeContribution, _Mapping]]] = ..., presentation: _Optional[_Union[PluginPresentationContribution, _Mapping]] = ..., hooks: _Optional[_Iterable[_Union[PluginHookContribution, _Mapping]]] = ..., templates: _Optional[_Iterable[_Union[PluginTemplateContribution, _Mapping]]] = ...) -> None: ...
 
 class ServicePluginManifest(_message.Message):
     __slots__ = ("id", "name", "instance_scope", "requires", "contributes", "runtime", "entrypoint", "management_protocol_version", "workspace_host_contract_version")
@@ -356,7 +506,7 @@ class ServicePluginManifest(_message.Message):
     def __init__(self, id: _Optional[str] = ..., name: _Optional[str] = ..., instance_scope: _Optional[str] = ..., requires: _Optional[_Iterable[_Union[PluginExtensionRequirement, _Mapping]]] = ..., contributes: _Optional[_Union[PluginContributions, _Mapping]] = ..., runtime: _Optional[str] = ..., entrypoint: _Optional[_Iterable[str]] = ..., management_protocol_version: _Optional[int] = ..., workspace_host_contract_version: _Optional[int] = ...) -> None: ...
 
 class PluginPackageManifest(_message.Message):
-    __slots__ = ("manifest_version", "package_id", "version", "name", "description", "extension_contract_version", "plugins", "target")
+    __slots__ = ("manifest_version", "package_id", "version", "name", "description", "extension_contract_version", "plugins", "target", "redistributable")
     MANIFEST_VERSION_FIELD_NUMBER: _ClassVar[int]
     PACKAGE_ID_FIELD_NUMBER: _ClassVar[int]
     VERSION_FIELD_NUMBER: _ClassVar[int]
@@ -365,6 +515,7 @@ class PluginPackageManifest(_message.Message):
     EXTENSION_CONTRACT_VERSION_FIELD_NUMBER: _ClassVar[int]
     PLUGINS_FIELD_NUMBER: _ClassVar[int]
     TARGET_FIELD_NUMBER: _ClassVar[int]
+    REDISTRIBUTABLE_FIELD_NUMBER: _ClassVar[int]
     manifest_version: int
     package_id: str
     version: str
@@ -373,7 +524,8 @@ class PluginPackageManifest(_message.Message):
     extension_contract_version: int
     plugins: _containers.RepeatedCompositeFieldContainer[ServicePluginManifest]
     target: PluginPackageTarget
-    def __init__(self, manifest_version: _Optional[int] = ..., package_id: _Optional[str] = ..., version: _Optional[str] = ..., name: _Optional[str] = ..., description: _Optional[str] = ..., extension_contract_version: _Optional[int] = ..., plugins: _Optional[_Iterable[_Union[ServicePluginManifest, _Mapping]]] = ..., target: _Optional[_Union[PluginPackageTarget, _Mapping]] = ...) -> None: ...
+    redistributable: bool
+    def __init__(self, manifest_version: _Optional[int] = ..., package_id: _Optional[str] = ..., version: _Optional[str] = ..., name: _Optional[str] = ..., description: _Optional[str] = ..., extension_contract_version: _Optional[int] = ..., plugins: _Optional[_Iterable[_Union[ServicePluginManifest, _Mapping]]] = ..., target: _Optional[_Union[PluginPackageTarget, _Mapping]] = ..., redistributable: _Optional[bool] = ...) -> None: ...
 
 class PluginRuntimeTarget(_message.Message):
     __slots__ = ("version", "abi")
@@ -647,13 +799,31 @@ class PluginInstallOperationDTO(_message.Message):
     error: str
     def __init__(self, gateway_id: _Optional[str] = ..., operation_id: _Optional[str] = ..., status: _Optional[str] = ..., artifact: _Optional[_Union[FrozenPluginInstallArtifact, _Mapping]] = ..., cancel_requested: _Optional[bool] = ..., error: _Optional[str] = ...) -> None: ...
 
+class RuntimePluginArtifact(_message.Message):
+    __slots__ = ("manifest", "digest")
+    MANIFEST_FIELD_NUMBER: _ClassVar[int]
+    DIGEST_FIELD_NUMBER: _ClassVar[int]
+    manifest: PluginPackageManifest
+    digest: str
+    def __init__(self, manifest: _Optional[_Union[PluginPackageManifest, _Mapping]] = ..., digest: _Optional[str] = ...) -> None: ...
+
+class RuntimePluginCatalog(_message.Message):
+    __slots__ = ("items", "errors")
+    ITEMS_FIELD_NUMBER: _ClassVar[int]
+    ERRORS_FIELD_NUMBER: _ClassVar[int]
+    items: _containers.RepeatedCompositeFieldContainer[RuntimePluginArtifact]
+    errors: _containers.RepeatedScalarFieldContainer[str]
+    def __init__(self, items: _Optional[_Iterable[_Union[RuntimePluginArtifact, _Mapping]]] = ..., errors: _Optional[_Iterable[str]] = ...) -> None: ...
+
 class PluginInventoryResultDTO(_message.Message):
-    __slots__ = ("packages", "sources")
+    __slots__ = ("packages", "sources", "runtime_catalog")
     PACKAGES_FIELD_NUMBER: _ClassVar[int]
     SOURCES_FIELD_NUMBER: _ClassVar[int]
+    RUNTIME_CATALOG_FIELD_NUMBER: _ClassVar[int]
     packages: _containers.RepeatedCompositeFieldContainer[InstalledPluginPackageDTO]
     sources: PluginSourceStatusDTO
-    def __init__(self, packages: _Optional[_Iterable[_Union[InstalledPluginPackageDTO, _Mapping]]] = ..., sources: _Optional[_Union[PluginSourceStatusDTO, _Mapping]] = ...) -> None: ...
+    runtime_catalog: RuntimePluginCatalog
+    def __init__(self, packages: _Optional[_Iterable[_Union[InstalledPluginPackageDTO, _Mapping]]] = ..., sources: _Optional[_Union[PluginSourceStatusDTO, _Mapping]] = ..., runtime_catalog: _Optional[_Union[RuntimePluginCatalog, _Mapping]] = ...) -> None: ...
 
 class PluginSlotStatusDTO(_message.Message):
     __slots__ = ("binding", "revision", "state", "error", "declarative", "instance", "gateway_id", "instance_scope", "log_id", "workspace_instance_id", "workspace_attempt_id", "workspace_config_revision")
@@ -783,7 +953,7 @@ class PluginConfigurationSchemasDTO(_message.Message):
     def __init__(self, gateway_id: _Optional[str] = ..., workspace_id: _Optional[str] = ..., plugins: _Optional[_Iterable[_Union[PluginConfigurationSchemaDTO, _Mapping]]] = ...) -> None: ...
 
 class PluginPrivateInputReference(_message.Message):
-    __slots__ = ("kind", "gateway_id", "workspace_id", "package_id", "plugin_id", "parameter_pointer", "version")
+    __slots__ = ("kind", "gateway_id", "workspace_id", "package_id", "plugin_id", "parameter_pointer", "version", "source_key", "package_version")
     KIND_FIELD_NUMBER: _ClassVar[int]
     GATEWAY_ID_FIELD_NUMBER: _ClassVar[int]
     WORKSPACE_ID_FIELD_NUMBER: _ClassVar[int]
@@ -791,6 +961,8 @@ class PluginPrivateInputReference(_message.Message):
     PLUGIN_ID_FIELD_NUMBER: _ClassVar[int]
     PARAMETER_POINTER_FIELD_NUMBER: _ClassVar[int]
     VERSION_FIELD_NUMBER: _ClassVar[int]
+    SOURCE_KEY_FIELD_NUMBER: _ClassVar[int]
+    PACKAGE_VERSION_FIELD_NUMBER: _ClassVar[int]
     kind: str
     gateway_id: str
     workspace_id: str
@@ -798,7 +970,9 @@ class PluginPrivateInputReference(_message.Message):
     plugin_id: str
     parameter_pointer: str
     version: str
-    def __init__(self, kind: _Optional[str] = ..., gateway_id: _Optional[str] = ..., workspace_id: _Optional[str] = ..., package_id: _Optional[str] = ..., plugin_id: _Optional[str] = ..., parameter_pointer: _Optional[str] = ..., version: _Optional[str] = ...) -> None: ...
+    source_key: str
+    package_version: str
+    def __init__(self, kind: _Optional[str] = ..., gateway_id: _Optional[str] = ..., workspace_id: _Optional[str] = ..., package_id: _Optional[str] = ..., plugin_id: _Optional[str] = ..., parameter_pointer: _Optional[str] = ..., version: _Optional[str] = ..., source_key: _Optional[str] = ..., package_version: _Optional[str] = ...) -> None: ...
 
 class PluginPrivateInputWriteRequest(_message.Message):
     __slots__ = ("gateway_id", "gateway_connection_id", "workspace_id", "package_id", "plugin_id", "parameter_pointer", "value", "package_version", "source_key")
@@ -823,7 +997,7 @@ class PluginPrivateInputWriteRequest(_message.Message):
     def __init__(self, gateway_id: _Optional[str] = ..., gateway_connection_id: _Optional[str] = ..., workspace_id: _Optional[str] = ..., package_id: _Optional[str] = ..., plugin_id: _Optional[str] = ..., parameter_pointer: _Optional[str] = ..., value: _Optional[_Union[_struct_pb2.Value, _Mapping]] = ..., package_version: _Optional[str] = ..., source_key: _Optional[str] = ...) -> None: ...
 
 class InstallPluginRequest(_message.Message):
-    __slots__ = ("gateway_id", "gateway_connection_id", "path", "development_directory", "expected_digest", "operation_id", "source_id", "artifact", "catalog_revision")
+    __slots__ = ("gateway_id", "gateway_connection_id", "path", "development_directory", "expected_digest", "operation_id", "source_id", "artifact", "catalog_revision", "runtime_digest", "shared")
     GATEWAY_ID_FIELD_NUMBER: _ClassVar[int]
     GATEWAY_CONNECTION_ID_FIELD_NUMBER: _ClassVar[int]
     PATH_FIELD_NUMBER: _ClassVar[int]
@@ -833,6 +1007,8 @@ class InstallPluginRequest(_message.Message):
     SOURCE_ID_FIELD_NUMBER: _ClassVar[int]
     ARTIFACT_FIELD_NUMBER: _ClassVar[int]
     CATALOG_REVISION_FIELD_NUMBER: _ClassVar[int]
+    RUNTIME_DIGEST_FIELD_NUMBER: _ClassVar[int]
+    SHARED_FIELD_NUMBER: _ClassVar[int]
     gateway_id: str
     gateway_connection_id: str
     path: str
@@ -842,7 +1018,9 @@ class InstallPluginRequest(_message.Message):
     source_id: str
     artifact: PluginSourceArtifact
     catalog_revision: str
-    def __init__(self, gateway_id: _Optional[str] = ..., gateway_connection_id: _Optional[str] = ..., path: _Optional[str] = ..., development_directory: _Optional[bool] = ..., expected_digest: _Optional[str] = ..., operation_id: _Optional[str] = ..., source_id: _Optional[str] = ..., artifact: _Optional[_Union[PluginSourceArtifact, _Mapping]] = ..., catalog_revision: _Optional[str] = ...) -> None: ...
+    runtime_digest: str
+    shared: PluginShareSelection
+    def __init__(self, gateway_id: _Optional[str] = ..., gateway_connection_id: _Optional[str] = ..., path: _Optional[str] = ..., development_directory: _Optional[bool] = ..., expected_digest: _Optional[str] = ..., operation_id: _Optional[str] = ..., source_id: _Optional[str] = ..., artifact: _Optional[_Union[PluginSourceArtifact, _Mapping]] = ..., catalog_revision: _Optional[str] = ..., runtime_digest: _Optional[str] = ..., shared: _Optional[_Union[PluginShareSelection, _Mapping]] = ...) -> None: ...
 
 class PluginVersionRequest(_message.Message):
     __slots__ = ("gateway_id", "gateway_connection_id", "package_id", "package_version")
@@ -897,3 +1075,81 @@ class PluginServiceReference(_message.Message):
     service_id: str
     workspace_id: str
     def __init__(self, gateway_id: _Optional[str] = ..., package_id: _Optional[str] = ..., package_version: _Optional[str] = ..., plugin_id: _Optional[str] = ..., instance_id: _Optional[str] = ..., service_id: _Optional[str] = ..., workspace_id: _Optional[str] = ...) -> None: ...
+
+class PluginWorkspacePaths(_message.Message):
+    __slots__ = ("instance_id", "workspace_id", "plugin_id", "workspace_root", "identity_file", "state_dir")
+    INSTANCE_ID_FIELD_NUMBER: _ClassVar[int]
+    WORKSPACE_ID_FIELD_NUMBER: _ClassVar[int]
+    PLUGIN_ID_FIELD_NUMBER: _ClassVar[int]
+    WORKSPACE_ROOT_FIELD_NUMBER: _ClassVar[int]
+    IDENTITY_FILE_FIELD_NUMBER: _ClassVar[int]
+    STATE_DIR_FIELD_NUMBER: _ClassVar[int]
+    instance_id: str
+    workspace_id: str
+    plugin_id: str
+    workspace_root: str
+    identity_file: str
+    state_dir: str
+    def __init__(self, instance_id: _Optional[str] = ..., workspace_id: _Optional[str] = ..., plugin_id: _Optional[str] = ..., workspace_root: _Optional[str] = ..., identity_file: _Optional[str] = ..., state_dir: _Optional[str] = ...) -> None: ...
+
+class PluginShareItem(_message.Message):
+    __slots__ = ("package_id", "package_version", "digest", "target", "plugin_id", "template_id", "compatible")
+    PACKAGE_ID_FIELD_NUMBER: _ClassVar[int]
+    PACKAGE_VERSION_FIELD_NUMBER: _ClassVar[int]
+    DIGEST_FIELD_NUMBER: _ClassVar[int]
+    TARGET_FIELD_NUMBER: _ClassVar[int]
+    PLUGIN_ID_FIELD_NUMBER: _ClassVar[int]
+    TEMPLATE_ID_FIELD_NUMBER: _ClassVar[int]
+    COMPATIBLE_FIELD_NUMBER: _ClassVar[int]
+    package_id: str
+    package_version: str
+    digest: str
+    target: PluginPackageTarget
+    plugin_id: str
+    template_id: str
+    compatible: bool
+    def __init__(self, package_id: _Optional[str] = ..., package_version: _Optional[str] = ..., digest: _Optional[str] = ..., target: _Optional[_Union[PluginPackageTarget, _Mapping]] = ..., plugin_id: _Optional[str] = ..., template_id: _Optional[str] = ..., compatible: _Optional[bool] = ...) -> None: ...
+
+class PluginShareSelection(_message.Message):
+    __slots__ = ("gateway_id", "gateway_connection_id", "item")
+    GATEWAY_ID_FIELD_NUMBER: _ClassVar[int]
+    GATEWAY_CONNECTION_ID_FIELD_NUMBER: _ClassVar[int]
+    ITEM_FIELD_NUMBER: _ClassVar[int]
+    gateway_id: str
+    gateway_connection_id: str
+    item: PluginShareItem
+    def __init__(self, gateway_id: _Optional[str] = ..., gateway_connection_id: _Optional[str] = ..., item: _Optional[_Union[PluginShareItem, _Mapping]] = ...) -> None: ...
+
+class PluginShareCatalogRequest(_message.Message):
+    __slots__ = ("gateway_id", "gateway_connection_id", "cursor")
+    GATEWAY_ID_FIELD_NUMBER: _ClassVar[int]
+    GATEWAY_CONNECTION_ID_FIELD_NUMBER: _ClassVar[int]
+    CURSOR_FIELD_NUMBER: _ClassVar[int]
+    gateway_id: str
+    gateway_connection_id: str
+    cursor: int
+    def __init__(self, gateway_id: _Optional[str] = ..., gateway_connection_id: _Optional[str] = ..., cursor: _Optional[int] = ...) -> None: ...
+
+class PluginShareCatalogDTO(_message.Message):
+    __slots__ = ("gateway_id", "recipient_gateway_id", "items", "next_cursor")
+    GATEWAY_ID_FIELD_NUMBER: _ClassVar[int]
+    RECIPIENT_GATEWAY_ID_FIELD_NUMBER: _ClassVar[int]
+    ITEMS_FIELD_NUMBER: _ClassVar[int]
+    NEXT_CURSOR_FIELD_NUMBER: _ClassVar[int]
+    gateway_id: str
+    recipient_gateway_id: str
+    items: _containers.RepeatedCompositeFieldContainer[PluginShareItem]
+    next_cursor: int
+    def __init__(self, gateway_id: _Optional[str] = ..., recipient_gateway_id: _Optional[str] = ..., items: _Optional[_Iterable[_Union[PluginShareItem, _Mapping]]] = ..., next_cursor: _Optional[int] = ...) -> None: ...
+
+class PluginShareTemplateDTO(_message.Message):
+    __slots__ = ("gateway_id", "recipient_gateway_id", "item", "template")
+    GATEWAY_ID_FIELD_NUMBER: _ClassVar[int]
+    RECIPIENT_GATEWAY_ID_FIELD_NUMBER: _ClassVar[int]
+    ITEM_FIELD_NUMBER: _ClassVar[int]
+    TEMPLATE_FIELD_NUMBER: _ClassVar[int]
+    gateway_id: str
+    recipient_gateway_id: str
+    item: PluginShareItem
+    template: PluginTemplateContribution
+    def __init__(self, gateway_id: _Optional[str] = ..., recipient_gateway_id: _Optional[str] = ..., item: _Optional[_Union[PluginShareItem, _Mapping]] = ..., template: _Optional[_Union[PluginTemplateContribution, _Mapping]] = ...) -> None: ...

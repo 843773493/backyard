@@ -34,6 +34,7 @@ from app.services.infrastructure.resource_platform.virtual_resources.session_con
     session_resource_uri,
 )
 from app.services.mapping.itemized.thread_seed import frozen_thread_seed
+from app.services.orchestration.delegated_result_delivery import read_delegation_tree
 from app.services.orchestration.initial_execution_binding_worker import (
     InitialExecutionBindingTarget,
     InitialExecutionBindingWorker,
@@ -291,6 +292,19 @@ async def test_delegate_creates_durable_child_thread_with_bound_intent(
         assert intent.state == "bound"
         assert intent.execution_binding_id == accepted.execution_binding_id
         assert intent.job_id == accepted.frozen_job_id
+        saver = Mock()
+        saver.runtime_execution_outcome.return_value = "completed"
+        saver.composer_queue_receipt.return_value = None
+        roots = {parent_session.thread_id}
+        pending, = read_delegation_tree(control, saver, parent_session.session_id, roots)
+        assert pending["parent_thread_id"] == parent_session.thread_id and pending["thread_id"] == accepted.child_thread_id
+        assert pending["admission_state"] == "bound" and pending["execution_outcome"] == "completed"
+        assert pending["delivery_state"] == "pending"
+        for disposition, expected in [("queued", "queued"), ("withdrawn", "not_delivered"), ("applied", "delivered")]:
+            saver.composer_queue_receipt.return_value = Mock(disposition=disposition)
+            row, = read_delegation_tree(control, saver, parent_session.session_id, roots)
+            assert row["delivery_state"] == expected
+        assert not read_delegation_tree(control, saver, parent_session.session_id, {"thr_unrelated"})
         record = control.get_thread_creation_record(accepted.delegation_id)
         assert record.request_intent_json is None
         assert json.loads(record.task_seed)["context"]["mode"] == "empty"
@@ -306,6 +320,40 @@ async def test_delegate_creates_durable_child_thread_with_bound_intent(
         assert "request-frozen-creation" not in frozen.message.content
         # child thread 只有一条初始 intent。
         assert len(control.list_initial_execution_intents()) == 1
+
+
+@pytest.mark.asyncio
+async def test_delegation_tree_tracks_explicit_report_at_its_actual_parent(
+    parent_session: SessionDTO, session_subagent_service: SessionSubagentService,
+    owner_thread_creation_factory: OwnerThreadCreationFactory,
+) -> None:
+    child = await _delegate_from_parent_session(session_subagent_service, parent_session)
+    grandchild = await _delegate_from_parent_session(
+        session_subagent_service, parent_session.model_copy(update={"thread_id": child.child_thread_id}),
+        parent_tool_call_id="call_nested",
+    )
+    with owner_thread_creation_factory.for_owner_session(parent_session.session_id) as owner:
+        control = Mock(wraps=owner.control_store)
+        control.get_communication_outbox.return_value = Mock(communication_id="explicit")
+        inbox = Mock(target_thread_id=child.child_thread_id, state="target_accepted",
+                     terminal_outcome=None, admission_id="report")
+        control.get_communication_inbox.return_value = inbox
+        saver = Mock()
+        saver.runtime_execution_outcome.return_value = "completed"
+        saver.composer_queue_receipt.side_effect = lambda _, target, op: (
+            Mock(disposition="opened") if target == parent_session.thread_id else
+            Mock(disposition="pending_steering") if op == "report" else None
+        )
+        first, nested = read_delegation_tree(control, saver, parent_session.session_id, {parent_session.thread_id})
+        assert first["depth"] == 1 and first["delivery_state"] == "delivered"
+        assert nested["depth"] == 2 and nested["parent_thread_id"] == child.child_thread_id
+        assert nested["thread_id"] == grandchild.child_thread_id and nested["delivery_state"] == "queued"
+        control.get_communication_inbox.assert_called_once_with("explicit")
+        saver.composer_queue_receipt.return_value = None
+        saver.composer_queue_receipt.side_effect = None
+        inbox.terminal_outcome = "withdrawn"
+        branch, = read_delegation_tree(control, saver, parent_session.session_id, {child.child_thread_id})
+        assert branch["depth"] == 1 and branch["delivery_state"] == "not_delivered"
 
 
 @pytest.mark.asyncio

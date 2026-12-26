@@ -120,15 +120,13 @@ try {
   expect(workspaces.active_workspace).toEqual({ gateway_id: ownerA.gatewayId, workspace_id: ownerA.workspaceId });
   const ownTargets = workspaces.items.filter(item => item.gateway_id === ownerA.gatewayId && item.workspace_id === ownerA.workspaceId);
   expect(ownTargets).toHaveLength(1); expect(ownTargets[0].connection_kind).toBe('local');
+  if (ownTargets[0].starting) {
+    await expect.poll(async () => (await api('/api/gateway/workspaces?check_health=false')).items
+      .find(item => item.gateway_id === ownerA.gatewayId && item.workspace_id === ownerA.workspaceId)?.starting,
+    { timeout: 30_000 }).toBe(false);
+  }
   const identity = await api('/api/v1/workspace', ownerA);
   expect(identity.workspace_id).toBe(ownerA.workspaceId);
-  const registered = await api('/api/gateway/managed-workspaces', undefined, { root_path: otherWorkspace, name: '目录目标 B' });
-  const ownerB = { gatewayId: ownerA.gatewayId,
-    workspaceId: JSON.parse(await readFile(join(otherWorkspace, '.bkyd/workspace-identity.json'), 'utf8')).workspace_id };
-  expect(ownerB.workspaceId).not.toBe(ownerA.workspaceId);
-  const otherTargets = registered.items.filter(item => item.gateway_id === ownerB.gatewayId && item.workspace_id === ownerB.workspaceId);
-  expect(otherTargets).toHaveLength(1); expect(otherTargets[0].name).toBe('目录目标 B');
-  expect(registered.gateway_id).toBe(ownerB.gatewayId); expect(registered.connection_kind).toBe('local');
   const session = await api('/api/v1/sessions', ownerA, { title: 'catalogexact 同名目标' });
   const main = await api(`/api/v1/sessions/${session.session_id}/main-thread`, ownerA);
   const point = await api(`/api/v1/sessions/${session.session_id}/fork-source-point?mode=full_rollout_copy&thread_id=${main.thread_id}`, ownerA);
@@ -140,6 +138,27 @@ try {
   });
   expect(fork.session.session_id).toBe(session.session_id);
   expect(fork.thread_id).not.toBe(main.thread_id);
+  const childIds = async () => {
+    const ids = [];
+    const path = `/api/v1/sessions/${session.session_id}/child-threads`;
+    let page = await api(path, ownerA);
+    while (true) {
+      ids.push(...page.items.map(item => item.thread_id));
+      if (!page.next_cursor) break;
+      page = await api(`${path}?cursor=${encodeURIComponent(page.next_cursor)}`, ownerA);
+    }
+    expect(ids).toHaveLength(page.total);
+    expect(new Set(ids).size).toBe(page.total);
+    return ids;
+  };
+  expect(await childIds()).toEqual([fork.thread_id]);
+  const registered = await api('/api/gateway/managed-workspaces', undefined, { root_path: otherWorkspace, name: '目录目标 B' });
+  const ownerB = { gatewayId: ownerA.gatewayId,
+    workspaceId: JSON.parse(await readFile(join(otherWorkspace, '.bkyd/workspace-identity.json'), 'utf8')).workspace_id };
+  expect(ownerB.workspaceId).not.toBe(ownerA.workspaceId);
+  const otherTargets = registered.items.filter(item => item.gateway_id === ownerB.gatewayId && item.workspace_id === ownerB.workspaceId);
+  expect(otherTargets).toHaveLength(1); expect(otherTargets[0].name).toBe('目录目标 B');
+  expect(registered.gateway_id).toBe(ownerB.gatewayId); expect(registered.connection_kind).toBe('local');
   result.owner = { ...ownerA, secondaryOwner: ownerB,
     sessionId: session.session_id, mainId: main.thread_id, childId: fork.thread_id };
   const parentA = (await mutate(ownerA, 'create_folder', { name: '原目录 A' })).created_node_id;
@@ -188,16 +207,26 @@ try {
   result.sessionOpensMain = true;
 
   result.phase = 'session-result-fresh-breadcrumb-and-exact-owner';
-  await page.getByRole('button', { name: '搜索会话', exact: true }).click();
-  const sessionSearch = page.getByRole('searchbox');
+  await page.getByRole('button', { name: '会话部分', exact: true }).hover();
+  await page.getByRole('toolbar', { name: '会话操作', exact: true })
+    .getByRole('button', { name: '搜索会话', exact: true }).click();
+  const sessionSearch = page.getByRole('searchbox', { name: '查找会话', exact: true });
   await sessionSearch.fill('catalogexact');
   const resultRows = page.locator('.session-resource-search-result').filter({ hasText: 'catalogexact 同名目标' });
   await expect(resultRows).toHaveCount(2);
   const targetRow = resultRows.filter({ hasText: '原目录 A' });
   await expect(targetRow).toHaveCount(1);
-  await mutate(ownerA, 'move_node', { target_node_id: session.session_id, parent_node_id: deepest });
+  // 当前会话会在移动通知后自动定位。把与点击共用的路径补读计入同一个窗口。
   const navigationStart = result.navigationRequests.length;
-  await targetRow.click();
+  const move = await mutate(ownerA, 'move_node', { target_node_id: session.session_id, parent_node_id: deepest });
+  const [breadcrumbResponse] = await Promise.all([
+    page.waitForResponse(response => new URL(response.url()).pathname === `/api/v1/session-catalog/breadcrumb/${session.session_id}`
+      && response.request().headers()['cache-control'] === 'no-cache'),
+    targetRow.click(),
+  ]);
+  const breadcrumb = (await breadcrumbResponse.json()).data;
+  expect(breadcrumb.catalog_revision).toBeGreaterThanOrEqual(move.committed_catalog_revision);
+  expect(breadcrumb.items.map(item => item.node_id)).toEqual([parentNew, parentNested, deepest, session.session_id]);
   await expect(page.getByTestId(`catalog-node-${gatewayWorkspaceKey(ownerA)}-${session.session_id}`)).toHaveAttribute('aria-current', 'true');
   const freshNavigation = result.navigationRequests.slice(navigationStart);
   const breadcrumbIndex = freshNavigation.findIndex(request => request.path === `/api/v1/session-catalog/breadcrumb/${session.session_id}`);
@@ -215,7 +244,7 @@ try {
 
   result.phase = 'folder-fresh-breadcrumb-and-original-navigation';
   const tabsBefore = await page.locator('.tabs-container .tab').count();
-  const childrenBefore = (await api(`/api/v1/sessions/${session.session_id}/child-threads`, ownerA)).items.map(item => item.thread_id);
+  const childrenBefore = await childIds();
   await command('workbench.action.closeSidebar');
   await command('workbench.action.quickOpen', 'catalogfolder');
   const folderPick = quick.locator(`[data-quick-input-id="folder:${health.gateway_id}/${identity.workspace_id}/${folder}"]`);
@@ -227,7 +256,7 @@ try {
   await expect(quick).not.toBeVisible();
   const row = page.getByTestId(`catalog-node-${gatewayWorkspaceKey(ownerA)}-${folder}`);
   await expect(row).toBeVisible();
-  await expect(row.getByRole('button', { name: 'catalogfolder 同名目录', exact: true })).toBeFocused();
+  await expect(row.getByRole('button', { name: '折叠分组 catalogfolder 同名目录', exact: true })).toBeFocused();
   await expect(page.getByTestId(`catalog-node-${gatewayWorkspaceKey(ownerA)}-${parentNew}`).locator('..')).toHaveAttribute('aria-expanded', 'true');
   expect(await page.locator('.tabs-container .tab').count()).toBe(tabsBefore);
   expect(result.searches.filter(request => request.query === 'catalogfolder').every(request => request.path === '/api/gateway/search'
@@ -235,7 +264,7 @@ try {
       && searchOwners(request)[0].workspace_id === ownerA.workspaceId
     : request.targetGatewayId === ownerA.gatewayId && request.route === ownerA.workspaceId)).toBe(true);
   expect(result.forbidden).toEqual([]);
-  expect((await api(`/api/v1/sessions/${session.session_id}/child-threads`, ownerA)).items.map(item => item.thread_id)).toEqual(childrenBefore);
+  expect(await childIds()).toEqual(childrenBefore);
   result.folderUsesFreshNavigation = true;
   result.folderHasNoThreadOrExecution = true;
 

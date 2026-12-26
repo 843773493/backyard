@@ -15,6 +15,7 @@ from pathlib import Path
 import portalocker
 import pytest
 from langchain_core.messages import HumanMessage
+from openai import AsyncOpenAI
 
 from app.agents.graph_binding import (
     DEEP_AGENT_CAPABILITY_PROFILE,
@@ -35,11 +36,19 @@ from app.domain.itemized.execution_queue import (
 )
 from app.domain.itemized.hashing import sha256_jcs
 from app.domain.itemized.mutation_intents import MutationIntentOwner
+from app.domain.itemized.serialization import normalize_wire_request
 from app.prompting import internal_message_factory
-from app.schemas.internal_v2.message import MessageDTO
+from app.schemas.internal_v2.message import (
+    MessageCreateRequest,
+    MessageDTO,
+    MessageSkillSelection,
+)
 from app.schemas.internal_v2.turn import TurnHistoryLoadRequest
 from app.services.business.job.service import JobService
 from app.services.business.message_service import MessageService
+from app.services.infrastructure.resource_platform.registry.semantic_registry import (
+    ResourceRegistry,
+)
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
@@ -72,9 +81,13 @@ from configs.maintenance.session_history import (
 )
 from configs.maintenance.startup import prepare_startup_migrations
 from tests.harness.python.run_context import TestRunContext
+from tests.integration.backend.sessions.itemized_dispatch_helpers import (
+    native_http_server as native_http_server,  # noqa: PLC0414 - 本地模型协议装具
+)
 from tests.integration.backend.sessions.rollout_context._channel_version_fixtures import (
     restore_schema24,
 )
+from tests.support.gateway_skill_sources import published_plugin_catalog
 from tests.support.rollout.context_registry import restore_rollout_v82
 from tests.unit.core.catalog_workspace_helper import (
     CatalogWorkspaceContext,
@@ -307,6 +320,93 @@ async def test_composer_receipt_has_no_execution_until_whole_queue_head_claim(qu
     assert cold.composer_queue_receipt(*scope, waiting_operation).disposition == "withdrawn"
     assert cold.composer_queue_receipt(*scope, operation).disposition == "opened"
     assert owner.execution_queue_record(*scope, later.cursor.admission.job_id).phase == "queued"
+
+
+@pytest.mark.parametrize("change_version", [False, True])
+async def test_plugin_steering_rechecks_frozen_target_before_first_use(
+    queue_case: QueueCase, frozen_provider_activation, frozen_provider_wire, native_http_server, change_version: bool,
+):
+    case = queue_case
+    scope = (case.session, case.thread)
+    root = case.workspace.workspace_root
+    gateway = "gateway_" + "1" * 32
+    guide = root / ".bkyd/skills/review/SKILL.md"
+    guide.parent.mkdir(parents=True)
+    guide.write_text("---\nname: review\ndescription: Review files\n---\nexplicit-review-body", encoding="utf-8")
+    registry = ResourceRegistry()
+
+    def publish(version):
+        return published_plugin_catalog(root, registry, gateway, version, include_review=True)
+
+    current = publish("1")
+
+    async def catalog():
+        return current
+
+    messages = MessageService(main_thread_resolver=case.workspace.resolver.main_thread_id, checkpointer=case.saver,
+                              workspace_root=root, skill_catalog=catalog)
+    [plugin, review] = await messages.list_composer_plugins("")
+    selected = [plugin.id, review.id]
+    [skill] = await messages.list_composer_skills("review")
+    execution = case.accept("主输入")
+    admission = execution.cursor.admission
+    claim = await case.store.claim(execution)
+    assert claim is not None
+    try:
+        await claim.start()
+        message = await messages.prepare_user_input(case.session, MessageCreateRequest(
+            content="这次使用 Chat", skill_selection=MessageSkillSelection(skill_refs=[skill.id], plugin_refs=selected)))
+        receipt = messages.enqueue_composer_input(message, operation_id=create_prefixed_id("adm"),
+            submission_hash=sha256_jcs(selected), delivery="start_or_steer_turn", agent_id="default",
+            model_plan_id="default", gateway_id=gateway, request_id=None)
+        assert receipt.disposition == "pending_steering"
+        [pending] = (await case.store.snapshot(*scope)).requests
+        assert [item["id"] for item in pending.message_metadata["message_plugins"]] == selected
+        if change_version:
+            current = publish("2")
+        _, primary = case.saver.accepted_user_message(case.session, thread_id=case.thread,
+            job_id=admission.job_id, message_id=execution.input.message_id)
+        manager = ContextSourceManager(owner=ContextSourceOwnerKey(*scope), control_state_port=case.saver)
+        with (session_thread_owner_scope(MutationIntentOwner(*scope), langgraph_thread_id=case.thread),
+              execution_admission_scope(admission, langgraph_thread_id=case.thread)):
+            def prepare():
+                return case.saver.prepare_context_for_provider(
+                    *scope, turn_id=admission.turn_id, execution_id=admission.execution_id,
+                    plan_creation_idempotency_key="plugin-input", seal_idempotency_key="seal-plugin-input",
+                    request_messages=[primary], context_source_manager=manager,
+                    tool_set_supplier=lambda: ToolSetSnapshot(selection_revision=sha256_jcs({}), tools=()),
+                    **frozen_provider_wire("composer-provider", "chat_completions"),
+                    **frozen_provider_activation(case.saver, plan_creation_idempotency_key="plugin-input", registry=registry),
+                )
+
+            if change_version:
+                with pytest.raises(ValueError, match="重新选择"):
+                    prepare()
+                assert case.saver.composer_queue_receipt(*scope, receipt.operation_id).disposition == "pending_steering"
+                return
+            result = prepare()
+            assert plugin.id in str(result["messages"]) and "explicit-review-body" in str(result["messages"])
+            assert case.saver.composer_queue_receipt(*scope, receipt.operation_id).assembly_id == result["snapshot"].assembly_id
+            current = publish("2")
+            retry = prepare()["snapshot"]
+            assert retry.request_hash == result["snapshot"].request_hash
+            retry.validate_hashes()
+            state, endpoint = native_http_server
+            async with AsyncOpenAI(base_url=endpoint, api_key=state.api_key, max_retries=0) as client:
+                stream = await client.chat.completions.create(**retry.request_hash_preimage)
+                assert [chunk async for chunk in stream]
+            [record] = state.requests
+            assert normalize_wire_request(record["body"]) == retry.request_hash_preimage
+            sent = json.dumps(record["body"]["messages"], ensure_ascii=False)
+            assert all(sent.count(key) == 1 for key in selected) and sent.count("explicit-review-body") == 1
+            assert "tools" not in record["body"]
+        cold = RolloutCheckpointSaver(sessions_dir=case.workspace.sessions_root)
+        turn = cold.load_history(*scope, TurnHistoryLoadRequest(turn_ids=[admission.turn_id], include=["user", "metadata"])).items[0]
+        assert turn.user_messages[-1].metadata["message_skills"][0]["id"] == skill.id
+        assert [item["id"] for item in turn.user_messages[-1].metadata["message_plugins"]] == selected
+        assert "message_plugins" not in turn.user_messages[0].metadata
+    finally:
+        await claim.close()
 
 
 async def test_composer_seal_checks_frozen_prefix_not_queue_revision(

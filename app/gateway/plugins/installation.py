@@ -7,7 +7,8 @@ import hashlib
 import json
 import os
 import tempfile
-from collections.abc import Callable
+from collections.abc import AsyncGenerator, Callable
+from contextlib import aclosing
 from pathlib import Path
 from typing import Literal
 
@@ -16,7 +17,9 @@ import psutil
 from backyard_plugin_sdk.failures import bounded_failure_text, failure_message
 
 from app.core.async_channel import run_channel
+from app.core.distribution_identity import optional_plugin_archives
 from app.gateway.control.gateway_state import GatewayStateStore
+from app.gateway.plugins.dependencies import compatible_package_target
 from app.gateway.plugins.packages import PluginInstallCancelled, PluginPackageStore
 from app.gateway.plugins.sources import enabled_source
 from app.schemas.gateway.plugin_installation import (
@@ -48,7 +51,8 @@ class PluginInstallations:
         self._closed = False
         self._owner_created_at = psutil.Process(os.getpid()).create_time()
 
-    async def start(self, request: InstallPluginRequest) -> PluginInstallOperationDTO:
+    async def start(self, request: InstallPluginRequest, *,
+                    shared_stream: Callable[[], AsyncGenerator[bytes]] | None = None) -> PluginInstallOperationDTO:
         if self._closed:
             raise RuntimeError("插件安装操作 owner 已关闭")
         if request.gateway_id != self.gateway_id:
@@ -64,13 +68,28 @@ class PluginInstallations:
         if request.source_id is not None:
             enabled_source(self.configuration(), request.source_id)
         source_kind: Literal["local_zip", "development_directory"]
-        if request.source_id is None:
-            path = Path(request.path)
+        if request.shared is not None:
+            item = request.shared.item
+            if shared_stream is None or not await asyncio.to_thread(compatible_package_target, item.target):
+                raise ValueError("共享制品来源不可用或与目标平台、架构及运行时不兼容")
+            frozen = FrozenPluginInstallArtifact(source_kind="shared", package_id=item.package_id,
+                package_version=item.package_version, digest=item.digest, target=item.target,
+                source_id=request.shared.gateway_id)
+        elif request.source_id is None:
+            if request.runtime_digest:
+                paths = [path for path, digest in await asyncio.to_thread(optional_plugin_archives)
+                         if digest == request.runtime_digest]
+                if len(paths) != 1:
+                    raise ValueError("当前目标发行清单未唯一选中该插件制品，请刷新库存")
+                path = paths[0]
+            else:
+                path = Path(request.path)
             if request.development_directory:
                 manifest, digest = await asyncio.to_thread(self.packages.inspect_directory, path)
                 source_kind = "development_directory"
             else:
-                manifest, digest = await asyncio.to_thread(self.packages.inspect_zip, path, request.expected_digest)
+                manifest, digest = await asyncio.to_thread(self.packages.inspect_zip, path,
+                                                         request.runtime_digest or request.expected_digest)
                 source_kind = "local_zip"
             frozen = FrozenPluginInstallArtifact(
                 source_kind=source_kind, package_id=manifest.package_id,
@@ -98,7 +117,7 @@ class PluginInstallations:
             owner_pid=os.getpid(), owner_created_at=self._owner_created_at,
         )
         if created:
-            task = asyncio.create_task(self._execute(request, frozen), name=f"plugin-install:{request.operation_id}")
+            task = asyncio.create_task(self._execute(request, frozen, shared_stream), name=f"plugin-install:{request.operation_id}")
             self._tasks[request.operation_id] = task
         return self._dto(record)
 
@@ -140,17 +159,31 @@ class PluginInstallations:
             except TimeoutError as error:
                 raise RuntimeError("关闭插件安装 owner 超时；在途下载或实际安装线程仍未结清") from error
 
-    async def _execute(self, request: InstallPluginRequest, artifact: FrozenPluginInstallArtifact) -> None:
+    async def _execute(self, request: InstallPluginRequest, artifact: FrozenPluginInstallArtifact,
+                       shared_stream: Callable[[], AsyncGenerator[bytes]] | None) -> None:
         operation_id = request.operation_id
         temporary: Path | None = None
+        publication_started = False
+
+        def commit(publish: Callable[[], None]) -> bool:
+            nonlocal publication_started
+            publication_started = True
+            return self.state_store.commit_plugin_install_publication(
+                gateway_id=self.gateway_id, operation_id=operation_id, owner_pid=os.getpid(),
+                owner_created_at=self._owner_created_at, publish=publish,
+            )
+
         try:
-            if artifact.source_kind == "source":
-                source_artifact = request.artifact
-                if source_artifact is None:
-                    raise RuntimeError("来源安装操作缺少已冻结的来源制品")
-                temporary = await self._download(
-                    source_artifact.url, artifact.filename, operation_id,
-                )
+            if artifact.source_kind in {"source", "shared"}:
+                if artifact.source_kind == "shared":
+                    if shared_stream is None:
+                        raise RuntimeError("共享安装缺少已确认来源")
+                    stream = shared_stream()
+                else:
+                    if request.artifact is None:
+                        raise RuntimeError("来源安装操作缺少已冻结的来源制品")
+                    stream = self._source_stream(request.artifact.url)
+                temporary = await self._download(stream, operation_id)
                 self._require_not_cancelled(operation_id)
                 path = temporary
             else:
@@ -169,13 +202,7 @@ class PluginInstallations:
                 expected_package_id=artifact.package_id,
                 expected_package_version=artifact.package_version,
                 expected_target=artifact.target,
-                commit_publication=lambda publish: self.state_store.commit_plugin_install_publication(
-                    gateway_id=self.gateway_id,
-                    operation_id=operation_id,
-                    owner_pid=os.getpid(),
-                    owner_created_at=self._owner_created_at,
-                    publish=publish,
-                ),
+                commit_publication=commit,
             )
             record = self.state_store.get_plugin_install_operation(gateway_id=self.gateway_id, operation_id=operation_id)
             if record is not None and record["status"] == "running":
@@ -195,14 +222,15 @@ class PluginInstallations:
             if record is not None and record["status"] == "running":
                 status = "failed"
                 detail: str | None = _operation_error(error)
-                try:
-                    published = self.packages.get(artifact.package_id, artifact.package_version)
-                except FileNotFoundError:
-                    pass
-                else:
-                    if f"sha256:{published.digest}" == artifact.digest:
-                        status = "unknown"
-                        detail = "包原子发布已发生，但操作终态未确认；不会自动重放"
+                if publication_started:
+                    try:
+                        published = self.packages.get(artifact.package_id, artifact.package_version)
+                    except FileNotFoundError:
+                        pass
+                    else:
+                        if f"sha256:{published.digest}" == artifact.digest:
+                            status = "unknown"
+                            detail = "包原子发布已发生，但操作终态未确认；不会自动重放"
                 if record["cancel_requested"] and status == "failed":
                     status = "cancelled"
                     detail = None
@@ -217,22 +245,24 @@ class PluginInstallations:
                 temporary.unlink(missing_ok=True)
             self._tasks.pop(operation_id, None)
 
-    async def _download(self, url: str | None, filename: str | None, operation_id: str) -> Path:
-        if not url or not filename:
-            raise ValueError("来源安装冻结制品缺少下载地址或文件名")
+    async def _source_stream(self, url: str) -> AsyncGenerator[bytes]:
+        async with self.client.stream("GET", url) as response:
+            response.raise_for_status()
+            async for chunk in response.aiter_bytes():
+                yield chunk
+
+    async def _download(self, stream: AsyncGenerator[bytes], operation_id: str) -> Path:
         descriptor, name = tempfile.mkstemp(prefix=".source-download-", suffix=".zip", dir=self.packages.root)
         path = Path(name)
         try:
             with os.fdopen(descriptor, "wb") as output:
                 async def transfer() -> None:
                     total = 0
-                    async with self.client.stream("GET", url) as response:
-                        response.raise_for_status()
-                        async for chunk in response.aiter_bytes():
-                            total += len(chunk)
-                            if total > _MAX_DOWNLOAD_BYTES:
-                                raise ValueError("插件来源 ZIP 下载超过 256 MiB")
-                            output.write(chunk)
+                    async for chunk in stream:
+                        total += len(chunk)
+                        if total > _MAX_DOWNLOAD_BYTES:
+                            raise ValueError("插件来源 ZIP 下载超过 256 MiB")
+                        output.write(chunk)
 
                 async def observe_cancel() -> None:
                     # 取消沿原SQLite意图，也覆盖等待响应头和停滞响应体；不取消兄弟操作。
@@ -240,7 +270,8 @@ class PluginInstallations:
                         self._require_not_cancelled(operation_id)
                         await asyncio.sleep(_CANCEL_CHECK_INTERVAL_SECONDS)
 
-                await run_channel(transfer(), observe_cancel())
+                async with aclosing(stream):
+                    await run_channel(transfer(), observe_cancel())
                 output.flush()
                 os.fsync(output.fileno())
             return path
@@ -268,7 +299,8 @@ def _dump(value: object) -> str:
 
 
 def _request_identity(request: InstallPluginRequest) -> str:
-    request_json = _dump(request.model_dump(mode="json"))
+    omitted = {key for key in ("runtime_digest", "shared") if getattr(request, key) is None}
+    request_json = _dump(request.model_dump(mode="json", exclude=omitted))
     digest = hashlib.sha256(request_json.encode("utf-8")).hexdigest()
     return _dump({"sha256": digest})
 

@@ -27,7 +27,9 @@ export function useCatalogReveal(apiPort: number, request: CatalogRevealRequest 
     if (navigationError) { request.fail(navigationError); return; }
     if (!ready) return;
     let active = true;
-    void getSessionCatalogBreadcrumb(apiPort, request.target, request.nodeId, { signal: request.signal, minimumCatalogRevision: request.minimumCatalogRevision })
+    void getSessionCatalogBreadcrumb(apiPort, request.target, request.nodeId, {
+      signal: request.signal, minimumCatalogRevision: request.minimumCatalogRevision, requireCurrent: true,
+    })
       .then(async breadcrumb => {
         if (!active) return;
         request.signal.throwIfAborted();

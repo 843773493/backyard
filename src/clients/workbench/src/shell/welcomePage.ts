@@ -14,7 +14,7 @@ import { ILifecycleService, LifecyclePhase } from '../../upstream/src/vs/workben
 import { IViewsService } from '../../upstream/src/vs/workbench/services/views/common/viewsService.js';
 import { t } from '../../../shared/core/i18n/index.js';
 import { gatewayWorkspaceKey } from '../../../web/src/api/workspaceIdentity.js';
-import { ModelPlanDirectory } from '../../../web/src/state/modelPlanState.js';
+import { ModelPlanDirectory } from '../../../web/src/api/workspaceDirectories.js';
 import { ThreadInput } from '../sessions/threadInput.js';
 import type { SearchInvocationOptions } from '../search/target.js';
 import { workspaceContext } from '../workspace/workspaceContext.js';

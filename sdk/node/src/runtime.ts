@@ -2,7 +2,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type {
   PluginRuntimeIdentity as GeneratedPluginRuntimeIdentity,
   PluginServiceDescriptor,
-} from "./generated-json/backyard/gateway/v2/service_plugin.js";
+} from "@backyard/plugin-sdk/generated-json/backyard/gateway/v2/service_plugin.js";
 import type { PluginCommandHandlers } from "./commands.js";
 import type { PluginChannelHandlers } from "./channels.js";
 export type PluginServiceDeclaration = PluginServiceDescriptor;
@@ -24,7 +24,7 @@ export interface PluginRuntimeManagement {
   handleRequest(request: IncomingMessage, response: ServerResponse, pathname: string): Promise<boolean>;
 }
 import { fromJson, toJson } from "@bufbuild/protobuf";
-import { PluginRuntimeIdentitySchema } from "./generated/backyard/gateway/v2/service_plugin_pb.js";
+import { PluginRuntimeIdentitySchema } from "@backyard/plugin-sdk/generated/backyard/gateway/v2/service_plugin_pb.js";
 import {
   handleRuntimeLoggingRequest,
   verifyLocalRuntimeControlRequest,
@@ -77,7 +77,7 @@ function parseInstanceIdentity(raw: string): PluginRuntimeIdentity {
   const ids = new Set<string>();
   const protocols: Readonly<Record<string, readonly string[]>> = {
     mcp: ["streamable-http"], terminal: ["http", "websocket"],
-    browser: ["http", "websocket"], debug: ["dap"], channel: ["http"],
+    browser: ["http", "websocket"], debug: ["dap"], channel: ["http"], hook: ["http"],
   };
   for (const service of services) {
     if (typeof service.service_id !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(service.service_id)

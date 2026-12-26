@@ -9,7 +9,7 @@ import type {
   WorkspaceFileChangeBatchDTO,
 } from "../protocol/jsonTypes";
 import { validateFederatedSearchEvent as validateSearchEvent } from "../../../../shared/sseRuntime.js";
-import type { FederatedSearchEventDTO } from "../types/protocol_generated/backyard/search/v1/public";
+import type { FederatedSearchEventDTO } from "@backyard/protocol/json/search/v1/public";
 
 export function validateFederatedSearchEvent(value: unknown): FederatedSearchEventDTO {
   return validateSearchEvent(value) as FederatedSearchEventDTO;

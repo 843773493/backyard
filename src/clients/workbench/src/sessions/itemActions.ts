@@ -3,7 +3,7 @@ import { inspectThreadItem } from "../../../web/src/api/session/sessionTurnHisto
 import { t } from '../../../shared/core/i18n/index.js';
 import type { ModelRequestTarget } from '../../../web/src/state/tokenUsage.js';
 import type { ChatItemMenuAction, ChatItemMenuRequest, ChatItemTarget } from '../../../web/src/components/chat/itemContextMenu.js';
-import type { LLMRequestLogMatchDTO, ThreadItemInspectionDTO, ThreadItemInspectionRequest } from '../../../web/src/types/protocol_generated/backyard/workspace/v2/public.js';
+import type { LLMRequestLogMatchDTO, ThreadItemInspectionDTO, ThreadItemInspectionRequest } from '@backyard/protocol/json/workspace/v2/public';
 import type { ThreadOwner } from '../workspace/agentApi.js';
 import { gateway } from '../workspace/agentApi.js';
 import { workspaceContext } from '../workspace/workspaceContext.js';
@@ -128,6 +128,25 @@ export class ChatItemActions extends Disposable {
       const label = decodeURIComponent(resource.path.slice(resource.path.lastIndexOf('/') + 1));
       await this.editors.openEditor({ resource, label, options: { pinned: true, sourceGroup: groupId,
         override: content.language === 'markdown' ? pick.preview ? 'vscode.markdown.preview.editor' : 'default' : undefined } });
+    });
+  }
+
+  copyInput(owner: ThreadOwner, groupId: number, itemId: string): Promise<void> {
+    return this.run(groupId, async (signal, check) => {
+      const { contents } = await inspectItem(owner, { operation: 'input_text', item_id: itemId }, signal);
+      check();
+      const text = contents[0]?.content;
+      if (!text) throw new Error(t('chat.itemMenu.sourceGone'));
+      await this.clipboard.writeText(text);
+    });
+  }
+
+  revealTerminal(owner: ThreadOwner, groupId: number, id: string): Promise<void> {
+    return this.run(groupId, async (signal, check) => {
+      const resource = await getWorkspaceResource(0, workspaceRequestKey(owner), id, signal, false);
+      check();
+      if (resource.kind !== 'terminal' || resource.resource_id !== id) throw new Error(t('chat.itemMenu.terminalUnavailable'));
+      await this.commands.executeCommand(resourceFocusCommand, { owner, resource });
     });
   }
 

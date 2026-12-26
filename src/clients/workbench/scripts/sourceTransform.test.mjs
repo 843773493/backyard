@@ -14,7 +14,7 @@ test('产品公共代码的导入与再导出不进入原生 Workbench', async (
   const options = ts.convertCompilerOptionsFromJson(raw.config.compilerOptions, resolve('src/clients/web')).options;
   const cache = ts.createModuleResolutionCache(process.cwd(), name => ts.sys.useCaseSensitiveFileNames ? name : name.toLowerCase(), options);
   const violations = [];
-  for (const root of ['src/clients/web/src', 'src/clients/shared', 'packages/ui']) {
+  for (const root of ['src/clients/web/src', 'src/clients/shared', 'packages/ui', 'packages/protocol']) {
     const files = ts.sys.readDirectory(resolve(root), ['.ts', '.tsx', '.js', '.jsx', '.mjs'],
       ['**/node_modules/**', '**/dist/**', '**/*.test.*', '**/tests/**']);
     for (const file of files) {

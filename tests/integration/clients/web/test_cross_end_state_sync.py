@@ -10,6 +10,7 @@ import subprocess
 from pathlib import Path
 
 import commentjson
+import psutil
 import pytest
 from backyard_process_runtime import bounded_command_args
 
@@ -27,6 +28,7 @@ from tests.support.communication.federation import open_communication_triad
 from tests.support.model_stream.config import model_stream_replay
 from tests.support.paths import chromium_temporary_environment
 from tests.support.ports import TestFilePorts
+from tests.support.processes.gateway import close_gateway_process
 from tests.support.workspaces import (
     install_test_workspace_config,
     prepare_test_workspace,
@@ -71,7 +73,7 @@ def state_sync_web_assets(request: pytest.FixtureRequest) -> Path:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("scope", ["goal_catalog", "messages", "transcript", "queue_configuration", "archive", "archive_route", "file_route", "thread_availability", "composer_notices"])
+@pytest.mark.parametrize("scope", ["connection_recovery", "goal_catalog", "messages", "transcript", "queue_configuration", "archive", "archive_route", "file_route", "thread_availability", "composer_notices"])
 async def test_cross_end_state_sync_through_two_gateways(
     request: pytest.FixtureRequest, state_sync_web_assets: Path, scope: str,
     integration_service_ports: TestFilePorts,
@@ -91,6 +93,26 @@ async def test_cross_end_state_sync_through_two_gateways(
         ) as nodes:
             source, target, secondary = nodes["a"], nodes["b"], nodes["c"]
             assert source.gateway is not None and target.gateway is not None and secondary.gateway is not None
+            recovery = scope == "connection_recovery"
+            if recovery:
+                (source.workspace / "local-health.txt").write_text("LOCAL_WORKBENCH_READY\n", encoding="utf-8")
+                remote = psutil.Process(target.gateway.process.pid)
+
+                def control_gateway(operation: str) -> dict[str, int]:
+                    if operation == "restart":
+                        previous = source.gateway
+                        assert previous and source.gateway_start and previous.process.poll() is None
+                        close_gateway_process(previous, force=True)
+                        source.gateway = source.gateway_start()
+                        return {"before": previous.process.pid, "after": source.gateway.process.pid}
+                    assert operation in {"suspend", "resume"} and target.gateway.process.poll() is None
+                    if operation == "suspend":
+                        remote.suspend()
+                    else:
+                        remote.resume()
+                    return {"pid": remote.pid}
+
+                replay.control.bind_process_control("gateway", control_gateway)
             if scope in {"transcript", "thread_availability"}:
                 replay.control.bind_process_control("b", target.restart_backend)
             configuration = commentjson.loads((target.workspace / ".bkyd/workspace.jsonc").read_text(encoding="utf-8"))
@@ -117,24 +139,32 @@ async def test_cross_end_state_sync_through_two_gateways(
                 "BACKYARD_SYNC_ARTIFACTS": str(context.artifacts_dir),
                 "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium,
             }
-            if scope == "archive_route" and os.getenv("BACKYARD_TEST_ARCHIVE_THEME_CONTRAST") == "1":
+            if recovery:
+                environment["BACKYARD_SYNC_SECONDARY_URL"] = environment["BACKYARD_SYNC_BASE_URL"]
+                environment["BACKYARD_SYNC_TARGET_GATEWAY"] = source.gateway_id
+                environment["BACKYARD_SYNC_WORKSPACE"] = source.workspace_id
+            if recovery or scope == "archive_route" and os.getenv("BACKYARD_TEST_ARCHIVE_THEME_CONTRAST") == "1":
                 environment["BACKYARD_SYNC_CHROMIUM_CDP_PORT"] = str(integration_service_ports.port("archive-theme-cdp"))
             if scope == "composer_notices":
                 environment["BACKYARD_SYNC_NATIVE_URL"] = f"http://127.0.0.1:{target.gateway.port}"
                 environment["BACKYARD_SYNC_ENTRY_PRINCIPAL"] = principal_ref_for_gateway(source.gateway_id)
             command = [
                 *bounded_command_args(context.project_root),
-                "--memory-limit-kb", "4194304", "--timeout-seconds", "360" if scope in {"archive", "file_route", "transcript"} else "240", "--",
+                "--memory-limit-kb", "4194304", "--timeout-seconds", "360" if scope in {"archive", "file_route", "transcript", "connection_recovery"} else "240", "--",
                 "bun", "tests/integration/clients/web/cross_end_state_sync.mjs",
             ]
             log = context.artifacts_dir / "browser.log"
             with chromium_temporary_environment(context.runtime_root_for_node(request.node.nodeid) / "chromium") as temporary:
                 environment.update(temporary)
                 with log.open("x", encoding="utf-8") as output:
-                    completed = await asyncio.to_thread(
-                        subprocess.run, command, cwd=context.project_root, env=environment,
-                        stdout=output, stderr=subprocess.STDOUT, check=False,
-                    )
+                    try:
+                        completed = await asyncio.to_thread(
+                            subprocess.run, command, cwd=context.project_root, env=environment,
+                            stdout=output, stderr=subprocess.STDOUT, check=False,
+                        )
+                    finally:
+                        if recovery and remote.is_running() and remote.status() == psutil.STATUS_STOPPED:
+                            remote.resume()
             (context.artifacts_dir / "browser-process.json").write_text(json.dumps({
                 "command": command, "exit_code": completed.returncode,
                 "boundary": "real Workbench, A/C→B, localhost SSH, B owns the observed Workspace/Backend, model_stream replay",
@@ -142,6 +172,35 @@ async def test_cross_end_state_sync_through_two_gateways(
             assert completed.returncode == 0, log.read_text(encoding="utf-8")
             result = json.loads((context.artifacts_dir / "state-sync.json").read_text(encoding="utf-8"))
             assert result["status"] == "passed", result
+            if recovery:
+                timings = {}
+                for phase in ("baseline", "degraded"):
+                    first, *warm = result[phase]
+                    assert len(warm) == 20
+                    timings[phase] = {metric: distribution([sample[metric] for sample in warm])
+                                      for metric in ("directoryMs", "composerMs", "fileMs")}
+                    for hop in range(3):
+                        path = first["hops"][hop]["path"]
+                        timings[phase][path] = distribution([sample["hops"][hop]["ms"] for sample in warm])
+                backend = (context.artifacts_dir / "backend-a/c3-backend.stderr.log").read_text(encoding="utf-8").splitlines()
+                windows = [result["dualIdle"], result["idle"]]
+                for window in windows:
+                    window["backend"] = [line for line in backend if "uvicorn.access" in line
+                                         and window["startedAt"] <= line[:24] <= window["finishedAt"]]
+                (context.artifacts_dir / "connection-latency.json").write_text(
+                    json.dumps({"timings": timings, "idle": windows}, indent=2) + "\n", encoding="utf-8",
+                )
+                for phase, metrics in timings.items():
+                    first, *warm = result[phase]
+                    assert all(hop["ms"] <= 3000 for hop in first["hops"])
+                    assert len({hop["requestId"] for sample in warm for hop in sample["hops"]}) == 60
+                    assert max(hop["bytes"] for sample in warm for hop in sample["hops"]) <= 512 * 1024
+                    for name, measured in metrics.items():
+                        if name.startswith("/"):
+                            assert measured["p95_ms"] <= 500 and measured["max_ms"] <= 1500, metrics
+                        else:
+                            assert measured["max_ms"] <= 2000, metrics
+                    assert metrics["directoryMs"]["p95_ms"] <= 1000, metrics
             if scope == "composer_notices":
                 evidence = result["composerNotices"]
                 assert evidence["confirmedRequestId"] and evidence["archivedAndRestored"]

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import os
+import sys
 from pathlib import Path
 
 import jsonschema
@@ -13,6 +15,9 @@ from app.schemas.internal_v2.node_debug import NodeDebugLaunchProfileDTO
 from app.services.infrastructure.config_service import ConfigService
 from app.services.infrastructure.external_resource_leases import (
     ExternalResourceLeaseLedger,
+)
+from app.services.infrastructure.node_debug.configuration.runtime_config import (
+    NodeDebugRuntimeConfig,
 )
 from app.services.infrastructure.node_debug.service import NodeDebugService
 from configs.inheritance.resolver import ConfigNodeValidationError
@@ -121,10 +126,10 @@ def test_node_debug_capabilities_hide_runtime_endpoints_and_mark_support(
     capabilities = service.get_capabilities()
     payload = capabilities.model_dump(mode="json")
 
-    assert payload["supported_adapters"] == ["node_inspector"]
+    assert payload["supported_adapters"] == ["node_inspector", "debugpy"]
     profiles = {item["name"]: item for item in payload["launch_profiles"]}
     assert profiles["node-test"]["supported"] is True
-    assert profiles["python-future"]["supported"] is False
+    assert profiles["python-future"]["supported"] is True
     paths = node_debug_file_paths(tmp_path)
     assert profiles["node-test"]["program"] == paths.resolve("fixtures/debug.mjs")[1]
     assert profiles["python-future"]["program"] == paths.resolve("fixtures/debug.py")[1]
@@ -229,6 +234,7 @@ def test_development_template_contains_the_same_debug_defaults_as_inline() -> No
 @pytest.mark.parametrize(
     ("debug", "field_path", "rule"),
     [
+        ({"python": {"executable": 42}}, ["python", "executable"], "type"),
         ({"node": {"executable": 42}}, ["node", "executable"], "type"),
         ({"node": {"inspector_port": 65536}}, ["node", "inspector_port"], "maximum"),
         ({"command_timeout_seconds": 0}, ["command_timeout_seconds"], "exclusiveMinimum"),
@@ -271,3 +277,62 @@ def test_debug_tools_use_existing_confirmation_and_denylist_policy() -> None:
 
     assert "evaluate_expression" in policy.disabled_names
     assert confirmations == frozenset({"evaluate_expression"})
+
+
+def test_debug_profile_selection_and_target_executables(tmp_path: Path) -> None:
+    _configure_debug({
+        "default_adapter": "debugpy",
+        "python": {"executable": "project env/bin/python"},
+        "node": {"executable": str(tmp_path / "custom node")},
+        "launch_profiles": {"project": {"adapter": "debugpy", "runtime": "python", "program": "src/start.py"}},
+    })
+    config = NodeDebugRuntimeConfig.from_mapping(ConfigService().get_debug_runtime_config())
+    assert config.resolve_profile(None)[0] == "project"
+    assert config.resolve_profile("project")[1].program == "src/start.py"
+    assert config.resolve_profile(None, "src/main.py")[0] == "python-default"
+    for suffix in ("js", "mjs", "cjs"):
+        assert config.resolve_profile(None, f"entry.{suffix}")[0] == "node-default"
+    for name, path in (("node-default", "entry.py"), ("project", "entry.cjs"), (None, "main.sh")):
+        with pytest.raises(ValueError, match="支持"):
+            config.resolve_profile(name, path)
+    assert config.executable("node", tmp_path) == str(tmp_path / "custom node")
+    assert config.executable("python", tmp_path) == str(tmp_path / "project env/bin/python")
+
+
+def test_debug_runtime_inherits_and_resets_python_override(tmp_path: Path) -> None:
+    _configure_debug({"python": {"executable": ".venv/bin/python"}})
+    for index, override in enumerate(({}, {"executable": ""})):
+        root = tmp_path / str(index)
+        root.mkdir()
+        path = install_workspace_configuration(workspace_root=root)
+        document = read_jsonc_object(path)
+        document["settings"] = {"workspace": {"runtime": {"debug": {"python": override}}}}
+        path.write_text(json.dumps(document), encoding="utf-8")
+        config = ConfigService(workspace_root=root).get_debug_runtime_config()
+        assert config["python"]["executable"] == ("" if override else ".venv/bin/python")
+
+
+def test_disabled_debug_and_unsupported_endpoint_are_not_advertised() -> None:
+    _configure_debug({"enabled": False})
+    config = NodeDebugRuntimeConfig.from_mapping(ConfigService().get_debug_runtime_config())
+    assert not any(config.supports(profile) for profile in config.launch_profiles.values())
+    with pytest.raises(RuntimeError, match="enabled=false"):
+        config.resolve_profile(None, "main.py")
+    _configure_debug({"python": {"debugpy_port": 8912}})
+    config = NodeDebugRuntimeConfig.from_mapping(ConfigService().get_debug_runtime_config())
+    with pytest.raises(ValueError, match="debugpy_port"):
+        config.resolve_profile(None, "main.py")
+    assert config.resolve_profile(None, "main.js")[0] == "node-default"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="在 POSIX 验证真实虚拟环境符号链接")
+def test_python_executable_preserves_per_target_venv_symlink(tmp_path: Path) -> None:
+    _configure_debug({"python": {"executable": "project env/bin/python"}})
+    config = NodeDebugRuntimeConfig.from_mapping(ConfigService().get_debug_runtime_config())
+    for target in ("local", "remote"):
+        root = tmp_path / target
+        executable = root / "project env/bin/python"
+        executable.parent.mkdir(parents=True)
+        executable.symlink_to(sys.executable)
+        assert config.executable("python", root) == str(executable)
+        assert executable.resolve() != executable

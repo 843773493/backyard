@@ -125,7 +125,7 @@ export function useSessionTurnHistory({
         sessionCacheKey, applyTurnHistoryPage(current, page, "details"))};
     });
   }, [apiPort, sessionId, sessionCacheKey, requestScopeController, workspaceId, threadId, setState]);
-  const reconcileTranscriptHistory = useCallback(async (position: TranscriptHistoryVersion) => {
+  const reconcileTranscriptHistory = useCallback(async (position: TranscriptHistoryVersion, initial: boolean) => {
     const timeline = getCurrentTimeline();
     if (apiPort === null || !sessionId || !sessionCacheKey || !timeline || requestScopeController.signal.aborted) return;
     const epoch = decideTurnProjectionEpoch(timeline.projectionEpoch, position.projection_epoch);
@@ -141,7 +141,7 @@ export function useSessionTurnHistory({
       return;
     }
     // 活动帧交付已提交 Item 的精确身份，普通 revision 推进不触发整页读取。
-    if (position.active_turn_stream_id) return;
+    if (position.active_turn_stream_id && !initial) return;
 
     const anchorTurnId = timeline.hasAfter
       ? timeline.bodyWindowTurnIds?.at(-1) ?? timeline.orderedTurnIds.at(-1)

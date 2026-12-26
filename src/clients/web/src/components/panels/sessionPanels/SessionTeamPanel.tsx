@@ -1,3 +1,5 @@
+import { threadActivityLabel } from "./threadActivity";
+import type { ThreadActivity } from "../../../types/protocol";
 import ListFeedback from '../../feedback/ListFeedback.js';
 import PanelFeedback from '../../feedback/PanelFeedback.js';
 import { ActionButton } from '../../feedback/ActionButton.js';
@@ -14,14 +16,15 @@ import TooltipButton from "../../overlays/TooltipButton";
 import { SearchDropdownField } from "../../overlays/SearchDropdownField.js";
 import type { SessionDirectorySnapshot } from "../../../hooks/session/useSessionDirectory";
 import { changeTeamMembership, cancelTeamTask, createSessionTeam } from "../../../api/session/teams";
-import type { SessionTeamDirectoryDTO, TeamBoardSummaryDTO, TeamThreadDTO, TeamTaskSummaryDTO } from "../../../types/protocol_generated/backyard/workspace/v2/public";
+import type { SessionTeamDirectoryDTO, TeamBoardSummaryDTO, TeamThreadDTO, TeamTaskSummaryDTO } from "@backyard/protocol/json/workspace/v2/public";
 
 type OpenThread = (threadId: string, title: string, turnId?: string) => void;
 
-export default function SessionTeamPanel({ workspaceId, sessionId, data, error, loading, refresh, teamId, onSelect, onOpenThread }: SessionDirectorySnapshot<SessionTeamDirectoryDTO> & {
+export default function SessionTeamPanel({ workspaceId, sessionId, data, activities, error, loading, refresh, teamId, onSelect, onOpenThread }: SessionDirectorySnapshot<SessionTeamDirectoryDTO> & {
   workspaceId: string;
   sessionId: string;
   teamId?: string;
+  activities: ReadonlyMap<string, ThreadActivity>;
   onSelect: (id: string) => void;
   onOpenThread: OpenThread;
 }) {
@@ -47,6 +50,7 @@ export default function SessionTeamPanel({ workspaceId, sessionId, data, error, 
     }
   }
   return <section className="session-team-panel" aria-busy={loading}>
+    {loading && <small role="status">{t("child.checking")}</small>}
     {error && (!data ? <ListFeedback kind="error" message={error} retry={refresh} retrying={loading} />
       : <div className="panel-corner-feedback"><PanelFeedback message={error} retry={refresh} retrying={loading} /></div>)}
     {name !== null ? <form className="team-toolbar" onSubmit={event => { event.preventDefault(); void create(); }}>
@@ -74,7 +78,7 @@ export default function SessionTeamPanel({ workspaceId, sessionId, data, error, 
           }],
         })}><span className="codicon codicon-ellipsis" aria-hidden="true" /></TooltipButton>}
     </div>}
-    {team && data && <TeamBoard key={team.team_id} team={team} threads={data.threads} onOpenThread={onOpenThread}
+    {team && data && <TeamBoard key={team.team_id} team={team} threads={data.threads} activities={activities} onOpenThread={onOpenThread}
       available={data.threads.filter(thread => !assigned.has(thread.thread_id))}
       workspaceId={workspaceId} showHistory={historyTeam === team.team_id} onCloseHistory={() => setHistoryTeam(undefined)} />}
   </section>;
@@ -83,10 +87,11 @@ export default function SessionTeamPanel({ workspaceId, sessionId, data, error, 
 const taskLabels = { queued: "teams.queued", in_progress: "teams.inProgress", blocked: "teams.blocked",
   completed: "child.completed", failed: "child.failed", cancelled: "teams.cancelled" } as const;
 
-function TeamBoard({ team, threads, available, workspaceId, onOpenThread, showHistory, onCloseHistory }: {
+function TeamBoard({ team, activities, threads, available, workspaceId, onOpenThread, showHistory, onCloseHistory }: {
   showHistory: boolean;
   onCloseHistory: () => void;
   team: TeamBoardSummaryDTO;
+  activities: ReadonlyMap<string, ThreadActivity>;
   threads: TeamThreadDTO[];
   available: TeamThreadDTO[];
   workspaceId: string;
@@ -118,16 +123,17 @@ function TeamBoard({ team, threads, available, workspaceId, onOpenThread, showHi
       const id = member.thread_id;
       const coordinator = id === team.coordinator_thread_id;
       const blocker = team.tasks.find(task => task.task_id === member.blocking_task_id);
-      const active = team.tasks.find(task => task.assignee_thread_id === id && task.execution_state && task.execution_state !== "finished");
+      const activity = activities.get(id);
+      const status = activity ? threadActivityLabel(activity) : t("child.status.unknown");
       const role = coordinator ? t("teams.coordinator") : member.role === "member" ? "" : member.role;
       const permission = t(member.work_mode === "read_only" ? "teams.readOnly" : "teams.writable");
       return <div key={id} className="team-member" data-team-member-thread-id={id}>
-        <TooltipButton type="button" className="team-open" tooltip={[label(id), role, permission].filter(Boolean).join(" · ")}
+        <TooltipButton type="button" className="team-open" tooltip={[label(id), role, permission, status].filter(Boolean).join(" · ")}
           onClick={() => onOpenThread(id, label(id))}>
           <span className={coordinator ? "codicon codicon-star-empty" : "codicon codicon-person"} aria-hidden="true" />
           <span>{label(id)}</span>
-          {active?.execution_state ? <small>{t(taskExecutionLabels[active.execution_state])}</small>
-            : role && role !== label(id) && <small>{role}</small>}
+          {role && role !== label(id) && <small>{role}</small>}
+          <small data-activity-status={activity?.status}>{status}</small>
         </TooltipButton>
         {!coordinator && !blocker && <TooltipButton type="button" className="resource-icon-button"
           aria-label={t("teams.leaveTeam", team.name)} tooltip={t("teams.leaveTeam", team.name)} disabled={Boolean(leaving)}

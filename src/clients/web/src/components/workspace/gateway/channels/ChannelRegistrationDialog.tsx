@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { t } from '../../../../../../shared/core/i18n/index.js';
 import { changeChannelRegistration } from '../../../../api/gateway/channels.js';
-import type { ChannelGatewayTarget, ChannelProviderDTO, ChannelSnapshotDTO } from '../../../../types/protocol_generated/backyard/gateway/v2/channels.js';
+import type { ChannelGatewayTarget, ChannelProviderDTO, ChannelSnapshotDTO } from '@backyard/protocol/json/gateway/v2/channels';
 import { errorMessage } from '../../../../utils/errorMessage.js';
 import WarmActionDialog from '../../../overlays/WarmActionDialog.js';
 import { SearchDropdownField } from '../../../overlays/SearchDropdownField.js';

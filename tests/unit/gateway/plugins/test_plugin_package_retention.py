@@ -2,17 +2,21 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 from types import SimpleNamespace
 
+import httpx
 import pytest
 
 from app.gateway.plugins.package_retention import BundledPackageRetention
 from app.gateway.plugins.packages import PluginPackageStore
+from app.gateway.plugins.workspaces import WorkspacePluginBindings
+from app.gateway.registry import GatewayWorkspaceRegistry, WorkspaceTarget
 from app.gateway.server.maintenance_coordinator import (
     MaintenanceCoordinator,
-    MaintenanceTask,
+    MaintenanceUnit,
 )
 from app.schemas.gateway.plugin_installation import PluginCleanupVersion
 
@@ -73,7 +77,7 @@ class _Guard:
         return False
 
 
-def _install(store: PluginPackageStore, tmp_path: Path, version: str) -> None:
+def _install(store: PluginPackageStore, tmp_path: Path, version: str, *, scope: str = "gateway") -> None:
     package_root = tmp_path / "sources" / f"{PACKAGE_ID}-{version}"
     guide = package_root / "guide" / "SKILL.md"
     guide.parent.mkdir(parents=True)
@@ -87,7 +91,7 @@ def _install(store: PluginPackageStore, tmp_path: Path, version: str) -> None:
         "plugins": [{
             "id": "demo",
             "name": f"demo {version}",
-            "instance_scope": "gateway",
+            "instance_scope": scope,
             "requires": [{"extension_point": "skills", "version": 1}],
             "contributes": {"skills": [{"id": "guide", "path": "guide"}]},
         }],
@@ -135,7 +139,8 @@ async def test_run_once_keeps_package_when_uninstall_fails(
     assert _historical_root(bundled_store).is_dir()
     assert state.released == []
     entries = await retention.collect(
-        confirmed=[SimpleNamespace(package_id=PACKAGE_ID, package_version=REMOVABLE)])
+        confirmed=[SimpleNamespace(package_id=PACKAGE_ID, package_version=REMOVABLE,
+                                   installation_id=bundled_store.installed_metadata(PACKAGE_ID, REMOVABLE).installation_id)])
     assert entries[0].state == "retained"
     assert entries[0].reasons[0].startswith("remove-failed:OSError")
 
@@ -146,7 +151,7 @@ async def test_collect_failure_is_visible_and_waits_for_explicit_retry(
     state = _RetentionDependencies(bundled_store)
     retention = state.retention()
     coordinator = MaintenanceCoordinator()
-    task = MaintenanceTask(OWNER_ID, retention.run_once)
+    task = MaintenanceUnit(OWNER_ID, retention.run_once)
     coordinator.register(task)
 
     state.failures_remaining = 1
@@ -171,3 +176,99 @@ async def test_collect_failure_is_visible_and_waits_for_explicit_retry(
     assert not recovered.can_retry
     assert task.last_result == "removed 1 of 1"
     assert not _historical_root(bundled_store).exists()
+
+
+@pytest.mark.parametrize("change", ["pending", "topology", "cancel", "revoked", "runtime", "failure", "reinstall"])
+async def test_workspace_query_does_not_block_topology_or_lose_new_references(
+    tmp_path: Path, change: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("BACKYARD_GATEWAY_ROOT", str(tmp_path / "gateway"))
+    store = PluginPackageStore(tmp_path / "packages")
+    for version in (REMOVABLE, ROLLBACK, CURRENT):
+        _install(store, tmp_path, version, scope="workspace")
+    state = _RetentionDependencies(store)
+    registry = GatewayWorkspaceRegistry(storage_path=tmp_path / "registry.json")
+    state.registry = registry
+    lock = asyncio.Lock()
+    state.gateway_config_reload.mutation_guard = lambda: lock
+    workspace = "00000000-0000-4000-8000-000000000001"
+
+    def add_target(key: str) -> None:
+        registry.upsert(WorkspaceTarget(
+            gateway_id=registry.gateway_id, workspace_id=key, name=key, root_path=str(tmp_path / key),
+            backend_url="http://backend.test", connection_kind="local",
+        ))
+
+    add_target(workspace)
+    entered = asyncio.Event()
+    resume = asyncio.Event()
+    calls = 0
+
+    async def receive(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        assert request.url.path == "/api/internal/service-plugins/package-references"
+        assert registry.route_reference_counts(workspace) == (1, 0)
+        if calls == 1:
+            entered.set()
+            await resume.wait()
+        else:
+            assert lock.locked() and registry.backend_topology_lock.locked()
+        if change == "failure":
+            return httpx.Response(503)
+        return httpx.Response(200, json={"request_id": request.headers["X-Request-ID"], "data": {
+            "workspace_id": workspace, "backend_id": "00000000-0000-4000-8000-000000000099",
+            "backend_generation": "original", "references": [{
+                "package_id": PACKAGE_ID, "package_version": REMOVABLE, "plugin_id": "demo", "candidate_id": "new",
+            }] if change == "pending" and calls > 1 else [],
+        }})
+
+    def check_access() -> None:
+        if change == "revoked":
+            raise PermissionError("已撤权")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(receive)) as client:
+        state.workspace_plugin_bindings = WorkspacePluginBindings(registry, SimpleNamespace(client=client))
+        retention = state.retention()
+        task = asyncio.create_task(retention.collect(automatic=True, check_access=check_access))
+        try:
+            await asyncio.wait_for(entered.wait(), timeout=3)
+            async with asyncio.timeout(1), lock, registry.backend_topology_lock:
+                if change == "topology":
+                    add_target("00000000-0000-4000-8000-000000000002")
+                if change == "runtime":
+                    state.service_plugins.references = lambda *_: ["process"]
+                if change == "reinstall":
+                    store.uninstall(PACKAGE_ID, REMOVABLE)
+                    _install(store, tmp_path / "again", REMOVABLE, scope="workspace")
+                if change == "cancel":
+                    task.cancel()
+            resume.set()
+            if change in {"cancel", "revoked"}:
+                with pytest.raises(asyncio.CancelledError if change == "cancel" else PermissionError):
+                    await task
+            else:
+                entry, = await task
+                assert entry.state == "retained" and entry.reasons
+                if change == "pending":
+                    assert calls == 2 and "candidate:new" in entry.reasons[0]
+            assert registry.route_reference_counts(workspace) == (0, 0)
+            assert _historical_root(store).is_dir()
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            registry.close()
+
+
+async def test_confirmed_installation_cannot_select_a_reinstalled_version(
+    bundled_store: PluginPackageStore, tmp_path: Path,
+) -> None:
+    retention = _RetentionDependencies(bundled_store).retention()
+    original, = [item for item in await retention.collect() if item.state == "eligible"]
+    bundled_store.uninstall(PACKAGE_ID, REMOVABLE)
+    _install(bundled_store, tmp_path / "again", REMOVABLE)
+    _install(bundled_store, tmp_path / "again", "0.1.1")
+    result, = await retention.collect(confirmed=[original])
+    assert result.state == "retained" and result.installation_id != original.installation_id
+    assert result.reasons[0].startswith("installation-changed:")
+    assert _historical_root(bundled_store).is_dir()

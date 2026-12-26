@@ -50,11 +50,11 @@ def create_skill_tool(context: CustomToolFactoryContext) -> BaseTool:
             raise ToolException(str(error)) from error
         target_parts = (".bkyd", "skills", name, "SKILL.md")
 
-        def authorize(uri: str) -> None:
+        def authorize(uri: str, native_path: str | None) -> None:
             target = parse_resource_uri(uri)
             if target.tail_segments[1:] != target_parts:
                 raise ResourceUriResolveError("capability_denied", "Skill 必须发布到目录使用的固定路径")
-            require_workspace_file_write_permission(target, context.filesystem_permissions)
+            require_workspace_file_write_permission(target, context.filesystem_permissions, native_path)
 
         # 普通补丁发布从工作区根创建文件和缺失的父目录，复用它的原子发布及冲突回执。
         lines = "\n".join(f"+{line}" for line in content.split("\n"))

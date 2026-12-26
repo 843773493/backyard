@@ -33,6 +33,7 @@ from app.api.deps import (
     get_thread_deletion,
     get_thread_notice_service,
     get_thread_residency_tracker,
+    get_tool_approval_service,
 )
 from app.container import AppContainer
 from app.core.identifier import create_prefixed_id
@@ -83,6 +84,7 @@ async def navigation_api(
     app.dependency_overrides[get_thread_notice_service] = lambda: container.thread_notice_service
     app.dependency_overrides[get_rollout_checkpoint_saver] = lambda: container.checkpointer
     app.dependency_overrides[get_thread_residency_tracker] = lambda: container.thread_residency_tracker
+    app.dependency_overrides[get_tool_approval_service] = lambda: container.agent_execution_service.tool_approvals
     await catalog.operations.start()
     try:
         async with httpx.AsyncClient(

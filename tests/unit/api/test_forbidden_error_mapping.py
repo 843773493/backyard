@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
 
 from app.api import workspace as workspace_api
 from app.api.errors import client_error_message, forbidden_http_error
@@ -20,6 +20,8 @@ from app.api.node_debug import (
     start_node_debug,
 )
 from app.core.exceptions import ForbiddenError
+from app.core.execution_identity import reset_current_gateway_id, set_current_gateway_id
+from app.core.resource_uri import file_uri_child, resource_display_uri
 from app.schemas.internal_v2.node_debug import (
     NodeDebugConfigurationDraftRequest,
     NodeDebugSetBreakpointActionRequest,
@@ -34,6 +36,15 @@ from app.services.infrastructure.config_service import ConfigService
 from app.services.infrastructure.workspace_service import WorkspaceService
 
 _TRAVERSAL = "../../../../etc/passwd"
+
+
+@pytest.fixture(autouse=True)
+def gateway_identity():
+    token = set_current_gateway_id("gateway_6c8b2f9317a5a2c6c4569958b1e23d84")
+    try:
+        yield
+    finally:
+        reset_current_gateway_id(token)
 
 
 def _workspace_config_service_mock() -> Mock:
@@ -185,7 +196,7 @@ async def test_workspace_file_content_symlink_escape_is_403_without_repr(
         )
 
     assert raised.value.status_code == 403
-    assert raised.value.detail == "Path traversal detected"
+    assert raised.value.detail == "文件路径超出当前目标目录的访问能力"
 
 
 @pytest.mark.asyncio
@@ -197,12 +208,13 @@ async def test_workspace_file_raw_symlink_escape_is_403_without_repr(
 
     with pytest.raises(HTTPException) as raised:
         await workspace_api.get_workspace_raw_file(
+            request=Request({"type": "http", "method": "GET"}),
             path="escape_link", scope="workspace",
             _="local", workspace_service=workspace_service,
         )
 
     assert raised.value.status_code == 403
-    assert raised.value.detail == "Path traversal detected"
+    assert raised.value.detail == "文件路径超出当前目标目录的访问能力"
 
 
 @pytest.mark.asyncio
@@ -221,7 +233,7 @@ async def test_workspace_list_files_symlink_escape_is_403(
         )
 
     assert raised.value.status_code == 403
-    assert raised.value.detail == "Path traversal detected"
+    assert raised.value.detail == "文件路径超出当前目标目录的访问能力"
 
 
 @pytest.mark.asyncio
@@ -233,17 +245,19 @@ async def test_workspace_create_entry_symlink_escape_is_403(
     if not link.is_symlink():
         link.symlink_to("/etc")
 
+    root_uri = resource_display_uri(scope="workspace", scope_id=workspace_service.workspace_id,
+                                    kind="files", tail_segments=("root",))
     with pytest.raises(HTTPException) as raised:
         await workspace_api.create_workspace_file_entry(
             payload=WorkspaceFileCreateRequest(name="a", kind="file", intent=WorkspaceFileMutationIntentDTO(
                 client_operation_id="op_00000000000040008000000000000002", client_sequence=1,
                 expected_directory_revision=1,
                 directory_key={"workspace_id": workspace_service.workspace_id, "scope": "workspace",
-                               "root": str(workspace_root), "path": "escape_dir"},
+                               "root": root_uri, "path": file_uri_child(root_uri, "escape_dir")},
             )),
             path="escape_dir", scope="workspace",
             _="local", request_id="req", workspace_service=workspace_service,
         )
 
     assert raised.value.status_code == 403
-    assert raised.value.detail == "Path traversal detected"
+    assert raised.value.detail == "文件路径超出当前目标目录的访问能力"

@@ -107,7 +107,7 @@ export async function verifyQuickAccessPagination({ page, command, api, result, 
     const rejection = responses.filter(item => item.category === 'file').at(-1);
     expect(rejection).toMatchObject({ state: 'failed', code: 'execution_failed', reason: 'stale_cursor',
       errorOwner: 'resource_file_operations', httpStatus: 400, count: 0, cursor: failed.cursor });
-    await pageButton('文件', '重新查询此类别');
+    await pageButton('文件', '从首屏重新查询此类别');
     await expect.poll(() => responses.filter(item => item.category === 'file').length).toBe(5);
     await scroll(true);
     expect(responses.filter(item => item.category === 'file').at(-1)).toMatchObject({ state: 'limited', code: 'result_limit', count: 50 });
@@ -222,7 +222,7 @@ export async function verifyQuickAccessPagination({ page, command, api, result, 
     await expect(quick.locator('[data-quick-input-id^="session:"]')).toHaveCount(0);
     await status('会话').hover();
     const [restarted] = await Promise.all([waitSearch('catalog', 'pagingcatalog', false),
-      status('会话').getByRole('button', { name: '重新查询此类别', exact: true }).click()]);
+      status('会话').getByRole('button', { name: '从首屏重新查询此类别', exact: true }).click()]);
     expect(restarted.branch.state).toBe('limited');
     expect(restarted.page.catalog.items).toHaveLength(50);
     await page.keyboard.press('Escape');

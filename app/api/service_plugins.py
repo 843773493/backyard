@@ -13,9 +13,18 @@ from backyard_plugin_sdk.http import (
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import Secret
 
-from app.api.deps import workspace_control_scope
+from app.api.deps import (
+    get_workspace_container,
+    verify_local_token,
+    workspace_control_scope,
+)
 from app.container import AppContainer
 from app.core.execution_identity import require_current_gateway_id
+from app.core.shielded_cleanup import run_sync_shielded
+from app.schemas.gateway.plugin_hooks import (
+    PluginHookAuthorization,
+    PluginHookAuthorizations,
+)
 from app.schemas.gateway.plugin_installation import PluginCleanupVersion
 from app.schemas.gateway.plugin_private_inputs import (
     PluginParameterDelivery,
@@ -50,6 +59,30 @@ router = APIRouter(
 )
 
 
+hooks_router = APIRouter(prefix="/plugin-hooks", dependencies=[Depends(verify_local_token)])
+
+
+@hooks_router.get("")
+async def plugin_hook_authorizations(
+    container: Annotated[AppContainer, Depends(get_workspace_container)],
+    request_id: Annotated[str, Depends(get_request_id)],
+) -> APIResponse[PluginHookAuthorizations]:
+    return APIResponse(data=container.plugin_hooks.list(), request_id=request_id)
+
+
+@hooks_router.post("")
+async def update_plugin_hook_authorization(
+    payload: PluginHookAuthorization,
+    container: Annotated[AppContainer, Depends(get_workspace_container)],
+    request_id: Annotated[str, Depends(get_request_id)],
+) -> APIResponse[PluginHookAuthorizations]:
+    try:
+        data = await container.plugin_hooks.update(payload)
+    except (ValueError, ConfigConflictError) as error:
+        raise HTTPException(409, str(error)) from error
+    return APIResponse(data=data, request_id=request_id)
+
+
 def workspace_plugin_owner_identity(
     request: Request, container: Annotated[AppContainer, Depends(workspace_control_scope)],
 ) -> WorkspacePluginOwnerIdentity:
@@ -78,13 +111,15 @@ async def workspace_plugin_parameters(
             raise HTTPException(409, "插件参数交付的原绑定或配置 revision 已失效")
         binding = payload.binding
         values = plugin_parameters(active.to_dict()).get(binding.package_id, {}).get(binding.plugin_id, {})
-        store = PluginPrivateInputStore(directory=container.workspace_root / ".bkyd/credentials/plugins",
-            gateway_id=gateway_id, workspace_id=container.workspace_id)
-        try:
-            resolved = store.resolve(values, package_id=binding.package_id, plugin_id=binding.plugin_id,
-                schema=payload.configuration_schema)
-        except ValueError as error:
-            raise HTTPException(status_code=409, detail=str(error)) from error
+        store = PluginPrivateInputStore.workspace(service, gateway_id=gateway_id, workspace_id=container.workspace_id)
+    try:
+        resolved = await run_sync_shielded(store.resolve, values, package_id=binding.package_id, plugin_id=binding.plugin_id,
+            package_version=binding.package_version, schema=payload.configuration_schema)
+    except ValueError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    with service.publication_lock:
+        if service.get_snapshot().revision != active.revision:
+            raise HTTPException(409, "插件参数交付期间配置已变化")
     response.headers["Cache-Control"] = "no-store"
     return APIResponse(data=PluginParameterDelivery(values=Secret({binding.package_id: {binding.plugin_id: resolved}})),
         request_id=request_id)

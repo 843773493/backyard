@@ -370,9 +370,9 @@ async def test_publish_lock_is_stable_and_serializes_same_job():
     """分片锁池：同一 job 恒得同一把锁，同 job 发布仍严格串行。"""
     bus = JobEventBus()
 
-    assert bus._publish_lock_for("job_shared") is bus._publish_lock_for("job_shared")
+    assert bus._job_publish_locks.lock_for("job_shared") is bus._job_publish_locks.lock_for("job_shared")
 
-    lock = bus._publish_lock_for("job_shared")
+    lock = bus._job_publish_locks.lock_for("job_shared")
     concurrent = 0
     peak = 0
 

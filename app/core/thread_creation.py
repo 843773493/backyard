@@ -678,7 +678,9 @@ class ThreadCreationService:
         gate: NavigationTopologyGate | None = None,
         session_gate: SessionLifecycleGate | None = None,
         prepared_owner: tuple[SessionCreationRecord, Path] | None = None,
+        on_thread_created: Callable[[str, str, str], None] | None = None,
     ) -> None:
+        self._on_thread_created = on_thread_created
         if not isinstance(store, SessionCatalogStore):
             raise TypeError(f"store 必须是 SessionCatalogStore: {store!r}")
         if not isinstance(control_store, SessionControlStore):
@@ -1465,6 +1467,8 @@ class ThreadCreationService:
                 else:
                     publish_error = error
             if published is not None:
+                if first_publication and self._on_thread_created is not None:
+                    self._on_thread_created(session_id, published.child_thread_id, published.child_thread_id)
                 # 已提交事实不进入 CAS 失败处理；确认失败保留原 child、claim 和错误。
                 # 首次提交与另一执行根已提交的恢复共用此尾段，仍持原 target gate。
                 if on_published is not None:

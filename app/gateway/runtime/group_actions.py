@@ -97,6 +97,7 @@ class ManagedBackendGroupActions(ManagedWorkspaceMemberActions):
                     raise RuntimeError("managed 成员运行时缺少唯一 Backend owner")
                 if any(candidate.unsettled_mount == workspace_id for candidate in self._registry.backend_owners()):
                     raise ValueError("原工作区挂载结果尚未结算，请先重试原启动操作")
+                await self._registry.provider_usage.require_settled(workspace_id, action == "restart-force")
                 self._registry.remove(workspace_id, owner="manual_crud")
                 return await self._group_result(workspace_id, "stopped", None, [workspace_id], restart=True, forced=action == "restart-force")
             if owner is None:
@@ -239,6 +240,8 @@ class ManagedBackendGroupActions(ManagedWorkspaceMemberActions):
                         if forced:
                             await self._invalidate_and_drain_group_routes(affected)
                         await run_sync_shielded(owner.close)
+                        if remove_target:
+                            await self._registry.provider_usage.require_settled(workspace_id, forced)
                         self._registry.publish_backend_runtime(
                             owner, candidate_contract, None if desired_ids else {},
                             removed_target_id=workspace_id if remove_target else None,
@@ -305,6 +308,8 @@ class ManagedBackendGroupActions(ManagedWorkspaceMemberActions):
                     try:
                         if not desired_ids:
                             await run_sync_shielded(owner.close)
+                            if remove_target:
+                                await self._registry.provider_usage.require_settled(workspace_id, forced)
                             self._registry.publish_backend_runtime(
                                 owner, None, {}, removed_target_id=workspace_id if remove_target else None,
                             )
@@ -322,6 +327,8 @@ class ManagedBackendGroupActions(ManagedWorkspaceMemberActions):
                                 candidate_target, candidate_ref=startup_contract.candidate_ref,
                                 health_proof=startup.config_proofs[workspace_id], request_id=request_id,
                             )
+                        if remove_target:
+                            await self._registry.provider_usage.require_settled(workspace_id, forced)
                         self._registry.publish_backend_runtime(
                             owner, candidate_contract, startup.runtimes,
                             removed_target_id=workspace_id if remove_target else None,

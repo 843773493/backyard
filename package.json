@@ -48,8 +48,7 @@
   "devDependencies": {
     "@axe-core/playwright": "4.14.1",
     "@bufbuild/buf": "^1.72.0",
-    "@bufbuild/protobuf": "^2.14.0",
-    "@bufbuild/protoc-gen-es": "^2.14.0",
+    "@bufbuild/protobuf": "2.16.0",
     "@electron-internal/extract-zip": "1.0.8",
     "@electron/get": "^5.1.0",
     "@electron/asar": "4.3.1",
@@ -78,10 +77,12 @@
   },
   "dependencies": {
     "@backyard/plugin-sdk": "workspace:*",
+    "@backyard/protocol": "workspace:*",
     "@backyard/ui": "workspace:*"
   },
   "workspaces": [
     "sdk/node",
+    "packages/protocol",
     "packages/ui"
   ]
 }

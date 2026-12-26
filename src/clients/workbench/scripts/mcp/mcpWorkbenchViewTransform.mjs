@@ -40,7 +40,19 @@ export function transformMcpWorkbenchView(path, source, replaceOnce, replaceSect
 \t\t\t\t},
 \t\t\t\tmultipleSelectionSupport: false,`);
 
-    contents = replaceSection(contents, '\tasync show(query: string):', '\n\tprivate renderInput()', `\tasync show(query: string): Promise<IPagedModel<IWorkbenchMcpServer>> {
+    contents = replaceSection(contents, '\tasync show(query: string):', '\n\tprivate renderInput()', `\tasync revealServer(id: string): Promise<boolean> {
+\t\tconst model = await this.show('');
+\t\tif (!this.list || this.input?.model !== model) return false;
+\t\tfor (let index = 0; index < model.length; index++) {
+\t\t\tif (model.get(index).id !== id) continue;
+\t\t\tthis.list.setSelection([index]);
+\t\t\tthis.list.setFocus([index]);
+\t\t\tthis.list.reveal(index);
+\t\t\treturn true;
+\t\t}
+\t\treturn false;
+\t}
+\tasync show(query: string): Promise<IPagedModel<IWorkbenchMcpServer>> {
 \t\tthis.queryCancellation?.dispose(true);
 \t\tconst cancellation = this.queryCancellation = new CancellationTokenSource();
 \t\tthis.currentQuery = query;
@@ -105,7 +117,7 @@ export function transformMcpWorkbenchView(path, source, replaceOnce, replaceSect
 \t\t\treturn;
 \t\t}
 \t\tthis.bodyTemplate?.messageContainer.parentElement?.classList.toggle('has-mcp-items', (this.input?.model.length ?? 0) > 0);`);
-    contents = replaceOnce(contents, "localize('no extensions found', \"No MCP Servers found.\")", "localize('workbench.mcp.emptyConnections', 'No MCP connections configured in this workspace. Add a plugin MCP service or external HTTP server. Manage browser, terminal and debugging in Extensions.')");
+    contents = replaceOnce(contents, "localize('no extensions found', \"No MCP Servers found.\")", "localize('workbench.mcp.emptyServices', 'No MCP services in this workspace.')");
     contents = replaceOnce(contents, 'new SyncDescriptor(McpServersListView, [{ showMarketplaceWelcome: true }])', 'new SyncDescriptor(McpServersListView)');
     contents = replaceOnce(contents, 'new SyncDescriptor(McpServersListView, [{}])', 'new SyncDescriptor(McpServersListView)');
   }

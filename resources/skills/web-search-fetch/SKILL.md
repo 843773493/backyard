@@ -39,7 +39,7 @@ allowed-tools: web_search, fetch_webpage
       "search_type": {"type": "string", "enum": ["text", "news"], "default": "text"},
       "region": {"type": "string", "default": "wt-wt"},
       "safesearch": {"type": "string", "enum": ["on", "moderate", "off"], "default": "moderate"},
-      "time_range": {"type": ["string", "null"], "enum": ["d", "w", "m", "y", null], "default": null}
+      "time_range": {"anyOf": [{"type": "string", "enum": ["d", "w", "m", "y"]}, {"type": "null"}], "default": null}
     }
   }
 }

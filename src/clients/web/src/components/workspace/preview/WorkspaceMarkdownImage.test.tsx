@@ -1,6 +1,7 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import * as api from "../../../api";
+import * as captures from "../../../api/workspaceResources";
 import WorkspaceMarkdownImage from "./WorkspaceMarkdownImage";
 import { gatewayWorkspaceKey } from "../../../api/workspaceIdentity";
 import { invalidateGatewayToken } from "../../../api/http";
@@ -117,6 +118,22 @@ function markdownImage(src: string, alt: string) {
     />
   );
 }
+
+test("Markdown 内嵌截图只在靠近视口后走浏览器产物入口", async () => {
+  const observers = installIntersectionObserver();
+  const uri = `backyard://workspace/${OWNER.workspaceId}/resources/browser-captures/shot.png`;
+  const read = spyOn(captures, "readBrowserCapture").mockResolvedValue(new Blob(["image"], { type: "image/png" }));
+  restoreFns.push(() => read.mockRestore());
+  let renderer!: ReactTestRenderer;
+  await act(async () => {
+    renderer = create(markdownImage(uri, "截图"), { createNodeMock: () => ({}) });
+  });
+  expect(read).not.toHaveBeenCalled();
+  await act(async () => { observers[0]!.intersect(); });
+  expect(read.mock.calls[0]?.slice(0, 3)).toEqual([8014, gatewayWorkspaceKey(OWNER), uri]);
+  expect(renderer.root.findByType("img").props.src).toStartWith("blob:");
+  act(() => renderer.unmount());
+});
 
 /**
  * 图片源在一次请求在途期间被替换时，迟到的旧响应不得再创建对象 URL。
@@ -246,7 +263,7 @@ for (const scenario of ["refresh", "pending", "displayed"] as const) {
       expect(headers.get("X-Backyard-Workspace-Id")).toBe(OWNER.workspaceId);
       rawRequests += 1;
       if (scenario === "refresh" && headers.get("X-Local-Token") === "old-token") {
-        return Response.json({ detail: "invalid local token" }, { status: 401 });
+        return Response.json({ detail: "本机凭据过期" }, { status: 401, headers: { "X-Request-ID": "auth-rejected", "X-Backyard-Local-Auth-Rejected": "auth-rejected" } });
       }
       return new Response(scenario === "pending" ? new ReadableStream({
         start(controller) { controller.enqueue(new Uint8Array([1, 2])); },

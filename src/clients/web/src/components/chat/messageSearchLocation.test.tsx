@@ -3,7 +3,7 @@ import { expect, test } from "bun:test";
 import React from "react";
 import { act, create } from "react-test-renderer";
 import { MessageSearchLocation, MessageSearchLocationContext, messageRangeOffsets } from "./messageSearchLocation";
-import type { TurnMessageLocationDTO } from "../../types/protocol_generated/backyard/workspace/v2/public";
+import type { TurnMessageLocationDTO } from "@backyard/protocol/json/workspace/v2/public";
 import OriginalToolRow from "./ToolRow";
 import type { TimelineItem } from "../../state/timeline/timelineTypes";
 

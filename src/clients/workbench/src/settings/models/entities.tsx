@@ -11,7 +11,7 @@ import { ActionViewItem } from '../../../upstream/src/vs/base/browser/ui/actionb
 import { ToolBar } from '../../../upstream/src/vs/base/browser/ui/toolbar/toolbar.js';
 import { IContextMenuService } from '../../../upstream/src/vs/platform/contextview/browser/contextView.js';
 import { ILayoutService } from '../../../upstream/src/vs/platform/layout/browser/layoutService.js';
-import { IStorageService } from '../../../upstream/src/vs/platform/storage/common/storage.js';
+import { IStorageService, StorageScope } from '../../../upstream/src/vs/platform/storage/common/storage.js';
 import { Disposable } from '../../../upstream/src/vs/base/common/lifecycle.js';
 import { IQuickInputService } from '../../../upstream/src/vs/platform/quickinput/common/quickInput.js';
 import { IDialogService } from '../../../upstream/src/vs/platform/dialogs/common/dialogs.js';
@@ -41,7 +41,11 @@ import type { SettingsCategoryOptions } from '../categories.js';
 import { resourceFileRootUri } from '../../../../web/src/utils/workspaceFileReferences.js';
 import { withWorkspaceFileConnection, workspaceFileUri } from '../../workspace/workspaceFiles.js';
 
-type SettingsDefinitionKind = 'providers' | 'agents' | 'modelPlans';
+import { workspaceRequestKey } from '../../../../web/src/api/workspaceIdentity.js';
+import { VoiceSettings, type VoiceUse } from '../../../../web/src/components/settings/VoiceSettings.js';
+import { readVoicePreferences, setVoicePreference, voicePreferenceKey } from './voicePreferences.js';
+
+type SettingsDefinitionKind = 'providers' | 'agents' | 'modelPlans' | 'voice';
 export interface DefinitionEditorOptions extends SettingsCategoryOptions {
   settingsKey?: string;
   definitionKind?: SettingsDefinitionKind;
@@ -70,7 +74,7 @@ export class ConfigurationEntityView extends Disposable {
   private selectedId?: string;
   private toolReveal = 0;
   private visible = true;
-  private syncing = false;
+  private syncing?: ReturnType<typeof createManagementTargetLifecycle>;
 
   private readonly providers: ProviderSettings;
   constructor(private readonly element: HTMLElement, private readonly source: SourceSettings, private readonly groupId: number,
@@ -109,6 +113,10 @@ export class ConfigurationEntityView extends Disposable {
       run: action => this.run(action),
       openSource: (sourceKey, definitionPath) => this.openSource(sourceKey, definitionPath),
       createPlan: primary => this.createPlan(primary),
+      useVoice: (use, model) => this.editVoice(use, model),
+    }));
+    this._register(storage.onDidChangeValue(StorageScope.PROFILE, voicePreferenceKey, this._store)(() => {
+      if (this.kind === 'voice') this.render();
     }));
     this._register(source.onDidChange(() => {
       if (this.providers.acceptSourceChange()) this.render();
@@ -119,13 +127,19 @@ export class ConfigurationEntityView extends Disposable {
       ...(this.kind === 'providers' ? this.providers.selection : { definitionId: this.selectedId }) };
   }
   show(kind: SettingsDefinitionKind, selectedId?: string, selectedModelId?: string, revealAgentTools = false): void {
+    if (kind !== this.kind) this.cancelSync();
     if (kind !== this.kind || selectedId !== this.selectedId) this.toolReveal = 0;
     if (revealAgentTools) this.toolReveal++;
     this.kind = kind; this.selectedId = selectedId;
     if (kind === 'providers') this.providers.select(selectedId, selectedModelId);
     this.setVisible(true);
   }
+  private cancelSync(): void {
+    this.syncing?.dispose();
+    this.syncing = undefined;
+  }
   setVisible(visible: boolean): void {
+    if (!visible) this.cancelSync();
     this.visible = visible;
     if (visible) this.render();
     else this.surface.render(null);
@@ -140,19 +154,26 @@ export class ConfigurationEntityView extends Disposable {
   }
   private check(): void { this.lifetime.signal.throwIfAborted(); this.lifetime.check(); }
   private async sync(): Promise<void> {
-    if (this.syncing) return;
     const kind = this.kind;
-    this.syncing = true;
-    this.syncAction.enabled = false;
+    if (kind === 'voice') return;
+    this.cancelSync();
+    const sync = this.syncing = createManagementTargetLifecycle(t('configuration.sync.changed'),
+      this.lifetime.entryGatewayId, this.source.location, this.lifetime.signal);
     try {
       if (await syncDefinitions(this.source, kind === 'modelPlans' ? 'model_plans' : kind,
-        this.quick, this.dialogs, this.lifetime, () => {
-          this.check();
+        this.quick, this.dialogs, sync, () => {
+          sync.signal.throwIfAborted();
+          sync.check();
           if (this._store.isDisposed || !this.visible || this.kind !== kind) throw new Error(t('configuration.sync.changed'));
         })) this.notifications.info(t('configuration.sync.draftAdded'));
+    } catch (error) {
+      if (this.syncing === sync) throw error;
     } finally {
-      this.syncing = false;
-      if (!this._store.isDisposed) this.render();
+      if (this.syncing === sync) {
+        this.syncing = undefined;
+        sync.dispose();
+        if (!this._store.isDisposed) this.render();
+      }
     }
   }
   private render(): void {
@@ -162,17 +183,18 @@ export class ConfigurationEntityView extends Disposable {
     let draft: Record<string, unknown> | undefined, error: string | undefined;
     try { draft = this.source.readDraft(); } catch (cause) { error = cause instanceof Error ? cause.message : String(cause); }
     this.element.dataset.definitionKind = this.kind;
-    this.heading.textContent = t(this.kind === 'providers' ? 'workbench.settings.modelsProviders' : this.kind === 'agents' ? 'configuration.entities.agentsTitle' : 'workbench.settings.modelPlans');
+    this.heading.textContent = t(this.kind === 'voice' ? 'voice.settings.title' : this.kind === 'providers' ? 'workbench.settings.modelsProviders' : this.kind === 'agents' ? 'configuration.entities.agentsTitle' : 'workbench.settings.modelPlans');
     this.saveStatus.update(this.source, this.saveAction, Boolean(draft));
     this.addAction.label = t(this.kind === 'providers' ? 'configuration.entities.addProvider' : this.kind === 'agents' ? 'configuration.entities.addAgent' : 'configuration.plan.add');
     this.addAction.enabled = document.writable && Boolean(draft);
     this.restoreAction.enabled = this.addAction.enabled;
-    this.syncAction.enabled = this.addAction.enabled && !this.syncing && !this.source.saving && !this.source.pendingSubmission;
+    this.syncAction.enabled = this.addAction.enabled && !this.source.saving && !this.source.pendingSubmission;
     const localProviders = Object.keys(definitionObject(definitionValue(draft, ['settings', 'workspace', 'llm', 'providers']))).length > 0;
     const toolbarMode = `${this.kind}:${localProviders}`;
     if (this.toolbarMode !== toolbarMode) {
       this.toolbarMode = toolbarMode;
-      this.toolbar.setActions([this.addAction, this.saveAction], [this.syncAction, this.openSourceAction, ...(this.kind === 'modelPlans' ? [] : [this.sessionAction]),
+      if (this.kind === 'voice') this.toolbar.setActions([this.saveAction], [this.openSourceAction]);
+      else this.toolbar.setActions([this.addAction, this.saveAction], [this.syncAction, this.openSourceAction, ...(this.kind === 'modelPlans' ? [] : [this.sessionAction]),
         ...(this.kind === 'providers' ? [this.secretsAction] : []),
         ...(this.kind === 'providers' && localProviders ? [this.restoreAction] : [])]);
     }
@@ -195,6 +217,18 @@ export class ConfigurationEntityView extends Disposable {
     }
     const target = { gateway_id: this.source.location.gateway_id, workspace_id: document.workspace_id,
       gateway_connection_id: this.source.location.gateway_connection_id };
+    if (this.kind === 'voice') {
+      this.surface.render(<VoiceSettings document={document} draft={draft} error={error}
+        workspace={workspaceRequestKey(target)} preferences={readVoicePreferences(this.storage)}
+        onPreference={(key, value) => this.run(() => setVoicePreference(this.storage, key, value))}
+        inspect={draft && this.source.model.isDirty() ? this.inspectVoice : undefined}
+        draftKey={this.source.workspaceDraftKey(document)}
+        onEdit={(use, model) => this.run(() => this.editVoice(use, model))}
+        prepareChoice={apply => this.guardDropdownSelection(apply)}
+        onModels={reference => this.run(() => this.commands.executeCommand('backyard.settings.modelsProviders',
+          this.source.location, reference?.provider_id, reference?.model_id))} />);
+      return;
+    }
     if (this.kind === 'agents') {
       this.surface.render(<AgentSettings document={document} draft={draft} error={error}
         target={target} workspaceScope={settingsSourceScope(this.source.location, {
@@ -204,6 +238,7 @@ export class ConfigurationEntityView extends Disposable {
         onEdit={(path, value) => this.run(() => this.source.editPath(path, value))}
         prepareSelection={this.prepareDropdownSelection}
         onMore={(id, anchor) => this.run(() => this.showAgentActions(id, anchor))}
+        onOpenSource={(key, path) => this.run(() => this.openSource(key, path))}
         onFieldActions={(anchor, actions) => this.menus.showContextMenu({
           getAnchor: () => anchor,
           getActions: () => actions.map(({ id, label, run }) => toAction({ id: `settings.agent.field.${id}`, label, run: () => this.run(run) })),
@@ -223,6 +258,19 @@ export class ConfigurationEntityView extends Disposable {
 
     this.surface.render(this.providers.render(document, draft, error));
   }
+  private editVoice(use: VoiceUse, model?: ModelReference | null): void {
+    this.assertDraftParent();
+    this.source.editPath(['voice', use, 'model'], model);
+  }
+
+  private readonly inspectVoice = async (signal: AbortSignal) => {
+    this.check();
+    const result = await this.source.preflightDraft(AbortSignal.any([signal, this.lifetime.signal]));
+    this.check(); signal.throwIfAborted();
+    if (!('voice_models' in result)) throw new Error(t('configuration.inspect.missing'));
+    return result.voice_models;
+  };
+
   private readonly inspectPlanModels = async (planId: string, signal: AbortSignal) => {
     this.check();
     const result = await this.source.inspectSourcePlanModels(planId, AbortSignal.any([signal, this.lifetime.signal]));
@@ -259,8 +307,6 @@ export class ConfigurationEntityView extends Disposable {
       enabled: document.writable, run: () => this.run(() => this.createAgent(id)) })];
     if (entry.own) actions.push(toAction({ id: 'settings.agent.remove', label: t('configuration.entities.removeAgent'),
       enabled: document.writable, run: () => this.run(() => this.removeAgent(id)) }));
-    if (entry.sourceKey) actions.push(toAction({ id: 'settings.agent.source', label: t('configuration.entities.openJsonc'),
-      run: () => this.run(() => this.openSource(entry.sourceKey, '/settings/workspace/agents/' + id.replace(/~/g, '~0').replace(/\//g, '~1'))) }));
     this.menus.showContextMenu({ getAnchor: () => anchor, getActions: () => actions });
   }
   private async createAgent(copyId?: string): Promise<void> {
@@ -382,7 +428,7 @@ export class ConfigurationEntityView extends Disposable {
     if (!group?.contains(selected.editor)) throw new Error(t('workbench.composer.recipientChanged'));
     const pane = await this.editors.openEditor(selected.editor, { pinned: true }, selected.groupId);
     if (!(pane instanceof ThreadPane) || pane.threadTarget?.input !== selected.editor) throw new Error(t('workbench.composer.recipientChanged'));
-    if (kind !== "modelPlans") pane.threadTarget.conversation.focusConfigurationControl(kind);
+    if (kind === "providers" || kind === "agents") pane.threadTarget.conversation.focusConfigurationControl(kind);
   }
   private async input(prompt: string, validate?: (value: string) => string | undefined, initialValue?: string): Promise<string | undefined> {
     const value = await this.quick.input({ title: t('configuration.entities.addAgent'),

@@ -13,7 +13,7 @@ import { ISCMService } from '../../upstream/src/vs/workbench/contrib/scm/common/
 import { ITimelineService, type TimelineItem, type TimelineOptions, type TimelineProvider } from '../../upstream/src/vs/workbench/contrib/timeline/common/timeline.js';
 import { IEditorService } from '../../upstream/src/vs/workbench/services/editor/common/editorService.js';
 import { getWorkspaceTimelinePage } from '../../upstream/extensions/git/src/timelineProvider.js';
-import type { WorkspaceGitTimelineEntry } from '../../../web/src/types/protocol_generated/backyard/workspace/v2/public.js';
+import type { WorkspaceGitTimelineEntry } from '@backyard/protocol/json/workspace/v2/public';
 import { gitComparisonSource, gitDiffResources, type GitComparison } from '../resources/gitComparisonDocuments.js';
 import type { WorkspaceGitProvider, WorkspaceGitResource } from './sourceControl.js';
 import { gitProviderForUri } from './gitLocalActions.js';

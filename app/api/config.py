@@ -14,12 +14,14 @@ from fastapi.responses import StreamingResponse
 
 from app.api.deps import (
     get_config_service,
+    get_provider_usage,
     get_workspace_container,
     verify_local_token,
 )
 from app.api.errors import state_conflict_http_error
 from app.container import AppContainer
 from app.core.execution_identity import require_current_gateway_id
+from app.core.shielded_cleanup import run_sync_shielded
 from app.protocol.event_stream import (
     EVENT_HEARTBEAT_INTERVAL_SECONDS,
     EVENT_NO_CACHE_HEADERS,
@@ -72,6 +74,7 @@ from app.schemas.internal_v2.llm_probe import (
     LlmTestRequest,
     LlmTestResultDTO,
     LlmTestStartDTO,
+    ModelTestHistoryDTO,
 )
 from app.schemas.internal_v2.model_reference import ModelReferenceDTO
 from app.schemas.internal_v2.sse import SseErrorDTO, event_responses, sse_responses
@@ -92,6 +95,9 @@ from app.services.infrastructure.config.state import (
     ConfigEventCursorGoneError,
 )
 from app.services.infrastructure.config_service import ConfigService
+from app.services.infrastructure.provider_usage.capture import model_test_scope
+from app.services.infrastructure.provider_usage.history import model_test_history
+from app.services.infrastructure.provider_usage.service import ProviderUsage
 from configs.plugin_parameters import plugin_parameters
 
 router = APIRouter(prefix="/config", tags=["config"])
@@ -178,6 +184,19 @@ async def discover_llm_models(
     return APIResponse(data=result, request_id=request_id)
 
 
+@router.get("/llm/test/history", response_model=APIResponse[ModelTestHistoryDTO], summary="读取模型最近五次已派发测试")
+def get_model_test_history(
+    response: Response,
+    model: Annotated[ModelReferenceDTO, Query()],
+    _: Annotated[str, Depends(verify_local_token)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    usage: Annotated[ProviderUsage, Depends(get_provider_usage)],
+):
+    rows = usage.model_tests(provider_id=model.provider_id, model_id=model.model_id)
+    response.headers["Cache-Control"] = "no-store"
+    return APIResponse(data=model_test_history(rows), request_id=request_id)
+
+
 @router.post("/llm/test", response_class=StreamingResponse, summary="单次模型文本试运行",
     responses=sse_responses("模型试运行的开始、内容和唯一终态", {
         "start": LlmTestStartDTO, "delta": LlmTestDeltaDTO, "result": LlmTestResultDTO,
@@ -218,13 +237,24 @@ async def test_llm_model(
 
     async def events():
         source = config_service.stream_llm_test(invocation, request_id=request_id, started_at=started_at, deadline=deadline)
-        async for item in stream_sse_with_heartbeat(source,
-            heartbeat_interval_seconds=SSE_HEARTBEAT_INTERVAL_SECONDS, close_source_on_exit=True):
-            if isinstance(item, str):
-                yield item
+        # 心跳器每次读取使用独立 Task，在外层绑定同一个操作。先结算再把终态送给客户端。
+        async with (
+            model_test_scope(deadline=deadline) as result,
+            aclosing(stream_sse_with_heartbeat(source,
+                heartbeat_interval_seconds=SSE_HEARTBEAT_INTERVAL_SECONDS, close_source_on_exit=True)) as stream,
+        ):
+            async for item in stream:
+                if isinstance(item, LlmTestResultDTO):
+                    result.finish(item)
+                    break
+                if isinstance(item, str):
+                    yield item
+                else:
+                    name = "start" if isinstance(item, LlmTestStartDTO) else "delta"
+                    yield f"event: {name}\ndata: {item.model_dump_json()}\n\n"
             else:
-                name = {LlmTestStartDTO: "start", LlmTestDeltaDTO: "delta", LlmTestResultDTO: "result"}[type(item)]
-                yield f"event: {name}\ndata: {item.model_dump_json()}\n\n"
+                raise RuntimeError("模型测试流缺少终态")
+        yield f"event: result\ndata: {item.model_dump_json()}\n\n"
 
     return StreamingResponse(events(), media_type="text/event-stream", headers=SSE_NO_CACHE_HEADERS)
 
@@ -251,9 +281,9 @@ async def write_plugin_private_input(
         values = plugin_parameters(document.source_effective).get(payload.package_id, {}).get(payload.plugin_id, {})
         validate_private_input(declarations.plugins[0].configuration_schema, values,
             payload.parameter_pointer, payload.value.get_secret_value())
-        store = PluginPrivateInputStore(directory=container.workspace_root / ".bkyd/credentials/plugins",
-            gateway_id=gateway_id, workspace_id=container.workspace_id)
-        reference = store.write(package_id=payload.package_id, plugin_id=payload.plugin_id,
+        store = PluginPrivateInputStore.workspace(service, gateway_id=gateway_id, workspace_id=container.workspace_id)
+        reference = await run_sync_shielded(store.write, package_id=payload.package_id, plugin_id=payload.plugin_id,
+            package_version=payload.package_version, source_key=payload.source_key,
             parameter_pointer=payload.parameter_pointer, value=payload.value)
     except (ValueError, LookupError, FileNotFoundError, ConfigConflictError) as error:
         raise HTTPException(409, str(error)) from error

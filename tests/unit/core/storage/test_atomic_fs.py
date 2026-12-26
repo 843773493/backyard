@@ -162,3 +162,67 @@ def test_fsync_directory_rejects_regular_file(tmp_path: Path) -> None:
     with pytest.raises(NotADirectoryError):
         atomic_fs.fsync_directory(path)
     assert path.read_bytes() == b"original"
+
+
+def test_stream_writer_failure_with_another_candidate(tmp_path: Path) -> None:
+    target = tmp_path / "snapshot.json"
+    target.write_bytes(b"old")
+
+    def encode(stream):
+        stream.write("未完成")
+        atomic_fs.atomic_write(target, "已提交", sync_directory=False)
+        assert target.read_text(encoding="utf-8") == "已提交"
+        raise ValueError("编码中断")
+
+    with pytest.raises(ValueError, match="编码中断"):
+        atomic_fs.atomic_write(target, encode)
+    assert target.read_text(encoding="utf-8") == "已提交"
+    assert list(tmp_path.iterdir()) == [target]
+
+
+def test_failed_replace_preserves_primary_error_when_cleanup_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    target = tmp_path / "record.json"
+    target.write_bytes(b"original")
+    failure = PermissionError("替换被拒绝")
+
+    def refuse_replace(source: Path, destination: Path) -> None:
+        assert destination == atomic_fs.native_io_path(target)
+        assert source.read_bytes() == b"candidate"
+        raise failure
+
+    def refuse_cleanup(candidate: Path, *, missing_ok: bool) -> None:
+        assert missing_ok and candidate.name.startswith(".record.json.")
+        raise OSError("候选被占用")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "replace", refuse_replace)
+        patch.setattr(Path, "unlink", refuse_cleanup)
+        with pytest.raises(PermissionError) as caught:
+            atomic_fs.atomic_write(target, b"candidate")
+    assert caught.value is failure
+    assert "stage=cleanup" in failure.__notes__[0] and "候选被占用" in failure.__notes__[0]
+    assert target.read_bytes() == b"original"
+    candidate, = tmp_path.glob(".record.json.*")
+    candidate.unlink()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows 文件共享模式会禁止替换")
+def test_windows_replace_keeps_the_prepared_candidate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    target = tmp_path / "record.json"
+    target.write_bytes(b"original")
+    candidates = []
+    with target.open("rb") as busy:
+        def release_handle(delay: float) -> None:
+            assert delay > 0 and busy.read() == b"original"
+            candidate, = tmp_path.glob(".record.json.*")
+            assert candidate.read_bytes() == b"next"
+            candidates.append(candidate.stat().st_ino)
+            busy.close()
+
+        monkeypatch.setattr(atomic_fs, "sleep", release_handle)
+        atomic_fs.atomic_write(target, b"next", retry_windows_replace=True, sync_directory=False)
+    assert candidates == [target.stat().st_ino]
+    assert target.read_bytes() == b"next"
+    assert list(tmp_path.iterdir()) == [target]

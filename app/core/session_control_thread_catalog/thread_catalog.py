@@ -23,6 +23,7 @@ session_control_store 约定：KeyError 目标行缺失、RuntimeError 库被外
 from __future__ import annotations
 
 import calendar
+import json
 import logging
 import re
 import sqlite3
@@ -209,12 +210,12 @@ class ThreadCatalogMixin:
     database_path: Path
     _connection: sqlite3.Connection
 
-    def _require_thread_catalog_graph_binding_columns(self) -> None:
-        """核验 GraphBinding 和 Thread 选择共同依赖的 catalog 列。"""
+    def _require_thread_catalog_columns(self) -> None:
+        """核验 GraphBinding、Thread 选择与活动目录共同依赖的列。"""
         columns = {
             str(row["name"])
             for row in self._connection.execute(
-                "PRAGMA table_info(thread_catalog)"
+                "PRAGMA table_xinfo(thread_catalog)"
             ).fetchall()
         }
         expected = {
@@ -227,6 +228,9 @@ class ThreadCatalogMixin:
             "selection_revision",
             "archived_at",
             "display_title",
+            "directory_pending", "directory_sort_at", "directory_accepted_at", "directory_turn_id", "directory_job_id",
+            "directory_execution_id", "directory_phase", "directory_outcome", "directory_paused",
+            "directory_report_id", "directory_report_outcome", "directory_report_turn_id",
         }
         present = columns & expected
         if present != expected:
@@ -659,13 +663,15 @@ class ThreadCatalogMixin:
             (thread_id,),
         ).fetchone()[0]
 
-    def active_thread_archive_operations(self) -> list[sqlite3.Row]:
+    def active_thread_archive_operations(self, thread_ids: tuple[str, ...] | None = None) -> list[sqlite3.Row]:
         return self._connection.execute(
             "SELECT operation.* FROM thread_catalog AS target "
             "JOIN thread_archive_operations AS operation ON operation.sequence = ("
             "SELECT sequence FROM thread_archive_operations WHERE thread_id = target.thread_id "
             "ORDER BY sequence DESC LIMIT 1) WHERE target.kind = 'child' AND target.archived_at IS NULL "
-            "AND target.deletion_revision IS NULL",
+            "AND target.deletion_revision IS NULL"
+            + (" AND target.thread_id IN (SELECT value FROM json_each(?))" if thread_ids is not None else ""),
+            (json.dumps(thread_ids),) if thread_ids is not None else (),
         ).fetchall()
 
     def begin_thread_archive(
@@ -711,7 +717,7 @@ class ThreadCatalogMixin:
                 )
 
     def list_child_thread_rows(
-        self, *, include_archived: bool = True, thread_id: str | None = None,
+        self, *, include_archived: bool = True, thread_ids: tuple[str, ...] | None = None,
     ) -> tuple[ChildThreadRow, ...]:
         """精确内部枚举默认包含归档，普通发现显式收窄。"""
         self._ensure_open()
@@ -721,9 +727,9 @@ class ThreadCatalogMixin:
             "FROM thread_catalog AS thread "
             "LEFT JOIN thread_creation_records AS creation ON creation.child_thread_id=thread.thread_id "
             "WHERE thread.kind='child' AND thread.deletion_revision IS NULL AND (? OR thread.archived_at IS NULL)"
-            + (" AND thread.thread_id = ?" if thread_id is not None else "")
+            + (" AND thread.thread_id IN (SELECT value FROM json_each(?))" if thread_ids is not None else "")
             + " ORDER BY thread.created_at, thread.thread_id",
-            (include_archived,) if thread_id is None else (include_archived, thread_id),
+            (include_archived,) if thread_ids is None else (include_archived, json.dumps(thread_ids)),
         ).fetchall()
         return tuple(
             ChildThreadRow(
@@ -752,4 +758,4 @@ class ThreadCatalogMixin:
                 (title, thread_id, expected_title, title, creation_key),
             ).rowcount
         if updated:
-            self.notify_thread_directory_change(self.database_path)
+            self.notify_thread_directory_change(self.database_path, affected=(thread_id,))

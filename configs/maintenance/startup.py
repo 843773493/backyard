@@ -14,7 +14,10 @@ from typing import cast
 
 from backyard_plugin_sdk.logging_contract import load_runtime_log_contract
 
-from app.core.config_migration_guard import ROLLOUT_V85_MIGRATION_JOURNAL, require_settled_migration_journal
+from app.core.config_migration_guard import (
+    ROLLOUT_V85_MIGRATION_JOURNAL,
+    require_settled_migration_journal,
+)
 from app.core.sqlite_state import Migration, SQLiteStateDatabase, sqlite_file_uri
 from app.gateway.control.gateway_registry.snapshot import read_workspace_registry
 from app.gateway.control.gateway_state import _GATEWAY_MIGRATIONS
@@ -134,6 +137,7 @@ def prepare_startup_migrations(
     allow_incompatible_workspaces: bool = False,
     include_deferred_rollouts: bool = False,
     planned_files: Mapping[Path, bytes] | None = None,
+    credential_source: str | None = None,
 ) -> dict[str, object]:
     """自动升级受支持来源；不替 Workspace 的控制库 owner 决定能否就绪。"""
     reports: dict[str, object] = {}
@@ -339,6 +343,14 @@ def prepare_startup_migrations(
         backyard_home=backyard_home, project_root=project_root, workspaces=tuple(roots),
         gateway_sqlite_path=gateway_root / "gateway.sqlite", planned_files=planned_files,
     )
+    from configs.maintenance.credentials import migrate_credentials
+
+    plan, credentials = migrate_credentials(
+        plan, backyard_home=backyard_home, gateway_root=gateway_root, project_root=project_root,
+        workspaces=tuple(roots), source_version=credential_source, preview=preview, registry=_registry,
+    )
+    if credentials is not None:
+        reports["credentials"] = credentials
     identity = None
     if registry is not None and registry["schema_version"] == 13:
         identity = preview_workspace_identity_migration(gateway_root=gateway_root, project_root=project_root)
@@ -392,7 +404,7 @@ def prepare_startup_migrations(
             if retired_naming_sources:
                 configuration["retired_workspace_naming_sources"] = retired_naming_sources
             reports["configuration"] = configuration
-        elif preview:
+        elif preview and credentials is None:
             # schema 版本号不变也可能退休字段，试启动前仍须验证已冻结的有效配置。
             validate_runtime_logging_plan(plan, project_root=project_root)
     if identity is not None:

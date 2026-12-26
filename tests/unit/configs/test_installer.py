@@ -100,24 +100,33 @@ def test_development_restart_preserves_plugin_choices_and_environment(tmp_path: 
     project.mkdir()
     (project / ".env").write_text("NEW_VALUE=1\n")
     shutil.copytree(Path.cwd() / "configs", project / "configs", ignore=shutil.ignore_patterns("__pycache__"))
+    template = project / "configs/workspace_dev.jsonc"
+    updated = template.read_bytes()
+    old_template = _load_jsonc_object(template)
+    del old_template["settings"]["workspace"]["voice"]
+    del old_template["settings"]["workspace"]["llm"]["providers"]["openai"]
+    for profile_id in ("provider.openai", "model.openai.gpt-transcribe", "model.openai.gpt-live-1.2"):
+        del old_template["profiles"][profile_id]
+    template.write_text(json.dumps(old_template), encoding="utf-8")
     config_root = tmp_path / "home/config"
     install_source_development_configuration(project_root=project, config_root=config_root)
+    assert "voice" not in _load_jsonc_object(config_root / "workspace_dev.jsonc")["settings"]["workspace"]
     document = _load_jsonc_object(config_root / "gateway.jsonc")
     document["settings"].setdefault("gateway", {}).setdefault("plugins", {})["workspace_defaults"] = {"entries": []}
     saved = json.dumps(document)
     (config_root / "gateway.jsonc").write_text(saved)
     workspace_user = config_root / "workspace.jsonc"
-    before = workspace_user.read_bytes() + "// 用户备注\n".encode()
+    workspace_document = _load_jsonc_object(workspace_user)
+    workspace_document["settings"] = {"workspace": {"voice": {"transcription": {"model": None}}}}
+    before = (json.dumps(workspace_document) + "\n// 用户备注\n").encode()
     workspace_user.write_bytes(before)
-    (config_root / ".env").write_text("USER_VALUE=2\n")
-    template = project / "configs/workspace_dev.jsonc"
-    updated = template.read_bytes() + "// 模板更新\n".encode()
+    (config_root / ".env").write_text("USER_VALUE=2\nOPENAI_API_KEY=isolated-test-only\n")
     template.write_bytes(updated)
     install_source_development_configuration(project_root=project, config_root=config_root)
     assert (config_root / "gateway.jsonc").read_text() == saved
     assert workspace_user.read_bytes() == before
     assert (config_root / "workspace_dev.jsonc").read_bytes() == updated
-    assert (config_root / ".env").read_text() == "USER_VALUE=2\n"
+    assert (config_root / ".env").read_text() == "USER_VALUE=2\nOPENAI_API_KEY=isolated-test-only\n"
 
 
 def test_first_install_follows_bundled_version_without_rewriting_existing_defaults(tmp_path: Path) -> None:

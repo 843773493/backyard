@@ -151,6 +151,9 @@ def test_json_escaping_of_code_and_stage_cannot_exhaust_message_reduction() -> N
 
 @pytest.mark.parametrize(("location", "secrets", "exact"), [
     (("field.with.dot/and.slash", 0, "<extra>", "…[已截断]"), (), True),
+    (("/private/file",), (), False),
+    ((r"C:\private\file",), (), False),
+    ((r"\\server\private\file",), (), False),
     (("private-field",), ("private",), False),
     (("token=private-value",), (), False),
     (("界" * 100,), (), False),

@@ -269,7 +269,7 @@ try {
   assert.equal(result.requests.filter(item => item.path.endsWith('/llm/discover')).length, beforeNewConnection + 1);
   result.phase = 'credential-reference-in-original-draft';
   await form.getByRole('button', { name: '设置 API 密钥', exact: true }).click();
-  await quick.locator('.monaco-list-row').filter({ hasText: '新建命名密钥' }).click();
+  await quick.locator('.monaco-list-row').filter({ hasText: '新建凭据' }).click();
   await input('探测共享密钥');
   const created = page.waitForResponse(response => new URL(response.url()).pathname === '/api/gateway/secrets' && response.request().method() === 'POST');
   const credentialDiscovery = page.waitForResponse(response => new URL(response.url()).pathname.endsWith('/llm/discover'));
@@ -341,9 +341,9 @@ try {
   await openDetails(diagnostics);
   result.phase = 'management-receipt-invalidates-observation';
   await form.getByRole('button', { name: '更多操作...', exact: true }).click();
-  await page.locator('.monaco-menu-container:visible').getByText('管理 API 密钥', { exact: true }).click();
+  await page.locator('.monaco-menu-container:visible').getByText('管理凭据', { exact: true }).click();
   await quick.locator('.monaco-list-row').filter({ hasText: '探测共享密钥' }).click();
-  await quick.locator('.monaco-list-row').filter({ hasText: '替换密钥值' }).click();
+  await quick.locator('.monaco-list-row').filter({ hasText: '更换凭据值' }).click();
   const replaced = page.waitForResponse(response => new URL(response.url()).pathname === '/api/gateway/secrets/' + key.id && response.request().method() === 'PUT');
   await input('managed-fixture-input');
   assert.equal((await replaced).status(), 200);

@@ -55,7 +55,16 @@ def _browser_policy(service_id: str, method: str, path: str) -> PluginServicePro
     )
 
 
+def _mcp_headers(connection: HTTPConnection, auth: GatewayAuthContext) -> dict[str, str]:
+    return _native_owner(connection, auth, "MCP stdio", "workspace-mcp")
+
+
+def _mcp_policy(service_id: str, method: str, path: str) -> PluginServiceProxyPolicy:
+    return PluginServiceProxyPolicy(native_headers=_mcp_headers if path.startswith("managed/") else None)
+
+
 DEVELOPER_TOOLS_PROXY_POLICIES = MappingProxyType({
+    ("backyard.mcp-stdio", "stdio"): _mcp_policy,
     ("backyard.developer-tools", "terminal"): _terminal_policy,
     ("backyard.developer-tools", "browser"): _browser_policy,
 })

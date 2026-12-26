@@ -189,10 +189,13 @@ async def search_events(
         started_at = monotonic()
         reply: SearchPage | None = None
         try:
+            deadline_at = time() + budget.remaining()
+            if job.request.deadline_at is not None:
+                deadline_at = min(deadline_at, job.request.deadline_at)
             reply = await query(SearchJob(
                 key=job.key, scope_branch=job.scope_branch, max_bytes=job.max_bytes,
                 allow_catalog_mirror=job.allow_catalog_mirror,
-                request=job.request.model_copy(update={"deadline_at": time() + budget.remaining()}),
+                request=job.request.model_copy(update={"deadline_at": deadline_at}),
             ))
             return reply
         finally:

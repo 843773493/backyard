@@ -6,7 +6,7 @@ import * as sessionRefresh from "../sessionEventStream/sessionRefresh";
 import { SESSION_STREAM_MAX_RECONNECT_ATTEMPTS } from "../sessionEventStream/sessionEventStreamPolicy";
 import type { AppState } from "../../types/frontend";
 import type { Session } from "../../types/backend";
-import { useWorkspaceSessionActivity } from "./useWorkspaceSessionActivity";
+import { observeWorkspaceSessionActivity, useWorkspaceSessionActivity } from "./useWorkspaceSessionActivity";
 import { gatewayWorkspaceKey, requireGatewayWorkspaceRequestTarget } from "../../api/workspaceIdentity";
 import { restoreGlobalDescriptor } from "../../tests/testGlobals";
 
@@ -344,4 +344,31 @@ test("普通活动用流中的权威摘要替换已加载会话，无列表回�
   await mountActivity(state, () => undefined);
   expect(state.sessions).toEqual([other, { ...session, node_revision: 3, title: "活动摘要" }]);
   expect(refresh).not.toHaveBeenCalled();
+});
+
+test("工作区活动共用原游标，首帧回放抛错只释放失败的视图", async () => {
+  const thread = { session_id: "s", thread_id: "t", job_id: "j" };
+  const stream = spyOn(sessionActivityApi, "streamSessionActivity").mockImplementation(async (_port, _target, options) => {
+    options?.onReady?.(7, [thread]);
+    await new Promise<void>(resolve => options?.signal?.addEventListener("abort", () => resolve(), { once: true }));
+  });
+  const errors: string[] = [], active: string[] = [];
+  const listener = { reset() {}, event() {}, status(message: string) { errors.push(message); },
+    activeThread(value: sessionActivityApi.ActiveThreadActivity) { active.push(value.job_id); } };
+  const first = observeWorkspaceSessionActivity(API_PORT, WORKSPACE_TARGET, listener);
+  const bad = observeWorkspaceSessionActivity(API_PORT, WORKSPACE_TARGET, {
+    ...listener, activeThread() { throw new Error("视图失败"); },
+  });
+  const late = observeWorkspaceSessionActivity(API_PORT, WORKSPACE_TARGET, listener);
+  try {
+    await drainMicrotasks();
+    expect(stream).toHaveBeenCalledTimes(1);
+    expect(active).toEqual(["j", "j"]);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toContain("视图失败");
+    first();
+    expect(stream.mock.calls[0][2]?.signal?.aborted).toBe(false);
+    late();
+    expect(stream.mock.calls[0][2]?.signal?.aborted).toBe(true);
+  } finally { first(); late(); bad(); stream.mockRestore(); }
 });

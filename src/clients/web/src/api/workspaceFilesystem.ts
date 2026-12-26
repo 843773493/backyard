@@ -1,4 +1,4 @@
-import type { WorkspaceFileReferencesDTO, WorkspaceFileReferenceTargetDTO, WorkspaceFileRelocationRequest, WorkspaceFileRootsDTO } from "../types/protocol_generated/backyard/workspace/v2/public";
+import type { WorkspaceFileReferencesDTO, WorkspaceFileReferenceTargetDTO, WorkspaceFileRelocationRequest, WorkspaceFileRootsDTO } from "@backyard/protocol/json/workspace/v2/public";
 import type {
   APIResponse,
   FileTreeShortcut,
@@ -335,10 +335,9 @@ export async function readWorkspaceRawFile(
   const { query } = fileTreeLocationQuery(path);
   const controller = new AbortController();
   const reading = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
-  let connected = false;
   // 外部撤销覆盖响应头等待期；本请求的 401 刷新仍由 HTTP 屏障完成一次。
   const release = onGatewayTokenInvalidated(port, reason => {
-    if (connected || reason !== "refresh") controller.abort(
+    if (reason !== "refresh") controller.abort(
       new DOMException("Gateway 或访问凭据已改变，请重新读取文件", "AbortError"),
     );
   });
@@ -352,7 +351,6 @@ export async function readWorkspaceRawFile(
         signal: reading,
       },
     );
-    connected = true;
     if (range && response.status !== 206) {
       const error = new Error("目标文件服务没有按请求返回字节范围");
       controller.abort(error);

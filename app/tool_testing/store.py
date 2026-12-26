@@ -9,15 +9,21 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from stat import S_ISREG
-from typing import Any
+from typing import Any, Literal
 
 from backyard_plugin_sdk.request_context import get_current_request_id
 
 from app.core.failures import report_failure
+from app.core.filesystem import atomic_write
+from app.schemas.internal_v2.tool_test import ToolTestHistoryDTO, ToolTestHistoryRunDTO
 from app.tool_testing.definitions import tool_test_failure_detail
 
 _SAFE_SEGMENT_PATTERN = re.compile(r"^[A-Za-z0-9_.-]+$")
 logger = logging.getLogger(__name__)
+
+
+class _HistoryArchive(ToolTestHistoryDTO):
+    version: Literal[1]
 
 
 class ToolTestStore:
@@ -26,10 +32,31 @@ class ToolTestStore:
         with _store_access("initialize"):
             self.root.mkdir(parents=True, exist_ok=True)
 
+    def history(self, tool_name: str) -> ToolTestHistoryDTO:
+        directory = self.tool_dir(tool_name)
+        with _store_access("read_history"):
+            archive = self.root / f"{directory.name}.history.json"
+            try:
+                previous = _HistoryArchive.model_validate(_read_json_object(archive)).items
+            except FileNotFoundError:
+                self.root.stat()
+                previous = []
+            try:
+                current = ToolTestHistoryRunDTO.model_validate(_read_json_object(directory / "run.json"))
+            except FileNotFoundError:
+                return ToolTestHistoryDTO(items=previous)
+            return ToolTestHistoryDTO(items=[current, *(row for row in previous if row.run_id != current.run_id)][:5])
+
     def reset_tool(self, tool_name: str) -> Path:
         target = self.tool_dir(tool_name)
         with _store_access("reset_tool"):
             if target.exists():
+                # 当前轮始终读原 run.json，重置前只冻结新一轮仍会展示的四轮计数。
+                retained = self.history(tool_name).items[:4]
+                if retained:
+                    archive = _HistoryArchive(version=1, items=retained)
+                    _write_json_atomic(self.root / f"{target.name}.history.json",
+                                       archive.model_dump(mode="json", exclude_computed_fields=True))
                 shutil.rmtree(target)
             target.mkdir(parents=True)
         return target
@@ -137,12 +164,10 @@ def _safe_segment(value: str, *, label: str) -> str:
 
 
 def _write_json_atomic(target: Path, payload: dict[str, Any]) -> None:
-    temporary = target.with_suffix(f"{target.suffix}.tmp")
-    temporary.write_text(
-        json.dumps(payload, ensure_ascii=False, indent=2, default=_json_default),
-        encoding="utf-8",
+    atomic_write(
+        target, json.dumps(payload, ensure_ascii=False, indent=2, default=_json_default),
+        sync_file=False, sync_directory=False,
     )
-    temporary.replace(target)
 
 
 def _read_json_object(target: Path) -> dict[str, Any]:

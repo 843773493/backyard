@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Literal
@@ -14,6 +14,7 @@ import pytest
 
 from app.schemas.internal_v2.node_debug import (
     NodeDebugBreakpointRequest,
+    NodeDebugConfigurationDraftRequest,
     NodeDebugDebuggerContributionDTO,
 )
 from app.services.infrastructure.config_service import ConfigService
@@ -657,3 +658,57 @@ async def test_pluginless_stop_reuses_only_matching_settled_run_claim(
             assert runtime.status == "reconcile_required"
     finally:
         fixture.service._runtimes.pop(owner)
+
+
+@pytest.mark.asyncio
+async def test_python_restart_preflight_preserves_original_run_and_portable_configuration(
+    debug_launch_context: DebugLaunchContext, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fixture = debug_launch_context
+    root = fixture.workspace.workspace_root
+    script = root / "main.py"
+    script.write_text("print(42)\n")
+    service = fixture.service
+    saved = service.create_workspace_configuration(NodeDebugConfigurationDraftRequest(
+        name="Python", script_path=script.name,
+    ))
+    copied = service.copy_workspace_configuration(saved.configuration_id, "另一个 Python")
+    assert copied.script_path == script.name and copied.launch_profile_name is None
+    with pytest.raises(ValueError, match="不支持目标文件"):
+        service.create_workspace_configuration(NodeDebugConfigurationDraftRequest(
+            name="冲突配置", script_path=script.name, launch_profile_name="node-default",
+        ))
+    binding = node_debug_binding_snapshot().model_copy(update={
+        "workspace_id": fixture.workspace.workspace_id, "type": "debugpy",
+    })
+    owner = (fixture.session_id, fixture.thread_id)
+    runtime = NodeDebugRuntime(
+        session_id=owner[0], thread_id=owner[1], configuration_id=None, debugger_binding=binding,
+        workspace_root=root, script_path=script, relative_script_path=script.name, status="paused",
+        launch_profile_name="python-default",
+    )
+    service._runtimes[owner] = runtime
+    current = service._get_typed_debug_runtime_config()
+    invalid = replace(current, python=replace(current.python, executable="missing env/bin/python"))
+    resolver = AsyncMock(return_value=NodeDebugDebuggerContributionDTO(
+        **binding.model_dump(), label="Python", configuration_schema={},
+    ))
+    stop = AsyncMock()
+    monkeypatch.setattr(service, "resolve_node_debugger_binding", resolver)
+    monkeypatch.setattr(service._lifecycle, "stop_runtime", stop)
+    try:
+        for snapshots, message in [([invalid], "python.executable"), ([current, invalid], "启动期间已变化")]:
+            values = iter(snapshots)
+            monkeypatch.setattr(service, "_get_typed_debug_runtime_config", values.__next__)
+            with pytest.raises((ValueError, RuntimeError), match=message):
+                await service.restart(
+                    owner[0], thread_id=owner[1], expected_run_id=runtime.run_id,
+                    gateway_id=binding.gateway_id, request_id="request-python-restart",
+                )
+            assert resolver.await_args.kwargs["debugger_type"] == "debugpy"
+            assert resolver.await_args.kwargs["registration_id"] == binding.registration_id
+            stop.assert_not_awaited()
+            assert service._runtimes[owner] is runtime and runtime.status == "paused"
+            assert fixture.cold_service().get_workspace_configuration(saved.configuration_id) == saved
+    finally:
+        service._runtimes.pop(owner)

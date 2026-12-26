@@ -120,7 +120,7 @@ export default function MessageSubmissionRecovery({ owner, port, onAccepted, ren
         value={edited[record.request.operation_id] ?? record.request.message.content}
         onChange={event => setEdited(current => ({ ...current, [record.request.operation_id]: event.target.value }))} />
         : <TooltipText tooltip={record.request.message.content || undefined}>{record.request.message.content}</TooltipText>}
-      {rejected && Boolean(record.request.message.skill_selection?.skill_refs.length) && <label>
+      {rejected && Boolean(record.request.message.skill_selection?.skill_refs.length || record.request.message.skill_selection?.plugin_refs?.length) && <label>
         <input type="checkbox" disabled={busy} checked={Boolean(omitSkills[record.request.operation_id])}
           onChange={event => setOmitSkills(current => ({ ...current, [record.request.operation_id]: event.target.checked }))} />
         {t("composer.reference.omitSkills")}

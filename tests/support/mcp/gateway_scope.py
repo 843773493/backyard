@@ -4,11 +4,19 @@ from __future__ import annotations
 
 import json
 import zipfile
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from dataclasses import replace
 from pathlib import Path
 
 import commentjson
+import httpx
 
 from tests.support.mcp.plugin_lifecycle import McpPluginCase, _skill_package
+from tests.support.workspaces import (
+    install_test_workspace_config,
+    prepare_default_test_workspace,
+)
 
 
 def gateway_mcp_package(path: Path, prepared_package: Path) -> Path:
@@ -53,3 +61,23 @@ async def bind_gateway_mcp(case: McpPluginCase, *, enabled: bool = True) -> dict
     assert slot["binding"].get("workspace_id") is None
     assert slot["state"] == ("ready" if enabled else "stopped"), slot
     return slot
+
+
+@asynccontextmanager
+async def sibling_mcp_workspace(case: McpPluginCase) -> AsyncIterator[McpPluginCase]:
+    second = prepare_default_test_workspace(workspace_root=case.workspace_root / "second-project",
+        template_root=Path.cwd() / "tests/fixtures/workspaces/default_test_workspace", fresh_identity=True)
+    second_config = install_test_workspace_config(workspace_root=second,
+        config_path=Path.cwd() / "configs/tests/workspace/default.jsonc",
+        schema_path=Path.cwd() / "configs/workspace_schema.jsonc")
+    # 两个工作区使用同一回放提供方，身份与业务存储仍由各自产品入口创建。
+    second_config.write_bytes((case.workspace_root / ".bkyd/workspace.jsonc").read_bytes())
+    response = await case.client.post("/api/gateway/managed-workspaces", json={
+        "root_path": str(second), "name": "Shared MCP second", "create_directory": False})
+    response.raise_for_status()
+    second_id = next(item["workspace_id"] for item in response.json()["data"]["items"] if item["name"] == "Shared MCP second")
+    headers = case.client.headers.copy()
+    headers["X-Backyard-Workspace-Id"] = second_id
+    async with httpx.AsyncClient(base_url=case.client.base_url, headers=headers, cookies=case.client.cookies,
+                                 timeout=90, trust_env=False) as client:
+        yield replace(case, client=client, workspace_id=second_id, workspace_root=second)

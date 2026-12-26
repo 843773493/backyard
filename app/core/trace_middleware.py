@@ -4,11 +4,12 @@ import time
 from collections.abc import Callable
 from uuid import UUID
 
+from backyard_plugin_sdk.http import get_request_id
 from backyard_plugin_sdk.request_context import (
     reset_current_request_id,
     set_current_request_id,
 )
-from fastapi import Request
+from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse
 from starlette.requests import HTTPConnection
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -56,6 +57,17 @@ def http_failure_headers(request: HTTPConnection, error: BaseException | None = 
             source["workspace_id"] = workspace_id
     context.setdefault("source", source)
     return {HTTP_FAILURE_HEADER: json.dumps(context, separators=(",", ":"))}
+
+
+def http_error_response(request: Request, error: HTTPException) -> JSONResponse:
+    """保留协议响应头，错误正文与响应头只承认入口绑定的请求身份。"""
+    request_id = get_request_id(request)
+    headers = {key: value for key, value in (error.headers or {}).items() if key.lower() != "x-request-id"}
+    return JSONResponse(
+        status_code=error.status_code,
+        headers={**http_failure_headers(request, error), **headers, "X-Request-ID": request_id},
+        content={"detail": error.detail, "request_id": request_id},
+    )
 
 
 class TraceMiddleware:

@@ -1,3 +1,5 @@
+import GatewayChannelsPanel from '../../../web/src/components/workspace/gateway/channels/GatewayChannelsPanel.js';
+import WarmConfirmProvider from '../../../web/src/components/shell/WarmConfirmProvider.js';
 import PanelFeedback from '../../../web/src/components/feedback/PanelFeedback.js';
 import ListFeedback from '../../../web/src/components/feedback/ListFeedback.js';
 import { Codicon } from '../../upstream/src/vs/base/common/codicons.js';
@@ -36,6 +38,7 @@ import { createManagementTargetLifecycle, listManagementTargets, managementGatew
 import { workspaceContext } from '../workspace/workspaceContext.js';
 import styles from './gatewayServiceViews.css?text';
 
+const channelsViewId = gatewayServicePanels.channels + '.view';
 const runtimeViewId = gatewayServicePanels.runtime + '.view';
 // 只保存诊断的展示方式，目标及工作区仍由原面板选择持有。
 let workspaceDiagnostics = false;
@@ -58,7 +61,7 @@ class GatewayServiceView extends ViewPane {
     @INotificationService private readonly notifications: INotificationService,
   ) {
     super(options, keybindings, menus, configuration, contexts, views, instantiation, opener, themes, hover);
-    if (options.id !== runtimeViewId) this.diagnosticsWorkspaceKey = gatewayDiagnosticsWorkspaceScoped.bindTo(contexts);
+    if (options.id === gatewayServicePanels.diagnostics + '.view') this.diagnosticsWorkspaceKey = gatewayDiagnosticsWorkspaceScoped.bindTo(contexts);
     this._register(this.onDidChangeBodyVisibility(() => this.renderContent()));
     this._register(onDidChangePanelManagementTarget(() => this.renderContent()));
     this._register({ dispose: workspaceContext.subscribe(() => this.renderContent()) });
@@ -90,7 +93,7 @@ class GatewayServiceView extends ViewPane {
       const target = managementGateway('panel');
       let workspace;
       let selectionError: string | undefined;
-      if (this.id === runtimeViewId || workspaceDiagnostics) {
+      if (this.id === runtimeViewId || this.id !== channelsViewId && workspaceDiagnostics) {
         if (!snapshot.loading) {
           try { workspace = managementWorkspace('panel', target); }
           catch (error) { selectionError = snapshot.error ?? errorSummary(error); }
@@ -100,7 +103,20 @@ class GatewayServiceView extends ViewPane {
       const workspaceUnavailable = selectionError ? <ListFeedback kind="error" message={selectionError} />
         : <ListFeedback kind="loading" message={t('gateway.control.loadingPage')} />;
       const scopeKey = JSON.stringify([target.gateway_id, target.gateway_connection_id]);
-      if (this.id === runtimeViewId) {
+      if (this.id === channelsViewId) {
+        body = visible && <WarmConfirmProvider><GatewayChannelsPanel key={scopeKey}
+          target={{ gateway_id: target.gateway_id, gateway_connection_id: target.gateway_connection_id }}
+          revision={0} workspaces={snapshot.workspaces}
+          onOpenAccount={id => void this.commands.executeCommand('backyard.settings.channels', target, id)
+            .catch(error => this.notifications.error(error))}
+          onInstallPlugins={() => void this.commands.executeCommand('backyard.plugins.openGateway', target)
+            .catch(error => this.notifications.error(error))}
+          onShowActions={(anchor, items) => this.menus.showContextMenu({ getAnchor: () => anchor,
+            getActions: () => items.map(item => toAction({ id: item.id, label: item.label, enabled: item.enabled,
+              run: () => anchor.isConnected ? item.run() : undefined })) })}
+          onOpenThread={owner => this.commands.executeCommand<void>('backyard.channels.openThread', owner, target.gateway_connection_id)}
+        /></WarmConfirmProvider>;
+      } else if (this.id === runtimeViewId) {
         const runBackendCommand = async (kind: keyof typeof managedBackendCommands, workspaceKey: string) => {
           const command = managedBackendCommands[kind], owner = workspaceOwnerFromKey(workspaceKey);
           const initiatingWorkspace = snapshot.workspaces.find(item => gatewayWorkspaceKey(item) === workspaceKey);
@@ -149,7 +165,7 @@ class GatewayServiceView extends ViewPane {
                 .catch(error => this.notifications.error(t('gateway.diagnostics.openOutputFailed', errorSummary(error))))} />;
       }
     }
-    this.surface.render(<div className="gateway-service-view" data-testid={this.id === runtimeViewId ? gatewayServicePanels.runtime : gatewayServicePanels.diagnostics}>{body}{directoryProblem && <div className="gateway-service-problem">
+    this.surface.render(<div className="gateway-service-view" data-testid={this.id.slice(0, -'.view'.length)}>{body}{directoryProblem && <div className="gateway-service-problem">
       <PanelFeedback message={directoryProblem} retry={() => void workspaceContext.refresh().catch(error => this.notifications.error(error))} />
     </div>}</div>);
   }
@@ -158,6 +174,7 @@ class GatewayServiceView extends ViewPane {
 const containers = Registry.as<IViewContainersRegistry>(Extensions.ViewContainersRegistry);
 const views = Registry.as<IViewsRegistry>(Extensions.ViewsRegistry);
 for (const [kind, key, icon, order] of [
+  ['channels', 'channels.title', Codicon.commentDiscussion, 11],
   ['runtime', 'gateway.control.runtime', Codicon.pulse, 9],
   ['diagnostics', 'gateway.control.diagnostics', Codicon.inspect, 10],
 ] as const) {

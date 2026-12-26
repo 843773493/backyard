@@ -81,7 +81,7 @@ def _body_kind(body: object) -> FailureKind:
     return "default"
 
 
-def _status_kind(status: object) -> FailureKind:
+def provider_status_kind(status: object) -> FailureKind:
     if isinstance(status, int):
         if status in {408, 429} or (500 <= status <= 599 and status not in {501, 505}):
             return "transient"
@@ -136,7 +136,7 @@ def _provider_failure_fact(error: BaseException) -> ProviderFailure:
         if body_kind != "default":
             kind = body_kind
         if status_kind == "default":
-            status_kind = "transient" if isinstance(current, transport_errors) else _status_kind(
+            status_kind = "transient" if isinstance(current, transport_errors) else provider_status_kind(
                 getattr(current, "status_code", None) or getattr(response, "status_code", None),
             )
         retry_after = retry_after or _retry_header(getattr(current, "headers", None)) or _retry_header(

@@ -5,7 +5,7 @@ import { isEqual, isEqualOrParent } from '../../upstream/src/vs/base/common/reso
 import { URI } from '../../upstream/src/vs/base/common/uri.js';
 import { IWorkspaceContextService, IWorkspaceFolderData, IWorkspaceFoldersChangeEvent, IWorkspaceFoldersWillChangeEvent, Workspace, WorkspaceFolder, WorkbenchState } from '../../upstream/src/vs/platform/workspace/common/workspace.js';
 import type { IFolderQuery } from '../../upstream/src/vs/workbench/services/search/common/search.js';
-import type { WorkspaceOwner } from '../../../web/src/api/workspaceIdentity.js';
+import { gatewayWorkspaceKey, type WorkspaceOwner } from '../../../web/src/api/workspaceIdentity.js';
 import { workspaceFileSource, workspaceFileUri } from '../workspace/workspaceFiles.js';
 
 export interface SearchScope {
@@ -106,7 +106,7 @@ export function scopeFromQuery(query: { folderQueries: readonly IFolderQuery[] }
     const source = workspaceFileSource(folder.folder);
     const target = { gatewayId: source.gatewayId, workspaceId: source.workspaceId, rootUri: source.root,
       label: folder.folderName ?? source.workspaceId };
-    targets.set(JSON.stringify([target.gatewayId, target.workspaceId, target.rootUri]), target);
+    targets.set(JSON.stringify([gatewayWorkspaceKey(target), target.rootUri]), target);
   }
   return { version: 1, workspaces: [...targets.values()] };
 }

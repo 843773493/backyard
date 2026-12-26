@@ -34,6 +34,9 @@ from tests.unit.services.infrastructure.rollout_context.test_tool_result_carrier
     carrier_saver as carrier_saver,  # noqa: PLC0414 - 同一真实 Saver 装具
 )
 from tests.unit.services.infrastructure.rollout_context.test_tool_result_carrier_reuse import (
+    registered_carrier_model_call as registered_carrier_model_call,  # noqa: PLC0414 - tool_result_owner 依赖原模型派发
+)
+from tests.unit.services.infrastructure.rollout_context.test_tool_result_carrier_reuse import (
     storage as storage,  # noqa: PLC0414 - 本文件隔离会话 bundle
 )
 from tests.unit.services.infrastructure.rollout_context.test_tool_result_carrier_reuse import (

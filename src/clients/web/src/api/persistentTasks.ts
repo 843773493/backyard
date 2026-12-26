@@ -1,12 +1,13 @@
 import type { APIResponse, SessionGoalSnapshotDTO } from "../types/backend";
-import type { PersistentTaskChangedDTO, PersistentTaskConfigurationDTO, PersistentTaskDTO, PersistentTaskListDTO, PersistentTaskRunDTO, PersistentTaskRunSummaryDTO, PersistentTaskRunListDTO, PersistentTaskRunDetailDTO, TaskRuntimeStatusDTO, TaskThreadTargetDTO } from "../types/protocol_generated/backyard/workspace/v2/public";
+import type { PersistentTaskChangedDTO, PersistentTaskConfigurationDTO, PersistentTaskDTO, PersistentTaskListDTO, PersistentTaskRunDTO, PersistentTaskRunSummaryDTO, PersistentTaskRunListDTO, PersistentTaskRunDetailDTO, TaskRuntimeStatusDTO, TaskThreadTargetDTO } from "@backyard/protocol/json/workspace/v2/public";
 import { validatePersistentTaskChangedDTO, validatePersistentTaskListDTO } from "../../../../shared/sseRuntimeValidators.js";
 import {  defineRealtimeEvent, RealtimeProtocolError } from "../../../../shared/realtime.js";
 import { consumeRealtimeSubscription } from "./stream/realtime";
-import { parseSessionGoalSnapshot } from "../protocol/sessionGoal";
+import { sharedObservation } from "./stream/sharedObservation";
+import { parseSessionGoal, parseSessionGoalSnapshot } from "../protocol/sessionGoal";
 import { validateSseError } from "../sse/sseRuntimeSchemas";
 import { gatewayWorkspaceRequestHeaders, requestJson, unwrapApiData } from "./http";
-import type { GatewayWorkspaceRequestTarget } from "./workspaceIdentity";
+import { workspaceRequestKey, type GatewayWorkspaceRequestTarget } from "./workspaceIdentity";
 
 export type { PersistentTaskChangedDTO, PersistentTaskConfigurationDTO, PersistentTaskDTO, PersistentTaskRunDTO, PersistentTaskRunSummaryDTO, PersistentTaskRunListDTO, PersistentTaskRunDetailDTO, TaskRuntimeStatusDTO, TaskThreadTargetDTO };
 export type PersistentTaskSnapshot = Omit<PersistentTaskListDTO, "session_goal"> & { runtime: TaskRuntimeStatusDTO; session_goal?: SessionGoalSnapshotDTO | null };
@@ -43,17 +44,56 @@ export async function listPersistentTasks(port: number, target: GatewayWorkspace
   return snapshot(await request<unknown>(port, target, `?${query}`, signal), sessionId);
 }
 
-/** 工作区列表和会话 Goal 由共享实时入口恢复；每次重连由服务端重发权威快照。 */
+export const isTerminalTask = (task: PersistentTaskDTO) => task.lifecycle === "terminated" || task.lifecycle === "complete";
+export const isSettledTask = (task: PersistentTaskDTO) => task.application_type === "persistent_task" && isTerminalTask(task) && !task.terminal_pending;
+export const inCurrentTaskList = (task: PersistentTaskDTO) => !isSettledTask(task) || Boolean(task.keep_visible);
+
+export function currentTaskItems(items: PersistentTaskDTO[], { task_id, task }: PersistentTaskChangedDTO) {
+  if (!task || !inCurrentTaskList(task)) return items.filter(item => item.task_id !== task_id);
+  return items.some(item => item.task_id === task_id)
+    ? items.map(item => item.task_id === task_id ? task : item) : [...items, task];
+}
+
+type TaskListener = { onSnapshot(value: PersistentTaskSnapshot): void; onChanged(value: PersistentTaskChangedDTO): void };
+const observeTasks = sharedObservation<TaskListener, { current?: PersistentTaskSnapshot }>(
+  () => ({}), (state, listener) => { if (state.current) listener.onSnapshot(state.current); },
+);
+
+/** 回放仅保留当前列表、在途运行与会话槽位，归档和运行分页由各视图核对。 */
 export async function watchPersistentTasks(port: number, target: GatewayWorkspaceRequestTarget, signal: AbortSignal, onSnapshot: (value: PersistentTaskSnapshot) => void, onChanged: (value: PersistentTaskChangedDTO) => void, sessionId?: string) {
-  await consumeRealtimeSubscription(port, () => ({ path: root + '/events?current=true' + (sessionId ? `&session_id=${encodeURIComponent(sessionId)}` : ''), headers: gatewayWorkspaceRequestHeaders(target) }), { signal, events: {
-    snapshot: defineRealtimeEvent((data, frame) => snapshot(data, sessionId), onSnapshot),
-    changed: defineRealtimeEvent((data, frame) => {
-      const value: unknown = data;
-      if (!validatePersistentTaskChangedDTO(value)) throw new RealtimeProtocolError(`持久任务更新无效：${JSON.stringify(validatePersistentTaskChangedDTO.errors)}`);
-      return value as PersistentTaskChangedDTO;
-    }, onChanged),
-    error: defineRealtimeEvent((data, frame) => validateSseError(data), (error) => { throw new RealtimeProtocolError(error.message); }),
-  } });
+  if (signal.aborted) return;
+  const key = JSON.stringify([port, workspaceRequestKey(target), sessionId]);
+  const path = root + '/events?current=true' + (sessionId ? `&session_id=${encodeURIComponent(sessionId)}` : '');
+  return observeTasks(key, { onSnapshot, onChanged }, signal, (source, state, notify) =>
+    consumeRealtimeSubscription(port, () => ({ path, headers: gatewayWorkspaceRequestHeaders(target) }), {
+      signal: source, onDisconnected: () => { state.current = undefined; },
+      events: {
+        snapshot: defineRealtimeEvent(data => snapshot(data, sessionId), value => {
+          state.current = value;
+          notify(listener => listener.onSnapshot(value));
+        }),
+        changed: defineRealtimeEvent(data => {
+          if (!validatePersistentTaskChangedDTO(data)) throw new RealtimeProtocolError(`持久任务更新无效：${JSON.stringify(validatePersistentTaskChangedDTO.errors)}`);
+          return data as PersistentTaskChangedDTO;
+        }, event => {
+          if (!state.current) throw new RealtimeProtocolError("持久任务更新缺少首帧");
+          const { task, run, task_id } = event;
+          const items = currentTaskItems(state.current.items, event);
+          const visible = task && inCurrentTaskList(task);
+          const active_runs = state.current.active_runs.filter(item => item.task_id !== task_id || (visible && item.run_id !== run?.run_id));
+          if (visible && run && ["pending", "checking", "delivering"].includes(run.phase)) active_runs.push(run);
+          let session_goal = state.current.session_goal;
+          if (sessionId && task?.goal?.session_id === sessionId) {
+            const goal = parseSessionGoal(task.goal);
+            session_goal = { session_id: sessionId, thread_id: goal.thread_id, goal,
+              control_revision: goal.control_revision, sync_version: goal.sync_version };
+          }
+          state.current = { ...state.current, items, active_runs, session_goal };
+          notify(listener => listener.onChanged(event));
+        }),
+        error: defineRealtimeEvent(data => validateSseError(data), error => { throw new RealtimeProtocolError(error.message); }),
+      },
+    }));
 }
 
 export function createPersistentTask(port: number, target: GatewayWorkspaceRequestTarget, configuration: PersistentTaskConfigurationDTO, idempotencyKey: string, signal: AbortSignal, enabled = true) {

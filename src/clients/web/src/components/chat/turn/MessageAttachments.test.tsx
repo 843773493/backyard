@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import React from "react";
 import { act, create } from "react-test-renderer";
 import MessageAttachments from "./MessageAttachments";
+import { invalidateGatewayToken } from "../../../api/http";
 import type { AttachmentRef, TurnAttachment } from "../../../types/backend";
 
 const image: AttachmentRef = {
@@ -12,6 +13,20 @@ const image: AttachmentRef = {
 };
 
 describe("MessageAttachments", () => {
+  test("内联缩略图在正常刷新后保留，明确撤权后移除图片和失效的重试操作", () => {
+    const port = 49329;
+    let renderer!: ReturnType<typeof create>;
+    act(() => { renderer = create(<MessageAttachments attachments={[image]} apiPort={port} sessionId="ses_test" />); });
+    try {
+      act(() => invalidateGatewayToken(port, "refresh"));
+      expect(renderer.root.findByType("img").props.src).toBe(image.data_url);
+      act(() => invalidateGatewayToken(port));
+      expect(renderer.root.findAllByType("img")).toHaveLength(0);
+      expect(renderer.root.findAllByProps({ className: "message-attachment-error" })).toHaveLength(0);
+      expect(renderer.root.findByProps({ role: "status" }).children.join("")).toBeTruthy();
+    } finally { act(() => renderer.unmount()); }
+  });
+
   test("历史 owner 标记不可用的附件直接显示状态并禁用打开", () => {
     const attachment: TurnAttachment = { file_id: image.file_id, name: image.name, content_type: image.content_type, availability: "unavailable" };
     let renderer!: ReturnType<typeof create>;

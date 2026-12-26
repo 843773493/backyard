@@ -13,11 +13,12 @@ from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from pydantic import JsonValue
 
-from app.api.deps import get_workspace_container
+from app.api.deps import workspace_control_scope
 from app.api.service_plugins import router
 from app.core.trace_middleware import TraceMiddleware
 from app.main import workspace_http_exception_handler
 from app.schemas.gateway.service_plugin import PluginBinding
+from app.services.infrastructure.gateway_secrets.client import WorkspacePluginSecrets
 from configs.plugin_parameters import PluginParameters
 
 GATEWAY_ID = "gateway_" + "a" * 32
@@ -37,7 +38,7 @@ def delivery_api(
     parameters: PluginParameters = {
         "probe.tools": {
             "probe": {"credential": {
-                "kind": "plugin_private_file",
+                "kind": "plugin_secret", "source_key": "workspace_root_mutable_override", "package_version": "1.0.0",
                 "gateway_id": GATEWAY_ID,
                 "workspace_id": workspace_id,
                 "package_id": "probe.tools",
@@ -51,7 +52,13 @@ def delivery_api(
         revision="revision-1",
         to_dict=lambda: {"plugins": {"configuration": {"values": parameters}}},
     )
+    def missing(_self, uses):
+        raise KeyError(uses[0].id)
+
+    monkeypatch.setattr(WorkspacePluginSecrets, "resolve", missing)
     service = SimpleNamespace(
+        get_gateway_connection_url=lambda: "http://gateway.test",
+        get_gateway_connection_timeout_seconds=lambda: 3,
         publication_lock=RLock(),
         get_snapshot=lambda: runtime,
         get_workspace_plugin_binding_snapshot=lambda: ([
@@ -69,7 +76,7 @@ def delivery_api(
     application.add_middleware(TraceMiddleware)
     application.exception_handler(HTTPException)(workspace_http_exception_handler)
     application.include_router(router)
-    application.dependency_overrides[get_workspace_container] = lambda: container
+    application.dependency_overrides[workspace_control_scope] = lambda: container
     application.dependency_overrides[verify_local_control_request] = lambda: None
     with TestClient(application, raise_server_exceptions=False, headers={
         "X-Request-ID": REQUEST_ID,
@@ -98,7 +105,7 @@ def test_delivery_resolve_error_is_conflict_without_secret_echo(
 ) -> None:
     client, parameters, workspace_id = delivery_api
     reference: dict[str, JsonValue] = {
-        "kind": "plugin_private_file",
+        "kind": "plugin_secret", "source_key": "workspace_root_mutable_override", "package_version": "1.0.0",
         "gateway_id": GATEWAY_ID,
         "workspace_id": workspace_id,
         "package_id": "probe.tools",

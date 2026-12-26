@@ -48,6 +48,8 @@ class AttachmentDirectoryPaths(Protocol):
 
     def access_files(self, *attachment_ids: str, for_write: bool = False) -> AbstractContextManager[None]: ...
 
+    def released_preview_length(self, parsed: ParsedResourceUri) -> int | None: ...
+
     def file_metadata(self, parsed: ParsedResourceUri) -> tuple[str, str]: ...
 
     async def settle_working_directory(self, reference: str) -> None: ...
@@ -131,6 +133,14 @@ class WorkspaceFilePaths:
         self.attachments = attachments
         self.allow_external = allow_external
         self.workspace_uri = resource_display_uri(scope="workspace", scope_id=workspace_id, kind="files", tail_segments=("root",))
+
+    def released_preview_length(self, reference: str) -> int | None:
+        if self.attachments is None or not is_resource_uri_input(reference):
+            return None
+        parsed = parse_resource_uri(reference, local_gateway_id=get_current_gateway_id())
+        if parsed.kind != "attachments":
+            return None
+        return self.attachments.released_preview_length(parsed)
 
     def file_metadata(self, reference: str) -> tuple[str, str]:
         parsed = parse_resource_uri(reference, local_gateway_id=get_current_gateway_id())

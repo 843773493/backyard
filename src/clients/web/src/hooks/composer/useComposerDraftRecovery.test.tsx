@@ -2,6 +2,7 @@ import "fake-indexeddb/auto";
 import React from "react";
 import { afterEach, expect, test } from "bun:test";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
+import { flushComposerPersistence as flush } from "../../components/composer/composerTestFixtures";
 import { gatewayWorkspaceKey } from "../../api/workspaceIdentity";
 import { readBrowserView, updateBrowserView } from "../../state/browserViewStore";
 import { composerDraftScopeKey, readComposerDraft, updateComposerDraft } from "../../state/composerDrafts/storage";
@@ -13,7 +14,6 @@ async function writeComposerDraft(key: string | null, content: string): Promise<
 
 let renderer: ReactTestRenderer | undefined;
 afterEach(() => { if (renderer) act(() => renderer!.unmount()); renderer = undefined; });
-const flush = () => new Promise(resolve => setTimeout(resolve, 20));
 
 test("未知格式恢复通过原 Hook 报错，不发布附加句柄，新输入不覆盖原件且其它 Thread 正常", async () => {
   const workspace = gatewayWorkspaceKey({ gatewayId: "gateway", workspaceId: "unreadable-hook" });
@@ -83,9 +83,9 @@ test("正式消息已显示但草稿尚未清理时，新输入从空草稿开�
   }
   await act(async () => { renderer = create(<Draft />); await flush(); });
   expect(current!.value.content).toBe("已发送正文");
-  await act(async () => { await current!.append!("下一条草稿", "accepted"); });
+  await act(async () => { await current!.append!("下一条草稿", undefined, "accepted"); });
   expect(await readComposerDraft(key)).toMatchObject({ content: "下一条草稿", attachments: [], skills: [] });
   expect((await readComposerDraft(key)).caret).toBeUndefined();
-  await act(async () => { await current!.append!("补充", "accepted"); });
+  await act(async () => { await current!.append!("补充", undefined, "accepted"); });
   expect((await readComposerDraft(key)).content).toBe("下一条草稿\n补充");
 });

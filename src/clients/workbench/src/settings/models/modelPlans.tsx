@@ -5,7 +5,7 @@ import TooltipButton from '../../../../web/src/components/overlays/TooltipButton
 import { useEffect, useRef, useState } from 'react';
 import { t } from '../../../../shared/core/i18n/index.js';
 import { definitionObject, definitionValue, type DefinitionObject } from '../../../../web/src/components/settings/configurationDefinition.js';
-import type { ConfigPlanModelOptionsDTO, ConfigSourceDocumentDTO } from '../../../../web/src/types/protocol_generated/backyard/workspace/v2/public.js';
+import type { ConfigPlanModelOptionsDTO, ConfigSourceDocumentDTO } from '@backyard/protocol/json/workspace/v2/public';
 import type { ModelReference } from '../../../../web/src/types/backend.js';
 import ModelReferencePicker, { type ModelReferenceChoice } from '../../../../web/src/components/settings/ModelReferencePicker.js';
 import { ModelRequestParameterFields } from '../../../../web/src/components/settings/ModelOptionFields.js';
@@ -28,10 +28,12 @@ export function sourcePlanChoices(draft: DefinitionObject | undefined, document:
 
 export const planRemovalLabel = (inherits: boolean) => t(inherits ? 'configuration.plan.restoreInherited' : 'configuration.plan.remove');
 
-function sourceModelChoices(draft: DefinitionObject | undefined, document: ConfigSourceDocumentDTO) {
+export function sourceModelChoices(draft: DefinitionObject | undefined, document: ConfigSourceDocumentDTO) {
   const path = ['llm', 'providers'];
   const local = definitionObject(definitionValue(draft, ['settings', 'workspace', ...path]));
   const inherited = definitionObject(definitionValue(document.source_inherited, path));
+  const excluded = new Set(document.voice_models.flatMap(model =>
+    model.model_ref && model.voice?.coding === false ? [modelReferenceKey(model.model_ref)] : []));
   return [...new Set([...Object.keys(inherited), ...Object.keys(local)])].sort().flatMap(providerId => {
     const localModels = definitionObject(definitionValue(local[providerId], ['models']));
     const inheritedModels = definitionObject(definitionValue(inherited[providerId], ['models']));
@@ -40,7 +42,7 @@ function sourceModelChoices(draft: DefinitionObject | undefined, document: Confi
       const model = { ...definitionObject(inheritedModels[modelId]), ...definitionObject(localModels[modelId]) };
       return { reference: { provider_id: providerId, model_id: modelId }, name: string(model.name),
         model: string(model.model) ?? '', providerName: string(provider.name) } satisfies ModelReferenceChoice;
-    });
+    }).filter(choice => !excluded.has(modelReferenceKey(choice.reference)));
   });
 }
 

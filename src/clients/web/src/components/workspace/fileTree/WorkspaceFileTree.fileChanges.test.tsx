@@ -1,16 +1,19 @@
+import { useRealtimeSocket } from "../../../../../../../tests/harness/js/realtime-socket";
 import { afterEach, describe, expect, test } from "bun:test";
 import React from "react";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 
 import type { WorkspaceFileNode } from "../../../types/backend";
 import WorkspaceFileTree from "./WorkspaceFileTree";
-import { fileTreeNodeFixture as fileNode } from "./workspaceFileTreeTestFixtures";
+import { fileTreeWatchResponse, fileTreeNodeFixture as fileNode } from "./workspaceFileTreeTestFixtures";
 import {
   WORKSPACE_FILE_CHANGES_EVENT,
   type WorkspaceFileChangesEventDetail,
 } from "../../../state/workspaceFileTreeEvents";
 import { restoreGlobalDescriptor } from "../../../tests/testGlobals";
 import { gatewayWorkspaceKey } from "../../../api/workspaceIdentity";
+
+useRealtimeSocket();
 
 const OWNER = { gatewayId: "gateway_00000000000040008000000000000001", workspaceId: "00000000-0000-4000-8000-000000000001" };
 const WORKSPACE_KEY = gatewayWorkspaceKey(OWNER);
@@ -42,7 +45,7 @@ function installWindow(port: number): DocumentedWindow {
   Object.defineProperty(globalThis, "window", {
     configurable: true,
     value: {
-      location: { port: String(port) },
+      location: { port: String(port), origin: `http://127.0.0.1:${port}` },
       setTimeout: globalThis.setTimeout.bind(globalThis),
       clearTimeout: globalThis.clearTimeout.bind(globalThis),
       addEventListener: (type: string, listener: Listener) => {
@@ -81,7 +84,7 @@ interface Harness {
   listingSignals: Map<string, AbortSignal | null>;
 }
 
-async function mountTree(port: number): Promise<Harness> {
+async function mountTree(port: number, delayRefreshOf?: string, expanded = [ROOT]): Promise<Harness> {
   const windowHandle = installWindow(port);
   const deferred: Array<() => void> = [];
   const deferredPaths: string[] = [];
@@ -99,18 +102,19 @@ async function mountTree(port: number): Promise<Harness> {
     if (url.pathname === "/api/gateway/auth/local-credential") {
       return apiResponse({ token: "token" });
     }
+    if (url.pathname === "/api/v1/workspace/files/events" && JSON.parse(String(init?.body)).paths) return fileTreeWatchResponse(init);
     if (url.pathname === "/api/v1/workspace/files/roots") return apiResponse({ workspace_uri: ROOT, filesystem_uri: FILESYSTEM, filesystem_label: "/" });
     if (url.pathname !== "/api/v1/workspace/files") {
       throw new Error("未声明请求: " + url.pathname);
     }
     const path = url.searchParams.get("path") || ROOT;
+    const delayRefresh = path === delayRefreshOf && listingRequests.includes(path);
     listingRequests.push(path);
     listingSignals.set(
       path,
       (input instanceof Request ? input.signal : null) ?? init?.signal ?? null,
     );
-    if (path === `${ROOT}/src/gone`) {
-      // 删除被派发之后这个响应才会到达，用来证明它不会把已删除目录写回缓存。
+    if (path === `${ROOT}/src/gone` || delayRefresh) {
       deferredPaths.push(path);
       await new Promise<void>((resolve) => { deferred.push(resolve); });
     }
@@ -135,7 +139,7 @@ async function mountTree(port: number): Promise<Harness> {
         activeFilePath={null}
         searchOpen={false}
         collapseVersion={0}
-        expandedPaths={[ROOT]}
+        expandedPaths={expanded}
         onExpandedPathsChange={() => {}}
         onCloseSearch={() => {}}
         onOpenFile={() => {}}
@@ -176,14 +180,14 @@ function clickByTitle(renderer: ReactTestRenderer, title: string): void {
   });
 }
 
-function dispatchDelete(handle: Harness, absolutePath: string): void {
+function dispatchChange(handle: Harness, kind: "delete" | "edit", absolutePath: string): void {
   act(() => {
     handle.window.dispatch(new CustomEvent<WorkspaceFileChangesEventDetail>(
       WORKSPACE_FILE_CHANGES_EVENT,
-      { detail: { workspaceId: WORKSPACE_KEY, directories: [], snapshots: [], changes: [{ kind: "delete", path: absolutePath }] } },
+      { detail: { workspaceId: WORKSPACE_KEY, directories: [], snapshots: [], changes: [{ kind, path: absolutePath }] } },
     ));
   });
-  handle.deletedPaths.add(absolutePath);
+  if (kind === "delete") handle.deletedPaths.add(absolutePath);
 }
 
 afterEach(() => {
@@ -195,6 +199,23 @@ afterEach(() => {
 });
 
 describe("工作区文件树文件变更边界", () => {
+  test("外部变化刷新父目录期间保留可见行，完成后不重读未变化的展开子目录", async () => {
+    const src = `${ROOT}/src`;
+    const kept = `${src}/kept`;
+    const handle = await mountTree(49_703, src, [ROOT, src, kept]);
+    await settle();
+    const before = titlesOf(handle.renderer);
+    expect(before).toContain(`${kept}/a.ts`);
+    dispatchChange(handle, "edit", `${src}/gone`);
+    await settle(320);
+    expect(handle.deferredPaths).toEqual([src]);
+    expect(titlesOf(handle.renderer)).toEqual(before);
+    handle.releaseDeferred();
+    await settle();
+    expect(titlesOf(handle.renderer)).toEqual(before);
+    expect(handle.listingRequests).toEqual([ROOT, src, kept, src]);
+  });
+
   test("删除展开中的目录后迟到响应不再把它渲染回来", async () => {
     const port = 49_701;
     const handle = await mountTree(port);
@@ -208,7 +229,7 @@ describe("工作区文件树文件变更边界", () => {
     await settle();
     expect(handle.deferredPaths).toEqual([`${ROOT}/src/gone`]);
 
-    dispatchDelete(handle, `${ROOT}/src/gone`);
+    dispatchChange(handle, "delete", `${ROOT}/src/gone`);
     await settle(300);
     expect(titlesOf(handle.renderer)).not.toContain(`${ROOT}/src/gone`);
     // 删除必须真正中止在途请求，而不是等它返回后再丢弃：请求所用的
@@ -229,7 +250,7 @@ describe("工作区文件树文件变更边界", () => {
     clickByTitle(handle.renderer, `${ROOT}/src`);
     await settle();
     expect(titlesOf(handle.renderer)).toContain(`${ROOT}/src/kept`);
-    dispatchDelete(handle, `${ROOT}/src/kept`);
+    dispatchChange(handle, "delete", `${ROOT}/src/kept`);
     await settle(300);
     expect(handle.deletedPaths.has(`${ROOT}/src/kept`)).toBe(true);
     expect(handle.listingRequests.filter((path) => path === `${ROOT}/src`).length)

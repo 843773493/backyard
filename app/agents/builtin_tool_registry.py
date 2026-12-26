@@ -23,6 +23,10 @@ _BUILTIN_TOOL_FACTORIES = MappingProxyType(
     {
         SEND_CHANNEL_MESSAGE_TOOL_ID: "app.agents.tools.channel_messages:create_send_channel_message_tool",
         "connections.manage": "app.agents.tools.connections:create_connections_tool",
+        "workspace_management": "app.agents.tools.workspace_management:create_workspace_management_tool",
+        "workbench_settings": "app.agents.tools.workbench_settings:create_workbench_settings_tool",
+        **{name: f"app.agents.tools.settings:create_{name}_tool"
+           for name in ("search_settings", "read_settings", "preview_settings", "apply_settings")},
         "read_context": "app.agents.tools.session_history:create_read_context_tool",
         "search_context": "app.agents.tools.session_history:create_search_context_tool",
         "discover_workspaces": "app.agents.tools.resource_search:create_discover_workspaces_tool",

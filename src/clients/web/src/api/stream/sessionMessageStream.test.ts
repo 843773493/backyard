@@ -1,4 +1,4 @@
-import { useRealtimeSocket } from "../../../../../../tests/harness/js/realtime-socket";
+import { RealtimeTestSocket, useRealtimeSocket } from "../../../../../../tests/harness/js/realtime-socket";
 useRealtimeSocket();
 import { afterEach, describe, expect, jest, test } from "bun:test";
 
@@ -49,7 +49,7 @@ async function flushMicrotasks(rounds = 50): Promise<void> {
   }
 }
 
-function sseInit(): ResponseInit {
+function ndjsonHeaders(): ResponseInit {
   return { status: 200, headers: { "content-type": "application/x-ndjson", "X-Message-Stream-ID": "stream_message_test" } };
 }
 
@@ -64,7 +64,7 @@ function streamResponse(chunks: string[]): Response {
         controller.close();
       },
     }),
-    sseInit(),
+    ndjsonHeaders(),
   );
 }
 
@@ -111,66 +111,51 @@ describe("Thread 正文订阅", () => {
     expect(REALTIME_IDLE_TIMEOUT_MS).toBeGreaterThan(15_000);
   });
 
-  test("连接建立后一个字节都不发：到默认阈值才响亮失败，并取消旧响应流", async () => {
+  test("同连接的其它 Thread 保持心跳时，静默正文到默认阈值后仅耗用本项预算", async () => {
     const port = 49_870;
-    let streamCancelled = 0;
-    installStreamBackend(port, () => new Response(
-      new ReadableStream<Uint8Array>({
-        start() {},
-        cancel() {
-          streamCancelled += 1;
-        },
-      }),
-      sseInit(),
-    ));
     jest.useFakeTimers();
-    const pending = subscribe(port, "ses_idle", "thr_00000000400070008000000000000002", {});
-    // 不 await 这个 promise：若超时丢失它会永不 settle，await 会让用例挂死而
-    // 不是给出清晰的红色断言。改为轮询其终态，把「挂起」本身变成失败。
-    // 用对象承载终态：直接断言裸变量会被 bun 的 toBeNull 断言签名收窄类型。
-    const settled: { outcome: string | null; failure: Error | null } = {
-      outcome: null,
-      failure: null,
-    };
-    pending.then(
-      () => {
-        settled.outcome = "resolved";
-      },
-      (error: unknown) => {
-        settled.outcome = "rejected";
-        settled.failure = error instanceof Error ? error : new Error(String(error));
-      },
-    );
+    let healthy: ReadableStreamDefaultController<Uint8Array> | undefined;
+    let streamCancelled = 0;
+    installStreamBackend(port, () => new Response(new ReadableStream<Uint8Array>({
+      start(controller) { healthy ??= controller; },
+      cancel() { streamCancelled += 1; },
+    }), ndjsonHeaders()));
+    const threadId = "thr_00000000400070008000000000000002";
+    const controller = new AbortController();
+    const sibling = subscribe(port, "ses_healthy", threadId, { signal: controller.signal });
     await flushMicrotasks();
-
-    // 阈值前必须仍然在等：健康的慢流不会被提前判死。
-    jest.advanceTimersByTime(REALTIME_IDLE_TIMEOUT_MS - 1);
+    const silent = subscribe(port, "ses_idle", threadId).catch((error: unknown) => error);
     await flushMicrotasks();
-    expect(settled.outcome).toBeNull();
-
-    // 越过阈值后进入共享恢复预算；单次超时不会在业务 Hook 外层重开预算。
-    jest.advanceTimersByTime(1);
-    await flushMicrotasks();
-    expect(settled.outcome).toBeNull();
-    for (const delay of [1_000, 2_000, 4_000, 8_000, 16_000, 30_000]) {
-      jest.advanceTimersByTime(REALTIME_IDLE_TIMEOUT_MS + delay);
-      await flushMicrotasks();
+    async function advance(milliseconds: number) {
+      while (milliseconds > 0) {
+        const step = Math.min(15_000, milliseconds);
+        healthy!.enqueue(new TextEncoder().encode('{"type":"heartbeat"}\n'));
+        await flushMicrotasks();
+        jest.advanceTimersByTime(step);
+        await flushMicrotasks();
+        milliseconds -= step;
+      }
     }
-    jest.advanceTimersByTime(REALTIME_IDLE_TIMEOUT_MS);
-    await flushMicrotasks();
-    expect(settled.outcome).toBe("rejected");
-    expect(settled.failure).toBeInstanceOf(RealtimeConnectionExhaustedError);
-    expect(settled.failure).toMatchObject({
-      cause: {
-        cause: expect.objectContaining({
-          message: expect.stringContaining("未收到任何帧"),
-        }),
-      },
-    });
-    expect(streamCancelled).toBe(7);
+    try {
+      await advance(REALTIME_IDLE_TIMEOUT_MS - 1);
+      expect(streamCancelled).toBe(0);
+      await advance(1);
+      expect(streamCancelled).toBe(1);
+      for (const delay of [1_000, 2_000, 4_000, 8_000, 16_000, 30_000]) {
+        await advance(delay);
+        await advance(REALTIME_IDLE_TIMEOUT_MS);
+      }
+      expect(streamCancelled).toBe(7);
+      const failure = await silent;
+      expect(failure).toBeInstanceOf(RealtimeConnectionExhaustedError);
+      expect(failure).toMatchObject({ cause: { message: expect.stringContaining("未收到任何数据") } });
+    } finally {
+      controller.abort();
+      await sibling;
+    }
   });
 
-  test("心跳注释会重置空闲计时，而不是从建连起固定判死", async () => {
+  test("心跳帧会重置空闲计时，而不是从建连起固定判死", async () => {
     const port = 49_871;
     const encoder = new TextEncoder();
     let streamController: ReadableStreamDefaultController<Uint8Array> | null = null;
@@ -180,7 +165,7 @@ describe("Thread 正文订阅", () => {
           streamController = controller;
         },
       }),
-      sseInit(),
+      ndjsonHeaders(),
     ));
     jest.useFakeTimers();
     const pending = subscribe(port, "ses_hb", "thr_00000000400070008000000000000002", {
@@ -217,7 +202,7 @@ describe("Thread 正文订阅", () => {
           );
         },
       }),
-      sseInit(),
+      ndjsonHeaders(),
     ));
     jest.useFakeTimers();
     const received: unknown[] = [];
@@ -229,7 +214,7 @@ describe("Thread 正文订阅", () => {
     pending.catch(() => undefined);
     await flushMicrotasks();
 
-    // 心跳注释不是业务事件：应当只刷新活跃时间，不产生任何事件分发。
+    // 心跳帧不是业务事件：应当只刷新活跃时间，不产生任何事件分发。
     for (let round = 0; round < 8; round += 1) {
       jest.advanceTimersByTime(15_000);
       await flushMicrotasks();
@@ -289,4 +274,60 @@ describe("Thread 正文信封序号校验", () => {
       subscribe(port, "ses_message_test", "thr_00000000400070008000000000000002", { }),
     ).rejects.toThrow("序号与信封不一致");
   });
+});
+
+test.each(["current", "late-success", "late-failure", "disconnect"])("引用正文只按本轮实际水位交付 %s", async mode => {
+  const port = 49_890 + ["current", "late-success", "late-failure", "disconnect"].indexOf(mode);
+  if (mode === "disconnect") jest.useFakeTimers();
+  let streams = 0;
+  const { session_id, thread_id, turn_id, turn_stream_id } = messageEvent(1);
+  const started = Promise.withResolvers<void>();
+  const body = Promise.withResolvers<Response>();
+  const controller = new AbortController();
+  const received: number[] = [];
+  globalThis.fetch = Object.assign(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.includes("/auth/local-credential")) {
+      return Response.json({ data: { token: "snapshot" }, request_id: "req_snapshot" });
+    }
+    if (url.includes("/message-stream/snapshot")) {
+      started.resolve();
+      return body.promise;
+    }
+    if (++streams === 2) return streamResponse([messageBlock("6", 6)]);
+    return new Response(new ReadableStream<Uint8Array>({
+      start(stream) {
+        stream.enqueue(new TextEncoder().encode(JSON.stringify({
+          type: "event", event: "transcript.snapshot_reference", id: "3",
+          data: { turn_id, turn_stream_id, event_seq: 3 },
+        }) + "\n"));
+      },
+    }), ndjsonHeaders());
+  }, { preconnect: originalFetch.preconnect });
+  const reading = subscribe(port, session_id, thread_id, {
+    signal: controller.signal, onEvent(event) { received.push(event.event_seq); controller.abort(); },
+  });
+  await started.promise;
+  if (mode === "disconnect") RealtimeTestSocket.sockets[0]!.close();
+  else if (mode !== "current") controller.abort();
+  if (mode === "late-failure") body.reject(new Error("已取消的请求"));
+  else body.resolve(Response.json({
+    code: 0, request_id: "req_read", data: {
+      session_id, thread_id, turn_id, turn_stream_id, snapshot_seq: 5, stream_status: "open",
+      agent_loop_status: "running", current_attempt: 1, blocks: [], tool_executions: [],
+      tool_calls: [], model_calls: [], activities: [], resource_refs: [], resumable: true,
+    },
+  }));
+  if (mode === "disconnect") {
+    await flushMicrotasks(150);
+    expect(received).toEqual([]);
+    jest.advanceTimersByTime(1000);
+    await flushMicrotasks(150);
+    expect(streams).toBe(2);
+    expect(received).toEqual([6]);
+  } else {
+    await flushMicrotasks();
+    expect(received).toEqual(mode === "current" ? [5] : []);
+  }
+  await reading;
 });

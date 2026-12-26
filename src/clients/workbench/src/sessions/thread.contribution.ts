@@ -1,3 +1,15 @@
+import { ICommandService } from "../../upstream/src/vs/platform/commands/common/commands.js";
+import { registerWorkspaceManagement } from "../settings/workspaceManagement.js";
+import { IProgressService } from '../../upstream/src/vs/platform/progress/common/progress.js';
+import { INotificationService } from '../../upstream/src/vs/platform/notification/common/notification.js';
+import { IQuickInputService } from "../../upstream/src/vs/platform/quickinput/common/quickInput.js";
+import { IStorageService } from "../../upstream/src/vs/platform/storage/common/storage.js";
+import { registerModelCredential } from "../settings/modelCredential.js";
+import { IDialogService } from '../../upstream/src/vs/platform/dialogs/common/dialogs.js';
+import { IWorkbenchThemeService } from '../../upstream/src/vs/workbench/services/themes/common/workbenchThemeService.js';
+import { IUserDataProfileService } from '../../upstream/src/vs/workbench/services/userDataProfile/common/userDataProfile.js';
+import { registerWorkbenchSettings } from '../settings/clientActions.js';
+import { observeClientActions } from "../../../web/src/api/clientActions.js";
 import { Action2, registerAction2 } from '../../upstream/src/vs/platform/actions/common/actions.js';
 import { ContextKeyExpr } from '../../upstream/src/vs/platform/contextkey/common/contextkey.js';
 import { KeyCode, KeyMod } from '../../upstream/src/vs/base/common/keyCodes.js';
@@ -57,10 +69,23 @@ registerWorkbenchContribution2('backyard.threadOutline', ThreadOutlineCreator, W
 /** 工作区活动包含未打开的 Thread。打开的 Tab 另订阅准确的执行与留言摘要。 */
 class ThreadAttentionContribution extends Disposable {
   constructor(@IEditorService editors: IEditorService, @ILogService log: ILogService,
-    @IConfigurationService configuration: IConfigurationService) {
+    @IConfigurationService configuration: IConfigurationService, @IWorkbenchThemeService themes: IWorkbenchThemeService,
+    @IUserDataProfileService profiles: IUserDataProfileService, @IDialogService dialogs: IDialogService,
+    @IProgressService progress: IProgressService, @INotificationService notifications: INotificationService,
+    @IQuickInputService quick: IQuickInputService, @IStorageService storage: IStorageService,
+    @ICommandService commands: ICommandService) {
     super();
+    this._register(toDisposable(registerWorkbenchSettings(configuration, themes, profiles, dialogs, { quick, notifications, progress })));
+    this._register(toDisposable(registerWorkspaceManagement(quick, dialogs, commands)));
+    this._register(toDisposable(registerModelCredential(quick, storage, dialogs)));
     const observations = new Map<string, { editor: ThreadInput; route: string; stop: () => void }>();
+    const actionStops = new Map<string, () => void>();
     const activityStops = new Map<string, () => void>();
+    const watching = () => {
+      const active = editors.activeEditor;
+      const document = getActiveDocument();
+      return document.visibilityState === 'visible' && document.hasFocus() && active instanceof ThreadInput ? active.owner : undefined;
+    };
     this._register(observeReplyNotifications(configuration, log, key => observations.get(key)?.editor.getName()));
     const sync = () => {
       const readyWorkspaces = workspaceContext.getSnapshot().workspaces.filter(workspace => workspace.status === 'ready');
@@ -102,7 +127,7 @@ class ThreadAttentionContribution extends Disposable {
                 gatewayId: target.gateway_id, workspaceId: target.workspace_id,
                 sessionId: thread.session_id, threadId: thread.thread_id,
               }).toString();
-              threadAttention.acceptActivity(route, workspaceKey, key, { ...thread, status: 'running' }, false);
+              threadAttention.acceptActivity(route, workspaceKey, key, { ...thread, status: 'running' });
             },
             event(event) {
               if (!event.thread_id || !event.session) return;
@@ -110,11 +135,7 @@ class ThreadAttentionContribution extends Disposable {
                 gatewayId: target.gateway_id, workspaceId: target.workspace_id,
                 sessionId: event.session_id, threadId: event.thread_id,
               }).toString();
-              const active = editors.activeEditor;
-              const document = getActiveDocument();
-              const focused = document.visibilityState === 'visible' && document.hasFocus()
-                && active instanceof ThreadInput && active.resource.toString() === key;
-              threadAttention.acceptActivity(route, workspaceKey, key, event, focused, event.session.title);
+              threadAttention.acceptActivity(route, workspaceKey, key, { ...event, thread_id: event.thread_id }, watching(), event.session.title);
             },
           });
         };
@@ -130,7 +151,7 @@ class ThreadAttentionContribution extends Disposable {
         }
         observation.stop();
         observations.delete(key);
-        if (!editor) threadAttention.acknowledge(key);
+        if (!editor) threadAttention.acknowledge(observation.editor.owner, key);
       }
       for (const [key, editor] of open) {
         if (observations.has(key) || (!editor.owner.gatewayConnectionId && !ready.has(gatewayWorkspaceKey(editor.owner)))) continue;
@@ -139,24 +160,49 @@ class ThreadAttentionContribution extends Disposable {
         message => log.warn('[Thread 留言摘要]', key, message));
         observations.set(key, { editor, route: workspaceRequestKey(editor.owner), stop });
       }
+      const actionRoutes = new Set([...observations.values()].map(item => item.route));
+      for (const [route, stop] of actionStops) {
+        if (actionRoutes.has(route)) continue;
+        stop();
+        actionStops.delete(route);
+      }
+      for (const route of actionRoutes) {
+        if (!actionStops.has(route)) actionStops.set(route, observeClientActions(0, route,
+          error => log.error('[客户端操作]', error)));
+      }
       threadAttention.setCatalogTargets([...open.values()].filter(editor =>
         editor.owner.gatewayConnectionId || ready.has(gatewayWorkspaceKey(editor.owner))).map(editor => editor.owner),
       (route, error) => log.warn('[Thread 目录状态]', route, error));
     };
+    this._register(profiles.onDidChangeCurrentProfile(() => {
+      for (const stop of actionStops.values()) stop();
+      actionStops.clear();
+      sync();
+    }));
     this._register(toDisposable(workspaceContext.subscribe(sync)));
     this._register(ThreadInput.onDidChangeRoute(sync));
-    this._register(editors.onDidActiveEditorChange(sync));
+    this._register(editors.onDidActiveEditorChange(() => {
+      sync();
+      const owner = watching();
+      if (owner) threadAttention.acknowledge(owner);
+    }));
     this._register(editors.onDidEditorsChange(({ event }) => {
       if (event.kind === GroupModelChangeKind.EDITOR_OPEN || event.kind === GroupModelChangeKind.EDITOR_CLOSE) sync();
     }));
     this._register(toDisposable(() => {
       for (const stop of activityStops.values()) stop();
-      for (const [key, { stop }] of observations) { stop(); threadAttention.acknowledge(key); }
+      for (const stop of actionStops.values()) stop();
+      for (const [key, { stop, editor }] of observations) { stop(); threadAttention.acknowledge(editor.owner, key); }
       threadAttention.setCatalogTargets([], () => {});
     }));
+    const acknowledgeTab = (event: MouseEvent | KeyboardEvent) => {
+      const key = threadAttention.tabKey(event);
+      const editor = key && observations.get(key)?.editor;
+      if (editor) threadAttention.acknowledge(editor.owner);
+    };
     const listen = ({ window, disposables }: IRegisteredCodeWindow) => {
-      disposables.add(this._register(addDisposableListener(window.document, 'click', event => threadAttention.acknowledgeTab(event), true)));
-      disposables.add(this._register(addDisposableListener(window.document, 'keydown', event => threadAttention.acknowledgeTab(event), true)));
+      disposables.add(this._register(addDisposableListener(window.document, 'click', acknowledgeTab, true)));
+      disposables.add(this._register(addDisposableListener(window.document, 'keydown', acknowledgeTab, true)));
     };
     for (const window of getWindows()) listen(window);
     this._register(onDidRegisterWindow(listen));

@@ -30,6 +30,7 @@ export type CreatableSessionConnectionKind = "terminal" | "browser";
 export type QuickForkDestination = "child_thread" | "child_session";
 
 export interface SessionForkSourceSelection {
+  anchorMode?: "before" | "inclusive";
   threadId?: string; turnId?: string; itemId?: string; upperBoundItemId?: string; groupItemIds?: readonly string[];
   sourceViewId?: string; sourceViewRevision?: number;
   quickDestination?: QuickForkDestination;

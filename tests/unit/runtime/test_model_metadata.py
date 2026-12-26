@@ -25,10 +25,11 @@ def catalog(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_matching_preserves_provider_identity_and_ignores_output_limit(catalog: None) -> None:
     assert model_metadata.model_metadata("openai", "same-name") == {
-        "max_input_tokens": 1000, "context_window": 1200, "supports_reasoning": True, "supports_vision": True,
+        "mode": "chat", "max_input_tokens": 1000, "context_window": 1200,
+        "supports_reasoning": True, "supports_vision": True,
     }
     assert model_metadata.model_metadata("azure", "same-name") == {
-        "max_input_tokens": 2000, "context_window": 2200, "supports_vision": False,
+        "mode": "chat", "max_input_tokens": 2000, "context_window": 2200, "supports_vision": False,
     }
     assert model_metadata.model_metadata("openai", "openai/same-name") == model_metadata.model_metadata("openai", "same-name")
     assert model_metadata.model_metadata("unrelated", "same-name") is None

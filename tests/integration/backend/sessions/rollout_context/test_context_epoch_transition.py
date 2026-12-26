@@ -79,6 +79,9 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.context
     SkillCatalogActivationSnapshot,
     SkillCatalogBinding,
 )
+from app.services.infrastructure.rollout_context.runtime.context_sources.models import (
+    source_delta_id,
+)
 from app.services.infrastructure.rollout_history.errors import StaleTurnCursorError
 from tests.harness.python.run_context import TestRunContext
 from tests.support.rollout.compaction_application import (
@@ -535,7 +538,7 @@ def test_rewind_reconciles_only_from_frozen_control_state(
     assert case.active_view() == target_view
     assert rebuilt["messages"][0] == SystemMessage(
         content=snapshot.seal_binding.root.content, id="root:" + snapshot.seal_binding.prefix.state.epoch.token,
-        response_metadata={"context_source_protocol": 3},
+        response_metadata={"context_source_protocol": 4},
     )
     assert parse_root_section(rebuilt["messages"][0].content, tag="context_sources")["sources"][0]["body"] == "基础规则第二版"
     assert isinstance(rebuilt["messages"][-1], HumanMessage)
@@ -860,14 +863,10 @@ def test_source_failure_keeps_view_pending_versions_and_retry_is_atomic(epoch_ca
         "SELECT max(source_ordinal) + 1 FROM context_contributions"
     ).fetchone()[0]
     frozen = case.manager.prepare_pending()
-    expected_drafts = {
-        (f"source-update:{delta.source_id}:{delta.revision}:rebuild"
-         + (f":{delta.selection_sequence}:{delta.control_revision}" if delta.source_kind == "skill" else "")): delta
-        for delta in frozen.deltas
-    }
+    expected_drafts = {source_delta_id(delta): delta for delta in frozen.deltas}
     state_revisions = {row[0]: row[4] for row in case.source_rows()}
     assert set(expected_drafts) == {
-        "source-update:workspace:rules:rules:2:rebuild",
+        f"source-update:workspace:rules:rules:2:rebuild:0:{state_revisions['workspace:rules']}",
         f"source-update:skill:debugging:skill:2:rebuild:0:{state_revisions['skill:debugging']}",
     }
     seal_queries = (

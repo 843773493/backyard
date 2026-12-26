@@ -25,8 +25,9 @@ import type {
 import type { ConfiguredModel, ModelReference } from "../../types/backend";
 import { sameModel } from "../../utils/modelReference";
 import ModelReferencePicker from "./ModelReferencePicker";
+import TestHistory from "./TestHistory";
 import AgentToolTree, { type ToolGroup } from "./AgentToolTree";
-import { gatewayWorkspaceKey, type GatewayWorkspaceRequestTarget } from "../../api/workspaceIdentity";
+import { workspaceRequestKey, type GatewayWorkspaceRequestTarget } from "../../api/workspaceIdentity";
 import {
   applyToolSelectionChanges,
   groupModelVisibilityTarget,
@@ -86,7 +87,7 @@ export default function AgentToolSettings({
   // 加载归属代次：agentId/target 变化会重新加载，旧请求晚到时必须被丢弃，
   // 否则界面会稳定显示上一个 Agent 的工具开关。
   const loadGenerationRef = useRef(0);
-  const observationScopeKey = JSON.stringify([apiPort, agentId, gatewayWorkspaceKey(target), target.gateway_connection_id]);
+  const observationScopeKey = JSON.stringify([apiPort, agentId, workspaceRequestKey(target)]);
   const observationScopeKeyRef = useRef(observationScopeKey);
   observationScopeKeyRef.current = observationScopeKey;
   const observers = useRef(new Map<string, AbortController>());
@@ -433,6 +434,8 @@ export default function AgentToolSettings({
           {testDialog ? <ModalDialog className="composer-tool-test-confirm" aria-label={t("composer.tools.test")}
             onClose={() => setTestDialog(null)}>
               <strong>{t("composer.tools.testNamed", testDialog.name)}</strong>
+              <TestHistory key={JSON.stringify([observationScopeKey, testDialog.tool_id])}
+                target={target} source={{ port: apiPort, toolName: testDialog.tool_id }} />
               <p>{t("composer.tools.testCostNotice")}</p>
               {error ? <div className="composer-tool-error failure-summary bkyd-error-notice" role="alert">{failureSummary(error)}</div>
                 : !availableModels ? <small role="status">{t("composer.tools.loading")}</small>

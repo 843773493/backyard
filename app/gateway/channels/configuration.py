@@ -338,6 +338,7 @@ class ChannelAccountConfigurationOwner:
 
                 def write_private_input(pointer: str, value: str) -> PluginPrivateInputReference:
                     created = self.runtime.private_inputs.write(
+                        source_key=mutation.source_key, package_version=instance.binding.package_version,
                         package_id=provider.package_id,
                         plugin_id=provider.plugin_id,
                         parameter_pointer=pointer,

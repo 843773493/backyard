@@ -38,16 +38,17 @@ const REMOTE_WORKSPACE_KEY = gatewayWorkspaceKey(REMOTE_OWNER);
 
 test("团队目录订阅终止后刷新会重开观察并清除已恢复的错误", async () => {
   const source = { port: 49_761, workspaceId: WORKSPACE_KEY, sessionId: "ses_retry" };
-  const data = { session_id: source.sessionId, items: [], threads: [] };
+  const data = { session_id: source.sessionId, items: [], threads: [], generation: "g", revision: 1 };
+  let revision = 1;
   let changed: () => void;
   const observe = spyOn(sessionsApi, "observeSessionControl")
     .mockRejectedValueOnce(new Error("目录订阅终止"))
     .mockImplementation((_port, _workspace, _session, signal, callback) => {
-      changed = callback;
-      callback();
+      changed = () => callback({ generation: "g", revision: ++revision, previous_revision: revision - 1, resource_ids: null });
+      callback({ generation: "g", revision: 1, previous_revision: null, resource_ids: null });
       return new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
     });
-  const read = spyOn(teamsApi, "listSessionTeams").mockResolvedValue(data);
+  const read = spyOn(teamsApi, "listSessionTeams").mockImplementation(async () => ({ ...data, revision }));
   let snapshot!: ReturnType<typeof useSessionTeams>;
   let renderer: ReactTestRenderer | undefined;
   function Harness() {
@@ -486,7 +487,7 @@ describe("useSessionMessageStream 有界重连", () => {
       if (path.endsWith("/control/events")) {
         return new Response(new ReadableStream({
           start(controller) {
-            controller.enqueue(new TextEncoder().encode('{"type":"event","event":"session_changed","id":null,"data":{"resource_ids":null}}\n'));
+            controller.enqueue(new TextEncoder().encode('{"type":"event","event":"session_changed","id":null,"data":{"resource_ids":null,"generation":"a","revision":1,"previous_revision":null}}\n'));
           },
         }));
       }
@@ -495,8 +496,9 @@ describe("useSessionMessageStream 有界重连", () => {
       const owner = { gatewayId: headers.get("X-Backyard-Target-Gateway-Id")!, workspaceId: headers.get("X-Backyard-Workspace-Id")! };
       expect([OWNER, REMOTE_OWNER]).toContainEqual(owner);
       requests.push(owner);
-      const result: ChildThreadList = { parent_session_id: sessionId, total: 1,
-        items: [{ thread_id: "thr_child_a", archive_operation: undefined, created_at: "2026-10-14T00:00:00Z", status: "idle" }] };
+      const result: ChildThreadList = { parent_session_id: sessionId, total: 1, generation: "a", revision: 1, removed_thread_ids: [],
+        items: [{ thread_id: "thr_child_a", archive_operation: undefined, created_at: "2026-10-14T00:00:00Z", sort_at: "2026-10-14T00:00:00Z",
+          activity: { thread_id: "thr_child_a", status: "idle", paused: false } }] };
       return owner.gatewayId === OWNER.gatewayId ? Response.json({ data: result, request_id: "req_child_a" })
         : new Promise((resolve) => { resolveSecond = resolve; });
     });
@@ -513,7 +515,7 @@ describe("useSessionMessageStream 有界重连", () => {
     await act(async () => { renderer.update(<Harness owner={REMOTE_WORKSPACE_KEY} />); await Promise.resolve(); });
     expect(renders.filter((render) => render.owner === REMOTE_WORKSPACE_KEY).every((render) => render.threads.length === 0)).toBe(true);
     expect(requests).toEqual([OWNER, REMOTE_OWNER]);
-    resolveSecond(Response.json({ data: { parent_session_id: sessionId, items: [], total: 0 }, request_id: "req_child_b" }));
+    resolveSecond(Response.json({ data: { parent_session_id: sessionId, items: [], total: 0, generation: "a", revision: 1, removed_thread_ids: [] }, request_id: "req_child_b" }));
     await act(async () => { await Promise.resolve(); renderer.unmount(); });
   });
 
@@ -751,7 +753,13 @@ describe("useSessionMessageStream 首次连接", () => {
       turnId: "turn_stream_retry",
       workspaceId: WORKSPACE_KEY,
     });
-    await runFor(Harness, 1_600);
+    const { unmount } = await renderHarness(Harness);
+    try {
+      const deadline = performance.now() + 4_000;
+      while (streamOf(mirror)?.connectionStatus !== "terminal" && performance.now() < deadline) {
+        await act(async () => { await new Promise(resolve => setTimeout(resolve, 25)); });
+      }
+    } finally { unmount(); }
 
     expect(streamRequests).toBe(2);
     expect(streamOf(mirror)?.streamStatus).toBe("completed");
@@ -1152,4 +1160,39 @@ describe("useSessionMessageStream 连接与终态语义", () => {
     expect(signal.aborted).toBe(true);
   });
 
+});
+
+test("换代首个权威快照可回退水位并撤下未提交尾文，同轮迟到快照仍被忽略", async () => {
+  const port = 49_766, sessionId = "ses_recovered", turnId = "turn_recovered";
+  installGatewayTestWindow(port);
+  const { Harness, mirror } = streamHarness({ port, sessionId, turnId, workspaceId: WORKSPACE_KEY });
+  let observe!: Parameters<typeof messageStreamApi.streamThreadTranscript>[2];
+  spyOn(messageStreamApi, "streamThreadTranscript").mockImplementation(async (_port, _owner, options) => {
+    observe = options;
+    await new Promise<void>(resolve => options.signal.addEventListener("abort", () => resolve(), { once: true }));
+  });
+  const version = { projection_epoch: 3, history_view_revision: 5, active_turn_stream_id: "strm_tail" };
+  const snapshot = (seq: number, text: string) => streamEvent("tail", sessionId, turnId, seq, "stream.snapshot", {
+    snapshot_seq: seq, stream_status: "open", agent_loop_status: "running", current_attempt: 1,
+    blocks: [{ block_id: "b", carrier_type: "text", status: "running", text, items: [] }],
+    tool_calls: [], tool_executions: [], model_calls: [], activities: [], resource_refs: [], resumable: true,
+  });
+  const { unmount } = await renderHarness(Harness);
+  try {
+    observe.onHistoryVersion(version);
+    observe.onEvent(snapshot(8, "旧尾文"));
+    for (const seq of [6, 6, 8]) {
+      observe.onDisconnected(new Error("工作区重连"));
+      observe.onHistoryVersion(version);
+      const text = "正文" + seq + streamOf(mirror)?.blocks[0]?.text;
+      observe.onEvent(snapshot(seq, text));
+      observe.onEvent(snapshot(seq - 1, "迟到"));
+      expect(streamOf(mirror)?.blocks[0]?.text).toBe(text);
+      expect(observe.cursor()).toEqual({ turnStreamId: "strm_tail", afterSeq: seq });
+    }
+    observe.onDisconnected(new Error("工作区换代"));
+    observe.onHistoryVersion({ ...version, active_turn_stream_id: null });
+    expect(observe.cursor()).toBeNull();
+    expect(streamOf(mirror)).toBeUndefined();
+  } finally { unmount(); }
 });

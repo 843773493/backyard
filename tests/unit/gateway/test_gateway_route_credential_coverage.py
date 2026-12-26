@@ -23,6 +23,7 @@ from fastapi.testclient import TestClient
 from app.core.trace_middleware import TraceMiddleware
 from app.gateway.proxy_upstream import load_proxy_gateway_id
 from app.gateway.registry import GatewayWorkspaceRegistry, WorkspaceTarget
+from app.gateway.routes.diagnostic_history import router as history_router
 from app.gateway.routes.workspaces import router as workspaces_router
 
 
@@ -45,6 +46,7 @@ def _build_app(tmp_path: Path) -> FastAPI:
         )
     )
     application.include_router(workspaces_router)
+    application.include_router(history_router)
     return application
 
 
@@ -53,6 +55,23 @@ def gateway_app(tmp_path: Path) -> Iterator[FastAPI]:
     application = _build_app(tmp_path)
     yield application
     application.state.registry.close()
+
+
+@pytest.mark.parametrize("suffix", ["", "/stream"])
+def test_history_requires_access_and_bounded_explicit_target(gateway_app: FastAPI, suffix: str) -> None:
+    from app.gateway.auth import GatewayAuthContext, verify_gateway_access
+
+    path = "/api/gateway/diagnostics/history" + suffix
+    params = {"kind": "resources", "window_ms": 3600000}
+    target = {"X-Backyard-Target-Gateway-Id": gateway_app.state.registry.gateway_id}
+    with TestClient(gateway_app) as client:
+        assert client.get(path, headers=target, params=params).status_code == 401
+        gateway_app.dependency_overrides[verify_gateway_access] = lambda: GatewayAuthContext(kind="federation")
+        assert client.get(path, params=params).status_code == 422
+        for invalid in ({"window_ms": 31 * 86400000}, {"limit": 101}, {"offset": 1}):
+            assert client.get(path, headers=target, params=params | invalid).status_code == 422
+        remote = {"X-Backyard-Target-Gateway-Id": "gateway_" + "9" * 32}
+        assert client.get(path, headers=remote, params=params).status_code == 403
 
 
 def test_list_workspaces_requires_local_token(gateway_app: FastAPI) -> None:

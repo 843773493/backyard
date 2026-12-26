@@ -245,7 +245,16 @@ export class BrowserSession extends EventEmitter {
     this.noteNetworkActivity();
   }
 
-  async prepareForOperation({ actor }) {
+  assertPublicAccess() {
+    if (this.privateViewer) {
+      throw Object.assign(new Error("用户正在原生窗口独占登录，请等待该浏览器停止"), {
+        code: "browser_agent_access_locked", statusCode: 423,
+      });
+    }
+  }
+
+  async prepareForOperation({ actor, action }) {
+    if (action !== "website-delivery") this.assertPublicAccess();
     if (this.closingRequested) {
       const error = new Error(`浏览器正在关闭，不能开始新操作: browser_id=${this.id}`);
       error.code = "browser_closing";
@@ -255,7 +264,8 @@ export class BrowserSession extends EventEmitter {
     await this.timeoutRecovery;
     this.pendingOperations += 1;
     try {
-      await this.wake({ reason: `operation:${actor}` });
+      const replaceActivePage = !this.persistent && ["navigate:url", "command:goto", "open-html"].includes(action);
+      await this.wake({ reason: `operation:${actor}`, replaceActivePage });
       this.assertReconciled();
       if (!this.persistent && (this.browser || this.context || this.page || this.pageEntries.size > 0)) {
         await this.ensureActivePage();
@@ -680,7 +690,7 @@ export class BrowserSession extends EventEmitter {
     });
   }
 
-  async wake({ reason = "resource_access" } = {}) {
+  async wake({ reason = "resource_access", replaceActivePage = false } = {}) {
     return await this.runResourceTransition(async () => {
       this.assertReconciled();
       if (!["frozen", "discarded"].includes(this.record.resource_state)) return this.snapshot();
@@ -699,7 +709,7 @@ export class BrowserSession extends EventEmitter {
           if (!checkpoint) {
             throw new Error(`浏览器检查点不存在: browser_id=${this.id}`);
           }
-          await restoreBrowserCheckpoint(this, checkpoint);
+          await restoreBrowserCheckpoint(this, checkpoint, { replaceActivePage });
           this.record.discarded_pages = null;
           this.record.runtime_generation = this.chromiumInstanceGeneration;
         } else {
@@ -1180,6 +1190,8 @@ export class BrowserSession extends EventEmitter {
       throw error;
     }
     this.context = null;
+    this.privateViewer = null;
+    this.websiteConfirmation = null;
   }
 
   // 非 canonical 身份：Node 进程（无 crypto.randomUUIDv7）生成的 page_/* 本地 id
@@ -1828,6 +1840,7 @@ export class BrowserSession extends EventEmitter {
   }
 
   assertAgentAccessAllowed() {
+    this.assertPublicAccess();
     if (this.clearExpiredAgentLock()) {
       void this.manager.persist();
       this.emit("state", this.snapshot());
@@ -1928,7 +1941,8 @@ export class BrowserSession extends EventEmitter {
   }
 
   transportAuthorized(client) {
-    return this.transports.get(client)?.transportOwnerRevision === this.transportOwnerRevision;
+    return (!this.privateViewer || this.privateViewer === client)
+      && this.transports.get(client)?.transportOwnerRevision === this.transportOwnerRevision;
   }
 
   viewportController() {
@@ -2058,7 +2072,7 @@ export class BrowserSession extends EventEmitter {
   }
 
   async openHtml(payload, target) {
-    await this.wake({ reason: "open_html" });
+    await this.wake({ reason: "open_html", replaceActivePage: !target });
     this.assertRunning({ requirePage: !target });
     const entry = target ?? this.pageEntries.get(this.activePageId);
     await this.clearHtmlPreview(entry);
@@ -3415,6 +3429,9 @@ export class BrowserSession extends EventEmitter {
   }
 
   async runPlaywrightCode(args, entry) {
+    // 脚本与插件共用 Node 进程；不能证明脚本结束后没有遗留监听，因此本进程内互斥。
+    for (const session of this.manager.browsersById?.values() ?? []) session.assertPublicAccess();
+    this.manager.scriptUsed = true;
     this.assertRunning({ requirePage: !entry });
     const execution = {
       page: (entry?.page ?? this.page),

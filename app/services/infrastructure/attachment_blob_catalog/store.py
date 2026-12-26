@@ -345,8 +345,7 @@ class AttachmentBlobStore(AttachmentUploadsMixin, WorkingCopiesMixin, ForkAttach
             if pin.state != "active":
                 if pin.state != "completed" or record.state != "published":
                     raise RuntimeError("附件上传 pin 已终止，不能重开原操作")
-                root = await run_sync_shielded(self.ensure_directory, record.attachment_id)
-                verify_content(resolve_attachment_file(root, ("original", "content")), record.digest, record.length, record.attachment_id)
+                await run_sync_shielded(self._verify_published_original, record)
                 return AttachmentRef(file_id=self.reference(record.attachment_id), directory_uri=self.directory_uri(record.attachment_id), name=record.file_name, content_type=record.mime_type)
             details["attachment_id"] = record.attachment_id
             await observe_phase(operation_id, "attachment.ingest.preparing", details=details)
@@ -375,6 +374,11 @@ class AttachmentBlobStore(AttachmentUploadsMixin, WorkingCopiesMixin, ForkAttach
             return AttachmentRef(file_id=self.reference(record.attachment_id), directory_uri=self.directory_uri(record.attachment_id), name=record.file_name, content_type=record.mime_type)
         finally:
             control.close()
+
+    def _verify_published_original(self, record: DirectoryIngestRecord) -> None:
+        with self.directory_access(record.attachment_id):
+            root = self._ensure_held_directory(record.attachment_id)
+            verify_content(resolve_attachment_file(root, ("original", "content")), record.digest, record.length, record.attachment_id)
 
     def _write_directory(self, record: DirectoryIngestRecord, data: bytes | VerifiedFile) -> None:
         with workspace_file_mutation_lock(self._workspace_root):
@@ -425,7 +429,10 @@ class AttachmentBlobStore(AttachmentUploadsMixin, WorkingCopiesMixin, ForkAttach
         if for_write and (not children or children[0] != "derived"):
             raise ForbiddenError("附件原件和预览只读，处理结果必须写入 derived 目录")
         if materialize:
-            root = self.ensure_directory(attachment_id)
+            with self.directory_access(attachment_id):
+                root = self._ensure_held_directory(attachment_id)
+                if not children or children[0] == "preview":
+                    self._ensure_preview(attachment_id, root)
         else:
             record = self._catalog.get_directory(attachment_id)
             if record is None or record.availability == "tombstoned":
@@ -436,7 +443,10 @@ class AttachmentBlobStore(AttachmentUploadsMixin, WorkingCopiesMixin, ForkAttach
     def read(self, session_id: str | None, file_id: str, *, owner_thread_id: str | None = None, max_bytes: int | None = None) -> ResourceFileContent:
         attachment_id, children = self._resource_id(file_id, session_id=session_id, thread_id=owner_thread_id)
         with self.access_files(attachment_id), workspace_file_mutation_lock(self._workspace_root):
-            path = resolve_attachment_file(self._ensure_directory_locked(attachment_id), children)
+            root = self._ensure_directory_locked(attachment_id)
+            if children == ("preview", "512.webp"):
+                self._ensure_preview(attachment_id, root)
+            path = resolve_attachment_file(root, children)
             if not path.is_file():
                 raise FileNotFoundError(f"附件文件不存在：{file_id}")
             try:
@@ -455,6 +465,23 @@ class AttachmentBlobStore(AttachmentUploadsMixin, WorkingCopiesMixin, ForkAttach
             result = ResourceFileContent(data, mime_type or "application/octet-stream")
         return result
 
+    def released_preview_length(self, parsed: ParsedResourceUri) -> int | None:
+        attachment_id, children = self._resource_id(parsed.display_uri, session_id=None)
+        if children != ("preview", "512.webp"):
+            return None
+        with self.directory_access(attachment_id):
+            record = self._catalog.get_directory(attachment_id)
+            if record is None or record.availability == "tombstoned":
+                raise FileNotFoundError("附件资源不存在")
+            if record.availability == "available":
+                root = resolve_attachment_directory(self._attachments_root, record.relative_locator)
+                if resolve_attachment_file(root, children).exists():
+                    return None
+            version = self._catalog.file_version(attachment_id, "preview/512.webp")
+            if version is None:
+                raise FileNotFoundError("附件预览尚未生成")
+            return version.length
+
     def file_metadata(self, parsed: ParsedResourceUri) -> tuple[str, str]:
         """原文件入口只投影 catalog 元数据，不读取正文或自行重建目录。"""
         attachment_id, children = self._resource_id(parsed.display_uri, session_id=None)
@@ -472,6 +499,8 @@ class AttachmentBlobStore(AttachmentUploadsMixin, WorkingCopiesMixin, ForkAttach
         attachment_id, children = self._resource_id(attachment.file_id, session_id=session_id)
         with self.access_files(attachment_id):
             directory = self._ensure_held_directory(attachment_id)
+            if children == ("preview", "512.webp"):
+                self._ensure_preview(attachment_id, directory)
             if not children:
                 raise IsADirectoryError("附件输入必须明确指向目录内的文件")
             if not resolve_attachment_file(directory, children).is_file():
@@ -498,8 +527,7 @@ class AttachmentBlobStore(AttachmentUploadsMixin, WorkingCopiesMixin, ForkAttach
     def _read_thumbnail_held(self, session_id: str | None, file_id: str, *, attachment_id: str, max_edge: int) -> ResourceFileContent:
         uri = file_uri_child(self.directory_uri(attachment_id), "preview", "512.webp")
         version = self._catalog.file_version(attachment_id, "preview/512.webp")
-        root = self.ensure_directory(attachment_id)
-        if max_edge == 512 and version is not None and (root / "preview/512.webp").is_file():
+        if max_edge == 512 and version is not None:
             return self.read(session_id, uri)
         source = self.read(session_id, file_id, max_bytes=IMAGE_SOURCE_MAX_BYTES)
         if not source.content_type.startswith("image/"):
@@ -517,14 +545,8 @@ class AttachmentBlobStore(AttachmentUploadsMixin, WorkingCopiesMixin, ForkAttach
                     # 未登记的成品只能与本次确定生成结果一致，不能吸收半写或损坏字节。
                     verify_content(path, "sha256:" + hashlib.sha256(content).hexdigest(), len(content), attachment_id)
                 else:
-                    with path.open("xb") as stream:
-                        restrict_private_path_access(path, descriptor=stream.fileno())
-                        stream.write(content)
-                        stream.flush()
-                        os.fsync(stream.fileno())
-                    fsync_directory(path.parent)
+                    self._publish_preview(path, content)
                 digest = "sha256:" + hashlib.sha256(content).hexdigest()
-                save_file_version(self._attachments_root, content, digest=digest, length=len(content), attachment_id=attachment_id)
                 self._catalog.publish_file_version(AttachmentFileVersion(attachment_id, "preview/512.webp", "preview", digest, len(content), None, "image/webp"))
         return preview
 
@@ -659,7 +681,7 @@ class AttachmentBlobStore(AttachmentUploadsMixin, WorkingCopiesMixin, ForkAttach
                 record = self._catalog.require_available_directory(attachment_id)
             root = resolve_attachment_directory(self._attachments_root, record.relative_locator)
             if record.availability == "available":
-                self._save_directory_versions(attachment_id, root)
+                self._require_saved_original(attachment_id)
                 if not self._matches_initial_baseline(attachment_id, root):
                     self._catalog.retain_working_copy(attachment_id, reason="目录相对上传初始基线有修改，保留原位置与处理结果", now=self._clock(), pending=False)
                     return False

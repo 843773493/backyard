@@ -28,6 +28,7 @@ from app.core.execution_identity import (
     reset_current_gateway_id,
     set_current_gateway_id,
 )
+from app.core.exceptions import ForbiddenError
 from app.core.hashing import sha256_hex
 from app.core.resource_uri import (
     file_uri_child,
@@ -40,6 +41,7 @@ from app.schemas.internal_v2.job import JobStatus
 from app.schemas.internal_v2.message import (
     AttachmentRef,
     MessageCreateRequest,
+    MessageDTO,
     MessageRunRequest,
     RunOptions,
 )
@@ -80,6 +82,7 @@ from tests.integration.backend.sessions.test_rollout_fork_modes import (
     SourceForkOwnerTransport,
     _fork_request,
     _production_fork_context,
+    _start_queued_turn,
 )
 from tests.integration.backend.sessions.test_rollout_fork_modes import (
     fork_gateway_request_context as fork_gateway_request_context,  # noqa: PLC0414
@@ -103,6 +106,15 @@ from tests.support.message_service import accept_queued_message
 from tests.support.workspace_file_transfers import deliver_upload
 
 
+def _settle_attachment_turn(container: AppContainer, message: MessageDTO) -> None:
+    admission = accept_queued_message(container.message_service, message).cursor.admission
+    _start_queued_turn(container.checkpointer, message.session_id, message.thread_id, admission.job_id)
+    container.checkpointer.converge_execution(
+        message.session_id, thread_id=message.thread_id, turn_id=admission.turn_id,
+        execution_id=admission.execution_id, outcome="completed_empty", turn_status="completed_empty",
+    )
+
+
 async def test_message_uploads_are_independent_and_canonical_acceptance_protects_them(startup_container: AppContainer) -> None:
     container = startup_container
     session = await container.session_service.create(SessionCreateRequest(title="独立目录上传"))
@@ -117,8 +129,8 @@ async def test_message_uploads_are_independent_and_canonical_acceptance_protects
         assert ref.directory_uri is not None
         assert ref.file_id == file_uri_child(ref.directory_uri, "original", "content")
         assert container.attachment_blob_store.read(session.session_id, ref.file_id).data == body
-    accept_queued_message(container.message_service, first)
-    accept_queued_message(container.message_service, second)
+    _settle_attachment_turn(container, first)
+    _settle_attachment_turn(container, second)
     history = container.checkpointer.load_history(session.session_id, first.thread_id, TurnHistoryLoadRequest(direction="tail"))
     persisted = {user.message_id: user for turn in history.items for user in turn.user_messages}
     assert set(persisted) == {first.message_id, second.message_id}
@@ -158,7 +170,7 @@ async def test_regular_file_and_managed_attachments_share_history_and_fork_witho
     ))
     assert message.attachments[0].file_id == uri
     assert message.attachments[0].directory_uri is None
-    accept_queued_message(container.message_service, message)
+    _settle_attachment_turn(container, message)
     saver = container.checkpointer
     before = [item.to_dict() for item in saver._storage.storage.read_items(session.session_id, message.thread_id)]
     history = saver.load_history(session.session_id, message.thread_id, TurnHistoryLoadRequest(direction="tail"))
@@ -489,7 +501,7 @@ async def test_directory_file_owner_navigation_mutation_and_revision_share_origi
         uri=root, operation="list"), local_gateway_id=gateway)).entries} == {node.path for node in listing.items}
     original = await service.get_file_content(path=ref.file_id)
     assert original.content == "原件 Ω\n"
-    with pytest.raises(PermissionError, match="只读"):
+    with pytest.raises(ForbiddenError, match="只读"):
         await service.update_file_content(path=ref.file_id, content="不得覆盖", expected_revision=original.revision)
     created = container.text_mutations.execute(CreateText(target=result_uri, content="first Ω\n"))
     assert created["status"] == "success" and created["files"][0]["path"] == result_uri
@@ -507,7 +519,8 @@ async def test_directory_file_owner_navigation_mutation_and_revision_share_origi
     for sync in (False, True):
         request = ResourceNavigationRequest(uri=result_uri, operation="read")
         result = navigation.navigate_sync(request, local_gateway_id=gateway) if sync else await navigation.navigate(request, local_gateway_id=gateway)
-        assert result.content == "final Ω\n" and result.content_hash == "sha256:" + sha256_hex("final Ω\n".encode())
+        assert result.content == "final Ω\n"
+        assert (await service.get_file_content(path=result_uri)).revision == sha256_hex(result.content.encode())
     search = await navigation.navigate(ResourceNavigationRequest(uri=root, operation="search", search_mode="content", query="final"), local_gateway_id=gateway)
     assert [(match.uri, match.line) for match in search.matches] == [(result_uri, 1)]
     archive = service.prepare_file_download(path=root)
@@ -562,7 +575,7 @@ async def test_directory_file_operations_copy_both_directions_and_reject_origina
     assert (await service.get_file_content(path=file_uri_child(derived, "a.txt"))).content == "A"
     assert (await service.get_file_content(path=file_uri_child(derived, "b.txt"))).content == "B"
     original = file_uri_child(root, "original")
-    with pytest.raises(PermissionError, match="只读"):
+    with pytest.raises(ForbiddenError, match="只读"):
         await service.create_file_entry(directory_path=original, scope="workspace", name="must-not-exist", kind="file",
             intent=await command(original), actor="local")
     assert container.attachment_blob_store.read(session.session_id, ref.file_id).data == "原件 Ω\n".encode()

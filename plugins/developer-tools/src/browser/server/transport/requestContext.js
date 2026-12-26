@@ -1,4 +1,4 @@
-import { validateWorkspaceId } from "../workspaceIdentity.js";
+import { validateWorkspaceId } from "@backyard/plugin-sdk/workspace";
 
 export function normalizePathname(request) {
   const url = new URL(request.url || "/", "http://127.0.0.1");

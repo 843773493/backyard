@@ -10,6 +10,9 @@
     },
     "gateway": {
       "plugins": {
+        "sharing": {
+          "entries": []
+        },
         "sources": {
           "entries": []
         },

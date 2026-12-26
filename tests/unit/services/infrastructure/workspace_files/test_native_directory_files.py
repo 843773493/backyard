@@ -15,14 +15,20 @@ from unittest.mock import Mock
 
 import httpx
 import pytest
+from deepagents.middleware.filesystem import FilesystemMiddleware
+from deepagents.middleware.permissions import FilesystemPermission
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 import app.services.infrastructure.workspace_service as workspace_service_module
+from app.agents.tools.apply_patch.tool import create_apply_patch_tool
+from app.agents.workspace_backend import build_workspace_backend
+from app.agents.workspace_filesystem_tools import configure_workspace_filesystem_tools
 from app.api import workspace as workspace_api
 from app.api.deps import get_workspace_service, verify_local_token
 from app.core import failures
+from app.core.exceptions import ForbiddenError
 from app.core.gateway_credentials import get_gateway_local_token
 from app.core.identifier import create_prefixed_id
 from app.core.path_utils import get_session_path_resolver
@@ -35,14 +41,25 @@ from app.gateway.routes._shared import get_registry
 from app.schemas.internal_v2.workspace_file_operations import (
     WorkspaceFileMutationIntentDTO,
 )
+from app.services.business.browser_resources.html_preview import (
+    prepare_preview_file,
+    source_for_html,
+    verify_preview_grant,
+)
 from app.services.infrastructure.config_service import ConfigService
 from app.services.infrastructure.file_tree_shortcut_store import (
     FileTreeShortcutStore,
 )
 from app.services.infrastructure.gateway_client_common import GatewayTransportConnection
+from app.services.infrastructure.resource_platform.sources.resource_navigation import (
+    ResourceNavigation,
+)
 from app.services.infrastructure.workspace_files import paths as workspace_paths
 from app.services.infrastructure.workspace_files.paths import (
     GatewayNativeDirectoryClient,
+)
+from app.services.infrastructure.workspace_files.text_owner import (
+    WorkspaceTextMutationOwner,
 )
 from app.services.infrastructure.workspace_service import WorkspaceService
 from tests.support.catalog_session_bundle import seed_catalog_session_bundle
@@ -146,8 +163,9 @@ def test_native_reply_validation_keeps_raw_input_in_diagnostics_and_allows_retry
     assert f"operation={operation}" in detail and "stage=response" in detail
     assert "error_count=1" in detail and f"rules={rule}" in detail
     assert isinstance(failure.value.__cause__, ValidationError)
-    assert any(record.exc_info and record.exc_info[1] is failure.value.__cause__
-               and repr(reply.content) in logging.Formatter().format(record) for record in caplog.records)
+    assert any(repr(reply.content) in note for note in failure.value.__cause__.__notes__)
+    assert any(record.exc_info is None and f"rules={rule}" in record.getMessage()
+               and len(record.getMessage().encode()) <= failures.DIAGNOSTIC_BYTES for record in caplog.records)
     assert len(reply.requests) == 1
     reply.content = json.dumps({"data": data, "request_id": "req-native-protocol"}).encode()
     assert invoke() == (reply.uri if operation == "bind" else root)
@@ -162,12 +180,11 @@ def test_native_reply_validation_keeps_raw_input_in_diagnostics_and_allows_retry
 def broken_native_diagnostics(tmp_path: Path):
     blocked = tmp_path / "blocked-native-control-log"
     blocked.write_bytes(b"keep obstruction")
-    errors: list[BaseException] = []
+    errors: list[logging.LogRecord] = []
 
     class FailingHandler(logging.Handler):
         def emit(self, record: logging.LogRecord) -> None:
-            if record.exc_info and record.exc_info[1] is not None:
-                errors.append(record.exc_info[1])
+            errors.append(record)
             with (blocked / "service.log").open("a", encoding="utf-8"):
                 pass
 
@@ -212,7 +229,8 @@ def test_native_control_diagnostic_failure_keeps_original_rejection_and_cause(
     assert "private-native-root" not in str(failure.value) and str(sink.blocked) not in str(failure.value)
     cause = failure.value.__cause__
     assert type(cause) is (ValidationError if stage == "response" else ValueError)
-    assert sink.errors == [cause] and cause is not None
+    [record] = sink.errors
+    assert record.exc_info is None and repr(reply.content) in record.getMessage()
     assert any(repr(reply.content) in note for note in cause.__notes__)
     assert any(str(sink.blocked) in note for note in cause.__notes__)
     assert len(reply.requests) == 1
@@ -506,6 +524,49 @@ async def test_native_directory_http_edit_shortcut_and_operation_restart(native_
         assert str(case.external) not in dump and str(case.workspace) not in dump
         assert "real_path" not in dump
         assert case.registry.targets() == registered
+
+
+async def test_text_tools_and_html_preview_share_external_directory(native_case):
+    case = native_case
+    owner = WorkspaceTextMutationOwner(paths=case.service.file_paths)
+    patch = create_apply_patch_tool(text_mutations=owner)
+    request = {"target": str(case.external), "explanation": "外部页面",
+               "input": "*** Begin Patch\n*** Add File: pages/index.html\n+<p>first</p>\n*** End Patch"}
+    result = json.loads(await patch.ainvoke(request))
+    assert result["status"] == "success", result
+    entry = case.external / "pages/index.html"
+    uri = result["files"][0]["path"]
+    assert parse_resource_uri(uri).scope == "gateway"
+    assert case.service.file_paths.native(uri) == entry
+    middleware = FilesystemMiddleware(backend=build_workspace_backend(case.workspace), tool_token_limit_before_evict=None)
+    navigation = ResourceNavigation(workspace_root=case.workspace, workspace_id=case.service.workspace_id,
+                                    file_paths=case.service.file_paths)
+    configure_workspace_filesystem_tools(middleware, workspace_root=case.workspace, resource_navigation=navigation,
+                                         text_mutations=owner)
+    tools = {tool.name: tool for tool in middleware.tools}
+    runtime = SimpleNamespace(tool_call_id="call_external")
+    for name, args in [
+        ("edit_file", {"file_path": uri, "old_string": "first", "new_string": "second"}),
+        ("write_file", {"file_path": str(entry.with_name("style.css")), "content": "body{}"}),
+    ]:
+        message = await tools[name].ainvoke({"type": "tool_call", "name": name, "id": runtime.tool_call_id,
+                                            "args": {**args, "runtime": runtime}})
+        assert message.status == "success", message.content
+    denied = create_apply_patch_tool(text_mutations=owner, permissions=[
+        FilesystemPermission(operations=["write"], paths=[entry.as_posix()], mode="deny"),
+    ])
+    blocked = json.loads(await denied.ainvoke({**request, "input": "*** Begin Patch\n*** Delete File: pages/index.html\n*** End Patch"}))
+    assert blocked["code"] == "capability_denied" and entry.exists(), blocked
+    assert "second" in entry.read_text()
+    assert not (case.workspace / "pages").exists()
+    source = source_for_html(case.service, uri, resource_id="browser", revision=3, callback="http://localhost/")
+    scope = verify_preview_grant(str(source.transport_payload()["read_grant"]))
+    assert prepare_preview_file(case.service, scope, ("style.css",)).path.read_text() == "body{}"
+    with pytest.raises((ValueError, ForbiddenError)):
+        prepare_preview_file(case.service, scope, ("..", "文件 %.txt"))
+    rejected = json.loads(await patch.ainvoke({**request, "target": scope.directory_uri,
+        "input": "*** Begin Patch\n*** Add File: ../escaped.txt\n+no\n*** End Patch"}))
+    assert rejected["effect"] == "not_executed" and not (case.external / "escaped.txt").exists()
 
 
 async def test_three_inputs_same_file_and_external_absolute_never_redirected(native_case):

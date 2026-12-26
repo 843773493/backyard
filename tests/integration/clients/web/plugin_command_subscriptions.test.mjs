@@ -14,7 +14,9 @@ const run = await TestRunContext.fromTestFile(testFile).prepare();
 const root = resolve('src/clients/workbench'), bundle = join(run.artifactsDir, 'subscriptions.fixture.mjs');
 await build({ stdin: { contents: `
 import './tests/harness/js/workbench-locale.ts';
-export { PluginCommands, notifyPluginCommandGatewayReconnected } from './src/clients/workbench/src/extensions/pluginCommands.js';
+export { observePluginService } from './src/clients/workbench/src/extensions/packages/pluginObservation.js';
+export { observeConnectionDirectory } from './src/clients/web/src/api/gateway/connectionDirectory.js';
+export { PluginCommands } from './src/clients/workbench/src/extensions/pluginCommands.js';
 export { pluginCommandId } from './src/clients/workbench/src/extensions/pluginCommandRegistry.js';
 export { workspaceContext } from './src/clients/workbench/src/workspace/workspaceContext.js';
 export { ThreadInput } from './src/clients/workbench/src/sessions/threadInput.js';
@@ -60,7 +62,20 @@ async function fixture(owners, callback) {
     onDidAddGroup: groupAdded.event, onDidRemoveGroup: groupRemoved.event };
   m.workspaceContext.publish({ ...previous, gatewayId: gatewayA, workspaces: owners,
     activeId: owners[0] ? m.gatewayWorkspaceKey(owners[0]) : null, loading: false, error: null });
+  let directory, sequence = 0;
   m.installSessionApiFetchMock(({ path, init }) => {
+    if (path === '/api/gateway/management/gateways/events') {
+      return new Response(new ReadableStream({ start(controller) {
+        directory = (status, generation = 1) => controller.enqueue(new TextEncoder().encode(JSON.stringify({
+          type: 'event', event: 'snapshot', id: null, data: {
+            instance_id: 'entry', sequence: ++sequence, revision: 1, local_gateway_id: gatewayA,
+            items: [{ gateway_id: gatewayB, gateway_connection_id: 'connection-B', name: 'B',
+              connection_kind: 'remote_gateway', generation, attempt: 0, status, actions: [] }],
+          },
+        }) + '\n'));
+        directory('connected');
+      } }), { headers: { 'Content-Type': 'application/x-ndjson' } });
+    }
     expect(path).toBe('/api/gateway/service-plugins/commands/events');
     expect(init.method).toBe('POST');
     const target = JSON.parse(init.body), stream = { target, active: true };
@@ -77,7 +92,7 @@ async function fixture(owners, callback) {
   try {
     await until(() => errors.length > 0 || (streams.length > 0 && !!m.CommandsRegistry.getCommand(commandId('global'))));
     expect(errors).toEqual([]);
-    await callback({ streams, active, errors, owner, editors, groups, inputs, visibleChanged, activeChanged });
+    await callback({ directory: (...args) => directory(...args), streams, active, errors, owner, editors, groups, inputs, visibleChanged, activeChanged });
   } finally {
     owner.dispose();
     await until(() => active().length === 0);
@@ -105,7 +120,7 @@ test('两个Gateway的可见工作区用同一WS承载两条订阅，焦点变�
       { gateway_id: gatewayB, gateway_connection_id: 'connection-B', workspace_id: 'workspace-b' },
     ]);
     expect(RealtimeTestSocket.sockets).toHaveLength(1);
-    expect(RealtimeTestSocket.sockets[0].commands.filter(command => command.type === 'subscribe')).toHaveLength(2);
+    expect(RealtimeTestSocket.sockets[0].commands.filter(command => command.type === 'subscribe')).toHaveLength(3);
     f.editors.activeEditor = f.inputs[1]; f.activeChanged.fire();
     expect(f.streams).toHaveLength(2); expect(f.errors).toEqual([]);
   });
@@ -136,9 +151,18 @@ test('远端连接重连只释放并重建原目标的两个逻辑投影，本�
     await until(() => f.active().length === 2);
     const local = f.active().find(stream => stream.target.gateway_id === gatewayA);
     const remote = f.active().find(stream => stream.target.gateway_id === gatewayB);
-    m.notifyPluginCommandGatewayReconnected('connection-B');
+    f.directory('reconnecting');
+    await until(() => f.active().length === 1 && globalTitles().length === 1);
+    f.directory('connected', 2);
+    f.directory('connected', 2);
     await until(() => f.active().length === 2 && f.streams.length === 3);
     expect(local.active).toBe(true); expect(remote.active).toBe(false); expect(f.errors).toEqual([]);
+    f.directory('connected', 3);
+    await until(() => f.streams.length === 4 && f.active().length === 2);
+    f.directory('blocked', 3);
+    await until(() => f.active().length === 1 && globalTitles().length === 1);
+    expect(f.streams).toHaveLength(4);
+    expect(local.active).toBe(true);
   });
   checks.push('远端重连按原连接释放，不重启本地订阅；窗口释放结清所有reader');
 });
@@ -156,7 +180,10 @@ test('无效快照释放所属Gateway与工作区贡献，焦点变化不重试�
       .filter(item => item.command?.id === commandId('workspace')).map(item => item.command.title)).toEqual(['workspace-a']);
     f.editors.activeEditor = f.inputs[1]; f.activeChanged.fire();
     expect(f.streams).toHaveLength(2); expect(local.active).toBe(true);
-    m.notifyPluginCommandGatewayReconnected('connection-B');
+    f.directory('reconnecting');
+    await until(() => f.active().length === 1 && globalTitles().length === 1);
+    f.directory('connected', 2);
+    f.directory('connected', 2);
     await until(() => f.streams.length === 3 && globalTitles().length === 2);
   });
   checks.push('快照校验失败释放对应投影和订阅，焦点变化不重试，显式重连重新取得完整快照');
@@ -166,9 +193,14 @@ test('凭据失效释放旧流与投影，仅用新订阅发布后续贡献', as
   await fixture([workspace(gatewayA, 'workspace-a'), workspace(gatewayB, 'workspace-b')], async f => {
     await until(() => f.active().length === 2 && globalTitles().length === 2);
     const previous = [...f.active()];
+    const authorized = m.workspaceContext.getSnapshot();
     m.invalidateGatewayToken(0);
     expect(globalTitles()).toEqual([]);
-    await until(() => f.streams.length === 4 && f.active().length === 2 && globalTitles().length === 2);
+    expect(m.workspaceContext.getSnapshot().gatewayId).toBeNull();
+    // 真实工作区目录由独立观察重新发布，收到新身份下的目录前不能复用旧授权。
+    m.workspaceContext.publish({ ...authorized });
+    await until(() => f.active().length === 2 && globalTitles().length === 2);
+    expect(f.streams).toHaveLength(4);
     expect(previous.map(stream => stream.active)).toEqual([false, false]);
     expect(f.errors).toEqual([]);
   });
@@ -179,4 +211,49 @@ afterAll(async () => {
   await writeFile(join(run.artifactsDir, 'subscriptions.json'), JSON.stringify({
     boundary: '真实PluginCommands、贡献Registry与共享WS订阅；编辑器事件、上下文键与Gateway的NDJSON来源为测试装具', checks,
   }, null, 2) + '\n');
+});
+
+test('同路由插件观察复用、迟到回放和撤权，单个视图失败不关闭其他实例', async () => {
+  const lifetime = new AbortController();
+  const directory = m.observeConnectionDirectory(0, () => {}, lifetime.signal);
+  const publish = status => directory.publish({ instance_id: 'entry', sequence: status === 'connected' ? 1 : 2,
+    local_gateway_id: gatewayA, items: [{ gateway_id: gatewayB, gateway_connection_id: 'connection-B', generation: 1, status }] });
+  publish('connected');
+  let requests = 0, cancelled = 0;
+  const source = { target: { gateway_id: gatewayB, gateway_connection_id: 'connection-B' },
+    packageId: 'sample', pluginId: 'stats', serviceId: 'resources', observationId: 'latency' };
+  const views = [], states = [];
+  m.installSessionApiFetchMock(({ path }) => {
+    expect(path).toBe('/api/gateway/service-plugins/sample/stats/services/resources/observations/latency/events');
+    requests++;
+    return new Response(new ReadableStream({
+      start(controller) { controller.enqueue(new TextEncoder().encode('{"type":"event","event":"snapshot","data":17}\n')); },
+      cancel() { cancelled++; },
+    }));
+  });
+  try {
+    views.push(m.observePluginService(source, snapshot => states.push(snapshot)));
+    await until(() => states.at(-1)?.value === 17);
+    const late = [];
+    views.push(m.observePluginService(source, snapshot => late.push(snapshot)));
+    expect(late).toEqual([{ state: 'ready', value: 17 }]);
+    const errors = [];
+    views.push(m.observePluginService(source, snapshot => {
+      if (snapshot.state === 'ready') throw new Error('展示失败');
+      errors.push(snapshot.error.message);
+    }));
+    await until(() => errors.length === 1);
+    expect(errors).toEqual(['展示失败']);
+    views[0]();
+    expect(cancelled).toBe(0);
+    publish('blocked');
+    await until(() => cancelled === 1 && late.at(-1)?.state === 'error');
+    expect(requests).toBe(1);
+    expect(states.at(-1).value).toBe(17);
+  } finally {
+    views.forEach(close => close());
+    lifetime.abort();
+    m.unwrapSessionApiFetch();
+    m.invalidateGatewayToken(0);
+  }
 });

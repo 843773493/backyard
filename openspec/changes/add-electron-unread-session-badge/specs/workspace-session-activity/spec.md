@@ -66,6 +66,12 @@ Windows Electron 安装版、Linux Electron 和浏览器 Workbench SHALL 在会�
 - **THEN** 更改保存在当前 Workbench 用户 Profile，从下一次未读变化生效
 - **AND** 两项均默认开启，静音只关闭通知声音，关闭通知不影响蓝点与任务栏计数
 
+#### Scenario: Windows 安装版的新回复横幅与提示音
+
+- **WHEN** 后台新回复满足通知条件
+- **THEN** Windows 安装版请求系统显示较长时间的普通通知横幅，并按声音开关显式选用系统默认通知音或静音
+- **AND** 设置页提供 Windows 通知设置入口，横幅位置、勿扰及应用通知权限由系统控制，客户端不另行弹窗或播放声音
+
 #### Scenario: 浏览器未授权通知
 
 - **WHEN** 站点尚未获准通知或浏览器不支持通知

@@ -60,6 +60,7 @@ from app.services.infrastructure.mcp import McpCatalogOwner
 from app.services.infrastructure.mcp.connection_service import McpConnectionService
 from app.services.infrastructure.message_stream_store import MessageStreamStore
 from app.services.infrastructure.node_debug.service import NodeDebugService
+from app.services.infrastructure.provider_usage.service import ProviderUsage
 from app.services.infrastructure.resource_platform.bootstrap import ResourcePlatform
 from app.services.infrastructure.resource_platform.sources.configured_skill_sources import (
     ConfiguredSkillSources,
@@ -93,6 +94,7 @@ from app.services.orchestration.session_turn_replay_service import (
     SessionTurnReplayService,
 )
 from app.services.orchestration.thread_residency import ThreadResidencyTracker
+from app.services.orchestration.voice_calls import VoiceCalls
 from app.services.orchestration.workspace_runtime_lifecycle import (
     WorkspaceRuntimeLifecycleService,
 )
@@ -137,6 +139,7 @@ class _AppContainerProtocol(Protocol):
     llm_request_log_reader: LLMRequestLogReader
     html_snapshot_store: HtmlSnapshotStore
     agent_tool_settings_service: AgentToolSettingsService
+    provider_usage: ProviderUsage
     tool_test_service: ToolTestService
     workspace_service: WorkspaceService
     resource_navigation: ResourceNavigation
@@ -144,6 +147,7 @@ class _AppContainerProtocol(Protocol):
     file_tree_shortcut_store: FileTreeShortcutStore
     node_debug_service: NodeDebugService
     session_orchestrator: SessionMessageOrchestrator
+    voice_calls: VoiceCalls
     session_catalog_service: SessionCatalogService
     session_communication_service: SessionCommunicationService
     team_service: TeamCoordinationProtocol | None
@@ -436,6 +440,10 @@ def get_agent_tool_settings_service(request: Request) -> AgentToolSettingsServic
     return _require_service(request, "agent_tool_settings_service", AgentToolSettingsService, "AgentToolSettingsService 尚未在应用启动阶段初始化")
 
 
+def get_provider_usage(request: Request) -> ProviderUsage:
+    return _require_service(request, "provider_usage", ProviderUsage, "当前工作区计量服务尚未初始化")
+
+
 def get_tool_test_service(request: Request) -> ToolTestService:
     return _require_service(request, "tool_test_service", ToolTestService, "ToolTestService 尚未在应用启动阶段初始化")
 
@@ -505,6 +513,10 @@ def get_team_service(
             raise HTTPException(status_code=409, detail="当前 Workspace 未启用团队贡献")
         raise HTTPException(status_code=409, detail=f"当前 Workspace 的团队贡献不可用（{state}）" + (f"：{error}" if error else ""))
     return service
+
+
+def get_voice_calls(request: Request) -> VoiceCalls:
+    return _require_service(request, "voice_calls", VoiceCalls, "工作区语音会话尚未初始化")
 
 
 def get_session_orchestrator(request: Request) -> SessionMessageOrchestrator:

@@ -5,6 +5,8 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
+from app.core.filesystem import atomic_write
+
 WORKSPACE_SESSION_DEFAULTS_SCHEMA_VERSION = 3
 
 
@@ -117,13 +119,10 @@ class SessionDefaults:
             "schema_version": self._schema_version,
         }
         with self._access("write"):
-            path.parent.mkdir(parents=True, exist_ok=True)
-            temporary = path.with_suffix(".json.tmp")
-            temporary.write_text(
-                json.dumps(persisted, ensure_ascii=False, indent=2) + "\n",
-                encoding="utf-8",
+            atomic_write(
+                path, json.dumps(persisted, ensure_ascii=False, indent=2) + "\n",
+                sync_file=False, sync_directory=False,
             )
-            temporary.replace(path)
 
     @contextmanager
     def _access(self, stage: str) -> Iterator[None]:

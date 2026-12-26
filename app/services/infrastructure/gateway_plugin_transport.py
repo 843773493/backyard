@@ -11,9 +11,9 @@ from app.core.gateway_credentials import get_gateway_local_token
 from app.schemas.gateway.service_plugin import PluginBinding, PluginServiceReference
 
 
-def plugin_http_path(binding: PluginBinding, path: str) -> str:
+def plugin_http_path(binding: PluginBinding, path: str, *, service_id: str = "http") -> str:
     package_id, plugin_id = (quote(value, safe="") for value in (binding.package_id, binding.plugin_id))
-    return f"/api/gateway/service-plugins/{package_id}/{plugin_id}/services/http{path}"
+    return f"/api/gateway/service-plugins/{package_id}/{plugin_id}/services/{service_id}{path}"
 
 
 def plugin_query(binding: PluginBinding) -> list[tuple[str, str]]:

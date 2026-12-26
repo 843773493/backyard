@@ -166,6 +166,7 @@ def test_launcher_managed_workspace_files_and_restart(request, integration_works
 
     secret_id = f"sec_{uuid4().hex}"
     secret_value = "local-filesystem-test-secret"
+    binding = {"purpose": "model", "target": "https://models.example/v1", "provider_id": "primary"}
     navigation = "/api/gateway/workspace-navigation"
     vault = "/api/gateway/secrets"
     with running("start") as (token, health), httpx.Client(
@@ -186,7 +187,8 @@ def test_launcher_managed_workspace_files_and_restart(request, integration_works
             })
             assert content["content"] == expected_content
         assert source.read_text(encoding="utf-8") == expected_content
-        saved = request_data(client, "POST", vault, json={"id": secret_id, "name": "测试值", "value": secret_value})
+        saved = request_data(client, "POST", vault, json={"id": secret_id, "name": "测试值", "value": secret_value,
+                                                       "purpose": "model", "bindings": [binding]})
         assert saved["item"]["id"] == secret_id and "value" not in saved["item"]
 
     with running("restart") as (reopened_token, new_health), httpx.Client(
@@ -200,7 +202,9 @@ def test_launcher_managed_workspace_files_and_restart(request, integration_works
             assert any(node["name"] == label for node in tree["nodes"])
             content = request_data(client, "GET", content_path, params={"path": content["path"]})
             assert content["content"] == expected_content
-        resolved = request_data(client, "POST", "/api/gateway/internal/secrets/resolve", json={"ids": [secret_id]})
+        resolved = request_data(client, "POST", "/api/gateway/internal/secrets/resolve", json={
+            "gateway_id": health["gateway_id"], "uses": [{"id": secret_id, "binding": binding}],
+        })
         assert resolved["items"][secret_id]["value"] == secret_value
         tree = request_data(client, "POST", f"{navigation}/folders", json={"name": "重启后保存"})
         assert any(node["name"] == "重启后保存" for node in tree["nodes"])

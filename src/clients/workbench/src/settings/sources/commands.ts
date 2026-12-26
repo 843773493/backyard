@@ -33,15 +33,16 @@ import { IStorageService } from '../../../upstream/src/vs/platform/storage/commo
 import { findNodeAtLocation, parseTree } from '../../../upstream/src/vs/base/common/json.js';
 import { ITextModelService } from '../../../upstream/src/vs/editor/common/services/resolverService.js';
 import '../management/gatewayCommands.js';
+import '../models/providerUsageEditor.js';
 
 registerAction2(class extends Action2 {
   constructor() {
-    super({ id: 'backyard.settings.secrets', title: { value: t('settings.secrets.manage'), original: 'Manage API Keys' }, f1: true });
+    super({ id: 'backyard.settings.secrets', title: { value: t('settings.secrets.manage'), original: 'Manage Credentials' }, f1: true });
   }
-  async run(accessor: ServicesAccessor, target?: GatewayRequestTarget): Promise<void> {
-    const quick = accessor.get(IQuickInputService), dialogs = accessor.get(IDialogService);
+  async run(accessor: ServicesAccessor, target?: GatewayRequestTarget, selectedId?: string): Promise<void> {
+    const quick = accessor.get(IQuickInputService), dialogs = accessor.get(IDialogService), storage = accessor.get(IStorageService);
     await workspaceContext.ensureReady();
-    await manageSecrets(target ?? managementGateway('settings', workspaceContext.getSnapshot().gatewayId!), quick, dialogs, accessor.get(IStorageService));
+    await manageSecrets(target ?? managementGateway('settings', workspaceContext.getSnapshot().gatewayId!), quick, dialogs, storage, selectedId);
   }
 });
 
@@ -232,9 +233,9 @@ registerAction2(class extends Action2 {
 });
 
 // 实体入口只选择原 Settings 输入的内容，不建立专用输入或另一份配置草稿。
-for (const kind of ['providers', 'agents', 'modelPlans'] as const) registerAction2(class extends Action2 {
+for (const kind of ['providers', 'agents', 'modelPlans', 'voice'] as const) registerAction2(class extends Action2 {
   constructor() { super({ id: kind === 'providers' ? 'backyard.settings.modelsProviders' : `backyard.settings.${kind}`,
-    title: commandTitle(kind === 'providers' ? 'workbench.settings.modelsProviders' : `workbench.settings.${kind}`),
+    title: commandTitle(kind === 'voice' ? 'voice.settings.title' : kind === 'providers' ? 'workbench.settings.modelsProviders' : `workbench.settings.${kind}`),
     category: { value: t('workbench.settings.openPluginParametersCategory'), original: actionTitles['workbench.settings.openPluginParametersCategory'] }, f1: true }); }
   async run(accessor: ServicesAccessor, location?: TargetSettingsLocation | WorkspaceRouteOwner, definitionId?: string, definitionModelId?: string, revealAgentTools?: boolean): Promise<void> {
     const parent = accessor.get(IInstantiationService), editors = accessor.get(IEditorService);

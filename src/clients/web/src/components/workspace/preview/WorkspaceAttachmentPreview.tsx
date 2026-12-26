@@ -11,6 +11,7 @@ import {
   getSessionAttachmentTextPreview,
 } from "../../../api";
 import type { AttachmentRef } from "../../../types/backend";
+import { previewLifetime } from "../../../hooks/media/preview";
 import { errorMessage } from "../../../utils/errorMessage";
 import { getFileTransferHost } from "../../../utils/fileTransferHost";
 
@@ -54,9 +55,6 @@ export default function WorkspaceAttachmentPreview({
   const contentType = attachment.content_type || "application/octet-stream";
 
   React.useEffect(() => {
-    let active = true;
-    const controller = new AbortController();
-    let objectUrl: string | null = null;
     setSource(null);
     setText(null);
     setTruncated(false);
@@ -64,44 +62,46 @@ export default function WorkspaceAttachmentPreview({
     setError(null);
     setDownloadError(null);
 
+    const preview = previewLifetime(apiPort, workspaceId, cause => {
+      setSource(null);
+      setText(null);
+      setLoading(false);
+      setError(errorMessage(cause));
+    });
+    if (preview.signal.aborted) return preview.close;
     void (async () => {
       if (isTextContent(contentType)) {
-        const preview = await getSessionAttachmentTextPreview(
+        const textPreview = await getSessionAttachmentTextPreview(
           apiPort,
           sessionId,
           attachment.file_id,
           workspaceId,
-          { maxCodeUnits: MAX_TEXT_PREVIEW_CODE_UNITS, signal: controller.signal },
+          { maxCodeUnits: MAX_TEXT_PREVIEW_CODE_UNITS, signal: preview.signal },
         );
-        if (!active) return;
-        setText(preview.text);
-        setTruncated(preview.truncated);
+        if (preview.signal.aborted) return;
+        setText(textPreview.text);
+        setTruncated(textPreview.truncated);
       } else {
         const blob = await getSessionAttachmentBlob(
           apiPort,
           sessionId,
           attachment.file_id,
           workspaceId,
-          { variant: "original", signal: controller.signal },
+          { variant: "original", signal: preview.signal },
         );
-        if (!active) return;
-        objectUrl = URL.createObjectURL(blob);
-        setSource(objectUrl);
+        if (preview.signal.aborted) return;
+        setSource(preview.display(blob));
       }
     })().catch((reason: unknown) => {
-      if (!active || (reason instanceof DOMException && reason.name === "AbortError")) {
+      if (preview.signal.aborted) {
         return;
       }
       setError(errorMessage(reason));
     }).finally(() => {
-      if (active) setLoading(false);
+      if (!preview.signal.aborted) setLoading(false);
     });
 
-    return () => {
-      active = false;
-      controller.abort();
-      if (objectUrl) URL.revokeObjectURL(objectUrl);
-    };
+    return preview.close;
   }, [apiPort, attachment.file_id, contentType, sessionId, workspaceId, attempt]);
 
   async function downloadOriginal() {

@@ -24,12 +24,18 @@ def bootstrap_checkout(request: pytest.FixtureRequest) -> tuple[Path, Path]:
     for directory in ("app", "configs", "resources", "sdk", "proto", "scripts"):
         shutil.copytree(source / directory, root / directory,
             ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "node_modules"))
-    for name in ("package.json", "pyproject.toml", "uv.lock", "buf.yaml", "buf.gen.yaml", ".python-version"):
+    for name in ("package.json", "bun.lock", "pyproject.toml", "uv.lock", "buf.yaml", "buf.gen.yaml", ".python-version"):
         shutil.copyfile(source / name, root / name)
-    for directory in ("src/clients/web/src/types/protocol_generated", "src/clients/web/src/types/protocol_buf_generated",
-                      "src/shared"):
-        shutil.copytree(source / directory, root / directory)
-    shutil.copyfile(source / "src/clients/web/package.json", root / "src/clients/web/package.json")
+    for directory in ("packages/protocol", "packages/process-runtime/bindings/python", "src/shared", "src/clients/web/src", "src/clients/workbench/src",
+                      "src/clients/shared/web-ui/attach"):
+        shutil.copytree(source / directory, root / directory, ignore=shutil.ignore_patterns("node_modules"))
+    for directory in ("src/clients/web", "plugins/developer-tools"):
+        (root / directory).mkdir(parents=True, exist_ok=True)
+        for name in ("package.json", "bun.lock"):
+            shutil.copyfile(source / directory / name, root / directory / name)
+    contract = "tests/contracts/test_realtime_transport.test.mjs"
+    (root / contract).parent.mkdir(parents=True)
+    shutil.copyfile(source / contract, root / contract)
     # 复用生成器工具依赖；Python 环境仍由独立标准锁安装，不借用产品源码或根 .venv。
     for directory in ("node_modules", "src/clients/web/node_modules"):
         (root / directory).symlink_to(source / directory, target_is_directory=True)

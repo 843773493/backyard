@@ -1,3 +1,4 @@
+import { errorSummary } from '../../../web/src/utils/errorMessage.js';
 import { t } from '../../../shared/core/i18n/index.js';
 import { gatewayWorkspaceKey } from "../../../web/src/api/workspaceIdentity.js";
 import { Limiter } from '../../upstream/src/vs/base/common/async.js';
@@ -6,7 +7,7 @@ import type { IEditorService } from '../../upstream/src/vs/workbench/services/ed
 import { gatewayWorkspaceOwner, requireGatewayWorkspaceRequestTarget, workspaceRequestTargetFromKey, type GatewayWorkspaceRequestTarget, type WorkspaceOwner, type WorkspaceRouteOwner } from '../../../web/src/api/workspaceIdentity.js';
 import { onGatewayTokenInvalidated } from '../../../web/src/api/http.js';
 import { awaitWithAbort } from '../../../web/src/utils/abortable.js';
-import type { WorkspaceFileRootsDTO } from '../../../web/src/types/protocol_generated/backyard/workspace/v2/public.js';
+import type { WorkspaceFileRootsDTO } from '@backyard/protocol/json/workspace/v2/public';
 import { gateway } from '../workspace/agentApi.js';
 import { gitComparisonScheme, gitComparisonSource } from '../resources/gitComparisonDocuments.js';
 import { ThreadInput } from '../sessions/threadInput.js';
@@ -58,7 +59,7 @@ export function prepareSearchInvocation(options: IQuickAccessOptions | undefined
   providerOptions.searchInvocation ??= new SearchInvocation();
   if (!('fileSearchDelegate' in providerOptions) && !providerOptions.searchOwners && !providerOptions.searchOwner && !providerOptions.searchOwnerError) {
     try { providerOptions.searchOwner = captureSearchOwner(editors); }
-    catch (error) { providerOptions.searchOwnerError = String(error); }
+    catch (error) { providerOptions.searchOwnerError = errorSummary(error); }
   }
   if (!providerOptions.pluginCommandOwner) {
     const snapshot = workspaceContext.getSnapshot();
@@ -123,23 +124,22 @@ export async function loadSearchRoots(owners: readonly WorkspaceOwner[], signal:
 export function createSearchRootLoader(lifetime: AbortSignal, route?: GatewayWorkspaceRequestTarget): (owners: readonly WorkspaceOwner[], signal: AbortSignal) => ReturnType<typeof loadSearchRoots> {
   type Result = PromiseSettledResult<SearchScope['workspaces'][number]>;
   const roots = new Map<string, Promise<Result>>();
-  const key = (owner: WorkspaceOwner) => JSON.stringify([owner.gatewayId, owner.workspaceId]);
   return async (owners, signal) => {
     lifetime.throwIfAborted();
     signal.throwIfAborted();
-    const missing = owners.filter(owner => !roots.has(key(owner)));
+    const missing = owners.filter(owner => !roots.has(gatewayWorkspaceKey(owner)));
     if (missing.length) {
       const loading = loadSearchRoots(missing, lifetime, route).catch((reason: unknown): Result[] => missing.map(() => ({ status: 'rejected', reason })));
       missing.forEach((owner, index) => {
         const pending = loading.then(results => {
           const result = results[index];
-          if (result.status === 'rejected') roots.delete(key(owner));
+          if (result.status === 'rejected') roots.delete(gatewayWorkspaceKey(owner));
           return result;
         });
-        roots.set(key(owner), pending);
+        roots.set(gatewayWorkspaceKey(owner), pending);
       });
     }
-    return await awaitWithAbort(Promise.all(owners.map(owner => roots.get(key(owner))!)), signal);
+    return await awaitWithAbort(Promise.all(owners.map(owner => roots.get(gatewayWorkspaceKey(owner))!)), signal);
   };
 }
 

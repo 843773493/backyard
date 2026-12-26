@@ -52,3 +52,5 @@ AGENTS／Skill 候选的复制按钮直接交原 `resourceActions` 命令，保�
 配置候选复制直接使用原来源目录已公布的 URI；已打开的来源编辑器只还原原 target／source_key 并重读该目录元数据。不从文件名生成规范地址，不读取配置正文或保存；没有 URI 的逻辑来源明确拒绝复制，仍保留原设置编辑能力。
 
 只读来源／更改的损坏恢复记录沿原 TextResource serializer 保留原件及明确原因，使用原 EditorPlaceholder 和组关闭移除展示记录；没有可核验资源身份时不得发起路由或正文读取。正常引用仍交原 TextEditorService，工厂／服务故障不得误判成记录损坏，也不建立第二恢复存储。
+
+HTML 独立预览从文件树、编辑器标题栏、标签和正文右键共用 fileOpenMenu 的两条命令，固定源文件连接和发起组，侧开用 SIDE_GROUP。HtmlPreviewInput 与源码标签独立，共用 BrowserEditorPane 和 Thread 的 HtmlPreview。仅可见时持有专属 Browser，原文件保存后沿同一资源刷新，隐藏或关闭时释放，不能借用活动会话或停止其他 Browser。已有 Browser 选择 HTML 沿原资源导航。截图与录制下载共用 browserCaptureDownload，始终保留原 workspaceRequestKey。

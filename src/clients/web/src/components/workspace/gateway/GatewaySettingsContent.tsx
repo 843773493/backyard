@@ -1,11 +1,11 @@
 import PanelFeedback from '../../feedback/PanelFeedback.js';
 import { lazy, Suspense, useEffect, useState } from 'react';
 import { t } from '../../../../../shared/core/i18n/index.js';
-import type { GatewayRequestTarget } from '../../../api/workspaceIdentity';
+import { gatewayRequestKey, type GatewayRequestTarget } from '../../../api/workspaceIdentity';
 import { getGatewayHealth } from '../../../gatewayApi';
 import { errorSummary } from '../../../utils/errorMessage';
 import type { GatewayHealth, GatewayWorkspace, GatewayWorkspaceList } from '../../../types/backend';
-import type { ChannelBindingTarget } from '../../../types/protocol_generated/backyard/gateway/v2/channels.js';
+import type { ChannelBindingTarget } from '@backyard/protocol/json/gateway/v2/channels';
 import type { ConnectionMenuAction } from './GatewayConnectionsPanel';
 const Connections = lazy(() => import('./GatewayConnectionsPanel'));
 const Devices = lazy(() => import('./GatewayInboundAccessPanel'));
@@ -19,13 +19,14 @@ export interface GatewaySettingsContentProps {
   workspaces: GatewayWorkspace[];
   revision: number;
   target: GatewayRequestTarget;
+  onInstallPlugins: () => void;
+  revealChannelAccount?: { id: string };
   revealConnection?: { id: string };
   dialog?: 'ssh' | 'external-device';
   onCloseDialog: () => void;
   onChanged: () => void;
   mutateWorkspaceDirectory: (operation: () => Promise<GatewayWorkspaceList>, signal: AbortSignal, replaceMissingActive?: boolean) => Promise<void>;
   refreshWorkspaceDirectory: () => Promise<void>;
-  onRemoteGatewayReconnected: (id: string) => void;
   onOpenConfiguration: () => Promise<void>;
   onOpenLogs: (gatewayConnectionId: string) => void;
   onShowConnectionActions: (anchor: HTMLElement, actions: ConnectionMenuAction[]) => void;
@@ -55,11 +56,12 @@ export default function GatewaySettingsContent(props: GatewaySettingsContentProp
         </div>
         <Connections apiPort={0} gatewayId={props.entryGatewayId} workspaces={props.workspaces} revision={props.revision} reveal={props.revealConnection}
           adding={props.dialog === 'ssh'} onCloseAdd={props.onCloseDialog} onShowActions={props.onShowConnectionActions}
-          mutateWorkspaceDirectory={props.mutateWorkspaceDirectory} refreshWorkspaceDirectory={props.refreshWorkspaceDirectory} onRemoteGatewayReconnected={props.onRemoteGatewayReconnected}
+          mutateWorkspaceDirectory={props.mutateWorkspaceDirectory} refreshWorkspaceDirectory={props.refreshWorkspaceDirectory}
           onOpenConfiguration={props.onOpenConfiguration} onOpenLogs={props.onOpenLogs} />
       </> : props.page === 'credentials' ? <Devices apiPort={0} revision={props.revision} />
-        : <Channels key={JSON.stringify([props.target.gateway_id, props.target.gateway_connection_id])}
+        : <Channels key={gatewayRequestKey(props.target)}
           target={{ gateway_id: props.target.gateway_id, gateway_connection_id: props.target.gateway_connection_id }} revision={props.revision}
+          onInstallPlugins={props.onInstallPlugins} revealChannelAccount={props.revealChannelAccount}
           workspaces={props.workspaces} onShowActions={props.onShowConnectionActions} onOpenThread={props.onOpenChannelThread} />}
       {props.dialog === 'external-device' ? <DeviceAuthorizationDialog open apiPort={0} onClose={props.onCloseDialog}
         onDeviceConnectionsChanged={props.onChanged} /> : null}

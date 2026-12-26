@@ -47,11 +47,13 @@ from app.schemas.internal_v2.team import (
     TeamThreadDTO,
     TeamWorkMode,
 )
+from app.services.orchestration.delegated_result_delivery import read_delegation_tree
 
 from .board_manager import TeamBoardManager
 from .fanout_service import TeamAdmissionClosedError, TeamFanoutProtocol
 from .rules import (
     TASK_TRANSITIONS,
+    TeamInputRejected,
     find_task,
     require_active_member,
     required_text,
@@ -114,6 +116,7 @@ class TeamCoordinationService:
     def _directory(self, session_id: str, thread_id: str, *, include_details: bool,
                    include_candidates: bool) -> SessionTeamDirectoryDTO:
         self._factory.validate_owner_thread(session_id, thread_id)
+        position = self._sessions.directory_position(session_id, "teams")
         with self._store.control(session_id, read_only=True) as control, control.read_transaction() as connection:
             # 成员显示名和可加入的线程同团队快照一起读取，无需装载 Thread 运行态与报告。
             threads = [TeamThreadDTO(thread_id=row.thread_id, title=row.title)
@@ -169,7 +172,7 @@ class TeamCoordinationService:
                     board.paused_count += 1
             if not include_details:
                 board.tasks = []
-        return SessionTeamDirectoryDTO(session_id=session_id, items=list(boards.values()), threads=threads)
+        return SessionTeamDirectoryDTO(session_id=session_id, items=list(boards.values()), threads=threads, **position)
 
     @staticmethod
     def _execution_state(state: TurnExecutionState) -> TeamTaskExecutionState:
@@ -392,6 +395,32 @@ class TeamCoordinationService:
         for team_id, task_id in assignments:
             await self._boards.record_task_cancelled(session_id, team_id, task_id, binding=None, reason="target_archived")
 
+    async def board_activity(self, *, requester_session_id: str, requester_thread_id: str, team_id: str) -> dict[str, object]:
+        async with self._sessions.session_read_admission(requester_session_id):
+            return await run_sync_shielded(self._board_activity, requester_session_id, requester_thread_id, team_id)
+
+    def _board_activity(self, session_id: str, thread_id: str, team_id: str) -> dict[str, object]:
+        board = self._boards.get_for_member(session_id=session_id, thread_id=thread_id, team_id=team_id)
+        payload = board.model_dump(mode="json")
+        roots = {member.thread_id for member in board.members if member.thread_id != board.coordinator_thread_id}
+        if thread_id != board.coordinator_thread_id:
+            roots.intersection_update({thread_id})
+        with self._store.control(session_id, read_only=True) as control, control.read_transaction():
+            payload["delegations"] = read_delegation_tree(control, self._saver, session_id, roots) if roots else []
+            live = {row.thread_id for row in control.list_child_thread_rows(include_archived=False)}
+        live.add(board.coordinator_thread_id)
+        turns = defaultdict(set)
+        for task in board.tasks:
+            if task.assigned_turn_id and task.assignee_thread_id in live:
+                turns[task.assignee_thread_id].add(task.assigned_turn_id)
+        states = {owner: self._saver.turn_execution_states(session_id, owner, ids) for owner, ids in turns.items()}
+        for row in payload["tasks"]:
+            state = states.get(row["assignee_thread_id"], {}).get(row["assigned_turn_id"])
+            if state is not None:
+                row.update(execution_id=state.execution_id, execution_state=self._execution_state(state),
+                           execution_outcome=state.outcome)
+        return payload
+
     async def get_board(self, *, requester_session_id: str, requester_thread_id: str, team_id: str) -> TeamBoardDTO:
         return await run_sync_shielded(self._boards.get_for_member, session_id=requester_session_id, thread_id=requester_thread_id, team_id=team_id)
 
@@ -445,17 +474,25 @@ class TeamCoordinationService:
     async def assign_task(self, *, requester_session_id: str, requester_thread_id: str, team_id: str,
                           assignee_thread_id: str, title: str, description: str, phase: TeamTaskPhase,
                           cycle: int, depends_on_task_ids: list[str], start_assignee: bool,
-                          plan_reference: str | None = None) -> TeamTaskOperationDTO:
+                          plan_reference: str | None = None,
+                          requester_tool_call_id: str | None = None) -> TeamTaskOperationDTO:
         self._fanout.require_ready()
         if start_assignee and assignee_thread_id == requester_thread_id:
-            raise ValueError("当前线程登记自行执行的任务时必须使用 start_assignee=false")
+            raise TeamInputRejected("当前线程登记自行执行的任务时必须使用 start_assignee=false")
         admission = current_execution_admission()
         source_execution_id = None
         if admission is not None:
             if (admission.session_id, admission.thread_id) != (requester_session_id, requester_thread_id):
                 raise RuntimeError("团队分派的当前执行与原协调者不一致")
             source_execution_id = admission.execution_id
+        operation_id = None
+        if requester_tool_call_id is not None:
+            if admission is None:
+                raise RuntimeError("工具分派缺少原执行准入")
+            identity = json.dumps(("task", requester_session_id, admission.job_id, requester_tool_call_id))
+            operation_id = "tevt_" + hashlib.sha256(identity.encode()).hexdigest()[:32]
         board, task, revision = await self._boards.assign_task(
+            operation_id=operation_id,
             requester_session_id=requester_session_id, requester_thread_id=requester_thread_id,
             team_id=team_id, assignee_thread_id=assignee_thread_id, title=title, description=description,
             phase=phase, cycle=cycle, depends_on_task_ids=depends_on_task_ids, start_assignee=start_assignee,

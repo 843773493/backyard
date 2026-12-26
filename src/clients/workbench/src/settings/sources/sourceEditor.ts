@@ -21,10 +21,11 @@ import { COMPARE_WITH_SAVED_COMMAND_ID } from '../../../upstream/src/vs/workbenc
 import { registerWorkbenchContribution2, WorkbenchPhase } from '../../../upstream/src/vs/workbench/common/contributions.js';
 import { ITextFileService, TextFileEditorModelState } from '../../../upstream/src/vs/workbench/services/textfile/common/textfiles.js';
 import { IFilesConfigurationService } from '../../../upstream/src/vs/workbench/services/filesConfiguration/common/filesConfigurationService.js';
-import { HttpRequestError } from '../../../../web/src/api/http.js';
+import { onConnectionInvalidated } from '../../../../web/src/api/gateway/connectionDirectory.js';
+import { HttpRequestError, isDefinitiveHttpRejection } from '../../../../web/src/api/http.js';
 import type { GatewayRequestTarget } from '../../../../web/src/api/workspaceIdentity.js';
-import type { PluginConfigurationSchemasDTO } from '../../../../web/src/types/protocol_generated/backyard/gateway/v2/service_plugin.js';
-import type { ConfigDefinitionSyncRequest } from '../../../../web/src/types/protocol_generated/backyard/workspace/v2/public.js';
+import type { PluginConfigurationSchemasDTO } from '@backyard/protocol/json/gateway/v2/service_plugin';
+import type { ConfigDefinitionSyncRequest } from '@backyard/protocol/json/workspace/v2/public';
 import { ConfigurationSourceOwner, sourceBaseline, sourceStatus, sourceFailure, type SourceDocument, type SourceBaseline } from './sourceOwner.js';
 import { workspaceContext } from '../../workspace/workspaceContext.js';
 
@@ -108,11 +109,22 @@ class ConfigurationSourceFiles extends Disposable implements IFileSystemProvider
     const edit = this.edit(resource);
     if (!edit.baseline) throw new Error(t('settings.editor.restoredBaselineMissing'));
     const model = this.models.getModel(resource), version = model?.getVersionId();
+    const { owner, baseline } = edit;
+    const route = new AbortController();
+    const release = onConnectionInvalidated(0, owner.target, () => route.abort(new Error(t('settings.editor.sourceTargetChanged'))));
+    const active = signal ? AbortSignal.any([signal, route.signal]) : route.signal;
     try {
-      const result = await edit.owner.preflight(edit.owner.intent(edit.sourceKey, jsonc, edit.baseline), signal, modelRef);
-      if (model === this.models.getModel(resource) && version === model?.getVersionId()) this.clearValidation(resource);
+      active.throwIfAborted();
+      const result = await owner.preflight(owner.intent(edit.sourceKey, jsonc, baseline), active, modelRef);
+      active.throwIfAborted();
+      if (edit.owner !== owner || baseline !== edit.baseline || model !== this.models.getModel(resource)
+        || version !== model?.getVersionId()) throw new Error(t('settings.editor.sourceTargetChanged'));
+      this.clearValidation(resource);
       return result;
-    } catch (error) { this.showValidation(resource, jsonc, model, version, error); throw error; }
+    } catch (error) {
+      if (!active.aborted && edit.owner === owner) this.showValidation(resource, jsonc, model, version, error);
+      throw error;
+    } finally { release(); }
   }
 
   clearValidation(resource: URI): void { this.markers.remove(validationMarkerOwner, [resource]); }
@@ -158,7 +170,15 @@ class ConfigurationSourceFiles extends Disposable implements IFileSystemProvider
   prepareEditor(target: GatewayRequestTarget, sourceKey: string, document: SourceDocument): URI {
     const resource = configSourceEditorUri(target, sourceKey), edit = this.edit(resource);
     // 显式重选只切换后续传输，保留当前草稿、CAS 和原提交身份。
-    if (edit.owner.target.gateway_connection_id !== target.gateway_connection_id) edit.owner = new ConfigurationSourceOwner(target);
+    if (edit.owner.target.gateway_connection_id !== target.gateway_connection_id) {
+      edit.owner = new ConfigurationSourceOwner(target);
+      if (edit.observation) {
+        edit.observation.abort.abort();
+        edit.observation.refresh.dispose();
+        edit.observation = this.observeSource(resource, edit, edit.observation.users);
+        edit.observation.refresh.schedule();
+      }
+    }
     if (!edit.document) {
       edit.initial = document;
       this.update(resource, edit, document);
@@ -338,6 +358,8 @@ class ConfigurationSourceFiles extends Disposable implements IFileSystemProvider
     const edit = this.edit(resource), owner = edit.owner;
     const model = this.models.getModel(resource), version = model?.getVersionId();
     if (edit.saving) throw new Error(t('configuration.entities.saveInProgress'));
+    const route = new AbortController();
+    const release = onConnectionInvalidated(0, owner.target, () => route.abort(new Error(t('settings.editor.sourceTargetChanged'))));
     edit.saving = true;
     try {
       this.changed.fire(resource);
@@ -354,21 +376,38 @@ class ConfigurationSourceFiles extends Disposable implements IFileSystemProvider
       }
       if (!document.writable) throw createFileSystemProviderError(t('settings.editor.selectedReadOnly'), FileSystemProviderErrorCode.NoPermissions);
       if (!edit.baseline) throw new Error(t('settings.editor.restoredBaselineMissing'));
-      const intent = owner.intent(edit.sourceKey, jsonc, edit.baseline);
+      const baseline = edit.baseline;
+      const intent = owner.intent(edit.sourceKey, jsonc, baseline);
+      const checkDraft = () => {
+        route.signal.throwIfAborted();
+        if (edit.owner !== owner || this.edits.get(resource.toString()) !== edit || baseline !== edit.baseline
+          || model !== this.models.getModel(resource) || version !== model?.getVersionId()) {
+          throw new Error(t('settings.editor.sourceTargetChanged'));
+        }
+      };
       let writing = false;
       let unchanged = false;
       let saved: SourceDocument;
       try {
-        const preflight = await owner.preflight(intent);
+        checkDraft();
+        const preflight = await owner.preflight(intent, route.signal);
+        checkDraft();
         unchanged = preflight.changed_paths.length === 0;
         await this.setSubmission(resource, edit, { key: intent.idempotency_key, gatewayConnectionId: owner.target.gateway_connection_id });
+        checkDraft();
         writing = true;
         saved = await owner.save(intent);
       } catch (error) {
+        if (!writing) {
+          if (this.edits.get(resource.toString()) === edit && this.pendingSubmission(resource) === intent.idempotency_key) {
+            await this.setSubmission(resource, edit);
+          }
+          checkDraft();
+        }
         this.showValidation(resource, jsonc, model, version, error);
         // PUT 的网络或服务端错误可能已经提交；只沿原键查询，后续保存也不能换键重放。
-        const uncertain = writing && !(error instanceof HttpRequestError && error.status >= 400 && error.status < 500);
-        if (!uncertain) await this.setSubmission(resource, edit);
+        const uncertain = writing && !isDefinitiveHttpRejection(error);
+        if (writing && !uncertain) await this.setSubmission(resource, edit);
         const latest = await owner.read(edit.sourceKey, writing ? intent.idempotency_key : undefined).catch(readError => {
           throw new AggregateError([error, readError], uncertain ? t('settings.editor.unknownAndReadFailed', intent.idempotency_key) : t('settings.editor.changeAndReadFailed'));
         });
@@ -391,54 +430,56 @@ class ConfigurationSourceFiles extends Disposable implements IFileSystemProvider
       if (model === this.models.getModel(resource) && version === model?.getVersionId()) this.clearValidation(resource);
       edit.baseline = sourceBaseline(saved);
       this.reportSavedSource(saved, { unchanged });
-    } finally { edit.saving = false; this.changed.fire(resource); }
+    } finally { release(); edit.saving = false; this.changed.fire(resource); }
   }
   async rebase(resource: URI): Promise<void> {
     const edit = this.edit(resource);
     if (edit.submission) throw new Error(t('settings.editor.unresolvedNoPreflight'));
-    const owner = edit.owner;
+    const { owner, baseline } = edit;
+    const model = this.models.getModel(resource), version = model?.getVersionId();
     const latest = await owner.read(edit.sourceKey);
     const accepted = await this.dialogs.confirm({ type: 'warning', message: t('settings.editor.confirmRebase'), primaryButton: t('settings.editor.useLatestBaseline'),
       detail: t('settings.editor.rebaseDetail', sourceStatus(latest)) });
     if (!accepted.confirmed) return;
+    if (edit.owner !== owner || this.edits.get(resource.toString()) !== edit || edit.submission || edit.saving
+      || edit.baseline !== baseline || model !== this.models.getModel(resource) || version !== model?.getVersionId()) {
+      throw new Error(t('settings.editor.sourceTargetChanged'));
+    }
     edit.baseline = sourceBaseline(latest); this.update(resource, edit, latest);
     this.notifications.info(t('settings.editor.rebaseCompleted'));
+  }
+  private observeSource(resource: URI, edit: SourceEdit, users: number) {
+    const abort = new AbortController();
+    let reading = false, again = false;
+    const refresh = new RunOnceScheduler(() => {
+      if (reading) { again = true; return; }
+      reading = true;
+      const owner = edit.owner;
+      void owner.read(edit.sourceKey, undefined, abort.signal).then(document => {
+        if (abort.signal.aborted || owner !== edit.owner) return;
+        const changed = edit.document?.file_digest !== document.file_digest;
+        this.update(resource, edit, document);
+        if (changed) this.fileChanges.fire([{ resource, type: FileChangeType.UPDATED }]);
+      }).catch(error => { if (!abort.signal.aborted) this.notifications.error(error); }).finally(() => {
+        reading = false;
+        if (again && !abort.signal.aborted) { again = false; refresh.schedule(); }
+      });
+    }, 120);
+    void edit.owner.watch(abort.signal, () => refresh.schedule()).catch(error => {
+      if (!abort.signal.aborted) this.notifications.error(error);
+    });
+    return { abort, users, refresh };
   }
   watch(resource: URI): IDisposable {
     if (this.schemaDocument(resource)) return Disposable.None;
     const edit = this.edit(resource);
-    if (!edit.observation) {
-      const abort = new AbortController();
-      let reading = false, again = false;
-      const refresh = new RunOnceScheduler(() => {
-        if (reading) { again = true; return; }
-        reading = true;
-        const read = () => edit.owner.read(edit.sourceKey, undefined, abort.signal);
-        void read().catch(error => {
-          // 已收到更新事件，补读遇到 Gateway 上游连接中断时重试一次。
-          if (!abort.signal.aborted && error instanceof HttpRequestError && error.status === 502) return read();
-          throw error;
-        }).then(document => {
-          if (abort.signal.aborted) return;
-          const changed = edit.document?.file_digest !== document.file_digest;
-          this.update(resource, edit, document);
-          if (changed) this.fileChanges.fire([{ resource, type: FileChangeType.UPDATED }]);
-        }).catch(error => { if (!abort.signal.aborted) this.notifications.error(error); }).finally(() => {
-          reading = false;
-          if (again && !abort.signal.aborted) { again = false; refresh.schedule(); }
-        });
-      }, 120);
-      edit.observation = { abort, users: 0, refresh };
-      void edit.owner.watch(abort.signal, () => refresh.schedule()).catch(error => {
-        if (!abort.signal.aborted) this.notifications.error(error);
-      });
-    }
-    const observation = edit.observation;
-    ++observation.users;
+    edit.observation ??= this.observeSource(resource, edit, 0);
+    ++edit.observation.users;
     return { dispose: () => {
-      if (--observation.users) return;
+      const observation = edit.observation;
+      if (!observation || --observation.users) return;
       observation.abort.abort(); observation.refresh.dispose();
-      if (edit.observation === observation) edit.observation = undefined;
+      edit.observation = undefined;
     } };
   }
   async mkdir(): Promise<void> { throw new Error(t('settings.editor.mkdirUnsupported')); }

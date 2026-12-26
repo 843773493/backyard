@@ -1,7 +1,93 @@
 import { browserRuntimeFailure } from "../browserRuntime.js";
+import { SENSITIVE_FORM_SELECTOR } from "../operations/browserPageActions.js";
 import { PREVIEW_ORIGINS } from "./browserHtmlPreview.js";
 
 const CHECKPOINT_VERSION = 1;
+
+// Playwright 在文档中独立执行此函数。采集和恢复须按当时的实际控件使用同一判定。
+function checkpointPage({ sensitiveSelector, state }) {
+  if (state) {
+    if (location.href !== state.url) return;
+    for (const control of state.controls) {
+      const element = document.querySelector(control.selector);
+      if (!(element instanceof HTMLInputElement
+        || element instanceof HTMLTextAreaElement
+        || element instanceof HTMLSelectElement)) continue;
+      if (element.matches(sensitiveSelector)) continue;
+      element.value = control.value;
+      if (element instanceof HTMLInputElement && control.checked !== null) {
+        element.checked = control.checked;
+      }
+      if (element instanceof HTMLSelectElement && Array.isArray(control.selected_values)) {
+        const selectedValues = new Set(control.selected_values);
+        for (const option of element.options) option.selected = selectedValues.has(option.value);
+      }
+      element.dispatchEvent(new Event("input", { bubbles: true }));
+      element.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+    window.scrollTo(state.scroll_x, state.scroll_y);
+    return;
+  }
+
+  // 本次同步采集内按父节点索引一次兄弟顺序；后一次采集必须重新读取DOM。
+  const siblingIndexesByParent = new WeakMap();
+  function selectorFor(element) {
+    if (element.id) return `#${CSS.escape(element.id)}`;
+    const segments = [];
+    let current = element;
+    while (current instanceof Element && current !== document.documentElement) {
+      const tag = current.tagName.toLowerCase();
+      const parent = current.parentElement;
+      let siblings = parent ? siblingIndexesByParent.get(parent) : null;
+      if (parent && !siblings) {
+        siblings = { counts: new Map(), positions: new Map() };
+        for (const child of parent.children) {
+          const position = (siblings.counts.get(child.tagName) || 0) + 1;
+          siblings.counts.set(child.tagName, position);
+          siblings.positions.set(child, position);
+        }
+        siblingIndexesByParent.set(parent, siblings);
+      }
+      const suffix = siblings && siblings.counts.get(current.tagName) > 1
+        ? `:nth-of-type(${siblings.positions.get(current)})`
+        : "";
+      segments.unshift(`${tag}${suffix}`);
+      current = current.parentElement;
+    }
+    return segments.join(" > ");
+  }
+
+  const controls = [...document.querySelectorAll("input, textarea, select")].filter(element => !element.matches(sensitiveSelector)).map((element) => ({
+    selector: selectorFor(element),
+    value: element.value,
+    checked: element instanceof HTMLInputElement ? element.checked : null,
+    selected_values: element instanceof HTMLSelectElement
+      ? [...element.selectedOptions].map((option) => option.value)
+      : null,
+  }));
+  let sessionStorageState;
+  try {
+    sessionStorageState = {
+      available: true,
+      origin: location.origin,
+      entries: Object.entries(sessionStorage),
+      error: null,
+    };
+  } catch (error) {
+    sessionStorageState = {
+      available: false,
+      origin: location.origin,
+      entries: [],
+      error: error instanceof Error ? error.message : String(error),
+    };
+  }
+  return {
+    scroll_x: window.scrollX,
+    scroll_y: window.scrollY,
+    controls,
+    session_storage: sessionStorageState,
+  };
+}
 
 async function capturePageState(session, entry) {
   const preview = entry.htmlPreview?.entry || entry.reopenHtml;
@@ -14,66 +100,8 @@ async function capturePageState(session, entry) {
     };
   }
   try {
-    const pageState = await entry.page.evaluate(() => {
-      // 本次同步采集内按父节点索引一次兄弟顺序；后一次采集必须重新读取DOM。
-      const siblingIndexesByParent = new WeakMap();
-      function selectorFor(element) {
-        if (element.id) return `#${CSS.escape(element.id)}`;
-        const segments = [];
-        let current = element;
-        while (current instanceof Element && current !== document.documentElement) {
-          const tag = current.tagName.toLowerCase();
-          const parent = current.parentElement;
-          let siblings = parent ? siblingIndexesByParent.get(parent) : null;
-          if (parent && !siblings) {
-            siblings = { counts: new Map(), positions: new Map() };
-            for (const child of parent.children) {
-              const position = (siblings.counts.get(child.tagName) || 0) + 1;
-              siblings.counts.set(child.tagName, position);
-              siblings.positions.set(child, position);
-            }
-            siblingIndexesByParent.set(parent, siblings);
-          }
-          const suffix = siblings && siblings.counts.get(current.tagName) > 1
-            ? `:nth-of-type(${siblings.positions.get(current)})`
-            : "";
-          segments.unshift(`${tag}${suffix}`);
-          current = current.parentElement;
-        }
-        return segments.join(" > ");
-      }
+    const pageState = await entry.page.evaluate(checkpointPage, { sensitiveSelector: SENSITIVE_FORM_SELECTOR });
 
-      const controls = [...document.querySelectorAll("input, textarea, select")].map((element) => ({
-        selector: selectorFor(element),
-        value: element.value,
-        checked: element instanceof HTMLInputElement ? element.checked : null,
-        selected_values: element instanceof HTMLSelectElement
-          ? [...element.selectedOptions].map((option) => option.value)
-          : null,
-      }));
-      let sessionStorageState;
-      try {
-        sessionStorageState = {
-          available: true,
-          origin: location.origin,
-          entries: Object.entries(sessionStorage),
-          error: null,
-        };
-      } catch (error) {
-        sessionStorageState = {
-          available: false,
-          origin: location.origin,
-          entries: [],
-          error: error instanceof Error ? error.message : String(error),
-        };
-      }
-      return {
-        scroll_x: window.scrollX,
-        scroll_y: window.scrollY,
-        controls,
-        session_storage: sessionStorageState,
-      };
-    });
     const url = entry.page.url();
     const requestedUrl = entry.requestedUrl || url;
     const internalPreview = PREVIEW_ORIGINS.test(url) || PREVIEW_ORIGINS.test(requestedUrl);
@@ -151,29 +179,7 @@ function sessionStorageInitScript(state) {
   };
 }
 
-async function restorePageState(page, pageState) {
-  await page.evaluate((state) => {
-    for (const control of state.controls) {
-      const element = document.querySelector(control.selector);
-      if (!(element instanceof HTMLInputElement
-        || element instanceof HTMLTextAreaElement
-        || element instanceof HTMLSelectElement)) continue;
-      element.value = control.value;
-      if (element instanceof HTMLInputElement && control.checked !== null) {
-        element.checked = control.checked;
-      }
-      if (element instanceof HTMLSelectElement && Array.isArray(control.selected_values)) {
-        const selectedValues = new Set(control.selected_values);
-        for (const option of element.options) option.selected = selectedValues.has(option.value);
-      }
-      element.dispatchEvent(new Event("input", { bubbles: true }));
-      element.dispatchEvent(new Event("change", { bubbles: true }));
-    }
-    window.scrollTo(state.scroll_x, state.scroll_y);
-  }, pageState);
-}
-
-export async function restoreBrowserCheckpoint(session, checkpoint) {
+export async function restoreBrowserCheckpoint(session, checkpoint, { replaceActivePage = false } = {}) {
   if (checkpoint?.version !== CHECKPOINT_VERSION || checkpoint.browser_id !== session.id) {
     throw new Error(
       `浏览器检查点不兼容: browser_id=${session.id}, version=${checkpoint?.version}, checkpoint_browser_id=${checkpoint?.browser_id}`,
@@ -189,6 +195,8 @@ export async function restoreBrowserCheckpoint(session, checkpoint) {
     storageState: checkpoint.storage_state,
   });
   try {
+    const activePageId = checkpoint.pages.some(page => page.page_id === checkpoint.active_page_id)
+      ? checkpoint.active_page_id : checkpoint.pages[0].page_id;
     for (const pageState of checkpoint.pages) {
       const restoreUrl = checkpointRestoreUrl(pageState);
       const page = await session.createRuntimePage(pageState.page_id);
@@ -207,12 +215,15 @@ export async function restoreBrowserCheckpoint(session, checkpoint) {
           activate: false,
         });
         entry.createdAt = pageState.created_at;
+        // 目标页将由排队中的显式导航接管。只恢复浏览上下文和标签身份。
+        if (replaceActivePage && pageState.page_id === activePageId) continue;
         entry.reopenHtml = pageState.reopen_html || null;
         entry.requestedUrl = pageState.requested_url;
         stage = "restore_navigation";
         await page.goto(restoreUrl, { waitUntil: "domcontentloaded" });
         stage = "restore_controls";
-        await restorePageState(page, pageState);
+        const { controls, scroll_x, scroll_y, url } = pageState;
+        await page.evaluate(checkpointPage, { sensitiveSelector: SENSITIVE_FORM_SELECTOR, state: { controls, scroll_x, scroll_y, url } });
       } catch (cause) {
         const error = browserRuntimeFailure({ browserId: session.id, pageId: pageState.page_id, stage, cause });
         if (stage === "restore_navigation" || stage === "restore_controls") {
@@ -224,9 +235,6 @@ export async function restoreBrowserCheckpoint(session, checkpoint) {
       }
     }
     session.bindContextPageEvents();
-    const activePageId = session.pageEntries.has(checkpoint.active_page_id)
-      ? checkpoint.active_page_id
-      : checkpoint.pages[0].page_id;
     await session.activatePage(activePageId);
   } catch (error) {
     try {

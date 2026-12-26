@@ -329,8 +329,8 @@ async def test_record_activity_during_block_does_not_predate_release_restart() -
             ResidencyBlocker(kind="node_debug_process", reason="Node 调试进程运行中"),
         )
 
-        def residency_blockers(self, session_id: str, thread_id: str):
-            return self.blockers
+        def residency_blockers(self, session_id: str, thread_ids: tuple[str, ...]):
+            return dict.fromkeys(thread_ids, self.blockers)
 
     source = _StaticSource()
     tracker.add_blocker_source(source)

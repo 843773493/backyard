@@ -31,6 +31,7 @@ from app.schemas.gateway.skill_sources import (
     GatewaySkillSourceEntryDTO,
     GatewaySkillSourcesDTO,
     PluginSkillSourceDTO,
+    PublishedPluginDTO,
 )
 from app.schemas.internal_v2.resource_navigation import (
     ResourceNavigationRequest,
@@ -75,6 +76,7 @@ class _PluginSkills:
     binding: PluginBinding
     entries: tuple[GatewaySkillSourceEntryDTO, ...]
     roots: dict[str, Path]
+    plugin: PublishedPluginDTO
 
 
 @dataclass(frozen=True, slots=True)
@@ -82,6 +84,7 @@ class _GatewaySkillPublication:
     revision: str
     entries: tuple[GatewaySkillSourceEntryDTO, ...]
     available: bool
+    plugins: tuple[PublishedPluginDTO, ...] = ()
 
 
 class GatewaySkillPublicationsClosed(RuntimeError):
@@ -147,7 +150,11 @@ class GatewaySkillSourceOwner:
                     byte_length=len(raw), content=content, available=True, plugin=source,
                 ))
                 roots[parse_resource_uri(uri).tail_segments[0]] = root
-        return _PluginSkills(binding, tuple(entries), roots)
+        return _PluginSkills(binding, tuple(entries), roots, PublishedPluginDTO(
+            package_id=binding.package_id, plugin_id=binding.plugin_id,
+            package_version=binding.package_version, package_digest=installed.digest,
+            name=declaration.name, scope=declaration.instance_scope,
+        ))
 
     def _validate_plugin_candidates(self, candidates: dict[PluginSkillKey, _PluginSkills],
                                     existing: tuple[GatewaySkillSourceEntryDTO, ...] | None = None) -> None:
@@ -436,15 +443,18 @@ class GatewaySkillSourceOwner:
         if self._plugin_skills:
             accepted = self._audience_publications.get(workspace_id)
             if accepted is None:
-                entries = (*publication.entries, *(entry for key, skills in self._plugin_skills.items()
-                           if key[2] in {None, workspace_id} for entry in skills.entries))
+                visible = tuple(skills for key, skills in self._plugin_skills.items()
+                                if key[2] in {None, workspace_id} and skills.binding.enabled)
+                entries = (*publication.entries, *(entry for skills in visible for entry in skills.entries))
+                plugins = tuple(skills.plugin for skills in visible)
                 accepted = _GatewaySkillPublication(
-                    gateway_skill_revision(self.gateway_id, publication.available, entries), entries, publication.available)
+                    gateway_skill_revision(self.gateway_id, publication.available, entries, plugins),
+                    entries, publication.available, plugins)
                 self._audience_publications[workspace_id] = accepted
             publication = accepted
         return GatewaySkillSourcesDTO(
             gateway_id=self.gateway_id, workspace_id=workspace_id,
-            revision=publication.revision, entries=publication.entries,
+            revision=publication.revision, entries=publication.entries, plugins=publication.plugins,
             available=publication.available,
             error_code=None if publication.available else "source-unavailable",
         )

@@ -9,7 +9,8 @@ import { replaceSessionMetadata } from "../../../state/session/sessions";
 import { appendFrontendEvent } from "../../../state/traceEvents";
 import { sessionScopeKey } from "../../../state/session/sessionScope";
 import { errorMessage, ReportedAggregateError } from "../../../utils/errorMessage";
-import { gatewayWorkspaceKey, requireGatewayWorkspaceRequestTarget, workspaceOwnerFromKey } from "../../../api/workspaceIdentity";
+import { revokeSessionDirectories } from "../useSessionDirectory";
+import { gatewayWorkspaceKey, requireGatewayWorkspaceRequestTarget, workspaceOwnerFromKey, workspaceRequestKey } from "../../../api/workspaceIdentity";
 import {
   catalogOutboxOperationIsTerminal,
   type CatalogOutboxIntent,
@@ -26,7 +27,7 @@ import {
 
 export function useSessionCatalogActions(context: SessionLifecycleContext) {
   const {
-    apiPort, currentSession, activeGatewayWorkspaceId,
+    apiPort, currentSession, activeGatewayWorkspaceId, readState,
     currentSessionGatewayWorkspaceId, setState, sessionCatalogOutboxRuntime,
     workspaceRequestTargets, requireThreadAction,
   } = context;
@@ -348,6 +349,11 @@ export function useSessionCatalogActions(context: SessionLifecycleContext) {
         );
       }
       const resolvedWorkspaceId = stateWorkspaceKey(workspaceIdForRequest);
+      const workspaceRoute = workspaceRequestKey(workspaceRequestTarget(workspaceIdForRequest));
+      const sessions = readState().sessionsByWorkspace.get(resolvedWorkspaceId) ?? [];
+      for (const id of collectCascadedSessionIds(sessions, sessionId)) {
+        revokeSessionDirectories({ port: apiPort, workspaceId: workspaceRoute, sessionId: id }, t('navigation.sessions.deleted', id));
+      }
       invalidateWorkspaceSessionListSnapshot(apiPort, gatewayWorkspaceKey(workspaceOwnerFromKey(workspaceIdForRequest)));
       setState((prev) => {
         const previousSessions = prev.sessionsByWorkspace.get(resolvedWorkspaceId)
@@ -372,6 +378,7 @@ export function useSessionCatalogActions(context: SessionLifecycleContext) {
     [
       activeGatewayWorkspaceId,
       apiPort,
+      readState,
       currentSessionGatewayWorkspaceId,
       sessionCatalogOutboxRuntime,
       submitCatalogMutation,

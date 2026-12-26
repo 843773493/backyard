@@ -12,8 +12,9 @@ function panel(onOpenThread: React.ComponentProps<typeof SessionTeamPanel>["onOp
     running_count: 0, queued_count: 0, paused_count: 0 };
   return <WarmConfirmProvider><SessionTeamPanel
     workspaceId={gatewayWorkspaceKey({ gatewayId: "gateway", workspaceId: "workspace" })}
+    activities={new Map([["thr_reviewer", { thread_id: "thr_reviewer", status: "running", paused: false }]])}
     sessionId={sessionId} teamId="team_review" loading={false} error={null} refresh={() => {}}
-    onOpenThread={onOpenThread} onSelect={() => {}} data={{ session_id: sessionId,
+    onOpenThread={onOpenThread} onSelect={() => {}} data={{ session_id: sessionId, generation: "a", revision: 2,
       threads: [{ thread_id: "thr_reviewer", title: "文档审查" }],
       items: [
         { ...shared, team_id: "team_other", name: "其它团队", members: [], tasks: [] },
@@ -44,6 +45,7 @@ test("团队目录只打开选定团队，成员显示名称，未结任务可�
     expect(details.findByType("p").children).toEqual(["等待正文确认"]);
     const text = root.findAllByType("span").flatMap(node => node.children).filter(child => typeof child === "string").join("");
     expect(text).toContain("文档审查");
+    expect(root.findByProps({ "data-activity-status": "running" }).children).toEqual(["运行中"]);
     expect(text).not.toMatch(/团队版本|thr_main|thr_reviewer/);
   } finally { act(() => renderer.unmount()); }
 });
@@ -60,7 +62,7 @@ test("成员打开原对话，任务定位原派发回合，右键与更多菜�
     row.findAllByType("button")[0].props.onClick();
     const summary = renderer.root.findByType("summary");
     const [title, more] = summary.findAllByType("button");
-    const source = { closest: () => null, getRootNode: () => ({}), ownerDocument: { getSelection: () => null } };
+    const source = { isConnected: true, closest: () => null, getRootNode: () => ({}), ownerDocument: { getSelection: () => null } };
     const event = { currentTarget: source, target: source, preventDefault() {}, stopPropagation() {} };
     title.props.onClick(event);
     expect(opened).toEqual([["thr_reviewer", "文档审查"], ["thr_reviewer", "文档审查", "turn_original"]]);

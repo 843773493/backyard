@@ -66,3 +66,19 @@ class TerminalJsonMessage(_message.Message):
     type: str
     payload: _struct_pb2.Struct
     def __init__(self, type: _Optional[str] = ..., payload: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ...) -> None: ...
+
+class TerminalReadCursor(_message.Message):
+    __slots__ = ("sequence", "decoder_state")
+    SEQUENCE_FIELD_NUMBER: _ClassVar[int]
+    DECODER_STATE_FIELD_NUMBER: _ClassVar[int]
+    sequence: int
+    decoder_state: str
+    def __init__(self, sequence: _Optional[int] = ..., decoder_state: _Optional[str] = ...) -> None: ...
+
+class TerminalReadRequest(_message.Message):
+    __slots__ = ("cursor", "observe_completion")
+    CURSOR_FIELD_NUMBER: _ClassVar[int]
+    OBSERVE_COMPLETION_FIELD_NUMBER: _ClassVar[int]
+    cursor: TerminalReadCursor
+    observe_completion: bool
+    def __init__(self, cursor: _Optional[_Union[TerminalReadCursor, _Mapping]] = ..., observe_completion: _Optional[bool] = ...) -> None: ...

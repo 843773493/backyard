@@ -10,7 +10,7 @@ import type { ISCMHistoryItem, ISCMHistoryItemChange, ISCMHistoryItemRef, ISCMHi
 import { t } from '../../../shared/core/i18n/index.js';
 import { type WorkspaceRouteOwner } from '../../../web/src/api/workspaceIdentity.js';
 import type { WorkspaceGitBlameDTO, WorkspaceGitHistoryAncestorDTO, WorkspaceGitHistoryChangesDTO, WorkspaceGitHistoryCommit,
-  WorkspaceGitHistoryPageDTO, WorkspaceGitHistoryRef, WorkspaceGitHistoryRefsDTO, WorkspaceGitTimelineDTO } from '../../../web/src/types/protocol_generated/backyard/workspace/v2/public.js';
+  WorkspaceGitHistoryPageDTO, WorkspaceGitHistoryRef, WorkspaceGitHistoryRefsDTO, WorkspaceGitTimelineDTO } from '@backyard/protocol/json/workspace/v2/public';
 import { resourceFileRootUri } from '../../../web/src/utils/workspaceFileReferences.js';
 import { gitComparisonUri, type GitComparison } from '../resources/gitComparisonDocuments.js';
 import { gateway } from './agentApi.js';

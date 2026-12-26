@@ -16,6 +16,7 @@
 
 # 规范
 
+- 消息、Markdown 与附件预览通过 `previewLifetime` 绑定授权和展示者自己的 URL，退出时调用 `close`。只有固定 512px 缩略图使用 `loadThumbnail`。原件按需获取，独立下载不借用预览名额。
 - 媒体类型与 URL 处理优先复用 `utils/messageMedia` 下的纯函数。
 - 导入其他 hook 或共享模块时使用显式相对路径，禁止任何指向旧平铺路径的转发层。
 - 代码注释使用中文，专业术语除外。

@@ -1,10 +1,10 @@
 # 目录用途
 
-`server/` 实现 Debug 插件的受管运行入口、Node 目标生命周期与 Inspector 消息转发。
+`server/` 实现 Debug 插件的受管运行入口、Node Inspector 与 Python debugpy 的生命周期及协议交互。
 
 # 可修改内容
 
-- 可以维护 `entry.js`、运行时协议验证和本目录对应的测试。
+- 可以维护 `entry.js`、`debugpy.js`、运行时协议验证和本目录对应的测试。
 - 可以调用共享的插件管理、日志、请求解析与关闭模块。
 
 # 不可修改内容

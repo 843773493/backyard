@@ -23,6 +23,7 @@ from tests.support.processes.gateway import (
     LOCAL_TOKEN_HEADERS,
     close_gateway_process,
     start_gateway_process,
+    wait_for_gateway_json,
 )
 from tests.support.workspaces import (
     install_test_workspace_config,
@@ -66,6 +67,14 @@ def maintenance_case(request: pytest.FixtureRequest):
         },
     )
     try:
+        # Gateway 开始监听后才恢复受管 Backend，先等待默认工作区完成启动。
+        wait_for_gateway_json(
+            f"http://127.0.0.1:{gateway.port}/api/gateway/workspaces",
+            LOCAL_TOKEN_HEADERS["X-Local-Token"], gateway.process,
+            lambda body: any(item["system_default"] and item["status"] == "ready"
+                             for item in body["data"]["items"]),
+            timeout_seconds=90,
+        )
         with httpx.Client(
             base_url=f"http://127.0.0.1:{gateway.port}", headers=LOCAL_TOKEN_HEADERS, timeout=90, trust_env=False,
         ) as client:

@@ -32,6 +32,7 @@ from app.gateway.auth import (
     verify_gateway_token,
 )
 from app.gateway.control.gateway_state import GatewayStateStore
+from app.gateway.control.provider_usage import UsageLedger, UsageSync
 from app.gateway.federation import RemoteGatewayConnection
 from app.gateway.main import gateway_http_exception_handler
 from app.gateway.registry import GatewayWorkspaceRegistry, WorkspaceTarget
@@ -517,7 +518,7 @@ async def test_reconnect_refusal_keeps_status_without_publishing_exception_body(
     error = error_type(native_location)
     previous_commit = registry._last_committed_snapshot
 
-    async def reject_reconnect(_workspace_id: str) -> None:
+    async def reject_reconnect(_workspace_id: str, *, gateway_connection_id: str | None) -> None:
         raise error
 
     monkeypatch.setattr(workspace_runtime_controller_case.controller, "reconnect_ssh", reject_reconnect)
@@ -577,7 +578,7 @@ async def test_reconnect_http_preserves_primary_error_when_connection_error_reco
     recorded_errors: list[str] = []
     mark_connection_error = registry.mark_connection_error
 
-    async def fail_reconnect(_workspace_id: str) -> None:
+    async def fail_reconnect(_workspace_id: str, *, gateway_connection_id: str | None) -> None:
         raise primary_error
 
     def fail_mark_connection_error(_workspace_id: str, _error: str) -> None:
@@ -2137,3 +2138,49 @@ async def test_federation_backend_restart_rejects_unpaired_peer_before_controlle
     assert response.status_code == 401
     assert case.graph.owner.process is process and case.graph.owner.contract is contract and not process.closed
     assert not case.runtime_actions and not process_boundary.starts
+
+
+@pytest.mark.parametrize("controller_registry_store", [True], indirect=True)
+async def test_unsettled_usage_preserves_stopped_registration_for_remount_and_delete_retry(
+    workspace_runtime_controller_case, tmp_path, monkeypatch,
+) -> None:
+    case = workspace_runtime_controller_case
+    registry, controller, owner = case.registry, case.controller, case.graph.owner
+    ledger = registry.provider_usage = UsageLedger(GATEWAY_ID, tmp_path / "provider-usage.sqlite")
+    opening = UsageSync.model_validate({
+        "gateway_id": GATEWAY_ID, "generation": "meter", "started_at": "2025-01-01T00:00:00Z",
+        "after_revision": 0, "revision": 0, "latest_revision": 0, "groups": [],
+        "open_epoch": 1, "open_id": "1" * 32, "closed": False, "has_gap": False,
+    })
+    await ledger.receive(UUID_A, opening)
+    resumed = opening.model_copy(update={"open_epoch": 2, "open_id": "2" * 32})
+
+    async def membership(_owner, _contract, workspace_id, *, adding, request_id):
+        assert workspace_id == UUID_A
+        if adding:
+            await ledger.receive(UUID_A, resumed)
+        elif request_id != "unconfirmed":
+            await ledger.receive(UUID_A, resumed.model_copy(update={"closed": True}))
+
+    monkeypatch.setattr(controller, "_request_membership", membership)
+    with pytest.raises(ValueError, match="未结清"):
+        await controller.remove_managed_workspace(UUID_A, request_id="unconfirmed")
+    assert not registry.resolve(UUID_A).desired_running
+    assert registry.backend_owner(UUID_A) is None and owner.sealed_member is None
+    assert registry.backend_owner(UUID_B) is owner
+    await controller.start_managed_backend(UUID_A, request_id="remount")
+    assert registry.backend_owner(UUID_A) is owner
+    with pytest.raises(ValueError, match="未结清"):
+        await ledger.require_settled(UUID_A, False)
+
+    def interrupted(**_kwargs):
+        raise OSError("登记事务中断")
+
+    with monkeypatch.context() as fault:
+        fault.setattr(registry, "_save", interrupted)
+        with pytest.raises(OSError, match="登记事务中断"):
+            await controller.remove_managed_workspace(UUID_A, request_id="interrupted")
+    await ledger.require_settled(UUID_A, False)
+    assert registry.has_target(UUID_A)
+    await controller.remove_managed_workspace(UUID_A, request_id="retry")
+    assert not registry.has_target(UUID_A) and registry.backend_owner(UUID_B) is owner

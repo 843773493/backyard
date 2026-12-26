@@ -1,5 +1,7 @@
 import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import net from "node:net";
+import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { LAUNCHER_STARTUP_TIMEOUT_MS, openGatewayClient } from "./client.mjs";
 import {
@@ -11,6 +13,7 @@ import { createGatewayPublicListener } from "./public-listener.mjs";
 import { closeServer, listenServer } from "./server-lifetime.mjs";
 import { spawnRuntimeProcess } from "../runtime-command.mjs";
 import { productEdition } from "../configuration/product-edition.mjs";
+import { recordGatewayIncident } from "./diagnostic-handoff.mjs";
 
 const GATEWAY_HOST = "127.0.0.1";
 const GATEWAY_CONNECTION_DRAIN_TIMEOUT_SECONDS = 2;
@@ -68,7 +71,7 @@ export async function waitForGateway({
     signal?.throwIfAborted();
     const remainingMs = deadlineMonotonicMs - performance.now();
     if (remainingMs <= 0) break;
-    let reportedPid;
+    let reportedHealth;
     const requestController = new AbortController();
     const requestTimer = setTimeout(() => {
       requestController.abort(new Error("Gateway 健康请求超过就绪期限"));
@@ -81,7 +84,11 @@ export async function waitForGateway({
       });
       if (response.ok) {
         const health = await response.json();
-        reportedPid = health?.data?.process_id ?? null;
+        reportedHealth = {
+          processId: health?.data?.process_id,
+          gatewayId: health?.data?.gateway_id,
+          instanceId: response.headers.get("X-Gateway-Runtime-Instance-ID"),
+        };
       } else {
         await response.body?.cancel();
         lastError = new Error(`HTTP ${response.status} ${response.statusText}`);
@@ -93,14 +100,15 @@ export async function waitForGateway({
       requestController.abort();
     }
     signal?.throwIfAborted();
-    if (reportedPid !== undefined) {
+    if (reportedHealth !== undefined) {
+      const reportedPid = reportedHealth.processId;
       if (performance.now() >= deadlineMonotonicMs) {
         lastError = new Error("Gateway 健康响应超过就绪期限");
       } else if (reportedPid !== expectedPid) {
         const actual = Number.isSafeInteger(reportedPid) ? reportedPid : "未知";
         throw new Error(`Gateway 端口已由其它实例响应: ${url}，预期 PID ${expectedPid}，响应 PID ${actual}`);
       } else {
-        return;
+        return reportedHealth;
       }
     }
     const retryDelayMs = Math.min(intervalMs, Math.ceil(deadlineMonotonicMs - performance.now()));
@@ -276,6 +284,7 @@ async function waitForChildClose(childState, timeoutMs) {
 
 export function stopGatewayChild(childState, { timeoutMs = GATEWAY_SHUTDOWN_TIMEOUT_MS, forceTimeoutMs = 5_000 } = {}) {
   // POSIX 的 Uvicorn 会在完成关闭后重放信号，Windows 的 SIGTERM 会硬终止。统一走已有 EOF 关闭入口。
+  childState.stopRequested = true;
   childState.stopResult ??= (async () => {
     try {
       // 启动回执也可能尚在途中。绑定负责收尾未成功交付的创建。
@@ -386,6 +395,7 @@ export async function superviseGateway({
   logger,
   gatewayStdout = process.stdout,
   gatewayStderr = process.stderr,
+  gatewayLogIdentity,
   onRuntimeLogging,
   onNpmUpdate,
   authorizeStop,
@@ -417,11 +427,29 @@ export async function superviseGateway({
   const startupFinished = Promise.withResolvers();
   let currentChild = null;
   let startingChild = null;
+  let gatewayId;
   let handoffChain = Promise.resolve();
   let control = null;
   let stopping = false;
+  let incidentWrites = Promise.resolve();
   let notifyStopFailure;
   const stopFailure = new Promise(resolve => { notifyStopFailure = resolve; });
+  const persistIncident = (child, outcome, reason) => {
+    if (!environment.BACKYARD_HOME) return;
+    const logIdentity = gatewayLogIdentity?.();
+    const configuredRoot = environment.BACKYARD_GATEWAY_ROOT;
+    const identityRoot = configuredRoot ? path.resolve(runtime.applicationRoot, configuredRoot) : undefined;
+    const event = {
+      // 就绪前失败没有日志进程身份，按本次启动尝试登记。
+      instance_id: child.instanceId ?? randomUUID().replaceAll("-", ""), at_ms: child.exitedAt ?? Date.now(), reason,
+      exit_code: outcome.code ?? null, signal: outcome.signal ?? null,
+      device: logIdentity?.device ?? null, inode: logIdentity?.inode ?? null,
+    };
+    incidentWrites = incidentWrites.then(() => recordGatewayIncident(environment.BACKYARD_HOME, gatewayId, event, { identityRoot })).catch(error => {
+      logger.warning(`保存 Gateway 异常摘要失败: ${error.message}`);
+    });
+    return incidentWrites;
+  };
 
   const stopChildren = () => {
     if (!stopping) {
@@ -442,7 +470,7 @@ export async function superviseGateway({
 
   const startChild = async (
     childEnvironment,
-    { installSignalHandlers = true } = {},
+    { installSignalHandlers = true, restart = false } = {},
   ) => {
     if (stopping) throw new Error("Gateway supervisor 正在停止，不再启动候选");
     const childPort = gatewayOwnsPublicPort
@@ -470,7 +498,7 @@ export async function superviseGateway({
       return child;
     });
     const childState = {
-      childReady, childPort, exited: false,
+      childReady, childPort, exited: false, stopRequested: false,
       closeResult: childReady.then(child => child.closed).catch(error => ({ error })),
       removeOutputForwarding: () => removeOutputForwarding(), removeSignalHandlers, readinessController, logger,
     };
@@ -479,9 +507,11 @@ export async function superviseGateway({
       const child = await childReady;
       const exitResult = child.exited.then(outcome => {
         childState.exited = true;
+        childState.exitedAt = Date.now();
+        childState.unexpectedExit = !childState.stopRequested;
         return outcome;
       });
-      await Promise.race([
+      const health = await Promise.race([
         waitForGateway({
           fetchImpl,
           url: `http://${endpoint.host}:${childPort}/api/gateway/health`,
@@ -495,9 +525,18 @@ export async function superviseGateway({
           );
         }),
       ]).finally(() => readinessController.abort());
+      gatewayId = health.gatewayId;
+      childState.instanceId = health.instanceId;
       logger.info(`Gateway 已就绪: ${endpoint.url}`);
       return childState;
     } catch (error) {
+      const unexpected = childState.unexpectedExit ?? (!childState.stopRequested && !stopping);
+      const failureOutcome = childState.exited ? await childState.closeResult : {};
+      if (unexpected && restart) {
+        await persistIncident(childState, failureOutcome, "restart_failed");
+      } else if (unexpected && !failureOutcome.error && (failureOutcome.signal || failureOutcome.code)) {
+        await persistIncident(childState, failureOutcome, failureOutcome.signal ? "signal" : "exit");
+      }
       try { await stopGatewayChild(childState); }
       catch (cleanupError) { throw new AggregateError([error, cleanupError], "Gateway 启动及关闭均失败", { cause: error }); }
       throw error;
@@ -522,6 +561,7 @@ export async function superviseGateway({
       try {
         replacement = await startChild(pendingEnvironment, {
           installSignalHandlers: false,
+          restart: true,
         });
       } catch (error) {
         logger.warning(
@@ -571,18 +611,31 @@ export async function superviseGateway({
                 if (!gatewayOwnsPublicPort || currentChild === null || currentChild.exited) {
                   return { accepted: false, pid: process.pid, error: "未就绪或开发中的 Gateway 无法应用组件更新" };
                 }
-                const response = await fetchImpl(`http://${endpoint.host}:${currentChild.childPort}/api/gateway/internal/installation-update/stop-when-idle`, {
-                  method: "POST", headers: { "X-Local-Token": payload.token },
-                  signal: AbortSignal.timeout(40_000), redirect: "error",
-                });
-                if (!response.ok) {
-                  const error = `Gateway 排空检查失败 (${response.status}): ${await response.text()}`;
-                  if ([401, 403, 404, 405].includes(response.status)) return { accepted: false, pid: process.pid, error };
-                  throw new Error(error);
+                const child = currentChild;
+                const check = (async () => {
+                  const response = await fetchImpl(`http://${endpoint.host}:${child.childPort}/api/gateway/internal/installation-update/stop-when-idle`, {
+                    method: "POST", headers: { "X-Local-Token": payload.token },
+                    signal: AbortSignal.timeout(40_000), redirect: "error",
+                  });
+                  if (!response.ok) {
+                    const error = `Gateway 排空检查失败 (${response.status}): ${await response.text()}`;
+                    if ([401, 403, 404, 405].includes(response.status)) return { accepted: false, pid: process.pid, error };
+                    throw new Error(error);
+                  }
+                  const ready = (await response.json()).data;
+                  if (ready === false) return { accepted: false, blocked: true, pid: process.pid };
+                  if (ready !== true) throw new Error("Gateway 未返回有效的排空回执");
+                  child.updateStopAccepted = true;
+                  child.stopRequested = true;
+                  return null;
+                })();
+                child.updateStopCheck = check;
+                try {
+                  const blocked = await check;
+                  if (blocked) return blocked;
+                } finally {
+                  if (child.updateStopCheck === check) child.updateStopCheck = null;
                 }
-                const ready = (await response.json()).data;
-                if (ready === false) return { accepted: false, blocked: true, pid: process.pid };
-                if (ready !== true) throw new Error("Gateway 未返回有效的排空回执");
               }
               // 同时关闭在途候选和 active，不等待候选180秒就绪期限；初始启动也可锁定停止意图。
               // 等实际退出结果，不能让 Launcher PID 消失掩盖 Gateway 非零退出或强制回收。
@@ -607,7 +660,7 @@ export async function superviseGateway({
     const startup = gatewayStartupContract(environment);
     let initialChild;
     try {
-      initialChild = await startChild(environment);
+      initialChild = await startChild(environment, { restart: startup.loadedSource === "pending" });
     } catch (error) {
       if (stopping) return 0;
       if (startup.loadedSource !== "pending") throw error;
@@ -615,7 +668,7 @@ export async function superviseGateway({
         `Gateway pending generation 未就绪，回退 active snapshot: ${String(error)}`,
       );
       try {
-        initialChild = await startChild(activeEnvironment);
+        initialChild = await startChild(activeEnvironment, { restart: true });
       } catch (fallbackError) {
         throw new Error(
           `Gateway pending 启动失败，且 active fallback 也失败: ${String(fallbackError)}`,
@@ -645,6 +698,10 @@ export async function superviseGateway({
       ]);
       observedChild.removeOutputForwarding();
       observedChild.removeSignalHandlers();
+      await observedChild.updateStopCheck?.catch(() => {});
+      if (observedChild.unexpectedExit && !observedChild.updateStopAccepted && !error && (signal !== null || code !== 0)) {
+        await persistIncident(observedChild, { code, signal }, signal !== null ? "signal" : "exit");
+      }
       if (currentChild !== observedChild) continue;
       if (error) throw error;
       if (!stopping && onNpmUpdate) throw new Error(`Gateway 意外退出: exit=${code} signal=${signal}`);

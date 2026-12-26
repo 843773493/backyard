@@ -55,6 +55,8 @@
   grid-template-columns: minmax(0, 1fr) auto; gap: 3px 6px; padding: 8px 10px;
 }
 .configuration-definition-selector > nav > button > small { grid-column: 1; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.configuration-definition-selector > nav > button > small.configuration-month { grid-column: 1 / -1; white-space: normal; }
+.configuration-month-heading { font-size: var(--bkyd-font-size-small); overflow-wrap: anywhere; }
 .configuration-definition-selector > nav > button > .codicon { grid-column: 2; grid-row: 1 / span 2; }
 .configuration-entity-content[data-definition-kind=providers] > .configuration-entity-columns > article { max-width: 770px; }
 .configuration-entity-content .configuration-provider-back { display: none; }
@@ -187,7 +189,8 @@
 .configuration-model-overrides .configuration-entity-field[data-search-key^="api_mode.model_info."] > select { max-width: 100%; }
 .configuration-parameter-add { display: grid; grid-template-columns: minmax(0, 180px) minmax(0, 180px) max-content; gap: 8px; align-items: end; }
 .configuration-parameter-add .configuration-entity-field { margin: 0; }
-.configuration-probe-more { margin-block: 8px; padding-block: 4px; border-top: 1px solid var(--bkyd-widget-border); }
+.configuration-probe-more,
+.configuration-test-history { margin-block: 8px; padding-block: 4px; border-top: 1px solid var(--bkyd-widget-border); }
 @container (max-width: 520px) {
   .configuration-definition-selector { flex-direction: column; align-items: stretch; }
   .configuration-definition-selector > nav { flex-basis: auto; }

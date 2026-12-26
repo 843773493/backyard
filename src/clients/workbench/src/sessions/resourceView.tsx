@@ -1,3 +1,7 @@
+import type { useSessionTeams } from '../../../web/src/hooks/session/useSessionTeams.js';
+import { HtmlPreview } from '../resources/htmlPreview.js';
+import { fileTreeWidth } from '../../../web/src/layout/workbenchLayout.js';
+import { ThreadSash } from './threadSash.js';
 import PanelFeedback from '../../../web/src/components/feedback/PanelFeedback.js';
 import { gatewayWorkspaceKey, workspaceRequestKey, workspaceRequestTargetFromKey } from "../../../web/src/api/workspaceIdentity.js";
 import { BROWSE_BROWSER_CAPTURES, CHOOSE_BROWSER_HTML, OPEN_BROWSER_EDITOR } from "../resources/browserEditor.js";
@@ -6,9 +10,9 @@ import { sessionActionCommands } from '../search/sessionActions.js';
 import { errorMessage } from '../../../web/src/utils/errorMessage.js';
 import { useThreadDeletion } from '../../../web/src/hooks/session/useThreadDeletion.js';
 import WarmActionDialog from '../../../web/src/components/overlays/WarmActionDialog.js';
-import type { ThreadDeleteTargetDTO } from '../../../web/src/types/protocol_generated/backyard/workspace/v2/public.js';
+import type { ThreadDeleteTargetDTO } from '@backyard/protocol/json/workspace/v2/public';
 import { registerInputDropTarget } from '../../upstream/src/vs/workbench/browser/dnd.js';
-import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps, type ReactElement } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type ReactElement } from 'react';
 import SessionResourceTabs, { orderedResourceTabs } from '../../../web/src/components/workspace/SessionResourceTabs.js';
 import SessionResourcePanel, { type SessionResourceTab } from '../../../web/src/components/workspace/SessionResourcePanel.js';
 import ResourcePanel from '../../../web/src/components/panels/resourceTree/ResourcePanel.js';
@@ -17,8 +21,6 @@ import WorkspaceRuntimePreviewArea, { type WorkspaceRuntimePreviewTab } from '..
 import type { useThreadActionAvailability } from '../../../web/src/hooks/session/useThreadActionAvailability.js';
 import type { useSessionResourceLoader } from '../../../web/src/hooks/session/useSessionResourceLoader.js';
 import type { AppState } from '../../../web/src/types/frontend.js';
-import type { SessionTeamDirectoryDTO } from '../../../web/src/types/protocol_generated/backyard/workspace/v2/public.js';
-import type { SessionDirectorySnapshot } from '../../../web/src/hooks/session/useSessionDirectory.js';
 import { useSessionResourceObservation } from '../../../web/src/hooks/session/useSessionResourceLoader.js';
 import { resourceThreadAssociations } from '../../../web/src/state/display/workspaceResourceDisplay.js';
 import { createSessionConnection } from '../../../web/src/api/gateway/sessionConnections.js';
@@ -28,6 +30,7 @@ import { withWorkspaceFileConnection, workspaceFileUri } from '../workspace/work
 import { transcriptNodePosition } from '../../../web/src/components/chat/useTranscriptNavigation.js';
 import { nodeKey } from '../../../web/src/state/timeline/transcriptNodes.js';
 import { ThreadInput, threadOpenOptions } from './threadInput.js';
+import { threadAttention } from './threadAttention.js';
 import type { AttachmentRef } from '../../../web/src/types/backend.js';
 import type { SessionForkSourceSelection } from '../../../web/src/types/frontend.js';
 import { SIDE_GROUP, type IEditorService } from '../../upstream/src/vs/workbench/services/editor/common/editorService.js';
@@ -76,7 +79,6 @@ function ThreadDeleteTree({ targets }: { targets: readonly ThreadDeleteTargetDTO
   return render();
 }
 
-/** 复用会话文件树与资源界面，原生编辑器按需读取 Git 差异。 */
 export function ResourceView({ input, state, availability, setArchived, refreshSessionResources, controlSessionResource, editors, groupId, commands, notifications, active, editorVisible, attachment, filePreview, fileTreeReveal, ratio, onUpdate, showFileTreeMenu, taskIntent, onForkThread, onError,
   childrenSnapshot: children, archiveScope, onToggleArchiveScope, teams, teamId, onSelectTeam, onBrowserViewChange }: {
   state: Pick<AppState, 'gatewayWorkspaces' | 'threadSelection' | 'currentSession' | 'sessionResources'
@@ -93,10 +95,10 @@ export function ResourceView({ input, state, availability, setArchived, refreshS
   taskIntent?: TaskViewIntent;
   onForkThread: (threadId: string, point: SessionForkSourceSelection) => void;
   onError: (message: string) => void;
-  childrenSnapshot: Pick<ComponentProps<typeof ChildThreadPanel>, 'threads' | 'loaded' | 'error' | 'loading'> & { refresh(): void };
+  childrenSnapshot: Pick<ComponentProps<typeof ChildThreadPanel>, 'threads' | 'mainActivity' | 'loaded' | 'error' | 'loading'> & { refresh(): void };
   archiveScope: boolean;
   onToggleArchiveScope: () => void;
-  teams: SessionDirectorySnapshot<SessionTeamDirectoryDTO>;
+  teams: ReturnType<typeof useSessionTeams>;
   teamId?: string;
   onSelectTeam: (id: string) => void;
   onBrowserViewChange: (view: "closed" | "shown" | "maximized") => void;
@@ -135,7 +137,11 @@ export function ResourceView({ input, state, availability, setArchived, refreshS
     onUpdate();
   };
   const visible = input.resourcesVisible && editorVisible;
+  const unreadThreads = useSyncExternalStore(threadAttention.subscribe, () =>
+    visible && tab === 'threads' ? threadAttention.unreadThreads(owner) : undefined);
   const observing = visible && active;
+  const [treeWidth, setTreeWidth] = useState(input.fileTreeWidth);
+  const resizeTree = (width?: number) => { input.fileTreeWidth = width; setTreeWidth(width); };
   const [markdownSource, setMarkdownSource] = useState(false);
   const filePreviewVisible = tab === 'files' && filePreview.visible;
   const threadsVisible = visible && tab === 'threads';
@@ -227,7 +233,7 @@ export function ResourceView({ input, state, availability, setArchived, refreshS
     void editors.openEditor(new ThreadInput({ ...owner, threadId, title }), threadOpenOptions(owner.gatewayConnectionId, {
       pinned: true,
       backyardViewport: turnId ? transcriptNodePosition(nodeKey({ kind: 'turn', id: turnId }, 'header')) : undefined,
-    }), groupId).catch((cause: unknown) => onError(String(cause)));
+    }), groupId).catch((cause: unknown) => onError(errorMessage(cause)));
   };
   if (browser) return <div className="native-thread-resources native-thread-browser" style={{ flexGrow: ratio }}>
     {editorVisible ? <WorkspaceRuntimePreviewArea tab={browser} onClose={async () => setPreview(null)}
@@ -236,7 +242,7 @@ export function ResourceView({ input, state, availability, setArchived, refreshS
       onBrowseBrowserCaptures={() => void commands.executeCommand(BROWSE_BROWSER_CAPTURES, owner, workspaceRequestTargetFromKey(requestKey))}
       onOpenBrowserEditor={() => void commands.executeCommand(OPEN_BROWSER_EDITOR, owner, browser.browserId, thread, groupId, workspaceRequestTargetFromKey(requestKey))
         .then(opened => { if (opened) setPreview(current => current === selectionPreview ? null : current); })
-        .catch((cause: unknown) => onError(String(cause)))}
+        .catch((cause: unknown) => onError(errorMessage(cause)))}
       browserView={{ maximized: browserMaximized, resourceTabs,
         onToggleMaximized: () => setBrowserMaximized(value => !value),
         onSelectResourceTab: value => {
@@ -258,12 +264,15 @@ export function ResourceView({ input, state, availability, setArchived, refreshS
     {filePreviewVisible ? <button type="button" className="native-file-tree-back" onClick={() => filePreview.setVisible(false)}>
       <span className="codicon codicon-arrow-left" aria-hidden="true" />{t('workspace.preview.backToTree')}
     </button> : null}
-    <div className={`workspace-editor-body${filePreviewVisible ? ' has-shared-preview' : ''}`}>
+    <div className={`workspace-editor-body${filePreviewVisible ? ' has-shared-preview' : ''}`}
+      style={treeWidth === undefined ? undefined : { '--thread-tree-width': `${treeWidth}px` } as React.CSSProperties}>
     {filePreviewVisible ? <WorkspaceFilePreviewArea visible flexRatio={1} apiPort={0}
       workspaceId={requestKey} workspaceName={workspaceName}
       sessionTitle={state.currentSession?.title ?? owner.title} tabs={filePreview.tabs} activePath={filePreview.activePath}
       loadingPath={filePreview.loadingPath} error={filePreview.error} editingPath={filePreview.editingPath}
       draftContent={filePreview.draftContent} savingPath={filePreview.savingPath} hasUnsavedEdit={filePreview.hasUnsavedEdit}
+      renderHtml={(path, revision) => editorVisible && input.resourcesVisible && <HtmlPreview
+        key={JSON.stringify([requestKey, thread, path, revision])} workspace={requestKey} thread={thread} path={path} onError={onError} />}
       markdownSourceVisible={markdownSource} onMarkdownSourceChange={setMarkdownSource}
       onBeginEdit={filePreview.beginWorkspaceFileEdit} onDraftChange={filePreview.setDraftContent}
       onCancelEdit={() => void filePreview.cancelWorkspaceFileEdit()} onSaveEdit={filePreview.saveWorkspaceFileEdit}
@@ -278,9 +287,11 @@ export function ResourceView({ input, state, availability, setArchived, refreshS
           pinned: true, sourceGroup: groupId, sideBySideDirection: 'right',
           selection: selection ? { startLineNumber: selection.startLine, startColumn: selection.startColumn ?? 1,
             endLineNumber: selection.endLine } : undefined,
-        } }, SIDE_GROUP).catch((cause: unknown) => onError(String(cause)));
+        } }, SIDE_GROUP).catch((cause: unknown) => onError(errorMessage(cause)));
       }}
       onClose={() => { if (filePreview.activePath) void filePreview.closeWorkspaceFilePreview(filePreview.activePath); }} /> : null}
+    {filePreviewVisible ? <ThreadSash label={t('workspace.preview.resizeTree')} onReset={() => resizeTree()}
+      onResize={({ leftWidth, rightWidth, deltaX }) => resizeTree(fileTreeWidth(leftWidth + rightWidth, rightWidth - deltaX))} /> : null}
     <SessionResourcePanel visible={visible} flexRatio={1} tab={tab} apiPort={0} workspaceId={requestKey}
       workspaceFileTreeReady={observing} registerFileDropTarget={registerFileDropTarget} workspaceName={workspaceName}
       sessionId={owner.sessionId} activeFilePath={filePreviewVisible ? filePreview.activePath : fileTreeReveal?.path ?? filePreview.activePath}
@@ -291,7 +302,7 @@ export function ResourceView({ input, state, availability, setArchived, refreshS
       onOpenFile={filePreview.openWorkspaceFilePreview} showFileTreeMenu={showFileTreeMenu} onStatusChange={reportResourceStatus}
       attachmentPreview={attachment ? <WorkspaceAttachmentPreview key={JSON.stringify([requestKey, owner.sessionId, owner.threadId, attachment.file_id])} attachment={attachment} apiPort={0} workspaceId={requestKey} sessionId={owner.sessionId} threadId={owner.threadId}
         onDirectoryShortcutUpdated={() => setFileTreeSettingsVersion(value => value + 1)} /> : null}
-      taskPanel={<TaskView owner={owner} sessionId={owner.sessionId} editors={editors} active={observing && tab === 'tasks'} intent={taskIntent} />}
+      taskPanel={<TaskView owner={owner} sessionId={owner.sessionId} editors={editors} active={observing && tab === 'tasks'} intent={taskIntent} reading={input.taskReading} />}
       runtimePreview={preview?.previewType === 'terminal' ? <WorkspaceRuntimePreviewArea tab={preview} onClose={async () => setPreview(null)} /> : null}
       debugPanel={<ThreadDebugSummary
         key={JSON.stringify([requestKey, owner.sessionId, owner.threadId])} owner={owner}
@@ -307,7 +318,7 @@ export function ResourceView({ input, state, availability, setArchived, refreshS
         onDeleteThread={availability.delete === null ? removeThread : undefined}
         onDeleteSession={availability.delete === null ? removeSession : undefined}
         onArchiveThread={availability.childArchive === null ? threadId => setArchived(threadId, true) : undefined} sessionId={owner.sessionId}
-        mainThreadId={state.currentSession?.thread_id ?? null} activeThreadId={owner.threadId}
+        mainThreadId={state.currentSession?.thread_id ?? null} activeThreadId={owner.threadId} unreadThreads={unreadThreads}
         conversation={childConversation} onRefresh={() => { void children.refresh(); }}
         onOpenMainThread={() => { if (state.currentSession?.thread_id) openThread(state.currentSession.thread_id, state.currentSession.title); }}
         onOpenThread={child => openThread(child.thread_id, child.title ?? child.thread_id)}

@@ -1,5 +1,7 @@
 > 第 1 至 8 节记录原交付范围和已执行验收。按用户要求，本轮跳过 7.4、7.6、8.4 的正式发布验收，保留隔离实测证据，跳过项不计入通过数。正式发布仍需另行授权。涉及 Windows 原位替换、NSIS 在线执行器、Web 入口限制、业务预检及就绪回执的已勾选项只代表当时的实现。新合同的实施和验收以第 9 至 14 节为准，历史证据不计入新验收。
 
+> 本轮 Windows 更新仅验收 Insiders。近期没有普通版发行，按用户要求取消 15.6 的普通版线上验收，不计为通过，也不阻塞本变更归档。保留普通版的产品合同和已有隔离测试记录。
+
 ## 1. 组件清单与发布
 
 - [x] 1.1 从各目标的最终组装目录统一生成组件清单与独立归档。将随版本更新的 SDK 归到应用组件，核对同平台的 Python、Node、Chromium 的相同内容跨构建仍命中摘要。
@@ -12,6 +14,13 @@
 - [x] 1.6 独立打包 Windows 桌面应用与 Electron 运行时。核对桌面应用更新复用两份 Chromium，并验证旧合并组件首次升级的下载计划。
   - 在本地签名渠道分别只变更桌面应用或 Electron 运行时，确认只下载变化组件和执行器。旧 `desktop` 记录首次进入拆分版时选择两份桌面组件。真实 NSIS 在隔离 Wine 事务中核对原 Electron 文件复用、拒绝、回滚和提交。定向测试 14 项通过（`electron-component-split/artifacts/final-regression.log`）。
   - 用同一官方 Windows x64 Electron 45.1.0 打包两个测试应用版本。逐文件核对 Electron 运行时摘要完全一致，桌面 ASAR 摘要随应用变化。两版可执行文件均在隔离 Wine 启动并由 `app.getVersion()` 返回各自版本（`electron-component-split/artifacts/real-electron-digests.json` 和 `wine-app-version-*.txt`）。
+
+- [x] 1.7 复用现有 Windows Insiders 发行物和原平台装具。用自动化用例核对宿主合同不匹配时拒绝装配、SDK 摘要变化时准备缓存失效及未变化依赖复用。在隔离安装中补验重定位、切换和回退后实际加载的插件及 SDK 来源。无需为已核实的制品配套关系重新打包，不操作用户在用实例。
+  - `hyf_win` 只读核对 Insiders 1.0.17 至 1.0.23 共七份版本目录。逐版比较开发工具归档中的 77 个 Node SDK JS 文件、MCP stdio 归档中的 57 个 Python SDK 及协议源码文件与同版应用，均无缺失或差异。两种 SDK 的包版本均为 0.0.61，制品按内容区分。1.0.20 和 1.0.21 的两种 SDK 及对应插件归档摘要分别相同，不能单凭摘要相同推断构建缓存命中。
+  - 安装登记为 1.0.17 → 1.0.18，当前三个开发工具服务均从 `0.1.1+bundle.0a2a8627377991d11574d9172efceb09` 启动，已安装的 77 个 JS 文件与插件归档一致。1.0.19 至 1.0.23 只作制品对照，未计为已启用版本。未用静态比对替代回退后的运行验证。
+  - 2026-12-26 在 `hyf_win` 用两版真实 SDK 按旧、旧、新、旧的顺序分别装配开发工具和 MCP stdio。两种缓存的目录数均为 1、1、2、2，重复装配与回退命中原缓存文件，切换摘要后另行准备，`ws`、`anyio` 抽查文件内容保持一致。插件安装、依赖与包管理单测 83 项通过。Launcher 与 SDK 回归 9 项通过，见 `launcher-sdk-final.log`。
+  - 将包含两代清单、插件归档和解释器的隔离安装移到新路径，以 Launcher 安装选择和独立 Home 验证 1.0.17 → 1.0.18 → 1.0.17。用同代发行宿主安装插件，Team 合同 1 通过，改成 2 被拒且库存为空。逐次用新进程解析终端输入并加载 MCP bridge，Node 和 Python SDK 均来自所选插件目录，协议文件摘要随切换改变，回退后路径和摘要均恢复。MCP 为显式装入的随包归档。本项只验插件加载，未重装桌面或修改用户安装登记。见 `out/tests/temp/2026/12/26/insiders-plugin-acceptance/artifacts/` 下的 `plugins.log`、`win-cache.log`、`win-load-4.log`。
+
 
 ## 2. 在线计划和安装事务
 
@@ -283,10 +292,13 @@
 
 - [x] 15.1 让 Windows Launcher 从固定 Pages 地址发现索引，按认证后的版本从独立更新仓库下载，并验证现有镜像及 GitHub 固定版本的行为。
 - [x] 15.2 用独立更新仓库发布组件并部署索引，验证旧目录和签名原件在过渡期继续可读。Pages 两条索引路径均返回 1.0.15 序号 18 的原字节。新版源码使用 1.0.14 的真实安装清单，从独立 Release 下载并校验三个变更组件，共 210751324 字节。Windows 原生 Electron 进程通过已有代理重复验证了同一批组件。18 项组件及发布回归通过。见 `out/tests/temp/2026/12/24/github-insiders-split/artifacts/`。
-- [ ] 15.3 打包原生 Windows 过渡版，验收旧客户端的应用内过渡升级，以及新版从同一地址使用独立组件源。
+- [x] 15.3 验收 Windows Insiders 旧 Pages 路径过渡。结合实机安装登记、启动日志与桌面更新检查，核实同一安装和更新源下的版本变化、运行就绪、渠道索引、签名及组件下载来源。
+  - 用户已人工验证 Insiders 自动升级可用。`hyf_win` 的 1.0.17 → 1.0.18 有提交回执，随后有面向更高版本的准备记录。日常升级无需重复验收，这些记录尚未证明经过旧 Pages 路径。
   - 已构建原生 1.0.16 Insiders 安装包。使用真实 1.0.12 安装清单，旧 Launcher 经旧 Pages 路径验签到 1.0.16，序号 19，变更组件合计 210,760,400 字节。当前 Launcher 从同一 Pages 源验签，资产定位到 `backyard-updates` 独立仓库的 `v1.0.16-insiders` Release。实时证据见 `out/tests/temp/2026/12/24/openspec-followthrough/artifacts/` 下的 `windows-legacy-launcher-live-pages.log` 和 `windows-current-launcher-live-pages.log`。
-  - hyf_win 的原生覆盖安装回执确认 1.0.16 与提交 `05c4aac02`。旧客户端在应用内完成切换后从原地址发起下一次检查仍待原生验收。覆盖安装回执见 `out/tests/temp/2026/12/24/windows-insiders-116-overwrite/artifacts/hyf-win-install-verification.log`。
+  - `hyf_win` 的原生覆盖安装回执确认 1.0.16 与提交 `05c4aac02`。覆盖安装回执见 `out/tests/temp/2026/12/24/windows-insiders-116-overwrite/artifacts/hyf-win-install-verification.log`。
+  - 2026-12-26 用 1.0.12 与 1.0.16 的 Launcher 源码及真实签名清单在本地验证同一 Pages 根地址。两条旧路径返回相同的 1.0.16 索引（序号 19，有效至 2027-02-07 12:29:22 UTC）。从 Pages 实取 3 个变更组件共 210,760,400 字节，工作台组件首次超时后重试通过。将已验签的 1.0.16 清单及已接受序号写入隔离装具后，现行路径返回 1.0.23（序号 26），从独立仓库的 `v1.0.23-insiders` Release 实取 4 个变更组件共 430,449,326 字节。7 份归档的长度和 SHA-256 全部匹配。见 `out/tests/temp/2026/12/26/insiders-plugin-acceptance/artifacts/` 下的 `live-archives.log`、`retry-web.log`、`downloads-verified.log`。
+  - 2026-12-26 复核 `hyf_win2`。NSIS 最后安装 1.0.12，卸载器与 Home 登记自 12 月 23 日未改，官方 Pages 地址自 12 月 24 日未改。12 月 25 日同一安装的 1.0.16、1.0.19 分别于 11:43:56、11:52:48 UTC 就绪，Gateway 均返回 200。两次启动的 Python 和 Node 目录摘要与签名清单一致。1.0.19 的线上索引与下一次部署前保存的索引均为序号 22，字节一致。当前 1.0.22 → 1.0.23 的提交与就绪回执匹配。
+  - 在该机安装版 Electron 45.1.0 的 Node 模式下运行各发行提交的桌面更新检查代码，读取原更新源和信任根。用隔离的旧版安装清单检查，1.0.12 发现 1.0.16，1.0.16 发现现行 1.0.23。读取真实 1.0.23 安装时返回已是最新。另按当时签名的序号 19、22 重验，分别从旧 Pages 和独立仓库的 `v1.0.19-insiders` Release 下载 3 个组件，共 421,674,714 字节，长度与 SHA-256 均通过。旧 Pages 直连中断后，仅对测试进程启用机器已有代理再通过。
+  - 证据见上述目录的 `win2-registration.log`、`win2-verified.log`、`win2-electron{12,16,23}.log`、`win2-16-archives-via-proxy.log` 和 `win2-19-archives.log`。旧事务回执已清理。用户确认按上述实机证据验收通过，免除旧版桌面连续升级复测。
 - [x] 15.4 将 Windows x64 普通版及 Insiders 接入同一个默认 Pages 地址。按目标和已安装渠道发现索引，验签后固定到更新仓库的发行标签。保留自定义地址和内网镜像。
 - [x] 15.5 更新 Pages 发布工作流，逐渠道保留现行索引和仍有效的 Insiders 过渡目录。隔离签名验证两个渠道轮流部署、拒绝较低序号和过渡索引到期清理。实取 1.0.15 的 Live Insiders 索引、清单和八个组件，按新工作流在本地装配并校验。更新仓库工作流提交为 `81db087e4b719bd2b8c577504b4de36b86bddaf2`。19 项组件和发布回归通过。
-- [ ] 15.6 随下一次正式 Windows 发行发布真实的 Pages stable 索引，并在原生安装版验收经 Pages 检查更新、从更新仓库下载组件。
-  - 2026-12-24 20:56 UTC 实取公开 Pages，`updates/channels/windows-x64/stable.json` 返回 404，新旧两条 Insiders 路径均为 200。正式渠道的原生升级等待 stable 索引随正式 Windows 发行部署。见 `out/tests/temp/2026/12/24/openspec-followthrough/artifacts/windows-update-feeds-followthrough.log`。

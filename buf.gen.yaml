@@ -6,28 +6,12 @@ plugins:
   - remote: buf.build/protocolbuffers/pyi:v36.2
     out: sdk/python/src
   - remote: buf.build/bufbuild/es:v2.15.0
-    out: sdk/node/src/generated
-    opt:
-      - target=js+dts
-      - import_extension=.js
-  - remote: buf.build/bufbuild/es:v2.15.0
-    out: src/clients/web/src/types/protocol_buf_generated
+    out: packages/protocol/protobuf
     opt:
       - target=js+dts
       - import_extension=.js
   - remote: buf.build/community/stephenh-ts-proto:v2.12.1
-    out: sdk/node/src/generated-json
-    opt:
-      - snakeToCamel=false
-      - esModuleInterop=true
-      - importSuffix=.js
-      - outputJsonMethods=true
-      - outputEncodeMethods=false
-      - oneof=unions
-      - protoJsonFormat=false
-      - useDate=string
-  - remote: buf.build/community/stephenh-ts-proto:v2.12.1
-    out: src/clients/web/src/types/protocol_generated
+    out: packages/protocol/json
     opt:
       - snakeToCamel=false
       - esModuleInterop=true

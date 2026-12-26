@@ -43,9 +43,8 @@ class ForkPathScope:
     def thread_identity(self, session_id: str, thread_id: str | None) -> str:
         """解析 (session_id, thread_id) 的 thread 半。
 
-        thread_id 未显式给出、或给成裸 main 别名 / 裸 session_id 时，必须经
-        thread catalog 显式解析该 Session 的唯一 main thread，绝不把 session_id
-        或裸 main 当作 thread identity 拼路径。
+        仅 thread_id 为 None 时解析当前 Session 的主 Thread。
+        空字符串、main 别名和 session_id 都是无效的显式 Thread 身份。
         """
         if not isinstance(session_id, str) or not session_id:
             raise TypeError("rollout 定位的 session_id 必须是非空字符串")

@@ -1,4 +1,4 @@
-import type { PluginThemeSurface } from '../types/protocol_generated/backyard/gateway/v2/service_plugin';
+import type { PluginThemeSurface } from '@backyard/protocol/json/gateway/v2/service_plugin';
 import { t } from '../../../shared/core/i18n/index.js';
 import { APPEARANCE_SETTING, readAppearanceBackground, type AppearanceBackground, type ImageDimensions } from './backgroundImage';
 import { readButtonControls, type UserButtonControls } from './buttonTextures';

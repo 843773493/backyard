@@ -13,6 +13,9 @@ from stat import S_ISREG
 from typing import Never
 from uuid import UUID, uuid4
 
+from backyard.gateway.v2.service_plugin_pb2 import PluginWorkspacePaths
+from google.protobuf.json_format import MessageToJson
+
 from app.core.failures import report_failure
 from app.core.filesystem import fsync_directory, native_io_path
 from app.core.identifier import create_uuid_hex
@@ -85,6 +88,20 @@ def workspace_identity_path(workspace_root: Path) -> Path:
     except RuntimeError as error:
         message = _identity_failure(workspace_root, "resolve", "Workspace 后端身份路径解析失败: error=RuntimeError", error=error)
         raise RuntimeError(message) from error
+
+
+def plugin_workspace_paths(
+    workspace_root: Path, *, workspace_id: str, plugin_id: str, instance_id: str,
+) -> str:
+    """只投影已登记根下的本机位置。身份文件与链接由使用目录的实例在写入前核验。"""
+    if not workspace_root.is_absolute() or plugin_id not in {"terminal", "browser"}:
+        raise ValueError("工作区插件缺少有效根或私有目录分配")
+    metadata = workspace_root / ".bkyd"
+    return MessageToJson(PluginWorkspacePaths(
+        instance_id=instance_id, workspace_id=validate_workspace_id(workspace_id), plugin_id=plugin_id,
+        workspace_root=str(workspace_root), identity_file=str(metadata / WORKSPACE_IDENTITY_FILE_NAME),
+        state_dir=str(metadata / f"{plugin_id}-manager"),
+    ), preserving_proto_field_name=True)
 
 
 def validate_workspace_id(workspace_id: str, *, source: Path | None = None) -> str:

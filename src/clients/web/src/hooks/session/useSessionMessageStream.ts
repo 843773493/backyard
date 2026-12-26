@@ -26,7 +26,7 @@ import { errorMessage } from "../../utils/errorMessage";
 
 type TranscriptListener = {
   update?: (state: MessageStreamState, jobId: string | undefined) => void;
-  position?: (position: TranscriptHistoryVersion) => void;
+  position?: (position: TranscriptHistoryVersion, initial: boolean) => void;
   failure?: (message: string) => void;
   prediction?: (eventId?: string) => void;
 };
@@ -74,7 +74,7 @@ export function observeTranscript(
   const add = (subscriber: TranscriptListener) => {
     listeners.add(subscriber);
     if (current) subscriber.update?.(current, jobId);
-    if (position) subscriber.position?.(position);
+    if (position) subscriber.position?.(position, true);
     if (failure) subscriber.failure?.(failure);
     return () => {
       listeners.delete(subscriber);
@@ -97,6 +97,8 @@ export function observeTranscript(
 
   function start(controller: AbortController) {
     if (controller.signal.aborted) return;
+    let firstPosition = true;
+    let baselineFor: string | null = null;
     void streamThreadTranscript(port, owner, {
       signal: controller.signal,
       cursor: () => current && (!position || position.active_turn_stream_id === current.turnStreamId)
@@ -104,6 +106,8 @@ export function observeTranscript(
         : null,
       onDisconnected: error => {
         if (controller.signal.aborted) return;
+        firstPosition = true;
+        baselineFor = null;
         for (const subscriber of listeners) subscriber.prediction?.();
         if (current && !isTerminalStatus(current.streamStatus)) {
           publish({ ...current, connectionStatus: "disconnected", protocolError: errorMessage(error) });
@@ -111,7 +115,16 @@ export function observeTranscript(
       },
       onHistoryVersion: next => {
         if (controller.signal.aborted) return;
+        const initial = firstPosition;
+        firstPosition = false;
         position = next;
+        if (initial) {
+          baselineFor = next.active_turn_stream_id;
+          if (current && current.turnStreamId !== baselineFor) {
+            current = null;
+            jobId = undefined;
+          }
+        }
         if (current && !isTerminalStatus(current.streamStatus)) {
           if (next.active_turn_stream_id === current.turnStreamId) {
             publish({ ...current, connectionStatus: "connected", protocolError: null });
@@ -121,7 +134,7 @@ export function observeTranscript(
         }
         for (const subscriber of listeners) {
           subscriber.prediction?.();
-          subscriber.position?.(next);
+          subscriber.position?.(next, initial);
         }
       },
       onSettled: (_jobId, predictionEventId) => {
@@ -131,14 +144,20 @@ export function observeTranscript(
       onEvent: (event, notices) => {
         if (controller.signal.aborted) return;
         let source = current;
-        if (source?.turnStreamId !== event.turn_stream_id) {
+        const baseline = event.turn_stream_id === baselineFor && event.type === "stream.snapshot";
+        if (source?.turnStreamId !== event.turn_stream_id || baseline) {
           // 旧流的迟到终态不能结算后继流；只有发布入口或原流快照可以建立新投影。
           if (event.type !== "stream.opened" && event.type !== "stream.snapshot") return;
           if (position && position.active_turn_stream_id !== event.turn_stream_id) return;
+          if (baseline && source && (source.turnId !== event.turn_id
+            || source.workspaceId && event.workspace_id && source.workspaceId !== event.workspace_id)) {
+            throw new Error("Thread 正文恢复快照归属不一致");
+          }
           source = createMessageStreamState(owner.sessionId, event.turn_id, event.turn_stream_id,
             key, owner.threadId);
           jobId = undefined;
         }
+        baselineFor = null;
         const next = applyMessageStreamEvent(source, event);
         if (next.connectionStatus === "gap") {
           throw new RealtimeDisconnectedError(next.protocolError ?? "Thread 正文存在增量缺口");
@@ -194,7 +213,7 @@ export function useSessionMessageStream({
   observationWorkspaceId?: string | null;
   sessionCacheKey: string | null;
   setState: SetAppState;
-  reconcileHistory: (position: TranscriptHistoryVersion) => Promise<void>;
+  reconcileHistory: (position: TranscriptHistoryVersion, initial: boolean) => Promise<void>;
   historyReady?: boolean;
   historyTimeline?: SessionTurnTimeline | null;
   streams?: ReadonlyMap<string, MessageStreamState>;
@@ -238,7 +257,7 @@ export function useSessionMessageStream({
     const owner = { sessionId, threadId, workspaceRequestKey: workspaceId };
     const reload = lastReload.current !== reloadNonce;
     lastReload.current = reloadNonce;
-    let pendingPosition: TranscriptHistoryVersion | null = null;
+    let pendingPosition: { version: TranscriptHistoryVersion; initial: boolean } | null = null;
     let reconciling = false;
 
     function displayFailure(message: string) {
@@ -253,7 +272,7 @@ export function useSessionMessageStream({
           const position = pendingPosition;
           pendingPosition = null;
           try {
-            await reconcileHistoryRef.current(position);
+            await reconcileHistoryRef.current(position.version, position.initial);
           } catch (error) {
             displayFailure(errorMessage(error));
           }
@@ -267,8 +286,20 @@ export function useSessionMessageStream({
     const release = observeTranscript(apiPort, owner, {
       failure: displayFailure,
       prediction: eventId => setPrediction(eventId ? { scope: sessionCacheKey, eventId } : undefined),
-      position: position => {
-        pendingPosition = position;
+      position: (version, initial) => {
+        // 本轮首帧已不含原活动流时，撤下未结算的临时尾文，即使历史版本未变。
+        if (initial) setState(previous => {
+          if (controller.signal.aborted || !previous.messageStreamsByTurnStream) return previous;
+          let remaining: Map<string, MessageStreamState> | undefined;
+          for (const [key, stream] of previous.messageStreamsByTurnStream) {
+            if (stream.sessionCacheKey !== sessionCacheKey || stream.threadId !== threadId
+              || stream.turnStreamId === version.active_turn_stream_id || isTerminalStatus(stream.streamStatus)) continue;
+            remaining ??= new Map(previous.messageStreamsByTurnStream);
+            remaining.delete(key);
+          }
+          return remaining ? { ...previous, messageStreamsByTurnStream: remaining } : previous;
+        });
+        pendingPosition = { version, initial: initial || !!pendingPosition?.initial };
         void reconcile();
       },
       update: (sharedStream, jobId) => {

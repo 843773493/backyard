@@ -1,6 +1,16 @@
 import { t } from "../../../../../shared/core/i18n/index.js";
 import { resourceFileRootUri } from "../../../utils/workspaceFileReferences";
 
+/** 仅供展示。工作区路径以名称标明来源，文件系统根标签由目标机器提供。 */
+export function fileTreePathLabel(uri: string, rootLabel: string): string {
+  const root = resourceFileRootUri(uri);
+  if (!root || uri === root) return rootLabel;
+  const path = decodeURIComponent(uri.slice(root.length + 1));
+  if (rootLabel.endsWith("\\")) return rootLabel + path.replaceAll("/", "\\");
+  if (rootLabel.endsWith("/")) return rootLabel + path;
+  return rootLabel ? `${rootLabel} › ${path}` : path;
+}
+
 // 这里只操作后端已通过 grammar 的 URI；不解析原生目标机器路径。
 export function parentFileTreePath(uri: string): string {
   const root = resourceFileRootUri(uri);

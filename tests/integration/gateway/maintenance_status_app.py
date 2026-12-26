@@ -10,7 +10,7 @@ import httpx
 
 from app.core.update_units import UpdateUnit
 from app.gateway.main import app
-from app.gateway.server.maintenance_coordinator import MaintenanceTask
+from app.gateway.server.maintenance_coordinator import MaintenanceUnit
 
 
 def create_gateway_app():
@@ -41,7 +41,7 @@ def create_gateway_app():
                 preview=lambda: int((fixture / "missing-version").read_text(encoding="utf-8")),
             ))
             coordinator = gateway.state.maintenance_coordinator
-            coordinator.register(MaintenanceTask("retryable_maintenance_probe", maintenance))
+            coordinator.register(MaintenanceUnit("retryable_maintenance_probe", maintenance))
             coordinator.schedule("retryable_maintenance_probe")
             yield state
 

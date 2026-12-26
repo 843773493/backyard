@@ -19,6 +19,12 @@
 - `app/workspace_lifecycle.py`：持有单个工作区的启动、周期任务和依赖关闭。
 - `app/gateway/`：独立 Gateway，其进程依赖由 `gateway/lifespan.py` 装配。
 
+## 请求与错误
+
+- Workspace 与 Gateway 分别沿 [main.py](main.py) 和 [gateway/main.py](gateway/main.py) 的 FastAPI 依赖、中间件及异常处理器接入。鉴权和请求身份用已有提供者，透传原 `request_id`，不要在业务层生成第二个追踪 ID。
+- 已知领域错误在原边界映射，沿用 [公开错误与诊断](core/failures.py) 的脱敏和长度限制。例如 Workspace 的 `WorkspaceError` 由既有处理器输出，路由不重复捕获和拼装。保留 HTTP 状态与必要协议头，已开始发送的流按原流协议报告失败。
+- 请求身份只关联一次请求。写入是否已接收、能否重试由领域按原操作身份判断，超时或调用方取消不能证明未提交。
+
 ## 可修改内容
 
 - 可以新增、修改或删除 `app/` 下的业务代码、协议、运行时逻辑和 API 实现。
@@ -38,5 +44,5 @@
 - 遵守“快速失败、不要默默失败”的原则，出现问题应直接抛出明确错误。
 - 跨层调用使用 owner 的公开操作。业务服务与后台任务的装配沿用[依赖注入分层](../AGENTS.md#测试与依赖注入分层)。
 - 新增子目录前先明确职责，并补齐对应 `AGENTS.md`。
-- 新增 `migrations/` 目录或可延后的维护作业时必须登记升级单元（`app/core/update_units.py` 的 `UpdateRegistry`），由 owner 提供既有迁移/维护入口；不得各自启动后台任务、自行决定阻塞启动或在普通业务入口偷偷执行迁移。状态经统一状态面投影，执行调度只走 `app/gateway/server/maintenance_coordinator.py`。
+- 新增 `migrations/` 目录或改变数据形态时在 [UpdateRegistry](core/update_units.py) 登记升级单元，由 owner 提供迁移入口。可延后的升级作业和无需迁移的内置包清理走[按需维护](gateway/server/AGENTS.md#按需维护)，状态经统一状态面投影。不得另起维护循环、自行决定阻塞启动或在普通业务入口执行迁移。工作区日常裁剪走[周期维护](core/AGENTS.md#任务归属与周期维护)。
 - 工作区活动和配置事件复用每小时后台裁剪任务，默认保留 30 天；配置状态仍引用最新候选事件时保留该事件起的连续窗口。SQLite DELETE 只释放逻辑记录供空闲页复用，不等于文件缩小；不得把 VACUUM 放进普通请求或周期事件裁剪。

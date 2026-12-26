@@ -23,6 +23,7 @@ from app.services.infrastructure.config.state import (
 from configs.maintenance.runtime_logging_migration import (
     TARGET_CONFIG_VERSIONS,
     ConfigDomain,
+    LoggingMigrationInput,
     RuntimeLoggingMigrationPlan,
     read_connection_identity,
     without_retired_defaults,
@@ -237,6 +238,7 @@ def migrate_database(
     file_digests: dict[str, tuple[str | None, str | None]],
     connection_entries: list[dict[str, object]] | None = None,
     project_root: Path | None = None,
+    private_inputs: dict[tuple[str, str], LoggingMigrationInput] | None = None,
 ) -> None:
     connection.row_factory = sqlite3.Row
     source_files = {str(item.path): item for item in plan.inputs if item.kind == "file" and item.domain == domain}
@@ -252,7 +254,7 @@ def migrate_database(
         item.path == source_path and (item.upgrades_dev_request_logs or item.retires_workspace_team
                                      or item.retires_workspace_naming) for item in plan.inputs
     )
-    if domain == "workspace" and not (workspace_upgrade or workspace_v6_upgrade or workspace_v7_maintenance):
+    if not private_inputs and domain == "workspace" and not (workspace_upgrade or workspace_v6_upgrade or workspace_v7_maintenance):
         return
     identity = read_connection_identity(connection) if domain == "gateway" else None
     if identity is not None and identity[0] != _CONNECTION_ID_RECORD_VERSION:
@@ -269,7 +271,12 @@ def migrate_database(
         if key not in selected:
             continue
         payload = json.loads(str(old["payload_json"])) if old["payload_json"] is not None else None
-        changed = migrated_payload(payload, domain, plan, connection_entries, source_key=key) if payload is not None else None
+        if private_inputs:
+            if ("source_layer", key) not in private_inputs:
+                continue
+            changed = private_inputs["source_layer", key].payload
+        else:
+            changed = migrated_payload(payload, domain, plan, connection_entries, source_key=key) if payload is not None else None
         version = TARGET_CONFIG_VERSIONS[domain]
         if changed == payload and old["config_version"] == version:
             continue
@@ -288,6 +295,8 @@ def migrate_database(
             if before == old["layer_digest"] and before is not None:
                 digest = after
                 break
+        if private_inputs:
+            digest = private_inputs["source_layer", key].digest
         revision = int(old["layer_revision"]) + 1
         shared_workspace_source = (
             workspace_v6_upgrade and key != "workspace_root_mutable_override"
@@ -321,7 +330,8 @@ def migrate_database(
     if row is None:
         _migrate_pending(connection, domain, plan, references, file_digests,
                          old_active_revision, old_active_revision, project_root=project_root,
-                         convert_workspace_snapshot=convert_workspace_snapshot, convert_v7_snapshot=convert_v7_snapshot)
+                         private_inputs=private_inputs, convert_workspace_snapshot=convert_workspace_snapshot,
+                         convert_v7_snapshot=convert_v7_snapshot)
         return
     old = dict(row)
     payload = json.loads(str(old["payload_json"]))
@@ -346,18 +356,25 @@ def migrate_database(
         has_dev_request_log_snapshot(baseline) or has_legacy_team_snapshot(payload, baseline)
         or has_legacy_naming_snapshot(payload, baseline)
     )
-    if (not converting_workspace and not converting_v7 and not retiring_gateway_fields and payload == changed and not references
+    projected = private_inputs.get(("active", domain)) if private_inputs else None
+    if (projected is None and not converting_workspace and not converting_v7 and not retiring_gateway_fields and payload == changed and not references
             and old["schema_version"] == TARGET_CONFIG_VERSIONS[domain]
             and old["effective_digest"] == effective_digest):
         _migrate_pending(connection, domain, plan, references, file_digests,
                          old_active_revision, old_active_revision, project_root=project_root,
-                         convert_workspace_snapshot=convert_workspace_snapshot, convert_v7_snapshot=convert_v7_snapshot)
+                         private_inputs=private_inputs, convert_workspace_snapshot=convert_workspace_snapshot,
+                         convert_v7_snapshot=convert_v7_snapshot)
         return
+    if projected:
+        assert projected.payload is not None and projected.digest is not None
+        changed, effective_digest = projected.payload, projected.digest
+        _project_baseline(baseline, projected)
+        digests.update({key: detail["layer_digest"] for key, detail in baseline.items() if isinstance(detail, dict)})
     for key, (prior, current) in references.items():
         bound = baseline.get(key)
         if isinstance(bound, dict) and (
             bound.get("layer_revision") == prior["layer_revision"]
-            and bound.get("layer_digest") == prior["layer_digest"]
+            and bound.get("layer_digest") == (current if projected else prior)["layer_digest"]
         ):
             bound.update(current)
             revisions[key] = current["layer_revision"]
@@ -395,7 +412,13 @@ def migrate_database(
     _migrate_pending(connection, domain, plan, references, file_digests,
                      old_active_revision, revision, project_root=project_root,
                      convert_workspace_snapshot=convert_workspace_snapshot, convert_v7_snapshot=convert_v7_snapshot,
-                     active_digest_change=(old["effective_digest"], effective_digest))
+                     private_inputs=private_inputs, active_digest_change=(old["effective_digest"], effective_digest))
+
+
+def _project_baseline(baseline: dict, item: LoggingMigrationInput) -> None:
+    for key, detail in (item.source_baseline or {}).items():
+        if isinstance(detail, dict):
+            baseline[key].update(document=detail["document"], layer_digest=detail["layer_digest"])
 
 
 def _migrate_pending(
@@ -411,6 +434,7 @@ def _migrate_pending(
         [dict[str, object], dict[str, object]], tuple[dict[str, object], dict[str, object], str]
     ] | None = None,
     active_digest_change: tuple[str, str] | None = None,
+    private_inputs: dict[tuple[str, str], LoggingMigrationInput] | None = None,
 ) -> None:
     """待生效正文与 active 使用同一转换；不复用旧运行时的健康证明。"""
     for row in connection.execute(
@@ -432,6 +456,10 @@ def _migrate_pending(
             bound = baseline.get(key)
             if isinstance(bound, dict) and bound.get("layer_revision") == prior["layer_revision"] and bound.get("layer_digest") == prior["layer_digest"]:
                 bound.update(current)
+        if private_inputs and (projected := private_inputs.get(("pending", row["candidate_id"]))):
+            assert projected.payload is not None and projected.digest is not None
+            payload, digest = projected.payload, projected.digest
+            _project_baseline(baseline, projected)
         if convert_workspace_snapshot is not None and converting_workspace:
             payload, baseline, digest = convert_workspace_snapshot(original, baseline)
         converting_v7 = convert_v7_snapshot is not None and original.get("config_version") == 7 and (

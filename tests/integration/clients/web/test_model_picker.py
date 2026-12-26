@@ -128,7 +128,9 @@ async def test_model_picker_uses_native_controls_and_backend_identity(
         try:
             first_reads = []
             async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{gateway.port}", headers=LOCAL_TOKEN_HEADERS) as client:
-                created = await client.post("/api/gateway/secrets", json={"id": secret_id, "name": "模型目录共享凭据", "value": "fixture-model-key"})
+                created = await client.post("/api/gateway/secrets", json={"id": secret_id, "name": "模型目录共享凭据", "value": "fixture-model-key",
+                    "purpose": "model", "bindings": [{"purpose": "model", "provider_id": provider_id, "target": catalog.endpoint}
+                                                      for provider_id in provider_ids]})
                 created.raise_for_status()
                 gateway_id = created.json()["data"]["gateway_id"]
                 owner_headers = {"X-Backyard-Target-Gateway-Id": gateway_id, "X-Backyard-Workspace-Id": read_workspace_id(workspace)}

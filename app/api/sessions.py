@@ -24,7 +24,6 @@ from app.api.deps import (
     get_llm_request_log_reader,
     get_optional_team_service,
     get_persistent_task_runtime,
-    get_rollout_checkpoint_saver,
     get_session_context_fork_service,
     get_session_information_service,
     get_session_resource_service,
@@ -35,6 +34,7 @@ from app.api.deps import (
     get_team_service,
     get_thread_deletion,
     get_thread_residency_tracker,
+    get_tool_approval_service,
     get_trace_event_store,
     verify_local_token,
 )
@@ -84,6 +84,7 @@ from app.schemas.internal_v2.session import (
     SessionControlResultDTO,
     SessionCreatedDTO,
     SessionCreateRequest,
+    SessionDirectoryChangeDTO,
     SessionDTO,
     SessionForkMode,
     SessionForkOriginDTO,
@@ -171,9 +172,6 @@ from app.services.infrastructure.rollout_context.checkpoint.boundary.tool_protoc
 from app.services.infrastructure.rollout_context.checkpoint.fork_source import (
     ForkSourceBoundaryConflict,
 )
-from app.services.infrastructure.rollout_context.checkpoint.saver import (
-    RolloutCheckpointSaver,
-)
 from app.services.infrastructure.rollout_context.fork.source_capture import (
     IncompleteForkSourceCaptureError,
 )
@@ -183,6 +181,7 @@ from app.services.infrastructure.session_trace.trace_page import (
     TracePageBudgetExceededError,
 )
 from app.services.infrastructure.session_trace.trace_search import TraceSearchError
+from app.services.orchestration.execution_step.approval import ToolApprovalService
 from app.services.orchestration.persistent_tasks.goal_control import (
     clear_goal,
     set_goal,
@@ -565,7 +564,7 @@ async def update_thread_selection(
 
 @router.get("/{session_id}/control/events", response_class=StreamingResponse, responses=event_responses(
     "会话控制库变更和精确线程选择事件",
-    {"session_changed": WorkspaceResourceChangesDTO, "thread_selection": ThreadSelectionDTO},
+    {"session_changed": SessionDirectoryChangeDTO, "thread_selection": ThreadSelectionDTO},
 ))
 async def session_control_events(
     session_id: CanonicalSessionId,
@@ -592,10 +591,9 @@ async def session_control_events(
             async for change in source:
                 if isinstance(change, str):
                     yield change
-                elif change is not None:
-                    yield encode_event("thread_selection", change.model_dump(mode="json"))
                 else:
-                    yield encode_event("session_changed", {"resource_ids": None})
+                    event = "thread_selection" if thread_id is not None else "session_changed"
+                    yield encode_event(event, change.model_dump(mode="json"))
     return StreamingResponse(events(), media_type="application/x-ndjson", headers=EVENT_NO_CACHE_HEADERS)
 
 
@@ -610,13 +608,21 @@ async def list_session_child_threads(
     request_id: Annotated[str, Depends(get_request_id)],
     session_service: Annotated[SessionService, Depends(get_session_service)],
     residency_tracker: Annotated[ThreadResidencyTracker, Depends(get_thread_residency_tracker)],
-    saver: Annotated[RolloutCheckpointSaver, Depends(get_rollout_checkpoint_saver)],
+    approvals: Annotated[ToolApprovalService, Depends(get_tool_approval_service)],
     report_thread_id: CanonicalThreadId | None = None,
+    thread_id: Annotated[list[CanonicalThreadId] | None, Query(min_length=1, max_length=128)] = None,
+    cursor: Annotated[str | None, Query(min_length=1)] = None,
+    limit: Annotated[int, Query(ge=1, le=128)] = 64,
 ):
+    if cursor is not None and (report_thread_id is not None or thread_id is not None):
+        raise HTTPException(status_code=422, detail="cursor 仅适用于普通 Thread 目录")
+    if report_thread_id is not None and thread_id is not None:
+        raise HTTPException(status_code=422, detail="report_thread_id 与 thread_id 不能同时指定")
     try:
         result = await session_service.list_child_threads(
-            session_id, report_thread_id=report_thread_id, read_execution_states=saver.child_thread_list_states,
-            read_residency=residency_tracker.snapshot,
+            session_id, report_thread_id=report_thread_id, thread_ids=thread_id,
+            cursor=cursor, limit=limit,
+            read_residency=residency_tracker.snapshots, waiting_for_user=approvals.waiting_for_user,
         )
     except NotFoundError as error:
         raise not_found_http_error(error) from error
@@ -639,7 +645,9 @@ async def list_session_teams(
         async with session_service.session_read_admission(session_id):
             result = (
                 await team_service.list_directory(session_id, include_details=include_details)
-                if team_service is not None else SessionTeamDirectoryDTO(session_id=session_id, items=[])
+                if team_service is not None else SessionTeamDirectoryDTO(
+                    session_id=session_id, items=[], **session_service.directory_position(session_id, "teams"),
+                )
             )
     except (KeyError, NotFoundError) as error:
         raise not_found_http_error(error) from error

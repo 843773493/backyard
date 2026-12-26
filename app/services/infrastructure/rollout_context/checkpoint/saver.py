@@ -258,7 +258,7 @@ class RolloutCheckpointSaver(
             copy=CheckpointForkCopy(
                 checkpoint=self, source=fork_source, storage=self._storage,
             ),
-            recovery=CheckpointForkRecovery(storage=self._storage, source=fork_source),
+            recovery=CheckpointForkRecovery(storage=self._storage, checkpoint=self),
         )
 
 

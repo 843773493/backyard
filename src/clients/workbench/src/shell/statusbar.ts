@@ -9,6 +9,11 @@ import { IStatusbarService, StatusbarAlignment, type IStatusbarEntryAccessor } f
 import { registerWorkbenchContribution2, WorkbenchPhase } from '../../upstream/src/vs/workbench/common/contributions.js';
 import { t } from '../../../shared/core/i18n/index.js';
 import { createManagementTargetLifecycle, managementGateway, listManagementTargets, type ManagementTarget } from '../workspace/managementTarget.js';
+import { INotificationService, Severity, type INotificationHandle } from '../../upstream/src/vs/platform/notification/common/notification.js';
+import { watchGatewayManagementTargets } from '../../../web/src/gatewayApi.js';
+import type { GatewayManagementDirectoryDTO } from '@backyard/protocol/json/gateway/v2/public';
+import { errorMessage } from '../../../web/src/utils/errorMessage.js';
+import { failureSummary } from '../../../shared/core/failurePresentation.js';
 import { workspaceContext } from '../workspace/workspaceContext.js';
 import { captureSearchOwner } from '../search/target.js';
 import { gatewayWorkspaceKey } from '../../../web/src/api/workspaceIdentity.js';
@@ -21,6 +26,8 @@ const gatewayMenuCommand = 'backyard.gateway.menu';
 
 /** 状态栏只投影已有上下文，不发请求或维护另一份连接状态。 */
 class HarnessStatusbar extends Disposable {
+  private connections?: GatewayManagementDirectoryDTO;
+  private interrupted = false;
   private readonly target = this._register(new MutableDisposable<IStatusbarEntryAccessor>());
   private readonly workspace = this._register(new MutableDisposable<IStatusbarEntryAccessor>());
   private readonly thread = this._register(new MutableDisposable<IStatusbarEntryAccessor>());
@@ -30,8 +37,60 @@ class HarnessStatusbar extends Disposable {
   constructor(
     @IStatusbarService private readonly statusbar: IStatusbarService,
     @IEditorService private readonly editors: IEditorService,
+    @INotificationService notifications: INotificationService,
   ) {
     super();
+    const observer = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let entryNotice: INotificationHandle | undefined;
+    // 手动关闭后保留本次故障身份，入口恢复时也不重复打扰。
+    const notices = new Map<string, INotificationHandle | undefined>();
+    const clearTargets = () => {
+      for (const [id, handle] of notices) {
+        if (!handle) continue;
+        notices.delete(id);
+        handle.close();
+      }
+    };
+    this._register(toDisposable(() => {
+      observer.abort();
+      clearTimeout(timer);
+      entryNotice?.close();
+      clearTargets();
+      notices.clear();
+    }));
+    // 远端由 Gateway 对连续中断计时。入口由本窗口在首次中断时计时，等目录恢复再解除。
+    void watchGatewayManagementTargets(0, directory => {
+      clearTimeout(timer);
+      entryNotice?.close();
+      entryNotice = undefined;
+      this.interrupted = false;
+      this.connections = directory;
+      const visible = new Set<string>();
+      for (const item of directory.items) {
+        if (item.status !== 'offline' && item.status !== 'blocked') continue;
+        const id = JSON.stringify([directory.instance_id, item.gateway_connection_id, item.status]);
+        visible.add(id);
+        if (notices.has(id)) continue;
+        const handle = notifications.notify({ severity: Severity.Warning,
+          message: failureSummary(item.connection_error || t(`gateway.connections.status.${item.status}`), item.name) });
+        notices.set(id, handle);
+        handle.onDidClose(() => { if (notices.get(id) === handle) notices.set(id, undefined); });
+      }
+      for (const [id, handle] of notices) if (!visible.has(id)) { notices.delete(id); handle?.close(); }
+      this.update();
+    }, observer.signal, () => {
+      if (this.interrupted) return;
+      this.interrupted = true;
+      clearTargets();
+      this.update();
+      timer = setTimeout(() => {
+        entryNotice = notifications.notify({ severity: Severity.Warning,
+          message: t('statusbar.connectionLabel', 'Gateway · ' + t('gateway.connections.status.offline')) });
+      }, 40_000);
+    }).catch(error => {
+      if (!observer.signal.aborted) notifications.error(failureSummary(errorMessage(error), t('statusbar.connection')));
+    });
     this._register(onBreakpointSelectionChanged(() => this.updateDebugBreakpoints()));
     this.updateDebugBreakpoints();
     this._register(toDisposable(workspaceContext.subscribe(() => this.update())));
@@ -75,9 +134,12 @@ ${detail}`, command: 'backyard.debug.manage',
     const remote = !!remoteWorkspace;
     const label = connections.length === 1 ? connections[0].name : t('statusbar.connection');
     const description = t('statusbar.connectionLabel', remote ? connections.map(item => item.name).join(' / ') || remoteWorkspace.gateway_id : t('workbench.managementTarget.local'));
-    const error = snapshot.error ?? workspace?.connection_error;
+    const active = this.connections?.items.filter(item => connections.some(c => c.gateway_connection_id === item.gateway_connection_id));
+    const unavailable = active?.length && !active.some(item => item.status === 'connected') ? active[0] : undefined;
+    const phase = this.interrupted ? 'reconnecting' : unavailable?.status;
+    const error = snapshot.error ?? unavailable?.connection_error ?? workspace?.connection_error;
     const targetEntry = {
-      name: t('statusbar.connection'), text: `${error ? '$(warning)' : snapshot.loading ? '$(loading~spin)' : remote ? '$(remote)' : '$(plug)'} ${truncate(label, 24)}`,
+      name: t('statusbar.connection'), text: `${phase === 'reconnecting' || phase === 'connecting' ? '$(loading~spin)' : error ? '$(warning)' : snapshot.loading ? '$(loading~spin)' : remote ? '$(remote)' : '$(plug)'} ${truncate(label, 24)}${phase ? ` · ${t(`gateway.connections.status.${phase}`)}` : ''}`,
       ariaLabel: description,
       tooltip: [description, t(remote ? 'statusbar.connectionRemoteHint' : 'statusbar.connectionLocalHint'), error].filter(Boolean).join('\n'),
       command: remoteWorkspace

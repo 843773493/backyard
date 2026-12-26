@@ -38,7 +38,7 @@ function AttachmentCard({ item, source, error, reload, onPreview, onOpenAttachme
   item: MessageMediaItem;
   source?: string;
   error?: string;
-  reload: () => void;
+  reload?: () => void;
   onPreview: (item: MessageMediaItem) => void;
   onOpenAttachment?: (attachment: AttachmentRef) => void;
 }) {
@@ -81,8 +81,10 @@ function AttachmentCard({ item, source, error, reload, onPreview, onOpenAttachme
       <span className="message-attachment-name">{item.name}</span>
     </TooltipButton>
     {unavailable ? <span role="status">{t("chat.media.attachmentUnavailable")}</span> : null}
-    {error && !unavailable ? <TooltipButton type="button" className="message-attachment-error"
-      tooltip={failureSummary(error)} onClick={reload}>{t("chat.media.reload")}</TooltipButton> : null}
+    {error && !unavailable ? reload
+      ? <TooltipButton type="button" className="message-attachment-error"
+          tooltip={failureSummary(error)} onClick={reload}>{t("chat.media.reload")}</TooltipButton>
+      : <span role="status">{failureSummary(error)}</span> : null}
   </article>;
 }
 
@@ -102,7 +104,7 @@ export default function MessageAttachments({ attachments, apiPort, sessionId, wo
 
   return <div className="message-attachments" aria-label={t("chat.media.attachments")}>
     {items.map(item => <AttachmentCard key={item.id} item={item} source={sources.get(item.id)} error={errors.get(item.id)}
-      reload={reload} onPreview={openViewer} onOpenAttachment={onOpenAttachment} />)}
+      reload={reload && (() => reload(item.id))} onPreview={openViewer} onOpenAttachment={onOpenAttachment} />)}
     {selected && selected.kind !== "file" ? <AttachmentViewer item={selected} kind={selected.kind} apiPort={apiPort} sessionId={sessionId}
       workspaceId={workspaceId} images={items.filter(item => item.kind === "image" && item.attachment.availability !== "unavailable")}
       onMove={openViewer} onClose={() => setViewerId(undefined)} /> : null}

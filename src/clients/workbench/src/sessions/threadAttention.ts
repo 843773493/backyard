@@ -10,7 +10,8 @@ import type { ThreadOwner } from '../workspace/agentApi.js';
 import { ThreadCatalog } from './threadCatalog.js';
 
 // 未读保留为本工作台的阅读态；新回复事实来自工作区活动游标。
-const unread = new Map<string, string>();
+const unreadThreads = new Map<string, ReadonlySet<string>>();
+const sessionReplies = new Map<string, { key: string; title?: string }>();
 const questions = new Map<string, { sessionKey: string; count: number }>();
 const running = new Map<string, string>();
 const background = new Map<string, { route: string; sessionKey: string; jobId: string }>();
@@ -22,13 +23,22 @@ let activity: { unread: ReadonlySet<string>; attention: ReadonlySet<string>; run
   unread: new Set(), attention: new Set(), running: new Set(),
 };
 
-function publishUnread() {
-  const unreadSessions = new Set(unread.values());
+function publishActivity() {
+  const runningSessions = new Set([...running.values(), ...Array.from(background.values(), value => value.sessionKey)]);
+  const unreadSessions = new Set<string>();
+  const notifications = [];
+  for (const [scope, reply] of sessionReplies) {
+    // 打开的标签可能比工作区活动游标更晚收到停止快照。
+    if (runningSessions.has(scope)) continue;
+    unreadSessions.add(scope);
+    if (!activity.unread.has(scope)) notifications.push(reply);
+  }
   const attention = new Set(unreadSessions);
   for (const { sessionKey } of questions.values()) attention.add(sessionKey);
-  activity = { ...activity, unread: unreadSessions, attention };
+  activity = { running: runningSessions, unread: unreadSessions, attention };
   changed.fire();
   activityChanged.fire();
+  for (const reply of notifications) sessionBecameUnread.fire(reply);
 }
 
 function setQuestions(key: string, sessionKey: string, count: number) {
@@ -38,13 +48,7 @@ function setQuestions(key: string, sessionKey: string, count: number) {
     if (questions.get(key)?.count === count) return;
     questions.set(key, { sessionKey, count });
   }
-  publishUnread();
-}
-
-function publishRunning() {
-  activity = { ...activity, running: new Set([...running.values(), ...Array.from(background.values(), value => value.sessionKey)]) };
-  changed.fire();
-  activityChanged.fire();
+  publishActivity();
 }
 
 function setRunning(key: string, sessionKey: string | null) {
@@ -53,11 +57,16 @@ function setRunning(key: string, sessionKey: string | null) {
   } else {
     if (running.get(key) === sessionKey) return;
     running.set(key, sessionKey);
+    sessionReplies.delete(sessionKey);
   }
-  publishRunning();
+  publishActivity();
 }
 
 const tabKeyPrefix = 'backyard-thread-key-';
+
+function scopeFor(owner: ThreadOwner) {
+  return sessionScopeKey(gatewayWorkspaceKey(owner), owner.sessionId);
+}
 
 export const threadAttention = {
   onDidChange: changed.event,
@@ -67,30 +76,38 @@ export const threadAttention = {
     return () => registration.dispose();
   },
   activity: () => activity,
-  acceptActivity(route: string, workspace: string, key: string, event: Pick<SessionActivity, 'session_id' | 'status' | 'job_id'>, isFocused: boolean, title?: string): void {
+  unreadThreads: (owner: ThreadOwner) => unreadThreads.get(scopeFor(owner)),
+  acceptActivity(route: string, workspace: string, key: string, event: Pick<SessionActivity, 'session_id' | 'status' | 'job_id'> & { thread_id: string }, watching?: ThreadOwner, title?: string): void {
     const sessionKey = sessionScopeKey(workspace, event.session_id);
+    const current = background.get(key);
     if (event.status === 'running' && event.job_id) {
-      if (background.get(key)?.jobId !== event.job_id) {
-        background.set(key, { route, sessionKey, jobId: event.job_id });
-        publishRunning();
-      }
-    } else {
-      const current = background.get(key);
-      if (current && event.job_id === current.jobId) {
-        background.delete(key);
-        publishRunning();
-      }
+      if (current?.jobId === event.job_id) return;
+      background.set(key, { route, sessionKey, jobId: event.job_id });
+      sessionReplies.delete(sessionKey);
+      publishActivity();
+      return;
     }
-    if (event.status !== 'reply_ready' || isFocused || unread.has(key)) return;
-    const firstUnread = !activity.unread.has(sessionKey);
-    unread.set(key, sessionKey);
-    publishUnread();
-    if (firstUnread) sessionBecameUnread.fire({ key, title });
+    if (current && event.job_id !== current.jobId) return;
+    if (current) background.delete(key);
+    if (event.status === 'reply_ready') {
+      const watchingSession = watching && scopeFor(watching) === sessionKey;
+      if (!watchingSession || watching.threadId !== event.thread_id) {
+        unreadThreads.set(sessionKey, new Set(unreadThreads.get(sessionKey)).add(event.thread_id));
+      }
+      // 团队中间回复只标记对应 Thread，最后收尾的回复才负责会话提醒。
+      if (watchingSession) sessionReplies.delete(sessionKey);
+      else if (!Array.from(background.values()).some(job => job.sessionKey === sessionKey)) {
+        sessionReplies.set(sessionKey, { key, title });
+      }
+    } else if (!current) {
+      return;
+    }
+    publishActivity();
   },
   clearActivity(route: string): void {
     let removed = false;
     for (const [key, value] of background) if (value.route === route) removed = background.delete(key) || removed;
-    if (removed) publishRunning();
+    if (removed) publishActivity();
   },
   setCatalogTargets(owners: readonly ThreadOwner[], onError: (route: string, error: unknown) => void): void {
     const targets = new Map<string, Set<string>>();
@@ -131,14 +148,24 @@ export const threadAttention = {
         descendantRunning ||= activity.running.has(scope);
       }
     }
-    return { hasChildren, unread: unread.has(key), questions: questions.get(key)?.count ?? 0,
+    return { hasChildren, unread: this.unreadThreads(owner)?.has(owner.threadId) ?? false, questions: questions.get(key)?.count ?? 0,
       running: running.has(key) || background.has(key), descendantUnread, descendantRunning };
   },
-  acknowledge(key: string): void {
-    if (unread.delete(key)) publishUnread();
+  acknowledge(owner: ThreadOwner, closingKey?: string): void {
+    const scope = scopeFor(owner);
+    const threads = unreadThreads.get(scope);
+    const clearSession = !closingKey || sessionReplies.get(scope)?.key === closingKey;
+    const removed = clearSession && sessionReplies.delete(scope);
+    if (threads?.has(owner.threadId)) {
+      const remaining = new Set(threads);
+      remaining.delete(owner.threadId);
+      if (remaining.size) unreadThreads.set(scope, remaining);
+      else unreadThreads.delete(scope);
+    } else if (!removed) return;
+    publishActivity();
   },
   tabKeyClass: (key: string) => tabKeyPrefix + encodeURIComponent(key),
-  acknowledgeTab(event: MouseEvent | KeyboardEvent): void {
+  tabKey(event: MouseEvent | KeyboardEvent): string | undefined {
     if (!event.isTrusted || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
     if ('key' in event ? event.key !== 'Enter' && event.key !== ' ' : event.button !== 0) return;
     const target = event.target as Element | null;
@@ -146,7 +173,7 @@ export const threadAttention = {
     const label = target.closest('.tab')?.querySelector('.monaco-icon-label')
       ?? target.closest('.title-label');
     const token = label && Array.from(label.classList).find(name => name.startsWith(tabKeyPrefix));
-    if (token) this.acknowledge(decodeURIComponent(token.slice(tabKeyPrefix.length)));
+    if (token) return decodeURIComponent(token.slice(tabKeyPrefix.length));
   },
   observe(key: string, owner: ThreadOwner,
     onError: (message: string) => void, onQuestionError: (message: string) => void): () => void {

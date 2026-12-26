@@ -33,22 +33,14 @@ const generatedRoots = [
     guidance: true,
   },
   {
-    directory: path.join(projectRoot, "sdk", "node", "src", "generated"),
+    directory: path.join(projectRoot, "packages", "protocol", "protobuf"),
     extensions: [".js", ".d.ts"],
     guidance: true,
   },
   {
-    directory: path.join(projectRoot, "sdk", "node", "src", "generated-json"),
+    directory: path.join(projectRoot, "packages", "protocol", "json"),
     extensions: [".ts"],
     guidance: true,
-  },
-  {
-    directory: path.join(projectRoot, "src", "clients", "web", "src", "types", "protocol_buf_generated"),
-    extensions: [".js", ".d.ts"],
-  },
-  {
-    directory: path.join(projectRoot, "src", "clients", "web", "src", "types", "protocol_generated"),
-    extensions: [".ts"],
   },
 ];
 
@@ -114,7 +106,7 @@ async function addPythonPackageMarkers(directory) {
 async function addGeneratedGuidance(directory) {
   await writeFile(path.join(directory, "AGENTS.md"), `# 目录用途
 
-存放插件 SDK 的协议生成产物及其子包。
+存放${directory.includes(path.join("packages", "protocol")) ? "客户端和 Node SDK 共享" : "插件 SDK"}的协议生成产物及其子包。
 
 # 可修改内容
 
@@ -164,6 +156,13 @@ async function main() {
       await access(generated, constants.R_OK);
     }
     const differences = [];
+    if (checkOnly) {
+      for (const retired of ["sdk/node/src/generated", "sdk/node/src/generated-json",
+        "src/clients/web/src/types/protocol_generated", "src/clients/web/src/types/protocol_buf_generated"]) {
+        const files = await generatedFiles(path.join(projectRoot, retired), { extensions: [".js", ".ts"] });
+        for (const file of files.keys()) differences.push(path.join(retired, file));
+      }
+    }
     for (const root of stagedRoots) {
       const expected = await generatedFiles(root.generated, root);
       const actual = await generatedFiles(root.directory, root);

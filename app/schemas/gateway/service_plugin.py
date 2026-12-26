@@ -15,15 +15,27 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    HttpUrl,
     JsonValue,
+    TypeAdapter,
+    field_validator,
     model_validator,
 )
 
 from app.schemas.canonical_params import CanonicalWorkspaceId
 from app.schemas.gateway.channels import ChannelCredentialField
+from app.schemas.gateway.plugin_hooks import (
+    PluginHookContribution,
+    validate_plugin_hooks,
+)
+from app.schemas.gateway.plugin_templates import (
+    PluginTemplateContribution,
+    validate_plugin_templates,
+)
 
 ExtensionPoint = Literal[
     "commands", "menus", "keybindings", "configuration", "services", "debuggers", "skills", "channels", "themes",
+    "presentation", "hooks", "templates",
 ]
 PluginRuntime = Literal["python", "node"]
 PluginScope = Literal["gateway", "workspace"]
@@ -68,6 +80,12 @@ class PluginConfigurationSchemasDTO(_PluginValue):
 class PluginVersionRequest(PluginTarget):
     package_id: str = Field(min_length=1, pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
     package_version: str = Field(min_length=1, pattern=r"^[A-Za-z0-9][A-Za-z0-9.+_-]*$")
+
+
+class PluginPresentationImageRequest(PluginVersionRequest):
+    plugin_id: str = Field(min_length=1)
+    image: str = Field(min_length=1, max_length=256)
+    digest: str = Field(min_length=1)
 
 
 class RestartPluginRequest(PluginVersionRequest):
@@ -282,6 +300,52 @@ class PluginThemeContribution(_PluginValue):
         return self
 
 
+_Label = Annotated[str, Field(max_length=128, pattern=r"\S")]
+_Image = Annotated[str, Field(min_length=1, max_length=256)]
+_HttpUrl = TypeAdapter(HttpUrl)
+
+
+class PluginPresentationContribution(_PluginValue):
+    developer: _Label | None = None
+    summary: str | None = Field(default=None, max_length=512)
+    description: str | None = Field(default=None, max_length=4096)
+    icon: _Image | None = None
+    dark_icon: _Image | None = None
+    screenshots: list[_Image] = Field(default_factory=list, max_length=8)
+    categories: list[_Label] = Field(default_factory=list, max_length=8)
+    keywords: list[_Label] = Field(default_factory=list, max_length=32)
+    capabilities: list[_Label] = Field(default_factory=list, max_length=32)
+    help_url: str | None = None
+    privacy_url: str | None = None
+    examples: list[Annotated[str, Field(max_length=2048, pattern=r"\S")]] = Field(default_factory=list, max_length=8)
+    setup_skill_id: _Label | None = None
+    skill_ids: list[_Label] = Field(default_factory=list, max_length=64)
+    tool_ids: list[_Label] = Field(default_factory=list, max_length=64)
+    service_ids: list[_Label] = Field(default_factory=list, max_length=64)
+    channel_ids: list[_Label] = Field(default_factory=list, max_length=64)
+
+    def images(self) -> set[str]:
+        return {path for path in (self.icon, self.dark_icon, *self.screenshots) if path}
+
+    @field_validator("help_url", "privacy_url")
+    @classmethod
+    def validate_link(cls, link: str | None) -> str | None:
+        if link is not None:
+            url = _HttpUrl.validate_python(link)
+            if url.username or url.password or not link.startswith(("https://", "http://")):
+                raise ValueError("展示链接须为不含凭据的 HTTP(S) 地址")
+        return link
+
+    @model_validator(mode="after")
+    def validate_presentation(self) -> PluginPresentationContribution:
+        for key, values in self:
+            if isinstance(values, list) and len(values) != len(set(values)):
+                raise ValueError(f"presentation.{key} 不得重复")
+        if len(self.model_dump_json().encode()) > 32768:
+            raise ValueError("插件展示声明超过 32 KiB")
+        return self
+
+
 class PluginContributions(_PluginValue):
     """首批开放贡献；具体扩展点数据由对应业务 owner 继续校验。"""
 
@@ -294,14 +358,32 @@ class PluginContributions(_PluginValue):
     skills: list[PluginSkillContribution] = Field(default_factory=list)
     channels: list[PluginChannelContribution] = Field(default_factory=list)
     themes: list[PluginThemeContribution] = Field(default_factory=list)
+    presentation: PluginPresentationContribution | None = Field(default=None, exclude_if=lambda value: value is None)
+    hooks: list[PluginHookContribution] = Field(default_factory=list, max_length=64)
+    templates: list[PluginTemplateContribution] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def contribution_ids_are_unique(self) -> PluginContributions:
         for point, field in (("commands", "id"), ("menus", "id"), ("keybindings", "id"),
-                             ("services", "service_id"), ("debuggers", "type"), ("skills", "id"), ("channels", "id"), ("themes", "id")):
+                             ("services", "service_id"), ("debuggers", "type"), ("skills", "id"), ("channels", "id"), ("themes", "id"),
+                             ("hooks", "id"), ("templates", "id")):
             ids = [getattr(item, field) for item in getattr(self, point)]
             if len(ids) != len(set(ids)):
                 raise ValueError(f"{point} 中贡献标识不得重复")
+        if self.templates:
+            validate_plugin_templates(self.templates)
+        if view := self.presentation:
+            skills = {item.id for item in self.skills}
+            refs = {
+                "setup_skill_id": ({view.setup_skill_id} if view.setup_skill_id else set()) - skills,
+                "skill_ids": set(view.skill_ids) - skills,
+                "tool_ids": set(view.tool_ids) - {tool.tool_id for skill in self.skills for tool in skill.tool_bindings},
+                "service_ids": set(view.service_ids) - {item.service_id for item in self.services},
+                "channel_ids": set(view.channel_ids) - {item.id for item in self.channels},
+            }
+            for key, missing in refs.items():
+                if missing:
+                    raise ValueError(f"presentation.{key} 只能引用本插件声明的贡献: {sorted(missing)}")
         return self
 
 
@@ -339,6 +421,8 @@ class ServicePluginManifest(_PluginValue):
         if unknown := sorted(set(references) - command_ids):
             raise ValueError("菜单和快捷键只能引用本插件命令: " + ", ".join(unknown))
         service_ids = {item.service_id for item in self.contributes.services}
+        if self.contributes.hooks:
+            validate_plugin_hooks(self.contributes.hooks, self.contributes.services, self.instance_scope)
         if self.contributes.themes and self.instance_scope != "gateway":
             raise ValueError("主题贡献必须属于 Gateway 安装域")
         debugger_services = {item.service_id for item in self.contributes.debuggers}
@@ -405,6 +489,7 @@ class PluginPackageManifest(_PluginValue):
     extension_contract_version: Literal[1] = 1
     plugins: list[ServicePluginManifest] = Field(min_length=1)
     target: PluginPackageTarget | None = None
+    redistributable: bool = Field(default=False, exclude_if=lambda value: not value)
 
     @model_validator(mode="after")
     def plugin_ids_are_unique(self) -> PluginPackageManifest:
@@ -526,6 +611,8 @@ __all__ = [
     "PluginMenuContribution",
     "PluginPackageManifest",
     "PluginPackageTarget",
+    "PluginPresentationContribution",
+    "PluginPresentationImageRequest",
     "PluginRuntime",
     "PluginRuntimeStatusDTO",
     "PluginRuntimeTarget",

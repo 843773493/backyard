@@ -14,6 +14,7 @@ import tempfile
 from collections.abc import Callable
 from pathlib import Path
 from time import sleep
+from typing import TextIO
 
 from . import _windows
 from ._windows import native_io_path
@@ -77,7 +78,7 @@ def fsync_file(path: Path) -> None:
 
 
 def atomic_write(
-    path: Path, payload: bytes | str, *,
+    path: Path, payload: bytes | str | Callable[[TextIO], None], *,
     prepare_file: Callable[[Path, int], None] | None = None,
     before_publish: Callable[[], None] | None = None,
     exclusive: bool = False,
@@ -110,7 +111,7 @@ def atomic_write(
         descriptor, name = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
         temporary_path = Path(name)
         stage = "open_stream"
-        handle = (os.fdopen(descriptor, "w", encoding="utf-8") if isinstance(payload, str)
+        handle = (os.fdopen(descriptor, "w", encoding="utf-8") if not isinstance(payload, bytes)
                   else os.fdopen(descriptor, "wb"))
         descriptor = None
         with handle:
@@ -119,7 +120,10 @@ def atomic_write(
                 if prepare_file is not None:
                     prepare_file(temporary_path, handle.fileno())
                 stage = "write"
-                handle.write(payload)
+                if callable(payload):
+                    payload(handle)
+                else:
+                    handle.write(payload)
                 stage = "flush"
                 handle.flush()
                 if mode is not None:

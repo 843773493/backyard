@@ -61,6 +61,7 @@ from tests.support.processes.gateway import (
     LOCAL_TOKEN_HEADERS,
     close_gateway_process,
     start_gateway_process,
+    wait_for_gateway_json,
 )
 from tests.support.processes.workspace import (
     BackendProcess,
@@ -127,6 +128,10 @@ def history_target(
             gateway = start_gateway_process(
                 workspace_root=target.workspace, default_backend_url=f"http://127.0.0.1:{target.backend_port}",
                 port=target.gateway_port, artifacts_dir=context.artifacts_dir / "gateway",
+            )
+            wait_for_gateway_json(
+                f"http://127.0.0.1:{target.gateway_port}/api/v1/workspaces/{mount.workspace_id}/workspace",
+                LOCAL_TOKEN_HEADERS["X-Local-Token"], gateway.process, lambda body: body.get("code") == 0,
             )
             yield target
         finally:

@@ -48,6 +48,7 @@ export function useWorkspaceFileWatch({
     const controller = new AbortController();
     const unregisterObservation = registerWorkspaceObservation(workspaceId, controller);
     const handleBatch = (batch: WorkspaceFileStreamBatch) => {
+      if (controller.signal.aborted) return;
       if (batch.overflow) {
         handlers.current.onOverflow(batch.invalidated_roots);
         handlers.current.onStatusChange(t("fileTree.watch.overflow"));
@@ -66,6 +67,7 @@ export function useWorkspaceFileWatch({
           signal: controller.signal,
           onBatch: handleBatch,
           onReady: roots => {
+            if (controller.signal.aborted) return;
             handlers.current.onOverflow(roots, true);
             if (connected) handlers.current.onStatusChange(t("fileTree.watch.recovered"));
             connected = true;

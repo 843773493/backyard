@@ -8,7 +8,7 @@ let timer: ReturnType<typeof spyOn<typeof globalThis, "setTimeout">>;
 beforeEach(() => {
   now = 0;
   time = spyOn(performance, "now").mockImplementation(() => now);
-  timer = spyOn(globalThis, "setTimeout").mockImplementation((() => 1) as typeof setTimeout);
+  timer = spyOn(globalThis, "setTimeout").mockImplementation(Object.assign(() => 1, setTimeout));
 });
 
 afterEach(() => {

@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import type { ChannelChatIdentity, ChannelSnapshotDTO } from '../../../../types/protocol_generated/backyard/gateway/v2/channels.js';
+import type { ChannelChatIdentity, ChannelSnapshotDTO } from '@backyard/protocol/json/gateway/v2/channels';
 import { channelChats, chatKey } from './presentation.js';
 
 const provider = { package_id: 'example.channel', package_version: '1', plugin_id: 'bot', provider_id: 'example' };

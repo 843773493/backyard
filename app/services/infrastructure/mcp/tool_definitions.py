@@ -155,6 +155,7 @@ class ToolDefinition:
     readiness: ConnectionReadiness = field(default="ready", kw_only=True)
     skill_associations: tuple[SkillToolAssociation, ...] = field(default=(), kw_only=True)
     plugin_tool_source: PluginToolSource | None = field(default=None, kw_only=True, repr=False)
+    plugin_refs: tuple[str, ...] = field(default=(), kw_only=True)
     product_tool_contract: tuple[str, int] | None = field(default=None, kw_only=True, repr=False)
 
     @property
@@ -166,7 +167,8 @@ class ToolDefinition:
 
     @property
     def resource_payload(self) -> dict[str, object]:
-        return {**self.contract_payload, "skill_associations": [item.to_dict() for item in self.skill_associations]}
+        return {**self.contract_payload, "skill_associations": [item.to_dict() for item in self.skill_associations],
+                **({"plugin_refs": list(self.plugin_refs)} if self.plugin_refs else {})}
 
     @property
     def input_schema(self) -> dict[str, object]:

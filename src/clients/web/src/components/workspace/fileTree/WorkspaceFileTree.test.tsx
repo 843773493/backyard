@@ -2,9 +2,15 @@ import { describe, expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { readFilePathTextFromClipboardData } from "./fileClipboard";
 import WorkspaceFileTree from "./WorkspaceFileTree";
-import { parseClipboardFilePaths } from "./workspaceFileTreePaths";
+import { fileTreePathLabel, parseClipboardFilePaths } from "./workspaceFileTreePaths";
 
 describe("工作区文件树根节点", () => {
+  test("路径提示沿用目标文件系统根标签并解码文件名", () => {
+    const uri = "backyard://gateway/gw/resources/files/volume/data1/a%20b/%E6%96%87.txt";
+    expect(fileTreePathLabel(uri, "/")).toBe("/data1/a b/文.txt");
+    expect(fileTreePathLabel(uri, "J:\\")).toBe("J:\\data1\\a b\\文.txt");
+  });
+
   test("根 URI 尚未返回时显示加载态并禁止操作", () => {
     const html = renderToStaticMarkup(
       <WorkspaceFileTree

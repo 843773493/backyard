@@ -560,9 +560,7 @@ class CheckpointForkOwner:
                     )
                 else:
                     # creation 已固定 local 授权；无目录才允许由当前实际 owner 捕获原 source point。
-                    source_owner = self.source._require_thread_owner(source_session_id, source_owner)
-                    if catalog.get_node(source_session_id).workspace_id != source_domain:
-                        raise ValueError("fork_owner_overlap: 本地 capture 的实际 source catalog 归属已漂移")
+                    # 实际来源归属与 Thread 可读性由捕获入口在读取前重新核验。
                     await observe_phase(operation_id, "copy.source.local_capture_authorized", details={
                         "gateway_id": get_current_gateway_id(), "same_storage_owner": True,
                         "source_gateway_id": creation_intent["source_gateway_id"] if creation_intent is not None else get_current_gateway_id(),

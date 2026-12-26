@@ -6,9 +6,9 @@ import type { ChildThreadSummary, TurnDetail } from "../../../types/backend";
 import type { useInlineThreadConversation } from "../../../hooks/session/useInlineThreadConversation";
 import type { SessionForkSourceSelection } from "../../../types/frontend";
 import {
-  childThreadStatusClass,
-  childThreadStatusLabel,
-} from "./childThreadStatus";
+  threadActivityClass,
+  threadActivityLabel,
+} from "./threadActivity";
 import ChildThreadPanel from "./ChildThreadPanel";
 import { ChatItemMenuContext, type ChatItemMenuRequest } from "../../chat/itemContextMenu";
 import { VirtuosoMockContext } from "react-virtuoso";
@@ -35,6 +35,16 @@ test("会话展开后直接展示 Thread，不插入标题、计数、归属说�
   expect(html).not.toContain("刷新会话线程");
 });
 
+test("子线程新回复只标记对应目录行，和委派报告独立", () => {
+  const html = renderToStaticMarkup(<ChildThreadPanel {...panelProps()} threads={[thread(1), thread(2)]}
+    unreadThreads={new Set(["thr_child_2"])} />);
+  const [others, child] = html.split('data-thread-id="thr_child_2"');
+  expect(others).not.toContain("session-status-unread");
+  expect(child).toContain("session-status-unread");
+  expect(child).toContain("有新回复");
+  expect(child).not.toContain("child-thread-report-link");
+});
+
 /** 递归提取 react-test-renderer 节点的全部文本。 */
 function textOf(node: { children: ReadonlyArray<unknown> }): string {
   return node.children
@@ -57,7 +67,8 @@ function thread(
     title: `委派：子任务 ${index}`,
     created_at: "2026-09-15T12:00:00Z",
     admission_state: "bound",
-    status: "running",
+    activity: { thread_id: `thr_child_${index}`, status: "running", paused: false },
+    sort_at: "2026-09-15T12:00:00Z",
     subagent_type: "general-purpose",
     ...overrides,
   };
@@ -101,6 +112,41 @@ function openThreadMenu(renderer: ReactTestRenderer, threadId: string) {
 }
 
 describe("子会话线程面板", () => {
+  test("首个可见行被删除后，同一分屏按下一个保留行恢复偏移，另一分屏仍停在顶部", () => {
+    const props = panelProps();
+    const panel = (rows: ChildThreadSummary[]) => <ChildThreadPanel {...props} threads={rows} />;
+    const previous = [thread(3), thread(2), thread(1)];
+    const next = [thread(6), thread(5), thread(4), thread(3), thread(1)];
+    const split = (scrollTop: number) => {
+      let committed = false;
+      const list = {
+        scrollTop,
+        getBoundingClientRect: () => ({ top: 100, bottom: 160 }),
+        children: previous.map((item, index) => ({
+          getAttribute: () => item.thread_id,
+          getBoundingClientRect: () => {
+            const position = committed ? next.findIndex(row => row.thread_id === item.thread_id) : index;
+            const top = 100 + position * 20 - list.scrollTop;
+            return { top, bottom: top + 20 };
+          },
+        })),
+      };
+      function View({ rows }: { rows: ChildThreadSummary[] }) {
+        React.useInsertionEffect(() => { committed = rows === next; }, [rows]);
+        return panel(rows);
+      }
+      let renderer!: ReactTestRenderer;
+      act(() => { renderer = create(<View rows={previous} />, {
+        createNodeMock: element => element.props.className === "child-thread-children" ? list : null,
+      }); });
+      act(() => renderer.update(<View rows={next} />));
+      act(() => renderer.unmount());
+      return list.scrollTop;
+    };
+    expect(split(25)).toBe(65);
+    expect(split(0)).toBe(0);
+  });
+
   test("打开菜单后报告更新保持原行和 Fork 目标，关闭后恢复目录排序", async () => {
     const children = [thread(1), thread(2)];
     const forks: { threadId: string; point: SessionForkSourceSelection }[] = [];
@@ -121,7 +167,7 @@ describe("子会话线程面板", () => {
       expect(row.findAllByType("button")).toHaveLength(1);
       act(() => openThreadMenu(renderer, children[1].thread_id));
       act(() => menu?.onVisibilityChange?.(true));
-      const completed = { ...children[1], status: "completed", report_turn_id: "turn_report", report_status: "completed" } as const;
+      const completed = { ...children[1], activity: { ...children[1].activity, status: "completed" }, report_turn_id: "turn_report", report_status: "completed" } as const;
       act(() => renderer.update(view([completed, children[0]])));
       const childRows = () => renderer.root.findAllByType("article")
         .map(item => item.props["data-thread-id"]).filter(id => id?.startsWith("thr_child_"));
@@ -296,12 +342,12 @@ describe("子会话线程面板", () => {
           thread(1, { report_turn_id: "turn_report", report_status: "completed" }),
           thread(2, {
             admission_state: "pending",
-            status: "pending",
+            activity: { thread_id: "thr_child_2", status: "pending", paused: false },
             title: "委派：等待中任务",
           }),
           thread(3, {
             admission_state: "cancelled",
-            status: "failed",
+            activity: { thread_id: "thr_child_3", status: "failed", paused: false },
           }),
         ]}
       />,
@@ -316,7 +362,7 @@ describe("子会话线程面板", () => {
     // created_at 走 formatDateTime（本地时区），断言包含日期部分即可。
     expect(html).not.toContain("2026/09/15");
     expect(html.match(/child-thread-report-link/g)).toHaveLength(1);
-    expect(html).toContain('data-start-status="failed"');
+    expect(html).toContain('data-activity-status="failed"');
     expect(html).toContain("child-thread-status-failed");
     expect(html).toContain("child-thread-status-pending");
     expect(html).toContain('data-thread-id="thr_main_canonical"');
@@ -475,7 +521,7 @@ describe("子会话线程面板", () => {
       });
       expect(written).toEqual(["thr_child_1"]);
       expect(renderer!.root.findByProps({ className: "feedback-announcement" }).children).toEqual(["已复制 child thread ID: thr_child_1"]);
-      expect(renderer!.root.findByProps({ className: "child-thread-icon codicon codicon-check" })).toBeDefined();
+      expect(renderer!.root.findByProps({ className: "codicon child-thread-icon codicon-check" })).toBeDefined();
       expect(renderer!.root.findAllByProps({ className: "child-thread-notice-slot" })).toHaveLength(0);
       renderer!.unmount();
     } finally {
@@ -489,12 +535,14 @@ describe("子会话线程面板", () => {
 
 describe("子会话线程状态展示口径", () => {
   test("协议状态映射中文标签和配色", () => {
-    expect(childThreadStatusLabel("pending")).toBe("等待启动");
-    expect(childThreadStatusLabel("running")).toBe("运行中");
-    expect(childThreadStatusLabel("completed")).toBe("已完成");
-    expect(childThreadStatusLabel("failed")).toBe("失败");
-    expect(childThreadStatusClass("pending")).toBe("child-thread-status-pending");
-    expect(childThreadStatusClass("running")).toBe("child-thread-status-running");
-    expect(childThreadStatusClass("failed")).toBe("child-thread-status-failed");
+    expect(threadActivityLabel({ status: "pending", paused: false })).toBe("等待启动");
+    expect(threadActivityLabel({ status: "running", paused: false })).toBe("运行中");
+    expect(threadActivityLabel({ status: "completed", paused: false })).toBe("已完成");
+    expect(threadActivityLabel({ status: "failed", paused: false })).toBe("失败");
+    expect(threadActivityLabel({ status: "waiting_user", paused: true })).toBe("等待用户 · 后续已暂停");
+    expect(threadActivityLabel({ status: "interrupted", paused: false })).toBe("已中断");
+    expect(threadActivityClass("pending")).toBe("child-thread-status-pending");
+    expect(threadActivityClass("running")).toBe("child-thread-status-running");
+    expect(threadActivityClass("failed")).toBe("child-thread-status-failed");
   });
 });

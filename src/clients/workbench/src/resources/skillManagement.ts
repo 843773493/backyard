@@ -5,7 +5,7 @@ import { INotificationService } from '../../upstream/src/vs/platform/notificatio
 import { IQuickInputService } from '../../upstream/src/vs/platform/quickinput/common/quickInput.js';
 import { t } from '../../../shared/core/i18n/index.js';
 import actionTitles from '../../../shared/core/i18n/actionTitles.en.json';
-import type { SkillSourcesRefreshDTO } from '../../../web/src/types/protocol_generated/backyard/workspace/v2/skill_sources.js';
+import type { SkillSourcesRefreshDTO } from '@backyard/protocol/json/workspace/v2/skill_sources';
 import { gatewayWorkspaceKey, gatewayWorkspaceOwner, requireGatewayWorkspaceRequestTarget, type GatewayWorkspaceRequestTarget, type WorkspaceOwner } from '../../../web/src/api/workspaceIdentity.js';
 import { ConfigurationSourceOwner } from '../settings/sources/sourceOwner.js';
 import { openConfigurationSourceCommand } from '../settings/sources/commands.js';

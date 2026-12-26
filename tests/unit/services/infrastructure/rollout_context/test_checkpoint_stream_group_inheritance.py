@@ -65,6 +65,23 @@ def stream_group_checkpoint(source_seal_case):
         yield saver, owner, config, expected
 
 
+def test_observation_pages_do_not_consume_lookahead_or_require_a_final_empty_page(stream_group_checkpoint):
+    saver, owner, *_ = stream_group_checkpoint
+    read = saver._storage.compactions.observation_increment
+    target = owner.session_id, owner.thread_id
+    end, expected, more = read(*target, after_sequence=0)
+    assert len(expected) >= 3 and not more
+    cursor, items = 0, []
+    for _ in range(end):
+        cursor, page, more = read(*target, after_sequence=cursor, limit=1)
+        items.extend(page)
+        assert more == (cursor < end)
+        if not more:
+            break
+    assert cursor == end and tuple(items) == expected
+    assert read(*target, after_sequence=end) == (end, (), False)
+
+
 def _successor():
     checkpoint = empty_checkpoint()
     checkpoint["id"] = "parallel-successor"

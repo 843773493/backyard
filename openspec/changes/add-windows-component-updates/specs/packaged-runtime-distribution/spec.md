@@ -227,6 +227,12 @@ Linux x64 GNU 的 npm 运行时 SHALL 提供与对应平台及 Playwright 兼容
 - **WHEN** 开发者运行文档指定的目标打包命令
 - **THEN** 在原生主机上生成该平台的完整发行产物，其中 npm tarball 可经真实 npm 安装，全部产物可在不公开发布的情况下验证
 
+#### Scenario: 仅 SDK 或插件宿主合同发生变化
+- **WHEN** 两个候选的第三方依赖相同，随附服务实际使用的 SDK 内容或所需宿主合同发生变化
+- **THEN** 构建 SHALL 按对应 SDK 制品和目标重新核对受影响的插件，拒绝不匹配的组合，未变化的独立依赖仍可复用
+- **AND** 在允许版本切换和回退时，每一代均从自身已验证的组合启动，不能借用开发目录、另一代运行实例或在线补装依赖
+
+
 ### Requirement: 未来独立 Node 扩展点
 
 独立安装产物及 Linux x64 GNU 的 npm 运行时代 SHALL 随包提供 Node 可执行文件，并使用同一 manifest 字段声明其相对路径。Node 的实际解析遵循 `runtime-launcher`。

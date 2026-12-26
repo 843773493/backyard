@@ -24,12 +24,14 @@ from app.core.workspace_identity import load_or_create_workspace_id
 from app.gateway.credentials import load_or_create_gateway_id
 from app.gateway.plugins.workspaces import WorkspacePluginBindings
 from app.gateway.registry import GatewayWorkspaceRegistry, WorkspaceTarget
+from app.gateway.routes.provider_usage import router as provider_usage_router
 from app.gateway.runtime.process_logs import ProcessLogStore
 from app.gateway.runtime.service_plugins.runtime import (
     GatewayPluginRuntime,
     plugin_runtime_lifespan,
 )
 from app.gateway.runtime.skill_sources import GatewaySkillSourceOwner
+from app.gateway.secrets.vault import SecretVault
 from app.gateway.server.developer_tools_proxy_policy import (
     DEVELOPER_TOOLS_PROXY_POLICIES,
 )
@@ -259,6 +261,7 @@ async def install_developer_tools_gateway_components(
         async with GatewaySkillSourceOwner(
             gateway_id=gateway_id, skills_root=backyard_home / "skills", update_policy=SourceUpdatePolicy(mode="manual"),
         ).lifespan() as skill_sources, plugin_runtime_lifespan(
+            secret_vault=SecretVault(backyard_home / "state/gateway/credentials/secrets", gateway_id=gateway_id),
             home=backyard_home, gateway_id=gateway_id, skill_sources=skill_sources,
             payload=lambda: runtime_config,
             revision=lambda: "service-plugin-test", preserve=lambda: "none",
@@ -341,7 +344,15 @@ async def developer_tools_gateway_for_workspace(
         token_path.write_text("local-dev-token\n", encoding="utf-8")
         token_path.chmod(0o600)
         token = get_gateway_local_token()
-        registry = GatewayWorkspaceRegistry(
+        # 同进程 Workspace 没有子进程句柄，依原装具分配的工作区与启动代次核验写入者。
+        expected_workspace = workspace_id
+
+        class InProcessRegistry(GatewayWorkspaceRegistry):
+            def require_usage_writer(self, workspace_id: str, generation: str) -> None:
+                if (workspace_id, generation) != (expected_workspace, backend_generation):
+                    raise PermissionError("计量交接不属于当前测试工作区或 Backend 代次")
+
+        registry = InProcessRegistry(
             storage_path=gateway_root / "developer-tools-test-registry.json",
             gateway_id=gateway_id,
         )
@@ -360,6 +371,7 @@ async def developer_tools_gateway_for_workspace(
             activate=False,
         )
         app = FastAPI()
+        app.include_router(provider_usage_router)
         async with AsyncExitStack() as resources:
             resources.callback(registry.close)
             server = uvicorn.Server(uvicorn.Config(

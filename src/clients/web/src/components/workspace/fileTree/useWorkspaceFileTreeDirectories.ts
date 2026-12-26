@@ -27,6 +27,7 @@ interface DirectoryRequest {
 interface UseWorkspaceFileTreeDirectoriesOptions {
   port: number;
   workspaceId: string | null;
+  activeRef: MutableRefObject<boolean>;
   expandedPathsRef: MutableRefObject<Set<string>>;
   shortcutTreePathsRef: MutableRefObject<Set<string>>;
   activeFilePathRef: MutableRefObject<string | null>;
@@ -60,6 +61,7 @@ interface WorkspaceFileTreeDirectories {
 export function useWorkspaceFileTreeDirectories({
   port,
   workspaceId,
+  activeRef,
   expandedPathsRef,
   shortcutTreePathsRef,
   activeFilePathRef,
@@ -102,6 +104,26 @@ export function useWorkspaceFileTreeDirectories({
       setDirectories(next);
     }
   }, [activeFilePathRef, expandedPathsRef, shortcutTreePathsRef]);
+
+  const cancelDirectoryRequest = useCallback((path: string) => {
+    directoryRequestsRef.current.get(path)?.controller.abort();
+    directoryRequestsRef.current.delete(path);
+  }, []);
+
+  const discardDirectories = useCallback((paths: readonly string[]) => {
+    if (!paths.length) return;
+    for (const path of paths) cancelDirectoryRequest(path);
+    updateDirectories((current) => {
+      const next = { ...current };
+      for (const path of paths) delete next[path];
+      return next;
+    });
+  }, [cancelDirectoryRequest, updateDirectories]);
+
+  // 只有确认目录消失时才连同后代一起移除，迟到响应不能恢复已删除的子树。
+  const invalidateDirectoriesUnder = useCallback((treePath: string) => {
+    discardDirectories(Object.keys(directoriesRef.current).filter(path => isTreePathInside(path, treePath)));
+  }, [discardDirectories]);
 
   const loadDirectory = useCallback(
     (path: string, force = false, append = false): Promise<boolean> => {
@@ -168,6 +190,9 @@ export function useWorkspaceFileTreeDirectories({
           if (append && error instanceof HttpRequestError && error.status === 409) {
             return await loadDirectory(path, true);
           }
+          if (error instanceof HttpRequestError && (error.status === 401 || error.status === 403)) {
+            invalidateDirectoriesUnder(path);
+          }
           const message = errorMessage(error);
           updateDirectories((prev) => ({
             ...prev,
@@ -184,46 +209,47 @@ export function useWorkspaceFileTreeDirectories({
       directoryRequestsRef.current.set(path, { controller, promise, minimumRevision: minimumRevisionsRef.current.get(path) ?? 0 });
       return promise;
     },
-    [onStatusChange, port, updateDirectories, workspaceId],
+    [invalidateDirectoriesUnder, onStatusChange, port, updateDirectories, workspaceId],
   );
 
-  // 子树失效的唯一入口：丢弃该路径及其后代的缓存，并中止对应在途请求，
-  // 使迟到的响应因请求身份不匹配而被丢弃，不能回填已被失效的目录。
-  const invalidateDirectoriesUnder = useCallback((treePath: string) => {
-    for (const [path, request] of directoryRequestsRef.current) {
-      if (isTreePathInside(path, treePath)) {
-        request.controller.abort();
-        directoryRequestsRef.current.delete(path);
-      }
-    }
-    updateDirectories((current) => {
-      const next = { ...current };
-      for (const cachedPath of Object.keys(next)) {
-        if (isTreePathInside(cachedPath, treePath)) {
-          delete next[cachedPath];
-        }
-      }
-      return next;
-    });
-  }, [updateDirectories]);
-
-  // overflow 只使后端指定根下的已观察目录失效，cold 根不触发读取。
+  // 普通变化和订阅就绪只核对指定目录，事件丢失时才核对该范围内的已缓存子树。
   const reloadExpandedDirectories = useCallback((roots: readonly string[], exact = false) => {
-    // 缓存键就是目标返回的规范 URI。首次读取尚未取得 directoryKey，
-    // 但若被本轮失效取消，也必须按仍可见的展开路径重新读取。
-    const affected = Object.keys(directoriesRef.current)
-      .filter(path => roots.some(root => exact ? path === root : isTreePathInside(path, root)));
-    if (!affected.length) return;
-    const expanded = expandedPathsRef.current;
-    const cachedExpanded = affected.filter(path => expanded.has(path)
-      && (!reachableOnly || isExpandedBranch(path, expanded, shortcutTreePathsRef.current)));
-    if (!exact) for (const root of roots) invalidateDirectoriesUnder(root);
-    void restoreDirectoriesInOrder(
-      cachedExpanded,
-      (path) => loadDirectory(path, exact),
-      parentFileTreePath,
-    );
-  }, [expandedPathsRef, invalidateDirectoriesUnder, loadDirectory, reachableOnly, shortcutTreePathsRef]);
+    const current = directoriesRef.current;
+    const affected = exact ? new Set(roots)
+      : Object.keys(current).filter(path => roots.some(root => isTreePathInside(path, root)));
+    const visible = (path: string) => activeRef.current && expandedPathsRef.current.has(path)
+      && (!reachableOnly || isExpandedBranch(path, expandedPathsRef.current, shortcutTreePathsRef.current));
+    const refresh: string[] = [];
+    const discard: string[] = [];
+    for (const path of affected) {
+      if (!visible(path)) {
+        if (current[path]) discard.push(path);
+        continue;
+      }
+      // 等待父级返回期间也要拦截旧请求，但保留已展示的列表和版本水位。
+      cancelDirectoryRequest(path);
+      refresh.push(path);
+    }
+    discardDirectories(discard);
+    void restoreDirectoriesInOrder(refresh, async path => {
+      // 排队期间目录可能已删除、折叠或收到更新的权威快照。
+      if (directoriesRef.current[path] !== current[path]) return false;
+      if (!visible(path)) {
+        discardDirectories([path]);
+        return false;
+      }
+      const parent = parentFileTreePath(path);
+      const listing = directoriesRef.current[parent];
+      // 同组父级刚返回完整列表时，已删除或变成文件的目录不再派发子请求。
+      if (parent !== path && exact && roots.includes(parent) && listing?.directoryKey && !listing.truncated
+        && !listing.nextCursor && !shortcutTreePathsRef.current.has(path)
+        && !listing.items.some(item => item.path === path && item.kind === "directory")) {
+        invalidateDirectoriesUnder(path);
+        return false;
+      }
+      return loadDirectory(path, true);
+    }, parentFileTreePath);
+  }, [activeRef, cancelDirectoryRequest, discardDirectories, expandedPathsRef, invalidateDirectoriesUnder, loadDirectory, reachableOnly, shortcutTreePathsRef]);
 
   const reconcileDirectories = useCallback(async (revisions: readonly WorkspaceDirectoryRevision[], forcePath?: string) => {
     const reload = new Set<string>();
@@ -237,7 +263,7 @@ export function useWorkspaceFileTreeDirectories({
       const minimum = Math.max(minimumRevisionsRef.current.get(path) ?? 0, revision.directory_revision);
       minimumRevisionsRef.current.set(path, minimum);
       if (reachableOnly && path !== forcePath && !isExpandedBranch(path, expandedPathsRef.current, shortcutTreePathsRef.current)) {
-        if ((cached?.directoryRevision ?? 0) < minimum) invalidateDirectoriesUnder(path);
+        if ((cached?.directoryRevision ?? 0) < minimum) discardDirectories([path]);
         continue;
       }
       const request = directoryRequestsRef.current.get(path);
@@ -245,7 +271,7 @@ export function useWorkspaceFileTreeDirectories({
     }
     if (forcePath !== undefined && (revisions.length === 0 || !directoriesRef.current[forcePath])) reload.add(forcePath);
     await Promise.all([...reload].map((path) => loadDirectory(path, true)));
-  }, [expandedPathsRef, invalidateDirectoriesUnder, loadDirectory, reachableOnly, shortcutTreePathsRef]);
+  }, [discardDirectories, expandedPathsRef, invalidateDirectoriesUnder, loadDirectory, reachableOnly, shortcutTreePathsRef]);
 
   const acceptSnapshots = useCallback((snapshots: readonly WorkspaceFileList[], forcePath?: string) => {
     for (const snapshot of snapshots) {
@@ -255,14 +281,12 @@ export function useWorkspaceFileTreeDirectories({
       if (!cached && path !== forcePath) continue;
       if (cached?.directoryKey && !sameDirectoryKey(cached.directoryKey, key)) continue;
       if (snapshot.directory_revision < Math.max(cached?.directoryRevision ?? 0, minimumRevisionsRef.current.get(path) ?? 0)) continue;
-      const request = directoryRequestsRef.current.get(path);
-      request?.controller.abort();
-      directoryRequestsRef.current.delete(path);
+      cancelDirectoryRequest(path);
       minimumRevisionsRef.current.set(path, snapshot.directory_revision);
       const result = snapshot;
       updateDirectories((current) => ({ ...current, [path]: loadedDirectoryEntry(result, Date.now()) }));
     }
-  }, [updateDirectories]);
+  }, [cancelDirectoryRequest, updateDirectories]);
 
   const directoryVersion = useCallback((path: string) => {
     const cached = directoriesRef.current[path];

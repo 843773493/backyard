@@ -6,6 +6,8 @@ from collections.abc import Awaitable, Callable
 from contextlib import AbstractContextManager, nullcontext
 from typing import TYPE_CHECKING
 
+from backyard.terminal.v1.terminal_pb2 import TerminalReadCursor
+
 from app.abstractions.terminal.resources import (
     IndependentTerminalCommand,
     TerminalSnapshot,
@@ -73,7 +75,20 @@ class TerminalOperations(ResourceOperations):
             if observe_wait is not None else nullcontext()
         )
         with registration:
-            return await self._call(terminal_id, lambda: transport.read_terminal(terminal_id))
+            async with self._resource(terminal_id) as record:
+                assert self._thread is not None
+                cursor = self._owner._readers.get(terminal_id, {}).get(self._thread)
+                source = self._thread == record.source_thread
+                result = await self._call_locked(record, lambda: transport.read_terminal(
+                    terminal_id, cursor=cursor, observe_completion=source,
+                ))
+                sequence, state = result["sequence"], result["decoder_state"]
+                if type(sequence) is not int or not isinstance(state, str):
+                    raise ValueError("终端续读回执缺少有效游标")
+                self._owner._readers.setdefault(terminal_id, {})[self._thread] = TerminalReadCursor(
+                    sequence=sequence, decoder_state=state,
+                )
+                return {**result, "can_complete": source and self._thread in record.thread_associations}
 
     async def write_terminal(
         self, *, terminal_id: str, data: str, source: str = "agent", command: str | None = None,
@@ -85,12 +100,12 @@ class TerminalOperations(ResourceOperations):
     async def mark_terminal_backgrounded(self, terminal_id: str) -> TerminalSnapshot:
         return await self._call(terminal_id, lambda: self._owner._transport.mark_terminal_backgrounded(
             terminal_id, source_execution_id=self.source_execution_id,
-        ))
+        ), source_only=True)
 
     async def claim_terminal_completion_notification(
         self, terminal_id: str, *, completion_event_id: str, command_start_sequence: int,
     ) -> TerminalSnapshot:
-        async with self._resource(terminal_id) as record:
+        async with self._resource(terminal_id, source_only=True) as record:
             return await self._call_locked(record, lambda: self._owner._transport.claim_terminal_completion_notification(
                 terminal_id, completion_event_id=completion_event_id,
                 command_start_sequence=command_start_sequence,
@@ -103,7 +118,7 @@ class TerminalOperations(ResourceOperations):
         return await self._call(terminal_id, lambda: self._owner._transport.finish_terminal_completion_notification(
             terminal_id, completion_event_id=completion_event_id,
             command_start_sequence=command_start_sequence, dispatched=dispatched,
-        ))
+        ), source_only=True)
 
     async def kill_terminal(self, terminal_id: str, *, reason: str = "model_requested") -> TerminalSnapshot:
         if reason not in {"model_requested", "terminal_cancel"}:
@@ -118,11 +133,9 @@ class TerminalOperations(ResourceOperations):
 
     async def complete_terminal(self, terminal_id: str) -> TerminalSnapshot:
         """命令结束只回收来源 Thread 的临时执行；workspace 记录始终保留。"""
-        async with self._resource(terminal_id) as record:
+        async with self._resource(terminal_id, source_only=True) as record:
             if record.retention_scope == "workspace":
                 return await self._call_locked(record, lambda: self._owner._transport.get_resource(terminal_id))
-            if record.source_thread != self._thread:
-                raise ResourceRequestNotDispatched("只有来源 Thread 能回收临时命令执行")
             if any(lease.lease_id != self._lease_refs[terminal_id]
                    for lease in self._owner._leases.leases_for_resource(terminal_id)):
                 raise ResourceRequestNotDispatched("临时命令仍有其它 operation lease，不能回收")
@@ -130,9 +143,9 @@ class TerminalOperations(ResourceOperations):
             return await self._owner._stop_or_delete(record, delete=True, lease_id=self._lease_refs[terminal_id])
 
     async def _call(
-        self, terminal_id: str, call: Callable[[], Awaitable[TerminalSnapshot]],
+        self, terminal_id: str, call: Callable[[], Awaitable[TerminalSnapshot]], *, source_only: bool = False,
     ) -> TerminalSnapshot:
-        async with self._resource(terminal_id) as record:
+        async with self._resource(terminal_id, source_only=source_only) as record:
             return await self._call_locked(record, call)
 
     async def _call_locked(

@@ -22,6 +22,7 @@ from app.domain.itemized.hashing import sha256_jcs
 from app.domain.itemized.resource_activation import (
     ResourceMemberBinding,
 )
+from app.schemas.gateway.skill_sources import PluginSkillSourceDTO, PublishedPluginDTO
 from app.services.infrastructure.mcp.catalog_owner import McpCatalogPublication
 from app.services.infrastructure.mcp.extension_catalog import (
     EXTENSION_CATALOG_SOURCE_ID,
@@ -32,6 +33,7 @@ from app.services.infrastructure.mcp.extension_catalog import (
 )
 from app.services.infrastructure.mcp.tool_definitions import (
     DEFINITION_FACET,
+    PluginToolSource,
     SkillToolAssociation,
     SkillToolSource,
     ToolDefinition,
@@ -62,12 +64,22 @@ class McpCatalogResourcePublisher:
         custom_skill_bindings: Mapping[str, Sequence[str]] | None = None,
         skill_sources: Sequence[SkillToolSource] = (),
         gateway_id: str | None = None,
+        plugins: Mapping[str, PublishedPluginDTO] | None = None,
+        workspace_id: str | None = None,
     ) -> None:
         self._policy_resolver = policy_resolver
         self._registry = registry
         self._custom_skill_bindings = {key: tuple(value) for key, value in (custom_skill_bindings or {}).items()}
         self._skill_sources = tuple(skill_sources)
         self._gateway_id = gateway_id
+        self._workspace_id = workspace_id
+        self._plugin_refs = {
+            (item.package_id, item.plugin_id, item.package_version, item.package_digest, item.scope): key
+            for key, item in (plugins or {}).items()
+        }
+        self._skill_plugins = {
+            source.entry_identity: source.plugin for source in skill_sources if source.plugin is not None
+        }
         entries = tuple(sorted(custom_tools, key=lambda tool: tool.name))
         metadata = {tool.name: (custom_metadata or {}).get(tool.name) or metadata_for_tool(tool, origin="custom")
                     for tool in entries}
@@ -101,17 +113,26 @@ class McpCatalogResourcePublisher:
         if not isinstance(publication, McpCatalogPublication):
             raise TypeError("MCP resource publisher 需要真实 Owner publication")
         definitions_by_id = {**publication.definitions, **self._custom_definitions}
-        definitions_by_id = {
-            tool_id: replace(
-                definition,
-                skill_associations=_tool_skill_associations(
-                    tool_id, definition, self._skill_sources,
-                    self._custom_skill_bindings.get(tool_id, ()),
-                    gateway_id=self._gateway_id,
-                ),
+        for tool_id, definition in definitions_by_id.items():
+            associations = _tool_skill_associations(
+                tool_id, definition, self._skill_sources, self._custom_skill_bindings.get(tool_id, ()),
+                gateway_id=self._gateway_id,
             )
-            for tool_id, definition in definitions_by_id.items()
-        }
+            sources: list[PluginSkillSourceDTO | PluginToolSource] = [
+                self._skill_plugins[item.entry_identity] for item in associations
+                if item.status == "available" and item.entry_identity in self._skill_plugins
+            ]
+            origin = definition.plugin_tool_source
+            if (origin is not None and origin.gateway_id == self._gateway_id
+                    and origin.workspace_id in {None, self._workspace_id}):
+                sources.append(origin)
+            refs = {ref for source in sources if (ref := self._plugin_refs.get((
+                source.package_id, source.plugin_id, source.package_version, source.package_digest,
+                "gateway" if source.workspace_id is None else "workspace",
+            ))) is not None}
+            definitions_by_id[tool_id] = replace(
+                definition, skill_associations=associations, plugin_refs=tuple(sorted(refs)),
+            )
         metadata = {name: definition.metadata for name, definition in definitions_by_id.items()}
         policies = self._policy_resolver(tuple(metadata.values()))
         if set(policies) != set(definitions_by_id):

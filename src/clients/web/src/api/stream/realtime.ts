@@ -1,8 +1,11 @@
+import { sharedObservation } from "./sharedObservation";
+import { admitConnection, requestConnection, type ConnectionTarget } from "../gateway/connectionDirectory";
 import { consumeRealtimeEvents, REALTIME_IDLE_TIMEOUT_MS, type ConsumeRealtimeEventsOptions, type RealtimeSubscription } from "../../../../../shared/realtime.js";
 import {
   getApiBaseUrl,
   getGatewayToken,
   invalidateGatewayToken,
+  isLocalAuthRejection,
   readHttpErrorDetail,
   HttpRequestError,
   isTransientNetworkError,
@@ -22,6 +25,8 @@ import {
 export type { RealtimeSubscriptionRequest } from "../../../../../shared/realtime.js";
 import type { RealtimeSubscriptionRequest } from "../../../../../shared/realtime.js";
 export type RealtimeSubscriptionOptions = ConsumeRealtimeEventsOptions & {
+  retryLimit?: number;
+  target?: ConnectionTarget;
   onConnected?: (headers: Headers) => void;
   onDisconnected?: (error: unknown) => void;
   /** 有限领域流允许 owner 正常结束，常驻观察默认恢复。 */
@@ -36,6 +41,9 @@ export async function consumeRealtimeSubscription(
   request: () => RealtimeSubscriptionRequest,
   options: RealtimeSubscriptionOptions,
 ): Promise<void> {
+  const idleTimeoutMs = options.idleTimeoutMs ?? REALTIME_IDLE_TIMEOUT_MS;
+  if (!Number.isFinite(idleTimeoutMs) || idleTimeoutMs <= 0)
+    throw new RangeError("实时订阅空闲期限必须是有限正数");
   const url = new URL(
     "/api/gateway/realtime",
     getApiBaseUrl(port) || window.location.origin,
@@ -45,13 +53,13 @@ export async function consumeRealtimeSubscription(
     invalidateRealtimeConnection(url.href),
   );
   try {
-    await runWithRealtimeReconnect(async (markEstablished) => {
+    await runWithRealtimeReconnect(async (markEstablished, sent) => {
       let refreshedCredential = false;
       while (!options.signal?.aborted) {
         const subscription = request();
         if (options.signal?.aborted) return;
         let response: RealtimeSubscription | undefined;
-        let consumed = false;
+        let consumed = false, localRejection = false;
         const controller = new AbortController();
         const abort = () => controller.abort(options.signal?.reason);
         options.signal?.addEventListener("abort", abort, { once: true });
@@ -59,10 +67,19 @@ export async function consumeRealtimeSubscription(
         try {
           response = await withWorkspaceStartup(port, subscription.path, subscription.method,
             subscription.headers, controller.signal, async () => {
+              const target = requestConnection(new Headers(subscription.headers), options.target);
+              const admission = admitConnection(port, target, true, controller.signal);
+              if (admission) await admission;
+              controller.signal.throwIfAborted();
               const opened = await openRealtimeSubscription(
-                url.href, tokenPromise = getGatewayToken(port), subscription, controller.signal, RAW_RESPONSE_HEADER_TIMEOUT_MS,
+                url.href, tokenPromise = getGatewayToken(port), subscription, controller.signal, RAW_RESPONSE_HEADER_TIMEOUT_MS, () => {
+                  controller.signal.throwIfAborted();
+                  admitConnection(port, target, false, controller.signal);
+                  sent();
+                },
               );
               if (opened.ok) return opened;
+              localRejection = isLocalAuthRejection(opened, new Headers(subscription.headers));
               const body = await readHttpErrorDetail(new Response(opened.errorBody, { status: opened.status, headers: opened.headers }), controller.signal);
               throw new HttpRequestError(
                 opened.status,
@@ -79,7 +96,7 @@ export async function consumeRealtimeSubscription(
           consumed = true;
           await consumeRealtimeEvents(response, {
             ...options,
-            idleTimeoutMs: options.idleTimeoutMs ?? REALTIME_IDLE_TIMEOUT_MS,
+            idleTimeoutMs,
           });
           const allowEnd = typeof options.allowEnd === "function"
             ? options.allowEnd()
@@ -115,7 +132,7 @@ export async function consumeRealtimeSubscription(
             !refreshedCredential && tokenPromise &&
             error instanceof HttpRequestError &&
             error.status === 401 &&
-            error.message.includes("invalid local token")
+            (localRejection || (failure instanceof RealtimeTransportError && failure.localAuthRejected))
           ) {
             refreshedCredential = true;
             // 同一旧连接的所有订阅都会收到 401，只能由仍持旧凭据的一项发起刷新。
@@ -129,7 +146,7 @@ export async function consumeRealtimeSubscription(
           if (!consumed && response?.events && !response.events.locked) await response.events.cancel();
         }
       }
-    }, options.signal);
+    }, options.signal, { retryLimit: options.retryLimit, url: url.href });
   } finally {
     releaseToken();
   }
@@ -156,4 +173,23 @@ function classifyRealtimeError(error: unknown, path?: string): unknown {
     });
   }
   return error;
+}
+
+/** 仅用于每次建连都下发完整首帧的事件源。授权撤销时同步摘除旧源，允许同一目标立即重订。 */
+export function sharedRealtimeSnapshot<T>(revision?: (value: T) => number) {
+  const observe = sharedObservation<(value: T) => void, { latest?: T }>(
+    () => ({}), (state, receive) => { if (state.latest !== undefined) receive(state.latest); },
+  );
+  return (port: number, target: ConnectionTarget, key: string, signal: AbortSignal, receive: (value: T) => void,
+    request: RealtimeSubscriptionRequest, events: (accept: (value: T) => void) => ConsumeRealtimeEventsOptions["events"],
+  ) => observe(key, receive, signal, (lifetime, state, notify) =>
+    consumeRealtimeSubscription(port, () => request, {
+      signal: lifetime, target,
+      onDisconnected: () => { state.latest = undefined; },
+      events: events(value => {
+        if (revision && state.latest !== undefined && revision(value) < revision(state.latest)) return;
+        state.latest = value;
+        notify(listener => listener(value));
+      }),
+    }), { port, target });
 }

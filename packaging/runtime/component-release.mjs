@@ -292,11 +292,14 @@ export async function activateComponentChannel({ destination, target, channel, i
   }
 }
 
-export async function publishComponentRelease({ source, destination, privateKey, channel }) {
+export async function publishComponentRelease({ source, destination, privateKey, channel, applicationDigest }) {
   const key = createPrivateKey(privateKey);
   if (key.asymmetricKeyType !== "ed25519") throw new Error("发行签名需要 Ed25519 私钥");
   const { build_inputs: _buildInputs, build_sizes: _buildSizes, ...manifest } = JSON.parse(await readFile(path.join(source, "manifest.unsigned.json"), "utf8"));
   readComponentManifest(manifest, manifest.target, manifest.version);
+  if (applicationDigest && manifest.components.find(component => component.id === "application")?.archive_sha256 !== applicationDigest) {
+    throw new Error("签发的应用组件与已核验内容不一致");
+  }
   for (const component of manifest.components) {
     const from = path.join(source, component.archive);
     if (await sha256File(from) !== component.archive_sha256 || (await stat(from)).size !== component.archive_bytes) {

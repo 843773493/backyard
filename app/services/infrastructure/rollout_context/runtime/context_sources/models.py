@@ -289,6 +289,7 @@ class SkillCatalogActivationSnapshot:
     entries: Mapping[str, SkillCatalogBinding]
     # effective entries 决定新 load；全部仍存在的原来源供既有 tracked registration 冻结。
     sources: Mapping[str, SkillCatalogBinding] = field(default_factory=dict)
+    plugin_refs: frozenset[str] = frozenset()
 
     def __post_init__(self) -> None:
         if not isinstance(self.catalog_revision, str) or not self.catalog_revision:

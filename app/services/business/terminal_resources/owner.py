@@ -7,6 +7,9 @@ from collections.abc import AsyncIterator, Callable
 from contextlib import AsyncExitStack, aclosing, asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Literal
+
+from backyard.terminal.v1.terminal_pb2 import TerminalReadCursor
 
 from app.abstractions.terminal.resources import (
     IndependentTerminalCommand,
@@ -42,6 +45,7 @@ from app.services.business.workspace_resources.owner import (
 )
 from app.services.business.workspace_resources.records import (
     OwnedResourceRecord,
+    ThreadRef,
 )
 from app.services.infrastructure.external_resource_leases import (
     ExternalResourceLeaseLedger,
@@ -87,6 +91,24 @@ class TerminalResourceOwner(WorkspaceResourceOwner):
         )
         self._file_paths = file_paths
         self._working_directories = working_directories
+        self._readers: dict[str, dict[ThreadRef, TerminalReadCursor]] = {}
+
+    async def _apply_resource_cleanup(
+        self, matches: Callable[[ThreadRef], bool], *, holder_id: str, operation_id: str,
+        action: Literal["release", "stop", "delete"] = "release",
+    ) -> int:
+        count = await super()._apply_resource_cleanup(
+            matches, holder_id=holder_id, operation_id=operation_id, action=action,
+        )
+        # 只按 ID 使用的读者没有持久关联，仍须在卸载时释放续读位置。
+        if action != "stop":
+            for rid, readers in tuple(self._readers.items()):
+                for reader in tuple(readers):
+                    if matches(reader):
+                        del readers[reader]
+                if not readers:
+                    del self._readers[rid]
+        return count
 
     async def runtime_changes(self) -> AsyncIterator[ResourceChanges]:
         connected = False
@@ -231,6 +253,8 @@ class TerminalResourceOwner(WorkspaceResourceOwner):
     async def _sync_ledger(self, *records: OwnedResourceRecord) -> None:
         await super()._sync_ledger(*records)
         for record in records:
+            if record.status == "deleted" and record.reconciliation_status == "verified":
+                self._readers.pop(record.resource_id, None)
             if (record.working_directory_uri is not None and record.reconciliation_status == "verified"
                     and record.status in STOPPED_STATUSES):
                 lease = self._leases.get_lease(self._directory_lease_id(record.resource_id, record.working_directory_uri))

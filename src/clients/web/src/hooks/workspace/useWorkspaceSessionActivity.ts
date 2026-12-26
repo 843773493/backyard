@@ -1,3 +1,4 @@
+import { sharedObservation } from "../../api/stream/sharedObservation";
 import { gatewayWorkspaceKey, nullableGatewayWorkspaceKey, workspaceRequestKey } from "../../api/workspaceIdentity";
 import { useEffect } from "react";
 import {
@@ -27,57 +28,34 @@ type ActivityListener = {
   reset: () => void;
   status: (message: string) => void;
 };
-const observers = new Map<string, { listeners: Set<ActivityListener>; close: () => void; active: Map<string, ActiveThreadActivity> }>();
+const observeActivity = sharedObservation<ActivityListener, Map<string, ActiveThreadActivity>>(
+  () => new Map(), (active, listener) => {
+    for (const thread of active.values()) listener.activeThread?.(thread);
+  },
+);
 
 /** 同一入口路由的会话目录、未读和运行投影共用原活动游标。 */
 export function observeWorkspaceSessionActivity(
   port: number, target: GatewayWorkspaceRequestTarget, listener: ActivityListener,
 ): () => void {
   const key = JSON.stringify([port, workspaceRequestKey(target)]);
-  const existing = observers.get(key);
-  const add = (observation: NonNullable<typeof existing>) => {
-    observation.listeners.add(listener);
-    for (const thread of observation.active.values()) listener.activeThread?.(thread);
-    return () => {
-      observation.listeners.delete(listener);
-      if (!observation.listeners.size) observation.close();
-    };
-  };
-  if (existing) return add(existing);
-  const listeners = new Set<ActivityListener>();
   const controller = new AbortController();
   const unregister = registerWorkspaceObservation(gatewayWorkspaceKey(target), controller);
-  const close = () => controller.abort();
-  controller.signal.addEventListener("abort", () => {
-    if (observers.get(key)?.listeners === listeners) observers.delete(key);
-    unregister();
-  }, { once: true });
-  const active = new Map<string, ActiveThreadActivity>();
-  const observation = { listeners, close, active };
-  if (!controller.signal.aborted) observers.set(key, observation);
-  let cursor: number | undefined;
-  let failures = 0;
-  const publishStatus = (message: string) => {
-    if (!controller.signal.aborted) for (const consumer of listeners) consumer.status(message);
-  };
-  const connect = async () => {
-    while (!controller.signal.aborted) {
+  void observeActivity(key, listener, controller.signal, async (signal, active, notify) => {
+    let failures = 0;
+    while (!signal.aborted) {
       try {
         await streamSessionActivity(port, target, {
-          after: cursor, signal: controller.signal,
-          onReady: (head, running) => {
-            cursor = head;
+          signal,
+          onReady: (_, running) => {
             active.clear();
-            if (failures && !controller.signal.aborted) for (const consumer of listeners) consumer.reset();
-            if (controller.signal.aborted) return;
+            if (failures) notify(consumer => consumer.reset());
             for (const thread of running) {
               active.set(thread.thread_id, thread);
-              for (const consumer of listeners) consumer.activeThread?.(thread);
+              notify(consumer => consumer.activeThread?.(thread));
             }
           },
-          onEvent: (event, nextCursor) => {
-            if (controller.signal.aborted || cursor !== undefined && nextCursor <= cursor) return;
-            cursor = nextCursor;
+          onEvent: event => {
             failures = 0;
             if (event.thread_id && event.job_id) {
               if (event.status === "running") active.set(event.thread_id, {
@@ -85,31 +63,27 @@ export function observeWorkspaceSessionActivity(
               });
               else if (active.get(event.thread_id)?.job_id === event.job_id) active.delete(event.thread_id);
             }
-            for (const consumer of listeners) consumer.event(event);
+            notify(consumer => consumer.event(event));
           },
-          onDisconnected: error => publishStatus(`会话活动流断开，正在由共享订阅恢复: ${errorMessage(error)}`),
+          onDisconnected: error => notify(consumer => consumer.status(`会话活动流断开，正在由共享订阅恢复: ${errorMessage(error)}`)),
         });
-        publishStatus("会话活动流在服务端终止前意外结束");
+        if (!signal.aborted) throw new Error("会话活动流在服务端终止前意外结束");
         return;
       } catch (cause) {
-        if (controller.signal.aborted) return;
-        if (!(cause instanceof SessionActivityCursorGoneError)) {
-          publishStatus(`会话活动流已停止: ${errorMessage(cause)}`);
-          return;
-        }
+        if (signal.aborted) return;
+        if (!(cause instanceof SessionActivityCursorGoneError)) throw cause;
+        // 仅游标过期才重取完整基线。普通断线由原传输入口按游标继续。
+        active.clear();
         if (failures >= SESSION_STREAM_MAX_RECONNECT_ATTEMPTS) {
-          publishStatus(`会话活动游标连续 ${SESSION_STREAM_MAX_RECONNECT_ATTEMPTS} 次失效，已停止自动恢复`);
-          return;
+          throw new Error(`会话活动游标连续 ${SESSION_STREAM_MAX_RECONNECT_ATTEMPTS} 次失效，已停止自动恢复`, { cause });
         }
-        cursor = undefined;
-        await waitForReconnect(controller.signal, sessionStreamReconnectDelay(failures++));
+        await waitForReconnect(signal, sessionStreamReconnectDelay(failures++));
       }
     }
-  };
-
-  const release = add(observation);
-  void connect();
-  return release;
+  }, { port, target }).catch(cause => {
+    if (!controller.signal.aborted) listener.status(`会话活动流已停止: ${errorMessage(cause)}`);
+  }).finally(unregister);
+  return () => controller.abort();
 }
 
 export function useWorkspaceSessionActivity({

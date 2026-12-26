@@ -53,6 +53,7 @@ def test_assemble_agent_injects_job_service() -> None:
     assert create_runtime.call_args.kwargs["resource_activation"] is resource_activation
     assert create_runtime.call_args.kwargs["resource_navigation"] is dependency_provider.get_resource_navigation.return_value
     assert create_runtime.call_args.kwargs["text_mutations"] is dependency_provider.get_text_mutations.return_value
+    assert create_runtime.call_args.kwargs["usage_diagnostics"] is dependency_provider.get_usage_diagnostics.return_value
     assert (
         create_runtime.call_args.kwargs["node_debug_service"]
         is dependency_provider.get_node_debug_service.return_value

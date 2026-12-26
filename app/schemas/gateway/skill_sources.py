@@ -62,6 +62,19 @@ class GatewaySkillSourceEntryDTO(BaseModel):
     plugin: PluginSkillSourceDTO | None = None
 
 
+class PublishedPluginDTO(BaseModel):
+    """已发布插件身份。目标由所在认证快照限定。"""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    package_id: str = Field(min_length=1)
+    plugin_id: str = Field(min_length=1)
+    package_version: str = Field(min_length=1)
+    package_digest: str = Field(pattern=r"^[a-f0-9]{64}$")
+    name: str = Field(min_length=1)
+    scope: Literal["gateway", "workspace"]
+
+
 class GatewaySkillSourcesDTO(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
@@ -69,6 +82,7 @@ class GatewaySkillSourcesDTO(BaseModel):
     workspace_id: str
     revision: str
     entries: tuple[GatewaySkillSourceEntryDTO, ...]
+    plugins: tuple[PublishedPluginDTO, ...] = ()
     available: bool
     error_code: Literal["source-unavailable"] | None = None
 

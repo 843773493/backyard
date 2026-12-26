@@ -8,6 +8,7 @@ from dataclasses import asdict
 from app.core.session_control_primitives import CONTROL_DATABASE_NAME
 from app.core.session_control_store import SessionControlStore
 from app.core.session_lifecycle_gate import NavigationTopologyGate, SessionLifecycleGate
+from app.core.shielded_cleanup import run_sync_shielded
 from app.domain.itemized.execution_admission import (
     ExecutionAdmission,
     InternalExecutionInterrupt,
@@ -16,6 +17,9 @@ from app.domain.itemized.hashing import sha256_jcs
 from app.domain.itemized.mutation_intents import ApplySourceLifecycleDecision
 from app.services.infrastructure.rollout_context.checkpoint.mutation.saver_mutation_intents import (
     source_lifecycle_item,
+)
+from app.services.infrastructure.rollout_context.execution.directory import (
+    recover_directory,
 )
 from app.services.infrastructure.rollout_context.execution.internal_control import (
     InternalInterruptEvent,
@@ -117,6 +121,7 @@ class InternalExecutionControlOwnerMixin:
                     continue
                 accepted_leases = set()
                 with closing(SessionControlStore(storage._path_resolver.resolve_session_node(session_id) / CONTROL_DATABASE_NAME)) as control:
+                    await run_sync_shielded(recover_directory, storage, control, session_id)
                     for owner in self._storage.checkpoints.list_checkpoint_owners(session_id=session_id):
                         for event in self._storage.executions.local_internal_interrupts(session_id, owner.thread_id):
                             request = event.request

@@ -220,6 +220,7 @@ class ConfigAgentsMixin:
         if config["default_agent"] not in config["agents"]:
             raise ValueError("default_agent 引用了不存在的 Agent")
         scope = graph.resolve_scope()
+        service._llm_resolution.voice_settings(graph)
 
         for agent_id, agent in config["agents"].items():
             plan_id = agent.get("model_plan_id")

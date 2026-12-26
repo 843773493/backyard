@@ -22,7 +22,6 @@ from app.agents.providers.wire_finalize import (
     responses_wire_params,
     responses_wire_profile,
 )
-from app.runtime.network_proxy import ProxyRoutes
 from app.agents.sealed_assembly_dispatch import sealed_assembly_dispatch_scope
 from app.core.checkpoint_config import build_checkpoint_config
 from app.core.execution_admission_context import execution_admission_scope
@@ -47,6 +46,7 @@ from app.domain.itemized.epoch.tool_set import ToolSetSnapshot
 from app.domain.itemized.execution_admission import ExecutionAdmission
 from app.domain.itemized.hashing import sha256_jcs
 from app.domain.itemized.mutation_intents import MutationIntentOwner
+from app.runtime.network_proxy import ProxyRoutes
 from app.services.infrastructure.message_stream_store import (
     MessageStreamNotFoundError,
     MessageStreamStore,
@@ -797,8 +797,10 @@ async def test_handwritten_provider_interrupt_stops_pending_sse_read(
 
         state = await store.get_state(writer.turn_stream_id)
         assert state["stream_status"] == "interrupted"
-        assert state["failure"]["outcome"] == "user_interrupt"
-        assert state["failure"]["retryable"] is False
+        assert state.get("failure") is None
+        failed, = (event["payload"] for event in events if event["type"] == "model.failed")
+        assert failed["outcome"] == "user_interrupt" and failed["retryable"] is False
+        assert state["interrupt_state"]["status"] == "confirmed"
         if stage in {"reasoning", "text"}:
             target_carriers = (
                 {"reasoning", "reasoning_content", "thinking"}
@@ -823,7 +825,9 @@ async def test_handwritten_provider_interrupt_stops_pending_sse_read(
         assert snapshot["event_seq"] == events[-1]["event_seq"]
         assert snapshot["payload"]["snapshot_seq"] == events[-1]["event_seq"]
         assert snapshot["payload"]["stream_status"] == "interrupted"
-        assert snapshot["payload"]["failure"]["outcome"] == "user_interrupt"
+        assert snapshot["payload"].get("failure") is None
+        assert snapshot["payload"]["model_calls"] == state["model_calls"]
+        assert snapshot["payload"]["interrupt_state"] == state["interrupt_state"]
         assert snapshot["payload"]["active_state"]["kind"] == "terminal"
         reconnect_event = await _read_reconnect_terminal_event(
             restarted,
@@ -1479,6 +1483,7 @@ async def test_provider_pending_read_crash_recovers_execution_lost(
             session_id=session_id,
             turn_stream_id=recovered_writer.turn_stream_id,
         )
+        assert events[:len(before_crash)] == before_crash
         assert [event["type"] for event in events][-1] == "stream.failed"
         assert "stream.interrupted" not in [event["type"] for event in events]
 

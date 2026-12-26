@@ -1,22 +1,22 @@
 import { useCallback, useEffect, useId, useState, type KeyboardEvent, type RefObject } from "react";
 import { t } from "../../../../shared/core/i18n/index.js";
-import { listComposerSkills, searchComposerFiles, type ComposerSkill } from "../../api/composerReferences";
+import { listComposerReferences, referenceLabel, searchComposerFiles, type ComposerSkill } from "../../api/composerReferences";
 import { errorMessage } from "../../utils/errorMessage";
 import ComposerSuggestionMenu from "./ComposerSuggestionMenu";
 import TooltipButton from "../overlays/TooltipButton";
 
-const MAX_SKILLS = 8;
+const MAX_REFERENCES = 8;
 const MAX_QUERY = 256;
 
-type ReferenceToken = { prefix: "@" | "$"; query: string; start: number; end: number };
+type ReferenceToken = { prefix: "@" | "@@" | "$"; query: string; start: number; end: number };
 type Option = { id: string; command: string; title: string; description?: string; disabled?: boolean };
 
 export function composerReferenceAt(input: string, start: number, end: number): ReferenceToken | undefined {
   if (start !== end) return;
-  const match = /(?:^|\s)([@$])([^\s@$]{0,256})$/u.exec(input.slice(0, start));
+  const match = /(?:^|\s)(@@|[@$])([^\s@$]{0,256})$/u.exec(input.slice(0, start));
   if (!match) return;
-  const prefix = match[1] === "@" ? "@" : "$";
-  return { prefix, query: match[2]!, start: start - match[2]!.length - 1,
+  const prefix = match[1] === "@@" ? "@@" : match[1] === "@" ? "@" : "$";
+  return { prefix, query: match[2]!, start: start - match[2]!.length - prefix.length,
     end: start + (input.slice(start).match(/^[^\s@$]*/u)?.[0].length ?? 0) };
 }
 
@@ -39,14 +39,14 @@ export function useComposerReferences({
   const query = token?.query;
   const key = token ? JSON.stringify([editorId, scope, workspace, token.start, prefix, query]) : undefined;
   const open = key !== undefined && key !== closed;
-  const queryReady = query !== undefined && query.length <= MAX_QUERY && (prefix === "$" || query.length > 0);
+  const queryReady = query !== undefined && query.length <= MAX_QUERY && (prefix !== "@" || query.length > 0);
   useEffect(() => {
     if (!open || !key || !workspace || !queryReady || query === undefined) return;
     const controller = new AbortController();
     const timer = setTimeout(() => {
-      const request = prefix === "$"
-        ? listComposerSkills(port, workspace, query, controller.signal).then(items =>
-          items.map(item => ({ id: item.id, command: "$", title: item.name, description: item.description })))
+      const request = prefix !== "@"
+        ? listComposerReferences(port, workspace, prefix === "@@" ? "plugins" : "skills", query, controller.signal).then(items =>
+          items.map(item => ({ id: item.id, command: prefix!, title: item.name, description: item.description })))
         : searchComposerFiles(port, workspace, query, controller.signal).then(page =>
           page.entries.map(item => {
             const uri = item.canonical_uri ?? item.uri;
@@ -71,16 +71,16 @@ export function useComposerReferences({
   }
   const current = open && result?.key === key ? result : undefined;
   const options = (current?.options ?? []).map(option => ({
-    ...option, disabled: prefix === "$" && (skills.length >= MAX_SKILLS || skills.some(skill => skill.id === option.id)),
+    ...option, disabled: prefix !== "@" && (skills.length >= MAX_REFERENCES || skills.some(skill => skill.id === option.id)),
   }));
   const close = () => setClosed(key);
   function select(option: Option) {
     if (!token || option.disabled) return;
     const suffix = text.slice(token.end);
     const before = text.slice(0, token.start);
-    const insertion = prefix === "$" ? "" : option.id + (/^\s/u.test(suffix) ? "" : " ");
+    const insertion = prefix !== "@" ? "" : option.id + (/^\s/u.test(suffix) ? "" : " ");
     const next = before + insertion + suffix;
-    if (prefix === "$") setSkills(previous => previous.length >= MAX_SKILLS || previous.some(skill => skill.id === option.id)
+    if (prefix !== "@") setSkills(previous => previous.length >= MAX_REFERENCES || previous.some(skill => skill.id === option.id)
       ? previous : [...previous, { id: option.id, name: option.title }]);
     setText(next);
     close();
@@ -112,7 +112,7 @@ export function useComposerReferences({
     return true;
   }
 
-  const label = t(prefix === "$" ? "composer.reference.skills" : "composer.reference.files");
+  const label = t(prefix === "@@" ? "composer.reference.plugins" : prefix === "$" ? "composer.reference.skills" : "composer.reference.files");
   const empty = {
     command: prefix ?? "",
     title: !queryReady ? t("composer.reference.typePath") : !current ? t("composer.reference.loading")
@@ -129,11 +129,11 @@ export function ComposerSkillChips({ skills, onRemove, disabled }: {
   skills: ComposerSkill[]; onRemove?: (id: string) => void; disabled?: boolean;
 }) {
   if (!skills.length) return null;
-  return <div className="composer-skill-chips" aria-label={t("composer.reference.skills")}>
+  return <div className="composer-skill-chips" aria-label={t("composer.reference.selected")}>
     {skills.map(skill => <span className="composer-skill-chip" key={skill.id}>
-      <span className="composer-skill-chip-name">{`$${skill.name}`}</span>
+      <span className="composer-skill-chip-name">{referenceLabel(skill)}</span>
       {onRemove && <TooltipButton type="button" className="composer-skill-chip-remove" disabled={disabled}
-        aria-label={t("composer.reference.removeSkill", skill.name)} tooltip={t("composer.reference.removeSkill", skill.name)}
+        aria-label={t("composer.reference.removeSkill", referenceLabel(skill))} tooltip={t("composer.reference.removeSkill", referenceLabel(skill))}
         onClick={() => onRemove(skill.id)}>
         <span className="codicon codicon-close" aria-hidden="true" />
       </TooltipButton>}

@@ -28,6 +28,7 @@ from app.core.session_control_store.sql import SELECT_THREAD_CATALOG_CHILD_ROW
 from app.core.session_control_store.thread_creation_record import (
     _INITIAL_STATE_VALUES,
 )
+from app.core.session_control_thread_catalog.activity import bind_report
 from app.core.sqlite_state import load_sql
 
 # 初始 execution 的持久 admission intent（8.5-A 落库 + 8.5-B 消费状态机，
@@ -264,7 +265,7 @@ class ExecutionIntentMixin:
         key 确定性派生、重试不变）与完整 preimage hash；claim 字段为
         NULL，等待 8.5-B worker 领取。
         """
-        with self._write_transaction(topic="child_threads") as connection:
+        with self._write_transaction(changed_threads=[thread_id]) as connection:
             return self._create_or_get_initial_execution_intent_transaction(
                 connection, admission_idempotency_key=admission_idempotency_key,
                 session_id=session_id, thread_id=thread_id, initial_state=initial_state,
@@ -387,6 +388,7 @@ class ExecutionIntentMixin:
                 now_text,
             ),
         )
+        bind_report(connection, thread_id, binding_id)
         inserted = _fetch_execution_intent_row(connection, admission_idempotency_key)
         if inserted is None:
             # 防御性兜底：同事务内刚插入必然可见。
@@ -448,32 +450,57 @@ class ExecutionIntentMixin:
         )
 
     def list_initial_execution_intents(
-        self, *, active_threads_only: bool = False, thread_id: str | None = None,
+        self, *, active_threads_only: bool = False, thread_ids: tuple[str, ...] | None = None,
     ) -> tuple[ThreadExecutionIntent, ...]:
         """只读返回全部 intent（API 投影用；确定性排序）。"""
         self._ensure_open()
         rows = self._connection.execute(
             f"SELECT {_THREAD_EXECUTION_INTENT_COLUMNS} "
             "FROM thread_execution_intents WHERE 1"
-            + (" AND thread_id = ?" if thread_id is not None else "")
+            + (" AND thread_id IN (SELECT value FROM json_each(?))" if thread_ids is not None else "")
             + (" AND thread_id IN (SELECT thread_id FROM thread_catalog WHERE archived_at IS NULL "
                "AND deletion_revision IS NULL)" if active_threads_only else "")
             + " ORDER BY intent_created_at, admission_idempotency_key",
-            () if thread_id is None else (thread_id,),
+            () if thread_ids is None else (json.dumps(thread_ids),),
         ).fetchall()
         return tuple(
             self._thread_execution_intent_from_row(row) for row in rows
         )
 
+    def active_delegations(self) -> list[tuple[ThreadExecutionIntent, str, str, bool]]:
+        """批量读取有效委派的父边和回报开关，避免逐项装载完整创建记录及任务正文。"""
+        self._ensure_open()
+        rows = self._connection.execute("""
+            SELECT i.*, c.delegation_id, json_extract(c.task_reference, '$.parent_session_id') AS parent_session,
+                   json_extract(c.task_reference, '$.parent_thread_id') AS parent_thread,
+                   json_type(c.task_seed, '$.auto_report_result') AS report_type
+            FROM thread_execution_intents i
+            JOIN thread_catalog t ON t.thread_id = i.thread_id
+            LEFT JOIN thread_creation_records c ON c.thread_creation_idempotency_key = i.creation_idempotency_key
+                AND c.child_thread_id = i.thread_id AND c.state = 'published' AND c.task_seed IS NOT NULL
+            WHERE i.initial_state = 'running' AND t.archived_at IS NULL AND t.deletion_revision IS NULL
+            ORDER BY i.intent_created_at, i.admission_idempotency_key
+        """)
+        result = []
+        for row in rows:
+            if (not row["delegation_id"] or row["parent_session"] != row["session_id"] or not row["parent_thread"]
+                    or row["report_type"] not in (None, "true", "false")):
+                raise RuntimeError(f"委派缺少有效的原创建记录或回报设置: thread_id={row['thread_id']}")
+            result.append((self._thread_execution_intent_from_row(row), row["parent_thread"],
+                           row["delegation_id"], row["report_type"] != "false"))
+        return result
+
     def cancel_pending_initial_executions(self, thread_id: str | None) -> None:
         """保留原发布与执行身份，终结尚未绑定的初始任务。"""
-        with self._write_transaction(topic="child_threads") as connection:
-            connection.execute(
+        affected: list[str] = []
+        with self._write_transaction(changed_threads=affected) as connection:
+            rows = connection.execute(
                 "UPDATE thread_execution_intents SET state = 'cancelled', intent_updated_at = ? "
                 "WHERE state = 'pending' AND initial_state = 'running' "
-                "AND (? IS NULL OR thread_id = ?)",
+                "AND (? IS NULL OR thread_id = ?) RETURNING thread_id",
                 (datetime.now(UTC).isoformat(), thread_id, thread_id),
             )
+            affected.extend(row[0] for row in rows)
 
     def claim_initial_execution_intent(
         self,
@@ -500,7 +527,7 @@ class ExecutionIntentMixin:
         """
         validate_thread_creation_key(admission_idempotency_key)
         validate_claim_fields(claim_owner, claim_generation)
-        with self._write_transaction(topic="child_threads") as connection:
+        with self._write_transaction() as connection:
             row = _fetch_execution_intent_row(connection, admission_idempotency_key)
             if row is None:
                 raise KeyError(
@@ -604,13 +631,15 @@ class ExecutionIntentMixin:
         validate_thread_creation_key(admission_idempotency_key)
         _validate_execution_identity(execution_binding_id, job_id)
         validate_claim_fields(claim_owner, claim_generation)
-        with self._write_transaction(topic="child_threads") as connection:
+        affected: list[str] = []
+        with self._write_transaction(changed_threads=affected) as connection:
             row = _fetch_execution_intent_row(connection, admission_idempotency_key)
             if row is None:
                 raise KeyError(
                     "initial execution intent 不存在，无法标记 bound: "
                     f"admission_key={admission_idempotency_key!r}"
                 )
+            affected.append(row["thread_id"])
             state = str(row["state"])
             if state == "cancelled":
                 raise RuntimeError(f"初始 execution 已取消，拒绝提交绑定: {admission_idempotency_key}")
@@ -703,7 +732,7 @@ class ExecutionIntentMixin:
         validate_claim_fields(claim_owner, claim_generation)
         if not isinstance(last_error, str) or not last_error:
             raise ValueError(f"last_error 不能为空: {last_error!r}")
-        with self._write_transaction(topic="child_threads") as connection:
+        with self._write_transaction() as connection:
             row = _fetch_execution_intent_row(connection, admission_idempotency_key)
             if row is None:
                 raise KeyError(

@@ -8,8 +8,12 @@
     "declaration": true,
     "noEmitOnError": true,
     "types": ["node"],
-    "rootDir": "src",
+    "rootDir": "../..",
+    "paths": {
+      "@backyard/plugin-sdk/generated/*.js": ["../../packages/protocol/protobuf/*.d.ts"],
+      "@backyard/plugin-sdk/generated-json/*.js": ["../../packages/protocol/json/*.ts"]
+    },
     "outDir": "dist"
   },
-  "include": ["src/**/*.ts", "src/*-protocol.js", "src/terminal-command-markers.js"]
+  "include": ["../../packages/protocol/json/**/*.ts", "src/**/*.ts", "src/*-protocol.js", "src/terminal-command-markers.js"]
 }

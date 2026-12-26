@@ -10,9 +10,11 @@ export const isAppearanceSection = (section?: string) => section === undefined |
 const categories = [
   { id: 'client', icon: 'color-mode', label: 'settings.category.client', scopes: [], groups: [] },
   { id: 'providers', icon: 'server', label: 'workbench.settings.modelsProviders', scopes: ['backend', 'workspace'], groups: [] },
+  { id: 'voice', icon: 'mic', label: 'voice.settings.title', scopes: ['backend', 'workspace'], groups: [] },
   { id: 'modelPlans', icon: 'layers', label: 'workbench.settings.modelPlans', scopes: ['backend', 'workspace'], groups: [] },
   { id: 'agents', icon: 'hubot', label: 'configuration.entities.agentsTitle', scopes: ['backend', 'workspace'], groups: ['agents', 'default_agent', ...agentSharedGroups] },
   { id: 'plugins', icon: 'extensions', label: 'settings.category.plugins', scopes: ['gateway', 'workspace'], groups: ['plugins'] },
+  { id: 'vault', icon: 'key', label: 'settings.category.vault', scopes: ['gateway', 'backend', 'workspace'], groups: [] },
   { id: 'connections', icon: 'remote', label: 'settings.category.connections', scopes: ['gateway'], groups: ['workspaces'] },
   { id: 'auxiliaryWindows', icon: 'multiple-windows', label: 'workbench.auxiliaryWindows.title', scopes: ['gateway'], groups: ['auxiliary_windows'] },
   { id: 'network', icon: 'globe', label: 'settings.category.network', scopes: ['backend', 'workspace', 'gateway'], groups: ['network'] },
@@ -31,6 +33,7 @@ export interface SettingsCategoryOptions {
   settingsSection?: string;
   managementPage?: ManagementPage;
   revealAppearance?: 'advanced' | 'images';
+  revealChannelAccount?: { id: string };
   revealConnection?: { id: string };
 }
 
@@ -40,13 +43,14 @@ export function settingsCategory(id: string | undefined) {
 
 export function settingsSections(category: typeof settingsCategories[number]): readonly string[] {
   if (category.id === 'client') return clientSettingsSections;
-  // 专用表单已覆盖整页，保留来源字段分组，但不再重复导航。
-  if (category.id === 'network' || category.id === 'auxiliaryWindows') return [];
-  return category.groups;
+  // 来源分组仍用于字段搜索。每个分类的第一项对应原分类默认页。
+  if (category.id === 'agents') return ['agentList', ...agentSharedGroups];
+  return category.groups.length > 1 ? ['overview', ...category.groups] : [];
 }
 
 export function settingsGroupLabel(id: string): string {
   const labels: Record<string, string> = {
+    agentList: 'configuration.entities.agentList', overview: 'settings.category.overview',
     appearance: 'settings.client.appearance', notifications: 'settings.notifications.title',
     commonlyUsed: 'settings.client.editor', editorAll: 'settings.client.all',
     tooling: 'settings.editor.groupTools', mcp: 'settings.editor.groupMcp', resources: 'settings.editor.groupResources',

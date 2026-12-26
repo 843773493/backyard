@@ -7,8 +7,10 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from app.schemas.gateway.plugin_templates import PluginTemplateContribution
 from app.schemas.gateway.service_plugin import (
     InstalledPluginPackageDTO,
+    PluginPackageManifest,
     PluginPackageTarget,
     PluginTarget,
 )
@@ -49,9 +51,20 @@ class PluginSourceStatusDTO(_InstallationValue):
     entries: list[PluginSourceConfig]
 
 
+class RuntimePluginArtifact(_InstallationValue):
+    manifest: PluginPackageManifest
+    digest: str = Field(pattern=r"^sha256:[a-f0-9]{64}$")
+
+
+class RuntimePluginCatalog(_InstallationValue):
+    items: list[RuntimePluginArtifact]
+    errors: list[str]
+
+
 class PluginInventoryResultDTO(_InstallationValue):
     packages: list[InstalledPluginPackageDTO]
     sources: PluginSourceStatusDTO
+    runtime_catalog: RuntimePluginCatalog
 
 
 class PluginInventoryRequest(PluginTarget):
@@ -63,12 +76,16 @@ class PluginCleanupVersion(_InstallationValue):
     package_version: str
 
 
+class PluginCleanupConfirmation(PluginCleanupVersion):
+    installation_id: str = Field(min_length=1)
+
+
 class PluginCleanupRequest(PluginTarget):
     # 缺省为预览；提交只处理用户已确认的精确版本。
-    confirmed: list[PluginCleanupVersion] | None = None
+    confirmed: list[PluginCleanupConfirmation] | None = None
 
 
-class PluginCleanupEntry(PluginCleanupVersion):
+class PluginCleanupEntry(PluginCleanupConfirmation):
     state: Literal["eligible", "removed", "retained"]
     reasons: list[str] = Field(default_factory=list)
     bytes: int = 0
@@ -108,6 +125,44 @@ class PluginSourceCatalogDTO(_InstallationValue):
     next_cursor: str | None = None
 
 
+class PluginShareItem(_InstallationValue):
+    package_id: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+    package_version: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9.+_-]{0,127}$")
+    digest: str = Field(pattern=r"^sha256:[a-f0-9]{64}$")
+    target: PluginPackageTarget | None = None
+    plugin_id: str | None = Field(default=None, min_length=1, max_length=128)
+    template_id: str | None = Field(default=None, min_length=1, max_length=96)
+    compatible: bool | None = None
+
+    @model_validator(mode="after")
+    def template_identity(self) -> PluginShareItem:
+        if (self.template_id is None) != (self.plugin_id is None):
+            raise ValueError("共享模板必须同时指定插件与模板 ID")
+        return self
+
+
+class PluginShareSelection(PluginTarget):
+    item: PluginShareItem
+
+
+class PluginShareCatalogRequest(PluginTarget):
+    cursor: int | None = Field(default=None, ge=0, le=1024)
+
+
+class PluginShareCatalogDTO(_InstallationValue):
+    gateway_id: str
+    recipient_gateway_id: str
+    items: list[PluginShareItem] = Field(max_length=32)
+    next_cursor: int | None = None
+
+
+class PluginShareTemplateDTO(_InstallationValue):
+    gateway_id: str
+    recipient_gateway_id: str
+    item: PluginShareItem
+    template: PluginTemplateContribution
+
+
 class InstallPluginRequest(PluginTarget):
     operation_id: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9][A-Za-z0-9._:-]*$")
     path: str = ""
@@ -116,10 +171,22 @@ class InstallPluginRequest(PluginTarget):
     source_id: str | None = None
     artifact: PluginSourceArtifact | None = None
     catalog_revision: str | None = None
+    shared: PluginShareSelection | None = None
+    runtime_digest: str | None = Field(default=None, pattern=r"^sha256:[a-f0-9]{64}$")
 
     @model_validator(mode="after")
     def one_acquisition(self) -> InstallPluginRequest:
-        if self.source_id is not None:
+        if self.shared is not None:
+            if (self.path or self.development_directory or self.expected_digest is not None
+                    or self.source_id is not None or self.artifact is not None or self.catalog_revision is not None
+                    or self.runtime_digest is not None or self.shared.item.template_id is not None
+                    or not self.shared.gateway_connection_id or self.shared.gateway_id == self.gateway_id):
+                raise ValueError("共享安装必须明确选择另一 Gateway 的连接与完整制品")
+        elif self.runtime_digest is not None:
+            if (self.source_id is not None or self.artifact is not None or self.catalog_revision is not None
+                    or self.path or self.development_directory or self.expected_digest is not None):
+                raise ValueError("随附插件只能按目标运行时制品摘要安装")
+        elif self.source_id is not None:
             if self.artifact is None or not self.catalog_revision or self.path or self.development_directory or self.expected_digest is not None:
                 raise ValueError("来源安装必须使用完整目录制品及其版本，不能混入本机路径参数")
         elif not self.path or self.artifact is not None or self.catalog_revision is not None:
@@ -128,7 +195,7 @@ class InstallPluginRequest(PluginTarget):
 
 
 class FrozenPluginInstallArtifact(_InstallationValue):
-    source_kind: Literal["local_zip", "development_directory", "source"]
+    source_kind: Literal["local_zip", "development_directory", "source", "shared"]
     package_id: str = Field(min_length=1)
     package_version: str = Field(min_length=1)
     target: PluginPackageTarget | None = None

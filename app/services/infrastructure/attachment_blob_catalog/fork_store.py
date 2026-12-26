@@ -75,6 +75,7 @@ class SharedForkAttachmentTarget:
 class ForkAttachmentStoreMixin(ForkAttachmentImportMixin):
     directory_access: Callable[..., AbstractContextManager[None]]
     _ensure_directory_locked: Callable[[str], Path]
+    _ensure_preview: Callable[[str, Path], None]
     process_pending_directories: Callable[..., Awaitable[tuple[str, ...]]]
 
     def project_attachment(self, target_session_id: str, target_thread_id: str, file_id: str) -> dict[str, str]:
@@ -246,6 +247,7 @@ class ForkAttachmentStoreMixin(ForkAttachmentImportMixin):
     def _fork_directory_manifest(self, attachment_id: str):
         with workspace_file_mutation_lock(self._workspace_root):
             root = self._ensure_directory_locked(attachment_id)
+            self._ensure_preview(attachment_id, root)
             files, directories = directory_manifest(root)
             for file in files:
                 if file.relative_path.split("/")[0] in {"original", "preview"}:

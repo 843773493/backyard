@@ -377,17 +377,8 @@ async def reconnect_workspace(
     ),
 ):
     workspace_key = resolve_workspace_key(request, workspace_id, registry)
-    target_before = registry.resolve(workspace_key)
-    connection_id = registry.remote_connection_for_target(target_before).connection_id if target_before.connection_kind == "remote_gateway" else None
-    previous_commit = registry._last_committed_snapshot
-    previous_revision = registry.registry_revision
-    previous_runtime = (
-        registry._remote_gateway_runtimes.get(connection_id)
-        if connection_id is not None
-        else None
-    )
     try:
-        await controller.reconnect_ssh(workspace_key)
+        await controller.reconnect_ssh(workspace_key, gateway_connection_id=request.headers.get("X-Backyard-Gateway-Connection-Id"))
     except LookupError as error:
         raise HTTPException(status_code=404, detail=failure_detail(
             error, stage="workspace_reconnect", label="工作区重连失败",
@@ -399,30 +390,7 @@ async def reconnect_workspace(
     except (FileNotFoundError, OSError, RuntimeError, httpx.HTTPError) as error:
         detail = failure_detail(error, stage="workspace_reconnect", label="工作区重连失败")
         target = registry.resolve(workspace_key)
-        current_runtime = (
-            registry._remote_gateway_runtimes.get(connection_id)
-            if connection_id is not None
-            else None
-        )
-        published = (
-            connection_id is not None
-            and connection_id in target.remote_gateway_connection_ids
-            and registry._last_committed_snapshot is not previous_commit
-            and (
-                registry._state_store is None
-                or registry.registry_revision > previous_revision
-            )
-            and current_runtime is not None
-            and current_runtime is not previous_runtime
-            and registry.remote_gateway_url(connection_id)
-            == current_runtime.service_urls["workspace_api"]
-            and target.backend_url
-            == current_runtime.service_urls["workspace_api"]
-        )
-        if (
-            not published
-            and (target.connection_kind != "local" or not target.managed)
-        ):
+        if target.connection_kind == "local" and not target.managed:
             try:
                 registry.mark_connection_error(workspace_key, detail)
             # 同步 registry 写入普通失败附加原错，进程级异常继续直传。
@@ -433,7 +401,7 @@ async def reconnect_workspace(
                 )
         raise HTTPException(status_code=502, detail=detail) from error
     return APIResponse(
-        data=await registry.workspace_directory(),
+        data=await registry.workspace_directory(check_health=False),
         request_id=request_id,
     )
 

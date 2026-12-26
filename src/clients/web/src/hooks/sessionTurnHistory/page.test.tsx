@@ -10,7 +10,7 @@ import {
 import type { AppState } from "../../types/frontend";
 import type { TurnHistoryPage } from "../../types/backend";
 import type { LoadAroundTurn } from "../../api/session/sessionTurnHistory";
-import type { TurnMessageLocationDTO } from "../../types/protocol_generated/backyard/workspace/v2/public";
+import type { TurnMessageLocationDTO } from "@backyard/protocol/json/workspace/v2/public";
 import { useAroundTurnLoader, useInitialTurnLoader, useOlderTurnLoader } from "./page";
 import { useContextNoticeLoader } from "./contextNotices";
 import { turnDetail } from "./testFixtures";

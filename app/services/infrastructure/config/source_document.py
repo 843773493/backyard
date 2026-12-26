@@ -67,6 +67,14 @@ def parse_source_text(text: str) -> dict[str, object]:
 
 
 def set_source_value(text: str, path: tuple[str, ...], value: object) -> str:
+    return _edit_source_member(text, path, value, remove=False)
+
+
+def remove_source_value(text: str, path: tuple[str, ...]) -> str:
+    return _edit_source_member(text, path, None, remove=True)
+
+
+def _edit_source_member(text: str, path: tuple[str, ...], value: object, *, remove: bool) -> str:
     """用原 JSONC 语法树和 lexer 定位单个成员，保留其余注释、格式与秘密占位。"""
     parse_source_text(text)
     if not path:
@@ -94,6 +102,8 @@ def set_source_value(text: str, path: tuple[str, ...], value: object) -> str:
         prefix = text[text.rfind("\n", 0, position) + 1:position]
         indent = prefix[:len(prefix) - len(prefix.lstrip(" \t"))]
         if not matches:
+            if remove:
+                raise ValueError("当前来源没有该成员，无法清除覆盖")
             nested = value
             for key in reversed(path[depth + 1:]):
                 nested = {key: nested}
@@ -106,6 +116,15 @@ def set_source_value(text: str, path: tuple[str, ...], value: object) -> str:
         opening = indices[key_token.pos_in_stream] + 2  # key、冒号、value 均由同一官方 lexer 提供。
         if depth == len(path) - 1:
             end = tokens[closing.get(opening, opening)]
+            if remove:
+                # 仅移除成员和相邻的一个逗号，保留前后注释。
+                before = tokens[opening - 3]
+                after = tokens[closing.get(opening, opening) + 1]
+                edits = [(key_token.pos_in_stream, end.pos_in_stream + len(end), "")]
+                comma = after if str(after) == "," else before
+                if str(comma) == ",":
+                    edits.append((comma.pos_in_stream, comma.pos_in_stream + 1, ""))
+                return _replace_tokens(text, edits)
             start = tokens[opening].pos_in_stream
             position = key_token.pos_in_stream
             prefix = text[text.rfind("\n", 0, position) + 1:position]
@@ -209,6 +228,10 @@ def redact_source_text(text: str, *, payload: dict[str, object] | None = None) -
     return _replace_tokens(text, replacements)
 
 
+def is_source_placeholder(value: str) -> bool:
+    return value.startswith(_MASK_PREFIX)
+
+
 def restore_source_text(text: str, original: str) -> str:
     """秘密只在原路径及所属连接绑定中还原；模型密钥引用按原文保存。"""
     incoming, previous = parse_source_text(text), parse_source_text(original)
@@ -217,7 +240,7 @@ def restore_source_text(text: str, original: str) -> str:
     replacements = []
     for path, token in _strings(parser.parse(text)):
         value = json.loads(str(token))
-        if not _secret(path, value) or not value.startswith(_MASK_PREFIX):
+        if not _secret(path, value) or not is_source_placeholder(value):
             continue
         old = originals.get(path)
         if old is None or _at_path(redacted_previous, path) != value:

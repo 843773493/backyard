@@ -10,7 +10,11 @@ from app.core.execution_identity import get_current_gateway_id
 from app.core.failures import file_access_error_detail, mark_public_failure
 from app.core.hashing import sha256_hex
 from app.core.path_utils import is_resource_uri_input, resolve_native_file_path
-from app.core.resource_uri import ResourceUriGrammarError, parse_resource_uri
+from app.core.resource_uri import (
+    ResourceUriGrammarError,
+    file_uri_child,
+    parse_resource_uri,
+)
 from app.services.infrastructure.resource_platform.virtual_resources.resolver import (
     ResourceUriResolveError,
 )
@@ -27,6 +31,7 @@ from app.services.infrastructure.workspace_files.text_publication import (
 )
 
 _MAX_FILE_BYTES = 33554432
+TextWriteAuthorization = Callable[[str, str | None], None]
 
 
 class TextMutationOutputLimitError(ValueError):
@@ -65,19 +70,22 @@ def resolve_text_target(paths: WorkspaceFilePaths, target: str) -> tuple[Path, s
         parsed = parse_resource_uri(target, local_gateway_id=get_current_gateway_id())
         if parsed.gateway_authority is not None:
             raise ResourceUriResolveError("capability_denied", "本机条件发布入口不接受另一个 Gateway 的目标")
-        if parsed.scope != "workspace" or parsed.kind not in {"files", "attachments"}:
-            raise ResourceUriResolveError("capability_denied", "该资源没有工作区文本写入能力")
-        if parsed.scope_id != paths.workspace_id:
+        if parsed.scope == "gateway":
+            if parsed.kind != "files" or not paths.allow_external:
+                raise ResourceUriResolveError("capability_denied", "该目标没有本机目录写入能力")
+        elif parsed.scope != "workspace" or parsed.kind not in {"files", "attachments"}:
+            raise ResourceUriResolveError("capability_denied", "该资源没有文本写入能力")
+        elif parsed.scope_id != paths.workspace_id:
             raise ResourceUriResolveError("unknown_resource", "不是本次固定工作区目标")
     try:
-        path, uri = paths.resolve(target, reject_symlink=True, allow_external=False)
+        path, uri = paths.resolve(target, reject_symlink=True, for_write=True)
     except ForbiddenError as error:
-        raise ResourceUriResolveError("capability_denied", "文本目标越出工作区写入能力") from error
+        raise ResourceUriResolveError("capability_denied", str(error)) from error
     return path, uri
 
 
 def execute_text_mutation(*, paths: WorkspaceFilePaths, target: str, edits: list[TextEdit],
-                          authorize: Callable[[str], None] | None = None, patch: bool = False,
+                          authorize: TextWriteAuthorization | None = None, patch: bool = False,
                           explanation: str = "", max_receipt_bytes: int | None = None) -> dict[str, object]:
     workspace = paths.workspace
     root, root_uri = resolve_text_target(paths, target)
@@ -131,17 +139,18 @@ def execute_text_mutation(*, paths: WorkspaceFilePaths, target: str, edits: list
 
 
 def _resolve_targets(names: list[str], root: Path, root_uri: str, paths: WorkspaceFilePaths,
-                     authorize: Callable[[str], None] | None) -> dict[str, TextTarget]:
+                     authorize: TextWriteAuthorization | None) -> dict[str, TextTarget]:
     targets = {}
     for name in names:
         path = _resolve_workspace_file(name, root)
         try:
             paths.require_access(path, root_uri=root_uri, for_write=True)
-            uri = paths.reference(path, root_uri=root_uri)
+            # 沿固定根派生回执，不能为每个外部子目录重新绑定根并丢掉权限匹配前缀。
+            uri = file_uri_child(root_uri, *path.relative_to(root).parts)
         except ForbiddenError as error:
             raise ResourceUriResolveError("capability_denied", str(error)) from error
         if authorize is not None:
-            authorize(uri)
+            authorize(uri, path.as_posix())
         targets[name] = TextTarget(uri, path)
     return targets
 

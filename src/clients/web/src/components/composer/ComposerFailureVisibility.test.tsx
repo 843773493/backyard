@@ -1,3 +1,5 @@
+import { useRealtimeSocket } from "../../../../../../tests/harness/js/realtime-socket";
+import { installGatewayFetch, apiSuccessResponse, restoreGatewayTestEnvironment } from "../../tests/fixtures/session/gatewayEnvironment";
 import React, { useMemo, useRef } from "react";
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { gatewayWorkspaceKey } from "../../api/workspaceIdentity";
@@ -20,6 +22,7 @@ import type { ComposerTasks } from "./ComposerTaskList";
 import type { ModelPickerRequest } from "../../state/modelPlanState";
 import { conversation } from "../chat/turn/chatTurnTestFixtures";
 
+useRealtimeSocket();
 const WORKSPACE_ID = gatewayWorkspaceKey({ gateway_id: "gateway", workspace_id: "workspace" });
 const SESSION_ID = "session";
 const SCOPE_KEY = sessionScopeKey(WORKSPACE_ID, SESSION_ID);
@@ -138,11 +141,20 @@ function selectReviewer(renderer: ReactTestRenderer): void {
 let restoreComposerGlobals = () => {};
 
 function installComposerEnvironment(): void {
+  installGatewayFetch(({ path }) => {
+    if (path === "/api/v1/config/events/stream" || path === "/api/v1/jobs/control/events") {
+      return new Response(new ReadableStream(), { headers: { "Content-Type": "application/x-ndjson" } });
+    }
+    if (path === "/api/v1/workspaces/workspace/model-plans") return apiSuccessResponse({
+      workspace_id: "workspace", active_revision: 1, plans: [{ model_plan_id: "default", name: "默认方案", fallbacks: [] }],
+    });
+  });
   restoreComposerGlobals = installComposerTestGlobals();
 }
 
 afterEach(() => {
   restoreComposerGlobals();
+  restoreGatewayTestEnvironment();
   restoreComposerGlobals = () => {};
   executionMocks.splice(0).forEach(restore => restore());
 });

@@ -2,7 +2,9 @@ import { failureSummary } from "../../../../../shared/core/failurePresentation";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { t } from "../../../../../shared/core/i18n/index.js";
 import { getWorkspaceRawFileBlob } from "../../../api";
-import { onGatewayTokenInvalidated } from "../../../api/http";
+import { readBrowserCapture } from "../../../api/workspaceResources";
+import { isBrowserCaptureReference } from "../../../utils/workspaceFileReferences";
+import { previewLifetime } from "../../../hooks/media/preview";
 import {
   resolveWorkspaceMarkdownTarget,
   type WorkspaceMarkdownTarget,
@@ -56,40 +58,23 @@ export function WorkspaceFileMarkdownImage({
 
   useEffect(() => {
     if (!isWithinPreloadMargin) return;
-    const controller = new AbortController();
-    let objectUrl: string | null = null;
-    let releaseIdentity: (() => void) | undefined;
-    const releaseObjectUrl = () => {
-      if (objectUrl) URL.revokeObjectURL(objectUrl);
-      objectUrl = null;
-    };
-    void getWorkspaceRawFileBlob(
-      apiPort,
-      target.path,
-      workspaceId,
-      controller.signal,
-    ).then((blob) => {
-      if (controller.signal.aborted) return;
-      // 下载期间由文件 API 处理刷新与撤销；展示后接管订阅，避免把正常 401 刷新取消。
-      releaseIdentity = onGatewayTokenInvalidated(apiPort, () => {
-        controller.abort();
-        releaseObjectUrl();
-        setResolvedSrc(null);
-        setError(t("workspace.markdown.image.identityChanged"));
-      });
-      objectUrl = URL.createObjectURL(blob);
-      setResolvedSrc(`${objectUrl}${target.fragment}`);
-    }).catch((loadError: unknown) => {
-      if (!controller.signal.aborted) {
-        setError(errorMessage(loadError));
-      }
+    setResolvedSrc(null);
+    setError(null);
+    const preview = previewLifetime(apiPort, workspaceId, cause => {
+      setResolvedSrc(null);
+      setError(errorMessage(cause));
     });
-
-    return () => {
-      releaseIdentity?.();
-      controller.abort();
-      releaseObjectUrl();
-    };
+    if (!preview.signal.aborted) {
+      const pending = workspaceId && isBrowserCaptureReference(target.path)
+        ? readBrowserCapture(apiPort, workspaceId, target.path, preview.signal)
+        : getWorkspaceRawFileBlob(apiPort, target.path, workspaceId, preview.signal);
+      void pending.then(blob => {
+        setResolvedSrc(preview.display(blob) + target.fragment);
+      }).catch((cause: unknown) => {
+        if (!preview.signal.aborted) setError(errorMessage(cause));
+      });
+    }
+    return preview.close;
   }, [apiPort, isWithinPreloadMargin, target.fragment, target.path, workspaceId]);
 
   return <span className="workspace-markdown-image-frame" aria-busy={!error && !resolvedSrc}>

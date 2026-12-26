@@ -28,12 +28,11 @@ export async function contentSelectionContract({ mode, locale = 'zh-cn' }) {
     throw new Error(`正文类别合同未收敛：${JSON.stringify({ requests: requests.length, busy: current?.picker.busy,
       labels: current?.picker.items.map(item => item.label), errors })}`);
   };
-  workspaceContext.publish({ ...before, gatewayId: remoteLogs ? 'gateway_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' : owner.gatewayId, workspaces: [owner, otherOwner,
+  workspaceContext.publish({ ...before, loading: false, error: null, gatewayId: remoteLogs ? 'gateway_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' : owner.gatewayId, workspaces: [owner, otherOwner,
     { ...owner, workspaceId: '019a0000-0000-7000-8000-000000000003' }].map((item, index) => ({
       gateway_id: item.gatewayId, workspace_id: item.workspaceId, name: `工作区 ${index}`,
       connection_kind: remoteLogs ? 'remote_gateway' : 'local', status: 'ready',
-      remote_gateways: remoteLogs ? [{ gateway_id: item.gatewayId, gateway_connection_id: routeId },
-        ...(mode === 'remote-ambiguous' ? [{ gateway_id: item.gatewayId, gateway_connection_id: 'other-connection' }] : [])] : [],
+      remote_gateways: remoteLogs ? ['other-connection', routeId].map(gateway_connection_id => ({ gateway_id: item.gatewayId, gateway_connection_id })) : [],
     })) });
   globalThis.fetch = async (url, init) => {
     const path = new URL(String(url), location.origin).pathname;
@@ -45,10 +44,12 @@ export async function contentSelectionContract({ mode, locale = 'zh-cn' }) {
     const branches = request.queries.flatMap(item => {
       const keys = item.diagnostic_targets.length ? item.diagnostic_targets.map(diagnostics => ({ diagnostics })) : wireOwners.map(owner => ({ owner }));
       return keys.map(key => {
-        const failed = logMode && requests.length === 1 && key.diagnostics?.scope.source === 'gateway';
+        const ambiguous = mode === 'remote-ambiguous';
+        const failed = ambiguous || (logMode && requests.length === 1 && key.diagnostics?.scope.source === 'gateway');
         return { branch: { ...key, category: item.category, operation: item.operation },
           state: failed ? 'failed' : 'complete', retryable: failed, allocated_results: 50, returned_results: 0,
-          ...(failed ? { code: 'upstream_error', message: 'Gateway 原日志读取失败' } : {}) };
+          ...(ambiguous ? { code: 'owner_unavailable', message: '运行日志目标 Gateway 的管理连接不能唯一确定，请先明确连接关系' }
+            : failed ? { code: 'upstream_error', message: 'Gateway 原日志读取失败' } : {}) };
       });
     });
     const events = [{ type: 'scope', scope: { scope, branches: wireOwners.map(owner => ({ owner, state: 'registered' })) } },
@@ -101,7 +102,9 @@ export async function contentSelectionContract({ mode, locale = 'zh-cn' }) {
     current.picker.activeItems = current.picker.selectedItems = [item]; current.accepts.fire({ inBackground: false });
   };
   try {
-    open(query, { searchOwners: owners, searchGroup: 7, ...(mode === 'cancel' ? { contentCategories: categories } : {}) });
+    open(query, { searchOwners: owners, searchGroup: 7,
+      ...(mode === 'remote-logs' ? { searchRoute: { ...wireOwners[0], gateway_connection_id: routeId } } : {}),
+      ...(mode === 'cancel' ? { contentCategories: categories } : {}) });
     if (mode === 'file') {
       accept('content-category-file');
       return { shows, requests, choices: choices.length };

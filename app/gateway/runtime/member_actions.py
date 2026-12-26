@@ -162,9 +162,16 @@ class ManagedWorkspaceMemberActions:
         try:
             await self._request_membership(owner, contract, workspace_id, adding=False, request_id=request_id)
             await run_sync_shielded(self._registry.managed_runtime(workspace_id).close)
-            self._registry.publish_backend_runtime(
-                owner, contract, {}, changed_member_id=workspace_id, removed_target_id=workspace_id if remove else None,
-            )
+            # Backend 已确认卸载。未结清时公布停机并保留登记，允许原工作区重挂补交。
+            removed_target_id = None
+            try:
+                if remove:
+                    await self._registry.provider_usage.require_settled(workspace_id, force)
+                    removed_target_id = workspace_id
+            finally:
+                self._registry.publish_backend_runtime(
+                    owner, contract, {}, changed_member_id=workspace_id, removed_target_id=removed_target_id,
+                )
         except httpx.HTTPStatusError as error:
             if error.response.status_code == 409 and not force:
                 await self._cancel_group_drain([target], request_id=request_id)

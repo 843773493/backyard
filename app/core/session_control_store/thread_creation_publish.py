@@ -171,7 +171,7 @@ class ThreadCreationPublishMixin:
             if row is None:
                 raise KeyError(f"thread creation record 不存在: key={idempotency_key!r}")
             published = self._publish_thread_creation_transaction(connection, row, session_id=session_id)
-        self.notify_thread_directory_change(self.database_path)
+        self.notify_thread_directory_change(self.database_path, affected=(published.child_thread_id,))
         return published
 
     def abort_thread_creation_record(self, idempotency_key: str, reason: str) -> ThreadCreationRecord:

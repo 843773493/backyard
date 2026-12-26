@@ -617,13 +617,20 @@ class BackgroundTaskRegistry:
             self._active_session_ids = {handle.session_id for handle in handles}
         return handles
 
-    def residency_blockers(self, session_id: str, thread_id: str) -> tuple[ResidencyBlocker, ...]:
-        with self._store.control(session_id, read_only=True) as control:
-            active = any(self._handler(handle.descriptor).effect != "derived_request"
-                or (session_id, handle.task_id) in self._derived_queue
-                or self.get_task(session_id, handle.task_id) is not None
-                for handle in control.list_background_tasks(thread_id=thread_id, active_only=True))
-        return (ResidencyBlocker("background_task", "后台任务仍在运行或等待恢复对账"),) if active else ()
+    def residency_blockers(
+        self, session_id: str, thread_ids: tuple[str, ...],
+    ) -> dict[str, tuple[ResidencyBlocker, ...]]:
+        result = {}
+        with self._store.control(session_id, read_only=True) as control, control.read_transaction():
+            for thread_id in thread_ids:
+                active = any(
+                    self._handler(handle.descriptor).effect != "derived_request"
+                    or (session_id, handle.task_id) in self._derived_queue
+                    or self.get_task(session_id, handle.task_id) is not None
+                    for handle in control.list_background_tasks(thread_id=thread_id, active_only=True)
+                )
+                result[thread_id] = (ResidencyBlocker("background_task", "后台任务仍在运行或等待恢复对账"),) if active else ()
+        return result
 
     async def cancel(self, session_id: str, task_id: str) -> BackgroundTaskHandle:
         handle = self.get_handle(session_id, task_id)

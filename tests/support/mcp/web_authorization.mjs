@@ -108,11 +108,11 @@ try {
     const panel = page.locator(".part.panel .mcp-servers-list").filter({ visible: true });
     await expect(panel).toBeVisible();
     const scope = page.locator('.part.panel .backyard-panel-scope');
-    const menu = page.locator('.context-view .monaco-menu:visible');
     const pick = async (name, label) => {
       const trigger = scope.and(page.getByRole('button', { name }));
+      const menu = page.getByRole('listbox', { name });
       await expect(trigger).toHaveAttribute('aria-expanded', 'true');
-      await menu.getByText(label, { exact: true }).click({ delay: 150 });
+      await menu.getByRole('option', { name: label, exact: true }).click();
       await expect(menu).toBeHidden();
     };
     if (initialization.owner.gateway_id !== initialization.relayGatewayId) {
@@ -170,7 +170,71 @@ try {
     assert.equal(response.headers()["x-request-id"], body.request_id);
     return body.data.job_id;
   }
-  if (fixture.mode === "errors") {
+  if (fixture.mode === "registration" || fixture.mode === "expired") {
+    stage = "registration-reference";
+    // 历史轮廓不携带工具输入输出，沿真实披露控件读取已经结算的注册回执。
+    async function revealReceipt(host) {
+      const turn = host.locator('article[data-turn-id]').filter({ hasText: '管理 MCP 测试服务，步骤 2' });
+      for (const selector of ['.chat-turn-activity > .chat-process-header > .chat-thinking-toggle',
+        '.chat-activity-group > button', '.chat-tool-summary']) {
+        const button = turn.locator(selector).first();
+        await expect(button).toBeVisible();
+        if (await button.getAttribute('aria-expanded') !== 'true') await button.click();
+      }
+    }
+    await revealReceipt(thread);
+    if (fixture.mode === "expired") {
+      await page.evaluate(() => globalThis.workbench.commands.executeCommand('backyard.mcp.focus'));
+      const panel = page.locator('.part.panel .mcp-servers-list:visible');
+      await expect(serverRow(panel, 'approved')).toContainText('已禁用');
+      await expect(thread).toContainText('此服务已不在目标工作区目录中');
+      await expect(thread.getByRole('button', { name: '查看服务' })).toHaveCount(0);
+      await expect(thread.getByRole('button', { name: '保留到工作区' })).toHaveCount(0);
+      await writeFile(path.join(artifacts, 'expired-result.json'), JSON.stringify({ unavailable: true }));
+    } else {
+      const reference = thread.locator('.chat-mcp-reference').filter({ hasText: 'approved' });
+      await expect(reference).toContainText('临时', { timeout: 15000 });
+      await expect(reference).toContainText('连接可用');
+      await reference.getByRole('button', { name: '查看服务' }).click();
+      const panel = page.locator('.part.panel .mcp-servers-list:visible');
+      await expect(serverRow(panel, 'approved')).toHaveAttribute('aria-selected', 'true');
+      await expect(page.locator('.mcp-server-editor:visible')).toContainText('approved');
+      await page.evaluate(() => globalThis.workbench.commands.executeCommand('workbench.action.closeActiveEditor'));
+      stage = "retain-registration";
+      await session.click();
+      await expect(thread).toBeVisible();
+      await revealReceipt(thread);
+      const observer = await browser.newPage({ viewport: { width: 1500, height: 900 } });
+      const observerWrites = [];
+      observer.on('request', r => {
+        if (r.method() === 'POST' && new URL(r.url()).pathname.startsWith('/api/v1/mcp/')) observerWrites.push(r.url());
+      });
+      await observer.goto(target.href, { waitUntil: 'domcontentloaded' });
+      await observer.locator(`button[data-session-id="${fixture.sessionId}"]`).click();
+      const mirroredThread = observer.locator(`section.backyard-thread[data-session-id="${fixture.sessionId}"]`);
+      await revealReceipt(mirroredThread);
+      const mirroredReference = mirroredThread.locator('.chat-mcp-reference');
+      await expect(mirroredReference).toContainText('临时');
+      await reference.getByRole('button', { name: '保留到工作区' }).click();
+      const dialog = page.locator('.monaco-dialog-box');
+      await expect(dialog).toContainText('approved');
+      const saved = page.waitForResponse(r => new URL(r.url()).pathname === '/api/v1/mcp/registrations');
+      await dialog.getByRole('button', { name: '保留到工作区' }).click();
+      const response = await saved;
+      assert.equal(response.status(), 200, await response.text());
+      const result = await response.json();
+      assert.equal(response.headers()['x-request-id'], result.request_id);
+      await expect(reference).toContainText('已保存到工作区');
+      await expect(reference.getByRole('button', { name: '保留到工作区' })).toHaveCount(0);
+      await expect(serverRow(panel, 'approved')).toContainText('已保存到工作区');
+      await expect(mirroredReference).toContainText('已保存到工作区');
+      await expect(mirroredReference.getByRole('button', { name: '保留到工作区' })).toHaveCount(0);
+      assert.deepEqual(observerWrites, []);
+      await observer.context().close();
+      await page.screenshot({ path: path.join(artifacts, 'retained.png') });
+      await writeFile(path.join(artifacts, 'registration-result.json'), JSON.stringify(result.data));
+    }
+  } else if (fixture.mode === "errors") {
     const panel = await mcpPanel();
     const sibling = serverRow(panel, "schema");
     await expect(sibling).toContainText("连接可用");
@@ -315,7 +379,7 @@ try {
     stage = "restore-main-mcp-panel";
     await page.evaluate(() => globalThis.backyardWorkbenchLifecycle.prepareToClose());
     await page.reload({ waitUntil: "domcontentloaded" });
-    await expect(page.getByRole("tab", { name: "MCP 连接", exact: true })).toHaveAttribute("aria-selected", "true");
+    await expect(page.getByRole("tab", { name: "MCP 服务", exact: true })).toHaveAttribute("aria-selected", "true");
     await expect(panel).toBeVisible();
     await expect(serverRow(panel, "secure")).toContainText("连接可用");
     await expect(thread).toBeVisible();

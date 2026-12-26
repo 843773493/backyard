@@ -52,9 +52,11 @@ async def test_persistent_resources_through_real_workbench(
 ) -> None:
     scope = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     project = scope.project_root
-    workspace = Path(integration_workspace_root_path)
     artifacts = scope.artifacts_dir
     runtime = scope.runtime_root_for_node(request.node.nodeid)
+    # 每个 Home 单独持有浏览器检查点密钥，测试节点不能跨 Home 复用工作区。
+    workspace = runtime / "workspace"
+    shutil.copytree(integration_workspace_root_path, workspace)
     prepared_assets = os.getenv("BACKYARD_RESOURCE_WEB_ASSETS")
     assets = source_workbench_assets(request, prepared_assets)
     assert (assets / "out/main.js").is_file() and (assets / "version.json").is_file(), assets
@@ -81,6 +83,7 @@ async def test_persistent_resources_through_real_workbench(
             workspace_root=workspace, default_backend_url=None, port=ports.port(21),
             backyard_home=gateway_home, artifacts_dir=artifacts / "gateway",
             extra_env=temporary_environment | replay.environment | {
+                "OPENCODE_ZEN_API_KEY": "model-stream-replay-test-key",
                 "BACKYARD_WEB_ASSETS": str(assets),
                 "BACKYARD_DEFAULT_BACKEND_PORT": str(ports.port(10)),
             },
@@ -150,6 +153,16 @@ async def test_persistent_resources_through_real_workbench(
                 async with httpx.AsyncClient(base_url=base_url, headers=LOCAL_TOKEN_HEADERS, timeout=120) as client:
                     client.headers.update({"X-Backyard-Target-Gateway-Id": gateway_id,
                                            "X-Backyard-Workspace-Id": workspace_id})
+                    # 浏览器进程已退出，直接核验关闭最后一个查看端没有停止实际资源。
+                    before = json.loads(details)
+                    for rid in (before["terminal_id"], before["browser_id"]):
+                        resource = (await client.get(f"/api/v1/resources/{rid}")).raise_for_status().json()["data"]
+                        assert resource["resource_id"] == rid and resource["status"] == "running"
+                        assert resource["thread_associations"] == [before["source"]]
+                        if rid == before["terminal_id"]:
+                            assert "PERSIST_READY_BEFORE" in resource["metadata"]["display_buffer"]
+                        else:
+                            assert resource["metadata"]["url"] == f"{base_url}/api/gateway/health"
                     health_before = await client.get("/api/v1/health")
                     assert health_before.status_code == 200, health_before.text
                     restarted = await client.post(f"/api/gateway/workspaces/{workspace_id}/runtime/restart-safe")

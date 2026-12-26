@@ -17,7 +17,14 @@ const gatewayTarget = { gateway_id: input.gatewayId };
 let page, failure;
 const credentialsByClient = new WeakMap();
 const command = (page, id, ...args) => page.evaluate(({ id, args }) => globalThis.workbench.commands.executeCommand(id, ...args), { id, args });
-const panel = page => page.locator('.gateway-channels');
+const panel = page => page.locator('.gateway-settings-content .gateway-channels');
+const bottom = page => page.getByTestId('backyard.gatewayServices.channels').locator('.gateway-channels');
+const channelSubscriptions = observer => [...observer.active.keys()].filter(request => request.path === '/api/gateway/channels/events').length;
+async function openBottom(page) {
+  await command(page, 'backyard.gateway.channels');
+  await expect(bottom(page)).toBeVisible();
+  await expect(bottom(page).locator('.gateway-channel-provider').first()).toBeVisible();
+}
 const providerPanel = (page, id = input.providerId) => panel(page).locator('.gateway-channel-provider').filter({
   has: page.getByRole('heading', { name: id }),
 });
@@ -63,8 +70,7 @@ async function initialize(page) {
   }
 }
 async function openChannels(page) {
-  await command(page, 'backyard.settings.openTarget', { ...gatewayTarget, name: '本机', connection_kind: 'local' },
-    { source_scope: 'default' }, { settingsCategory: 'plugins', managementPage: 'channels' });
+  await command(page, 'backyard.settings.channels');
   await expect(panel(page)).toBeVisible();
   await expect(providerPanel(page).getByRole('button', { name: '已有应用凭据', exact: true })).toBeEnabled();
 }
@@ -77,10 +83,10 @@ async function selectTheme(page, name, scheme) {
   await selected;
   await expect(page.locator('.monaco-workbench')).toHaveClass(new RegExp(`(?:^| )${scheme}(?: |$)`));
 }
-async function checkContrast(page, theme) {
+async function checkContrast(page, theme, selector = '.settings-management-body > .backyard-react-surface >> .gateway-channels') {
   const { stdout, stderr } = await promisify(execFile)('bun', [
     'run', 'check:theme-contrast', '--', page.url(), '--cdp', `http://127.0.0.1:${input.cdpPort}`,
-    '--selector', '.settings-management-body > .backyard-react-surface >> .gateway-channels',
+    '--selector', selector,
   ], { timeout: 25_000 });
   result.contrast[theme] = stdout + stderr;
 }
@@ -114,7 +120,12 @@ try {
   let started = performance.now();
   await openChannels(page);
   result.coldUiMs = performance.now() - started;
+  const secondObserver = observeRealtime(second);
+  run.addCleanup('Second realtime observer', () => secondObserver.dispose());
   await initialize(second); await openChannels(second);
+  await Promise.all([openBottom(page), openBottom(second)]);
+  assert.equal(channelSubscriptions(observer), 1);
+  assert.equal(channelSubscriptions(secondObserver), 1);
   result.phase = 'qr-expiration-restart';
   await panel(page).getByRole('button', { name: '扫码注册', exact: true }).click();
   const qrDialog = page.getByRole('dialog').filter({ hasText: '添加账号' });
@@ -164,6 +175,9 @@ try {
   const accountRow = p => providerPanel(p).locator('.gateway-channel-account');
   await expect(accountRow(page)).toContainText('workbench-account');
   await expect(accountRow(second)).toContainText('workbench-account');
+  await expect(bottom(second)).toContainText('workbench-account');
+  await bottom(second).getByRole('button', { name: '账号设置' }).click();
+  await expect(accountRow(second).locator('.gateway-channel-account-expand')).toBeFocused();
   const afterFirstSave = await control('connections');
   assert.equal(afterFirstSave.instance_id, initialInstanceId, '首次保存账号只能 reconcile，不得重启插件');
   assert.equal(afterFirstSave.starts, 0, '保存不能启动账号');
@@ -223,14 +237,47 @@ try {
   assert.equal(connections.starts, 1); assert.equal(connections.active, 1);
   assert.equal(connections.event_stream_starts, 1); assert.equal(connections.event_stream_active, 1);
   result.phase = 'execute-and-reply';
+  await expect(bottom(second)).toContainText(session.session_id);
+  const controlPath = `/api/v1/jobs/control?session_id=${session.session_id}&thread_id=${mainThread.thread_id}`;
+  await api(page, controlPath, { action: 'pause', operation_id: randomUUID().replaceAll('-', '') }, true);
   const sourceId = randomUUID();
   await inbound(account.account_id, sourceId, '请回复通道闭环成功');
+  const chat = bottom(second).locator('.gateway-channel-chat');
+  await chat.locator('.gateway-channel-details > summary').click();
+  const incoming = chat.locator('[data-direction=inbound]');
+  await expect(incoming).toContainText('已接收');
+  await incoming.locator('summary').click();
+  const threadReceipt = incoming.locator('[data-receipt-operation]');
+  await expect(threadReceipt).toContainText('待开轮');
+  await expect(threadReceipt).not.toContainText('Turn');
+  result.operationId = await threadReceipt.getAttribute('data-receipt-operation');
+  assert(result.operationId);
+  await command(second, 'workbench.action.closePanel');
+  await expect(bottom(second)).toHaveCount(0);
+  assert.equal(channelSubscriptions(secondObserver), 1);
+  await api(page, controlPath, { action: 'resume', expected_execution_id: null }, true);
   await expect.poll(async () => (await control('sends')).receipts.filter(item => item.source_message_id === sourceId).map(item => item.text).join(''),
     { timeout: 60_000 }).toContain(input.expectedReply);
   const before = (await control('sends')).receipts;
   await inbound(account.account_id, sourceId, '重复来源不能再次执行');
   await expect(panel(second)).toContainText('已发送');
   result.sent = before;
+  await openBottom(second);
+  await chat.locator('.gateway-channel-details > summary').click();
+  await incoming.locator('summary').click();
+  await expect(threadReceipt).toHaveAttribute('data-receipt-operation', result.operationId);
+  await expect(threadReceipt).toContainText('首次封存采用');
+  await expect(threadReceipt.locator('dt:has-text("Provider") + dd')).toHaveText('已完成');
+  await expect(threadReceipt.locator('dt:has-text("执行结算") + dd')).toHaveText('已完成', { timeout: 60_000 });
+  await expect(chat.locator('[data-direction=outbound]')).toHaveCount(1);
+  result.receipt = await threadReceipt.innerText();
+  const idleRequests = [];
+  const observeIdle = request => { if (new URL(request.url()).pathname.startsWith('/api/')) idleRequests.push(request.url()); };
+  second.on('request', observeIdle);
+  await second.waitForTimeout(1200);
+  second.off('request', observeIdle);
+  assert.deepEqual(idleRequests, []);
+  result.idleRequests = idleRequests;
   // 同一聊天的发现、绑定和投递只有一行；筛选不能制造重复或改变业务状态。
   await expect(panel(second).locator('.gateway-channel-chat')).toHaveCount(1);
   await panel(second).getByLabel('筛选聊天', { exact: true }).selectOption('unbound');
@@ -253,6 +300,8 @@ try {
     const route = new URL(request.url()).pathname;
     if (route.startsWith('/api/')) warmTraffic.push({ method: request.method(), route });
   };
+  await command(page, 'workbench.action.closePanel');
+  await expect(bottom(page)).toHaveCount(0);
   page.on('request', observeWarmRequests);
   // 真实离开并重入管理内容：订阅首帧完成后，以可点击控件作为 UI 终点。
   for (let index = 0; index < 20; index++) {
@@ -282,6 +331,7 @@ try {
   assert.deepEqual((await control('sends')).receipts, before, '关闭/重连/重复事件不能重放回复');
   result.connections = await control('connections');
   await checkContrast(second, 'dark');
+  await checkContrast(second, 'panel-dark', '.part.panel .backyard-react-surface >> .gateway-service-view .gateway-channels');
   // 次要账号操作沿原 Workbench 菜单，秘密不回填；关闭草稿不改变账号。
   await accountRow(second).getByRole('button', { name: '账号操作', exact: true }).click();
   // 原版 MenuItem 在 100ms 后启用 mouseup，避免菜单打开动作误选首项。
@@ -292,11 +342,12 @@ try {
   await expect(replacement).toHaveCount(0);
   await selectTheme(second, 'Light Modern', 'vs');
   await checkContrast(second, 'light');
+  await checkContrast(second, 'panel-light', '.part.panel .backyard-react-surface >> .gateway-service-view .gateway-channels');
   await second.screenshot({ path: path.join(input.artifacts, 'channels-redesign-light.png'), fullPage: true });
   await second.setViewportSize({ width: 760, height: 920 });
   await second.screenshot({ path: path.join(input.artifacts, 'channels-redesign-narrow-light.png'), fullPage: true });
   await second.setViewportSize({ width: 1500, height: 1050 });
-  await panel(second).getByRole('button', { name: '打开会话', exact: false }).click();
+  await bottom(second).getByRole('button', { name: '打开会话', exact: false }).click();
   await expect(second.locator(`[data-owner-thread-id="${mainThread.thread_id}"]`)).toBeVisible();
 
   result.phase = 'telegram-token';

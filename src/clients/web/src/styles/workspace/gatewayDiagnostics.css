@@ -112,3 +112,12 @@
   border-inline-start: 2px solid currentColor;
   padding-inline-start: 8px;
 }
+
+.gateway-diagnostics-toolbar nav { flex-wrap: wrap; }
+.gateway-diagnostic-history { overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.gateway-diagnostic-history :is(p, ol) { margin: 0; padding: 4px 6px; }
+.gateway-diagnostic-history li {
+  display: flex; gap: 4px 14px; flex-wrap: wrap; align-items: center; padding-block: 5px;
+  border-bottom: 1px solid var(--bkyd-widget-border);
+}
+.gateway-diagnostic-history [role=alert] { color: var(--bkyd-error-foreground); }

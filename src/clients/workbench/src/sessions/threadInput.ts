@@ -10,11 +10,11 @@ import { gateway, type ThreadOwner } from '../workspace/agentApi.js';
 import { onGatewayTokenInvalidated } from '../../../web/src/api/http.js';
 import { workspaceContext } from '../workspace/workspaceContext.js';
 import { gatewayWorkspaceKey, requireGatewayWorkspaceRequestTarget, workspaceRequestKey } from '../../../web/src/api/workspaceIdentity.js';
-import { ModelPlanDirectory } from '../../../web/src/state/modelPlanState.js';
+import { ModelPlanDirectory } from '../../../web/src/api/workspaceDirectories.js';
 import { compareSessionMetadata } from '../../../web/src/state/session/sessions.js';
 import type { IResourceEditorInput } from '../../upstream/src/vs/platform/editor/common/editor.js';
 import type { GatewayWorkspace, Session, WebUiLayoutSettings } from '../../../web/src/types/backend.js';
-import type { TurnAttachmentDTO } from '../../../web/src/types/protocol_generated/backyard/workspace/v2/public.js';
+import type { TurnAttachmentDTO } from '@backyard/protocol/json/workspace/v2/public';
 import { threadAttention } from './threadAttention.js';
 
 import type { ThreadEditorOptions } from './threadPane.js';
@@ -29,6 +29,7 @@ interface ThreadViewState {
   resourceTab: ThreadResourceTab;
   selectedAttachment?: TurnAttachmentDTO;
   resourceRatio: number;
+  fileTreeWidth?: number;
   filePreviewLayout: WebUiLayoutSettings;
   fileTreeExpandedPaths: string[];
 }
@@ -73,9 +74,25 @@ export class ThreadInput extends EditorInput {
   resourceTab: ThreadResourceTab = 'files';
   selectedAttachment?: TurnAttachmentDTO;
   resourceRatio = 0.42;
+  fileTreeWidth?: number;
   filePreviewLayout: WebUiLayoutSettings = {};
   fileTreeExpandedPaths: string[] = [];
+  // 仅在这个编辑器存活期间保留任务位置，分屏和重启均不复制任务详情。
+  readonly taskReading: { taskId?: string; history?: string[] } = {};
   private resolving?: Promise<ResolvedThreadOwner>;
+  private readonly outlineChanges = this._register(new Emitter<void>());
+  readonly onDidChangeOutline = this.outlineChanges.event;
+  private readonly taskRequests = this._register(new Emitter<{ taskId: string; groupId: number }>());
+  readonly onDidRequestTask = this.taskRequests.event;
+  revealTask(taskId: string, groupId: number): void { this.taskRequests.fire({ taskId, groupId }); }
+  private outlineTail?: string;
+  updateOutlineTail(id?: string, status?: string): void {
+    const value = JSON.stringify([id, status]);
+    if (this.outlineTail === value) return;
+    const initialized = this.outlineTail !== undefined;
+    this.outlineTail = value;
+    if (initialized) this.outlineChanges.fire();
+  }
   private readonly sessionUpdates = this._register(new Emitter<Session>());
   private readonly modelPlanObservation = this._register(new MutableDisposable());
   readonly onDidRefreshSession = this.sessionUpdates.event;
@@ -220,7 +237,7 @@ export class ThreadInput extends EditorInput {
   }
   getViewState(): ThreadViewState {
     return { resourcesVisible: this.resourcesVisible, resourceTab: this.resourceTab, selectedAttachment: this.selectedAttachment, resourceRatio: this.resourceRatio,
-      filePreviewLayout: this.filePreviewLayout, fileTreeExpandedPaths: this.fileTreeExpandedPaths };
+      fileTreeWidth: this.fileTreeWidth, filePreviewLayout: this.filePreviewLayout, fileTreeExpandedPaths: this.fileTreeExpandedPaths };
   }
   restoreViewState(viewState: object | undefined): void {
     const state = viewState as Partial<ThreadViewState> | undefined;
@@ -229,6 +246,7 @@ export class ThreadInput extends EditorInput {
     this.resourceTab = tab && (['files', 'tasks', 'connections', 'threads', 'teams', 'debug'] as const).includes(tab) ? tab : 'files';
     this.selectedAttachment = state?.selectedAttachment;
     this.resourceRatio = state?.resourceRatio ?? 0.42;
+    this.fileTreeWidth = state?.fileTreeWidth;
     this.filePreviewLayout = state?.filePreviewLayout ?? {};
     this.fileTreeExpandedPaths = state?.fileTreeExpandedPaths ?? [];
   }

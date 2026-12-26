@@ -1,5 +1,5 @@
 import type { APIResponse } from "../../types/backend";
-import type { SessionTeamDirectoryDTO, TeamBoardDTO, TeamCreateRequest, TeamEventDTO } from "../../types/protocol_generated/backyard/workspace/v2/public";
+import type { SessionTeamDirectoryDTO, TeamBoardDTO, TeamCreateRequest, TeamEventDTO } from "@backyard/protocol/json/workspace/v2/public";
 import { requestJson, unwrapApiData, workspaceHeader } from "../http";
 
 export async function listSessionTeams(port: number, workspaceId: string, sessionId: string, details: boolean, signal: AbortSignal) {
@@ -7,7 +7,8 @@ export async function listSessionTeams(port: number, workspaceId: string, sessio
     port, `/api/v1/sessions/${encodeURIComponent(sessionId)}/teams${details ? "?include_details=true" : ""}`,
     { headers: workspaceHeader(workspaceId), signal },
   ));
-  if (directory.session_id !== sessionId || !Array.isArray(directory.items) || !Array.isArray(directory.threads)
+  if (directory.session_id !== sessionId || !directory.generation || !Number.isSafeInteger(directory.revision)
+    || !Array.isArray(directory.items) || !Array.isArray(directory.threads)
     || directory.items.some(team => team.session_id !== sessionId || !team.team_id || !team.coordinator_thread_id
       || !team.name || !Number.isInteger(team.version) || !Array.isArray(team.members) || !Array.isArray(team.tasks))) {
     throw new Error("团队目录缺少面板字段或会话不匹配");

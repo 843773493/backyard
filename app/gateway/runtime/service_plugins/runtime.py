@@ -7,6 +7,8 @@ import json
 import logging
 import os
 import secrets
+import sys
+import sysconfig
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
@@ -36,9 +38,11 @@ from app.core.env import get_project_root
 from app.core.failures import report_failure
 from app.core.filesystem import atomic_write_private, open_private_file
 from app.core.shielded_cleanup import run_sync_shielded
+from app.core.workspace_identity import plugin_workspace_paths
 from app.gateway.plugins.dependencies import validate_gateway_runtime_target
 from app.gateway.plugins.packages import PluginPackageStore
 from app.gateway.plugins.sources import plugin_sources
+from app.gateway.runtime.diagnostic_events import DiagnosticEvents, process_log_identity
 from app.gateway.runtime.process_lifecycle import (
     AdoptedManagedProcess,
     ManagedProcess,
@@ -52,6 +56,7 @@ from app.gateway.runtime.workspace_process import (
     _local_child_environment,
     resolve_python_executable,
 )
+from app.gateway.secrets.vault import SecretVault
 from app.runtime.windows_process import native_process_path
 from app.schemas.gateway.diagnostics import PluginRuntimeObservationDTO
 from app.schemas.gateway.plugin_commands import (
@@ -268,20 +273,26 @@ class GatewayPluginRuntime:
 
     def __init__(self, *, home: Path, gateway_id: str, packages: PluginPackageStore,
                  settings: Callable[[], dict[str, object]], workspace_root: Callable[[str], Path],
-                 skill_sources: GatewaySkillSourceOwner) -> None:
+                 skill_sources: GatewaySkillSourceOwner, secret_vault: SecretVault) -> None:
         self.gateway_id, self.packages, self.settings = gateway_id, packages, settings
         self.workspace_root = workspace_root
         self.skill_sources = skill_sources
+        # Gateway 与调试宿主使用同代 Python。仅在换代时核查随包模块，暖读不探测项目解释器。
+        debugpy = Path(sysconfig.get_path("purelib")) / "debugpy"
+        self._debugpy_available = (
+            sys.platform in {"win32", "linux"} and resolve_python_executable().is_file()
+            and all((debugpy / module / "__main__.py").is_file() for module in ("adapter", "launcher"))
+        )
         self.directory = home / "state/gateway/service-plugins"
         self.logs = ProcessLogStore(home / "state/logs")
+        self.diagnostic_events: DiagnosticEvents | None = None
         self.slots: dict[Slot, PluginSlot] = {}
         self._locks: dict[Slot, asyncio.Lock] = {}
         # 插件服务观察流会长期占用到插件实例的连接。httpx 默认 100 条连接上限会让第 101 条
         # 观察排队到响应头期限之后（表现为 504），并与 /internal/plugin 控制调用抢同一额度。
         self.client = httpx.AsyncClient(trust_env=False, timeout=10, follow_redirects=False,
             limits=httpx.Limits(max_connections=1000, max_keepalive_connections=100))
-        self.private_inputs = PluginPrivateInputStore(directory=home / "credentials/plugins",
-            gateway_id=gateway_id, workspace_id=None)
+        self.private_inputs = PluginPrivateInputStore(vault=secret_vault, workspace_id=None)
         self.workspace_parameters: Callable[[PluginBinding, str], Awaitable[dict[str, JsonValue]]] | None = None
         self.contribution_hooks: PluginRuntimeHooks | None = None
         self.changed = asyncio.Event()
@@ -309,9 +320,15 @@ class GatewayPluginRuntime:
     def gateway_binding_views(self) -> tuple[PluginRuntimeView, ...]:
         return tuple(slot.runtime_view() for slot in self.slots.values() if slot.binding.workspace_id is None)
 
+    @staticmethod
+    def _service(key: Slot) -> str:
+        return "/".join(part for part in key if part is not None)
+
     def _watch_exit(self, slot: PluginSlot) -> None:
         assert slot.receipt is not None
         process_id = slot.receipt.process_id
+        instance_id = slot.receipt.instance_id
+        log_identity = process_log_identity(slot.process)
 
         async def watch() -> None:
             try:
@@ -322,12 +339,18 @@ class GatewayPluginRuntime:
                 slot.error = bounded_failure_text(f"插件退出通知失败: {failure_message(error)}")
                 report_failure(error, detail=f"插件退出等待失败: binding={slot.binding}", diagnostic_logger=logger)
             else:
+                if slot.stopped.is_set():
+                    return
+                exit_code = None
                 if isinstance(slot.process, ManagedProcess):
                     # 系统退出通知不收割 Popen 子进程；在发布 failed 前回收已退出的根。
                     exit_code = slot.process.process.poll()
                     slot.error = f"插件进程已退出: exit_code={exit_code}；需显式重启，不自动重放在途操作"
                 else:
                     slot.error = "插件进程已退出；需显式重启，不自动重放在途操作"
+                if self.diagnostic_events is not None:
+                    await self.diagnostic_events.record("plugin", self._service(self.key(slot.binding)), instance_id,
+                        exit_code=exit_code, log_instance=instance_id, log_identity=log_identity)
             slot.state = "failed"
             slot.stopped.set()
             self._publish()
@@ -345,6 +368,10 @@ class GatewayPluginRuntime:
         return binding.package_id, binding.plugin_id, binding.workspace_id
 
     def declaration(self, binding: PluginBinding) -> ServicePluginManifest:
+        return self.declaration_with_digest(binding)[0]
+
+    def declaration_with_digest(self, binding: PluginBinding) -> tuple[ServicePluginManifest, str]:
+        """让声明、授权与运行槽位使用同一次安装读取的制品身份。"""
         package = self.packages.get(binding.package_id, binding.package_version)
         matches = [plugin for plugin in package.manifest.plugins if plugin.id == binding.plugin_id]
         if len(matches) != 1:
@@ -352,7 +379,7 @@ class GatewayPluginRuntime:
         plugin = matches[0]
         if (plugin.instance_scope == "workspace") != (binding.workspace_id is not None):
             raise ValueError("插件绑定与 manifest 固定范围不符")
-        return plugin
+        return plugin, package.digest
 
     def validate_target(self, binding: PluginBinding) -> None:
         package = self.packages.get(binding.package_id, binding.package_version)
@@ -391,6 +418,7 @@ class GatewayPluginRuntime:
                 self.validate_target(binding)
             values = (parameters or {}).get(binding.package_id, {}).get(binding.plugin_id, {})
             resolved = (self.private_inputs.resolve(values, package_id=binding.package_id, plugin_id=binding.plugin_id,
+                        package_version=binding.package_version,
                         schema=declaration.contributes.configuration)
                         if workspace_id is None else
                         delivered.get(binding.package_id, {}).get(binding.plugin_id, {})
@@ -548,7 +576,7 @@ class GatewayPluginRuntime:
                     previous.revision = revision
                     self._publish()
                     return previous.describe()
-            declaration = self.declaration(binding)
+            declaration, package_digest = self.declaration_with_digest(binding)
             if restart and (not binding.enabled or declaration.runtime is None):
                 raise ValueError("只有已开启的代码插件可以重启")
             if reconcile:
@@ -571,7 +599,7 @@ class GatewayPluginRuntime:
                 self._publish()
                 return previous.describe()
             slot = PluginSlot(binding, revision, declaration, self.gateway_id, parameters=values,
-                package_digest=self.packages.get(binding.package_id, binding.package_version).digest,
+                package_digest=package_digest,
                 log_id=previous.log_id if previous is not None and not binding.enabled else None)
             runtime_parameters: dict[str, JsonValue] = {}
             # 在撤旧准入和停旧之前校验；同一份解析结果只交给本次新进程。
@@ -668,7 +696,7 @@ class GatewayPluginRuntime:
         values = slot.parameters
         if slot.binding.workspace_id is None:
             values = self.private_inputs.resolve(values, package_id=slot.binding.package_id,
-                plugin_id=slot.binding.plugin_id, schema=slot.declaration.contributes.configuration)
+                plugin_id=slot.binding.plugin_id, package_version=slot.binding.package_version, schema=slot.declaration.contributes.configuration)
         elif requires_private_delivery(values, slot.declaration.contributes.configuration):
             if delivered_parameters is not None:
                 values = delivered_parameters
@@ -693,8 +721,15 @@ class GatewayPluginRuntime:
         environment["PYTHONDONTWRITEBYTECODE"] = "1"
         environment["BACKYARD_RUNTIME_CONTROL_TOKEN"] = token
         environment["BACKYARD_PLUGIN_PORT"] = str(port)
+        for key_name in ("WORKSPACE_ROOT", "BACKYARD_WORKSPACE_ID", "BACKYARD_PLUGIN_WORKSPACE"):
+            environment.pop(key_name, None)
         if slot.binding.workspace_id is not None:
-            environment["WORKSPACE_ROOT"] = str(self.workspace_root(slot.binding.workspace_id))
+            root = self.workspace_root(slot.binding.workspace_id)
+            if slot.binding.package_id == "backyard.developer-tools" and slot.binding.plugin_id in {"terminal", "browser"}:
+                environment["BACKYARD_PLUGIN_WORKSPACE"] = plugin_workspace_paths(
+                    root, workspace_id=slot.binding.workspace_id, plugin_id=slot.binding.plugin_id, instance_id=instance_id,
+                )
+            environment["WORKSPACE_ROOT"] = str(root)
             environment["BACKYARD_WORKSPACE_ID"] = slot.binding.workspace_id
         environment["BACKYARD_PLUGIN_INSTANCE"] = PluginRuntimeIdentity.model_validate({
             **slot.binding.model_dump(exclude={"enabled", "pinned"}), "gateway_id": self.gateway_id,
@@ -714,6 +749,10 @@ class GatewayPluginRuntime:
             **cast(dict[str, object], self.settings()["observation"])})
         root = self.packages.package_root(slot.binding.package_id, slot.binding.package_version)
         python_executable = resolve_python_executable()
+        if slot.binding.package_id == "backyard.developer-tools" and slot.binding.plugin_id == "debugging":
+            environment["BACKYARD_PYTHON_BIN"] = (
+                native_process_path(python_executable) if os.name == "nt" else str(python_executable)
+            )
         working_directory = self.directory / instance_id
         working_directory.mkdir(parents=True, exist_ok=True)
         entrypoint = slot.declaration.entrypoint
@@ -772,9 +811,14 @@ class GatewayPluginRuntime:
                     if await hooks.activate(instance):
                         await hooks.reconcile(instance, parameters, slot.revision)
                 self._persist_record(key, slot)
+                if self.diagnostic_events is not None:
+                    await self.diagnostic_events.recovered("plugin", self._service(key))
                 self._watch_exit(slot)
                 return
         except BaseException as error:
+            if self.diagnostic_events is not None and isinstance(error, Exception):
+                await self.diagnostic_events.record("plugin", self._service(key), instance_id, restart_failed=True,
+                    exit_code=process.poll(), log_instance=instance_id, log_identity=process_log_identity(slot.process))
             try:
                 await run_cleanup_shielded(lambda: self._stop(key, slot))
             except Exception as cleanup_error:  # noqa: BLE001 — 保留启动与回收两个原始失败。
@@ -800,8 +844,8 @@ class GatewayPluginRuntime:
             return None
         if not AdoptedManagedProcess(record.process_id).is_alive():
             return None
-        slot = PluginSlot(record.binding, record.revision, self.declaration(record.binding), self.gateway_id,
-            package_digest=self.packages.get(record.binding.package_id, record.binding.package_version).digest)
+        declaration, digest = self.declaration_with_digest(record.binding)
+        slot = PluginSlot(record.binding, record.revision, declaration, self.gateway_id, package_digest=digest)
         slot.parameters_revision = record.parameters_revision
         response = await self.client.get(record.base_url + "/internal/plugin/status",
             headers={"X-Local-Token": record.token})
@@ -1050,7 +1094,7 @@ class GatewayPluginRuntime:
             services = {item.service_id for item in receipt.services
                         if item.service_type == "debug" and item.protocol == "dap"}
             for debugger in slot.declaration.contributes.debuggers:
-                if debugger.service_id in services:
+                if debugger.service_id in services and (debugger.type != "debugpy" or self._debugpy_available):
                     debuggers.append({
                         **debugger.model_dump(mode="json"),
                         "registration_id": f"node-debugger:{receipt.instance_id}:{slot.revision}:{debugger.type}",
@@ -1068,7 +1112,8 @@ class GatewayPluginRuntime:
         slot = self._ready_slot(binding, instance_id)
         endpoint = self._service_endpoint(slot, "dap", websocket=True)
         assert slot.receipt is not None and slot.declaration is not None and slot.base_url is not None
-        debuggers = slot.declaration.contributes.debuggers
+        debuggers = [item for item in slot.declaration.contributes.debuggers
+                     if item.type != "debugpy" or self._debugpy_available]
         if not any(item.service_id == "dap" for item in debuggers):
             raise LookupError("插件未声明可用的 DAP 调试器服务")
         return replace(endpoint, url=slot.base_url + "/debug-runtime"), {
@@ -1120,11 +1165,11 @@ class GatewayPluginRuntime:
 async def plugin_runtime_lifespan(*, home: Path, gateway_id: str,
     payload: Callable[[], dict[str, object]], revision: Callable[[], str],
     preserve: Callable[[], Literal["none", "adopted", "all"]], workspace_root: Callable[[str], Path],
-    skill_sources: GatewaySkillSourceOwner,
+    skill_sources: GatewaySkillSourceOwner, secret_vault: SecretVault,
 ) -> AsyncIterator[GatewayPluginRuntime]:
     packages = PluginPackageStore(home / "plugins/packages")
     owner = GatewayPluginRuntime(home=home, gateway_id=gateway_id, packages=packages, workspace_root=workspace_root,
-        skill_sources=skill_sources,
+        skill_sources=skill_sources, secret_vault=secret_vault,
         settings=lambda: {"logging": {"revision": revision(),
             **cast(dict[str, dict[str, object]], payload()["logging"])["runtime"]},
             "observation": {"revision": revision(), **{name: cast(dict[str, object], payload()[name])["runtime"]

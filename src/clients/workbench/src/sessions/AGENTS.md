@@ -64,3 +64,5 @@ Composer 只在原草稿恢复后向所属 ThreadEditorSurface 发布临时写�
 附件选择同样保存在原 ThreadInput 展示态，只持久化引用与展示元数据，分屏独立复制；消息按钮和 Quick Access 共用原附件预览，不持久化内联正文或新建读取链。
 
 后端确认 Session 已消失时，先将所属 ThreadInput 排除出原版序列化并等待同一布局存储提交，再关闭全部所属编辑器；不另存删除 tombstone，不依赖文档卸载时的异步写入保证恢复正确。
+
+文件树宽度由 ThreadInput 随编辑器布局保存，资源区比例与目录像素宽度分别处理。两个分隔共用 ThreadSash，默认宽度、窄屏返树由 chatView.css 决定。网页预览在 ResourceView 持有本次临时 Browser，卸载后也要释放迟到的创建结果，不能停止用户的独立浏览器。

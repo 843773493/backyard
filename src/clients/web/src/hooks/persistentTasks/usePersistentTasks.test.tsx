@@ -20,7 +20,10 @@ const healthy: api.TaskRuntimeStatusDTO = { state: "running", recovering_tasks: 
 const snapshot = (items: api.PersistentTaskDTO[], runtime = healthy): api.PersistentTaskSnapshot => ({ items, runtime, active_runs: [] });
 const streams: Array<{ signal: AbortSignal; publish: (value: api.PersistentTaskSnapshot) => void; changed: (value: api.PersistentTaskChangedDTO) => void; sessionId?: string }> = [];
 const restores: Array<() => void> = [];
-function Probe({ owner, sessionId, active = true }: { owner: GatewayWorkspaceRequestTarget; sessionId?: string; active?: boolean }) { value = usePersistentTasks(8014, owner, sessionId, active); return null; }
+function Probe({ owner, sessionId, active = true, page }: { owner: GatewayWorkspaceRequestTarget; sessionId?: string; active?: boolean; page?: api.TaskCatalogPage }) {
+  value = usePersistentTasks(8014, owner, sessionId, active, undefined, page);
+  return null;
+}
 async function mount() { await act(async () => { renderer = create(<Probe owner={target} />); }); }
 
 beforeEach(() => {
@@ -34,6 +37,33 @@ beforeEach(() => {
   restores.push(() => watch.mockRestore(), () => list.mockRestore(), () => history.mockRestore());
 });
 afterEach(() => { act(() => renderer?.unmount()); restores.splice(0).forEach((restore) => restore()); });
+
+test("归档页在首帧之后读取，分页期间的结算使旧请求失效，断线恢复不重复取当前列表", async () => {
+  const page = { lifecycle: "terminated", before: "older" };
+  const archived = { ...original, lifecycle: "terminated" };
+  const watch = spyOn(api, "watchPersistentTasks").mockImplementationOnce(async (_port, _owner, signal, publish, changed, sessionId) => {
+    streams.push({ signal, publish, changed, sessionId });
+  });
+  let late!: (value: api.PersistentTaskSnapshot) => void;
+  const list = spyOn(api, "listPersistentTasks").mockImplementationOnce(() => new Promise(resolve => { late = resolve; }))
+    .mockResolvedValue({ ...snapshot([archived]), next_before: "next" });
+  restores.push(() => watch.mockRestore(), () => list.mockRestore());
+  await act(async () => { renderer = create(<Probe owner={target} sessionId="session-one" page={page} />); });
+  expect(list).not.toHaveBeenCalled();
+  await act(async () => { streams[0].publish(snapshot(records)); });
+  expect(list).toHaveBeenCalledTimes(1);
+  await act(async () => { streams[0].changed({ task_id: original.task_id, task: archived }); });
+  expect(list.mock.calls[0][2].aborted).toBe(true);
+  await act(async () => { late(snapshot([])); });
+  expect(value.catalog?.items).toEqual([archived]);
+  expect(value.catalog?.next).toBe("next");
+  await act(async () => { streams[0].publish({ ...snapshot([]), history_invalidated: false }); });
+  expect(list).toHaveBeenCalledTimes(2);
+  await act(async () => { streams[0].publish(snapshot([])); });
+  expect(list).toHaveBeenCalledTimes(3);
+  expect(list.mock.calls.every(call => call[3] === "session-one" && call[4] === page)).toBe(true);
+  expect(api.listPersistentTaskRuns).not.toHaveBeenCalled();
+});
 
 test("切换关联会话撤销旧状态流，迟到的原会话快照不能覆盖新会话", async () => {
   await act(async () => { renderer = create(<Probe owner={target} sessionId="session-one" />); });
@@ -180,8 +210,14 @@ test("分页保持接受顺序，实时更新只替换对应运行且不重读�
   });
   expect(history.mock.calls.length).toBe(reads);
   expect(value.history?.runs.map(item => [item.run_id, item.phase])).toEqual([["second", "delivered"], ["third", "delivering"]]);
-  history.mockResolvedValueOnce({ items: [run("first", 1)] });
+  let finish!: (result: api.PersistentTaskRunListDTO) => void;
+  history.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
   await act(async () => { value.loadOlder(); });
+  await act(async () => {
+    streams[0].changed({ task_id: original.task_id, task: original, run: run("first", 1, "delivered") });
+    finish({ items: [run("first", 1)] });
+  });
+  expect(value.history?.runs[0].phase).toBe("delivered");
   expect(history.mock.calls.at(-1)?.[4]).toBe("second");
   expect(value.history?.runs.map(item => item.run_id)).toEqual(["first", "second", "third"]);
   expect(value.history?.nextBefore).toBeUndefined();

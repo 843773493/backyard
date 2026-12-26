@@ -11,6 +11,7 @@ from typing import NoReturn, TypedDict, cast
 from PIL import Image, ImageOps
 
 from app.core.failures import failure_detail
+from app.core.filesystem import atomic_write
 from app.schemas.gateway.ui_settings import GatewayUIAssetDTO
 
 _ASSET_ID = re.compile(r"[a-f0-9]{64}")
@@ -100,14 +101,11 @@ def _read_manifest(gateway_root: Path) -> dict[str, _AssetRecord]:
 
 def _write_manifest(gateway_root: Path, manifest: dict[str, _AssetRecord]) -> None:
     manifest_path = _manifest_path(gateway_root)
-    temporary_manifest_path = manifest_path.with_suffix(".json.tmp")
     try:
-        manifest_path.parent.mkdir(parents=True, exist_ok=True)
-        temporary_manifest_path.write_text(
-            json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
-            encoding="utf-8",
+        atomic_write(
+            manifest_path, json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
+            sync_file=False, sync_directory=False,
         )
-        temporary_manifest_path.replace(manifest_path)
     except OSError as error:
         raise _asset_io_error("manifest-write", error) from error
 

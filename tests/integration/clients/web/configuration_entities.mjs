@@ -180,8 +180,17 @@ try {
   await agentRow.locator('.monaco-tl-twistie').click();
   await expect(selectedCategory).toHaveText('模型与 Provider');
 
+  await toc.getByText('Agent 管理', { exact: true }).click();
+  await expect(selectedCategory).toHaveText('Agent 列表');
+  await expect(form('agents').locator('.configuration-agent-defaults')).toBeVisible();
+  await expect(toc.getByText('默认 Agent', { exact: true })).toHaveCount(0);
+  await toc.getByText('Agent 列表', { exact: true }).click();
+  await expect(form('agents').locator('.configuration-agent-defaults')).toBeVisible();
+  await expect(selectedCategory).toHaveText('Agent 列表');
+  assert.deepEqual(await selectedContext(), contextBefore);
+
   await toc.getByText('界面与编辑器', { exact: true }).click();
-  await expect(selectedCategory).toHaveText('界面与编辑器');
+  await expect(selectedCategory).toHaveText('外观');
   const appearance = settings.locator('.appearance-settings:visible');
   await expect(appearance.getByRole('heading', { name: '主题', exact: true })).toBeVisible();
   await expect(appearance.getByRole('heading', { name: '背景', exact: true })).toBeVisible();
@@ -190,8 +199,6 @@ try {
   assert.deepEqual(await selectedContext(), contextBefore);
   await page.screenshot({ path: path.join(artifacts, 'appearance-integrated.png') });
   const editorRow = toc.getByText('编辑器与文件', { exact: true });
-  const clientToggle = row('界面与编辑器').locator('.monaco-tl-twistie');
-  if (!await editorRow.isVisible()) await clientToggle.click();
   await editorRow.click();
   await expect(selectedCategory).toHaveText('编辑器与文件');
   await expect(settings.locator('[data-key="editor.fontSize"]')).toBeVisible();
@@ -539,7 +546,7 @@ try {
   const setSecret = () => form('providers').getByRole('button', { name: '设置 API 密钥', exact: true }).first().click();
   let writeCount = result.writes.length;
   await setSecret();
-  await quick.locator('.monaco-list-row').filter({ hasText: '新建命名密钥' }).click();
+  await quick.locator('.monaco-list-row').filter({ hasText: '新建凭据' }).click();
   await input('取消的密钥');
   await expect(quick.locator('input[type="password"]')).toBeFocused();
   await quick.locator('input[type="password"]').fill(secret);
@@ -547,7 +554,7 @@ try {
   await expect(quick).not.toBeVisible();
   assert.equal(result.writes.length, writeCount);
   await setSecret();
-  await quick.locator('.monaco-list-row').filter({ hasText: '新建命名密钥' }).click();
+  await quick.locator('.monaco-list-row').filter({ hasText: '新建凭据' }).click();
   await input('可复用的测试密钥');
   const createReceipt = page.waitForResponse(response => response.request().method() === 'POST' && new URL(response.url()).pathname === '/api/gateway/secrets');
   await input(secret);
@@ -690,20 +697,23 @@ try {
   await form('providers').getByRole('combobox', { name: '输入模型名称，或从目录选择', exact: true }).fill('shared-model');
   await form('providers').getByRole('button', { name: '添加模型', exact: true }).click();
   await setSecret(); await chooseSavedKey();
+  const bind = quick.locator('.monaco-list-row').filter({ hasText: '绑定到此目标' });
+  await expect(bind).toContainText('https://entities.example/v1');
+  await bind.click();
   await save('providers');
   const sharedDefinitions = parse((await api(sourceUrl, fixture)).data.jsonc);
   assert.equal(localModelOptions(sharedDefinitions, sharedProviderId).api_key, secretRef);
   assert.equal(localModelOptions(sharedDefinitions, providerId).api_key, secretRef);
   await page.locator('.configuration-entities .monaco-toolbar').getByRole('button', { name: /更多/ }).click();
-  await page.getByRole('menuitem', { name: '管理 API 密钥', exact: true }).click();
+  await page.getByRole('menuitem', { name: '管理凭据', exact: true }).click();
   await quick.locator('.monaco-list-row').filter({ hasText: secretRef }).click();
   await quick.locator('.monaco-list-row').filter({ hasText: '重命名密钥' }).click();
   await input('已重命名的共享密钥');
   await expect(quick.locator('.monaco-list-row').filter({ hasText: '已重命名的共享密钥' })).toBeVisible();
   await quick.locator('.monaco-list-row').filter({ hasText: secretRef }).click();
-  await quick.locator('.monaco-list-row').filter({ hasText: '替换密钥值' }).click();
+  await quick.locator('.monaco-list-row').filter({ hasText: '更换凭据值' }).click();
   await input(secret + '-rotated');
-  await expect(quick.locator('.monaco-list-row').filter({ hasText: secretRef })).toContainText('版本 3');
+  await expect(quick.locator('.monaco-list-row').filter({ hasText: secretRef })).toContainText('版本 4');
   await page.screenshot({ path: path.join(artifacts, 'named-secrets.png'), animations: 'disabled' });
   result.phase = 'named-secret-creation-response-lost';
   // 只丢弃真实写入后的回执；刷新后仅按原 ID 读取，不能重新创建。
@@ -719,7 +729,7 @@ try {
     return route.abort('failed');
   };
   await page.route(secretRoute, dropCreation);
-  await quick.locator('.monaco-list-row').filter({ hasText: '新建命名密钥' }).click();
+  await quick.locator('.monaco-list-row').filter({ hasText: '新建凭据 · 模型服务' }).click();
   await input('待恢复的临时密钥'); await input(secret + '-disposable');
   await expect(page.locator('.notification-list-item-message').filter({ hasText: '密钥创建结果未知' })).toBeVisible();
   assert(lostCreation?.id);
@@ -728,7 +738,7 @@ try {
   await expect(page.getByTestId(`workspace-node-${JSON.stringify([fixture.gatewayId, fixture.workspaceId])}`)).toBeVisible({ timeout: 30000 });
   await page.waitForFunction(() => !!globalThis.workbench?.commands?.executeCommand);
   await command('backyard.settings.modelsProviders', location, sharedProviderId);
-  await more('providers', '管理 API 密钥');
+  await more('providers', '管理凭据');
   await quick.locator('.monaco-list-row').filter({ hasText: '查询未确认的创建' }).filter({ hasText: lostCreation.id }).click();
   await expect(quick).toContainText('已确认密钥资源存在');
   const recoveredKey = quick.locator('.monaco-list-row').filter({ hasText: lostCreation.id });
@@ -769,7 +779,7 @@ try {
     assert.equal(response.status(), 200);
     return route.abort('failed');
   };
-  await more('providers', '管理 API 密钥');
+  await more('providers', '管理凭据');
   await page.route(secretRoute, loseDelete);
   await quick.locator('.monaco-list-row').filter({ hasText: lostCreation.id }).click();
   await quick.locator('.monaco-list-row').filter({ hasText: '删除密钥' }).click();
@@ -785,7 +795,7 @@ try {
     interception: '仅丢弃真实密钥写入回执；并发修改沿同一真实 CAS API' };
   result.namedSecret = keys.items.find(item => item.id === secretId);
   assert.equal(result.namedSecret.name, '已重命名的共享密钥');
-  assert.equal(result.namedSecret.revision, 3);
+  assert.equal(result.namedSecret.revision, 4);
   assert(keys.items.every(item => !Object.hasOwn(item, 'value') && !Object.hasOwn(item, 'ciphertext')));
   result.phase = 'agent-create';
   await page.locator('.settings-toc-container').getByText('Agent 管理', { exact: true }).click();
@@ -828,6 +838,7 @@ try {
   await checkContrast('agent-derived-tasks', '.configuration-agents .configuration-definition-details[open]');
   const advancedAgent = agent.locator('details').filter({ has: page.getByText('高级设置与来源', { exact: true }) });
   await openDetails(advancedAgent);
+  await expect(advancedAgent.getByRole('button', { name: '打开来源 JSONC' })).toBeVisible();
   const agentId = await advancedAgent.locator('code').innerText();
   assert.match(agentId, /^agent-[0-9a-f-]+$/);
   await agentName.fill('修改后的显示名');

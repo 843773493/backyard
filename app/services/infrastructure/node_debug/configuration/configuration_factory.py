@@ -25,9 +25,11 @@ from app.services.infrastructure.node_debug.breakpoint.breakpoints import (
     BreakpointSource,
     portable_breakpoint,
 )
+from app.services.infrastructure.node_debug.configuration.runtime_config import (
+    script_runtime,
+)
 from app.services.infrastructure.workspace_files.paths import WorkspaceFilePaths
 
-_SUPPORTED_EXTENSIONS = {".cjs", ".js", ".mjs"}
 _CONFIGURATION_NAME = TypeAdapter[str](Annotated[str, NodeDebugConfigurationDTO.model_fields["name"]])
 
 
@@ -155,6 +157,10 @@ class NodeDebugConfigurationFactory:
         for index, breakpoint in enumerate(breakpoints):
             path, relative_path = self.resolve_script_path(breakpoint.path)
             breakpoints[index] = breakpoint.model_copy(update={"path": relative_path})
+            if path.suffix.lower() == ".py" and (
+                breakpoint.condition or breakpoint.hit_condition or breakpoint.log_message
+            ):
+                raise ValueError("Python 暂不支持条件断点、命中次数或日志点")
             indices_by_path.setdefault(path, []).append(index)
         # 同文件断点共用本次源码观察；逐文件释放，不建立跨请求缓存。
         for path, indices in indices_by_path.items():
@@ -194,12 +200,11 @@ class NodeDebugConfigurationFactory:
 
     def resolve_script_path(self, raw_path: str) -> tuple[Path, str]:
         if not raw_path.strip():
-            raise ValueError("Node 调试脚本路径不能为空")
+            raise ValueError("源码调试脚本路径不能为空")
         script_path, uri = self.resolve_workspace_path(raw_path, script=True)
-        if script_path.suffix.lower() not in _SUPPORTED_EXTENSIONS:
-            raise ValueError("Node 调试目前只支持 .js、.mjs 和 .cjs 文件")
+        script_runtime(str(script_path))
         if not script_path.is_file():
-            raise FileNotFoundError(f"Node 调试脚本不存在: {uri}")
+            raise FileNotFoundError(f"源码调试脚本不存在: {uri}")
         relative_path = script_path.relative_to(self._workspace_root).as_posix()
         return script_path, relative_path
 
@@ -219,10 +224,10 @@ class NodeDebugConfigurationFactory:
     @staticmethod
     def normalize_args(args: list[str]) -> list[str]:
         if len(args) > 20:
-            raise ValueError("Node 调试参数最多 20 个")
+            raise ValueError("源码调试参数最多 20 个")
         for argument in args:
             if not isinstance(argument, str):
-                raise TypeError("Node 调试参数必须全部是字符串")
+                raise TypeError("源码调试参数必须全部是字符串")
         return args
 
 

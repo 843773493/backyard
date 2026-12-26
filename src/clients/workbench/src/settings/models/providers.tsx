@@ -1,7 +1,7 @@
 import { t } from '../../../../shared/core/i18n/index.js';
 import { ConfigurationEntities } from '../../../../web/src/components/settings/ConfigurationEntities.js';
 import { definitionObject, definitionValue, localProfilePath, type ConfigurationSelector } from '../../../../web/src/components/settings/configurationDefinition.js';
-import type { ConfigModelInspectionDTO, ConfigProviderInspectionDTO, ConfigSourceDocumentDTO } from '../../../../web/src/types/protocol_generated/backyard/workspace/v2/public.js';
+import type { ConfigModelInspectionDTO, ConfigProviderInspectionDTO, ConfigSourceDocumentDTO } from '@backyard/protocol/json/workspace/v2/public';
 import { ModelConnectionProbe } from '../../../../web/src/components/settings/ModelConnectionProbe.js';
 import type { CatalogChoice } from '../../../../web/src/components/settings/ModelCatalogSelect.js';
 import { equals } from '../../../upstream/src/vs/base/common/objects.js';
@@ -12,12 +12,17 @@ import { IDialogService } from '../../../upstream/src/vs/platform/dialogs/common
 import { INotificationService } from '../../../upstream/src/vs/platform/notification/common/notification.js';
 import type { createManagementTargetLifecycle } from '../../workspace/managementTarget.js';
 import type { ModelReference } from '../../../../web/src/types/backend.js';
+import { IEditorService } from '../../../upstream/src/vs/workbench/services/editor/common/editorService.js';
+import { settingsSourceScope } from '../sources/sourceOwner.js';
+import { ProviderUsageInput } from './providerUsageEditor.js';
 import type { SourceSettings } from '../sources/editor.js';
 import { SecretsClient, observeSecretMetadata } from '../../../../web/src/api/secrets.js';
-import { chooseProviderCredential } from '../secrets.js';
+import { chooseCredential } from '../secrets.js';
 import { toAction } from '../../../upstream/src/vs/base/common/actions.js';
 import { IContextMenuService } from '../../../upstream/src/vs/platform/contextview/browser/contextView.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../upstream/src/vs/platform/storage/common/storage.js';
+
+import { voiceUses, type VoiceUse } from '../../../../web/src/components/settings/VoiceSettings.js';
 
 type NodeInspection = ConfigProviderInspectionDTO | ConfigModelInspectionDTO;
 type NodeTarget = {
@@ -48,7 +53,9 @@ export class ProviderSettings extends Disposable {
       run(action: () => void | Promise<void>): void;
       openSource(sourceKey?: string, definitionPath?: string): Promise<void>;
       createPlan(primary: ModelReference): Promise<void>;
+      useVoice(use: VoiceUse, model: ModelReference): void;
     },
+    @IEditorService private readonly editors: IEditorService,
     @IQuickInputService private readonly quick: IQuickInputService,
     @IDialogService private readonly dialogs: IDialogService,
     @INotificationService private readonly notifications: INotificationService,
@@ -76,7 +83,13 @@ export class ProviderSettings extends Disposable {
 
   render(document: ConfigSourceDocumentDTO, draft: Record<string, unknown> | undefined, error: string | undefined) {
     this.observeSecrets();
-    return <ConfigurationEntities selectedId={this.selectedId} selectedModelId={this.selectedModelId} draft={draft} document={document} error={error} credentialNames={this.credentialNames}
+    const location = this.source.location;
+    const scope = settingsSourceScope(location, { layer: document.layer, uri: document.source_baseline[document.source_key]?.uri });
+    const target = { gateway_id: location.gateway_id, gateway_connection_id: location.gateway_connection_id,
+      workspace_id: scope === 'workspace' ? document.workspace_id : undefined };
+    return <ConfigurationEntities usage={{ target, open: (provider_id, provider_source) => this.actions.run(async () => {
+      await this.editors.openEditor(new ProviderUsageInput(target, { provider_id, provider_source }), { pinned: true });
+    }) }} selectedId={this.selectedId} selectedModelId={this.selectedModelId} draft={draft} document={document} error={error} credentialNames={this.credentialNames}
       draftVersion={this.source.model.textEditorModel!.getVersionId()}
       isNodeReady={(selector, forParent) => this.nodeReady(selector, forParent)}
       readPreparedConnection={providerId => {
@@ -88,7 +101,15 @@ export class ProviderSettings extends Disposable {
       onEditOptions={(selector, path, value) => this.actions.run(() => this.editNode(selector, path, value))}
       onEditNodeParent={(selector, value) => this.actions.run(() => this.editNode(selector, ['extends'], value))}
       submissionPending={this.source.saving || !!this.source.pendingSubmission}
-      onSetSecret={(id, modelId) => this.actions.run(() => this.setSecret(id, modelId))}
+      onSetSecret={(id, modelId, endpoint) => this.actions.run(() => this.setSecret(id, modelId, endpoint))}
+      onChooseProxyCredential={(target, username, apply) => this.actions.run(async () => {
+        const version = this.source.model.textEditorModel!.getVersionId();
+        const ref = await chooseCredential(this.source.location, this.quick, this.lifetime, this.storage, { purpose: 'proxy', target, username });
+        this.check();
+        if (!ref) return;
+        if (version !== this.source.model.textEditorModel!.getVersionId()) throw new Error(t('settings.secrets.draftChanged'));
+        apply(ref);
+      })}
       onSelect={id => { this.selectedId = id; this.selectedModelId = undefined; this.actions.refresh(); }}
       onSelectModel={id => { this.selectedModelId = id; this.actions.refresh(); }}
       catalogTarget={{ gateway_id: this.source.location.gateway_id, workspace_id: document.workspace_id,
@@ -134,11 +155,12 @@ export class ProviderSettings extends Disposable {
     this.observingSecrets = true;
     const source = this.source;
     const receive = (snapshot: Awaited<ReturnType<SecretsClient['list']>>) => {
-      this.credentialNames = Object.fromEntries(snapshot.items.map(item => [item.id, item.name])); this.actions.refresh();
+      this.credentialNames = Object.fromEntries(snapshot.items.filter(item => item.purpose === 'model').map(item => [item.id, item.name])); this.actions.refresh();
     };
-    this._register({ dispose: observeSecretMetadata(source.location.gateway_id, snapshot => {
+    this._register({ dispose: observeSecretMetadata(source.location, snapshot => {
+      if (!snapshot) { this.credentialNames = {}; this.actions.refresh(); return; }
       if ('items' in snapshot) receive(snapshot);
-      else if (snapshot.item) { this.credentialNames = { ...this.credentialNames, [snapshot.item.id]: snapshot.item.name }; this.actions.refresh(); }
+      else if (snapshot.item?.purpose === 'model') { this.credentialNames = { ...this.credentialNames, [snapshot.item.id]: snapshot.item.name }; this.actions.refresh(); }
     }) });
     void new SecretsClient(source.location, this.lifetime.signal).list().catch(error => {
       if (!this.lifetime.signal.aborted) this.notifications.error(error);
@@ -271,20 +293,36 @@ export class ProviderSettings extends Disposable {
     const actions = modelId === undefined ? [toAction({ id: 'settings.provider.copy',
       label: t('configuration.node.copyProvider'), enabled, run: () => this.actions.run(() => this.copyDefinition(id)) })] : [toAction({ id: 'settings.model.copy',
       label: t('configuration.entities.copyModel'), enabled, run: () => this.actions.run(() => this.copyDefinition(id, modelId)) })];
-    if (modelId !== undefined) actions.unshift(toAction({
-      id: 'settings.model.createPlan', label: t('configuration.plan.fromModel'), enabled,
-      run: () => this.actions.run(() => this.actions.createPlan({ provider_id: id, model_id: modelId })),
-    }));
+    if (modelId !== undefined) {
+      const reference = { provider_id: id, model_id: modelId };
+      const apply = async (use: VoiceUse | 'coding') => {
+        const { model_options } = await this.inspectOptions(reference, this.lifetime.signal);
+        const voice = model_options?.voice;
+        if (!voice) throw new Error(t('configuration.inspect.missing'));
+        if (use === 'coding') {
+          if (!voice.coding) throw new Error(t('voice.settings.noCoding'));
+          return this.actions.createPlan(reference);
+        }
+        if (voice[`${use}_status`] !== 'available') throw new Error(voice[`${use}_reason`] || t('voice.settings.unknown'));
+        this.actions.useVoice(use, reference);
+        this.notifications.info(t('voice.settings.changed'));
+      };
+      actions.unshift(toAction({ id: 'settings.model.createPlan', label: t('configuration.plan.fromModel'), enabled,
+        run: () => this.actions.run(() => apply('coding')) }),
+        ...voiceUses.map(use => toAction({ id: `settings.model.${use}`, label: t(`voice.settings.use.${use}`), enabled,
+          run: () => this.actions.run(() => apply(use)) })));
+    }
     if (modelId === undefined && definitionValue(draft, ['settings', 'workspace', 'llm', 'providers', id]) !== undefined) actions.push(toAction({
       id: 'settings.definition.remove', enabled, label: t('configuration.entities.removeProvider'),
       run: () => this.actions.run(() => this.removeProvider(id)) }));
     this.menus.showContextMenu({ getAnchor: () => anchor, getActions: () => actions });
   }
-  private async setSecret(id: string, modelId?: string): Promise<void> {
+  private async setSecret(id: string, modelId: string | undefined, endpoint: string): Promise<void> {
     if (this.source.saving) throw new Error(t('configuration.entities.saveInProgress'));
     if (this.source.pendingSubmission) { await this.source.saveOrQuery(); return; }
     const version = this.source.model.textEditorModel!.getVersionId();
-    const credential = await chooseProviderCredential(this.source.location, this.quick, this.lifetime, this.storage);
+    const credential = await chooseCredential(this.source.location, this.quick, this.lifetime, this.storage,
+      { purpose: 'model', provider_id: id, target: endpoint });
     this.check();
     if (credential !== undefined) {
       if (this.source.model.textEditorModel!.getVersionId() !== version) throw new Error(t('configuration.entities.definitionChanged', id));

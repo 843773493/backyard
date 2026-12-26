@@ -24,10 +24,10 @@ const methods = ['preflight', 'showValidation', 'clearValidation', 'observeDraft
   if (!method) throw new Error(`实际来源编辑器缺少 ${name}`);
   return printer.printNode(ts.EmitHint.Unspecified, method, parsed);
 }).join('\n');
-const Files = new Function('parseTree', 'findNodeAtLocation', 'MarkerSeverity', 'HttpRequestError', 'validationMarkerOwner', 't',
+const Files = new Function('onConnectionInvalidated', 'parseTree', 'findNodeAtLocation', 'MarkerSeverity', 'HttpRequestError', 'validationMarkerOwner', 't',
   'DisposableStore', 'RunOnceScheduler', 'Severity', 'COMPARE_WITH_SAVED_COMMAND_ID',
   ts.transpile(`class Files { ${methods} }`, { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None }) + '\nreturn Files;')(
-  parseTree, findNodeAtLocation, MarkerSeverity, HttpRequestError, 'backyard.configSourceValidation', (...args) => args,
+  () => () => {}, parseTree, findNodeAtLocation, MarkerSeverity, HttpRequestError, 'backyard.configSourceValidation', (...args) => args,
   DisposableStore, RunOnceScheduler, Severity, COMPARE_WITH_SAVED_COMMAND_ID);
 afterAll(() => writeFile(join(run.artifactsDir, 'source-fingerprint.json'), JSON.stringify({ path,
   sha256: createHash('sha256').update(source).digest('hex') }, null, 2) + '\n'));

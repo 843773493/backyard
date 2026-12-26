@@ -136,6 +136,10 @@ fieldset.workspace-dialog-grid {
   margin: 4px 0 0;
 }
 
+.workspace-details-connection { margin-block-start: 10px; }
+.workspace-details-connection .gateway-control-actions { justify-content: flex-start; margin-block-start: 6px; }
+.workspace-details-dialog button:focus-visible { outline: 1px solid var(--bkyd-focus-border); outline-offset: 1px; }
+
 .workspace-details-dialog .workspace-dialog-actions {
   flex-wrap: wrap;
 }

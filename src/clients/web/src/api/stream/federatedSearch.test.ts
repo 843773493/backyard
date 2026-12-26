@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { FederatedSearchRequest } from "../../types/protocol_generated/backyard/search/v1/public";
+import { FederatedSearchRequest } from "@backyard/protocol/json/search/v1/public";
 import { installSessionApiFetchMock, unwrapSessionApiFetch } from "../session/sessionApiFetchMock";
 import { IncompleteSearchStreamError, SearchStreamReadError, searchBranchKey, streamFederatedSearch } from "./federatedSearch";
 

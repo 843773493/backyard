@@ -146,7 +146,7 @@ async def test_packaged_electron_chat_files_and_restart_cache(
         assert result["pageErrors"] == []
         assert result["storageErrors"] == []
         assert result["proxyErrors"] == []
-        for name in ("packagedAsar", "noRendererNode", "nativeClose", "stableOrigin",
+        for name in ("packagedAsar", "noRendererNode", "microphonePermission", "nativeClose", "stableOrigin",
                      "cacheBeforeSync", "cacheReadOnly", "liveAfterSync", "profileIsolation", "fileSaved",
                      "imageRevalidated", "imageCacheSurvivesRestart", "imageProfileIsolation",
                      "readonlyDiffShared", "readonlyDocumentsRestored", "readonlyProfileIsolation",

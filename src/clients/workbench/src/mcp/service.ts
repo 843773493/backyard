@@ -19,7 +19,7 @@ import { McpServerEditorInput } from '../../upstream/src/vs/workbench/contrib/mc
 import { IWorkbenchLocalMcpServer } from '../../upstream/src/vs/workbench/services/mcp/common/mcpWorkbenchManagementService.js';
 import { IEditorService } from '../../upstream/src/vs/workbench/services/editor/common/editorService.js';
 import { onGatewayTokenInvalidated } from '../../../web/src/api/http.js';
-import { gatewayWorkspaceKey, requireGatewayWorkspaceRequestTarget, workspaceRequestTargetFromKey } from '../../../web/src/api/workspaceIdentity.js';
+import { gatewayRequestKey, gatewayWorkspaceKey, requireGatewayWorkspaceRequestTarget, workspaceRequestTargetFromKey } from '../../../web/src/api/workspaceIdentity.js';
 import { workspaceContext } from '../workspace/workspaceContext.js';
 import { managementGateway, managementWorkspace, onDidChangePanelManagementTarget } from '../workspace/managementTarget.js';
 import { WorkspaceMcpCatalog, mcpCatalogKey, pendingMcpOperation, type McpWorkspaceRequestTarget } from './catalog.js';
@@ -27,6 +27,7 @@ import { WorkspaceMcpServer } from './server.js';
 import { watchPluginRuntimeStatus } from '../../../web/src/api/pluginRuntimeStatus.js';
 import './mcp.css';
 
+export const openWorkspaceMcpServerCommand = 'backyard.mcp.openServer';
 export const unavailableWorkspaceMcpWrite = () => new Error(t('workbench.mcp.writeUnavailable'));
 const unavailable = unavailableWorkspaceMcpWrite;
 
@@ -101,7 +102,7 @@ export class WorkspaceMcpService extends Disposable implements IMcpService {
   /** 同一 Gateway 的可见目录共用原状态流；隐藏后释放，不为每个服务增加轮询。 */
   private synchronizePluginRuntimes(): void {
     const wanted = new Map<string, WorkspaceMcpCatalog>();
-    const keyOf = (catalog: WorkspaceMcpCatalog) => JSON.stringify([catalog.target.gateway_id, catalog.target.gateway_connection_id]);
+    const keyOf = (catalog: WorkspaceMcpCatalog) => gatewayRequestKey(catalog.target);
     for (const { catalog } of this.scopes.values()) {
       if (((this.selected.has(catalog) && this.visibleLists > 0) || this.visibleDetails.has(catalog))
         && catalog.snapshot.catalog?.data.some(server => server.service)) wanted.set(keyOf(catalog), catalog);
@@ -217,7 +218,8 @@ export class WorkspaceMcpService extends Disposable implements IMcpService {
     for (const scope of this.scopes.values()) {
       for (const data of scope.catalog.snapshot.catalog?.data ?? []) {
         let model = scope.models.get(data.server_id);
-        if (!model) {
+        if (!model || model.registrationId !== data.registration_id) {
+          model?.changed();
           model = new WorkspaceMcpServer(scope.catalog, data.server_id, server => this.open(server), () => this.observe(scope.catalog), error => {
             if (this.scopes.get(scope.catalog.key)?.catalog !== scope.catalog) return new CancellationError();
             if (!(this.selected.has(scope.catalog) && this.visibleLists > 0) && !this.visibleDetails.has(scope.catalog)) this.notifications.error(error instanceof Error ? error : errorMessage(error));
@@ -228,7 +230,10 @@ export class WorkspaceMcpService extends Disposable implements IMcpService {
         }
         models.push(model);
       }
-      for (const model of scope.models.values()) if (model.changed()) changed.push(model);
+      for (const [name, model] of scope.models) {
+        if (model.changed()) changed.push(model);
+        if (!model.data) scope.models.delete(name);
+      }
     }
     const previous = this.servers.get();
     const membershipChanged = previous.length !== models.length || previous.some((server, index) => server !== models[index]);

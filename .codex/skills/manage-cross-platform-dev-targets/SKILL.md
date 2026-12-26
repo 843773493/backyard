@@ -1,15 +1,15 @@
 ---
 name: manage-cross-platform-dev-targets
-description: Manage and develop this repository's isolated Linux, Windows, and Docker development targets through validated JSONC configuration, Git snapshots, SSH actions, lifecycle commands, tests, and artifact collection. Use when Codex needs to provision, synchronize, bootstrap, start, stop, restart, inspect, test, or collect from a cross-platform target, diagnose target orchestration, or modify files under tools/cross-platform-development-targets/ and scripts/launch/cross-platform-development-target.mjs.
+description: 仅在明确使用仓库的 cross-platform-development-target 工具，或维护其脚本及配置时使用。普通 SSH 排查和跨平台测试无需此技能。
 ---
 
 # 管理跨平台开发目标
 
-通过仓库统一入口管理隔离开发目标。复用现有 ESM 编排和平台动作，不另写临时 SSH、Docker 或 PowerShell 流程。
+本工具适合在已登记的独立目标上反复同步源码和运行测试。普通远程验证可直接使用 Git 和 SSH，无需登记目标。沿用仓库的测试隔离和进程保护约定。
 
 ## 使用统一入口
 
-始终从项目根目录运行：
+使用此工具时从项目根目录运行
 
 ```bash
 bun run scripts/launch/cross-platform-development-target.mjs <command> <target-id> [options]

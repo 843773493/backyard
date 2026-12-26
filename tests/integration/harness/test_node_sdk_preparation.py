@@ -19,6 +19,7 @@ def sdk_test_project(tmp_path: Path, request: pytest.FixtureRequest) -> tuple[Pa
     root.mkdir()
     shutil.copytree(source / "sdk/node", root / "sdk/node",
                     ignore=shutil.ignore_patterns("node_modules", "dist", "build", "__pycache__"))
+    shutil.copytree(source / "packages/protocol", root / "packages/protocol", ignore=shutil.ignore_patterns("node_modules"))
     runner = root / "tests/runner"
     runner.mkdir(parents=True)
     for name in ("run-tests.mjs", "performance.mjs", "run-workspace-services.mjs"):

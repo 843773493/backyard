@@ -344,9 +344,9 @@ async def test_creation_read_and_final_receipt_share_one_continuous_lease(
         record_lease(str(arguments["terminal_id"]))
         return await create(**arguments)
 
-    async def read_checked(rid: str) -> dict[str, object]:
+    async def read_checked(rid: str, **kwargs) -> dict[str, object]:
         record_lease(rid)
-        return await read(rid)
+        return await read(rid, **kwargs)
 
     async def delete_checked(rid: str) -> dict[str, object]:
         record_lease(rid)

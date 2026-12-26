@@ -59,6 +59,9 @@ try {
       'Content-Type': 'application/json', ...(options.headers ?? {}) },
       body: options.body && JSON.stringify(options.body) });
     const envelope = await response.json();
+    if (path === '/api/v1/workspace' && response.status === 503 && envelope.detail?.code === 'workspace_starting') {
+      return null;
+    }
     if (response.status !== expectedStatus || (envelope.request_id && envelope.request_id !== response.headers.get('X-Request-ID'))) {
       throw new Error(`${path}: ${response.status} ${JSON.stringify(envelope)}`);
     }
@@ -66,7 +69,7 @@ try {
   }, { path, options, expectedStatus });
   const health = await api('/api/gateway/health');
   const workspaces = await api('/api/gateway/workspaces');
-  await api('/api/v1/workspace');
+  await expect.poll(() => api('/api/v1/workspace'), { timeout: 30000 }).not.toBeNull();
   const active = workspaces.active_workspace;
   assert(active?.workspace_id && active.gateway_id === health.gateway_id);
   const activeWorkspace = workspaces.items.find(item => item.workspace_id === active.workspace_id && item.gateway_id === active.gateway_id);
@@ -154,9 +157,15 @@ try {
   const gatewayDocument = await api(`/api/gateway/config/sources/${sourceGateway}`);
   const workspaceDocument = await api(`/api/v1/workspaces/${active.workspace_id}/config/sources/${sourceWorkspace}`,
     { headers: { 'X-Backyard-Workspace-Id': active.workspace_id } });
-  const gatewayReference = gatewayDocument.effective.plugins.configuration.values['product.private-inputs']['gateway-probe'].credential;
+  assert(!Object.hasOwn(gatewayDocument.effective.plugins, 'configuration'));
+  const gatewayReference = gatewayDocument.source_effective.plugins.configuration.values['product.private-inputs']['gateway-probe'].credential;
   const workspaceReference = workspaceDocument.effective.plugins.configuration.values['product.private-inputs']['workspace-probe'].credential;
-  assert.equal(gatewayReference.kind, 'plugin_private_file'); assert.equal(workspaceReference.kind, 'plugin_private_file');
+  assert.equal(gatewayReference.kind, 'plugin_secret'); assert.equal(workspaceReference.kind, 'plugin_secret');
+  assert.equal(gatewayReference.source_key, sourceGateway);
+  assert.equal(workspaceReference.source_key, sourceWorkspace);
+  assert.equal(gatewayReference.package_version, workspaceReference.package_version);
+  assert.match(gatewayReference.version, /^[a-f0-9]{32}$/);
+  assert.match(workspaceReference.version, /^[a-f0-9]{32}$/);
   assert.equal(gatewayReference.workspace_id, null); assert.equal(workspaceReference.workspace_id, active.workspace_id);
   assert.equal(gatewayReference.package_id, 'product.private-inputs'); assert.equal(gatewayReference.plugin_id, 'gateway-probe');
   assert.equal(workspaceReference.package_id, 'product.private-inputs'); assert.equal(workspaceReference.plugin_id, 'workspace-probe');
@@ -193,7 +202,7 @@ try {
   const structured = structuredDocument.effective.plugins.configuration.values['product.private-inputs']['workspace-probe'];
   assert.deepEqual(structured.credential, workspaceReference);
   assert.equal(structured.entries.length, 2); assert.deepEqual(structured.entries[1], { label: 'untouched' });
-  assert.equal(structured.entries[0].credential.kind, 'plugin_private_file');
+  assert.equal(structured.entries[0].credential.kind, 'plugin_secret');
   assert.equal(structured.entries[0].credential.parameter_pointer, structuredPointer);
   result.structured_reference = structured.entries[0].credential;
   assert(!JSON.stringify(structuredDocument).includes(structuredSecret));
@@ -255,7 +264,8 @@ try {
   const readInstanceLog = async (scope, name, instance, otherInstance, loggedInstance = instance.instance) => {
     await openPlugin(scope, name);
     logSnapshots.delete(instance.log_id);
-    await details.locator('.service-plugin-diagnostics > summary').click();
+    const diagnostics = details.locator('.service-plugin-diagnostics');
+    if (!await diagnostics.evaluate(node => node.open)) await diagnostics.locator('summary').click();
     await details.getByRole('button', { name: '查看实例日志', exact: true }).click();
     await expect.poll(() => logSnapshots.has(instance.log_id)).toBe(true);
     const { request, response, log } = logSnapshots.get(instance.log_id);
@@ -294,25 +304,25 @@ try {
     && item.instance.instance_id !== gatewayRestart.instance.instance_id);
   assert.equal((await call(localReady)).credential_digest, digest(localSecret));
   const localDocument = await api(`/api/gateway/config/sources/${localSource}`);
-  const localReference = localDocument.effective.plugins.configuration.values['product.private-inputs']['gateway-probe'].credential;
+  const localReference = localDocument.source_effective.plugins.configuration.values['product.private-inputs']['gateway-probe'].credential;
   assert.notEqual(localReference.version, gatewayReference.version);
   await openPlugin('gateway', 'Gateway 私有输入探针');
   await (await pluginDetailAction(page, details, '管理秘密参数 /credential')).click({ delay: 150 });
   await selectPluginSource(page, localSource);
-  await expect(quick).toContainText(`来源合并：已配置私有文件引用（来源 ${localSource}）`);
+  await expect(quick).toContainText(`来源合并：已配置加密凭据引用（来源 ${localSource}）`);
   await pick('清除此来源的秘密覆盖');
   await pick('确认保存Gateway插件秘密参数'); await expect(quick).not.toBeVisible();
   const inheritedNotice = page.locator('.notification-list-item')
     .filter({ hasText: `当前来源 ${localSource}：未配置` }).last();
-  await expect(inheritedNotice).toContainText(`来源合并：已配置私有文件引用（来源 ${sourceGateway}）`);
-  await expect(inheritedNotice).toContainText('当前 active：已配置私有文件引用');
+  await expect(inheritedNotice).toContainText(`来源合并：已配置加密凭据引用（来源 ${sourceGateway}）`);
+  await expect(inheritedNotice).toContainText('当前 active：Gateway 不公开生效参数');
   gatewayRestart = await waitStatus('gateway-probe', undefined, item => item.state === 'ready'
     && item.instance.instance_id !== localReady.instance.instance_id);
   assert.equal((await call(gatewayRestart)).credential_digest, digest(gatewaySecret));
   const inheritedDocument = await api(`/api/gateway/config/sources/${localSource}`);
   const lowerDocument = await api(`/api/gateway/config/sources/${sourceGateway}`);
   assert.equal(parseJsonc(inheritedDocument.jsonc).settings.gateway.plugins.configuration.values['product.private-inputs']['gateway-probe'].credential, undefined);
-  assert.deepEqual(inheritedDocument.effective.plugins.configuration.values['product.private-inputs']['gateway-probe'].credential, gatewayReference);
+  assert.deepEqual(inheritedDocument.source_effective.plugins.configuration.values['product.private-inputs']['gateway-probe'].credential, gatewayReference);
   assert.deepEqual(parseJsonc(lowerDocument.jsonc).settings.gateway.plugins.configuration.values['product.private-inputs']['gateway-probe'].credential, gatewayReference);
   result.cleared_overlay = { lower: gatewayReference, upper: localReference };
   result.private_source_inheritance = true;
@@ -348,7 +358,7 @@ try {
   ]) {
     const headers = scope === 'workspace' ? { 'X-Backyard-Workspace-Id': active.workspace_id } : {};
     const before = await api(sourcePath, { headers });
-    const reference = before.effective.plugins.configuration.values['product.private-inputs'][plugin].credential;
+    const reference = before.source_effective.plugins.configuration.values['product.private-inputs'][plugin].credential;
     const field = await openSecret(scope, name, source);
     await field.fill(`conflicting-${scope}-private-sentinel`); await field.press('Enter');
     await expect(quick).toContainText('确认目标、来源与秘密参数');
@@ -374,7 +384,7 @@ try {
     const after = await api(sourcePath, { headers });
     assert.equal(after.jsonc, latest.jsonc);
     assert.equal(after.file_digest, latest.file_digest);
-    assert.deepEqual(after.effective.plugins.configuration.values['product.private-inputs'][plugin].credential, reference);
+    assert.deepEqual(after.source_effective.plugins.configuration.values['product.private-inputs'][plugin].credential, reference);
     assert.equal(privateWriteCount - privateCount, 1);
     assert.equal(configWriteCount - writeCount, 0);
     const plaintext = `plaintext-${scope}-private-sentinel`;

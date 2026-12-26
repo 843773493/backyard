@@ -4,6 +4,8 @@ import { createHash } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import ts from '../../../../src/clients/workbench/node_modules/typescript/lib/typescript.js';
+import { RunOnceScheduler } from '../../../../src/clients/workbench/upstream/src/vs/base/common/async.js';
+import { CancellationTokenSource } from '../../../../src/clients/workbench/upstream/src/vs/base/common/cancellation.js';
 import { VSBuffer } from '../../../../src/clients/workbench/upstream/src/vs/base/common/buffer.js';
 import { Emitter, Event } from '../../../../src/clients/workbench/upstream/src/vs/base/common/event.js';
 import { getErrorMessage } from '../../../../src/clients/workbench/upstream/src/vs/base/common/errors.js';
@@ -12,7 +14,8 @@ import { parse } from '../../../../src/clients/workbench/upstream/src/vs/base/co
 import { dirname, resolvePath } from '../../../../src/clients/workbench/upstream/src/vs/base/common/resources.js';
 import { URI } from '../../../../src/clients/workbench/upstream/src/vs/base/common/uri.js';
 import { FilePermission, FileType, FileSystemProviderCapabilities, FileSystemProviderErrorCode, createFileSystemProviderError } from '../../../../src/clients/workbench/upstream/src/vs/platform/files/common/files.js';
-import { HttpRequestError, invalidateGatewayToken } from '../../../../src/clients/web/src/api/http.js';
+import { observeConnectionDirectory, onConnectionInvalidated } from '../../../../src/clients/web/src/api/gateway/connectionDirectory.js';
+import { HttpRequestError, isDefinitiveHttpRejection, invalidateGatewayToken } from '../../../../src/clients/web/src/api/http.js';
 import { getConfigSourceDocument, listConfigSources, preflightConfigSource, saveConfigSource } from '../../../../src/clients/web/src/api/configSources.js';
 import { TestRunContext } from '../../../harness/js/run-context.mjs';
 import { errorDiagnostic, errorSummary } from '../../../../src/clients/web/src/utils/errorMessage.js';
@@ -66,7 +69,7 @@ test('比较读取保留草稿CAS，原文本模型接受已保存正文才更�
   } finally { f.files.dispose(); }
 });
 
-function fixture({ respond, beforePreflightResponse } = {}) {
+function fixture({ respond, beforePreflightResponse, watch } = {}) {
   const calls = [], sourceKey = 'gateway_mutable_override';
   const document = { gateway_id: 'gateway-a', source_key: sourceKey, writable: true, jsonc: '{}\n',
     file_digest: 'file-1', layer_revision: 1, layer_digest: 'layer-1', active_revision: 1, active_digest: 'active-1',
@@ -82,11 +85,11 @@ function fixture({ respond, beforePreflightResponse } = {}) {
     return call.method === 'PUT' ? { ...document, jsonc: call.intent.jsonc,
       edit: { idempotency_key: call.intent.idempotency_key, source_saved: true, layer_imported: true, file_digest: document.file_digest, state: 'active' } } : document;
   };
-  const { ConfigurationSourceOwner, sourceBaseline, sourceStatus, sourceFailure, sourceFanoutStatus } = localizedFunction('gateway',
-    `${ownerCode}\nreturn { ConfigurationSourceOwner, sourceBaseline, sourceStatus, sourceFailure, sourceFanoutStatus };`)({ request: transport });
-  const environment = { VSBuffer, Emitter, Event, StorageScope: { WORKSPACE: 1 }, StorageTarget: { MACHINE: 1 }, getErrorMessage, Disposable, parse, dirname, resolvePath, URI,
+  const { ConfigurationSourceOwner, sourceBaseline, sourceStatus, sourceFailure, sourceFanoutStatus } = localizedFunction('gateway', 'watchConfigChanges',
+    `${ownerCode}\nreturn { ConfigurationSourceOwner, sourceBaseline, sourceStatus, sourceFailure, sourceFanoutStatus };`)({ request: transport }, watch);
+  const environment = { RunOnceScheduler, VSBuffer, Emitter, Event, StorageScope: { WORKSPACE: 1 }, StorageTarget: { MACHINE: 1 }, getErrorMessage, Disposable, parse, dirname, resolvePath, URI,
     FilePermission, FileType, FileSystemProviderCapabilities, FileSystemProviderErrorCode, createFileSystemProviderError,
-    HttpRequestError, ConfigurationSourceOwner, sourceBaseline, sourceStatus, sourceFailure, sourceFanoutStatus };
+    HttpRequestError, onConnectionInvalidated, isDefinitiveHttpRejection, ConfigurationSourceOwner, sourceBaseline, sourceStatus, sourceFailure, sourceFanoutStatus };
   const { ConfigurationSourceFiles } = localizedFunction(...Object.keys(environment), `${filesCode}\nreturn { ConfigurationSourceFiles };`)(...Object.values(environment));
   const stored = new Map(), notices = [];
   const storage = { getObject: key => stored.get(key), store(key, value) { if (value === undefined) stored.delete(key); else stored.set(key, structuredClone(value)); }, async flush() {} };
@@ -188,7 +191,7 @@ test('工作区配置列表、读取、预检和保存向 HTTP 层传递选定�
   } finally { globalThis.fetch = originalFetch; invalidateGatewayToken(0); }
 });
 
-test('同一 URI 重选连接时，在途保存结清原路由，后续读取使用新路由', async () => {
+test('同一 URI 预检期间重选连接，作废旧预检且零写入，后续读取使用新路由', async () => {
   const entered = Promise.withResolvers(), resume = Promise.withResolvers();
   const f = fixture({ beforePreflightResponse: () => { entered.resolve(); return resume.promise; } });
   await f.files.readFile(f.resource);
@@ -196,13 +199,12 @@ test('同一 URI 重选连接时，在途保存结清原路由，后续读取使
   await entered.promise;
   expect(f.files.prepareEditor({ ...f.target, gateway_connection_id: 'new-route' }, f.sourceKey, f.document).toString()).toBe(f.resource.toString());
   resume.resolve();
-  await saved;
-  const writes = f.calls.filter(call => call.method === 'PUT');
-  expect(writes).toHaveLength(1);
-  expect(new URL(writes[0].path, 'http://fixture').searchParams.get('gateway_connection_id')).toBe('original-route');
+  await expect(saved).rejects.toThrow('Gateway');
+  expect(f.calls.map(call => call.method)).toEqual(['POST']);
+  expect(f.files.pendingSubmission(f.resource)).toBeUndefined();
   await f.files.query(f.resource);
   expect(new URL(f.calls.at(-1).path, 'http://fixture').searchParams.get('gateway_connection_id')).toBe('new-route');
-  expect(writes[0].intent.gateway_id).toBe('gateway-a');
+  f.files.dispose();
 });
 
 test('共享来源预览说明观察范围，未上报结果不伪报成功', () => {
@@ -375,4 +377,124 @@ test('保存直接返回仍在 applying 的未写入回执时保留原键，恢�
   expect(f.calls.filter(call => call.method === 'PUT')).toHaveLength(1);
   expect([...f.stored]).toEqual([]);
   reopened.dispose(); f.files.dispose();
+});
+
+
+test('保存前草稿已改，原预检不能写入或重置草稿基线', async () => {
+  let version = 1;
+  const f = fixture({ beforePreflightResponse: () => { version++; } });
+  await f.files.readFile(f.resource);
+  const baseline = f.files.backup(f.resource);
+  const model = { getVersionId: () => version, getValue: () => '{"new":true}' };
+  f.files.models.getModel = () => model;
+  try {
+    await expect(f.files.writeFile(f.resource, VSBuffer.fromString('{"old":true}').buffer, options)).rejects.toThrow();
+    expect(f.calls.map(call => call.method)).toEqual(['POST']);
+    expect(f.files.backup(f.resource)).toEqual(baseline);
+    expect(f.files.pendingSubmission(f.resource)).toBeUndefined();
+  } finally { f.files.dispose(); }
+});
+
+test('PUT 已提交后换路和回执超时，只按原路由与原键查询，保留新草稿', async () => {
+  let saved;
+  const f = fixture({ respond(call, document) {
+    if (call.method === 'POST') return { document, changed_paths: [] };
+    if (call.method === 'PUT') {
+      saved = { ...document, jsonc: call.intent.jsonc, file_digest: 'saved-file',
+        edit: { idempotency_key: call.intent.idempotency_key, source_saved: true, file_digest: 'saved-file', state: 'active' } };
+      f.files.prepareEditor({ ...f.target, gateway_connection_id: 'next' }, f.sourceKey, f.document);
+      throw new HttpRequestError(408, 'Timeout', '响应超时', call.path, 'original');
+    }
+    return saved;
+  } });
+  try {
+    await f.files.readFile(f.resource);
+    await f.files.writeFile(f.resource, VSBuffer.fromString('{"old":true}').buffer, options);
+    expect(f.calls.map(call => call.method)).toEqual(['POST', 'PUT', 'GET']);
+    const query = new URL(f.calls.at(-1).path, 'http://fixture');
+    expect(query.searchParams.get('gateway_connection_id')).toBe('original-route');
+    expect(query.searchParams.get('idempotency_key')).toBe(saved.edit.idempotency_key);
+    expect(f.files.pendingSubmission(f.resource)).toBeUndefined();
+  } finally { f.files.dispose(); }
+});
+
+
+test('重选连接后原来源观察立即关闭，两名观察者只共用一次新订阅', async () => {
+  const streams = [];
+  const f = fixture({ watch: async (target, signal) => { streams.push({ target, signal }); } });
+  try {
+    const a = f.files.watch(f.resource), b = f.files.watch(f.resource);
+    expect(streams).toHaveLength(1);
+    f.files.prepareEditor({ ...f.target, gateway_connection_id: 'next' }, f.sourceKey, f.document);
+    expect(streams.map(item => item.target.gateway_connection_id)).toEqual(['original-route', 'next']);
+    expect(streams[0].signal.aborted).toBeTrue();
+    a.dispose();
+    expect(streams[1].signal.aborted).toBeFalse();
+    b.dispose();
+    expect(streams[1].signal.aborted).toBeTrue();
+  } finally { f.files.dispose(); }
+});
+
+test('采纳新基线确认期间重选连接，迟到确认保留旧草稿基线', async () => {
+  const f = fixture();
+  try {
+    await f.files.readFile(f.resource);
+    const before = f.files.backup(f.resource);
+    f.document.file_digest = 'changed';
+    f.files.dialogs.confirm = async () => {
+      f.files.prepareEditor({ ...f.target, gateway_connection_id: 'next' }, f.sourceKey, f.document);
+      return { confirmed: true };
+    };
+    await expect(f.files.rebase(f.resource)).rejects.toThrow('Gateway');
+    expect(f.files.backup(f.resource)).toEqual(before);
+  } finally { f.files.dispose(); }
+});
+
+const syncCode = await declarations('src/clients/workbench/src/settings/models/definitionSync.ts', ['syncDefinitions']);
+const lifecycleCode = await declarations('src/clients/workbench/src/workspace/managementTarget.ts', ['createManagementTargetLifecycle']);
+
+for (const change of ['切换来源', '原连接撤权']) test(`配置同步${change}后丢弃迟到预检，不打开确认或写入草稿`, async () => {
+  const parent = new AbortController();
+  const directory = observeConnectionDirectory(0, () => {}, parent.signal);
+  const target = { gateway_id: 'remote', gateway_connection_id: 'A', generation: 1, status: 'connected' };
+  const publish = (sequence, status) => directory.publish({ instance_id: 'entry', sequence, local_gateway_id: 'local',
+    items: [{ ...target, status }, { ...target, gateway_connection_id: 'B' }] });
+  publish(1, 'connected');
+  const workspaceContext = {
+    subscribe: () => () => {}, getSnapshot: () => ({ gatewayId: 'local' }),
+    readDirectory: async () => ({ items: [{ gateway_id: 'remote', workspace_id: 'ws' }] }),
+  };
+  const dependencies = {
+    CancellationTokenSource, workspaceContext, onConnectionInvalidated, onGatewayTokenInvalidated: () => () => {},
+    listManagementTargets: () => [target], managementTargetDisplayName: item => item.gateway_id,
+    workspaceLabels: () => item => item.workspace_id, settingsSourceScope: () => 'workspace',
+    ConfigurationSourceOwner: class {
+      constructor(target) { this.target = target; }
+      async list() { return { sources: [{ source_key: 'origin', presence: 'present', layer: 'inline' }] }; }
+      async readDefinitionSync() { return { labels: { a: 'A' }, definitions: { a: {} } }; }
+    },
+  };
+  const sync = localizedFunction(...Object.keys(dependencies), lifecycleCode + syncCode + '\nreturn syncDefinitions;')(...Object.values(dependencies));
+  const preview = Promise.withResolvers(), started = Promise.withResolvers();
+  const controller = new AbortController();
+  let commits = 0, confirmations = 0;
+  const source = {
+    document: { workspace_id: 'ws', gateway_id: 'local', writable: true, source_baseline: {} },
+    location: { gateway_id: 'local' }, workspaceDraftKey: () => 'draft',
+    previewDefinitionSync(_kind, _definitions, signal) { started.resolve(signal); return preview.promise; },
+    applyDocumentDraft() { commits++; },
+  };
+  try {
+    const pending = sync(source, 'agents', { pick: async (items, options) => options.canPickMany ? items : items[0] },
+      { confirm() { confirmations++; return { confirmed: true }; } },
+      { entryGatewayId: 'local', signal: controller.signal }, () => {});
+    const signal = await started.promise;
+    expect(signal.aborted).toBe(false);
+    if (change === '切换来源') controller.abort();
+    else publish(2, 'blocked');
+    expect(signal.aborted).toBe(true);
+    preview.resolve({ additions: ['a'], updates: [], credentials_missing: [], jsonc: '{}' });
+    await expect(pending).rejects.toThrow(t('configuration.sync.changed'));
+    expect([confirmations, commits]).toEqual([0, 0]);
+  } finally { parent.abort(); }
 });

@@ -12,6 +12,7 @@ import subprocess
 from collections.abc import AsyncIterator, Callable
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, replace
+from functools import partial
 from pathlib import Path
 
 import commentjson
@@ -59,6 +60,7 @@ class CommunicationNode:
     backend_start: Callable[[], BackendProcess]
     gateway_home: Path | None = None
     gateway: GatewayProcess | None = None
+    gateway_start: Callable[[], GatewayProcess] | None = None
 
     def restart_backend(self, operation: str = "restart") -> dict[str, object]:
         """pytest 只终止本 node 持有的进程树；重启复用原 mount/composition 与端口。"""
@@ -183,6 +185,7 @@ async def open_communication_triad(
         workspaces = {}
         backend_ports = {}
         gateway_nodes = {}
+        gateway_starters = {}
         backends = {}
         backend_starters = {}
         nodes = {}
@@ -259,7 +262,7 @@ async def open_communication_triad(
                     policy.setdefault("rules", []).extend({"capability": "transit", "effect": "allow",
                         "principal_ref": principal_ref_for_gateway(gateway_nodes[peer][2])} for peer, _ in targets)
                 config_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
-            gateway = await asyncio.to_thread(
+            gateway_starters[name] = partial(
                 start_gateway_process, workspace_root=workspace, port=ports.port(offset + 1),
                 default_backend_url=f"http://127.0.0.1:{backend_ports[name]}",
                 ssh_tunnel_port_range=(tunnels[name][0], tunnels[name][-1]) if name in entry_nodes else None,
@@ -268,7 +271,12 @@ async def open_communication_triad(
                 artifacts_dir=context.artifacts_dir / ("gateway-" + name),
                 asgi_app=(gateway_asgi_apps or {}).get(name, "app.gateway.main:app"),
             )
-            resources.push_async_callback(asyncio.to_thread, close_gateway_process, gateway)
+            gateway = await asyncio.to_thread(gateway_starters[name])
+
+            def close_owned_gateway() -> None:
+                close_gateway_process(nodes[name].gateway if name in nodes else gateway)
+
+            resources.push_async_callback(asyncio.to_thread, close_owned_gateway)
             client = await resources.enter_async_context(httpx.AsyncClient(base_url=f"http://127.0.0.1:{gateway.port}", headers=LOCAL_TOKEN_HEADERS, timeout=90))
             health = await client.get("/api/gateway/health")
             assert health.status_code == 200, health.text
@@ -312,7 +320,7 @@ async def open_communication_triad(
                     package_version=installation.name, plugin_ids=("browser",),
                 )
             nodes[name] = CommunicationNode(workspaces[name], client, gateway_id, workspace_id,
-                backends[name], backend_starters[name], gateway_homes[name], gateway)
+                backends[name], backend_starters[name], gateway_homes[name], gateway, gateway_starters[name])
 
         expected_counts = {name: len(routes) if name in entry_nodes else
                            len(entries) * sum(peer == name for peer, _, _ in routes) for name, _ in layout}

@@ -42,7 +42,8 @@ export async function typingSearchContract(mode) {
     throw new Error(`逐键条件未收敛：${JSON.stringify({ requests: requests.length, metadata, items: items.map(item => item.label), busy: picker.busy })}`);
   };
   const change = value => { picker.value = value; changes.fire(); };
-  workspaceContext.publish({ ...before, gatewayId: owner.gatewayId, workspaces: [target] });
+  // 逐键查询发生在导航已发布目录之后，冷启动另由目录装具验证。
+  workspaceContext.publish({ ...before, gatewayId: owner.gatewayId, workspaces: [target], loading: false, error: null });
   globalThis.fetch = async (url, init) => {
     const path = new URL(String(url), location.origin).pathname;
     if (path === '/api/gateway/auth/local-credential') return Response.json({ data: { token: 'typing-contract' } });

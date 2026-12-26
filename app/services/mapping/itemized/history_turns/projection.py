@@ -3,17 +3,25 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 
+from app.domain.itemized.records import (
+    CanonicalItemRecord,
+    RuntimeNoticePayload,
+    task_input_notice,
+)
 from app.schemas.internal_v2.trace import TraceEventDTO
 from app.schemas.internal_v2.turn import (
     TurnDetailDTO,
+    TurnInputSummaryDTO,
     TurnResponseItemDTO,
     TurnSummaryDTO,
     TurnThinkingBlockDTO,
     TurnUserMessageDTO,
     TurnUserMessageSummaryDTO,
 )
+from app.services.mapping.user_message_content_projection import user_content_projection
 
 
 @dataclass(frozen=True, slots=True)
@@ -282,6 +290,61 @@ def bounded_text(
         char_count=len(candidate),
     )
     return candidate, len(candidate) < len(value)
+
+
+def visible_input(item: CanonicalItemRecord, annotations: Mapping[str, object]) -> tuple[TurnInputSummaryDTO, str]:
+    """大纲和按需复制共用展示正文，内部控制提示永不作为替代文本。"""
+    if item.turn_scope != "turn_root" or item.semantic_kind not in {"user_input", "task_input"}:
+        raise ValueError("此 Item 不是轮次根输入")
+    source = "user" if item.semantic_kind == "user_input" else "unknown"
+    text = ""
+    count = 0
+    refs: dict[str, str] = {}
+    payload = item.payload
+    if item.payload_kind != "opaque" and (item.source_manifest is None or item.source_manifest.protection == "public"):
+        if item.semantic_kind == "user_input":
+            display = (user_content_projection(payload["content"], payload)
+                       if isinstance(payload, Mapping) and "content" in payload else user_content_projection(payload))
+            text, count = display.visible_text, len(display.attachments)
+            channel = annotations.get("channel_source")
+            if isinstance(channel, Mapping) and channel.get("gateway_id") and channel.get("account_id"):
+                source = "channel"
+                refs.update(source_gateway_id=channel["gateway_id"], channel_account_id=channel["account_id"])
+                if channel.get("sender_name"):
+                    refs["source_name"] = channel["sender_name"]
+        else:
+            value = task_input_notice(payload)
+            assert isinstance(payload, Mapping)
+            source = payload["trigger"]
+            identity = payload["source_id"]
+            if not isinstance(value, str):
+                notice = RuntimeNoticePayload.from_dict(value)
+                count = len(notice.attachments)
+                if part := notice.display_part:
+                    text = part.text
+                    if part.kind == "generated_session_result":
+                        source = "result"
+                    origin = part.provenance
+                    if origin.source_session_id and origin.source_thread_id:
+                        refs.update(source_session_id=origin.source_session_id, source_thread_id=origin.source_thread_id)
+                        if origin.source_turn_id:
+                            refs["source_turn_id"] = origin.source_turn_id
+            address = annotations.get("source_address")
+            if source == "communication" and isinstance(address, Mapping) and all(
+                address.get(key) for key in ("gateway_id", "workspace_id", "session_id", "thread_id")
+            ):
+                refs.update(source_gateway_id=address["gateway_id"], source_workspace_id=address["workspace_id"],
+                            source_session_id=address["session_id"], source_thread_id=address["thread_id"])
+            elif source in {"seed", "delegation"} and annotations.get("parent_thread_id") and annotations.get("parent_session_id"):
+                refs.update(source_session_id=annotations["parent_session_id"], source_thread_id=annotations["parent_thread_id"])
+            if source == "persistent_task" and identity.startswith("persistent-task:"):
+                refs["task_id"] = identity.removeprefix("persistent-task:")
+            elif source == "follow_up" and identity.startswith("terminal:") and identity.endswith(":completion"):
+                refs["terminal_id"] = identity[len("terminal:"):-len(":completion")]
+            elif source == "goal" and identity.startswith("goal:") and identity.endswith(":state"):
+                refs["goal_id"] = identity[len("goal:"):-len(":state")]
+    return TurnInputSummaryDTO(source=source, preview=text[:200], truncated=len(text) > 200,
+                               attachment_count=count, **refs), text
 
 
 def summary(detail: TurnDetailDTO) -> TurnSummaryDTO:

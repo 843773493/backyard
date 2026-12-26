@@ -19,6 +19,8 @@ const base = '/api/gateway/maintenance/';
 page.on('pageerror', error => pageErrors.push(error.message));
 page.on('request', request => {
   const route = new URL(request.url()).pathname;
+  // 标题栏独立读取安装更新状态，面板的状态与写请求仍逐次核对。
+  if (route === base + 'installation-update' && request.method() === 'GET') return;
   if (route.startsWith(base)) requests.push(route.slice(base.length));
 });
 const responseTo = async (route, action) => {
@@ -40,13 +42,21 @@ try {
   await page.locator('.monaco-menu-container:visible').getByText('设置', { exact: true }).click();
   await page.locator('.settings-toc-container').getByText('运行与高级设置', { exact: true }).click();
   const panel = page.locator('.maintenance-settings');
+  const checkUnavailableWorkspace = async () => {
+    const name = '1 个工作区不可用';
+    await expect(panel.getByRole('alert')).toHaveText(name);
+    await panel.getByRole('button', { name, exact: true }).click();
+    const details = page.getByRole('dialog', { name, exact: true });
+    await expect(details).toContainText('续用工作区');
+    await details.getByRole('button', { name: '关闭', exact: true }).click();
+    await expect(details).toBeHidden();
+  };
   const open = page.locator('.settings-management-actions').getByRole('button', { name: '升级/维护', exact: true });
   await responseTo('status', async () => {
     await open.click();
     await expect(panel).toBeVisible();
-    await expect(panel.getByRole('alert')).toHaveCount(0);
   });
-  await expect(panel.getByRole('status')).toContainText('续用工作区');
+  await checkUnavailableWorkspace();
   const preflight = panel.getByRole('row').filter({ hasText: 'readonly_preflight_probe' });
   const job = panel.getByRole('row').filter({ hasText: 'retryable_maintenance_probe' });
   await expect(preflight).toContainText('FileNotFoundError');
@@ -75,7 +85,7 @@ try {
   assert.equal(resume.pause_action, 'pause');
   await expect(job.locator('.maintenance-state')).toHaveClass(/maintenance-state-pending/);
   await expect(preflight).toContainText('FileNotFoundError');
-  await expect(panel.getByRole('status')).toContainText('续用工作区');
+  await checkUnavailableWorkspace();
   assert.deepEqual(requests, ['status', 'pause', 'retry', 'pause']);
   assert.deepEqual(pageErrors, []);
 } catch (error) {

@@ -7,12 +7,13 @@ user_version fail-closed 与 WAL 连接约定。
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sqlite3
 import subprocess
 import sys
 import uuid
-from contextlib import closing
+from contextlib import aclosing, closing
 from dataclasses import fields
 from datetime import UTC, datetime
 from pathlib import Path
@@ -1361,7 +1362,7 @@ def test_publish_child_row_and_record_state_single_transaction(
     assert record.child_thread_id is not None
 
 
-def test_shared_fork_publication_and_delete_use_same_directory_commit(store: SessionControlStore) -> None:
+async def test_shared_fork_publication_and_delete_use_same_directory_commit(store: SessionControlStore) -> None:
     source = prepare_record(store)
     store.freeze_thread_creation_artifact_manifest("key-1", artifact_manifest="{}", artifact_manifest_hash="a" * 64)
     store.publish_thread_creation_record("key-1", session_id=PUBLISHED_OWNER_SESSION_ID)
@@ -1463,10 +1464,16 @@ def test_shared_fork_publication_and_delete_use_same_directory_commit(store: Ses
     )
     scope = read_thread_delete_scope(store, intent)
     plan = plan_thread_delete(scope=scope, rejection=None)
-    store.apply_auto_child_title(leaf, creation_key="reference-leaf", expected_title="同名", title="更新后的名称")
-    assert register_thread_delete(store, plan=plan, retired_queue_revision=3) is None
-    assert committed_delete(store, root) is None
-    accepted = remove(root, "confirmed", "new-preview")
+    async with aclosing(store.directory_changes(store.database_path, "child_threads")) as changes:
+        generation, _, revision, _ = await anext(changes)
+        store.apply_auto_child_title(leaf, creation_key="reference-leaf", expected_title="同名", title="更新后的名称")
+        assert await asyncio.wait_for(anext(changes), 2) == (generation, revision, revision + 1, [leaf])
+        assert register_thread_delete(store, plan=plan, retired_queue_revision=3) is None
+        assert committed_delete(store, root) is None
+        accepted = remove(root, "confirmed", "new-preview")
+        assert await asyncio.wait_for(anext(changes), 2) == (
+            generation, revision + 1, revision + 2, sorted((root, child, leaf)),
+        )
     assert accepted.state == "deleting"
     assert accepted.impact_tree[-1].title == "更新后的名称"
     for target in (root, child, leaf):
@@ -3740,8 +3747,17 @@ def test_thread_catalog_primary_key_frozen_for_uuidv7(
                 "AND tbl_name = 'thread_catalog' AND name NOT LIKE 'sqlite_%'"
             )
         }
-        # 主键仍只有 thread_id；另有一个供归档子 Thread 分页使用的索引。
-        assert index_names == {"idx_thread_catalog_archived"}
+        assert index_names == {"idx_thread_catalog_archived", "thread_directory_page", "thread_directory_pending"}
+        for statement, index in (
+            ("SELECT thread_id FROM thread_catalog WHERE deletion_revision IS NULL AND directory_pending IS NOT NULL",
+             "thread_directory_pending"),
+            ("SELECT thread_id FROM thread_catalog WHERE kind='child' AND archived_at IS NULL "
+             "AND deletion_revision IS NULL AND (directory_sort_at,thread_id)<('2026','thr') "
+             "ORDER BY directory_sort_at DESC,thread_id DESC LIMIT 65", "thread_directory_page"),
+        ):
+            plan = [row[3] for row in store.connection.execute("EXPLAIN QUERY PLAN " + statement)]
+            assert any(index in row for row in plan), plan
+            assert not any("TEMP B-TREE" in row for row in plan), plan
     finally:
         store.close()
 

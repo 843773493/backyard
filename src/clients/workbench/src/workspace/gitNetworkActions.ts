@@ -16,7 +16,7 @@ import { t } from '../../../shared/core/i18n/index.js';
 import { gatewayWorkspaceKey, gatewayWorkspaceOwner, type WorkspaceRouteOwner } from '../../../web/src/api/workspaceIdentity.js';
 import { getWorkspaceFileRoots, resolveWorkspaceFileReferences } from '../../../web/src/api/workspaceFilesystem.js';
 import { resourceFileRootUri } from '../../../web/src/utils/workspaceFileReferences.js';
-import type { WorkspaceGitCloneRequest, WorkspaceGitHistoryRef, WorkspaceGitNetworkDTO, WorkspaceGitNetworkOptionsDTO, WorkspaceGitNetworkRequest, WorkspaceGitNetworkStartedDTO, WorkspaceGitRemoteTagsDTO, WorkspaceGitSelectedRef } from '../../../web/src/types/protocol_generated/backyard/workspace/v2/public.js';
+import type { WorkspaceGitCloneRequest, WorkspaceGitHistoryRef, WorkspaceGitNetworkDTO, WorkspaceGitNetworkOptionsDTO, WorkspaceGitNetworkRequest, WorkspaceGitNetworkStartedDTO, WorkspaceGitRemoteTagsDTO, WorkspaceGitSelectedRef } from '@backyard/protocol/json/workspace/v2/public';
 import { IWorkspaceBrowser } from './browseWorkspace.js';
 import { workspaceFileSource, workspaceFileUri } from './workspaceFiles.js';
 import { gateway, GatewayRequestError } from './agentApi.js';

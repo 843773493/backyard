@@ -18,3 +18,4 @@
 - 根入口保持轻量，HTTP、日志与诊断由对应公开子模块显式使用。
 - 包资源及第三方依赖随制品交付，安装和启动不补装依赖。
 - 共享实现测试分别位于 `tests/unit/sdk/{python,node}`、`tests/contracts/sdk/{python,node}` 与 `tests/integration/sdk/{python,node}`；产品消费者验收留在产品 owner 目录。新增 SDK 模块须迁齐对应测试与矩阵，不能只修改旧 app 测试导入。
+- [Provider 用量协议](../proto/backyard/gateway/v2/provider_usage.proto)中金额按币种保留十进制文本，耗时按同版固定桶合并。日分组按修订覆盖，不累计重发页；工作区请求明细和测试结果不进入 Gateway 账本。归属见[跨端路由](../docs/architecture/cross-end-routing.md#provider-用量与费用归属)。

@@ -5,7 +5,7 @@ import { preloadThemeImage, type AppearanceBackground, type ImageDimensions } fr
 import { t } from '../../../shared/core/i18n/index.js';
 
 type ImageAsset = { url: string; packageAsset: boolean };
-interface TextureAsset extends ImageAsset { slice: number; field: string; error?: string }
+interface TextureAsset extends ImageAsset { slice?: number; field: string; error?: string }
 export interface AppearanceAssetInputs {
   background: AppearanceBackground;
   independentBackground?: boolean;
@@ -33,7 +33,7 @@ async function readTexture(url: string, signal: AbortSignal): Promise<ImageDimen
   const header = String.fromCharCode(...bytes);
   if ((blob.type !== 'image/png' || !header.startsWith('\x89PNG\r\n\x1a\n'))
     && (blob.type !== 'image/webp' || !header.startsWith('RIFF') || header.slice(8) !== 'WEBP')) {
-    throw new Error(`按钮边框纹理须为 PNG 或 WebP: ${url}`);
+    throw new Error(`按钮图片须为 PNG 或 WebP: ${url}`);
   }
   signal.throwIfAborted();
   const objectUrl = URL.createObjectURL(blob);
@@ -128,6 +128,10 @@ export async function prepareAppearanceAssets(
     try {
       if (asset.error) throw new Error(asset.error);
       const { width, height } = await read(asset.url, true);
+      if (asset.slice === undefined) {
+        result.textures.set(slot, `url(${JSON.stringify(asset.url)})`);
+        return;
+      }
       if (2 * asset.slice >= Math.min(width, height)) throw new Error(`图片宽高必须大于两倍 slice，实际为 ${width} × ${height}`);
       result.textures.set(slot, `url(${JSON.stringify(asset.url)}) ${asset.slice}`);
     } catch (error) {

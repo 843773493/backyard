@@ -116,6 +116,7 @@ from app.runtime.litellm_runtime import (
 )
 from app.runtime.network_proxy import ProxyRoutes
 from app.runtime.provider_errors import classify_provider_failure
+from app.services.infrastructure.provider_usage.capture import UsageTarget, capture
 
 logger = logging.getLogger(__name__)
 
@@ -138,6 +139,7 @@ class BackyardLiteLLMChatModel(LiteLLMHistoryProjectionMixin, ChatLiteLLM):
     _uses_http_handler: ClassVar[bool] = False
     _owned_sync_client: Any = PrivateAttr(default=None)
     _owned_async_client: Any = PrivateAttr(default=None)
+    _usage_target: UsageTarget | None = PrivateAttr(default=None)
 
     @property
     def _uses_sdk_http_handler(self) -> bool:
@@ -712,77 +714,83 @@ class BackyardLiteLLMChatModel(LiteLLMHistoryProjectionMixin, ChatLiteLLM):
         )
         delta_sink = get_current_model_delta_sink()
         attempts = self._stream_attempt_count()
-        for attempt in range(1, attempts + 1):
-            first_chunk_yielded = False
-            part_state = _StreamPartState()
-            semantic_delta_seen = False
-            response_payload = _StreamedResponsePayloadBuilder()
-            raw_stream = self.completion_with_retry(
-                messages=message_dicts,
-                run_manager=run_manager,
-                **params,
-            )
-            apply_upstream_call_details(raw_stream)
-            scope = get_current_turn_execution_scope()
-            hook_id = None
-            if scope is not None:
-                hook_id = scope.effective_cancellation_signal.add_hook(
-                    lambda _reason, stream=raw_stream: _close_sync_stream(stream)
-                )
-            try:
+        with capture(self._usage_target) as meter:
+            for attempt in range(1, attempts + 1):
+                first_chunk_yielded = False
+                part_state = _StreamPartState()
+                semantic_delta_seen = False
+                response_payload = _StreamedResponsePayloadBuilder()
+                with meter.sending():
+                    raw_stream = self.completion_with_retry(
+                        messages=message_dicts,
+                        run_manager=run_manager,
+                        **params,
+                    )
+                apply_upstream_call_details(raw_stream)
+                scope = get_current_turn_execution_scope()
+                hook_id = None
+                if scope is not None:
+                    hook_id = scope.effective_cancellation_signal.add_hook(
+                        lambda _reason, stream=raw_stream: _close_sync_stream(stream)
+                    )
                 try:
-                    iterator = iter(raw_stream)
-                except ScopeCancelledError:
-                    raise
-                except Exception as error:
-                    self._record_completion_error(error)
-                    raise
-                while True:
                     try:
-                        raw_chunk = next(iterator)
-                    except StopIteration:
-                        break
+                        iterator = iter(raw_stream)
                     except ScopeCancelledError:
                         raise
                     except Exception as error:
                         self._record_completion_error(error)
                         raise
-                    if scope is not None:
-                        scope.raise_if_cancelled()
-                    for cg_chunk in self._convert_stream_response_chunk(
-                        raw_chunk,
-                        first_chunk_yielded=first_chunk_yielded,
-                        part_state=part_state,
-                    ):
-                        response_payload.add(cg_chunk.message)
-                        if message_chunk_has_semantic_delta(cg_chunk.message):
-                            semantic_delta_seen = True
-                            if delta_sink is not None:
-                                raise RuntimeError(
-                                    "同步 LiteLLM 模型流不能承载异步消息流 delta hook；"
-                                    "AgentLoop 必须使用异步模型流"
+                    while True:
+                        try:
+                            with meter.sending():
+                                raw_chunk = next(iterator)
+                        except StopIteration:
+                            break
+                        except ScopeCancelledError:
+                            raise
+                        except Exception as error:
+                            self._record_completion_error(error)
+                            raise
+                        meter.observe_chat_stream(raw_stream, raw_chunk)
+                        if scope is not None:
+                            scope.raise_if_cancelled()
+                        for cg_chunk in self._convert_stream_response_chunk(
+                            raw_chunk,
+                            first_chunk_yielded=first_chunk_yielded,
+                            part_state=part_state,
+                        ):
+                            response_payload.add(cg_chunk.message)
+                            if message_chunk_has_semantic_delta(cg_chunk.message):
+                                semantic_delta_seen = True
+                                if delta_sink is not None:
+                                    raise RuntimeError(
+                                        "同步 LiteLLM 模型流不能承载异步消息流 delta hook；"
+                                        "AgentLoop 必须使用异步模型流"
+                                    )
+                            first_chunk_yielded = True
+                            if run_manager:
+                                run_manager.on_llm_new_token(
+                                    _message_chunk_token(cg_chunk.message),
+                                    chunk=cg_chunk,
                                 )
-                        first_chunk_yielded = True
-                        if run_manager:
-                            run_manager.on_llm_new_token(
-                                _message_chunk_token(cg_chunk.message),
-                                chunk=cg_chunk,
-                            )
-                        yield cg_chunk
-            finally:
-                if scope is not None and hook_id is not None:
-                    scope.cancellation_signal.remove_hook(hook_id)
-                _close_sync_stream(raw_stream)
-            if scope is not None:
-                scope.raise_if_cancelled()
-            if self._has_real_stream_termination(raw_stream):
-                record_upstream_response(response_payload.build())
-                return
-            error = self._incomplete_stream_error(attempt)
-            record_upstream_error(error)
-            if semantic_delta_seen or not should_retry_model_request(error, sends=attempt, limit=attempts, default=True):
-                raise error
-        raise self._incomplete_stream_error(attempts)
+                            yield cg_chunk
+                finally:
+                    meter.observe_chat_stream(raw_stream)
+                    if scope is not None and hook_id is not None:
+                        scope.cancellation_signal.remove_hook(hook_id)
+                    _close_sync_stream(raw_stream)
+                if scope is not None:
+                    scope.raise_if_cancelled()
+                if self._has_real_stream_termination(raw_stream):
+                    record_upstream_response(response_payload.build())
+                    return
+                error = self._incomplete_stream_error(attempt)
+                record_upstream_error(error)
+                meter.finish("failed")
+                if semantic_delta_seen or not should_retry_model_request(error, sends=attempt, limit=attempts, default=True):
+                    raise error
+            raise self._incomplete_stream_error(attempts)
 
     async def _astream(
         self,
@@ -797,77 +805,85 @@ class BackyardLiteLLMChatModel(LiteLLMHistoryProjectionMixin, ChatLiteLLM):
         delta_sink = get_current_model_delta_sink()
         model_call_id = resolve_model_run_id(delta_sink, run_manager)
         attempts = self._stream_attempt_count()
-        for attempt in range(1, attempts + 1):
-            first_chunk_yielded = False
-            part_state = _StreamPartState()
-            semantic_delta_seen = False
-            response_payload = _StreamedResponsePayloadBuilder()
-            raw_stream = await self.acompletion_with_retry(
-                messages=message_dicts,
-                run_manager=run_manager,
-                **params,
-            )
-            apply_upstream_call_details(raw_stream)
-            scope = get_current_turn_execution_scope()
-            signal = scope.effective_cancellation_signal if scope else None
-            try:
-                cancelable_stream = CancelableStream(raw_stream, signal)
-            except ScopeCancelledError:
-                raise
-            except Exception as error:
-                self._record_completion_error(error)
-                raise
-            async with cancelable_stream:
-                iterator = aiter(cancelable_stream)
-                while True:
-                    try:
-                        raw_chunk = await anext(iterator)
-                    except StopAsyncIteration:
-                        break
-                    except ScopeCancelledError:
-                        raise
-                    except Exception as error:
-                        self._record_completion_error(error)
-                        raise
-                    if scope is not None:
-                        scope.raise_if_cancelled()
-                    for cg_chunk in self._convert_stream_response_chunk(
-                        raw_chunk,
-                        first_chunk_yielded=first_chunk_yielded,
-                        part_state=part_state,
-                    ):
-                        response_payload.add(cg_chunk.message)
-                        if message_chunk_has_semantic_delta(cg_chunk.message):
-                            semantic_delta_seen = True
+        with capture(self._usage_target) as meter:
+            for attempt in range(1, attempts + 1):
+                first_chunk_yielded = False
+                part_state = _StreamPartState()
+                semantic_delta_seen = False
+                response_payload = _StreamedResponsePayloadBuilder()
+                with meter.sending():
+                    raw_stream = await self.acompletion_with_retry(
+                        messages=message_dicts,
+                        run_manager=run_manager,
+                        **params,
+                    )
+                apply_upstream_call_details(raw_stream)
+                scope = get_current_turn_execution_scope()
+                signal = scope.effective_cancellation_signal if scope else None
+                try:
+                    cancelable_stream = CancelableStream(raw_stream, signal)
+                except ScopeCancelledError:
+                    raise
+                except Exception as error:
+                    self._record_completion_error(error)
+                    raise
+                async with cancelable_stream:
+                    iterator = aiter(cancelable_stream)
+                    while True:
+                        try:
+                            with meter.sending():
+                                raw_chunk = await anext(iterator)
+                        except StopAsyncIteration:
+                            meter.observe_chat_stream(raw_stream)
+                            break
+                        except (asyncio.CancelledError, ScopeCancelledError):
+                            meter.observe_chat_stream(raw_stream)
+                            raise
+                        except Exception as error:
+                            meter.observe_chat_stream(raw_stream)
+                            self._record_completion_error(error)
+                            raise
+                        meter.observe_chat_stream(raw_stream, raw_chunk)
+                        if scope is not None:
+                            scope.raise_if_cancelled()
+                        for cg_chunk in self._convert_stream_response_chunk(
+                            raw_chunk,
+                            first_chunk_yielded=first_chunk_yielded,
+                            part_state=part_state,
+                        ):
+                            response_payload.add(cg_chunk.message)
+                            if message_chunk_has_semantic_delta(cg_chunk.message):
+                                semantic_delta_seen = True
+                                if delta_sink is not None:
+                                    if model_call_id is None:
+                                        await delta_sink.accept_message_chunk(
+                                            cg_chunk.message
+                                        )
+                                    else:
+                                        await delta_sink.accept_message_chunk(
+                                            cg_chunk.message,
+                                            model_call_id=model_call_id,
+                                        )
+                            first_chunk_yielded = True
                             if delta_sink is not None:
-                                if model_call_id is None:
-                                    await delta_sink.accept_message_chunk(
-                                        cg_chunk.message
-                                    )
-                                else:
-                                    await delta_sink.accept_message_chunk(
-                                        cg_chunk.message,
-                                        model_call_id=model_call_id,
-                                    )
-                        first_chunk_yielded = True
-                        if delta_sink is not None:
-                            record_visible_model_text(cg_chunk.message.text)
-                        if run_manager:
-                            await run_manager.on_llm_new_token(
-                                _message_chunk_token(cg_chunk.message),
-                                chunk=cg_chunk,
-                            )
-                        yield cg_chunk
-            if scope is not None:
-                scope.raise_if_cancelled()
-            if self._has_real_stream_termination(raw_stream):
-                record_upstream_response(response_payload.build())
-                return
-            error = self._incomplete_stream_error(attempt)
-            record_upstream_error(error)
-            if semantic_delta_seen or not should_retry_model_request(error, sends=attempt, limit=attempts, default=True):
-                raise error
-        raise self._incomplete_stream_error(attempts)
+                                record_visible_model_text(cg_chunk.message.text)
+                            if run_manager:
+                                await run_manager.on_llm_new_token(
+                                    _message_chunk_token(cg_chunk.message),
+                                    chunk=cg_chunk,
+                                )
+                            yield cg_chunk
+                if scope is not None:
+                    scope.raise_if_cancelled()
+                if self._has_real_stream_termination(raw_stream):
+                    record_upstream_response(response_payload.build())
+                    return
+                error = self._incomplete_stream_error(attempt)
+                record_upstream_error(error)
+                meter.finish("failed")
+                if semantic_delta_seen or not should_retry_model_request(error, sends=attempt, limit=attempts, default=True):
+                    raise error
+            raise self._incomplete_stream_error(attempts)
 
     def _convert_stream_response_chunk(
         self,
@@ -1007,7 +1023,9 @@ class BackyardLiteLLMChatModel(LiteLLMHistoryProjectionMixin, ChatLiteLLM):
                 messages, stop=stop, run_manager=run_manager, stream=True, **kwargs,
             ))
         message_dicts, params = self._create_message_dicts(messages, stop, stream=False, **kwargs)
-        response = self.completion_with_retry(messages=message_dicts, run_manager=run_manager, **params)
+        with capture(self._usage_target) as meter, meter.sending():
+            response = self.completion_with_retry(messages=message_dicts, run_manager=run_manager, **params)
+            meter.observe(response)
         record_upstream_response(_as_dict(response))
         result = self._create_chat_result(response)
         return self._canonicalize_chat_result(result)
@@ -1027,9 +1045,11 @@ class BackyardLiteLLMChatModel(LiteLLMHistoryProjectionMixin, ChatLiteLLM):
                 messages, stop=stop, run_manager=run_manager, stream=True, **kwargs,
             ))
         message_dicts, params = self._create_message_dicts(messages, stop, stream=False, **kwargs)
-        response = await self._await_nonstream_response(
-            self.acompletion_with_retry(messages=message_dicts, run_manager=run_manager, **params),
-        )
+        with capture(self._usage_target) as meter, meter.sending():
+            response = await self._await_nonstream_response(
+                self.acompletion_with_retry(messages=message_dicts, run_manager=run_manager, **params),
+            )
+            meter.observe(response)
         record_upstream_response(_as_dict(response))
         result = self._create_chat_result(response)
         result = self._canonicalize_chat_result(result)

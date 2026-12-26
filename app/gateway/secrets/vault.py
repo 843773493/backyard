@@ -1,13 +1,14 @@
-"""单 Gateway writer 的小型密钥库；修改后原子发布，不缓存明文。"""
+"""单 Gateway writer 的凭据库；密文认证原目标、用途、绑定和修订。"""
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
 from pathlib import Path
 from threading import RLock
 from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from app.core.filesystem import (
     atomic_write_private,
@@ -15,9 +16,15 @@ from app.core.filesystem import (
     restrict_private_path_access,
 )
 from app.gateway.secrets.master_key import master_key
-from app.schemas.gateway.secrets import ResolvedSecret, SecretMetadataDTO
+from app.schemas.gateway.secrets import (
+    CreateSecretRequest,
+    ResolvedSecret,
+    SecretBindings,
+    SecretMetadataDTO,
+    SecretUse,
+)
 
-VAULT_FORMAT_VERSION: Annotated[int, "backyard.version:gateway.secret-vault"] = 1
+VAULT_FORMAT_VERSION: Annotated[int, "backyard.version:gateway.secret-vault"] = 2
 
 
 class SecretConflictError(ValueError):
@@ -27,29 +34,35 @@ class SecretConflictError(ValueError):
 class _Record(SecretMetadataDTO):
     ciphertext: str = Field(repr=False)
 
+    def metadata(self) -> SecretMetadataDTO:
+        return SecretMetadataDTO.model_validate(self.model_dump(exclude={"ciphertext"}))
+
 
 class _Vault(BaseModel):
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
-    version: int = Field(default=VAULT_FORMAT_VERSION, ge=VAULT_FORMAT_VERSION, le=VAULT_FORMAT_VERSION)
-    items: list[_Record] = Field(default_factory=list)
+    version: int = Field(strict=True, ge=VAULT_FORMAT_VERSION, le=VAULT_FORMAT_VERSION)
+    items: list[_Record]
 
 
 class SecretVault:
-    def __init__(self, directory: Path) -> None:
+    def __init__(self, directory: Path, *, gateway_id: str) -> None:
         self.directory = directory
+        self.gateway_id = gateway_id
         self._lock = RLock()
 
     def _read(self) -> _Vault:
-        path = self.directory / "vault.json"
-        try:
-            stream = open_private_file(path)
-        except FileNotFoundError:
-            return _Vault()
+        stream = open_private_file(self.directory / "vault.json", missing_ok=True)
+        if stream is None:
+            return _Vault(version=VAULT_FORMAT_VERSION, items=[])
         with stream:
-            vault = _Vault.model_validate_json(stream.read())
+            raw = stream.read()
+        try:
+            vault = _Vault.model_validate_json(raw)
+        except ValidationError:
+            raise ValueError("凭据库格式或版本不受支持；请保留原件并核实来源和用途，不能自动改写") from None
         if len({item.id for item in vault.items}) != len(vault.items):
-            raise ValueError("命名密钥库包含重复 ID")
+            raise ValueError("凭据库包含重复 ID")
         return vault
 
     def _prepare_write(self) -> None:
@@ -59,53 +72,88 @@ class SecretVault:
     def _cipher(self, *, create: bool = False):
         from app.runtime.secret_cipher import Fernet
 
-        key = master_key(self.directory / "master.key", create=create)
-        return Fernet(key)
+        return Fernet(master_key(self.directory / "master.key", create=create))
 
     def _write(self, vault: _Vault) -> None:
         atomic_write_private(self.directory / "vault.json", vault.model_dump_json(indent=2).encode(), inherit=True)
 
-    @staticmethod
-    def _metadata(vault: _Vault) -> list[SecretMetadataDTO]:
-        return [SecretMetadataDTO.model_validate(item.model_dump(exclude={"ciphertext"})) for item in vault.items]
+    def _context(self, metadata: SecretMetadataDTO) -> bytes:
+        return json.dumps([VAULT_FORMAT_VERSION, self.gateway_id, metadata.model_dump(mode="json")],
+                          sort_keys=True, separators=(",", ":")).encode() + b"\n"
+
+    def _seal(self, metadata: SecretMetadataDTO, value: str, cipher) -> _Record:
+        if metadata.purpose == "website":
+            try:
+                account = json.loads(value)
+            except ValueError:
+                raise ValueError("网站凭据要求账号和密码") from None
+            if (not isinstance(account, dict) or account.keys() != {"username", "password"}
+                    or not all(isinstance(v, str) and v for v in account.values())):
+                raise ValueError("网站凭据要求账号和密码")
+        ciphertext = cipher.encrypt(self._context(metadata) + value.encode()).decode()
+        return _Record(**metadata.model_dump(), ciphertext=ciphertext)
+
+    def _open(self, item: _Record, cipher) -> str:
+        from app.runtime.secret_cipher import InvalidToken
+
+        try:
+            payload = cipher.decrypt(item.ciphertext.encode())
+        except InvalidToken:
+            raise PermissionError("凭据密文校验失败，请核实原主密钥与凭据库") from None
+        context = self._context(item.metadata())
+        if not payload.startswith(context):
+            raise PermissionError("凭据密文与所属 Gateway、绑定或修订不一致")
+        return payload[len(context):].decode()
 
     def list(self) -> list[SecretMetadataDTO]:
         with self._lock:
-            return self._metadata(self._read())
+            return [item.metadata() for item in self._read().items]
 
-    def create(self, *, secret_id: str, name: str, value: str) -> SecretMetadataDTO:
+    def create(self, request: CreateSecretRequest) -> SecretMetadataDTO:
         with self._lock:
             vault = self._read()
-            if any(item.id == secret_id for item in vault.items):
-                raise SecretConflictError("命名密钥 ID 已存在；请读取原目标元数据，不得重发创建")
+            if any(item.id == request.id for item in vault.items):
+                raise SecretConflictError("凭据 ID 已存在；请读取原目标元数据，不得重发创建")
             self._prepare_write()
             cipher = self._cipher(create=not (self.directory / "vault.json").exists())
             now = datetime.now(UTC).isoformat()
-            item = _Record(id=secret_id, name=name.strip(), revision=1, created_at=now, updated_at=now,
-                           ciphertext=cipher.encrypt(value.encode()).decode())
-            self._write(_Vault(items=[*vault.items, item]))
-            return SecretMetadataDTO.model_validate(item.model_dump(exclude={"ciphertext"}))
+            metadata = SecretMetadataDTO(**request.model_dump(exclude={"value"}), revision=1, created_at=now, updated_at=now)
+            vault.items.append(self._seal(metadata, request.value.get_secret_value(), cipher))
+            self._write(vault)
+            return metadata
 
-    def update(self, secret_id: str, *, expected_revision: int, name: str, value: str | None) -> list[SecretMetadataDTO]:
+    def update(self, secret_id: str, *, expected_revision: int, name: str, value: str | None,
+               replace_bindings: SecretBindings | None = None) -> list[SecretMetadataDTO]:
         with self._lock:
             vault = self._read()
             item = self._find(vault, secret_id, expected_revision)
-            updated = item.model_copy(update={"name": name.strip(), "revision": item.revision + 1,
+            if item.purpose in {"mcp_header", "plugin"} and value is not None:
+                raise SecretConflictError("固定版本不能原地更换值，请由业务入口新建版本")
+            if replace_bindings is not None and item.purpose not in {"model", "proxy"}:
+                raise SecretConflictError("不能改变限定用途的绑定，请由业务入口创建新凭据")
+            cipher = self._cipher()
+            previous = self._open(item, cipher)
+            metadata = SecretMetadataDTO.model_validate({
+                **item.metadata().model_dump(), "name": name.strip(), "revision": item.revision + 1,
                 "updated_at": datetime.now(UTC).isoformat(),
-                "ciphertext": item.ciphertext if value is None else self._cipher().encrypt(value.encode()).decode()})
-            replacement = _Vault(items=[updated if entry.id == secret_id else entry for entry in vault.items])
+                "bindings": item.bindings if replace_bindings is None else replace_bindings.items,
+            })
+            vault.items[vault.items.index(item)] = self._seal(metadata, previous if value is None else value, cipher)
             self._prepare_write()
-            self._write(replacement)
-            return self._metadata(replacement)
+            self._write(vault)
+            return [entry.metadata() for entry in vault.items]
 
     def delete(self, secret_id: str, *, expected_revision: int) -> list[SecretMetadataDTO]:
         with self._lock:
             vault = self._read()
-            self._find(vault, secret_id, expected_revision)
-            replacement = _Vault(items=[entry for entry in vault.items if entry.id != secret_id])
+            item = self._find(vault, secret_id, expected_revision)
+            if item.purpose in {"mcp_header", "plugin"}:
+                raise SecretConflictError("固定版本仍须由所属业务确认活动、候选和恢复引用已结清")
+            self._open(item, self._cipher())
+            vault.items.remove(item)
             self._prepare_write()
-            self._write(replacement)
-            return self._metadata(replacement)
+            self._write(vault)
+            return [entry.metadata() for entry in vault.items]
 
     @staticmethod
     def _find(vault: _Vault, secret_id: str, revision: int | None = None) -> _Record:
@@ -113,13 +161,42 @@ class SecretVault:
         if item is None:
             raise KeyError(secret_id)
         if revision is not None and item.revision != revision:
-            raise SecretConflictError("命名密钥已被其它操作修改，请重新读取后再操作")
+            raise SecretConflictError("凭据已被其它操作修改，请重新读取后再操作")
         return item
 
-    def resolve(self, ids: list[str]) -> dict[str, ResolvedSecret]:
+    def resolve(self, uses: list[SecretUse]) -> dict[str, ResolvedSecret]:
+        if not uses:
+            return {}
         with self._lock:
             vault = self._read()
-            selected = [self._find(vault, secret_id) for secret_id in dict.fromkeys(ids)]
+            selected: dict[str, _Record] = {}
+            for use in uses:
+                item = self._find(vault, use.id, use.expected_revision)
+                if use.binding not in item.bindings:
+                    raise PermissionError("凭据用途或精确目标未获授权")
+                selected[item.id] = item
             cipher = self._cipher()
-            return {item.id: ResolvedSecret(revision=item.revision, value=cipher.decrypt(item.ciphertext.encode()).decode())
-                    for item in selected}
+            return {key: ResolvedSecret(revision=item.revision, value=self._open(item, cipher))
+                    for key, item in selected.items()}
+
+    def release_plugin_versions(self, uses: list[SecretUse]) -> list[str]:
+        """仅接受原配置 owner 已结清的精确插件版本，重复释放不影响其它记录。"""
+        with self._lock:
+            vault = self._read()
+            by_id = {item.id: item for item in vault.items}
+            removed = []
+            for use in uses:
+                if use.binding.purpose != "plugin":
+                    raise PermissionError("只允许结清插件私有版本")
+                item = by_id.pop(use.id, None)
+                if item is None:
+                    continue
+                if item.bindings != (use.binding,):
+                    raise PermissionError("插件凭据版本不属于申请释放的绑定")
+                self._open(item, self._cipher())
+                removed.append(item.id)
+            if removed:
+                self._prepare_write()
+                vault.items = list(by_id.values())
+                self._write(vault)
+            return removed

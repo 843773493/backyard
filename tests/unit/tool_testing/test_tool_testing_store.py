@@ -16,11 +16,11 @@ def test_tool_test_store_lists_readable_run_files(tmp_path: Path) -> None:
     store = ToolTestStore(root=tmp_path / "tool_tests")
     store.reset_tool("apply_patch")
     store.write_run(
-        "run_a", {"run_id": "run_a", "tool_name": "apply_patch", "created_at": "2"}
+        "run_a", {"run_id": "run_a", "tool_name": "apply_patch", "created_at": "2", "status": "completed", "models": []}
     )
     store.reset_tool("edit_file")
     store.write_run(
-        "run_b", {"run_id": "run_b", "tool_name": "edit_file", "created_at": "1"}
+        "run_b", {"run_id": "run_b", "tool_name": "edit_file", "created_at": "1", "status": "completed", "models": []}
     )
 
     assert [item["run_id"] for item in store.list_runs(tool_name="apply_patch")] == [
@@ -47,7 +47,7 @@ def test_store_io_failure_keeps_original_in_diagnostics(
 ) -> None:
     store = ToolTestStore(root=tmp_path / "tool_tests")
     store.reset_tool("apply_patch")
-    payload = {"run_id": "run_a", "tool_name": "apply_patch", "created_at": "1"}
+    payload = {"run_id": "run_a", "tool_name": "apply_patch", "created_at": "1", "status": "completed", "models": []}
     store.write_run("run_a", payload)
     attempt = store.prepare_attempt_dir(tool_name="apply_patch", run_id="run_a", attempt_id="attempt_a")
     next_attempt = store.attempt_dir("apply_patch", "run_a", "attempt_b")
@@ -58,8 +58,8 @@ def test_store_io_failure_keeps_original_in_diagnostics(
         "initialize": ("mkdir", store.root),
         "reset_tool": ("mkdir", store.tool_dir("apply_patch")),
         "prepare_attempt": ("mkdir", next_attempt),
-        "write_attempt": ("write_text", attempt / "result.json.tmp"),
-        "write_run": ("write_text", store.tool_dir("apply_patch") / "run.json.tmp"),
+        "write_attempt": ("atomic_write", attempt / "result.json"),
+        "write_run": ("atomic_write", store.tool_dir("apply_patch") / "run.json"),
         "read_run": ("read_text", store.tool_dir("apply_patch") / "run.json"),
         "list_runs": ("read_text", store.tool_dir("apply_patch") / "run.json"),
     }[stage]
@@ -72,7 +72,10 @@ def test_store_io_failure_keeps_original_in_diagnostics(
         "read_run": lambda: store.read_run("run_a"),
         "list_runs": lambda: store.list_runs(),
     }[stage]
-    actual = getattr(Path, method)
+    from app.tool_testing import store as store_module
+
+    owner = store_module if method == "atomic_write" else Path
+    actual = getattr(owner, method)
 
     def fail(path: Path, *args: object, **kwargs: object) -> object:
         if path == target:
@@ -80,7 +83,7 @@ def test_store_io_failure_keeps_original_in_diagnostics(
         return actual(path, *args, **kwargs)
 
     with monkeypatch.context() as patch:
-        patch.setattr(Path, method, fail)
+        patch.setattr(owner, method, fail)
         with pytest.raises(PermissionError) as caught:
             operation()
     assert caught.value is not original and caught.value.__cause__ is original
@@ -160,7 +163,7 @@ def test_corrupt_record_rejection_survives_diagnostic_io_failure(
     store = ToolTestStore(root=tmp_path / "tool_tests")
     directory = store.reset_tool("apply_patch")
     record = directory / "run.json"
-    payload = {"run_id": "run_a", "tool_name": "apply_patch", "created_at": "1"}
+    payload = {"run_id": "run_a", "tool_name": "apply_patch", "created_at": "1", "status": "completed", "models": []}
     store.write_run("run_a", payload)
     original = record.read_bytes()
     if damage == "directory":

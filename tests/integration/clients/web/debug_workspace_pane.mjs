@@ -12,9 +12,11 @@ export function workspaceDebugPane(page) {
     await page.getByRole('menuitem', { name: action, exact: true }).click({ delay: 130 });
   };
   const form = async (name, script) => {
+    const picker = page.locator('.quick-input-widget');
+    await picker.getByText(script.endsWith('.py') ? 'python-default' : 'node-default', { exact: true }).click();
     const dialog = page.getByRole('dialog');
     await dialog.getByPlaceholder('配置名称', { exact: true }).fill(name);
-    await dialog.getByPlaceholder('目标 Node 脚本', { exact: true }).fill(script);
+    await dialog.getByPlaceholder('目标脚本', { exact: true }).fill(script);
     await dialog.getByRole('button', { name: '保存', exact: true }).click();
     await expect(row(name)).toBeVisible({ timeout: 10000 });
   };

@@ -176,7 +176,7 @@ async function terminalColors(target, frame) {
   return colors;
 }
 async function launch(home, { awaitEditors = true } = {}) {
-  const args = ['--no-sandbox', `--gateway=${proxyOrigin}`];
+  const args = ['--no-sandbox', '--use-fake-device-for-media-stream', `--gateway=${proxyOrigin}`];
   const instance = await _electron.launch({ executablePath: executable, args, cwd,
     env: { ...process.env, BACKYARD_HOME: home, PATH: emptyPath }, timeout: 60_000 });
   const nativeProcess = instance.process();
@@ -288,6 +288,35 @@ try {
   });
   assert.deepEqual(preferences, { nodeIntegration: false, contextIsolation: true, sandbox: true, webviewTag: false });
   checks.noRendererNode = true;
+  // 仅替换硬件，授权仍由正式主进程判断。
+  const permissions = await page.evaluate(async () => {
+    async function request(frame, constraints) {
+      try {
+        const stream = await frame.navigator.mediaDevices.getUserMedia(constraints);
+        const tracks = stream.getTracks();
+        tracks.forEach(track => track.stop());
+        return tracks.map(track => [track.kind, track.readyState]);
+      } catch (error) {
+        return error.name;
+      }
+    }
+    const audio = await request(window, { audio: true });
+    const video = await request(window, { video: true });
+    const mixed = await request(window, { audio: true, video: true });
+    const frame = document.createElement('iframe');
+    frame.srcdoc = '<body></body>';
+    await new Promise(resolve => {
+      frame.onload = resolve;
+      document.body.append(frame);
+    });
+    const nested = await request(frame.contentWindow, { audio: true });
+    frame.remove();
+    return { audio, video, mixed, nested };
+  });
+  assert.deepEqual(permissions, {
+    audio: [['audio', 'ended']], video: 'NotAllowedError', mixed: 'NotAllowedError', nested: 'NotAllowedError',
+  });
+  checks.microphonePermission = true;
 
   const workspaceRow = page.getByTestId(`workspace-node-${JSON.stringify([gatewayId, workspaceId])}`);
   await workspaceRow.hover();

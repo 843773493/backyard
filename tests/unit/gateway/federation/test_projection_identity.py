@@ -1,9 +1,11 @@
 """从注册/配置入口验证远端投影身份；SSH 和 HTTP transport 使用明确替身。"""
 
+import asyncio
 from collections.abc import Iterator
 from contextlib import closing
 from copy import deepcopy
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
+from datetime import timedelta
 from pathlib import Path
 from ssl import SSLContext
 
@@ -278,7 +280,26 @@ async def test_same_source_connections_share_one_resource_until_explicit_unbind(
         assert registry.registry_revision == revision
         assert projection_state.load_workspace_registry() == published
 
-        registry.remove_remote_gateway(remote_peers[0].connection_id)
+        first, second = (peer.connection_id for peer in remote_peers)
+        other = registry.acquire_route_reference(key, streaming=streaming, gateway_connection_id=second)
+        first_lease = registry.route_lease(key, connection_id=first)
+        old_generation = registry.connection_generation(first)
+        connection = registry.remote_gateway_connection(first)
+        registry.update_remote_gateway_metadata(replace(connection, name="新名称"), registry.remote_connection_revision(first))
+        assert not first_lease.invalidated.is_set() and registry.connection_generation(first) == old_generation
+        replacement = WorkspaceRuntime(service_urls={"workspace_api": "http://replacement.test"})
+        registry.apply_remote_projection_snapshot(
+            connection=registry.remote_gateway_connection(first),
+            projections=(replace(target, remote_gateway_connection_ids=(first,), backend_url="http://replacement.test"),),
+            runtime=replacement,
+        )
+        assert first_lease.invalidated.is_set() and not other.invalidated.is_set()
+        first_lease = registry.route_lease(key, connection_id=first)
+        registry.disable_remote_gateway(first, registry.remote_connection_revision(first))
+        assert first_lease.invalidated.is_set() and not other.invalidated.is_set()
+        registry.remove_remote_gateway(first)
+        assert not other.invalidated.is_set()
+        registry.release_route_reference(other, streaming=streaming)
         assert ambiguous_lease.invalidated.is_set()
         assert len(registry.targets()) == 1
         assert registry.resolve(key).remote_gateway_connection_ids == (remote_peers[1].connection_id,)
@@ -294,3 +315,132 @@ async def test_same_source_connections_share_one_resource_until_explicit_unbind(
         finally:
             registry.release_route_reference(lease, streaming=streaming)
         assert registry.route_reference_counts(key) == (0, 0)
+
+
+@pytest.mark.parametrize("action", ["rename", "recreate", "revoke", "disable"])
+async def test_restore_publishes_only_to_the_original_registration(
+    tmp_path: Path, remote_peers: tuple[RemotePeer, ...], projection_state: GatewayStateStore,
+    monkeypatch: pytest.MonkeyPatch, action: str,
+) -> None:
+    peer = remote_peers[0]
+    key = peer.connection_id
+    store = FederationCredentialStore(storage_path=tmp_path / "gateway/credentials/federation.json")
+    with closing(GatewayWorkspaceRegistry(
+        storage_path=tmp_path / "registry.json", state_store=projection_state, gateway_id=LOCAL_GATEWAY,
+    )) as registry:
+        async def register():
+            return await remote_gateway.register_remote_gateway(
+                registry=registry, log_dir=tmp_path / "logs", name=peer.host, host=peer.host, port=22,
+                username="developer", private_key_path=None, ssh_config_host=peer.host,
+                remote_gateway_port=8014, connection_id=key,
+            )
+
+        await register()
+        original = store.get(key)
+        generation = registry.connection_generation(key)
+        acquired, release = asyncio.Event(), asyncio.Event()
+        discover = remote_gateway.discover_remote_gateway
+
+        async def delayed(**kwargs):
+            result = await discover(**kwargs)
+            if not acquired.is_set():
+                acquired.set()
+                await release.wait()
+            return result
+
+        monkeypatch.setattr(remote_gateway, "discover_remote_gateway", delayed)
+        peer.cursor = 2
+        task = asyncio.create_task(remote_gateway.restore_remote_gateway(
+            registry=registry, connection_id=key, log_dir=tmp_path / "logs",
+            health_request_timeout_seconds=2, health_poll_interval_seconds=0.5,
+        ))
+        try:
+            await asyncio.wait_for(acquired.wait(), timeout=5)
+            revision = registry.remote_connection_revision(key)
+            if action == "rename":
+                registry.update_remote_gateway_metadata(replace(registry.remote_gateway_connection(key), name="新名称"), revision)
+            elif action == "recreate":
+                registry.remove_remote_gateway(key)
+                peer.cursor = 1
+                await register()
+            elif action == "disable":
+                registry.disable_remote_gateway(key, revision)
+            else:
+                store.remove(key)
+            expected = store.list_all()
+        finally:
+            release.set()
+            await asyncio.gather(task, return_exceptions=True)
+        if action == "rename":
+            await task
+            assert registry.remote_gateway_connection(key).name == "新名称"
+            assert registry.connection_generation(key) == generation
+            assert store.get(key) == original
+        else:
+            with pytest.raises(PermissionError if action == "revoke" else ValueError, match="变化"):
+                await task
+            if action != "revoke":
+                assert registry.connection_generation(key) != generation
+        assert registry.remote_gateway_connection(key).remote_config_event_cursor == (2 if action == "rename" else 1)
+        assert store.list_all() == expected
+
+
+@pytest.mark.parametrize("failure", ["lost-response", "cancel-before-publish"])
+async def test_cold_restore_reuses_the_one_renewed_peer_credential(
+    tmp_path: Path, remote_peers: tuple[RemotePeer, ...], projection_state: GatewayStateStore,
+    monkeypatch: pytest.MonkeyPatch, failure: str,
+) -> None:
+    peer = remote_peers[0]
+    path = tmp_path / "registry.json"
+    local = FederationCredentialStore(storage_path=tmp_path / "gateway/credentials/federation.json")
+    remote = FederationCredentialStore(storage_path=tmp_path / "peer/credentials/federation.json")
+    key = peer.connection_id
+    issued = []
+
+    async def restore(registry: GatewayWorkspaceRegistry) -> None:
+        await remote_gateway.restore_remote_gateway(
+            registry=registry, connection_id=key, log_dir=tmp_path / "logs",
+            health_request_timeout_seconds=2, health_poll_interval_seconds=0.5,
+        )
+
+    def renew(*, connection_id, local_gateway_id, expected_gateway_id, **_):
+        assert connection_id == key and local_gateway_id == hub and expected_gateway_id == peer.gateway_id
+        credential = remote.issue(connection_id=remote_key, peer_gateway_id=hub, issued_via_ssh_pairing=True, renew=True)
+        issued.append(credential)
+        if failure == "lost-response" and len(issued) == 1:
+            raise OSError("签发成功后 SSH 响应丢失")
+        return replace(credential, connection_id=key, issued_via_ssh_pairing=False)
+
+    async def discover(*, credential, expected_remote_gateway_id, **_):
+        assert expected_remote_gateway_id == peer.gateway_id
+        assert remote.verify_inbound(credential.token).peer_gateway_id == hub
+        if failure == "cancel-before-publish" and len(issued) == 1:
+            raise asyncio.CancelledError
+        return {"gateway_id": peer.gateway_id, "protocol_version": FEDERATION_PROTOCOL_VERSION,
+                "config_event_cursor": 2}, peer.rows
+
+    with closing(GatewayWorkspaceRegistry(storage_path=path, state_store=projection_state, gateway_id=LOCAL_GATEWAY)) as registry:
+        await remote_gateway.register_remote_gateway(
+            registry=registry, log_dir=tmp_path / "logs", name=peer.host, host=peer.host, port=22,
+            username="developer", private_key_path=None, ssh_config_host=peer.host,
+            remote_gateway_port=8014, connection_id=key,
+        )
+        hub = local.get(key).peer_gateway_id
+        remote_key = f"{key}:{hub}"
+        expired = remote.issue(connection_id=remote_key, peer_gateway_id=hub,
+                               issued_via_ssh_pairing=True, lifetime=timedelta(days=-1))
+        local.put(replace(expired, connection_id=key, issued_via_ssh_pairing=False))
+        monkeypatch.setattr(remote_gateway, "obtain_pairing_credential_over_ssh", renew)
+        monkeypatch.setattr(remote_gateway, "discover_remote_gateway", discover)
+        previous = projection_state.load_workspace_registry()
+        with pytest.raises(PermissionError if failure == "lost-response" else asyncio.CancelledError):
+            await restore(registry)
+        assert projection_state.load_workspace_registry() == previous
+        assert local.list_all()[0].expired and len(issued) == 1
+    with closing(GatewayWorkspaceRegistry(storage_path=path, state_store=projection_state, gateway_id=LOCAL_GATEWAY)) as cold:
+        await restore(cold)
+        await restore(cold)
+        assert issued == [issued[0], issued[0]]
+        assert local.get(key).token == issued[0].token
+        assert cold.remote_gateway_connection(key).remote_config_event_cursor == 2
+        assert cold.route_reference_counts((peer.gateway_id, WORKSPACE_ID)) == (0, 0)

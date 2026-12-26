@@ -1,6 +1,6 @@
 import { t } from '../../../shared/core/i18n/index.js';
-import { AgentDirectory } from '../../../web/src/state/agentDirectory.js';
-import type { WorkspaceRouteOwner } from '../../../web/src/api/workspaceIdentity.js';
+import { AgentDirectory } from '../../../web/src/api/workspaceDirectories.js';
+import { gatewayWorkspaceKey, type WorkspaceRouteOwner } from '../../../web/src/api/workspaceIdentity.js';
 import { EMPTY_MODEL_PREFERENCES, modelPlanSearch, updateModelPreference,
   type ModelPickerRequest, type ModelPreferences } from '../../../web/src/state/modelPlanState.js';
 import type { ModelPlan } from '../../../web/src/types/backend.js';
@@ -70,7 +70,7 @@ export class ComposerModelPicker extends Disposable {
       return;
     }
     this.hide();
-    const key = 'backyard.modelPlanPicker.' + JSON.stringify([gatewayId, workspaceId]);
+    const key = 'backyard.modelPlanPicker.' + gatewayWorkspaceKey({ gatewayId, workspaceId });
     const agentDirectory = AgentDirectory.forWorkspace(0, {
       gateway_id: gatewayId, workspace_id: workspaceId, gateway_connection_id: gatewayConnectionId,
     });
@@ -109,7 +109,7 @@ export class ComposerModelPicker extends Disposable {
       render();
     }));
     const manage = { action: 'manage', id: 'manage' } as const;
-    const agentDefault = (agents = agentDirectory.getSnapshot().agents) =>
+    const agentDefault = (agents = agentDirectory.getSnapshot().value) =>
       agents?.find(agent => agent.agent_id === request.agentId)?.default_model_plan_id;
     const choose = async (choice: Choice) => {
       if (!open || submitting) return;
@@ -139,7 +139,7 @@ export class ComposerModelPicker extends Disposable {
     const render = () => {
       if (!open) return;
       const { value, error, loading } = request.directory.getSnapshot();
-      const { agents, error: agentsError } = agentDirectory.getSnapshot();
+      const { value: agents, error: agentsError } = agentDirectory.getSnapshot();
       const agentsLoading = !agents && !agentsError;
       const defaultId = agentDefault(agents);
       const planLabel = (plan: ModelPlan) => plan.model_plan_id === defaultId ? t('composer.plan.default') : plan.name;

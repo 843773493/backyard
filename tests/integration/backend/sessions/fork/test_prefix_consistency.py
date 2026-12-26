@@ -469,7 +469,7 @@ async def test_prefix_fork_does_not_read_unrelated_tail_or_clone_source_database
     })
 
 
-@pytest.mark.parametrize("source_case", [{"managed_gateway": True}], indirect=True)
+@pytest.mark.parametrize("source_case", [{"managed_gateway": True, "request_log_records": 2}], indirect=True)
 async def test_prefix_fork_reads_each_checkpoint_dependency_once(
     source_case: RuntimeSourceCase, deadlines: ForkDeadlineRegistry, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -497,14 +497,16 @@ async def test_prefix_fork_reads_each_checkpoint_dependency_once(
         assert case.sql(
             session, target, "SELECT COUNT(*) FROM context_assemblies WHERE replay_retired_at IS NOT NULL",
         ) == [(size - 1,)]
+        request = {"operation": "request", "item_id": _first_response_item(case, session, thread)}
+        original = await case.client.post(f"/api/v1/sessions/{session}/threads/{thread}/items/inspect", json=request)
+        copied = await case.client.post(f"/api/v1/sessions/{session}/threads/{target}/items/inspect", json=request)
         if size == 2:
-            original_item = _first_response_item(case, session, thread)
-            request = {"operation": "request", "item_id": original_item}
-            original = await case.client.post(f"/api/v1/sessions/{session}/threads/{thread}/items/inspect", json=request)
-            copied = await case.client.post(f"/api/v1/sessions/{session}/threads/{target}/items/inspect", json=request)
             assert original.status_code == 200, original.text
             assert copied.status_code == 200, copied.text
             assert copied.json()["data"]["request_log"] == original.json()["data"]["request_log"]
+        else:
+            assert original.status_code == 404, original.text
+            assert copied.status_code == 404, copied.text
         call, = await case.plan(session, [{"content": "shared-prefix-successor-answer"}], thread_id=target)
         sent = await _send_thread(case, session, target, "shared-prefix-successor-question")
         await _job(case, sent["job_id"])

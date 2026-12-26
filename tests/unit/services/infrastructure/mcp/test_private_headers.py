@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 from dataclasses import asdict
 from pathlib import Path
 from unittest.mock import Mock
@@ -36,10 +35,10 @@ SECRET = "Bearer private-unit-only"
 
 
 @pytest.fixture
-def private_header(empty_workspace_scope: tuple[str, Path]):
+async def private_header(mcp_vault, empty_workspace_scope: tuple[str, Path]):
     _, root = empty_workspace_scope
-    store = McpPrivateInputStore(workspace_root=root)
-    reference = store.write(server_id="secure", header_name=HEADER, endpoint=ENDPOINT, value=SecretStr(SECRET))
+    store = McpPrivateInputStore(workspace_root=root, config_service=Mock())
+    reference = await store.write(gateway_id="gateway_" + "a" * 32, server_id="secure", header_name=HEADER, endpoint=ENDPOINT, value=SecretStr(SECRET))
     return root, store, reference
 
 
@@ -50,42 +49,39 @@ def _config(reference: McpPrivateHeaderRefDTO, **changes: object) -> dict[str, o
     }}}
 
 
-def test_private_header_recovers_exact_version_and_rotates_without_overwriting(private_header):
+async def test_private_header_recovers_exact_version_and_rotates_without_overwriting(private_header):
     root, store, reference = private_header
     assert UUID(hex=reference.version).version == 7
-    second = store.write(server_id="secure", header_name=HEADER, endpoint=ENDPOINT, value=SecretStr("Bearer rotated"))
+    second = await store.write(gateway_id="gateway_" + "a" * 32, server_id="secure", header_name=HEADER, endpoint=ENDPOINT, value=SecretStr("Bearer rotated"))
     assert second.version != reference.version
-    restarted = McpPrivateInputStore(workspace_root=root)
-    assert restarted.resolve(reference, server_id="secure", header_name=HEADER, endpoint=ENDPOINT) == SECRET
-    assert restarted.resolve(second, server_id="secure", header_name=HEADER, endpoint=ENDPOINT) == "Bearer rotated"
-    files = list((root / ".bkyd/credentials/mcp-headers").glob("*.json"))
-    assert len(files) == 2
+    restarted = McpPrivateInputStore(workspace_root=root, config_service=Mock())
+    assert await restarted.resolve(reference, server_id="secure", header_name=HEADER, endpoint=ENDPOINT) == SECRET
+    assert await restarted.resolve(second, server_id="secure", header_name=HEADER, endpoint=ENDPOINT) == "Bearer rotated"
+    assert not (root / ".bkyd/credentials/mcp-headers").exists()
     assert SECRET not in reference.model_dump_json()
-    if os.name != "nt":
-        assert all(path.stat().st_mode & 0o077 == 0 for path in files)
 
 
 @pytest.mark.parametrize(("server_id", "header_name", "endpoint"), [
     ("another", HEADER, ENDPOINT), ("secure", "authorization", ENDPOINT),
     ("secure", HEADER, "https://service.test/mcp?region=2"),
 ])
-def test_reference_rejects_changed_server_header_or_exact_endpoint(private_header, server_id, header_name, endpoint):
+async def test_reference_rejects_changed_server_header_or_exact_endpoint(private_header, server_id, header_name, endpoint):
     _, store, reference = private_header
     with pytest.raises(ValueError, match="不属于"):
-        store.resolve(reference, server_id=server_id, header_name=header_name, endpoint=endpoint)
+        await store.resolve(reference, server_id=server_id, header_name=header_name, endpoint=endpoint)
 
 
-def test_reference_cannot_cross_workspace_or_borrow_unknown_version(private_header):
+async def test_reference_cannot_cross_workspace_or_borrow_unknown_version(private_header):
     root, store, reference = private_header
     other = root / "workspace-b"
     load_or_create_workspace_id(other)
     with pytest.raises(ValueError, match="不属于"):
-        McpPrivateInputStore(workspace_root=other).resolve(
+        await McpPrivateInputStore(workspace_root=other, config_service=Mock()).resolve(
             reference, server_id="secure", header_name=HEADER, endpoint=ENDPOINT,
         )
     unknown = reference.model_copy(update={"version": "0" * 32})
-    with pytest.raises(ValueError, match="版本不存在"):
-        store.resolve(unknown, server_id="secure", header_name=HEADER, endpoint=ENDPOINT)
+    with pytest.raises(KeyError):
+        await store.resolve(unknown, server_id="secure", header_name=HEADER, endpoint=ENDPOINT)
 
 
 @pytest.mark.parametrize("endpoint", [
@@ -119,26 +115,22 @@ def test_handwritten_reference_rejects_public_endpoint_credentials_and_fragments
 
 
 @pytest.mark.parametrize("invalid_value", [SECRET + "\r\ninvalid", " " + SECRET, SECRET + " "])
-def test_tampered_private_identity_and_value_fail_without_disclosing_input(private_header, caplog, invalid_value):
-    root, store, reference = private_header
-    path, = (root / ".bkyd/credentials/mcp-headers").glob("*.json")
-    document = json.loads(path.read_text())
-    document["reference"]["endpoint"] = "https://other.test/mcp"
-    path.write_text(json.dumps(document))
-    with pytest.raises(ValueError, match="身份不一致"):
-        store.resolve(reference, server_id="secure", header_name=HEADER, endpoint=ENDPOINT)
-    document["reference"] = reference.model_dump(mode="json")
-    document["value"] = invalid_value
-    path.write_text(json.dumps(document))
+async def test_tampered_private_identity_and_value_fail_without_disclosing_input(private_header, caplog, invalid_value):
+    _, store, reference = private_header
+    from unittest.mock import AsyncMock
+
+    from app.schemas.gateway.secrets import ResolvedSecret
+
+    store._client.resolve_bound = AsyncMock(return_value=ResolvedSecret(revision=1, value=SecretStr(invalid_value)))
     with pytest.raises(ValidationError) as caught:
-        store.resolve(reference, server_id="secure", header_name=HEADER, endpoint=ENDPOINT)
+        await store.resolve(reference, server_id="secure", header_name=HEADER, endpoint=ENDPOINT)
     assert SECRET not in str(caught.value)
     detail = failure_detail(caught.value, stage="private_header", label="MCP")
     assert SECRET not in detail and SECRET not in caplog.text
     assert "ValidationError" in detail
 
 
-def test_config_keeps_reference_identity_and_never_materializes_private_value(private_header, monkeypatch):
+async def test_config_keeps_reference_identity_and_never_materializes_private_value(private_header, monkeypatch):
     root, store, reference = private_header
     monkeypatch.setenv("MCP_PRIVATE_PLAIN", "expanded-old-contract")
     server, = parse_mcp_server_configs(_config(reference, headers={
@@ -149,7 +141,7 @@ def test_config_keeps_reference_identity_and_never_materializes_private_value(pr
     assert server.connection["transport"] == "streamable_http"
     assert server.connection.get("headers") == {"X-Env": "expanded-old-contract"}
     assert SECRET not in repr(asdict(server))
-    rotated = store.write(server_id="secure", header_name=HEADER, endpoint=ENDPOINT, value=SecretStr(SECRET))
+    rotated = await store.write(gateway_id="gateway_" + "a" * 32, server_id="secure", header_name=HEADER, endpoint=ENDPOINT, value=SecretStr(SECRET))
     updated, = parse_mcp_server_configs(_config(rotated), workspace_root=root)
     original, = parse_mcp_server_configs(_config(reference), workspace_root=root)
     assert original.connection == updated.connection and original != updated

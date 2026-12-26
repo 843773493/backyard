@@ -4,6 +4,13 @@ import { bindResourceAppearance } from "../../../hooks/workspace/useResourceAppe
 import { observeTerminalFrame } from "../../../hooks/workspace/useTerminalFrameObservation";
 import { buildGatewayAttachUrl } from "../../../utils/attachUrls";
 
+// Web 的 TypeScript 5.9 尚未声明此 DOM 标准方法，实际支持由 beginMove 检查。
+declare global {
+  interface ParentNode {
+    moveBefore(node: Node, child: Node | null): void;
+  }
+}
+
 export type TerminalDisplayStatus = "loading" | "ready" | "stalled";
 type TerminalPlacement = "panel" | "editor";
 type DisplayListener = (status: TerminalDisplayStatus, frame: HTMLIFrameElement) => void;

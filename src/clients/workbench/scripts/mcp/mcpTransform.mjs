@@ -439,8 +439,8 @@ export function transformMcp(root, path, source, replaceOnce) {
     if (addBegin < 0 || addEnd < 0 || !originalAdd.includes('\n\tasync run(')) throw new Error('上游 MCP Add 命令 seam 缺失');
     // 项目 MCP 不依赖原 Chat setup；旧文件菜单尚无精确 writer，不提供换来源的假动作。
     contents = replaceOnce(contents, originalAdd, `export class AddConfigurationAction extends Action2 {
-  constructor() { super({ id: McpCommandIds.AddConfiguration, title: localize2('mcp.addConfiguration', 'Add Server...'), category, f1: true,
-    metadata: { description: localize2('mcp.addConfiguration.description', 'Adds a plugin service or external HTTP server to the selected workspace configuration') } }); }
+  constructor() { super({ id: McpCommandIds.AddConfiguration, title: localize2('workbench.mcp.addService', 'Add MCP Service'), category, f1: true,
+    metadata: { description: localize2('mcp.addConfiguration.description', 'Register an HTTP, command or plugin service in the selected workspace') } }); }
   override run(accessor: ServicesAccessor, configUri?: URI | string): Promise<void> { return addWorkspaceMcpConfiguration(accessor, configUri); }
 }
 
@@ -549,7 +549,15 @@ export function transformMcp(root, path, source, replaceOnce) {
       if (name === 'StopServerAction') action = replaceOnce(action, "this.label = localize('stop', \"Stop Server\");", "this.label = server instanceof WorkspaceMcpServer && server.isPending ? localize('workbench.mcp.cancelConnection', 'Cancel Connection Operation') : localize('workbench.mcp.stopServer', 'Disconnect');");
       contents = replaceOnce(contents, contents.slice(begin, end), action);
     }
-    contents = serverImport + `import { configureWorkspaceMcpServer, manageWorkspaceMcpPlugin } from ${JSON.stringify(join(root, 'src/mcp/commands.js'))};\n` + contents + `
+    contents = replaceOnce(contents, 'export function getContextMenuActions(mcpServer: IWorkbenchMcpServer, isEditorAction: boolean, instantiationService: IInstantiationService): IAction[][] {',
+      `export function getContextMenuActions(mcpServer: IWorkbenchMcpServer, isEditorAction: boolean, instantiationService: IInstantiationService): IAction[][] {
+  if (mcpServer instanceof WorkspaceMcpServer) {
+    return [instantiationService.invokeFunction(workspaceMcpActions, mcpServer).map((item, index) =>
+      new Action('backyard.mcp.action.' + index, item.label, '', true, item.run))];
+  }`);
+    contents = replaceOnce(contents, 'this.enabled = !!this.mcpServer.local;\n\t\t\tthis.class = this.enabled ? ManageMcpServerAction.Class',
+      'this.enabled = this.mcpServer instanceof WorkspaceMcpServer || !!this.mcpServer.local;\n\t\t\tthis.class = this.enabled ? ManageMcpServerAction.Class');
+    contents = serverImport + `import { workspaceMcpActions, configureWorkspaceMcpServer, manageWorkspaceMcpPlugin } from ${JSON.stringify(join(root, 'src/mcp/commands.js'))};\n` + contents + `
 export class WorkspaceMcpPluginAction extends McpServerAction {
   constructor(@IInstantiationService private readonly instantiationService: IInstantiationService) {
     super('mcp.managePlugin', localize('workbench.mcp.managePlugin', 'Manage Plugin'), 'extension-action text', false);
@@ -589,7 +597,7 @@ export class WorkspaceMcpConfigurationAction extends McpServerAction {
       '\t\t@IContextMenuService private readonly contextMenuService: IContextMenuService,\n\t\t@IQuickInputService private readonly quickInputService: IQuickInputService,\n');
     const actionImports = contents.split('\n').find(line => line.startsWith('import { ButtonWithDropDownExtensionAction,') && line.endsWith("from './mcpServerActions.js';"));
     if (!actionImports) throw new Error('上游 MCP 详情 action import 锚点缺失');
-    contents = replaceOnce(contents, actionImports, "import { InstallAction, StartServerAction, StopServerAction, AuthServerAction, WorkspaceMcpConfigurationAction, WorkspaceMcpPluginAction, ButtonWithDropDownExtensionAction, ButtonWithDropdownExtensionActionViewItem, DropDownAction, McpServerStatusAction } from './mcpServerActions.js';");
+    contents = replaceOnce(contents, actionImports, "import { ManageMcpServerAction, InstallAction, StartServerAction, StopServerAction, AuthServerAction, WorkspaceMcpConfigurationAction, WorkspaceMcpPluginAction, ButtonWithDropDownExtensionAction, ButtonWithDropdownExtensionActionViewItem, DropDownAction, McpServerStatusAction } from './mcpServerActions.js';");
     contents = replaceSection(contents, '\t\tconst actions = [', '\n\t\tconst actionsAndStatusContainer', `\t\tconst actions = [
       this.instantiationService.createInstance(InstallAction, false),
       this.instantiationService.createInstance(StartServerAction),
@@ -598,9 +606,25 @@ export class WorkspaceMcpConfigurationAction extends McpServerAction {
       this.instantiationService.createInstance(WorkspaceMcpPluginAction),
       this.instantiationService.createInstance(WorkspaceMcpConfigurationAction, false),
       this.instantiationService.createInstance(WorkspaceMcpConfigurationAction, true),
+      this.instantiationService.createInstance(ManageMcpServerAction, true),
     ];
 `, replaceOnce);
-    contents = replaceOnce(contents, 'if (extension.readmeUrl || extension.gallery?.readme) {', 'if (extension instanceof WorkspaceMcpServer || extension.readmeUrl) {');
+    contents = replaceOnce(contents, 'if (extension.readmeUrl || extension.gallery?.readme) {', `if (extension instanceof WorkspaceMcpServer) {
+  template.navbar.push(McpServerEditorTab.Readme, localize('workbench.mcp.overview', 'Overview'), extension.label);
+  template.navbar.push('tools', localize('workbench.mcp.tools', 'Tools'), extension.label);
+  template.navbar.push(McpServerEditorTab.Configuration, localize('workbench.mcp.configuration', 'Configuration'), extension.label);
+  template.navbar.push('logs', localize('workbench.mcp.logs', 'Logs'), extension.label);
+} else if (extension.readmeUrl) {`);
+    contents = replaceOnce(contents, 'switch (id) {\n\t\t\tcase McpServerEditorTab.Configuration:', `if (extension instanceof WorkspaceMcpServer && id !== McpServerEditorTab.Readme) {
+  const body = template.content.ownerDocument.createElement('pre');
+  body.className = 'mcp-service-section';
+  body.tabIndex = 0;
+  body.textContent = extension.sectionText(id);
+  template.content.append(body);
+  return Promise.resolve(body);
+}
+switch (id) {
+      case McpServerEditorTab.Configuration:`);
     contents = replaceOnce(contents, 'private mcpServerManifest: Cache<IGalleryMcpServerConfiguration> | null;', `private mcpServerManifest: Cache<IGalleryMcpServerConfiguration> | null;
 private readonly workspaceMcpObservation = this._register(new MutableDisposable());
 protected override setEditorVisible(visible: boolean): void {
@@ -614,11 +638,14 @@ this.workspaceMcpObservation.value = this.isVisible() && mcpServer instanceof Wo
     contents = replaceOnce(contents, 'private renderNavbar(extension: IWorkbenchMcpServer, template: IExtensionEditorTemplate, preserveFocus: boolean): void {', 'private renderNavbar(extension: IWorkbenchMcpServer, template: IExtensionEditorTemplate, preserveFocus: boolean, token: CancellationToken): void {');
     contents = replaceOnce(contents, '\t\t\t\t\tif (focus) {', '\t\t\t\t\tif (focus && this.hasFocus() && !this.quickInputService.currentQuickInput) {');
     contents = replaceOnce(contents, '\toverride clearInput(): void {', '\toverride clearInput(): void {\nthis.workspaceMcpObservation.clear();');
-    contents = replaceOnce(contents, 'if (e === extension) {', `if (e === extension) {
+    contents = replaceOnce(contents, 'if (e === extension) {', `if (!e && extension instanceof WorkspaceMcpServer) e = extension;
+if (e === extension) {
 if (extension instanceof WorkspaceMcpServer) {
   template.description.textContent = extension.description;
   this.mcpServerReadme = new Cache(() => extension.getReadme(token));
-  if (template.navbar.currentId === McpServerEditorTab.Readme) this.onNavbarChange(extension, { id: McpServerEditorTab.Readme, focus: false }, template);
+  template.name.textContent = extension.label;
+  this.onNavbarChange(extension, { id: template.navbar.currentId, focus: false }, template);
+  return;
 }`);
     contents = serverImport + contents;
     contents = removeClassMembers(relative, contents, 'McpServerEditor', [
@@ -654,8 +681,24 @@ if (extension instanceof WorkspaceMcpServer) {
     return pruneUnusedImportsAndConstants(relative, contents);
   }
   if (relative.endsWith('/mcpServersView.ts')) {
+    contents = replaceOnce(contents, 'openOnSingleClick: true,', 'openOnSingleClick: false,');
+    contents = replaceOnce(contents, "const messageBox = dom.append(messageContainer, dom.$('.message'));", `const messageBox = dom.append(messageContainer, dom.$('.message'));
+if (this.id === 'backyard.mcp.view') {
+  const group = dom.append(messageContainer, dom.$('.mcp-empty-actions'));
+  const commands = this.instantiationService.invokeFunction(accessor => accessor.get(ICommandService));
+  for (const [id, label] of [
+    ['backyard.mcp.add', localize('workbench.mcp.addService', 'Add MCP Service')],
+    ['backyard.mcp.plugins', localize('workbench.mcp.managePlugins', 'Manage Service Plugins…')],
+    ['backyard.mcp.configure', localize('workbench.mcp.configureServices', 'View Configuration')],
+  ]) {
+    const button = this._register(new Button(group, { ...defaultButtonStyles, secondary: id !== 'backyard.mcp.add' }));
+    button.label = label;
+    this._register(button.onDidClick(() => commands.executeCommand(id)));
+  }
+}`);
+    contents = "import { ICommandService } from '../../../../platform/commands/common/commands.js';\nimport { Button } from '../../../../base/browser/ui/button/button.js';\nimport { defaultButtonStyles } from '../../../../platform/theme/browser/defaultStyles.js';\n" + contents;
     // 原列表的 hidden 规则归 Extensions 容器；项目面板在可移动视图自身接回原样式作用域。
-    contents = replaceOnce(contents, '\t\tsuper.renderBody(container);', "\t\tsuper.renderBody(container);\nif (this.id === 'backyard.mcp.view') { this.element.classList.add('extensions-viewlet'); container.classList.add('backyard-mcp-connections'); }");
+    contents = replaceOnce(contents, '\t\tsuper.renderBody(container);', "\t\tsuper.renderBody(container);\nif (this.id === 'backyard.mcp.view') { this.element.classList.add('extensions-viewlet'); container.classList.add('backyard-mcp-services'); }");
     contents = replaceOnce(contents, "private currentQuery = '@mcp';", "private currentQuery = '@mcp';\nprivate workspaceMcpQueryFailed = false;");
     contents = replaceOnce(contents, '\t\tthis.currentQuery = query;', '\t\tthis.workspaceMcpQueryFailed = false;\n\t\ttry {\n\t\tthis.currentQuery = query;');
     contents = replaceOnce(contents, '\t\treturn this.input.model;\n\t}\n\n\tprivate renderInput()', '\t\treturn this.input.model;\n\t\t} catch (error) { this.workspaceMcpQueryFailed = true; throw error; }\n\t}\n\n\tprivate renderInput()');
@@ -679,7 +722,7 @@ this._register(this.mcpWorkbenchService.onReset(() => {
   }); }
 }));
 \t\tthis._register(this.marketplaceConfigurationService.onDidChangeConfiguration(event => {`);
-    contents = replaceOnce(contents, '\t\t\t\tupdateEnablement();', '\t\t\t\tdata.description.textContent = mcpServer.description;\n\t\t\t\tupdateEnablement();');
+    contents = replaceOnce(contents, '\t\t\t\tupdateEnablement();', '\t\t\t\tdata.name.textContent = mcpServer.label;\n\t\t\t\tdata.description.textContent = mcpServer.description;\n\t\t\t\tupdateEnablement();');
     contents = replaceOnce(contents, 'if (newMcpServers.every(r => r.id !== oldMcpServer.id) && newMcpServers.some(r => r.name === oldMcpServer.name)) {', 'if (newMcpServers.every(r => r.id !== oldMcpServer.id)) {');
     contents = replaceOnce(contents, 'disposables.add(this.mcpWorkbenchService.onReset(() => onDidChangeModel.fire(new PagedModel([...this.mcpWorkbenchService.local]))));', 'disposables.add(this.mcpWorkbenchService.onReset(() => { servers = [...this.mcpWorkbenchService.local]; onDidChangeModel.fire(new PagedModel(servers)); }));');
     contents = `import { errorSummary } from ${JSON.stringify(join(root, '../web/src/utils/errorMessage.js'))};\nimport { observeWorkspaceMcpView, WorkspaceMcpWorkbenchService } from ${JSON.stringify(join(root, 'src/mcp/service.js'))};\n` + contents;

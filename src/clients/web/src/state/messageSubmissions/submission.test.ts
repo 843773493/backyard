@@ -338,11 +338,12 @@ test("拒绝状态保存失败仍保留唯一冻结输入，不向Composer报告
 
 test("拒绝输入不在重启时发送；明确重提原子交接，丢弃不影响B及共享引用", async () => {
   const request = input();
-  request.message.skill_selection = { skill_refs: ["skill-entry:workspace:review"] };
+  const plugin = { id: "plugin:v1:" + "a".repeat(64), name: "Chat" };
+  request.message.skill_selection = { skill_refs: ["skill-entry:workspace:review"], plugin_refs: [plugin.id] };
   const draftKey = `submission-draft-${owner.threadId}`;
   await writeComposerDraft(draftKey, "草稿B");
   await updateComposerInputs(draftKey, () => [{ id: "front-A", state: "editing", content: request.message.content,
-    operationId: request.operation_id, attachments: [], skills: [{ id: "skill-entry:workspace:review", name: "Review" }] }]);
+    operationId: request.operation_id, attachments: [], skills: [{ id: "skill-entry:workspace:review", name: "Review" }, plugin] }]);
   const record = await freezeMessageSubmission(owner, request, draftKey);
   const shared = await freezeMessageSubmission(owner, { ...request, operation_id: `op_${crypto.randomUUID()}` });
   let requests = 0;
@@ -367,7 +368,7 @@ test("拒绝输入不在重启时发送；明确重提原子交接，丢弃不�
   expect((await readComposerInputs(draftKey)).entries).toMatchObject([{ id: "front-A", state: "submitting",
     content: "明确编辑后的A", operationId: next.request.operation_id,
     attachments: [{ file_id: "inline-a" }, { file_id: "inline-b" }],
-    skills: [{ id: "skill-entry:workspace:review", name: "Review" }] }]);
+    skills: [{ id: "skill-entry:workspace:review", name: "Review" }, plugin] }]);
   await releaseMessageSubmission(next);
   expect((await loadMessageSubmissions(owner))[0]!.request.message.attachments).toEqual(shared.request.message.attachments);
   const omitted = await resubmitRejectedMessage((await loadMessageSubmissions(owner))[0]!, "不带失效技能重新发送", true);

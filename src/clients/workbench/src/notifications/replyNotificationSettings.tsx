@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import type { IConfigurationService } from '../../upstream/src/vs/platform/configuration/common/configuration.js';
 import type { INotificationService } from '../../upstream/src/vs/platform/notification/common/notification.js';
 import { t } from '../../../shared/core/i18n/index.js';
-import { readReplyNotifications, replyNotificationAvailability, replyNotificationsSetting,
+import { openWindowsNotificationSettings, readReplyNotifications, replyNotificationAvailability, replyNotificationsSetting,
   requestReplyNotificationPermission, updateReplyNotifications } from './replyNotifications.js';
 
 export function ReplyNotificationSettings({ configuration, notifications }: {
@@ -32,6 +32,13 @@ export function ReplyNotificationSettings({ configuration, notifications }: {
       onChange={event => change('enabled', event.currentTarget.checked)} /> {t('settings.notifications.enabled')}</label></p>
     <p><label><input type="checkbox" checked={settings.sound} disabled={!settings.enabled}
       onChange={event => change('sound', event.currentTarget.checked)} /> {t('settings.notifications.sound')}</label></p>
+    {openWindowsNotificationSettings && <>
+      <p>{t('settings.notifications.windowsHint')}</p>
+      <button type="button" className="settings-management-form-button"
+        onClick={() => void openWindowsNotificationSettings?.().catch(error => notifications.error(error))}>
+        {t('settings.notifications.windowsSettings')}
+      </button>
+    </>}
     {availability !== 'native' && <p role="status">{t(`settings.notifications.permission.${availability}`)}</p>}
     {availability === 'default' && <button type="button" className="settings-management-form-button"
       onClick={() => void requestReplyNotificationPermission()

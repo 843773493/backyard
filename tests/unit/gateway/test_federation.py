@@ -1187,14 +1187,14 @@ async def test_remote_reconnect_refreshes_projection_cursor_and_retires_old_tunn
 ) -> None:
     gateway_root = tmp_path / "gateway"
     monkeypatch.setenv("BACKYARD_GATEWAY_ROOT", str(gateway_root))
+    registry = GatewayWorkspaceRegistry(storage_path=gateway_root / "workspaces.json")
     credential_store = FederationCredentialStore(
         storage_path=gateway_root / "credentials" / "federation.json"
     )
     credential_store.issue(
         connection_id="rgw_reconnect",
-        peer_gateway_id=_REMOTE_GATEWAY_ID,
+        peer_gateway_id=registry.gateway_id,
     )
-    registry = GatewayWorkspaceRegistry(storage_path=gateway_root / "workspaces.json")
     old_connection = RemoteGatewayConnection(
         connection_id="rgw_reconnect",
         name="Remote",
@@ -1215,6 +1215,10 @@ async def test_remote_reconnect_refreshes_projection_cursor_and_retires_old_tunn
             self.service_urls = {"workspace_api": url}
             self.route_generation = object()
             self.closed = False
+
+        def assert_healthy(self) -> None:
+            if self is old_runtime:
+                raise RuntimeError("旧隧道已退出")
 
         def close(self) -> None:
             self.closed = True
@@ -1247,7 +1251,7 @@ async def test_remote_reconnect_refreshes_projection_cursor_and_retires_old_tunn
     def pairing(*, remote_gateway_port: int, expected_gateway_id: str, **_: object):
         assert remote_gateway_port == old_connection.remote_gateway_port
         assert expected_gateway_id == _REMOTE_GATEWAY_ID
-        return credential_store.get("rgw_reconnect")
+        pytest.fail("已存在有效的原凭据，禁止重新签发")
 
     async def start_tunnel(**_: object):
         return new_runtime

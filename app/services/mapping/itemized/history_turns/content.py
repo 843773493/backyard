@@ -187,6 +187,9 @@ def user_message(
     response_metadata.pop("display_content", None)
     response_metadata.pop("attachments", None)
     response_metadata.pop("message_skills", None)
+    response_metadata.pop("message_plugins", None)
+    if projection.plugins:
+        response_metadata["message_plugins"] = projection.plugins
     if projection.skills:
         response_metadata["message_skills"] = projection.skills
     return TurnUserMessageDTO(

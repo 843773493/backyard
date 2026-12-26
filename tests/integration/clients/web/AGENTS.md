@@ -25,6 +25,8 @@ web/
 
 `session_catalog_outbox_idb.mjs`使用同一运行上下文管理静态HTTP监听、Chromium和context，取得句柄后立即登记，再开始下一准备步骤。任何清理失败仍尝试其余资源；执行和清理同时失败时合并保留两个原因。原生临时文件归该脚本的`runtime/`，不与IndexedDB业务事实混为一层；跨标签页持久化场景及原断言不由生命周期装具替代。真实故障回收检查归`tests/integration/harness/test_outbox_fixture_lifetime.py`。
 
+`test_html_editor_preview` 通过同一测试入口单独验证 Thread 文件树、独立 HTML 预览与保存刷新，不并入双端浏览器空闲计时。
+
 `manual_browser_connection.mjs`的资源作用域从Chromium启动前开始，取得browser/context后立即向同一运行上下文登记关闭，再继续创建page和注册路由。准备及场景失败都释放已有资源，context关闭失败仍尝试关闭browser；执行与清理异常并存时同时保留。页面尚未取得时不采集截图，已取得页面的原诊断及业务断言保持。临时文件归该脚本的正式`runtime/`，生命周期故障检查归`tests/integration/harness/test_manual_browser_fixture_lifetime.py`，不替代完整Gateway连接场景。
 
 `boundary_cases_display.mjs`、`partial_text_boundary_display.mjs`和`unknown_tool_outcome_display.mjs`负责历史边界的页面展示；各自持有Chromium、context及页面，复用运行上下文登记逆序释放。准备阶段也在释放作用域内，关闭一个资源失败仍关闭其余资源，执行和清理异常共同保留；截图仅在取得页面后采集。原生临时文件归各脚本的正式`runtime/`。三者共同的真实浏览器故障回收检查归`tests/integration/harness/test_boundary_display_fixture_lifetime.py`，页面业务断言仍由原场景负责，不新增一层浏览器装具。

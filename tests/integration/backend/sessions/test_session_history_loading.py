@@ -642,10 +642,22 @@ async def test_history_user_projection_keeps_canonical_preview_out_of_display_co
     assert "history-preview-only" not in serialized
 
     preview = await _load_history(
-        integration_client, session_id, {"include": ["user_preview"], "turns": 1},
+        integration_client, session_id, {"include": ["input_preview"], "turns": 1},
     )
     assert preview["items"] == []
-    assert preview["summaries"][0]["user_messages"] == page["summaries"][0]["user_messages"]
+    outline = preview["summaries"][0]
+    assert outline["user_messages"] == []
+    assert outline["input_summary"]["source"] == "user"
+    assert outline["input_summary"]["preview"] == "请检查图片"
+    assert outline["input_summary"]["attachment_count"] == 1
+    assert "data:image" not in json.dumps(outline)
+    copied = await integration_client.post(
+        f"/api/v1/sessions/{session_id}/threads/{owner.thread_id}/items/inspect",
+        json={"operation": "input_text", "item_id": outline["root_input_item_id"]},
+    )
+    assert copied.status_code == 200, copied.text
+    assert copied.json()["data"]["contents"][0]["content"] == "请检查图片"
+    assert "data:image" not in copied.text
     assert preview["summaries"][0]["response_preview"] == ""
     assert preview["summaries"][0]["response_items"] == []
 
@@ -1031,7 +1043,7 @@ async def test_rollout_history_cursor_windows_are_complete_and_unique(
     assert [item["ordinal"] for item in after["items"]] == [5, 6, 7, 8]
 
     outline = await _load_history(
-        integration_client, session_id, {"turns": 20, "include": ["user_preview"]},
+        integration_client, session_id, {"turns": 20, "include": ["input_preview"]},
     )
     assert [item["ordinal"] for item in outline["summaries"]] == list(range(5, 25))
     assert outline["items"] == []
@@ -1042,7 +1054,7 @@ async def test_rollout_history_cursor_windows_are_complete_and_unique(
     assert older_outline["items"] == []
     assert not older_outline["has_before"]
     for request_body, expected in (
-        ({"include": ["user_preview", "user"]}, 422),
+        ({"include": ["input_preview", "user"]}, 422),
         ({"direction": "before", "cursor": outline["before_cursor"], "include": ["user"]}, 400),
     ):
         response = await integration_client.post(f"/api/v1/sessions/{session_id}/history", json=request_body)

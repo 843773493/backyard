@@ -6,7 +6,7 @@ import {
   SessionContextReadRequest,
   SessionContextItemDTO,
   SessionContextReadResultDTO,
-} from "../../../src/clients/web/src/types/protocol_generated/backyard/workspace/v2/public";
+} from "@backyard/protocol/json/workspace/v2/public";
 
 const webSnapshot = readFileSync(path.resolve("src/clients/web/openapi.json"), "utf8");
 const tsSnapshot = readFileSync(path.resolve("src/clients/web/src/types/openapi/index.json"), "utf8");

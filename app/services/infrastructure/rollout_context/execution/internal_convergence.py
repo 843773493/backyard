@@ -370,5 +370,5 @@ class RolloutInternalConvergenceMixin:
             )
         if completion_deadline is not None and datetime.now(UTC) >= completion_deadline:
             raise TimeoutError("derived-deadline-exceeded: 派生结果在提交前已超过绝对期限")
-        self._storage._commit_connection(connection)
+        self.commit_execution(connection, session_id, thread_id)
         return commit_id

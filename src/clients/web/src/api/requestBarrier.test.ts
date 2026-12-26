@@ -88,7 +88,7 @@ function installNeverRespondingBackend(port: number): void {
 
 /**
  * 模拟 Gateway 重启轮换本地凭据：第一次下发的 token 已失效，业务请求返回
- * 401 invalid local token，第二次下发的新 token 才有效。统一请求屏障必须据此
+ * 401 与同请求未转发证明，第二次下发的新 token 才有效。统一请求屏障必须据此
  * 刷新凭据并重试；任何绕过屏障的手写 fetch 都只发一次就以普通 Error 失败。
  */
 function installRotatingCredentialBackend(options: {
@@ -109,7 +109,7 @@ function installRotatingCredentialBackend(options: {
       const token = new Headers(init?.headers).get("X-Local-Token") ?? "";
       businessRequests.push(`${url.pathname}#${token}`);
       if (token === "stale-token") {
-        return Response.json({ detail: "invalid local token" }, { status: 401 });
+        return Response.json({ detail: "本机凭据过期" }, { status: 401, headers: { "X-Request-ID": "auth-rejected", "X-Backyard-Local-Auth-Rejected": "auth-rejected" } });
       }
       return options.businessResponse();
     },

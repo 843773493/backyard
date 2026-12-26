@@ -17,6 +17,18 @@
   ],
   "properties": {
     "edition": { "enum": ["stable", "insiders"] },
+    "optional_plugins": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["archive", "digest"],
+        "properties": {
+          "archive": { "type": "string", "minLength": 1 },
+          "digest": { "type": "string", "pattern": "^sha256:[a-f0-9]{64}$" }
+        }
+      }
+    },
     "bundled_plugins": {
       "type": "array",
       "items": {

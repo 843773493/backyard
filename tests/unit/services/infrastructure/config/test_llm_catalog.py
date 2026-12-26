@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from app.runtime import model_metadata
 from app.services.infrastructure.config import llm_catalog
 
 
@@ -32,3 +33,25 @@ def test_all_providers_remain_selectable_without_claiming_connection_support(cat
     assert custom.model_count == 2 and custom.chat_model_count == 1
     assert openai.default_endpoint == "https://api.openai.com/v1" and openai.protocol == "responses"
     assert openai.upstream_discovery
+
+
+def test_voice_entries_use_canonical_provider_and_preserve_declared_endpoint_list(monkeypatch):
+    entries = {
+        "same": {"litellm_provider": "openai", "mode": "audio_transcription",
+                 "supported_endpoints": ["/v1/audio/transcriptions"]},
+        "azure/same": {"litellm_provider": "azure", "mode": "audio_transcription",
+                       "supported_endpoints": ["/v1/realtime/transcription_sessions"]},
+        "live-only": {"litellm_provider": "openai", "mode": "realtime", "supported_endpoints": ["/v1/realtime"]},
+        "unknown": {"litellm_provider": "openai", "mode": "realtime"},
+    }
+    monkeypatch.setattr(llm_catalog, "local_model_catalog", lambda **_: entries)
+    monkeypatch.setattr(model_metadata, "local_model_catalog", lambda **_: entries)
+    models = {item.model: item.metadata for item in llm_catalog.list_catalog_models("openai").models}
+    assert set(models) == {"same", "live-only", "unknown"}
+    assert models["same"].supported_endpoints == ["/v1/audio/transcriptions"]
+    assert models["same"].sources == {"mode": "litellm", "supported_endpoints": "litellm"}
+    assert models["live-only"].supported_endpoints == ["/v1/realtime"]
+    assert models["unknown"].supported_endpoints is None
+    azure, = llm_catalog.list_catalog_models("azure").models
+    assert azure.model == "same"
+    assert azure.metadata.supported_endpoints == ["/v1/realtime/transcription_sessions"]

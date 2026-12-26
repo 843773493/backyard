@@ -34,6 +34,7 @@ from app.services.infrastructure.node_debug.session.session_store import (
 )
 from app.services.infrastructure.node_debug.session.thread_owner import (
     NodeDebugRunOwner,
+    normalize_node_debug_owner,
 )
 from app.services.orchestration.thread_residency import (
     ThreadResidencyTracker,
@@ -149,11 +150,14 @@ class NodeDebugClaimRuntime:
                 )
 
     def residency_blockers(
-        self,
-        session_id: str,
-        thread_id: str,
-    ) -> list[ResidencyBlocker]:
-        owner = (session_id, thread_id)
+        self, session_id: str, thread_ids: tuple[str, ...],
+    ) -> dict[str, list[ResidencyBlocker]]:
+        return {
+            thread_id: self._owner_blockers(normalize_node_debug_owner(session_id, thread_id))
+            for thread_id in thread_ids
+        }
+
+    def _owner_blockers(self, owner: tuple[str, str]) -> list[ResidencyBlocker]:
         blockers: list[ResidencyBlocker] = []
         runtime = self._runtimes.get(owner)
         if runtime is not None and runtime.status in ACTIVE_NODE_DEBUG_RUNTIME_STATUSES:

@@ -26,7 +26,7 @@ import { watchPluginRuntimeStatus } from '../../../web/src/api/pluginRuntimeStat
 import { DEFAULT_API_REQUEST_TIMEOUT_MS, HttpRequestError, onGatewayTokenInvalidated } from '../../../web/src/api/http.js';
 import { errorSummary } from '../../../web/src/utils/errorMessage.js';
 import type { GatewayDiagnosticLog } from '../../../web/src/types/backend.js';
-import type { GatewayDiagnosticLogLocateRequest, GatewayDiagnosticLogQueryScopeDTO, GatewayDiagnosticLogRangeDTO } from '../../../web/src/types/protocol_generated/backyard/gateway/v2/public.js';
+import type { GatewayDiagnosticLogLocateRequest, GatewayDiagnosticLogQueryScopeDTO, GatewayDiagnosticLogRangeDTO } from '@backyard/protocol/json/gateway/v2/public';
 import { t } from '../../../shared/core/i18n/index.js';
 import { managementGateway, managementWorkspace, selectManagementTarget, createManagementTargetLifecycle, onDidChangePanelManagementTarget } from '../workspace/managementTarget.js';
 import { workspaceContext } from '../workspace/workspaceContext.js';

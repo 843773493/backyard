@@ -22,6 +22,21 @@
 - 外部设备使用配发信息中的联邦清单和工作区目录，设备凭据与 Gateway SSH 配对凭据分别校验。
 - 反向使用拨号端登记的连接授权，通知和连接页共享同一允许与撤销决定。只有通过本机访问第三台时需要额外的显式中继授权。[联邦准入](../../app/gateway/federation/rpc.py) · [连接授权](../../app/gateway/registry/remote.py)
 
+## 连接恢复与准入
+
+[管理目录](../../src/clients/web/src/api/gateway/connectionDirectory.ts)按入口实例和序号合并事件、列表和管理回执。配置修订只用于配置并发控制。管理页、选择器和状态栏共用这个观察。工作区 URI 仍只表示归属；同一目标有两条连接时，观察、等待和撤销按实际连接区分。工作区后端故障按原工作区处理，RPC 单独断开不阻断可用的 HTTP。
+
+[共享实时入口](../../src/shared/realtime.js)负责页面物理连接的退避、握手限流和取消。逻辑观察保留各自的游标和重试次数。Gateway 在入口就绪后恢复登记连接，复用有效隧道和凭据。手动重连唤醒原连接的工作，不另起拨号。状态栏以一次持续中断为界提示，短时断线不逐视图告警。
+
+已知选路不可用时，普通写请求直接反馈。只有入口认证阶段提供与请求身份匹配的未转发证据、凭据仍是原代且请求体可重放时，客户端才刷新凭据后重发一次。转发后丢失回执由原业务按操作身份核对。
+## Provider 用量与费用归属
+
+[工作区计量服务](../../app/services/infrastructure/provider_usage/service.py)按所属 Gateway 分区保存真实发送尝试及 UTC 日汇总。共享 Backend 中各工作区独立装配。候选切换和 SDK 重试按实际 HTTP 发送计数，目录发现、本地回放及无发送的预检不入账。采集不依赖请求日志、进程采样或上下文预算。会话删除不级联删除计量明细和汇总。
+
+[工作区交接](../../app/services/infrastructure/provider_usage/store.py)沿受管 Backend 的认证通道批量交付已变化的日分组绝对值。只有所属 [Gateway 账本](../../app/gateway/control/provider_usage/__init__.py)持久确认才推进已同步修订。年度查询在所选 Gateway 读取，近期请求详情须再按目标工作区权限路由。跨端转发不复制账目，结清状态与用量缺报、金额缺报分别判断。
+
+[计价](../../app/runtime/provider_pricing.py)只在官方 OpenAI 端点、实际返回模型和本地 LiteLLM 目录条件可核实的情况下给出 USD 参考值。上游费用仅识别 OpenRouter 官方端点在原响应中报告的请求 USD 金额。兼容代理、缺失分项或未核实的其他计费协议不据此推算真实扣款。行为与验收见 [计量合同](../../openspec/changes/add-provider-usage-metering/specs/provider-usage-metering/spec.md)。
+
 ## Thread 通信
 
 通用通信以同一 Session 的 Thread ID 或精确 Thread URI 寻址。Workspace 通信服务冻结发件方、收件方、操作身份和实际投递结果。跨 Gateway 时由联邦端点校验连接、原发件方及精确 Thread 归属，回执对账继续使用原收件事实。委派结果沿原发起 Thread 返回。[Workspace 通信服务](../../app/services/orchestration/communication/service.py) · [联邦 Workspace 端口](../../app/gateway/federation/workspace_port.py)

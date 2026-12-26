@@ -38,7 +38,7 @@ function releaseFixture(name) {
 }
 
 function runEntry(probe, { product, platform = process.platform, arch = "x64", args = [], failure = null,
-  outputName = "产物 with spaces", mockVersion = null }) {
+  outputName = "产物 with spaces", mockVersion = "0.0.1", agentReview = [] }) {
   const entry = path.join(projectRoot, `scripts/release/package-${product}.mjs`);
   const output = path.join(probe.workspace, outputName);
   const callsPath = path.join(probe.artifacts, "calls.json");
@@ -49,14 +49,16 @@ import { syncBuiltinESMExports } from 'node:module';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { COMPONENT_PROTOCOL, componentObject, componentTargets, sha256 } from ${JSON.stringify(new URL("../../../packages/launcher/src/configuration/component-manifest.mjs", import.meta.url).href)};
+import { agentCapabilities } from ${JSON.stringify(new URL("../agent-capabilities.mjs", import.meta.url).href)};
+import { repositoryContext } from ${JSON.stringify(new URL("../../launch/worktree/repository.mjs", import.meta.url).href)};
 const original = childProcess.spawnSync;
 const calls = [];
 const workspace = ${JSON.stringify(probe.workspace)};
 const version = ${JSON.stringify(mockVersion)};
 const mkdtemp = fs.mkdtempSync;
 fs.mkdtempSync = (prefix) => mkdtemp(path.basename(prefix) === 'bkyd-' ? path.join(workspace, 'bkyd-') : prefix);
-function writeComponentBuild(output, target, env) {
-  const source = path.join(output, 'component-release');
+function writeComponentBuild(output, target, env, directory = 'component-release') {
+  const source = path.join(output, directory);
   const bytes = target + version;
   const digest = sha256(bytes);
   const archive = componentObject(digest);
@@ -68,14 +70,25 @@ function writeComponentBuild(output, target, env) {
     components: [{ id: 'application', layout: 1, paths: ['application'], archive, archive_sha256: digest,
       archive_bytes: bytes.length, content_sha256: digest, content_bytes: bytes.length }],
   }));
-  if (target === 'windows-npm-x64') {
+  if (target !== 'windows-x64') {
     const filename = 'component-' + version + '.tgz';
-    mkdirSync(path.join(output, 'tarballs'));
+    mkdirSync(path.join(output, 'tarballs'), { recursive: true });
     writeFileSync(path.join(output, 'tarballs', filename), bytes);
     writeFileSync(path.join(output, 'build-result.json'), JSON.stringify({ npm_components: [{ filename, sha256: digest }] }));
   }
 }
 childProcess.spawnSync = (command, args, options) => {
+  if (command === 'git' && args.includes('cat-file') && args.at(-1).endsWith(':package.json')) {
+    return { status: 0, stdout: Buffer.from(JSON.stringify({ version })) };
+  }
+  if (command === 'git' && args.includes('archive')) return { status: 0 };
+  if (command === 'uv') {
+    const archiveDigest = args.at(-1);
+    return { status: 0, stdout: JSON.stringify({
+      tools: {}, skills: { "sample/SKILL.md": [] }, plugins: {}, errors: [],
+      ...(archiveDigest && { application_archive_sha256: archiveDigest }),
+    }) };
+  }
   if (args[0]?.startsWith(path.join(workspace, 'packaging'))) {
     const script = path.relative(workspace, args[0]).replaceAll('\\\\', '/');
     const standalone = args.indexOf('--install-staging-dir');
@@ -89,8 +102,14 @@ childProcess.spawnSync = (command, args, options) => {
     writeFileSync(${JSON.stringify(callsPath)}, JSON.stringify(calls));
     if (script === ${JSON.stringify(failure)}) return { status: 23, signal: null };
     if (script.includes('build-windows')) mkdirSync(path.join(args[2], 'stage'), { recursive: true });
-    if (version && script.endsWith('build-windows-x64.mjs')) writeComponentBuild(args[2], 'windows-npm-x64', options.env);
-    if (version && script.endsWith('assemble-distribution.mjs')) writeComponentBuild(args[2], 'windows-x64', options.env);
+    if (script.endsWith('build-windows-x64.mjs') && !args.includes('--prepare-install-payload')) {
+      writeComponentBuild(args[2], 'windows-npm-x64', options.env);
+    }
+    if (script.endsWith('build-posix.mjs')) writeComponentBuild(args[2], 'linux-x64', options.env);
+    if (process.platform === 'win32' && script.endsWith('assemble-distribution.mjs')) {
+      const mode = args[args.indexOf('--windows-artifacts') + 1];
+      writeComponentBuild(args[2], 'windows-x64', options.env, mode === 'installer' ? 'component-cache' : 'component-release');
+    }
     return { status: 0, signal: null };
   }
   return original(command, args, options);
@@ -99,7 +118,20 @@ syncBuiltinESMExports();
 await import('@lickle/lock');
 Object.defineProperty(process, 'platform', { value: ${JSON.stringify(platform)} });
 Object.defineProperty(process, 'arch', { value: ${JSON.stringify(arch)} });
-process.argv = [process.execPath, ${JSON.stringify(entry)}, ...${JSON.stringify(args)}, '--project-root', workspace, '--output-root', ${JSON.stringify(output)}];
+const args = ${JSON.stringify(args)};
+if (!args.includes('--development') && existsSync(path.join(workspace, '.git'))) {
+  const targets = ['linux-x64', 'windows-x64', 'windows-npm-x64'].filter(target => !${JSON.stringify(agentReview)}.includes(target));
+  const evidence = path.join(${JSON.stringify(probe.artifacts)}, 'agent-review.json');
+  const reviews = Object.fromEntries(targets.map(target => {
+    const { fingerprint } = agentCapabilities(repositoryContext(workspace), { target });
+    return [target, { fingerprint, decisions: {
+      'missing-release-baseline': { status: 'verified', reason: '隔离正式入口装具' },
+    } }];
+  }));
+  writeFileSync(evidence, JSON.stringify({ reviews }));
+  args.push('--agent-capability-evidence', evidence);
+}
+process.argv = [process.execPath, ${JSON.stringify(entry)}, ...args, '--project-root', workspace, '--output-root', ${JSON.stringify(output)}];
 await import(${JSON.stringify(new URL(`../package-${product}.mjs`, import.meta.url).href)});
 `);
   const command = ["node", driver];
@@ -174,6 +206,17 @@ test("正式构建可显式同时生成独立 Windows 后台产物", () => {
   expect(calls[0].args.slice(3)).toEqual(["--install-staging-dir", calls[0].args[4],
     "--desktop-renderer", path.join(output, "app", "renderer")]);
   expect(calls.at(-1).script).toBe("packaging/electron/assemble-distribution.mjs");
+});
+
+test("正式 Windows 构建在任何打包阶段前要求两个目标均完成审查", () => {
+  const { result, calls, output } = runEntry(releaseFixture("windows-review-before-build"), {
+    product: "desktop", platform: "win32", args: ["--with-standalone-runtime-packages"], agentReview: ["windows-npm-x64"],
+  });
+  expect(result.status).not.toBe(0);
+  expect(result.stderr).toContain("Agent 能力发布检查未通过");
+  expect(result.stderr).toContain("windows-npm-x64");
+  expect(calls).toEqual([]);
+  expect(existsSync(output)).toBe(false);
 });
 
 test("Windows 联合打包优先使用显式来源的桌面组件和同级后台组件", () => {

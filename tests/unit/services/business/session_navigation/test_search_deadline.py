@@ -126,3 +126,18 @@ async def test_thread_total_deadline_covers_real_admission_wait_and_releases_it(
 def test_name_search_rejects_nonfinite_deadline(deadline_at: float) -> None:
     with pytest.raises(ValueError, match="有限"):
         search_deadline.SearchDeadline.create(deadline_at)
+
+
+def test_original_monotonic_budget_survives_clock_rollback(budget_clock):
+    budget = search_deadline.SearchDeadline.create(1005.0)
+    search_deadline.time.time = lambda: 800.0
+    budget_clock["now"] = 2.0
+    assert budget.remaining() == 3.0
+    assert search_deadline.child_deadline(2, 6, budget.monotonic_deadline) == 5
+    assert search_deadline.child_deadline(2, 1, budget.monotonic_deadline) == 3
+    budget_clock["now"] = 5.0
+    with pytest.raises(TimeoutError):
+        budget.remaining()
+    for invalid in (float("nan"), float("inf"), -float("inf")):
+        with pytest.raises(ValueError):
+            search_deadline.SearchDeadline.create(invalid)

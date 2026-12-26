@@ -4,11 +4,21 @@ import { access, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { materializeWorkbenchAssets } from './bundleCache.mjs';
 import { workbenchSourceDigests } from './build-receipt.mjs';
+import { checkProtobufRuntime } from './buildEnvironment.mjs';
+
+test('分块共享同一运行库，拒绝同版本的另一份实体或不同模块格式', () => {
+  const chunk = (root, format = 'esm') => ({ inputs: {
+    [`${root}/node_modules/@bufbuild/protobuf/dist/${format}/index.js`]: { bytesInOutput: 10 },
+  } });
+  expect(checkProtobufRuntime({ a: chunk('root'), b: chunk('root') })).toBe(20);
+  expect(() => checkProtobufRuntime({ a: chunk('root'), b: chunk('web') })).toThrow('唯一');
+  expect(() => checkProtobufRuntime({ a: chunk('root'), b: chunk('root', 'cjs') })).toThrow('唯一');
+});
 
 test('发行版本只改变回执来源，Workbench 输入变化会使主包失效', async () => {
   const root = resolve('out/tests/src/clients/workbench/scripts/bundleCache/workspace', randomUUID());
   await Promise.all([
-    'resources/branding', 'src/shared', 'src/clients/web', 'src/clients/shared/core',
+    'resources/branding', 'src/shared', 'src/clients/web', 'src/clients/shared/core', 'packages/protocol',
     'src/clients/shared/web-ui', 'src/clients/workbench', 'packages/ui', 'packages/launcher/src/configuration', 'sdk/node/src',
   ].map(path => mkdir(join(root, path), { recursive: true })));
   await Promise.all(['LICENSE', 'bun.lock', 'packages/launcher/src/configuration/product-edition.mjs',
@@ -20,8 +30,11 @@ test('发行版本只改变回执来源，Workbench 输入变化会使主包失�
   const bumped = workbenchSourceDigests(root, false);
   expect(bumped.source).not.toBe(initial.source);
   expect(bumped.bundle).toBe(initial.bundle);
+  await writeFile(join(root, 'packages/protocol/sample.ts'), 'export {};');
+  const protocol = workbenchSourceDigests(root, false);
+  expect(protocol.bundle).not.toBe(bumped.bundle);
   await writeFile(join(root, 'src/clients/workbench/bootstrap.ts'), 'export {};');
-  expect(workbenchSourceDigests(root, false).bundle).not.toBe(bumped.bundle);
+  expect(workbenchSourceDigests(root, false).bundle).not.toBe(protocol.bundle);
 });
 
 test('主包缓存只复用静态产物并在新构建成功后替换旧代', async () => {

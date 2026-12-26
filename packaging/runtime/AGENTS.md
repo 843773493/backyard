@@ -17,6 +17,7 @@ runtime/
 ├── build-posix.mjs                 Linux x64、macOS arm64／x64 运行时构建
 ├── build-windows-x64.mjs           Windows x64 运行时构建
 ├── bundled-plugins.mjs            发布包内插件归档及内置插件清单
+├── bundled-plugin-builds.json     打包装配与发布检查共用的随附插件登记
 ├── windows/                       后台便携包、原生启动器及共享安装器调用
 ├── application-sources.mjs         平台runtime共用的应用源码复制owner
 ├── application-sources.test.mjs     实际复制清单、字节码过滤及文件字节

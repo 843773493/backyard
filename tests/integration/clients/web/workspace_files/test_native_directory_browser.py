@@ -15,6 +15,7 @@ from zipfile import ZipFile
 import pytest
 
 from app.core.resource_uri import file_uri_child, file_uri_root, parse_resource_uri
+from tests.harness.performance.report import distribution
 from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import source_workbench_assets
 from tests.harness.python.web_workbench import (
@@ -418,3 +419,32 @@ async def test_file_tree_rename_cut_move_and_delete(communication_case, parent_p
     assert result["page_errors"] == []
     assert not original.exists() and not (parent / "重命名.txt").exists()
     assert list(destination.iterdir()) == []
+
+
+@pytest.fixture
+def file_tree_measurements(request, monkeypatch):
+    context = TestRunContext.from_test_file(Path(request.node.path))
+    monkeypatch.setenv("BACKYARD_MEASUREMENT_RUNTIME", "backend")
+    monkeypatch.setenv("BACKYARD_MEASUREMENT_READ_ROOTS", json.dumps([str(context.workspace_root)]))
+
+
+@pytest.mark.parametrize("communication_case", [{
+    "backend_asgi_app": "tests.integration.clients.web.navigation_measurement_app:app",
+}], indirect=True)
+async def test_file_tree_reactivation(file_tree_measurements, communication_case):
+    case = communication_case
+    folder = case.workspace / "tree-resume"
+    folder.mkdir()
+    (folder / "first.txt").write_text("first", encoding="utf-8")
+    session_id = await create_session(case.client, "文件树切回")
+    root = (await case.client.get("/api/v1/workspace/files/roots")).raise_for_status().json()["data"]["workspace_uri"]
+    result = await _browse(case, {"session_id": session_id, "directory": str(case.workspace), "reactivation": root},
+                           case.artifacts / f"run-{os.getpid()}/reactivation")
+    assert not result["page_errors"] and not result["failed_requests"]
+    assert len(result["samples"]) == 20
+    summary = distribution([sample["usable_ms"] for sample in result["samples"]])
+    case.record("reactivation-cost", summary)
+    for sample in result["samples"]:
+        assert sorted(row["path"] for row in sample["lists"]) == [root, file_uri_child(root, folder.name)]
+        assert all(row["scans"] == 1 for row in sample["lists"])
+    assert summary["p95_ms"] <= 500 and summary["max_ms"] <= 1500, summary

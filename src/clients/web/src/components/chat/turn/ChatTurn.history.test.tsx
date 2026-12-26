@@ -9,7 +9,7 @@ import { TranscriptTestView } from "../../../tests/fixtures/transcriptView";
 import type { TurnResponseItem } from "../../../types/backend";
 import { readProcessPage } from "../transcriptHistoryReading";
 import { MessageSearchLocationContext } from "../messageSearchLocation";
-import type { ThreadItemLocationDTO } from "../../../types/protocol_generated/backyard/workspace/v2/public";
+import type { ThreadItemLocationDTO } from "@backyard/protocol/json/workspace/v2/public";
 
 function reasoning(id: string, ordinal: number): TurnResponseItem {
   return {id:id, kind:"reasoning", projection:"detail", status:"completed", text:`正文 ${id}`,

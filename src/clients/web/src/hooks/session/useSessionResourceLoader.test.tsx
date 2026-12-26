@@ -3,7 +3,7 @@ import React from "react";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import { HttpRequestError } from "../../api";
 import { gatewayWorkspaceKey } from "../../api/workspaceIdentity";
-import type { Session, SessionResource } from "../../types/backend";
+import type { Session, SessionResource, SessionResourceList } from "../../types/backend";
 import type { AppState } from "../../types/frontend";
 import { useSessionResourceLoader } from "./useSessionResourceLoader";
 import {
@@ -345,6 +345,38 @@ describe("Session 资源失败后的权威重读", () => {
     oldRead.release(apiSuccessResponse({ session_id: SESSION_ID, items: [resource("迟到旧读取", 2)] }));
     expect(await oldRefresh).toBe("stale");
     expect(mounted.state().sessionResources).toEqual([currentResource]);
+  });
+
+  test("新建后的强制重读沿用先完成的提交观察，不用旧清单覆盖新连接", async () => {
+    const pending = createDeferredResult<Response>();
+    installGatewayFetch(() => pending.promise);
+    const mounted = await mountResourceLoader();
+    const forced = mounted.loader().refreshSessionResources(SESSION_ID, { force: true });
+    await flushReactEffects();
+    const created = resource("新连接", 9);
+    const observed = Promise.resolve({ session_id: SESSION_ID, items: [created] });
+    expect(await mounted.loader().refreshSessionResources(SESSION_ID, { silent: true, observed })).toBe("loaded");
+    pending.release(apiSuccessResponse({ session_id: SESSION_ID, items: [] }));
+    expect(await forced).toBe("loaded");
+    expect(mounted.state().sessionResources).toEqual([created]);
+    expect(businessRequests).toHaveLength(1);
+  });
+
+  test("强制重读先返回时仍等待后续观察失败，不能误报已加载", async () => {
+    const pending = createDeferredResult<Response>();
+    installGatewayFetch(() => pending.promise);
+    const mounted = await mountResourceLoader();
+    const forced = mounted.loader().refreshSessionResources(SESSION_ID, { force: true });
+    await flushReactEffects();
+    const observed = Promise.withResolvers<SessionResourceList>();
+    const newer = mounted.loader().refreshSessionResources(SESSION_ID, { silent: true, observed: observed.promise });
+    pending.release(apiSuccessResponse({ session_id: SESSION_ID, items: [] }));
+    await flushReactEffects();
+    observed.reject(new Error("新连接刷新失败"));
+    expect(await newer).toBe("failed");
+    expect(await forced).toBe("failed");
+    expect(mounted.state().sessionResourcesError).toContain("新连接刷新失败");
+    expect(businessRequests).toHaveLength(1);
   });
 
   test("刷新失败写入资源错误并返回 failed，而不是伪报 loaded", async () => {

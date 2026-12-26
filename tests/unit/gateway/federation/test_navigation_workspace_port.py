@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -12,6 +14,7 @@ from app.core.execution_identity import (
     reset_current_gateway_id,
     set_current_gateway_id,
 )
+from app.gateway.federation import workspace_port
 from app.gateway.registry import GatewayWorkspaceRegistry, WorkspaceTarget
 from app.protocol.federation import (
     FEDERATION_SESSION_MAIN_UNAVAILABLE,
@@ -87,7 +90,12 @@ async def test_native_navigation_uses_local_executor_and_preserves_gateway_root(
     assert all(native_executors.route_reference_counts(target.key) == (0, 0) for target in native_executors.targets())
 
 
-async def test_navigation_calls_fixed_workspace_owner_with_remaining_budget(http_context: _HTTPContext) -> None:
+async def test_navigation_calls_fixed_workspace_owner_with_remaining_budget(
+    http_context: _HTTPContext, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    started = time.monotonic()
+    ticks = iter((started, started + 0.25, started + 0.5))
+    monkeypatch.setattr(workspace_port, "time", SimpleNamespace(monotonic=lambda: next(ticks)))
     normalized = f"backyard://workspace/{WORKSPACE_ID}/resources/files/root"
     http_context.data["data"] = {"node": {"uri": normalized, "resource_shape": "directory", "operations": ["describe", "list"], "child_path": "file_segments"}}
     result = await http_context.port.execute(operation="read", target=TARGET, body=BODY, origin="gateway_source", timeout=2.5)
@@ -97,7 +105,7 @@ async def test_navigation_calls_fixed_workspace_owner_with_remaining_budget(http
     assert request.headers["X-Backyard-Workspace-Id"] == WORKSPACE_ID
     assert request.headers["X-Backyard-Communication-Origin"] == "gateway_source"
     assert json.loads(request.content)["uri"] == normalized
-    assert set(request.extensions["timeout"].values()) == {2.5}
+    assert set(request.extensions["timeout"].values()) == {2.0}
 
 
 async def test_navigation_invalid_owner_reply_never_discloses_raw_data(http_context: _HTTPContext) -> None:

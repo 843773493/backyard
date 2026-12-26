@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { listSessionCatalogChildren } from "./session/sessionCatalog";
+import { observeConnectionDirectory, readConnectionDirectory } from "./gateway/connectionDirectory";
 import {
   DEFAULT_API_REQUEST_TIMEOUT_MS,
   LIFECYCLE_REQUEST_TIMEOUT_MS,
@@ -13,6 +14,7 @@ import {
   onGatewayTokenInvalidated,
   normalizePageResult,
   requestJson,
+  requestGatewayContent,
 } from "./http";
 import { errorDiagnostic, errorSummary } from "../utils/errorMessage";
 import { restoreGlobalDescriptor } from "../tests/testGlobals";
@@ -31,7 +33,7 @@ test("刷新失效凭据撤销原连接，释放后的监听不再接收后续�
       return Response.json({ data: { token: ++credentialCalls === 1 ? "stale" : "fresh" } });
     }
     return new Headers(init?.headers).get("X-Local-Token") === "stale"
-      ? Response.json({ detail: "invalid local token" }, { status: 401 })
+      ? Response.json({ detail: "本机凭据过期" }, { status: 401, headers: { "X-Request-ID": "auth-rejected", "X-Backyard-Local-Auth-Rejected": "auth-rejected" } })
       : Response.json({ value: "ok" });
   }, { preconnect: originalFetch.preconnect });
   try {
@@ -73,7 +75,7 @@ test("持续拒绝本机 token 时只刷新一次，不初始化游客或无限�
     const path = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url).pathname;
     requests.push(path);
     if (path === "/api/gateway/auth/local-credential") return Response.json({ data: { token: "rejected" } });
-    return Response.json({ detail: "invalid local token" }, { status: 401 });
+    return Response.json({ detail: "本机凭据过期" }, { status: 401, headers: { "X-Request-ID": "auth-rejected", "X-Backyard-Local-Auth-Rejected": "auth-rejected" } });
   }, { preconnect: originalFetch.preconnect });
   try {
     await expect(requestJson(port, "/api/v1/workspace")).rejects.toBeInstanceOf(HttpRequestError);
@@ -193,7 +195,7 @@ describe("requestJson 请求取消", () => {
         }
         apiTokens.push(new Headers(init?.headers).get("X-Local-Token") ?? "");
         if (apiTokens.length === 1) {
-          return Response.json({ detail: "invalid local token" }, { status: 401 });
+          return Response.json({ detail: "本机凭据过期" }, { status: 401, headers: { "X-Request-ID": "auth-rejected", "X-Backyard-Local-Auth-Rejected": "auth-rejected" } });
         }
         return Response.json({ value: "ok" });
       },
@@ -917,4 +919,143 @@ test("工作区首读只对未转发的明确启动状态补发一次", async ()
     await expect(withWorkspaceStartup(0, "/api/gateway/diagnostics", "GET", headers, undefined, async () => "ok")).resolves.toBe("ok");
     expect(observations.length).toBe(counted);
   } finally { ready.resolve(); dispose(); }
+});
+
+test.each(["text", "wrong-id", "wrong-request", "stream", "logout"])("写入遇到 %s 不得自动重发", async mode => {
+  const port = 49_232;
+  let sends = 0;
+  globalThis.fetch = Object.assign(async (input: RequestInfo | URL) => {
+    if (String(input).endsWith("/local-credential")) return Response.json({ data: { token: "credential" } });
+    sends++;
+    if (mode === "logout") invalidateGatewayToken(port);
+    const headers = new Headers({ "X-Request-ID": "received" });
+    if (mode !== "text") headers.set("X-Backyard-Local-Auth-Rejected", mode === "wrong-id" ? "other" : "received");
+    return Response.json({ detail: "invalid local token" }, { status: 401, headers });
+  }, { preconnect: originalFetch.preconnect });
+  try {
+    await expect(requestJson(port, "/api/v1/actions", {
+      method: "POST", headers: { "X-Request-ID": mode === "wrong-request" ? "sent" : "received" },
+      body: mode === "stream" ? new ReadableStream() : "{}",
+    })).rejects.toMatchObject({ status: 401, requestId: "received" });
+    expect(sends).toBe(1);
+  } finally { globalThis.fetch = originalFetch; invalidateGatewayToken(port); }
+});
+
+function routeSnapshot(instance: string, sequence: number, generation = 1, status = "connected") {
+  return { instance_id: instance, sequence, revision: 1, local_gateway_id: "local", items: [
+    { gateway_id: "target", gateway_connection_id: "route", name: "A", connection_kind: "remote_gateway",
+      status, generation, attempt: 0, actions: [] },
+  ] };
+}
+
+test("目录只采纳新水位，重启后不被旧 HTTP 结果切回，短暂中断后同水位也能恢复", async () => {
+  const port = 49233, lifetime = new AbortController();
+  const snapshots: string[] = [];
+  const mirror = observeConnectionDirectory(port, value => snapshots.push(value.instance_id + value.sequence), lifetime.signal);
+  try {
+    mirror.publish(routeSnapshot("old", 5));
+    const late = readConnectionDirectory(port, async () => routeSnapshot("old", 6));
+    mirror.publish(routeSnapshot("new", 1));
+    expect((await late).instance_id).toBe("new");
+    mirror.publish(routeSnapshot("new", 1));
+    mirror.interrupt();
+    mirror.publish(routeSnapshot("new", 1));
+    expect(snapshots).toEqual(["old5", "new1", "new1"]);
+  } finally { lifetime.abort(); }
+});
+
+test("凭据刷新期间同 ID 路由换代，原写入不得移交新连接", async () => {
+  const port = 49234, lifetime = new AbortController();
+  invalidateGatewayToken(port);
+  const mirror = observeConnectionDirectory(port, () => {}, lifetime.signal);
+  mirror.publish(routeSnapshot("entry", 1));
+  let credentials = 0, sends = 0;
+  globalThis.fetch = withFetchPreconnect(async input => {
+    if (String(input).endsWith("/local-credential")) {
+      if (++credentials === 2) mirror.publish(routeSnapshot("entry", 2, 2));
+      return tokenResponse();
+    }
+    sends++;
+    return new Response(null, { status: 401, headers: { "X-Request-ID": "id", "X-Backyard-Local-Auth-Rejected": "id" } });
+  });
+  try {
+    await expect(requestJson(port, "/api/v1/actions", {
+      method: "POST", target: { gateway_id: "target", gateway_connection_id: "route" }, body: "{}",
+    })).rejects.toThrow("连接已变化");
+    expect([credentials, sends]).toEqual([2, 1]);
+  } finally { lifetime.abort(); invalidateGatewayToken(port); }
+});
+
+test("恢复中的读请求各用自己的剩余期限，写入即拒绝，有限正文超时保留原请求", async () => {
+  const port = 49236, lifetime = new AbortController();
+  const mirror = observeConnectionDirectory(port, () => {}, lifetime.signal);
+  const target = { gateway_id: "target", gateway_connection_id: "route" };
+  mirror.publish(routeSnapshot("entry", 1, 1, "reconnecting"));
+  let sends = 0;
+  globalThis.fetch = withFetchPreconnect(async input => {
+    if (String(input).endsWith("/local-credential")) return tokenResponse();
+    sends++;
+    return new Response("ready", { headers: { "X-Request-ID": "body" } });
+  });
+  try {
+    const path = "/api/v1/resource";
+    const long = requestGatewayContent(port, path, { target, timeoutMs: 2000 }, response => response.text());
+    await expect(requestGatewayContent(port, path, { target, timeoutMs: 25 }, response => response.text())).rejects.toThrow("请求超时");
+    await expect(requestJson(port, path, { target, method: "POST" })).rejects.toThrow();
+    expect(sends).toBe(0);
+    mirror.publish(routeSnapshot("entry", 2));
+    expect(await long).toBe("ready");
+    await expect(requestGatewayContent(port, path, { target, timeoutMs: 25 }, () => new Promise(() => {})))
+      .rejects.toMatchObject({ status: 200, requestId: "body" });
+    expect(sends).toBe(2);
+  } finally { lifetime.abort(); invalidateGatewayToken(port); }
+});
+
+test("两项写入共享一次凭据刷新，短期限到期只补发仍有效的一项", async () => {
+  const port = 49_239;
+  const refresh = Promise.withResolvers<Response>();
+  const received: string[] = [], sent: string[] = [];
+  let credentials = 0;
+  globalThis.fetch = withFetchPreconnect(async (input, init) => {
+    if (String(input).endsWith("/local-credential")) {
+      if (++credentials === 1) return tokenResponse();
+      return refresh.promise;
+    }
+    const headers = new Headers(init?.headers), id = headers.get("X-Request-ID")!;
+    sent.push(id);
+    if (headers.get("X-Local-Token") === "http-test-token") return new Response(null, {
+      status: 401, headers: { "X-Request-ID": id, "X-Backyard-Local-Auth-Rejected": id },
+    });
+    received.push(id);
+    return Response.json({ ok: true });
+  });
+  const send = (id: string, timeoutMs: number) => requestJson(port, "/api/v1/actions", {
+    method: "POST", body: "{}", timeoutMs, headers: { "X-Request-ID": id },
+  });
+  try {
+    const short = send("short", 50), long = send("long", 3000);
+    await expect(short).rejects.toThrow("请求超时");
+    refresh.resolve(Response.json({ data: { token: "fresh" } }));
+    expect(await long).toEqual({ ok: true });
+    expect(credentials).toBe(2);
+    expect(sent).toEqual(["short", "long", "long"]);
+    expect(received).toEqual(["long"]);
+  } finally { invalidateGatewayToken(port); }
+});
+
+test("Gateway 客户端已经传入 Headers 时，JSON 请求不会合并出两个 Content-Type", async () => {
+  const port = 49474;
+  const types: (string | null)[] = [];
+  globalThis.fetch = Object.assign(async (input: string | URL | Request, init?: RequestInit) => {
+    if (String(input).endsWith("/local-credential")) return Response.json({ data: { token: "test" } });
+    types.push(new Headers(init?.headers).get("Content-Type"));
+    return Response.json({});
+  }, { preconnect: originalFetch.preconnect });
+  try {
+    const headers = new Headers({ "Content-Type": "application/json" });
+    await requestJson(port, "/api/v1/plugin-hooks", { method: "POST", headers, body: "{}" });
+    await requestJson(port, "/api/v1/plugin-hooks", { method: "POST", body: "{}" });
+    await requestJson(port, "/upload", { method: "POST", body: new FormData() });
+    expect(types).toEqual(["application/json", "application/json", null]);
+  } finally { globalThis.fetch = originalFetch; invalidateGatewayToken(port); }
 });

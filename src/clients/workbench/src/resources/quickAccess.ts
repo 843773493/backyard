@@ -22,14 +22,14 @@ import { IEditorService, ACTIVE_GROUP, SIDE_GROUP } from '../../upstream/src/vs/
 import { errorDiagnostic, errorMessage } from '../../../web/src/utils/errorMessage.js';
 import { failureSummary } from '../../../shared/core/failurePresentation.js';
 import { copyTextToClipboard } from '../../../web/src/utils/clipboard.js';
-import { gatewayWorkspaceKey, requireGatewayWorkspaceRequestTarget, type WorkspaceOwner, type GatewayRequestTarget } from '../../../web/src/api/workspaceIdentity.js';
-import type { ResourceNavigationResultDTO, ThreadAttachmentListDTO, ThreadToolResultListDTO } from '../../../web/src/types/protocol_generated/backyard/workspace/v2/public.js';
-import type { LocalSkillsMetadataDTO, SkillSourcesMetadataDTO } from '../../../web/src/types/protocol_generated/backyard/workspace/v2/skill_sources.js';
-import type { GatewaySkillSourcesMetadataDTO } from '../../../web/src/types/protocol_generated/backyard/gateway/v2/skill_sources.js';
+import { gatewayRequestKey, gatewayWorkspaceKey, workspaceRequestKey, requireGatewayWorkspaceRequestTarget, type WorkspaceRouteOwner, type WorkspaceOwner, type GatewayRequestTarget } from '../../../web/src/api/workspaceIdentity.js';
+import type { ResourceNavigationResultDTO, ThreadAttachmentListDTO, ThreadToolResultListDTO } from '@backyard/protocol/json/workspace/v2/public';
+import type { LocalSkillsMetadataDTO, SkillSourcesMetadataDTO } from '@backyard/protocol/json/workspace/v2/skill_sources';
+import type { GatewaySkillSourcesMetadataDTO } from '@backyard/protocol/json/gateway/v2/skill_sources';
 import { listWorkspaceResources, type ResourceAction, type WorkspaceResourceDTO } from '../../../web/src/api/workspaceResources.js';
 import { resourceActionLabels, workspaceResourceName } from '../../../web/src/hooks/workspace/resourceActions.js';
 import { getMcpCatalog } from '../../../web/src/api/mcpConnections.js';
-import { gateway } from '../workspace/agentApi.js';
+import { gateway, type WorkspaceTarget } from '../workspace/agentApi.js';
 import { ThreadPane, type ThreadEditorOptions } from '../sessions/threadPane.js';
 import type { ResourceOpenOptions } from './resourceOpener.js';
 import { chooseSearchOwners } from '../search/quickAccess/quickAccessScope.js';
@@ -40,7 +40,7 @@ import { ATTACH_RESOURCE_URI, COPY_RESOURCE_URI, type ResourceReferenceOwner } f
 import type { ComposerResourceTarget } from '../sessions/composerActions.js';
 import { sourceDocumentUri } from './sourceDocuments.js';
 import { resourceActionCommand, resourceFocusCommand } from './runtimeActions.js';
-import { openWorkspaceMcpServerCommand } from '../mcp/commands.js';
+import { openWorkspaceMcpServerCommand } from '../mcp/service.js';
 import { ConfigurationSourceOwner } from '../settings/sources/sourceOwner.js';
 import { openConfigurationSourceCommand, type ConfigurationSourceOpenRequest } from '../settings/sources/commands.js';
 
@@ -48,7 +48,7 @@ interface SourcePick extends IPickerQuickAccessItem { id: string; filterLabel?: 
 export interface ResourceAccessOptions extends SearchInvocationOptions { resourceThread?: SourceRun['thread']; resourceRecipient?: ComposerResourceTarget | null; resourceReferencesOnly?: boolean; resourceReferenceBack?: () => void }
 interface SourceRun {
   picker: IQuickPick<SourcePick, { useSeparators: true }>;
-  owners: readonly WorkspaceOwner[];
+  owners: readonly WorkspaceRouteOwner[];
   invocation: SearchInvocation;
   options: ResourceAccessOptions;
   group: number;
@@ -81,7 +81,11 @@ export class ResourceQuickAccess extends PickerQuickAccessProvider<SourcePick> {
 
   override provide(picker: SourceRun['picker'], token: CancellationToken, options: ResourceAccessOptions = {}) {
     const lifetime = new DisposableStore(), access = new CancellationTokenSource(token), controller = new AbortController();
-    const run: SourceRun = { picker, owners: (options.searchOwners ?? (options.searchOwner ? [options.searchOwner] : [])).map(owner => ({ ...owner })),
+    const route = options.searchRoute;
+    const owners = (options.searchOwners ?? (options.searchOwner ? [options.searchOwner] : [])).map(owner =>
+      route?.gateway_id === owner.gatewayId && route.workspace_id === owner.workspaceId
+        ? { ...owner, gatewayConnectionId: route.gateway_connection_id } : { ...owner });
+    const run: SourceRun = { picker, owners,
       invocation: options.searchInvocation ??= new SearchInvocation(), options, group: options.searchGroup ?? this.groups.activeGroup.id,
       ownerError: options.searchOwnerError, invalidated: false, signal: controller.signal, referencesOnly: options.resourceReferencesOnly === true,
       picks: [], loading: true, hasFocusedPick: false };
@@ -298,7 +302,7 @@ export class ResourceQuickAccess extends PickerQuickAccessProvider<SourcePick> {
       run.invocation.assert();
       const routes = await gateway.workspaces(false, run.signal);
       const registeredOwners = run.owners.filter(owner => routes.items.some(target => target.gateway_id === owner.gatewayId && target.workspace_id === owner.workspaceId));
-      const ownerTargets: [WorkspaceOwner, (typeof routes.items)[number] | undefined, unknown?][] = [];
+      const ownerTargets: [WorkspaceOwner, WorkspaceTarget | undefined, unknown?][] = [];
       for (const owner of run.owners) {
         try {
           const target = requireGatewayWorkspaceRequestTarget(routes.items, owner);
@@ -310,11 +314,11 @@ export class ResourceQuickAccess extends PickerQuickAccessProvider<SourcePick> {
         ? limiter.queue(async () => {
           run.signal.throwIfAborted();
           const result = await getMcpCatalog(0, target, { refresh: false, signal: run.signal });
-          const frozenTarget = { gateway_id: target.gateway_id, workspace_id: target.workspace_id, backend_id: target.backend_id };
+          const frozenTarget = { gateway_id: target.gateway_id, workspace_id: target.workspace_id, backend_id: target.backend_id, gateway_connection_id: target.gateway_connection_id };
           return result.data.map(server => {
-            const commandTarget = { target: frozenTarget, serverId: server.server_id };
+            const commandTarget = { target: frozenTarget, serverId: server.server_id, registrationId: server.registration_id };
             return {
-              id: `${gatewayWorkspaceKey(target)}/mcp/${server.server_id}`, label: server.server_id, filterLabel: server.server_id,
+              id: `${gatewayWorkspaceKey(target)}/mcp/${server.server_id}`, label: server.display_name, filterLabel: `${server.display_name} ${server.server_id}`,
               description: `MCP · ${target.name} · ${server.status}`,
               detail: `${owner.gatewayId} · ${owner.workspaceId}${server.unavailable_reason ? ` · ${server.unavailable_reason}` : ''}`,
               accept: () => {
@@ -330,16 +334,17 @@ export class ResourceQuickAccess extends PickerQuickAccessProvider<SourcePick> {
             };
           });
         }).catch(cause => failed(owner, 'MCP ', cause)) : Promise.resolve([]));
-      const gatewayConfigurations = [...new Map(registeredOwners.map(owner => [owner.gatewayId, owner])).values()].map(owner =>
-        limiter.queue(() => configurationPicks({ gateway_id: owner.gatewayId }, 'Gateway'))
+      const gatewayTargets = registeredOwners.map(owner => ({ owner, target: { gateway_id: owner.gatewayId, gateway_connection_id: owner.gatewayConnectionId } }));
+      const gatewayConfigurations = [...new Map(gatewayTargets.map(item => [gatewayRequestKey(item.target), item])).values()].map(({ owner, target }) =>
+        limiter.queue(() => configurationPicks(target, 'Gateway'))
           .catch(cause => failed(owner, 'Gateway 配置 ', cause)));
       const results = ownerTargets.map(async ([owner, target, ownerError], index) => {
         if (!target) { await collect(Promise.resolve(failed(owner, '', ownerError))); return; }
         try {
           run.signal.throwIfAborted();
-          const key = gatewayWorkspaceKey(target);
+          const key = workspaceRequestKey(target);
           const mcp = mcpPicks[index];
-          const configuration = limiter.queue(() => configurationPicks({ gateway_id: target.gateway_id, workspace_id: target.workspace_id }, target.name))
+          const configuration = limiter.queue(() => configurationPicks(target, target.name))
             .catch(cause => failed(owner, '配置 ', cause));
           const attachmentPicks = async (after = ''): Promise<SourcePick[]> => {
             const thread = run.thread!;

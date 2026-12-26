@@ -15,6 +15,7 @@
 - `backyard.notifications.newReply` 归当前 Workbench 用户 Profile，其中 `enabled` 和 `sound` 均默认开启。桌面保存于现有客户端 Profile，浏览器保存于当前站点的 Workbench 用户数据。权限由浏览器管理，设置页只在用户主动点击时请求授权。Gateway 与工作区不存储这项偏好。
 - Electron 主进程判定所有原生窗口的焦点。Windows 安装版使用 Electron Notification，Linux 使用 `notify-send` 发送 Freedesktop 声音提示，避开当前 Electron Linux 忽略静音字段的问题。浏览器使用站点通知 API，按同一工作台的可见和聚焦窗口判断后台。通知点击恢复该工作台。
 - Windows 安装版通过随发行类别固定的 AUMID 和 Toast Activator 登记开始菜单启动项，保留安装版启动参数。该启动项沿原安装事务备份和回滚，卸载时一并清除。
+- Windows 安装版通过同一 Electron Notification 提交 ToastGeneric，使用较长展示时间和显式的系统通知音或静音。设置页通过仅允许打开 Windows 通知设置的宿主入口帮助用户检查横幅、声音及勿扰设置。系统抑制时不重复投递。
 - Electron 只接受主工作台可信顶层文档的发布。Windows 使用原生窗口任务栏 overlay，小图像最多显示 `99+`，无障碍描述保留准确计数。Linux 使用应用徽标和固定发行身份，对应 `backyard-desktop.desktop` 或 `backyard-insiders-desktop.desktop`。
 - 顶层文档重载和窗口关闭沿工作台阅读态生命周期清除桌面投影。
 

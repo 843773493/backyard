@@ -21,6 +21,12 @@ export async function workspaceReferenceActions(context: NonNullable<ReturnType<
   }];
   const { reference, kind, previewable, nativeReveal } = result;
   const { path, selection } = reference;
+  if (kind === "capture") return [
+    { id: "previewMedia", label: t("chat.media.previewMenu"), tooltip: path,
+      run: async () => { await context.openReference(path, { exact: true }); } },
+    { id: "copyResourceUri", label: t("workbench.resource.copyUri"), tooltip: path, run: () => copyTextToClipboard(path) },
+    { id: "downloadFile", label: t("fileTree.menu.download"), tooltip: path, run: () => context.downloadReference(result) },
+  ];
   return [
     ...(previewable ? [{
       id: "openInFiles", label: t("chat.itemMenu.openInFiles"), tooltip: t("chat.itemMenu.openInFilesHint", target),

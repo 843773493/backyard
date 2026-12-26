@@ -39,13 +39,13 @@ async def test_queued_management_admission_keeps_holder_and_never_late_acquires(
         loop.call_soon_threadsafe(occupied.set)
         assert free.wait(5), "测试未释放原管理lease线程池占用"
 
-    async def intercept(function: Callable[[], T]) -> T:
+    async def intercept(function: Callable[..., T], *args: object, **kwargs: object) -> T:
         nonlocal occupying
         if function.__name__ == "acquire":
             occupying = loop.run_in_executor(None, occupy)
             await occupied.wait()
             loop.call_soon(queued.set)
-        return await run(function)
+        return await run(function, *args, **kwargs)
 
     def capture(seconds: float) -> asyncio.Timeout:
         context = timeout(seconds)

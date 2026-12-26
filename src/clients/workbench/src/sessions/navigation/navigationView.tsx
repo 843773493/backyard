@@ -231,7 +231,7 @@ function NavigationView({ onStale, editors, groups, notifications, storage, comm
     const input = new ThreadInput({ ...workspaceContext.ownerFor(workspaceKey, session.workspace_id), gatewayConnectionId,
       sessionId, threadId: session.thread_id, title: session.title });
     const pane = await editors.openEditor(input, threadOpenOptions(gatewayConnectionId, editorOptions), preferredGroup);
-    if (pane && acknowledge) threadAttention.acknowledge(input.resource.toString());
+    if (pane && acknowledge) threadAttention.acknowledge(input.owner);
   }, [editors, groups, setActiveSession, selectionIntent]);
   const initialDeepLink = useRef<{ parsed: boolean; value: SessionDeepLink | null }>({ parsed: false, value: null });
   const deepLinkOpened = useRef(false);
@@ -436,7 +436,7 @@ function ArchivedSessionList({ target, onOpen, onRestore, onDelete }: {
     }
     return { ...page, items: page.items.map(item => ({ ...item, catalogRevision: page.catalog_revision })) };
   }, [target, archiveQuery]);
-  const archive = useArchivePage(true, JSON.stringify([target.gateway_id, target.gateway_connection_id, target.workspace_id, archiveQuery]),
+  const archive = useArchivePage(true, JSON.stringify([workspaceRequestKey(target), archiveQuery]),
     `${expectedRevision}:${reconnects}`, readArchive);
   useEffect(() => {
     const controller = new AbortController();
@@ -488,7 +488,7 @@ function ArchivedSessionList({ target, onOpen, onRestore, onDelete }: {
         : archive.loading ? <ListFeedback kind="loading" message={t('thread.archive.loadingSessions')} />
         : <ListFeedback kind="empty" icon="archive" message={t(archiveQuery ? 'thread.archive.noSessionMatches' : 'thread.archive.noSessions')} />)}
       {archive.items.map(item => <div className="archive-session-row row-with-actions" key={item.node_id}>
-        <TooltipButton type="button" className="button-with-icon" tooltip={[
+        <TooltipButton type="button" className="button-with-icon" tooltipMode="list" tooltip={[
           item.name, item.archive_parent_path && t('thread.archive.originalLocation', item.archive_parent_path),
           item.archived_at ? t('thread.archive.archivedAt', formatDateTime(item.archived_at)) : null,
         ].filter(Boolean).join('\n')}

@@ -1,7 +1,7 @@
 import PanelFeedback from '../../../feedback/PanelFeedback.js';
 import { useState } from 'react';
 import { t } from '../../../../../../shared/core/i18n/index.js';
-import type { ChannelBindingTarget, ChannelGatewayTarget, ChannelProviderDTO } from '../../../../types/protocol_generated/backyard/gateway/v2/channels.js';
+import type { ChannelBindingTarget, ChannelGatewayTarget, ChannelProviderDTO } from '@backyard/protocol/json/gateway/v2/channels';
 import type { GatewayWorkspace } from '../../../../types/backend.js';
 import type { ConnectionMenuAction } from '../GatewayConnectionsPanel.js';
 import { useChannelSnapshot } from './useChannelSnapshot.js';
@@ -12,7 +12,8 @@ import ChannelRegistrationDialog, { type ChannelRegistration } from './ChannelRe
 import { channelChats, channelState, providerKey } from './presentation.js';
 
 /** 全部插件的接入共用同一个原 owner 快照，分组和筛选只属于本页展示态。 */
-export default function GatewayChannelsPanel({ target, revision, workspaces, onShowActions, onOpenThread }: {
+export default function GatewayChannelsPanel({ target, revision, workspaces, onShowActions, onOpenThread, onOpenAccount, revealChannelAccount, onInstallPlugins }: {
+  onInstallPlugins: () => void; onOpenAccount?: (id: string) => void; revealChannelAccount?: { id: string };
   target: ChannelGatewayTarget; revision: number; workspaces: GatewayWorkspace[];
   onShowActions: (anchor: HTMLElement, actions: ConnectionMenuAction[]) => void;
   onOpenThread: (target: ChannelBindingTarget) => Promise<void>;
@@ -44,6 +45,7 @@ export default function GatewayChannelsPanel({ target, revision, workspaces, onS
       <div className="gateway-channel-summary">
         <span role="status">{(search || filter !== 'all') && !visibleChats.length ? t('channels.noMatches')
           : t('channels.summary', providers.length, snapshot.accounts.length, snapshot.bindings.length)}</span>
+        <button type="button" className="gateway-channel-link" onClick={onInstallPlugins}>{t(snapshot.providers.length ? 'workbench.plugins.managePluginPackages' : 'channels.installPlugins')}</button>
         {error && <PanelFeedback message={error} retry={retry} retrying={reading} />}
       </div>
     </div>
@@ -71,6 +73,7 @@ export default function GatewayChannelsPanel({ target, revision, workspaces, onS
             <button className="gateway-channel-link" onClick={() => setRegistration({ provider, method: flow.registration_method, flowId: flow.flow_id })}>{t('channels.resumeAuthorization')}</button></div>)}
           {!accounts.length ? <p className="gateway-channel-hint gateway-channel-provider-empty">{t('channels.addHint')}</p> : null}
           {accounts.map(account => <ChannelAccount key={account.account_id} account={account} provider={provider}
+            onOpenAccount={onOpenAccount} reveal={revealChannelAccount?.id === account.account_id ? revealChannelAccount : undefined}
             chats={visibleChats.filter(chat => chat.identity.account_id === account.account_id)} filtering={!!search || filter !== 'all'} snapshot={snapshot} target={target}
             workspaces={workspaces} config={config} mutate={mutate} onRegister={setRegistration} onShowActions={onShowActions} onOpenThread={onOpenThread} />)}
           <details className="gateway-channel-details gateway-channel-provider-details"><summary>{t('channels.pluginSource')}</summary>

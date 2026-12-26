@@ -245,12 +245,13 @@ class _FakeTerminalClient:
     async def sync_owner_revision(self, terminal_id: str, owner_revision: int, *, for_stop: bool, retained_associations: list[str | None] | None = None) -> None:
         self.terminals[terminal_id]["transport_owner_revision"] = owner_revision
 
-    async def read_terminal(self, terminal_id: str) -> dict[str, Any]:
+    async def read_terminal(self, terminal_id: str, **kwargs) -> dict[str, Any]:
         output = self.pending_output[terminal_id]
         self.pending_output[terminal_id] = ""
         return {
             "terminal": dict(self.terminals[terminal_id]),
             "output": output,
+            "decoder_state": "text",
             "sequence": 1,
             "replay_mode": "incremental",
             "omitted_before_sequence": None,
@@ -625,11 +626,11 @@ async def test_write_stdin_returns_output_generated_between_tool_calls(
     read_deadlines: list[float] = []
     original_read = client.read_terminal
 
-    async def read_during_wait(terminal_id: str) -> dict[str, Any]:
+    async def read_during_wait(terminal_id: str, **kwargs) -> dict[str, Any]:
         deadline = pause.latest_operation_deadline
         assert deadline is not None
         read_deadlines.append(deadline)
-        return await original_read(terminal_id)
+        return await original_read(terminal_id, **kwargs)
 
     monkeypatch.setattr(client, "read_terminal", read_during_wait)
     exec_tool = create_exec_command_tool(
@@ -691,16 +692,16 @@ async def test_terminal_wait_protects_output_read_past_poll_window(
     original_read = client.read_terminal
     reads = 0
 
-    async def read(terminal_id: str) -> dict[str, Any]:
+    async def read(terminal_id: str, **kwargs) -> dict[str, Any]:
         nonlocal reads
         reads += 1
         if reads == 2:
             client.pending_output[terminal_id] = "最后一次读取的输出\n"
-            result = await original_read(terminal_id)
+            result = await original_read(terminal_id, **kwargs)
             final_read_started.set()
             await deliver_output.wait()
             return result
-        return await original_read(terminal_id)
+        return await original_read(terminal_id, **kwargs)
 
     monkeypatch.setattr(client, "read_terminal", read)
     started = pause.clock()
@@ -730,10 +731,10 @@ async def test_exec_command_returns_failure_when_pty_exits_without_command_resul
     client.complete_commands = False
     original_read = client.read_terminal
 
-    async def exit_then_read(terminal_id: str) -> dict[str, Any]:
+    async def exit_then_read(terminal_id: str, **kwargs) -> dict[str, Any]:
         client.terminals[terminal_id].update(status="exited", last_command_status="exited", release_reason="pty_exit")
         client.pending_output[terminal_id] += "shell disconnected"
-        return await original_read(terminal_id)
+        return await original_read(terminal_id, **kwargs)
 
     monkeypatch.setattr(client, "read_terminal", exit_then_read)
     execute = create_exec_command_tool(
@@ -791,6 +792,7 @@ def test_write_stdin_schema_uses_trained_session_id_parameter(terminal_env: Term
     assert set(schema["properties"]) == {
         "session_id",
         "chars",
+        "keep_in_workspace",
         "yield_time_ms",
         "max_output_tokens",
     }

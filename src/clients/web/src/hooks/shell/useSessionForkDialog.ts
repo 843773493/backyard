@@ -153,7 +153,7 @@ export function useSessionForkDialog({
     setForkDialog({
       sourceWorkspaceId: workspaceId, sourceSessionId,
       sourceThreadId: sourceSelection.threadId, sourceAnchorItemId: sourceSelection.itemId ?? null,
-      mode: "view_prefix_fork", anchorMode: "inclusive", targetContainerUri: "",
+      mode: "view_prefix_fork", anchorMode: selection.anchorMode ?? "inclusive", targetContainerUri: "",
       idempotencyKey: crypto.randomUUID(), sourcePoint: null, frozenRequest: null,
       loading: true, submitting: false, error: null,
     });
@@ -162,6 +162,7 @@ export function useSessionForkDialog({
       command.current?.assertAccess?.();
       if (sourceSelection.sourceViewId !== undefined && (
         sourcePoint.source_view_id !== sourceSelection.sourceViewId
+        || (selection.anchorMode !== undefined && sourcePoint.resource_anchor_mode !== selection.anchorMode)
         || sourceSelection.itemId !== undefined && sourcePoint.anchor_item_id !== sourceSelection.itemId
         || sourceSelection.groupItemIds && (!sourcePoint.anchor_item_id
           || !sourceSelection.groupItemIds.includes(sourcePoint.anchor_item_id))

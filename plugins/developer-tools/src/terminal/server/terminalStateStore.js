@@ -13,9 +13,9 @@ export const STATE_FILE_NAME = "terminals.sqlite";
  */
 
 export class TerminalStateStore {
-  constructor({ workspaceRoot, workspaceId }) {
+  constructor({ stateDir, workspaceId }) {
     this.workspaceId = workspaceId;
-    this.stateDir = path.join(workspaceRoot, ".bkyd", "terminal-manager");
+    this.stateDir = stateDir;
     this.stateFile = path.join(this.stateDir, STATE_FILE_NAME);
     this.worker = null;
     this.requests = new Map();
@@ -44,7 +44,11 @@ export class TerminalStateStore {
           const errors = [error, rollbackError, cleanupError].filter(Boolean);
           const cause = errors.length > 1 ? new AggregateError(errors, "终端状态操作与收尾均失败", { cause: error }) : error;
           pending.reject(this.operationError(pending.operation, stage, error, cause));
-        } else pending.resolve(result);
+        } else {
+          // close 回执发出后工作线程即可退出，先解除绑定，避免退出事件抢在 await 续体前误报。
+          if (pending.operation === "close") this.worker = null;
+          pending.resolve(result);
+        }
         if (this.requests.size === 0) worker.unref();
       });
       const fail = error => {
@@ -112,7 +116,6 @@ export class TerminalStateStore {
     if (!this.worker) return;
     const worker = this.worker;
     await this.request("close");
-    if (this.worker === worker) this.worker = null;
     await worker.terminate();
     this.committed = null;
   }

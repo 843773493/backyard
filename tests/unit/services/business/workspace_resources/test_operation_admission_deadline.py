@@ -15,7 +15,7 @@ from tests.support.resource_owners.browser import BrowserOwnerFixture
 from tests.support.resource_owners.operation_fixtures import (
     advance_clock as advance_clock,  # noqa: PLC0414
 )
-from tests.support.resource_owners.sessions import CHILD_THREAD_A, SESSION_A, THREAD_A
+from tests.support.resource_owners.sessions import SESSION_A, THREAD_A
 from tests.support.resource_owners.terminal import TerminalOwnerFixture
 from tests.unit.services.business.test_workspace_resource_locking import (
     bundle as bundle,  # noqa: PLC0414
@@ -208,11 +208,10 @@ async def test_recovery_and_lock_share_one_deadline(
         assert record is not None and record.owner_revision == 2
 
 
-@pytest.mark.parametrize("invalid", ["association", "closed"])
-async def test_validation_failure_releases_lock_without_new_lease(
-    bundle: TerminalOwnerFixture | BrowserOwnerFixture, read, invalid: str,
+async def test_closed_operation_releases_lock_without_new_lease(
+    bundle: TerminalOwnerFixture | BrowserOwnerFixture, read,
 ) -> None:
-    rid = str((await bundle.create(thread=CHILD_THREAD_A if invalid == "association" else None))["resource_id"])
+    rid = str((await bundle.create())["resource_id"])
     owner = bundle.owner
     assert owner is not None
     lock = owner._resource_lock(rid)
@@ -223,11 +222,9 @@ async def test_validation_failure_releases_lock_without_new_lease(
         try:
             await asyncio.sleep(0)
             assert not pending.done()
-            if invalid == "closed":
-                await operation.close()
+            await operation.close()
             lock.release()
-            with pytest.raises(ValueError if invalid == "association" else RuntimeError,
-                               match="精确 Thread 关联" if invalid == "association" else "operation 已关闭"):
+            with pytest.raises(RuntimeError, match="operation 已关闭"):
                 await asyncio.wait_for(pending, 1)
             assert not lock.locked() and not lock._waiters
             assert not bundle.leases.leases_for_resource(rid)

@@ -11,7 +11,7 @@ import { registerWorkbenchContribution2, WorkbenchPhase } from '../../upstream/s
 import { installedThemes } from '../extensions/packages/pluginInventory.js';
 import { getPluginThemePreview, onDidChangePluginThemePreview, resolvePluginTheme, pluginThemeAssetUrl } from '../extensions/packages/pluginThemes.js';
 import { watchPluginInventory } from '../../../web/src/api/pluginInventory.js';
-import type { PluginInventoryResultDTO } from '../../../web/src/types/protocol_generated/backyard/gateway/v2/service_plugin.js';
+import type { PluginInventoryResultDTO } from '@backyard/protocol/json/gateway/v2/service_plugin';
 import { workspaceContext } from '../workspace/workspaceContext.js';
 import { onGatewayTokenInvalidated } from '../../../web/src/api/http.js';
 import { createAppearanceAssetReader, prepareAppearanceAssets, type AppearanceAssetInputs, type PreparedAppearanceAssets, type PreparedAppearanceImages } from '../../../web/src/theme/appearanceAssets.js';
@@ -319,7 +319,11 @@ class AppearanceContribution extends Disposable {
     }
     if (Object.keys(assets.ornament).length) classes.add('backyard-theme-composer-ornament');
     for (const [key, value] of Object.entries(assets.ornament)) styles.set(`--backyard-theme-composer-ornament-${key}`, value);
-    for (const [slot, value] of assets.textures) styles.set(`--backyard-theme-button-texture-${slot.replaceAll(/[._]/g, '-')}`, value);
+    for (const [slot, value] of assets.textures) {
+      const name = `--backyard-theme-button-texture-${slot.replaceAll(/[._]/g, '-')}`;
+      styles.set(name, value);
+      if (slot.endsWith('.icon') && value !== 'none') styles.set(name + '-visibility', 'hidden');
+    }
     this.projection = { active: Boolean(theme || Object.keys(settings.overrides).length), background: assets.background,
       colors, styles, classes, scene, sceneStatus, still };
     for (const container of this.layout.containers) this.paint(container);

@@ -157,3 +157,16 @@ def retire_default_values(
     _retire(result, source=source, skill_default=skill_default, transfer_legacy_skills=transfer_legacy_skills)
     _retire_federation(result, source=source, ssh_peers=ssh_peers)
     return result
+
+
+def plugin_file_references(value: object, pointer: str = "") -> Iterator[tuple[str, dict]]:
+    """1.0.23 的 Gateway 与 Workspace 插件共用同一参数引用格式。"""
+    if isinstance(value, dict):
+        if value.get("kind") == "plugin_private_file":
+            yield pointer, value
+        else:
+            for key, child in value.items():
+                yield from plugin_file_references(child, pointer + "/" + key.replace("~", "~0").replace("/", "~1"))
+    elif isinstance(value, list):
+        for index, child in enumerate(value):
+            yield from plugin_file_references(child, f"{pointer}/{index}")

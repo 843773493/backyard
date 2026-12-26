@@ -13,7 +13,7 @@ allowed-tools: discover_workspaces, search_resources, extract_thread_memory, rea
 - `read_memory` 可列出目标工作区可见的有界视图，或按已返回的 `memory_id` 查询一条。用 `manage_memory` 按用户确认维护。两个工具都可传 `target`，包含 `gateway_id`、`workspace_id` 和可选 `connection_id`，省略时使用当前工作区。创建时受众默认为目标工作区，用户明确要求共享时使用 `home`，共享范围是目标工作区所属的 Home。提取结果保留在提取流程中，不能借手工写入改变来源或受众。
 - 如果 `manage_memory` 返回 `status: "unknown"`，用 `read_memory` 单独传入 `write_operation_id`，取值为原回执的 `operation_id`。它沿原路由查回执。仍为未知时如实告知用户，勿重新发起写入。
 
-`extract_thread_memory` 不接受参数。其它工具的精确 schema 通过 `search_tools` 查询。基本参数如下。
+`extract_thread_memory` 不接受参数。其它工具的精确 schema 通过 `search_tools` 查询。参数约束如下。
 
 ```json
 {
@@ -26,11 +26,84 @@ allowed-tools: discover_workspaces, search_resources, extract_thread_memory, rea
 {
   "tool_name": "read_memory",
   "arguments_schema": {
-    "type": "object",
+    "$defs": {
+      "MemoryTarget": {
+        "additionalProperties": false,
+        "properties": {
+          "gateway_id": {
+            "minLength": 1,
+            "title": "Gateway Id",
+            "type": "string"
+          },
+          "workspace_id": {
+            "description": "目标后端的稳定 workspace UUID，不是任一 Gateway 的路由别名",
+            "minLength": 1,
+            "title": "Workspace Id",
+            "type": "string"
+          },
+          "connection_id": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Connection Id"
+          }
+        },
+        "required": [
+          "gateway_id",
+          "workspace_id"
+        ],
+        "title": "MemoryTarget",
+        "type": "object"
+      }
+    },
+    "description": "读取目标记忆。省略 target 使用当前工作区。写入结果未知时，只传原 write_operation_id 核验回执。",
     "properties": {
-      "memory_id": { "type": ["string", "null"] },
-      "write_operation_id": { "type": ["string", "null"] }
-    }
+      "memory_id": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Memory Id"
+      },
+      "target": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/MemoryTarget"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "write_operation_id": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Write Operation Id"
+      }
+    },
+    "title": "read_memory",
+    "type": "object"
   }
 }
 ```
@@ -39,14 +112,112 @@ allowed-tools: discover_workspaces, search_resources, extract_thread_memory, rea
 {
   "tool_name": "manage_memory",
   "arguments_schema": {
-    "type": "object",
-    "required": ["action"],
+    "$defs": {
+      "MemoryTarget": {
+        "additionalProperties": false,
+        "properties": {
+          "gateway_id": {
+            "minLength": 1,
+            "title": "Gateway Id",
+            "type": "string"
+          },
+          "workspace_id": {
+            "description": "目标后端的稳定 workspace UUID，不是任一 Gateway 的路由别名",
+            "minLength": 1,
+            "title": "Workspace Id",
+            "type": "string"
+          },
+          "connection_id": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Connection Id"
+          }
+        },
+        "required": [
+          "gateway_id",
+          "workspace_id"
+        ],
+        "title": "MemoryTarget",
+        "type": "object"
+      }
+    },
+    "description": "按用户确认维护目标记忆。省略 target 使用发起工作区，home 是目标所属 Home。仅创建可指定受众。",
     "properties": {
-      "action": { "enum": ["create", "update", "delete"] },
-      "memory_id": { "type": ["string", "null"] },
-      "text": { "type": ["string", "null"] },
-      "audience": { "enum": ["workspace", "home", null] }
-    }
+      "action": {
+        "enum": [
+          "create",
+          "update",
+          "delete"
+        ],
+        "title": "Action",
+        "type": "string"
+      },
+      "memory_id": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Memory Id"
+      },
+      "text": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Text"
+      },
+      "audience": {
+        "anyOf": [
+          {
+            "enum": [
+              "workspace",
+              "home"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Audience"
+      },
+      "target": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/MemoryTarget"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      }
+    },
+    "required": [
+      "action"
+    ],
+    "title": "manage_memory",
+    "type": "object"
   }
 }
 ```

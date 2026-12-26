@@ -26,7 +26,7 @@
 - 启动恢复的 catalog 快照和定点恢复的 fresh 校验、canonical 读取及 pin 结算复用受保护 worker；原 holder → Session gate 覆盖排队、执行及取消结算，不让后台恢复越过锁或提前关闭存储。tracker 的当前代判断仍留在事件循环，不将同步回调整体搬入线程。
 - 运行时关联快照及精确 token 解绑由同一异步对账入口等待 worker；保留 pin → 队列的读取顺序。失效代次对账的原共享 holder 覆盖 worker 结算，删除 drain 等待它退出；打开控制库前重新核对精确关联，旧快照不重开已隔离节点。tracker 尚登记的 runtime 在 closing 或关闭失败时仍属当前绑定；只有原卸载 owner 可释放它。迟到旧 token 不解除新代关联，取消不遗弃原存储访问。
 - 工作副本处理复用原文件 mutation lock、精确目录 holder 和唯一外部 lease 账本；释放前事务复核关联、ingest 与 fork claim，先标 releasing 再删物理目录，原账本 stopped 后提交 released，失败保留 locator、原因及待处理事实。同 ID、URI、locator 按需重建，普通重开不制造新的解绑事件。
-- `.versions/sha256/` 归原 immutable file version owner，保存重建所需原件与可再生预览；不新增正文服务、第二套可变附件或消息历史。发布前可靠保存原件，缺失、损坏及未知目录内容必须明确失败并保留处理结果。
+- `.versions/sha256/` 由文件版本 owner 可靠保留原件。可再生预览只在工作副本按需生成，登记摘要和长度，不因生成或释放而另存一份。读取已登记预览时，在目录锁内复用已有冻结版本或从可靠原件重建，核对摘要和长度后独占发布。不得覆盖用户文件、接受损坏原件或因摘要共用而删除可靠版本。
 - 同目录 fork 的 preparing/reserved claim 保护发布，committed 后由目标关联保活；最后关联解除后按同一基线检查，不等待跨端导出回执。物理独立目录的来源导出仍须等待原 export release。
 - 待处理目录及终态 fork 操作查询走原受保护 worker；目录 holder 按受检稳定 ID 精确隔离，普通同步 I/O、异步下载准入、fork 和释放共用同一 OS 锁。正文退出按精确 ID 重试已有待处理，实际文件修改和 Shell 准入请求检查；有修改是已完成的保留决定，不反复挂起重查。真实文件操作须在 holder 内物化目录；观察索引与引用规范化只解析 catalog locator，不据此读取正文或触发重建。
 - 文件 watch 初始化只解析 locator，用单次 stat 优先核实际节点类型，仅实际缺失的固定布局使用虚拟目录语义；不取得正文 holder、不物化或阻碍最后解绑结清，真实文件和不存在的派生子目录继续拒绝。原工作区 watcher 仅向显式附件 URI 根公布内部变更及持久事件，分类和回放不得重建工作副本或暴露其它私有状态。reveal 的解析、stat 与原生派发持同一 access；外部文件管理器持续使用期没有可核实身份时保留具体 TODO，不制造常驻占用或假报关闭。

@@ -1113,7 +1113,7 @@ class GatewayManagedWorkspaceListDTO(_message.Message):
     def __init__(self, gateway_connection_id: _Optional[str] = ..., gateway_id: _Optional[str] = ..., gateway_name: _Optional[str] = ..., connection_kind: _Optional[str] = ..., items: _Optional[_Iterable[_Union[GatewayManagedWorkspaceDTO, _Mapping]]] = ..., created_workspace_id: _Optional[str] = ...) -> None: ...
 
 class GatewayRemoteConnectionSummaryDTO(_message.Message):
-    __slots__ = ("gateway_connection_id", "gateway_id", "name", "host", "port", "username", "ssh_config_host", "remote_gateway_port", "config_event_cursor", "config_reload_state", "restart_required", "candidate_ref")
+    __slots__ = ("gateway_connection_id", "gateway_id", "name", "host", "port", "username", "ssh_config_host", "remote_gateway_port", "config_event_cursor", "config_reload_state", "restart_required", "candidate_ref", "status", "connection_error", "failure_scope", "generation", "attempt", "retry_after_ms", "actions")
     GATEWAY_CONNECTION_ID_FIELD_NUMBER: _ClassVar[int]
     GATEWAY_ID_FIELD_NUMBER: _ClassVar[int]
     NAME_FIELD_NUMBER: _ClassVar[int]
@@ -1126,6 +1126,13 @@ class GatewayRemoteConnectionSummaryDTO(_message.Message):
     CONFIG_RELOAD_STATE_FIELD_NUMBER: _ClassVar[int]
     RESTART_REQUIRED_FIELD_NUMBER: _ClassVar[int]
     CANDIDATE_REF_FIELD_NUMBER: _ClassVar[int]
+    STATUS_FIELD_NUMBER: _ClassVar[int]
+    CONNECTION_ERROR_FIELD_NUMBER: _ClassVar[int]
+    FAILURE_SCOPE_FIELD_NUMBER: _ClassVar[int]
+    GENERATION_FIELD_NUMBER: _ClassVar[int]
+    ATTEMPT_FIELD_NUMBER: _ClassVar[int]
+    RETRY_AFTER_MS_FIELD_NUMBER: _ClassVar[int]
+    ACTIONS_FIELD_NUMBER: _ClassVar[int]
     gateway_connection_id: str
     gateway_id: str
     name: str
@@ -1138,7 +1145,14 @@ class GatewayRemoteConnectionSummaryDTO(_message.Message):
     config_reload_state: str
     restart_required: bool
     candidate_ref: str
-    def __init__(self, gateway_connection_id: _Optional[str] = ..., gateway_id: _Optional[str] = ..., name: _Optional[str] = ..., host: _Optional[str] = ..., port: _Optional[int] = ..., username: _Optional[str] = ..., ssh_config_host: _Optional[str] = ..., remote_gateway_port: _Optional[int] = ..., config_event_cursor: _Optional[int] = ..., config_reload_state: _Optional[str] = ..., restart_required: _Optional[bool] = ..., candidate_ref: _Optional[str] = ...) -> None: ...
+    status: str
+    connection_error: str
+    failure_scope: str
+    generation: int
+    attempt: int
+    retry_after_ms: int
+    actions: _containers.RepeatedScalarFieldContainer[str]
+    def __init__(self, gateway_connection_id: _Optional[str] = ..., gateway_id: _Optional[str] = ..., name: _Optional[str] = ..., host: _Optional[str] = ..., port: _Optional[int] = ..., username: _Optional[str] = ..., ssh_config_host: _Optional[str] = ..., remote_gateway_port: _Optional[int] = ..., config_event_cursor: _Optional[int] = ..., config_reload_state: _Optional[str] = ..., restart_required: _Optional[bool] = ..., candidate_ref: _Optional[str] = ..., status: _Optional[str] = ..., connection_error: _Optional[str] = ..., failure_scope: _Optional[str] = ..., generation: _Optional[int] = ..., attempt: _Optional[int] = ..., retry_after_ms: _Optional[int] = ..., actions: _Optional[_Iterable[str]] = ...) -> None: ...
 
 class GatewayResourceDTO(_message.Message):
     __slots__ = ("gateway_connection_id", "gateway_name", "workspace_id", "workspace_name", "connection_kind", "session_id", "session_title", "resource", "gateway_id")
@@ -1397,7 +1411,7 @@ class GatewayUIAssetListDTO(_message.Message):
     def __init__(self, items: _Optional[_Iterable[_Union[GatewayUIAssetDTO, _Mapping]]] = ...) -> None: ...
 
 class GatewayManagementTargetDTO(_message.Message):
-    __slots__ = ("gateway_id", "name", "connection_kind", "gateway_connection_id", "connection_error", "source_owner", "remote_gateway_port", "host", "port", "username", "ssh_config_host", "private_key_path", "configuration_revision", "status", "enabled", "reverse_access_status", "reverse_access_revision")
+    __slots__ = ("gateway_id", "name", "connection_kind", "gateway_connection_id", "connection_error", "source_owner", "remote_gateway_port", "host", "port", "username", "ssh_config_host", "private_key_path", "configuration_revision", "status", "enabled", "reverse_access_status", "reverse_access_revision", "failure_scope", "generation", "attempt", "retry_after_ms", "actions")
     GATEWAY_ID_FIELD_NUMBER: _ClassVar[int]
     NAME_FIELD_NUMBER: _ClassVar[int]
     CONNECTION_KIND_FIELD_NUMBER: _ClassVar[int]
@@ -1415,6 +1429,11 @@ class GatewayManagementTargetDTO(_message.Message):
     ENABLED_FIELD_NUMBER: _ClassVar[int]
     REVERSE_ACCESS_STATUS_FIELD_NUMBER: _ClassVar[int]
     REVERSE_ACCESS_REVISION_FIELD_NUMBER: _ClassVar[int]
+    FAILURE_SCOPE_FIELD_NUMBER: _ClassVar[int]
+    GENERATION_FIELD_NUMBER: _ClassVar[int]
+    ATTEMPT_FIELD_NUMBER: _ClassVar[int]
+    RETRY_AFTER_MS_FIELD_NUMBER: _ClassVar[int]
+    ACTIONS_FIELD_NUMBER: _ClassVar[int]
     gateway_id: str
     name: str
     connection_kind: str
@@ -1432,17 +1451,26 @@ class GatewayManagementTargetDTO(_message.Message):
     enabled: bool
     reverse_access_status: str
     reverse_access_revision: str
-    def __init__(self, gateway_id: _Optional[str] = ..., name: _Optional[str] = ..., connection_kind: _Optional[str] = ..., gateway_connection_id: _Optional[str] = ..., connection_error: _Optional[str] = ..., source_owner: _Optional[str] = ..., remote_gateway_port: _Optional[int] = ..., host: _Optional[str] = ..., port: _Optional[int] = ..., username: _Optional[str] = ..., ssh_config_host: _Optional[str] = ..., private_key_path: _Optional[str] = ..., configuration_revision: _Optional[str] = ..., status: _Optional[str] = ..., enabled: _Optional[bool] = ..., reverse_access_status: _Optional[str] = ..., reverse_access_revision: _Optional[str] = ...) -> None: ...
+    failure_scope: str
+    generation: int
+    attempt: int
+    retry_after_ms: int
+    actions: _containers.RepeatedScalarFieldContainer[str]
+    def __init__(self, gateway_id: _Optional[str] = ..., name: _Optional[str] = ..., connection_kind: _Optional[str] = ..., gateway_connection_id: _Optional[str] = ..., connection_error: _Optional[str] = ..., source_owner: _Optional[str] = ..., remote_gateway_port: _Optional[int] = ..., host: _Optional[str] = ..., port: _Optional[int] = ..., username: _Optional[str] = ..., ssh_config_host: _Optional[str] = ..., private_key_path: _Optional[str] = ..., configuration_revision: _Optional[str] = ..., status: _Optional[str] = ..., enabled: _Optional[bool] = ..., reverse_access_status: _Optional[str] = ..., reverse_access_revision: _Optional[str] = ..., failure_scope: _Optional[str] = ..., generation: _Optional[int] = ..., attempt: _Optional[int] = ..., retry_after_ms: _Optional[int] = ..., actions: _Optional[_Iterable[str]] = ...) -> None: ...
 
 class GatewayManagementDirectoryDTO(_message.Message):
-    __slots__ = ("local_gateway_id", "items", "revision")
+    __slots__ = ("local_gateway_id", "items", "revision", "instance_id", "sequence")
     LOCAL_GATEWAY_ID_FIELD_NUMBER: _ClassVar[int]
     ITEMS_FIELD_NUMBER: _ClassVar[int]
     REVISION_FIELD_NUMBER: _ClassVar[int]
+    INSTANCE_ID_FIELD_NUMBER: _ClassVar[int]
+    SEQUENCE_FIELD_NUMBER: _ClassVar[int]
     local_gateway_id: str
     items: _containers.RepeatedCompositeFieldContainer[GatewayManagementTargetDTO]
     revision: int
-    def __init__(self, local_gateway_id: _Optional[str] = ..., items: _Optional[_Iterable[_Union[GatewayManagementTargetDTO, _Mapping]]] = ..., revision: _Optional[int] = ...) -> None: ...
+    instance_id: str
+    sequence: int
+    def __init__(self, local_gateway_id: _Optional[str] = ..., items: _Optional[_Iterable[_Union[GatewayManagementTargetDTO, _Mapping]]] = ..., revision: _Optional[int] = ..., instance_id: _Optional[str] = ..., sequence: _Optional[int] = ...) -> None: ...
 
 class GatewayWorkspaceDTO(_message.Message):
     __slots__ = ("workspace_id", "name", "backend_url", "connection_kind", "status", "active", "managed", "removable", "system_default", "runtime_action", "services", "connection_error", "checked_at", "backend_generation", "affected_workspace_ids", "gateway_id", "parent_workspace", "remote_gateways", "backend_id", "starting")
@@ -1843,3 +1871,117 @@ class WorkspaceNavigationTreeDTO(_message.Message):
     revision: str
     nodes: _containers.RepeatedCompositeFieldContainer[WorkspaceNavigationNodeDTO]
     def __init__(self, revision: _Optional[str] = ..., nodes: _Optional[_Iterable[_Union[WorkspaceNavigationNodeDTO, _Mapping]]] = ...) -> None: ...
+
+class GatewayResourceSampleDTO(_message.Message):
+    __slots__ = ("instance_id", "source", "generation", "at_ms", "precision", "samples", "observed_ms", "cpu_percent", "memory_bytes", "peak_bytes", "process_count")
+    INSTANCE_ID_FIELD_NUMBER: _ClassVar[int]
+    SOURCE_FIELD_NUMBER: _ClassVar[int]
+    GENERATION_FIELD_NUMBER: _ClassVar[int]
+    AT_MS_FIELD_NUMBER: _ClassVar[int]
+    PRECISION_FIELD_NUMBER: _ClassVar[int]
+    SAMPLES_FIELD_NUMBER: _ClassVar[int]
+    OBSERVED_MS_FIELD_NUMBER: _ClassVar[int]
+    CPU_PERCENT_FIELD_NUMBER: _ClassVar[int]
+    MEMORY_BYTES_FIELD_NUMBER: _ClassVar[int]
+    PEAK_BYTES_FIELD_NUMBER: _ClassVar[int]
+    PROCESS_COUNT_FIELD_NUMBER: _ClassVar[int]
+    instance_id: str
+    source: str
+    generation: str
+    at_ms: int
+    precision: str
+    samples: int
+    observed_ms: float
+    cpu_percent: float
+    memory_bytes: int
+    peak_bytes: int
+    process_count: int
+    def __init__(self, instance_id: _Optional[str] = ..., source: _Optional[str] = ..., generation: _Optional[str] = ..., at_ms: _Optional[int] = ..., precision: _Optional[str] = ..., samples: _Optional[int] = ..., observed_ms: _Optional[float] = ..., cpu_percent: _Optional[float] = ..., memory_bytes: _Optional[int] = ..., peak_bytes: _Optional[int] = ..., process_count: _Optional[int] = ...) -> None: ...
+
+class GatewayHttpTotalsDTO(_message.Message):
+    __slots__ = ("scope", "requests", "failures", "duration_ms", "p50_ms", "p95_ms")
+    SCOPE_FIELD_NUMBER: _ClassVar[int]
+    REQUESTS_FIELD_NUMBER: _ClassVar[int]
+    FAILURES_FIELD_NUMBER: _ClassVar[int]
+    DURATION_MS_FIELD_NUMBER: _ClassVar[int]
+    P50_MS_FIELD_NUMBER: _ClassVar[int]
+    P95_MS_FIELD_NUMBER: _ClassVar[int]
+    scope: str
+    requests: int
+    failures: int
+    duration_ms: float
+    p50_ms: int
+    p95_ms: int
+    def __init__(self, scope: _Optional[str] = ..., requests: _Optional[int] = ..., failures: _Optional[int] = ..., duration_ms: _Optional[float] = ..., p50_ms: _Optional[int] = ..., p95_ms: _Optional[int] = ...) -> None: ...
+
+class GatewayHttpHourDTO(_message.Message):
+    __slots__ = ("instance_id", "at_ms", "scope", "requests", "failures", "duration_ms", "p50_ms", "p95_ms")
+    INSTANCE_ID_FIELD_NUMBER: _ClassVar[int]
+    AT_MS_FIELD_NUMBER: _ClassVar[int]
+    SCOPE_FIELD_NUMBER: _ClassVar[int]
+    REQUESTS_FIELD_NUMBER: _ClassVar[int]
+    FAILURES_FIELD_NUMBER: _ClassVar[int]
+    DURATION_MS_FIELD_NUMBER: _ClassVar[int]
+    P50_MS_FIELD_NUMBER: _ClassVar[int]
+    P95_MS_FIELD_NUMBER: _ClassVar[int]
+    instance_id: str
+    at_ms: int
+    scope: str
+    requests: int
+    failures: int
+    duration_ms: float
+    p50_ms: int
+    p95_ms: int
+    def __init__(self, instance_id: _Optional[str] = ..., at_ms: _Optional[int] = ..., scope: _Optional[str] = ..., requests: _Optional[int] = ..., failures: _Optional[int] = ..., duration_ms: _Optional[float] = ..., p50_ms: _Optional[int] = ..., p95_ms: _Optional[int] = ...) -> None: ...
+
+class GatewayRuntimeIncidentDTO(_message.Message):
+    __slots__ = ("at_ms", "instance_id", "service", "kind", "reason", "exit_code", "signal", "recovered_ms", "log_name", "log_expired")
+    AT_MS_FIELD_NUMBER: _ClassVar[int]
+    INSTANCE_ID_FIELD_NUMBER: _ClassVar[int]
+    SERVICE_FIELD_NUMBER: _ClassVar[int]
+    KIND_FIELD_NUMBER: _ClassVar[int]
+    REASON_FIELD_NUMBER: _ClassVar[int]
+    EXIT_CODE_FIELD_NUMBER: _ClassVar[int]
+    SIGNAL_FIELD_NUMBER: _ClassVar[int]
+    RECOVERED_MS_FIELD_NUMBER: _ClassVar[int]
+    LOG_NAME_FIELD_NUMBER: _ClassVar[int]
+    LOG_EXPIRED_FIELD_NUMBER: _ClassVar[int]
+    at_ms: int
+    instance_id: str
+    service: str
+    kind: str
+    reason: str
+    exit_code: int
+    signal: str
+    recovered_ms: int
+    log_name: str
+    log_expired: bool
+    def __init__(self, at_ms: _Optional[int] = ..., instance_id: _Optional[str] = ..., service: _Optional[str] = ..., kind: _Optional[str] = ..., reason: _Optional[str] = ..., exit_code: _Optional[int] = ..., signal: _Optional[str] = ..., recovered_ms: _Optional[int] = ..., log_name: _Optional[str] = ..., log_expired: _Optional[bool] = ...) -> None: ...
+
+class GatewayDiagnosticHistoryDTO(_message.Message):
+    __slots__ = ("gateway_id", "start_ms", "end_ms", "resources", "http", "events", "http_totals", "enabled", "has_more", "coverage_start_ms", "last_sample_ms", "error")
+    GATEWAY_ID_FIELD_NUMBER: _ClassVar[int]
+    START_MS_FIELD_NUMBER: _ClassVar[int]
+    END_MS_FIELD_NUMBER: _ClassVar[int]
+    RESOURCES_FIELD_NUMBER: _ClassVar[int]
+    HTTP_FIELD_NUMBER: _ClassVar[int]
+    EVENTS_FIELD_NUMBER: _ClassVar[int]
+    HTTP_TOTALS_FIELD_NUMBER: _ClassVar[int]
+    ENABLED_FIELD_NUMBER: _ClassVar[int]
+    HAS_MORE_FIELD_NUMBER: _ClassVar[int]
+    COVERAGE_START_MS_FIELD_NUMBER: _ClassVar[int]
+    LAST_SAMPLE_MS_FIELD_NUMBER: _ClassVar[int]
+    ERROR_FIELD_NUMBER: _ClassVar[int]
+    gateway_id: str
+    start_ms: int
+    end_ms: int
+    resources: _containers.RepeatedCompositeFieldContainer[GatewayResourceSampleDTO]
+    http: _containers.RepeatedCompositeFieldContainer[GatewayHttpHourDTO]
+    events: _containers.RepeatedCompositeFieldContainer[GatewayRuntimeIncidentDTO]
+    http_totals: _containers.RepeatedCompositeFieldContainer[GatewayHttpTotalsDTO]
+    enabled: bool
+    has_more: bool
+    coverage_start_ms: int
+    last_sample_ms: int
+    error: str
+    def __init__(self, gateway_id: _Optional[str] = ..., start_ms: _Optional[int] = ..., end_ms: _Optional[int] = ..., resources: _Optional[_Iterable[_Union[GatewayResourceSampleDTO, _Mapping]]] = ..., http: _Optional[_Iterable[_Union[GatewayHttpHourDTO, _Mapping]]] = ..., events: _Optional[_Iterable[_Union[GatewayRuntimeIncidentDTO, _Mapping]]] = ..., http_totals: _Optional[_Iterable[_Union[GatewayHttpTotalsDTO, _Mapping]]] = ..., enabled: _Optional[bool] = ..., has_more: _Optional[bool] = ..., coverage_start_ms: _Optional[int] = ..., last_sample_ms: _Optional[int] = ..., error: _Optional[str] = ...) -> None: ...

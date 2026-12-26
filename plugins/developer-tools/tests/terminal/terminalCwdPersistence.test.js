@@ -66,7 +66,7 @@ test("外部绝对 cwd 经真实创建、落盘和恢复后仍传给同一 PTY �
     return { pid: null };
   });
   t.mock.method(IsolatedPtyProcess.prototype, "shutdown", async () => "terminated");
-  const manager = new TerminalManager({ workspaceRoot, workspaceId });
+  const manager = new TerminalManager({ workspaceRoot, stateDir: path.join(workspaceRoot, ".bkyd", "terminal-manager"), workspaceId });
   t.after(() => manager.shutdown());
   await manager.init();
   await manager.create({ workspaceId, terminalId, ownerRevision: 1, cwd: externalCwd });
@@ -83,7 +83,7 @@ test("外部绝对 cwd 经真实创建、落盘和恢复后仍传给同一 PTY �
   assert.equal(raw.includes(workspaceRoot), false);
   assert.equal(raw.includes(externalCwd), false);
 
-  const restoredManager = new TerminalManager({ workspaceRoot, workspaceId });
+  const restoredManager = new TerminalManager({ workspaceRoot, stateDir: path.join(workspaceRoot, ".bkyd", "terminal-manager"), workspaceId });
   t.after(() => restoredManager.shutdown());
   await restoredManager.init();
   assert.equal(restoredManager.get(terminalId).cwd, externalCwd);

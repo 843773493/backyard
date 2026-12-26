@@ -1,5 +1,5 @@
 import PanelFeedback from "../feedback/PanelFeedback";
-import { expect, spyOn, test } from "bun:test";
+import { expect, mock, spyOn, test } from "bun:test";
 import React, { useState } from "react";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import ThreadStatusBar, { type ThreadStatusBarProps } from "./ThreadStatusBar";
@@ -143,7 +143,7 @@ test("没有失败原因时只提示一次，详情保留 Job ID", () => {
 });
 
 test("二次压缩使用原订阅显示进度，容量失败提供模型切换提示", () => {
-  const pickModel = spyOn({ pickModel() {} }, "pickModel");
+  const pickModel = mock((_anchor: HTMLButtonElement) => {});
   let publishStatus: Parameters<typeof sessions.observeThreadCompaction>[5] | undefined;
   const observe = spyOn(sessions, "observeThreadCompaction").mockImplementation(async (...args) => {
     publishStatus = args[5];

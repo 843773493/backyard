@@ -88,7 +88,8 @@ async def test_approval_wait_preserves_job_idle_budget(
     now = 100.0
     monkeypatch.setattr("app.core.execution_pause.monotonic", lambda: now)
     pause = ExecutionPause()
-    service = ToolApprovalService()
+    changes = []
+    service = ToolApprovalService(lambda session, thread: changes.append((session, thread)))
     with bind_execution_pause(pause):
         waiting = asyncio.create_task(service.wait(
             approval_snapshot, job_id="job", session_id="session", thread_id="thread", inbox=approval_inbox,
@@ -100,6 +101,9 @@ async def test_approval_wait_preserves_job_idle_budget(
         now += idle_budget + 1
         await asyncio.sleep(0)
         assert not watchdog.done()
+        assert service.waiting_for_user("session", "thread", "job")
+        assert not service.waiting_for_user("other", "thread", "job")
+        assert changes == [("session", "thread")]
         assert pause.clock() == 100
         assert pause.state == "running"
         if manual_pause:
@@ -109,6 +113,8 @@ async def test_approval_wait_preserves_job_idle_budget(
         approval_inbox.finish.set()
         assert await service.process(await approval_inbox.next()) == {"status": "consumed"}
         assert (await waiting).resume == {"approval": {"decisions": [{"type": "approve"}]}}
+        assert not service.waiting_for_user("session", "thread", "job")
+        assert changes == [("session", "thread")] * 2
 
         if manual_pause:
             now += idle_budget + 1

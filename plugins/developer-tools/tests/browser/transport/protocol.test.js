@@ -19,22 +19,22 @@ describe("浏览器二进制画面合同", () => {
 
   test("大端长度前缀、UTF-8元数据和JPEG原字节连续封包", () => {
     const encoded = encodeBinaryFrame(frame);
-    const metadataBytes = encoded.readUInt32BE(0);
+    const metadataBytes = new DataView(encoded.buffer, encoded.byteOffset, encoded.byteLength).getUint32(0);
     const metadata = encoded.subarray(4, 4 + metadataBytes);
-    expect(JSON.parse(metadata.toString("utf8"))).toEqual({
+    expect(JSON.parse(new TextDecoder().decode(metadata))).toEqual({
       type: "frame", frameId: 42, browserId: "browser_1", pageId: "page_1",
       width: 640, height: 480, pixelWidth: 640, pixelHeight: 480,
       pageScaleFactor: 1, timestamp: 1792420000.25,
     });
-    expect(encoded.subarray(4 + metadataBytes)).toEqual(frame.jpeg);
+    expect(encoded.subarray(4 + metadataBytes)).toEqual(new Uint8Array(frame.jpeg));
     expect(encoded.byteLength).toBe(4 + metadataBytes + frame.jpeg.byteLength);
   });
 
   test("高像素比例保留逻辑尺寸，跨连接仅复用同一发布帧对象", () => {
     const scaledFrame = { ...frame, pixelWidth: 1280, pixelHeight: 960 };
     const encoded = encodeBinaryFrame(scaledFrame);
-    const metadataBytes = encoded.readUInt32BE(0);
-    expect(JSON.parse(encoded.subarray(4, 4 + metadataBytes).toString("utf8"))).toMatchObject({
+    const metadataBytes = new DataView(encoded.buffer, encoded.byteOffset, encoded.byteLength).getUint32(0);
+    expect(JSON.parse(new TextDecoder().decode(encoded.subarray(4, 4 + metadataBytes)))).toMatchObject({
       width: 640, height: 480, pixelWidth: 1280, pixelHeight: 960,
     });
     expect(encodeBinaryFrame(scaledFrame)).toBe(encoded);

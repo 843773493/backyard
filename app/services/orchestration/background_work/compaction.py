@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import Callable, Mapping
 from contextlib import AsyncExitStack
@@ -41,6 +42,8 @@ from app.services.infrastructure.compaction_policy.models import (
     ResolvedPolicySnapshot,
 )
 from app.services.infrastructure.config_service import ConfigService
+from app.services.infrastructure.plugin_hooks import WorkspacePluginHooks
+from app.services.infrastructure.provider_usage.capture import usage_purpose
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
@@ -56,6 +59,7 @@ class CompactionTaskHandler:
                  activation: ResourceActivationCoordinator, registry: Callable[[], BackgroundTaskRegistryProtocol],
                  workspace_id: str, workspace_root: Path, session_catalog: SessionCatalogComponents,
                  trace_sink: TraceEventSinkProtocol,
+                 plugin_hooks: WorkspacePluginHooks | None = None,
                  model_logs: LLMLoggingMiddleware | None = None,
                  generation_completed: Callable[[BackgroundTaskHandle], None] | None = None,
                  summary_dispatch: Callable[[BackgroundTaskHandle, EndpointIdentity], None] | None = None,
@@ -63,6 +67,7 @@ class CompactionTaskHandler:
                  authorize_idle: Callable[[str, str, str, str, Mapping[str, object]], None] | None = None) -> None:
         self._saver, self._config, self._activation, self._registry = saver, config, activation, registry
         self._workspace_id, self._workspace_root, self._session_catalog = workspace_id, workspace_root, session_catalog
+        self._plugin_hooks = plugin_hooks
         self._trace_sink = trace_sink
         self._generation_completed = generation_completed
         self._summary_dispatch = summary_dispatch
@@ -143,6 +148,22 @@ class CompactionTaskHandler:
         )
 
     async def step(self, handle: BackgroundTaskHandle) -> BackgroundTaskStep:
+        if self._plugin_hooks is None:
+            return await self._generate(handle)
+        self._plugin_hooks.notify("compaction.started", handle.session_id, handle.thread_id, handle.task_id)
+        status = "failed"
+        try:
+            result = await self._generate(handle)
+            status = "completed"
+            return result
+        except asyncio.CancelledError:
+            status = "cancelled"
+            raise
+        finally:
+            self._plugin_hooks.notify("compaction.finished", handle.session_id, handle.thread_id, handle.task_id,
+                                      status=status)
+
+    async def _generate(self, handle: BackgroundTaskHandle) -> BackgroundTaskStep:
         with workspace_context(self._workspace_id, self._workspace_root, session_catalog=self._session_catalog):
             value = await run_sync_shielded(self.read_input, handle)
             idle_boundary = (value.target_constraint or {}).get("idle_boundary_id")
@@ -165,6 +186,7 @@ class CompactionTaskHandler:
                         build_model_plan_candidates, self._config, runtime, invocation_purpose="compaction",
                         release=lambda model: resources.push_async_callback(run_cleanup_shielded, model.aclose),
                     )
+                resources.enter_context(usage_purpose("compaction", "idle_compaction" if idle_boundary is not None else "compaction"))
                 resources.callback(reset_current_model_plan_binding, set_current_model_plan_binding(value.model_plan))
                 policies = {}
                 frozen_policies = {} if value.target_constraint is None else value.target_constraint.get("output_policies", {})

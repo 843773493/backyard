@@ -1,20 +1,22 @@
-import { useLayoutEffect, useRef, useState, type ComponentPropsWithoutRef, type ReactNode, type RefObject } from "react";
+import { useContext, useLayoutEffect, useRef, useState, type ComponentPropsWithoutRef, type ReactNode, type RefObject } from "react";
 import { t } from "../../../../shared/core/i18n/index.js";
 import { buttonThemeSlots } from "../../theme/buttonTextures";
 import { attachmentFilesFromClipboard } from "../../utils/media/mediaAttachments";
 import TooltipButton from "../overlays/TooltipButton";
+import { ChatItemMenuContext } from "../chat/itemContextMenu";
 import ComposerAttachmentTray from "./ComposerAttachmentTray";
 import ComposerSelectionControls, { type useComposerSelection } from "./ComposerSelectionControls";
 
 type InputProps = ComponentPropsWithoutRef<"textarea"> & { "data-testid"?: string };
 
 export default function ComposerInput({
-  input, inputRef, attachments, onAttachFiles, selection, attachButtonId, agentButtonId,
+  input, inputRef, attachments, onAttachFiles, onConfigureVoice, selection, attachButtonId, agentButtonId,
   beforeInput, afterInput, prediction, toolbarLeft, actions, hidden, backendBlocked,
 }: {
   input: InputProps;
   inputRef?: RefObject<HTMLTextAreaElement>;
   attachments: ComponentPropsWithoutRef<typeof ComposerAttachmentTray>;
+  onConfigureVoice?: () => void;
   onAttachFiles: (files: File[]) => void;
   selection?: ReturnType<typeof useComposerSelection>;
   attachButtonId?: string;
@@ -32,7 +34,13 @@ export default function ComposerInput({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [scrollTop, setScrollTop] = useState(0);
   const disabled = Boolean(input.disabled || input.readOnly || backendBlocked);
+  const showMenu = useContext(ChatItemMenuContext);
+  const [menuOpen, setMenuOpen] = useState(false);
   const attachLabel = t("composer.attach");
+
+  const hasMenu = Boolean(showMenu && onConfigureVoice);
+  const menuLabel = hasMenu ? t("voice.composer.more") : attachLabel;
+  const attach = () => fileInputRef.current?.click();
 
   useLayoutEffect(() => {
     const textarea = textareaRef.current;
@@ -102,7 +110,17 @@ export default function ComposerInput({
               if (!disabled && files.length) onAttachFiles(files);
             }} />
           <TooltipButton id={attachButtonId} type="button" className="composer-icon-button sessions-chat-attach-button"
-            aria-label={attachLabel} tooltip={attachLabel} disabled={disabled} onClick={() => fileInputRef.current?.click()}>
+            aria-label={menuLabel} tooltip={menuOpen ? "" : menuLabel} disabled={!hasMenu && disabled}
+            aria-haspopup={hasMenu ? "menu" : undefined} aria-expanded={hasMenu ? menuOpen : undefined}
+            onClick={({ currentTarget }) => {
+              if (!showMenu || !onConfigureVoice) return attach();
+              const configure = t("voice.composer.configure");
+              showMenu({ source: currentTarget, anchor: currentTarget, label: menuLabel, compact: true,
+                onVisibilityChange: setMenuOpen, actions: [
+                  { id: "attach", label: attachLabel, tooltip: attachLabel, enabled: !disabled, run: attach },
+                  { id: "voice", label: configure, tooltip: configure, run: onConfigureVoice },
+                ] });
+            }}>
             +
           </TooltipButton>
           {toolbarLeft}

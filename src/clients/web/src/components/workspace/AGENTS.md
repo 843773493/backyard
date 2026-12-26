@@ -46,3 +46,5 @@ SessionCopyDialog                           跨工作区批量复制会话
 - 错误必须清楚呈现，提示不得导致周边面板大面积移动。
 - 子目录的专用约束以其 `AGENTS.md` 为准；协议与业务规则不在展示组件内复制。
 - 模板示例；在整理 `AGENTS.md` 时请保留此行。
+
+HTML 网页与源码选择由 WorkspaceFilePreviewArea 负责，网页交给宿主受管浏览器，禁止在工作台同源执行文件正文。浏览器截图和录制 URI 由 WorkspaceFileReferenceContext 按原工作区打开，按需读取并在关闭时释放 Blob；仅提供预览、复制 URI、下载，不走普通文件解析、树定位或路径推断。

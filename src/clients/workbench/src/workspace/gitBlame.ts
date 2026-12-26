@@ -14,7 +14,7 @@ import { ISCMService } from '../../upstream/src/vs/workbench/contrib/scm/common/
 import { IEditorService } from '../../upstream/src/vs/workbench/services/editor/common/editorService.js';
 import { IStatusbarService, StatusbarAlignment, type IStatusbarEntryAccessor } from '../../upstream/src/vs/workbench/services/statusbar/browser/statusbar.js';
 import { gitBlameText } from '../../upstream/extensions/git/src/blame.js';
-import type { WorkspaceGitBlameDTO, WorkspaceGitBlameRange } from '../../../web/src/types/protocol_generated/backyard/workspace/v2/public.js';
+import type { WorkspaceGitBlameDTO, WorkspaceGitBlameRange } from '@backyard/protocol/json/workspace/v2/public';
 import { gitComparisonScheme, gitComparisonSource } from '../resources/gitComparisonDocuments.js';
 import { gitProviderForUri } from './gitLocalActions.js';
 import { openGitCommit } from './gitTimeline.js';

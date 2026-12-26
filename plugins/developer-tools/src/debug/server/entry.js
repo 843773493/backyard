@@ -9,6 +9,7 @@ import { createJsonRequestReader } from "@backyard/plugin-sdk/http";
 import { createPluginRuntimeManagement } from "@backyard/plugin-sdk/runtime";
 import { createRuntimeLogger } from "@backyard/plugin-sdk/logging";
 import { verifyRuntimeControlToken } from "@backyard/plugin-sdk/control";
+import { PythonAdapter, pythonCommand } from "./debugpy.js";
 import { loadPluginProcessRuntime } from "../../processRuntime.js";
 
 const logger = createRuntimeLogger("debug", "debug.backend");
@@ -200,21 +201,25 @@ async function readInspectorReady(child, run) {
 }
 
 function assertLaunchPayload(payload) {
-  const { node_executable: executable, script_path: scriptPath, args, working_directory: cwd, process_instance_id: processInstanceId } = payload;
-  const { inspector_host: inspectorHost, inspector_port: inspectorPort } = payload;
-  if (typeof executable !== "string" || executable.length === 0
+  const { script_path: scriptPath, args, working_directory: cwd, process_instance_id: processInstanceId } = payload;
+  const python = "python_executable" in payload;
+  if (python && "node_executable" in payload) fail("Debug launch 只能指定一个运行时");
+  const executable = python ? payload.python_executable : payload.node_executable;
+  const inspectorHost = python ? payload.debugpy_host : payload.inspector_host;
+  const inspectorPort = python ? payload.debugpy_port : payload.inspector_port;
+  if (typeof executable !== "string" || (!python && executable.length === 0)
       || typeof scriptPath !== "string" || scriptPath.length === 0
       || typeof cwd !== "string" || cwd.length === 0
       || typeof processInstanceId !== "string" || !RUN_ID_PATTERN.test(processInstanceId)
       || !Array.isArray(args) || args.some((arg) => typeof arg !== "string")) {
-    fail("Node Debug launch 缺少有效的目标 Node、script、cwd 或 args");
+    fail("Debug launch 缺少有效的目标解释器、script、cwd 或 args");
   }
   if (!["127.0.0.1", "localhost", "::1", "[::1]"].includes(inspectorHost)
       || !Number.isInteger(inspectorPort) || inspectorPort < 0 || inspectorPort > 65535) {
-    fail("Node Inspector 必须使用目标机器的 loopback 地址及 0–65535 端口");
+    fail("Debug 必须使用目标机器的 loopback 地址及 0–65535 端口");
   }
   const inspectorAddress = inspectorHost.includes(":") ? `[${inspectorHost.replaceAll(/[\[\]]/g, "")}]` : inspectorHost;
-  return { executable, scriptPath, cwd, args, processInstanceId, inspectorAddress, inspectorPort };
+  return { python, executable, scriptPath, cwd, args, processInstanceId, inspectorAddress, inspectorPort };
 }
 
 async function stopRun(run) {
@@ -234,7 +239,7 @@ async function stopRun(run) {
           return await Promise.race([
             run.done,
             delay(12_000, undefined, { signal: deadline.signal }).then(() => {
-              throw new Error(`等待 Node 调试进程树退出超时: pid=${run.pid}`);
+              throw new Error(`等待调试进程树退出超时: pid=${run.pid}`);
             }),
           ]);
         }),
@@ -250,6 +255,44 @@ async function stopRun(run) {
     run.stopPromise = null;
     throw error;
   }
+}
+
+function publishInspectorMessage(run, message) {
+  if (message.method === "Debugger.paused") run.inspectorState = message;
+  else if (message.method === "Debugger.resumed") run.inspectorState = null;
+  emit(run, "inspector.message", message, message.method === "Runtime.consoleAPICalled");
+}
+
+async function connectInspector(run) {
+  const inspectorUrl = await readInspectorReady(run.child, run);
+  if (run.status !== "starting") fail("调试进程已停止启动", 409);
+  run.inspectorUrl = inspectorUrl;
+  run.inspectorSocket = new WebSocket(inspectorUrl, { handshakeTimeout: 10_000 });
+  await new Promise((resolve, reject) => {
+    run.inspectorSocket.once("open", resolve);
+    run.inspectorSocket.once("error", reject);
+  });
+  run.inspectorSocket.on("message", (message) => {
+    let inspectorMessage;
+    try {
+      inspectorMessage = JSON.parse(message.toString("utf8"));
+    } catch (cause) {
+      emit(run, "inspector.message", { invalid_json: true, detail: String(cause) });
+      return;
+    }
+    const { method, params } = inspectorMessage;
+    if (method === "Debugger.scriptParsed") {
+      emit(run, "inspector.message", { method, params: { scriptId: params.scriptId, url: params.url } });
+    } else if (Number.isInteger(inspectorMessage.id) || INSPECTOR_EVENTS.has(method)) {
+      publishInspectorMessage(run, inspectorMessage);
+    }
+    if (method === "NodeRuntime.waitingForDisconnect") {
+      run.inspectorSocket?.close();
+    }
+  });
+  run.inspectorSocket.on("close", () => {
+    if (run.status !== "exited") emit(run, "inspector.disconnected", {});
+  });
 }
 
 async function main() {
@@ -313,6 +356,7 @@ async function main() {
             if (shuttingDown) fail("Debug 插件正在关闭", 409);
             if (runs.has(request.run_id)) fail(`Debug run_id 已存在: ${request.run_id}`, 409);
             const launch = assertLaunchPayload(request.payload);
+            const python = launch.python ? pythonCommand(launch) : null;
             const run = {
               runId: request.run_id,
               requestId: request.request_id,
@@ -322,7 +366,7 @@ async function main() {
               child: null,
               pid: null,
               stopPromise: null,
-              inspector: null,
+              adapter: null,
               inspectorSocket: null,
               inspectorState: null,
               exitCode: null,
@@ -330,26 +374,31 @@ async function main() {
             };
             runs.set(request.run_id, run);
             const executable = launch.executable === "node" ? process.execPath : launch.executable;
-            run.start = spawnOwnedProcess([executable,
+            run.start = spawnOwnedProcess(python?.command ?? [executable,
               `--inspect-brk=${launch.inspectorAddress}:${launch.inspectorPort}`, launch.scriptPath, ...launch.args,
-            ], { cwd: launch.cwd, stdin: "ignore" }).then(child => {
+            ], python?.options ?? { cwd: launch.cwd, stdin: "ignore" }).then(child => {
               run.child = child;
               run.pid = child.pid;
-              observeOutputLines(child.stdout, text => emit(run, "stdout", { text: `${text}\n` }));
+              if (python) {
+                observeOutputLines(child.stderr, text => emit(run, "stderr", { text }));
+                run.adapter = new PythonAdapter(child, message => publishInspectorMessage(run, message),
+                  (stream, text) => emit(run, stream, { text }));
+              } else observeOutputLines(child.stdout, text => emit(run, "stdout", { text: `${text}\n` }));
               const output = Promise.allSettled([finished(child.stdout), finished(child.stderr)]);
               run.done = child.exited.then(async ({ code, signal, error, controlError }) => {
                 run.status = "stopping";
                 run.inspectorSocket?.close();
                 if (error) throw error;
                 await output;
-                run.exitCode = code;
+                run.exitCode = run.adapter?.exitCode ?? code;
+                run.adapter = null;
                 run.child = null;
                 run.inspectorState = null;
                 run.inspectorSocket = null;
                 run.status = "exited";
-                emit(run, "process.exited", { exit_code: code, signal, pid: run.pid });
+                emit(run, "process.exited", { exit_code: run.exitCode, signal, pid: run.pid });
                 if (controlError) logger.error("Debug 原生进程控制通道异常", controlError);
-                return code;
+                return run.exitCode;
               });
               void run.done.catch(error => logger.error("Debug 原生进程退出未确认", error));
             }, error => {
@@ -358,42 +407,10 @@ async function main() {
             });
             try {
               await run.start;
-              if (!run.child || run.status !== "starting" || shuttingDown) fail("Node 调试进程已停止启动", 409);
-              const inspectorUrl = await readInspectorReady(run.child, run);
-              if (run.status !== "starting" || shuttingDown) fail("Node 调试进程已停止启动", 409);
-              run.inspectorUrl = inspectorUrl;
-              run.inspectorSocket = new WebSocket(inspectorUrl, { handshakeTimeout: 10_000 });
-              await new Promise((resolve, reject) => {
-                run.inspectorSocket.once("open", resolve);
-                run.inspectorSocket.once("error", reject);
-              });
-              run.inspectorSocket.on("message", (message) => {
-                let inspectorMessage;
-                try {
-                  inspectorMessage = JSON.parse(message.toString("utf8"));
-                } catch (cause) {
-                  emit(run, "inspector.message", { invalid_json: true, detail: String(cause) });
-                  return;
-                }
-                const { method, params } = inspectorMessage;
-                if (method === "Debugger.paused") {
-                  run.inspectorState = { method: inspectorMessage.method, params: inspectorMessage.params };
-                } else if (method === "Debugger.resumed") {
-                  run.inspectorState = null;
-                }
-                if (method === "Debugger.scriptParsed") {
-                  emit(run, "inspector.message", { method, params: { scriptId: params.scriptId, url: params.url } });
-                } else if (Number.isInteger(inspectorMessage.id) || INSPECTOR_EVENTS.has(method)) {
-                  emit(run, "inspector.message", inspectorMessage, method === "Runtime.consoleAPICalled");
-                }
-                if (method === "NodeRuntime.waitingForDisconnect") {
-                  run.inspectorSocket?.close();
-                }
-              });
-              run.inspectorSocket.on("close", () => {
-                if (run.status !== "exited") emit(run, "inspector.disconnected", {});
-              });
-              if (run.status !== "starting" || shuttingDown) fail("Node 调试进程已停止启动", 409);
+              if (!run.child || run.status !== "starting" || shuttingDown) fail("调试进程已停止启动", 409);
+              if (python) await run.adapter.start(python.target);
+              else await connectInspector(run);
+              if (run.status !== "starting" || shuttingDown) fail("调试进程已停止启动", 409);
               run.status = "running";
               result = { run_id: run.runId, pid: run.pid,
                 process_instance_id: launch.processInstanceId, status: run.status };
@@ -422,10 +439,16 @@ async function main() {
               if (!Number.isSafeInteger(commandId) || commandId < 1 || !INSPECTOR_METHODS.has(method)) {
                 fail("Inspector 命令不在允许的 NodeDebugInspector 方法集合中");
               }
-              if (run.status === "exited" || run.inspectorSocket?.readyState !== WebSocket.OPEN) {
+              if (run.adapter && run.status === "running") {
+                // 断线重连后命令编号会重用，旧回执只能交给原连接。
+                const reply = { socket, requestId: request.request_id, runId: run.runId };
+                void run.adapter.command(method, params).then(
+                  result => emit(reply, "inspector.message", { id: commandId, result }),
+                  error => emit(reply, "inspector.message", { id: commandId, error: { message: error.message } }),
+                );
+              } else if (run.status === "exited" || run.inspectorSocket?.readyState !== WebSocket.OPEN) {
                 fail("Node Inspector 连接不可用", 409);
-              }
-              run.inspectorSocket.send(JSON.stringify({ id: commandId, method, ...(params ? { params } : {}) }));
+              } else run.inspectorSocket.send(JSON.stringify({ id: commandId, method, ...(params ? { params } : {}) }));
               result = { accepted: true, command_id: commandId };
             }
           }

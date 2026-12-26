@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json
-import os
 import time
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import AbstractAsyncContextManager, nullcontext
@@ -15,6 +14,7 @@ from typing import TYPE_CHECKING, Protocol
 from backyard_plugin_sdk.lifecycle import LifetimeHandle, LifetimeScope
 
 from app.core.failures import failure_detail
+from app.core.filesystem import atomic_write
 from app.core.phase_observer import observe_phase
 from app.core.shielded_cleanup import run_sync_shielded
 
@@ -587,8 +587,6 @@ class AgentControlInbox:
     def _persist(self, candidate: AgentControlCommand) -> None:
         if self._state_path is None:
             return
-        self._state_path.parent.mkdir(parents=True, exist_ok=True)
-        temp_path = self._state_path.with_suffix(".tmp")
         commands = {**self._commands, candidate.command_id: candidate}
         payload = {
             "turn_stream_id": self.turn_stream_id,
@@ -606,11 +604,11 @@ class AgentControlInbox:
                 for command in sorted(commands.values(), key=lambda command: command.control_seq)
             ],
         }
-        with temp_path.open("w", encoding="utf-8") as stream:
-            json.dump(payload, stream, ensure_ascii=False, separators=(",", ":"))
-            stream.flush()
-            os.fsync(stream.fileno())
-        temp_path.replace(self._state_path)
+        atomic_write(
+            self._state_path,
+            lambda stream: json.dump(payload, stream, ensure_ascii=False, separators=(",", ":")),
+            sync_directory=False,
+        )
 
 
 class MessageStreamCommitter(Protocol):

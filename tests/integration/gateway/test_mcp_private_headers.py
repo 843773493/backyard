@@ -128,11 +128,10 @@ async def private_header_case(request: pytest.FixtureRequest, http_schema_endpoi
                     (context.artifacts_dir / "remote-observations.json").write_text(json.dumps({
                         "http_requests": requests, "tool_calls": calls, "new_endpoint_requests": changed_requests,
                     }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-                    private_directories = [workspace / ".bkyd/credentials" / name
-                        for workspace in workspaces.values() for name in ("mcp-headers", "mcp-inputs")]
+                    assert all(not (workspace / ".bkyd/credentials/mcp-headers").exists() for workspace in workspaces.values())
                     for root in (context.workspace_root, context.run_root, runtime, replay.artifacts):
                         for path in root.rglob("*"):
-                            if path.is_file() and not any(path.is_relative_to(directory) for directory in private_directories):
+                            if path.is_file():
                                 case.require_public(path.read_bytes())
 
 
@@ -145,6 +144,11 @@ async def test_private_headers_survive_backend_restart_and_reject_cross_workspac
         status: int = 200, headers: dict[str, str] | None = None, envelope: bool = True) -> dict:
         request_id = f"private-headers-{len(case.evidence)}"
         response = await case.client.request(method, path, json=body, headers={**(headers or {}), "X-Request-ID": request_id})
+        if method == "GET" and path.endswith("/workspace"):
+            async with asyncio.timeout(60):
+                while response.status_code == 503 and response.json()["detail"]["code"] == "workspace_starting":
+                    await asyncio.sleep(0.2)
+                    response = await case.client.get(path, headers={**(headers or {}), "X-Request-ID": request_id})
         case.require_public(response.content)
         payload = response.json()
         assert response.headers["X-Request-ID"] == request_id
@@ -154,6 +158,11 @@ async def test_private_headers_survive_backend_restart_and_reject_cross_workspac
             "request_id": request_id, "body": payload})
         assert response.status_code == status, response.text
         return payload
+
+    async def register(endpoint, identity, action, **fields):
+        intent = {**identity, "operation_id": "private-" + action, "action": action, **fields}
+        preview = (await exchange("POST", endpoint + "/preview", intent))["data"]
+        return (await exchange("POST", endpoint, {**intent, "preview_id": preview["preview_id"]}))["data"]
 
     async def source_edit(base: str, reference: dict, endpoint: str, key: str) -> tuple[str, dict]:
         path = base + "/config/sources/" + SOURCE
@@ -231,6 +240,26 @@ async def test_private_headers_survive_backend_restart_and_reject_cross_workspac
         assert {key: reference[key] for key in ("workspace_id", "server_id", "header_name", "endpoint")} == {
             "workspace_id": workspace_id, "server_id": "secure", "header_name": HEADER, "endpoint": case.endpoint}
         references[label] = reference
+        if label == "A1":
+            endpoint = base + "/mcp/registrations"
+            identity = {"target": target, "server_id": "secure"}
+
+            temporary = await register(endpoint, identity, "register", persistent=False, definition={
+                "transport": "streamable_http", "enabled": True, "url": case.endpoint, "headers": {HEADER: reference}})
+            identity["registration_id"] = temporary["registration_id"]
+            async with asyncio.timeout(30):
+                while True:
+                    row, = (await exchange("GET", base + "/mcp/servers?refresh=false"))["data"]
+                    if row["status"] == "ready":
+                        break
+                    await asyncio.sleep(0.2)
+            assert row["definition"]["headers"][HEADER] == reference and not row["persistent"]
+            await register(endpoint, identity, "retain")
+            kept, = (await exchange("GET", base + "/mcp/servers?refresh=false"))["data"]
+            assert kept["persistent"] and kept["connection_ref"] == row["connection_ref"]
+            await register(endpoint, identity, "remove")
+            assert (await exchange("GET", base + "/mcp/servers?refresh=false"))["data"] == []
+            # 随后在原目标重新使用同一引用，核验移除服务没有连带删除用户凭据。
         path, edit = await source_edit(base, reference, case.endpoint, label + "-configure")
         await exchange("POST", path + "/preflight", edit)
         saved = (await exchange("PUT", path, edit))["data"]

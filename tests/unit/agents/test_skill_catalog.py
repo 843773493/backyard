@@ -544,3 +544,43 @@ def test_build_workspace_skill_catalog_revision_is_immutable_hash(
     )
     assert changed.entries[0].metadata_revision != first.entries[0].metadata_revision
     assert changed.catalog_revision != first.catalog_revision
+
+
+def test_settings_skills_load_from_installed_resources_only(tmp_path, monkeypatch):
+    import re
+    import shutil
+
+    from app.agents.builtin_tool_registry import resolve_builtin_tool_factory
+    from app.agents.custom_tools import load_custom_tool_factory
+
+    root = tmp_path / "installed"
+    root.mkdir()
+    monkeypatch.setenv("BACKYARD_RUNTIME_MANIFEST", str(_write_runtime_manifest(root)))
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    groups = ("backyard-settings", "model-management", "agent-management", "backyard-diagnostics", "workbench-settings")
+    for group in groups:
+        relative = Path("resources/skills") / group
+        shutil.copytree(Path.cwd() / relative, root / relative)
+
+    def catalog(selected):
+        return _build_test_skill_catalog(workspace, registry=ResourceRegistry(), project_root=root,
+                                         bundled_skill_groups=selected)
+
+    installed = catalog(groups)
+    assert {entry.name for entry in installed.entries} == set(groups)
+    for entry in installed.entries:
+        assert re.search("[a-z]", entry.description) and re.search("[一-龥]", entry.description)
+        content = installed.source_path(entry.name).read_text()
+        blocks = re.findall(r"```json\n(.*?)\n```", content, re.DOTALL)
+        assert blocks
+        for block in blocks:
+            declaration = json.loads(block)
+            factory = load_custom_tool_factory(resolve_builtin_tool_factory(declaration["tool_name"]))
+            tool = factory(None)
+            assert declaration["arguments_schema"] == tool.get_input_schema().model_json_schema()
+    assert not catalog(()).entries
+    custom = workspace / ".bkyd/skills/agent-management"
+    custom.mkdir(parents=True)
+    (custom / "SKILL.md").write_text("---\nname: agent-management\ndescription: 本地说明\n---\n")
+    assert next(e for e in catalog(groups).entries if e.name == "agent-management").layer == "workspace"

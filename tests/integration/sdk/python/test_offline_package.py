@@ -19,7 +19,9 @@ from backyard_plugin_sdk.logging import runtime_log_file_identity
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 
+from app.gateway.plugins.packages import PluginPackageStore
 from tests.harness.python.run_context import TestRunContext
+from tests.support.plugin_package import native_plugin_target
 from tests.support.processes.workspace import terminate_process
 
 
@@ -142,6 +144,27 @@ async def test_independent_sdk_maintenance_commands_logging_and_drain(offline_ru
                 assert Path(result["sdk"]).is_relative_to(root / "package/python/site-packages")
                 assert result["contract"] == json.loads((Path.cwd() / "resources/logging/runtime-contract.json").read_text())
                 evidence[revision] = {"logging": applied, "events": events}
+            # 用独立制品的公开生成类型构建声明，宿主按普通插件路径完成整包注册和撤销。
+            archive = root / "independent.zip"
+            with zipfile.ZipFile(archive, "w") as package:
+                package.writestr("plugin.jsonc", json.dumps({
+                    "package_id": "offline.probe", "version": "1.0.0", "target": native_plugin_target("python"),
+                    "name": "Independent", "plugins": [{"id": "probe", "name": "Probe", "instance_scope": "workspace",
+                        "runtime": "python", "entrypoint": ["plugin.py"], "management_protocol_version": 1,
+                        "requires": [{"extension_point": key, "version": 1} for key in result["contributions"]],
+                        "contributes": result["contributions"]}],
+                }))
+                package.write(script, "plugin.py")
+                package.writestr("skills/setup/SKILL.md", "---\nname: setup\ndescription: Setup\n---\nGuide.\n")
+            store = PluginPackageStore(root / "installed")
+            store.install_zip(archive)
+            plugin, = store.get("offline.probe", "1.0.0").manifest.plugins
+            assert plugin.contributes.presentation.setup_skill_id == "setup"
+            assert plugin.contributes.hooks[0].event == "thread.created"
+            assert plugin.contributes.templates[0].values == {"auto_summarize": True}
+            store.uninstall("offline.probe", "1.0.0")
+            with pytest.raises(FileNotFoundError):
+                store.get("offline.probe", "1.0.0")
             receipt = root / "maintenance.json"
             first = json.loads(receipt.read_text())["count"]
             deadline = time.monotonic() + 3

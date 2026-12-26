@@ -1,6 +1,8 @@
 import { t } from '../../../shared/core/i18n/index.js';
 import { Disposable, toDisposable } from '../../upstream/src/vs/base/common/lifecycle.js';
-import { Emitter } from '../../upstream/src/vs/base/common/event.js';
+import { watchGatewayManagementTargets } from '../../../web/src/gatewayApi.js';
+import { onConnectionInvalidated } from '../../../web/src/api/gateway/connectionDirectory.js';
+import type { GatewayManagementDirectoryDTO } from '@backyard/protocol/json/gateway/v2/public';
 import { IContextKeyService } from '../../upstream/src/vs/platform/contextkey/common/contextkey.js';
 import { INotificationService } from '../../upstream/src/vs/platform/notification/common/notification.js';
 import { IProgressService, ProgressLocation } from '../../upstream/src/vs/platform/progress/common/progress.js';
@@ -9,7 +11,7 @@ import { IEditorGroupsService } from '../../upstream/src/vs/workbench/services/e
 import { IEditorService } from '../../upstream/src/vs/workbench/services/editor/common/editorService.js';
 import { registerWorkbenchContribution2, WorkbenchPhase } from '../../upstream/src/vs/workbench/common/contributions.js';
 import { onGatewayTokenInvalidated, DEFAULT_API_REQUEST_TIMEOUT_MS } from '../../../web/src/api/http.js';
-import type { PluginContributionTarget } from '../../../web/src/types/protocol_generated/backyard/gateway/v2/plugin_commands.js';
+import type { PluginContributionTarget } from '@backyard/protocol/json/gateway/v2/plugin_commands';
 import { gatewayWorkspaceOwner } from '../../../web/src/api/workspaceIdentity.js';
 import { workspaceContext } from '../workspace/workspaceContext.js';
 import { captureSearchOwner, pluginCommandRoute } from '../search/target.js';
@@ -17,15 +19,11 @@ import { PluginCommandContributions, pluginGatewayContextKey, pluginWorkspaceCon
   type FrozenPluginCommand, type PluginCommandOwner } from './pluginCommandRegistry.js';
 import { callPluginCommand, watchPluginCommands } from '../../../web/src/api/pluginCommands.js';
 
-const remoteGatewayReconnected = new Emitter<string>();
 interface CommandStream {
+  generation?: number;
   target: PluginContributionTarget;
   gatewayTarget?: PluginContributionTarget;
   abort: AbortController;
-}
-
-export function notifyPluginCommandGatewayReconnected(connectionId: string): void {
-  remoteGatewayReconnected.fire(connectionId);
 }
 
 /** 与搜索共用发起编辑器归属；空窗口允许明确的入口 Gateway。 */
@@ -55,6 +53,7 @@ export class PluginCommands extends Disposable {
       if (stream.gatewayTarget) this.contributions.remove(stream.gatewayTarget);
       this.streams.delete(key);
     };
+    let directory: GatewayManagementDirectoryDTO | undefined;
     const update = () => {
       let owner: PluginCommandOwner | undefined;
       try { owner = capturePluginCommandOwner(editors); } catch { /* 未明确归属时不显示其它目标的贡献。 */ }
@@ -101,7 +100,16 @@ export class PluginCommands extends Disposable {
           addTarget(route); addTarget(target);
         }
       }
-      // 工作区完整快照已包含 Gateway 贡献；选一个稳定来源发布，避免重复占用 HTTP/1 长连接。
+      // 同一连接离线或换代后，旧命令立即失效。目录恢复时由同一次对齐重新取得完整贡献。
+      const generations = new Map<string, number>();
+      for (const [key, target] of targets) {
+        if (!target.gateway_connection_id) continue;
+        const route = directory?.items.find(item => item.gateway_id === target.gateway_id
+          && item.gateway_connection_id === target.gateway_connection_id);
+        if (route && (route.status === 'connected' || route.failure_scope === 'rpc')) generations.set(key, route.generation);
+        else targets.delete(key);
+      }
+      // 工作区完整快照已包含 Gateway 贡献，选一个稳定来源发布。
       const gatewaySnapshots = new Map<string, PluginContributionTarget>();
       for (const [key, target] of targets) {
         if (target.workspace_id) continue;
@@ -111,26 +119,29 @@ export class PluginCommands extends Disposable {
         if (source) { targets.delete(key); gatewaySnapshots.set(pluginTargetKey(source), target); }
       }
       for (const [key, stream] of this.streams) {
-        if (JSON.stringify(targets.get(key)) !== JSON.stringify(stream.target)
+        if (!targets.has(key) || generations.get(key) !== stream.generation
           || JSON.stringify(gatewaySnapshots.get(key)) !== JSON.stringify(stream.gatewayTarget)) {
           removeStream(key, stream);
         }
       }
       for (const [key, target] of targets) if (!this.streams.has(key)) {
-        const abort = new AbortController(), gatewayTarget = gatewaySnapshots.get(key), stream = { target, gatewayTarget, abort };
+        const abort = new AbortController(), gatewayTarget = gatewaySnapshots.get(key), stream = { target, gatewayTarget, abort, generation: generations.get(key) };
         this.streams.set(key, stream);
+        const clear = () => {
+          if (abort.signal.aborted) return;
+          this.contributions.remove(target);
+          if (gatewayTarget) this.contributions.remove(gatewayTarget);
+        };
         void watchPluginCommands(target, abort.signal, snapshot => {
           if (this.streams.get(key) !== stream || abort.signal.aborted) return;
           try {
             this.contributions.replace(target, snapshot);
             if (gatewayTarget) this.contributions.replace(gatewayTarget, { ...snapshot, workspace_id: undefined });
           } catch (error) { notifications.error(error); }
-        }).catch(error => {
+        }, clear).catch(error => {
           if (abort.signal.aborted) return;
-          this.contributions.remove(target);
-          if (gatewayTarget) this.contributions.remove(gatewayTarget);
+          clear();
           notifications.error(error);
-          // 保留失败槽位，普通焦点／导航不重试；窗口刷新重新订阅。
         });
       }
     };
@@ -139,16 +150,20 @@ export class PluginCommands extends Disposable {
     this._register(editors.onDidVisibleEditorsChange(update));
     this._register(groups.onDidAddGroup(update));
     this._register(groups.onDidRemoveGroup(update));
-    this._register(remoteGatewayReconnected.event(connectionId => {
-      let retired = false;
-      for (const [key, stream] of this.streams) {
-        if (stream.target.gateway_connection_id !== connectionId) continue;
-        removeStream(key, stream);
-        retired = true;
-      }
-      if (retired) update();
-    }));
-    this._register(toDisposable(onGatewayTokenInvalidated(0, () => {
+    const lifetime = new AbortController();
+    this._register(toDisposable(() => lifetime.abort()));
+    void watchGatewayManagementTargets(0, next => {
+      directory = next;
+      update();
+    }, lifetime.signal).catch(error => {
+      if (lifetime.signal.aborted) return;
+      directory = undefined;
+      update();
+      notifications.error(error);
+    });
+    this._register(toDisposable(onGatewayTokenInvalidated(0, reason => {
+      if (reason === 'refresh') return;
+      directory = undefined;
       for (const [key, stream] of this.streams) removeStream(key, stream);
       for (const call of this.calls) call.abort(new Error(t('plugins.commandIdentityChanged')));
       update();
@@ -165,18 +180,23 @@ export class PluginCommands extends Disposable {
   private execute(accessor: ServicesAccessor, source: FrozenPluginCommand, args: unknown[]): Promise<unknown> {
     const progress = accessor.get(IProgressService), notifications = accessor.get(INotificationService);
     const abort = new AbortController(); this.calls.add(abort);
+    const release = onConnectionInvalidated(0, source.target,
+      () => abort.abort(new Error(t('plugins.commandIdentityChanged'))));
     const timer = setTimeout(() => abort.abort(new Error(t('plugins.commandDeadline'))), DEFAULT_API_REQUEST_TIMEOUT_MS);
-    let cancel: (() => Promise<void>) | undefined, started = false, cancelled = false;
-    const sendCancel = () => { if (started && cancel) void cancel().catch(error => notifications.error(error)); };
+    let cancel: (() => Promise<void>) | undefined, cancelled = false;
+    const sendCancel = () => {
+      cancelled = true;
+      void cancel?.().catch(error => notifications.error(error));
+    };
     return progress.withProgress({ location: ProgressLocation.Notification, title: source.command.title, cancellable: true }, reporter =>
       callPluginCommand({ ...source.target, package_id: source.publication.binding!.package_id,
         package_version: source.publication.binding!.package_version, plugin_id: source.publication.binding!.plugin_id,
         instance_id: source.publication.instance_id!, registration_id: source.registration!.registration_id,
-        command_id: source.command.id }, args, { signal: abort.signal, onIdentity: value => { cancel = value; },
-        onStarted: () => { started = true; if (cancelled) sendCancel(); },
+        command_id: source.command.id }, args, { signal: abort.signal,
+        onStarted: handle => { cancel = handle; if (cancelled) sendCancel(); },
         onProgress: (_completed, _total, message) => reporter.report({ message }),
-      }), () => { if (!cancelled) { cancelled = true; sendCancel(); } })
-      .finally(() => { clearTimeout(timer); this.calls.delete(abort); });
+      }), sendCancel)
+      .finally(() => { clearTimeout(timer); release(); this.calls.delete(abort); });
   }
 }
 registerWorkbenchContribution2('backyard.pluginCommands', PluginCommands, WorkbenchPhase.AfterRestored);

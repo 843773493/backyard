@@ -3,7 +3,7 @@ import { useTranscriptDisclosure, useDisclosureFocus } from "./TranscriptViewCon
 import { itemPresentationNode, nodeAttributes, nodeKey, responseNode, responseNodeMembers, type TranscriptNodeKey } from "../../state/timeline/transcriptNodes";
 import { t } from "../../../../shared/core/i18n/index.js";
 import React from "react";
-import { deriveToolRowDisplay } from "../../state/display/toolDisplay";
+import { deriveToolRowDisplay, type McpToolReference } from "../../state/display/toolDisplay";
 import type { TimelineItem } from "../../state/timeline/timelineTypes";
 import MarkdownContent from "./MarkdownContent";
 import { errorMessage } from "../../utils/errorMessage";
@@ -14,6 +14,8 @@ import TooltipButton from "../overlays/TooltipButton";
 import { useHoverCard } from "../overlays/TooltipButton";
 import { responseItemForkActions, responseItemMenuActions, responseItemTarget, TranscriptCodeMenuContext,
   useChatItemMenu, type ForkItem } from "./itemContextMenu";
+
+export const McpToolReferenceContext = React.createContext<((reference: McpToolReference) => React.ReactNode) | undefined>(undefined);
 
 type ToolItem = Extract<TimelineItem, { kind: "aggregated_tool" }>;
 
@@ -108,7 +110,8 @@ function ToolRow({
     : item.responseSources?.some(part => part.projection === "summary");
   const canLoadDetails = Boolean(item.toolCallId && onLoadDetails && hasSummary);
   const hasDetails = hasMaterializedDetails || canLoadDetails;
-  const { toolLabel, previewText, parametersText, detailsContent, download } = deriveToolRowDisplay(item, open);
+  const renderMcp = React.useContext(McpToolReferenceContext);
+  const { toolLabel, previewText, parametersText, detailsContent, download, mcp } = deriveToolRowDisplay(item, open);
   const status = toolStatus(item, toolLabel);
   // 折叠时悬停行内即可核对完整参数；展开后与正文重复，因此不再显示。
   const parameterCard = !open && parametersText
@@ -176,6 +179,7 @@ function ToolRow({
           <span>{downloadLabel}</span>
         </TooltipButton> : null}
       </div>
+      {mcp && renderMcp?.(mcp)}
       {downloadError ? <div className="feedback-announcement" role="alert">{failureSummary(downloadError)}</div> : null}
       {open ? (
         <div className="chat-tool-details">

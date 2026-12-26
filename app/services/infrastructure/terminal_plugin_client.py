@@ -6,6 +6,8 @@ import logging
 import os
 from collections.abc import AsyncIterator
 
+from backyard.terminal.v1.terminal_pb2 import TerminalReadCursor, TerminalReadRequest
+from google.protobuf.json_format import MessageToDict
 from httpx import AsyncClient, HTTPStatusError, RequestError, Timeout, TimeoutException
 
 from app.abstractions.terminal.resources import (
@@ -186,9 +188,12 @@ class TerminalPluginClient:
                                   "请查看 Gateway 和终端服务日志") from error
         raise ConnectionError("终端状态事件流已结束")
 
-    async def read_terminal(self, terminal_id: str) -> dict[str, object]:
+    async def read_terminal(
+        self, terminal_id: str, *, cursor: TerminalReadCursor | None = None, observe_completion: bool = False,
+    ) -> dict[str, object]:
+        request = TerminalReadRequest(cursor=cursor, observe_completion=observe_completion)
         response = await self._json_request(
-            "POST", f"/api/terminals/{terminal_id}/read"
+            "POST", f"/api/terminals/{terminal_id}/read", MessageToDict(request, preserving_proto_field_name=True),
         )
         return self._require_terminal_envelope(response)
 

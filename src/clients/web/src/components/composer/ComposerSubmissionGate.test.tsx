@@ -15,8 +15,22 @@ import { gatewayWorkspaceKey } from "../../api/workspaceIdentity";
 import { sessionScopeKey } from "../../state/session/sessionScope";
 import { freezeMessageSubmission } from "../../state/messageSubmissions/storage";
 import Composer from "./Composer";
+import { composerReferenceAt } from "./ComposerReferences";
+import { messageSelection, messageSkills, referenceLabel } from "../../api/composerReferences";
 import { flushComposerPersistence, installComposerTestGlobals, settleComposerDraftReads } from "./composerTestFixtures";
 import * as executionApi from "../../api/jobs";
+
+test("插件提及和文件、技能分开解析，仅发送已选目录 ID", () => {
+  expect(composerReferenceAt("找 @@chat", 5, 5)).toEqual({ prefix: "@@", query: "c", start: 2, end: 8 });
+  expect(composerReferenceAt("@readme", 7, 7)?.prefix).toBe("@");
+  expect(composerReferenceAt("mail@@example", 13, 13)).toBeUndefined();
+  expect(messageSelection([])).toEqual({ skill_refs: [], plugin_refs: [] });
+  const plugin = { id: "plugin:v1:" + "a".repeat(64), name: "Chat · sample/chat · 1.0 · workspace" };
+  const skill = { id: "skill-entry:plugin:setup", name: "Setup" };
+  const selected = messageSkills({ message_skills: [skill], message_plugins: [plugin] });
+  expect(selected.map(referenceLabel)).toEqual(["$Setup", "@@" + plugin.name]);
+  expect(messageSelection(selected.map(item => item.id))).toEqual({ skill_refs: [skill.id], plugin_refs: [plugin.id] });
+});
 
 const WORKSPACE_ID = "00000000-0000-0000-0000-000000000001";
 const WORKSPACE_KEY = gatewayWorkspaceKey({ gateway_id: "gateway-test", workspace_id: WORKSPACE_ID });

@@ -19,6 +19,15 @@ const result = { phase: 'bootstrap', pageErrors: [], requests: [], wsBytes: { a:
   noticeFrames: [], noticeScopes: [], noticeReleases: [], warm: [] };
 const a = firstContext.pages()[0];
 const b = await browser.newPage({ viewport: { width: 810, height: 900 }, hasTouch: true });
+if (process.env.BACKYARD_STREAM_RECOVERY === '1') await a.addInitScript(() => {
+  const BrowserSocket = window.WebSocket;
+  window.WebSocket = class extends BrowserSocket {
+    constructor(...args) {
+      super(...args);
+      if (new URL(this.url).pathname === '/api/gateway/realtime') window.observedRealtimeSocket = this;
+    }
+  };
+});
 await b.addInitScript(() => {
   const BrowserSocket = window.WebSocket;
   window.WebSocket = class extends BrowserSocket {
@@ -38,6 +47,17 @@ await b.addInitScript(() => {
     }
   };
 });
+const observers = [];
+if (process.env.BACKYARD_STREAM_RECOVERY === '1') {
+  const { observeRealtime } = await import('../../../support/workbench/realtime.mjs');
+  for (const page of [a, b]) {
+    const wire = observeRealtime(page);
+    observers.push(() => ({
+      sockets: new Set(wire.active.values()).size,
+      subscriptions: [...wire.active.keys()].filter(request => request.path.includes('/transcript/events')).length,
+    }));
+  }
+}
 const transcript = { a: [], b: [] };
 const transcriptSubscriptions = { a: [], b: [] };
 for (const [name, page] of [['a', a], ['b', b]]) {
@@ -150,7 +170,36 @@ try {
     await send(name, calls, `已处理调用 ${name}。`);
     await Promise.all([a, b].map(page => expect(summary(page)).toHaveText(`提示 ${count}`, { timeout: 30_000 })));
   };
-  if (process.env.BACKYARD_MESSAGE_STREAM_RETIREMENT_TEST !== '1') {
+  const checkContrast = async (target, selector) => {
+    // 对比度脚本按完整 URL 选页。另一端打开同一地址，但不会看到本地错误。
+    await a.evaluate(() => history.replaceState(history.state, '', '#composer-status-contrast'));
+    const [debugPort] = (await readFile(join(profile, 'DevToolsActivePort'), 'utf8')).split('\n');
+    await a.waitForFunction(() => performance.getEntriesByName('code/didHandleExtensionPoint/themes', 'mark').length > 0);
+    for (const [name, scheme] of [['Dark Modern', 'vs-dark'], ['Light Modern', 'vs']]) {
+      const selecting = a.evaluate(() => globalThis.workbench.commands.executeCommand('workbench.action.selectTheme'));
+      const picker = a.locator('.quick-input-widget input');
+      await expect(picker).toBeVisible();
+      await picker.fill(name);
+      await a.locator('.quick-input-list .monaco-list-row').filter({ hasText: name }).first().click();
+      await selecting;
+      await expect(a.locator('.monaco-workbench').first()).toHaveClass(new RegExp(`(?:^| )${scheme}(?: |$)`));
+      result.themes ??= {};
+      result.themes[scheme] = await target.evaluate(node => ({
+        foreground: getComputedStyle(node).color,
+        background: getComputedStyle(node.closest('.thread-status') ?? node).backgroundColor,
+      }));
+      const { stdout, stderr } = await promisify(execFile)('bun', ['run', 'check:theme-contrast', '--', a.url(),
+        '--cdp', `http://127.0.0.1:${debugPort}`, '--selector', selector], { timeout: 25_000 });
+      await writeFile(join(artifacts, `contrast-${scheme}.log`), stdout + stderr);
+      expect(stdout + stderr).not.toContain('[低对比度]');
+      await a.screenshot({ path: join(artifacts, `status-${scheme}.png`) });
+    }
+  };
+  if (process.env.BACKYARD_STREAM_RECOVERY === '1') {
+    const { checkStreamingTextRecovery } = await import('./streaming_text_recovery.mjs');
+    await checkStreamingTextRecovery({ a, b, result, session, threadId, headers, post, surface, api,
+      transcript, transcriptSubscriptions, checkContrast, open, observers });
+  } else if (process.env.BACKYARD_MESSAGE_STREAM_RETIREMENT_TEST !== '1') {
     result.phase = 'local-composer-feedback';
     const command = '/unknown-command 参数';
     const reason = '未知指令：/unknown-command';
@@ -167,29 +216,7 @@ try {
     await expect(details(a).getByText(reason, { exact: true })).toBeVisible();
     await mkdir(artifacts, { recursive: true });
     if (process.env.BACKYARD_COMPOSER_STATUS_CONTRAST === '1') {
-      // 对比度脚本按完整 URL 选页。另一端打开同一地址，但不会看到本地错误。
-      await a.evaluate(() => history.replaceState(history.state, '', '#composer-status-contrast'));
-      const [debugPort] = (await readFile(join(profile, 'DevToolsActivePort'), 'utf8')).split('\n');
-      await a.waitForFunction(() => performance.getEntriesByName('code/didHandleExtensionPoint/themes', 'mark').length > 0);
-      for (const [name, scheme] of [['Dark Modern', 'vs-dark'], ['Light Modern', 'vs']]) {
-        const selecting = a.evaluate(() => globalThis.workbench.commands.executeCommand('workbench.action.selectTheme'));
-        const picker = a.locator('.quick-input-widget input');
-        await expect(picker).toBeVisible();
-        await picker.fill(name);
-        await a.locator('.quick-input-list .monaco-list-row').filter({ hasText: name }).first().click();
-        await selecting;
-        await expect(a.locator('.monaco-workbench').first()).toHaveClass(new RegExp(`(?:^| )${scheme}(?: |$)`));
-        result.themes ??= {};
-        result.themes[scheme] = await summary(a).evaluate(node => ({
-          foreground: getComputedStyle(node).color,
-          background: getComputedStyle(node.closest('.thread-status')).backgroundColor,
-        }));
-        const { stdout, stderr } = await promisify(execFile)('bun', ['run', 'check:theme-contrast', '--', a.url(),
-          '--cdp', `http://127.0.0.1:${debugPort}`, '--selector', '.backyard-react-surface >> .thread-status-region'], { timeout: 25_000 });
-        await writeFile(join(artifacts, `contrast-${scheme}.log`), stdout + stderr);
-        expect(stdout + stderr).not.toContain('[低对比度]');
-        await a.screenshot({ path: join(artifacts, `status-${scheme}.png`) });
-      }
+      await checkContrast(summary(a), '.backyard-react-surface >> .thread-status-region');
     }
     await details(a).getByRole('button', { name: '关闭提示' }).click();
     await expect(summary(a)).toHaveCount(0);

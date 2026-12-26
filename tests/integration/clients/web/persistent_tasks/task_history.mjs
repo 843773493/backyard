@@ -20,6 +20,13 @@ try {
   page = await first.newPage();
   const observer = await second.newPage();
   const errors = [];
+  const currentLists = [];
+  for (const client of [page, observer]) client.on("request", request => {
+    const url = new URL(request.url());
+    if (request.method() === "GET" && url.pathname.endsWith("/persistent-tasks") && url.searchParams.get("view") === "current") {
+      currentLists.push(url.search);
+    }
+  });
   page.on("pageerror", error => errors.push(String(error)));
   observer.on("pageerror", error => errors.push(String(error)));
   const command = (id, target = page) => target.evaluate(id => globalThis.workbench.commands.executeCommand(id), id);
@@ -114,6 +121,7 @@ try {
   await expect(status.locator(".composer-task-row")).toHaveCount(2);
   await scan("dark-composer", "[data-testid='thread-status']");
   assert.deepEqual(errors, []);
+  assert.deepEqual(currentLists, [], "已有实时首帧，切换任务视图或刷新页面不应再读取当前列表");
   await writeFile(join(artifacts, "actual.json"), JSON.stringify({ crossClient: "confirmed", composer: 2 }, null, 2));
 } catch (error) {
   if (page) await page.screenshot({ path: join(artifacts, "failure.png") });

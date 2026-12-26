@@ -68,6 +68,7 @@ from app.gateway.registry import (
     WorkspaceTarget,
 )
 from app.gateway.registry.owners import workspace_owner
+from app.gateway.registry.remote import RemoteGatewayUnavailable
 from app.gateway.registry.routes import WorkspaceQueryRoute
 from app.gateway.routes._shared import get_registry
 from app.gateway.runtime.managed_backend import ManagedBackendUnavailableError
@@ -370,6 +371,8 @@ async def _proxy_workspace_request(
     def acquire_route_reference() -> WorkspaceRouteLease:
         try:
             return registry.acquire_route_reference(target.key, streaming=False, gateway_connection_id=connection_id)
+        except RemoteGatewayUnavailable as error:
+            raise HTTPException(503, detail=f"工作区连接不可用: workspace_id={target.workspace_id}, {error}") from error
         except LookupError as error:
             raise HTTPException(404, detail=str(error)) from error
 
@@ -536,6 +539,8 @@ async def _proxy_workspace_request(
             request.state.proxy_request = True
             response = await send_upstream_request(client, forwarded, response_headers_timeout_seconds=upstream_timeout)
         except httpx.RequestError as error:
+            if route_lease.remote is not None and registry.connection_owner is not None:
+                registry.connection_owner.verify_after_transport_error(route_lease.remote.connection_id, route_lease.remote.runtime)
             if response is not None:
                 await response.aclose()
                 response = None

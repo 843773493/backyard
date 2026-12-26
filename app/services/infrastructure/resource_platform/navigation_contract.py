@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import math
 import time
 from contextvars import ContextVar
 from threading import Event
@@ -13,6 +12,7 @@ from app.core.resource_uri import (
     parse_resource_uri,
     resource_display_uri,
 )
+from app.core.search_deadline import bounded_seconds, child_deadline
 from app.protocol.federation import FEDERATION_MALFORMED_FRAME, FederationError
 from app.schemas.internal_v2.common import APIResponse
 from app.schemas.internal_v2.resource_navigation import (
@@ -64,15 +64,14 @@ def navigation_deadline(
 ) -> float:
     """查询限制不随路由改变；执行期限只能扣减，跨进程复用联邦 UTC 期限语义。"""
     now = time.monotonic()
-    effective = min(now + request.timeout_ms / 1000, deadline) if deadline is not None else now + request.timeout_ms / 1000
-    if deadline_at is not None:
-        try:
-            timestamp = float(deadline_at)
-            if not math.isfinite(timestamp):
-                raise ValueError
-        except (ValueError, TypeError) as error:
-            raise ResourceFileOperationError("execution_failed", "文件导航执行期限无效", reason="invalid_deadline") from error
-        effective = min(effective, now + (timestamp - time.time()))
+    try:
+        timestamp = float(deadline_at) if deadline_at is not None else None
+        seconds = request.timeout_ms / 1000
+        if timestamp is not None:
+            seconds = bounded_seconds(seconds, timestamp, utc_now=time.time())
+        effective = child_deadline(now, seconds, deadline)
+    except (ValueError, TypeError) as error:
+        raise ResourceFileOperationError("execution_failed", "文件导航执行期限无效", reason="invalid_deadline") from error
     check_navigation_deadline(effective)
     return effective
 

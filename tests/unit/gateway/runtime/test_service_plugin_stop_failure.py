@@ -22,6 +22,7 @@ from app.gateway.runtime.service_plugins.runtime import (
     _ProcessRecord,
 )
 from app.gateway.runtime.skill_sources import GatewaySkillSourceOwner
+from app.gateway.secrets.vault import SecretVault
 from app.schemas.gateway.service_plugin import (
     PluginBinding,
     PluginInstanceStatus,
@@ -51,7 +52,7 @@ async def blocked_plugin(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
         packages.install_directory(source)
     skills = GatewaySkillSourceOwner(gateway_id="gateway_" + "a" * 32, skills_root=tmp_path / "skills")
     await skills.start()
-    owner = GatewayPluginRuntime(home=tmp_path / "home", gateway_id=skills.gateway_id,
+    owner = GatewayPluginRuntime(secret_vault=SecretVault(tmp_path / "secrets", gateway_id=skills.gateway_id), home=tmp_path / "home", gateway_id=skills.gateway_id,
         packages=packages, settings=dict, workspace_root=lambda _: tmp_path, skill_sources=skills)
     await owner.client.aclose()
     processes: list[Mock] = []
@@ -523,7 +524,7 @@ async def noisy_plugin(tmp_path: Path) -> AsyncIterator[tuple[GatewayPluginRunti
     skills = GatewaySkillSourceOwner(gateway_id="gateway_" + "b" * 32, skills_root=tmp_path / "skills")
     await skills.start()
     home = tmp_path / "home"
-    owner = GatewayPluginRuntime(home=home, gateway_id=skills.gateway_id, packages=packages,
+    owner = GatewayPluginRuntime(secret_vault=SecretVault(tmp_path / "secrets", gateway_id=skills.gateway_id), home=home, gateway_id=skills.gateway_id, packages=packages,
         settings=lambda: {"logging": {}, "observation": {}}, workspace_root=lambda _: tmp_path, skill_sources=skills)
     try:
         yield owner, PluginBinding(package_id="stderr.probe", package_version="1.0.0", plugin_id="probe", enabled=True), payload, home / "state/logs"

@@ -4,7 +4,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { t } from '../../../../../shared/core/i18n/index.js';
 import { listGatewaySshConnections, resolveGatewaySshAlias, testRemoteGatewayConnection } from '../../../gatewayApi';
 import type { AddRemoteGatewayConnectionRequest, SshConnectionOption } from '../../../types/backend';
-import type { GatewayManagementTargetDTO, RemoteGatewayTestResultDTO } from '../../../types/protocol_generated/backyard/gateway/v2/public';
+import type { GatewayManagementTargetDTO, RemoteGatewayTestResultDTO } from '@backyard/protocol/json/gateway/v2/public';
 import { errorSummary } from '../../../utils/errorMessage';
 import { parsePortLiteral } from '../portLiteral';
 import AnchoredOverlay from '../../overlays/AnchoredOverlay';

@@ -1,5 +1,5 @@
 import { t } from '../../../../../../shared/core/i18n/index.js';
-import type { ChannelChatIdentity, ChannelProviderIdentity, ChannelSnapshotDTO } from '../../../../types/protocol_generated/backyard/gateway/v2/channels.js';
+import type { ChannelChatIdentity, ChannelProviderIdentity, ChannelSnapshotDTO } from '@backyard/protocol/json/gateway/v2/channels';
 
 export function channelState(status: string): string {
   const keys: Record<string, string> = { waiting: 'waiting', save_ready: 'ready', saved: 'saved', cancelled: 'cancelled',

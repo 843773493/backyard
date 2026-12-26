@@ -38,7 +38,7 @@ test("原生下载交接刷新一次凭据，保持 owner，并把保存流程�
     expect(headers.get("X-Backyard-Workspace-Id")).toBe(owner.workspaceId);
     tokens.push(headers.get("X-Local-Token"));
     return tokens.length === 1
-      ? Response.json({ detail: "invalid local token" }, { status: 401 })
+      ? Response.json({ detail: "本机凭据过期" }, { status: 401, headers: { "X-Request-ID": "auth-rejected", "X-Backyard-Local-Auth-Rejected": "auth-rejected" } })
       : Response.json({ data: { url: binding }, request_id: "req-native-download" });
   }, { preconnect: originalFetch.preconnect });
   restoreFns.push(() => {

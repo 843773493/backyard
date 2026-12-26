@@ -15,7 +15,7 @@ async function prepareManager(t) {
   t.after(() => rmSync(root, { recursive: true, force: true }));
   cpSync(path.join(import.meta.dirname, "../fixtures/terminal_cwd_workspace"), root, { recursive: true });
   const { workspace_id: workspaceId } = JSON.parse(await readFile(path.join(root, ".bkyd/workspace-identity.json"), "utf8"));
-  const manager = new TerminalManager({ workspaceRoot: root, workspaceId });
+  const manager = new TerminalManager({ workspaceRoot: root, stateDir: path.join(root, ".bkyd", "terminal-manager"), workspaceId });
   t.after(() => manager.stateStore.close());
   await manager.init();
   return manager;

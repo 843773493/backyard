@@ -239,12 +239,12 @@ async def test_recorder_session_lock_pool_is_bounded_and_stable() -> None:
     recorder = TraceEventRecorder(bus=JobEventBus(), store=Sink())
 
     for index in range(5000):
-        recorder._session_lock(f"ses_recorder_{index}")
+        recorder._session_locks.lock_for(f"ses_recorder_{index}")
 
     # 上界恒定：锁数量不随历史会话数增长。
     assert len(recorder._session_locks) <= 64
     # 同 session 恒定命中同一把锁（保住互斥语义）。
-    assert recorder._session_lock("ses_shared") is recorder._session_lock("ses_shared")
+    assert recorder._session_locks.lock_for("ses_shared") is recorder._session_locks.lock_for("ses_shared")
 
 
 @pytest.mark.asyncio
@@ -256,7 +256,7 @@ async def test_recorder_session_lock_serializes_same_session() -> None:
             return None
 
     recorder = TraceEventRecorder(bus=JobEventBus(), store=Sink())
-    lock = recorder._session_lock("ses_serial")
+    lock = recorder._session_locks.lock_for("ses_serial")
     concurrent = 0
     peak = 0
 

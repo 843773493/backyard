@@ -16,6 +16,8 @@ export default async function () {
   const root = resolve(import.meta.dirname, '..');
   const brandingRoot = brandingDirectory(resolve(root, '../../..'), productEdition(process.env.BACKYARD_PACKAGE_EDITION));
   const codiconsAssets = await realpath(join(root, 'node_modules/@vscode/codicons/dist'));
+  const protocol = resolve(root, '../../../packages/protocol');
+  const protobuf = await realpath(join(protocol, 'node_modules/@bufbuild/protobuf'));
   const { values } = parseArgs({ options: {
     port: { type: 'string', default: process.env.BACKYARD_DEV_FRONTEND_PORT ?? '8411' },
     host: { type: 'string', default: process.env.BACKYARD_DEV_LISTEN_HOST ?? '127.0.0.1' },
@@ -171,7 +173,7 @@ export default async function () {
       }),
     ],
     resolve: {
-      dedupe: ['react', 'react-dom'],
+      dedupe: ['react', 'react-dom', '@bufbuild/protobuf'],
       // CSS 的 url() 使用 Vite 资源解析器，字体路径必须在这里参与解析。
       alias: [
         { find: /^(?:.*\/)?(?:code-icon|letterpress-(?:light|dark|hcLight|hcDark))\.svg$/, replacement: join(brandingRoot, 'icon.png') },
@@ -191,7 +193,7 @@ export default async function () {
     },
     server: {
       host: values.host, port: Number(values.port), strictPort: true,
-      fs: { allow: [resolve(root, '..'), assetsRoot, codiconsAssets, brandingRoot, resolve(root, "../../../packages/ui")] },
+      fs: { allow: [resolve(root, '..'), assetsRoot, codiconsAssets, brandingRoot, resolve(root, '../../../packages/ui'), protocol, protobuf] },
       proxy: { '/api': { target: values.gateway, changeOrigin: true, xfwd: true, ws: true, timeout: 0,
         configure(proxy) {
           proxy.prependListener('error', (cause, request, response) => {

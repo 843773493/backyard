@@ -14,7 +14,7 @@ after(() => rm(workspaceRunRoot, { recursive: true, force: true }));
 async function createStore(t) {
   const workspaceRoot = path.join(workspaceRunRoot, randomUUID());
   await mkdir(workspaceRoot, { recursive: true });
-  const store = new TerminalStateStore({ workspaceRoot, workspaceId: "00000000-0000-4000-8000-000000000001" });
+  const store = new TerminalStateStore({ workspaceRoot, stateDir: path.join(workspaceRoot, ".bkyd", "terminal-manager"), workspaceId: "00000000-0000-4000-8000-000000000001" });
   t.after(() => store.close());
   return store;
 }

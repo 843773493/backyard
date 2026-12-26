@@ -53,21 +53,39 @@ class GatewaySkillSourceEntryDTO(_message.Message):
     plugin: PluginSkillSourceDTO
     def __init__(self, name: _Optional[str] = ..., entry_identity: _Optional[str] = ..., source_id: _Optional[str] = ..., display_uri: _Optional[str] = ..., revision: _Optional[str] = ..., byte_length: _Optional[int] = ..., content: _Optional[str] = ..., available: _Optional[bool] = ..., error_code: _Optional[str] = ..., layer: _Optional[str] = ..., priority: _Optional[int] = ..., plugin: _Optional[_Union[PluginSkillSourceDTO, _Mapping]] = ...) -> None: ...
 
+class PublishedPluginDTO(_message.Message):
+    __slots__ = ("package_id", "plugin_id", "package_version", "package_digest", "name", "scope")
+    PACKAGE_ID_FIELD_NUMBER: _ClassVar[int]
+    PLUGIN_ID_FIELD_NUMBER: _ClassVar[int]
+    PACKAGE_VERSION_FIELD_NUMBER: _ClassVar[int]
+    PACKAGE_DIGEST_FIELD_NUMBER: _ClassVar[int]
+    NAME_FIELD_NUMBER: _ClassVar[int]
+    SCOPE_FIELD_NUMBER: _ClassVar[int]
+    package_id: str
+    plugin_id: str
+    package_version: str
+    package_digest: str
+    name: str
+    scope: str
+    def __init__(self, package_id: _Optional[str] = ..., plugin_id: _Optional[str] = ..., package_version: _Optional[str] = ..., package_digest: _Optional[str] = ..., name: _Optional[str] = ..., scope: _Optional[str] = ...) -> None: ...
+
 class GatewaySkillSourcesDTO(_message.Message):
-    __slots__ = ("gateway_id", "workspace_id", "revision", "entries", "available", "error_code")
+    __slots__ = ("gateway_id", "workspace_id", "revision", "entries", "available", "error_code", "plugins")
     GATEWAY_ID_FIELD_NUMBER: _ClassVar[int]
     WORKSPACE_ID_FIELD_NUMBER: _ClassVar[int]
     REVISION_FIELD_NUMBER: _ClassVar[int]
     ENTRIES_FIELD_NUMBER: _ClassVar[int]
     AVAILABLE_FIELD_NUMBER: _ClassVar[int]
     ERROR_CODE_FIELD_NUMBER: _ClassVar[int]
+    PLUGINS_FIELD_NUMBER: _ClassVar[int]
     gateway_id: str
     workspace_id: str
     revision: str
     entries: _containers.RepeatedCompositeFieldContainer[GatewaySkillSourceEntryDTO]
     available: bool
     error_code: str
-    def __init__(self, gateway_id: _Optional[str] = ..., workspace_id: _Optional[str] = ..., revision: _Optional[str] = ..., entries: _Optional[_Iterable[_Union[GatewaySkillSourceEntryDTO, _Mapping]]] = ..., available: _Optional[bool] = ..., error_code: _Optional[str] = ...) -> None: ...
+    plugins: _containers.RepeatedCompositeFieldContainer[PublishedPluginDTO]
+    def __init__(self, gateway_id: _Optional[str] = ..., workspace_id: _Optional[str] = ..., revision: _Optional[str] = ..., entries: _Optional[_Iterable[_Union[GatewaySkillSourceEntryDTO, _Mapping]]] = ..., available: _Optional[bool] = ..., error_code: _Optional[str] = ..., plugins: _Optional[_Iterable[_Union[PublishedPluginDTO, _Mapping]]] = ...) -> None: ...
 
 class GatewaySkillSourceMetadataDTO(_message.Message):
     __slots__ = ("name", "display_uri", "available", "error_code", "layer", "priority", "plugin")

@@ -370,3 +370,52 @@ async def test_maintenance_stack_failure_preserves_error_and_consumed_callbacks(
     assert case.backend.closed and case.backend._close_owner is not owner
     assert case.registry.closes == case.stream.closes == 1
     assert case.released_access == [True] and attempts == [1]
+
+
+def _unowned_tasks(source: str, path: str) -> list[str]:
+    """只检查实例装配时丢弃的任务；有持有者的专用生命周期由关闭测试约束。"""
+    import ast
+
+    tree = ast.parse(source, filename=path)
+    modules = {"asyncio"}
+    functions = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            modules.update(alias.asname or alias.name for alias in node.names if alias.name == "asyncio")
+        if isinstance(node, ast.ImportFrom) and node.module == "asyncio":
+            functions.update(alias.asname or alias.name for alias in node.names if alias.name in {"create_task", "ensure_future"})
+    errors = []
+    for statement in ast.walk(tree):
+        if not isinstance(statement, ast.Expr) or not isinstance(statement.value, ast.Call):
+            continue
+        call = statement.value.func
+        if (isinstance(call, ast.Name) and call.id in functions
+                or isinstance(call, ast.Attribute) and call.attr in {"create_task", "ensure_future"}
+                and isinstance(call.value, ast.Name) and call.value.id in modules):
+            errors.append(f"{path}:{statement.lineno} {ast.unparse(call)} 未持有任务，请用 LifetimeScope.start_task")
+    return errors
+
+
+@pytest.mark.parametrize("path", [
+    "app/main.py", "app/backend_lifecycle.py", "app/workspace_lifecycle.py", "app/gateway/main.py", "app/gateway/lifespan.py",
+])
+def test_instance_startup_holds_background_tasks(path: str) -> None:
+    from pathlib import Path
+
+    assert not _unowned_tasks(Path(path).read_text(encoding="utf-8"), path)
+
+
+def test_task_check_distinguishes_managed_and_joined_work() -> None:
+    source = """import asyncio as aio
+from asyncio import create_task as launch
+async def start(scope):
+    aio.create_task(observe())
+    launch(observe())
+    scope.start_task(observe, label="observe")
+    one = aio.create_task(read())
+    await aio.gather(one, launch(read()))
+"""
+    assert _unowned_tasks(source, "startup.py") == [
+        "startup.py:4 aio.create_task 未持有任务，请用 LifetimeScope.start_task",
+        "startup.py:5 launch 未持有任务，请用 LifetimeScope.start_task",
+    ]

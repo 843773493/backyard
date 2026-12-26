@@ -164,7 +164,7 @@ test('规范目标已有损坏前缀的持久备份也不能被迁移覆盖', as
     await f.files.writeFile(targetBackup, m.VSBuffer.fromString('broken-preamble-preserve-me'));
     f.restart();
     const group = f.group(source.resource);
-    await expect(f.restore(group)).rejects.toThrow('已有草稿备份');
+    await expect(f.restore(group)).rejects.toThrow(`Missing preamble end marker in ${targetBackup}`);
     expect(group.replacements).toEqual([]);
     expect(await text(await f.backups.resolve(source))).toBe('keep-source');
     expect((await f.files.readFile(targetBackup)).value.toString()).toBe('broken-preamble-preserve-me');

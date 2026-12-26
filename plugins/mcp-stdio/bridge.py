@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import subprocess
 import sys
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -40,7 +41,7 @@ from backyard_process_runtime import (
     spawn_owned_process,
 )
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from mcp import StdioServerParameters, types
 from mcp.client.stdio import get_default_environment
 from mcp.os.win32.utilities import get_windows_executable_command
@@ -221,8 +222,7 @@ class _Bridge:
         self._initialized = False
 
     @asynccontextmanager
-    async def lifespan(self, app: FastAPI) -> AsyncIterator[None]:
-        parameters = _stdio_parameters()
+    async def run(self, parameters: StdioServerParameters) -> AsyncIterator[None]:
         async with (
             anyio.create_task_group() as task_group,
             mcp_stdio_transport(parameters, _started) as streams,
@@ -538,8 +538,7 @@ async def _wait_session_started(session: _HttpSession) -> None:
         await asyncio.sleep(0)
 
 
-def _stdio_parameters() -> StdioServerParameters:
-    parameters = json.loads(os.environ.get("BACKYARD_PLUGIN_PARAMETERS", "{}"))
+def _stdio_parameters(parameters: dict) -> StdioServerParameters:
     command, args = parameters.get("command"), parameters.get("args", [])
     if (
         not isinstance(command, str)
@@ -560,20 +559,40 @@ def _stdio_parameters() -> StdioServerParameters:
     return StdioServerParameters(command=command, args=args, cwd=cwd, env=env)
 
 
+@dataclass
+class _Command:
+    lease: str
+    bridge: _Bridge = field(default_factory=_Bridge)
+    stop: asyncio.Event = field(default_factory=asyncio.Event)
+    closed: asyncio.Event = field(default_factory=asyncio.Event)
+    verified: bool = False
+
+
 def create_app() -> FastAPI:
-    bridge = _Bridge()
+    identity = PluginRuntimeIdentity.from_environment()
+    commands: dict[str, _Command] = {}
+    parameters = json.loads(os.environ.get("BACKYARD_PLUGIN_PARAMETERS", "{}"))
+    bridge = _Bridge() if parameters else None
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI):
+        if bridge is None:
+            yield
+        else:
+            async with bridge.run(_stdio_parameters(parameters)):
+                yield
 
     async def shutdown() -> None:
         if app.state.server is not None:
             app.state.server.should_exit = True
 
-    app = FastAPI(lifespan=bridge.lifespan)
+    app = FastAPI(lifespan=lifespan)
     app.state.server = None
     app.include_router(plugin_management_router(
-        PluginRuntimeIdentity.from_environment(), shutdown=shutdown,
+        identity, shutdown=shutdown,
         log_sink=partial(require_runtime_log_sink, role="service-plugin"),
     ))
-    app.mount("/services/mcp", _McpServiceApp(bridge))
+    app.mount("/services/mcp", _McpServiceApp(bridge, commands, identity.workspace_id))
     return app
 
 
@@ -593,14 +612,77 @@ def main() -> None:
 
 
 class _McpServiceApp:
-    def __init__(self, bridge: _Bridge) -> None:
+    def __init__(self, bridge: _Bridge | None, commands: dict[str, _Command], workspace_id: str | None) -> None:
         self.bridge = bridge
+        self.commands = commands
+        self.workspace_id = workspace_id
+
+    async def _managed(self, request: Request, send, server_id: str, lease: str, control: str | None) -> None:
+        verify_local_control_request(request)
+        verify_runtime_control_token(request.headers.get("x-local-token"))
+        if (not self.workspace_id or request.headers.get("x-backyard-workspace-id") != self.workspace_id
+                or request.headers.get("x-backyard-resource-owner") != "workspace-mcp"):
+            raise HTTPException(403, "托管命令必须由所属工作区 MCP 服务管理")
+        if control and request.method == "POST":
+            payload = await request.json()
+            if not isinstance(payload, dict) or set(payload) - {"command", "args", "cwd", "env"}:
+                raise HTTPException(422, "无效的 stdio 命令定义")
+            parameters = _stdio_parameters(payload)
+            env = {}
+            for key, value in (parameters.env or {}).items():
+                match = re.fullmatch(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}", value)
+                if not match or match[1] not in os.environ or match[1].startswith("BACKYARD_"):
+                    raise HTTPException(422, "未获准或不存在的 stdio 环境引用")
+                env[key] = os.environ[match[1]]
+            if server_id in self.commands:
+                raise HTTPException(409, "此 Server 已有托管命令，请先核实原进程退出")
+            command = self.commands[server_id] = _Command(lease)
+            try:
+                async with command.bridge.run(parameters.model_copy(update={"env": env})):
+                    await send({"type": "http.response.start", "status": 200,
+                                "headers": [(b"content-type", b"application/octet-stream")]})
+                    await send({"type": "http.response.body", "body": b"ready\n", "more_body": True})
+                    # 原 Backend 连接断开即释放对应命令，迟到的旧 lease 不得停止后继实例。
+                    async with anyio.create_task_group() as group:
+                        async def disconnected():
+                            while (await request.receive())["type"] != "http.disconnect":
+                                pass
+                            command.stop.set()
+                        group.start_soon(disconnected)
+                        await command.stop.wait()
+                        group.cancel_scope.cancel()
+                command.verified = True
+            finally:
+                del self.commands[server_id]
+                command.closed.set()
+            await send({"type": "http.response.body", "body": b"stopped\n"})
+            return
+        command = self.commands.get(server_id)
+        if command is None or command.lease != lease:
+            raise HTTPException(404, "托管命令实例已失效")
+        if control:
+            if request.method != "DELETE":
+                raise HTTPException(405, "托管命令只接受启动与停止")
+            command.stop.set()
+            await command.closed.wait()
+            if not command.verified:
+                raise HTTPException(503, "托管命令退出未核实")
+            await Response(status_code=204)(request.scope, request.receive, send)
+            return
+        await command.bridge.route(request.scope, request.receive, send)
 
     async def __call__(self, scope, receive, send) -> None:
         if scope["type"] != "http":
             return
         try:
-            await self.bridge.route(scope, receive, send)
+            path = scope["path"].removeprefix(scope.get("root_path", "")).strip("/")
+            managed = re.fullmatch(r"managed/([a-zA-Z][a-zA-Z0-9._-]{1,63})/([0-9a-f]{32})(/lease)?", path)
+            if managed:
+                await self._managed(Request(scope, receive), send, *managed.groups())
+            elif path or self.bridge is None:
+                raise HTTPException(404, "没有对应的 MCP stdio 服务，请在工作区添加命令")
+            else:
+                await self.bridge.route(scope, receive, send)
         except HTTPException as error:
             await JSONResponse(
                 status_code=error.status_code, content={"detail": error.detail}

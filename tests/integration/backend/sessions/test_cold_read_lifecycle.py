@@ -22,6 +22,7 @@ from app.api.deps import (
     get_session_service,
     get_team_service,
     get_thread_residency_tracker,
+    get_tool_approval_service,
     verify_local_token,
 )
 from app.core.checkpoint_config import build_checkpoint_config
@@ -432,16 +433,17 @@ async def test_child_thread_http_never_reenters_topology_from_session_guard(
     application.dependency_overrides[get_session_service] = lambda: service
     application.dependency_overrides[get_rollout_checkpoint_saver] = lambda: case.runner.saver
     application.dependency_overrides[get_thread_residency_tracker] = lambda: case.tracker
+    application.dependency_overrides[get_tool_approval_service] = lambda: container.agent_execution_service.tool_approvals
     application.dependency_overrides[get_team_service] = lambda: container.team_service
     application.dependency_overrides[get_request_id] = lambda: "cold-child-list"
     application.dependency_overrides[verify_local_token] = lambda: "local-test"
     entered, topology_held, release_topology = (asyncio.Event() for _ in range(3))
-    list_children = service.list_child_threads
+    read_session = service.get
 
-    async def list_while_navigation_holds_topology(identity):
+    async def read_while_navigation_holds_topology(identity):
         entered.set()
         await topology_held.wait()
-        return await list_children(identity)
+        return await read_session(identity)
 
     async def hold_navigation():
         await entered.wait()
@@ -449,14 +451,16 @@ async def test_child_thread_http_never_reenters_topology_from_session_guard(
             topology_held.set()
             await release_topology.wait()
 
-    monkeypatch.setattr(service, "list_child_threads", list_while_navigation_holds_topology)
+    monkeypatch.setattr(service, "get", read_while_navigation_holds_topology)
     with workspace_context(container.workspace_id, case.runner.workspace, session_catalog=container.session_catalog):
         navigation = asyncio.create_task(hold_navigation())
         try:
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=application), base_url="http://test") as client:
                 response = await asyncio.wait_for(client.get(f"/api/v1/sessions/{session_id}/child-threads"), 3)
             assert response.status_code == 200, response.text
-            assert [item["thread_id"] for item in response.json()["data"]["items"]] == [child]
+            directory = response.json()["data"]
+            assert [item["thread_id"] for item in directory["items"]] == [child]
+            assert directory["items"][0]["activity"]["status"] == directory["main_activity"]["status"] == "idle"
             assert topology_held.is_set() and not navigation.done()
             assert _exclusive_available(service._session_lifecycle_gate.shared(session_id).path)
         finally:

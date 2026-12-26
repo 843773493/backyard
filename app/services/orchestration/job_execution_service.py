@@ -16,6 +16,7 @@ from app.core.execution_pause import bind_execution_pause
 from app.core.job_event_bus import EventType
 from app.schemas.internal_v2.common import JobStatus
 from app.services.business.job.lifecycle import transition_job_status
+from app.services.infrastructure.client_actions import ClientActions
 
 
 class JobExecutionService:
@@ -24,8 +25,10 @@ class JobExecutionService:
         *,
         agent_execution_service: JobStepExecutor,
         job_event_bus: JobEventBusProtocol,
+        client_actions: ClientActions | None = None,
     ) -> None:
         self._agent_execution_service = agent_execution_service
+        self._client_actions = client_actions or ClientActions()
         self._bus = job_event_bus
 
     async def run(self, job: JobRuntimeStateProtocol) -> str:
@@ -39,7 +42,9 @@ class JobExecutionService:
         # 不继承请求级上下文，因此必须随 job 携带，MUST NOT 在此补造第二个 ID。
         request_id_token = set_current_request_id(getattr(job, "request_id", None))
 
-        with bind_execution_pause(job.execution_pause):
+        with bind_execution_pause(job.execution_pause), self._client_actions.execution(
+            job.session_id, job.thread_id, job.message_id, job.job_id,
+        ):
             try:
                 result = await self._agent_execution_service.run_step(
                     job.session_id,

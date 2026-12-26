@@ -876,3 +876,61 @@ def test_turnless_failure_is_kept_in_original_terminal_commit(saver: RolloutChec
         assert json.loads(metadata)["failure"] == failure
     assert saver.converge_execution(SESSION_ID, thread_id=thread, turn_id=None,
         execution_id=intent.execution_id, outcome="failed", turn_status=None, failure=failure) == commit
+
+
+def test_committed_hook_facts_are_not_repeated_by_submission_or_history(
+    saver: RolloutCheckpointSaver, notice_turn_factory: Callable[[str], ExecutionAdmission],
+) -> None:
+    from app.domain.itemized.execution_queue import ComposerQueueInput
+    from app.schemas.internal_v2.turn import TurnHistoryLoadRequest
+
+    owner = saver._storage.executions
+    accepted, settled = [], []
+    owner.on_input_accepted = lambda *fact: accepted.append(fact)
+    owner.on_turn_finished = lambda *fact: settled.append(fact)
+    admission = notice_turn_factory("hook")
+    assert notice_turn_factory("hook") == admission
+    for _ in range(2):
+        assert saver.mark_job_terminal_status(session_id=SESSION_ID, thread_id=admission.thread_id,
+                                              job_id=admission.job_id, status="cancelled")
+        saver.execution_admission(SESSION_ID, thread_id=admission.thread_id, execution_id=admission.execution_id)
+        saver.load_history(SESSION_ID, admission.thread_id, TurnHistoryLoadRequest())
+        saver.enqueue_composer_input(SESSION_ID, admission.thread_id, operation_id="queue-hook", message_id="input-hook",
+            submission_hash="payload-hash", delivery="after_execution",
+            frozen=ComposerQueueInput("default", "default", None, None, "2026-10-04T12:00:00+00:00",
+                                      "不可传给插件", "text", {}))
+    assert accepted == [(SESSION_ID, admission.thread_id, "ingress-notice-hook", "user"),
+                        (SESSION_ID, admission.thread_id, "input-hook", "user")]
+    assert settled == [(SESSION_ID, admission.thread_id, admission.turn_id, "cancelled")]
+
+
+def test_model_attempts_do_not_publish_turn_completion(source_seal_case):
+    case = source_seal_case
+    saver, owner = case.saver, case.owner
+    execution = str(case.accepted["initial_execution_id"])
+    turn = str(case.accepted["turn_id"])
+    settled = []
+    saver._storage.executions.on_turn_finished = lambda *fact: settled.append(fact)
+    for attempt in (1, 2):
+        call = f"00000000-0000-4000-8000-{attempt:012d}"
+        admission = saver.execution_admission(owner.session_id, thread_id=owner.thread_id, execution_id=execution)
+        with (
+            session_thread_owner_scope(MutationIntentOwner(owner.session_id, owner.thread_id), langgraph_thread_id=owner.thread_id),
+            execution_admission_scope(admission, langgraph_thread_id=owner.thread_id),
+        ):
+            prepared = saver.prepare_context_for_provider(
+                owner.session_id, owner.thread_id, turn_id=turn, execution_id=execution,
+                plan_creation_idempotency_key=call, seal_idempotency_key=call,
+                context_source_manager=case.manager(),
+                tool_set_supplier=lambda: ToolSetSnapshot(selection_revision=sha256_jcs({}), tools=()),
+                **case.wire_contract("test-provider", "chat_completions"),
+                **case.activation_contract(saver, plan_creation_idempotency_key=call, model_call_id=call),
+            )
+        saver.register_model_call(owner.session_id, thread_id=owner.thread_id, execution_id=execution,
+            model_call_id=call, attempt=attempt, provider="test-provider", assembly_id=str(prepared["assembly_id"]))
+        saver.update_model_call_outcome(owner.session_id, thread_id=owner.thread_id, model_call_id=call,
+                                        outcome="failed", dispatch_state="failed")
+        assert not settled
+    saver.converge_execution(owner.session_id, thread_id=owner.thread_id, execution_id=execution,
+                             turn_id=turn, outcome="failed", turn_status="failed")
+    assert settled == [(owner.session_id, owner.thread_id, turn, "failed")]

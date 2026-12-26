@@ -2,19 +2,28 @@ import { requestJson, unwrapApiData, workspaceHeader } from "./http";
 import { getWorkspaceFileRoots } from "./workspaceFilesystem";
 import { workspaceOwnerFromKey } from "./workspaceIdentity";
 import type { APIResponse } from "../types/backend";
-import type { ComposerSkillDTO, ResourceNavigationResultDTO } from "../types/protocol_generated/backyard/workspace/v2/public";
+import type { ComposerSkillDTO, MessageSkillSelection, ResourceNavigationResultDTO } from "@backyard/protocol/json/workspace/v2/public";
 
 export type ComposerSkill = Pick<ComposerSkillDTO, "id" | "name">;
 
 export function messageSkills(metadata: Record<string, unknown> | undefined): ComposerSkill[] {
-  const value = metadata?.message_skills;
-  return Array.isArray(value) ? value.filter((item): item is ComposerSkill =>
-    item !== null && typeof item === "object" && typeof item.id === "string" && typeof item.name === "string") : [];
+  return [metadata?.message_skills, metadata?.message_plugins].flatMap(value =>
+    Array.isArray(value) ? value.filter((item): item is ComposerSkill =>
+      item !== null && typeof item === "object" && typeof item.id === "string" && typeof item.name === "string") : []);
 }
 
-export async function listComposerSkills(port: number, workspace: string, query: string, signal: AbortSignal) {
+export function referenceLabel(item: ComposerSkill) {
+  return (item.id.startsWith("plugin:") ? "@@" : "$") + item.name;
+}
+
+export function messageSelection(ids: readonly string[]): MessageSkillSelection {
+  return { skill_refs: ids.filter(id => !id.startsWith("plugin:")), plugin_refs: ids.filter(id => id.startsWith("plugin:")) };
+}
+
+export async function listComposerReferences(port: number, workspace: string, kind: "skills" | "plugins",
+  query: string, signal: AbortSignal) {
   return unwrapApiData(await requestJson<APIResponse<ComposerSkillDTO[]>>(port,
-    `/api/v1/resources/composer-skills?${new URLSearchParams({ query })}`, { headers: workspaceHeader(workspace), signal }));
+    `/api/v1/resources/composer-${kind}?${new URLSearchParams({ query })}`, { headers: workspaceHeader(workspace), signal }));
 }
 
 export async function searchComposerFiles(port: number, workspace: string, query: string, signal: AbortSignal) {
@@ -31,4 +40,15 @@ export async function searchWorkspaceFileNames(port: number, workspace: string, 
       body: JSON.stringify({ uri, operation: "search", query, search_mode: "fuzzy",
         search_options: { files_only: true }, limit, timeout_ms: 5000 }),
     }));
+}
+
+export async function resolveSetupSkill(port: number, workspace: string,
+  plugin: Omit<import("@backyard/protocol/json/gateway/v2/skill_sources").PluginSkillSourceDTO, "tool_bindings">,
+  signal: AbortSignal): Promise<ComposerSkill> {
+  const { id, name } = unwrapApiData(await requestJson<APIResponse<ComposerSkillDTO>>(port,
+    "/api/v1/resources/composer-skills/setup", {
+      method: "POST", headers: workspaceHeader(workspace), signal,
+      body: JSON.stringify({ ...plugin, package_digest: plugin.package_digest.replace(/^sha256:/, "") }),
+    }));
+  return { id, name };
 }

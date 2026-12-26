@@ -11,6 +11,7 @@ _CAPABILITIES = (
     "supports_vision", "supports_video_input", "supports_audio_input",
     "supports_audio_output", "supports_function_calling", "supports_reasoning",
 )
+VOICE_MODEL_MODES = {"audio_transcription", "realtime_transcription", "realtime"}
 
 
 def model_metadata(provider: str, model: str, *, owner_key: str | None = None) -> dict[str, object] | None:
@@ -21,9 +22,12 @@ def model_metadata(provider: str, model: str, *, owner_key: str | None = None) -
         entry = catalog.get(key)
         if not isinstance(entry, Mapping) or entry.get("litellm_provider") != provider:
             continue
-        if entry.get("mode") not in {"chat", "responses"}:
-            continue
         info = {name: entry[name] for name in _CAPABILITIES if isinstance(entry.get(name), bool)}
+        if isinstance(entry.get("mode"), str) and entry["mode"]:
+            info["mode"] = entry["mode"]
+        endpoints = entry.get("supported_endpoints")
+        if isinstance(endpoints, list) and all(isinstance(endpoint, str) and endpoint for endpoint in endpoints):
+            info["supported_endpoints"] = list(dict.fromkeys(endpoints))
         for field_name in ("max_input_tokens", "context_window"):
             capacity = entry.get(field_name)
             if isinstance(capacity, int) and not isinstance(capacity, bool) and capacity > 0:
@@ -42,7 +46,9 @@ def apply_model_metadata(options: Mapping[str, object], model: str | None, *, ow
     explicit_info = mode.get("model_info", {})
     if not isinstance(explicit_info, Mapping):
         return result  # 由既有严格解析器报告输入错误。
-    merged_info = {**(info or {}), **explicit_info}
+    catalog_info = ({key: value for key, value in info.items() if key not in {"mode", "supported_endpoints"}}
+                    if info and info.get("mode") in {"chat", "responses"} else {})
+    merged_info = {**catalog_info, **explicit_info}
     if "supports_reasoning" not in mode:
         reasoning: dict[str, object] = {}
         if merged_info.get("supports_reasoning") is True:

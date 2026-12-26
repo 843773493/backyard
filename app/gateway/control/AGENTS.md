@@ -5,6 +5,7 @@
 ## 子包索引
 
 - [gateway_state/](gateway_state/AGENTS.md) 提供 Gateway 全局状态库的连接、配置快照、应用与重启事务，以及有序 SQLite 迁移。
+- [provider_usage/](provider_usage/AGENTS.md) 按来源修订接收工作区日汇总，负责历史账单、同步水位与关闭证明。
 - `gateway_registry/`：Gateway 全局 workspace registry 与 registry apply journal 垂直链路（`GatewayRegistryMixin`）。
 - `gateway_config_source/`：Gateway config source layer、source journal 与 generation 水位垂直链路（`GatewayConfigSourceMixin`）。
 - `gateway_config_events/`：Gateway 全局 config event outbox 与 consumer/relay 投递账本垂直链路（`GatewayConfigEventMixin`）。

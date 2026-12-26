@@ -7,12 +7,14 @@ import os
 import re
 import time
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from pathlib import Path
 from shutil import copytree
 from types import SimpleNamespace
 from urllib.error import HTTPError
 from urllib.parse import quote, urlsplit
 from urllib.request import Request, urlopen
+from uuid import uuid4
 
 import httpx
 import pytest
@@ -69,6 +71,7 @@ from tests.support.trace import get_trace_payload
 from tests.support.workspace_tool_runtime import (
     WorkspaceToolRuntime,
     workspace_tool_runtime,
+    workspace_tool_session,
 )
 from tests.support.workspaces import prepare_test_workspace
 
@@ -775,8 +778,9 @@ async def test_browser_custom_tools_are_invokable_and_exposed_as_resource(
             "args": {"path": screenshot["screenshot_uri"], "runtime": SimpleNamespace(tool_call_id="call_screenshot")},
         })
         assert read_message.status == "success", read_message.content
-        block, = read_message.content_blocks
-        assert block["type"] == "image" and base64.b64decode(block["base64"])
+        reference, block = read_message.content_blocks
+        assert reference["type"] == "text" and screenshot["screenshot_uri"].split("/resources/")[-1] in reference["text"]
+        assert block["type"] == "image" and block["mime_type"] == "image/webp" and base64.b64decode(block["base64"])
     finally:
         reset_current_gateway_id(gateway_token)
     # 负向断言（6.3）：模型可见载荷 MUST NOT 出现文件系统路径。
@@ -802,6 +806,12 @@ async def test_browser_custom_tools_are_invokable_and_exposed_as_resource(
     image = read.json()["data"]
     assert (image["media_type"], image["mime_type"]) == ("image", "image/png")
     assert base64.b64decode(image["content"]) == shot_body
+    preview = await integration_client.get(
+        "/api/v1/resources/browser-captures/download", params={"uri": screenshot_uri},
+        headers={"X-Backyard-Gateway-Id": browser_plugin_gateway.gateway_id},
+    )
+    assert preview.status_code == 200 and preview.headers["content-type"] == "image/png"
+    assert preview.content == shot_body
 
     # 截图端点负向断言：id 不存在、browser 不存在、文件缺失都必须回稳定结构化
     # 错误（明确 code），且响应体 MUST NOT 泄漏真实路径（6.3）。
@@ -2709,6 +2719,8 @@ async def test_agent_stop_respects_actual_viewer_and_preserves_exact_resource(
         assert after_denial["metadata"]["active_page_id"] == original["activePageId"]
         await viewer.send(json.dumps({"type": "detach"}))
         assert (await _recv_ws_type(viewer, "detached"))["browserId"] == rid
+    detached = (await integration_client.get(resource_path)).raise_for_status().json()["data"]
+    assert detached["status"] == "running" and detached["metadata"]["active_page_id"] == original["activePageId"]
     dispatch = adapt_agent_tool_node(ToolNode([close_browser])).tools_by_name["closeBrowser"]
     stopped = await dispatch.ainvoke({
         "type": "tool_call", "name": "closeBrowser", "id": "verified-stop", "args": {"resource_id": rid},
@@ -3145,3 +3157,37 @@ async def test_state_publish_failure_reports_workspace_stage_and_allows_explicit
     assert "[browser-state-store] 写入浏览器状态失败" in diagnostics
     assert str(state_file) in diagnostics
     assert failures[0].code in diagnostics
+
+async def test_agent_peer_uses_browser_by_id_without_default_reuse(
+    browser_context: CustomToolFactoryContext, browser_runtime: WorkspaceToolRuntime,
+    browser_plugin_gateway: DeveloperToolsGateway,
+) -> None:
+    original = _json_tool_result(await create_open_browser_page_tool(browser_context).ainvoke({"url": "about:blank"}))
+    rid = original["browserId"]
+    owner = browser_context.browser_resource_owner
+    before = await owner.get_resource(rid)
+    gateway = browser_plugin_gateway
+    wrong_workspace = await gateway.client.get(
+        gateway.http_service_url(f"/api/browsers/{rid}"),
+        headers={**gateway.workspace_headers, "X-Backyard-Workspace-Id": str(uuid4())},
+    )
+    assert wrong_workspace.status_code == 422 and "插件实例与请求工作区不一致" in wrong_workspace.text
+    async with workspace_tool_session(browser_runtime[0]) as (_, _, peer):
+        context = replace(browser_context, invocation_context=peer)
+        pages = _json_tool_result(await create_list_browser_page_tool(context).ainvoke({}))
+        assert not pages["pages"]
+        own = _json_tool_result(await create_open_browser_page_tool(context).ainvoke({"url": "about:blank"}))
+        assert own["browserId"] != rid
+        run = create_run_playwright_code_tool(context)
+        result = _json_tool_result(await run.ainvoke({
+            "pageId": rid, "tabId": original["activePageId"], "code": "return await page.title()",
+        }))
+        assert result["result"] == ""
+        for target in ({"tabId": "stale"}, {"tabId": original["activePageId"], "runtimeGeneration": "stale"}):
+            with pytest.raises(ToolException) as rejected:
+                await run.ainvoke({"pageId": rid, **target, "code": "return await page.evaluate(() => document.title = 'wrong')"})
+            assert _json_tool_result(str(rejected.value))["code"] == "browser_tab_stale"
+        assert (await owner.get_resource(rid))["title"] != "wrong"
+        assert (await owner.get_resource(rid))["thread_associations"] == before["thread_associations"]
+        stopped = _json_tool_result(await create_close_browser_tool(context).ainvoke({"resource_id": rid}))
+        assert stopped == {"resource_id": rid, "status": "closed"}

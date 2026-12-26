@@ -115,19 +115,22 @@ test('秘密状态区分当前层、来源合并与active，不回显引用或�
   const binding = { package_id: 'proof.package', plugin_id: 'probe' };
   const parameters = value => ({ plugins: { configuration: { values: { 'proof.package': { probe: value } } } } });
   const document = { source_key: 'gateway_local_mutable_override', jsonc: '{}',
-    source_effective: parameters({ credential: { kind: 'plugin_private_file', version: 'private-version-sentinel' } }),
-    effective: parameters({ credential: 'old-active-secret-sentinel' }), active_revision: 2,
+    source_effective: parameters({ credential: { kind: 'plugin_secret', version: 'private-version-sentinel' } }),
+    effective: { plugins: { runtime: {} } }, active_revision: 2,
     status: { pending_revision: 3 }, origins: [{ path: '/plugins/configuration/values/proof.package/probe/credential/version',
       source_key: 'gateway_mutable_override' }] };
 
   const status = privateParameterStatus(document, binding, '/credential');
 
   expect(status).toContain('当前来源 gateway_local_mutable_override：未配置');
-  expect(status).toContain('来源合并：已配置私有文件引用（来源 gateway_mutable_override）');
-  expect(status).toContain('当前 active：已配置');
+  expect(status).toContain('来源合并：已配置加密凭据引用（来源 gateway_mutable_override）');
+  expect(status).toContain('当前 active：Gateway 不公开生效参数');
   expect(status).toContain('active=2 / pending=3');
   expect(status).not.toContain('private-version-sentinel');
-  expect(status).not.toContain('old-active-secret-sentinel');
+  const workspace = privateParameterStatus({ ...document, workspace_id: 'first',
+    effective: parameters({ credential: 'old-active-secret-sentinel' }) }, binding, '/credential');
+  expect(workspace).toContain('当前 active：已配置');
+  expect(workspace).not.toContain('old-active-secret-sentinel');
 });
 
 test('秘密数组项沿owner的整数组来源显示，转义字段和环境引用保持归属', () => {
@@ -135,7 +138,7 @@ test('秘密数组项沿owner的整数组来源显示，转义字段和环境引
   const parameters = { plugins: { configuration: { values: { 'proof.package': { probe: {
     'a/b': [{ '~token': 'env:PLUGIN_SECRET_SENTINEL' }],
   } } } } } };
-  const status = privateParameterStatus({ source_key: 'upper', jsonc: '{}', source_effective: parameters,
+  const status = privateParameterStatus({ source_key: 'upper', workspace_id: 'first', jsonc: '{}', source_effective: parameters,
     effective: {}, active_revision: 1, status: {}, origins: [
       { path: '/plugins/configuration/values/proof.package/probe/a~1b', source_key: 'lower-array' },
       { path: '/plugins/configuration/values/proof.package/probe/a~1b-extra', source_key: 'unrelated' },

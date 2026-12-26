@@ -47,8 +47,10 @@ export function updateReplyNotifications(configuration: IConfigurationService, k
 interface DesktopAttentionBridge {
   setUnreadSessions(count: number, description: string): void;
   notifyUnreadSession?(title: string, body: string, sound: boolean): void;
+  openWindowsNotificationSettings?(): Promise<void>;
 }
 const desktop = (mainWindow as Window & { backyardThreadAttention?: DesktopAttentionBridge }).backyardThreadAttention;
+export const openWindowsNotificationSettings = desktop?.openWindowsNotificationSettings;
 
 export function replyNotificationAvailability(): 'native' | 'nativeUnavailable' | 'unavailable' | NotificationPermission {
   if (desktop) return desktop.notifyUnreadSession ? 'native' : 'nativeUnavailable';

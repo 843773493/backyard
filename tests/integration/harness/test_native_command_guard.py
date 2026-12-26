@@ -66,11 +66,20 @@ def test_required_process_tree_never_falls_back_to_a_process_group(guard_case) -
     marker = directory / "command-ran"
     supervisor = process_supervisor_path(Path.cwd())
     command = [sys.executable, "-c", "from pathlib import Path; import sys; Path(sys.argv[1]).touch()", str(marker)]
-    if sys.platform == "win32":
+    if sys.platform == "linux":
+        program = (
+            "import pathlib,subprocess,sys; "
+            "child=subprocess.Popen([sys.executable,'-c','import time; time.sleep(45)'],start_new_session=True); "
+            "pathlib.Path(sys.argv[1]).write_text(str(child.pid))"
+        )
+        command = [sys.executable, "-c", program, str(marker)]
+    if sys.platform in {"win32", "linux"}:
         child = spawn_owned_process(supervisor, command, require_process_tree=True)
         try:
             assert child.wait(timeout=10) == 0
             assert marker.is_file()
+            if sys.platform == "linux":
+                assert not psutil.pid_exists(int(marker.read_text()))
         finally:
             child.close_owner()
             child.wait(timeout=10)

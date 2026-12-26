@@ -90,7 +90,7 @@ async def test_two_terminal_mounts_require_identity_for_empty_lists_http_and_web
             listed = (await client.get("/api/terminals")).json()["data"]
             assert [item["terminal_id"] for item in listed] == [terminal["terminal_id"]]
             assert (
-                await client.post(f"/api/terminals/{terminal['terminal_id']}/read")
+                await client.post(f"/api/terminals/{terminal['terminal_id']}/read", json={})
             ).status_code == 200
         assert terminals[0] != terminals[1]
         assert (await client_a.get(f"/api/terminals/{terminals[1]}")).status_code == 404

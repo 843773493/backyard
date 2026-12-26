@@ -184,7 +184,8 @@ export function replaceRejectedComposerSubmission(list: ComposerInputList | unde
   return { ...list, entries: upsertComposerInput(list.entries, {
     ...entry, operationId: request.operation_id, state: "submitting", createdAt,
     content: request.message.content, attachments: attachmentsFromMessage(request.message.attachments ?? []),
-    skills: entry.skills.filter(skill => request.message.skill_selection?.skill_refs.includes(skill.id)),
+    skills: entry.skills.filter(skill => request.message.skill_selection?.skill_refs.includes(skill.id)
+      || request.message.skill_selection?.plugin_refs?.includes(skill.id)),
     draftRevision: undefined,
   }) };
 }

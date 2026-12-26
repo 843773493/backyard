@@ -6,7 +6,6 @@ import errno
 import hashlib
 import os
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import Literal
 
 import pytest
@@ -105,7 +104,17 @@ def test_native_write_failure_does_not_publish_unsaved_configuration(
         raise native
 
     with monkeypatch.context() as patch:
-        patch.setattr(Path if phase == "write" else os, "write_text" if phase == "write" else "replace", denied)
+        if phase == "write":
+            fdopen = os.fdopen
+
+            def denied_stream(*args, **kwargs):
+                handle = fdopen(*args, **kwargs)
+                handle.write = denied
+                return handle
+
+            patch.setattr(os, "fdopen", denied_stream)
+        else:
+            patch.setattr(os, "replace", denied)
         with pytest.raises(PermissionError) as caught:
             _mutate(fixture, original, operation)
     assert caught.value.__cause__ is native and caught.value.errno == errno.EACCES

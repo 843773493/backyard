@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import json
 
 import pytest
 
 from app.testing.model_stream import build_cassette, chat_completion_frames
+from tests.support.api_helpers import with_message_run_operation_id
+from tests.support.api_waiters import wait_for_job_done
 from tests.support.model_stream.debug_tool_calls import _tool_call
 
 
@@ -53,3 +56,40 @@ def read_approvals():
             await asyncio.sleep(0.1)
         raise TimeoutError("真实 Agent 尚未进入工具审批")
     return read
+
+
+@pytest.fixture
+def registration_invoker(approval_plan, read_approvals):
+    def bind(client, replay, endpoint, requests):
+        async def invoke(session, index, request, decision=None):
+            thread = (await client.get(f"/api/v1/sessions/{session}/main-thread")).json()["data"]["thread_id"]
+            call = _tool_call(call_index=index, name="invoke_extension_tool",
+                              arguments={"tool_name": "connections.manage", "arguments": {"request": request}})
+            calls, _ = approval_plan(replay, session, thread, direct_calls=[call])
+            accepted = await client.post(f"/api/v1/sessions/{session}/messages", json=with_message_run_operation_id({
+                "message": {"content": f"管理 MCP 测试服务，步骤 {index}"},
+                "run": {"mode": "single_agent", "agent_id": "default"},
+            }))
+            job = accepted.raise_for_status().json()["data"]["job_id"]
+            if decision:
+                approval, = await read_approvals(client, job)
+                action, = approval["actions"]
+                assert set(action["allowed_decisions"]) == {"approve", "reject"}
+                assert action["args"]["request"]["definition"]["url"] == endpoint.url
+                assert not requests
+                response = await client.post(f"/api/v1/jobs/{job}/approvals", json={
+                    "command_id": f"register-{index}", "checkpoint_id": approval["checkpoint_id"],
+                    "responses": [{"approval_id": approval["approval_id"], "decisions": [
+                        {"tool_call_id": call["id"], "type": decision},
+                    ]}],
+                })
+                response.raise_for_status()
+            await wait_for_job_done(client, job, max_attempts=160)
+            if decision == "reject":
+                return
+            record = json.loads((replay.artifacts / f"{calls[-1]}.json").read_text())
+            reply, = [item for item in record["request"]["messages"] if item.get("tool_call_id") == call["id"]]
+            return json.loads(reply["content"])
+
+        return invoke
+    return bind

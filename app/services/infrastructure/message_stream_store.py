@@ -6,7 +6,6 @@ import json
 import logging
 import os
 import sys
-import zlib
 from collections import OrderedDict, deque
 from collections.abc import (
     AsyncGenerator,
@@ -33,6 +32,7 @@ from uuid import uuid4
 
 from backyard_plugin_sdk.lifecycle import run_cleanup_shielded
 from backyard_plugin_sdk.tool_ui import ToolUi
+from pydantic_core import from_json
 
 from app.abstractions.turn_terminal_status import (
     ToolResultCompletion,
@@ -41,8 +41,14 @@ from app.abstractions.turn_terminal_status import (
 from app.core.bounded_json import bound_json_value
 from app.core.exceptions import NotFoundError
 from app.core.failures import report_failure
-from app.core.filesystem import atomic_write, fsync_directory, native_io_path
+from app.core.filesystem import (
+    atomic_write,
+    fsync_directory,
+    fsync_file,
+    native_io_path,
+)
 from app.core.identifier import create_prefixed_id, validate_thread_id
+from app.core.key_lock_pool import KeyLockPool
 from app.core.session_catalog_resolver import SessionCatalogPathResolver
 from app.core.session_lifecycle_gate import SessionDeletionPendingError
 from app.core.shielded_cleanup import run_sync_shielded
@@ -57,6 +63,7 @@ from app.domain.message_stream.projection import (
     backfill_lifecycle_metadata,
     validate_event_payload,
 )
+from app.protocol.codecs.message_stream import message_stream_payload_field
 from app.schemas.internal_v2.message_stream import (
     TranscriptHistoryVersionDTO,
     TranscriptPositionDTO,
@@ -154,10 +161,7 @@ MESSAGE_STREAM_MAX_BYTES = 64 * 1024 * 1024
 MESSAGE_STREAM_RETAINED_BYTES = 8 * 1024 * 1024
 MESSAGE_STREAM_TERMINAL_CACHE_MAX_ENTRIES = 16
 MESSAGE_STREAM_TERMINAL_CACHE_MAX_BYTES = 16 * 1024 * 1024
-# 会话级索引锁按 session_id 哈希分片到固定数量的锁对象：锁数量有界（不随历史
-# 会话总数增长），且同一 session_id 恒映射到同一把锁，互斥语义不变。
-MESSAGE_STREAM_INDEX_LOCK_SHARDS = 64
-# 消息事件日志逐事件持久化；状态快照只是恢复加速索引，不需要逐 token 写入。
+# 普通文字逐条 flush，快照边界之前最多有 31 条尚未同步。
 MESSAGE_STREAM_SNAPSHOT_INTERVAL_EVENTS = 32
 MESSAGE_STREAM_REPLAY_BATCH_EVENTS = 256
 MESSAGE_STREAM_TRANSCRIPT_REPLAY_EVENTS = 32
@@ -212,13 +216,7 @@ class MessageStreamCursorGoneError(MessageStreamError):
 
 
 class MessageStreamCursorAheadError(MessageStreamError):
-    """游标越过服务端已持久化的最高事件序号，属于不可能的客户端输入。
-
-    与「游标已被保留窗口裁掉」的 ``CursorGone`` 是相反方向的失效：``CursorGone``
-    说明客户端落后于保留窗口，客户端可用快照重新对齐；这里则说明客户端持有的序号
-    从未被服务端产生过（坏游标或越界代理），不存在可对齐的续播点。越过最高水位曾
-    在续播链路上静默返回空页，让 SSE 永久阻塞在订阅队列上。
-    """
+    """精确读取拒绝超前游标。掉电后的 Thread 观察从接管流的快照另行建立基线。"""
 
     def __init__(
         self, *, turn_stream_id: str, after_seq: int, high_water_seq: int
@@ -239,6 +237,12 @@ class MessageStreamTerminalError(MessageStreamError):
 
 class MessageStreamSubscriptionOverflowError(MessageStreamError):
     """订阅消费速度低于原流的短期保留窗口。"""
+
+
+@dataclass(slots=True)
+class _ActiveStream:
+    stream_id: str
+    created_here: bool
 
 
 @dataclass(slots=True)
@@ -439,9 +443,7 @@ class MessageStreamStore:
         self._workspace_id = workspace_id
         self._subscriber_queue_size = subscriber_queue_size
         self._locks: dict[str, _StreamLock] = {}
-        self._index_locks: tuple[asyncio.Lock, ...] = tuple(
-            asyncio.Lock() for _ in range(MESSAGE_STREAM_INDEX_LOCK_SHARDS)
-        )
+        self._index_locks = KeyLockPool()
         self._failed_activity_indexes: set[str] = set()
         self._pending_snapshots: dict[str, Mapping[str, Any]] = {}
         self._snapshot_tasks: dict[str, asyncio.Task[None]] = {}
@@ -453,7 +455,7 @@ class MessageStreamStore:
         self._public_reads: dict[tuple[str, str], set[MessageStreamRead]] = {}
         self._maintenance_after_session = ""
         self._maintenance_after_stream: tuple[str, int, str] | None = None
-        self._active_thread_streams: dict[tuple[str, str], str] = {}
+        self._active_thread_streams: dict[tuple[str, str], _ActiveStream] = {}
         self._thread_observers: dict[tuple[str, str], _ThreadObservation] = {}
         # 只为短暂断线保留每个近期 Thread 的最后一次实时收敛，不是历史或未读存储。
         self._settled_threads: OrderedDict[tuple[str, str], str] = OrderedDict()
@@ -564,12 +566,6 @@ class MessageStreamStore:
             state.users -= 1
             if not state.users and turn_stream_id not in self._states:
                 del self._locks[turn_stream_id]
-
-    def _index_lock_for(self, session_id: str) -> asyncio.Lock:
-        # 分片锁池：同一 session_id 恒得同一把锁（保住互斥），数量恒为分片数
-        # （有界）。用 crc32 而非 hash() 是为了跨进程确定，不引入 hash 随机化。
-        shard = zlib.crc32(session_id.encode("utf-8")) % len(self._index_locks)
-        return self._index_locks[shard]
 
     async def _persist_state_snapshot(
         self,
@@ -902,6 +898,19 @@ class MessageStreamStore:
                 )
         return event_id, session_id, turn_id, event_seq, turn_stream_id
 
+    @staticmethod
+    def _incomplete_record(line: bytes, error: ValueError) -> bool:
+        # 仅在无换行的错误路径区分 JSON 意外 EOF 和语法损坏。
+        if isinstance(error, UnicodeDecodeError) and error.reason != "unexpected end of data":
+            return False
+        if not line.startswith(b"{"):
+            return False
+        try:
+            from_json(line)
+        except ValueError as syntax:
+            return str(syntax).startswith("EOF while parsing")
+        return False
+
     def _iter_records(
         self,
         path: Path,
@@ -927,11 +936,9 @@ class MessageStreamStore:
                         continue
                     try:
                         raw = json.loads(line)
-                    except json.JSONDecodeError as error:
-                        if stream.tell() != path.stat().st_size:
-                            raise MessageStreamError(
-                                f"消息流事件日志中间记录损坏: {context}"
-                            ) from error
+                    except (json.JSONDecodeError, UnicodeDecodeError) as error:
+                        if line.endswith(b"\n") or not self._incomplete_record(line, error):
+                            raise MessageStreamError(f"消息流事件日志记录损坏: {context}") from error
                         with path.open("r+b") as repair_stream:
                             repair_stream.truncate(valid_offset)
                         logger.warning("已丢弃消息流日志末尾未提交记录: path=%s", path)
@@ -979,11 +986,17 @@ class MessageStreamStore:
                         )
                         if self._event_for_log(applied_event) != event:
                             raise MessageStreamError(f"消息流幂等事件与展示事件不一致: {context}")
+                    if not line.endswith(b"\n"):
+                        # 完整末条先通过身份、顺序及幂等校验，补齐分隔后才交付。
+                        with path.open("ab") as repair_stream:
+                            repair_stream.write(b"\n")
                     yield MessageStreamRecord(
                         event=event,
                         checkpoint=checkpoint,
                         applied_event=applied_event,
                     )
+                    if not line.endswith(b"\n"):
+                        break
                     seen_event_ids.add(event_id)
                     previous_event_seq = event_seq
                     valid_offset = next_offset
@@ -1075,25 +1088,19 @@ class MessageStreamStore:
         turn_stream_id: str,
         state: Mapping[str, Any],
     ) -> None:
-        path = self._state_path(session_id, turn_stream_id)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temp_path = path.with_suffix(".state.tmp")
-        with temp_path.open("w", encoding="utf-8") as stream:
-            json.dump(dict(state), stream, ensure_ascii=False, separators=(",", ":"))
-            stream.flush()
-            os.fsync(stream.fileno())
-        temp_path.replace(path)
+        atomic_write(
+            self._state_path(session_id, turn_stream_id),
+            lambda stream: json.dump(dict(state), stream, ensure_ascii=False, separators=(",", ":")),
+            sync_directory=False,
+        )
 
     def _write_index(self, session_id: str, mapping: Mapping[str, dict[str, str]]) -> None:
-        index_path = self._index_path(session_id)
-        index_path.parent.mkdir(parents=True, exist_ok=True)
-        temp_path = index_path.with_suffix(".tmp")
-        with temp_path.open("w", encoding="utf-8") as stream:
-            json.dump({"format_version": 2, "threads": dict(mapping)}, stream,
-                      ensure_ascii=False, separators=(",", ":"))
-            stream.flush()
-            os.fsync(stream.fileno())
-        temp_path.replace(index_path)
+        atomic_write(
+            self._index_path(session_id),
+            lambda stream: json.dump({"format_version": 2, "threads": dict(mapping)}, stream,
+                                     ensure_ascii=False, separators=(",", ":")),
+            sync_directory=False,
+        )
 
     @staticmethod
     def _event_for_log(event: Mapping[str, Any]) -> dict[str, Any]:
@@ -1105,12 +1112,12 @@ class MessageStreamStore:
             ),
         }
 
-    @classmethod
-    def _encode_record(cls, record: MessageStreamRecord) -> bytes:
-        raw: dict[str, Any] = {"event": cls._event_for_log(record.event), "checkpoint": {}}
-        if record.applied_event is not None:
+    @staticmethod
+    def _encode_record(event: Mapping[str, Any], applied_event: Mapping[str, Any] | None) -> bytes:
+        raw: dict[str, Any] = {"event": event, "checkpoint": {}}
+        if applied_event is not None:
             # 展示正文仍有界；显式重试必须保留原事件，不能把截断后的正文当作输入。
-            raw["applied_event"] = record.applied_event
+            raw["applied_event"] = applied_event
         return json.dumps(
             raw,
             ensure_ascii=False,
@@ -1138,7 +1145,7 @@ class MessageStreamStore:
             path, expected_session_id=session_id, expected_turn_stream_id=turn_stream_id,
         ):
             records_before += 1
-            encoded_size = len(self._encode_record(record))
+            encoded_size = len(self._encode_record(record.event, record.applied_event))
             retained.append((record, encoded_size))
             retained_bytes += encoded_size
             while len(retained) > 1 and retained_bytes > MESSAGE_STREAM_RETAINED_BYTES:
@@ -1154,7 +1161,7 @@ class MessageStreamStore:
         temp_path = path.with_name(f".{path.name}.compact.tmp")
         with temp_path.open("wb") as stream:
             for record in retained_records:
-                stream.write(self._encode_record(record))
+                stream.write(self._encode_record(record.event, record.applied_event))
             stream.flush()
             os.fsync(stream.fileno())
         temp_path.replace(path)
@@ -1177,13 +1184,14 @@ class MessageStreamStore:
             retained_bytes,
         )
 
-    def _append_durable_event(
+    def _append_event(
         self,
         path: Path,
         record: MessageStreamRecord,
     ) -> bool:
         """在线程中完成事件追加，确保 fsync 不阻塞消息流事件循环。"""
-        encoded = self._encode_record(record)
+        event = self._event_for_log(record.event)
+        encoded = self._encode_record(event, record.applied_event)
         path.parent.mkdir(parents=True, exist_ok=True)
         needs_compaction = (
             path.is_file()
@@ -1192,15 +1200,29 @@ class MessageStreamStore:
         with path.open("ab") as stream:
             stream.write(encoded)
             stream.flush()
-            # 事件日志是消息流的崩溃恢复边界；fanout 必须在这里之后。
-            os.fsync(stream.fileno())
+            # 仅规范化且有界投影无损的普通文字可推迟同步。关键事件一并同步此前的尾文。
+            payload = event["payload"]
+            ordinary_text = (
+                record.applied_event is None
+                and event["type"] == "block.delta"
+                and payload == record.event["payload"]
+                and payload.get("operation") == "append"
+                and payload.get("carrier_type") in ("text", "output_text", "reasoning", "reasoning_content", "thinking")
+                and isinstance(payload.get("text"), str) and payload["text"]
+                and payload.keys() <= {"model_call_id", "block_id", "block_index", "local_seq", "carrier_type", "operation", "text"}
+                and isinstance(payload.get("block_id"), str)
+                and isinstance(payload.get("model_call_id", ""), str)
+                and all(type(payload.get(field, 0)) is int for field in ("block_index", "local_seq"))
+            )
+            if needs_compaction or not ordinary_text or self._should_write_state_snapshot(event["type"], event["event_seq"]):
+                os.fsync(stream.fileno())
         return needs_compaction
 
     async def _persist_event(
         self, session_id: str, turn_stream_id: str, record: MessageStreamRecord,
     ) -> bool:
         path = self._stream_path(session_id, turn_stream_id)
-        if not await asyncio.to_thread(self._append_durable_event, path, record):
+        if not await asyncio.to_thread(self._append_event, path, record):
             return False
         # 裁剪与后台快照共用同一 writer：先结算旧版本，再写当前版本，
         # 才能移除旧事件。提交锁持有至整条链路结算，不会插入后续版本。
@@ -1407,7 +1429,7 @@ class MessageStreamStore:
         self._path_resolver.resolve_thread_node(session_id, thread_id)
         if turn_stream_id is not None:
             self._validate_stream_id(turn_stream_id, context=f"session_id={session_id} artifact=request")
-        async with self._index_lock_for(session_id):
+        async with self._index_locks.lock_for(session_id):
             index = await run_sync_shielded(self._read_index, session_id)
             activities = self._stream_index(session_id)
             exact = None
@@ -1459,7 +1481,7 @@ class MessageStreamStore:
                 await writer.commit("stream.opened", opened)
                 index.setdefault(thread_id, {})[turn_id] = resolved_stream_id
                 await run_sync_shielded(self._publish_current_stream, session_id, index, self._cached_state(resolved_stream_id))
-                self._set_active_thread_stream(session_id, thread_id, resolved_stream_id)
+                self._set_active_thread_stream(session_id, thread_id, resolved_stream_id, created_here=True)
                 return writer
             if not self._is_terminal_snapshot(previous):
                 self._set_active_thread_stream(session_id, thread_id, resolved_stream_id)
@@ -1533,7 +1555,7 @@ class MessageStreamStore:
         if turn_stream_id is not None:
             self._validate_stream_id(turn_stream_id, context=f"session_id={session_id} artifact=request")
         activities = self._stream_index(session_id)
-        async with self._index_lock_for(session_id):
+        async with self._index_locks.lock_for(session_id):
             available = activities.available()
             exact = None
             if turn_stream_id is None and execution_id is not None and available:
@@ -1654,6 +1676,8 @@ class MessageStreamStore:
         event_id: str | None = None,
     ) -> dict[str, Any]:
         """在已持有 Turn 锁的前提下提交单个业务事件。"""
+        if message_stream_payload_field(event_type) is None:
+            raise MessageStreamError(f"消息流事件类型未注册: {event_type}")
         if event_type == "stream.snapshot":
             raise MessageStreamError(
                 "stream.snapshot 是控制帧，不得作为业务事件提交或消耗 event_seq"
@@ -1860,14 +1884,17 @@ class MessageStreamStore:
             # append/fsync 失败或取消后，磁盘可能已经包含完整记录，也可能只包含
             # 半条记录。重新扫描并截断未完成尾部，避免进程内继续沿用旧
             # checkpoint，下一次提交复用已经写过的 event_seq。
-            self._states.pop(turn_stream_id, None)
-            self._terminal_state_sizes.pop(turn_stream_id, None)
-            self._event_ids.pop(turn_stream_id, None)
-            self._event_ids_loaded.discard(turn_stream_id)
-            self._replay_events.pop(turn_stream_id, None)
+            self._evict_stream_cache(turn_stream_id)
 
             async def recover_append() -> None:
+                # 失败后完整可读的记录不代表已同步。再次同步成功后才恢复可查询的幂等事实。
+                if not append_task.cancelled() and append_task.exception() is not None:
+                    await run_sync_shielded(fsync_file, self._stream_path(session_id, turn_stream_id))
                 await self._load_state_from_disk(session_id, turn_stream_id)
+                if self._is_terminal_snapshot(self._states[turn_stream_id]):
+                    key = (session_id, str(state["thread_id"]))
+                    if (active := self._active_thread_streams.get(key)) and active.stream_id == turn_stream_id:
+                        self._set_active_thread_stream(*key, None)
                 if affects_notices:
                     await run_sync_shielded(self._stream_index(session_id).recover, self._states[turn_stream_id])
 
@@ -1884,7 +1911,7 @@ class MessageStreamStore:
         self._touch_cached_state(turn_stream_id, next_state, size_bytes=size_bytes)
         if self._is_terminal_event(event):
             thread_key = (session_id, str(state["thread_id"]))
-            if self._active_thread_streams.get(thread_key) == turn_stream_id:
+            if (active := self._active_thread_streams.get(thread_key)) and active.stream_id == turn_stream_id:
                 if any(
                     not block.get("redacted")
                     and block.get("projection") not in {"intermediate", "superseded"}
@@ -2481,7 +2508,8 @@ class MessageStreamStore:
             if record is None or record.retirement_state == 2 or record.retire_after is None:
                 return
             if not record.expired:
-                if self._active_thread_streams.get((session_id, record.thread_id)) == stream_id:
+                active = self._active_thread_streams.get((session_id, record.thread_id))
+                if active and active.stream_id == stream_id:
                     return
                 if record.job_id is None or record.execution_id is None or record.terminal_commit_id is None:
                     raise MessageStreamError("回收候选缺少精确的结算交接身份")
@@ -2510,7 +2538,7 @@ class MessageStreamStore:
 
     async def delete_thread(self, session_id: str, thread_id: str) -> None:
         """原执行排空后，结算目标在 Session 共享目录中的流和索引。"""
-        async with self._index_lock_for(session_id):
+        async with self._index_locks.lock_for(session_id):
             locations = await run_sync_shielded(self._read_index, session_id)
             activities = self._readable_stream_index(session_id)
             if activities is None:
@@ -2600,7 +2628,7 @@ class MessageStreamStore:
     ) -> None:
         """游标越过最高水位时 fail-closed；``list_events`` 与 SSE 入口共用同一判定。
 
-        越过最高水位不是「已追平」：服务端从未产生过这些序号，重放窗口与后续事件都
+        越过最高水位不是「已追平」：当前日志不含这些序号，重放窗口与后续事件都
         无法补齐。``list_events`` 曾在此静默返回空页，使 ``stream_records`` 既不重放
         也不收敛、永久阻塞在订阅队列上。
         """
@@ -2638,14 +2666,17 @@ class MessageStreamStore:
             if not subscribers:
                 del self._subscriptions[subscription.turn_stream_id]
 
-    def _set_active_thread_stream(self, session_id: str, thread_id: str, stream_id: str | None) -> None:
+    def _set_active_thread_stream(
+        self, session_id: str, thread_id: str, stream_id: str | None, *, created_here: bool = False,
+    ) -> None:
         key = (session_id, thread_id)
-        if self._active_thread_streams.get(key) == stream_id:
+        active = self._active_thread_streams.get(key)
+        if (active.stream_id if active else None) == stream_id:
             return
         if stream_id is None:
             del self._active_thread_streams[key]
         else:
-            self._active_thread_streams[key] = stream_id
+            self._active_thread_streams[key] = _ActiveStream(stream_id, created_here)
             self._forget_thread_settlement(key)
         if observation := self._thread_observers.get(key):
             if stream_id is not None:
@@ -2732,7 +2763,8 @@ class MessageStreamStore:
         try:
             while True:
                 changed.clear()
-                current = self._active_thread_streams.get(key)
+                active = self._active_thread_streams.get(key)
+                current = active.stream_id if active else None
                 version = await observation.read_version(read_history_version)
                 if version is None or changed.is_set():
                     continue
@@ -2745,6 +2777,7 @@ class MessageStreamStore:
                     previous_position = position
                     if current is None:
                         initial = False
+                        turn_stream_id, after_seq = None, 0
                     yield position
                 # 版本读取和投递都可能与开始或结算交错。
                 if changed.is_set():
@@ -2777,6 +2810,9 @@ class MessageStreamStore:
                 if history_only:
                     await changed.wait()
                     continue
+                # 接管的日志可能丢过尾文。即使旧序号已被追平或超过，也不能证明前缀一致。
+                if initial and active and not active.created_here:
+                    after_seq = 0
                 if current != turn_stream_id:
                     turn_stream_id, after_seq = current, 0
                 replay_budget = 0 if initial and after_seq == 0 else MESSAGE_STREAM_TRANSCRIPT_REPLAY_EVENTS
@@ -2792,7 +2828,7 @@ class MessageStreamStore:
                             async for event in records:
                                 # 在原流的下一帧前交付已提交水位。结算帧仍归这一条流，
                                 # 下一轮由外层读取新的活动身份后再登记。
-                                while changed.is_set() and self._active_thread_streams.get(key) == current:
+                                while changed.is_set() and self._active_thread_streams.get(key) is active:
                                     changed.clear()
                                     version = await observation.read_version(read_history_version)
                                     if version is None or changed.is_set():

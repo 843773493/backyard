@@ -11,6 +11,7 @@ from app.domain.itemized.hashing import canonical_json_bytes
 from app.schemas.gateway.skill_sources import (
     GatewaySkillSourceEntryDTO,
     PluginSkillSourceDTO,
+    PublishedPluginDTO,
 )
 
 CODEX_WORKSPACE_SKILL_ROOT = ".codex/skills"
@@ -43,7 +44,14 @@ def configured_skill_identity(scope: Literal["gateway", "workspace"], scope_id: 
     )
 
 
-def gateway_skill_revision(gateway_id: str, available: bool, entries: Sequence[GatewaySkillSourceEntryDTO]) -> str:
+def plugin_mention_id(gateway_id: str, workspace_id: str, plugin: PublishedPluginDTO) -> str:
+    identity = [gateway_id, workspace_id, plugin.scope, plugin.package_id, plugin.plugin_id,
+                plugin.package_version, plugin.package_digest]
+    return "plugin:v1:" + hashlib.sha256(canonical_json_bytes(identity)).hexdigest()
+
+
+def gateway_skill_revision(gateway_id: str, available: bool, entries: Sequence[GatewaySkillSourceEntryDTO],
+                           plugins: Sequence[PublishedPluginDTO] = ()) -> str:
     def identity(entry: GatewaySkillSourceEntryDTO) -> tuple[object, ...]:
         fields = (entry.source_id, entry.revision, entry.available, entry.name,
                   entry.layer, entry.priority, entry.display_uri)
@@ -53,4 +61,5 @@ def gateway_skill_revision(gateway_id: str, available: bool, entries: Sequence[G
     return "sha256:" + hashlib.sha256(canonical_json_bytes({
         "gateway_id": gateway_id, "available": available,
         "entries": [identity(entry) for entry in entries],
+        **({"plugins": [item.model_dump() for item in plugins]} if plugins else {}),
     })).hexdigest()

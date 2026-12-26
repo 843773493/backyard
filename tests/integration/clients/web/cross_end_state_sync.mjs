@@ -9,7 +9,7 @@ import { TestRunContext } from "../../../harness/js/run-context.mjs";
 import { Perf } from "../../../harness/js/performance.mjs";
 import { observePage } from "../../../harness/js/browser-performance.mjs";
 import { planChatCalls, testControl } from "../../../support/e2e_control/browser_client.mjs";
-import { countFileIntentReads, observeRealtime } from "../../../support/workbench/realtime.mjs";
+import { captureRealtimeSocket, countFileIntentReads, observeRealtime } from "../../../support/workbench/realtime.mjs";
 import { observeThreadAvailabilityWire, verifyThreadActionAvailability } from "./thread_action_availability.mjs";
 import { confirmContentCategories } from "./quick_access/default_interactions.mjs";
 
@@ -29,6 +29,7 @@ const result = { status: "running", phase: "launch", owner, scope,
 const errors = [];
 const pages = [];
 const closeObservers = [];
+const connectionClients = [];
 const transcriptFrames = [[], []];
 const transcriptSubscriptions = [[], []];
 const selectionFrames = [[], []];
@@ -40,6 +41,28 @@ async function timed(action) {
   const start = performance.now();
   const value = await action();
   return { value, ms: performance.now() - start };
+}
+
+async function checkThemes(page, label, selector) {
+  await page.waitForFunction(() => performance.getEntriesByName("code/didHandleExtensionPoint/themes", "mark").length > 0);
+  for (const [name, scheme] of [["Light Modern", "light"], ["Dark Modern", "dark"]]) {
+    const selection = page.evaluate(() => globalThis.workbench.commands.executeCommand("workbench.action.selectTheme"));
+    const picker = page.locator(".quick-input-widget");
+    await picker.locator("input").fill(name);
+    await picker.locator(".quick-input-list .monaco-list-row").filter({ hasText: name }).first().click();
+    await selection;
+    const contrast = Bun.spawn([
+      "timeout", "35", "bash", "-c", 'ulimit -d 4194304; exec "$@"', "bash",
+      "bun", "run", "check:theme-contrast", "--", page.url(),
+      "--cdp", `http://127.0.0.1:${contrastPort}`, "--selector", selector,
+    ], { stdout: "pipe", stderr: "pipe" });
+    const [stdout, stderr, exit] = await Promise.all([
+      new Response(contrast.stdout).text(), new Response(contrast.stderr).text(), contrast.exited,
+    ]);
+    await writeFile(path.join(artifacts, `${label}-contrast-${scheme}.log`), stdout + stderr);
+    assert.equal(exit, 0, stderr);
+    await page.screenshot({ path: path.join(artifacts, `${label}-${scheme}.png`) });
+  }
 }
 
 async function observeIdle(clients, durationMs = 5000, readCounters) {
@@ -154,19 +177,15 @@ try {
   for (let index = 0; index < 2; index++) {
     const profile = await browser.newContext({ viewport: { width: 1600, height: 1000 } });
     if (scope === "file_route") await profile.addInitScript(countFileIntentReads);
-    if (scope === "transcript" && index === 1) await profile.addInitScript(() => {
-      const BrowserSocket = window.WebSocket;
-      window.WebSocket = class extends BrowserSocket {
-        constructor(...args) {
-          super(...args);
-          if (new URL(this.url).pathname === "/api/gateway/realtime") window.observedRealtimeSocket = this;
-        }
-      };
-    });
+    if (scope === "transcript" && index === 1) await profile.addInitScript(captureRealtimeSocket);
     await profile.grantPermissions(["clipboard-read", "clipboard-write"]);
     context.addCleanup(`独立观察者 ${index}`, () => profile.close());
     const page = await profile.newPage();
     pages.push(page);
+    if (scope === "connection_recovery") {
+      const { trackClient } = await import("./gateway_recovery_check.mjs");
+      connectionClients.push(await trackClient(page, result, owner, index));
+    }
     if (scope === "thread_availability" && index === 0) availabilityWire = await observeThreadAvailabilityWire(page);
     if (scope === "composer_notices") {
       const isNotice = request => request.path.endsWith("/status-notices/events");
@@ -243,6 +262,11 @@ try {
   const opened = await timed(() => Promise.all(pages.map(thread)));
   const [first, second] = opened.value;
   result.sessionReadyMs = opened.ms;
+  if (scope === "connection_recovery") {
+    const { checkConnections } = await import("./gateway_recovery_check.mjs");
+    await checkConnections({ pages, first, second, owner, result, api, timed, observeIdle, thread, showTasks,
+      testControl, clients: connectionClients, checkThemes: contrastPort ? checkThemes : undefined });
+  }
 
   if (scope === "file_route") {
     result.phase = "file-route-ready";
@@ -253,7 +277,7 @@ try {
       const resources = pane.getByRole("button", { name: "切换会话资源", exact: true });
       if (await resources.getAttribute("aria-expanded") !== "true") await resources.click();
       await pane.getByRole("tab", { name: "文件", exact: true }).click();
-      const button = fileTrees[index].locator(`button[title=${JSON.stringify(root)}]`);
+      const button = fileTrees[index].locator(`button[data-file-uri=${JSON.stringify(root)}]`);
       await expect(button).toBeEnabled();
       if (await button.getAttribute("aria-expanded") !== "true") await button.click();
     }
@@ -1131,24 +1155,7 @@ try {
 
     if (contrastPort) {
       await archive.evaluate(element => { element.getRootNode().host.dataset.archiveContrastScope = ""; });
-      for (const [name, scheme] of [["Light Modern", "light"], ["Dark Modern", "dark"]]) {
-        const selection = page.evaluate(() => globalThis.workbench.commands.executeCommand("workbench.action.selectTheme"));
-        const picker = page.locator(".quick-input-widget");
-        await picker.locator("input").fill(name);
-        await picker.locator(".quick-input-list .monaco-list-row").filter({ hasText: name }).first().click();
-        await selection;
-        const contrast = Bun.spawn([
-          "timeout", "35", "bash", "-c", 'ulimit -d 4194304; exec "$@"', "bash",
-          "bun", "run", "check:theme-contrast", "--", page.url(),
-          "--cdp", `http://127.0.0.1:${contrastPort}`, "--selector", "[data-archive-contrast-scope] >> .archive-session-list",
-        ], { stdout: "pipe", stderr: "pipe" });
-        const [stdout, stderr, exit] = await Promise.all([
-          new Response(contrast.stdout).text(), new Response(contrast.stderr).text(), contrast.exited,
-        ]);
-        await writeFile(path.join(artifacts, `archive-contrast-${scheme}.log`), stdout + stderr);
-        assert.equal(exit, 0, stderr);
-        await page.screenshot({ path: path.join(artifacts, `archive-${scheme}.png`) });
-      }
+      await checkThemes(page, "archive", "[data-archive-contrast-scope] >> .archive-session-list");
     }
 
     const archiveSamples = [];

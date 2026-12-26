@@ -12,6 +12,35 @@ const paths = {
 };
 const firstScriptLine = 'const state = { counter: 1 };';
 
+export async function measureConfigurationList(page, owner, configurationId, notes) {
+  // 同一个真实入口 Gateway，在一份真实保存的配置及完整有效响应上记录所有暖样本。
+  const samples = await page.evaluate(async ({ path, owner, configurationId }) => {
+    const credential = await (await fetch('/api/gateway/auth/local-credential')).json();
+    const headers = { 'X-Local-Token': credential.data.token,
+      'X-Backyard-Target-Gateway-Id': owner.gatewayId, 'X-Backyard-Workspace-Id': owner.workspaceId };
+    const measured = [];
+    for (let i = 0; i <= 20; i++) {
+      const start = performance.now();
+      const response = await fetch(path, { headers });
+      const bytes = await response.arrayBuffer();
+      const payload = JSON.parse(new TextDecoder().decode(bytes));
+      if (!response.ok || payload.code !== 0 || response.headers.get('X-Request-ID') !== payload.request_id
+        || payload.data.length !== 1 || payload.data[0].configuration_id !== configurationId) {
+        throw new Error('配置列表未返回真实工作区的精确配置：' + JSON.stringify(payload));
+      }
+      measured.push({ milliseconds: performance.now() - start, requestId: payload.request_id,
+        bytes: bytes.byteLength, configurations: payload.data.length, breakpoints: payload.data[0].breakpoints.length });
+    }
+    return measured;
+  }, { path: paths.configurations, owner, configurationId });
+  const [first, ...warm] = samples;
+  notes.firstList = first;
+  const sorted = warm.map(item => item.milliseconds).sort((left, right) => left - right);
+  notes.warmList = { samples: warm, p50: sorted[9], p95: sorted[18], max: sorted[19] };
+  assert(first.milliseconds <= 3000);
+  assert(notes.warmList.p95 <= 500 && notes.warmList.max <= 1500);
+}
+
 export async function inspectNativeDebugUX({ page, browser, baseUrl, api, owner, workspaceName, result, artifacts, cdpPort }) {
   const pane = workspaceDebugPane(page);
   const sidebar = page.locator('.part.sidebar:visible');
@@ -64,29 +93,7 @@ export async function inspectNativeDebugUX({ page, browser, baseUrl, api, owner,
     return draft?.name;
   }).toBe(name);
   notes.stages.push({ step: '通过可见原生入口创建工作区配置', configurationId: draft.configuration_id });
-  // 同一个真实入口 Gateway，在一份真实保存的配置及完整有效响应上记录所有暖样本。
-  const samples = await page.evaluate(async ({ path, owner, configurationId }) => {
-    const credential = await (await fetch('/api/gateway/auth/local-credential')).json();
-    const headers = { 'X-Local-Token': credential.data.token,
-      'X-Backyard-Target-Gateway-Id': owner.gatewayId, 'X-Backyard-Workspace-Id': owner.workspaceId };
-    const measured = [];
-    for (let i = 0; i < 20; i++) {
-      const start = performance.now();
-      const response = await fetch(path, { headers });
-      const bytes = await response.arrayBuffer();
-      const payload = JSON.parse(new TextDecoder().decode(bytes));
-      if (!response.ok || payload.code !== 0 || response.headers.get('X-Request-ID') !== payload.request_id
-        || payload.data.length !== 1 || payload.data[0].configuration_id !== configurationId) {
-        throw new Error('配置列表未返回真实工作区的精确配置：' + JSON.stringify(payload));
-      }
-      measured.push({ milliseconds: performance.now() - start, requestId: payload.request_id,
-        bytes: bytes.byteLength, configurations: payload.data.length, breakpoints: payload.data[0].breakpoints.length });
-    }
-    return measured;
-  }, { path: paths.configurations, owner, configurationId: draft.configuration_id });
-  const sorted = samples.map(item => item.milliseconds).sort((left, right) => left - right);
-  notes.warmList = { samples, p50: sorted[9], p95: sorted[18], max: sorted[19] };
-  assert(notes.warmList.p95 <= 500 && notes.warmList.max <= 1500);
+  await measureConfigurationList(page, owner, draft.configuration_id, notes);
 
   result.phase = 'ux-open-file-by-name';
   await page.keyboard.press('Control+p');
@@ -313,4 +320,82 @@ export async function inspectNativeDebugUX({ page, browser, baseUrl, api, owner,
   await expect(picks.nth(1)).toContainText(batchName(batchSize - 1));
   await input.press('Escape');
   notes.largeList = { stored: persisted.length, renderedRows, pinAfterReload: true };
+}
+
+export async function inspectPythonDebug({ page, api, owner, result }) {
+  const pane = workspaceDebugPane(page);
+  const picker = page.locator('.quick-input-widget');
+  const input = picker.locator('input').first();
+  const root = (await api('/api/v1/workspace/files/roots', {}, owner)).workspace_uri;
+  const notes = result.python = { files: [], bindings: [] };
+  const editor = page.locator('.editor-instance .monaco-editor:visible').first();
+  const breakpoint = async (file, line, source) => {
+    result.phase = 'breakpoint-' + file;
+    await page.keyboard.press('Control+p');
+    await input.fill(root + '/' + file);
+    await picker.getByText('打开链接', { exact: true }).click();
+    await expect(editor.locator('.view-lines')).toContainText(source);
+    await editor.locator('.view-lines').click();
+    await page.keyboard.press('Control+g');
+    await input.fill(':' + line);
+    await input.press('Enter');
+    await expect(picker).not.toBeVisible();
+    const response = page.waitForResponse(reply => reply.request().method() === 'PATCH'
+      && new URL(reply.url()).pathname.endsWith('/breakpoints'));
+    await page.keyboard.press('F9');
+    const reply = await response;
+    assert.equal(reply.status(), 200, await reply.text());
+    assert((await reply.json()).data.breakpoints.some(item => item.path.endsWith(file) && item.line === line));
+  };
+  const select = async name => {
+    await pane.menu(name, '选中以编辑断点');
+    await expect(page.locator('[id="backyard.status.debugBreakpoints"] a')).toHaveAccessibleName(new RegExp('^断点：' + name + ' ·'));
+  };
+  const launch = async name => {
+    result.phase = 'launch-' + name;
+    const response = page.waitForResponse(reply => new URL(reply.url()).pathname.endsWith('/start'));
+    await pane.row(name).getByRole('button', { name: '启动或附加', exact: true }).click();
+    const reply = await response;
+    assert.equal(reply.status(), 200, await reply.text());
+    const run = (await reply.json()).data;
+    notes.bindings.push(run.debugger_binding.type);
+    return run;
+  };
+  const pause = async (file, line, source) => {
+    result.phase = 'paused-' + file;
+    await expect(page.locator('.debug-call-stack').getByRole('row', { name: new RegExp('行 ' + line + '，' + file + '$') })).toBeVisible();
+    await expect(editor.locator('.view-lines')).toContainText(source);
+    await expect(page.locator('[id="status.editor.selection"]')).toContainText(new RegExp('行\\s*' + line + '[,，]'));
+  };
+  const stop = async run => {
+    await page.locator('.debug-toolbar .debug-stop-actions.codicon-chevron-down:visible').click();
+    await page.getByRole('menuitem', { name: /^停止(?:$| )/ }).click();
+    await expect.poll(async () => (await api(paths.runs + '/current?configuration_id=' + run.configuration_id, {}, owner)).status,
+      { timeout: 15_000 }).toBe('exited');
+  };
+  await pane.open();
+  await pane.create('Node', 'debug-ui.mjs');
+  await select('Node');
+  await breakpoint('debug-ui.mjs', 2, 'state.counter += 2');
+  await pane.create('Python', 'main.py');
+  await select('Python');
+  await breakpoint('main.py', 3, 'answer = increment(value)');
+  await breakpoint('helper.py', 2, 'result = value + 1');
+  const run = await launch('Python');
+  await pause('main.py', 3, 'answer = increment(value)');
+  notes.files.push('main.py');
+  await page.locator('.debug-toolbar .codicon-debug-continue:visible').click();
+  await pause('helper.py', 2, 'result = value + 1');
+  notes.files.push('helper.py');
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await pane.open();
+  await pane.row('Python').getByRole('button', { name: '附加已有运行', exact: true }).click();
+  await pause('helper.py', 2, 'result = value + 1');
+  assert.equal((await api(paths.runs + '/current?configuration_id=' + run.configuration_id, {}, owner)).run_id, run.run_id);
+  await page.locator('.debug-toolbar .codicon-debug-step-over:visible').click();
+  await pause('helper.py', 3, 'return result');
+  await stop(run);
+  const node = await launch('Node');
+  await pause('debug-ui.mjs', 2, 'state.counter += 2');
+  await stop(node);
 }

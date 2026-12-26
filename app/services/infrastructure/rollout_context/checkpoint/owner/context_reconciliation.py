@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
+
 from app.services.infrastructure.rollout_context.runtime.reconciliation import (
     ContextReconciliation,
+)
+from app.services.infrastructure.rollout_context.storage.primitives import (
+    RolloutReadSnapshot,
 )
 
 
@@ -22,6 +27,7 @@ class ContextReconciliationMixin:
         source_overlay_epoch: int | None = None,
         source_revision: str | None = None,
         materialize_overlay: bool = False,
+        snapshot: RolloutReadSnapshot | None = None,
     ) -> ContextReconciliation:
         """记录一次已提交 context 变化，并保持 history/source 两条轴独立。
 
@@ -33,10 +39,10 @@ class ContextReconciliationMixin:
             raise ValueError("reconcile_context 缺少 session_id")
         if not isinstance(checkpoint_ns, str):
             raise TypeError("reconcile_context checkpoint namespace 必须是字符串")
-        with self._context_reader.open_snapshot(
-            session_id, thread_id, checkpoint_ns
-        ) as snapshot:
-            manifest = snapshot.manifest
+        with (nullcontext(snapshot) if snapshot is not None else self._context_reader.open_snapshot(
+            session_id, thread_id, checkpoint_ns,
+        )) as current_snapshot:
+            manifest = current_snapshot.manifest
             if operation == "fork" and history_view_revision is None:
                 history_view_revision = manifest.history_view_revision
             active = self._storage.assemblies.list_source_overlays(
@@ -44,7 +50,7 @@ class ContextReconciliationMixin:
                 thread_id,
                 checkpoint_ns=checkpoint_ns,
                 active_only=True,
-                snapshot=snapshot,
+                snapshot=current_snapshot,
             )
         base_ref = next(
             (

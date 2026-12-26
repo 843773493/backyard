@@ -16,11 +16,11 @@ async function createBrowserStateStoreForTest(limits) {
   const workspaceRoot = path.join(workspaceRunRoot, randomUUID());
   const workspaceId = "00000000-0000-4000-8000-000000000001";
   await cp(path.join(import.meta.dirname, "../fixtures/browser_state_store_workspace"), workspaceRoot, { recursive: true });
-  return new BrowserStateStore({ workspaceRoot, workspaceId, checkpointLimits: limits });
+  return new BrowserStateStore({ workspaceRoot, stateDir: path.join(workspaceRoot, ".bkyd", "browser-manager"), workspaceId, checkpointLimits: limits });
 }
 
 function serializedBytes(checkpoint) {
-  return Buffer.byteLength(`${JSON.stringify(checkpoint)}\n`, "utf8");
+  return 32 + Buffer.byteLength(JSON.stringify(checkpoint), "utf8");
 }
 
 describe("浏览器恢复记录错误归属", () => {
@@ -347,4 +347,38 @@ describe("浏览器产物不含真实路径", () => {
     expect(() => store.resolveDownloadPath("browser_artifact", "../../etc/passwd", "report.txt"))
       .toThrow(/下载 ID 不能用于产物路径/);
   });
+});
+
+describe("检查点认证加密", () => {
+  for (const problem of ["browser", "workspace", "gateway", "tamper", "key"]) {
+    test(`拒绝 ${problem} 且读写均保护原件`, async () => {
+      const store = await createBrowserStateStoreForTest();
+      const diagnostics = spyOn(process.stderr, "write").mockImplementation(() => {});
+      const secret = randomUUID();
+      const id = "browser_protected";
+      const file = store.checkpointPath(id);
+      await store.writeCheckpoint(id, { secret });
+      const bytes = await fs.readFile(file);
+      expect(bytes.includes(secret)).toBe(false);
+      expect(await store.readCheckpoint(id)).toEqual({ secret });
+      await store.writeCheckpoint(id, { secret });
+      expect(await fs.readFile(file)).not.toEqual(bytes);
+      if (problem === "browser") {
+        await store.writeCheckpoint("browser_other", { secret });
+        await fs.copyFile(store.checkpointPath("browser_other"), file);
+      } else if (problem === "workspace") store.workspaceId = randomUUID();
+      else if (problem === "gateway") store.gatewayId = randomUUID();
+      else if (problem === "key") await rm(store.checkpointKeyPath);
+      else {
+        bytes[bytes.length - 1] ^= 1;
+        await writeFile(file, bytes);
+      }
+      const original = await fs.readFile(file);
+      await expect(store.readCheckpoint(id)).rejects.toThrow();
+      await expect(store.writeCheckpoint(id, { secret })).rejects.toThrow();
+      expect(await fs.readFile(file)).toEqual(original);
+      expect(inspect(diagnostics.mock.calls)).not.toContain(secret);
+      if (problem === "key") await expect(fs.stat(store.checkpointKeyPath)).rejects.toMatchObject({ code: "ENOENT" });
+    });
+  }
 });

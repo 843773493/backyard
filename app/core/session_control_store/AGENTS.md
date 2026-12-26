@@ -44,6 +44,7 @@ owner binding 与跨 Session 通信 ledger 各自已在同名兄弟子包中承�
 
 # 规范
 
+- Thread 目录的观察代次和提交水位只用于同步。每个已发布 Thread 的最新活动及原报告摘要由 [Thread 目录](../session_control_thread_catalog/AGENTS.md) 随执行提交维护，订阅结束不丢失。授权、驻留和审批由原 owner 按返回范围核实。
 - 静态结构 SQL 位于同包 `migrations/`，所属 Python 模块只加载和协调原执行顺序；SQL 资产不自行提交事务，不保留内联结构副本。
 
 - 既有方法族mixin的跨类静态方法引用用具体

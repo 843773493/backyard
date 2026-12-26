@@ -2,6 +2,8 @@ import { t } from "../../../../shared/core/i18n/index.js";
 import { useContext, useState } from "react";
 import type { ExecutionControlAction } from "../../api/jobs";
 import { ChatItemMenuContext, type ChatItemMenuAction } from "../chat/itemContextMenu";
+import { VoiceActions } from "./ComposerVoice";
+import type { useComposerVoice } from "../../hooks/composer/useComposerVoice";
 import { ComposerSendButton } from "./ComposerInput";
 
 const STOP_DEFAULTS = ["pause", "interrupt"] as const;
@@ -19,10 +21,13 @@ const CONTROL_DECORATION = {
 } as const satisfies Record<ExecutionControlAction, NonNullable<ChatItemMenuAction["decoration"]>>;
 
 export default function ComposerActionButtons({
-  hasContent, sendBlocked, slashSubmitLabel, hasActiveJob, stopPending, pausing, canResume,
+  voice, writable, callBlocked, hasContent, sendBlocked, slashSubmitLabel, hasActiveJob, stopPending, pausing, canResume,
   controlReady, defaultStopAction, onSetDefaultStopAction, onControl, onRefreshControl,
   defaultEnterAction, onSetDefaultEnterAction, onSend, backendBlocked, blockedReason,
 }: {
+  voice?: ReturnType<typeof useComposerVoice>;
+  writable?: boolean;
+  callBlocked?: boolean;
   hasContent: boolean;
   sendBlocked: boolean;
   backendBlocked?: boolean;
@@ -101,7 +106,7 @@ export default function ComposerActionButtons({
     if (!controlReady) onRefreshControl();
   };
 
-  return (
+  const primary = (
     <ComposerSendButton
       id={action === "pause" || action === "interrupt" ? "interruptButton" : "sendButton"}
       data-testid="composer-send"
@@ -132,4 +137,8 @@ export default function ComposerActionButtons({
         action === "send" ? null : <span className={`codicon codicon-${CONTROL_DECORATION[action].icon}`} aria-hidden="true" />}
     </ComposerSendButton>
   );
+  return voice ? <VoiceActions state={voice} writable={Boolean(writable)}
+    idle={action === "send" && !hasContent && !slashSubmitLabel && !busy && !backendBlocked && !callBlocked && controlReady}>
+    {primary}
+  </VoiceActions> : primary;
 }

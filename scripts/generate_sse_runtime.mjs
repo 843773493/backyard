@@ -20,7 +20,6 @@ const schemaPath = path.join(
   "web",
   "src",
   "types",
-  "protocol_generated",
   "sse_runtime_schemas.json",
 );
 

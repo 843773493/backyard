@@ -521,7 +521,12 @@ test("模型读取完成输出后抑制 terminal completion notification", async
   const session = completedSession(t);
   session.markModelBackgrounded();
 
-  await session.readModelOutput();
+  const peer = await session.readModelOutput({ observeCompletion: false });
+  assert.equal(peer.terminal.completion_observed_by_model, false);
+  const identity = { completionEventId: session.completionEventId, commandStartSequence: session.commandOutputBaselineSequence };
+  assert.equal(session.claimCompletionNotification(identity), true);
+  session.finishCompletionNotification({ ...identity, dispatched: false });
+  await session.readModelOutput({ observeCompletion: true });
 
   assert.equal(session.snapshot().completion_observed_by_model, true);
   assert.equal(session.claimCompletionNotification({ completionEventId: session.completionEventId, commandStartSequence: session.commandOutputBaselineSequence }), false);
@@ -536,12 +541,19 @@ test("模型跨读取过滤半截 VT 序列；原始快照和重放仍保留输�
     ["标题\x1b", ""],
     ["\\\x1b[32m结束\x1b[0m\t\x07", "结束\t"],
   ];
+  let cursor;
+  async function next() {
+    const result = await session.readModelOutput({ cursor });
+    cursor = { sequence: result.sequence, decoderState: result.decoder_state };
+    return result;
+  }
   for (const [index, [chunk, text]] of chunks.entries()) {
     session.handlePtyOutput(chunk);
-    const { output, sequence } = await session.readModelOutput();
+    const { output, sequence } = await next();
     assert.equal(output, text);
     assert.equal(sequence, index + 1);
-    assert.equal((await session.readModelOutput()).output, "");
+    assert.equal((await next()).output, "");
+    assert.equal((await session.readModelOutput({})).output, chunks.slice(0, index + 1).map(pair => pair[1]).join(""));
   }
   const raw = chunks.map(([original]) => original).join("");
   assert.equal(session.toRecord().buffer, raw);
@@ -549,10 +561,10 @@ test("模型跨读取过滤半截 VT 序列；原始快照和重放仍保留输�
   assert.equal(session.outputMultiplexer.readAfter(0).output, raw);
 
   session.handlePtyOutput("\x1b]0;未结束的标题");
-  assert.equal((await session.readModelOutput()).output, "");
+  assert.equal((await next()).output, "");
   // 旧读取点已被淘汰：新快照不能沿用旧读取点的 OSC 状态。
   session.handlePtyOutput("x".repeat(512 * 1024) + "新正文");
-  const replay = await session.readModelOutput();
+  const replay = await next();
   assert.equal(replay.replay_mode, "snapshot");
   assert.ok(replay.output.endsWith("新正文"));
   assert.equal(replay.output, session.snapshot().buffer);

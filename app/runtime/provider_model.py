@@ -156,6 +156,8 @@ def build_model_from_provider(
             invocation_purpose=invocation_purpose,
         )
     authentication = _authentication_identity(provider, chatgpt_account.account_id if chatgpt_account else None)
+    from app.services.infrastructure.provider_usage.capture import UsageTarget
+    model._usage_target = UsageTarget.resolve(provider, invocation_purpose)
     model.cooldown_identity = _cooldown_identity(provider, api_mode, authentication)
     source_gateway = gateway_id or get_current_gateway_id()
     if source_gateway and authentication and provider.get("endpoint"):

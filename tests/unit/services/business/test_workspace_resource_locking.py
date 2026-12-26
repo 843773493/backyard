@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from app.abstractions.workspace_resources import ResourceRequestNotDispatched
 from app.core.filesystem import native_io_path
 from app.services.business.workspace_resources.owner import ResourceConflict
 from app.services.business.workspace_resources.records import ThreadRef
@@ -15,6 +16,7 @@ from tests.support.resource_owners.browser import (
     BrowserOwnerFixture,
     build_browser_owner_fixture,
 )
+from tests.support.resource_owners.lease_storage import observe_lease_commits
 from tests.support.resource_owners.sessions import CHILD_THREAD_A, SESSION_A, THREAD_A
 from tests.support.resource_owners.terminal import (
     TerminalOwnerFixture,
@@ -148,8 +150,6 @@ async def test_operation_close_failure_keeps_exact_lease_for_retry_and_drains_ot
     bundle: TerminalOwnerFixture | BrowserOwnerFixture, monkeypatch: pytest.MonkeyPatch,
     failure_count: int,
 ) -> None:
-    import json
-
     owner = bundle.owner
     resources = sorted([str((await bundle.create())["resource_id"]) for _ in range(2)])
     rid, other = resources
@@ -163,32 +163,30 @@ async def test_operation_close_failure_keeps_exact_lease_for_retry_and_drains_ot
         lease, = bundle.leases.leases_for_resource(rid)
         other_lease, = bundle.leases.leases_for_resource(other)
         ledger_path = bundle.leases._state_path
-        original_replace = Path.replace
         errors = {item.lease_id: OSError(f"受控的 operation 释放写盘失败: {item.resource_id}")
                   for item in [lease, other_lease][:failure_count]}
         failures: list[OSError] = []
 
-        def fail_release(path: Path, target: Path):
-            if target == ledger_path:
-                saved = json.loads(path.read_bytes())
+        def fail_release(path: Path, saved):
+            if path == ledger_path:
                 for item in saved["leases"]:
                     error = errors.get(item["lease_id"])
                     if error is not None and error not in failures and item["status"] == "released":
                         failures.append(error)
                         raise error
-            return original_replace(path, target)
 
         with monkeypatch.context() as patch:
-            patch.setattr(Path, "replace", fail_release)
+            observe_lease_commits(patch, fail_release)
             with pytest.raises(OSError if failure_count == 1 else ExceptionGroup) as caught:
                 await operation.close()
         if failure_count == 1:
             assert caught.value.__cause__ is failures[0]
-            assert str(failures[0]) not in str(caught.value)
+            assert "stage=write" in str(caught.value) and str(ledger_path) not in str(caught.value)
         else:
             assert isinstance(caught.value, ExceptionGroup)
-            assert tuple(error.__cause__ for error in caught.value.exceptions) == tuple(failures) == tuple(errors.values())
-            assert all(str(error.__cause__) not in str(error) for error in caught.value.exceptions)
+            assert tuple(error.__cause__ for error in caught.value.exceptions) == tuple(errors.values())
+            assert set(failures) == set(errors.values())
+            assert all("stage=write" in str(error) and str(ledger_path) not in str(error) for error in caught.value.exceptions)
         cold = type(bundle.leases)(state_path=ledger_path)
         for item in [lease, other_lease]:
             expected = "active" if item.lease_id in errors else "released"
@@ -219,12 +217,13 @@ async def test_operation_close_releases_unlocked_lease_while_another_resource_is
         blocked, = bundle.leases.leases_for_resource(rid)
         healthy, = bundle.leases.leases_for_resource(other)
         released = asyncio.Event()
+        loop = asyncio.get_running_loop()
         original_release = bundle.leases.release
 
         def observe_release(lease_id: str):
             result = original_release(lease_id)
             if lease_id == healthy.lease_id:
-                released.set()
+                loop.call_soon_threadsafe(released.set)
             return result
 
         monkeypatch.setattr(bundle.leases, "release", observe_release)
@@ -653,6 +652,15 @@ async def test_unstored_unknown_cannot_be_cleared_by_a_live_snapshot(
         return original_replace(path, target)
 
     with monkeypatch.context() as patch:
+        # 普通输入与导航不会改动持久记录；在派发后明确丢失回执，触发 unknown 的真实写盘。
+        method = "write_terminal" if isinstance(bundle, TerminalOwnerFixture) else "perform"
+        original = getattr(bundle.transport, method)
+
+        async def lose_receipt(*args, **kwargs):
+            await original(*args, **kwargs)
+            raise ConnectionError("外部操作已执行但回执丢失")
+
+        patch.setattr(bundle.transport, method, lose_receipt)
         patch.setattr(Path, "replace", fail_owner_file)
         with pytest.raises(OSError) as caught:
             async with owner.operation(session_id=SESSION_A, thread_id=THREAD_A,
@@ -669,7 +677,7 @@ async def test_unstored_unknown_cannot_be_cleared_by_a_live_snapshot(
     observed = await owner.get_resource(rid)
     assert observed["status"] == "running" and observed["reconciliation_status"] == "reconcile_required"
     assert "stop" in observed["available_actions"] and "attach" not in observed["available_actions"]
-    with pytest.raises(ResourceConflict, match="尚待 owner 核实"):
+    with pytest.raises(ResourceRequestNotDispatched, match="尚未核实"):
         async with owner.operation(session_id=SESSION_A, thread_id=THREAD_A,
                                    holder_id="request:blocked-tool", operation_id="blocked-tool") as operation:
             if isinstance(bundle, TerminalOwnerFixture):

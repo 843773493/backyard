@@ -8,7 +8,7 @@ import { IModelService } from '../../upstream/src/vs/editor/common/services/mode
 import { ITextModelService, type ITextModelContentProvider } from '../../upstream/src/vs/editor/common/services/resolverService.js';
 import { registerWorkbenchContribution2, WorkbenchPhase } from '../../upstream/src/vs/workbench/common/contributions.js';
 import type { WorkspaceOwner } from '../../../web/src/api/workspaceIdentity.js';
-import type { ResourceNavigationResultDTO } from '../../../web/src/types/protocol_generated/backyard/workspace/v2/public.js';
+import type { ResourceNavigationResultDTO } from '@backyard/protocol/json/workspace/v2/public';
 import { gateway } from '../workspace/agentApi.js';
 import { onGatewayTokenInvalidated } from '../../../web/src/api/http.js';
 import { workspaceContext } from '../workspace/workspaceContext.js';

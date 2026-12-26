@@ -67,6 +67,7 @@ def test_workspace_initialization_resolves_the_written_chain_and_all_model_nodes
     if profile == "default":
         assert providers == {}
         assert scope.settings["workspace"]["llm"]["model_plans"] == {}
+        assert "voice" not in scope.settings["workspace"]
         return
     for provider_id, provider in providers.items():
         workspace_graph.resolve_provider(provider_id)
@@ -81,7 +82,17 @@ def test_workspace_initialization_resolves_the_written_chain_and_all_model_nodes
         "backup_3": "New API",
         "backup_4": "Codex（ChatGPT 登录）",
         "DeepSeek-V4.1-Flash": "DeepSeek（内网）",
+        "openai": "OpenAI",
     }
+    for purpose, model_id, mode, endpoint in (
+        ("transcription", "gpt-transcribe", "audio_transcription", "/v1/audio/transcriptions"),
+        ("realtime", "gpt-live-1.2", "realtime", "/v1/live/sessions"),
+    ):
+        assert scope.settings["workspace"]["voice"][purpose]["model"] == {"provider_id": "openai", "model_id": model_id}
+        options = workspace_graph.resolve_model("openai", model_id).settings["model_options"]
+        assert options["api_key"] == "${OPENAI_API_KEY}"
+        assert options["mode"] == mode and options["supported_endpoints"] == (endpoint,)
+        assert "protocol" not in options["api_mode"]
     new_api = providers["backup_3"]
     assert {model_id: node["model"] for model_id, node in new_api["models"].items()} == {
         "default": "gpt-6-luna",

@@ -3,7 +3,7 @@ import PanelFeedback from '../feedback/PanelFeedback.js';
 import { ActionButton } from '../feedback/ActionButton.js';
 import { useEffect, useRef, useState } from 'react';
 import { t } from '../../../../shared/core/i18n/index.js';
-import type { ConfigActiveOptionsInspectionDTO, ConfigSourcePreflightDTO } from '../../types/protocol_generated/backyard/workspace/v2/public.js';
+import type { ConfigActiveOptionsInspectionDTO, ConfigSourcePreflightDTO } from '@backyard/protocol/json/workspace/v2/public';
 import type { ConfigurationSelector } from './configurationDefinition.js';
 import { errorSummary } from '../../utils/errorMessage.js';
 

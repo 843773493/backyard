@@ -14,8 +14,12 @@ from fastapi import FastAPI
 from app.api import messages as messages_api
 from app.api import sessions as sessions_api
 from app.api.deps import (
+    get_rollout_checkpoint_saver,
     get_session_orchestrator,
+    get_session_service,
     get_session_stop_service,
+    get_thread_residency_tracker,
+    get_tool_approval_service,
     verify_local_token,
 )
 from app.core.execution_admission_context import require_current_execution_admission
@@ -167,6 +171,10 @@ async def interrupt_client(runtime_case: RuntimeCase):
     application.include_router(sessions_api.router, prefix="/api/v1")
     application.dependency_overrides[get_session_orchestrator] = lambda: container.session_orchestrator
     application.dependency_overrides[get_session_stop_service] = lambda: container.session_stop_service
+    application.dependency_overrides[get_session_service] = lambda: container.session_service
+    application.dependency_overrides[get_rollout_checkpoint_saver] = lambda: runtime_case.runner.saver
+    application.dependency_overrides[get_thread_residency_tracker] = lambda: runtime_case.tracker
+    application.dependency_overrides[get_tool_approval_service] = lambda: container.agent_execution_service.tool_approvals
     application.dependency_overrides[verify_local_token] = lambda: "local-test"
     application.dependency_overrides[get_request_id] = lambda: "request-thread-interrupt"
     async with httpx.AsyncClient(
@@ -294,6 +302,11 @@ async def test_main_interrupt_never_selects_child_and_explicit_child_is_isolated
             async with asyncio.timeout(8):
                 while (await container.job_service.get(pending_job_id)).status != JobStatus.completed:
                     await asyncio.sleep(0.02)
+            directory = (await client.get(base + "/child-threads")).raise_for_status().json()["data"]
+            assert directory["main_activity"]["status"] == "interrupted"
+            assert directory["main_activity"]["job_id"] == main_job.job_id
+            assert directory["items"][0]["activity"]["status"] == "completed"
+            assert directory["items"][0]["activity"]["job_id"] == pending_job_id
             for thread in (main, child):
                 assert SessionInterruptState.get(session_id, thread_id=thread).is_default()
                 writer = await container.message_stream_store.open_existing(

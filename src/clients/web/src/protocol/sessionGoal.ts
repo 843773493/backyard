@@ -1,5 +1,5 @@
 import { fromJson, type JsonObject } from "@bufbuild/protobuf";
-import { SessionGoalDTOSchema, SessionGoalOperationResultDTOSchema, SessionGoalSnapshotDTOSchema } from "../types/protocol_buf_generated/backyard/workspace/v2/public_pb";
+import { SessionGoalDTOSchema, SessionGoalOperationResultDTOSchema, SessionGoalSnapshotDTOSchema } from "@backyard/protocol/protobuf/workspace/v2/public_pb";
 import type { SessionGoal, SessionGoalOperationResultDTO, SessionGoalSnapshotDTO, SessionGoalStatus } from "../types/backend";
 
 const statuses = new Set<SessionGoalStatus>(["active", "paused", "blocked", "usage_limited", "budget_limited", "complete"]);

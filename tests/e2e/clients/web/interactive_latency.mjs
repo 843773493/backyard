@@ -43,7 +43,12 @@ async function api(path, data) {
   result.samples.push({ ...sample, requestId: body.request_id, phase: result.phase });
   perf.record('end', 'http.browser_api', { stage_id: crypto.randomUUID(), elapsed_ns: Math.round(receipt.elapsedMs * 1e6),
     status: passed ? 'passed' : 'failed', request_id: body.request_id, response_bytes: receipt.bytes, inclusive: true }, { phase: result.phase });
-  if (!passed) throw new Error(JSON.stringify({ path, status: receipt.status, body }));
+  if (!passed) {
+    if (result.phase === 'startup' && path === '/api/v1/workspace' && receipt.status === 503
+      && body.detail?.code === 'workspace_starting' && body.detail.workspace_id === route.workspace_id
+      && body.detail.gateway_id === route.gateway_id && body.request_id && body.request_id === requestHeader) return null;
+    throw new Error(JSON.stringify({ path, status: receipt.status, body }));
+  }
   return { ...sample, body: body.data, requestId: body.request_id };
 }
 
@@ -118,7 +123,14 @@ try {
   route = (await api('/api/gateway/workspaces')).body.active_workspace;
   expect(route.gateway_id).toBe(health.gateway_id);
   expect(route.workspace_id).toBeTruthy();
-  const workspace = (await api('/api/v1/workspace')).body;
+  // 导航壳先于工作区就绪。仅在启动阶段等待已确认的同一目标，采样阶段不重试。
+  let workspace;
+  const readyStart = performance.now();
+  await expect.poll(async () => {
+    workspace = (await api('/api/v1/workspace'))?.body;
+    return workspace !== undefined;
+  }, { timeout: 30_000 }).toBe(true);
+  result.workspaceReadyMs = performance.now() - readyStart;
   expect(workspace.workspace_id).toBe(route.workspace_id);
   const roots = (await api('/api/v1/workspace/files/roots')).body;
   result.owner = { gatewayId: health.gateway_id, workspaceId: workspace.workspace_id, route };

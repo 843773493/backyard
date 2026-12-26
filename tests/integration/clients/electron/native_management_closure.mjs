@@ -69,24 +69,48 @@ try {
   const provider = form.locator('article[data-definition-id]');
   const providerId = await provider.getAttribute('data-definition-id');
   assert(providerId);
+  // 在第一次提交连接字段之前关闭发现，隔离用例不会访问外部服务。
+  const more = provider.locator('.configuration-probe-more');
+  if (!(await more.evaluate(details => details.open))) await more.locator(':scope > summary').click();
+  await form.getByRole('checkbox', { name: '连接编辑结束后自动获取一次模型', exact: true }).uncheck();
   const adapter = provider.getByRole('combobox', { name: '输入或选择服务适配器，如 openai', exact: true });
   await adapter.fill('openai');
   await adapter.press('Enter');
   await provider.getByRole('combobox', { name: '协议', exact: true }).first().selectOption('chat_completions');
   await provider.getByRole('textbox', { name: '显示名', exact: true }).fill('native-management-provider-12');
-  const more = provider.locator('.configuration-probe-more');
-  if (!(await more.evaluate(details => details.open))) await more.locator(':scope > summary').click();
-  await form.getByRole('checkbox', { name: '连接编辑结束后自动获取一次模型', exact: true }).uncheck();
   await provider.getByRole('textbox', { name: /^API 地址/ }).first().fill('https://native-management.example/v1');
   await form.getByRole('button', { name: '设置 API 密钥', exact: true }).click();
   await quick.locator('.monaco-list-row').filter({ hasText: '使用环境变量' }).click();
   await input('${NATIVE_MANAGEMENT_KEY}');
-  await provider.getByRole('button', { name: '添加模型…', exact: true }).click();
+  // 添加后会卸载选择器，先确认其本地目录已完整返回。
+  const [catalog] = await Promise.all([
+    page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/config/llm/catalog'
+      && new URL(response.url()).searchParams.get('provider') === 'openai'),
+    provider.getByRole('button', { name: '添加模型…', exact: true }).click(),
+  ]);
+  assert.equal(catalog.status(), 200);
+  assert.equal((await catalog.json()).request_id, catalog.headers()['x-request-id']);
   await provider.getByRole('combobox', { name: '输入模型名称，或从目录选择', exact: true }).fill('native-management-model');
   await provider.getByRole('button', { name: '添加模型', exact: true }).click();
   const confirmation = page.locator('.monaco-dialog-box[role="dialog"]');
-  const modelName = provider.locator('[data-model-id="native-management-model"]').getByRole('textbox', { name: /^模型名称/ });
-  await modelName.fill('native-management-model-saved');
+  // 重启会替换整个 Page，按保存的服务和模型身份在当前窗口重新定位。
+  const model = () => page.locator(`article[data-definition-id="${providerId}"] [data-model-id="native-management-model"]`);
+  const modelName = () => model().getByRole('textbox', { name: /^模型名称/ });
+  await modelName().fill('native-management-model-saved');
+  // 展开模型覆盖会读取本次草稿的默认选项，无需并发发起第二次预检。
+  const [modelPreview] = await Promise.all([
+    page.waitForResponse(response => {
+      const url = new URL(response.url());
+      return url.pathname === sourceUrl + '/preflight' && url.searchParams.get('provider_id') === providerId
+        && url.searchParams.get('model_id') === 'native-management-model'
+        && response.request().postData()?.includes('native-management-model-saved');
+    }),
+    model().locator('.configuration-model-overrides > summary').click(),
+  ]);
+  assert.equal(modelPreview.status(), 200);
+  const inspection = (await modelPreview.json()).data.model_options;
+  assert.deepEqual(inspection.model_ref, { provider_id: providerId, model_id: 'native-management-model' });
+  assert.equal(inspection.model, 'native-management-model-saved');
   const tab = page.locator('.tabs-container .tab.active');
   await expect(tab).toHaveClass(/dirty/);
   assert.equal(result.writes.length, 0, '编辑来源不能自动保存');
@@ -117,7 +141,7 @@ try {
   await expect(page.getByTestId("workspace-navigation-root-drop-target")).toBeVisible({ timeout: 30_000 });
   result.phase = 'reopened';
   await command('backyard.settings.modelsProviders', location, providerId, 'native-management-model');
-  await expect(modelName).toHaveValue('native-management-model-saved');
+  await expect(modelName()).toHaveValue('native-management-model-saved');
   const reloaded = await readSource();
   const reloadedProvider = reloaded.data.source_effective.llm.providers[providerId];
   assert.equal(reloadedProvider.models['native-management-model'].model, 'native-management-model-saved');

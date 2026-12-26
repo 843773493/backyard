@@ -8,7 +8,7 @@ import random
 from collections import deque
 from collections.abc import AsyncIterator, Callable, Iterable
 from contextlib import asynccontextmanager
-from typing import Self, cast
+from typing import Protocol, Self, cast
 
 import psutil
 from fastapi import APIRouter, Depends, FastAPI, HTTPException
@@ -88,9 +88,20 @@ class RuntimeObservationStatus(BaseModel):
     unsupported_metrics: list[str] = Field(default_factory=lambda: ["plugin_internal_stages"])
 
 
+class RuntimeStatisticsSink(Protocol):
+    """接收实际生效的本机统计，进程创建身份只用于本地计量。"""
+
+    async def configure(self, settings: StatisticsRuntimeSettings, revision: str) -> None: ...
+    def request(self, duration_ms: float, failed: bool, proxy: bool) -> None: ...
+    async def resources(self, samples: list[tuple[RuntimeProcessResources, float | None]]) -> None: ...
+    async def close(self) -> None: ...
+
+
 class RuntimeObservation:
     def __init__(self, *, instance_id: str, revision: str, settings: RuntimeObservationSettings,
-                 processes: Callable[[], Iterable[tuple[str, int]]], collect_requests: bool = True) -> None:
+                 processes: Callable[[], Iterable[tuple[str, int]]], collect_requests: bool = True,
+                 sink: RuntimeStatisticsSink | None = None) -> None:
+        self._sink = sink
         self.instance_id = instance_id
         self.revision = revision
         self.settings = settings
@@ -113,6 +124,7 @@ class RuntimeObservation:
         if self._task is not None and (
             not settings.statistics.enabled
             or settings.statistics.collection_interval_ms != self.settings.statistics.collection_interval_ms
+            or (self._sink is not None and revision != self.revision)
         ):
             await self._stop_timer()
         if not settings.telemetry.enabled or not self._collect_requests:
@@ -126,12 +138,16 @@ class RuntimeObservation:
         elif self._collect_requests and self._requests is None:
             self._requests = RuntimeRequestStatistics()
         self.settings, self.revision = settings, revision
+        if self._sink is not None:
+            await self._sink.configure(settings.statistics, revision)
         if settings.statistics.enabled and self._task is None:
-            self._resources = self._collect_resources()
+            await self._collect_resources()
             self._task = asyncio.create_task(self._collect(), name="runtime-observation")
 
     def record_request(self, *, status_code: int, duration_ms: float, failed: bool, proxy: bool) -> None:
         if self._requests is not None:
+            if self._sink is not None:
+                self._sink.request(duration_ms, failed, proxy)
             counters = self._requests
             counters.count += 1
             counters.errors += int(failed)
@@ -160,19 +176,24 @@ class RuntimeObservation:
             ],
         )
 
-    def _collect_resources(self) -> list[RuntimeProcessResources]:
-        result = []
+    async def _collect_resources(self) -> None:
+        result: list[tuple[RuntimeProcessResources, float | None]] = []
         for service, pid in self._processes():
             try:
                 process = psutil.Process(pid)
                 with process.oneshot():
                     memory, cpu = process.memory_info(), process.cpu_times()
-                result.append(RuntimeProcessResources(
+                    created = process.create_time() if self._sink is not None else None
+                if created is not None and not process.is_running():
+                    raise psutil.NoSuchProcess(pid)
+                result.append((RuntimeProcessResources(
                     service=service, pid=pid, rss_bytes=memory.rss, cpu_seconds=cpu.user + cpu.system,
-                ))
+                ), created))
             except (psutil.NoSuchProcess, psutil.AccessDenied) as error:
-                result.append(RuntimeProcessResources(service=service, pid=pid, error=type(error).__name__))
-        return result
+                result.append((RuntimeProcessResources(service=service, pid=pid, error=type(error).__name__), None))
+        self._resources = [sample for sample, _ in result]
+        if self._sink is not None:
+            await self._sink.resources(result)
 
     async def _collect(self) -> None:
         import logging
@@ -180,7 +201,7 @@ class RuntimeObservation:
         try:
             while True:
                 await asyncio.sleep(self.settings.statistics.collection_interval_ms / 1000)
-                self._resources = self._collect_resources()
+                await self._collect_resources()
         except Exception as error:
             logging.getLogger(__name__).exception("本地运行时资源采集失败")
             self._collection_error = f"进程资源采集失败: {type(error).__name__}；完整原因见原始服务日志"
@@ -193,6 +214,8 @@ class RuntimeObservation:
 
     async def close(self) -> None:
         await self._stop_timer()
+        if self._sink is not None:
+            await self._sink.close()
         self._samples = None
         self._requests = None
         self._resources = None
@@ -238,8 +261,15 @@ def plugin_observation_router(
 
 
 __all__ = [
-    "RuntimeObservation", "RuntimeObservationApplyRequest", "RuntimeObservationSettings",
-    "RuntimeObservationStatus", "RuntimeProcessResources", "RuntimeRequestSample",
-    "RuntimeRequestStatistics", "StatisticsRuntimeSettings", "TelemetryRuntimeSettings",
+    "RuntimeObservation",
+    "RuntimeObservationApplyRequest",
+    "RuntimeObservationSettings",
+    "RuntimeObservationStatus",
+    "RuntimeProcessResources",
+    "RuntimeRequestSample",
+    "RuntimeRequestStatistics",
+    "RuntimeStatisticsSink",
+    "StatisticsRuntimeSettings",
+    "TelemetryRuntimeSettings",
     "plugin_observation_router",
 ]

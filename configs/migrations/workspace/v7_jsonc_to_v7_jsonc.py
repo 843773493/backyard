@@ -2,6 +2,7 @@
 
 from collections.abc import Iterator
 from copy import deepcopy
+from pathlib import Path
 from urllib.parse import unquote
 
 from configs.runtime import merge_json_objects, workspace_config_nodes
@@ -104,3 +105,19 @@ def retain_removed_inline_models(
                 copy_profile(name)
                 node[key] = "#" + fragment
     return result
+
+
+def bind_private_headers(node: dict, *, gateway_id: str, workspace_root: Path) -> list[tuple[dict, dict]]:
+    """1.0.23 的 Header 引用已有精确目标，只缺所属 Gateway。"""
+    from app.services.infrastructure.mcp.config import parse_mcp_server_configs
+
+    changed = []
+    for server_id, server in node.get("mcp", {}).get("servers", {}).items():
+        before = len(changed)
+        for reference in server.get("headers", {}).values():
+            if isinstance(reference, dict) and reference.get("kind") == "mcp_private_header" and "gateway_id" not in reference:
+                changed.append((reference.copy(), reference))
+                reference["gateway_id"] = gateway_id
+        if len(changed) != before:
+            parse_mcp_server_configs({"servers": {server_id: server}}, workspace_root=workspace_root)
+    return changed

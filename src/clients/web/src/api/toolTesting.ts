@@ -1,3 +1,4 @@
+import type { ToolTestHistoryDTO } from "@backyard/protocol/json/workspace/v2/public";
 import type { APIResponse, ModelReference } from "../types/backend";
 import type {
   ToolCatalogItem,
@@ -146,4 +147,12 @@ export async function listToolTestRuns(
     )),
     "工具测试记录列表",
   ).items;
+}
+
+export async function toolTestHistory(port: number, target: GatewayWorkspaceRequestTarget, toolName: string,
+  signal: AbortSignal): Promise<ToolTestHistoryDTO> {
+  const query = new URLSearchParams({ tool_name: toolName });
+  return unwrapApiData(await requestJson<APIResponse<ToolTestHistoryDTO>>(port, `/api/v1/tools/tests/history?${query}`, {
+    headers: gatewayWorkspaceRequestHeaders(target), cache: "no-store", signal,
+  }));
 }

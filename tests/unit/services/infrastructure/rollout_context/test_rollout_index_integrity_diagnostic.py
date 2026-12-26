@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Callable
+from contextlib import closing
 from pathlib import Path
 from typing import BinaryIO
 
@@ -33,29 +35,50 @@ def storage_owner(tmp_path: Path) -> tuple[RolloutContextStore, str, str]:
 
 
 def _damage_database_page_count(index_path: Path) -> None:
-    """追加一个未分配页，供 SQLite integrity_check 实际检出。"""
-    with sqlite3.connect(index_path) as connection:
-        connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-    page_size = int.from_bytes(index_path.read_bytes()[16:18], byteorder="big")
-    if page_size == 1:
-        page_size = 65536
+    """用独立 4096 字节页的测试库验证原生孤页诊断。"""
+    with closing(sqlite3.connect(index_path)) as connection:
+        assert connection.execute("PRAGMA journal_mode=DELETE").fetchone() == ("delete",)
+        connection.execute("PRAGMA page_size=4096")
+        connection.execute("VACUUM")
+        assert connection.execute("PRAGMA page_size").fetchone() == (4096,)
+        # SQLite 3.45.1 和 3.53.1 的 IntegrityCk 首个根为视图的 0 时可能漏报孤页。
+        # 在重排后的视图之后建立实际表，记录损坏前的页数，保持两版均可复现原生诊断。
+        connection.execute("CREATE TABLE diagnostic_page_reference AS SELECT page_count FROM pragma_page_count")
+        assert connection.execute("PRAGMA journal_mode=WAL").fetchone() == ("wal",)
+        page_count = connection.execute("SELECT page_count FROM diagnostic_page_reference").fetchone()[0]
+        assert connection.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+    assert index_path.stat().st_size == page_count * 4096
     with index_path.open("r+b") as database:
-        database.seek(28)
-        page_count = int.from_bytes(database.read(4), byteorder="big")
         database.seek(0, 2)
-        database.write(bytes(page_size))
+        database.write(bytes(4096))
         database.seek(28)
         database.write((page_count + 1).to_bytes(4, byteorder="big"))
-        database.flush()
 
 
+def _damage_database_index(index_path: Path) -> None:
+    # 建立仅含一条记录的普通索引，离线将其根页置为空叶页。业务行和 schema 保持可读，
+    # 完整审计必须报告遗漏该行的索引名称。
+    with closing(sqlite3.connect(index_path)) as connection:
+        connection.execute("CREATE INDEX diagnostic_index ON database_meta(rollout_id)")
+        root_page = connection.execute("SELECT rootpage FROM sqlite_master WHERE name='diagnostic_index'").fetchone()[0]
+        page_size = connection.execute("PRAGMA page_size").fetchone()[0]
+        assert connection.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone() == (0, 0, 0)
+    with index_path.open("r+b") as database:
+        database.seek((root_page - 1) * page_size)
+        database.write(b"\x0a" + bytes(4) + (page_size % 65536).to_bytes(2, "big") + bytes(page_size - 7))
+
+
+@pytest.mark.parametrize(("damage", "expected"), [
+    (_damage_database_page_count, ("never used",)),
+    (_damage_database_index, ("missing from index diagnostic_index", "wrong # of entries in index diagnostic_index")),
+], ids=["unused-page", "missing-index-entry"])
 def test_integrity_failure_reports_owner_without_path_and_releases_handles(
     storage_owner: tuple[RolloutContextStore, str, str],
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, damage: Callable[[Path], None], expected: tuple[str, ...],
 ) -> None:
     storage, session_id, thread_id = storage_owner
     index_path = storage.storage.index_path(session_id, thread_id=thread_id)
-    _damage_database_page_count(index_path)
+    damage(index_path)
 
     opened_connections: list[sqlite3.Connection] = []
     original_connect = storage.storage._connect
@@ -106,7 +129,7 @@ def test_integrity_failure_reports_owner_without_path_and_releases_handles(
     diagnostic = str(raised.value)
     assert "recovery_required" in diagnostic
     assert f"session_id={session_id}, thread_id={thread_id}" in diagnostic
-    assert "never used" in diagnostic
+    assert any(message in diagnostic for message in expected), diagnostic
     assert str(index_path) not in diagnostic
     assert len(opened_connections) == 1
     assert len(read_locks) == 1

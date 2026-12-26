@@ -25,9 +25,9 @@ from app.agents.graph_binding import (
     compute_capability_profile_hash,
 )
 from app.api.deps import (
-    get_rollout_checkpoint_saver,
     get_session_service,
     get_thread_residency_tracker,
+    get_tool_approval_service,
 )
 from app.api.sessions import list_session_child_threads, router
 from app.core import session_control_store
@@ -43,6 +43,7 @@ from app.services.infrastructure.rollout_context.checkpoint.saver import (
 )
 from app.services.infrastructure.session_trace.store import TraceEventStore
 from app.services.mapping.itemized.thread_seed import frozen_thread_seed
+from app.services.orchestration.execution_step.approval import ToolApprovalService
 from app.services.orchestration.owner_thread_creation_factory import (
     OwnerThreadCreationFactory,
 )
@@ -71,6 +72,11 @@ def session_service(catalog_workspace_context) -> SessionService:
         path_resolver=catalog_workspace_context.resolver,
         creation_service=catalog_workspace_context.creation_service,
     )
+
+
+@pytest.fixture
+def approvals() -> ToolApprovalService:
+    return ToolApprovalService()
 
 
 @pytest.fixture
@@ -204,6 +210,7 @@ async def test_child_thread_directory_does_not_take_a_sqlite_write_lock(
     session_service: SessionService,
     owner_thread_creation_factory: OwnerThreadCreationFactory,
     thread_residency_tracker: ThreadResidencyTracker,
+    approvals: ToolApprovalService,
     checkpoint_saver: RolloutCheckpointSaver,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -216,7 +223,7 @@ async def test_child_thread_directory_does_not_take_a_sqlite_write_lock(
         writer.execute("BEGIN IMMEDIATE")
         response = await list_session_child_threads(
             session_id, _="local", request_id="req_child_threads_with_writer",
-            session_service=session_service, residency_tracker=thread_residency_tracker, saver=checkpoint_saver,
+            session_service=session_service, residency_tracker=thread_residency_tracker, approvals=approvals,
         )
         assert response.data is not None
         assert [item.thread_id for item in response.data.items] == [thread_id]
@@ -226,6 +233,7 @@ async def test_child_threads_api_returns_thread_payload(
     session_service: SessionService,
     owner_thread_creation_factory: OwnerThreadCreationFactory,
     thread_residency_tracker: ThreadResidencyTracker,
+    approvals: ToolApprovalService,
     checkpoint_saver: RolloutCheckpointSaver,
 ) -> None:
     parent_session_id, thread_id, _final_dir = await _seed_parent_with_child_thread(
@@ -238,7 +246,7 @@ async def test_child_threads_api_returns_thread_payload(
         request_id="req_child_threads",
         session_service=session_service,
         residency_tracker=thread_residency_tracker,
-        saver=checkpoint_saver,
+        approvals=approvals,
     )
 
     assert response.data is not None
@@ -252,7 +260,7 @@ async def test_child_threads_api_returns_thread_payload(
     assert item.thread_id == thread_id
     assert item.title == "分析 child"
     assert item.subagent_type == SUBAGENT_TYPE
-    assert item.status == "pending"
+    assert item.activity.status == "pending"
     assert item.report_execution_id is not None
     assert item.report_status is None
     assert item.created_at is not None
@@ -264,6 +272,7 @@ async def test_child_threads_api_returns_thread_payload(
 async def test_child_threads_api_maps_missing_parent_to_404(
     session_service: SessionService,
     thread_residency_tracker: ThreadResidencyTracker,
+    approvals: ToolApprovalService,
     checkpoint_saver: RolloutCheckpointSaver,
 ) -> None:
     with pytest.raises(HTTPException) as raised:
@@ -273,7 +282,7 @@ async def test_child_threads_api_maps_missing_parent_to_404(
             request_id="req_child_threads",
             session_service=session_service,
             residency_tracker=thread_residency_tracker,
-            saver=checkpoint_saver,
+            approvals=approvals,
         )
 
     assert raised.value.status_code == 404
@@ -284,6 +293,7 @@ def test_child_threads_api_http_envelope_and_auth(
     session_service: SessionService,
     owner_thread_creation_factory: OwnerThreadCreationFactory,
     thread_residency_tracker: ThreadResidencyTracker,
+    approvals: ToolApprovalService,
     checkpoint_saver: RolloutCheckpointSaver,
 ) -> None:
     parent_session_id, thread_id, _final_dir = asyncio.run(
@@ -298,7 +308,7 @@ def test_child_threads_api_http_envelope_and_auth(
     app.dependency_overrides[get_thread_residency_tracker] = lambda: (
         thread_residency_tracker
     )
-    app.dependency_overrides[get_rollout_checkpoint_saver] = lambda: checkpoint_saver
+    app.dependency_overrides[get_tool_approval_service] = lambda: approvals
     try:
         with TestClient(app) as client:
             unauthorized = client.get(
@@ -324,7 +334,7 @@ def test_child_threads_api_http_envelope_and_auth(
     assert "teams" not in data
     assert data["items"][0]["thread_id"] == thread_id
     assert {"role", "collaboration_state"}.isdisjoint(data["items"][0])
-    assert data["items"][0]["status"] == "pending"
+    assert data["items"][0]["activity"]["status"] == "pending"
     assert data["items"][0]["report_execution_id"]
     assert data["items"][0]["report_status"] is None
     assert data["items"][0]["runtime"]["residency"] == "cold"
@@ -335,6 +345,7 @@ def test_child_thread_missing_directory_http_keeps_identity_without_native_path(
     session_service: SessionService,
     owner_thread_creation_factory: OwnerThreadCreationFactory,
     thread_residency_tracker: ThreadResidencyTracker,
+    approvals: ToolApprovalService,
     checkpoint_saver: RolloutCheckpointSaver,
 ) -> None:
     session_id, thread_id, directory = asyncio.run(
@@ -350,7 +361,7 @@ def test_child_thread_missing_directory_http_keeps_identity_without_native_path(
     app.dependency_overrides[get_thread_residency_tracker] = lambda: (
         thread_residency_tracker
     )
-    app.dependency_overrides[get_rollout_checkpoint_saver] = lambda: checkpoint_saver
+    app.dependency_overrides[get_tool_approval_service] = lambda: approvals
     with TestClient(app) as client:
         response = client.get(
             f"/api/v1/sessions/{session_id}/child-threads",
@@ -373,6 +384,7 @@ async def test_child_threads_api_missing_published_locator_fails_closed(
     session_service: SessionService,
     owner_thread_creation_factory: OwnerThreadCreationFactory,
     thread_residency_tracker: ThreadResidencyTracker,
+    approvals: ToolApprovalService,
     checkpoint_saver: RolloutCheckpointSaver,
 ) -> None:
     parent_session_id, _thread_id, final_dir = await _seed_parent_with_child_thread(
@@ -387,7 +399,7 @@ async def test_child_threads_api_missing_published_locator_fails_closed(
             request_id="req_child_threads_missing_locator",
             session_service=session_service,
             residency_tracker=thread_residency_tracker,
-            saver=checkpoint_saver,
+            approvals=approvals,
         )
 
     assert raised.value.status_code == 409
@@ -405,6 +417,7 @@ async def test_child_threads_pending_read_does_not_materialize_rollout(
     session_service: SessionService,
     owner_thread_creation_factory: OwnerThreadCreationFactory,
     thread_residency_tracker: ThreadResidencyTracker,
+    approvals: ToolApprovalService,
     checkpoint_saver: RolloutCheckpointSaver,
 ) -> None:
     parent_id, thread_id, final_dir = await _seed_parent_with_child_thread(
@@ -425,12 +438,12 @@ async def test_child_threads_pending_read_does_not_materialize_rollout(
         request_id="req_cold_child_no_rollout",
         session_service=session_service,
         residency_tracker=thread_residency_tracker,
-        saver=checkpoint_saver,
+        approvals=approvals,
     )
     assert len(response.data.items) == 1
     item = response.data.items[0]
     assert item.thread_id == thread_id
-    assert item.status == "pending"
+    assert item.activity.status == "pending"
     assert item.report_execution_id is not None
     assert item.report_status is None
     assert item.runtime.residency == "cold"
@@ -445,6 +458,7 @@ async def test_child_thread_report_read_blocks_real_delete_until_response_is_com
     session_service: SessionService,
     owner_thread_creation_factory: OwnerThreadCreationFactory,
     thread_residency_tracker: ThreadResidencyTracker,
+    approvals: ToolApprovalService,
     checkpoint_saver: RolloutCheckpointSaver,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -465,6 +479,7 @@ async def test_child_thread_report_read_blocks_real_delete_until_response_is_com
             claim_owner="report-race",
             claim_generation=1,
         )
+    main_thread_id = await session_service.resolve_main_thread(parent_id)
     delete_attempted, delete_admitted = asyncio.Event(), asyncio.Event()
     original_exclusive = catalog_workspace_context.delete_service._session_gate.exclusive
 
@@ -475,29 +490,31 @@ async def test_child_thread_report_read_blocks_real_delete_until_response_is_com
             delete_admitted.set()
             yield
 
-    original_outcome = checkpoint_saver.child_thread_list_states
+    from app.services.business import session_service as directory_owner
+
+    original_outcome = directory_owner.read_directory_states
     report_reads = []
     report_started = asyncio.Event()
     resume_report = threading.Event()
     loop = asyncio.get_running_loop()
 
-    def read_report(session_id, children):
+    def read_report(connection, children):
         assert not delete_admitted.is_set()
         assert final_dir.is_dir()
-        report_reads.append((session_id, children))
+        report_reads.append((parent_id, children))
         loop.call_soon_threadsafe(report_started.set)
         if not resume_report.wait(timeout=3):
             raise TimeoutError("测试报告读取屏障未释放")
         assert not delete_admitted.is_set()
         assert final_dir.is_dir()
-        return original_outcome(session_id, children)
+        return original_outcome(connection, children)
 
     monkeypatch.setattr(
         catalog_workspace_context.delete_service._session_gate,
         "exclusive",
         observe_delete_admission,
     )
-    monkeypatch.setattr(checkpoint_saver, "child_thread_list_states", read_report)
+    monkeypatch.setattr(directory_owner, "read_directory_states", read_report)
     query = asyncio.create_task(
         list_session_child_threads(
             parent_id,
@@ -505,7 +522,7 @@ async def test_child_thread_report_read_blocks_real_delete_until_response_is_com
             request_id="req_child_delete_race",
             session_service=session_service,
             residency_tracker=thread_residency_tracker,
-            saver=checkpoint_saver,
+            approvals=approvals,
         )
     )
     delete = None
@@ -533,7 +550,7 @@ async def test_child_thread_report_read_blocks_real_delete_until_response_is_com
         else:
             response = await asyncio.wait_for(query, timeout=3)
             assert response.data.items[0].admission_state == "bound"
-        assert report_reads == [(parent_id, {thread_id: intent.execution_binding_id})]
+        assert report_reads == [(parent_id, {thread_id: intent.execution_binding_id, main_thread_id: None})]
         await asyncio.wait_for(delete, timeout=3)
         assert delete_admitted.is_set()
         assert not final_dir.exists()
@@ -548,3 +565,137 @@ async def test_child_thread_report_read_blocks_real_delete_until_response_is_com
             *(task for task in (query, delete) if task is not None),
             return_exceptions=True,
         )
+
+
+async def test_directory_batch_reads_only_requested_indexes_and_tracks_main_pause(
+    session_service: SessionService, owner_thread_creation_factory: OwnerThreadCreationFactory,
+    thread_residency_tracker: ThreadResidencyTracker, checkpoint_saver: RolloutCheckpointSaver,
+    approvals: ToolApprovalService, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from contextlib import aclosing
+
+    from app.core.identifier import create_prefixed_id
+
+    session, child, _ = await _seed_parent_with_child_thread(
+        session_service, owner_thread_creation_factory, checkpoint_saver, admit_execution=False,
+    )
+    main = await session_service.resolve_main_thread(session)
+    missing = create_prefixed_id("thr")
+    touched = []
+    storage = checkpoint_saver._storage.storage
+    original = storage._connect
+
+    def read(thread_id, *args, **kwargs):
+        touched.append(thread_id)
+        return original(thread_id, *args, **kwargs)
+
+    monkeypatch.setattr(storage, "_connect", read)
+
+    async def directory(**options):
+        response = await list_session_child_threads(
+            session, _="local", request_id="directory", session_service=session_service,
+            residency_tracker=thread_residency_tracker, approvals=approvals, **options,
+        )
+        return response.data
+
+    async with aclosing(session_service.session_control_changes(session, directory="child_threads")) as stream:
+        initial = await anext(stream)
+        baseline = await directory()
+        assert (baseline.generation, baseline.revision) == (initial.generation, initial.revision)
+        assert baseline.main_activity.status == "idle" and baseline.total == 1
+        assert touched == []
+        touched.clear()
+        delta = await directory(thread_id=[child, missing, child])
+        assert delta.items == baseline.items and delta.removed_thread_ids == [missing]
+        assert delta.main_activity is None and touched == []
+        with pytest.raises(HTTPException) as error:
+            await directory(report_thread_id=missing)
+        assert error.value.status_code == 404
+        pause = checkpoint_saver.pause_execution_queue(session, main, execution_id=None)
+        changed = await asyncio.wait_for(anext(stream), 1)
+        assert changed.resource_ids == [main] and changed.previous_revision == initial.revision
+        touched.clear()
+        paused = await directory(thread_id=changed.resource_ids)
+        assert paused.main_activity.status == "paused" and paused.main_activity.paused
+        assert paused.items == [] and paused.removed_thread_ids == [] and touched == []
+        checkpoint_saver.resume_execution_queue(session, main, pause_id=pause.pause_id)
+        resumed = await asyncio.wait_for(anext(stream), 1)
+        assert resumed.resource_ids == [main] and resumed.previous_revision == changed.revision
+        assert (await directory(thread_id=[main])).main_activity.status == "idle"
+
+
+async def test_directory_cold_read_keeps_cancel_failure_and_interrupt_distinct(
+    session_service: SessionService, catalog_workspace_context, checkpoint_saver: RolloutCheckpointSaver,
+    thread_residency_tracker: ThreadResidencyTracker, approvals: ToolApprovalService,
+) -> None:
+    session = await session_service.create(SessionCreateRequest(title="重开后定位最新本地终态"))
+    for status, interrupt, expected in (
+        ("cancelled", None, "cancelled"), ("failed", None, "failed"), ("cancelled", "interrupt-user", "interrupted"),
+    ):
+        accepted = checkpoint_saver.accept_turn(
+            session.session_id, thread_id=session.thread_id,
+            accepted_ingress_id=f"ingress-{expected}", acceptance_idempotency_key=f"accept-{expected}",
+            job_id=f"job-{expected}", admission_idempotency_key=f"admission-{expected}", payload="测试当前轮次",
+        )
+        assert checkpoint_saver.mark_job_terminal_status(
+            session_id=session.session_id, thread_id=session.thread_id, job_id=f"job-{expected}",
+            status=status, interrupt_request_id=interrupt,
+        )
+        response = await list_session_child_threads(
+            session.session_id, _="local", request_id="cold-directory", session_service=session_service,
+            residency_tracker=thread_residency_tracker, approvals=approvals,
+        )
+        assert response.data.main_activity.status == expected
+        assert response.data.main_activity.execution_id == accepted["initial_execution_id"]
+        assert response.data.total == 0
+
+
+async def test_archived_thread_is_removed_from_batch_but_still_has_exact_report(
+    session_service: SessionService, owner_thread_creation_factory: OwnerThreadCreationFactory,
+    thread_residency_tracker: ThreadResidencyTracker, checkpoint_saver: RolloutCheckpointSaver,
+    approvals: ToolApprovalService,
+) -> None:
+    from contextlib import aclosing
+
+    from app.core.identifier import create_prefixed_id
+    from app.schemas.internal_v2.session import ThreadArchiveRequest
+
+    session, child, _ = await _seed_parent_with_child_thread(
+        session_service, owner_thread_creation_factory, checkpoint_saver, admit_execution=False,
+    )
+
+    async def stop(session_id, thread_id):
+        assert (session_id, thread_id) == (session, child)
+
+    async def reject_fork(*_):
+        pytest.fail("未创建 Fork")
+
+    session_service.bind_archive_stop(stop, reject_fork)
+
+    async def read(**options):
+        return await session_service.list_child_threads(
+            session,
+            read_residency=thread_residency_tracker.snapshots, waiting_for_user=approvals.waiting_for_user, **options,
+        )
+
+    async with aclosing(session_service.session_control_changes(session, directory="child_threads")) as stream:
+        await anext(stream)
+        for archived in (True, False):
+            selection = await session_service.thread_selection(session, child)
+            await session_service.set_thread_archived(session, child, ThreadArchiveRequest(
+                archived=archived, operation_id=create_prefixed_id("op"),
+                expected_session_node_revision=selection.session_node_revision,
+                expected_thread_catalog_revision=selection.thread_catalog_revision,
+            ), gateway_id=create_prefixed_id("gateway"), navigation_actor="user:archive-directory")
+            async with asyncio.timeout(5):
+                while True:
+                    changed = await anext(stream)
+                    assert changed.resource_ids == [child]
+                    delta = await read(thread_ids=changed.resource_ids)
+                    if bool(delta.removed_thread_ids) == archived:
+                        break
+            assert delta.items == (await read()).items
+            assert delta.removed_thread_ids == ([child] if archived else [])
+            report = await read(report_thread_id=child)
+            assert report.main_activity is None and report.items[0].thread_id == child
+    await session_service.close_thread_archives()

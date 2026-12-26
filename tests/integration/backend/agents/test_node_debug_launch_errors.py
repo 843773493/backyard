@@ -169,7 +169,7 @@ async def test_missing_node_executable_preserves_safe_history_and_retries_after_
                 params={"workspace_id": workspace_id},
             )
             assert contributions.status_code == 200, contributions.text
-            debuggers = contributions.json()["data"]["debuggers"]
+            debuggers = [item for item in contributions.json()["data"]["debuggers"] if item["type"] == "node"]
             assert len(debuggers) == 1, debuggers
             registration_id = debuggers[0]["registration_id"]
             created = await client.post("/api/v1/sessions", json={"title": "调试启动错误"})
@@ -236,7 +236,7 @@ async def test_missing_node_executable_preserves_safe_history_and_retries_after_
                 params={"workspace_id": workspace_id},
             )
             assert contributions.status_code == 200, contributions.text
-            current_debuggers = contributions.json()["data"]["debuggers"]
+            current_debuggers = [item for item in contributions.json()["data"]["debuggers"] if item["type"] == "node"]
             assert len(current_debuggers) == 1, current_debuggers
             current_debugger = current_debuggers[0]
             retried = await client.post(

@@ -56,13 +56,16 @@ test.each(["stable", "insiders"])("复制 %s 应用源码时仅交付所选品�
     ["LICENSE", Buffer.from("Backyard MIT License")],
     ["app/agent.py", Buffer.from("Agent 中文正文\n")],
     ["packages/process-runtime/bindings/python/backyard_process_runtime.py", Buffer.from("# 用户侧进程绑定\n")],
+    ["plugins/developer-tools/src/browser/server/browserStateStore.js", "// store"],
+    ["plugins/developer-tools/src/browser/server/migrations/v1_json_to_v2_bcp.js", "// migration"],
     ["packages/process-runtime/bindings/node/process-runtime.mjs", Buffer.from("// Node 进程绑定\n")],
     ["app/nested/运行逻辑 文件.py", Buffer.from([0, 1, 254, 255])],
     ["app/nested/compiled.pyc", Buffer.from("ignored app bytecode")],
     ["app/nested/__pycache__/cached.pyc", Buffer.from("ignored app cache")],
     ["configs/工作区 config.jsonc", Buffer.from('{"enabled": true}\n')],
-    ["configs/workspace_inline.jsonc", Buffer.from('{"settings":{"workspace":{"llm":{"providers":{}}}}}\n')],
-    ["configs/workspace_dev.jsonc", Buffer.from("开发模型配置")],
+    [".env", Buffer.from("OPENAI_API_KEY=isolated-staging-test\n")],
+    ["configs/workspace_inline.jsonc", readFileSync("configs/workspace_inline.jsonc")],
+    ["configs/workspace_dev.jsonc", readFileSync("configs/workspace_dev.jsonc")],
     ["configs/tests/workspace/default.jsonc", Buffer.from("测试模型配置")],
     ["configs/__pycache__/cached.pyc", Buffer.from("ignored config cache")],
     ["resources/模板目录/资源 文件.json", Buffer.from("资源 bytes")],
@@ -120,8 +123,8 @@ test.each(["stable", "insiders"])("复制 %s 应用源码时仅交付所选品�
   const expected = files
     .filter(([relative]) =>
       !relative.split("/").includes("__pycache__") && !relative.endsWith(".pyc") &&
-      !relative.startsWith("plugins/") && !relative.endsWith(".test.js") &&
-      relative !== "configs/workspace_dev.jsonc" && !relative.startsWith("configs/tests/") &&
+      (!relative.startsWith("plugins/") || relative.endsWith("/browserStateStore.js") || relative.endsWith("/v1_json_to_v2_bcp.js")) && !relative.endsWith(".test.js") &&
+      relative !== ".env" && relative !== "configs/workspace_dev.jsonc" && !relative.startsWith("configs/tests/") &&
       !relative.startsWith("resources/branding/"),
     )
     .concat(icons.map((name) => [`resources/branding/${name}`, Buffer.from(`${id === "insiders" ? "黄色" : "绿色"} ${name}`)]))

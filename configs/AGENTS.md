@@ -20,6 +20,8 @@
 
 # 规范
 
+- Workspace 语音沿 `settings.workspace.voice.transcription.model` 和 `settings.workspace.voice.realtime.model` 独立选择 `provider_id` 与 `model_id`。在工作台「语音」设置中选择、关闭或清除当前层覆盖。麦克风设备和音色只保留在当前客户端。开发默认值见 [workspace_dev.jsonc](workspace_dev.jsonc)，发行模板不携带开发模型。真实上游验证见[测试与验证约定](../docs/architecture/testing-and-verification.md#语音工作台验收)。
+
 - 新增迁移和兼容代码前，先核实根 `AGENTS.md` 定义的 `R_previous`、`R_current` 两个已验收 release 提交；准备下一版时比较 `R_current` 与明确候选 SHA。根/dev/实验 Home 的临时配置与半成品库不构成旧版契约，不自动为它们实现迁移、修复或旧字段回退。
 - 数据不匹配时明确报告并优先使用新的隔离 Home/工作区；未确认可丢弃的数据不得覆盖或清理。缺少 release 基线不等于可删除既有迁移，移除前核对全部调用方与支持链。
 - JSONC 文档和 SQLite 配置快照的语义转换放在 `migrations/<domain>/`。跨文件、数据库的预检、提交与恢复放在 `maintenance/`。数据库 schema 的有序迁移归各数据库 owner 的 `migrations/`。详见[迁移目录与边界](../docs/architecture/worktree-and-release-policy.md#迁移目录与边界)。

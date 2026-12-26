@@ -117,7 +117,8 @@ async def test_authorization_continues_without_new_user_turn(
         resolver = get_session_path_resolver(case.mount.workspace_root / ".bkyd/sessions")
         inherited = {}
         inherited_turns = 0
-        if child:
+        # 新 child 在首个实际 Turn 前可以只有来源引用，不为读取基线创建空 rollout。
+        if child and (resolver.resolve_thread_node(session, thread) / "rollout/index.sqlite").is_file():
             with RolloutCheckpointSaver(resolver.sessions_root) as saver:
                 inherited = {item.assembly_id: item.request_hash for item in read_retained_request_snapshots(saver._storage, session, thread)}
             with closing(sqlite3.connect(resolver.resolve_thread_node(session, thread) / "rollout/index.sqlite")) as database:

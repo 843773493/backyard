@@ -309,8 +309,22 @@ async function start() {
   server.on('error', cause => { void failStartup(cause); });
 
   const partition = session.fromPartition('persist:backyard');
-  partition.setPermissionRequestHandler((_contents, permission, callback, details) => {
-    callback(details.requestingUrl.startsWith(origin + '/') && permission === 'clipboard-sanitized-write');
+  /** @type {WeakSet<Electron.WebContents>} */
+  const workbenchPages = new WeakSet();
+  /** @param {Electron.WebContents | null} contents @param {Electron.PermissionCheckHandlerHandlerDetails} details */
+  function isWorkbenchDocument(contents, details) {
+    return Boolean(contents && workbenchPages.has(contents) && details.isMainFrame && details.requestingUrl
+      && details.requestingUrl === contents.getURL() && contents.mainFrame.origin === origin
+      && new URL(details.requestingUrl).pathname === '/');
+  }
+  partition.setPermissionCheckHandler((contents, permission, requestingOrigin, details) => {
+    if (permission === 'clipboard-sanitized-write') return requestingOrigin === origin;
+    return permission === 'media' && details.mediaType === 'audio' && isWorkbenchDocument(contents, details);
+  });
+  partition.setPermissionRequestHandler((contents, permission, callback, details) => {
+    if (permission === 'clipboard-sanitized-write') return callback(details.requestingUrl.startsWith(origin + '/'));
+    callback(permission === 'media' && 'mediaTypes' in details && details.mediaTypes?.length === 1
+      && details.mediaTypes[0] === 'audio' && isWorkbenchDocument(contents, details));
   });
   let quitting = false;
   let stopOnQuit = false;
@@ -397,6 +411,7 @@ async function start() {
   /** @param {BrowserWindow} window @param {string} navigationOrigin @param {boolean} workbench */
   function attachWindow(window, navigationOrigin, workbench) {
     const contents = window.webContents;
+    if (workbench) workbenchPages.add(contents);
     if (workbench && updates) {
       const trusted = (/** @type {Electron.WebFrameMain | null} */ frame) => frame && frame === contents.mainFrame
         && frame.origin === origin && new URL(frame.url).pathname === '/';

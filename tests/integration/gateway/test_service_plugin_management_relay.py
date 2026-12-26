@@ -498,9 +498,9 @@ def test_plugin_management_and_call_relay_to_original_gateway(
             **target, "package_id": "relay.management.probe", "package_version": "1.0.0",
         }, "relay-uninstall-retired-version")
 
-        # 显式重连退役旧路由订阅；新流只重读原声明，不重启实例或重放命令。
+        # 健康隧道上的 RPC 重验保留原观察。实际退役由后面的解除登记验证。
         with client_a.stream("POST", "/api/gateway/service-plugins/commands/events", json=target,
-                            headers={**headers, "X-Request-ID": "relay-command-before-reconnect"}, timeout=15) as stream:
+                            headers={**headers, "X-Request-ID": "relay-command-before-reconnect"}, timeout=25) as stream:
             stream.raise_for_status()
             lines = stream.iter_lines()
             snapshot = json.loads(next(lines))
@@ -509,8 +509,7 @@ def test_plugin_management_and_call_relay_to_original_gateway(
             reconnected = client_a.post(f"/api/gateway/remote-gateways/{connection_id}/reconnect",
                 headers={"X-Request-ID": "plugin-command-reconnect"}).raise_for_status()
             assert reconnected.headers["X-Request-ID"] == reconnected.json()["request_id"] == "plugin-command-reconnect"
-            terminal, = [json.loads(line) for line in lines]
-            assert terminal["event"] == "realtime_error" and terminal["data"]["status"] == 503
+            assert json.loads(next(lines))["type"] == "heartbeat"
         with client_a.stream("POST", "/api/gateway/service-plugins/commands/events", json=target,
                             headers={**headers, "X-Request-ID": "relay-command-after-reconnect"}, timeout=15) as stream:
             stream.raise_for_status()
@@ -562,6 +561,15 @@ def test_plugin_management_and_call_relay_to_original_gateway(
         exchange(client_a, "/api/gateway/service-plugins/uninstall", {
             **target, "package_id": "relay.management.probe", "package_version": "1.1.0",
         }, "relay-uninstall-unbound-version")
+        with client_a.stream("POST", "/api/gateway/service-plugins/commands/events", json=target,
+                             headers={**headers, "X-Request-ID": "relay-command-retire"}, timeout=25) as stream:
+            stream.raise_for_status()
+            lines = stream.iter_lines()
+            assert json.loads(next(lines))["event"] == "snapshot"
+            client_a.delete(f"/api/gateway/remote-gateways/{connection_id}").raise_for_status()
+            terminal = json.loads(next(lines))
+            assert terminal["event"] == "realtime_error" and terminal["data"]["status"] == 503
+            assert next(lines, None) is None
         for index, client in enumerate((client_a, client_b)):
             inventory = PluginInventoryResultDTO.model_validate(exchange(client, "/api/gateway/service-plugins/inventory", {"gateway_id": (gateway_a, gateway_b)[index]},
                                  f"native-final-inventory-{index}", remote=False))

@@ -125,6 +125,7 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.mcp_con
 )
 from app.services.infrastructure.rollout_context.runtime.context_sources.models import (
     PendingContextSourceBatch,
+    SkillCatalogActivationSnapshot,
 )
 from app.services.infrastructure.rollout_context.runtime.context_sources.skill_catalog import (
     skill_catalog_from_activation,
@@ -142,6 +143,30 @@ from app.services.infrastructure.rollout_context.runtime.summary_compiler import
 from app.services.infrastructure.rollout_context.storage.primitives import (
     RolloutReadSnapshot,
 )
+
+
+def _check_plugin_mentions(
+    items: Sequence[CanonicalItemRecord], previous: ContextAssemblySnapshot | None,
+    catalog: SkillCatalogActivationSnapshot | None, turn_id: str | None,
+) -> None:
+    """只核对本次首次采用的用户输入。历史、Fork 和已封存重试不重新选择。"""
+    for item in items:
+        if item.semantic_kind != "user_input" or item.turn_id != turn_id:
+            continue
+        content = item.payload.get("content") if isinstance(item.payload, Mapping) else item.payload
+        if not isinstance(content, list):
+            continue
+        for block in content:
+            metadata = block.get("metadata") if isinstance(block, Mapping) else None
+            if not isinstance(metadata, Mapping) or metadata.get("kind") != "message_plugin" or metadata.get("origin") != "generated":
+                continue
+            if previous is not None and any(ref.ref_id == item.item_id for ref in previous.refs):
+                break
+            if catalog is None or metadata["id"] not in catalog.plugin_refs or any(
+                name not in catalog.entries or catalog.entries[name].entry_identity != identity
+                for name, identity in metadata["skill_entries"].items()
+            ):
+                raise mark_public_failure(ValueError("所选插件或关联技能已失效，请移除或重新选择插件后发送"))
 
 
 @dataclass(frozen=True, slots=True)
@@ -706,6 +731,7 @@ def prepare_context_or_reuse_seal(
                         boundary_items.append(item)
                         insert_at += 1
                         items, compile_plan, plan, preparation = trial_items, trial, trial_plan, trial_preparation
+                _check_plugin_mentions(items, previous, frozen_skills, turn_id)
                 omitted = ()
             if derived:
                 # 派生请求沿显式块计划封存，不触发主会话自动压缩。

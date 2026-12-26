@@ -1,9 +1,10 @@
+import { sharedObservation } from "./stream/sharedObservation";
 import type { APIResponse } from "../types/backend";
-import type { BrowserResourceCreateRequest, ResourceThreadRef, TerminalAppearanceRequest, TerminalResourceCreateRequest, WorkspaceResourceDTO, WorkspaceResourceListDTO } from "../types/protocol_generated/backyard/workspace/v2/public";
-import { requestJson, unwrapApiData, workspaceHeader } from "./http";
-import type { WorkspaceRequestSelection } from "./workspaceIdentity";
+import type { BrowserResourceCreateRequest, ResourceThreadRef, TerminalAppearanceRequest, TerminalResourceCreateRequest, WorkspaceResourceDTO, WorkspaceResourceListDTO } from "@backyard/protocol/json/workspace/v2/public";
+import { requestGatewayContent, requestJson, unwrapApiData, workspaceHeader } from "./http";
+import { workspaceRequestKey, type WorkspaceRequestSelection } from "./workspaceIdentity";
 import { consumeRealtimeSubscription } from "./stream/realtime";
-import {  defineRealtimeEvent } from "../../../../shared/realtime.js";
+import { defineRealtimeEvent } from "../../../../shared/realtime.js";
 import { validateResourceChanges } from "../../../../shared/sseRuntime.js";
 
 export type { ResourceThreadRef, WorkspaceResourceDTO };
@@ -12,48 +13,22 @@ export type WorkspaceConnectionKind = "terminal" | "browser";
 export type BrowserResourcePolicy = "automatic" | "keep_alive";
 export type TerminalAppearanceChange = { title: string } | { icon: string };
 
-interface ResourceObserver { changed: (ids: string[] | null) => void; finish: (error?: unknown) => void }
-interface ResourceObservation { controller: AbortController; observers: Set<ResourceObserver>; connected: boolean }
-const resourceObservations = new Map<string, ResourceObservation>();
+const observeResources = sharedObservation<(ids: string[] | null) => void, { ready: boolean }>(
+  () => ({ ready: false }), (state, listener) => { if (state.ready) listener(null); },
+);
 
 /** 相同工作区与资源类型共享一次失效订阅；它只是逻辑订阅，物理连接仍归实时入口。 */
 export function observeWorkspaceResources(port: number, workspaceId: WorkspaceRequestSelection, onChanged: (resourceIds: string[] | null) => void, signal: AbortSignal, kind: WorkspaceConnectionKind = "terminal"): Promise<void> {
   if (signal.aborted) return Promise.resolve();
   const headers = workspaceHeader(workspaceId);
-  const key = JSON.stringify([port, headers, kind]);
-  let source = resourceObservations.get(key);
-  const start = !source;
-  if (!source) {
-    source = { controller: new AbortController(), observers: new Set(), connected: false };
-    resourceObservations.set(key, source);
-  }
-  const current = source;
-  return new Promise<void>((resolve, reject) => {
-    const observer: ResourceObserver = { changed: onChanged, finish: error => {
-      if (!current.observers.delete(observer)) return;
-      signal.removeEventListener('abort', abort);
-      if (!current.observers.size) {
-        current.controller.abort();
-        if (resourceObservations.get(key) === current) resourceObservations.delete(key);
-      }
-      if (error === undefined) resolve(); else reject(error);
-    } };
-    const abort = () => observer.finish();
-    current.observers.add(observer);
-    signal.addEventListener('abort', abort, { once: true });
-    if (current.connected) {
-      try { onChanged(null); } catch (error) { observer.finish(error); }
-    }
-    if (start) void consumeRealtimeSubscription(port, () => ({ path: `/api/v1/resources/events?kind=${kind}`, headers }), {
-      signal: current.controller.signal, onConnected: () => { current.connected = true; },
-      events: { resources_changed: defineRealtimeEvent((data, frame) => validateResourceChanges(data), ids => {
-        for (const listener of [...current.observers]) {
-          try { listener.changed(ids); } catch (error) { listener.finish(error); }
-        }
-      }) },
-    }).then(() => { for (const listener of [...current.observers]) listener.finish(); },
-      error => { for (const listener of [...current.observers]) listener.finish(error); });
-  });
+  const key = JSON.stringify([port, typeof workspaceId === "string" ? workspaceId : workspaceRequestKey(workspaceId), kind]);
+  return observeResources(key, onChanged, signal, (sourceSignal, state, notify) =>
+    consumeRealtimeSubscription(port, () => ({ path: `/api/v1/resources/events?kind=${kind}`, headers }), {
+      signal: sourceSignal,
+      onDisconnected: () => { state.ready = false; },
+      events: { resources_changed: defineRealtimeEvent(data => validateResourceChanges(data),
+        ids => { state.ready = true; notify(listener => listener(ids)); }) },
+    }));
 }
 
 export async function listWorkspaceResources(port: number, workspaceId: WorkspaceRequestSelection, kind: WorkspaceConnectionKind, signal?: AbortSignal,
@@ -100,6 +75,17 @@ export async function setTerminalAppearance(port: number, workspaceId: Workspace
   ));
 }
 
+export function browserCaptureDownload(port: number, workspace: string, uri: string) {
+  return { port, workspace, headers: workspaceHeader(workspace),
+    path: `/api/v1/resources/browser-captures/download?${new URLSearchParams({ uri })}`,
+    suggestedName: uri.slice(uri.lastIndexOf("/") + 1) };
+}
+
+export async function readBrowserCapture(port: number, workspace: string, uri: string, signal: AbortSignal) {
+  const { path, headers } = browserCaptureDownload(port, workspace, uri);
+  return requestGatewayContent(port, path, { headers, signal }, response => response.blob());
+}
+
 export async function createWorkspaceBrowser(
   port: number, workspaceId: WorkspaceRequestSelection, thread: ResourceThreadRef | null,
   retentionScope: "thread" | "workspace" = "thread",
@@ -116,6 +102,29 @@ export async function createWorkspaceBrowser(
       } satisfies BrowserResourceCreateRequest),
     },
   ));
+}
+
+/** 只在选定机器的受管 Chromium 内执行网页。调用者接管成功创建的资源。 */
+export async function openHtmlBrowser(port: number, workspace: WorkspaceRequestSelection, uri: string, thread?: ResourceThreadRef) {
+  const resource = await createWorkspaceBrowser(port, workspace, thread ?? null, thread ? "thread" : "workspace");
+  try {
+    return await navigateHtmlBrowser(port, workspace, resource, uri, thread);
+  } catch (cause) {
+    try { await controlWorkspaceResource(port, workspace, resource, "stop", thread); }
+    catch (cleanup) { throw new AggregateError([cause, cleanup], `${cause} · ${cleanup}`); }
+    throw cause;
+  }
+}
+
+export async function navigateHtmlBrowser(port: number, workspace: WorkspaceRequestSelection, resource: WorkspaceResourceDTO,
+  uri: string, thread?: ResourceThreadRef) {
+  const result = unwrapApiData(await requestJson<APIResponse<{ browser: WorkspaceResourceDTO }>>(
+    port, `/api/v1/resources/${encodeURIComponent(resource.resource_id)}/browser-operation`, {
+      method: "POST", headers: workspaceHeader(workspace), timeoutMs: 65_000,
+      body: JSON.stringify({ expected_revision: resource.owner_revision, action: "open-html", thread, payload: { uri } }),
+    },
+  ));
+  return result.browser;
 }
 
 export async function openPersistentWorkspaceBrowser(port: number, workspaceId: WorkspaceRequestSelection): Promise<WorkspaceResourceDTO> {
@@ -148,12 +157,4 @@ export async function controlWorkspaceResource(
       body: JSON.stringify({ expected_revision: resource.owner_revision, thread }),
     },
   ));
-}
-
-export async function observeSessionResources(port: number, workspaceId: WorkspaceRequestSelection, sessionId: string, signal: AbortSignal,
-  changed: (ids: string[] | null) => void): Promise<void> {
-  await consumeRealtimeSubscription(port, () => ({ path: `/api/v1/sessions/${encodeURIComponent(sessionId)}/resources/events`,
-    headers: workspaceHeader(workspaceId) }), { signal, events: {
-      resources_changed: defineRealtimeEvent((data, frame) => validateResourceChanges(data), changed),
-    } });
 }

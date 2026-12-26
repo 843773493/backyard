@@ -1,7 +1,7 @@
 import { t } from "../../../../shared/core/i18n/index.js";
 import { useEffect, useState } from "react";
 import { locateLLMRequestLog, type LocatedLLMRequestLog } from "../../api/session/sessionMessages";
-import type { LLMRequestLogMatchDTO } from "../../types/protocol_generated/backyard/workspace/v2/public";
+import type { LLMRequestLogMatchDTO } from "@backyard/protocol/json/workspace/v2/public";
 import { errorMessage } from "../../utils/errorMessage";
 
 export interface RequestLogNavigation {

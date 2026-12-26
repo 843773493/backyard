@@ -10,8 +10,8 @@ const restores: Array<() => void> = [];
 afterEach(() => { restores.splice(0).forEach(restore => restore()); restoreGatewayTestEnvironment(); });
 const noop = async () => {};
 const props: GatewaySettingsContentProps = { page: 'connections', entryGatewayId: 'gateway_local', target: { gateway_id: 'gateway_local' }, workspaces: [], revision: 0,
-  onCloseDialog: noop, onChanged: noop, onShowConnectionActions: noop, mutateWorkspaceDirectory: noop, refreshWorkspaceDirectory: noop, onRemoteGatewayReconnected: noop,
-  onOpenConfiguration: noop, onOpenLogs: noop, onOpenChannelThread: noop };
+  onCloseDialog: noop, onChanged: noop, onShowConnectionActions: noop, mutateWorkspaceDirectory: noop, refreshWorkspaceDirectory: noop,
+  onOpenConfiguration: noop, onOpenLogs: noop, onOpenChannelThread: noop, onInstallPlugins: noop };
 async function mount(overrides: Partial<GatewaySettingsContentProps> = {}) {
   let renderer!: ReactTestRenderer;
   await act(async () => {
@@ -28,7 +28,7 @@ async function mount(overrides: Partial<GatewaySettingsContentProps> = {}) {
 
 test('健康读取失败仍订阅冻结入口的连接目录，默认仅显示原因', async () => {
   const watcher = spyOn(gatewayApi, 'watchGatewayManagementTargets').mockImplementation(async (_port, accept) => {
-    accept({ local_gateway_id: 'gateway_local', revision: 1, items: [] });
+    accept({ local_gateway_id: 'gateway_local', instance_id: 'entry', sequence: 1, revision: 1, items: [] });
   });
   restores.push(() => watcher.mockRestore());
   const paths: string[] = [];
@@ -63,5 +63,26 @@ test('设备访问按需读取；未打开连接页时不追加健康检查', as
     expect(JSON.stringify(renderer.toJSON())).toContain('暂无已授权的外部设备');
     expect(paths).toContain('/api/gateway/inbound-access');
     expect(paths).not.toContain('/api/gateway/health');
+  } finally { await act(async () => renderer.unmount()); }
+});
+
+test('空通道可进入原插件管理，权限拒绝后显示原因且不展示旧连接的入口', async () => {
+  const channels = await import('../../../api/gateway/channels');
+  const watch = spyOn(channels, 'watchChannelSnapshot').mockImplementation(async (target, _signal, accept) => {
+    if (target.gateway_connection_id) throw new Error('拒绝通道管理权限');
+    accept({ gateway_id: target.gateway_id, revision: '1', configuration_revision: 'first', writable_source_keys: [],
+      providers: [], accounts: [], chats: [], bindings: [], deliveries: [], flows: [] });
+  });
+  restores.push(() => watch.mockRestore());
+  let installs = 0;
+  const renderer = await mount({ page: 'channels', onInstallPlugins: () => { installs++; } });
+  try {
+    renderer.root.findByProps({ className: 'gateway-channel-link' }).props.onClick();
+    expect(installs).toBe(1);
+    await act(async () => { renderer.update(<WarmConfirmProvider><GatewaySettingsContent {...props} page="channels"
+      target={{ ...props.target, gateway_connection_id: 'other' }} /></WarmConfirmProvider>); });
+    expect(JSON.stringify(renderer.toJSON())).toContain('拒绝通道管理权限');
+    expect(renderer.root.findAllByProps({ className: 'gateway-channel-link' })).toHaveLength(0);
+    expect(watch.mock.calls[0][1].aborted).toBe(true);
   } finally { await act(async () => renderer.unmount()); }
 });

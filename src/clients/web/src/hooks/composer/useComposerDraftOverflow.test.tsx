@@ -174,3 +174,19 @@ test("草稿恢复前不发布外部writer，附加写入失败保留输入并�
     } finally { writer.mockRestore(); }
   } finally { reader.mockRestore(); }
 });
+
+test("开始配置只追加示例和精确来源 Skill，保留同名选择并按资源 ID 去重", async () => {
+  const key = composerDraftScopeKey(workspaceKey("plugin-setup"), "session", "gateway", "a");
+  const existing = { id: "workspace-skill", name: "setup" };
+  const setup = { id: "plugin-skill", name: "setup" };
+  await updateComposerDraft(key, draft => ({ ...draft, content: "原草稿", revision: crypto.randomUUID(), skills: [existing] }));
+  let controller: ComposerDraftController | undefined;
+  function Draft() {
+    const draft = useComposerDraft(key, message => { throw new Error(message); });
+    controller = draft.append ? { append: draft.append } : undefined;
+    return null;
+  }
+  await act(async () => { renderers.push(create(<Draft />)); await flush(); });
+  await act(async () => { await controller!.append("示例"); await controller!.append("配置", setup); await controller!.append("继续", setup); });
+  expect(await readComposerDraft(key)).toMatchObject({ content: "原草稿\n示例\n配置\n继续", skills: [existing, setup] });
+});

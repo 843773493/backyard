@@ -26,17 +26,24 @@ let snapshot: WorkspaceSnapshot = { gatewayId: null, workspaces: [], activeId: n
 let navigationSwitching = false;
 let selectionVersion = 0;
 let refreshing: Promise<void> | undefined;
+let refreshingView: Promise<void> | undefined;
 let observation: AbortController | undefined;
 let credentialVersion = 0;
 const waits = new Map<string, { pending: Promise<void>; controller: AbortController; users: number }>();
-onGatewayTokenInvalidated(0, () => {
+onGatewayTokenInvalidated(0, reason => {
+  if (reason === 'refresh') return;
   credentialVersion += 1;
   const wasObserving = observation !== undefined;
   observation?.abort();
   observation = undefined;
-  refreshing = undefined;
+  refreshing = refreshingView = undefined;
   workspaceContext.publish({ gatewayId: null, workspaces: [], activeId: null, settings: null, loading: true, error: null });
-  if (wasObserving) void workspaceContext.refreshDirectory().catch(cause => workspaceContext.reportDirectoryFailure(cause));
+  if (wasObserving) {
+    const credentials = credentialVersion;
+    void workspaceContext.refreshDirectory().catch(cause => {
+      if (credentials === credentialVersion) workspaceContext.reportDirectoryFailure(cause);
+    });
+  }
 });
 
 function observeDirectory(): void {
@@ -87,7 +94,9 @@ export const workspaceContext = {
   subscribe(listener: () => void): () => void { listeners.add(listener); return () => { listeners.delete(listener); }; },
   publish(next: WorkspaceSnapshot): void {
     // 首次识别入口身份不会使并行读取的首份工作区目录失效。
-    if (next.activeId !== snapshot.activeId || (snapshot.gatewayId !== null && next.gatewayId !== snapshot.gatewayId)) selectionVersion += 1;
+    const switched = snapshot.gatewayId !== null && next.gatewayId !== snapshot.gatewayId;
+    if (switched) refreshing = refreshingView = undefined;
+    if (next.activeId !== snapshot.activeId || switched) selectionVersion += 1;
     if (next.gatewayId === snapshot.gatewayId && next.workspaces === snapshot.workspaces && next.directoryCursor === snapshot.directoryCursor && next.activeId === snapshot.activeId
       && next.settings === snapshot.settings && next.loading === snapshot.loading && next.error === snapshot.error) return;
     snapshot = next;
@@ -114,13 +123,14 @@ export const workspaceContext = {
     const credentials = credentialVersion;
     const read = this.runDirectoryTask(async () => {
       if (isCurrentNavigation && !isCurrentNavigation()) return;
+      const entry = snapshot.gatewayId;
       const selection = selectionVersion;
       let directory: GatewayWorkspaceList;
       let gatewayId: string;
       try {
         [directory, gatewayId] = await Promise.all([listGatewayWorkspaces(0), browserGatewayId(0)]);
       } catch (cause) {
-        if (credentialVersion === credentials && (!isCurrentNavigation || isCurrentNavigation())) {
+        if (credentialVersion === credentials && snapshot.gatewayId === entry && (!isCurrentNavigation || isCurrentNavigation())) {
           this.reportDirectoryFailure(cause);
         }
         if (isCurrentNavigation) throw cause;
@@ -128,6 +138,8 @@ export const workspaceContext = {
       }
       if (credentialVersion !== credentials) throw new Error(t('quickAccess.resource.identityChanged'));
       if (isCurrentNavigation && !isCurrentNavigation()) return;
+      // 允许并发确认同一个入口。入口已经切换时，旧目录及其活动选择均不能发布。
+      if (snapshot.gatewayId !== entry && (entry !== null || snapshot.gatewayId !== gatewayId)) return;
       // 只有仍持有导航意图的补读可以在切换期间发布 Gateway 已确认的活动工作区。
       this.applyDirectory(directory, selection, gatewayId, Boolean(isCurrentNavigation));
       observeDirectory();
@@ -135,12 +147,20 @@ export const workspaceContext = {
     if (!isCurrentNavigation) refreshing = read;
     return read;
   },
-  async refresh(): Promise<void> {
-    if (snapshot.loading || snapshot.error || !snapshot.gatewayId) await this.refreshDirectory();
-    const { gatewayId, settings } = snapshot;
-    if (!gatewayId || settings || snapshot.error) return;
-    const loaded = await getBrowserUiSettings(0);
-    if (snapshot.gatewayId === gatewayId && !snapshot.settings) this.publish({ ...snapshot, settings: loaded });
+  refresh(): Promise<void> {
+    if (refreshingView) return refreshingView;
+    const credentials = credentialVersion;
+    const directory = snapshot.loading || snapshot.error || !snapshot.gatewayId ? this.refreshDirectory() : Promise.resolve();
+    const read = directory.then(async () => {
+      const { gatewayId, settings, loading, error } = snapshot;
+      if (credentials !== credentialVersion || !gatewayId || settings || loading || error) return;
+      const loaded = await getBrowserUiSettings(0);
+      if (credentials === credentialVersion && snapshot.gatewayId === gatewayId && !snapshot.settings) {
+        this.publish({ ...snapshot, settings: loaded });
+      }
+    }).finally(() => { if (refreshingView === read) refreshingView = undefined; });
+    refreshingView = read;
+    return read;
   },
   async ensureReady(signal?: AbortSignal): Promise<WorkspaceSnapshot> {
     if (snapshot.loading || snapshot.error || !snapshot.gatewayId) {

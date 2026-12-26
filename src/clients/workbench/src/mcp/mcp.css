@@ -1,8 +1,8 @@
 /* 保留原列表高度，错误在底部覆盖层显示，不把刷新提示插入列表上方。 */
-.backyard-mcp-connections {
+.backyard-mcp-services {
   position: relative;
 }
-.backyard-mcp-connections.has-mcp-items .message-container {
+.backyard-mcp-services.has-mcp-items .message-container {
   position: absolute;
   bottom: 0;
   inset-inline: 0;
@@ -19,4 +19,13 @@
   color: var(--bkyd-error-foreground);
   border-inline-start: 2px solid currentColor;
   --vscode-notificationsErrorIcon-foreground: var(--bkyd-error-foreground);
+}
+
+.backyard-mcp-services .mcp-empty-actions { display: flex; gap: 6px; flex-wrap: wrap; margin-block: 8px; }
+.backyard-mcp-services .mcp-empty-actions .monaco-button { width: auto; }
+.backyard-mcp-services .message-container:has(.codicon-error) .mcp-empty-actions { display: none; }
+
+.mcp-server-editor .mcp-service-section {
+  box-sizing: border-box; padding: 12px; margin: 0; height: 100%; width: 100%;
+  overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text;
 }

@@ -193,7 +193,17 @@ function formatCustomToolCardContent(item: AggregatedToolItem): ToolDetails {
   };
 }
 
+export interface McpToolReference {
+  gatewayId: string;
+  workspaceId: string;
+  serverId: string;
+  registrationId: string;
+  displayName: string;
+  persistent: boolean;
+}
+
 export interface ToolRowDisplay {
+  mcp?: McpToolReference;
   toolLabel?: string;
   previewText: string;
   /** 悬停显示的完整调用参数；无可读参数时为 undefined。 */
@@ -265,6 +275,22 @@ function deriveToolRowDisplayFields(
     };
   }
   const resultRecord = toolResultRecord(item);
+  if ((item.toolName === "connections.manage" || invocationInput?.tool_name === "connections.manage")
+      && !item.failed && !item.active && resultRecord.authorization_layer === "server"
+      && isRecord(resultRecord.target) && isRecord(resultRecord.registration)) {
+    const { gateway_id, workspace_id } = resultRecord.target;
+    const { server_id, registration_id, display_name, persistent, action } = resultRecord.registration;
+    if (action !== "remove" && typeof gateway_id === "string" && typeof workspace_id === "string"
+        && typeof server_id === "string" && typeof registration_id === "string" && registration_id
+        && typeof display_name === "string" && typeof persistent === "boolean") {
+      return {
+        previewText: display_name,
+        mcp: { gatewayId: gateway_id, workspaceId: workspace_id, serverId: server_id, registrationId: registration_id,
+          displayName: display_name, persistent },
+        detailsContent: includeExpandedContent ? formatCustomToolCardContent(item) : null,
+      };
+    }
+  }
   if (item.toolName === "workspace_file_transfer" && !item.failed
       && resultRecord.state === "awaiting_user_confirmation" && isRecord(resultRecord.download)) {
     const { path, name, gateway_id, workspace_id } = resultRecord.download;

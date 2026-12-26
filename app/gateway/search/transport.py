@@ -9,6 +9,7 @@ import httpx
 from pydantic import ValidationError
 
 from app.core.failures import report_failure
+from app.core.search_deadline import SEARCH_MAX_SECONDS, bounded_seconds
 from app.core.shielded_cleanup import run_sync_shielded
 from app.gateway.control.catalog_search import GatewaySessionCatalogSearchService
 from app.gateway.control.diagnostic_log_transport import read_diagnostic_log_target
@@ -124,10 +125,13 @@ class SearchTransport:
         assert job.key.owner is not None
         deadline = job.request.deadline_at
         assert deadline is not None
+        remaining = bounded_seconds(SEARCH_MAX_SECONDS, deadline, utc_now=time())
+        if remaining <= 0:
+            raise SearchBranchError("deadline", "搜索总期限已到，分支未分发", retryable=True)
         try:
             async with self.client.stream(
                 "POST", f"{route.base_url}/api/v1/search", headers=route.headers,
-                json=job.request.model_dump(mode="json"), timeout=max(0.001, deadline - time()),
+                json=job.request.model_dump(mode="json"), timeout=remaining,
             ) as response:
                 body = bytearray()
                 async for chunk in response.aiter_bytes(chunk_size=65536):

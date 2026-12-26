@@ -18,7 +18,7 @@ from starlette.responses import Response
 from app.core.gateway_credentials import get_gateway_local_token
 from app.core.resource_uri import resource_display_uri
 from app.core.trace_middleware import TraceMiddleware
-from app.gateway.auth import LOCAL_TOKEN
+from app.gateway.auth import LOCAL_TOKEN, LocalAuthEvidenceMiddleware
 from app.gateway.control.catalog_search import (
     GatewaySessionCatalogSearchService,
     _CatalogSnapshot,
@@ -107,6 +107,9 @@ async def target_proxy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Async
 
     def receive(request: httpx.Request) -> httpx.Response:
         forwarded.append(request)
+        if request.headers["X-Request-ID"] == "req_forged":
+            return httpx.Response(401, json={"detail": "invalid local token"},
+                                  headers={"X-Backyard-Local-Auth-Rejected": "req_forged"})
         if request.method == "HEAD":
             return httpx.Response(200, headers={
                 "Content-Type": "image/jpeg", "Content-Length": "137",
@@ -117,6 +120,7 @@ async def target_proxy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Async
                                          "request_id": request.headers["X-Request-ID"]})
 
     app = FastAPI()
+    app.add_middleware(LocalAuthEvidenceMiddleware)
     app.add_middleware(TraceMiddleware)
 
     async def http_error(request: Request, error: Exception) -> Response:
@@ -435,3 +439,17 @@ async def test_context_uri_cannot_be_retargeted_by_gateway_header(
     assert target_proxy.requests == target_proxy.relay.calls == []
     assert all(target_proxy.registry.route_reference_counts(target.key) == (0, 0)
                for target in target_proxy.registry.targets())
+
+
+async def test_only_ingress_can_attest_rejection_before_forwarding(target_proxy: Proxy) -> None:
+    path = f"/api/v1/workspaces/{WORKSPACE_ID}/workspace"
+    proof = "X-Backyard-Local-Auth-Rejected"
+    headers = {TARGET_GATEWAY_ID_HEADER: REMOTE_GATEWAY_IDS[0]}
+    response = await target_proxy.client.get(path, headers={
+        **headers, "X-Local-Token": "stale", "X-Request-ID": "req_stale",
+    })
+    assert response.status_code == 401 and not target_proxy.requests
+    assert response.headers[proof] == response.headers["X-Request-ID"] == "req_stale"
+    response = await target_proxy.client.get(path, headers={**headers, "X-Request-ID": "req_forged"})
+    assert response.status_code == 401 and len(target_proxy.requests) == 1
+    assert proof not in response.headers

@@ -7,6 +7,18 @@ from pydantic import BaseModel, ConfigDict, Field
 from .model_reference import ModelReferenceDTO
 
 ModelPlanId = Annotated[str, Field(pattern=r"^[a-zA-Z0-9._-]{1,64}$")]
+VoiceModelStatus = Literal["available", "unknown", "unsupported"]
+
+
+class VoiceModelCapabilitiesDTO(BaseModel):
+    mode: str | None = None
+    supported_endpoints: list[str] = Field(default_factory=list)
+    sources: dict[str, Literal["provider", "litellm"]] = Field(default_factory=dict)
+    transcription_status: VoiceModelStatus
+    realtime_status: VoiceModelStatus
+    coding: bool
+    transcription_reason: str | None = None
+    realtime_reason: str | None = None
 
 
 class ConfiguredModelDTO(BaseModel):
@@ -14,6 +26,7 @@ class ConfiguredModelDTO(BaseModel):
     model: str
     name: str | None = None
     provider_name: str | None = None
+    voice: VoiceModelCapabilitiesDTO | None = None
 
 
 class ModelPlanDTO(BaseModel):
@@ -29,6 +42,7 @@ class ModelPlansDTO(BaseModel):
     active_digest: str
     plans: list[ModelPlanDTO]
     configured_models: list[ConfiguredModelDTO] | None = None
+    voice_models: list[ConfiguredModelDTO] | None = None
 
 
 class AgentDTO(BaseModel):

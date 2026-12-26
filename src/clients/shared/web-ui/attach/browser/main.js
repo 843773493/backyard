@@ -1,9 +1,9 @@
-import { attachServiceUrl } from "./serviceAddress.js";
+import { attachServiceUrl, bindAttachRun, createAttachGateway } from "./serviceAddress.js";
 import { bindBrowserInputEvents } from "./browserInputEvents.js";
 import { receiveResourceAppearance } from "./shared/resourceAppearance.js";
 import { decodeBrowserBinaryFrame, encodeBrowserClientMessage } from "@backyard/plugin-sdk/browser-protocol";
 import { bindBrowserToolbarEvents } from "./browserToolbarEvents.js";
-import { createBrowserModalUi } from "./browserModalUi.js";
+import { createBrowserModalUi, bindWebsiteFill } from "./browserModalUi.js";
 import { createBrowserCollaborationUi } from "./browserCollaborationUi.js";
 import { createBrowserShortcuts } from "./browserShortcuts.js";
 import { renderDebugElementTree } from "./browserDebugElementTree.js";
@@ -26,7 +26,6 @@ const announceAppearance = receiveResourceAppearance("browser", browserId);
 const workspaceId = params.get("workspaceId");
 const targetGatewayId = params.get("target_gateway_id");
 const gatewayConnectionId = params.get("gateway_connection_id");
-const gatewayMode = Boolean(workspaceId);
 const ownerApiBase = window.location.origin;
 let ownerResource = null;
 let attachRequest = null;
@@ -37,8 +36,8 @@ if (!participantId) {
   participantId = createOpaqueId("user");
   window.sessionStorage.setItem(participantStorageKey, participantId);
 }
-let gatewayToken = null;
-let backendRequestHeaders = {};
+const gateway = createAttachGateway({ workspaceId, targetGatewayId, gatewayConnectionId });
+const confirmRun = bindAttachRun("browser");
 document.documentElement.classList.toggle("embedded-browser", params.get("embedded") === "1");
 
 const browserShell = document.querySelector(".browser-shell");
@@ -307,27 +306,10 @@ async function copyBrowserLogs() {
   addBrowserToolLog("info", message);
 }
 
-async function initializeGatewayAuth() {
-  if (!gatewayMode || !targetGatewayId) throw new Error("请从明确 Gateway 和工作区的 Browser 资源入口打开");
-  backendRequestHeaders["X-Backyard-Workspace-Id"] = workspaceId;
-  const response = await fetch(`${window.location.origin}/api/gateway/auth/local-credential`);
-  if (!response.ok) {
-    throw new Error(`获取 Gateway 本地凭据失败: ${response.status}`);
-  }
-  const payload = await response.json();
-  const token = payload.data?.token;
-  if (typeof token !== "string" || !token) {
-    throw new Error("Gateway 本地凭据响应缺少 token");
-  }
-  gatewayToken = token;
-  backendRequestHeaders["X-Local-Token"] = token;
-  backendRequestHeaders["X-Backyard-Target-Gateway-Id"] = targetGatewayId;
-  if (gatewayConnectionId) backendRequestHeaders["X-Backyard-Gateway-Connection-Id"] = gatewayConnectionId;
-}
 
 function backendWsUrl(service) {
   return attachServiceUrl(service, { workspaceId, targetGatewayId, gatewayConnectionId }, {
-    pluginId: "browser", serviceId: "socket", path: "browser", socketToken: gatewayToken,
+    pluginId: "browser", serviceId: "socket", path: "browser", socketToken: gateway.token,
   }).href;
 }
 
@@ -775,12 +757,11 @@ function renderDownloads(snapshot) {
 }
 
 async function saveDownloadToDevice(download) {
-  const response = await fetch(
+  const response = await gateway.request(
     attachServiceUrl(browserDownloadService, { workspaceId, targetGatewayId, gatewayConnectionId }, {
       pluginId: "browser", serviceId: "http",
       path: `api/browsers/${encodeURIComponent(browserId)}/downloads/${encodeURIComponent(download.download_id)}`,
     }),
-    { headers: backendRequestHeaders },
   );
   if (!response.ok) {
     throw new Error(`读取下载文件失败: ${response.status}`);
@@ -884,15 +865,19 @@ function acknowledgeFrame(message, { decodeMs = 0, drawMs = 0, displayed = false
 }
 
 async function ownerRequest(suffix = "", body = undefined, signal = undefined) {
-  const response = await fetch(`${ownerApiBase}/api/v1/resources/${encodeURIComponent(browserId)}${suffix}`, {
+  const timeout = AbortSignal.timeout(15000);
+  signal = signal ? AbortSignal.any([signal, timeout]) : timeout;
+  const response = await gateway.request(`${ownerApiBase}/api/v1/resources/${encodeURIComponent(browserId)}${suffix}`, {
     method: body === undefined ? "GET" : "POST", cache: "no-store", signal,
-    headers: { ...backendRequestHeaders, "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
-  });
+  }).catch(error => { throw Object.assign(error, { retryable: !signal.aborted || timeout.aborted }); });
   const payload = await response.json();
-  if (!response.ok) throw new Error(`Browser owner 请求失败 ${response.status}: ${JSON.stringify(payload.detail ?? payload.error ?? payload)}`);
+  if (!response.ok) throw Object.assign(new Error(`Browser owner 请求失败 ${response.status}: ${JSON.stringify(payload.detail ?? payload.error ?? payload)}`),
+    { retryable: response.status >= 500 || response.status === 409 || response.status === 429 });
   if (!payload.data) throw new Error("Browser owner 响应缺少完整 data");
   if (suffix === "/transport-grant") {
+    confirmRun(payload.data);
     const { service, download_service: download } = payload.data;
     if (!service || !download || download.service_id !== "http"
         || ["gateway_id", "workspace_id", "package_id", "plugin_id", "package_version", "instance_id"]
@@ -978,7 +963,15 @@ function scheduleReconnect(reason) {
   if (nativeMode || !visible || manualDetach || deleted || currentStatus !== "running" || reconnectTimer !== null) {
     return;
   }
-  const delay = Math.min(250 * (2 ** reconnectAttempt), 3000);
+  if (reconnectAttempt >= 6) {
+    manualDetach = true;
+    setAttachButtonMode("detached");
+    overlay.hidden = false;
+    overlay.textContent = reason + "；自动重连已停止，请手动重试";
+    setStatus(overlay.textContent, true);
+    return;
+  }
+  const delay = Math.min(500 * (2 ** reconnectAttempt), 5000);
   reconnectAttempt += 1;
   overlay.hidden = false;
   overlay.textContent = `连接中断，正在重连…`;
@@ -1093,6 +1086,7 @@ async function attach() {
   if (attached) {
     return;
   }
+  if (manualDetach) reconnectAttempt = 0;
   manualDetach = false;
   cancelReconnect();
   if (!visible) return;
@@ -1128,6 +1122,7 @@ async function attach() {
     failure.className = "screen-failure";
     failure.textContent = "无法连接浏览器；请从浏览器操作菜单重试";
     overlay.replaceChildren(failure);
+    if (error.retryable) scheduleReconnect(error.message);
     return;
   } finally {
     if (attachRequest === controller) attachRequest = null;
@@ -1145,7 +1140,6 @@ async function attach() {
 
   currentSocket.addEventListener("open", () => {
     if (socket !== currentSocket) return;
-    reconnectAttempt = 0;
     send({ type: "attach", browserId, participantId, grantToken: grant.grant_token });
   });
 
@@ -1165,6 +1159,7 @@ async function attach() {
     }
     const message = JSON.parse(event.data);
     if (message.type === "attached") {
+      reconnectAttempt = 0;
       attached = true;
       setAttachButtonMode("attached");
       applyState(message.state);
@@ -1260,7 +1255,7 @@ async function attach() {
     throw new Error(`未知服务端消息类型: ${message.type}`);
   });
 
-  currentSocket.addEventListener("close", () => {
+  currentSocket.addEventListener("close", event => {
     if (socket !== currentSocket) return;
     socket = null;
     attached = false;
@@ -1269,7 +1264,12 @@ async function attach() {
     clearCanvas();
     waitingForFramePageId = currentActivePageId;
     setAttachButtonMode("detached");
-    if (!deleted && currentStatus === "running") {
+    if ([1008, 4009].includes(event.code)) {
+      manualDetach = true;
+      overlay.hidden = false;
+      overlay.textContent = event.reason || "浏览器授权或运行已失效，请重新核实";
+      setStatus(overlay.textContent, true);
+    } else if (!deleted && currentStatus === "running") {
       overlay.hidden = false;
       overlay.textContent = "已断开连接，浏览器页面仍在后台运行";
       setStatus("已断开连接，浏览器页面仍在后台运行");
@@ -1346,7 +1346,7 @@ function captureScreenshot() {
 async function downloadSavedCapture(capture) {
   const binding = new URL("/api/gateway/files/download-binding", window.location.origin);
   binding.searchParams.set("uri", capture.uri);
-  const response = await fetch(binding, { headers: backendRequestHeaders });
+  const response = await gateway.request(binding);
   const payload = await response.json();
   if (!response.ok || typeof payload.data?.url !== "string") throw new Error("无法下载已保存的浏览器画面");
   const link = document.createElement("a");
@@ -1887,7 +1887,7 @@ newTabButton.addEventListener("click", () => {
 });
 
 function resumeVisibleBrowser() {
-  if (!gatewayToken || !visible || manualDetach || deleted) return;
+  if (!gateway.token || !visible || manualDetach || deleted) return;
   if (nativeMode) void connectNativeWindow();
   else void attach();
 }
@@ -1928,7 +1928,12 @@ async function connectNativeWindow() {
     url.searchParams.set("presentation", "native");
     await attachNativeWindow(nativeScreen, {
       url: url.href, browserId, grantToken: grant.grant_token, signal: controller.signal,
-      onConnected: () => status.remove(),
+      onConnected: () => {
+        status.remove();
+        if (!gatewayConnectionId && !controller.signal.aborted) bindWebsiteFill({
+          gateway, signal: controller.signal, browserId, grant, setStatus,
+        });
+      },
       onDisconnected: () => failure("完整窗口连接已断开，点击重新连接"),
     });
   } catch (error) {
@@ -1976,7 +1981,7 @@ window.addEventListener("pageshow", () => updateVisibility(intersects));
 setAttachButtonMode("attaching");
 setAgentAccessLocked(false);
 announceAppearance();
-void initializeGatewayAuth()
+void gateway.initialize()
   .then(resumeVisibleBrowser)
   .catch((error) => {
     setStatus(error instanceof Error ? error.message : String(error), true);

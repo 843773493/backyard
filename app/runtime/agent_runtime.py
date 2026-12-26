@@ -81,6 +81,7 @@ if TYPE_CHECKING:
     from app.services.business.persistent_task_service import PersistentTaskService
     from app.services.business.session_service import SessionService
     from app.services.business.session_turn_history import SessionTurnHistoryService
+    from app.services.infrastructure.plugin_hooks import WorkspacePluginHooks
     from app.services.infrastructure.rollout_context.checkpoint.saver import (
         RolloutCheckpointSaver,
     )
@@ -251,6 +252,8 @@ class AgentRuntimeDependencyProvider(Protocol):
     def get_user_question_service(self) -> UserQuestionService: ...
     def get_message_service(self) -> MessageService: ...
 
+    def get_plugin_hooks(self) -> WorkspacePluginHooks: ...
+
     def get_session_service(self) -> SessionService: ...
 
     def get_runtime_source_dispatcher(self) -> RuntimeSourceDispatcher: ...
@@ -272,6 +275,8 @@ class AgentRuntimeDependencyProvider(Protocol):
     def get_summarization_compactor(self) -> AgentSummarizationCompactor: ...
 
     def get_resource_navigation(self) -> ResourceNavigation: ...
+
+    def get_usage_diagnostics(self) -> Callable[..., dict]: ...
 
     def get_text_mutations(self) -> WorkspaceTextMutationOwner: ...
 
@@ -400,6 +405,7 @@ def assemble_agent(
         user_question_service=dependency_provider.get_user_question_service(),
         message_service=message_service,
         session_service=session_service,
+        plugin_hooks=dependency_provider.get_plugin_hooks(),
         runtime_source_dispatcher=runtime_source_dispatcher,
         session_subagent_service=session_subagent_service,
         team_service=team_service,
@@ -423,6 +429,7 @@ def assemble_agent(
         resource_activation=resource_activation,
         resource_navigation=resource_navigation,
         text_mutations=text_mutations,
+        usage_diagnostics=dependency_provider.get_usage_diagnostics(),
         file_sender=dependency_provider.get_file_sender(),
         interrupt_on={tool_name: True for tool_name in direct_confirmation_tool_names},
         custom_tool_confirmation_names=custom_tool_confirmation_names,

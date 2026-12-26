@@ -18,6 +18,10 @@
 - 不直接读写工作区 `.bkyd/` 业务数据
 - 不在此目录维护浏览器前端展示状态
 
+## 按需维护
+
+[MaintenanceCoordinator](maintenance_coordinator.py) 串行调度 Gateway 可延后的维护单元。参照 [插件包保留流程](../lifespan.py)，装配时 `maintenance.register(MaintenanceUnit(owner_id, run_once))`，引用变化时 `maintenance.schedule(owner_id)`。回调须幂等，删除资格归原 owner。暂停阻止后续领取，失败保留到显式重试。登记本身不提供持久化或定时触发，固定周期工作见 [SDK 周期维护](../../core/AGENTS.md#任务归属与周期维护)。
+
 # 规范
 
 - 启动失败和代理失败必须返回或抛出明确错误

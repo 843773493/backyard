@@ -16,9 +16,7 @@ import pytest
 from backyard_process_runtime import bounded_command_args
 
 from tests.harness.python.run_context import TestRunContext
-from tests.harness.python.web_workbench import (
-    web_workbench_assets as web_workbench_assets,  # noqa: PLC0414
-)
+from tests.harness.python.web_workbench import source_workbench_assets
 from tests.support.paths import chromium_temporary_environment
 from tests.support.plugin_package import native_plugin_target
 from tests.support.ports import integration_ports_for_file
@@ -109,8 +107,8 @@ async def test_plugin_private_inputs_gateway_and_workspace_product_flow(
     request: pytest.FixtureRequest,
     integration_workspace_root_path: str,
     integration_workspace_config_path: str,
-    web_workbench_assets: Path,
 ) -> None:
+    web_workbench_assets = source_workbench_assets(request, os.getenv("BACKYARD_SOURCE_WEB_ASSETS"))
     chromium = os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH") or shutil.which("chromium")
     assert chromium, "插件秘密输入验收需要真实 Chromium"
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
@@ -168,10 +166,15 @@ async def test_plugin_private_inputs_gateway_and_workspace_product_flow(
         assert {item["scope"] for item in result["replacementConflicts"]} == {"gateway", "workspace"}
         assert all(item["private_writes"] == 1 and item["source_writes"] == 0
                    and item["concurrent_source_preserved"] for item in result["replacementConflicts"])
-        private_directory = context.backyard_home_for_node(request.node.nodeid) / "credentials/plugins"
-        assert (private_directory / f"{result['cleared_overlay']['lower']['version']}.json").is_file()
-        assert not (private_directory / f"{result['cleared_overlay']['upper']['version']}.json").exists()
-        workspace_private_directory = workspace_root / ".bkyd/credentials/plugins"
-        assert not (workspace_private_directory / f"{result['structured_reference']['version']}.json").exists()
+        home = context.backyard_home_for_node(request.node.nodeid)
+        vault = (home / "state/gateway/credentials/secrets/vault.json").read_text(encoding="utf-8")
+        assert "-sentinel" not in vault
+        versions = {item["id"].removeprefix("sec_") for item in json.loads(vault)["items"] if item["purpose"] == "plugin"}
+        assert result["cleared_overlay"]["lower"]["version"] in versions
+        assert result["references"]["workspace"]["version"] in versions
+        assert result["cleared_overlay"]["upper"]["version"] not in versions
+        assert result["structured_reference"]["version"] not in versions
+        assert not (home / "credentials/plugins").exists()
+        assert not (workspace_root / ".bkyd/credentials/plugins").exists()
     finally:
         close_gateway_process(gateway)

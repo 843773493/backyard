@@ -804,3 +804,35 @@ async def test_direct_cancel_releases_after_execution_head_without_interrupt_bou
     assert service._jobs[queued.job_id].status == JobStatus.running
     assert service._thread_current_job[(session_id, job_fixture_thread_id(session_id))] == queued.job_id
     assert service._pending_queue.queued_job_ids(session_id) == ()
+
+
+@pytest.mark.asyncio
+async def test_pause_resume_and_duplicate_interrupt_notify_only_accepted_execution(
+    job_service_factory, session_lifecycle_guard, boundary_executor,
+):
+    observed = []
+    service = job_service_factory(
+        job_event_bus=JobEventBus(), job_executor=boundary_executor, session_lifecycle_guard=session_lifecycle_guard,
+        on_interrupt_accepted=lambda *fact: observed.append(fact),
+    )
+    session_id = "session_interrupt_hook"
+    thread_id = job_fixture_thread_id(session_id)
+    dispatch = await service.start_job(session_id, "待打断", thread_id=thread_id, message_id="msg-hook",
+        message_metadata={"backyard_model_plan_id": "default"}, message_created_at=datetime.now(UTC).isoformat())
+    job = service._jobs[dispatch.job_id]
+    admission = job.queue_record.cursor.admission
+    try:
+        await boundary_executor.started.wait()
+        await service.control_thread_advancement(session_id, thread_id, action="pause", operation_id="a" * 32)
+        boundary_executor.finish_first.set()
+        await boundary_executor.first_finished.wait()
+        await service.control_thread_advancement(session_id, thread_id, action="resume",
+                                                 expected_execution_id=admission.execution_id)
+        await boundary_executor.continued.wait()
+        assert not observed
+        service.accept_user_interrupt(admission, "interrupt")
+        service.accept_user_interrupt(admission, "interrupt")
+        assert observed == [(session_id, thread_id, admission.execution_id)]
+    finally:
+        boundary_executor.finish_job.set()
+        await job.task

@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field, RootModel
+from pydantic import BaseModel, Field, RootModel, computed_field
 
 from .model_reference import ModelReferenceDTO
 
@@ -67,3 +67,27 @@ class ToolTestRunListDTO(BaseModel):
 
 class ToolTestUnconfirmedDTO(RootModel[None]):
     pass
+
+
+class ToolTestHistoryModelDTO(BaseModel):
+    model_ref: ModelReferenceDTO
+    status: ToolTestStatus
+    completed: int = Field(ge=0)
+    passed: int = Field(ge=0)
+
+    @computed_field
+    @property
+    def success_rate(self) -> float | None:
+        return round(self.passed / self.completed * 100, 1) if self.completed else None
+
+
+class ToolTestHistoryRunDTO(BaseModel):
+    run_id: str
+    tool_name: str
+    created_at: datetime
+    status: ToolTestStatus
+    models: list[ToolTestHistoryModelDTO]
+
+
+class ToolTestHistoryDTO(BaseModel):
+    items: list[ToolTestHistoryRunDTO] = Field(max_length=5)

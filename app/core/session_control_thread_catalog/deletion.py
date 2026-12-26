@@ -222,7 +222,7 @@ def register_thread_delete(
         ).fetchone()
     try:
         if revision is not None:
-            control.notify_thread_directory_change(control.database_path)
+            control.notify_thread_directory_change(control.database_path, affected=tuple(target.thread_id for target in plan.scope.targets))
         else:
             control.notify_change(control.database_path, thread_id=thread_id)
     except Exception as error:  # noqa: BLE001 - 实时通知失败不能改变已提交的删除回执。
@@ -251,7 +251,7 @@ def record_cleanup(
             if last and cleanup_index == 0:
                 control.notify_change(control.database_path, thread_id=changed["thread_id"])
             else:
-                control.notify_thread_directory_change(control.database_path)
+                control.notify_thread_directory_change(control.database_path, affected=(changed["thread_id"],))
         except Exception as failure:  # noqa: BLE001 - 补读仍可取得已提交的收尾回执。
             _report_publication_failure(control, identity, failure)
 

@@ -679,6 +679,13 @@ message GatewayRemoteConnectionSummaryDTO {
   optional string config_reload_state = 11;
   optional bool restart_required = 12;
   optional string candidate_ref = 13;
+  string status = 14;
+  optional string connection_error = 15;
+  optional string failure_scope = 16;
+  int64 generation = 17;
+  int64 attempt = 18;
+  optional int64 retry_after_ms = 19;
+  repeated string actions = 20;
 }
 
 message GatewayResourceDTO {
@@ -860,12 +867,19 @@ message GatewayManagementTargetDTO {
   optional bool enabled = 15;
   optional string reverse_access_status = 16;
   optional string reverse_access_revision = 17;
+  optional string failure_scope = 18;
+  int64 generation = 19;
+  int64 attempt = 20;
+  optional int64 retry_after_ms = 21;
+  repeated string actions = 22;
 }
 
 message GatewayManagementDirectoryDTO {
   string local_gateway_id = 1;
   repeated GatewayManagementTargetDTO items = 2;
   int64 revision = 3;
+  string instance_id = 4;
+  int64 sequence = 5;
 }
 
 message GatewayWorkspaceDTO {
@@ -1121,4 +1135,66 @@ message WorkspaceNavigationReorderRequest {
 message WorkspaceNavigationTreeDTO {
   string revision = 1;
   repeated WorkspaceNavigationNodeDTO nodes = 2;
+}
+
+message GatewayResourceSampleDTO {
+  string instance_id = 1;
+  string source = 2;
+  string generation = 3;
+  int64 at_ms = 4;
+  string precision = 5;
+  int64 samples = 6;
+  double observed_ms = 7;
+  optional double cpu_percent = 8;
+  optional int64 memory_bytes = 9;
+  optional int64 peak_bytes = 10;
+  optional int64 process_count = 11;
+}
+
+message GatewayHttpTotalsDTO {
+  string scope = 1;
+  int64 requests = 2;
+  int64 failures = 3;
+  double duration_ms = 4;
+  optional int64 p50_ms = 5;
+  optional int64 p95_ms = 6;
+}
+
+message GatewayHttpHourDTO {
+  string instance_id = 1;
+  int64 at_ms = 2;
+  string scope = 3;
+  int64 requests = 4;
+  int64 failures = 5;
+  double duration_ms = 6;
+  optional int64 p50_ms = 7;
+  optional int64 p95_ms = 8;
+}
+
+message GatewayRuntimeIncidentDTO {
+  int64 at_ms = 1;
+  string instance_id = 2;
+  string service = 3;
+  string kind = 4;
+  string reason = 5;
+  optional int64 exit_code = 6;
+  optional string signal = 7;
+  optional int64 recovered_ms = 8;
+  optional string log_name = 9;
+  bool log_expired = 10;
+}
+
+message GatewayDiagnosticHistoryDTO {
+  string gateway_id = 1;
+  int64 start_ms = 2;
+  int64 end_ms = 3;
+  repeated GatewayResourceSampleDTO resources = 4;
+  repeated GatewayHttpHourDTO http = 5;
+  repeated GatewayRuntimeIncidentDTO events = 6;
+  repeated GatewayHttpTotalsDTO http_totals = 7;
+  bool enabled = 8;
+  bool has_more = 9;
+  optional int64 coverage_start_ms = 10;
+  optional int64 last_sample_ms = 11;
+  optional string error = 12;
 }

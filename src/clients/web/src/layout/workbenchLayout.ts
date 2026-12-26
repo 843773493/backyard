@@ -9,7 +9,7 @@ export type MainAreaKey = keyof WebUiMainAreaRatios;
 
 export const DEFAULT_MAIN_AREA_RATIOS: WebUiMainAreaRatios = {
   agent_sessions: 1,
-  // Codex 工作台将会话区与编辑器工作区并列，编辑器工作区内部再平分文档和文件树。
+  // Thread 内部文件树宽度由当前编辑器独立保存。
   chat: 1,
   workspace_preview: 1,
   auxiliary: 1,
@@ -45,6 +45,11 @@ export function resolveMainAreaRatios(
     }
   }
   return { ...value };
+}
+
+/** 窄区由容器切换到单栏，暂时收窄不覆盖用户在宽屏选择的像素宽度。 */
+export function fileTreeWidth(total: number, preferred: number): number {
+  return Math.min(Math.max(0, total - 320), Math.max(160, Math.round(preferred)));
 }
 
 /** 会话与资源的分隔线始终停在可用边界，越界拖动不跳回起点。 */

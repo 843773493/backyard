@@ -121,11 +121,13 @@ async def test_native_io_failure_converges_with_known_file_diagnostics(
                          "snapshot": frozen, "events": records}, ensure_ascii=False)
     assert (location.name in public) is (not text_only)
     assert str(location) in caplog.text
-    assert any(record.exc_info and record.exc_info[1] is errors[0] for record in caplog.records)
+    assert "in fail_model" in caplog.text
+    assert expected in caplog.text
+    assert all(record.exc_info is None for record in caplog.records)
 
     storage = case.runner.saver._storage.storage
     with storage._connect(accepted.thread_id, session_id=session.session_id, read_only=True) as connection:
-        assert location.name not in "\n".join(connection.iterdump())
+        assert (location.name in "\n".join(connection.iterdump())) is (not text_only)
         original_items = connection.execute("SELECT * FROM item_catalog ORDER BY item_sequence").fetchall()
     queue = container.checkpointer.execution_queue_record(
         session.session_id, accepted.thread_id, accepted.job_id,
@@ -154,6 +156,7 @@ async def test_native_io_failure_converges_with_known_file_diagnostics(
         ).fetchall() == original_items
 
 
+@pytest.mark.parametrize("source_case", [{"request_log_records": 2}], indirect=True)
 async def test_internal_validation_failure_keeps_job_and_cold_history_free_of_rejected_locations(
     source_case: RuntimeSourceCase, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -188,11 +191,16 @@ async def test_internal_validation_failure_keeps_job_and_cold_history_free_of_re
     assert failed_calls == [call]
     thread_id = accepted["thread_id"]
     assert isinstance(thread_id, str)
-    expected = "执行数据校验失败: error=ValidationError"
+    expected = "执行参数校验失败: error=ValidationError, reason=" + "; ".join(
+        f"<path>: {issue['msg']} (int_parsing)" for issue in rejected
+    )
     assert job["error_message"] == expected
     assert error.errors(include_url=False) == rejected
-    assert any(record.exc_info and record.exc_info[1] is error for record in caplog.records)
-    assert all(location in caplog.text for location in locations)
+    assert "in accept_then_fail" in caplog.text
+    assert expected in caplog.text
+    assert all(record.exc_info is None for record in caplog.records)
+    assert "validation-secret.sqlite" not in caplog.text
+    assert "invalid-internal-value" not in caplog.text
     events = case.container.trace_event_store.read_events(session_id)
     failures = [event.payload.model_dump(mode="json") for event in events
                 if event.type in {EventType.ERROR, EventType.JOB_FAILED}]
@@ -214,7 +222,13 @@ async def test_internal_validation_failure_keeps_job_and_cold_history_free_of_re
     assert frozen["stream_status"] == "failed"
     assert frozen["failure"]["message"] == model_failure["payload"]["message"] == expected
     assert frozen["failure"]["code"] == model_failure["payload"]["error_code"] == "execution_error"
-    assert "validation-secret.sqlite" not in json.dumps([job, failures, frozen, records], ensure_ascii=False)
+    assert frozen["failure"]["details"]["issues"] == [
+        {"path": ["<path>"], "path_exact": False, "code": "int_parsing", "message": issue["msg"]}
+        for issue in rejected
+    ]
+    public = json.dumps([job, failures, frozen, records], ensure_ascii=False)
+    assert "validation-secret.sqlite" not in public
+    assert "invalid-internal-value" not in public
     storage = case.container.checkpointer._storage.storage
     with storage._connect(thread_id, session_id=session_id, read_only=True) as connection:
         assert "validation-secret.sqlite" not in "\n".join(connection.iterdump())

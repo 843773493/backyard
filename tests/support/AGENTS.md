@@ -19,7 +19,7 @@
 ├── 进程、连接与存储生命周期
 │   ├── processes/scope.py                    进程句柄登记及作用域释放
 │   ├── processes/workspace.py                Workspace后端、现场路径登记、日志、端口预检与限频监听/HTTP就绪
-│   ├── processes/gateway.py                  Gateway进程、配置、就绪及受现场owner保护的Home重置
+│   ├── processes/gateway.py                  Gateway进程、私有控制凭据、配置、就绪及受现场owner保护的Home重置
 │   ├── http_server.py                      本地HTTP测试服务的socket与线程生命周期
 │   ├── gateway_managed_backends.py        Gateway托管后端的显式进程替身
 │   └── session_catalog_owner.py           测试catalog连接的登记与释放
@@ -86,7 +86,7 @@
 │   └── communication/
 │       ├── probe.py                       send/read/wait显式返回值probe
 │       ├── cases.py                       单端与联邦产品测试共用装具
-│       ├── federation.py                  联邦通信的多节点与SSH装配
+│       ├── federation.py                  联邦通信的多节点与SSH装配，重启后按节点回收当前进程
 │       ├── workspace.py                   通信与联邦的工作区配置
 │       ├── fault_backend.py               通信故障注入后端
 │       └── legacy_gateway_app.py          省略新能力声明的隔离 Gateway 握手

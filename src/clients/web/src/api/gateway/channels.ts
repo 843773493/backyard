@@ -1,6 +1,8 @@
 import { defineRealtimeEvent } from '../../../../../shared/realtime.js';
 import { validateChannelSnapshotDTO } from '../../../../../shared/sseRuntimeValidators.js';
 import { requestJson, unwrapApiData } from '../http.js';
+import { gatewayRequestKey } from '../workspaceIdentity.js';
+import { sharedObservation } from "../stream/sharedObservation.js";
 import { consumeRealtimeSubscription } from '../stream/realtime.js';
 import {
   ChannelSnapshotDTO,
@@ -9,7 +11,7 @@ import {
   type ChannelRegistrationReceiptDTO,
   type ChannelAccountMutationRequest,
   type ChannelBindingMutationRequest,
-} from '../../types/protocol_generated/backyard/gateway/v2/channels.js';
+} from '@backyard/protocol/json/gateway/v2/channels';
 import type { APIResponse } from '../../types/backend.js';
 
 const base = '/api/gateway/channels';
@@ -20,6 +22,8 @@ function snapshot(value: unknown, target: ChannelGatewayTarget): ChannelSnapshot
   }
   const result = ChannelSnapshotDTO.fromJSON(value);
   if (result.gateway_id !== target.gateway_id) throw new Error('通道快照不属于原 Gateway');
+  if (result.deliveries.some(item => item.target?.gateway_id !== target.gateway_id || !item.binding_revision
+    || !['inbound', 'outbound'].includes(item.direction ?? ''))) throw new Error('通道投递缺少原目标或收发方向');
   return result;
 }
 
@@ -48,10 +52,21 @@ export async function changeChannelRegistration(body: ChannelRegistrationFlowReq
 export const changeChannelAccount = (body: ChannelAccountMutationRequest, signal?: AbortSignal) => post('/accounts', body, signal);
 export const changeChannelBinding = (body: ChannelBindingMutationRequest, signal?: AbortSignal) => post('/bindings', body, signal);
 
-/** 初始与后续状态共用同一完整快照；页面只创建原实时连接上的逻辑订阅。 */
-export async function watchChannelSnapshot(target: ChannelGatewayTarget, signal: AbortSignal,
-  accept: (value: ChannelSnapshotDTO) => void): Promise<void> {
-  await consumeRealtimeSubscription(0, () => ({ path: base + '/events', method: 'POST', body: JSON.stringify({ target }) }), {
-    signal, events: { snapshot: defineRealtimeEvent(data => snapshot(data, target), accept) },
-  });
+type ChannelObserver = { accept: (value: ChannelSnapshotDTO) => void; disconnected?: (error: unknown) => void };
+const observeChannels = sharedObservation<ChannelObserver, { current?: ChannelSnapshotDTO }>(
+  () => ({}), (state, listener) => { if (state.current) listener.accept(state.current); },
+);
+
+/** 同一连接下的设置、面板和绑定对话框共用一份快照订阅。 */
+export function watchChannelSnapshot(target: ChannelGatewayTarget, signal: AbortSignal,
+  accept: (value: ChannelSnapshotDTO) => void, disconnected?: (error: unknown) => void): Promise<void> {
+  return observeChannels(gatewayRequestKey(target), { accept, disconnected }, signal,
+    (sourceSignal, state, notify) => consumeRealtimeSubscription(0,
+      () => ({ path: base + '/events', method: 'POST', body: JSON.stringify({ target }) }), {
+        signal: sourceSignal, onDisconnected: error => { state.current = undefined; notify(listener => listener.disconnected?.(error)); },
+        events: { snapshot: defineRealtimeEvent(data => snapshot(data, target), value => {
+          state.current = value;
+          notify(listener => listener.accept(value));
+        }) },
+      }));
 }

@@ -26,8 +26,10 @@ import sqlite3
 import threading
 from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Annotated
+from uuid import uuid4
 
 from app.core.filesystem import native_io_path
 from app.core.identifier import validate_thread_id as validate_thread_id
@@ -126,6 +128,30 @@ _commit_observers: dict[tuple[Path, str | None, str | None], set[tuple[asyncio.A
 _commit_observers_lock = threading.RLock()
 
 
+@dataclass
+class _DirectoryObservation:
+    generation: str = field(default_factory=lambda: uuid4().hex)
+    revision: int = 0
+    pending: dict[tuple[asyncio.AbstractEventLoop, asyncio.Event], set[str] | None] = field(default_factory=dict)
+
+    def publish(self, affected: tuple[str, ...] | None) -> None:
+        self.revision += 1
+        for listener, pending in self.pending.items():
+            if pending is None:
+                continue
+            if not pending:
+                loop, changed = listener
+                loop.call_soon_threadsafe(changed.set)
+            if affected and len(affected) <= 128:
+                pending.update(affected)
+                if len(pending) <= 128:
+                    continue
+            self.pending[listener] = None
+
+
+_directories: dict[tuple[Path, str], _DirectoryObservation] = {}
+
+
 class SessionControlSchemaVersionError(RuntimeError):
     """当前 owner 无法打开该版本；调用方不得当作空库使用。"""
 
@@ -159,7 +185,7 @@ class SessionControlStore(
         "backyard.contract-files:_schema.py",
         "backyard.contract-files:migrations/*.sql",
         "backyard.contract-files:/app/core/session_control_*/migrations/*.sql",
-    ] = 33
+    ] = 34
 
     def __init__(self, database_path: Path, *, read_only: bool = False) -> None:
         if not isinstance(database_path, Path):
@@ -254,21 +280,57 @@ class SessionControlStore(
         self.notify_change(self.database_path, thread_id=thread_id)
 
     @staticmethod
-    def notify_change(database_path: Path, *, thread_id: str | None = None, topic: str | None = None) -> None:
-        """提交后使原 Thread 清单或选择快照失效，不写入控制库。"""
+    def directory_position(database_path: Path, topic: str) -> tuple[str, int]:
+        """未订阅的快照没有可复用的连续性证明。"""
         with _commit_observers_lock:
+            observed = _directories.get((database_path.resolve(), topic))
+            return (observed.generation, observed.revision) if observed else ("unobserved", 0)
+
+    @staticmethod
+    def notify_change(database_path: Path, *, thread_id: str | None = None, topic: str | None = None,
+                      affected: tuple[str, ...] | None = None) -> None:
+        """同一观察期内只保留每个读者尚未消费的有界变化集。"""
+        with _commit_observers_lock:
+            if thread_id is None and topic is not None and (observed := _directories.get((database_path, topic))):
+                observed.publish(affected)
             for loop, changed in _commit_observers.get((database_path, thread_id, topic), ()):
                 loop.call_soon_threadsafe(changed.set)
 
-    @staticmethod
-    def notify_thread_directory_change(database_path: Path) -> None:
+    @classmethod
+    def notify_thread_directory_change(cls, database_path: Path, *, affected: tuple[str, ...] | None = None) -> None:
         """目录版本同时影响清单和每个打开的 Thread 选择快照。"""
         path = database_path.resolve()
         with _commit_observers_lock:
-            for (owner, _thread_id, topic), listeners in _commit_observers.items():
-                if owner == path and topic in (None, "child_threads", "teams"):
-                    for loop, changed in listeners:
-                        loop.call_soon_threadsafe(changed.set)
+            for topic in ("child_threads", "teams"):
+                cls.notify_change(path, topic=topic, affected=affected)
+            for (owner, thread_id, topic) in _commit_observers:
+                if owner == path and topic is None:
+                    cls.notify_change(path, thread_id=thread_id)
+
+    @staticmethod
+    async def directory_changes(database_path: Path, topic: str) -> AsyncIterator[tuple[str, int | None, int, list[str] | None]]:
+        path = database_path.resolve()
+        loop, changed = asyncio.get_running_loop(), asyncio.Event()
+        listener = loop, changed
+        with _commit_observers_lock:
+            observed = _directories.setdefault((path, topic), _DirectoryObservation())
+            observed.pending[listener] = set()
+            revision = observed.revision
+        try:
+            yield observed.generation, None, revision, None
+            while True:
+                await changed.wait()
+                changed.clear()
+                with _commit_observers_lock:
+                    previous, revision = revision, observed.revision
+                    affected = observed.pending[listener]
+                    observed.pending[listener] = set()
+                yield observed.generation, previous, revision, sorted(affected) if affected is not None else None
+        finally:
+            with _commit_observers_lock:
+                del observed.pending[listener]
+                if not observed.pending:
+                    del _directories[path, topic]
 
     @classmethod
     async def changes(cls, database_path: Path, *, thread_id: str | None = None, topic: str | None = None) -> AsyncIterator[None]:
@@ -324,7 +386,7 @@ class SessionControlStore(
 
     @contextmanager
     def _write_transaction(
-        self, *, notify: bool = True, topic: str | None = None,
+        self, *, notify: bool = True, changed_threads: list[str] | None = None,
         on_publication_error: Callable[[Exception], None] | None = None,
     ) -> Iterator[sqlite3.Connection]:
         """在同一发布锁内结算写事务并通知已提交的协作记录。"""
@@ -342,8 +404,8 @@ class SessionControlStore(
                     self._collaboration_notifications.clear()
             try:
                 self._publish_committed(revisions, notify=notify)
-                if topic is not None and changed:
-                    self.notify_change(self.database_path, topic=topic)
+                if changed_threads and changed:
+                    self.notify_change(self.database_path, topic="child_threads", affected=tuple(changed_threads))
             except Exception as error:
                 if on_publication_error is None:
                     raise

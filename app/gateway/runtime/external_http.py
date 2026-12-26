@@ -17,6 +17,7 @@ from app.gateway.runtime.consumer_protocol import (
 )
 from app.gateway.secrets.vault import SecretVault
 from app.runtime.network_proxy import ProxyRoutes
+from app.schemas.gateway.secrets import SecretBinding, SecretUse
 from configs.network import ExplicitProxy, NetworkSettings
 
 
@@ -70,7 +71,8 @@ class GatewayExternalHTTPTransport(httpx.AsyncBaseTransport):
         revision = None
         if isinstance(settings.proxy, ExplicitProxy) and settings.proxy.auth is not None:
             secret_id = settings.proxy.auth.password.removeprefix("secret:")
-            secrets = await run_sync_shielded(self.vault.resolve, [secret_id])
+            binding = SecretBinding(purpose="proxy", target=settings.proxy.url, username=settings.proxy.auth.username)
+            secrets = await run_sync_shielded(self.vault.resolve, [SecretUse(id=secret_id, binding=binding)])
             secret = secrets[secret_id]
             password, revision = secret.value.get_secret_value(), secret.revision
         routes = ProxyRoutes.from_configuration(settings.proxy, password=password)

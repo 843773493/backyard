@@ -35,6 +35,8 @@ from app.services.infrastructure.config.llm_catalog import (
 )
 from app.services.infrastructure.config.state import ConfigConflictError
 
+MODEL_TEST_PROMPT = "Reply with a short greeting."
+
 if TYPE_CHECKING:
     from app.agents.providers.litellm_chat import BackyardLiteLLMChatModel
     from app.services.infrastructure.config_service import ConfigService
@@ -147,7 +149,7 @@ class ConfigLlmProbeMixin:
                 gateway_id=gateway_id, workspace_id=request.workspace_id, mode=request.mode,
                 provider_id=request.provider_id, edit_version=request.edit_version, source_key=request.source_key,
                 source_baseline=baseline, active_revision=active_revision, active_digest=active_digest,
-                credential=credential, protocol=connection["api_mode"]["protocol"],
+                credential=credential, protocol=connection.get("api_mode", {}).get("protocol", ""),
                 endpoint=public_endpoint(connection["endpoint"]), observed_at=datetime.now(UTC).isoformat(),
             )
         return connection, observation
@@ -192,7 +194,7 @@ class ConfigLlmProbeMixin:
         identity = {"request_id": request_id, "observation": invocation.observation,
                     "model_ref": invocation.model_ref, "streaming": invocation.streaming}
         yield LlmTestStartDTO(**identity)
-        iterator = invocation.model.astream("Reply with a short greeting.")
+        iterator = invocation.model.astream(MODEL_TEST_PROMPT)
         preview = ""
         preview_bytes = 0
         preview_truncated = False

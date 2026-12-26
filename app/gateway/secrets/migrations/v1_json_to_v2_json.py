@@ -92,17 +92,20 @@ def _convert(owner: SecretVault, source: _LegacyVault, evidence: VaultEvidence) 
     result = _Vault(version=VAULT_FORMAT_VERSION, items=[])
     for record in source.items:
         targets = tuple(bindings.get(record.id, {}))
-        if len({binding.purpose for binding in targets}) != 1:
-            raise ValueError(f"凭据 {record.id} 用途不明或同时用于模型和代理，请在原版本确认绑定或拆分，保留原件")
-        metadata = SecretMetadataDTO(
-            **record.model_dump(exclude={"ciphertext"}), purpose=targets[0].purpose, bindings=targets,
-        )
+        if len({binding.purpose for binding in targets}) > 1:
+            raise ValueError(f"凭据 {record.id} 同时用于模型和代理，请在原版本拆分绑定，保留原件")
         try:
             value = cipher.decrypt(record.ciphertext.encode()).decode()
         except (InvalidToken, UnicodeDecodeError):
             raise PermissionError("旧凭据密文校验失败，请核实原主密钥与凭据库") from None
         if not 1 <= len(value) <= 65536:
             raise ValueError("旧凭据值长度不符合来源合同，保留原件")
+        if not targets:
+            # 原密文留在完整备份中。没有用途证明的凭据不获得新版运行授权。
+            continue
+        metadata = SecretMetadataDTO(
+            **record.model_dump(exclude={"ciphertext"}), purpose=targets[0].purpose, bindings=targets,
+        )
         sealed = owner._seal(metadata, value, cipher)
         if owner._open(sealed, cipher) != value:
             raise RuntimeError("凭据重新封装校验失败，保留原件")
@@ -129,13 +132,15 @@ def migrate_secret_vault(
         raise ValueError("现有凭据备份与原件不符，请核实恢复来源，不覆盖备份")
     report = {"current_version": 1, "target_version": VAULT_FORMAT_VERSION, "backup": str(backup)}
     if preview:
-        _convert(owner, source, proof)
+        target = _convert(owner, source, proof)
+        report["retained_in_backup"] = len(source.items) - len(target.items)
         return report
 
     with portalocker.Lock(path.with_suffix(".lock"), mode="a+b", timeout=10):
         if evidence() != proof or _read(path) != raw:
             raise RuntimeError("凭据库、来源或绑定在预检后发生变化，请重新预检")
         target = _convert(owner, source, proof)
+        report["retained_in_backup"] = len(source.items) - len(target.items)
         owner._prepare_write()
         if previous is None:
             atomic_write_private(backup, raw, exclusive=True)

@@ -302,7 +302,7 @@ def main() -> None:
     parser.add_argument("--migration-workspace", type=Path, action="append", default=[])
     parser.add_argument("--preview", action="store_true")
     parser.add_argument("--credential-source", choices=("1.0.23-insiders",),
-                        help="指定已核实的凭据与浏览器检查点来源版本，仅用于离线 migrate")
+                        help="指定已核实的凭据与浏览器检查点来源版本")
     parser.add_argument("--gateway-startup", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--rollback-check", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--verify-remote", action="store_true", help="身份预检时通过既有凭据和 SSH 隧道只读核验远端，不自动配对或启动服务")
@@ -317,8 +317,11 @@ def main() -> None:
         help="显式用普通静态模板重建 Gateway 与 Workspace 用户配置",
     )
     args = parser.parse_args()
-    if args.credential_source and (args.action != "migrate" or args.rollback_check):
-        parser.error("--credential-source 仅用于 migrate 的预检或提交")
+    if args.credential_source and not (
+        args.action == "migrate" and not args.rollback_check
+        or args.action == "initialize" and args.gateway_startup
+    ):
+        parser.error("--credential-source 仅用于离线 migrate 或已核实安装来源的 Gateway 启动")
     if args.gateway_startup and (
         args.action not in {"initialize", "install-source-development"} or args.preview or args.force or args.workspace
     ):

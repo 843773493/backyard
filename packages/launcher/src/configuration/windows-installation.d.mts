@@ -2,6 +2,7 @@ export interface WindowsVersion {
   version: string;
   manifest_sha256: string;
   commit?: string;
+  credential_source_commit?: string;
 }
 
 export interface WindowsPending {
@@ -35,6 +36,9 @@ export function readWindowsVersionManifest(root: string, selected: WindowsVersio
 }>;
 export function verifyWindowsVersion(root: string, selected: WindowsVersion, edition: string): Promise<string>;
 export function readWindowsInstallation(root: string): Promise<WindowsInstallation>;
+export function readWindowsStartupCredentialSource(root: string, runtime: {
+  version: string; edition: string; runtimeRoot: string;
+}, backyardHome: string): Promise<string | null>;
 export function beginWindowsSwitch(root: string, state: WindowsInstallation, target: WindowsVersion, options?: {
   id?: string; indexDigest?: string | null; rollback?: boolean;
 }): Promise<WindowsPending>;

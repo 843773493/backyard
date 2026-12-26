@@ -92,9 +92,22 @@ def test_preview_and_reentrant_commit(tmp_path: Path, original: Path, monkeypatc
     assert _snapshot(original.parent) == after
 
 
+def test_unbound_credentials_are_kept_only_in_verified_backup(tmp_path: Path, original: Path):
+    baseline = _snapshot(original.parent)
+    proof = replace(PROOF, uses=(PROXY,))
+    preview = migrate_secret_vault(gateway_root=tmp_path, preview=True, evidence=lambda: proof)
+    assert preview and preview["retained_in_backup"] == 1
+    assert _snapshot(original.parent) == baseline
+    assert migrate_secret_vault(gateway_root=tmp_path, preview=False, evidence=lambda: proof) == preview
+    with open_private_file(Path(str(preview["backup"]))) as stream:
+        assert stream.read() == baseline["vault.json"][1]
+    owner = SecretVault(original.parent, gateway_id=PROOF.gateway_id)
+    assert [metadata.id for metadata in owner.list()] == [PROXY.id]
+    assert owner.resolve([PROXY])[PROXY.id].value.get_secret_value() == "proxy-secret"
+
+
 @pytest.mark.parametrize(("proof", "message"), [
     (replace(PROOF, source_commit="unknown"), "1.0.23"),
-    (replace(PROOF, uses=(PROXY,)), "用途不明"),
     (replace(PROOF, uses=(*PROOF.uses, SecretUse(id=MODEL.id, binding=PROXY.binding))), "同时用于"),
     (replace(PROOF, uses=(PROXY, SecretUse(id=MODEL.id, binding=MODEL.binding, expected_revision=5))), "修订"),
     (replace(PROOF, uses=(PROXY, SecretUse(

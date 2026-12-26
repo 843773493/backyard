@@ -50,6 +50,31 @@ export async function readWindowsInstallation(root) {
   return state;
 }
 
+// TODO(1.0.23-insiders): 此来源及 1.0.24 修复跳转退出支持后与凭据迁移一并移除。
+const credentialSourceCommit = 'd35ea6a012424ce71014b0a1d14e5f67af5f8fe0';
+const missingCredentialSourceCommit = 'f4ea4320f989205191c20e9dfc519d60167c67b3';
+
+async function hasCredentialSource(root, state) {
+  return state.edition === 'insiders' && state.previous?.version === '1.0.23' &&
+    (await readWindowsVersionManifest(root, state.previous, state.edition)).commit === credentialSourceCommit;
+}
+
+export async function readWindowsStartupCredentialSource(root, runtime, backyardHome) {
+  const state = await readWindowsInstallation(root);
+  if (state.pending || state.edition !== 'insiders' || runtime.edition !== state.edition ||
+      !samePath(state.home, backyardHome) || runtime.version !== state.current?.version ||
+      !samePath(runtime.runtimeRoot, path.join(windowsVersionRoot(root, state.current), 'runtime'))) {
+    return null;
+  }
+  if (await hasCredentialSource(root, state)) return '1.0.23-insiders';
+  const previous = state.previous;
+  if (previous?.version === '1.0.24' && previous.credential_source_commit === credentialSourceCommit &&
+      (await readWindowsVersionManifest(root, previous, state.edition)).commit === missingCredentialSourceCommit) {
+    return '1.0.23-insiders';
+  }
+  return null;
+}
+
 export async function beginWindowsSwitch(root, state, target, { id = randomUUID(), indexDigest = null, rollback = false } = {}) {
   const versionRoot = windowsVersionRoot(root, target);
   if (!(await stat(versionRoot)).isDirectory()) throw new Error(`目标 Windows 安装代不存在：${versionRoot}`);
@@ -86,8 +111,15 @@ export async function settleWindowsSwitch(root, state, pending, receipt, { accep
   }
   const next = accepted ? selectInstallation(state, pending.target, { operation: pending.id, rollback: pending.rollback })
     : attempted ? rejectInstallation(state, pending.target) : { ...state, pending: null };
-  if (accepted) delete next.failure;
-  else if (failure) next.failure = { operation: pending.id, version: pending.target.version, error: failure.slice(-1024) };
+  if (accepted) {
+    delete next.failure;
+    // 1.0.24 已选中但首次启动未能交付来源。提交下一代前从仍可读的 1.0.23 清单结算证据。
+    if (state.current?.version === '1.0.24' && state.current.commit === missingCredentialSourceCommit &&
+        next.previous?.manifest_sha256 === state.current.manifest_sha256 && await hasCredentialSource(root, state) &&
+        (await readWindowsVersionManifest(root, state.current, state.edition)).commit === missingCredentialSourceCommit) {
+      next.previous = { ...next.previous, credential_source_commit: credentialSourceCommit };
+    }
+  } else if (failure) next.failure = { operation: pending.id, version: pending.target.version, error: failure.slice(-1024) };
   const record = path.join(root, 'installation.json');
   await writeInstallationRecord(record, next);
   if (accepted) refreshWindowsRegistration(root, next);

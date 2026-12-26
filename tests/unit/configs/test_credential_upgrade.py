@@ -87,8 +87,8 @@ def installed_123(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
 def test_migrate_credentials_cli(installed_123: tuple, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]):
     gateway_id, directory, config = installed_123
-    def migrate(*args):
-        monkeypatch.setattr("sys.argv", ["configs.backyard", "migrate", "--project-root", str(Path.cwd()), *args])
+    def run(action, *args):
+        monkeypatch.setattr("sys.argv", ["configs.backyard", action, "--project-root", str(Path.cwd()), *args])
         main()
         output = capsys.readouterr().out
         assert "test-model-key" not in output and "test-proxy-password" not in output
@@ -97,10 +97,14 @@ def test_migrate_credentials_cli(installed_123: tuple, monkeypatch: pytest.Monke
     config.write_text(config.read_text().replace("models.example", "unpublished.example"))
     before = {p.name: (p.stat().st_mtime_ns, p.read_bytes()) for p in directory.iterdir()}
     with pytest.raises(ValueError, match="credential-source"):
-        migrate("--preview")
-    assert migrate("--preview", *_SOURCE)["credentials"]["state"] == "migration_required"
+        run("migrate", "--preview")
+    with pytest.raises(ValueError, match="credential-source"):
+        run("initialize", "--gateway-startup")
+    with pytest.raises(SystemExit, match="2"):
+        run("initialize", *_SOURCE)
+    assert run("migrate", "--preview", *_SOURCE)["credentials"]["state"] == "migration_required"
     assert {p.name: (p.stat().st_mtime_ns, p.read_bytes()) for p in directory.iterdir()} == before
-    report = migrate(*_SOURCE)["credentials"]
+    report = run("initialize", "--gateway-startup", *_SOURCE)["credentials"]
     assert report["state"] == "completed" and Path(report["vault"]["backup"]).read_bytes() == before["vault.json"][1]
     vault = SecretVault(directory, gateway_id=gateway_id)
     uses = [
@@ -110,5 +114,5 @@ def test_migrate_credentials_cli(installed_123: tuple, monkeypatch: pytest.Monke
     result = vault.resolve(uses)
     assert result[_MODEL].value.get_secret_value() == "test-model-key"
     assert result[_PROXY].value.get_secret_value() == "test-proxy-password"
-    assert "credentials" not in migrate("--preview")
-    assert "credentials" not in migrate(*_SOURCE)
+    assert "credentials" not in run("migrate", "--preview")
+    assert "credentials" not in run("initialize", "--gateway-startup", *_SOURCE)

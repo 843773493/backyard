@@ -89,11 +89,13 @@ export async function main(args, { onReady } = {}) {
   const edition = explicitRuntime?.edition ?? productEdition(packageMetadata().backyardEdition).id;
   const { cliName } = productEdition(edition);
   let installedHome = null;
+  let windowsInstallationRoot;
   if (process.platform === "win32" && explicitRuntime?.distribution === "standalone") {
     const { readWindowsInstalledHome } = await import("./configuration/windows-trial.mjs");
     const generation = path.resolve(explicitRuntime.runtimeRoot, "..");
     if (path.basename(path.dirname(generation)) === "versions" && /^[a-f0-9]{64}$/.test(path.basename(generation))) {
-      installedHome = readWindowsInstalledHome(path.resolve(generation, "../.."));
+      windowsInstallationRoot = path.resolve(generation, "../..");
+      installedHome = readWindowsInstalledHome(windowsInstallationRoot);
       if (!installedHome) throw new Error("Windows 已安装运行时代缺少本机安装记录");
     }
   }
@@ -351,7 +353,13 @@ export async function main(args, { onReady } = {}) {
           resumeMaintenance = undefined;
           throw new Error(`更新失败，已恢复原维护入口。后台仍需重试：${failure}`);
         }
-        const bootstrap = await initializeUserConfiguration({ runtime, args: ["--gateway-startup"], environment });
+        const args = ["--gateway-startup"];
+        if (windowsInstallationRoot) {
+          const { readWindowsStartupCredentialSource } = await import("./configuration/windows-installation.mjs");
+          const source = await readWindowsStartupCredentialSource(windowsInstallationRoot, runtime, backyardHome);
+          if (source) args.push("--credential-source", source);
+        }
+        const bootstrap = await initializeUserConfiguration({ runtime, args, environment });
         if (bootstrap.output) launcherLogger.info(`配置: ${bootstrap.output}`);
         gatewayLog ??= await openServiceLog({ backyardHome, contract: logContract, environment: logEnvironment, role: "gateway" });
         process.exitCode = await superviseGateway({

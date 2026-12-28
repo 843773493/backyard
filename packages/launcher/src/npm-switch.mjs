@@ -4,6 +4,7 @@ import { once } from "node:events";
 import { mkdir, open, readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { watch } from "node:fs";
+import { verifyUpgrade } from "./config-bootstrap.mjs";
 import { verifyRollback } from "./rollback.mjs";
 import { writeInstallationRecord } from "./configuration/installation-selection.mjs";
 import { legacyCompletedNpmUpdate } from "./configuration/migrations/v1_json_to_v2_json.mjs";
@@ -414,6 +415,7 @@ export async function switchNpmRuntime(runtime, backyardHome, environment, {
   const selected = { version: runtime.version, manifest_sha256: path.basename(runtime.runtimeRoot) };
   try {
     if (rollback) await verifyRollback(runtime, environment);
+    else if (trial) await verifyUpgrade(runtime, backyardHome, environment);
     target = startGeneration(runtime, environment, token, trial);
     url = await confirmGeneration(target, runtime, backyardHome, trial ? token : null);
     if (trial) {

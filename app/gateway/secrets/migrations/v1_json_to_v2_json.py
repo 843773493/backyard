@@ -1,4 +1,4 @@
-"""将 1.0.23 Insiders 的命名密钥绑定到原 Gateway 和已经证明的使用目标。"""
+"""将 v1 的命名密钥绑定到原 Gateway 和已经证明的使用目标。"""
 
 from __future__ import annotations
 
@@ -19,13 +19,10 @@ from app.schemas.gateway.secrets import (
     SecretUse,
 )
 
-SOURCE_COMMIT = "d35ea6a012424ce71014b0a1d14e5f67af5f8fe0"
-
 
 @dataclass(frozen=True, slots=True)
 class VaultEvidence:
     gateway_id: str
-    source_commit: str
     uses: tuple[SecretUse, ...]
 
 
@@ -76,8 +73,6 @@ def secret_vault_version(gateway_root: Path) -> int | None:
 def _convert(owner: SecretVault, source: _LegacyVault, evidence: VaultEvidence) -> _Vault:
     from app.runtime.secret_cipher import InvalidToken
 
-    if evidence.source_commit != SOURCE_COMMIT:
-        raise ValueError("凭据库迁移仅支持已核实的 1.0.23 Insiders 来源，保留原件")
     cipher = owner._cipher()
     by_id = {record.id: record for record in source.items}
     bindings: dict[str, dict[SecretBinding, None]] = {}
@@ -86,7 +81,7 @@ def _convert(owner: SecretVault, source: _LegacyVault, evidence: VaultEvidence) 
         if record is None or use.expected_revision not in (None, record.revision):
             raise ValueError(f"凭据 {use.id} 缺失或修订与原配置不一致，保留原件")
         if use.binding.purpose not in {"model", "proxy"}:
-            raise ValueError(f"凭据 {use.id} 的用途不属于 1.0.23 Insiders 命名密钥库，保留原件")
+            raise ValueError(f"凭据 {use.id} 的用途不属于 v1 命名密钥库，保留原件")
         bindings.setdefault(use.id, {})[use.binding] = None
 
     result = _Vault(version=VAULT_FORMAT_VERSION, items=[])
@@ -115,7 +110,6 @@ def _convert(owner: SecretVault, source: _LegacyVault, evidence: VaultEvidence) 
 
 # backyard.migrations:gateway.secret-vault:1:2
 # backyard.plan:gateway-secret-vault
-# backyard.source:SOURCE_COMMIT
 def migrate_secret_vault(
     *, gateway_root: Path, preview: bool, evidence: Callable[[], VaultEvidence],
 ) -> dict[str, object] | None:

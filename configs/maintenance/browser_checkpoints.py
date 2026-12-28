@@ -44,7 +44,7 @@ def has_browser_checkpoints(workspace_root: Path) -> bool:
 
 
 def migrate_browser_checkpoints(
-    *, workspace_root: Path, gateway_id: str, project_root: Path, source_version: str | None, preview: bool,
+    *, workspace_root: Path, gateway_id: str, project_root: Path, preview: bool,
     proof: dict[Path, str],
 ) -> dict[str, object] | None:
     state = workspace_root / ".bkyd/browser-manager"
@@ -56,7 +56,7 @@ def migrate_browser_checkpoints(
     payload = {
         "workspaceRoot": str(workspace_root), "stateDir": str(state), "workspaceId": read_workspace_id(workspace_root),
         "identityFile": str(workspace_identity_path(workspace_root)), "gatewayId": gateway_id,
-        "sourceVersion": source_version, "preview": preview,
+        "preview": preview,
         "expectedProof": None if preview else proof[workspace_root],
     }
     entry = project_root / "plugins/developer-tools/src/browser/server/migrations/v1_json_to_v2_bcp.js"

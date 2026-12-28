@@ -1,4 +1,4 @@
-"""从 1.0.23 的命名密钥格式和真实配置发布入口核对离线升级。"""
+"""从 v1 命名密钥格式和真实配置发布入口核对离线升级。"""
 
 import json
 from pathlib import Path
@@ -23,11 +23,10 @@ from configs.installer import (
 
 _MODEL = "sec_" + "1" * 32
 _PROXY = "sec_" + "2" * 32
-_SOURCE = ["--credential-source", "1.0.23-insiders"]
 
 
 @pytest.fixture
-def installed_123(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def installed_v1(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     home = tmp_path / "home"
     gateway = home / "state/gateway"
     workspace = tmp_path / "workspace"
@@ -85,8 +84,8 @@ def installed_123(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     return gateway_id, directory, workspace_config
 
 
-def test_migrate_credentials_cli(installed_123: tuple, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]):
-    gateway_id, directory, config = installed_123
+def test_migrate_credentials_cli(installed_v1: tuple, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]):
+    gateway_id, directory, config = installed_v1
     def run(action, *args):
         monkeypatch.setattr("sys.argv", ["configs.backyard", action, "--project-root", str(Path.cwd()), *args])
         main()
@@ -96,15 +95,9 @@ def test_migrate_credentials_cli(installed_123: tuple, monkeypatch: pytest.Monke
 
     config.write_text(config.read_text().replace("models.example", "unpublished.example"))
     before = {p.name: (p.stat().st_mtime_ns, p.read_bytes()) for p in directory.iterdir()}
-    with pytest.raises(ValueError, match="credential-source"):
-        run("migrate", "--preview")
-    with pytest.raises(ValueError, match="credential-source"):
-        run("initialize", "--gateway-startup")
-    with pytest.raises(SystemExit, match="2"):
-        run("initialize", *_SOURCE)
-    assert run("migrate", "--preview", *_SOURCE)["credentials"]["state"] == "migration_required"
+    assert run("migrate", "--preview")["credentials"]["state"] == "migration_required"
     assert {p.name: (p.stat().st_mtime_ns, p.read_bytes()) for p in directory.iterdir()} == before
-    report = run("initialize", "--gateway-startup", *_SOURCE)["credentials"]
+    report = run("initialize", "--gateway-startup")["credentials"]
     assert report["state"] == "completed" and Path(report["vault"]["backup"]).read_bytes() == before["vault.json"][1]
     vault = SecretVault(directory, gateway_id=gateway_id)
     uses = [
@@ -115,4 +108,4 @@ def test_migrate_credentials_cli(installed_123: tuple, monkeypatch: pytest.Monke
     assert result[_MODEL].value.get_secret_value() == "test-model-key"
     assert result[_PROXY].value.get_secret_value() == "test-proxy-password"
     assert "credentials" not in run("migrate", "--preview")
-    assert "credentials" not in run("initialize", "--gateway-startup", *_SOURCE)
+    assert "credentials" not in run("initialize", "--gateway-startup")

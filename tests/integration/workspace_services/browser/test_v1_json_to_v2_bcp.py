@@ -74,10 +74,8 @@ def test_migration_rechecks_source_and_only_publishes_ciphertext(
     root, file = browser_checkpoint
     original = file.read_bytes()
 
-    def migrate(*, preview: bool, source: str | None = "1.0.23-insiders") -> dict[str, object]:
+    def migrate(*, preview: bool) -> dict[str, object]:
         command = ["configs.backyard", "migrate", "--project-root", str(Path.cwd())]
-        if source:
-            command.extend(["--credential-source", source])
         if preview:
             command.append("--preview")
         monkeypatch.setattr(sys, "argv", command)
@@ -87,8 +85,6 @@ def test_migration_rechecks_source_and_only_publishes_ciphertext(
         return json.loads(output.out)["upgrades"]["credentials"]["browser_checkpoints"][0]
 
     assert has_browser_checkpoints(root)
-    with pytest.raises(ValueError, match="credential-source"):
-        migrate(preview=True, source=None)
     assert migrate(preview=True) == {"state": "migration_required", "count": 1}
     assert file.read_bytes() == original
     assert not (root / ".bkyd/browser-manager/checkpoint.key").exists()

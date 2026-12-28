@@ -52,6 +52,22 @@ test('独立后台安装校验组件后提交选择，无桌面试启动回执',
   const relative = 'runtime/node/node.exe';
   mkdirSync(path.dirname(path.join(incoming, relative)), { recursive: true });
   writeFileSync(path.join(incoming, relative), '独立后台 Node');
+  const application = path.join(incoming, 'runtime/application');
+  const binding = path.join(application, 'packages/process-runtime/bindings/node/process-runtime.mjs');
+  mkdirSync(path.dirname(binding), { recursive: true });
+  writeFileSync(path.join(incoming, 'runtime/runtime-manifest.json'), JSON.stringify({
+    schema_version: 1, distribution: 'standalone', version: '1.2.3', python_executable: 'python', application_root: 'application',
+    config_resources: Object.fromEntries(['gateway_inline', 'gateway_schema', 'workspace_inline', 'workspace_schema'].map(key => [key, key])),
+    skill_resources: 'skills', bundled_plugins: [], node: { source: 'bundled', executable: 'node/node.exe' },
+  }));
+  writeFileSync(binding, `
+    export function processSupervisorPath(root) { return root; }
+    export function spawnOwnedProcess(root, command) {
+      if (!command.includes('--preview')) throw new Error('缺少预检');
+      return { capture: () => ({ stdout: JSON.stringify({ action: 'migrate', read_only: true,
+        upgrade_required: false, upgrades: {} }) }) };
+    }
+  `);
   const content = await inspectComponent(incoming, [relative], 'windows-x64');
   const manifest = { runtime_only: true, product: 'runtime', target: 'windows-x64',
     version: '1.2.3', components: [{ id: 'node', paths: [relative],

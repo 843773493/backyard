@@ -1,3 +1,5 @@
+import { verifyUpgrade } from '../../packages/launcher/src/config-bootstrap.mjs';
+import { loadRuntimeManifest } from '../../packages/launcher/src/configuration/runtime-manifest.mjs';
 import { matchesWindowsProcess, versionOccupants } from './windows-lifecycle.mjs';
 import { lstat, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -175,6 +177,7 @@ if (phase === 'commit') {
           throw new Error(`独立后台安装组件损坏：${component.id}`);
         }
       }
+      await verifyUpgrade(loadRuntimeManifest(path.join(versionRoot, 'runtime', 'runtime-manifest.json')), state.home);
       await settleWindowsSwitch(root, state, state.pending, null, { accepted: true, verifiedRuntime: true });
     } else {
       const receipt = await verifyTrial(state.pending, 1000);

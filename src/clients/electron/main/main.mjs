@@ -122,7 +122,7 @@ async function startTrial() {
   }
   const { stdout } = await promisify(execFile)(join(runtimeRoot, 'node/node.exe'), [
     join(versionRoot, 'launcher/windows-apply-update.mjs'), transaction.id, '--trial-state', installRoot,
-  ], { cwd: versionRoot, windowsHide: true, timeout: 15_000 });
+  ], { cwd: versionRoot, windowsHide: true, timeout: 70_000 });
   const state = JSON.parse(stdout);
   if (state.current_version !== transaction.to || state.operation !== transaction.id || state.status !== 'ready') {
     throw new Error('目标 Launcher 返回的版本或试启动事务不一致');

@@ -61,7 +61,6 @@ def _prepare_startup_configuration(
     preview: bool = False,
     allow_incompatible_workspaces: bool = False,
     include_deferred_rollouts: bool = False,
-    credential_source: str | None = None,
 ) -> dict[str, object]:
     from configs.maintenance.layout import (
         migrate_legacy_user_configuration,
@@ -87,7 +86,6 @@ def _prepare_startup_configuration(
     if any(path.exists() and json.loads(path.read_text(encoding="utf-8"))["state"] != "completed" for path in journals):
         return {"migrated_user_layout": False, "migrated_workspace_layout": False,
                 "upgrades": prepare_startup_migrations(
-                    credential_source=credential_source,
                     backyard_home=backyard_home, project_root=project_root or Path.cwd(),
                     gateway_root=gateway_root, workspaces=(workspace,) if workspace is not None else (),
                     preview=preview, allow_incompatible_workspaces=allow_incompatible_workspaces,
@@ -122,13 +120,13 @@ def _prepare_startup_configuration(
         upgrades = prepare_startup_migrations(
             backyard_home=backyard_home, project_root=project_root or Path.cwd(),
             gateway_root=source_gateway_root, workspaces=tuple(roots), preview=True,
-            planned_files=planned_files, credential_source=credential_source,
+            planned_files=planned_files,
         )
         for source_root in gateway_sources[1:]:
             prepare_startup_migrations(
                 backyard_home=backyard_home, project_root=project_root or Path.cwd(),
                 gateway_root=source_root, workspaces=tuple(roots), preview=True,
-                planned_files=planned_files, credential_source=credential_source,
+                planned_files=planned_files,
             )
         upgrades["layout"] = {"state": "migration_required"}
         if preview:
@@ -160,7 +158,7 @@ def _prepare_startup_configuration(
         backyard_home=backyard_home, project_root=project_root or Path.cwd(),
         gateway_root=gateway_root, workspaces=tuple(roots),
         preview=preview, allow_incompatible_workspaces=allow_incompatible_workspaces,
-        include_deferred_rollouts=include_deferred_rollouts, credential_source=credential_source,
+        include_deferred_rollouts=include_deferred_rollouts,
     )
     return {"migrated_user_layout": migrated_user, "migrated_workspace_layout": migrated_workspace,
             "upgrades": upgrades,
@@ -301,8 +299,6 @@ def main() -> None:
     parser.add_argument("--workspace", type=Path)
     parser.add_argument("--migration-workspace", type=Path, action="append", default=[])
     parser.add_argument("--preview", action="store_true")
-    parser.add_argument("--credential-source", choices=("1.0.23-insiders",),
-                        help="指定已核实的凭据与浏览器检查点来源版本")
     parser.add_argument("--gateway-startup", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--rollback-check", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--verify-remote", action="store_true", help="身份预检时通过既有凭据和 SSH 隧道只读核验远端，不自动配对或启动服务")
@@ -317,11 +313,6 @@ def main() -> None:
         help="显式用普通静态模板重建 Gateway 与 Workspace 用户配置",
     )
     args = parser.parse_args()
-    if args.credential_source and not (
-        args.action == "migrate" and not args.rollback_check
-        or args.action == "initialize" and args.gateway_startup
-    ):
-        parser.error("--credential-source 仅用于离线 migrate 或已核实安装来源的 Gateway 启动")
     if args.gateway_startup and (
         args.action not in {"initialize", "install-source-development"} or args.preview or args.force or args.workspace
     ):
@@ -373,7 +364,7 @@ def main() -> None:
             workspace=args.workspace,
             project_root=project_root,
             allow_incompatible_workspaces=args.action != "migrate", preview=args.preview,
-            include_deferred_rollouts=args.rollback_check, credential_source=args.credential_source,
+            include_deferred_rollouts=args.rollback_check,
         )
         if args.preview:
             print(json.dumps({"action": args.action, "read_only": True,

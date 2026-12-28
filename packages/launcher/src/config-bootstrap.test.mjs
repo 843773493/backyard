@@ -4,6 +4,7 @@ import path from "node:path";
 import {
   defaultBackyardHome,
   initializeUserConfiguration,
+  verifyUpgrade,
 } from "./config-bootstrap.mjs";
 
 const fixtureRoot = path.resolve(
@@ -17,6 +18,29 @@ const fixtureSourceRoot = path.join(fixtureRoot, "source");
 const fixtureSourcePython = path.join(fixtureSourceRoot, ".venv", "bin", "python");
 
 describe("config bootstrap", () => {
+  test("候选使用自身 Python 预检安装 Home，允许可迁移的数据，阻止部分预检和无效回执", async () => {
+    const runtime = {
+      distribution: "standalone", pythonExecutable: fixturePythonExecutable,
+      applicationRoot: fixtureApplicationRoot, node: { source: "bundled", executable: "/target/node" },
+      bundledPlugins: [],
+    };
+    const preview = (report) => verifyUpgrade(runtime, fixtureBackyardHome, {}, async (command, options) => {
+      expect(command).toEqual([fixturePythonExecutable, "-m", "configs.backyard", "migrate", "--preview", "--bundled-plugins", "[]"]);
+      expect(options.env.BACKYARD_HOME).toBe(fixtureBackyardHome);
+      expect(options.cwd).toBe(fixtureApplicationRoot);
+      return { stdout: JSON.stringify(report) };
+    });
+    const plan = { action: "migrate", read_only: true, upgrade_required: true, upgrades: { credentials: {} } };
+    await preview(plan);
+    await preview({ ...plan, upgrade_required: false, upgrades: {} });
+    await expect(preview({ ...plan, upgrades: { recovery: {} } })).rejects.toThrow("尚未结算");
+    await expect(preview({ ...plan, read_only: false })).rejects.toThrow("预检结果");
+    await expect(preview({ ...plan, upgrades: {} })).rejects.toThrow("预检结果");
+    await expect(verifyUpgrade(runtime, fixtureBackyardHome, {}, async () => {
+      throw Object.assign(new Error("failed"), { code: 1, stderr: "凭据用途冲突" });
+    })).rejects.toThrow("凭据用途冲突");
+  });
+
   test("开发与正式发行使用隔离 home", () => {
     expect(defaultBackyardHome("source-development", fixtureUserHome)).toBe(
       path.join(fixtureUserHome, ".backyard-dev"),

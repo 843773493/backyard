@@ -60,7 +60,7 @@ def _migrate(legacy, *, preview, proof=None):
     with ExitStack() as stack:
         result = private_inputs.migrate_private_inputs(
             backyard_home=home, workspaces=(root,), gateway_root=home / "state/gateway", gateway_id=_GATEWAY,
-            source_version="1.0.23-insiders", preview=preview, plan=plan, projected_inputs=projected,
+            preview=preview, plan=plan, projected_inputs=projected,
             connections=None if preview else _lock_databases([path for _, path in plan.databases], stack), proof=proof,
         )
     if projected:
@@ -218,8 +218,7 @@ def test_workspace_snapshots_reopen_with_exact_migrated_source(legacy, monkeypat
         store.update_pending_config_candidate_state(config_domain="workspace", candidate_id="pending-header",
             expected_state="candidate_validated", state=candidate_state, candidate_ref="header-ref")
     for args in (["--preview"], []):
-        monkeypatch.setattr("sys.argv", ["configs.backyard", "migrate", "--project-root", str(Path.cwd()),
-                                         "--credential-source", "1.0.23-insiders", *args])
+        monkeypatch.setattr("sys.argv", ["configs.backyard", "migrate", "--project-root", str(Path.cwd()), *args])
         if candidate_state == "conflict":
             with pytest.raises(ValueError, match="未结算的配置操作"):
                 main()

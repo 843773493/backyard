@@ -1,3 +1,4 @@
+import { verifyUpgrade } from '../../packages/launcher/src/config-bootstrap.mjs';
 import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { copyFile, lstat, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
@@ -239,6 +240,9 @@ async function readTrialState(root, id) {
     throw new Error('试启动调用的更新入口不属于目标安装代');
   }
   const manifest = await readWindowsVersionManifest(root, pending.target, state.edition);
+  if (!pending.rollback) {
+    await verifyUpgrade(loadRuntimeManifest(path.join(version, 'runtime', 'runtime-manifest.json')), state.home);
+  }
   const source = await readComponentUpdateSource(state.home);
   return { current_version: manifest.version, previous_version: state.current?.version ?? null,
     backend_status: 'not-started', error: null, stage: 'trial', status: 'ready',

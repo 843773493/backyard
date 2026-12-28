@@ -1,4 +1,4 @@
-"""离线升级 1.0.23 Insiders 的凭据，授权只来自原目标已生效的冻结配置。"""
+"""离线升级旧格式凭据，授权只来自原目标已生效的冻结配置。"""
 
 from __future__ import annotations
 
@@ -12,7 +12,6 @@ from app.core.config_sources import config_revision
 from app.core.workspace_identity import read_workspace_id
 from app.gateway.credentials import load_or_create_gateway_id
 from app.gateway.secrets.migrations.v1_json_to_v2_json import (
-    SOURCE_COMMIT,
     VaultEvidence,
     migrate_secret_vault,
     secret_vault_version,
@@ -73,13 +72,12 @@ def _vault_evidence(
             for node in (provider, *provider["models"].values()):
                 options = node["options"]
                 consumers.append({**options["model_options"], "provider_id": provider_id, "network": options["network"]})
-    return VaultEvidence(gateway_id, SOURCE_COMMIT, tuple(ConfigService.llm_credential_uses(consumers)))
+    return VaultEvidence(gateway_id, tuple(ConfigService.llm_credential_uses(consumers)))
 
 
-# TODO(1.0.23-insiders): 该额外来源退出支持后移除显式来源选择和三类离线转换。
 def migrate_credentials(
     plan: RuntimeLoggingMigrationPlan, *, backyard_home: Path, gateway_root: Path, project_root: Path,
-    workspaces: tuple[Path, ...], source_version: str | None, preview: bool,
+    workspaces: tuple[Path, ...], preview: bool,
     registry: Callable[[Path], dict[str, object] | None],
 ) -> tuple[RuntimeLoggingMigrationPlan, dict[str, object] | None]:
     old_vault = secret_vault_version(gateway_root) == 1
@@ -87,9 +85,6 @@ def migrate_credentials(
     browsers = tuple(root for root in workspaces if has_browser_checkpoints(root))
     if not (old_vault or private or browsers):
         return plan, None
-    if source_version != "1.0.23-insiders":
-        raise ValueError("旧凭据或浏览器检查点缺少发行来源，保留原件。确认来自 1.0.23 Insiders 后使用 "
-                         "migrate --credential-source 1.0.23-insiders --preview 预检，再去掉 --preview 提交")
 
     # 沿停写恢复计划的结论处理候选，凭据升级不单独放行任何未结算操作。
     if plan.conflicts or any(not (preview and item["kind"] == "runtime") for item in plan.blockers):
@@ -115,12 +110,12 @@ def migrate_credentials(
 
     gateway_id = identity()
     projected: list[LoggingMigrationInput] = []
-    report: dict[str, object] = {"source_commit": SOURCE_COMMIT, "state": "migration_required"}
+    report: dict[str, object] = {"state": "migration_required"}
     proof: dict[Path, bytes] = {}
     if private:
         report["private_inputs"] = migrate_private_inputs(
             backyard_home=backyard_home, workspaces=workspaces, gateway_root=gateway_root, gateway_id=gateway_id,
-            source_version=source_version, preview=True, connections=None, plan=plan, projected_inputs=projected,
+            preview=True, connections=None, plan=plan, projected_inputs=projected,
             proof=proof, project_root=project_root,
         )
     candidate = replace(plan, inputs=tuple(projected)) if projected else plan
@@ -135,7 +130,7 @@ def migrate_credentials(
     def checkpoints(*, preview: bool) -> list[dict[str, object] | None]:
         return [migrate_browser_checkpoints(
             workspace_root=root, gateway_id=gateway_id, project_root=project_root,
-            source_version=source_version, preview=preview, proof=browser_proof,
+            preview=preview, proof=browser_proof,
         ) for root in browsers]
 
     if old_vault:
@@ -154,7 +149,7 @@ def migrate_credentials(
         if private:
             report["private_inputs"] = migrate_private_inputs(
                 backyard_home=backyard_home, workspaces=workspaces, gateway_root=gateway_root, gateway_id=gateway_id,
-                source_version=source_version, preview=False, plan=plan, connections=connections, projected_inputs=[],
+                preview=False, plan=plan, connections=connections, projected_inputs=[],
                 proof=proof, project_root=project_root,
             )
         if browsers:

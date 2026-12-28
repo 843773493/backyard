@@ -8,9 +8,8 @@ import { migrateCheckpoints } from "../../src/browser/server/migrations/v1_json_
 import { captureBrowserCheckpoint } from "../../src/browser/server/resources/browserCheckpoint.js";
 
 const root = testWorkspace(import.meta.url);
-const sourceVersion = "1.0.23-insiders";
-const commit = { sourceVersion, preview: false };
-const preview = { sourceVersion, preview: true };
+const commit = { preview: false };
+const preview = { preview: true };
 afterAll(() => fs.rm(root, { recursive: true, force: true }));
 afterEach(() => mock.restore());
 
@@ -81,7 +80,7 @@ test("准确来源只读预检、备份后中断重入、原 Manager 冷恢复�
   expect((await cold.stateStore.checkpointBudgetSnapshot()).used_bytes).toBe(saved.length);
 });
 
-test.each(["表单", "未知格式", "错身份", "错标签身份", "配额", "来源不符", "非法 JSON"])("%s 阻断，原件与敏感值不外泄", async problem => {
+test.each(["表单", "未知格式", "错身份", "错标签身份", "配额", "非法 JSON"])("%s 阻断，原件与敏感值不外泄", async problem => {
   const { store, data, file, save } = await fixture();
   if (problem === "表单") data.pages[0].controls.push({ selector: "#search", value: "private-value", checked: false, selected_values: null });
   if (problem === "未知格式") data.version = 2;
@@ -91,7 +90,7 @@ test.each(["表单", "未知格式", "错身份", "错标签身份", "配额", "
   if (problem === "配额") store.checkpointLimits.workspaceCheckpointMaxBytes = original.length;
   if (problem === "非法 JSON") await fs.writeFile(file, original = Buffer.from("private-value"));
   for (const mode of [preview, commit]) {
-    const error = await migrateCheckpoints(store, problem === "来源不符" ? { ...mode, sourceVersion: "1.0.22-insiders" } : mode).catch(e => e);
+    const error = await migrateCheckpoints(store, mode).catch(e => e);
     expect(error).toBeInstanceOf(Error);
     expect(error.message).not.toContain("private-value");
     if (problem === "表单") expect(error.message).toContain("控件类型");

@@ -4,8 +4,6 @@ import { fileURLToPath } from "node:url";
 import { verifyWorkspacePaths } from "@backyard/plugin-sdk/workspace";
 import { BrowserStateStore, CHECKPOINT_FORMAT, CHECKPOINT_OVERHEAD } from "../browserStateStore.js";
 
-// TODO: 仅用于明确指定的 1.0.23 Insiders (d35ea6a012424ce71014b0a1d14e5f67af5f8fe0)；停止支持该来源时移除。
-const SOURCE = "1.0.23-insiders";
 const digest = bytes => createHash("sha256").update(bytes).digest("hex");
 
 function verifySource(record, bytes) {
@@ -29,7 +27,7 @@ function verifySource(record, bytes) {
       new Set(data.pages.map(page => page.page_id)).size !== data.pages.length ||
       data.capabilities?.form_values !== true || JSON.stringify(data.capabilities) !== JSON.stringify(record.checkpoint.capabilities) ||
       !bytes.equals(Buffer.from(`${JSON.stringify(data)}\n`))) {
-    throw new Error(`浏览器检查点版本、身份或内容与 1.0.23 Insiders 记录不符，保留原件: ${id}`);
+    throw new Error(`浏览器检查点版本、身份或内容与 v1 记录不符，保留原件: ${id}`);
   }
   if (data.pages.some(page => page.controls.length)) {
     throw new Error(`浏览器检查点未记录控件类型，不能区分密码、验证码和普通表单，已保留原件。请决定是否放弃旧表单值: ${id}`);
@@ -108,8 +106,7 @@ async function publish(store, item, key) {
 }
 
 // configs 在停掉原 writer 并持有维护锁后重新进入同一预检；离线 store 不接受运行时操作。
-export async function migrateCheckpoints(store, { sourceVersion, preview, expectedProof }) {
-  if (sourceVersion !== SOURCE) throw new Error("旧浏览器检查点没有发行标记，确认来源后请使用 migrate --credential-source 1.0.23-insiders --preview");
+export async function migrateCheckpoints(store, { preview, expectedProof }) {
   if (!store.gatewayId || typeof preview !== "boolean") throw new Error("浏览器检查点迁移缺少 Gateway 身份或操作模式");
   if (!(await lstat(store.checkpointDir)).isDirectory() || !(await lstat(store.stateFile)).isFile()) {
     throw new Error("浏览器检查点目录或运行记录是链接或类型不正确，保留原件");

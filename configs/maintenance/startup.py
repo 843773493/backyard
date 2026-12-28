@@ -139,7 +139,6 @@ def prepare_startup_migrations(
     allow_incompatible_workspaces: bool = False,
     include_deferred_rollouts: bool = False,
     planned_files: Mapping[Path, bytes] | None = None,
-    credential_source: str | None = None,
 ) -> dict[str, object]:
     """自动升级受支持来源；不替 Workspace 的控制库 owner 决定能否就绪。"""
     reports: dict[str, object] = {}
@@ -312,7 +311,7 @@ def prepare_startup_migrations(
     recovering = (*session_recoveries, *(root for paths in index_recoveries.values() for root in paths))
     if preview and recovering:
         # 部分发布的工作区配置由同一个 journal 保护，先恢复原计划。
-        return {"session_history": {
+        return {"recovery": {"state": "migration_required"}, "session_history": {
             "state": "migration_required",
             "workspaces": [str(root) for root in dict.fromkeys(recovering)],
         }}
@@ -359,7 +358,7 @@ def prepare_startup_migrations(
 
     plan, credentials = migrate_credentials(
         plan, backyard_home=backyard_home, gateway_root=gateway_root, project_root=project_root,
-        workspaces=tuple(roots), source_version=credential_source, preview=preview, registry=_registry,
+        workspaces=tuple(roots), preview=preview, registry=_registry,
     )
     if credentials is not None:
         reports["credentials"] = credentials

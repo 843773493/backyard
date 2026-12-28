@@ -57,3 +57,21 @@ export async function initializeUserConfiguration({
     );
   }
 }
+
+// 必须由候选运行时读取安装绑定的 Home。普通启动另行加锁、复核和提交。
+export async function verifyUpgrade(runtime, home, environment = process.env, captureCommand) {
+  const { output } = await initializeUserConfiguration({
+    runtime, environment: { ...environment, BACKYARD_HOME: home },
+    args: ["migrate", "--preview"], captureCommand,
+  });
+  const result = JSON.parse(output);
+  const upgrades = result?.upgrades;
+  if (result?.action !== "migrate" || result.read_only !== true ||
+      !upgrades || typeof upgrades !== "object" || Array.isArray(upgrades) ||
+      result.upgrade_required !== (Object.keys(upgrades).length > 0)) {
+    throw new Error("候选版本未返回有效的只读迁移预检结果，保留原安装");
+  }
+  if (upgrades.recovery) {
+    throw new Error("上次数据迁移尚未结算，请先用原安装完成恢复，再重试更新");
+  }
+}

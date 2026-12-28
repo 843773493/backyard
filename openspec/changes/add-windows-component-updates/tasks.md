@@ -166,7 +166,7 @@
   - `win-trial-h.0HSh.log` 在 1.0.19 复验先读 Launcher 再开维护页，真实启动 13.486 秒，损坏的 Launcher 在 2.198 秒内退出 1，安装选择不变。
   - `win-trial-g.ndiz.log` 在 1.0.18 实际进程验证错误回执无法提交，更新入口损坏、缺页、断桥和白屏全部退出 1，保留原选择。`win-bind-again.KPy6.log` 10 通过，包含 Home、回执路径、清单和索引身份替换被拒绝。
   - `win-trials.34hr.log` 在独立解包目录运行实际 Windows Electron。正常回执 PID 39040，缺页 PID 28600 退出 1，断桥及白屏 PID 42764、14988 均在约 76 秒退出 1，失败后原选择仍为 1.0.10。上述故障注入单独检验试启动，不替代 11.1 的完整签名切换。
-- [x] 10.3 从 Windows 程序准备、试启动和回退流程中移除正向数据迁移预检、首次迁移写入标志及业务就绪门槛。提交后再进入普通启动，保留业务 owner 的版本核对、备份、按需迁移及原诊断。
+- [x] 10.3 准备阶段不运行迁移，正向切换在停写后、提交前执行完整只读预检，拒绝不完整结果。移除首次迁移写入标志及业务就绪门槛。提交后再进入普通启动，保留业务 owner 的版本核对、备份、按需迁移及原诊断。
   - `win-setup-a3.rh5X.log`、`win-a-check.l3wi.log` 验证未初始化 Home 的桌面先提交，普通启动后再经 Gateway 建立会话。`backend.0XeB.log` 验证迁移入口，`win-transaction.qhsD.log` 10 通过，离线包在提交前保留原更新信任。
 - [x] 10.4 在原更新页区分当前程序、后台状态和实际错误。实现重试后台及连接恢复，核对多个窗口并发重试、后台从未启动、迁移中断后仍能换源和安装修复版。
   - `win-t-failed.WuAX.log` 使用未完成迁移复现冷启动故障。`win-t-dual-retry.XGCy.log` 双窗口同时重试；`win-t-connection.d3Nz.log` 一次 Gateway 启动、一次工作区启动和两条 WS 连接。`win-t-recovered2.rqs9.log` 两个原窗口重读目录均 200，`win-t-old.c71L.log` 原会话可读，`win-t-new.QhUX.log` 新建一次，`win-t-lists.eNR1.log` 两个原窗口的会话树均从一条同步为两条。

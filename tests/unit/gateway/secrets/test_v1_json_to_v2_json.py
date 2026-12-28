@@ -27,7 +27,7 @@ SECOND_MODEL = SecretUse(id=MODEL.id, binding=SecretBinding(
     purpose="model", provider_id="second", target="https://other.example/v1",
 ))
 PROOF = VaultEvidence(
-    gateway_id="gateway_" + "3" * 32, source_commit="d35ea6a012424ce71014b0a1d14e5f67af5f8fe0",
+    gateway_id="gateway_" + "3" * 32,
     uses=(MODEL, PROXY, MODEL, SECOND_MODEL),
 )
 
@@ -107,7 +107,6 @@ def test_unbound_credentials_are_kept_only_in_verified_backup(tmp_path: Path, or
 
 
 @pytest.mark.parametrize(("proof", "message"), [
-    (replace(PROOF, source_commit="unknown"), "1.0.23"),
     (replace(PROOF, uses=(*PROOF.uses, SecretUse(id=MODEL.id, binding=PROXY.binding))), "同时用于"),
     (replace(PROOF, uses=(PROXY, SecretUse(id=MODEL.id, binding=MODEL.binding, expected_revision=5))), "修订"),
     (replace(PROOF, uses=(PROXY, SecretUse(

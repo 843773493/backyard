@@ -1,4 +1,4 @@
-"""停写后将 1.0.23 Insiders 的固定私有输入移交原 Gateway 密钥库。"""
+"""停写后将旧格式私有输入移交原 Gateway 密钥库。"""
 
 from __future__ import annotations
 
@@ -165,7 +165,7 @@ def _project(home: Path, roots: tuple[Path, ...], gateway_id: str, plan: Runtime
         if not (_legacy(item.payload) or _legacy(item.source_baseline)):
             continue
         if item.config_version != item.target_version:
-            raise ValueError(f"私有输入只支持 1.0.23 已核实的配置结构: {item.identity}")
+            raise ValueError(f"私有输入迁移要求先核实目标配置结构: {item.identity}")
         root = by_path.get(item.path)
         if item.domain == "workspace" and root is None:
             raise ValueError(f"Workspace 私有输入缺少唯一工作区归属: {item.identity}")
@@ -250,7 +250,7 @@ def _project(home: Path, roots: tuple[Path, ...], gateway_id: str, plan: Runtime
 def _prepare(directory: Path, plan: RuntimeLoggingMigrationPlan, inputs: list[LoggingMigrationInput],
              connections: dict[Path, sqlite3.Connection], roots: tuple[Path, ...]) -> MigrationJournal:
     journal: MigrationJournal = {
-        "state": "prepared", "action": "migrate --credential-source 1.0.23-insiders",
+        "state": "prepared", "action": "migrate",
         "workspaces": list(map(str, roots)), "backup_root": str(directory), "assets": [],
         "guards": [], "databases": [], "settings": None,
         "format_notice": "变更的 JSONC 将重新格式化，原始字节保存在受保护的备份目录。",
@@ -360,15 +360,13 @@ def _recover_secrets(vault: SecretVault, directory: Path, paths: set[Path], stat
 
 def migrate_private_inputs(
     *, backyard_home: Path, workspaces: tuple[Path, ...], gateway_root: Path, gateway_id: str,
-    source_version: str | None, preview: bool, plan: RuntimeLoggingMigrationPlan,
+    preview: bool, plan: RuntimeLoggingMigrationPlan,
     connections: dict[Path, sqlite3.Connection] | None, projected_inputs: list[LoggingMigrationInput],
     project_root: Path | None = None, proof: dict[Path, bytes] | None = None,
 ) -> dict[str, object] | None:
     paths = set(_paths(backyard_home, workspaces))
     if not paths and not has_private_inputs(backyard_home=backyard_home, workspaces=workspaces, plan=plan):
         return None
-    if source_version != "1.0.23-insiders":
-        raise ValueError("私有输入仅支持已核实的 1.0.23 Insiders 来源，保留原件")
     vault = SecretVault(gateway_root / "credentials/secrets", gateway_id=gateway_id)
     journal_path = backyard_home / "config/private-inputs-migrations" / _JOURNAL
     journal = cast(MigrationJournal, json.loads(_read(journal_path))) if journal_path.exists() else None

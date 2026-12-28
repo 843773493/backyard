@@ -3,59 +3,13 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { beginWindowsSwitch, cleanWindowsVersions, readWindowsInstallation,
-  readWindowsStartupCredentialSource, settleWindowsSwitch } from './windows-installation.mjs';
-import { componentObject, sha256 } from './component-manifest.mjs';
+  settleWindowsSwitch } from './windows-installation.mjs';
 import { readWindowsTrial, recoverWindowsTrial } from './windows-trial.mjs';
 import { writeInstallationRecord } from './installation-selection.mjs';
 
 const output = path.resolve('out/tests/packages/launcher/src/configuration/windows-installation');
 const older = { version: '1.2.3', manifest_sha256: 'a'.repeat(64) };
 const newer = { version: '1.2.4', manifest_sha256: 'b'.repeat(64) };
-
-test('Gateway 启动只接受本 Home 已提交安装的核实凭据来源', async () => {
-  const root = path.join(output, 'workspace', randomUUID());
-  const home = path.join(root, 'home');
-  const runtime = { version: newer.version, edition: 'insiders',
-    runtimeRoot: path.join(root, 'versions', newer.manifest_sha256, 'runtime') };
-  const file = path.join(root, 'installation.json');
-  const source = 'd35ea6a012424ce71014b0a1d14e5f67af5f8fe0';
-  async function installVersion(commit, version = '1.0.23') {
-    const hash = 'a'.repeat(64);
-    const manifest = JSON.stringify({
-      protocol: 1, target: 'windows-x64', product: 'desktop', os: 'win32', arch: 'x64', abi: 'msvc',
-      version, edition: 'insiders', commit,
-      components: [{ id: 'node', layout: 1, content_sha256: hash, content_bytes: 1,
-        archive_sha256: hash, archive_bytes: 1, archive: componentObject(hash), paths: ['runtime/node'] }],
-    });
-    const manifestDigest = sha256(manifest);
-    const generation = path.join(root, 'versions', manifestDigest);
-    await mkdir(generation, { recursive: true });
-    await writeFile(path.join(generation, '.backyard-release.json'), manifest);
-    return { version, manifest_sha256: manifestDigest, commit };
-  }
-  const previous = await installVersion(source);
-  const unrelated = await installVersion('f'.repeat(40));
-  const state = { protocol: 2, edition: 'insiders', home, current: newer, previous, pending: null };
-  await writeInstallationRecord(file, state);
-  expect(await readWindowsStartupCredentialSource(root, runtime, home)).toBe('1.0.23-insiders');
-  expect(await readWindowsStartupCredentialSource(root, runtime, path.join(root, 'other'))).toBeNull();
-  expect(await readWindowsStartupCredentialSource(root, { ...runtime, runtimeRoot: root }, home)).toBeNull();
-  for (const selection of [{ ...state, previous: unrelated }, { ...state, pending: { target: newer } }]) {
-    await writeInstallationRecord(file, selection);
-    expect(await readWindowsStartupCredentialSource(root, runtime, home)).toBeNull();
-  }
-  const broken = await installVersion('f4ea4320f989205191c20e9dfc519d60167c67b3', '1.0.24');
-  const upgrading = { ...state, current: broken };
-  await mkdir(path.dirname(runtime.runtimeRoot), { recursive: true });
-  await writeInstallationRecord(file, upgrading);
-  const pending = await beginWindowsSwitch(root, upgrading, newer);
-  await settleWindowsSwitch(root, await readWindowsInstallation(root), pending, null,
-    { accepted: true, verifiedRuntime: true });
-  const committed = await readWindowsInstallation(root);
-  expect(committed.previous).toEqual({ ...broken, credential_source_commit: source });
-  await rm(path.join(root, 'versions', previous.manifest_sha256), { recursive: true });
-  expect(await readWindowsStartupCredentialSource(root, runtime, home)).toBe('1.0.23-insiders');
-});
 
 test('Windows 试启只提交匹配安装、Home 和清单的目标', async () => {
   const root = path.join(output, 'workspace', randomUUID());

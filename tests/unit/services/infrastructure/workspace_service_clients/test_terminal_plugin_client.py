@@ -12,6 +12,11 @@ from app.abstractions.workspace_resources import ResourceRequestNotDispatched
 from app.protocol.event_stream import encode_event
 from app.schemas.gateway.service_plugin import PluginBinding, PluginServiceReference
 from app.services.infrastructure.config_service import ConfigService
+from app.services.infrastructure.gateway_client_common import (
+    GatewayCall,
+    GatewayRequests,
+    GatewayTransportConnection,
+)
 from app.services.infrastructure.terminal_plugin_client import TerminalPluginClient
 from tests.support.resource_owners.sessions import WORKSPACE_ID
 
@@ -50,8 +55,8 @@ async def test_create_sends_only_owner_allocated_pty_identity_and_transport_revi
 ) -> None:
     captured: dict[str, object] = {}
 
-    async def request(method: str, path: str, payload: dict[str, object]) -> dict[str, object]:
-        assert (method, path) == ("POST", "/api/terminals")
+    async def request(call: GatewayCall, path: str, payload: dict[str, object]) -> dict[str, object]:
+        assert (call.method, path) == ("POST", "/api/terminals")
         captured.update(payload)
         receipt = _terminal_record()
         if shell_argv:
@@ -80,8 +85,8 @@ async def test_create_sends_only_owner_allocated_pty_identity_and_transport_revi
 async def test_delete_preserves_complete_nested_transport_receipt(
     terminal_plugin_client: TerminalPluginClient, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def request(method: str, path: str, payload: object = None) -> dict[str, object]:
-        assert (method, path, payload) == ("DELETE", f"/api/terminals/{TERMINAL_ID}", None)
+    async def request(call: GatewayCall, path: str, payload: object = None) -> dict[str, object]:
+        assert (call.method, path, payload) == ("DELETE", f"/api/terminals/{TERMINAL_ID}", None)
         return {"data": {"deleted": True, "terminal_id": TERMINAL_ID, "terminal": _terminal_record("deleted")}}
 
     monkeypatch.setattr(terminal_plugin_client, "_json_request", request)
@@ -94,8 +99,8 @@ async def test_delete_preserves_complete_nested_transport_receipt(
 async def test_list_is_workspace_transport_only_and_hides_direct_attach_url(
     terminal_plugin_client: TerminalPluginClient, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def request(method: str, path: str, payload: object = None) -> dict[str, object]:
-        assert (method, path, payload) == ("GET", "/api/terminals", None)
+    async def request(call: GatewayCall, path: str, payload: object = None) -> dict[str, object]:
+        assert (call.method, path, payload) == ("GET", "/api/terminals", None)
         return {"data": [{**_terminal_record(), "attach_url": "http://terminal.test/direct"}]}
 
     monkeypatch.setattr(terminal_plugin_client, "_json_request", request)
@@ -106,6 +111,7 @@ async def test_list_is_workspace_transport_only_and_hides_direct_attach_url(
 @pytest.mark.asyncio
 async def test_selected_summaries_preserve_gateway_scope_and_send_resource_filter(
     terminal_plugin_client: TerminalPluginClient, monkeypatch: pytest.MonkeyPatch,
+    resource_http,
 ) -> None:
     requests: list[httpx.Request] = []
 
@@ -114,7 +120,7 @@ async def test_selected_summaries_preserve_gateway_scope_and_send_resource_filte
         return httpx.Response(200, json={"data": [_terminal_record()]})
 
     monkeypatch.setattr("app.services.infrastructure.gateway_plugin_transport.get_gateway_local_token", lambda: "test-token")
-    terminal_plugin_client._http_client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+    resource_http(respond)
     assert await terminal_plugin_client.list_resources(resource_ids=frozenset({TERMINAL_ID})) == [_terminal_record()]
     assert await terminal_plugin_client.list_resources(resource_ids=frozenset()) == []
     assert len(requests) == 1
@@ -131,12 +137,12 @@ async def test_revision_and_one_use_grant_consume_internal_owner_transport(
 ) -> None:
     calls: list[tuple[str, str, object]] = []
 
-    async def request(method: str, path: str, payload: object = None, *, service=None) -> dict[str, object]:
+    async def request(call: GatewayCall, path: str, payload: object = None, *, service=None) -> dict[str, object]:
         if service is not None:
             service.append(PluginServiceReference(gateway_id="gateway_test", package_id="backyard.developer-tools",
                 package_version="0.1.0", plugin_id="terminal", instance_id="original", service_id="socket",
                 workspace_id=WORKSPACE_ID))
-        calls.append((method, path, payload))
+        calls.append((call.method, path, payload))
         return {"data": {"grant_token": "single-use", "owner_revision": 4}}
 
     monkeypatch.setattr(terminal_plugin_client, "_json_request", request)
@@ -194,7 +200,7 @@ async def test_response_protocol_failures_preserve_diagnostics_and_fail_at_the_c
 
 @pytest.mark.asyncio
 async def test_current_config_binding_routes_through_gateway_without_rediscovery(
-    resource_http, workspace_config_snapshots,
+    workspace_config_snapshots,
 ) -> None:
     config_service = Mock(spec=ConfigService)
     config_service.get_gateway_connection_url.return_value = "http://gateway.test"
@@ -206,19 +212,23 @@ async def test_current_config_binding_routes_through_gateway_without_rediscovery
             "package_version": version, "enabled": enabled}]}}
         return workspace_config_snapshots.build(payload)
     config_service.get_snapshot.side_effect = [snapshot("0.1.0"), snapshot("0.2.0"), snapshot("0.2.0", False)]
-    client = TerminalPluginClient(config_service=config_service, workspace_id=WORKSPACE_ID)
     requests: list[httpx.Request] = []
     def respond(request: httpx.Request) -> httpx.Response:
         requests.append(request)
         return httpx.Response(200, json={"data": {}})
-    resource_http(respond)
-    try:
-        await client._json_request("GET", "/api/terminals")
-        await client._json_request("GET", "/api/terminals")
-        with pytest.raises(ValueError, match="已关闭"):
-            await client._json_request("GET", "/api/terminals")
-    finally:
-        await client.aclose()
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as pool:
+        config_service.gateway_requests = GatewayRequests(
+            GatewayTransportConnection(config_service=config_service), pool, lambda: "local-token",
+        )
+        client = TerminalPluginClient(config_service=config_service, workspace_id=WORKSPACE_ID)
+        try:
+            await client._json_request(GatewayCall.READ, "/api/terminals")
+            await client._json_request(GatewayCall.READ, "/api/terminals")
+            with pytest.raises(ValueError, match="已关闭"):
+                await client._json_request(GatewayCall.READ, "/api/terminals")
+        finally:
+            await client.aclose()
+        assert not pool.is_closed
     assert len(requests) == 2
     assert [request.url.params["package_version"] for request in requests] == ["0.1.0", "0.2.0"]
     for request in requests:
@@ -245,7 +255,7 @@ async def test_changes_use_gateway_workspace_scope_and_ignore_heartbeat(
                 + b'{"type":"heartbeat"}\n'))
 
     monkeypatch.setattr("app.services.infrastructure.gateway_plugin_transport.get_gateway_local_token", lambda: "test-token")
-    terminal_plugin_client._http_client = httpx.AsyncClient(transport=httpx.MockTransport(upstream))
+    terminal_plugin_client._transport._events = httpx.AsyncClient(transport=httpx.MockTransport(upstream))
     changes = terminal_plugin_client.changes()
     assert await anext(changes) is None
     assert await anext(changes) == frozenset({TERMINAL_ID})
@@ -266,7 +276,7 @@ async def test_changes_reject_invalid_resource_identity(
     terminal_plugin_client: TerminalPluginClient, monkeypatch: pytest.MonkeyPatch, data: str,
 ) -> None:
     monkeypatch.setattr("app.services.infrastructure.gateway_plugin_transport.get_gateway_local_token", lambda: "test-token")
-    terminal_plugin_client._http_client = httpx.AsyncClient(transport=httpx.MockTransport(
+    terminal_plugin_client._transport._events = httpx.AsyncClient(transport=httpx.MockTransport(
         lambda request: httpx.Response(200, headers={"content-type": "application/x-ndjson"},
             content=encode_event("terminals_changed", json.loads(data)).encode())))
     with pytest.raises(TypeError, match="resource_ids"):
@@ -278,7 +288,7 @@ async def test_changes_preserve_http_error_status(
     terminal_plugin_client: TerminalPluginClient, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr("app.services.infrastructure.gateway_plugin_transport.get_gateway_local_token", lambda: "test-token")
-    terminal_plugin_client._http_client = httpx.AsyncClient(transport=httpx.MockTransport(
+    terminal_plugin_client._transport._events = httpx.AsyncClient(transport=httpx.MockTransport(
         lambda request: httpx.Response(503, json={"detail": "plugin stopped"})))
     with pytest.raises(TerminalRequestError) as caught:
         await anext(terminal_plugin_client.changes())
@@ -302,13 +312,26 @@ async def test_changes_report_transport_failure_stage_and_type(
 @pytest.mark.parametrize("code", ["terminal_input_not_accepted", "unrecognized_error"])
 async def test_write_reports_not_dispatched_only_with_explicit_proof(
     terminal_plugin_client: TerminalPluginClient, monkeypatch: pytest.MonkeyPatch, code: str,
+    resource_http,
 ) -> None:
     def respond(request: httpx.Request) -> httpx.Response:
         assert request.method == "POST" and request.url.path.endswith(f"/{TERMINAL_ID}/write")
         return httpx.Response(409, json={"code": code, "error": "终端无法交付本次输入"})
 
     monkeypatch.setattr("app.services.infrastructure.gateway_plugin_transport.get_gateway_local_token", lambda: "test-token")
-    terminal_plugin_client._http_client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+    resource_http(respond)
     expected = ResourceRequestNotDispatched if code == "terminal_input_not_accepted" else TerminalRequestError
     with pytest.raises(expected):
         await terminal_plugin_client.write_terminal(terminal_id=TERMINAL_ID, data="test", source="agent")
+
+
+@pytest.mark.parametrize("observe, contract", [(False, GatewayCall.QUERY), (True, GatewayCall.WRITE)])
+async def test_read_terminal_completion_ack_is_a_write(terminal_plugin_client, monkeypatch, observe, contract):
+    async def read(call, path, payload):
+        assert call is contract
+        assert path == f"/api/terminals/{TERMINAL_ID}/read"
+        assert payload.get("observe_completion", False) is observe
+        return {"data": {"terminal": _terminal_record()}}
+
+    monkeypatch.setattr(terminal_plugin_client, "_json_request", read)
+    await terminal_plugin_client.read_terminal(TERMINAL_ID, observe_completion=observe)

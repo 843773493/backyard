@@ -250,6 +250,19 @@ async def test_read_failure_keeps_identity_and_releases_holder(
         assert proof.acquired
 
 
+async def test_archived_main_thread_allows_only_release(
+    bundle: TerminalOwnerFixture | BrowserOwnerFixture,
+) -> None:
+    owner = bundle.owner
+    assert owner is not None
+    bundle.sessions.archived.add((SESSION_A, THREAD_A))
+    with pytest.raises(ValueError, match="Thread 已归档"):
+        async with owner.admit_thread(SESSION_A, None):
+            pytest.fail("不能在已归档的主 Thread 新增关联")
+    async with owner.admit_thread(SESSION_A, THREAD_A, releasing=True) as ref:
+        assert ref.thread_id == THREAD_A
+
+
 @pytest.mark.parametrize("stage", ["main", "thread"])
 @pytest.mark.parametrize("ending", ["complete", "cancel", "deadline"])
 @pytest.mark.parametrize("pool_wait", [False, True])
@@ -262,13 +275,14 @@ async def test_thread_lookup_settles_io_before_releasing_original_admission(
     assert owner is not None
     await owner.recover(())
     before = owner._store.path.read_bytes() if owner._store.path.exists() else None
-    method = "main_thread_id" if stage == "main" else "resolve_thread_node"
+    method = "assert_new_work" if stage == "main" else "resolve_thread_node"
     original = getattr(bundle.sessions, method)
     loop_thread = threading.get_ident()
     bodies = []
 
     def read(*args):
         if args[0] == SESSION_A and not native_step.calls:
+            assert args[1] == THREAD_A
             native_step.block()
         return original(*args)
 

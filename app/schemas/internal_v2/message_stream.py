@@ -51,6 +51,7 @@ class TranscriptHistoryVersionDTO(_MessageStreamDTO):
 
 class TranscriptPositionDTO(TranscriptHistoryVersionDTO):
     active_turn_stream_id: str | None
+    stream_epoch: str | None = Field(min_length=1, max_length=64)
     internal_execution_id: str | None = Field(default=None, min_length=1)
 
 
@@ -60,6 +61,7 @@ class TranscriptSettledDTO(_MessageStreamDTO):
 
 
 class TranscriptSnapshotReferenceDTO(_MessageStreamDTO):
+    stream_epoch: str = Field(min_length=1, max_length=64)
     turn_id: str = Field(min_length=1)
     turn_stream_id: str = Field(min_length=1)
     event_seq: int = Field(ge=0)
@@ -271,6 +273,7 @@ class MessageStreamSnapshotDTO(_MessageStreamDTO):
     execution_id: str | None = None
     started_at: str | None = None
     snapshot_seq: int = Field(ge=0)
+    stream_epoch: str = Field(min_length=1, max_length=64)
     stream_status: StreamStatus
     agent_loop_status: str = Field(min_length=1)
     current_model_call_id: str | None = None

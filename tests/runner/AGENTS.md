@@ -1,5 +1,9 @@
 # 目录用途
 
+`integration-fork-reader-locks` 保留源库读连接并用独立进程写入，分别核对预检和全量复制对 WAL 与读锁的影响，限 240 秒。`integration-fork-internal-admission` 核对三种 Fork 的内部准入损坏拒绝及二次 Fork 的本地证据，限 360 秒。两套均由正式矩阵启动，沿用 4 GiB 上限和 Fork 看门狗。
+
+`unit-upstream-replay` 验协议、匹配、敏感内容与缓存，`integration-upstream-replay` 验 pytest、xdist、矩阵和跨进程联合发布。两者使用受控出口。`e2e-web-voice` 运行真实工作台，默认需要同一测试路径已验收的录制。模式与证明边界见[测试上游选择](../../docs/architecture/testing-and-verification.md#测试上游选择)。
+
 `integration-test-artifacts` 用真实 pytest 子进程验证参数证据、SQLite WAL 失败现场、module/session 装具边界、成功 runtime 回收及异常退出保护；固定90秒／4GiB，沿集成闸门。不启动产品服务，不代表 Windows/macOS 原生验收。
 
 `integration-context-history-markers` 经真实消息执行、原 Fork 服务和 SQLite／冻结正文验证来源元数据、续页及三个 Fork 模式的独立冷读，固定180秒／4GiB，沿原 Fork watchdog。`integration-web-context-history-markers` 经正式 Workbench 和真实 Gateway／Backend 验证新建、打断续发、查看／复制、刷新重开及20个暖正文样本，固定300秒／4GiB。两者复用集成独占闸门与 model_stream，不替代真实 Provider、Windows 或128 Turn浏览器锚点预算。
@@ -44,7 +48,9 @@ Quick Access 的 `contracts-search-publication`、`unit-search-federation` 和 `
 
 同套件的方案正文场景经正式创建／导入入口生成记录，核绝对路径目标解析、脚本与断点分别定位、导出／原writer拒绝以及冷读故障解除后的原bytes与manifest；不为该场景启动Node或构建工作台。
 
-`integration-tool-source-closure` 通过真实 ASGI 消息、Agent 工具和 model_stream 验证并行成功／失败结果的部分历史只读、来源 pending、完整配对后的逻辑顺序及冷读 hash；固定120秒／4GiB与原集成独占闸门，不代表 Gateway 业务代理、独立进程重启、Web、Windows或延期团队验收。
+`integration-tool-source-closure` 通过真实 ASGI 消息、Agent 工具和 model_stream 验证并行成功／失败结果的部分历史只读、来源 pending、完整配对后的逻辑顺序及选集冷投影与实收输入的一致性；固定120秒／4GiB与原集成独占闸门，不代表 Gateway 业务代理、独立进程重启、Web、Windows或延期团队验收。
+
+`integration-file-read-ahead` 经真实 Workspace、LiteLLM 与本机 Responses HTTP 验逐项读取、整组交接及取消。独立 Gateway 与 Workspace 进程用逐帧回放验证强退和 Fork。限 960 秒及 4 GiB，包含集成闸门等待，不代表真实上游或原单工具时延预算。
 
 `integration-debug-cold-recovery` 复用真实调试 API、Node/Inspector 与冷 service，核对 claim／OS 身份／恢复审计的原生等待、同 owner 竞争及取消结算，固定90秒／4GiB与原集成闸门；准入沿现有替身，不代 Session 删除 gate、Gateway、进程硬重启或 Windows。
 
@@ -59,7 +65,7 @@ Quick Access 的 `contracts-search-publication`、`unit-search-federation` 和 `
 
 `integration-task-uri-publication` 经真实 Session、消息与任务 ASGI 入口及 model_stream 生成历史和定义，验证原 SQLite owner 拒绝复制后损坏引用、事务事实不变及同 revision 重试；固定120秒／4GiB，沿原集成独占闸门，不代 Gateway 业务代理、独立进程重启、Web或Windows验收。
 
-`integration-history-failure-boundary` 经产品消息与 model_stream 生成历史，验证三个历史入口的真实布局／I/O 拒绝和修复后冷读，核原 canonical 字节及封存请求 hash；固定120秒／4GiB并沿共享集成闸门，不代替独立Backend重启、Gateway、Web或Windows验收。
+`integration-history-failure-boundary` 经产品消息与 model_stream 生成历史，验证三个历史入口的真实布局／I/O 拒绝和修复后冷读，核原 canonical 字节及原请求选集与实收输入；固定120秒／4GiB并沿共享集成闸门，不代替独立Backend重启、Gateway、Web或Windows验收。
 
 `integration-web-diagnostics-lifetime` 用真实 Chromium 调用唯一聊天驱动的诊断入口，验证大正文读取后释放及旧缓存路径被拒绝；固定180秒／4GiB，使用显式 HTTP 正文，不代替真实 Gateway 完整 default。
 
@@ -81,7 +87,7 @@ Quick Access 的 `contracts-search-publication`、`unit-search-federation` 和 `
 
 `integration-attachment-working-copy-recovery` 经真实消息生成附件，在删除及重建发布前后硬退出并恢复，核原目录身份、字节及历史；四参数共用120秒/4GiB保护，不代替Windows或完整Backend关闭验收。
 
-`integration-thread-rewind-isolation` 经真实 Gateway/Backend 消息、fork 与 main regenerate 验证 child 完整存储和请求隔离、硬重启后的历史及 child 续聊；只读核对原封存请求与 owner/hash。固定180秒/4GiB及原集成独占闸门，不代替 compaction、Web、Windows 或完整8.3。
+`integration-thread-rewind-isolation` 经真实 Gateway/Backend 消息、fork 与 main regenerate 验证 child 完整存储和请求隔离、硬重启后的历史及 child 续聊；只读核对原请求的来源、选集及实收输入。固定180秒/4GiB及原集成独占闸门，不代替 compaction、Web、Windows 或完整8.3。
 
 `integration-thread-input-admission` 经 ASGI 消息、回退和手动摘要入口及真实 Agent/model_stream 验证同 Thread 的 acceptance→Job 登记互斥，以及同 Session 的 child 并行；关键历史与 child 经产品入口生成。固定180秒/4GiB及原集成独占闸门，不代替真实 Gateway 业务代理、Web、重启或 Windows 验收。
 
@@ -107,7 +113,7 @@ Quick Access 的 `contracts-search-publication`、`unit-search-federation` 和 `
 
 `integration-chatgpt-auth-errors` 经真实认证、模型工厂、Agent服务及ASGI路由验证凭据读取、结构拒绝及迁移/刷新发布失败的错误归属、文件不变与同入口恢复，固定60秒/4GiB；仅替换原生故障和路由依赖装配，不代表真实OAuth网络、Gateway、独立Backend或Web验收。
 
-`integration-compaction-history-errors` 经工具选择、消息 API、真实 Agent 和 model_stream 建立已采用候选，再验证 canonical 原文页读取与日志 ENOTDIR 次错、工具失败配对、冷事件／原件读取、同 Thread 恢复及封存请求 hash。固定120秒/4GiB及集成独占闸门；ASGI 装具不代 Gateway、独立 Backend、进程重启或全部压缩验收。
+`integration-compaction-history-errors` 经工具选择、消息 API、真实 Agent 和 model_stream 建立已采用候选，再验证 canonical 原文页读取与日志 ENOTDIR 次错、工具失败配对、冷事件／原件读取、同 Thread 恢复及请求选集与实收输入。固定120秒/4GiB及集成独占闸门；ASGI 装具不代 Gateway、独立 Backend、进程重启或全部压缩验收。
 
 `integration-compaction-activity-errors` 经真实消息及手动候选，在后台冻结 canonical 来源读取处注入原生缺失和日志 ENOTDIR；验证只失败原任务、正常 Turn 不受污染、冷任务／事件读取及同会话显式重评后采用。固定180秒/4GiB及原集成闸门，复用 model_stream；不代 Gateway、独立 Backend、进程重启或全部压缩验收。两个 suite 各选自身用例，保留原注册与资源限制。
 
@@ -131,6 +137,8 @@ Quick Access 的 `contracts-search-publication`、`unit-search-federation` 和 `
 - 套件 layer 表达验证目标，不表达模型真假；E2E 允许显式真实模型、上游重放或手工 SSE。不得因前置条件不足静默更换模式或执行另一套件；共用 harness/support，不为模型参数复制场景。产物注明实际模式、资产来源和被替换边界，不把回放通过当成真实 Provider 可用。
 
 ## 规范
+
+`integration-user-instructions-fork` 使用三个真实 Gateway、工作区后端、回环 SSH 和 Fork 看门狗，核对跨工作区复制后实际发送的用户与项目指令。模型 HTTP 使用确定性回放。外层限 900 秒和 4 GiB，包含最多 600 秒集成闸门等待。
 
 `integration-web-thread-restore-health` 使用正式 Workbench、真实 Gateway 和 A 后端，B 的健康 HTTP 边界可保持无响应；验证单 Thread 恢复不发起全目标探测，显式健康刷新仍报告 B 离线。固定300秒／4GiB，沿原集成独占闸门；不将受控 B 当作真实远程机器故障验收。
 
@@ -174,7 +182,7 @@ Quick Access 的 `contracts-search-publication`、`unit-search-federation` 和 `
 - `integration-fork-compacted-prefix` 经消息、HTTP压缩调度及后继模型执行生成真实摘要，再核对item-only／显式view、inclusive／before、有效上下文与展示顺序以及child首次请求，固定240秒/4GiB及原60秒fork预算。
 - `integration-fork-frozen-prefix-integrity` 经真实消息与工具循环核对未闭合前缀拒绝；捕获后中断并损坏原revision／manifest／正文hash，公开重试不得回源或发布目标。固定240秒/4GiB及原60秒fork预算。两套件业务HTTP使用ASGI transport，复用真实Gateway管理来源、Terminal/Browser及model_stream，不替代真实Gateway代理、进程重启或Web验收。
 
-- `integration-mcp-real-provider-discovery` 使用现有 `CCTQ_API_KEY`、真实 Provider 与受控 MCP，经 Gateway／Session／Agent 验证完整定义、两轮多调用、冷配对和请求 hash；固定660秒／4GiB。显式选择该 suite 前须将现有凭据加入进程环境，缺失时报告 UNMET_PREREQUISITE，不回退到回放；token 估算、Provider用量和缓存观测各自保留，不代表稳定命中或跨执行持有。
+- `integration-mcp-real-provider-discovery` 默认使用手写响应，显式加 `--upstream=live` 时通过 `HYF_NEW_API_KEY` 调用 New API 的 Luna。经 Gateway／Session／Agent 和受控 MCP 验证完整定义、两轮多调用、冷配对和请求 hash，固定 660 秒／4 GiB。现场缺少凭据时报告 `UNMET_PREREQUISITE`。定义 token 估算、实际用量和缓存命中分别记录。
 
 - `integration-mcp-tool-approval`沿真实Gateway、Session消息、原图interrupt及HTTP MCP验证逐调用审批、直接工具编辑、同schema替换、期限、撤权与取消；完整9场景实测582秒，保护期限720秒/4GiB。`integration-web-tool-approval`经真实Chromium验证刷新后读取原检查点、编辑与拒绝，固定240秒/4GiB。均复用model_stream，不代表真实外部Provider或旧socket可恢复。
 
@@ -190,7 +198,7 @@ Quick Access 的 `contracts-search-publication`、`unit-search-federation` 和 `
 
 - `integration-web-mcp-connection-errors` 复用同一 Chromium、Gateway、OAuth/MCP 与 model_stream 装具，从底部面板实际产生拒绝、取消、原300秒期限到期、重新授权和断开；按精确操作ID核对历史和原资源账本，不预填状态或缩短业务期限，固定480秒／4GiB。不代表自动continuation、外部Provider或进程重启验收。
 
-- `integration-tool-discovery-policy` 通过真实 Gateway、Agent 和 HTTP MCP 核对首次发布前已禁用目标的身份、硬隐藏、配对拒绝、远端零执行及封存 request_hash，固定160秒／4GiB。
+- `integration-tool-discovery-policy` 通过真实 Gateway、Agent 和 HTTP MCP 核对首次发布前已禁用目标的身份、硬隐藏、配对拒绝、远端零执行及请求选集与实收输入，固定160秒／4GiB。
 
 - `integration-mcp-connection-wait` 经真实 Gateway、Agent、OAuth/MCP 与 model_stream 验证原配对等待、无新用户 Turn 的独立 continuation、两种激活边界及 mailbox／dispatcher 崩溃窗口，固定600秒／4GiB；不替代 Web 授权交互或真实 Provider 验收。
 

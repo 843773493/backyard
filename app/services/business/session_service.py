@@ -250,9 +250,7 @@ class SessionService:
         session_id = node.node_id
         self._path_resolver.catalog_store.require_session_archive_open(session_id, node.archived_at, thread_id)
         if thread_id is not None:
-            path = self._path_resolver.resolve_session_node(session_id) / CONTROL_DATABASE_NAME
-            with closing(SessionControlStore(path, read_only=True)) as control:
-                control.require_thread_archive_open(session_id, thread_id)
+            self._path_resolver.require_thread_archive_open(session_id, thread_id)
 
     @asynccontextmanager
     async def persistent_task_admission(
@@ -361,7 +359,17 @@ class SessionService:
         self, session_id: str, thread_id: str, *, operation_id: str,
         payload: Mapping[str, object], recovery_ref: str,
     ) -> AsyncIterator[None]:
-        """独立 Skill/ToolSet 控制的短写；旧 generation lease 先于业务 mutation。"""
+        """独立 Skill/ToolSet 控制持久登记，当前执行的连续工具组沿用原执行准入。"""
+        if payload.get("kind") == "tool_continuation":
+            # 续跑属于现有执行，写入由原 Thread 的 Saver 串行提交。共享门允许并发展示读取，
+            # 仍与删除、归档及独立控制互斥，准入时复核原 Thread。
+            async with AsyncExitStack() as admission:
+                async with self._session_lifecycle_gate.admit(
+                    self._navigation_topology_gate, admission, session_id, exclusive=False,
+                ):
+                    await run_sync_shielded(self.assert_new_work, session_id, thread_id)
+                yield
+            return
         details = {
             "session_id": session_id, "thread_id": thread_id,
             "kind": payload.get("kind"), "recovery_ref": recovery_ref,
@@ -373,8 +381,8 @@ class SessionService:
                 async with self._session_lifecycle_gate.admit(
                     self._navigation_topology_gate, admission, session_id, exclusive=True,
                 ):
-                    self.assert_new_work(session_id, thread_id)
                     try:
+                        self.assert_new_work(session_id, thread_id)
                         self._path_resolver.resolve_thread_node(session_id, thread_id)
                     except KeyError as error:
                         raise NotFoundError(

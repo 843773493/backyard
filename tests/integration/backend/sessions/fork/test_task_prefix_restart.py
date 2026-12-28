@@ -34,7 +34,7 @@ from tests.integration.backend.sessions.test_runtime_source_pipeline import (
     restart_source_case as restart_source_case,  # noqa: PLC0414 - 复用真实进程及model_stream
 )
 from tests.support.api_helpers import create_session, wait_for_opened_message
-from tests.support.e2e_control.runtime_ports import control_request
+from tests.support.e2e_control.harness import control_request
 from tests.support.fork_deadline import ForkDeadlineRegistry
 
 

@@ -1,0 +1,86 @@
+{
+  "version": "0.86.0",
+  "skill": {
+    "source": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.86.0/cua-driver-rs-v0.86.0-skills.tar.gz",
+    "archive_sha256": "81eda7048391284681c8928a792b443233522671bbe5238fdfb52acbdef1dc6f",
+    "sha256": "2da1ef9281505fb403e773048b75b8218030cc06513f8448e4f364ec233a1dc4"
+  },
+  "targets": {
+    "linux-arm64": {
+      "archive": "cua-driver-rs-0.86.0-linux-arm64-cli.tar.gz",
+      "asset_id": 936641599,
+      "sha256": "3cb50f545d8b2a0f931de4269a15d0b115910560f200836759b4ee5880cadb20",
+      "files": {
+        "LICENSE": "c0779290c1d4783169aa3dbfb55feb505e563ef8a004bbf55298ceffcfbda8d9",
+        "THIRD_PARTY_NOTICES.md": "f40bbff2a1aad4076ae9c6900fb4f2f6c5d049ba218ef448b44c7907279dd334",
+        "cua-cursor-theme": "e828361b92aa279084207ecc5019a6046c767c3492200c636262aed124ebc775",
+        "cua-driver": "0e9d6799d2e6539ee277b5a103841ec79bd3942468bea43ed1358b5e0f1ba03b"
+      }
+    },
+    "linux-x64": {
+      "archive": "cua-driver-rs-0.86.0-linux-x86_64-cli.tar.gz",
+      "asset_id": 936643131,
+      "sha256": "901f5db705e49314663be4c26540cded38ec748145dc937aaafb05effb2436c4",
+      "files": {
+        "LICENSE": "c0779290c1d4783169aa3dbfb55feb505e563ef8a004bbf55298ceffcfbda8d9",
+        "THIRD_PARTY_NOTICES.md": "f40bbff2a1aad4076ae9c6900fb4f2f6c5d049ba218ef448b44c7907279dd334",
+        "cua-cursor-theme": "52cd2d306071859c71be1ed6db1beb6d23e750efe268854d620696f8cdbc485d",
+        "cua-driver": "6b15c2266cb90866ac1ffca7080820efdc07813451ca956294d7b7da41efa21e"
+      }
+    },
+    "macos-arm64": {
+      "archive": "cua-driver-rs-0.86.0-darwin-arm64-cli.tar.gz",
+      "asset_id": 936636579,
+      "sha256": "f20933ff954ce638852937a2c5a02bac2a3b9cd73ded3d4c531abdaa83a0b048",
+      "files": {
+        "CuaDriver.app/Contents/CodeResources": "919d10fd136a9ced04a4e4e28ca3802df25c84eb095887a9163258610fadd261",
+        "CuaDriver.app/Contents/Info.plist": "e086ae87c18c6573af0144aa54cb3c1a7610b79d6c6d31d81995bb2aaf0e8d7b",
+        "CuaDriver.app/Contents/MacOS/cua-cursor-theme": "c17846b0ff3192c23d42b1501f835640e84b358f40b17186f00888042bfd54a0",
+        "CuaDriver.app/Contents/MacOS/cua-driver": "ff4a553078a7cd4fa7f52db13eaeddbec639314f061edee75d752121d22903e9",
+        "CuaDriver.app/Contents/Resources/AppIcon.icns": "0507ded04c8d2a4d8420d5ceefad21c1376a51c3c2894c8539068fce249a32ac",
+        "CuaDriver.app/Contents/_CodeSignature/CodeResources": "474868b7ca2ff2ffb179015af93c1fa5a4c4e5ba9774f33b0d9c45af07447991",
+        "LICENSE": "c0779290c1d4783169aa3dbfb55feb505e563ef8a004bbf55298ceffcfbda8d9",
+        "THIRD_PARTY_NOTICES.md": "f40bbff2a1aad4076ae9c6900fb4f2f6c5d049ba218ef448b44c7907279dd334"
+      }
+    },
+    "macos-x64": {
+      "archive": "cua-driver-rs-0.86.0-darwin-x86_64-cli.tar.gz",
+      "asset_id": 936640164,
+      "sha256": "f8990f1fb565c124054d66a25cc473d6b0c822597b15d23a7b412bfdd6fde13b",
+      "files": {
+        "CuaDriver.app/Contents/CodeResources": "9e4563ab025079f02d7484201674cc45f1020f9b99029b5065ba8e12be4f258c",
+        "CuaDriver.app/Contents/Info.plist": "e086ae87c18c6573af0144aa54cb3c1a7610b79d6c6d31d81995bb2aaf0e8d7b",
+        "CuaDriver.app/Contents/MacOS/cua-cursor-theme": "487b2d48cb0bcc2aad6bd853cfb81df7725e4676ca021fed3e08111ac6640017",
+        "CuaDriver.app/Contents/MacOS/cua-driver": "ace0466393e9f3f792d66a0061fcb337bb15917fdd262809852f4c6de39086cc",
+        "CuaDriver.app/Contents/Resources/AppIcon.icns": "0507ded04c8d2a4d8420d5ceefad21c1376a51c3c2894c8539068fce249a32ac",
+        "CuaDriver.app/Contents/_CodeSignature/CodeResources": "af835fd943097e46a746b6eb7deeaeea527645cdc975d4caf3d2548402ce13cd",
+        "LICENSE": "c0779290c1d4783169aa3dbfb55feb505e563ef8a004bbf55298ceffcfbda8d9",
+        "THIRD_PARTY_NOTICES.md": "f40bbff2a1aad4076ae9c6900fb4f2f6c5d049ba218ef448b44c7907279dd334"
+      }
+    },
+    "windows-arm64": {
+      "archive": "cua-driver-rs-0.86.0-windows-arm64-cli.zip",
+      "asset_id": 936645759,
+      "sha256": "2962647df920309025335be5ce4747005c2b9dff9f36e1a3834b2e82711d2721",
+      "files": {
+        "LICENSE": "d0a32419a44fa38d5023d1431dfcbedd1457eb5e7b2e6c7c87ca064facb41b41",
+        "THIRD_PARTY_NOTICES.md": "a2e8bf56c35d09f383fad595f692278b87422cfb1da364eb5191408d3a76a584",
+        "cua-cursor-theme.exe": "1e24e89c91d3ee5e3dc883106d63f04ea7ed7a9000ea367820122056fd714daf",
+        "cua-driver-uia.exe": "92f82666546dc0b5867c8e1587cee58d5df12fb8a444411abb45b60c616ff0cf",
+        "cua-driver.exe": "64ac984bf1b3742ab18aaf5007c3c20185e5b0dc0c6c333f553120bb29e974c2"
+      }
+    },
+    "windows-x64": {
+      "archive": "cua-driver-rs-0.86.0-windows-x86_64-cli.zip",
+      "asset_id": 936647260,
+      "sha256": "876dbfddc046537d24d56af357d7ea08469d2744a547b7601e955c1c8593f71f",
+      "files": {
+        "LICENSE": "d0a32419a44fa38d5023d1431dfcbedd1457eb5e7b2e6c7c87ca064facb41b41",
+        "THIRD_PARTY_NOTICES.md": "a2e8bf56c35d09f383fad595f692278b87422cfb1da364eb5191408d3a76a584",
+        "cua-cursor-theme.exe": "31d7340a831a5bc44e0a8ba6e1b2d8ad64dc431effff9a4ceca83a9a099828eb",
+        "cua-driver-uia.exe": "3fb54602b97cfe9bafb22147f49ee86abfe5a7275975ed012a4c69887c6a5ccd",
+        "cua-driver.exe": "929b51c995f11e658d53dfe84a8b2ab1122f9ce7f037bd6661c270fd1e25dc6b"
+      }
+    }
+  }
+}

@@ -18,8 +18,6 @@ from typing import BinaryIO
 
 import portalocker
 import pytest
-
-from app.services.infrastructure.rollout_context.storage.catalog.projections import unpack_projection_text
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.base import CheckpointTuple, empty_checkpoint
@@ -67,6 +65,9 @@ from app.services.infrastructure.rollout_context.storage import (
 )
 from app.services.infrastructure.rollout_context.storage import (
     schema as storage_version,
+)
+from app.services.infrastructure.rollout_context.storage.catalog.projections import (
+    unpack_projection_text,
 )
 from app.services.infrastructure.rollout_context.storage.fork_retention import (
     pinned_fork_children,
@@ -159,13 +160,16 @@ def _execution_scope(admission: ExecutionAdmission) -> Iterator[None]:
 @pytest.fixture
 def start_model_call(frozen_provider_wire, frozen_provider_activation):
     """用正式封存和 ModelCall 登记启动已接受的 Turn，不跳过 open→active。"""
-    def start(saver: RolloutCheckpointSaver, admission: ExecutionAdmission, user: HumanMessage) -> None:
+    def start(
+        saver: RolloutCheckpointSaver, admission: ExecutionAdmission, user: HumanMessage, *, exact_replay: bool = False,
+    ) -> None:
         creation_key = f"model-start:{admission.execution_id}"
         prepared = saver.prepare_context_for_provider(
             admission.session_id, admission.thread_id,
             turn_id=admission.turn_id, execution_id=admission.execution_id,
             plan_creation_idempotency_key=creation_key,
             seal_idempotency_key=f"model-start-seal:{admission.execution_id}",
+            exact_replay=exact_replay,
             request_messages=(user,),
             context_source_manager=ContextSourceManager(
                 owner=ContextSourceOwnerKey(admission.session_id, admission.thread_id),
@@ -903,8 +907,8 @@ def test_read_items_borrows_writer_transaction_and_keeps_file_lock(
                     LEGACY_SESSION_ID, other_thread_id, connection=connection,
                 )
             connection.execute("SAVEPOINT corrupt_catalog")
-            connection.execute("UPDATE item_catalog SET content_hash=?", ("a" * 64,))
-            with pytest.raises(RuntimeError, match="catalog 与 JSONL content_hash 不一致"):
+            connection.execute("UPDATE item_catalog SET payload_length=payload_length+1")
+            with pytest.raises(RuntimeError, match="catalog 与 JSONL payload_length 不一致"):
                 storage.read_items(SESSION_ID, thread_id, connection=connection)
             assert connection.in_transaction
             connection.execute("ROLLBACK TO corrupt_catalog")
@@ -1189,8 +1193,19 @@ async def test_checkpoint_namespace_queries_do_not_cross_match(
             {"messages": "cp-ns-b"},
         )
 
+        parent_a = build_checkpoint_config(thread_id, checkpoint_ns="ns-a", checkpoint_id="cp-ns-a")
+        wrong = build_checkpoint_config(thread_id, checkpoint_ns="ns-b", checkpoint_id="cp-ns-a")
+        saver.put_writes(parent_a, [("messages", [user_a])], "task", "a")
+        with pytest.raises(ValueError, match="namespace"):
+            saver.put_writes(wrong, [("messages", [user_b])], "task", "wrong")
+        with pytest.raises(ValueError, match="namespace"):
+            saver.put_writes(parent_a, [("messages", [user_b])], "task", "b")
+        with pytest.raises(ValueError, match="namespace"):
+            saver._storage.checkpoints.pending_writes(SESSION_ID, thread_id, "ns-b", "cp-ns-a")
         restored_a = saver.get_tuple(namespace_a)
         restored_b = saver.get_tuple(namespace_b)
+        assert restored_a.pending_writes == [("task", "messages", [user_a])]
+        assert not restored_b.pending_writes
         assert restored_a is not None
         assert restored_b is not None
         assert restored_a.checkpoint["id"] == "cp-ns-a"
@@ -3176,9 +3191,18 @@ def test_read_rejects_catalog_locator_that_does_not_match_canonical_jsonl(
             )
             connection.commit()
 
-        # 摘要 snapshot 先校验 SQLite locator 边界，无需打开正文才发现少一个字节。
+        # 精确恢复先校验 SQLite locator 边界，不能把错位的根消息当作图状态缺失。
         with pytest.raises(RuntimeError, match="database_meta 与 item catalog 末尾边界不一致"):
             saver.get_tuple(build_checkpoint_config(thread_id))
+        path = root / "rollout" / "rollout.jsonl"
+        original = path.read_bytes()
+        available = saver._storage.storage.read_available_items(
+            SESSION_ID, thread_id, item_ids=["item-user-broken-item"],
+        )
+        assert not available.gaps and available.items[0].payload == user.content
+        restored = saver.get_tuple(build_checkpoint_config(thread_id))
+        assert restored.checkpoint["channel_values"]["messages"][0].content == user.content
+        assert path.read_bytes() == original
 
 
 def test_rollout_schema_exposes_all_authoritative_tables_and_core_constraints(
@@ -3228,7 +3252,7 @@ def test_rollout_schema_exposes_all_authoritative_tables_and_core_constraints(
             "message_id",
             "jsonl_offset",
             "jsonl_length",
-            "content_hash",
+            "commit_id",
         },
         "message_projections": {"message_sequence", "has_visible_text", "has_tool_calls"},
         "turns": {
@@ -3298,6 +3322,10 @@ def test_rollout_schema_exposes_all_authoritative_tables_and_core_constraints(
                 row[1] for row in connection.execute(f"PRAGMA table_info({table})")
             }
             assert columns <= actual, table
+            if table == "messages":
+                assert actual.isdisjoint({"content_hash", "content_length"})
+            if table == "tool_calls":
+                assert actual.isdisjoint({"argument_length", "argument_hash", "result_length", "result_hash"})
         schema_sql = " ".join(
             row[1]
             for row in connection.execute(

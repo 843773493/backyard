@@ -49,6 +49,7 @@ from app.services.mapping.itemized.prefix_frames import project_canonical_prefix
 from tests.integration.backend.sessions.rollout_context.test_context_epoch_transition import (
     epoch_db as registry_db,
 )
+from tests.support.rollout.context_registry import commit_source_control
 
 __all__ = ["registry_db"]
 
@@ -76,7 +77,7 @@ def seal_inputs(registry_db):
             content_length=payload_content_length("structured_content", content),
             source_binding=SourceBinding(source_ref=identity), root_placement="root_eligible",
         ), request_content=content)
-        saver.apply_context_source_control_mutation(ContextSourceControlMutation("register", ContextSourceControlState(
+        commit_source_control(saver, ContextSourceControlMutation("register", ContextSourceControlState(
             owner=owner, source_id=identity, source_kind=kind,
             name=name, binding_revision=None, tracking_status="tracked",
             latest_visible_committed_revision=None, latest_revision=revision,
@@ -332,7 +333,7 @@ def test_first_sensitive_header_failure_leaves_no_detail_or_key(
         session_id=session, thread_id=thread, plan_id="sensitive-header",
         refs=(), plan_creation_idempotency_key="sensitive-header:create",
     )).draft
-    snapshot = saver._composer_for(session, thread, "").assembly(
+    snapshot = saver._context_plan_composer.assembly(
         plan=plan, session_id=session, thread_id=thread, assembly_id="sensitive-header-assembly",
         turn_id=accepted["turn_id"], execution_id=accepted["initial_execution_id"],
         provider_version="header-provider",
@@ -389,7 +390,7 @@ def test_stale_source_revision_rejects_and_rolls_back_the_whole_seal(
         else replace(stored, latest_visible_committed_revision=stored.latest_revision)
     )
     if changed_revision == "observed":
-        saver.apply_context_source_control_mutation(ContextSourceControlMutation("observe", changed))
+        commit_source_control(saver, ContextSourceControlMutation("observe", changed))
     else:
         # 直接注入损坏，验证 seal 拒绝错误的 applied；正常控制端口禁止这种写入。
         connection.execute(
@@ -409,7 +410,7 @@ def test_source_applied_requires_a_selected_root_or_tail_frame(registry_db, seal
     saver, _session, connection, _accepted = registry_db
     plan, preparation = seal_inputs("unselected-source")
     revision = sha256_jcs("不存在于本次请求")
-    saver.apply_context_source_control_mutation(ContextSourceControlMutation("register", ContextSourceControlState(
+    commit_source_control(saver, ContextSourceControlMutation("register", ContextSourceControlState(
         owner=ContextSourceOwnerKey(plan.session_id, plan.thread_id),
         source_id="instruction:unselected", source_kind="runtime_identity", name="未选来源",
         binding_revision=None, tracking_status="tracked",
@@ -499,7 +500,7 @@ def test_tail_source_delta_applies_the_exact_prior_revision_with_same_root(regis
     owner = ContextSourceOwnerKey(session, first.thread_id)
     stored = saver.load_context_source_control_states(owner)[0]
     revision = sha256_jcs("最新的 Agent 说明")
-    saver.apply_context_source_control_mutation(ContextSourceControlMutation("observe", replace(stored, latest_revision=revision)))
+    commit_source_control(saver, ContextSourceControlMutation("observe", replace(stored, latest_revision=revision)))
     delta_content = "Agent 说明的新 delta"
     saver.register_context_contribution(session, first.thread_id, ContextContribution(
         contribution_id="source:delta", source_kind=stored.source_kind,

@@ -46,18 +46,33 @@ def pending_threads(control: SessionControlStore) -> list[str]:
         )]
 
 
-def current_activity(control: SessionControlStore, thread_id: str) -> tuple[str | None, str | None, DirectoryActivity]:
+def _draining(connection: sqlite3.Connection, thread_id: str) -> bool:
+    """删除按影响树逆序排空。只允许尚未排空的原成员结清，不再发布目录摘要。"""
+    return connection.execute(
+        "SELECT 1 FROM thread_catalog AS target JOIN thread_delete_operations AS op "
+        "ON op.committed_revision=target.deletion_revision JOIN json_each(op.impact_tree_json) AS member "
+        "WHERE target.thread_id=? AND op.state='deleting' AND member.value->>'thread_id'=target.thread_id "
+        "AND member.key < json_array_length(op.impact_tree_json)-op.cleanup_index-op.resources_drained",
+        (thread_id,),
+    ).fetchone() is not None
+
+
+def current_activity(
+    control: SessionControlStore, thread_id: str, *, settling: bool = False,
+) -> tuple[str | None, str | None, DirectoryActivity] | None:
     with control.read_transaction() as connection:
         row = connection.execute(
             f"SELECT directory_pending,directory_report_id,{ACTIVITY_COLUMNS} FROM thread_catalog "
             "WHERE thread_id=? AND deletion_revision IS NULL", (thread_id,),
         ).fetchone()
-    if row is None:
-        raise KeyError(f"Thread 目录目标已删除或不存在: thread_id={thread_id}")
+        if row is None:
+            if settling and _draining(connection, thread_id):
+                return None
+            raise KeyError(f"Thread 目录目标已删除或不存在: thread_id={thread_id}")
     return row[0], row[1], DirectoryActivity(*row[2:])
 
 
-def register_activity(control: SessionControlStore, thread_id: str, report_id: str | None) -> str:
+def register_activity(control: SessionControlStore, thread_id: str, report_id: str | None, settling: bool = False) -> str | None:
     token = create_uuid_hex()
     with control._write_transaction(notify=False) as connection:
         if connection.execute(
@@ -65,12 +80,15 @@ def register_activity(control: SessionControlStore, thread_id: str, report_id: s
             "AND directory_report_id IS ? AND deletion_revision IS NULL",
             (token, thread_id, report_id),
         ).rowcount != 1:
+            if settling and _draining(connection, thread_id):
+                return None
             raise RuntimeError(f"Thread 目录登记目标或原报告已变化: thread_id={thread_id}")
     return token
 
 
 def settle_activity(
     control: SessionControlStore, thread_id: str, token: str, report_id: str | None, activity: DirectoryActivity,
+    settling: bool = False,
 ) -> None:
     try:
         with control._write_transaction(notify=False) as connection:
@@ -79,6 +97,8 @@ def settle_activity(
                 "WHERE thread_id=? AND directory_pending=? AND directory_report_id IS ? AND deletion_revision IS NULL",
                 (*activity, thread_id, token, report_id),
             ).rowcount != 1:
+                if settling and _draining(connection, thread_id):
+                    return
                 raise RuntimeError(f"Thread 目录结清目标、代次或原报告已变化: thread_id={thread_id}")
     except Exception as error:
         raise RuntimeError(f"Thread 目录待恢复，请核对 Rollout 已提交的事实，禁止重新执行: thread_id={thread_id}, {error}") from error

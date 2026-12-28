@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -408,12 +409,27 @@ async def test_website_delivery_only_after_browser_isolation(gateway_app, client
         assert (service_id, instance_id) == ("http", "original")
         return SimpleNamespace(url="http://browser/services/http", token="plugin-token", stopped=stopped)
 
-    gateway_app.state.service_plugins = SimpleNamespace(service_endpoint=endpoint)
+    desktop_active = False
+    delivering = False
+
+    @asynccontextmanager
+    async def delivery():
+        nonlocal delivering
+        if desktop_active:
+            raise PermissionError("电脑操作插件仍在运行")
+        delivering = True
+        try:
+            yield
+        finally:
+            delivering = False
+
+    gateway_app.state.service_plugins = SimpleNamespace(service_endpoint=endpoint, website_fill_delivery=delivery)
     actions = []
     permitted = False
 
     def browser(request):
         body = json.loads(request.content)
+        assert delivering
         actions.append(body["action"])
         assert request.headers["X-Request-ID"] == "req_named_secrets"
         assert request.headers["X-Local-Token"] == "plugin-token"
@@ -433,7 +449,11 @@ async def test_website_delivery_only_after_browser_isolation(gateway_app, client
         path = "/api/gateway/website-fill"
         for fields in ({"expected_revision": 2}, {"origin": "https://another.test"}, {"gateway_id": "different"}):
             assert (await client.post(path, json={**operation, **fields})).status_code in {403, 409}
+        desktop_active = True
+        blocked = await client.post(path, json=operation)
+        assert blocked.status_code == 409 and "电脑操作插件" in blocked.text
         assert actions == []
+        desktop_active = False
         assert (await client.post(path, json=operation)).status_code == 409
         assert actions == ["isolate"]
         permitted = True

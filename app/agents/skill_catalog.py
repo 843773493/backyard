@@ -50,6 +50,10 @@ from app.services.infrastructure.resource_platform.sources.skill_source_identity
 from app.services.infrastructure.resource_platform.sources.workspace_file_resources import (
     WorkspaceFileResourceRegistry,
 )
+from app.services.infrastructure.rollout_context.runtime.context_sources.models import (
+    SkillCatalogActivationSnapshot,
+    SkillCatalogSnapshotConflict,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -119,6 +123,19 @@ class PublishedSkillCatalog:
 
 class _SkillSourceError(RuntimeError):
     """已登记 Skill 来源尚不能派生新的语义快照。"""
+
+
+def require_current_user_skill_access(catalog: SkillCatalogActivationSnapshot, *, registry: ResourceRegistry) -> None:
+    """新激活只核实原用户来源仍可用，不按当前优先级或新正文改写冻结调用。"""
+    for binding in catalog.entries.values():
+        if not binding.entry_identity.startswith("skill-entry:gateway:") or ":http:" in binding.entry_identity:
+            continue
+        try:
+            current = registry.snapshot(binding.resource_id)
+        except KeyError as error:
+            raise SkillCatalogSnapshotConflict("冻结的用户 Skill 来源已撤出") from error
+        if not current.available or current.display_uri != binding.display_uri:
+            raise SkillCatalogSnapshotConflict("冻结的用户 Skill 来源已不可用")
 
 
 @dataclass(frozen=True, slots=True)

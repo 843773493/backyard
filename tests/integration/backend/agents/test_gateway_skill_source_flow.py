@@ -17,10 +17,12 @@ import httpx
 import pytest
 
 from app.core.path_utils import get_session_path_resolver
+from app.core.workspace_identity import read_workspace_id
 from app.domain.itemized.runtime_wakeup import runtime_source_operation_digest
 from app.services.orchestration.session_subagent_service import _derive_delegation_id
 from tests.harness.python.run_context import TestRunContext
 from tests.support.api_helpers import with_message_run_operation_id
+from tests.support.api_waiters import wait_for_workspace_ready
 from tests.support.ports import integration_ports_for_file
 from tests.support.processes.gateway import (
     LOCAL_TOKEN_HEADERS,
@@ -41,9 +43,30 @@ from tests.support.skill_sources.model_replay import (
 from tests.support.skill_sources.model_replay import (
     scripted_model as scripted_model,  # noqa: PLC0414
 )
+from tests.support.workspaces import (
+    install_test_workspace_config,
+    prepare_default_test_workspace,
+)
 
 OLD_BODY = "Gateway 冻结正文 Ω 001  \r\n"
 NEW_BODY = "Gateway 新版正文 Ω 002  \r\n"
+
+
+@pytest.fixture
+def skill_workspace(request: pytest.FixtureRequest, integration_config_path: str) -> tuple[Path, Path, Path]:
+    # 工作区计量区间归属于原 Gateway。每例独立创建两者，冷启动沿用本例身份。
+    context = TestRunContext.from_test_file(Path(request.node.path))
+    workspace = prepare_default_test_workspace(
+        workspace_root=context.runtime_root_for_node(request.node.nodeid) / "workspace",
+        template_root=Path.cwd() / "tests/fixtures/workspaces/default_test_workspace",
+        shared_skill_root=Path.cwd() / "resources/skills", fresh_identity=True,
+    )
+    config_path = install_test_workspace_config(
+        workspace_root=workspace, config_path=Path(integration_config_path),
+        schema_path=Path.cwd() / "configs/workspace_schema.jsonc",
+    )
+    _configure_model(config_path, ENDPOINT)
+    return workspace, config_path, context.backyard_home_for_node(request.node.nodeid)
 
 
 async def _assert_skill_tool_schema(client: httpx.AsyncClient) -> dict:
@@ -65,18 +88,13 @@ async def _assert_skill_tool_schema(client: httpx.AsyncClient) -> dict:
 
 
 async def test_gateway_authenticated_raw_sources_drive_frozen_skill_and_restart(
-    request: pytest.FixtureRequest, integration_workspace_root_path: str,
-    integration_workspace_config_path: str, scripted_model,
+    request: pytest.FixtureRequest, skill_workspace, scripted_model,
 ):
     state = scripted_model
-    workspace = Path(integration_workspace_root_path)
-    output = workspace.parent
+    workspace, config_path, home = skill_workspace
     artifacts = TestRunContext.from_test_file(Path(request.node.path)).artifacts_dir
     artifacts.mkdir(parents=True, exist_ok=True)
-    home = output / "backyard-home"
     port = integration_ports_for_file(Path(request.node.fspath)).port(11)
-    config_path = Path(integration_workspace_config_path)
-    _configure_model(config_path, ENDPOINT)
     skill_file = home / "skills" / SKILL_NAME / "SKILL.md"
     skill_file.parent.mkdir(parents=True)
     skill_file.write_bytes((FRONTMATTER + OLD_BODY).encode())
@@ -88,13 +106,14 @@ async def test_gateway_authenticated_raw_sources_drive_frozen_skill_and_restart(
     base_url = f"http://127.0.0.1:{port}"
     try:
         async with httpx.AsyncClient(base_url=base_url, headers=LOCAL_TOKEN_HEADERS, timeout=60, trust_env=False) as client:
+            workspace_id = read_workspace_id(workspace)
+            await wait_for_workspace_ready(client, workspace_id)
             health = await client.get("/api/gateway/health")
             gateway_id = health.json()["data"]["gateway_id"]
             workspace_info = await client.get("/api/v1/workspace")
             assert workspace_info.status_code == 200, workspace_info.text
             tool_catalog = await _assert_skill_tool_schema(client)
             (artifacts / "tools-available.json").write_text(json.dumps(tool_catalog, ensure_ascii=False, indent=2) + "\n")
-            workspace_id = json.loads((workspace / ".bkyd" / "workspace-identity.json").read_text())["workspace_id"]
             raw_path = f"/api/gateway/skill-sources/{gateway_id}/workspaces/{workspace_id}"
             publication_path = raw_path.replace("/skill-sources/", "/skill-source-connections/") + "/publications/wait"
             for headers in ({}, {"X-Local-Token": "wrong"}, {"X-Backyard-Federation-Token": "unrelated"}):
@@ -233,6 +252,7 @@ async def test_gateway_authenticated_raw_sources_drive_frozen_skill_and_restart(
             extra_env=state.environment,
         )
         async with httpx.AsyncClient(base_url=base_url, headers=LOCAL_TOKEN_HEADERS, timeout=60, trust_env=False) as client:
+            await wait_for_workspace_ready(client, workspace_id)
             restarted_health = await client.get("/api/gateway/health")
             assert restarted_health.json()["data"]["gateway_id"] == gateway_id
             rebuilt = (await client.get(raw_path)).json()["data"]
@@ -259,19 +279,15 @@ def _rows(database: Path, query: str, parameters: tuple[str, ...] = ()) -> list[
 
 
 async def test_gateway_local_update_policy_drives_workspace_skill_and_cold_restart(
-    request: pytest.FixtureRequest, integration_workspace_root_path: str,
-    integration_workspace_config_path: str, scripted_model: ModelState,
+    request: pytest.FixtureRequest, skill_workspace, scripted_model: ModelState,
 ):
     """真实管理配置、分钟轮询和手动刷新，经过原发布链路驱动真实 Agent。"""
     state = scripted_model
-    workspace = Path(integration_workspace_root_path)
-    output = workspace.parent
+    workspace, _, home = skill_workspace
     artifacts = TestRunContext.from_test_file(Path(request.node.path)).artifacts_dir / "gateway-local-updates"
     artifacts.mkdir(parents=True, exist_ok=True)
-    home = output / "backyard-home-local"
     port = integration_ports_for_file(Path(request.node.fspath)).port(13)
     base_url = f"http://127.0.0.1:{port}"
-    _configure_model(Path(integration_workspace_config_path), ENDPOINT)
     skill = home / "skills" / SKILL_NAME / "SKILL.md"
     skill.parent.mkdir(parents=True, exist_ok=True)
     skill.write_bytes((FRONTMATTER + OLD_BODY).encode())
@@ -283,11 +299,12 @@ async def test_gateway_local_update_policy_drives_workspace_skill_and_cold_resta
     receipts: dict[str, object] = {}
     try:
         async with httpx.AsyncClient(base_url=base_url, headers=LOCAL_TOKEN_HEADERS, timeout=60, trust_env=False) as client:
+            workspace_id = read_workspace_id(workspace)
+            await wait_for_workspace_ready(client, workspace_id)
             health = await client.get("/api/gateway/health")
             gateway_id = health.json()["data"]["gateway_id"]
             workspace_reply = await client.get("/api/v1/workspace")
             assert workspace_reply.status_code == 200, workspace_reply.text
-            workspace_id = json.loads((workspace / ".bkyd/workspace-identity.json").read_text())["workspace_id"]
             raw_path = f"/api/gateway/skill-sources/{gateway_id}/workspaces/{workspace_id}"
             notice_path = raw_path.replace("/skill-sources/", "/skill-source-connections/") + "/publications/wait"
 
@@ -363,14 +380,17 @@ async def test_gateway_local_update_policy_drives_workspace_skill_and_cold_resta
             asgi_app="tests.support.e2e_control.gateway_app:app",
         )
         async with httpx.AsyncClient(base_url=base_url, headers=LOCAL_TOKEN_HEADERS, timeout=60, trust_env=False) as client:
+            await wait_for_workspace_ready(client, workspace_id)
             assert (await client.get("/api/v1/workspace")).status_code == 200
-            assert (await client.get(raw_path)).json()["data"] == current
+            restored = (await client.get(raw_path)).json()["data"]
+            assert restored["user_binding_cursor"] != current["user_binding_cursor"]
+            assert restored == {**current, "user_binding_cursor": restored["user_binding_cursor"]}
             skill.write_bytes((FRONTMATTER + OLD_BODY).encode())
             heartbeat = await client.post(notice_path, json={})
             cursor = heartbeat.json()["data"]["cursor"]
             unchanged = await client.post(notice_path, json={"after_cursor": cursor, "wait_ms": 500})
             assert not unchanged.json()["data"]["changed"]
-            assert (await client.get(raw_path)).json()["data"] == current
+            assert (await client.get(raw_path)).json()["data"] == restored
             state.plan(session_id, thread_id, _text_reply("RESTORED_MANUAL_POLICY_OK"))
             job = await _job(client, session_id)
             assert job["status"] in {"completed", "succeeded"}, job
@@ -383,18 +403,14 @@ async def test_gateway_local_update_policy_drives_workspace_skill_and_cold_resta
 
 
 async def test_cold_child_dispatch_and_result_keep_creation_gateway_source(
-    request: pytest.FixtureRequest, integration_workspace_root_path: str,
-    integration_workspace_config_path: str, scripted_model,
+    request: pytest.FixtureRequest, skill_workspace, scripted_model,
 ):
     """真实 task 发布后硬杀；冷恢复 child 与结果 reply 保留原 HTTP 请求身份及 Skill 来源。"""
     state = scripted_model
-    workspace = Path(integration_workspace_root_path)
-    output = workspace.parent
+    workspace, _, home = skill_workspace
     artifacts = TestRunContext.from_test_file(Path(request.node.path)).artifacts_dir / "cold-child"
     artifacts.mkdir(parents=True, exist_ok=True)
-    home = output / "backyard-home"
     port = integration_ports_for_file(Path(request.node.fspath)).port(12)
-    _configure_model(Path(integration_workspace_config_path), ENDPOINT)
     skill_file = home / "skills" / SKILL_NAME / "SKILL.md"
     skill_file.parent.mkdir(parents=True, exist_ok=True)
     skill_file.write_bytes((FRONTMATTER + OLD_BODY).encode())
@@ -410,6 +426,8 @@ async def test_cold_child_dispatch_and_result_keep_creation_gateway_source(
         )
         base_url = f"http://127.0.0.1:{port}"
         async with httpx.AsyncClient(base_url=base_url, headers=LOCAL_TOKEN_HEADERS, timeout=60, trust_env=False) as client:
+            workspace_id = read_workspace_id(workspace)
+            await wait_for_workspace_ready(client, workspace_id)
             gateway_id = (await client.get("/api/gateway/health")).json()["data"]["gateway_id"]
             assert (await client.get("/api/v1/workspace")).status_code == 200
             await _assert_skill_tool_schema(client)
@@ -468,6 +486,7 @@ async def test_cold_child_dispatch_and_result_keep_creation_gateway_source(
             extra_env=state.environment,
         )
         async with httpx.AsyncClient(base_url=base_url, headers=LOCAL_TOKEN_HEADERS, timeout=60, trust_env=False) as client:
+            await wait_for_workspace_ready(client, workspace_id)
             assert (await client.get("/api/v1/workspace")).status_code == 200
             child_job = await _wait_job(client, intent["job_id"])
             assert child_job["status"] in {"completed", "succeeded"}, child_job
@@ -477,9 +496,10 @@ async def test_cold_child_dispatch_and_result_keep_creation_gateway_source(
             thread_node = resolver.resolve_thread_node(session_id, main_thread_id)
             async with asyncio.timeout(30):
                 while True:
+                    # opened 仅表示输入已入队，尚不能证明结果 Job 已发布。
                     results = _rows(thread_node / "rollout" / "index.sqlite",
                         "SELECT job_id,composer_operation_id FROM execution_queue "
-                        "WHERE composer_operation_id=? AND composer_result='opened'", (f"result:{digest}",))
+                        "WHERE composer_operation_id=? AND composer_result='opened' AND phase='terminal'", (f"result:{digest}",))
                     if results:
                         result, = results
                         break

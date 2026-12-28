@@ -49,6 +49,7 @@ from app.schemas.internal_v2.mcp import (
     McpPrivateHeaderWriteRequestDTO,
     McpServerDefinitionDTO,
     McpServiceReferenceDTO,
+    McpServiceRouteDTO,
     McpWorkspaceTargetDTO,
 )
 from app.services.infrastructure.config.contracts import (
@@ -366,7 +367,7 @@ class McpCatalogOwner:
                     await runtime.start()
                     await self._apply_relist((runtime,), source="startup")
                 except Exception as error:
-                    if not is_authorization_required(error):
+                    if runtime.unavailable_reason is None and not is_authorization_required(error):
                         raise
                     await runtime.scope.close()
                     continue
@@ -596,13 +597,16 @@ class McpCatalogOwner:
         finally:
             self._registration_write.reset(token)
 
-    async def publish_temporary(self, server_id: str, server: McpServerConfig | None) -> None:
+    async def publish_temporary(
+        self, server_id: str, server: McpServerConfig | None, *, admit: Callable[[], None],
+    ) -> None:
         scope = LifetimeScope("mcp-registration")
         try:
             publish, _ = await self.prepare_config(
                 None, scope, lambda _: None, plugin_bindings=self._plugin_bindings,
                 temporary_change=(server_id, server),
             )
+            admit()
             publish()
         finally:
             await scope.close()
@@ -870,7 +874,13 @@ class McpCatalogOwner:
             config_service=self._config_service, oauth_provider=provider,
         )
 
-    def _new_runtime(self, server: McpServerConfig, session_factory: McpSessionFactory | None = None) -> McpServerRuntime:
+    def connected_route(self, server_id: str) -> McpServiceRouteDTO | None:
+        with self._publication_lock:
+            runtime = self._runtimes.get(server_id)
+            return runtime.service_route if runtime is not None and runtime.running else None
+
+    def _new_runtime(self, server: McpServerConfig, session_factory: McpSessionFactory | None = None,
+                     service_route: McpServiceRouteDTO | None = None) -> McpServerRuntime:
         """启动、配置替换和显式连接共用唯一 task／scope 创建入口。"""
         with self._publication_lock:
             if self._session_scope is None:
@@ -879,7 +889,7 @@ class McpCatalogOwner:
             generation = self._connection_generation
             return McpServerRuntime(
                 server=server, generation=generation, connection_ref=f"mcp-connection:v1:{self._instance_id}:{generation}",
-                session_factory=session_factory or self._session_factory,
+                session_factory=session_factory or self._session_factory, service_route=service_route,
                 on_change=self._make_tools_list_changed_callback(server.server_id, generation),
                 on_failure=self._handle_session_failure, on_started=self._handle_session_started,
                 on_preparing=self._handle_session_preparing, on_closed=self._handle_session_closed,
@@ -889,6 +899,7 @@ class McpCatalogOwner:
     async def connect_server(
         self, server_id: str, *, admit: Callable[[], None],
         session_factory: McpSessionFactory | None = None, on_initialized: Callable[[], None],
+        service_route: McpServiceRouteDTO | None = None,
     ) -> None:
         """用户等待在目录锁之外；只在核实目录后原子发布精确新连接。"""
         server = self.server_configuration(server_id)
@@ -902,6 +913,8 @@ class McpCatalogOwner:
             original = self._runtimes.get(server_id)
             self._retirement.require_replaceable({server_id})
         if original is not None and original.running:
+            if original.service_route != service_route:
+                raise ConfigConflictError("MCP 连接与选择的 Gateway 登记不一致，请先断开原连接")
             on_initialized()
             await self._apply_relist((original,), source="connect")
             with self._publication_lock:
@@ -912,7 +925,10 @@ class McpCatalogOwner:
         if original is not None and not original.scope.is_closed:
             async with asyncio.timeout(self._retirement.timeout_seconds):
                 await original.scope.close()
-        runtime = self._new_runtime(server, session_factory)
+        if service_route is not None:
+            session_factory = partial(production_mcp_session_factory, workspace_root=self._workspace_root,
+                                      config_service=self._config_service, service_route=service_route)
+        runtime = self._new_runtime(server, session_factory, service_route)
         published = False
         try:
             await runtime.start()
@@ -946,6 +962,16 @@ class McpCatalogOwner:
                     raise original from failure
             raise
 
+    def _publish_disconnected(self, server_id: str) -> None:
+        self._dirty_servers.discard(server_id)
+        self._publish_catalog(
+            server_id=server_id,
+            candidate_tools={key: value for key, value in self._tools_by_id.items()
+                             if (value.metadata or {}).get("mcp_server_id") != server_id},
+            candidate_descriptors=dict(self._descriptors_by_server),
+            readiness_overrides={server_id: "disconnected"},
+        )
+
     async def disconnect_server(self, server_id: str, *, admit: Callable[[], None]) -> None:
         """先撤销执行准入、保留已知契约，再核实 active 与旧退役连接实际关闭。"""
         async with self._catalog_lock:
@@ -959,16 +985,9 @@ class McpCatalogOwner:
                     runtimes = (*runtimes, runtime)
                 for item in runtimes:
                     item.request_close()
-                tools = {key: value for key, value in self._tools_by_id.items()
-                         if (value.metadata or {}).get("mcp_server_id") != server_id}
-                self._dirty_servers.discard(server_id)
                 publication_error: Exception | None = None
                 try:
-                    self._publish_catalog(
-                        server_id=server_id, candidate_tools=tools,
-                        candidate_descriptors=dict(self._descriptors_by_server),
-                        readiness_overrides={server_id: "disconnected"},
-                    )
+                    self._publish_disconnected(server_id)
                 except Exception as error:  # noqa: BLE001 - 广播失败仍须核实原连接关闭，随后合并报告。
                     publication_error = error
         errors = [] if publication_error is None else [publication_error]
@@ -1084,6 +1103,11 @@ class McpCatalogOwner:
         report_failure(error, detail=f"MCP session 生命周期异常: server_id={runtime.server.server_id}", diagnostic_logger=logger)
         with self._publication_lock:
             if self._runtimes.get(runtime.server.server_id) is not runtime:
+                return
+            if self._publication is not None and runtime.unavailable_reason is not None:
+                # 只撤回该服务的执行资格。未确认的操作仍由原账本持有。
+                runtime.last_relist_error = None
+                self._publish_disconnected(runtime.server.server_id)
                 return
             text = _catalog_failure_text(error, server_id=runtime.server.server_id, stage="session")
             runtime.last_relist_error = text
@@ -1387,6 +1411,8 @@ class McpCatalogOwner:
             actions = []
             if server.enabled and not unavailable_reason:
                 actions.append("disconnect" if connected else "connect")
+            if runtime is not None and not unavailable_reason:
+                unavailable_reason = runtime.unavailable_reason
             if server.stdio and connected:
                 actions.append("stop")
             if server.registration:

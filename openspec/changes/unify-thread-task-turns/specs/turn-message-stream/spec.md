@@ -2,7 +2,7 @@
 
 ### Requirement: [Protocol] Message stream events have stable ordering and scope
 
-系统 MUST 为任务 Turn 的每次实际 execution 建立有明确归属的消息流。每个业务事件包含 `session_id`、`thread_id`、`turn_id`、`execution_id`、可选的 `job_id`、`turn_stream_id`、`event_id` 和单调递增的 `event_seq`。事件类型至少覆盖 `stream.opened`、`stream.snapshot`、`model.*`、`block.*`、`tool_call.*`、`tool.*`、`activity.*`、`interrupt.requested`、`interrupt.rejected`、`stream.completed`、`stream.interrupted` 和 `stream.failed`。`stream.snapshot` 的 `event_seq` 表示该流的投影高水位，可以重复发送同一个序号。`turn_stream_id` 是 execution 对应消息流的重连身份，客户端只在同一流内比较 `event_seq`。
+系统 MUST 为任务 Turn 的每次实际 execution 建立有明确归属的消息流。每个业务事件包含 `session_id`、`thread_id`、`turn_id`、`execution_id`、可选的 `job_id`、`turn_stream_id`、`event_id` 和单调递增的 `event_seq`。事件类型至少覆盖 `stream.opened`、`stream.snapshot`、`model.*`、`block.*`、`tool_call.*`、`tool.*`、`activity.*`、`interrupt.requested`、`interrupt.rejected`、`stream.completed`、`stream.interrupted` 和 `stream.failed`。`stream.snapshot` 的 `event_seq` 表示该流的投影高水位，可以重复发送同一个序号。`turn_stream_id` 是 execution 对应消息流的重连身份，客户端只在同一流的同一展示代内比较 `event_seq`。
 
 #### Scenario: A stream starts with a stable identity
 
@@ -11,7 +11,7 @@
 
 #### Scenario: Duplicate events do not change the projection
 
-- **WHEN** 客户端因重连再次收到已经处理过的 `event_id` 或不大于已确认游标的 `event_seq`
+- **WHEN** 客户端在同一展示代内因重连再次收到已经处理过的 `event_id` 或不大于已确认游标的 `event_seq`
 - **THEN** 客户端忽略重复事件，不重复追加 block、工具调用或文本
 
 #### Scenario: Events from another stream cannot be applied
@@ -22,7 +22,7 @@
 #### Scenario: Job retry keeps the TurnStream
 
 - **WHEN** 同一 execution 内发生模型校验重试、路由回退、steer 或按原 execution 继续恢复
-- **THEN** 继续使用同一个 `turn_stream_id`；实际重新调用模型时使用新的 `model_call_id`，游标仍在原流内续接
+- **THEN** 继续使用同一个 `turn_stream_id`；实际重新调用模型时使用新的 `model_call_id`，同代连续时从原游标续接，展示代失效时沿该流重新取得基线
 
 每个实际开始的对话 execution SHALL 沿既有实时入口发布活动身份、可信开始时间、过程事件与权威终态，并在快照保留同一绑定。查询和事件使用精确工作区目标及 SessionThread scope。前端始终以 `turn_id` 聚合任务并沿 canonical Item 保留此前已提交的过程。仅在原 execution 已结算且原 Turn 合法恢复为新 execution 后，新 execution 才取得自己的流与游标；迟到旧终态仅归旧 execution。计时从 Turn 的首次权威开始边界起算。所有触发类型共用既有 WebSocket。
 
@@ -67,16 +67,16 @@
 #### Scenario: Runtime cancellation is not the recovery authority
 
 - **WHEN** 前端断开连接或后端进程在 Turn 执行期间崩溃
-- **THEN** 前端断开不得自动取消仍在运行的 Turn；后端重启后不得依赖已经消失的内存取消信号，而必须根据持久化事件和 checkpoint 恢复中断、失败或 `execution_lost` 状态
+- **THEN** 前端断开不得自动取消仍在运行的 Turn；后端重启后不得依赖已经消失的内存取消信号，而必须根据原业务及控制 owner 已提交的事实和可信 checkpoint 恢复中断、失败或 `execution_lost` 状态
 
 ### Requirement: [Runtime] Interrupt request and interruption fact are distinct
 
-系统 MUST 将用户中断表达为幂等的 `interrupt.requested`，并将 AgentLoop 停止事实表达为 `stream.interrupted`。请求事件 MUST 与 delta、模型、工具和 stream 终态使用同一消息流顺序；请求在原控制入口按目标 execution 核验，持久化后才向该 scope 发送取消信号，取消当前操作并释放 operation lease。`stream.interrupted` 不得被解释为工具结果成功、持久资源已销毁或副作用已回滚。
+系统 MUST 将用户中断表达为幂等的 `interrupt.requested`，并将 AgentLoop 停止事实表达为 `stream.interrupted`。请求事件 MUST 与 delta、模型、工具和 stream 终态使用同一消息流顺序；原控制入口按已绑定 execution 核验，持久受理后立即向该 scope 发送取消信号，不等待展示发布，取消当前操作并释放 operation lease。`stream.interrupted` 不得被解释为工具结果成功、持久资源已销毁或副作用已回滚。
 
 #### Scenario: Interrupt is requested while the stream is active
 
 - **WHEN** 用户对运行中的 Turn 发起中断
-- **THEN** 系统先持久化 `interrupt.requested`，阻止其后的新 block/tool delta，再取消受影响 execution 的 scope，闭合已有 partial block/tool_call，等待 Provider/工具确认停止并在 AgentLoop 停止事实确认后发布 `stream.interrupted`；未确认的工具结果仍以 `tool.completed(status=completed, outcome=outcome_unknown)` 或恢复等价事实标记，无法确认停止时改为 `stream.failed(execution_lost, after_interrupt_requested=true)`
+- **THEN** 系统先持久受理控制决定，按序投影 `interrupt.requested` 且不等待展示，阻止其后的新 block/tool delta，再取消受影响 execution 的 scope，闭合已有 partial block/tool_call，等待 Provider/工具确认停止并在 AgentLoop 停止事实确认后发布 `stream.interrupted`；未确认的工具结果仍以 `tool.completed(status=completed, outcome=outcome_unknown)` 或恢复等价事实标记，无法确认停止时改为 `stream.failed(execution_lost, after_interrupt_requested=true)`
 
 #### Scenario: A delta races with an interrupt
 
@@ -85,7 +85,7 @@
 
 #### Scenario: Interrupt is requested after terminal completion
 
-- **WHEN** `stream.completed` 已经持久化后收到中断请求
+- **WHEN** 原业务完成终态已经持久化后收到中断请求
 - **THEN** 系统记录 `interrupt.rejected` 及 `already_terminal` 原因，不改变已完成的 stream
 
 #### Scenario: Cancellation fails before the stop fact is committed
@@ -95,7 +95,7 @@
 
 #### Scenario: Crash after interrupt request has no confirmed stop fact
 
-- **WHEN** `interrupt.requested` 已持久化，但后端在 Provider/工具停止和中断终态提交之前崩溃
+- **WHEN** 原控制入口已持久受理打断，但后端在 Provider/工具停止和中断终态提交之前崩溃
 - **THEN** 恢复流程提交或在 snapshot 中表达 `stream.failed(execution_lost, after_interrupt_requested=true, resumable=false)`；只有停止事实已经确认并持久化时才允许使用 `stream.interrupted`
 
 #### Scenario: 停止请求到达时原 Turn 已恢复
@@ -119,7 +119,7 @@
 #### Scenario: Terminal event is retried after a network failure
 
 - **WHEN** 终态已持久化但客户端没有收到 live fanout，随后客户端重连
-- **THEN** 服务端通过 replay 或 snapshot 返回同一个终态，不生成第二个逻辑完成结果
+- **THEN** 服务端通过同代重播、快照或已交接历史返回同一个终态，不生成第二个逻辑完成结果
 
 #### Scenario: A terminal stream closes its SSE subscription
 

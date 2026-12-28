@@ -2,6 +2,7 @@ import asyncio
 import base64
 import json
 import time
+from collections.abc import Callable
 from functools import partial, update_wrapper
 from io import BytesIO
 from pathlib import Path, PurePosixPath
@@ -21,11 +22,18 @@ from deepagents.middleware.permissions import FilesystemPermission
 from langchain.tools import ToolRuntime
 from langchain_core.messages import ToolMessage
 from langchain_core.tools import InjectedToolArg, StructuredTool
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from app.abstractions.resource_file_content import ResourceFileReader
+from app.agents.file_read_ahead import (
+    PreparedRead,
+    WorkspaceReadTool,
+    current_file_read,
+)
 from app.agents.middleware_prompts import FILESYSTEM_TOOL_DESCRIPTIONS
+from app.agents.tool_invocation_context import tool_execution_boundary
 from app.core.execution_identity import require_current_gateway_id
+from app.core.execution_pause import current_execution_pause, recheck_execution_pause
 from app.core.failures import (
     file_access_error_detail,
     mark_public_failure,
@@ -37,6 +45,10 @@ from app.core.resource_uri import (
     parse_resource_uri,
 )
 from app.core.shielded_cleanup import run_sync_shielded
+from app.core.turn_execution_scope import (
+    ScopeCancelledError,
+    get_current_turn_execution_scope,
+)
 from app.protocol.federation import FederationError
 from app.runtime.image_preparation import prepare_image
 from app.schemas.internal_v2.resource_navigation import (
@@ -260,12 +272,10 @@ def configure_workspace_filesystem_tools(
         try:
             gateway_id = require_current_gateway_id("read_file")
             uri = resource_navigation.input_uri(path)
-            require_read_permission(uri, parse_resource_uri(uri))
-            result = resource_navigation.navigate_sync(ResourceNavigationRequest(
-                uri=uri, operation="read", read_format="auto", line_offset=line_offset,
-                max_lines=max_lines or DEFAULT_MAX_LINES, max_bytes=max_bytes,
-                max_response_bytes=max_response_bytes, timeout_ms=timeout_ms,
-            ), local_gateway_id=gateway_id, artifact_reader=artifact_reader, deadline=deadline)
+            request = read_request(uri, line_offset, max_lines, max_bytes, max_response_bytes, timeout_ms)
+            result = resource_navigation.navigate_sync(
+                request, local_gateway_id=gateway_id, artifact_reader=artifact_reader, deadline=deadline,
+            )
             message = _read_navigation_message(result, runtime, max_response_bytes)
             if time.monotonic() >= deadline:
                 raise TimeoutError
@@ -294,6 +304,51 @@ def configure_workspace_filesystem_tools(
         if _check_fs_permission(middleware._permissions, "read", permission_path) == "deny":
             raise ResourceUriResolveError("capability_denied", "文件目标被当前工具读取规则拒绝")
 
+    def read_request(uri: str, line_offset: int, max_lines: int | None, max_bytes: int,
+                     max_response_bytes: int, timeout_ms: int) -> ResourceNavigationRequest:
+        require_read_permission(uri, parse_resource_uri(uri))
+        return ResourceNavigationRequest(
+            uri=uri, operation="read", read_format="auto", line_offset=line_offset,
+            max_lines=max_lines or DEFAULT_MAX_LINES, max_bytes=max_bytes,
+            max_response_bytes=max_response_bytes, timeout_ms=timeout_ms,
+        )
+
+    async def prepare_read(
+        tool: WorkspaceReadTool, arguments: dict[str, object], tool_deadline: float | None,
+        permitted: Callable[[], bool],
+    ) -> PreparedRead | None:
+        if "runtime" in arguments or (pause := current_execution_pause()) and pause.requested:
+            return None
+        try:
+            options = WorkspaceReadFileSchema.model_validate({**arguments, "runtime": None})
+        except ValidationError:
+            # 非法参数仍由原工具框架拒绝，不提前产生结果。
+            return None
+        deadline = time.monotonic() + options.timeout_ms / 1000
+        if tool_deadline is not None:
+            deadline = min(deadline, tool_deadline)
+        gateway_id = require_current_gateway_id("read_file")
+        async with tool_execution_boundary(tool), asyncio.timeout(max(0, deadline - time.monotonic())):
+            uri = await asyncio.to_thread(resource_navigation.workspace_text_uri, options.path)
+            if uri is None:
+                return None
+            request = read_request(uri, options.line_offset, options.max_lines, options.max_bytes,
+                                   options.max_response_bytes, options.timeout_ms)
+            version = await asyncio.to_thread(
+                resource_navigation.workspace_read_version, request, gateway_id, inline_limit=response_byte_limit,
+            )
+            if version is None or not permitted() or pause and pause.requested:
+                return None
+            if scope := get_current_turn_execution_scope():
+                scope.raise_if_cancelled()
+            try:
+                result = await resource_navigation.navigate(request, local_gateway_id=gateway_id, deadline=deadline)
+            except ResourceFileOperationError as error:
+                if error.reason != "file_changed":
+                    raise
+                result = None
+            return PreparedRead(result, version, deadline, permitted)
+
     async def async_read_file(
         path: str,
         runtime: ToolRuntime[None, FilesystemState],
@@ -306,16 +361,34 @@ def configure_workspace_filesystem_tools(
             gateway_id = require_current_gateway_id("read_file")
             async with asyncio.timeout(max(0, deadline - time.monotonic())):
                 uri = await asyncio.to_thread(resource_navigation.input_uri, path)
-                require_read_permission(uri, parse_resource_uri(uri))
-                result = await resource_navigation.navigate(ResourceNavigationRequest(
-                    uri=uri, operation="read", read_format="auto", line_offset=line_offset,
-                    max_lines=max_lines or DEFAULT_MAX_LINES, max_bytes=max_bytes,
-                    max_response_bytes=max_response_bytes, timeout_ms=timeout_ms,
-                ), local_gateway_id=gateway_id, artifact_reader=artifact_reader, deadline=deadline)
+                request = read_request(uri, line_offset, max_lines, max_bytes, max_response_bytes, timeout_ms)
+                result = None
+                if (task := current_file_read.get()) is not None and (prepared := await task) is not None:
+                    deadline = min(deadline, prepared.deadline)
+                    await recheck_execution_pause()
+                    if scope := get_current_turn_execution_scope():
+                        scope.raise_if_cancelled()
+                    parsed = parse_resource_uri(uri)
+                    require_read_permission(uri, parsed)
+                    if prepared.result is not None and prepared.result.node.uri == parsed.display_uri:
+                        version = await asyncio.to_thread(
+                            resource_navigation.workspace_read_version, request, gateway_id,
+                            inline_limit=response_byte_limit,
+                        )
+                        if version == prepared.version:
+                            result = prepared.result
+                    if not prepared.permitted():
+                        raise ResourceUriResolveError("capability_denied", "文件工具权限或检查策略已变化")
+                if result is None:
+                    result = await resource_navigation.navigate(
+                        request, local_gateway_id=gateway_id, artifact_reader=artifact_reader, deadline=deadline,
+                    )
                 message = await run_sync_shielded(_read_navigation_message, result, runtime, max_response_bytes)
                 if time.monotonic() >= deadline:
                     raise TimeoutError
                 return message
+        except ScopeCancelledError:
+            raise
         except (TimeoutError, httpx.TimeoutException):
             return _path_error("read_file", runtime, ResourceFileOperationError(
                 "output_limit_exceeded", "文件读取超过本次总期限", reason="deadline",
@@ -456,14 +529,17 @@ def configure_workspace_filesystem_tools(
         if replacement is None:
             continue
         sync_implementation, async_implementation, schema = replacement
-        middleware.tools[index] = StructuredTool.from_function(
+        tool_type = WorkspaceReadTool if schema is WorkspaceReadFileSchema else StructuredTool
+        middleware.tools[index] = tool_type.from_function(
             name=tool.name,
-            metadata={"ui": {"activity": {"running": running[tool.name]}}},
+            metadata={"ui": {"activity": {"running": running[tool.name]}},
+                      "backyard_read_only": tool.name in {"read_file", "glob", "grep"}},
             description=FILESYSTEM_TOOL_DESCRIPTIONS[tool.name],
             func=sync_implementation,
             coroutine=async_implementation,
             infer_schema=False,
             args_schema=schema,
+            **({"prepare_read": prepare_read} if tool_type is WorkspaceReadTool else {}),
         )
 
 

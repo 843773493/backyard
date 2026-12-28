@@ -6,6 +6,7 @@ import ChatTurn from "./ChatTurn";
 import { TurnActivitySummary } from "./TurnActivitySummary";
 import { chatTurnProps, conversation } from "./chatTurnTestFixtures";
 import { TranscriptTestView } from "../../../tests/fixtures/transcriptView";
+import { mergeConversation } from "../../../state/conversations/conversationMerge";
 import type { TurnResponseItem } from "../../../types/backend";
 import { readProcessPage } from "../transcriptHistoryReading";
 import { MessageSearchLocationContext } from "../messageSearchLocation";
@@ -24,6 +25,53 @@ function processButton(renderer: ReactTestRenderer) {
 async function click(button: ReactTestInstance) { await act(async () => button.props.onClick()); }
 
 describe("ChatTurn 历史的三层过程", () => {
+  test("根输入不可用时不复用旧气泡和重放动作，仍能看见原回答", () => {
+    const previous = conversation("done");
+    const persisted = { ...previous, userMessage: null, rootInputItemId: "root",
+      historyGaps: [{ item_id: "root", logical_item_ordinal: 0, reason: "invalid_record" }] };
+    const renderer = create(<TranscriptTestView>
+      <ChatTurn {...chatTurnProps(mergeConversation(persisted, previous))} />
+    </TranscriptTestView>);
+    try {
+      expect(renderer.root.findAllByProps({ "data-history-gap": "" })).toHaveLength(1);
+      const markup = JSON.stringify(renderer.toJSON());
+      expect(markup).toContain("原消息正文无法读取，已保留其余内容");
+      expect(markup).not.toContain("原始问题");
+      expect(markup).not.toContain("chat-user-bubble");
+      expect(markup).toContain("原始回答");
+    } finally { act(() => renderer.unmount()); }
+  });
+
+  test("同一版本的连续缺口在折叠和展开中只提示一次，不冒充可操作的历史成员", async () => {
+    const value = conversation("done");
+    value.activityStats = { duration_ms: 50, item_count: 2 };
+    value.responseItems = [reasoning("before", 2), reasoning("after", 5), ...value.responseItems!];
+    const render = (historyGaps = value.historyGaps) => <TranscriptTestView>
+      <ChatTurn {...chatTurnProps({ ...value, historyGaps })} />
+    </TranscriptTestView>;
+    const renderer = create(render());
+    const gap = (ordinal: number) => ({ item_id: `damaged-${ordinal}`, logical_item_ordinal: ordinal, reason: "invalid_record" });
+    try {
+      await act(async () => renderer.update(render([gap(4), gap(3), gap(3)])));
+      const notes = () => renderer.root.findAllByProps({ "data-history-gap": "" });
+      expect(notes()).toHaveLength(1);
+      expect(JSON.stringify(renderer.toJSON())).toContain("部分历史记录无法读取，已保留其余内容");
+      expect(JSON.stringify(renderer.toJSON())).not.toContain("damaged-");
+      expect(JSON.stringify(renderer.toJSON())).toContain("原始回答");
+      await click(processButton(renderer));
+      const body = renderer.root.findByProps({className: "chat-thinking-body"});
+      expect(body.children.map(row => typeof row === "string" ? row
+        : row.props.group?.id ?? (row.findAllByProps({ "data-history-gap": "" }).length ? "gap" : undefined)))
+        .toEqual(["work-before", "gap", "work-after"]);
+      expect(notes()).toHaveLength(1);
+      expect(renderer.root.findByProps({ "data-item-count": 2 })).toBeDefined();
+      await act(async () => renderer.update(render([{ ...gap(3), logical_item_ordinal: null }, { ...gap(4), logical_item_ordinal: null }])));
+      expect(notes()).toHaveLength(1);
+      await act(async () => renderer.update(render([])));
+      expect(notes()).toHaveLength(0);
+    } finally { act(() => renderer.unmount()); }
+  });
+
   test("补充输入在首次采用边界分隔工作组，搜索展开原气泡", async () => {
     const value = conversation("done");
     const itemId = "item-steer";
@@ -51,7 +99,7 @@ describe("ChatTurn 历史的三层过程", () => {
     expect(JSON.stringify(renderer.toJSON())).not.toContain("补充😀原文");
     const render = <TranscriptTestView><MessageSearchLocationContext.Provider value={{
       close() {}, onMount() {}, message: { turn_id: value.turnId!,
-        role: "user", content: "补充😀原文", reference: { item_id: itemId, content_hash: "hash",
+        role: "user", content: "补充😀原文", reference: { item_id: itemId, item_sequence: 4,
           start_codepoint: 2, end_codepoint: 3 } },
     }}><ChatTurn {...chatTurnProps(value)} /></MessageSearchLocationContext.Provider></TranscriptTestView>;
     await act(async () => renderer.update(render));
@@ -60,7 +108,7 @@ describe("ChatTurn 历史的三层过程", () => {
     expect(bubble.findByType("mark").children).toEqual(["😀"]);
     expect(bubble.findAllByProps({ role: "status" })).toHaveLength(0);
     expect(bubble.findAllByProps({ role: "img" }).some(node =>
-      node.props["aria-label"] === "补充输入：已加入请求")).toBe(true);
+      node.props["aria-label"] === "引导已加入请求")).toBe(true);
     const groups = body.findAllByProps({className: "chat-activity-group"});
     expect(groups).toHaveLength(2);
     expect(renderer.root.findAllByType("mark")).toHaveLength(1);
@@ -282,7 +330,7 @@ describe("ChatTurn 历史的三层过程", () => {
         : layer === "tool" ? {kind:"tool_call" as const,tool_name:"read_file",tool_call_id:"tool-1",arguments:'{"path":"a.ts"}'} : {})};
     value.responseItems = [part,...value.responseItems!];
     const location: ThreadItemLocationDTO = {item_id:"target",semantic_kind:layer === "tool" ? "tool_call" : "assistant_output",
-      turn_id:"turn_fixture",execution_id:"exec",content_hash:"hash",byte_length:12};
+      turn_id:"turn_fixture",execution_id:"exec",byte_length:12};
     let navigate!: (target: ThreadItemLocationDTO) => void;
     let closed = 0;
     let childKey = "initial";
@@ -319,7 +367,7 @@ describe("ChatTurn 历史的三层过程", () => {
     const value = conversation("done");
     value.responseItems = [reasoning("thinking",2),{...value.responseItems![0],source:{message_sequence:3,item_id:"final",}}];
     const location: ThreadItemLocationDTO = {item_id:"final",semantic_kind:"assistant_output",turn_id:"turn_fixture",
-      execution_id:"exec",content_hash:"hash",byte_length:12};
+      execution_id:"exec",byte_length:12};
     let renderer!: ReactTestRenderer;
     await act(async () => { renderer = create(<TranscriptTestView><MessageSearchLocationContext.Provider value={{item:location,close:()=>{},onMount:()=>{}}}>
       <ChatTurn {...chatTurnProps(value)} /></MessageSearchLocationContext.Provider></TranscriptTestView>); });

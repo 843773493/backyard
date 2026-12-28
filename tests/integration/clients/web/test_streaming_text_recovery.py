@@ -1,4 +1,4 @@
-"""验证模拟掉电丢尾时两个独立 Workbench 的正文和续点。"""
+"""验证展示流换代时两个独立 Workbench 的正文和续点。"""
 
 import pytest
 
@@ -18,7 +18,7 @@ from tests.integration.clients.web.test_basic_chat_tool_loop import (
 
 
 @pytest.mark.parametrize("chat_backend", ["tests.integration.clients.web.streaming_text_recovery_app:app"],
-                         indirect=True, ids=["controlled-log-tail"])
+                         indirect=True, ids=["controlled-stream-epoch"])
 async def test_thread_recovery(chat_backend, chat_backend_backyard_home, chat_loop_web_assets, request):
     result = await run_composer_status(
         chat_backend, chat_backend_backyard_home, chat_loop_web_assets, request, "composer_status_notices", recovery=True,

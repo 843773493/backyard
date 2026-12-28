@@ -26,6 +26,7 @@ from .core import (
     WorkspaceSelector,
     WorkspaceTarget,
 )
+from .remote import RemoteGatewayUnavailable
 
 if TYPE_CHECKING:
     from . import GatewayWorkspaceRegistry
@@ -132,14 +133,10 @@ class RegistryRoutesMixin:
         finally:
             self.release_route_reference(lease, streaming=False)
 
-    def remote_gateway_route_identity(self, connection_id: str) -> tuple[object, object]:
-        registry = cast("GatewayWorkspaceRegistry", self)
-        connection = registry.remote_gateway_connection(connection_id)
-        registry.require_connection_access(connection_id)
-        runtime = registry._remote_gateway_runtimes.get(connection_id)
-        if runtime is None:
-            raise LookupError("远端 Gateway 管理隧道尚未连接")
-        return connection.enabled, runtime
+    def require_remote_gateway_reference(self, reference: RemoteGatewayReference) -> None:
+        self.require_connection_access(reference.connection_id, expected_registration_id=reference.registration_id)
+        if self._remote_gateway_runtimes.get(reference.connection_id) is not reference.runtime:
+            raise LookupError("远端 Gateway 管理路由已换代，请重新发现原目标")
 
     @contextmanager
     def backend_management_routes(self, *, backend_id: str | None = None,
@@ -239,16 +236,18 @@ class RegistryRoutesMixin:
                 raise ValueError("Backend 安装域身份与原登记不匹配")
             route.target.backend_id = confirmed_id
 
-    def acquire_remote_gateway_reference(self, connection_id: str, *, streaming: bool = False) -> RemoteGatewayReference:
+    def acquire_remote_gateway_reference(
+        self, connection_id: str, *, streaming: bool = False, expected_registration_id: str | None = None,
+    ) -> RemoteGatewayReference:
         """冻结管理请求的当前隧道，换代后仍持有原运行时直到请求结束。"""
         registry = cast("GatewayWorkspaceRegistry", self)
         connection = registry.remote_gateway_connection(connection_id)
-        registry.require_connection_access(connection_id)
+        registry.require_connection_access(connection_id, expected_registration_id=expected_registration_id)
         runtime = registry._remote_gateway_runtimes.get(connection_id)
         if not connection.enabled or connection.connection_error is not None or runtime is None:
-            raise LookupError(f"远程 Gateway 连接不可用: {connection_id}")
+            raise RemoteGatewayUnavailable(f"远程 Gateway 连接不可用: {connection_id}")
         runtime.assert_healthy()
-        reference = RemoteGatewayReference(connection_id, runtime)
+        reference = RemoteGatewayReference(connection_id, runtime, connection.registration_id)
         self._hold_remote_gateway_reference(reference, streaming=streaming)
         return reference
 
@@ -298,6 +297,7 @@ class RegistryRoutesMixin:
         *,
         streaming: bool,
         gateway_connection_id: str | None = None,
+        expected_registration_id: str | None = None,
     ) -> WorkspaceRouteLease:
         """为代理请求保留路由引用，直到响应体或长连接真正结束。"""
 
@@ -308,15 +308,17 @@ class RegistryRoutesMixin:
             raise LookupError(f"工作区正在卸载: {target.workspace_id}")
         if target.connection_kind == "remote_gateway":
             connection = self.remote_connection_for_target(target, connection_id=gateway_connection_id)
-            self.require_connection_access(connection.connection_id)
+            self.require_connection_access(connection.connection_id, expected_registration_id=expected_registration_id)
             lease = self.route_lease(workspace_id, connection_id=connection.connection_id)
             runtime = self._remote_gateway_runtimes.get(connection.connection_id)
             # 离线目录镜像仍保留工作区引用，但没有隧道可引用。
             if connection.enabled and runtime is not None:
-                reference = RemoteGatewayReference(connection.connection_id, runtime)
+                reference = RemoteGatewayReference(connection.connection_id, runtime, connection.registration_id)
                 self._hold_remote_gateway_reference(reference, streaming=streaming)
                 lease = replace(lease, remote=reference)
         else:
+            if expected_registration_id is not None:
+                raise LookupError("本地工作区不接受远端 Gateway 登记")
             lease = self.route_lease(workspace_id)
         requests, streams, observations = self._route_reference_counts.get(workspace_id, (0, 0, 0))
         if streaming:

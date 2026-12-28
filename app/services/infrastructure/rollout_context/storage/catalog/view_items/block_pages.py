@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from hashlib import sha256
 from itertools import groupby
 from typing import Literal
@@ -41,6 +41,26 @@ def page_in_set_sql(entry: str, selection: str) -> str:
         f"{entry}.page_id=(SELECT {selected_page_sql(f'{entry}.block_ordinal', 'page_owner')} "
         f"FROM context_block_sets page_owner WHERE page_owner.set_sequence={selection})"
     )
+
+
+def selected_pages_backwards(
+    connection: sqlite3.Connection, view_id: str, context_cutoff: int,
+) -> Iterator[int]:
+    """先查冻结末页，再从切点按上下文索引向前找，调用方命中即停止。"""
+    rows = connection.execute(
+        "WITH selection AS MATERIALIZED ("
+        "SELECT sets.set_sequence,sets.directory_id,sets.prefix_end FROM context_views view "
+        "JOIN context_block_sets sets ON sets.set_sequence=view.block_set_sequence WHERE view.view_id=:view) "
+        "SELECT tail.page_id FROM selection CROSS JOIN context_block_page_refs tail "
+        "WHERE tail.owner_set=selection.set_sequence AND tail.first_context_ordinal<=:cutoff "
+        "UNION ALL SELECT page_id FROM ("
+        "SELECT page_id FROM context_block_page_refs INDEXED BY block_directory_context_cutoff "
+        "WHERE directory_id=(SELECT directory_id FROM selection) AND page_ordinal<(SELECT prefix_end FROM selection) "
+        "AND first_context_ordinal<=:cutoff ORDER BY first_context_ordinal DESC,page_ordinal DESC)",
+        {"view": view_id, "cutoff": context_cutoff},
+    )
+    for page_id, in rows:
+        yield page_id
 
 
 def _write_directory_page(

@@ -48,6 +48,7 @@ from configs.migrations.workspace.v7_jsonc_to_v7_jsonc import (
 from configs.migrations.workspace.v7_sqlite_to_v7_sqlite import (
     DEV_CONFIG_SOURCE,
     has_dev_request_log_snapshot,
+    has_insiders_memory_default,
     has_legacy_naming_snapshot,
     has_legacy_team_snapshot,
     legacy_naming_nodes,
@@ -132,6 +133,16 @@ class LoggingMigrationInput:
             self.domain == "workspace" and self.kind in {"active", "pending"} and self.config_version == 7
             and self.payload is not None and has_legacy_naming_snapshot(self.payload, self.source_baseline or {})
         )
+
+    @property
+    def retires_memory_default(self) -> bool:
+        return (self.domain == "workspace" and self.kind in {"active", "pending"} and self.config_version == 7
+                and has_insiders_memory_default(self.source_baseline or {}))
+
+    @property
+    def maintains_workspace_v7(self) -> bool:
+        return (self.upgrades_dev_request_logs or self.retires_workspace_team
+                or self.retires_workspace_naming or self.retires_memory_default)
 
     def settings(self, contract: RuntimeLogContract) -> dict[str, str | bool]:
         payload = self.payload or {}
@@ -225,9 +236,7 @@ class RuntimeLoggingMigrationPlan:
             (item.payload is not None or item.kind == "source_layer") and (
                 item.config_version != item.target_version
                 or item.retires_gateway_fields
-                or item.upgrades_dev_request_logs
-                or item.retires_workspace_team
-                or item.retires_workspace_naming
+                or item.maintains_workspace_v7
                 or item.payload is not None and (
                     item.domain == "workspace" and "logger" in item.payload
                     or item.domain == "workspace" and isinstance(item.payload.get("runtime"), dict)
@@ -273,6 +282,7 @@ class RuntimeLoggingMigrationPlan:
                     **({"request_log_retention_source": DEV_CONFIG_SOURCE} if item.upgrades_dev_request_logs else {}),
                     **({"retired_fields": ["/runtime/team/enabled"]} if item.retires_workspace_team else {}),
                     **({"retires_default_session_naming": True} if item.retires_workspace_naming else {}),
+                    **({"retires_default_memory_confirmation": True} if item.retires_memory_default else {}),
                     "settings": item.settings(self.contract),
                 }
                 for item in self.inputs
@@ -353,19 +363,25 @@ def _read_database(
                 raise ValueError(f"SQLite 配置 active 状态非法: {path}#{domain}")
             if state != "active":
                 unsettled.append({"source": str(path), "kind": "active", "id": domain, "state": state})
-        for candidate_id, state, content, revision, digest, baseline in connection.execute(
-            "SELECT candidate_id, state, payload_json, pending_revision, effective_digest, source_baseline_json "
+        recovery = plan_stopped_config_recovery(connection, domain)
+        discarded = {action["id"] for action in recovery.actions
+                     if action["kind"] == "candidate" and action["state"] == "discarded"}
+        for candidate_id, state, content, revision, digest, baseline, candidate_digest in connection.execute(
+            "SELECT candidate_id, state, payload_json, pending_revision, effective_digest, source_baseline_json, candidate_digest "
             "FROM config_pending_candidate WHERE config_domain = ? ORDER BY candidate_id",
             (domain,),
         ):
             if state not in CONFIG_LIFECYCLE_STATES:
                 raise ValueError(f"SQLite 配置候选状态非法: {path}#{candidate_id}")
-            if state not in {"active", "rejected", "discarded"}:
+            # 已被较新 active 替代的候选仅结算归档，原文不再作为待生效配置校验或转换。
+            if state not in {"active", "rejected", "discarded"} and candidate_id not in discarded:
                 item = LoggingMigrationInput(
                     domain, path, "pending", candidate_id,
                     _json_payload(content, source=f"{path}#pending:{candidate_id}"), digest, revision,
                     source_baseline=json.loads(baseline),
                 )
+                if candidate_digest != digest and item.retires_memory_default:
+                    raise ValueError(f"Workspace 1.0.23 原快照摘要不一致，保留原件: {item.identity}")
                 if not (item.upgrades_dev_request_logs and state in {"candidate_validated", "restart_required"}):
                     unsettled.append({"source": str(path), "kind": "candidate", "id": candidate_id, "state": state})
                 inputs.append(item)
@@ -381,12 +397,7 @@ def _read_database(
             "SELECT apply_id FROM config_apply_claim WHERE config_domain = ?", (domain,),
         ):
             unsettled.append({"source": str(path), "kind": "claim", "id": apply_id[0], "state": "claimed"})
-        recovery = plan_stopped_config_recovery(connection, domain)
         recoveries = [{"source": str(path), **action} for action in recovery.actions]
-        discarded = {action["id"] for action in recovery.actions
-                     if action["kind"] == "candidate" and action["state"] == "discarded"}
-        # 已被较新 active 替代的候选仅结算归档，原文不再作为待生效配置校验或转换。
-        inputs = [item for item in inputs if item.kind != "pending" or item.key not in discarded]
         if not recovery.blockers:
             unsettled = []
         else:

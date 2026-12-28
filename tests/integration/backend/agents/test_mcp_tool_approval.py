@@ -7,16 +7,13 @@ import json
 
 import pytest
 
-from app.domain.itemized.serialization import normalize_wire_request
-from app.services.infrastructure.rollout_context.checkpoint.saver import (
-    RolloutCheckpointSaver,
-)
 from configs.runtime import read_jsonc_object
 from tests.support.api_helpers import create_session, with_message_run_operation_id
 from tests.support.api_waiters import wait_for_job_done
 from tests.support.mcp.approvals import (
     approval_plan as approval_plan,  # noqa: PLC0414 - pytest fixture
 )
+from tests.support.mcp.approvals import assert_approval_requests
 from tests.support.mcp.approvals import (
     read_approvals as read_approvals,  # noqa: PLC0414 - pytest fixture
 )
@@ -77,13 +74,41 @@ async def test_direct_tool_edit_preserves_original_call_and_completes_product_ex
         assert "<system_reminder>" in notice["content"]
         assert selected in notice["content"] and calls[0]["id"] in notice["content"]
         assert "approval-proof.txt" not in notice["content"]
-        with RolloutCheckpointSaver(case.mount.workspace_root / ".bkyd/sessions") as saver:
-            for record in records:
-                with saver._storage.storage.read_connection(session, thread) as connection:
-                    assembly_id, = connection.execute("SELECT assembly_id FROM context_assemblies WHERE model_call_id=?", (record["identity"]["model_call_id"],)).fetchone()
-                assembly = saver.get_context_assembly(session, thread, assembly_id=assembly_id)
-                assert assembly.request_hash_preimage == normalize_wire_request(record["request"])
-                assembly.validate_hashes()
+        assert_approval_requests(case.mount.workspace_root, session, thread, records)
+        if selected == "read_file":
+            # 子线程的模型可复用同一个 provider call ID，但不能继承主线程的编辑或决定。
+            root = f"/api/v1/sessions/{session}"
+            point = (await client.get(f"{root}/fork-source-point", params={"thread_id": thread})).raise_for_status().json()["data"]
+            fork = await client.post(f"{root}/fork-context", json={
+                "idempotency_key": "fork-after-approval", "source_uri": point["source_uri"],
+                "source_view_id": point["source_view_id"], "source_view_revision": point["source_view_revision"],
+                "anchor_item_id": point["anchor_item_id"], "target_container_uri": point["child_container_uri"],
+            })
+            child = fork.raise_for_status().json()["data"]["thread_id"]
+            assert child != thread
+            child_plan, _ = approval_plan(replay, session, child, direct_calls=calls)
+            start = await client.post(f"{root}/threads/{child}/messages", json=with_message_run_operation_id({
+                "message": {"content": "在分支重新请求列目录。"},
+                "run": {"mode": "single_agent", "agent_id": "default"},
+            }))
+            child_job = start.raise_for_status().json()["data"]["job_id"]
+            pending, = await read_approvals(client, child_job)
+            assert pending["checkpoint_id"] != approval["checkpoint_id"]
+            assert pending["actions"] == approval["actions"]
+            assert not (replay.artifacts / f"{child_plan[-1]}.json").exists()
+            decision = await client.post(f"/api/v1/jobs/{child_job}/approvals", json={
+                "command_id": "child-reject", "checkpoint_id": pending["checkpoint_id"], "responses": [{
+                    "approval_id": pending["approval_id"], "decisions": [
+                        {"tool_call_id": calls[0]["id"], "type": "reject", "message": "分支不执行"},
+                    ],
+                }],
+            })
+            assert decision.status_code == 200, decision.text
+            await wait_for_job_done(client, child_job, max_attempts=80)
+            history = json.loads((replay.artifacts / f"{child_plan[-1]}.json").read_text())["request"]["messages"]
+            results = [message for message in history if message.get("tool_call_id") == calls[0]["id"]]
+            assert len(results) == 2 and "direct-edited-file-proof" in str(results[0]["content"])
+            assert "分支不执行" in str(results[1]["content"])
 
 
 @pytest.mark.parametrize("first_decision", ["approve", "edit", "respond"])
@@ -113,8 +138,9 @@ async def test_approval_resumes_original_calls_across_http_replacement(
         assert not original.receipts.exists() and not replacement.receipts.exists()
         before = read_lease_snapshot(case.mount.workspace_root / ".bkyd/resources.sqlite")
         qualified = [lease for lease in before["leases"] if lease["holder_session_id"] == session
-                     and lease["lease_id"].startswith("mcp-prepared:") and lease["status"] == "active"]
+                     and lease["lease_id"].startswith(("mcp-prepared:", "mcp-execution:")) and lease["status"] == "active"]
         assert len(qualified) == 1 and qualified[0]["holder_thread_id"] == thread
+        assert qualified[0]["lease_id"].startswith("mcp-execution:")
 
         # 从产品配置输入替换 HTTP 连接；schema 保持相同，原资格不得迁投新 Server。
         path = case.mount.workspace_root / ".bkyd/workspace.jsonc"
@@ -169,13 +195,7 @@ async def test_approval_resumes_original_calls_across_http_replacement(
         if first_decision == "respond":
             assert calls[0]["id"] in notice["content"] and "结果正文由用户提供" in notice["content"]
             assert decisions[0]["message"] not in notice["content"]
-        with RolloutCheckpointSaver(case.mount.workspace_root / ".bkyd/sessions") as saver:
-            for record in records:
-                with saver._storage.storage.read_connection(session, thread) as connection:
-                    assembly_id, = connection.execute("SELECT assembly_id FROM context_assemblies WHERE model_call_id=?", (record["identity"]["model_call_id"],)).fetchone()
-                assembly = saver.get_context_assembly(session, thread, assembly_id=assembly_id)
-                assert normalize_wire_request(record["request"]) == assembly.request_hash_preimage
-                assembly.validate_hashes()
+        assert_approval_requests(case.mount.workspace_root, session, thread, records)
         after = read_lease_snapshot(case.mount.workspace_root / ".bkyd/resources.sqlite")
         assert {lease["status"] for lease in after["leases"] if lease["holder_session_id"] == session} == {"released"}
 
@@ -208,8 +228,8 @@ async def test_approval_wait_obeys_current_execution_boundary(
         ledger_path = case.mount.workspace_root / ".bkyd/resources.sqlite"
         leases = read_lease_snapshot(ledger_path)["leases"]
         original_qualification = [lease for lease in leases if lease["holder_session_id"] == session
-                                  and lease["lease_id"].startswith("mcp-prepared:") and lease["status"] == "active"]
-        assert len(original_qualification) == 1
+                                  and lease["lease_id"].startswith(("mcp-prepared:", "mcp-execution:")) and lease["status"] == "active"]
+        assert len(original_qualification) == 1 and original_qualification[0]["lease_id"].startswith("mcp-execution:")
         if boundary == "expire":
             deadline = datetime.fromisoformat(original_qualification[0]["expires_at"])
             remaining = (deadline - datetime.now(UTC)).total_seconds()
@@ -277,13 +297,7 @@ async def test_approval_wait_obeys_current_execution_boundary(
             assert any(word in str(results[calls[0]["id"]]["content"]) for word in {
                 "expire": ["已到期"], "disconnect": ["不可用", "未就绪"], "revoke": ["禁用"],
             }[boundary])
-            with RolloutCheckpointSaver(case.mount.workspace_root / ".bkyd/sessions") as saver:
-                for record in records:
-                    with saver._storage.storage.read_connection(session, thread) as connection:
-                        assembly_id, = connection.execute("SELECT assembly_id FROM context_assemblies WHERE model_call_id=?", (record["identity"]["model_call_id"],)).fetchone()
-                    assembly = saver.get_context_assembly(session, thread, assembly_id=assembly_id)
-                    assert assembly.request_hash_preimage == normalize_wire_request(record["request"])
-                    assembly.validate_hashes()
+            assert_approval_requests(case.mount.workspace_root, session, thread, records)
         assert not original.receipts.exists()
         assert (await client.get(f"/api/v1/jobs/{job}/approvals")).json()["data"] == []
         leases = read_lease_snapshot(ledger_path)["leases"]

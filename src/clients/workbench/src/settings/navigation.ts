@@ -302,6 +302,26 @@ export class SettingsCategoryNavigation extends Disposable {
     action().catch(error => { if (!this._store.isDisposed && !isCancellationError(error)) this.notifications.error(error); })
       .finally(() => { if (!this._store.isDisposed) this.update(); });
   }
+  async openImportDestination(): Promise<boolean> {
+    const origin = this.context.target;
+    const target = this.currentTarget();
+    const workspaces = this.workspaces(target);
+    if (!workspaces.length) throw new Error(t('plugins.noWorkspaces'));
+    const name = workspaceLabels(workspaces);
+    const choice = await this.quick.pick([
+      { label: t('settings.category.backend'), workspaceId: undefined },
+      ...workspaces.map(workspace => ({ label: name(workspace), workspaceId: workspace.workspace_id })),
+    ], { title: t('configuration.sync.pickDestination'), placeHolder: target.name, ignoreFocusLost: true });
+    if (!choice || this._store.isDisposed) return false;
+    if (this.category !== 'userData' || this.context.target !== origin || gatewayRequestKey(target) !== gatewayRequestKey(this.currentTarget())) {
+      throw new Error(t('configuration.sync.changed'));
+    }
+    await this.open('providers', target, choice.workspaceId ? 'workspace' : 'backend', choice.workspaceId);
+    const destination = this.context.target;
+    return !this._store.isDisposed && this.selected === 'providers' && !!destination?.document.writable
+      && gatewayRequestKey(destination.location) === gatewayRequestKey(target)
+      && (!choice.workspaceId || destination.location.workspace_id === choice.workspaceId);
+  }
   async openCategory(category: SettingsCategory, section?: string): Promise<void> {
     if (section === compactCategories.find(item => item.category === category)?.section) section = undefined;
     this.opening.value?.cancel();

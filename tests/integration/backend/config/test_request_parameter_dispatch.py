@@ -25,14 +25,16 @@ from tests.integration.backend.sessions.test_itemized_dispatch_contract import (
     dispatch_bridge,
 )
 from tests.support.rollout.request_snapshots import read_retained_request_snapshots
+from tests.support.sealed_request_audit import assert_ordinary_dispatch
 
 __all__ = ["dispatch_bridge", "dispatch_saver", "native_dispatch_workspace", "native_http_server"]
 
 
 @pytest.mark.parametrize("protocol", ["chat_completions", "responses"])
 @pytest.mark.parametrize("mode", ["sync", "async"])
-async def test_temporary_parameter_nodes_match_sealed_hash_and_actual_sdk_body(
-    dispatch_saver, native_http_server, dispatch_bridge, protocol: str, mode: str,
+@pytest.mark.parametrize("exact_replay", [False, True], ids=["ordinary", "exact-replay"])
+async def test_temporary_parameters_match_actual_sdk_body_and_replay_policy(
+    dispatch_saver, native_http_server, dispatch_bridge, protocol: str, mode: str, exact_replay: bool,
 ) -> None:
     saver, session_id, turn_id, _ = dispatch_saver
     state, endpoint = native_http_server
@@ -51,7 +53,7 @@ async def test_temporary_parameter_nodes_match_sealed_hash_and_actual_sdk_body(
         "proxy_routes": ProxyRoutes.from_configuration(DirectProxy()),
     }, request_overrides={"temperature": 0, "top_p": None, "max_output_tokens": None})
     execution = dispatch_bridge(
-        session_id=session_id, instruction="验证参数继承与封存", checkpointer=saver,
+        session_id=session_id, instruction="验证参数继承与封存", checkpointer=saver, exact_replay=exact_replay,
     )
     create_dispatch_agent(model, execution=execution, tools=[], checkpointer=saver)
     request = ModelRequest(
@@ -108,13 +110,16 @@ async def test_temporary_parameter_nodes_match_sealed_hash_and_actual_sdk_body(
         else:
             assert "stream_options" not in body
         snapshot, = read_retained_request_snapshots(saver._storage, session_id, thread_id)
-        snapshot.validate_hashes()
-        assert snapshot.request_hash_preimage == normalize_wire_request(body)
-        assert snapshot.request_hash == context_request_hash(
-            snapshot.as_sealed_plan(), snapshot.provider_version,
-            projector_id=snapshot.projector_id, projector_version=snapshot.projector_version,
-            target_format=protocol, wire_request=normalize_wire_request(body),
-        )
+        if exact_replay:
+            snapshot.validate_hashes()
+            assert snapshot.request_hash_preimage == normalize_wire_request(body)
+            assert snapshot.request_hash == context_request_hash(
+                snapshot.as_sealed_plan(), snapshot.provider_version,
+                projector_id=snapshot.projector_id, projector_version=snapshot.projector_version,
+                target_format=protocol, wire_request=normalize_wire_request(body),
+            )
+        else:
+            assert_ordinary_dispatch(saver, snapshot, body)
         with pytest.raises(ValueError, match="source-mismatch.*sealed assembly binding"):
             await model.ainvoke("缺少封存的 Agent 调用")
         assert len(state.requests) == 1

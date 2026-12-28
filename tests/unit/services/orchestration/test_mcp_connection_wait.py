@@ -61,7 +61,7 @@ def wait_case():
     config = SimpleNamespace(
         publication_lock=nullcontext(),
         validate_agent_id=Mock(return_value="default"),
-        resolve_agent_tool_policy=Mock(return_value=SimpleNamespace(enabled_names={"connections.manage"})),
+        resolve_agent_tool_policy=Mock(return_value=SimpleNamespace(enabled_extension_names={"connections.manage"})),
         get_tool_policy_resolver=Mock(return_value=ToolPolicyResolver(policy_defaults={}, policy_rules={}, restrictions={})),
     )
     selection = SimpleNamespace(snapshot=Mock(return_value=SimpleNamespace(execution_overrides={})))

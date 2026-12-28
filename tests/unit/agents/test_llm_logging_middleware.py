@@ -4,9 +4,7 @@ import asyncio
 import json
 import sqlite3
 from contextlib import ExitStack
-from dataclasses import asdict
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 from langchain.agents.middleware import ModelRequest, ModelResponse
@@ -15,10 +13,9 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langgraph.runtime import ExecutionInfo, Runtime
 
 from app.agents.llm_logging_middleware import LLMLoggingMiddleware
-from app.agents.upstream_request_trace import (
-    apply_upstream_call_details,
+from app.agents.upstream_attempts import (
+    record_upstream_attempt,
     record_upstream_error,
-    record_upstream_request,
     record_upstream_response,
 )
 from app.core.exceptions import NotFoundError
@@ -125,13 +122,15 @@ def test_llm_log_persists_request_and_tool_stats_without_prompt_replay(
         runtime=runtime,
     )
     initial_state = dict(request.state)
-    middleware = LLMLoggingMiddleware(LLMRequestLogReader(tmp_path, limits=lambda _: (128, 64 * 1024**2)))
+    owner = LLMRequestLogReader(tmp_path, limits=lambda _: (128, 64 * 1024**2))
+    middleware = LLMLoggingMiddleware(owner)
 
     middleware.wrap_model_call(
         request,
         lambda _: ModelResponse(result=[AIMessage(content="done")]),
     )
 
+    owner.pending.flush()
     log_file = next((session_dir / "logs" / "llm_requests").glob("*.json"))
     payload = json.loads(log_file.read_text(encoding="utf-8"))
     request_payload = payload["request"]
@@ -153,14 +152,15 @@ def test_llm_logging_does_not_capture_prompt_replacement_side_channel(
     )
     # R17：不再硬编码全局 /tmp（catalog 模式工厂会在其父目录建导航目录，
     # 触发权限错误，也违反测试工作区隔离）；改用测试专属临时目录。
-    middleware = LLMLoggingMiddleware(LLMRequestLogReader(tmp_path, limits=lambda _: (128, 64 * 1024**2)))
+    owner = LLMRequestLogReader(tmp_path, limits=lambda _: (128, 64 * 1024**2))
+    middleware = LLMLoggingMiddleware(owner)
 
     replaced_request = request.override(system_message=SystemMessage(content="after"))
     assert replaced_request.system_message.text == "after"
     assert not hasattr(middleware, "_build_request_replay")
 
 
-def test_llm_log_merges_redacted_upstream_request_and_response(
+def test_llm_log_keeps_local_views_and_only_safe_upstream_metadata(
     tmp_path: Path,
     log_session,
     log_dispatch_reference,
@@ -180,56 +180,54 @@ def test_llm_log_merges_redacted_upstream_request_and_response(
         messages=[HumanMessage(content="hello")],
         runtime=runtime,
     )
-    middleware = LLMLoggingMiddleware(LLMRequestLogReader(tmp_path, limits=lambda _: (128, 64 * 1024**2)))
+    owner = LLMRequestLogReader(tmp_path, limits=lambda _: (128, 64 * 1024**2))
+    middleware = LLMLoggingMiddleware(owner)
     assert runtime.execution_info is not None
     reference = log_dispatch_reference(session_id, runtime.execution_info.thread_id)
 
     def invoke(_: ModelRequest) -> ModelResponse:
-        record_upstream_request(
-            request={
-                "model": "big-pickle",
-                "messages": [{"role": "user", "content": "hello"}],
-                "api_key": "secret",
-            },
-            model="big-pickle",
+        record_upstream_attempt(
+            model="fixture-chat",
             provider="openai",
             api_base="https://example.com/v1",
             call_type="acompletion",
             dispatch_ref=reference,
         )
-        apply_upstream_call_details(
-            SimpleNamespace(
-                logging_obj=SimpleNamespace(
-                    model_call_details={
-                        "call_type": "acompletion",
-                        "custom_llm_provider": "openai",
-                        "model": "big-pickle",
-                        "additional_args": {
-                            "api_base": "https://example.com/v1",
-                            "headers": {"Authorization": "Bearer secret"},
-                            "complete_input_dict": {
-                                "model": "big-pickle",
-                                "messages": [{"role": "user", "content": "hello"}],
-                                "api_key": "secret",
-                            },
-                        },
-                    }
-                )
-            )
-        )
-        record_upstream_response({"choices": [{"message": {"content": "done"}}]})
-        return ModelResponse(result=[AIMessage(content="done")])
+        record_upstream_response({"choices": [{"finish_reason": "stop", "message": {"content": "private"}}]})
+        return ModelResponse(result=[AIMessage(
+            content="done",
+            response_metadata={"model_call_id": "call-local", "finish_reason": "stop",
+                               "token_usage": {"prompt_tokens": 7, "input": "private echo"},
+                               "request": {"messages": ["private wire"]}},
+            additional_kwargs={
+                "headers": {"Authorization": "private key"},
+                "tool_calls": [{
+                    "id": "call-read", "type": "function",
+                    "function": {"name": "read", "arguments": "{}"},
+                    "provider_specific_fields": {"request": "private raw tool echo"},
+                }],
+            },
+            usage_metadata={"input_tokens": 7, "output_tokens": 2, "total_tokens": 9},
+        )])
 
     middleware.wrap_model_call(request, invoke)
 
+    owner.pending.flush()
     log_file = next((session_dir / "logs" / "llm_requests").glob("*.json"))
     payload = json.loads(log_file.read_text(encoding="utf-8"))
     attempts = payload["upstream"]["attempts"]
     assert len(attempts) == 1
-    assert attempts[0]["request"]["messages"][0]["role"] == "user"
-    assert attempts[0]["request"]["api_key"] == "[REDACTED]"
-    assert attempts[0]["response"]["choices"][0]["message"]["content"] == "done"
-    assert attempts[0]["sealed_dispatch"] == json.loads(json.dumps(asdict(reference)))
+    assert "request" not in attempts[0]
+    assert attempts[0]["response"] == {"finish_reason": "stop"}
+    assert payload["request"]["messages"][0]["content"] == "hello"
+    assert payload["response"]["result"][0]["content"] == "done"
+    result, = payload["response"]["result"]
+    assert result["response_metadata"]["model_call_id"] == "call-local"
+    assert result["response_metadata"]["finish_reason"] == "stop"
+    assert result["usage_metadata"]["total_tokens"] == 9
+    assert result["tool_calls"][0]["name"] == "read"
+    assert "private" not in json.dumps(payload)
+    assert attempts[0]["sealed_dispatch"] == reference.binding_identity()
 
 
 def test_llm_log_bounds_large_payload_and_keeps_valid_json(
@@ -251,14 +249,12 @@ def test_llm_log_bounds_large_payload_and_keeps_valid_json(
         messages=[HumanMessage(content="payload-" + "x" * (1024 * 1024))],
         runtime=runtime,
     )
-    middleware = LLMLoggingMiddleware(LLMRequestLogReader(tmp_path, limits=lambda _: (128, 64 * 1024**2)))
+    owner = LLMRequestLogReader(tmp_path, limits=lambda _: (128, 64 * 1024**2))
+    middleware = LLMLoggingMiddleware(owner)
 
-    middleware._save_log(
-        middleware._log_request(request),
-        ModelResponse(result=[AIMessage(content="done")]),
-        [{"request": "y" * (1024 * 1024)}],
-    )
+    middleware.wrap_model_call(request, lambda _: ModelResponse(result=[AIMessage(content="done")]))
 
+    owner.pending.flush()
     log_file = next((session_dir / "logs" / "llm_requests").glob("*.json"))
     assert log_file.stat().st_size <= 3 * 256 * 1024 + 1024
     json.loads(log_file.read_text(encoding="utf-8"))
@@ -287,17 +283,14 @@ def test_llm_log_persists_failed_upstream_attempt(
         messages=[HumanMessage(content="hello")],
         runtime=runtime,
     )
-    middleware = LLMLoggingMiddleware(LLMRequestLogReader(tmp_path, limits=lambda _: (128, 64 * 1024**2)))
+    owner = LLMRequestLogReader(tmp_path, limits=lambda _: (128, 64 * 1024**2))
+    middleware = LLMLoggingMiddleware(owner)
     assert runtime.execution_info is not None
     reference = log_dispatch_reference(session_id, runtime.execution_info.thread_id)
     model_call_id = "019c47af-8f1a-75e0-8243-db221ad02821"
 
     def invoke(_: ModelRequest) -> ModelResponse:
-        record_upstream_request(
-            request={
-                "model": "failed-model",
-                "messages": [{"role": "user", "content": "hello"}],
-            },
+        record_upstream_attempt(
             model="failed-model",
             provider="openai",
             api_base=None,
@@ -312,6 +305,7 @@ def test_llm_log_persists_failed_upstream_attempt(
     with pytest.raises(RuntimeError, match=handler_error or "upstream unavailable"):
         middleware.wrap_model_call(request, invoke)
 
+    owner.pending.flush()
     log_file = next((session_dir / "logs" / "llm_requests").glob("*.json"))
     payload = json.loads(log_file.read_text(encoding="utf-8"))
     assert payload["response"]["error"] == (handler_error or "upstream unavailable")
@@ -355,13 +349,13 @@ def test_llm_log_internal_failure_preserves_same_reason_in_both_error_records(
         model=FakeListChatModel(responses=["unused"]),
         messages=[HumanMessage(content="hello")], runtime=runtime,
     )
-    middleware = LLMLoggingMiddleware(LLMRequestLogReader(tmp_path, limits=lambda _: (128, 64 * 1024**2)))
+    owner = LLMRequestLogReader(tmp_path, limits=lambda _: (128, 64 * 1024**2))
+    middleware = LLMLoggingMiddleware(owner)
     reference = log_dispatch_reference(session_id, thread_id)
     original = (error.args, error.__cause__, error.__context__)
 
     def invoke(_: ModelRequest) -> ModelResponse:
-        record_upstream_request(
-            request={"model": "failed-model", "messages": [{"role": "user", "content": "hello"}]},
+        record_upstream_attempt(
             model="failed-model", provider="openai", api_base=None,
             call_type="acompletion" if asynchronous else "completion", dispatch_ref=reference,
         )
@@ -379,6 +373,7 @@ def test_llm_log_internal_failure_preserves_same_reason_in_both_error_records(
     assert (error.args, error.__cause__, error.__context__) == original
     assert sqlite_failure.sqlite_errorcode == sqlite3.SQLITE_CANTOPEN
     assert sqlite_failure.sqlite_errorname == "SQLITE_CANTOPEN"
+    owner.pending.flush()
     log_file, = (session_dir / "logs/llm_requests").glob("*.json")
     raw = log_file.read_text(encoding="utf-8")
     payload = json.loads(raw)
@@ -421,7 +416,8 @@ def test_real_log_failure_keeps_original_provider_and_safe_sink_reason(
     runtime = Runtime(execution_info=ExecutionInfo(checkpoint_id="checkpoint", checkpoint_ns="",
         task_id="task", thread_id=thread_id))
     request = ModelRequest(model=None, messages=[HumanMessage(content="hello")], runtime=runtime)
-    middleware = LLMLoggingMiddleware(LLMRequestLogReader(tmp_path, limits=lambda _: (1, 1024**2)))
+    owner = LLMRequestLogReader(tmp_path, limits=lambda _: (1, 1024**2))
+    middleware = LLMLoggingMiddleware(owner)
     secret = "unit-log-source-credential-629014"
     cause = ValueError("上游cause包含裸值 " + secret)
     original = RuntimeError("Incorrect API key provided: " + secret)
@@ -442,16 +438,15 @@ def test_real_log_failure_keeps_original_provider_and_safe_sink_reason(
             middleware.wrap_model_call(request, invoke)
     assert caught.value is original
     assert (original.args, original.__cause__, original.__context__) == identity
+    owner.pending.flush()
+    assert owner.pending.counts["failed"] == 1
+    assert not getattr(original, "__notes__", [])
     if failure_stage == "mkdir":
         assert blocker.read_text() == "普通文件阻塞原日志目录"
-        assert len(original.__notes__) == 1
-        assert "LLM 请求日志写入失败" in original.__notes__[0]
-        assert "NotADirectoryError" in original.__notes__[0] and str(blocker) in original.__notes__[0]
     else:
         assert old_log.is_dir()
         written, = [path for path in blocker.glob("*.json") if path.is_file()]
         assert json.loads(written.read_text())["response"]["error"].endswith("Incorrect API key provided: [redacted]")
-        assert len(original.__notes__) == 1
     failure = public_error(original, code="execution_error", stage="agent_execution")
     assert failure["details"]["error_type"] == "RuntimeError"
     assert failure["details"]["cause"]["details"]["error_type"] == "ValueError"
@@ -464,6 +459,207 @@ def test_real_log_failure_keeps_original_provider_and_safe_sink_reason(
     label = "LLM 请求日志写入失败"
     sink_records = [record for record in caplog.records if label in record.getMessage()]
     assert len(sink_records) == 1 and sink_records[0].exc_info is None
+    if failure_stage == "mkdir":
+        assert "NotADirectoryError" in sink_records[0].getMessage()
+        assert str(blocker) in sink_records[0].getMessage()
     if failure_stage == "unlink":
         assert "IsADirectoryError" in sink_records[0].getMessage()
         assert str(old_log) in sink_records[0].getMessage()
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_slow_log_writer_merges_unencoded_calls_and_detaches_mutable_fields(
+    tmp_path, log_session, monkeypatch, asynchronous,
+):
+    from threading import Event, get_ident
+
+    from langchain_core.tools import StructuredTool
+    from pydantic import BaseModel
+
+    from app.agents import llm_log_view
+    from app.agents import llm_logging_middleware as middleware_module
+
+    class Input(BaseModel):
+        path: str
+
+    session_id = "ses_019c205391bb7a4b81b6728df70f63e6"
+    directory = log_session(tmp_path, session_id) / "logs/llm_requests"
+    thread = get_session_path_resolver(tmp_path).main_thread_id(session_id)
+    runtime = Runtime(execution_info=ExecutionInfo(
+        checkpoint_id="checkpoint", checkpoint_ns="", task_id="task", thread_id=thread,
+    ))
+    owner = LLMRequestLogReader(tmp_path, limits=lambda _: (1, 1024**2))
+    middleware = LLMLoggingMiddleware(owner)
+    original = middleware_module.encode_log
+    encoded = []
+    entered, release = Event(), Event()
+    history = HumanMessage(content="稳定历史")
+    tool = StructuredTool(name="read_bound", description="读取文件", args_schema=Input)
+    producer = get_ident()
+    captured, expanded, schemas = [], [], []
+    take = llm_log_view.LogView.take
+    display, properties = llm_log_view._Message.display, llm_log_view._bound_properties
+
+    def observe_capture(view, value):
+        if value is history.content:
+            captured.append(value)
+        return take(view, value)
+
+    def observe_message(message):
+        if message.kind == "human":
+            expanded.append((get_ident(), message.content))
+        return display(message)
+
+    def observe_binding(schema):
+        schemas.append((get_ident(), schema))
+        return properties(schema)
+
+    monkeypatch.setattr(llm_log_view.LogView, "take", observe_capture)
+    monkeypatch.setattr(llm_log_view._Message, "display", observe_message)
+    monkeypatch.setattr(llm_log_view, "_bound_properties", observe_binding)
+
+    def blocked(header, sections, maximum):
+        text = sections["response"]["result"][0]["content"]
+        encoded.append(text)
+        if text == "A":
+            entered.set()
+            assert release.wait(15)
+        return original(header, sections, maximum)
+
+    monkeypatch.setattr(middleware_module, "encode_log", blocked)
+
+    async def send(value):
+        image = "data:image/png;base64," + "f" * (2 * 1024**2)
+        message = HumanMessage(content=[
+            {"type": "text", "text": value},
+            {"type": "image_url", "image_url": {"url": image}},
+        ])
+        request = ModelRequest(model=None, messages=[history, message], runtime=runtime, tools=[
+            {"name": "read_file", "args": {"path": {"type": "string"}}}, tool,
+        ])
+        result = ModelResponse(result=[AIMessage(content=value)])
+
+        async def reply(_):
+            return result
+
+        if asynchronous:
+            assert await middleware.awrap_model_call(request, reply) is result
+        else:
+            assert middleware.wrap_model_call(request, lambda _: result) is result
+        message.content[0]["text"] = "不应写入"
+        request.tools[0]["args"]["path"]["type"] = "不应写入"
+        result.result[0].content = "不应写入"
+
+    try:
+        asyncio.run(send("A"))
+        assert entered.wait(5)
+        for value in "BCD":
+            asyncio.run(send(value))
+        assert encoded == ["A"]
+        assert captured == [history.content]
+        assert expanded == schemas == []
+        assert owner.pending.counts == {"merged": 2}
+    finally:
+        release.set()
+        owner.pending.flush(close=True)
+    assert encoded == ["A", "D"]
+    assert all(worker != producer for worker, _ in expanded + schemas)
+    assert [value for _, value in schemas] == [tool.tool_call_schema] * 2
+    assert [text[0]["text"] for _, text in expanded if isinstance(text, list)] == ["A", "D"]
+    assert [text is history.content for _, text in expanded if isinstance(text, str)] == [True, True]
+    path, = directory.glob("*.json")
+    data = json.loads(path.read_bytes())
+    assert data["request"]["messages"][0]["content"] == history.content
+    assert data["request"]["messages"][1]["content"] == [{"type": "text", "text": "D"}, {"type": "image_url"}]
+    assert data["request"]["tools"][0]["args"]["path"]["type"] == "string"
+    assert data["request"]["tools"][1]["args"]["path"]["type"] == "string"
+    assert data["response"]["result"][0]["content"] == "D"
+    assert path.stat().st_size < 2048
+
+
+def test_log_reuses_only_unchanged_fields_and_clips_before_display(monkeypatch):
+    from app.agents import llm_log_view
+
+    history = [HumanMessage(id=str(index), content=f"原文-{index}") for index in range(128)]
+    original = llm_log_view.LogView(1024**2).request({}, history, None, [])
+    history[1].content = "新正文"
+    history[2].additional_kwargs["field"] = "新增字段"
+    updated = llm_log_view.LogView(1024**2).request({}, history, None, [], previous=original)
+    before, after = original["messages"], updated["messages"]
+    assert before[0] is after[0]
+    assert before[1].content == "原文-1" and after[1].content == "新正文"
+    assert before[2].display()["additional_kwargs"] == {}
+    assert after[2].display()["additional_kwargs"] == {"field": "新增字段"}
+    shown = []
+    display = llm_log_view._Message.display
+
+    def observe(message):
+        shown.append(message.content)
+        return display(message)
+
+    monkeypatch.setattr(llm_log_view._Message, "display", observe)
+    clipped = llm_log_view._display_request(updated, 256)
+    assert clipped["__backyard_truncated__"]
+    assert shown == ["原文-127"]
+    assert [item["content"] for item in clipped["messages"]] == shown
+
+
+def test_tool_log_shares_only_immutable_bound_properties():
+    from langchain_core.tools import StructuredTool
+    from pydantic import BaseModel
+
+    from app.agents.llm_log_view import LogView, _display_request
+
+    class Input(BaseModel):
+        path: str
+
+    class OtherInput(BaseModel):
+        directory: str
+
+    tool = StructuredTool(name="read_file", description="读取文件", args_schema=Input)
+    first, second = LogView(4096), LogView(4096)
+    def args_for(view):
+        return _display_request(view.request({}, [], None, [tool]), 4096)["tools"][0]["args"]
+
+    args = args_for(first)
+    assert args_for(second) is args
+    assert first.retained == second.retained > 0
+    with pytest.raises(TypeError):
+        args["path"]["type"] = "number"
+    tool.args_schema = OtherInput
+    assert set(args_for(LogView(4096))) == {"directory"}
+    assert set(args) == {"path"}
+
+
+def test_log_isolates_empty_collections_and_redacts_response_labels():
+    from app.agents.llm_log_view import LogView
+
+    message = HumanMessage(
+        content="正文", additional_kwargs={"items": [], "meta": {}},
+        response_metadata={"model_call_id": "run-123.abc", "model_name": "Bearer secret"},
+    )
+    first = LogView(4096).request({}, [message], None, [])
+    message.additional_kwargs["items"].append("新增")
+    message.additional_kwargs["meta"]["key"] = "新值"
+    message.response_metadata["model_name"] = "test"
+    second = LogView(4096).request({}, [message], None, [], previous=first)
+    before, after = (result["messages"][0].display() for result in (first, second))
+    assert before["additional_kwargs"] == {"items": [], "meta": {}}
+    assert before["response_metadata"] == {"model_call_id": "run-123.abc", "model_name": "Bearer [redacted]"}
+    assert after["additional_kwargs"] == message.additional_kwargs
+    assert after["response_metadata"] == message.response_metadata
+
+
+def test_log_keeps_only_complete_model_source_and_detaches_it():
+    from app.agents.llm_log_view import LogView
+    from app.domain.itemized.identity.model_source import ModelSource
+
+    source = ModelSource("gateway", "workspace", "provider", "id", "responses", "local", "model", "auth")
+    message = AIMessage(content="正文", response_metadata={"model_source": source.to_dict()})
+    fields = message.response_metadata["model_source"]
+    before = LogView(4096).request({}, [message], None, [])
+    fields["model"] = "已改写"
+    fields["headers"] = {"Authorization": "不应采集"}
+    after = LogView(4096).request({}, [message], None, [], previous=before)
+    assert before["messages"][0].display()["response_metadata"] == {"model_source": source.to_dict()}
+    assert after["messages"][0].display()["response_metadata"] == {}

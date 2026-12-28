@@ -13,8 +13,10 @@ from langgraph.checkpoint.base import empty_checkpoint
 from app.services.infrastructure.rollout_context.storage.catalog import view_membership
 from tests.harness.python.run_context import TestRunContext
 from tests.integration.backend.sessions.rollout_context.test_context_epoch_transition import (
-    epoch_case as epoch_case,
-    epoch_db as epoch_db,
+    epoch_case as epoch_case,  # noqa: PLC0414 - 注入隔离的检查点用例
+)
+from tests.integration.backend.sessions.rollout_context.test_context_epoch_transition import (
+    epoch_db as epoch_db,  # noqa: PLC0414 - 按当前文件隔离真实 SQLite 和 JSONL
 )
 
 
@@ -61,7 +63,12 @@ def test_metadata_checkpoint_reuses_inherited_membership_set(
         "SELECT context_view_id FROM checkpoint_channels WHERE checkpoint_id=? AND channel_name='messages'",
         (case.config["configurable"]["checkpoint_id"],),
     ).fetchone()[0]
-    assert target_view != parent_view
+    # 元数据节点只新增图位置，直接引用已冻结的消息视图。
+    assert target_view == parent_view
+    assert case.connection.execute(
+        "SELECT COUNT(*) FROM checkpoint_channels WHERE channel_name='messages' AND context_view_id=?",
+        (parent_view,),
+    ).fetchone()[0] == 2
     assert case.connection.execute(query, (target_view,)).fetchall() == expected_members
     assert canonical_path.read_bytes() == canonical_before
     with case.scope():
@@ -72,4 +79,4 @@ def test_metadata_checkpoint_reuses_inherited_membership_set(
     measurement = {"messages": len(messages), "large_set_builds": len(set_builds), "set_elements": sum(set_builds)}
     (context.artifacts_dir / "context-order-work.json").write_text(json.dumps(measurement, indent=2), encoding="utf-8")
     print(f"context order work: {measurement}")
-    assert 0 < len(set_builds) <= 8, measurement
+    assert not set_builds, measurement

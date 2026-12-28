@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sqlite3
 import sys
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
+from contextvars import copy_context
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from threading import Event
 
 import pytest
 from backyard_plugin_sdk.lifecycle import LifetimeScope
@@ -48,7 +51,7 @@ from app.domain.itemized.mutation_intents import (
     MutationIntentOwner,
     RebuildContextEpochIntent,
 )
-from app.domain.itemized.plans.contributions import SourceBinding
+from app.domain.itemized.plans.contributions import ContextContribution, SourceBinding
 from app.prompting import PromptSection, internal_message_factory
 from app.prompting.validation import parse_root_section
 from app.schemas.internal_v2.history_evidence import HistoryEvidenceRequest
@@ -87,6 +90,7 @@ from tests.harness.python.run_context import TestRunContext
 from tests.support.rollout.compaction_application import (
     generate_compaction_candidate,
 )
+from tests.support.rollout.context_registry import commit_source_control
 from tests.support.rollout.itemized_projection import (
     copy_rollout_snapshot,
 )
@@ -158,7 +162,7 @@ class EpochCase:
 
     def prepare(
         self, key: str, *, model: str = "epoch-provider", supplier=None,
-        request_messages: tuple[BaseMessage, ...] = (),
+        request_messages: tuple[BaseMessage, ...] = (), exact_replay: bool = False,
     ) -> dict[str, object]:
         selected = ToolSetSnapshot(selection_revision=sha256_jcs({}), tools=())
         with self.scope():
@@ -167,7 +171,7 @@ class EpochCase:
                 turn_id=str(self.accepted["turn_id"]), execution_id=str(self.accepted["initial_execution_id"]),
                 plan_creation_idempotency_key="epoch-create:" + key, seal_idempotency_key="epoch-seal:" + key,
                 context_source_manager=self.manager, tool_set_supplier=supplier or (lambda: selected),
-                request_messages=request_messages,
+                request_messages=request_messages, exact_replay=exact_replay,
                 **self.wire(model, "chat_completions"),
                 **self.activation(
                     self.saver, plan_creation_idempotency_key="epoch-create:" + key,
@@ -417,7 +421,7 @@ def epoch_case(epoch_db, frozen_provider_wire, frozen_provider_activation, reque
 def test_tracking_contract_survives_provider_retry_and_cold_append(epoch_case):
     case = epoch_case
     case.load_snapshot()
-    prepared = case.prepare("tracking-contract")
+    prepared = case.prepare("tracking-contract", exact_replay=True)
     original = case.snapshot(prepared)
     refs = [ref for frame in original.seal_binding.prefix.state.frames for ref in frame.item_refs]
     assert original.seal_binding.format_version == 5
@@ -427,7 +431,7 @@ def test_tracking_contract_survives_provider_retry_and_cold_append(epoch_case):
     sealed_bytes = canonical_json_bytes(original.to_dict())
     rows = case.selected_rows()
     case.restart()
-    assert case.prepare("tracking-contract")["assembly_id"] == original.assembly_id
+    assert case.prepare("tracking-contract", exact_replay=True)["assembly_id"] == original.assembly_id
     assert case.selected_rows() == rows
     assert canonical_json_bytes(case.snapshot(prepared).to_dict()) == sealed_bytes
     following = case.snapshot(case.prepare("tracking-following"))
@@ -451,11 +455,45 @@ def test_prepare_reuses_empty_rebuild_read_only_within_each_request(
     assert rebuild_reads == [None]
     next_prepared = case.prepare("fresh-read:second")
     assert rebuild_reads == [None, None]
+    assert not case.saver._request_only_content
     assert next_prepared["assembly_id"] != prepared["assembly_id"]
     assert case.snapshot(next_prepared).seal_binding.prefix.state.epoch.ordinal == 1
     assert case.source_rows() == before
     assert case.pending_rows() == []
     assert rebuild_state_scans == []
+
+
+@pytest.mark.asyncio
+async def test_warm_projection_reads_only_inherited_and_current_sources(epoch_case, monkeypatch):
+    case = epoch_case
+    session, thread = case.owner.session_id, case.owner.thread_id
+    registry = case.saver._storage.assemblies
+    old = tuple(ContextContribution(
+        contribution_id=f"old-{i}", source_kind="workspace_rules", source_revision=f"old:{i}",
+        body="旧规则", content_hash=contribution_content_hash("prompt", "旧规则"),
+        source_binding=SourceBinding(source_ref="workspace:rules"),
+    ) for i in range(32))
+    registry.register_context_contributions(session, thread, tuple((source, None) for source in old))
+    read = registry.list_context_contributions
+    loaded = []
+
+    def observe(*args, **kwargs):
+        rows = read(*args, **kwargs)
+        loaded.append({row.contribution_id for row in rows})
+        return rows
+
+    monkeypatch.setattr(registry, "list_context_contributions", observe)
+    async with case.saver.execution_connections(session, thread):
+        await asyncio.to_thread(case.prepare, "warm-start")
+        loaded.clear()
+        changed = await asyncio.to_thread(case.advance)
+        following = await asyncio.to_thread(case.prepare, "warm-following")
+    retired = {source.contribution_id for source in old}
+    assert len(loaded) == 2 and all(ids and ids.isdisjoint(retired) for ids in loaded)
+    assert retired <= {source.contribution_id for source in read(session, thread)}
+    expected = case.snapshot(changed).seal_binding.prefix.state.frames
+    case.restart()
+    assert case.snapshot(following).seal_binding.prefix.state.frames == expected
 
 
 def test_prepare_pending_reuses_empty_read_but_default_freeze_reads_again(epoch_case, rebuild_reads):
@@ -504,6 +542,74 @@ def test_summary_does_not_read_rebuild_or_apply_sources_or_epoch(
     else:
         assert following.seal_binding.prefix.consumed_transition is None
         assert {row[0]: row[3] for row in case.source_rows()}["workspace:rules"] == "rules:2"
+
+
+@pytest.mark.asyncio
+async def test_cancelled_writer_cannot_move_rewound_head_from_late_callback(epoch_case: EpochCase):
+    case = epoch_case
+    case.advance()
+    saver = case.saver
+    accepted = asyncio.get_running_loop().create_future()
+    writing, release = Event(), Event()
+
+    def blocked_write():
+        writing.set()
+        if not release.wait(10):
+            raise TimeoutError("旧执行的提交屏障未释放")
+
+    async def checkpoint(parent: RunnableConfig, key: str):
+        previous = await saver.aget_tuple(parent)
+        value = empty_checkpoint()
+        value["id"] = key
+        value["channel_values"] = {"messages": message_snapshot([case.user])}
+        version = previous.checkpoint["channel_versions"]["messages"]
+        value["channel_versions"] = {"messages": saver.get_next_version(version, None)}
+        value["updated_channels"] = ["messages"]
+        return await saver.aput(parent, value, {"source": "loop"}, value["channel_versions"])
+
+    async def old_execution():
+        with case.scope():
+            async with saver.execution_connections(case.owner.session_id, case.owner.thread_id):
+                queue = saver.active_writes()
+                await queue.submit(blocked_write, retained=())
+                current = await checkpoint(case.config, "before-cancel")
+                accepted.set_result((current, copy_context()))
+                await queue.wait_committed(queue.position)
+
+    running = asyncio.create_task(old_execution())
+    try:
+        done, _ = await asyncio.wait((accepted, running), return_when=asyncio.FIRST_COMPLETED)
+        if running in done:
+            await running
+            pytest.fail("旧执行未等待已接纳的写入")
+        parent, old_context = accepted.result()
+        running.cancel()
+        assert await asyncio.to_thread(writing.wait, 5)
+        assert not running.done()
+        assert case.connection.execute("SELECT 1 FROM checkpoints WHERE checkpoint_id='before-cancel'").fetchone() is None
+    finally:
+        release.set()
+        await asyncio.gather(running, return_exceptions=True)
+    with pytest.raises(asyncio.CancelledError):
+        await running
+    assert case.connection.execute("SELECT head_checkpoint_id FROM branches WHERE status='active'").fetchone() == ("before-cancel",)
+
+    case.config = parent
+    case.rewind("checkpoint-first")
+    rebuilt = case.prepare("after-cancel")
+    case.checkpoint("after-rewind")
+    current = case.active_view(), case.source_rows(), case.pending_rows(), case.checkpoint_versions()
+    # 保留旧执行原有的 ContextVar 绑定，模拟新 head 已生效后才抵达的图回调。
+    late = asyncio.create_task(checkpoint(parent, "late-old-callback"), context=old_context)
+    with pytest.raises(RuntimeError, match="写入窗口已经关闭"):
+        await late
+    assert (case.active_view(), case.source_rows(), case.pending_rows(), case.checkpoint_versions()) == current
+    assert case.connection.execute("SELECT 1 FROM checkpoints WHERE checkpoint_id='late-old-callback'").fetchone() is None
+    case.restart()
+    with case.scope():
+        head = case.saver.get_tuple({"configurable": {"thread_id": case.owner.thread_id, "checkpoint_ns": ""}})
+    assert head.checkpoint["id"] == "after-rewind"
+    assert case.snapshot(rebuilt).seal_binding.prefix.state.epoch.reason == EpochReason.REWIND
 
 
 def test_rewind_reconciles_only_from_frozen_control_state(
@@ -584,7 +690,7 @@ def test_rewind_before_registration_preserves_only_automatic_source_tracking(
     if tracking == "untracked":
         registered = next(state for state in case.saver.load_context_source_control_states(case.owner)
                           if state.source_id == descriptor.source_id)
-        case.saver.apply_context_source_control_mutation(ContextSourceControlMutation(
+        commit_source_control(case.saver, ContextSourceControlMutation(
             operation="untrack", state=replace(registered, tracking_status="untracked"),
         ))
     assert case.connection.execute(
@@ -842,7 +948,7 @@ def test_source_failure_keeps_view_pending_versions_and_retry_is_atomic(epoch_ca
         case.activation(case.saver, plan_creation_idempotency_key="epoch-create:retry")
     before, pending, view = case.source_rows(), case.pending_rows(), case.active_view()
     selected, dispatch, versions = case.selected_rows(), case.dispatch_rows(), case.checkpoint_versions()
-    before_items = case.connection.execute("SELECT item_id, content_hash FROM item_catalog ORDER BY item_sequence").fetchall()
+    before_items = case.connection.execute("SELECT item_id, item_sequence, jsonl_offset, jsonl_length FROM item_catalog ORDER BY item_sequence").fetchall()
     before_details = case.connection.execute("SELECT assembly_id, detail_ref FROM context_assemblies ORDER BY rowid").fetchall()
     def detail_payloads():
         return case.connection.execute(
@@ -888,12 +994,12 @@ def test_source_failure_keeps_view_pending_versions_and_retry_is_atomic(epoch_ca
     case.connection.commit()
     rebuild_reads.clear()
     with pytest.raises(sqlite3.IntegrityError, match="injected source failure"):
-        case.prepare("retry")
+        case.prepare("retry", exact_replay=True)
     assert len(rebuild_reads) == 1 and rebuild_reads[0] is not None
     assert case.source_rows() == before
     assert case.pending_rows() == pending
     assert case.active_view() == view
-    assert case.connection.execute("SELECT item_id, content_hash FROM item_catalog ORDER BY item_sequence").fetchall() == before_items
+    assert case.connection.execute("SELECT item_id, item_sequence, jsonl_offset, jsonl_length FROM item_catalog ORDER BY item_sequence").fetchall() == before_items
     assert case.connection.execute("SELECT assembly_id, detail_ref FROM context_assemblies ORDER BY rowid").fetchall() == before_details
     assert case.connection.execute("SELECT plan_state, assembly_id FROM context_plans WHERE plan_id LIKE 'plan-prepared:%' ORDER BY rowid DESC LIMIT 1").fetchone() == ("unsealed", None)
     assert case.selected_rows() == selected
@@ -938,7 +1044,7 @@ def test_source_failure_keeps_view_pending_versions_and_retry_is_atomic(epoch_ca
     case.connection.execute("DROP TRIGGER refuse_restored_source")
     case.connection.commit()
     rebuild_reads.clear()
-    rebuilt = case.prepare("retry")
+    rebuilt = case.prepare("retry", exact_replay=True)
     assert len(rebuild_reads) == 1 and rebuild_reads[0] is not None
     snapshot = case.snapshot(rebuilt)
     assert snapshot.seal_binding.prefix.state.epoch.ordinal == 2
@@ -948,7 +1054,7 @@ def test_source_failure_keeps_view_pending_versions_and_retry_is_atomic(epoch_ca
         pytest.fail("sealed attempt retry 不得重新冻结 source/ToolSet")
 
     case.manager.bind_published_revision_supplier(refuse_desired)
-    retry = case.prepare("retry", supplier=refuse_desired)
+    retry = case.prepare("retry", supplier=refuse_desired, exact_replay=True)
     assert retry["assembly_id"] == rebuilt["assembly_id"]
     assert retry["messages"] == rebuilt["messages"]
     assert case.source_rows() == after
@@ -963,7 +1069,7 @@ def test_restart_consumes_pending_and_sealed_retry_never_reads_live_snapshot(epo
     pending = case.pending_rows()
     case.restart()
     rebuild_reads.clear()
-    rebuilt = case.prepare("restart")
+    rebuilt = case.prepare("restart", exact_replay=True)
     assert len(rebuild_reads) == 1
     assert rebuild_reads[0] is not None
     assert rebuild_reads[0].transition.transition_id == pending[0][0]
@@ -978,7 +1084,7 @@ def test_restart_consumes_pending_and_sealed_retry_never_reads_live_snapshot(epo
     case.manager.bind_published_revision_supplier(refuse_desired)
     monkeypatch.setattr(case.saver, "load_context_source_rebuild_state", refuse_desired)
     monkeypatch.setattr(case.manager, "prepare_sources", refuse_desired)
-    retry = case.prepare("restart", supplier=refuse_desired)
+    retry = case.prepare("restart", supplier=refuse_desired, exact_replay=True)
     assert retry["assembly_id"] == rebuilt["assembly_id"]
     assert retry["messages"] == rebuilt["messages"]
     assert canonical_json_bytes(case.snapshot(retry).to_dict()) == snapshot_bytes
@@ -1223,6 +1329,38 @@ async def test_visible_snapshot_is_carried_from_committed_detail_after_restart(
     assert case.publisher.reads == [RULES_URI, SKILL_URI]
     assert case.manager.prepare_pending() is None
     assert canonical_json_bytes(case.snapshot(visible).to_dict()) == old_bytes
+
+
+def test_rewind_reprojects_only_retained_member_at_original_position(epoch_case):
+    case = epoch_case
+    binding = case.load_snapshot()
+    case.publisher.publish(RULES_URI, "rules:2", "已被替代的规则")
+    case.manager.observe("workspace:rules", "已被替代的规则", revision="rules:2")
+    prepared = case.prepare("mixed-source-frame")
+    grouped = case.snapshot(prepared)
+    old = grouped.seal_binding.prefix.state.frames[-1]
+    assert {ref.source_identity for ref in old.item_refs} == {"skill:one-shot", "workspace:rules"}
+    frozen = canonical_json_bytes(grouped.to_dict())
+    answer = AIMessage(content="看到聚合来源后的回答", id="after-source-group")
+    case.checkpoint("after-mixed-source", messages=[case.user, answer])
+    case.rewind("after-mixed-source", anchor=answer.id)
+    case.publisher.publish(RULES_URI, "rules:3", "当前生效的规则")
+    case.publisher.publish(binding.display_uri, "wrong", "不应重新读取的内容", available=False)
+    case.restart()
+    result = case.prepare("mixed-source-rebuild")
+    rebuilt = case.snapshot(result)
+    frames = rebuilt.seal_binding.prefix.state.frames
+    (retained,) = (frame for frame in frames if any(
+        ref.source_identity == "skill:one-shot" for ref in frame.item_refs
+    ))
+    assert retained.item_refs == tuple(ref for ref in old.item_refs if ref.source_identity == "skill:one-shot")
+    assert [block.body for block in parse_source_blocks(retained.content)] == [binding.body]
+    assert retained.ordinal < next(frame.ordinal for frame in frames if frame.role == "assistant")
+    assert all(ref.source_revision != "rules:2" for frame in frames for ref in frame.item_refs)
+    assert {source.source_id: source.revision for source in rebuilt.seal_binding.source_revisions} == {
+        "workspace:rules": "rules:3", "skill:debugging": "skill:1",
+    }
+    assert canonical_json_bytes(case.snapshot(prepared).to_dict()) == frozen
 
 
 @pytest.mark.parametrize("mode", ("inclusive", "before"))
@@ -1480,7 +1618,7 @@ async def test_history_replay_preserves_existing_pending_transition(
     )
     assert case.accepted["turn_id"] != previous_turn
     key = "history-next:seal:" + boundary
-    prepared = case.prepare(key)
+    prepared = case.prepare(key, exact_replay=True)
     rebuilt = case.snapshot(prepared)
     assert rebuilt.turn_id == case.accepted["turn_id"]
     assert rebuilt.execution_id == case.accepted["initial_execution_id"]
@@ -1493,7 +1631,7 @@ async def test_history_replay_preserves_existing_pending_transition(
         pytest.fail("历史展示后真实新 Turn 的已封存重试不得再冻结实时输入")
 
     case.manager.bind_published_revision_supplier(refuse_live_inputs)
-    retried = case.prepare(key, supplier=refuse_live_inputs)
+    retried = case.prepare(key, supplier=refuse_live_inputs, exact_replay=True)
     assert retried["assembly_id"] == prepared["assembly_id"]
     assert canonical_json_bytes(case.snapshot(retried).to_dict()) == canonical_json_bytes(rebuilt.to_dict())
 
@@ -1708,7 +1846,7 @@ def test_replay_before_as_new_turn_seals_real_admission_and_reuses_after_restart
     case.publisher.publish(RULES_URI, "rules:replay", "重放时已发布的基础规则")
     case.publisher.reads.clear()
     key = "replay-before-new-turn"
-    prepared = case.prepare(key)
+    prepared = case.prepare(key, exact_replay=True)
     rebuilt = case.snapshot(prepared)
     assert (rebuilt.turn_id, rebuilt.execution_id) == (replay["turn_id"], admission.execution_id)
     assert rebuilt.seal_binding.prefix.state.epoch.reason == EpochReason.REWIND
@@ -1743,7 +1881,7 @@ def test_replay_before_as_new_turn_seals_real_admission_and_reuses_after_restart
         pytest.fail("真实 replay 新 Turn 的 sealed 重试不得再读取来源或重新编译 ToolSet")
 
     case.manager.bind_published_revision_supplier(refuse_live_inputs)
-    retried = case.prepare(key, supplier=refuse_live_inputs)
+    retried = case.prepare(key, supplier=refuse_live_inputs, exact_replay=True)
     assert retried["assembly_id"] == prepared["assembly_id"]
     assert canonical_json_bytes(case.snapshot(retried).to_dict()) == sealed_bytes
     assert case.publisher.reads == []

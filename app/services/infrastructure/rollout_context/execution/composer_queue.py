@@ -200,7 +200,7 @@ class RolloutComposerQueueMixin:
                 "SELECT 1 FROM execution_queue WHERE checkpoint_ns='' AND phase<>'terminal' "
                 "UNION ALL SELECT 1 FROM execution_queue_pause WHERE checkpoint_ns='' LIMIT 1",
             ).fetchone() is None
-            received, _ = self._storage._append_v2_records_transaction(
+            received, _ = self._storage._append_records_transaction(
                 connection, thread_id, "", (), session_id=session_id,
                 commit_kind=CommitKind.COMPOSER_RECEIVED.value, commit_mode=CommitMode.METADATA_ONLY.value,
                 subject_id=message_id, idempotency_key=f"composer:{operation_id}", begin_transaction=False,
@@ -274,7 +274,7 @@ class RolloutComposerQueueMixin:
                 if eligible is not True:
                     raise QueueOrderConflictError("原输入来源当前不可引导目标 Thread")
 
-            commit_id, _ = self._storage._append_v2_records_transaction(
+            commit_id, _ = self._storage._append_records_transaction(
                 connection, thread_id, "", (), session_id=session_id,
                 commit_kind=CommitKind.COMPOSER_RECEIVED.value, commit_mode=CommitMode.METADATA_ONLY.value,
                 metadata={"expected_revision": expected_revision}, subject_id=message_id,
@@ -334,7 +334,7 @@ class RolloutComposerQueueMixin:
                             communication_admissions.append(recorded[2])
                     else:
                         outcomes[message_id] = "claimed"
-            self.commit_execution(connection, session_id, thread_id)
+            self.commit_execution(connection, session_id, thread_id, settling=scope == "owner" and not for_edit)
         return QueueWithdrawal(outcomes, tuple(communication_admissions))
 
     @staticmethod
@@ -556,7 +556,7 @@ class RolloutComposerQueueMixin:
         if items[0].item_sequence != item_sequence + 1:
             raise BoundaryInputsChanged("封存前 canonical 输入位置已变化")
         timestamp = utc_now_text()
-        commit_id, _ = self._storage._append_v2_records_transaction(
+        commit_id, _ = self._storage._append_records_transaction(
             connection, snapshot.thread_id, checkpoint_ns, items, session_id=snapshot.session_id,
             commit_kind=CommitKind.ITEM_CONVERGENCE.value, subject_id=snapshot.assembly_id,
             idempotency_key=f"composer-application:{snapshot.assembly_id}", begin_transaction=False,
@@ -588,20 +588,21 @@ class RolloutComposerQueueMixin:
     @staticmethod
     def record_first_root_adoption(
         connection: sqlite3.Connection, snapshot: ContextAssemblySnapshot, *, checkpoint_ns: str,
-    ) -> None:
+    ) -> bool:
         """同一次封存按实际执行定位原队列行，只在根输入真正入选时登记。"""
         if (checkpoint_ns or snapshot.turn_id is None or snapshot.model_call_id is None
                 or snapshot.selection_policy == "derived_request"):
-            return
-        connection.execute(
+            return False
+        # Turn 根始终单独登记。展开连续范围会为每次续跑重读旧工具历史。
+        return connection.execute(
             "UPDATE execution_queue SET composer_root_assembly_id=? "
             "WHERE checkpoint_ns='' AND execution_id=? "
             "AND composer_result='opened' AND composer_root_assembly_id IS NULL "
-            "AND EXISTS (SELECT 1 FROM turn_records root CROSS JOIN context_assembly_selections selected "
+            "AND EXISTS (SELECT 1 FROM turn_records root CROSS JOIN context_assembly_explicit_selections selected "
             "WHERE root.turn_id=? AND selected.assembly_id=? AND selected.ref_type='canonical_item' "
             "AND selected.ref_id=root.root_input_item_id AND selected.ref_thread_id=? AND selected.included=1)",
             (snapshot.assembly_id, snapshot.execution_id, snapshot.turn_id, snapshot.assembly_id, snapshot.thread_id),
-        )
+        ).rowcount == 1
 
     def claim_composer_root(
         self, session_id: str, thread_id: str, *, operation_id: str, claim_owner: str,

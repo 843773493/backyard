@@ -8,7 +8,7 @@ import hashlib
 import json
 import os
 import shutil
-from contextlib import closing
+from contextlib import closing, nullcontext
 from dataclasses import asdict, replace
 from datetime import UTC, datetime, timedelta
 from io import BytesIO
@@ -87,6 +87,9 @@ from app.services.infrastructure.attachment_content_service import (
 from app.services.infrastructure.external_resource_leases import (
     ExternalResourceLeaseLedger,
 )
+from app.services.infrastructure.rollout_context.checkpoint.message_codec import (
+    LangChainMessageCodec,
+)
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
@@ -101,6 +104,9 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.context
 )
 from app.services.infrastructure.rollout_context.runtime.context_sources.context_source_manager import (
     ContextSourceManager,
+)
+from app.services.orchestration.owner_thread_creation_factory import (
+    OwnerThreadCreationFactory,
 )
 from tests.support.rollout.view_mutations import mutate_view_members
 
@@ -215,7 +221,7 @@ def fork_capture(tmp_path: Path, session_bundle_factory):
 
 
 @pytest.fixture
-async def attachment_tool_owner(fork_capture, tmp_path, frozen_provider_wire, frozen_provider_activation):
+async def attachment_tool_owner(request, fork_capture, tmp_path, frozen_provider_wire, frozen_provider_activation):
     """由真实 ingress、prepare/seal 和 canonical tool-call 建立原工具 capability。"""
     store, record = fork_capture
     ref = (await store.persist_inline(SESSION_A, [_attach("input.txt", "text/plain", b"first\noriginal attachment\n")], thread_id=record.source_thread_id, message_id="msg_" + create_uuid_hex(namespace="message")))[0]
@@ -230,20 +236,47 @@ async def attachment_tool_owner(fork_capture, tmp_path, frozen_provider_wire, fr
     owner = MutationIntentOwner(SESSION_A, record.source_thread_id)
     manager = ContextSourceManager(owner=ContextSourceOwnerKey(SESSION_A, record.source_thread_id), control_state_port=saver)
     selected = ToolSetSnapshot(selection_revision=sha256_jcs({"read_file": True}), tools=({"name": "read_file", "parameters": {"type": "object"}},))
-    with session_thread_owner_scope(owner, langgraph_thread_id=owner.thread_id), execution_admission_scope(admission, langgraph_thread_id=owner.thread_id):
-        activation = frozen_provider_activation(saver, plan_creation_idempotency_key="attachment-create")
-        prepared = saver.prepare_context_for_provider(SESSION_A, owner.thread_id,
-            turn_id=accepted["turn_id"], execution_id=execution,
-            plan_creation_idempotency_key="attachment-create", seal_idempotency_key="attachment-seal",
-            context_source_manager=manager, tool_set_supplier=lambda: selected,
-            **frozen_provider_wire("attachment-model", "chat_completions"), **activation)
-        model_call_id = activation["model_call_id"]
-        saver.register_model_call(SESSION_A, thread_id=owner.thread_id, execution_id=execution,
-            model_call_id=model_call_id, attempt=1, provider="attachment-model", assembly_id=prepared["assembly_id"])
-        call_id = "read_attachment"
-        saver.ensure_request_items(SESSION_A, owner.thread_id, turn_id=accepted["turn_id"], execution_id=execution,
-            messages=[AIMessage(content="", id="lc_run--" + model_call_id, tool_calls=[{"id": call_id, "name": "read_file", "args": {"path": ref.file_id}, "type": "tool_call"}])])
-    return SimpleNamespace(store=store, saver=saver, owner=owner, ref=ref, model_call_id=model_call_id, call_id=call_id, assembly_id=prepared["assembly_id"], turn_id=accepted["turn_id"])
+    active = getattr(request, "param", None) == "active"
+    async with saver.execution_connections(SESSION_A, owner.thread_id) if active else nullcontext():
+        with session_thread_owner_scope(owner, langgraph_thread_id=owner.thread_id), execution_admission_scope(admission, langgraph_thread_id=owner.thread_id):
+            activation = frozen_provider_activation(saver, plan_creation_idempotency_key="attachment-create")
+            prepared = await asyncio.to_thread(saver.prepare_context_for_provider, SESSION_A, owner.thread_id,
+                turn_id=accepted["turn_id"], execution_id=execution,
+                plan_creation_idempotency_key="attachment-create", seal_idempotency_key="attachment-seal",
+                context_source_manager=manager, tool_set_supplier=lambda: selected,
+                **frozen_provider_wire("attachment-model", "chat_completions"), **activation)
+            model_call_id = activation["model_call_id"]
+            saver.register_model_call(SESSION_A, thread_id=owner.thread_id, execution_id=execution,
+                model_call_id=model_call_id, attempt=1, provider="attachment-model", assembly_id=prepared["assembly_id"])
+            call_id = "read_attachment"
+            message = AIMessage(content="", id="lc_run--" + model_call_id, tool_calls=[
+                {"id": call_id, "name": "read_file", "args": {"path": ref.file_id}, "type": "tool_call"},
+            ])
+            case = SimpleNamespace(store=store, saver=saver, owner=owner, ref=ref, model_call_id=model_call_id, call_id=call_id, assembly_id=prepared["assembly_id"], turn_id=accepted["turn_id"])
+            if active:
+                # 仅接纳本次工具声明，让冷读入口确定还看不到它。
+                saver.active_writes().selection.append(LangChainMessageCodec().items_for_message(
+                    message, item_sequence=1, message_id=message.id, turn_id=admission.turn_id,
+                    execution_id=execution, timestamp=datetime.now(UTC).isoformat(), model_call_id=model_call_id,
+                ))
+                yield case
+                return
+            saver.ensure_request_items(SESSION_A, owner.thread_id, turn_id=accepted["turn_id"], execution_id=execution,
+                messages=[message])
+    yield case
+
+
+@pytest.mark.parametrize("attachment_tool_owner", ["active"], indirect=True)
+async def test_active_attachment_requires_original_declaration_before_commit(attachment_tool_owner):
+    case = attachment_tool_owner
+    read = {"thread_id": case.owner.thread_id, "model_call_id": case.model_call_id, "file_id": case.ref.file_id}
+    cold = RolloutCheckpointSaver(case.saver._storage.storage.sessions_dir, attachment_store=case.store)
+    with pytest.raises(RuntimeError, match="canonical assistant/model_call identity"):
+        cold.read_tool_call_attachment(SESSION_A, tool_call_id=case.call_id, **read)
+    for call_id in (case.call_id, f"{case.model_call_id}:tool-call:{case.call_id}"):
+        assert case.saver.read_tool_call_attachment(SESSION_A, tool_call_id=call_id, **read).data == b"first\noriginal attachment\n"
+    with pytest.raises(RuntimeError, match="工具声明"):
+        case.saver.read_tool_call_attachment(SESSION_A, tool_call_id="unissued-call", **read)
 
 
 @pytest.fixture
@@ -306,14 +339,15 @@ def fork_source_point_service(attachment_tool_owner):
     async def get_goal(session_id):
         assert session_id == owner.session_id
 
-    async def thread_selection(session_id, thread_id):
-        assert (session_id, thread_id) == (owner.session_id, owner.thread_id)
-        return SimpleNamespace(agent_id="workspace-assistant")
-
+    resolver = attachment_tool_owner.store._path_resolver
     service = SessionContextForkService(
-        session_service=SimpleNamespace(get=get_session, thread_selection=thread_selection),
+        session_service=SimpleNamespace(get=get_session, session_read_admission=lambda _: nullcontext(),
+                                        path_resolver=resolver),
         checkpointer=attachment_tool_owner.saver,
-        thread_creation_factory=SimpleNamespace(), goal_service=SimpleNamespace(get=get_goal),
+        thread_creation_factory=OwnerThreadCreationFactory(
+            sessions_root=resolver.sessions_root, path_resolver=resolver, workspace_id=resolver.workspace_id,
+        ),
+        goal_service=SimpleNamespace(get=get_goal),
         resource_owners={},
     )
     token = set_current_gateway_id("gateway_332f92ee6191880e797569a47e22922b")
@@ -445,7 +479,7 @@ async def test_attachment_capability_requires_assembly_membership_despite_worksp
             tool_call_id=case.call_id, model_call_id=case.model_call_id, file_id=peer.file_id)
     assert case.store.read(SESSION_A, peer.file_id).data == b"first\noriginal attachment\n"
     assert case.store.read(SESSION_A, case.ref.file_id, owner_thread_id=case.store._path_resolver.main_thread_id(SESSION_B)).data == b"first\noriginal attachment\n"
-    with pytest.raises(RuntimeError, match="identity 缺失或歧义"):
+    with pytest.raises(RuntimeError, match="canonical assistant/model_call identity 缺失: unissued-call"):
         case.saver.read_tool_call_attachment(SESSION_A, thread_id=case.owner.thread_id,
             tool_call_id="unissued-call", model_call_id=case.model_call_id, file_id=case.ref.file_id)
 
@@ -496,7 +530,7 @@ async def test_fork_source_attachment_candidates_require_frozen_ref_thread(
     root = next(item for item in storage.read_items(SESSION_A, case.owner.thread_id) if item.semantic_kind == "user_input")
     owner_ref = ContextRef.canonical_item(root, session_id=SESSION_A, thread_id=case.owner.thread_id)
     sibling_ref = await attachment_sibling_factory(root.payload)
-    # 正文和所有本地 JOIN 字段相同，只有冻结 thread 不同；拒绝不能借助 hash 不匹配。
+    # 正文和所有本地 JOIN 字段相同，只有冻结 Thread 不同。
     assert sibling_ref.ref_id == owner_ref.ref_id and sibling_ref.thread_id != owner_ref.thread_id
     assert (sibling_ref.content_hash, sibling_ref.content_length, sibling_ref.source_revision, sibling_ref.item_sequence) == (
         owner_ref.content_hash, owner_ref.content_length, owner_ref.source_revision, owner_ref.item_sequence,
@@ -565,7 +599,7 @@ async def test_fork_source_attachment_candidates_require_frozen_ref_thread(
     project = case.saver.forks.source._project_display_resources
 
     def project_resources(connection, **kwargs):
-        point = kwargs["point"]
+        point = kwargs["selection"].point
         observed.append((kwargs["source_owner"], point.source_view_id, point.source_view_revision))
         return project(connection, **kwargs)
 

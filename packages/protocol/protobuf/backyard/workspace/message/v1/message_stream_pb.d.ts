@@ -1664,6 +1664,11 @@ export declare type StreamSnapshot = Message<"backyard.workspace.message.v1.Stre
    * @generated from field: optional string started_at = 23;
    */
   startedAt?: string | undefined;
+
+  /**
+   * @generated from field: string stream_epoch = 24;
+   */
+  streamEpoch: string;
 };
 
 /**

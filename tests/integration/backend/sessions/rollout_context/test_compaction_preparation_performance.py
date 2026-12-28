@@ -198,12 +198,12 @@ async def test_bounded_preparation_and_seal_with_large_canonical_history(
             elapsed_ms = (perf_counter() - started) * 1000
             snapshot = prepared["snapshot"]
             measurements.append({"elapsed_ms": elapsed_ms, "assembly_id": snapshot.assembly_id,
-                                 "request_hash": snapshot.request_hash, "item_read_sizes": list(item_reads),
+                                 "model_call_id": snapshot.model_call_id, "item_read_sizes": list(item_reads),
                                  "sql_statements": sql_count[0], "sqlite_vm_steps_lower_bound": vm_steps[0],
                                  "stage_elapsed_ms": stage_samples})
-            assert "保留新的最终目标" in str(snapshot.request_hash_preimage)
-            assert "performance-history-" not in str(snapshot.request_hash_preimage)
-            assert "需要保留的旧约束。" * 10 not in str(snapshot.request_hash_preimage)
+            assert "保留新的最终目标" in str(prepared["wire_request"])
+            assert "performance-history-" not in str(prepared["wire_request"])
+            assert "需要保留的旧约束。" * 10 not in str(prepared["wire_request"])
         assert connection.execute("SELECT COUNT(*) FROM context_assemblies").fetchone()[0] == assemblies_before + 1
         assert connection.execute("SELECT applied_view_id FROM context_compaction_candidates WHERE candidate_id=?",
                                   (frozen.candidate_id,)).fetchone()[0] is not None

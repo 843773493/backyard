@@ -2,6 +2,8 @@
 
 import asyncio
 import json
+from contextlib import aclosing
+from functools import partial
 
 import httpx
 import pytest
@@ -30,7 +32,7 @@ from tests.support.api_helpers import with_message_run_operation_id
 
 
 @pytest.fixture
-async def tool_history(runtime_case: RuntimeCase, history_client: httpx.AsyncClient):
+async def tool_history(runtime_case: RuntimeCase, history_client: httpx.AsyncClient, request: pytest.FixtureRequest):
     case = runtime_case
 
     def reply(_request):
@@ -44,6 +46,8 @@ async def tool_history(runtime_case: RuntimeCase, history_client: httpx.AsyncCli
                     ("search-output", "large_test_output"), ("search-inline", "test_tool_2"),
                 ])
             ]}
+            if getattr(request, "param", None) == "reasoning":
+                delta["reasoning_content"] = "先核对两个独立工具的结果。"
             finish = "tool_calls"
         else:
             delta, finish = {"role": "assistant", "content": "工具执行完成"}, "stop"
@@ -66,6 +70,70 @@ async def tool_history(runtime_case: RuntimeCase, history_client: httpx.AsyncCli
         output_path, = (node / "tool-results").iterdir()
         assert output_path.read_text(encoding="utf-8") == LARGE_TEST_OUTPUT
         yield base, main, child, accepted, output_path
+
+
+@pytest.mark.parametrize("tool_history", ["reasoning"], indirect=True)
+async def test_history_isolates_broken_reasoning_and_one_parallel_result_across_subscriptions(
+    runtime_case: RuntimeCase, history_client: httpx.AsyncClient, tool_history,
+):
+    base, _main, child, accepted, _output_path = tool_history
+    session = base.split("/")[4]
+    container = runtime_case.runner.container
+    endpoint = f"{base}/{child}/history"
+    request = {"turn_ids": [accepted["turn_id"]], "include": [
+        "user", "reasoning_detail", "tool_call", "tool_result", "final_response",
+    ]}
+
+    async def read():
+        response = await history_client.post(endpoint, json=request)
+        assert response.status_code == 200, response.text
+        return response.json()["data"]
+
+    before = await read()
+    turn, = before["items"]
+    parts = turn["response_items"]
+    broken = [part for part in parts if part["kind"] == "reasoning" or
+              part["kind"] == "tool_result" and part["tool_call_id"].endswith("search-output")]
+    assert len(broken) == 2
+    intact = next(part for part in parts if part["kind"] == "tool_result" and part["tool_call_id"].endswith("search-inline"))
+    ids = {part["id"] for part in broken}
+    with container.checkpointer._context_reader.open_snapshot(session, child) as snapshot:
+        path = snapshot.jsonl_path
+        offsets = snapshot.connection.execute(
+            "SELECT jsonl_offset FROM item_catalog WHERE item_id IN (?,?)", tuple(ids),
+        ).fetchall()
+    original = path.read_bytes()
+    try:
+        with path.open("r+b") as stream:
+            for offset, in offsets:
+                stream.seek(offset)
+                stream.write(b"\xff")
+        damaged = path.read_bytes()
+        for _ in range(2):
+            async with asyncio.timeout(10), aclosing(container.message_stream_store.thread_records(
+                session_id=session, thread_id=child, turn_stream_id=None, after_seq=0, history_only=True,
+                read_history_version=partial(container.session_turn_history_service.transcript_version, session, child),
+            )) as records:
+                position = await anext(records)
+                page = await read()
+                assert position.history_view_revision == page["source_view_revision"]
+                assert position.projection_epoch == page["projection_epoch"]
+            current, = page["items"]
+            assert {gap["item_id"] for gap in current["history_gaps"]} == ids
+            stats = current["activity_stats"]
+            remaining = [part["source"]["item_sequence"] for part in parts
+                         if part["kind"] in {"tool_call", "tool_result"} and part["id"] not in ids]
+            assert stats["item_count"] == len(remaining) == turn["activity_stats"]["item_count"] - 2
+            assert stats["first_item_sequence"] == min(remaining)
+            assert stats["last_item_sequence"] == max(remaining)
+            assert current["first_model_request"]["usage"] is current["last_model_request"]["usage"] is None
+            assert current["final_response"] == turn["final_response"] == "工具执行完成"
+            assert intact in current["response_items"]
+            assert [part["id"] for part in current["response_items"]] == [part["id"] for part in parts if part["id"] not in ids]
+        assert path.read_bytes() == damaged
+    finally:
+        path.write_bytes(original)
+    assert await read() == before and len(runtime_case.model_requests) == 2
 
 
 async def test_tool_result_search_uses_full_output_and_exact_original_details(
@@ -146,7 +214,7 @@ async def test_tool_result_cursor_category_limits_and_stale_reference(
     hit = page["items"][0]
     stale = await history_client.post(f"{base}/{child}/history", json={
         "direction": "around", "anchor_turn_id": hit["turn_id"],
-        "anchor_message": {**hit["reference"], "content_hash": "changed"},
+        "anchor_message": {**hit["reference"], "item_sequence": hit["reference"]["item_sequence"] + 1},
     })
     assert stale.status_code == 409 and stale.json()["detail"]["code"] == "stale_turn_reference"
     with monkeypatch.context() as patch:

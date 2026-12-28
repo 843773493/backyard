@@ -1,6 +1,7 @@
 """执行摘要随提交更新，无观察者时同样可恢复。"""
 
 import json
+import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from math import ceil
@@ -111,6 +112,45 @@ def test_recovery_only_opens_unsettled_thread_and_keeps_failures(directory, monk
     assert activity.pending_threads(control) == []
     assert activity.current_activity(control, child)[2].turn_id == "turn-problem"
     assert _admit(saver, session, child, "problem")["idempotent"]
+
+
+def test_directory_recovery_never_truncates_a_tail_above_a_broken_commit_chain(directory):
+    saver, control, session, child = directory
+    storage = saver._storage.storage
+    for key in ("first", "second", "third"):
+        _admit(saver, session, child, key)
+    activity.register_activity(control, child, activity.current_activity(control, child)[1])
+    path = storage.jsonl_path(session, thread_id=child)
+    with path.open("ab") as stream:
+        stream.write(b"uncommitted")
+    original = path.read_bytes()
+    with sqlite3.connect(storage.index_path(session, thread_id=child)) as connection:
+        connection.execute("UPDATE storage_commits SET jsonl_start_offset=1 WHERE commit_id=1")
+    with pytest.raises(RuntimeError, match="链断裂"):
+        recover_directory(storage, control, session)
+    assert path.read_bytes() == original
+    assert activity.pending_threads(control) == [child]
+
+
+def test_only_the_current_claim_can_recover_the_tail_after_directory_settlement(directory):
+    saver, control, session, child = directory
+    _admit(saver, session, child, "started", queued=True)
+    claim = saver.claim_execution_queue(session, child, job_id="job-started", claim_owner="first", previous_generation=0)
+    saver.start_execution_queue(
+        session, child, job_id="job-started", claim_owner="first", claim_generation=claim.claim_generation,
+    )
+    assert not activity.pending_threads(control)
+    path = saver._storage.storage.jsonl_path(session, thread_id=child)
+    original = path.read_bytes()
+    path.write_bytes(original + b"uncommitted")
+    with pytest.raises(RuntimeError, match="generation 冲突"):
+        saver.claim_execution_queue(session, child, job_id="job-started", claim_owner="late", previous_generation=0)
+    assert path.read_bytes() == original + b"uncommitted"
+    restored = saver.claim_execution_queue(
+        session, child, job_id="job-started", claim_owner="next", previous_generation=claim.claim_generation,
+    )
+    assert restored.claim_generation == claim.claim_generation + 1
+    assert path.read_bytes() == original
 
 
 def test_notification_failure_preserves_settled_snapshot(directory, monkeypatch):

@@ -77,7 +77,7 @@ def graph_factory(tmp_path: Path, settings_schema: dict):
     def create(entry: Path, *, owner: str = "gateway-a/workspace-a", domain: str = "workspace",
                schema: dict | None = None, aliases: dict | None = None, reads: Counter | None = None,
                authorize=None, registered_uris: dict | None = None, options_schema: dict | None = None,
-               source_documents=None):
+               source_documents=None, document_schema=None, document_overrides=None):
         def read(path: Path):
             if reads is not None:
                 reads[path] += 1
@@ -98,6 +98,7 @@ def graph_factory(tmp_path: Path, settings_schema: dict):
                     .replace("#", "_hash_").replace("%", "_percent_").replace(" ", "_")),
             authorize_source=authorize or (lambda path: path.is_relative_to(tmp_path)),
             registered_uris=registered_uris, read_source=read, source_documents=source_documents,
+            document_schema=document_schema, document_overrides=document_overrides,
         )
     return create
 
@@ -295,15 +296,60 @@ def test_symlink_and_provider_cycles_fail(write_config, graph_factory):
         graph_factory(entry).resolve_provider("lab")
 
 
-def test_root_and_alias_and_registered_uri_share_one_file_identity(write_config, graph_factory):
-    parent = write_config("builtin.jsonc", {"workspace": {"name": "builtin"}},
-                          profiles={"empty": {"settings": {}}})
+def test_root_and_alias_and_registered_uri_share_one_file_identity(write_config, graph_factory, monkeypatch):
+    original = write_config("original.jsonc", {"workspace": {"name": "builtin"}},
+                            profiles={"empty": {"settings": {}}})
+    replacement = write_config("replacement.jsonc", {"workspace": {"name": "replacement"}})
+    parent = original.with_name("builtin.jsonc")
+    parent.symlink_to(original)
     entry = write_config("entry.jsonc", {}, parent="builtin:workspace")
     uri = config_file_uri(scope="user", scope_id="local", logical_name="builtin")
-    graph = graph_factory(entry, aliases={"builtin:workspace": parent}, registered_uris={uri: parent})
+    resolve = Path.resolve
+
+    def replace_after_resolution(path, *args, **kwargs):
+        target = resolve(path, *args, **kwargs)
+        if path == parent and target == original:
+            parent.unlink()
+            parent.symlink_to(replacement)
+        return target
+
+    # 同一张图不能把同一来源的别名和登记 URI 解析到替换前后的两个文件。
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "resolve", replace_after_resolution)
+        graph = graph_factory(entry, aliases={"builtin:workspace": parent}, registered_uris={uri: parent})
     assert graph.resolve_scope().parent is graph.resolve_reference(uri, declared_at=NodeLocation(entry))
+    updated = graph_factory(entry, aliases={"builtin:workspace": parent}, registered_uris={uri: parent})
+    updated.reuse_validated_nodes_from(graph)
+    assert updated.resolve_scope().parent is updated.resolve_reference(uri, declared_at=NodeLocation(entry))
+    assert updated.resolve_scope().settings["workspace"]["name"] == "replacement"
+    assert graph.resolve_scope().settings["workspace"]["name"] == "builtin"
     with pytest.raises(ValueError):
         graph_factory(entry, aliases={"builtin:gateway": parent})
+
+
+def test_reuse_only_unchanged_disk_ancestors_during_draft_preview(write_config, graph_factory):
+    parent = write_config("parent.jsonc", {"workspace": {"inherited": True}})
+    entry = write_config("leaf.jsonc", {"workspace": {"name": "磁盘"}}, parent="parent.jsonc")
+    args = {"document_schema": config_document_schema(domain="workspace", version=4), "options_schema": {}}
+    original = graph_factory(entry, **args)
+    scope = original.resolve_scope()
+    uri = next(uri for uri, path in original.source_locations.items() if path == entry)
+    draft = graph_factory(entry, **args, document_overrides={uri: {
+        "config_version": 4, "extends": "parent.jsonc", "settings": {"workspace": {"name": "草稿"}},
+    }})
+    draft.reuse_validated_nodes_from(original)
+    assert draft.resolve_scope().parent is scope.parent
+    assert draft.resolve_scope().settings["workspace"]["name"] == "草稿"
+    reads = Counter()
+    saved = graph_factory(entry, **args, reads=reads)
+    saved.reuse_validated_nodes_from(draft)
+    assert saved.resolve_scope().parent is scope.parent
+    assert saved.resolve_scope().settings["workspace"]["name"] == "磁盘"
+    assert reads == {parent: 1, entry: 1}
+    denied = graph_factory(entry, **args, authorize=lambda path: path != parent)
+    denied.reuse_validated_nodes_from(saved)
+    with pytest.raises(PermissionError):
+        denied.resolve_scope()
 
 
 def test_cross_domain_and_unauthorized_sources_rejected_before_read(write_config, graph_factory):

@@ -12,7 +12,6 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
-from dotenv import load_dotenv
 
 from app.core.path_utils import workspace_context
 from app.core.workspace_identity import load_or_create_workspace_id
@@ -36,6 +35,7 @@ from tests.support.workspaces import (
 )
 
 pytest_plugins = [
+    "tests.harness.python.upstream",
     "tests.harness.performance.plugin",
     "tests.harness.python.integration_gate",
     "tests.harness.python.web_workbench",
@@ -87,7 +87,7 @@ def prepared_developer_tools_package(request: pytest.FixtureRequest) -> Iterator
         if node_bin is None:
             raise RuntimeError("开发工具插件测试需要 PATH 中存在 node")
         subprocess.run(
-            ["bun", "scripts/plugins/pack-developer-tools.mjs", "--verify-installed", str(root), node_bin],
+            ["bun", "--no-env-file", "scripts/plugins/pack-developer-tools.mjs", "--verify-installed", str(root), node_bin],
             cwd=project_root, timeout=60, check=True,
         )
         yield root
@@ -120,8 +120,6 @@ def prepared_developer_tools_package(request: pytest.FixtureRequest) -> Iterator
     shutil.copyfile(receipt, installed.root.with_name(f".{installed.root.name}.build-receipt.json"))
     yield installed.root
 
-# 测试进程显式加载仓库环境；产品运行时只读取 BACKYARD_HOME/config/.env。
-load_dotenv(Path.cwd() / ".env", override=False)
 
 CONFIGS_DIR = os.path.join(Path.cwd(), "configs")
 TEST_CONFIG_PATH = os.path.join(CONFIGS_DIR, "tests", "workspace", "default.jsonc")
@@ -414,7 +412,7 @@ def team_bundled_package(integration_test_gate: None) -> dict[str, str]:
     context = TestRunContext.from_test_file(Path("tests/conftest.py"))
     artifact = context.runtime_root_for_node("team-bundled-package") / uuid4().hex / "team.zip"
     packed = subprocess.run([
-        "bun", "-e", ('import { packTeam } from "./plugins/team/assemble.mjs"; '
+        "bun", "--no-env-file", "-e", ('import { packTeam } from "./plugins/team/assemble.mjs"; '
                      'console.log(JSON.stringify(await packTeam({ output: process.argv.at(-1), bundled: true })));'),
         str(artifact),
     ], check=True, timeout=30, capture_output=True, text=True)

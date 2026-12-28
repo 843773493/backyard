@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
-from traceback import format_exception
 
 import httpx
 import pytest
@@ -23,10 +21,12 @@ from tests.integration.backend.sessions.test_runtime_source_pipeline import (
     source_case as source_case,  # noqa: PLC0414 - 原产品应用与唯一 model_stream 装具
 )
 from tests.support.api_helpers import create_session
+from tests.support.legacy_message_stream import seed_legacy_stream
 from tests.support.sealed_request_audit import audit_sealed_requests
 
 
 @pytest.mark.parametrize("sink", ["not_directory", "missing"])
+@pytest.mark.parametrize("source_case", [{"request_log_records": 2}], indirect=True)
 async def test_product_read_rejection_keeps_primary_error_when_diagnostics_fail(
     source_case: RuntimeSourceCase, sink: str,
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
@@ -41,14 +41,13 @@ async def test_product_read_rejection_keeps_primary_error_when_diagnostics_fail(
     assert isinstance(case.container.job_service, JobService)
     await case.container.job_service.drain_finalizations()
     streams = case.container.message_stream_store
-    if streams._snapshot_tasks:
-        await asyncio.gather(*streams._snapshot_tasks.values())
     base = f"/api/v1/sessions/{session}/turns/{turn}/message-stream"
     response = await case.client.get(base + "/events")
     assert response.status_code == 200, response.text
     expected = response.json()["data"]
     assert expected[-1]["type"] == "stream.completed"
     stream_id = expected[0]["turn_stream_id"]
+    await seed_legacy_stream(streams, stream_id)
     resolver = case.container.session_service.path_resolver
     canonical = resolver.resolve_thread_node(session, thread) / "rollout/rollout.jsonl"
     canonical_bytes = canonical.read_bytes()
@@ -123,10 +122,10 @@ async def test_product_read_rejection_keeps_primary_error_when_diagnostics_fail(
                         records = [record for record in caplog.records[start:]
                                    if record.name == "app.services.infrastructure.message_stream_store"]
                         record, = records
-                        assert record.exc_info is not None and record.exc_info[1] is not None
-                        diagnostic = "".join(format_exception(record.exc_info[1]))
-                        assert marker in diagnostic and str(sink_errors[-1]) in diagnostic
-                        assert stream_id not in cold._states and stream_id not in cold._event_ids_loaded
+                        assert record.exc_info is None
+                        diagnostic = record.getMessage()
+                        assert marker in diagnostic and str(destination) in str(sink_errors[-1])
+                        assert stream_id not in cold._states and stream_id not in cold._event_ids
                         assert target.read_bytes() == damaged and canonical.read_bytes() == canonical_bytes
                         results.append({"artifact": artifact, "suffix": suffix, "response": failed.json(),
                                         "diagnostic": diagnostic})

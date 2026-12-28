@@ -24,7 +24,6 @@ from app.schemas.internal_v2.session_navigation.operations import (
     NavigationSnapshotDTO,
 )
 from app.services.business.session_navigation.catalog_query import (
-    CATALOG_PROJECTION_RULES_VERSION,
     compute_catalog_view_revision,
 )
 from app.services.business.session_navigation.executor import NavigationMutationExecutor
@@ -291,7 +290,7 @@ class SessionCatalogService(SessionCatalogReadService):
                 f"catalog_revision={snapshot.catalog_revision}, minimum_catalog_revision={minimum_catalog_revision}"
             )
         snapshot.projection_revision = compute_catalog_view_revision(
-            snapshot.catalog_revision, CATALOG_PROJECTION_RULES_VERSION,
+            snapshot.catalog_revision, self._projection_revision,
         )
         return snapshot
 
@@ -299,7 +298,7 @@ class SessionCatalogService(SessionCatalogReadService):
         previous = None
         async with aclosing(self.operations.changes()) as changes:
             async for snapshot in changes:
-                snapshot.projection_revision = compute_catalog_view_revision(snapshot.catalog_revision, CATALOG_PROJECTION_RULES_VERSION)
+                snapshot.projection_revision = compute_catalog_view_revision(snapshot.catalog_revision, self._projection_revision)
                 if previous is not None and snapshot.event_seq_watermark in (
                     previous.event_seq_watermark, previous.event_seq_watermark + 1,
                 ):

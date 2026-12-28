@@ -7,7 +7,9 @@ import json
 from collections.abc import AsyncIterator, Iterator
 from contextlib import ExitStack
 from dataclasses import dataclass, field
+from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from io import BytesIO
 from pathlib import Path
 
 import httpx
@@ -19,7 +21,12 @@ from websockets.exceptions import InvalidProxyStatus
 from app.core.filesystem import open_private_file
 from tests.harness.python.run_context import TestRunContext
 from tests.support.http_server import running_http_server
-from tests.support.voice_live_upstream import LiveVoiceUpstream, isolated_voice_credentials, voice_proxy
+from tests.support.voice_exchange import VoiceExchange
+from tests.support.voice_live_upstream import (
+    LiveVoiceUpstream,
+    isolated_voice_credentials,
+    voice_proxy,
+)
 
 
 @dataclass
@@ -84,9 +91,9 @@ async def test_missing_or_bypassed_proxy_blocks_before_launch(
         entries.append(f"HTTPS_PROXY={endpoints.proxy}")
         entries.append(f"no_proxy={endpoints.upstream.host if case == 'bypass' else '*'}")
     source.write_text("\n".join(entries), encoding="utf-8")
-    with pytest.raises(ValueError, match="需要有效的 HTTPS 代理"):
-        with isolated_voice_credentials(source, home, upstream=endpoints.upstream):
-            pytest.fail("缺少安全出口时不能启动产品进程")
+    with (pytest.raises(ValueError, match="需要有效的 HTTPS 代理"),
+          isolated_voice_credentials(source, home, upstream=endpoints.upstream)):
+        pytest.fail("缺少安全出口时不能启动产品进程")
     assert not (home / "config/.env").exists()
     assert endpoints.proxy_requests == []
     assert endpoints.direct_connections == 0
@@ -142,10 +149,10 @@ def test_credentials_are_removed_on_failure(
 ) -> None:
     source, home, _ = isolated_paths
     source.write_text(f"OPENAI_API_KEY=synthetic-voice-key\nHTTPS_PROXY={endpoints.proxy}\n", encoding="utf-8")
-    with pytest.raises(RuntimeError, match="场景提前结束"):
-        with isolated_voice_credentials(source, home, upstream=endpoints.upstream):
-            assert (home / "config/.env").is_file()
-            raise RuntimeError("场景提前结束")
+    with (pytest.raises(RuntimeError, match="场景提前结束"),
+          isolated_voice_credentials(source, home, upstream=endpoints.upstream)):
+        assert (home / "config/.env").is_file()
+        raise RuntimeError("场景提前结束")
     assert not (home / "config/.env").exists()
     assert source.is_file()
 
@@ -173,3 +180,54 @@ def test_egress_checks_new_proxy_connections_and_rejects_external_direct_connect
     receipt = json.loads((voice_credentials.artifacts_dir / "voice-call-egress.json").read_text(encoding="utf-8"))
     assert receipt["proxy_connections"] == 2
     assert receipt["other_external_connections"] == 1
+
+
+@pytest.mark.parametrize("mode", ["replay", "record", "live"])
+async def test_voice_rejects_wrong_step_or_target_before_connect(
+    mode: str, endpoints: LocalEndpoints, tmp_path: Path,
+) -> None:
+    exchange = VoiceExchange(mode=mode, operation="transcription", artifacts=str(tmp_path), phrase="test",
+                             answer="", audio_sha256=None, asset={"request": "unused"} if mode == "replay" else None)
+    async with exchange.http_client()(trust_env=False, proxy=endpoints.proxy, timeout=2) as client:
+        for target in (endpoints.upstream, "https://api.openai.com/v1/live/sessions"):
+            with pytest.raises(ValueError, match="语音请求"):
+                await client.post(target)
+        with pytest.raises(ValueError, match="语音请求"):
+            await exchange.connect("wss://api.openai.com/v1/live/sessions/wrong/attach", proxy=endpoints.proxy)
+        assert endpoints.proxy_requests == [] and not endpoints.direct_connections
+        assert exchange.receipt["denied"] == 3 and exchange.receipt["sent"] == 0
+        if mode != "replay":
+            with pytest.raises(httpx.ProxyError, match="403"):
+                await client.post("https://api.openai.com/v1/audio/transcriptions",
+                                  files={"file": ("dictation.wav", b"synthetic")}, data={"model": "gpt-transcribe"})
+            assert endpoints.proxy_requests == ["api.openai.com:443"] and not endpoints.direct_connections
+            assert exchange.receipt["sent"] == 1 and not exchange.receipt["accepted"]
+
+
+async def test_actual_transcription_sdk_records_then_replays_without_new_exit(tmp_path, monkeypatch):
+    from app.runtime import voice_transcription
+    from app.runtime.network_proxy import ProxyRoutes
+
+    audio = b"synthetic voice input"
+    model = {"endpoint": "https://api.openai.com/v1", "model": "gpt-transcribe", "api_key": "test",
+             "proxy_routes": ProxyRoutes(())}
+    requests = []
+
+    async def respond(_transport, request):
+        requests.append(str(request.url))
+        return httpx.Response(200, json={"text": "Read the file."})
+
+    monkeypatch.setenv("LITELLM_LOCAL_MODEL_COST_MAP", "true")
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", respond)
+    for mode in ("record", "replay"):
+        asset = json.loads((tmp_path / "voice-asset.json").read_bytes()) if mode == "replay" else None
+        exchange = VoiceExchange(mode=mode, operation="transcription", artifacts=str(tmp_path),
+                                 phrase="Read the file.", answer="", audio_sha256=sha256(audio).hexdigest(), asset=asset)
+        with monkeypatch.context() as patch:
+            from types import SimpleNamespace
+            patch.setattr(voice_transcription, "httpx", SimpleNamespace(**(vars(httpx) | {"AsyncClient": exchange.http_client()})))
+            with BytesIO(audio) as recording:
+                recording.name = "dictation.wav"
+                assert await voice_transcription.transcribe_recording(model, recording) == "Read the file."
+        assert requests == [model["endpoint"] + "/audio/transcriptions"]
+        assert exchange.receipt["accepted"] and exchange.receipt["sent"] == int(mode == "record")

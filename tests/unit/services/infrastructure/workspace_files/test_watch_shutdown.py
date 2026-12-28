@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import multiprocessing
+import threading
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -15,6 +17,30 @@ from app.services.infrastructure.workspace_file_watch_service import (
     WorkspaceFileChangeBatch,
     WorkspaceFileWatchService,
 )
+from app.services.infrastructure.workspace_files.watch_runtime import _serve
+
+
+@pytest.mark.parametrize("disconnect", [False, True], ids=["shutdown", "peer-closed"])
+def test_native_watch_shutdown_only_acknowledges_connected_peer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, disconnect: bool,
+) -> None:
+    failures = []
+    monkeypatch.setattr(threading, "excepthook", failures.append)
+    peer, child = multiprocessing.Pipe()
+    server = threading.Thread(target=_serve, args=(child,))
+    server.start()
+    try:
+        options = {"yield_on_timeout": True, "rust_timeout": 50}
+        peer.send(("start", 1, ((tmp_path,), options)))
+        assert peer.poll(5) and peer.recv() == ("batch", 1, set())
+        if not disconnect:
+            peer.send(("shutdown", 0, None))
+            assert peer.poll(5) and peer.recv() == ("stopped", 1, None)
+    finally:
+        peer.close()
+        server.join(timeout=5)
+    assert not server.is_alive() and child.closed
+    assert not [failure.exc_value for failure in failures]
 
 
 @dataclass

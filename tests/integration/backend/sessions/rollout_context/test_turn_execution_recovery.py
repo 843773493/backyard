@@ -39,7 +39,6 @@ from app.domain.itemized.epoch.tool_set import ToolSetSnapshot
 from app.domain.itemized.errors import ItemSchemaError
 from app.domain.itemized.hashing import (
     canonical_json_bytes,
-    content_hash,
     contribution_content_hash,
     payload_content_length,
     sha256_jcs,
@@ -417,7 +416,7 @@ def test_item_commit_keeps_provider_block_in_canonical_item_locator(
     )
     payload = {"parts": ["块正文" * 2048]} if structured else "块正文" * 2048
     payload_kind = PayloadKind.STRUCTURED_CONTENT if structured else PayloadKind.TEXT
-    item = replace(item, payload=payload, payload_kind=payload_kind, content_hash=content_hash(payload_kind, payload))
+    item = replace(item, payload=payload, payload_kind=payload_kind)
     commit_id = saver._storage.executions.append_item(
         SESSION_ID, thread, item,
         execution_id=str(accepted["initial_execution_id"]),
@@ -446,34 +445,32 @@ def test_item_commit_keeps_provider_block_in_canonical_item_locator(
         ]
 
 
-def test_commit_rejects_changed_nested_payload_before_jsonl_append(
+def test_commit_uses_accepted_nested_payload_after_producer_mutation(
     tmp_path: Path, session_bundle_factory,
 ) -> None:
     sessions = tmp_path / "sessions"
     session_bundle_factory(sessions, SESSION_ID)
-    saver = RolloutCheckpointSaver(sessions)
-    _accept(saver, SESSION_ID)
-    storage = saver._storage.storage
-    thread = storage.main_thread_id(SESSION_ID)
-    payload = {"parts": ["原始正文"]}
-    item = replace(
-        _assistant_item("mutated-before-commit"), item_sequence=2,
-        payload_kind=PayloadKind.STRUCTURED_CONTENT, payload=payload,
-        content_hash=content_hash(PayloadKind.STRUCTURED_CONTENT, payload),
-    )
-    # frozen dataclass 的嵌套正文仍可变，写入边界不能只信任构造时的校验。
-    payload["parts"].append("构造后篡改")
-    path = storage.jsonl_path(SESSION_ID, thread_id=thread)
-    before = path.read_bytes()
-    with storage._connect(thread, session_id=SESSION_ID) as connection:
-        with pytest.raises(ItemSchemaError, match="content_hash 与 payload 不一致"):
-            storage._append_v2_records_transaction(
-                connection, thread, "", (item,), session_id=SESSION_ID,
-                commit_kind="item_convergence",
-            )
-        assert connection.execute("SELECT last_item_sequence FROM database_meta").fetchone() == (1,)
-        assert connection.execute("SELECT 1 FROM item_catalog WHERE item_id=?", (item.item_id,)).fetchone() is None
-    assert path.read_bytes() == before
+    with RolloutCheckpointSaver(sessions) as saver:
+        accepted = _accept(saver, SESSION_ID)
+        storage = saver._storage.storage
+        thread = storage.main_thread_id(SESSION_ID)
+        payload = {"parts": ["原始正文"]}
+        item = replace(
+            _assistant_item("mutated-before-commit"), item_sequence=2,
+            payload_kind=PayloadKind.STRUCTURED_CONTENT, payload=payload,
+        )
+        payload["parts"].append("构造后篡改")
+        with pytest.raises(TypeError, match="不可修改"):
+            item.payload["parts"].clear()
+        saver._storage.executions.append_item(
+            SESSION_ID, thread, item, execution_id=str(accepted["initial_execution_id"]),
+        )
+        original = storage.jsonl_path(SESSION_ID, thread_id=thread).read_bytes()
+        assert "构造后篡改".encode() not in original
+    with RolloutCheckpointSaver(sessions) as cold:
+        restored, = cold._storage.storage.read_items(SESSION_ID, thread, item_ids=[item.item_id])
+        assert restored.payload == {"parts": ["原始正文"]}
+        assert "content_hash" not in restored.to_dict()
 
 
 def _source_overlay_for_test(*, thread_id: str, **overrides: object) -> SimpleNamespace:
@@ -1726,6 +1723,23 @@ def test_item_bearing_terminal_convergence_materializes_output_and_restart(
     ]
     assert projected_turn == (1, 2, 1, 2, "output-without-projection", "completed")
     assert view_turn == (1, 2)
+    # 历史读取须保留终态收敛后的 phase 和时间。投影缺失时也应按原 Turn 重建。
+    storage = restarted._storage.storage
+    thread = storage.main_thread_id(SESSION_ID)
+    with sqlite3.connect(rollout_root / "index.sqlite") as connection:
+        query = "SELECT * FROM item_projections WHERE item_sequence=2"
+        original = connection.execute(query).fetchone()
+        assert original[-2:] == ("final_answer", connection.execute(
+            "SELECT updated_at FROM turn_records WHERE final_item_id=?", (output.item_id,),
+        ).fetchone()[0])
+        assert not storage.read_available_items(SESSION_ID, thread, item_ids=[output.item_id]).gaps
+        assert connection.execute(query).fetchone() == original
+        connection.execute("DELETE FROM item_projections WHERE item_sequence=2")
+        connection.commit()
+        with storage.open_read_snapshot(SESSION_ID, thread) as snapshot:
+            for _ in range(2):
+                assert not storage.read_available_items(SESSION_ID, thread, item_ids=[output.item_id], snapshot=snapshot).gaps
+        assert connection.execute(query).fetchone() == original
     latest, cursor, projection_epoch = restarted._history_reader.bootstrap(
         SESSION_ID, restarted._storage.storage.main_thread_id(SESSION_ID),
     )
@@ -2576,15 +2590,15 @@ async def test_post_commit_tool_observer_failure_keeps_result_and_converges_exec
                     "same_payload": (
                         persisted_item is not None and persisted_item.payload == item.payload
                     ),
-                    "same_content_hash": (
+                    "same_item_sequence": (
                         persisted_item is not None
-                        and persisted_item.content_hash == item.content_hash
+                        and persisted_item.item_sequence == item.item_sequence
                     ),
                     "content": (
                         persisted_item.payload["content"] if persisted_item else None
                     ),
-                    "content_hash": (
-                        persisted_item.content_hash if persisted_item else None
+                    "item_sequence": (
+                        persisted_item.item_sequence if persisted_item else None
                     ),
                 }
             )
@@ -2746,7 +2760,7 @@ async def test_post_commit_tool_observer_failure_keeps_result_and_converges_exec
                 "name": item.payload["name"],
                 "outcome": item.payload["tool_outcome"],
                 "execution_confirmed": item.payload["execution_confirmed"],
-                "content_hash": item.content_hash,
+                "item_sequence": item.item_sequence,
             }
             for item in result_items
         ],
@@ -2777,9 +2791,9 @@ async def test_post_commit_tool_observer_failure_keeps_result_and_converges_exec
                 "persisted": True,
                 "same_item_id": True,
                 "same_payload": True,
-                "same_content_hash": True,
+                "same_item_sequence": True,
                 "content": result_text,
-                "content_hash": result_items[0].content_hash if result_items else None,
+                "item_sequence": result_items[0].item_sequence if result_items else None,
             }
         ],
         "observer_failure_count": 1,
@@ -2804,7 +2818,7 @@ async def test_post_commit_tool_observer_failure_keeps_result_and_converges_exec
                 "name": "read_fixture",
                 "outcome": "success",
                 "execution_confirmed": True,
-                "content_hash": result_items[0].content_hash if result_items else None,
+                "item_sequence": result_items[0].item_sequence if result_items else None,
             }
         ],
         "turn_status": "failed",
@@ -2867,7 +2881,6 @@ async def test_committed_result_survives_startup_before_stream_closure(
         await writer.commit("interrupt.requested", {"interrupt_request_id": "late-interrupt", "reason": "user_requested"})
     terminal = saver.execution_terminal_result(admission)
     assert terminal is not None and terminal.commit_id == commit_id and terminal.failure == failure
-    await asyncio.gather(*store._snapshot_tasks.values())
     restarted = RolloutCheckpointSaver(sessions_dir)
     cold = MessageStreamStore(path_resolver=resolver)
     trace = TraceEventStore(sessions_dir=sessions_dir)
@@ -2943,7 +2956,6 @@ async def test_committed_result_survives_startup_before_stream_closure(
     page = restarted.load_history(SESSION_ID, thread, TurnHistoryLoadRequest(turn_ids=[str(accepted["turn_id"])]))
     assert page.items[0].activity_stats.item_count == 0
     assert (page.items[0].failure.model_dump(exclude_none=True) if page.items[0].failure else None) == failure
-    await asyncio.gather(*cold._snapshot_tasks.values())
 
 
 @pytest.mark.asyncio
@@ -2977,17 +2989,19 @@ async def test_startup_preserves_already_closed_streams(
         await writer.commit("stream.failed", failure)
     else:
         await writer.commit("stream.interrupted", {"status": "interrupted"})
-    await asyncio.gather(*store._snapshot_tasks.values())
     events = await store.list_events(session_id=SESSION_ID, turn_stream_id=writer.turn_stream_id)
     stream_path = resolver.resolve_session_node(SESSION_ID) / "message_streams" / f"{writer.turn_stream_id}.jsonl"
-    original = stream_path.read_bytes()
+    assert not stream_path.exists()
     cold = MessageStreamStore(path_resolver=resolver)
     for _ in range(2):
         assert await cold.reconcile_unfinished_streams(terminal_status_writer=saver) == 0
         assert cold._states == {} and cold._event_ids == {}
-        assert stream_path.read_bytes() == original
+        assert not stream_path.exists()
     await cold.open_existing(session_id=SESSION_ID, thread_id=thread, turn_id="turn-user-1")
-    assert await cold.list_events(session_id=SESSION_ID, turn_stream_id=writer.turn_stream_id) == events
+    recovered = await cold.list_events(session_id=SESSION_ID, turn_stream_id=writer.turn_stream_id)
+    assert len(recovered) == 1
+    assert recovered[0]["event_id"] == events[-1]["event_id"]
+    assert recovered[0]["payload"] == events[-1]["payload"]
 
 
 @pytest.mark.asyncio
@@ -3024,7 +3038,6 @@ async def test_lost_mirror_accepts_only_new_committed_control_correction(
     assert current["stream_status"] == "interrupted" and "failure" not in current
     assert frozen["stream_status"] == "failed" and frozen["failure"]["message"] == "原执行丢失"
     assert await store.mirror_terminal_result(writer.turn_stream_id, admission, corrected) == second
-    await asyncio.gather(*store._snapshot_tasks.values())
 
 
 def test_resumed_execution_does_not_inherit_previous_terminal_failure(tmp_path: Path, session_bundle_factory) -> None:

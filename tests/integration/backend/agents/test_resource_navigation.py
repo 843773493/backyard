@@ -17,11 +17,13 @@ from langchain_core.messages import ToolMessage
 from app.core.distribution_identity import load_distribution_id
 from app.core.resource_uri import parse_resource_uri, resource_display_uri
 from app.core.session_control_primitives import CONTROL_DATABASE_NAME
+from app.core.workspace_identity import read_workspace_id
 from app.services.infrastructure.tool_output_store import (
     ToolOutputStore,
     extract_tool_output_reference,
 )
 from tests.harness.python.run_context import TestRunContext
+from tests.support.api_waiters import wait_for_workspace_ready
 from tests.support.ports import integration_ports_for_file
 from tests.support.processes.gateway import (
     LOCAL_TOKEN_HEADERS,
@@ -115,9 +117,10 @@ async def test_real_workspace_gateway_navigation_is_fixed_lightweight_and_contai
         ) as client:
             health = await client.get("/api/gateway/health")
             gateway_id = health.json()["data"]["gateway_id"]
+            workspace_id = read_workspace_id(workspace)
+            await wait_for_workspace_ready(client, workspace_id)
             workspace_info = await client.get("/api/v1/workspace")
             assert workspace_info.status_code == 200, workspace_info.text
-            workspace_id = json.loads((workspace / ".bkyd/workspace-identity.json").read_text())["workspace_id"]
             path = f"/api/v1/workspaces/{workspace_id}/resources/navigation"
             raw_path = f"/api/gateway/skill-sources/{gateway_id}/workspaces/{workspace_id}"
             gateway_path = raw_path + "/navigation"
@@ -338,13 +341,14 @@ async def test_real_workspace_gateway_navigation_is_fixed_lightweight_and_contai
             (second / ".bkyd/workspace-identity.json").unlink(missing_ok=True)
             registered = await client.post("/api/gateway/workspaces/local", json={"root_path": str(second), "name": "导航第二工作区"})
             assert registered.status_code == 200, registered.text
-            second_id = json.loads((second / ".bkyd/workspace-identity.json").read_text())["workspace_id"]
+            second_id = read_workspace_id(second)
             target = next(item for item in registered.json()["data"]["items"] if item["workspace_id"] == second_id)
             activated = await client.post(f"/api/gateway/workspaces/{target['workspace_id']}/activate")
             assert activated.status_code == 200, activated.text
             assert activated.json()["data"]["active_workspace"] == {
                 "gateway_id": gateway_id, "workspace_id": second_id,
             }
+            await wait_for_workspace_ready(client, second_id)
             active = await client.get("/api/v1/workspace")
             assert active.status_code == 200 and active.json()["data"]["workspace_id"] == second_id
             source_uri = resource_display_uri(scope="workspace", scope_id=workspace_id, kind="files", tail_segments=("root", "src", "中文 文件.v2.md"))
@@ -472,6 +476,7 @@ async def test_real_workspace_gateway_navigation_is_fixed_lightweight_and_contai
                 timeout=60, trust_env=False,
             ) as recovered_client:
                 # Gateway 就绪早于托管后端；先走真实工作区初始化，再计删除收尾期限。
+                await wait_for_workspace_ready(recovered_client, workspace_id)
                 recovered_workspace = await recovered_client.get("/api/v1/workspace")
                 assert recovered_workspace.status_code == 200, recovered_workspace.text
                 assert recovered_workspace.json()["data"]["workspace_id"] == workspace_id
@@ -501,7 +506,8 @@ async def test_real_gateway_navigation_grammar_errors_do_not_echo_native_input(
     try:
         async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}", headers=LOCAL_TOKEN_HEADERS,
                                      timeout=60, trust_env=False) as client:
-            workspace_id = (await client.get("/api/v1/workspace")).json()["data"]["workspace_id"]
+            workspace_id = read_workspace_id(workspace)
+            await wait_for_workspace_ready(client, workspace_id)
             registered = (await client.get("/api/gateway/workspaces", params={"check_health": False})).json()["data"]
             registry = home / "state/gateway/gateway.sqlite"
             with closing(sqlite3.connect(f"{registry.as_uri()}?mode=ro", uri=True)) as connection:
@@ -572,9 +578,10 @@ async def test_native_search_budgeted_pages_and_latency(
     try:
         async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{gateway.port}",
             headers=LOCAL_TOKEN_HEADERS, trust_env=False, timeout=20) as client:
+            workspace_id = read_workspace_id(workspace)
+            await wait_for_workspace_ready(client, workspace_id)
             info = await client.get("/api/v1/workspace")
             assert info.status_code == 200, info.text
-            workspace_id = json.loads((workspace / ".bkyd/workspace-identity.json").read_text())["workspace_id"]
             base = resource_display_uri(scope="workspace", scope_id=workspace_id, kind="files", tail_segments=("root",))
             path = f"/api/v1/workspaces/{workspace_id}/resources/navigation"
             cases = {

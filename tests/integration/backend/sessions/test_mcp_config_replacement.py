@@ -14,7 +14,6 @@ from app import main
 from app.core.path_utils import get_backyard_home, workspace_context
 from app.core.text_diff import apply_source_unified_diff
 from app.domain.itemized.epoch.source_protocol import parse_source_blocks
-from app.domain.itemized.serialization import normalize_wire_request
 from app.schemas.internal_v2.common import JobStatus
 from app.services.infrastructure.mcp.extension_catalog import MCP_GUIDANCE_SOURCE_ID
 from app.testing.model_stream import build_cassette, chat_completion_frames
@@ -40,6 +39,7 @@ from tests.support.rollout.execution import (
     _session,
     _start_job,
 )
+from tests.support.sealed_request_audit import assert_ordinary_dispatch
 
 
 async def wait_status(service, predicate):
@@ -155,7 +155,7 @@ async def test_watcher_replacement_preserves_sealed_network_target_and_publishes
     ready, release = asyncio.Event(), asyncio.Event()
     blocked_call = None
 
-    async def observe_phase(call_id, phase):
+    async def observe_phase(call_id, phase, *, details=None):
         if phase == "model.response_ready" and call_id == blocked_call:
             ready.set()
             await release.wait()
@@ -248,7 +248,7 @@ async def test_watcher_replacement_preserves_sealed_network_target_and_publishes
                 (sibling, sibling_session, sibling_thread, sibling_calls),
             ):
                 with workspace_context(container.workspace_id, container.workspace_root, session_catalog=container.session_catalog):
-                    # 每个实际模型请求均能由其 owner 的历史 assembly 精确重建。
+                    # 按原 owner 的装配记录冷读本次输入与工具，核对模型实收。
                     for call_id in model_calls:
                         record = json.loads((replay.artifacts / f"{call_id}.json").read_text(encoding="utf-8"))
                         assert record["identity"]["session_id"] == session and record["identity"]["thread_id"] == thread
@@ -257,8 +257,7 @@ async def test_watcher_replacement_preserves_sealed_network_target_and_publishes
                                 "SELECT assembly_id FROM context_assemblies WHERE model_call_id=?", (call_id,),
                             ).fetchone()
                         assembly = container.checkpointer.get_context_assembly(session, thread, assembly_id=assembly_id)
-                        assert assembly.request_hash_preimage == normalize_wire_request(record["request"])
-                        assembly.validate_hashes()
+                        assert_ordinary_dispatch(container.checkpointer, assembly, record["request"])
                     ledger = read_lease_snapshot(container.workspace_root / ".bkyd/resources.sqlite")
                     resources = {record["resource_id"] for record in ledger["records"] if record["kind"] == "mcp_connection"}
                     assert resources
@@ -405,7 +404,7 @@ async def test_disabled_sealed_call_commits_failure_and_releases_qualification_b
     first = None
     original_resource = None
 
-    async def observe_phase(call_id, phase):
+    async def observe_phase(call_id, phase, *, details=None):
         if phase != "model.response_ready":
             return
         if call_id == calls[0]:
@@ -444,8 +443,8 @@ async def test_disabled_sealed_call_commits_failure_and_releases_qualification_b
                 job = await _start_job(runner, "user", session_id, thread_id)
                 try:
                     await asyncio.wait_for(ready.wait(), 30)
-                    assert any(lease.lease_id.startswith("mcp-prepared:")
-                               for lease in first.external_resource_leases.leases_for_resource(original_resource))
+                    qualification, = first.external_resource_leases.leases_for_resource(original_resource)
+                    assert qualification.lease_id.startswith("mcp-execution:" if boundary == "turn" else "mcp-prepared:")
                     mcp_servers(payload)["schema"]["enabled"] = False
                     path.write_text(json.dumps(payload), encoding="utf-8")
                     await wait_status(first.config_service, lambda status: status.healthy and not owner.get_tool_ids())

@@ -5,18 +5,19 @@ from __future__ import annotations
 import asyncio
 import getpass
 import json
-import shlex
 import shutil
 import sqlite3
 import subprocess
+import sys
 from collections.abc import AsyncIterator, Callable
-from contextlib import AsyncExitStack, asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager, closing
 from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
 
 import commentjson
 import httpx
+import psutil
 
 from app.core.path_utils import get_session_path_resolver
 from app.core.workspace_identity import (
@@ -25,6 +26,7 @@ from app.core.workspace_identity import (
 from app.gateway.federation.ports import principal_ref_for_gateway
 from app.gateway.runtime.process_lifecycle import ManagedProcess
 from tests.harness.python.run_context import TestRunContext
+from tests.support.api_waiters import wait_for_workspace_ready
 from tests.support.catalog_session_bundle import seed_catalog_session_bundle
 from tests.support.developer_tools import (
     enable_developer_tools_plugins,
@@ -39,12 +41,15 @@ from tests.support.processes.gateway import (
     reset_gateway_persistent_state,
     start_gateway_process,
 )
-from tests.support.processes.gateway_ssh import GatewaySshTarget, wait_for_ssh_ready
+from tests.support.processes.gateway_ssh import (
+    GatewaySshTarget,
+    build_remote_pair_command,
+    wait_for_ssh_ready,
+)
 from tests.support.processes.scope import register_test_process, unregister_test_process
 from tests.support.processes.workspace import (
     BackendProcess,
     close_backend_process,
-    resolve_workspace_python_executable,
     start_backend_process,
     terminate_process,
 )
@@ -81,6 +86,15 @@ class CommunicationNode:
     def close_backend(self) -> None:
         close_backend_process(self.backend)
 
+    def interrupt_tunnel_to(self, peer: CommunicationNode) -> None:
+        """仅中断本装具入口到指定目标的唯一 SSH 转发，保留两端服务。"""
+        assert self.gateway and peer.gateway
+        assert self.gateway.process.poll() is None and peer.gateway.process.poll() is None
+        destination = f":127.0.0.1:{peer.gateway.port}"
+        tunnel, = (child for child in psutil.Process(self.gateway.process.pid).children(recursive=True)
+                   if child.name() in {"ssh", "ssh.exe"} and any(arg.endswith(destination) for arg in child.cmdline()))
+        tunnel.kill()
+
     @property
     def gateway_root(self) -> Path:
         home = self.gateway_home or self.workspace.parent / "backyard-home"
@@ -88,7 +102,7 @@ class CommunicationNode:
 
     def channels(self) -> list[tuple[str, str]]:
         database = self.gateway_root / "federation/control.sqlite"
-        with sqlite3.connect(database.as_uri() + "?mode=ro", uri=True) as connection:
+        with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as connection:
             return connection.execute("SELECT peer_gateway_id,direction FROM federation_channel_registry").fetchall()
 
     async def session_node(self, session_id: str) -> Path:
@@ -101,6 +115,57 @@ class CommunicationNode:
 def _close_ssh(owner: ManagedProcess) -> None:
     owner.close(timeout_seconds=10)
     unregister_test_process(owner)
+
+
+@asynccontextmanager
+async def open_local_ssh(
+    context: TestRunContext, ports: TestFilePorts,
+    on_sshd_started: Callable[[subprocess.Popen[str], Path], None] | None = None,
+) -> AsyncIterator[GatewaySshTarget]:
+    root = context.project_root
+    sshd = shutil.which("sshd")
+    if sshd is None:
+        raise RuntimeError("C3 真实 localhost SSH harness 缺少 sshd")
+    ssh_root = context.artifacts_dir / "c3-ssh"
+    ssh_root.mkdir(mode=0o700, parents=True)
+    private_key = ssh_root / "private_key"
+    known_hosts = ssh_root / "known_hosts"
+    config = ssh_root / "sshd_config"
+    async with AsyncExitStack() as resources:
+        resources.callback(private_key.unlink, missing_ok=True)
+        # 每次只接受当前测试生成的密钥，不向宿主安装公钥。
+        await asyncio.to_thread(
+            subprocess.run, ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(private_key)],
+            check=True, timeout=10, stdin=subprocess.DEVNULL,
+        )
+        private_key.chmod(0o600)
+        public_key = private_key.with_suffix(".pub")
+        known_hosts.write_text(f"[127.0.0.1]:{ports.port(60)} " + public_key.read_text())
+        config.write_text("\n".join([
+            f"Port {ports.port(60)}", "ListenAddress 127.0.0.1", f'HostKey "{private_key.as_posix()}"',
+            f'AuthorizedKeysFile "{public_key.as_posix()}"', f'PidFile "{(ssh_root / "sshd.pid").as_posix()}"',
+            "PasswordAuthentication no", "KbdInteractiveAuthentication no", "PubkeyAuthentication yes",
+            *([] if sys.platform == "win32" else ["StrictModes no"]),
+            "AllowTcpForwarding yes", "LogLevel VERBOSE", "",
+        ]))
+        # Windows OpenSSH 的子会话向继承的同步 stderr 连续写入时会阻塞握手。
+        log = resources.enter_context((ssh_root / "startup.log").open("w"))
+        process = await asyncio.to_thread(
+            subprocess.Popen, [sshd, "-D", "-E", str(ssh_root / "sshd.log"), "-f", str(config)],
+            stdout=log, stderr=log, text=True, start_new_session=True,
+        )
+        ssh_owner = ManagedProcess(process=process, log_file=log)
+        register_test_process(ssh_owner, lambda: _close_ssh(ssh_owner))
+        resources.push_async_callback(asyncio.to_thread, _close_ssh, ssh_owner)
+        if on_sshd_started is not None:
+            on_sshd_started(process, config)
+        username = getpass.getuser()
+        target = GatewaySshTarget(
+            "communication-localhost", "windows" if sys.platform == "win32" else "macos" if sys.platform == "darwin" else "linux",
+            "127.0.0.1", ports.port(60), username, private_key, known_hosts, str(root), str(root / ".venv"),
+        )
+        await asyncio.to_thread(wait_for_ssh_ready, target)
+        yield target
 
 
 @asynccontextmanager
@@ -126,26 +191,6 @@ async def open_communication_triad(
     alternate_target: str | None = None,
 ) -> AsyncIterator[dict[str, CommunicationNode]]:
     ports = ports or integration_ports_for_file(context.test_file)
-    root = context.project_root
-    sshd = shutil.which("sshd")
-    if sshd is None:
-        raise RuntimeError("C3 真实 localhost SSH harness 缺少 sshd")
-    ssh_root = context.artifacts_dir / "c3-ssh"
-    ssh_root.mkdir(parents=True, exist_ok=True)
-    private_key = ssh_root / "private_key"
-    shutil.copyfile(root / "asset/gateway_ssh/backyard_gateway_e2e_ed25519", private_key)
-    private_key.chmod(0o600)
-    public_key = (root / "asset/gateway_ssh/backyard_gateway_e2e_ed25519.pub").read_text()
-    (ssh_root / "authorized_keys").write_text(public_key)
-    known_hosts = ssh_root / "known_hosts"
-    known_hosts.write_text(f"[127.0.0.1]:{ports.port(60)} " + " ".join(public_key.split()[:2]) + "\n")
-    config = ssh_root / "sshd_config"
-    config.write_text("\n".join([
-        f"Port {ports.port(60)}", "ListenAddress 127.0.0.1", f"HostKey {private_key}",
-        f"AuthorizedKeysFile {ssh_root / 'authorized_keys'}", f"PidFile {ssh_root / 'sshd.pid'}",
-        "UsePAM no", "PasswordAuthentication no", "KbdInteractiveAuthentication no",
-        "PubkeyAuthentication yes", "StrictModes no", "AllowTcpForwarding yes", "LogLevel VERBOSE", "",
-    ]))
     layout = tuple(zip(("a", "b", "c"), node_port_offsets, strict=True))
     if same_backend_routes:
         layout = layout[:2]
@@ -172,16 +217,8 @@ async def open_communication_triad(
         # 复用公共计划；pytest 在所有服务退出后统一归还端口。
         for offset in sorted(service_offsets):
             ports.port(offset)
-        log = resources.enter_context((ssh_root / "sshd.log").open("w"))
-        process = await asyncio.to_thread(subprocess.Popen, [sshd, "-D", "-e", "-f", str(config)], stdout=log, stderr=log, text=True, start_new_session=True)
-        ssh_owner = ManagedProcess(process=process, log_file=log)
-        register_test_process(ssh_owner, lambda: _close_ssh(ssh_owner))
-        resources.push_async_callback(asyncio.to_thread, _close_ssh, ssh_owner)
-        if on_sshd_started is not None:
-            on_sshd_started(process, config)
-        username = getpass.getuser()
-        target = GatewaySshTarget("communication-localhost", "linux", "127.0.0.1", ports.port(60), username, private_key, known_hosts, str(root), str(root / ".venv"))
-        await asyncio.to_thread(wait_for_ssh_ready, target)
+        ssh = await resources.enter_async_context(open_local_ssh(context, ports, on_sshd_started))
+        username, private_key, known_hosts = ssh.username, ssh.private_key, ssh.known_hosts_path
         workspaces = {}
         backend_ports = {}
         gateway_nodes = {}
@@ -248,13 +285,12 @@ async def open_communication_triad(
             if name in entry_nodes:
                 config_path = gateway_configs[name]
                 payload = commentjson.loads(config_path.read_text())
-                python = resolve_workspace_python_executable(root)
                 settings = payload.setdefault("settings", {}).setdefault("gateway", {})
                 settings["workspaces"] = [{
                     "kind": "remote_gateway", "connection_id": connection_id, "name": "C3 " + connection_id,
                     "host": "127.0.0.1", "port": ports.port(60), "username": username, "private_key_path": str(private_key),
                     "remote_gateway_port": ports.port(peer_offset + 1), "activate": False,
-                    "remote_pair_command": f"cd {shlex.quote(str(root))} && {shlex.quote(str(python))} -m app.gateway.federation_pairing",
+                    "remote_pair_command": build_remote_pair_command(ssh),
                 } for peer, peer_offset, connection_id in routes]
                 if grant_reverse_access:
                     # 协作装具显式允许测试节点中继；准入验收使用真实默认拒绝。
@@ -347,4 +383,8 @@ async def open_communication_triad(
                 for entry, _ in entries for peer, _, _ in routes if peer == name)
         assert len({node.workspace_id for node in nodes.values()}) == (1 if same_backend_routes else 3)
         assert len({id(node.backend.process) for node in nodes.values()}) == (1 if same_backend_routes else 3)
+        # 联邦通道就绪时，各 Gateway 可能仍在结算本地工作区启动。
+        async with asyncio.TaskGroup() as startup:
+            for node in nodes.values():
+                startup.create_task(wait_for_workspace_ready(node.client, node.workspace_id))
         yield nodes

@@ -56,7 +56,7 @@ async def test_first_oauth_remains_discoverable_and_connect_uses_real_call_ident
             }
             interactions.append(build_cassette(
                 asset_id=f"connection-control-{index}", model="control-replay-model",
-                url="https://opencode.ai/zen/v1/chat/completions",
+                url="https://provider.invalid/v1/chat/completions",
                 frames=chat_completion_frames(
                     response_id=f"chatcmpl-connection-control-{index}", model="control-replay-model",
                     deltas=({"role": "assistant", **delta},), finish_reason="tool_calls" if index < len(operations) else "stop",

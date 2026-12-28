@@ -11,13 +11,17 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 from app.core.sqlite_state import load_sql, utc_now_text
+from app.domain.itemized.compaction import summary_output_refs
 from app.domain.itemized.dispatch_ref import SealedContextDispatchRef
 from app.domain.itemized.identity.detail_ref import DetailRef
 from app.domain.itemized.identity.item_projection import ItemProjectionManifest
 from app.domain.itemized.identity.refs import ContextRef
 from app.domain.itemized.records import CanonicalItemRecord
 from app.domain.itemized.serde.assembly import parse_context_selection_entry
-from app.domain.itemized.serde.registry import parse_context_ref, parse_contribution
+from app.domain.itemized.serde.registry import (
+    parse_contribution,
+    parse_frozen_context_ref,
+)
 from app.services.infrastructure.rollout_context.assembly.content_store import (
     pack_retired_manifest,
     project_retired_snapshot,
@@ -31,6 +35,7 @@ from app.services.infrastructure.rollout_context.assembly.reader import (
     read_committed_assembly_manifest,
 )
 from app.services.infrastructure.rollout_context.assembly.replay_retention import (
+    APPLIED_RESOURCE_BODIES,
     UNDISPATCHED_CONTROL_REQUEST,
     replay_evidence_ordinals,
 )
@@ -39,11 +44,9 @@ from app.services.infrastructure.rollout_context.checkpoint.codec.pending_messag
     visit_message_write_references,
 )
 from app.services.infrastructure.rollout_context.checkpoint.durable.message_writes import (
-    PendingMessageReferences,
     decode_message_reference,
-)
-from app.services.infrastructure.rollout_context.checkpoint.durable.writes import (
-    _pending_write_row,
+    frozen_message_group,
+    validate_pending_write,
 )
 from app.services.infrastructure.rollout_context.runtime.detail_manifest import (
     RESOURCE_BODY_OWNER,
@@ -101,7 +104,7 @@ def _include_context_ref(
     require_historical_scope(connection, ref.session_id, ref.thread_id)
     if ref.ref_type == "canonical_item":
         row = connection.execute(
-            "SELECT content_hash,payload_length,source_revision,item_sequence "
+            "SELECT item_sequence,payload_length,source_revision,semantic_kind,payload_kind,status "
             "FROM item_catalog WHERE item_id=?", (ref.ref_id,),
         ).fetchone()
         if row is None and read_inherited_items is not None:
@@ -109,7 +112,7 @@ def _include_context_ref(
             if ContextRef.canonical_item(item, session_id=ref.session_id, thread_id=ref.thread_id) != ref:
                 raise ValueError("source-mismatch: 继承 canonical 正文与封存引用不一致")
             return
-        if row != (ref.content_hash, ref.content_length, ref.source_revision, ref.item_sequence):
+        if row != (ref.item_sequence, ref.content_length, ref.source_revision, ref.semantic_kind, ref.payload_kind, ref.status):
             raise ValueError("source-mismatch: typed canonical 正文依赖缺失或 manifest 不一致")
         connection.execute(
             "INSERT OR IGNORE INTO fork_selected_items(item_id) VALUES (?)", (ref.ref_id,),
@@ -120,10 +123,10 @@ def _include_context_ref(
 
 def select_view_prefix(
     storage: RolloutStorage, connection: sqlite3.Connection, *,
+    source_jsonl: Path,
     source_view_id: str, anchor_item_id: str | None, context_cutoff: int | None,
     source_checkpoint_id: str | None, checkpoint_ns: str = "",
     commit_cutoff: int | None = None, read_inherited_items: ReadInheritedItems | None = None,
-    jsonl_path: Path,
 ) -> None:
     """SQLite 去重、防环；只有可见根展开 canonical 正文，封存详情留作 backing。"""
     if anchor_item_id is None:
@@ -289,6 +292,10 @@ def select_view_prefix(
                         "INSERT OR IGNORE INTO fork_selected_items(item_id) VALUES (?)", (original.item_id,),
                     )
             if kind == "compaction_summary":
+                with source_jsonl.open("rb") as stream:
+                    summary = storage._read_item_at(connection, stream, sequence=sequence, offset=offset, length=length)
+                for output in summary_output_refs(summary):
+                    _include_context_ref(connection, output, read_inherited_items)
                 # 历史范围沿摘要链继承。旧摘要只作为回读支撑，不重新成为可见消息。
                 connection.execute(
                     "INSERT OR IGNORE INTO fork_selected_items(item_id) "
@@ -378,7 +385,7 @@ def select_view_prefix(
                     (source_checkpoint_id, source_checkpoint_id),
                 )
             _include_delta_history(connection)
-            _include_pending_message_references(storage, connection, jsonl_path=jsonl_path)
+            _include_pending_message_references(storage, connection)
             # 无输出的完成边界没有 ModelCall producer，由已选 checkpoint 的冻结请求引用保留事实。
             connection.execute(
                 "INSERT INTO fork_selected_assemblies(assembly_id,expand_body) "
@@ -397,15 +404,16 @@ def select_view_prefix(
             continue
         for assembly_id, expand_body, detail_key in assemblies:
             manifest = read_committed_assembly_manifest(
-                connection, *source_owner, assembly_id=assembly_id, validate_replay=expand_body == 1,
+                connection, *source_owner, assembly_id=assembly_id, validate_replay=expand_body == 1, retiring=expand_body < 1,
             )
             owner = (manifest["session_id"], manifest["thread_id"])
             previous, transition = read_snapshot_seal_lineage(manifest) if expand_body >= 0 else (None, None)
-            if manifest["model_call_id"] is not None:
-                connection.execute(
-                    "INSERT OR IGNORE INTO fork_selected_model_calls(model_call_id) VALUES (?)",
-                    (manifest["model_call_id"],),
-                )
+            # 同一封存可能经历多次失败，原调用和最终输出之间的每次重试都属于该切点。
+            connection.execute(
+                "INSERT OR IGNORE INTO fork_selected_model_calls(model_call_id) "
+                "SELECT model_call_id FROM model_calls WHERE assembly_id=?",
+                (assembly_id,),
+            )
             predecessor_ids = {previous}
             if transition is not None:
                 connection.execute(
@@ -434,10 +442,12 @@ def select_view_prefix(
                     "INSERT OR IGNORE INTO fork_selected_assemblies(assembly_id,expand_body) VALUES (?,-1)",
                     (predecessor_id,),
                 )
+            if expand_body >= 0:
+                # 只带走切点内真正采用的版本。仅作前驱证明的 header 不扩大资源闭包。
                 connection.execute(
-                    "INSERT OR IGNORE INTO fork_selected_model_calls(model_call_id) "
-                    "SELECT model_call_id FROM model_calls WHERE assembly_id=?",
-                    (predecessor_id,),
+                    "INSERT OR IGNORE INTO fork_selected_details(detail_ref) "
+                    f"SELECT detail_ref FROM ({APPLIED_RESOURCE_BODIES}) WHERE assembly_id=? AND checkpoint_ns=?",
+                    (assembly_id, checkpoint_ns),
                 )
             if expand_body == 1:
                 connection.execute(
@@ -446,7 +456,7 @@ def select_view_prefix(
                     "FROM resource_activation_assembly_bindings WHERE assembly_id=?",
                     (assembly_id,),
                 )
-            if expand_body < 1 and "_replay" in manifest:
+            if expand_body < 1 and ("_replay" in manifest or "_adopted" in manifest):
                 evidence = replay_evidence_ordinals(connection, assembly_id=assembly_id)
                 manifest, released = project_retired_snapshot(connection, manifest, evidence_ordinals=evidence)
                 connection.execute(
@@ -536,7 +546,7 @@ def select_view_prefix(
                         raise ValueError("source-mismatch: compaction result 必须携带冻结正文")
                     dispatch = SealedContextDispatchRef.from_dict(manifest["dispatch_ref"])
                     for output in manifest["output_refs"]:
-                        _include_context_ref(connection, parse_context_ref(output), read_inherited_items)
+                        _include_context_ref(connection, parse_frozen_context_ref(output), read_inherited_items)
                     connection.execute(
                         "INSERT INTO fork_selected_assemblies(assembly_id,expand_body) VALUES (?,0) "
                         "ON CONFLICT(assembly_id) DO UPDATE SET expand_body=MAX(expand_body,0),"
@@ -615,7 +625,7 @@ def _include_runtime_states(storage: RolloutStorage, connection: sqlite3.Connect
 
 
 def _include_pending_message_references(
-    storage: RolloutStorage, connection: sqlite3.Connection, *, jsonl_path: Path,
+    storage: RolloutStorage, connection: sqlite3.Connection,
 ) -> None:
     session_id, thread_id = current_scope(connection)
     for row in connection.execute(
@@ -624,18 +634,16 @@ def _include_pending_message_references(
         "FROM fork_selected_checkpoints selected CROSS JOIN pending_writes pending USING(checkpoint_id) "
         "CROSS JOIN checkpoints checkpoint USING(checkpoint_id)",
     ):
-        _pending_write_row(tuple(row[:10]))
+        validate_pending_write(tuple(row[:10]))
         if not row[4].startswith(MESSAGE_REFERENCE_SERIALIZER):
             continue
-        references = PendingMessageReferences(
-            storage, connection, session_id=session_id, thread_id=thread_id,
-            checkpoint_ns=row[10], jsonl_path=jsonl_path,
-        )
-
-        def include(reference, *, references=references):
+        def include(reference, *, namespace=row[10]):
+            group = frozen_message_group(
+                connection, reference, owner=(session_id, thread_id), checkpoint_ns=namespace,
+            )
             connection.executemany(
                 "INSERT OR IGNORE INTO fork_selected_items(item_id) VALUES (?)",
-                ((item_id,) for item_id, _digest in references.frozen_group(reference)),
+                ((item_id,) for item_id, _sequence in group),
             )
 
         descriptor = decode_message_reference(storage, row[4], row[5])
@@ -711,7 +719,7 @@ def _prune_prefix_facts(connection: sqlite3.Connection) -> None:
     # 较早冻结的完整副本进入旧前缀裁剪时，保留被排除原件的行号。
     connection.execute(
         "UPDATE compaction_history_range_index AS range SET item_sequence=NULL,detached_item_id=item.item_id,"
-        "detached_revision=item.source_revision,detached_hash=item.content_hash FROM item_catalog item "
+        "detached_item_sequence=item.item_sequence FROM item_catalog item "
         "WHERE range.item_sequence=item.item_sequence "
         "AND NOT EXISTS (SELECT 1 FROM fork_selected_items selected WHERE selected.item_id=item.item_id)",
     )
@@ -738,7 +746,7 @@ def _prune_prefix_facts(connection: sqlite3.Connection) -> None:
     connection.execute(
         "DELETE FROM model_calls WHERE model_call_id NOT IN (SELECT model_call_id FROM fork_selected_model_calls)",
     )
-    for table in ("context_assembly_contribution_uses", "context_assembly_selection_uses"):
+    for table in ("context_assembly_contribution_uses", "context_assembly_selection_uses", "context_assembly_ranges", "context_range_roots"):
         connection.execute(
             f"DELETE FROM {table} WHERE seal_sequence NOT IN ("
             "SELECT assembly.seal_sequence FROM fork_selected_assemblies chosen "

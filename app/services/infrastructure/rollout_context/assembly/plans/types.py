@@ -22,9 +22,9 @@ class ContextPlanRegistration:
     session_id: str
     thread_id: str
     draft: ContextRequestPlan
-    creation_hash: str
-    draft_hash: str
-    draft_manifest: bytes = field(repr=False)
+    creation_hash: str | None
+    draft_hash: str | None
+    draft_manifest: bytes | None = field(repr=False)
     revision: int
     plan_state: str
     assembly_id: str | None
@@ -35,16 +35,31 @@ class ContextPlanRegistration:
 
 
 @dataclass(frozen=True, slots=True)
-class ContextPlanSeal:
-    """同一封存事务消费一次核验结果；规范文本用于核对本次实际写入。"""
+class ContextPlanAdoption:
+    """普通采用只登记创建身份，写入队列不持有整份草稿。"""
 
-    registered: ContextPlanRegistration
+    session_id: str
+    thread_id: str
+    plan_id: str
+    creation_key: str
+    assembly_id: str | None = None
+
+    @property
+    def plan_state(self) -> str:
+        return "sealed" if self.assembly_id is not None else "unsealed"
+
+
+@dataclass(frozen=True, slots=True)
+class ContextPlanSeal:
+    """同一封存事务核验并写入的投影，不脱离事务保存。"""
+
+    registered: ContextPlanRegistration | ContextPlanAdoption
     snapshot: ContextAssemblySnapshot
-    snapshot_json: str
+    projection: dict[str, object] | None = field(repr=False)
     seal_idempotency_key: str
-    seal_input_hash: str
+    seal_input_hash: str | None
     detail_key: str | None
-    seal_hash: str
+    seal_hash: str | None
 
 
 @dataclass(frozen=True, slots=True)

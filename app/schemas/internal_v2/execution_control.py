@@ -12,14 +12,22 @@ class ThreadActivityControlRequest(BaseModel):
     operation_id: str = Field(pattern=r"^[0-9a-f]{32}$")
 
 
-class ThreadExecutionControlRequest(BaseModel):
+class ThreadStopControlRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    action: Literal["resume", "stop"]
+    action: Literal["stop"]
     expected_execution_id: str | None
 
 
-ThreadControlRequest = ThreadActivityControlRequest | ThreadExecutionControlRequest
+class ThreadResumeControlRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    action: Literal["resume"]
+    expected_execution_id: str | None
+    expected_pause_id: str = Field(min_length=1)
+
+
+ThreadControlRequest = ThreadActivityControlRequest | ThreadResumeControlRequest | ThreadStopControlRequest
 
 
 class ThreadInterruptReceiptDTO(BaseModel):
@@ -37,4 +45,5 @@ class ThreadExecutionControlDTO(BaseModel):
     state: Literal["idle", "running", "pausing", "paused"]
     advancement_paused: bool
     can_resume: bool
+    pause_id: str | None = None
     interrupt_receipt: ThreadInterruptReceiptDTO | None = None

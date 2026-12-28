@@ -19,13 +19,19 @@ import time
 from dataclasses import dataclass
 from typing import Literal, Protocol
 
+from cachetools import LRUCache
+
 from app.core.failures import failure_detail
 from app.core.search_deadline import bounded_seconds
-
-logger = logging.getLogger(__name__)
-
+from app.gateway.federation.desktop import (
+    DESKTOP_STREAM,
+    DesktopStreams,
+    Frame,
+    WriteFrame,
+)
 from app.gateway.federation.identity import FederationPeerIdentity
 from app.gateway.federation.protocol import (
+    FRAME_DESKTOP,
     FRAME_PING,
     FRAME_PONG,
     FRAME_REQUEST,
@@ -53,6 +59,8 @@ from app.protocol.federation import (
     FederationError,
     close_code_for,
 )
+
+logger = logging.getLogger(__name__)
 
 # 心跳间隔与超时；超时必须显式关闭 channel 并让 in-flight 请求失败。
 HEARTBEAT_INTERVAL_SECONDS = 2.0
@@ -90,6 +98,8 @@ class FederationTransport(Protocol):
 
 class FederationRequestHandler(Protocol):
     """按方法名处理入站 request；无法处理必须抛 :class:`FederationError`。"""
+
+    async def serve_desktop(self, session: FederationChannelSession, request: Frame, write: WriteFrame) -> None: ...
 
     async def handle(
         self,
@@ -140,11 +150,17 @@ class FederationChannelSession:
         self._heartbeat_timeout = heartbeat_timeout_seconds
         self._request_timeout = request_timeout_seconds
         self._pending: dict[str, asyncio.Future[dict[str, object]]] = {}
+        # 本地取消不会取消对端执行。只在原 channel 限量保留尚欠一次回执的标识和方法。
+        self._abandoned: LRUCache[str, str] = LRUCache(maxsize=1024)
         self._last_pong_at = asyncio.get_event_loop().time()
         self._closing = asyncio.Event()
         self._tasks: set[asyncio.Task[None]] = set()
         self._closed_reason: FederationError | None = None
         self._transport_close_task: asyncio.Task[None] | None = None
+        self.desktop = DesktopStreams(self)
+
+    async def serve_desktop(self, request: Frame, write: WriteFrame) -> None:
+        await self._handler.serve_desktop(self, request, write)
 
     @property
     def channel_instance_id(self) -> str:
@@ -205,6 +221,7 @@ class FederationChannelSession:
         pending = [task for task in self._tasks if not task.done()]
         for task in pending:
             task.cancel()
+        pending.extend(task for task, _ in self.desktop.writers.values() if not task.done())
         if pending:
             try:
                 await asyncio.gather(*pending, return_exceptions=True)
@@ -292,7 +309,11 @@ class FederationChannelSession:
                         ).encode()
                     )
                     return await future
-            except TimeoutError as timeout_error:
+            except (asyncio.CancelledError, TimeoutError) as interrupted:
+                if correlation_id in self._pending:
+                    self._abandoned[correlation_id] = method
+                if isinstance(interrupted, asyncio.CancelledError):
+                    raise
                 # 超时统一为稳定的联邦错误码，与联邦其余拒绝路径同一种失败表达；
                 # 绝不把裸 asyncio.TimeoutError 与结构化错误并存成第二条路径。
                 raise FederationError(
@@ -303,7 +324,7 @@ class FederationChannelSession:
                         "timeout_seconds": effective_timeout,
                         "deadline_at": deadline_at,
                     },
-                ) from timeout_error
+                ) from interrupted
         except FederationError as error:
             if (method == METHOD_RELAY and request.get("operation") in (*THREAD_COLLABORATION_OPERATIONS, "send", "reply")
                     and error.code in {FEDERATION_CHANNEL_CLOSED, FEDERATION_CHANNEL_HEARTBEAT_TIMEOUT, FEDERATION_DEADLINE_EXCEEDED}):
@@ -333,10 +354,12 @@ class FederationChannelSession:
             return
         self._closed_reason = error
         self._closing.set()
+        self.desktop.close()
         for future in self._pending.values():
             if not future.done():
                 future.set_exception(error)
         self._pending.clear()
+        self._abandoned.clear()
         self._transport_close_task = asyncio.create_task(
             self._close_transport(error)
         )
@@ -374,7 +397,9 @@ class FederationChannelSession:
                 except FederationError as error:
                     await self._fail_closed(error, notify_peer=False)
                     return
-                if frame.frame_type == FRAME_RESPONSE:
+                if frame.frame_type == FRAME_DESKTOP:
+                    self.desktop.dispatch(frame.payload)
+                elif frame.frame_type == FRAME_RESPONSE:
                     try:
                         self._dispatch_response(frame)
                     except FederationError as error:
@@ -425,34 +450,41 @@ class FederationChannelSession:
     def _dispatch_response(self, frame: FederationFrame) -> None:
         correlation_id = require_correlation_id(frame.payload)
         future = self._pending.get(correlation_id)
-        if future is None:
-            # 未知 correlation 的 response 是协议错误，但不宽恕为静默忽略：
-            # 记录后立即让 channel 失败，避免半开状态掩盖对端错乱。
+        if future is None and correlation_id not in self._abandoned:
             raise FederationError(
                 FEDERATION_MALFORMED_FRAME,
                 f"收到未知 correlation 的 response: {correlation_id}",
             )
-        if future.done():
-            return
-        if frame.payload.get("ok") is True:
-            future.set_result(require_mapping(frame.payload, "result"))
-            return
-        wire = frame.payload.get("error")
-        if not isinstance(wire, dict):
-            future.set_exception(
-                FederationError(FEDERATION_MALFORMED_FRAME, "response 缺少 error 对象")
+        outcome = self._response_outcome(frame.payload)
+        if future is None:
+            method = self._abandoned.pop(correlation_id)
+            logger.debug(
+                "联邦请求已停止等待，收到迟到回执: channel=%s, method=%s, correlation=%s",
+                self.channel_instance_id, method, correlation_id,
             )
             return
-        code = str(wire.get("code") or FEDERATION_MALFORMED_FRAME)
+        # 先消费标识，避免回执先于调用方的取消清理到达时再次登记。
+        del self._pending[correlation_id]
+        if future.cancelled():
+            return
+        if isinstance(outcome, FederationError):
+            future.set_exception(outcome)
+        else:
+            future.set_result(outcome)
+
+    @staticmethod
+    def _response_outcome(payload: dict[str, object]) -> dict[str, object] | FederationError:
+        if payload.get("ok") is True and "error" not in payload:
+            return require_mapping(payload, "result")
+        if payload.get("ok") is not False or "result" in payload:
+            raise FederationError(FEDERATION_MALFORMED_FRAME, "response 的 ok 与结果不符")
+        wire = require_mapping(payload, "error")
+        code = require_str(wire, "code")
         try:
-            response_error = FederationError(
+            return FederationError(
                 code,
-                str(wire.get("message") or "对端返回未命名错误"),
-                detail=(
-                    wire.get("detail")
-                    if isinstance(wire.get("detail"), dict)
-                    else None
-                ),
+                require_str(wire, "message"),
+                detail=require_mapping(wire, "detail") if "detail" in wire else None,
             )
         except ValueError as cause:
             raise FederationError(
@@ -460,7 +492,6 @@ class FederationChannelSession:
                 "对端响应包含未登记的联邦错误码",
                 detail={"remote_code": code},
             ) from cause
-        future.set_exception(response_error)
 
     async def _serve_request(
         self, frame: FederationFrame, correlation_id: str
@@ -555,7 +586,7 @@ def build_hello_payload(
         "gateway_id": local_gateway_id,
         "public_key_pem": public_key_pem,
         "channel_epoch": channel_epoch,
-        "capabilities": [THREAD_COLLABORATION_CAPABILITY],
+        "capabilities": [THREAD_COLLABORATION_CAPABILITY, DESKTOP_STREAM],
     }
 
 

@@ -19,14 +19,14 @@ import type { IEditorResolverService } from '../../upstream/src/vs/workbench/ser
 import type { IWorkingCopyBackupService } from '../../upstream/src/vs/workbench/services/workingCopy/common/workingCopyBackup.js';
 import { newWriteableStream, ReadableStreamEvents } from '../../upstream/src/vs/base/common/stream.js';
 import { IFileService, FileSystemProviderCapabilities, IFileSystemProviderWithFileReadWriteCapability, IFileSystemProviderWithFileReadStreamCapability, IFileReadStreamOptions, IFileWriteOptions, IStat, FileType, IFileChange, FileChangeType, createFileSystemProviderError, FileSystemProviderErrorCode, FileOperationError, FileOperationResult, toFileSystemProviderErrorCode } from '../../upstream/src/vs/platform/files/common/files.js';
-import type { WorkspaceDirectoryRevisionDTO, WorkspaceFileContentDTO, WorkspaceFileReferencesDTO } from '@backyard/protocol/json/workspace/v2/public';
+import type { WorkspaceDirectoryRevisionDTO, WorkspaceFileContentDTO } from '@backyard/protocol/json/workspace/v2/public';
 import type { ResourceNavigationResultDTO } from '@backyard/protocol/json/workspace/v2/public';
 import type { WorkspaceOwner, WorkspaceRouteOwner } from '../../../web/src/api/workspaceIdentity.js';
 import { AUDIO_PREVIEW_EDITOR_ID, IMAGE_PREVIEW_EDITOR_ID, VIDEO_PREVIEW_EDITOR_ID } from '../../upstream/src/vs/workbench/contrib/mediaPreview/common/mediaPreview.js';
 import { gatewayWorkspaceKey, workspaceRequestKey } from '../../../web/src/api/workspaceIdentity.js';
 import { streamWorkspaceFileEvents } from '../../../web/src/api/stream/workspaceFileEvents.js';
-import { decodeFileTreePath, getWorkspaceFileRoots, getWorkspaceFiles, readWorkspaceRawFile, getWorkspaceRawFileMimeType } from '../../../web/src/api/workspaceFilesystem.js';
-import { onGatewayTokenInvalidated } from '../../../web/src/api/http.js';
+import { decodeFileTreePath, getWorkspaceFileRoots, getWorkspaceFiles, resolveWorkspaceFileReferences, readWorkspaceRawFile, getWorkspaceRawFileMimeType } from '../../../web/src/api/workspaceFilesystem.js';
+import { onGatewayTokenInvalidated, type RequestJsonInit } from '../../../web/src/api/http.js';
 import { resourceFileRootUri } from '../../../web/src/utils/workspaceFileReferences.js';
 import { gateway, GatewayRequestError } from './agentApi.js';
 import { workspaceContext } from './workspaceContext.js';
@@ -208,15 +208,13 @@ export async function canonicalWorkspaceFileResources(resources: readonly URI[],
     for (let offset = 0; offset < indices.length; offset += 100) {
       signal?.throwIfAborted();
       const batch = indices.slice(offset, offset + 100);
-      const reply = await gateway.request<WorkspaceFileReferencesDTO>('/api/v1/workspace/files/references', {
-        method: 'POST', signal, body: JSON.stringify({ paths: batch.map(index => workspaceFileSource(resources[index]).path) }),
-      }, workspaceKey);
-      if (reply.uris.length !== batch.length) throw new Error('文件规范引用响应与批量输入不配对');
+      const uris = await resolveWorkspaceFileReferences(0,
+        batch.map(index => workspaceFileSource(resources[index]).path), workspaceKey, signal);
       batch.forEach((index, position) => {
         const original = workspaceFileSource(resources[index]);
-        const root = resourceFileRootUri(reply.uris[position]);
+        const root = resourceFileRootUri(uris[position]);
         if (!root) throw new Error('文件规范引用响应缺少 owner 文件根');
-        const canonical = workspaceFileUri(original, reply.uris[position], root).with({ query: resources[index].query });
+        const canonical = workspaceFileUri(original, uris[position], root).with({ query: resources[index].query });
         if (canonical.path === resources[index].path) return;
         openRoutes.set(canonical, openRoutes.get(resources[index])!);
         result[index] = canonical;
@@ -392,7 +390,7 @@ class WorkspaceFiles implements IFileSystemProviderWithFileReadWriteCapability, 
       throw error;
     }
   }
-  private request<T>(resource: URI, endpoint: string, options: RequestInit = {}): Promise<T> {
+  private request<T>(resource: URI, endpoint: string, options: RequestJsonInit = {}): Promise<T> {
     return this.access(resource, workspaceKey => gateway.request<T>(endpoint, options, workspaceKey));
   }
   private async content(resource: URI, options: RequestInit = {}): Promise<WorkspaceFileContentDTO> {
@@ -471,7 +469,7 @@ class WorkspaceFiles implements IFileSystemProviderWithFileReadWriteCapability, 
   async stat(resource: URI): Promise<IStat> {
     const source = workspaceFileSource(resource);
     const result = await this.request<ResourceNavigationResultDTO>(resource, `/api/v1/workspaces/${source.workspaceId}/resources/navigation`, {
-      method: 'POST', body: JSON.stringify({ uri: source.path, operation: 'describe' }),
+      method: 'POST', operation: 'read', body: JSON.stringify({ uri: source.path, operation: 'describe' }),
     });
     const { node } = result;
     // 固定工作区入口已核验完整 owner；远端响应会补齐 authority，不能按字符串拒绝等价 URI。

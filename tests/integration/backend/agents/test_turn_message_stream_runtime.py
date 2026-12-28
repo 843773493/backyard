@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from app.core.filesystem import native_io_path
 from app.core.path_utils import get_session_path_resolver
 from app.core.session_catalog_resolver import SessionCatalogPathResolver
 from app.core.turn_execution_scope import (
@@ -16,7 +17,6 @@ from app.core.turn_execution_scope import (
     TurnControlCoordinator,
     TurnExecutionScope,
 )
-from app.domain.message_stream.errors import MessageStreamError
 from app.services.infrastructure.external_resource_leases import (
     ExternalResourceLeaseLedger,
 )
@@ -30,7 +30,10 @@ from app.services.orchestration.message_stream.activities import (
 from app.services.orchestration.message_stream.runtime import MessageStreamRuntime
 from tests.harness.python.run_context import TestRunContext
 from tests.support.catalog_session_bundle import seed_catalog_session_bundle
-from tests.support.messages import admit_message_stream_writer
+from tests.support.messages import (
+    accepted_stream_interrupt,
+    admit_message_stream_writer,
+)
 
 
 @pytest.fixture
@@ -197,7 +200,7 @@ async def test_control_race_accepts_interrupt_once_and_rejects_resume(
     writer = await store.open(thread_id=store._path_resolver.main_thread_id(session_id), session_id=session_id, turn_id="job_control_race")
     scope = TurnExecutionScope(writer.turn_stream_id)
     inbox = await AgentControlInbox.open(writer.turn_stream_id)
-    coordinator = AgentLoopControlCoordinator(scope, inbox, writer)
+    coordinator = AgentLoopControlCoordinator(scope, inbox, accepted_stream_interrupt(writer))
     interrupt = await inbox.accept(
         command_id="cmd_interrupt",
         kind="interrupt",
@@ -238,7 +241,7 @@ async def test_failed_control_acceptance_retries_once_before_interrupting_real_s
     state_path = resource_state_path.with_name("control.json")
     state_path.unlink(missing_ok=True)
     inbox = await AgentControlInbox.open(writer.turn_stream_id, session_id=session_id, state_path=state_path)
-    coordinator = TurnControlCoordinator(scope, inbox, writer)
+    coordinator = TurnControlCoordinator(scope, inbox, accepted_stream_interrupt(writer))
     cancellations: list[str] = []
     scope.register_abort(cancellations.append)
     initial = await store.list_events(session_id=session_id, turn_stream_id=writer.turn_stream_id)
@@ -246,7 +249,7 @@ async def test_failed_control_acceptance_retries_once_before_interrupting_real_s
     replace = Path.replace
 
     def fail_control_replace(source: Path, target: str | Path) -> Path:
-        if source == state_path.with_suffix(".tmp"):
+        if target == native_io_path(state_path):
             raise failure
         return replace(source, target)
 
@@ -276,7 +279,7 @@ async def test_failed_control_acceptance_retries_once_before_interrupting_real_s
         assert queued.command_id == "cmd_retry"
         assert queued.control_seq == 1
         assert inbox._pending.empty()
-        assert await AgentLoopControlCoordinator(scope, inbox, writer).process(queued) == duplicate
+        assert await AgentLoopControlCoordinator(scope, inbox, accepted_stream_interrupt(writer)).process(queued) == duplicate
         restored = await AgentControlInbox.open(writer.turn_stream_id, session_id=session_id, state_path=state_path)
         assert restored.snapshot() == inbox.snapshot()
         assert [command.status for command in restored.snapshot()] == ["consumed"]
@@ -299,6 +302,55 @@ async def test_failed_control_acceptance_retries_once_before_interrupting_real_s
         await scope.close()
 
 
+@pytest.mark.parametrize("written", [False, True])
+async def test_accepted_interrupt_cancels_even_if_projection_fails(
+    runtime_context: tuple[MessageStreamStore, SessionCatalogPathResolver, str, Path],
+    monkeypatch: pytest.MonkeyPatch, written: bool,
+) -> None:
+    store, resolver, session_id, _ = runtime_context
+    writer = await store.open(
+        session_id=session_id, thread_id=resolver.main_thread_id(session_id), turn_id="job_interrupt_lost_reply",
+    )
+    scope = TurnExecutionScope(writer.turn_stream_id)
+    inbox = await AgentControlInbox.open(writer.turn_stream_id)
+    coordinator = TurnControlCoordinator(scope, inbox, accepted_stream_interrupt(writer))
+    published, cancelled = [], []
+    scope.register_abort(cancelled.append)
+    failure = OSError("中断写入回执未知")
+    index = type(store._stream_index(session_id))
+    persist = index.record_facts
+
+    def fail_write(*args, **kwargs):
+        if written:
+            persist(*args, **kwargs)
+        raise failure
+
+    async def interrupt():
+        return await coordinator.submit_interrupt(
+            command_id="intr_reply", idempotency_key="intr_reply", on_accepted=lambda: published.append("intr_reply"),
+        )
+
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(index, "record_facts", fail_write)
+            with pytest.raises(OSError) as caught:
+                await interrupt()
+        assert caught.value is failure
+        assert published == ["intr_reply"]
+        assert cancelled == ["user_requested"]
+        assert (await writer.get_event("intr_reply") is not None) == written
+        await writer.commit(
+            "interrupt.requested", {"interrupt_request_id": "intr_reply", "reason": "user_requested"},
+            event_id="intr_reply",
+        )
+        assert published == ["intr_reply"]
+        assert cancelled == ["user_requested"]
+        events = await store.list_events(session_id=session_id, turn_stream_id=writer.turn_stream_id)
+        assert [event["event_id"] for event in events if event["type"] == "interrupt.requested"] == ["intr_reply"]
+    finally:
+        await scope.close()
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("close_scope", [False, True])
 @pytest.mark.parametrize("reopen_writer", [False, True])
@@ -317,7 +369,7 @@ async def test_interrupt_settlement_retry_uses_committed_event_without_repeating
     path = resource_state_path.with_name("control-settlement.json")
     path.unlink(missing_ok=True)
     inbox = await AgentControlInbox.open(writer.turn_stream_id, session_id=session_id, state_path=path)
-    coordinator = TurnControlCoordinator(scope, inbox, writer)
+    coordinator = TurnControlCoordinator(scope, inbox, accepted_stream_interrupt(writer))
     cancellations: list[str] = []
     callbacks: list[str] = []
     scope.register_abort(cancellations.append)
@@ -325,7 +377,7 @@ async def test_interrupt_settlement_retry_uses_committed_event_without_repeating
     replace = Path.replace
 
     def fail_consumed_replace(source: Path, target: str | Path) -> Path:
-        if source == path.with_suffix(".tmp"):
+        if target == native_io_path(path):
             persisted = json.loads(source.read_text())
             if any(command["status"] == "consumed" for command in persisted["commands"]):
                 raise failure
@@ -354,9 +406,9 @@ async def test_interrupt_settlement_retry_uses_committed_event_without_repeating
                 session_id=session_id, thread_id=writer.thread_id,
                 turn_id=writer.turn_id, turn_stream_id=writer.turn_stream_id,
             )
-            coordinator = TurnControlCoordinator(scope, inbox, writer)
+            coordinator = TurnControlCoordinator(scope, inbox, accepted_stream_interrupt(writer))
 
-        with pytest.raises(MessageStreamError, match="重复 event_id"):
+        with pytest.raises(ValueError, match="重复打断命令内容"):
             await coordinator.submit_interrupt(
                 command_id="cmd_settle", idempotency_key="idem_settle", reason="different_reason",
             )
@@ -374,9 +426,14 @@ async def test_interrupt_settlement_retry_uses_committed_event_without_repeating
         assert [command.status for command in inbox.snapshot()] == ["consumed"]
         assert (await AgentControlInbox.open(writer.turn_stream_id, session_id=session_id, state_path=path)).snapshot() == inbox.snapshot()
         assert await store.list_events(session_id=session_id, turn_stream_id=writer.turn_stream_id) == events
-        late = await coordinator.submit_interrupt(command_id="late", idempotency_key="late")
+        async def already_interrupted(_command, _accepted):
+            return {"type": "interrupt.rejected", "reason": "already_interrupting"}
+
+        late = await TurnControlCoordinator(scope, inbox, already_interrupted).submit_interrupt(
+            command_id="late", idempotency_key="late",
+        )
         assert late["type"] == "interrupt.rejected"
-        assert late["reason"] == "turn_not_active"
+        assert late["reason"] == "already_interrupting"
         assert await writer.get_event("late") is None
         assert cancellations == ["user_requested"]
         assert callbacks == ["accepted"]
@@ -417,7 +474,8 @@ async def test_disconnect_does_not_cancel_background_turn_and_snapshot_recovers(
         turn_stream_id=writer.turn_stream_id,
     )
     recovered_snapshot = await recovered_writer.snapshot()
-    assert recovered_snapshot["payload"]["blocks"][0]["text"] == "后台继续"
+    assert recovered_snapshot["payload"]["blocks"] == []
+    assert recovered_snapshot["payload"]["stream_epoch"] != snapshot["payload"]["stream_epoch"]
     await scope.close()
 
 
@@ -487,14 +545,17 @@ async def test_activity_projection_failure_keeps_native_location_in_diagnostics(
         assert payload["detail_available"] is False
         detail_error = payload["detail_error"]
         assert isinstance(detail_error, str)
-        assert "phase=projection" in detail_error
+        assert "stage=projection" in detail_error
+        assert "<path>" in detail_error
         assert error_type.__name__ in detail_error
         assert "private-activity" not in json.dumps(event)
         if error_type is PermissionError:
             assert "errno=13" in detail_error
         assert await subscription.get() == event
     await store.unsubscribe(subscription)
-    assert len([record for record in caplog.records if record.exc_info and record.exc_info[1] is error]) == 3
+    diagnostics = [record for record in caplog.records if record.name == "app.core.failures"]
+    assert len(diagnostics) == 3
+    assert all(record.exc_info is None and str(error) in record.getMessage() for record in diagnostics)
 
     # 同一owner修复后正常发布，不替换handler或消息流。
     handler.failure = None
@@ -508,14 +569,15 @@ async def test_activity_projection_failure_keeps_native_location_in_diagnostics(
     snapshot = await writer.snapshot()
     assert [activity["status"] for activity in snapshot["payload"]["activities"]] == ["completed", "completed"]
 
-    # 检查实际JSONL与state文件，不能只证明返回值经过了安全投影。
-    for path in (store._stream_path(session_id, writer.turn_stream_id), store._state_path(session_id, writer.turn_stream_id)):
-        assert "private-activity" not in path.read_text()
+    assert not any(path.exists() for path in store._process_paths(session_id, writer.turn_stream_id))
+    assert b"private-activity" not in store._stream_index(session_id).path.read_bytes()
     restarted = MessageStreamStore(path_resolver=store._path_resolver)
     cold = await restarted.open_existing(
         session_id=session_id, thread_id=writer.thread_id, turn_id="activity-error", turn_stream_id=writer.turn_stream_id,
     )
-    assert await restarted.list_events(session_id=session_id, turn_stream_id=writer.turn_stream_id) == replay
+    restored = await restarted.list_events(session_id=session_id, turn_stream_id=writer.turn_stream_id)
+    assert [item["event_id"] for item in restored] == [replay[-1]["event_id"]]
     recovered = await cold.snapshot()
-    assert recovered["payload"] == snapshot["payload"]
+    assert recovered["payload"]["stream_status"] == "completed"
+    assert recovered["payload"]["activities"] == []
     assert "private-activity" not in json.dumps(recovered)

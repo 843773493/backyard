@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import replace
+from types import MappingProxyType
 from typing import TYPE_CHECKING, cast
 
 from app.core.sqlite_state import utc_now_text as _now
@@ -12,6 +15,7 @@ from app.domain.itemized.hashing import canonical_json_bytes
 from app.domain.itemized.mutation_intents import ApplySourceLifecycleDecision
 from app.domain.itemized.records import CanonicalItemRecord
 from app.services.infrastructure.rollout_context.runtime.context_sources.context_source_control_state import (
+    ContextSourceControlBatch,
     ContextSourceControlMutation,
     ContextSourceControlReceipt,
     ContextSourceControlState,
@@ -26,8 +30,12 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.models 
 from app.services.infrastructure.rollout_context.runtime.context_sources.runtime_state import (
     runtime_state_revision,
 )
+from app.services.infrastructure.rollout_context.storage.catalog.history_scope import (
+    current_scope,
+)
 from app.services.infrastructure.rollout_context.storage.primitives import (
     RolloutNotMaterializedError,
+    RolloutReadSnapshot,
 )
 from app.services.infrastructure.rollout_context.storage.transaction import (
     strict_non_negative_int,
@@ -120,20 +128,18 @@ def _state_from_row(row: tuple[object, ...]) -> ContextSourceControlState:
     return state
 
 
-
-
 class ContextSourceControlStorageMixin:
     """唯一 checkpoint durable owner 侧的 CSM 控制状态持久化实现。
 
-    控制状态会在工具调用与 ``before_model`` 边界同步读写，所以访问方式必须
+    控制状态会在工具调用与模型请求边界同步读写，所以访问方式必须
     与 canonical writer 隔离：
 
     - **不得**对既有 rollout 库调用 ``initialize()``：它会对未提交的 JSONL
       尾部执行 ``reconcile_jsonl_tail``，把进行中的 Turn 尚未提交的记录截断。
       只有库尚不存在（或为空文件）时才由标准 ``initialize`` 建立完整 v2 库。
     - 写入**不得**取 rollout 文件锁 ``_lock``：它与 canonical 提交共用，在
-      Turn 进行中取锁会与在途提交交错并改变 item 提交顺序（详见
-      ``apply_context_source_control_mutation`` 的说明）。读取复用统一只读快照。
+      Turn 进行中取锁会与在途提交交错并改变 item 提交顺序。
+      控制事务先用 BEGIN IMMEDIATE 取得准入，独立读取复用统一只读快照。
     """
 
     if TYPE_CHECKING:
@@ -141,8 +147,7 @@ class ContextSourceControlStorageMixin:
         _context: RolloutContextStore
 
         def _sealed_skill_selection(
-            self, connection: sqlite3.Connection, owner: ContextSourceOwnerKey, name: str,
-            source_ids: frozenset[str],
+            self, connection: sqlite3.Connection, owner: ContextSourceOwnerKey, source_ids: frozenset[str],
         ) -> str | None: ...
 
     def _context_source_rollout_owner(
@@ -158,10 +163,6 @@ class ContextSourceControlStorageMixin:
         resolved_thread_id = self._storage.fork_paths.thread_identity(session_id, thread_id)
         self._storage.fork_paths.thread_node(session_id, resolved_thread_id)
         return resolved_thread_id
-
-
-
-
 
     def _context_source_rollout_owner_or_none(
         self,
@@ -217,14 +218,6 @@ class ContextSourceControlStorageMixin:
                 f"CSM 控制状态要求 active rollout: database_state={database_state}"
             )
 
-    def _context_source_control_index_ready(
-        self,
-        session_id: str,
-        thread_id: str,
-    ) -> bool:
-        index_path = self._storage.index_path(session_id, "", thread_id=thread_id)
-        return index_path.is_file() and index_path.stat().st_size > 0
-
     def read_context_source_control_states(
         self,
         session_id: str,
@@ -232,11 +225,12 @@ class ContextSourceControlStorageMixin:
         thread_id: str,
         source_ids: frozenset[str] | None = None,
         source_kind: str | None = None,
+        snapshot: RolloutReadSnapshot | None = None,
     ) -> tuple[ContextSourceControlState, ...]:
         """按需读取该 SessionThread 的控制状态，不建库、不执行恢复副作用。"""
         # 本次读取的 owner 检查与快照打开复用路径；退出后下次读取仍重新校验 catalog。
         with self._storage._path_resolver.thread_resolution_scope():
-            resolved_thread_id = self._context_source_rollout_owner_or_none(
+            resolved_thread_id = thread_id if snapshot is not None else self._context_source_rollout_owner_or_none(
                 session_id, thread_id
             )
             if resolved_thread_id is None:
@@ -244,122 +238,142 @@ class ContextSourceControlStorageMixin:
                 # 控制状态；这是短路而不是吞错，索引损坏仍会抛 RuntimeError。
                 return ()
             try:
-                with self._storage.read_connection(session_id, resolved_thread_id) as connection:
+                with self._storage.read_connection(
+                    session_id, resolved_thread_id, snapshot.checkpoint_ns if snapshot is not None else "", snapshot=snapshot,
+                ) as connection:
                     self._require_context_source_control_runtime(connection)
-                    where = "WHERE session_id = ? AND thread_id = ? "
-                    parameters = [session_id, resolved_thread_id]
-                    if source_ids is not None:
-                        # 普通 mutation 只消费候选来源；全量恢复仍省略过滤。
-                        # JSON 集合沿已有复合主键定位，也避免批量确认受 SQL 参数数量限制。
-                        where += "AND source_id IN (SELECT value FROM json_each(?)) "
-                        parameters.append(canonical_json_bytes(sorted(source_ids)).decode("utf-8"))
-                    if source_kind is not None:
-                        # 按类别消费状态时先缩小 SQL 结果，不恢复无关来源的完整控制行。
-                        where += "AND source_kind = ? "
-                        parameters.append(source_kind)
-                    rows = connection.execute(
-                        f"SELECT {_SELECT_COLUMNS} FROM {_TABLE_NAME} "
-                        + where + "ORDER BY created_at, source_id",
-                        parameters,
-                    ).fetchall()
+                    return self._read_control_rows(connection, session_id, resolved_thread_id, source_ids, source_kind)
             except RolloutNotMaterializedError:
                 return ()
+
+    @staticmethod
+    def _read_control_rows(
+        connection: sqlite3.Connection, session_id: str, thread_id: str,
+        source_ids: frozenset[str] | None, source_kind: str | None = None,
+    ) -> tuple[ContextSourceControlState, ...]:
+        where = "WHERE session_id = ? AND thread_id = ? "
+        parameters = [session_id, thread_id]
+        if source_ids is not None:
+            # 普通 mutation 只消费候选来源；全量恢复仍省略过滤。
+            # JSON 集合沿已有复合主键定位，也避免批量确认受 SQL 参数数量限制。
+            where += "AND source_id IN (SELECT value FROM json_each(?)) "
+            parameters.append(canonical_json_bytes(sorted(source_ids)).decode("utf-8"))
+        if source_kind is not None:
+            # 按类别消费状态时先缩小 SQL 结果，不恢复无关来源的完整控制行。
+            where += "AND source_kind = ? "
+            parameters.append(source_kind)
+        rows = connection.execute(
+            f"SELECT {_SELECT_COLUMNS} FROM {_TABLE_NAME} "
+            + where + "ORDER BY created_at, source_id",
+            parameters,
+        ).fetchall()
         return tuple(_state_from_row(tuple(row)) for row in rows)
 
-    def apply_context_source_control_mutation(
-        self,
-        mutation: ContextSourceControlMutation,
-    ) -> ContextSourceControlReceipt:
-        """同一事务读取旧控制行并消费 CSM 决策；不触碰 canonical 文件锁。
-
-        只在尚未物化时 initialize，既有库不回收在途 JSONL 尾部。
-        BEGIN IMMEDIATE 在读取前取得 SQLite 写准入，CAS 和决策校验使用同一快照。
-        """
-        if not isinstance(mutation, ContextSourceControlMutation):
-            raise TypeError("apply_context_source_control_mutation 需要 ContextSourceControlMutation")
-        state = mutation.state
-        owner = state.owner
-        thread_id = self._context_source_rollout_owner(owner.session_id, owner.thread_id)
-        if not self._context_source_control_index_ready(owner.session_id, thread_id):
-            self._storage.initialize(
-                owner.session_id, "", thread_id=thread_id, validate_jsonl_items=False,
-            )
-        with self._storage._connect(thread_id, "", session_id=owner.session_id) as connection:
+    @contextmanager
+    def context_source_control_batch(
+        self, owner: ContextSourceOwnerKey, source_ids: frozenset[str],
+    ) -> Iterator[ContextSourceControlBatch]:
+        """一次锁定精确 Thread 的控制行，后续决策只消费同事务内的权威回执。"""
+        # 查询索引与打开连接共享本次定位，不跨事务保留目录或控制库连接。
+        thread_id = owner.thread_id
+        with self._storage._path_resolver.thread_resolution_scope():
+            index = self._storage.index_path(owner.session_id, thread_id=thread_id)
+            if not index.is_file() or index.stat().st_size == 0:
+                self._storage.initialize(
+                    owner.session_id, "", thread_id=thread_id, validate_jsonl_items=False,
+                )
+            connection = self._storage._connect(thread_id, "", session_id=owner.session_id)
+        with connection:
             connection.execute("BEGIN IMMEDIATE")
             self._require_context_source_control_runtime(connection)
+            if current_scope(connection) != (owner.session_id, thread_id):
+                raise ValueError("source-mismatch: CSM 控制状态与目标 rollout owner 不一致")
             self._storage._validate_schema_state(connection)
-            row = connection.execute(
-                f"SELECT {_SELECT_COLUMNS} FROM {_TABLE_NAME} "
-                "WHERE session_id = ? AND thread_id = ? AND source_id = ?",
-                (owner.session_id, owner.thread_id, state.source_id),
-            ).fetchone()
-            stored = _state_from_row(tuple(row)) if row is not None else None
-            replaced = mutation.replaced_state
-            old_stored = None
-            if replaced is not None:
-                old_row = connection.execute(
-                    f"SELECT {_SELECT_COLUMNS} FROM {_TABLE_NAME} "
-                    "WHERE session_id = ? AND thread_id = ? AND source_id = ?",
-                    (owner.session_id, owner.thread_id, replaced.source_id),
-                ).fetchone()
-                old_stored = _state_from_row(tuple(old_row)) if old_row is not None else None
-                if old_stored is not None and old_stored.tracking_status == "untracked" and (
-                    old_stored.state_revision == replaced.state_revision + 1
-                    and old_stored.durable_fields() == replaced.durable_fields()
-                    and stored is not None and replace(stored, selection_sequence=state.selection_sequence).durable_fields() == state.durable_fields()
-                    and stored.state_revision in {state.state_revision, state.state_revision + 1}
+            states = {row.source_id: row for row in self._read_control_rows(
+                connection, owner.session_id, thread_id, source_ids,
+            )}
+
+            def apply(mutation: ContextSourceControlMutation) -> ContextSourceControlReceipt:
+                state, replaced = mutation.state, mutation.replaced_state
+                if state.owner != owner or state.source_id not in source_ids or (
+                    replaced is not None and replaced.source_id not in source_ids
                 ):
-                    return ContextSourceControlReceipt(stored, old_stored)
-                if old_stored is None or old_stored.tracking_status != "tracked" or (
-                    old_stored.state_revision != replaced.state_revision
-                    or replace(old_stored, tracking_status="untracked").durable_fields() != replaced.durable_fields()
-                ):
-                    raise RuntimeError("context-source-control-state-conflict: rebind 原 tracking 已变化")
-                if stored is not None and stored.tracking_status != "untracked":
-                    raise RuntimeError("context-source-control-state-conflict: rebind 目标已被跟踪")
-            if stored is not None:
-                if state.selection_sequence != stored.selection_sequence and not (
-                    mutation.operation == "activate_skill"
-                    and replace(stored, selection_sequence=state.selection_sequence).durable_fields() == state.durable_fields()
-                    and stored.state_revision == state.state_revision + 1
-                ):
-                    raise RuntimeError("context-source-control-state-conflict: 选择次序只能由 owner 分配")
-                if mutation.operation not in {"register", "activate_skill"} and state.binding_revision != stored.binding_revision:
-                    raise RuntimeError("context-source-control-state-conflict: 来源绑定变化必须使用 register 或 activate_skill")
-                if mutation.operation in {"register", "observe"} and state.tracking_status != stored.tracking_status:
-                    raise RuntimeError("context-source-control-state-conflict: tracking 变化必须使用 track/untrack")
-                if mutation.operation not in {"observe", "activate_skill"} and state.latest_revision != stored.latest_revision:
-                    raise RuntimeError("context-source-control-state-conflict: 内容观察必须使用 observe 或 activate_skill")
-            if mutation.operation == "activate_skill":
-                # 选择次序只消费同名来源的 ID 和序号，不为每次激活还原全部控制状态。
-                normalized_name = _normalize_skill_name(state.name)
-                rows = connection.execute(
-                    f"SELECT source_id, name, selection_sequence FROM {_TABLE_NAME} "
-                    "WHERE session_id=? AND thread_id=? AND source_kind='skill' AND latest_revision IS NOT NULL",
-                    (owner.session_id, owner.thread_id),
+                    raise ValueError("source-mismatch: 控制决策超出本批 owner 或来源范围")
+                receipt = self._apply_control_mutation(
+                    connection, mutation, states.get(state.source_id),
+                    states.get(replaced.source_id) if replaced is not None else None,
                 )
-                siblings = tuple((
-                    strict_text(source_id, field=f"{_TABLE_NAME}.source_id"),
-                    strict_non_negative_int(sequence, field=f"{_TABLE_NAME}.selection_sequence"),
-                ) for source_id, name, sequence in rows
-                    if _normalize_skill_name(strict_text(name, field=f"{_TABLE_NAME}.name")) == normalized_name)
-                sequence = next_skill_selection_sequence(
-                    state.source_id, siblings,
-                    fallback_source_id=self._sealed_skill_selection(
-                        connection, owner, state.name, frozenset(source_id for source_id, _ in siblings),
-                    )
-                    if not any(sequence for _, sequence in siblings) else None,
-                )
-                state = replace(state, selection_sequence=sequence)
-            # 旧行只从同事务的权威记录派生；两次写入任一失败均整体回滚。
-            frozen = None
-            if old_stored is not None:
-                frozen = self._write_context_source_control_transaction(
-                    connection, replace(old_stored, tracking_status="untracked"), old_stored,
-                )
-            result = self._write_context_source_control_transaction(connection, state, stored)
+                states[state.source_id] = receipt.state
+                if receipt.replaced_state is not None:
+                    states[receipt.replaced_state.source_id] = receipt.replaced_state
+                return receipt
+
+            yield ContextSourceControlBatch(MappingProxyType(states), apply)
             connection.commit()
-            return ContextSourceControlReceipt(result, frozen)
+
+    def _apply_control_mutation(
+        self, connection: sqlite3.Connection, mutation: ContextSourceControlMutation,
+        stored: ContextSourceControlState | None, old_stored: ContextSourceControlState | None,
+    ) -> ContextSourceControlReceipt:
+        state, replaced = mutation.state, mutation.replaced_state
+        owner = state.owner
+        if replaced is not None:
+            if old_stored is not None and old_stored.tracking_status == "untracked" and (
+                old_stored.state_revision == replaced.state_revision + 1
+                and old_stored.durable_fields() == replaced.durable_fields()
+                and stored is not None and replace(stored, selection_sequence=state.selection_sequence).durable_fields() == state.durable_fields()
+                and stored.state_revision in {state.state_revision, state.state_revision + 1}
+            ):
+                return ContextSourceControlReceipt(stored, old_stored)
+            if old_stored is None or old_stored.tracking_status != "tracked" or (
+                old_stored.state_revision != replaced.state_revision
+                or replace(old_stored, tracking_status="untracked").durable_fields() != replaced.durable_fields()
+            ):
+                raise RuntimeError("context-source-control-state-conflict: rebind 原 tracking 已变化")
+            if stored is not None and stored.tracking_status != "untracked":
+                raise RuntimeError("context-source-control-state-conflict: rebind 目标已被跟踪")
+        if stored is not None:
+            if state.selection_sequence != stored.selection_sequence and not (
+                mutation.operation == "activate_skill"
+                and replace(stored, selection_sequence=state.selection_sequence).durable_fields() == state.durable_fields()
+                and stored.state_revision == state.state_revision + 1
+            ):
+                raise RuntimeError("context-source-control-state-conflict: 选择次序只能由 owner 分配")
+            if mutation.operation not in {"register", "activate_skill"} and state.binding_revision != stored.binding_revision:
+                raise RuntimeError("context-source-control-state-conflict: 来源绑定变化必须使用 register 或 activate_skill")
+            if mutation.operation in {"register", "observe"} and state.tracking_status != stored.tracking_status:
+                raise RuntimeError("context-source-control-state-conflict: tracking 变化必须使用 track/untrack")
+            if mutation.operation not in {"observe", "activate_skill"} and state.latest_revision != stored.latest_revision:
+                raise RuntimeError("context-source-control-state-conflict: 内容观察必须使用 observe 或 activate_skill")
+        if mutation.operation == "activate_skill":
+            # 选择次序只消费同名来源的 ID 和序号，不为每次激活还原全部控制状态。
+            normalized_name = _normalize_skill_name(state.name)
+            rows = connection.execute(
+                f"SELECT source_id, name, selection_sequence FROM {_TABLE_NAME} "
+                "WHERE session_id=? AND thread_id=? AND source_kind='skill' AND latest_revision IS NOT NULL",
+                (owner.session_id, owner.thread_id),
+            )
+            siblings = tuple((
+                strict_text(source_id, field=f"{_TABLE_NAME}.source_id"),
+                strict_non_negative_int(sequence, field=f"{_TABLE_NAME}.selection_sequence"),
+            ) for source_id, name, sequence in rows
+                if _normalize_skill_name(strict_text(name, field=f"{_TABLE_NAME}.name")) == normalized_name)
+            sequence = next_skill_selection_sequence(
+                state.source_id, siblings,
+                fallback_source_id=self._sealed_skill_selection(
+                    connection, owner, frozenset(source_id for source_id, _ in siblings),
+                )
+                if not any(sequence for _, sequence in siblings) else None,
+            )
+            state = replace(state, selection_sequence=sequence)
+        # 旧行只从同事务的权威记录派生；两次写入任一失败均整体回滚。
+        frozen = None
+        if old_stored is not None:
+            frozen = self._write_context_source_control_transaction(
+                connection, replace(old_stored, tracking_status="untracked"), old_stored,
+            )
+        result = self._write_context_source_control_transaction(connection, state, stored)
+        return ContextSourceControlReceipt(result, frozen)
 
     def _write_context_source_control_transaction(
         self,
@@ -519,18 +533,8 @@ class ContextSourceControlStorageMixin:
                     "apply_source_lifecycle_decision.content 与 CanonicalItemRecord.payload 不一致"
                 )
         owner = decision.owner
-        thread_id = self._context_source_rollout_owner(
-            owner.session_id,
-            owner.thread_id,
-        )
-        if not self._context_source_control_index_ready(owner.session_id, thread_id):
-            self._storage.initialize(
-                owner.session_id,
-                "",
-                thread_id=thread_id,
-                validate_jsonl_items=False,
-            )
-        with self._context.executions._execution_input_transaction(owner.session_id, thread_id) as connection:
+        # 执行输入的写入口负责定位、首次物化和核实 JSONL 提交边界。
+        with self._context.executions._execution_input_transaction(owner.session_id, owner.thread_id) as connection:
             return self._apply_source_lifecycle_decision_transaction(connection, decision, item)
 
     def _apply_source_lifecycle_decision_transaction(
@@ -541,9 +545,9 @@ class ContextSourceControlStorageMixin:
         if not connection.in_transaction:
             raise RuntimeError("source decision 需要活动 ContextStore 事务")
         owner = decision.owner
-        thread_id = self._context_source_rollout_owner(owner.session_id, owner.thread_id)
-        self._require_context_source_control_runtime(connection)
-        self._storage._validate_schema_state(connection)
+        thread_id = owner.thread_id
+        if current_scope(connection) != (owner.session_id, thread_id):
+            raise ValueError("source-mismatch: CSM 生命周期决策与当前事务 owner 不一致")
         existing_row = connection.execute(
             f"SELECT {_SELECT_COLUMNS} FROM {_TABLE_NAME} "
             "WHERE session_id = ? AND thread_id = ? AND source_id = ?",
@@ -569,7 +573,7 @@ class ContextSourceControlStorageMixin:
                     previous = self._storage._read_canonical_item_from_catalog(
                         connection, session_id=owner.session_id, thread_id=owner.thread_id, checkpoint_ns="", item_id=prior,
                     )
-                    if (previous.content_hash, previous.extensions) == (item.content_hash, item.extensions):
+                    if previous.payload == item.payload and canonical_json_bytes(previous.extensions) == canonical_json_bytes(item.extensions):
                         revision = stored.latest_revision
             decision = replace(decision, revision=revision)
             item = replace(item, source_manifest=replace(item.source_manifest, source_revision=revision),
@@ -581,46 +585,23 @@ class ContextSourceControlStorageMixin:
                     "source item 存在时 ApplySourceLifecycleDecision.content 不能为 None"
                 )
             existing_item = connection.execute(
-                "SELECT content_hash, semantic_kind, payload_kind, status, "
-                "turn_id, turn_scope, message_group_id, wire_role, "
-                "producer_ref_json, projection_manifest_json, commit_id "
-                "FROM item_catalog WHERE item_id = ?",
+                "SELECT commit_id FROM item_catalog WHERE item_id = ?",
                 (item.item_id,),
             ).fetchone()
             if existing_item is not None:
-                # 仅允许完全相同的 immutable source item 重放；其它冲突
-                # 必须失败，不能以 revision 或当前正文猜测替代。
-                stored_identity = (
-                    existing_item[0],
-                    existing_item[1],
-                    existing_item[2],
-                    existing_item[3],
-                    existing_item[4],
-                    existing_item[5],
-                    existing_item[6],
-                    existing_item[7],
-                    existing_item[8],
-                    existing_item[9],
+                original = self._storage._read_canonical_item_from_catalog(
+                    connection, session_id=owner.session_id, thread_id=owner.thread_id,
+                    checkpoint_ns="", item_id=item.item_id,
                 )
-                incoming_identity = (
-                    item.content_hash,
-                    item.semantic_kind,
-                    item.payload_kind,
-                    item.status,
-                    item.turn_id,
-                    item.turn_scope,
-                    item.message_group_id,
-                    item.wire_role,
-                    canonical_json_bytes(dict(item.producer_ref)).decode("utf-8"),
-                    canonical_json_bytes(item.projection_manifest()).decode("utf-8"),
-                )
-                if stored_identity != incoming_identity:
+                # 重放只允许写入方分配的序号与创建时间不同。JSON 布尔值不能等同于数字。
+                replay = replace(item, item_sequence=original.item_sequence, created_at=original.created_at)
+                if canonical_json_bytes(original.to_dict()) != canonical_json_bytes(replay.to_dict()):
                     raise RuntimeError(
                         "source item identity/content 冲突，拒绝重放: "
                         f"item_id={item.item_id}"
                     )
                 commit_id = strict_non_negative_int(
-                    existing_item[10],
+                    existing_item[0],
                     field="item_catalog.commit_id",
                 )
                 commit_ids = (commit_id,)
@@ -641,7 +622,7 @@ class ContextSourceControlStorageMixin:
                     + 1
                 )
                 prepared_item = replace(item, item_sequence=next_sequence)
-                commit_id, _offset = self._storage._append_v2_records_transaction(
+                commit_id, _offset = self._storage._append_records_transaction(
                     connection,
                     thread_id,
                     "",

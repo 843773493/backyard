@@ -8,6 +8,26 @@ from dataclasses import dataclass
 from pathlib import Path
 
 
+class JsonlPrefix:
+    """由 Thread 写锁内的合法追加推进。原文被替换、改写或回滚后，旧证明自然失效。"""
+
+    def __init__(self, status: os.stat_result) -> None:
+        self._stamp = self._identity(status)
+
+    @staticmethod
+    def _identity(status: os.stat_result) -> tuple[int, ...]:
+        return status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns, status.st_ctime_ns
+
+    def matches(self, status: os.stat_result) -> bool:
+        return self._stamp == self._identity(status)
+
+    def appended(self, before: os.stat_result, path: Path, end: int) -> None:
+        if self.matches(before):
+            after = path.stat()
+            if (before.st_dev, before.st_ino, end) == (after.st_dev, after.st_ino, after.st_size):
+                self._stamp = self._identity(after)
+
+
 @dataclass(slots=True)
 class JsonlTransactionGuard:
     path: Path
@@ -60,6 +80,7 @@ def truncate_uncommitted_tail(guard: JsonlTransactionGuard) -> None:
 
 
 __all__ = [
+    "JsonlPrefix",
     "JsonlTransactionGuard",
     "mark_jsonl_commit_attempted",
     "pop_jsonl_guard",

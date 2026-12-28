@@ -6,6 +6,7 @@ import json
 from dataclasses import replace
 
 import pytest
+from pydantic import ValidationError
 
 from app.domain.itemized.hashing import sha256_jcs
 from app.domain.itemized.identity.detail_ref import DetailRef
@@ -100,6 +101,10 @@ def test_projection_exposes_only_safe_fields(display_uri) -> None:
         assert payload["provenance_ref"]["kind"] == "sealed_resource"
         for private in (private_revision, "snapshot_ref", "detail_ref", "source_lineage", "resource_id", "content_hash", "members", "activation_snapshot_id"):
             assert private not in json.dumps(payload)
+    with pytest.raises(ValidationError, match="frozen_instance"):
+        projections[0].availability = "changed"
+    with pytest.raises(ValidationError, match="frozen_instance"):
+        projections[0].provenance_ref.token = sha256_jcs("changed")
     # 同URI仍是两条不同身份，不按display_uri合并。
     assert projections[0].provenance_ref != projections[1].provenance_ref
     binding = snapshot.bindings[0]

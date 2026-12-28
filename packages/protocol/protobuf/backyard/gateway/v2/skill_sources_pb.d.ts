@@ -211,6 +211,16 @@ export declare type GatewaySkillSourcesDTO = Message<"backyard.gateway.v2.Gatewa
    * @generated from field: repeated backyard.gateway.v2.PublishedPluginDTO plugins = 7;
    */
   plugins: PublishedPluginDTO[];
+
+  /**
+   * @generated from field: optional string user_gateway_id = 8;
+   */
+  userGatewayId?: string | undefined;
+
+  /**
+   * @generated from field: optional string user_binding_cursor = 9;
+   */
+  userBindingCursor?: string | undefined;
 };
 
 /**
@@ -218,6 +228,157 @@ export declare type GatewaySkillSourcesDTO = Message<"backyard.gateway.v2.Gatewa
  * Use `create(GatewaySkillSourcesDTOSchema)` to create a new message.
  */
 export declare const GatewaySkillSourcesDTOSchema: GenMessage<GatewaySkillSourcesDTO>;
+
+/**
+ * 仅发布本 Gateway 自有用户文件，不要求消费端工作区在此登记。
+ *
+ * @generated from message backyard.gateway.v2.GatewayUserSkillsDTO
+ */
+export declare type GatewayUserSkillsDTO = Message<"backyard.gateway.v2.GatewayUserSkillsDTO"> & {
+  /**
+   * @generated from field: string gateway_id = 1;
+   */
+  gatewayId: string;
+
+  /**
+   * @generated from field: string revision = 2;
+   */
+  revision: string;
+
+  /**
+   * @generated from field: repeated backyard.gateway.v2.GatewaySkillSourceEntryDTO entries = 3;
+   */
+  entries: GatewaySkillSourceEntryDTO[];
+
+  /**
+   * @generated from field: bool available = 4;
+   */
+  available: boolean;
+
+  /**
+   * @generated from field: optional string error_code = 5;
+   */
+  errorCode?: string | undefined;
+};
+
+/**
+ * Describes the message backyard.gateway.v2.GatewayUserSkillsDTO.
+ * Use `create(GatewayUserSkillsDTOSchema)` to create a new message.
+ */
+export declare const GatewayUserSkillsDTOSchema: GenMessage<GatewayUserSkillsDTO>;
+
+/**
+ * @generated from message backyard.gateway.v2.GatewaySkillPublicationRequest
+ */
+export declare type GatewaySkillPublicationRequest = Message<"backyard.gateway.v2.GatewaySkillPublicationRequest"> & {
+  /**
+   * @generated from field: optional string after_cursor = 1;
+   */
+  afterCursor?: string | undefined;
+
+  /**
+   * @generated from field: uint32 wait_ms = 2;
+   */
+  waitMs: number;
+
+  /**
+   * @generated from field: bool binding_only = 3;
+   */
+  bindingOnly: boolean;
+};
+
+/**
+ * Describes the message backyard.gateway.v2.GatewaySkillPublicationRequest.
+ * Use `create(GatewaySkillPublicationRequestSchema)` to create a new message.
+ */
+export declare const GatewaySkillPublicationRequestSchema: GenMessage<GatewaySkillPublicationRequest>;
+
+/**
+ * @generated from message backyard.gateway.v2.GatewayUserSkillPublicationDTO
+ */
+export declare type GatewayUserSkillPublicationDTO = Message<"backyard.gateway.v2.GatewayUserSkillPublicationDTO"> & {
+  /**
+   * @generated from field: string gateway_id = 1;
+   */
+  gatewayId: string;
+
+  /**
+   * @generated from field: string cursor = 2;
+   */
+  cursor: string;
+
+  /**
+   * @generated from field: string revision = 3;
+   */
+  revision: string;
+
+  /**
+   * @generated from field: bool available = 4;
+   */
+  available: boolean;
+
+  /**
+   * @generated from field: bool changed = 5;
+   */
+  changed: boolean;
+
+  /**
+   * @generated from field: bool gap = 6;
+   */
+  gap: boolean;
+};
+
+/**
+ * Describes the message backyard.gateway.v2.GatewayUserSkillPublicationDTO.
+ * Use `create(GatewayUserSkillPublicationDTOSchema)` to create a new message.
+ */
+export declare const GatewayUserSkillPublicationDTOSchema: GenMessage<GatewayUserSkillPublicationDTO>;
+
+/**
+ * @generated from message backyard.gateway.v2.GatewaySkillPublicationDTO
+ */
+export declare type GatewaySkillPublicationDTO = Message<"backyard.gateway.v2.GatewaySkillPublicationDTO"> & {
+  /**
+   * @generated from field: string gateway_id = 1;
+   */
+  gatewayId: string;
+
+  /**
+   * @generated from field: string workspace_id = 2;
+   */
+  workspaceId: string;
+
+  /**
+   * @generated from field: string cursor = 3;
+   */
+  cursor: string;
+
+  /**
+   * @generated from field: string revision = 4;
+   */
+  revision: string;
+
+  /**
+   * @generated from field: bool available = 5;
+   */
+  available: boolean;
+
+  /**
+   * @generated from field: bool changed = 6;
+   */
+  changed: boolean;
+
+  /**
+   * @generated from field: bool gap = 7;
+   */
+  gap: boolean;
+};
+
+/**
+ * Describes the message backyard.gateway.v2.GatewaySkillPublicationDTO.
+ * Use `create(GatewaySkillPublicationDTOSchema)` to create a new message.
+ */
+export declare const GatewaySkillPublicationDTOSchema: GenMessage<GatewaySkillPublicationDTO>;
 
 /**
  * 发现只使用已发布的身份与可用性，不传输 Skill 正文或原生获取地址。

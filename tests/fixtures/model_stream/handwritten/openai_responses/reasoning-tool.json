@@ -6,15 +6,15 @@
     "asset_id": "responses-reasoning-tool",
     "protocol": "openai_responses_sse",
     "provider": "openai_compatible",
-    "model": "gpt-6-luna"
+    "model": "fixture-responses"
   },
   "interactions": [
     {
       "request": {
         "method": "POST",
-        "url": "https://newapi.hyf2333.top/v1/responses",
+        "url": "https://provider.invalid/v1/responses",
         "match": {
-          "model": "gpt-6-luna",
+          "model": "fixture-responses",
           "stream": true,
           "input_types": ["message", "message", "message"]
         }
@@ -37,7 +37,7 @@
                 "object": "response",
                 "created_at": 1,
                 "status": "in_progress",
-                "model": "gpt-6-luna",
+                "model": "fixture-responses",
                 "output": []
               }
             }
@@ -264,7 +264,7 @@
                 "object": "response",
                 "created_at": 1,
                 "status": "completed",
-                "model": "gpt-6-luna",
+                "model": "fixture-responses",
                 "output": [
                   {
                     "id": "rs_reasoning_tool",
@@ -301,9 +301,9 @@
     {
       "request": {
         "method": "POST",
-        "url": "https://newapi.hyf2333.top/v1/responses",
+        "url": "https://provider.invalid/v1/responses",
         "match": {
-          "model": "gpt-6-luna",
+          "model": "fixture-responses",
           "stream": true,
           "input_types": [
             "message",
@@ -333,7 +333,7 @@
                 "object": "response",
                 "created_at": 2,
                 "status": "in_progress",
-                "model": "gpt-6-luna",
+                "model": "fixture-responses",
                 "output": []
               }
             }
@@ -585,7 +585,7 @@
                 "object": "response",
                 "created_at": 2,
                 "status": "completed",
-                "model": "gpt-6-luna",
+                "model": "fixture-responses",
                 "output": [
                   {
                     "id": "rs_reasoning_tool_2",

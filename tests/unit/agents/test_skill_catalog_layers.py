@@ -18,6 +18,7 @@ from backyard_plugin_sdk.request_context import (
 
 from app.agents.skill_catalog import (
     build_workspace_skill_catalog,
+    require_current_user_skill_access,
     start_workspace_skill_catalog_publication,
 )
 from app.core.execution_identity import (
@@ -40,6 +41,12 @@ from app.services.infrastructure.resource_platform.sources.workspace_file_resour
 )
 from app.services.infrastructure.resource_platform.virtual_resources import (
     parse_resource_uri,
+)
+from app.services.infrastructure.rollout_context.runtime.context_sources.context_source_manager import (
+    ContextSourceManager,
+    SkillCatalogActivationSnapshot,
+    SkillCatalogBinding,
+    SkillCatalogSnapshotConflict,
 )
 from app.services.infrastructure.workspace_file_watch_service import (
     WorkspaceFileWatchService,
@@ -637,3 +644,66 @@ async def test_background_catalog_loader_defect_exposes_original_error_without_s
         finally:
             loop.set_exception_handler(prior_handler)
             await sources.close()
+
+
+def test_frozen_user_skill_loses_new_activation_on_switch_and_disable(layered_workspace, file_registry):
+    workspace = load_or_create_workspace_id(layered_workspace)
+    registry = ResourceRegistry()
+    local = GatewaySkillSourceOwner(gateway_id=FAKE_GATEWAY_ID, skills_root=get_backyard_home() / "skills")
+    local._publish()
+    sources = accepted_gateway_skill_sources(
+        skills_root=get_backyard_home() / "skills", gateway_id=FAKE_GATEWAY_ID, workspace_id=workspace,
+        observation_channel=file_registry.observation_channel,
+    )
+
+    def freeze():
+        sources._accept_snapshot(local.snapshot(workspace_id=workspace), gateway_id=FAKE_GATEWAY_ID)
+        catalog = build_workspace_skill_catalog(
+            layered_workspace, registry=registry, file_registry=file_registry, gateway_sources=sources,
+        )
+        assert catalog.activation_bodies["shared"] == "workspace body\n"
+        return SkillCatalogActivationSnapshot(catalog_revision=catalog.catalog_revision, entries={
+            entry.name: SkillCatalogBinding(
+                name=entry.name, resource_id=entry.activation_resource_id, entry_identity=entry.entry_identity,
+                display_uri=entry.display_uri, activation_revision=entry.activation_revision,
+                body=catalog.activation_bodies[entry.name], description=entry.description,
+            ) for entry in catalog.entries if entry.layer == "gateway"
+        })
+
+    name = "gateway-only"
+    manager = ContextSourceManager()
+    first = freeze()
+    require_current_user_skill_access(first, registry=registry)
+    tracked = manager.load_skill(name, "tracked", activation_snapshot=first)
+    assert tracked.tracked and tracked.display_uri == first.entries[name].display_uri
+    remote_root = layered_workspace / "remote/skills"
+    _write_skill(remote_root, name, "远端", "远端初版")
+    _write_skill(remote_root, "shared", "远端覆盖", "远端项目同名")
+    remote = GatewaySkillSourceOwner(gateway_id="gateway_" + "b" * 32, skills_root=remote_root)
+    remote._publish()
+    local.bind_user_skills(gateway_id=remote.gateway_id, generation="to-b")
+    assert local.accept_user_skills(remote.user_snapshot(), generation="to-b")
+    second = freeze()
+    assert second.entries[name].body == "远端初版"
+    with pytest.raises(SkillCatalogSnapshotConflict, match="已撤出"):
+        require_current_user_skill_access(first, registry=registry)
+    manager.install_skill_activation_snapshot(second)
+    with pytest.raises(RuntimeError, match="tracked-source-unavailable"):
+        manager.observe_frozen_tracked_skills(rebuild=None)
+    require_current_user_skill_access(second, registry=registry)
+    assert manager.load_skill(name, "tracked", activation_snapshot=second).source_rebound
+    (remote_root / name / "SKILL.md").write_text(f"---\nname: {name}\ndescription: 远端\n---\n远端新版")
+    remote.file_registry.reconcile()
+    remote._publish()
+    assert local.accept_user_skills(remote.user_snapshot(), generation="to-b")
+    assert freeze().entries[name].body == "远端新版"
+    require_current_user_skill_access(second, registry=registry)
+    accepted = manager.load_skill(name, "snapshot", activation_snapshot=second)
+    assert not accepted.tracked and accepted.revision == second.entries[name].activation_revision
+    local.bind_user_skills(gateway_id=None, generation="disabled")
+    disabled = freeze()
+    assert not disabled.entries
+    with pytest.raises(SkillCatalogSnapshotConflict, match="已撤出"):
+        require_current_user_skill_access(second, registry=registry)
+    assert manager.load_skill(name, "untrack").status == "not_tracked"
+    assert manager.prepare_pending().sources[0].content == "远端初版"

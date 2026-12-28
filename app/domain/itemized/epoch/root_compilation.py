@@ -17,7 +17,7 @@ root 资格由 source owner 用 typed root_placement=root_eligible|tail_only 显
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal, get_args
 
 from app.domain.itemized.epoch.prefix_epoch import (
@@ -25,12 +25,14 @@ from app.domain.itemized.epoch.prefix_epoch import (
     EpochReason,
     PrefixEpoch,
     PrefixEpochState,
+    SourceTrackingAtSeal,
 )
 from app.domain.itemized.epoch.source_protocol import (
     CURRENT_SOURCE_PROTOCOL_VERSION,
     SOURCE_PROTOCOLS,
     SourceModelBlock,
     SourceProtocolVersion,
+    parse_source_blocks,
     render_source_blocks,
 )
 from app.domain.itemized.errors import ItemSchemaError
@@ -171,13 +173,24 @@ class CompiledRootSourceProvenance:
                 f"{self.included_reason!r}"
             )
 
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "source_identity": self.source_identity,
+            "source_kind": self.source_kind,
+            "name": self.name,
+            "revision": self.revision,
+            "content_hash": self.content_hash,
+            "source_ordinal": self.source_ordinal,
+            "included_reason": self.included_reason,
+        }
+
 
 @dataclass(frozen=True, slots=True)
 class CompiledRootItem:
     """一个合法 prefix epoch 的唯一最顶层 root system item manifest。
 
-    sources 按 (source_ordinal, source_identity) 确定序排列且 ordinal 严格
-    递增;frame_hash 是固定 JCS 算法的 root frame hash,同 epoch 重复编译或
+    sources 按实际投影顺序封存，用户指令可前移至项目指令之前。登记序号不重排。
+    frame_hash 是固定 JCS 算法的 root frame hash,同 epoch 重复编译或
     来源变化都会得到不同 hash,供 seal/preflight 复核。
     """
 
@@ -187,6 +200,8 @@ class CompiledRootItem:
     content: str
     sources: tuple[CompiledRootSourceProvenance, ...]
     source_protocol: SourceProtocolVersion | None = None
+    _frame_hash: str = field(init=False, repr=False, compare=False)
+    source_tracking: tuple[SourceTrackingAtSeal, ...] = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "sources", tuple(self.sources))
@@ -207,15 +222,25 @@ class CompiledRootItem:
                     "CompiledRootItem.sources 只能包含 CompiledRootSourceProvenance"
                 )
         ordinals = [provenance.source_ordinal for provenance in self.sources]
-        if ordinals != sorted(ordinals) or len(set(ordinals)) != len(ordinals):
-            raise RootCompileConflictError(
-                "CompiledRootItem.sources 必须按 source_ordinal 严格递增排列"
-            )
+        if len(set(ordinals)) != len(ordinals):
+            raise RootCompileConflictError("CompiledRootItem.sources 的 source_ordinal 必须唯一")
+        # 派生请求可裁去项目指令，仍须保留原帧内其余成员的相对顺序。
+        for personal in (False, True):
+            group = [p.source_ordinal for p in self.sources if (p.source_kind == "user_instructions") == personal]
+            if group != sorted(group):
+                raise RootCompileConflictError("同组 root 来源必须按 source_ordinal 严格递增排列")
         identities = [provenance.source_identity for provenance in self.sources]
         if len(set(identities)) != len(identities):
             raise RootCompileConflictError(
                 "同一 root 内 source identity 必须唯一,避免重复选择"
             )
+
+        # 同一 epoch 复用这一份不可变 root。仅保留摘要与跟踪状态，不另存解析出的正文。
+        blocks = parse_source_blocks(self.content, expected_version=self.source_protocol) if self.source_protocol is not None else ()
+        if blocks and len(blocks) != len(self.sources):
+            raise ItemSchemaError("source-mismatch: compiled root 来源块数量不一致")
+        object.__setattr__(self, "source_tracking", tuple(block.source_tracking_at_seal for block in blocks))
+        object.__setattr__(self, "_frame_hash", sha256_jcs(self.frame_manifest()))
 
     @property
     def role(self) -> Literal["system"]:
@@ -232,22 +257,11 @@ class CompiledRootItem:
             "role": self.role,
             "payload_kind": "text",
             "content": self.content,
-            "sources": [
-                {
-                    "source_identity": provenance.source_identity,
-                    "source_kind": provenance.source_kind,
-                    "name": provenance.name,
-                    "revision": provenance.revision,
-                    "content_hash": provenance.content_hash,
-                    "source_ordinal": provenance.source_ordinal,
-                    "included_reason": provenance.included_reason,
-                }
-                for provenance in self.sources
-            ],
+            "sources": [source.to_dict() for source in self.sources],
         }
 
     def frame_hash(self) -> str:
-        return sha256_jcs(self.frame_manifest())
+        return self._frame_hash
 
 
 def compile_root_item(
@@ -257,7 +271,7 @@ def compile_root_item(
     """在新 epoch 物化时把 root_eligible 受信来源编译为唯一 root system item。
 
     合法边界只有两种:首次组装(initial epoch)与实际 compaction、rewind、
-    Provider ToolSet hard rebase 开启的新 epoch,即传入 epoch 状态尚未
+    历史缺口或 ToolSet hard rebase 开启的新 epoch,即传入 epoch 状态尚未
     applied。epoch 已 applied 后同 epoch 只能尾部追加,重编译必须先经
     open_rebuild_epoch 开启真正的新 epoch。候选中混入 tail_only 来源直接
     失败,保证 tail_only 永不进入 system root。没有 root_eligible 候选时
@@ -268,7 +282,7 @@ def compile_root_item(
     if state.epoch_applied:
         raise RootCompileBoundaryError(
             f"prefix epoch {state.epoch.token} 已 applied,同 epoch 只能尾部追加;"
-            "重编译 root 必须先开启 compaction/rewind/toolset_changed/runtime_notice_consumed 新 epoch"
+            "重编译 root 必须先开启 compaction/rewind/toolset_changed/history_gap 新 epoch"
         )
     allowed_reasons = {EpochReason.INITIAL, *REBUILD_EPOCH_REASONS} - {EpochReason.PROVIDER_CHANGED}
     if state.epoch.reason not in allowed_reasons:
@@ -285,9 +299,13 @@ def compile_root_item(
                 f"{candidate.root_placement!r},不得进入 root 编译;"
                 "tail_only 只能作为独立 user-role item 追加"
             )
-    eligible = sorted(
-        candidates, key=lambda item: (item.source_ordinal, item.source_identity)
-    )
+    # Fork 或更换 Gateway 时，项目基准可能早于本次个人指令登记。
+    # 只把排在项目之后的个人指令前移，原登记身份及其它来源的相对顺序不变。
+    eligible = sorted(candidates, key=lambda item: item.source_ordinal)
+    for index, item in enumerate(eligible):
+        if item.source_kind == "workspace_agents":
+            eligible[index:] = sorted(eligible[index:], key=lambda source: source.source_kind != "user_instructions")
+            break
     if not eligible:
         return None
     seen_identities: set[str] = set()

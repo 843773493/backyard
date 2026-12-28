@@ -17,6 +17,7 @@ from app.abstractions.turn_terminal_status import (
 )
 from app.agents.tool_result_text import tool_output_status
 from app.core.identifier import create_prefixed_id
+from app.core.model_delta_context import ToolNonExecutionReason
 from app.domain.itemized.identity.item_projection import (
     ItemProjectionIdentity,
     ToolExecutionEvidence,
@@ -56,10 +57,12 @@ class PendingToolCompletion:
 class MessageStreamToolCallsMixin:
     _tool_call_names_by_id: dict[str, str]
 
-    async def complete_tool_approval(self, message: ToolMessage, *, model_call_id: str) -> None:
-        """用户直接拒绝／提供结果也是原调用的一次明确结算，不等待不存在的 SDK callback。"""
+    async def complete_tool_without_execution(
+        self, message: ToolMessage, *, model_call_id: str, reason: ToolNonExecutionReason,
+    ) -> None:
+        """原调用已在执行前结算，不再等候不会发生的 SDK 回调。"""
         call_id = self.claim_tool_call_id(model_call_id, message.tool_call_id)
-        attempt_id = f"{call_id}:approval"
+        attempt_id = f"{call_id}:approval" if reason == "user_approval" else f"{call_id}:{reason}"
         tool_name = self._tool_call_names_by_id[call_id]
         await self.start_tool(tool_execution_id=attempt_id, tool_call_id=call_id, tool_name=tool_name)
         successful = tool_output_status(message) == "success"
@@ -67,7 +70,7 @@ class MessageStreamToolCallsMixin:
             tool_execution_id=attempt_id, tool_call_id=call_id, tool_name=tool_name,
             status="succeeded" if successful else "failed", result=message.content,
             artifact=message.artifact, outcome="success" if successful else "provider_error",
-            completion_reason="user_approval", error=None if successful else tool_result_content_text(message.content),
+            completion_reason=reason, error=None if successful else tool_result_content_text(message.content),
         )
 
     def _tool_call_binding(self, callback_run_id: str) -> asyncio.Future[ToolCallbackBinding]:
@@ -136,7 +139,7 @@ class MessageStreamToolCallsMixin:
     async def wait_tool_start(
         self, model_call_id: str, tool_call_id: str, callback_run_id: str,
     ) -> None:
-        """真实 callback 绑定原调用，工具体只在该 attempt 持久开始后执行。"""
+        """真实 callback 绑定原调用，工具体只在该 attempt 登记后执行。"""
         binding = await self.tool_binding_for_callback(callback_run_id)
         call_id = self._tool_call_ids_by_provider_key.get((model_call_id, provider_tool_call_id(
             ItemProjectionIdentity(model_call_id=model_call_id), tool_call_id,
@@ -179,7 +182,7 @@ class MessageStreamToolCallsMixin:
         try:
             if tool_call_id not in self._completed_tool_call_ids:
                 if self.writer is not None:
-                    await self.writer.commit(
+                    await self.writer.emit(
                         "tool_call.completed",
                         {
                             "tool_call_id": tool_call_id,
@@ -198,7 +201,7 @@ class MessageStreamToolCallsMixin:
                     )
                 self._completed_tool_call_ids.add(tool_call_id)
             if self.writer is not None:
-                event = await self.writer.commit(
+                event = await self.writer.emit(
                     "tool.started",
                     {
                         "tool_execution_id": tool_execution_id,
@@ -221,7 +224,7 @@ class MessageStreamToolCallsMixin:
                     tool_invocation_id=tool_invocation_id, tool_attempt_id=tool_execution_id,
                     tool_execution_id=tool_execution_id,
                     started_seq=event["event_seq"], started_at=started_at,
-                ) if started_at is not None else None
+                ) if started_at is not None and event is not None else None
         except BaseException as error:
             pending = self._pending_tool_starts.get(tool_call_id)
             if pending is not None and not pending.done():
@@ -324,9 +327,19 @@ class MessageStreamToolCallsMixin:
     def unsettled_tool_calls_for_model(self, model_call_id: str) -> set[str]:
         """冷恢复只取原模型尚未提交结果的 provider calls。"""
         return {
-            provider_id for (source, provider_id), call_id in self._tool_call_ids_by_provider_key.items()
-            if source == model_call_id and call_id not in self._completed_tool_result_call_ids
+            self._provider_tool_call_ids_by_id[call_id] for call_id in self._tool_call_order
+            if self._tool_call_model_call_ids[call_id] == model_call_id and call_id not in self._completed_tool_result_call_ids
+            and (call_id not in self._completed_tool_call_ids or call_id in self._claimed_tool_call_ids)
         }
+
+    async def reject_invalid_tool_call(self, model_call_id: str, tool_call_id: str, error: str) -> None:
+        """只有参数片段，没有可执行的声明。关闭对应展示块，不创建 attempt 或工具结果。"""
+        call_id = self._tool_call_ids_by_provider_key.get((model_call_id, tool_call_id))
+        if call_id is None:
+            raise RuntimeError(f"无效工具参数缺少原模型调用: {model_call_id}/{tool_call_id}")
+        if call_id in self._claimed_tool_call_ids or call_id in self._completed_tool_call_ids:
+            raise RuntimeError(f"无效工具调用已被认领或结算: {call_id}")
+        await self._fail_pending_call(call_id, completion_reason="invalid_tool_call", error=error)
 
     async def fail_pending_tool_calls(
         self,
@@ -335,31 +348,36 @@ class MessageStreamToolCallsMixin:
         error: str,
     ) -> None:
         """在分派丢失时闭合工具调用，避免 snapshot 永远停在 accumulating。"""
-        for tool_call_id, tool_name, arguments_complete in self.pending_tool_calls():
-            if tool_call_id not in self._tool_call_model_call_ids:
-                raise RuntimeError(
-                    "pending tool call 缺少 emitting model-call 归属: "
-                    f"tool_call_id={tool_call_id}"
-                )
-            model_call_id = self._tool_call_model_call_ids[tool_call_id]
-            tool_invocation_id = self._tool_invocation_id_for(tool_call_id)
-            if self.writer is not None:
-                await self.writer.commit(
-                    "tool_call.completed",
-                    {
-                        "tool_call_id": tool_call_id,
-                        "tool_invocation_id": tool_invocation_id,
-                        "tool_name": tool_name,
-                        "status": "incomplete",
-                        "completion_reason": completion_reason,
-                        "arguments_complete": arguments_complete,
-                        "error": error,
-                    },
-                    model_call_id=model_call_id,
-                    tool_call_id=tool_call_id,
-                    tool_invocation_id=tool_invocation_id,
-                )
-            self._completed_tool_call_ids.add(tool_call_id)
+        for tool_call_id, _, _ in self.pending_tool_calls():
+            await self._fail_pending_call(tool_call_id, completion_reason=completion_reason, error=error)
+
+    async def _fail_pending_call(self, tool_call_id: str, *, completion_reason: str, error: str) -> None:
+        tool_name = self._tool_call_names_by_id.get(tool_call_id, "")
+        arguments_complete = self._tool_call_arguments_complete.get(tool_call_id, False)
+        if tool_call_id not in self._tool_call_model_call_ids:
+            raise RuntimeError(
+                "pending tool call 缺少 emitting model-call 归属: "
+                f"tool_call_id={tool_call_id}"
+            )
+        model_call_id = self._tool_call_model_call_ids[tool_call_id]
+        tool_invocation_id = self._tool_invocation_id_for(tool_call_id)
+        if self.writer is not None:
+            await self.writer.emit(
+                "tool_call.completed",
+                {
+                    "tool_call_id": tool_call_id,
+                    "tool_invocation_id": tool_invocation_id,
+                    "tool_name": tool_name,
+                    "status": "incomplete",
+                    "completion_reason": completion_reason,
+                    "arguments_complete": arguments_complete,
+                    "error": error,
+                },
+                model_call_id=model_call_id,
+                tool_call_id=tool_call_id,
+                tool_invocation_id=tool_invocation_id,
+            )
+        self._completed_tool_call_ids.add(tool_call_id)
 
     async def fail_active_tool_executions(
         self,
@@ -580,7 +598,7 @@ class MessageStreamToolCallsMixin:
         pending: PendingToolCompletion,
     ) -> None:
         if self.writer is not None:
-            await self.writer.commit(
+            await self.writer.emit(
                 "tool.completed",
                 pending.payload,
                 model_call_id=pending.model_call_id,

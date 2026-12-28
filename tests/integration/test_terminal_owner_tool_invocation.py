@@ -27,6 +27,7 @@ from app.core.resource_uri import resource_display_uri
 from app.core.trace_middleware import TraceMiddleware
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.main import workspace_http_exception_handler
+from app.services.infrastructure.gateway_client_common import GatewayCall
 from tests.harness.python.developer_tools_gateway import (
     developer_tools_gateway_for_workspace,
 )
@@ -73,7 +74,7 @@ async def test_real_terminal_http_failures_keep_native_details_in_server_diagnos
             "cwd": cwd,
         }
         with pytest.raises(TerminalRequestError) as rejected:
-            await client._json_request("POST", "/api/terminals", payload)
+            await client._json_request(GatewayCall.WRITE, "/api/terminals", payload)
         error = rejected.value
         assert isinstance(error.__cause__, httpx.HTTPStatusError)
         assert error.__cause__.response.status_code == 500
@@ -789,7 +790,7 @@ async def test_two_viewers_and_two_agents_share_one_output(
                         if response.request.url.path.endswith("/read"):
                             ids.append(response.headers["X-Request-ID"])
 
-                    hooks = container.terminal_plugin_client._http_client.event_hooks["response"]
+                    hooks = container.config_service.gateway_requests.client.event_hooks["response"]
                     hooks.append(observe)
                     try:
                         for index in range(20):

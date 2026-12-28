@@ -88,69 +88,89 @@ def context_notice_metadata(
 
 def freeze_context_notice_projection(
     connection: sqlite3.Connection, model_call_id: str, view_id: str | None,
-) -> None:
-    """实际派发时冻结来源变化和输入锚点，历史翻页按原引用点读。"""
-    row = connection.execute(_FREEZE_NOTICES, {"call": model_call_id, "view_id": view_id}).fetchone()
+) -> bool:
+    """实际派发时冻结来源变化和输入锚点，返回本次调用是否有标记。"""
+    scope = connection.execute(_NOTICE_DISPATCH, {"call": model_call_id, "view_id": view_id}).fetchone()
+    if scope is None:
+        return False
+    assembly, thread, turn, previous, first = scope
+    row = connection.execute(_FREEZE_NOTICES, {
+        "assembly_id": assembly, "thread_id": thread, "turn_id": turn, "previous_assembly_id": previous,
+        "first_in_turn": first, "view_id": view_id,
+    }).fetchone()
     if row is None:
-        return
+        return False
     connection.execute(
         "UPDATE model_calls SET context_notice_projection=? WHERE model_call_id=?",
         (row[0], model_call_id),
     )
+    return True
 
 
 # 相邻派发而非任意曾经用过的版本，保留 A→B→A 的最后一次变化。
 # Fork 只对本地已导入前驱的具名来源忽略引用归属变化，正文和版本仍须相同。
+# 先在原写事务定位相邻两次派发，避免 SQLite 在每个来源分支重复展开历史视图。
+_NOTICE_DISPATCH = """
+    SELECT call.assembly_id, call.thread_id, owner.turn_id,
+        (SELECT previous.assembly_id FROM model_calls previous
+         JOIN executions owner ON owner.execution_id=previous.execution_id
+         WHERE previous.rowid<call.rowid
+           AND previous.dispatch_state IN ('dispatched','completed','failed')
+           AND (EXISTS (SELECT 1 FROM context_view_turns visible
+                        WHERE visible.view_id=:view_id AND visible.turn_id=owner.turn_id)
+                OR (owner.turn_id IS NULL AND EXISTS (
+                    SELECT 1 FROM item_catalog carrier CROSS JOIN context_view_items member
+                    WHERE carrier.execution_id=owner.execution_id AND member.item_id=carrier.item_id
+                      AND member.view_id=:view_id AND member.visible=1)))
+         ORDER BY previous.rowid DESC LIMIT 1) AS previous_assembly_id,
+        NOT EXISTS (
+            SELECT 1 FROM executions earlier_owner CROSS JOIN model_calls earlier
+            ON earlier.execution_id=earlier_owner.execution_id
+            WHERE earlier_owner.turn_id=owner.turn_id AND earlier.rowid<call.rowid
+            AND earlier.dispatch_state IN ('dispatched','completed','failed')
+        ) AS first_in_turn
+    FROM model_calls call CROSS JOIN executions owner USING(execution_id)
+    WHERE call.model_call_id=:call AND call.dispatch_state IN ('dispatched','completed','failed')
+      AND NOT EXISTS (
+          SELECT 1 FROM model_calls retry WHERE retry.assembly_id=call.assembly_id
+          AND retry.rowid<call.rowid AND retry.dispatch_state IN ('dispatched','completed','failed')
+      )
+    """
+
+# 来源、提醒和任务根始终有独立登记。只在标记发生变化时才需要从完整选集取最后可见输入。
 _FREEZE_NOTICES = """
-    WITH current_call AS MATERIALIZED (
-        SELECT call.assembly_id, call.thread_id, owner.turn_id,
-            (SELECT previous.assembly_id FROM model_calls previous
-             JOIN executions owner ON owner.execution_id=previous.execution_id
-             WHERE previous.rowid<call.rowid
-               AND previous.dispatch_state IN ('dispatched','completed','failed')
-               AND (EXISTS (SELECT 1 FROM context_view_turns visible
-                            WHERE visible.view_id=:view_id AND visible.turn_id=owner.turn_id)
-                    OR (owner.turn_id IS NULL AND EXISTS (
-                        SELECT 1 FROM item_catalog carrier CROSS JOIN context_view_items member
-                        WHERE carrier.execution_id=owner.execution_id AND member.item_id=carrier.item_id
-                          AND member.view_id=:view_id AND member.visible=1)))
-             ORDER BY previous.rowid DESC LIMIT 1) AS previous_assembly_id,
-            NOT EXISTS (
-                SELECT 1 FROM executions earlier_owner CROSS JOIN model_calls earlier
-                ON earlier.execution_id=earlier_owner.execution_id
-                WHERE earlier_owner.turn_id=owner.turn_id AND earlier.rowid<call.rowid
-                AND earlier.dispatch_state IN ('dispatched','completed','failed')
-            ) AS first_in_turn
-        FROM model_calls call CROSS JOIN executions owner USING(execution_id)
-        WHERE call.model_call_id=:call AND call.dispatch_state IN ('dispatched','completed','failed')
-          AND NOT EXISTS (
-              SELECT 1 FROM model_calls retry WHERE retry.assembly_id=call.assembly_id
-              AND retry.rowid<call.rowid AND retry.dispatch_state IN ('dispatched','completed','failed')
-          )
-    ), page_contributions AS MATERIALIZED (
-        SELECT assembly.assembly_id,uses.contribution_ordinal,description.contribution_id,
-               description.contribution_kind,
+    WITH chosen AS MATERIALIZED (
+        SELECT assembly_id, seal_sequence FROM context_assemblies WHERE assembly_id IN (:assembly_id,:previous_assembly_id)
+    ), notices AS MATERIALIZED (
+        SELECT assembly.assembly_id, entry.plan_ordinal, selected.ref_type, selected.ref_id,
+               selected.ref_thread_id, selected.ref_item_sequence, selected.source_revision,
+               selected.protection, selected.base_delta_role, selected.content_hash, description.contribution_id,
+               uses.contribution_ordinal, description.contribution_kind,
                json_extract(description.binding_manifest_json,'$.source_binding.source_ref') AS bound_source_id
-        FROM (SELECT assembly_id FROM current_call
-              UNION SELECT previous_assembly_id FROM current_call WHERE previous_assembly_id IS NOT NULL) chosen
-        CROSS JOIN context_assemblies assembly USING(assembly_id)
+        FROM chosen assembly
         CROSS JOIN context_assembly_contribution_uses uses USING(seal_sequence)
-        JOIN context_assembly_contribution_descriptions description USING(description_id)
+        CROSS JOIN context_assembly_contribution_descriptions description USING(description_id)
+        CROSS JOIN context_assembly_contribution_keys key ON key.contribution_id=description.contribution_id
+        CROSS JOIN context_assembly_selection_uses entry ON entry.seal_sequence=assembly.seal_sequence
+          AND entry.contribution_key=key.contribution_key
+        CROSS JOIN context_assembly_selection_descriptions selected ON selected.description_id=entry.description_id
+        WHERE selected.ref_type='request_only' AND entry.included=1
+        UNION ALL
+        SELECT assembly.assembly_id, uses.plan_ordinal, d.ref_type, d.ref_id, d.ref_thread_id, d.ref_item_sequence,
+               d.source_revision, d.protection, d.base_delta_role, d.content_hash, NULL, NULL, NULL, NULL
+        FROM chosen assembly
+        CROSS JOIN context_assembly_selection_uses uses USING(seal_sequence)
+        CROSS JOIN context_assembly_selection_descriptions d USING(description_id)
+        CROSS JOIN item_catalog item ON item.item_id=d.ref_id
+        WHERE (item.semantic_kind='runtime_notice' OR (:first_in_turn AND item.turn_id=:turn_id
+               AND item.turn_scope='turn_root' AND item.semantic_kind='task_input'))
+          AND uses.included=1 AND d.ref_type='canonical_item'
     ), candidates AS MATERIALIZED (
-        SELECT selected.*, call.previous_assembly_id, call.thread_id AS current_thread_id,
-               source.contribution_ordinal,
-               source.bound_source_id,
-               COALESCE(source.bound_source_id,source.contribution_id) AS source_id
-        FROM current_call call CROSS JOIN context_assembly_selections selected USING(assembly_id)
-        LEFT JOIN item_catalog item ON selected.ref_type='canonical_item' AND item.item_id=selected.ref_id
-        LEFT JOIN page_contributions source
-          ON source.assembly_id=selected.assembly_id AND source.contribution_id=selected.contribution_id
-        WHERE selected.included=1 AND selected.protection='public'
-          AND ((selected.ref_type='canonical_item' AND (
-                item.semantic_kind='runtime_notice' OR (item.semantic_kind='task_input'
-                  AND item.turn_id=call.turn_id AND item.turn_scope='turn_root' AND call.first_in_turn)))
-               OR (selected.ref_type='request_only'
-                   AND source.contribution_kind IN ('prompt','notice','csm_protocol_update','overlay_base','overlay_delta')))
+        SELECT selected.*,
+               COALESCE(selected.bound_source_id,selected.contribution_id) AS source_id
+        FROM notices selected
+        WHERE selected.assembly_id=:assembly_id AND selected.protection='public' AND (selected.ref_type='canonical_item'
+            OR selected.contribution_kind IN ('prompt','notice','csm_protocol_update','overlay_base','overlay_delta'))
     ), changes AS (
         SELECT candidate.plan_ordinal,candidate.contribution_ordinal FROM candidates candidate
         WHERE (candidate.ref_type='canonical_item' OR NOT EXISTS (
@@ -159,49 +179,46 @@ _FREEZE_NOTICES = """
               AND later.plan_ordinal>candidate.plan_ordinal
         ))
         AND NOT EXISTS (
-            SELECT 1 FROM context_assembly_selections prior
+            SELECT 1 FROM notices prior
             JOIN context_assemblies predecessor ON predecessor.assembly_id=prior.assembly_id
-            LEFT JOIN page_contributions source
-              ON source.assembly_id=prior.assembly_id AND source.contribution_id=prior.contribution_id
-            WHERE prior.assembly_id=candidate.previous_assembly_id AND prior.included=1
+            WHERE prior.assembly_id=:previous_assembly_id
               AND prior.ref_type=candidate.ref_type
               AND (prior.ref_thread_id=candidate.ref_thread_id OR (
                    candidate.ref_type='request_only' AND candidate.bound_source_id IS NOT NULL
-                   AND source.bound_source_id=candidate.bound_source_id
-                   AND candidate.ref_thread_id=candidate.current_thread_id
+                   AND prior.bound_source_id=candidate.bound_source_id
+                   AND candidate.ref_thread_id=:thread_id
                    AND prior.ref_thread_id=predecessor.thread_id AND EXISTS (
                        SELECT 1 FROM history_namespace_bindings frozen
                        WHERE frozen.session_id=predecessor.session_id AND frozen.thread_id=predecessor.thread_id)))
               AND (candidate.ref_type='canonical_item' AND prior.ref_id=candidate.ref_id
+                     AND prior.ref_item_sequence=candidate.ref_item_sequence
                    OR candidate.ref_type='request_only' AND prior.base_delta_role=candidate.base_delta_role
-                     AND COALESCE(source.bound_source_id,source.contribution_id)=candidate.source_id
+                     AND prior.content_hash IS candidate.content_hash
+                     AND COALESCE(prior.bound_source_id,prior.contribution_id)=candidate.source_id
                      AND NOT EXISTS (
-                       SELECT 1 FROM context_assembly_selections later
-                       JOIN page_contributions next_source
-                         ON next_source.assembly_id=later.assembly_id AND next_source.contribution_id=later.contribution_id
-                       WHERE later.assembly_id=prior.assembly_id AND later.included=1
+                       SELECT 1 FROM notices later
+                       WHERE later.assembly_id=prior.assembly_id
                          AND later.ref_type='request_only' AND later.base_delta_role=prior.base_delta_role
                          AND later.plan_ordinal>prior.plan_ordinal
-                         AND COALESCE(next_source.bound_source_id,next_source.contribution_id)=candidate.source_id))
+                         AND COALESCE(later.bound_source_id,later.contribution_id)=candidate.source_id))
               AND prior.source_revision IS candidate.source_revision
-              AND prior.content_hash IS candidate.content_hash
           )
     ), ordinals AS (
         SELECT json_group_array(json_array(plan_ordinal,contribution_ordinal)) AS value
         FROM (SELECT * FROM changes ORDER BY plan_ordinal)
     )
-    SELECT json_array(CASE WHEN call.first_in_turn THEN (
-               SELECT selection.plan_ordinal FROM turn_records turn CROSS JOIN context_assembly_selections selection
-               WHERE turn.turn_id=call.turn_id AND selection.assembly_id=call.assembly_id
+    SELECT json_array(CASE WHEN :first_in_turn THEN (
+               SELECT selection.plan_ordinal FROM turn_records turn CROSS JOIN context_assembly_explicit_selections selection
+               WHERE turn.turn_id=:turn_id AND selection.assembly_id=:assembly_id
                  AND selection.ref_type='canonical_item' AND selection.ref_id=turn.root_input_item_id
-                 AND selection.ref_thread_id=call.thread_id AND selection.included=1
+                 AND selection.ref_thread_id=:thread_id AND selection.included=1
            ) END,
            (SELECT position.item_id FROM context_assembly_selections input CROSS JOIN context_view_items position
-            WHERE input.assembly_id=call.assembly_id AND input.included=1 AND input.ref_type='canonical_item'
+            WHERE input.assembly_id=:assembly_id AND input.included=1 AND input.ref_type='canonical_item'
               AND position.item_id=input.ref_id AND position.view_id=:view_id AND position.visible=1
             ORDER BY position.logical_item_ordinal DESC LIMIT 1),
            json(ordinals.value))
-    FROM current_call call CROSS JOIN ordinals WHERE ordinals.value<>'[]'
+    FROM ordinals WHERE ordinals.value<>'[]'
     """
 
 
@@ -315,9 +332,9 @@ def _notice_query(call_candidates: str, *, frozen: bool) -> str:
                    WHERE carrier.execution_id=execution.execution_id AND member.item_id=carrier.item_id
                      AND member.view_id=:view_id AND member.visible=1)))
     ), candidates AS (
-        SELECT call.*, selected.plan_ordinal, selected.contribution_id, selected.source_revision,
+        SELECT call.*, entry.plan_ordinal, key.contribution_id, selected.source_revision,
             COALESCE(selected.content_length, item.payload_length) AS content_length,
-            CASE WHEN selected.ref_type='request_only' AND selected.detail_ref IS NULL
+            CASE WHEN selected.ref_type='request_only' AND entry.detail_ref IS NULL
                  AND assembly.replay_retired_at IS NOT NULL THEN 'unavailable'
                  ELSE selected.availability END AS availability,
             json_extract(source.binding_manifest_json,'$.source_tracking_at_seal') AS source_tracking_at_seal,
@@ -333,14 +350,17 @@ def _notice_query(call_candidates: str, *, frozen: bool) -> str:
                  ELSE source.source_kind END AS kind
         FROM page_calls call CROSS JOIN json_each(call.context_notice_projection, '$[2]') mark
         CROSS JOIN context_assemblies assembly ON assembly.assembly_id=call.assembly_id
-        CROSS JOIN context_assembly_selections selected
-          ON selected.assembly_id=call.assembly_id AND selected.plan_ordinal=json_extract(mark.value,'$[0]')
+        -- 派发标记只引用显式登记项。用冻结序号直接定位，不展开各次请求的工具历史范围。
+        CROSS JOIN context_assembly_selection_uses entry
+          ON entry.seal_sequence=assembly.seal_sequence AND entry.plan_ordinal=json_extract(mark.value,'$[0]')
+        CROSS JOIN context_assembly_selection_descriptions selected ON selected.description_id=entry.description_id
+        LEFT JOIN context_assembly_contribution_keys key ON key.contribution_key=entry.contribution_key
         LEFT JOIN item_catalog item ON selected.ref_type='canonical_item' AND item.item_id=selected.ref_id
         LEFT JOIN context_assembly_contribution_uses uses ON uses.seal_sequence=assembly.seal_sequence
           AND uses.contribution_ordinal=json_extract(mark.value,'$[1]')
         LEFT JOIN context_assembly_contribution_descriptions source ON source.description_id=uses.description_id
-        WHERE (call.call_order,selected.plan_ordinal)>(:after_call,:after_plan)
-          AND selected.included=1 AND selected.protection='public'
+        WHERE (call.call_order,entry.plan_ordinal)>(:after_call,:after_plan)
+          AND entry.included=1 AND selected.protection='public'
           AND (item.item_id IS NULL OR EXISTS (
                SELECT 1 FROM context_view_items member WHERE member.view_id=:view_id AND member.item_id=item.item_id
                  AND member.visible=1 AND (:context_cutoff IS NULL OR (member.context_selected=1

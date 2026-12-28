@@ -43,7 +43,7 @@ def test_grouping_switch_keeps_parent_retry_and_cold_wire(production_context, ta
             internal_locator="不读取当前文件", root_placement="tail_only",
         ), tracking_status="tracked")
         manager.observe(identity, identity + " 正文 Ω", revision="v1").require_tracked()
-    grouped = prepare("grouped", target_format=target_format)
+    grouped = prepare("grouped", exact_replay=True, target_format=target_format)
     frozen = canonical_json_bytes(grouped["snapshot"].to_dict())
     frames = grouped["snapshot"].seal_binding.prefix.state.frames
     assert frames[:-1] == first["snapshot"].seal_binding.prefix.state.frames
@@ -51,13 +51,13 @@ def test_grouping_switch_keeps_parent_retry_and_cold_wire(production_context, ta
     assert [block.source_identity for block in parse_source_blocks(frames[-1].content)] == ["tail:a", "tail:b"]
     for identity in ("tail:a", "tail:b"):
         manager.observe(identity, identity + " 第二版 é", revision="v2").require_tracked()
-    separate = prepare("separate", target_format=target_format, source_message_grouping="separate")
+    separate = prepare("separate", exact_replay=True, target_format=target_format, source_message_grouping="separate")
     following = separate["snapshot"].seal_binding.prefix.state.frames
     assert following[:-2] == frames
     assert [len(frame.item_refs) for frame in following[-2:]] == [1, 1]
     assert [frame.item_refs[0].source_identity for frame in following[-2:]] == ["tail:a", "tail:b"]
     assert separate["snapshot"].seal_binding.prefix.state.epoch == grouped["snapshot"].seal_binding.prefix.state.epoch
-    retry = prepare("grouped", target_format=target_format, source_message_grouping="separate")
+    retry = prepare("grouped", exact_replay=True, target_format=target_format, source_message_grouping="separate")
     assert canonical_json_bytes(retry["snapshot"].to_dict()) == frozen
     assert retry["messages"] == grouped["messages"]
     with RolloutCheckpointSaver(saver._storage.storage.sessions_dir) as cold:
@@ -83,14 +83,11 @@ async def test_product_tools_freeze_mixed_tracking_and_fork(
     source_case: RuntimeSourceCase, cold_fork_deadlines,
 ):
     case = source_case
-    grouping = "aggregate"
+    service = case.container.config_service
+    assert service.get_source_message_grouping() == "aggregate"
     path = case.workspace / ".bkyd/workspace.jsonc"
     config = json.loads(path.read_text())
     workspace_settings = config["settings"]["workspace"]
-    workspace_settings["runtime"]["agent"]["run"]["mode"] = "single_agent"
-    workspace_settings.setdefault("context", {})["source_messages"] = {"grouping": grouping}
-    path.write_text(json.dumps(config, ensure_ascii=False))
-    assert await case.container.config_service.reload(idempotency_key="grouping-initial")
     session = await create_session(case.client, "混合来源分组")
     saver = case.container.checkpointer
     main = await case.client.get(f"/api/v1/sessions/{session}/main-thread")
@@ -98,11 +95,12 @@ async def test_product_tools_freeze_mixed_tracking_and_fork(
     thread = main.json()["data"]["thread_id"]
     assert isinstance(thread, str)
     previous = None
-    for batch, active_grouping in enumerate((grouping, "separate" if grouping == "aggregate" else "aggregate")):
+    for batch, active_grouping in enumerate(("aggregate", "separate")):
         if batch:
-            workspace_settings["context"]["source_messages"]["grouping"] = active_grouping
+            workspace_settings.setdefault("context", {})["source_messages"] = {"grouping": active_grouping}
             path.write_text(json.dumps(config, ensure_ascii=False))
-            assert await case.container.config_service.reload(idempotency_key="grouping-switch")
+            await service.reload(idempotency_key="grouping-switch")
+            assert service.get_source_message_grouping() == active_grouping
         names = (f"group-{batch}-tracked", f"group-{batch}-snapshot")
         for name in names:
             skill = case.workspace / ".bkyd/skills" / name / "SKILL.md"

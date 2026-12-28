@@ -110,6 +110,8 @@ async def test_item_only_source_point_finds_latest_nonancestor_branch(
     for key, view, before in (("item-prefix-auto", None, False), ("item-prefix-explicit", old_view, True)):
         body = {
             "idempotency_key": key, "mode": "view_prefix_fork", "source_uri": latest["source_uri"],
+            # 本例要逐项检查独立副本的物理视图，默认共享分支在首次写入前没有本地库。
+            "relationship": "detached",
             "source_view_revision": latest["source_view_revision"] - 1,
             "anchor_item_id": item_id, "anchor_mode": "before" if before else "inclusive",
             "target_container_uri": latest["child_container_uri"],

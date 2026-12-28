@@ -79,7 +79,7 @@ def history_compaction_scope(
           AND history.source_session_id=origins.session_id AND history.source_thread_id=origins.thread_id
           AND NOT EXISTS (
               SELECT 1 FROM item_catalog source WHERE source.item_id=history.detached_item_id
-                AND source.source_revision=history.detached_revision AND source.item_sequence<=:item_upper
+                AND source.item_sequence=history.detached_item_sequence AND source.item_sequence<=:item_upper
           )
         """,
         {"summaries": json.dumps(summaries), "namespace": checkpoint_ns, "item_upper": item_upper},

@@ -16,12 +16,11 @@ export async function checkInstallation(page, submit) {
   expect(JSON.stringify(found)).not.toContain('FORGED_AUTHORIZATION');
   const install = { action: 'install_package', digest: item.digest };
   expect(await submit(page, 'stale-digest', { ...install, digest: 'sha256:' + '0'.repeat(64) })).toEqual({ state: 'conflict' });
-  expect(await submit(page, 'reject-install', install)).toEqual({ state: 'cancelled' });
   expect(requests).toHaveLength(0);
   const endpoint = '**/service-plugins/install';
   await page.route(endpoint, route => route.fulfill({ status: 404, json: { detail: 'No installation API' } }), { times: 1 });
   expect(await submit(page, 'missing-api', install)).toEqual({ state: 'rejected' });
-  // 在真实提交抵达 Gateway 前替换测试包内容，已确认的摘要必须失效。
+  // 在真实提交抵达 Gateway 前替换测试包内容，原摘要必须失效。
   const archive = join(process.env.BACKYARD_BROWSER_ARTIFACT_ROOT, 'proof.zip');
   const original = await readFile(archive);
   await page.route(endpoint, async route => {

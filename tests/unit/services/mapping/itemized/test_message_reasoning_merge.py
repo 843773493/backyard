@@ -6,7 +6,6 @@ from datetime import UTC, datetime
 import pytest
 from langchain_core.messages import AIMessage
 
-from app.domain.itemized.hashing import content_hash
 from app.domain.itemized.identity.item_projection import (
     ItemProjectionIdentity,
     ProjectionGroup,
@@ -265,7 +264,6 @@ def test_agent_state_reasoning_merge_excludes_final_carrier_parts_from_tool_mess
         item_id="reasoning-after-tool",
         item_sequence=8,
         payload="工具返回后的 reasoning",
-        content_hash=content_hash("text", "工具返回后的 reasoning"),
         projection_identity=ItemProjectionIdentity(
             model_call_id="model-call-2",
             block_id="model-call-2:block:part-after-tool",

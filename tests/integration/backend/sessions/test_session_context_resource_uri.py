@@ -27,7 +27,11 @@ from app.services.infrastructure.resource_platform.virtual_resources.session_con
     workspace_session_inventory_identity,
     workspace_session_inventory_uri,
 )
-from tests.support.api_helpers import create_session, with_message_run_operation_id
+from tests.support.api_helpers import (
+    create_session,
+    wait_for_opened_message,
+    with_message_run_operation_id,
+)
 from tests.support.communication.cases import (
     _completed,
     _tool,
@@ -171,7 +175,8 @@ async def test_a04_remote_session_inventory_search_and_durable_read(communicatio
         "message":{"content":"a04-uri-source"}, "run":{"mode":"single_agent","agent_id":"default"},
     }))
     assert response.status_code == 200, response.text
-    await _completed(source.client, response.json()["data"]["job_id"])
+    opened = await wait_for_opened_message(source.client, response.json()["data"])
+    await _completed(source.client, opened["job_id"])
     tool_message, = [message for message in case.request(calls[-1])["messages"] if message["role"] == "tool"]
     tool_result = json.loads(tool_message["content"])
     assert tool_result["uri"] == session_uri and tool_result["items"]
@@ -312,6 +317,7 @@ async def test_a06_bare_and_uri_send_wait_read_share_frozen_target_across_activa
     with workspace_context(target.workspace_id, target.workspace):
         resolver = get_session_path_resolver(target.workspace / ".bkyd/sessions")
         cold_thread_node = resolver.resolve_thread_node(cold_session, cold_main)
+        target_thread_node = resolver.resolve_thread_node(target_session, target_main)
         assert cold_thread_node == resolver.resolve_session_node(cold_session) / "threads" / cold_main
     assert cold_thread_node.is_dir()
     before = cold_materialization_counts(cold_thread_node)
@@ -343,15 +349,15 @@ async def test_a06_bare_and_uri_send_wait_read_share_frozen_target_across_activa
               "content": "a06-message-0", "kind": "result"}, "call_a06_send_0"),
     ])
     send_call = first_call + ":tool-call:call_a06_send_0"
-    control.arm(send_call, "test.tool_result.committed")
+    control.arm(send_call, "test.tool_result.accepted")
     response = await source.client.post(f"/api/v1/sessions/{source_session}/messages", json=with_message_run_operation_id({
         "message": {"content": "a06-joint-trigger"}, "run": {"mode": "single_agent", "agent_id": "default"},
     }))
     assert response.status_code == 200, response.text
     try:
-        await asyncio.to_thread(control.acknowledged, send_call, "test.tool_result.committed", 40)
+        await asyncio.to_thread(control.acknowledged, send_call, "test.tool_result.accepted", 40)
         accepted_event, = [event for event in control.events if event["operation_id"] == send_call
-                           and event["phase"] == "test.tool_result.committed"]
+                           and event["phase"] == "test.tool_result.accepted"]
         # 与原模型屏障一致：durable accepted后只允许45秒完成activate/reconnect并释放。
         async with asyncio.timeout_at(accepted_event["at"] + 45):
             receipt = json.loads(case.tool_result(source_session, send_call)["content"])
@@ -382,12 +388,12 @@ async def test_a06_bare_and_uri_send_wait_read_share_frozen_target_across_activa
                       "content": "a06-message-1", "kind": "result"}, "call_a06_send_1"),
             ])
             second_send = middle[-1] + ":tool-call:call_a06_send_1"
-            control.arm(second_send, "test.tool_result.committed")
+            control.arm(second_send, "test.tool_result.accepted")
     finally:
-        control.release(send_call, "test.tool_result.committed")
+        control.release(send_call, "test.tool_result.accepted")
     async with asyncio.timeout(60):
         try:
-            await asyncio.to_thread(control.acknowledged, second_send, "test.tool_result.committed", 30)
+            await asyncio.to_thread(control.acknowledged, second_send, "test.tool_result.accepted", 30)
             second_receipt = json.loads(case.tool_result(source_session, second_send)["content"])
             following = await case.plan(source, source_session, [
                 _tool("wait_for_thread", {"target_thread_uri": thread_uri,
@@ -398,16 +404,17 @@ async def test_a06_bare_and_uri_send_wait_read_share_frozen_target_across_activa
                 {"content": "a06-source-completed"},
             ])
         finally:
-            control.release(second_send, "test.tool_result.committed")
-        await _completed(source.client, response.json()["data"]["job_id"])
+            control.release(second_send, "test.tool_result.accepted")
+        opened = await wait_for_opened_message(source.client, response.json()["data"])
+        await _completed(source.client, opened["job_id"])
     tools = [message for message in case.request(following[-1])["messages"] if message["role"] == "tool"]
     assert len(tools) == 5
     keys = ("call_a06_send_0", "call_a06_wait_0", "call_a06_send_1", "call_a06_wait_1", "call_a06_read")
     result_calls = (first_call, middle[0], middle[1], following[0], following[1])
     assert [message["tool_call_id"] for message in tools] == list(keys)
     for call, key, message in zip(result_calls, keys, tools, strict=True):
-        committed = case.tool_result(source_session, call + ":tool-call:" + key)
-        assert json.loads(committed["content"]) == json.loads(message["content"])
+        accepted_result = case.tool_result(source_session, call + ":tool-call:" + key)
+        assert json.loads(accepted_result["content"]) == json.loads(message["content"])
     results = {key: json.loads(message["content"]) for key, message in zip(keys, tools, strict=True)}
     for index in range(2):
         assert results[f"call_a06_send_{index}"]["target"] == address
@@ -423,7 +430,15 @@ async def test_a06_bare_and_uri_send_wait_read_share_frozen_target_across_activa
         for inbox in inboxes:
             assert (inbox.target_gateway_id, inbox.target_workspace_id, inbox.session_id, inbox.target_thread_id) == (
                 target.gateway_id, target.workspace_id, target_session, target_main)
-            assert inbox.state == "execution_bound"
+            assert inbox.state == "target_accepted"
+            assert inbox.job_id is inbox.execution_id is inbox.turn_id is None
+        database = target_thread_node / "rollout/index.sqlite"
+        with sqlite3.connect(database.as_uri() + "?mode=ro", uri=True) as connection:
+            deliveries = connection.execute(
+                "SELECT q.composer_operation_id,q.composer_result,q.phase,e.outcome "
+                "FROM execution_queue q JOIN executions e USING(execution_id) ORDER BY q.composer_received_commit_id"
+            ).fetchall()
+            assert deliveries == [(inbox.admission_id, "opened", "terminal", "completed") for inbox in inboxes]
         evidence = {"address": address, "tools": results, "inboxes": [asdict(value) for value in inboxes],
                     "frozen_observations": [value.request for value in observations], "cold_before": before,
                     "cold_after": cold_materialization_counts(cold_thread_node),

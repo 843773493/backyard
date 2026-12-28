@@ -52,6 +52,8 @@ ROOTS = (
     ("sources/{source_key}/preflight", "post"), ("sources/{source_key}", "put"),
     ("reload-status", "get"), ("retry-restart", "post"), ("resolve-restart", "post"),
     ("discard-restart", "post"), ("events", "get"), ("events/stream", "get"),
+    ("user-data/files", "get"), ("user-data/files", "post"), ("user-data/import/preview", "get"),
+    ("user-data/import/confirm", "post"), ("user-data/import/receipts/{operation_id}", "get"),
 ])
 def test_configuration_target_parameters_follow_actual_routes(
     gateway_openapi: JsonSchemaValue, path: str, method: str,
@@ -86,6 +88,11 @@ def test_configuration_event_stream_keeps_native_cursor_and_event_contract(gatew
     ("sources/{source_key}", "get", "GatewayConfigSourceDocumentDTO", None),
     ("sources/{source_key}/preflight", "post", "GatewayConfigSourcePreflightDTO", "GatewayConfigSourceEditRequest"),
     ("sources/{source_key}", "put", "GatewayConfigSourceDocumentDTO", "GatewayConfigSourceEditRequest"),
+    ("user-data/files", "get", "GatewayUserDataFilesDTO", None),
+    ("user-data/files", "post", "GatewayUserDataImportResultDTO", "GatewayUserDataFileSaveRequest"),
+    ("user-data/import/preview", "get", "GatewayUserDataImportPreviewDTO", None),
+    ("user-data/import/confirm", "post", "GatewayUserDataImportResultDTO", "GatewayUserDataImportConfirmRequest"),
+    ("user-data/import/receipts/{operation_id}", "get", "GatewayUserDataImportResultDTO", None),
 ])
 def test_configuration_schema_follows_actual_routes(
     gateway_openapi: JsonSchemaValue, path: str, method: str, response: str, request_model: str | None,

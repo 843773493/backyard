@@ -109,7 +109,7 @@
         "restrictions": {
           "execution_disabled": [],
           "model_hidden": [],
-          "confirmation_required": ["manage_memory"]
+          "confirmation_required": []
         }
       },
       "default_agent": "default",

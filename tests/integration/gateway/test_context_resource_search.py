@@ -188,7 +188,7 @@ async def test_context_search_keeps_original_source_and_cursor_after_backend_res
         case.client = original_client
         assert isinstance(accepted["job_id"], str)
         await _job(case, accepted["job_id"])
-        assert not transport._http_client.cookies
+        assert not transport.requests.client.cookies
 
         regex_query = {**query, "query": r"scope-proof🧪 (user input|done)$", "match_mode": "regex", "limit": 20}
         regex_sse = await search({"scope": {"mode": "origin", "origin": owner}, "queries": [regex_query]}, "req_context_valid_regex_sse")
@@ -372,7 +372,7 @@ async def test_context_search_keeps_original_source_and_cursor_after_backend_res
         assert rejected.state == "failed" and rejected.code == "snapshot_changed" and rejected.cursor == branch.cursor
         assert rejected.error_owner == "context_revision" and rejected.reason is None
         assert rejected.http_status == 409 and rejected.requery and not rejected.retryable
-        assert len(case.requests()) == 1 and not transport._http_client.cookies
+        assert len(case.requests()) == 1 and not transport.requests.client.cookies
 
         # 经真实模型工具入口消费相同 Provider；不替产品准备执行或工具结果。
         async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{gateway.port}", headers=LOCAL_TOKEN_HEADERS, timeout=30) as ui:

@@ -12,8 +12,7 @@ from app.core.resource_uri import resource_display_uri
 from app.core.workspace_identity import read_workspace_id
 from tests.support.api_helpers import with_message_run_operation_id
 from tests.support.api_waiters import wait_for_job_done
-from tests.support.sse import read_sse_events_until
-from tests.support.trace import get_trace_payload
+from tests.support.trace import get_trace_payload, read_trace_events_until
 
 
 def _file_uri(root: Path, name: str) -> str:
@@ -54,7 +53,7 @@ async def _run_model_apply_patch(
         assert message_response.status_code == 200
         job_id = message_response.json()["data"]["job_id"]
         events_task = asyncio.create_task(
-            read_sse_events_until(
+            read_trace_events_until(
                 stream_response,
                 lambda event: event.get("type") == "agent_end",
                 timeout_seconds=timeout,
@@ -85,6 +84,7 @@ async def _run_model_apply_patch(
 
 
 @pytest.mark.asyncio
+@pytest.mark.upstream("model", live_only=True)
 async def test_model_uses_apply_patch_update_hunk(
     client: httpx.AsyncClient,
     e2e_workspace_root_path: str,
@@ -113,6 +113,7 @@ async def test_model_uses_apply_patch_update_hunk(
 
 
 @pytest.mark.asyncio
+@pytest.mark.upstream("model", live_only=True)
 async def test_model_uses_one_apply_patch_for_add_and_delete(
     client: httpx.AsyncClient,
     e2e_workspace_root_path: str,
@@ -143,6 +144,7 @@ async def test_model_uses_one_apply_patch_for_add_and_delete(
 
 
 @pytest.mark.asyncio
+@pytest.mark.upstream("model", live_only=True)
 async def test_model_uses_apply_patch_hints_and_move(
     client: httpx.AsyncClient,
     e2e_workspace_root_path: str,

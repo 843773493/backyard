@@ -526,7 +526,6 @@ async def test_session_context_tools_query_another_workspace_through_gateway(
     gateway_local_token_supplier: Callable[[], str],
     local_context_session_service: SessionService,
     frozen_provider_prepare,
-    monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ):
     port_block = integration_ports_for_file(Path(request.node.fspath))
@@ -606,10 +605,6 @@ async def test_session_context_tools_query_another_workspace_through_gateway(
             local_token_supplier=gateway_local_token_supplier,
         )
         context_client = GatewayContextQueryService(transport=context_transport)
-        monkeypatch.setattr(
-            "app.services.infrastructure.gateway_communication_client.get_gateway_local_token",
-            gateway_local_token_supplier,
-        )
         local_sessions = local_context_session_service
         caller = await local_sessions.create(SessionCreateRequest(title="跨工作区读取调用方"))
         caller_thread = await local_sessions.resolve_main_thread(caller.session_id)
@@ -629,7 +624,7 @@ async def test_session_context_tools_query_another_workspace_through_gateway(
                 sessions=local_sessions,
                 saver=RolloutCheckpointSaver(primary_workspace / ".bkyd" / "sessions"),
                 dispatcher=local_query,
-                transport=GatewayCommunicationClient(gateway_url=gateway_url),
+                transport=GatewayCommunicationClient(context_transport.requests),
                 query_service=local_query,
                 persistent_tasks=local_query,
                 jobs=local_query,

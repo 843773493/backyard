@@ -98,11 +98,9 @@ def test_shutdown_environment_exposes_live_short_path_then_restores_exact_config
     config = json.loads(state.config_path.read_text())
     primary = config["settings"]["workspace"]["llm"]["providers"]["primary"]
     options = config["profiles"]["provider.primary"]["settings"]["model_options"]
-    assert options["endpoint"] == (
-        "https://www.cctq.ai/v1" if options["api_mode"]["protocol"] == "responses" else "https://opencode.ai/zen/v1"
-    )
+    assert options["endpoint"] == "https://provider.invalid/v1"
     assert options["api_key"] == ""
-    assert primary["models"]["default"]["model"] == ("gpt-5.6-luna" if options["api_mode"]["protocol"] == "responses" else "big-pickle")
+    assert primary["models"]["default"]["model"] == ("fixture-responses" if options["api_mode"]["protocol"] == "responses" else "fixture-chat")
     assert config["settings"]["workspace"]["llm"]["model_plans"]["default"]["fallbacks"] == []
 
     state.fixture.close()

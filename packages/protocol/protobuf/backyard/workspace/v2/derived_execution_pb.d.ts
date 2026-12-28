@@ -133,9 +133,9 @@ export declare type DerivedItemReferenceDTO = Message<"backyard.workspace.v2.Der
   itemId: string;
 
   /**
-   * @generated from field: string content_hash = 4;
+   * @generated from field: int64 item_sequence = 5;
    */
-  contentHash: string;
+  itemSequence: bigint;
 };
 
 /**
@@ -159,9 +159,9 @@ export declare type DerivedDispatchReferenceDTO = Message<"backyard.workspace.v2
   modelCallId: string;
 
   /**
-   * @generated from field: string request_hash = 3;
+   * @generated from field: optional string request_hash = 3;
    */
-  requestHash: string;
+  requestHash?: string | undefined;
 
   /**
    * @generated from field: string reference_hash = 4;

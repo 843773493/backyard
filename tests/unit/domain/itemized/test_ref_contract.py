@@ -116,7 +116,10 @@ def test_omission_preserves_tag_with_no_body_or_binding(
         "detail_ref",
         "contribution_ordinal",
     ):
-        assert raw[field] is None
+        if omitted_entry.ref.ref_type == "canonical_item" and field in {"source_revision", "content_hash"}:
+            assert field not in raw and field not in raw["ref"]
+        else:
+            assert raw[field] is None
     assert raw["loss"] == ["source-unavailable"]
     assert "ref_kind" not in raw and "request_only" not in raw
 
@@ -142,7 +145,7 @@ def test_omission_rejects_fabricated_bindings_or_missing_loss(
         replace(omitted_entry, **{field: value})
 
 
-@pytest.mark.parametrize("field", ["source_revision", "content_length", "content_hash"])
+@pytest.mark.parametrize("field", ["source_revision", "content_length"])
 def test_included_selection_requires_full_manifest(
     user_item: CanonicalItemRecord, field: str
 ) -> None:
@@ -152,6 +155,7 @@ def test_included_selection_requires_full_manifest(
         "plan_ordinal": 0,
         "ref": ref,
         "selection_kind": "canonical_history",
+        "visibility": ref.visibility,
         "source_revision": ref.source_revision,
         "content_length": ref.content_length,
         "content_hash": ref.content_hash,
@@ -196,9 +200,36 @@ def test_context_ref_binds_canonical_item_manifest(
 ) -> None:
     ref = ContextRef.canonical_item(user_item, session_id="session-1", thread_id="thread-1")
     assert ref.ref_type == "canonical_item"
-    assert ref.content_hash == user_item.content_hash
+    assert ref.content_hash is None
     assert ref.content_length == len("读取 README".encode())
-    assert ref.to_dict()["content_hash"] == ref.content_hash
+    assert "content_hash" not in ref.to_dict()
+    assert ref.to_dict()["source_revision"] == "rev-1"
+    with pytest.raises(ItemSchemaError, match="content_hash"):
+        replace(ref, content_hash="sha256:jcs:v1:" + "0" * 64)
+
+
+def test_plain_canonical_selection_uses_sequence_without_synthetic_revision(
+    user_item: CanonicalItemRecord,
+) -> None:
+    from app.domain.itemized.serde.assembly import parse_context_selection_entry
+
+    ref = ContextRef.canonical_item(
+        replace(user_item, source_manifest=None), session_id="session-1", thread_id="thread-1"
+    )
+    entry = ContextSelectionEntry(
+        assembly_id="assembly", plan_ordinal=0, ref=ref,
+        selection_kind="canonical_history", content_length=ref.content_length,
+    )
+    raw = entry.to_dict()
+    assert raw["ref"]["item_sequence"] == user_item.item_sequence
+    assert parse_context_selection_entry(raw) == entry
+    for target in (raw, raw["ref"]):
+        assert "source_revision" not in target and "content_hash" not in target
+    for key in ("source_revision", "content_hash"):
+        with pytest.raises(ItemSchemaError, match=key):
+            parse_context_selection_entry({**raw, key: None})
+    with pytest.raises(ItemSchemaError, match="item_sequence"):
+        replace(ref, item_sequence=None)
 
 
 @pytest.mark.parametrize("thread_id", [None, ""])
@@ -375,6 +406,17 @@ def test_tool_set_ref_has_stable_tool_order_and_manifest_hash() -> None:
         "write_file",
     ]
     ref.validate_manifest()
+    bound = ref.bind_assembly("assembly-1")
+    assert bound.matches_manifest({**ref.to_dict(), "assembly_id": "assembly-1"})
+    bound.tools[0]["function"]["name"] = "读取副本"
+    assert bound.tools == ref.tools
+    changed = replace(bound, tools=(
+        {"type": "function", "function": {"name": "read_file", "description": "篡改"}},
+        bound.tools[1],
+    ))
+    assert not bound.matches_manifest(changed.to_dict())
+    with pytest.raises(ItemSchemaError, match="manifest content_length"):
+        changed.bind_assembly("assembly-2").validate_manifest()
 
 
 @pytest.mark.parametrize(

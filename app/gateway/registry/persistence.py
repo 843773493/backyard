@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 from collections.abc import Callable
 from copy import deepcopy
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from typing import TYPE_CHECKING, cast
 
 from app.core.env import get_project_root
@@ -18,7 +19,7 @@ from app.gateway.runtime.managed_backend import (
 from app.schemas.gateway.service_plugin_workspace import WorkspacePluginCreation
 
 from .core import (
-    _REGISTRY_SCHEMA_VERSION,
+    REGISTRY_SCHEMA_VERSION,
     WorkspaceKey,
     WorkspaceTarget,
     workspace_owner_key,
@@ -30,6 +31,27 @@ if TYPE_CHECKING:
 
 
 class RegistryPersistenceMixin:
+    @staticmethod
+    def registered_connections(payload: dict[str, object]) -> dict[str, RemoteGatewayConnection]:
+        """启动预检与运行时共同核验已发布的连接登记。"""
+        raw_remote_connections = payload.get("remote_gateway_connections", [])
+        if not isinstance(raw_remote_connections, list):
+            raise ValueError("Gateway registry remote_gateway_connections 必须是数组")  # noqa: TRY004 — 保留注册表格式校验既有拒绝类型。
+        connections: dict[str, RemoteGatewayConnection] = {}
+        registrations: set[str] = set()
+        for item in raw_remote_connections:
+            if not isinstance(item, dict):
+                raise ValueError("Gateway registry 远程 Gateway 连接必须是对象")  # noqa: TRY004 — 保留注册表格式校验既有拒绝类型。
+            connection = RemoteGatewayConnection.from_registry_record(item)
+            registration = item.get("registration_id")
+            if not isinstance(registration, str) or not re.fullmatch("[0-9a-f]{32}", registration):
+                raise ValueError("Gateway registry 缺少有效的连接登记标识 registration_id")
+            if registration in registrations or connection.connection_id in connections:
+                raise ValueError("Gateway registry 连接或登记标识重复")
+            registrations.add(registration)
+            connections[connection.connection_id] = replace(connection, registration_id=registration)
+        return connections
+
     def _load(self) -> None:
         state_payload = (
             self._state_store.load_workspace_registry()
@@ -54,25 +76,20 @@ class RegistryPersistenceMixin:
             raise ValueError(
                 f"Gateway registry schema_version 必须是正整数: {self._storage_path}"
             )
-        if schema_version < _REGISTRY_SCHEMA_VERSION:
+        if schema_version == 14:
+            raise ValueError("Gateway registry v14 缺少连接登记标识，无法核验升级来源，已保留原件")
+        if schema_version < REGISTRY_SCHEMA_VERSION:
             raise ValueError("Gateway registry 身份合同需要显式迁移；停止 writer 后运行 workspace-identity 维护入口，禁止清空旧数据")
-        if schema_version > _REGISTRY_SCHEMA_VERSION:
+        if schema_version > REGISTRY_SCHEMA_VERSION:
             raise ValueError(
                 "Gateway registry 版本高于当前程序支持范围: "
-                f"version={schema_version}, supported={_REGISTRY_SCHEMA_VERSION}"
+                f"version={schema_version}, supported={REGISTRY_SCHEMA_VERSION}"
             )
         runtime_generation = payload.get("runtime_generation")
         if runtime_generation is not None and not isinstance(runtime_generation, str):
             raise ValueError("Gateway registry runtime_generation 必须是字符串或 null")
         self._runtime_generation = runtime_generation
-        raw_remote_connections = payload.get("remote_gateway_connections", [])
-        if not isinstance(raw_remote_connections, list):
-            raise ValueError("Gateway registry remote_gateway_connections 必须是数组")  # noqa: TRY004 — 保留注册表格式校验既有拒绝类型。
-        for item in raw_remote_connections:
-            if not isinstance(item, dict):
-                raise ValueError("Gateway registry 远程 Gateway 连接必须是对象")  # noqa: TRY004 — 保留注册表格式校验既有拒绝类型。
-            connection = RemoteGatewayConnection.from_registry_record(item)
-            self._remote_gateway_connections[connection.connection_id] = connection
+        self._remote_gateway_connections = self.registered_connections(payload)
         targets = payload.get("targets", [])
         if not isinstance(targets, list):
             raise ValueError(  # noqa: TRY004 — 保留注册表格式校验既有拒绝类型。
@@ -183,7 +200,7 @@ class RegistryPersistenceMixin:
                 next(iter(selected_targets), None),
             )
         payload = {
-            "schema_version": _REGISTRY_SCHEMA_VERSION,
+            "schema_version": REGISTRY_SCHEMA_VERSION,
             "gateway_id": self.gateway_id,
             "active_workspace": workspace_owner_payload(selected_active),
             "order_customized": self._order_customized,

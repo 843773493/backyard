@@ -29,6 +29,7 @@ from app.domain.itemized.serde.registry import parse_context_ref
 def test_production_compatibility_matrix_is_closed() -> None:
     expected_payloads = {
         "user_input": {"text", "structured_content"},
+        "task_input": {"structured_content"},
         "assistant_output": {"text", "structured_content"},
         "reasoning": {"text", "summary", "opaque", "extension"},
         "tool_call": {"tool_call", "structured_content"},
@@ -46,6 +47,7 @@ def test_production_compatibility_matrix_is_closed() -> None:
     }
     expected_statuses = {
         "user_input": {"completed"},
+        "task_input": {"completed"},
         "assistant_output": {
             "completed",
             "partial",

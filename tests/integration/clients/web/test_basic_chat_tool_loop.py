@@ -82,8 +82,27 @@ def chat_backend(
     provider["models"]["default"]["model"] = "browser-chat-tool-loop-stub"
     workspace["llm"]["model_plans"]["default"]["fallbacks"] = []
     options = getattr(request, "param", None)
+    continuation = isinstance(options, dict) and options.get("tool_continuation")
+    asgi_app = options if isinstance(options, str) else "tests.support.e2e_control.backend_app:app"
+    if continuation:
+        asgi_app = "tests.support.e2e_control.tool_timing_backend_app:app"
+        model_info = config["profiles"]["provider.primary"]["settings"]["model_options"]["api_mode"]["model_info"]
+        model_info["max_input_tokens"] = 1_000_000
+        if options.get("media"):
+            model_info["supports_vision"] = True
+            text_options = config["profiles"]["provider.backup_1"]["settings"]["model_options"]
+            text_options.update(endpoint=f"http://127.0.0.1:{port_block.port(10)}/v1", api_key="${BACKYARD_TEST_MODEL_API_KEY}")
+            text_options["api_mode"]["model_info"].update(supports_vision=False, max_input_tokens=1_000_000)
+            workspace["llm"]["providers"]["backup_1"]["models"]["default"]["model"] = "browser-chat-text-stub"
+            workspace["llm"]["model_plans"]["text"] = {
+                "name": "纯文本投影", "primary": {"provider_id": "backup_1", "model_id": "default"},
+            }
+            asgi_app = "tests.support.e2e_control.media_timing_backend_app:app"
+        asgi_app = options.get("asgi_app", asgi_app)
     if isinstance(options, dict) and options.get("assisted_settings"):
         workspace["agents"]["default"]["tools"].pop("custom", None)
+        if options.get("settings_approval"):
+            workspace["agents"]["default"]["tools"]["confirmation_required"] = ["apply_settings"]
         workspace["llm"]["model_plans"]["naming"] = {
             **workspace["llm"]["model_plans"]["default"], "name": "专用命名方案",
         }
@@ -120,7 +139,8 @@ def chat_backend(
     )
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     with model_stream_replay(
-        context.run_root / "artifacts", runtime_root=context.runtime_root_for_node(request.node.nodeid),
+        context.artifacts_dir if request.scope == "function" else context.run_root / "artifacts",
+        runtime_root=context.runtime_root_for_node(request.node.nodeid),
         business_assertion="real-web-composer-read-file-tool-loop",
     ) as replay:
         # 整个服务组保留绑定，避免等待闸门或启动其它服务时被客户端临时源端口抢占。
@@ -131,7 +151,7 @@ def chat_backend(
                 workspace_root=str(workspace_root),
                 port=port_block.port(0),
                 log_name="basic-chat-tool-loop-browser-backend",
-                asgi_app=options if isinstance(options, str) else "tests.support.e2e_control.backend_app:app",
+                asgi_app=asgi_app,
                 backyard_home=chat_backend_backyard_home,
                 env_overrides={
                     "BACKYARD_TEST_MODEL_API_KEY": "e2e-local-model-key",
@@ -141,20 +161,32 @@ def chat_backend(
             )
         backend = launch_backend()
 
-        def restart_owned_backend(operation: str) -> dict[str, object]:
+        def control_owned_backend(operation: str) -> dict[str, object]:
             nonlocal backend
-            if operation != "restart":
+            if continuation and operation == "status" and backend is not None:
+                return {"port": backend.port, "pid": backend.process.pid}
+            if operation != "restart" and not (continuation and operation in {"stop", "start"}):
                 raise ValueError(f"不支持的浏览器装具操作: {operation}")
-            close_backend_process(backend)
+            if operation != "start":
+                if backend is None:
+                    raise RuntimeError("测试后端已经停止")
+                stopped = {"port": backend.port, "pid": backend.process.pid}
+                close_backend_process(backend)
+                backend = None
+                if operation == "stop":
+                    return stopped
+            if backend is not None:
+                raise RuntimeError("测试后端仍在运行")
             backend = launch_backend()
-            return {"port": backend.port}
+            return {"port": backend.port, **({"pid": backend.process.pid} if continuation else {})}
 
-        replay.control.bind_process_control("chat_backend", restart_owned_backend)
+        replay.control.bind_process_control("chat_backend", control_owned_backend)
         try:
             yield f"http://127.0.0.1:{backend.port}", workspace_root, replay
         finally:
             replay.control.unbind_process_control("chat_backend")
-            close_backend_process(backend)
+            if backend is not None:
+                close_backend_process(backend)
 
 
 
@@ -356,7 +388,7 @@ async def test_basic_chat_tool_loop_through_real_browser_composer(
         system, *source_frames, user_message = first_messages
         assert system["role"] == "system"
         assert user_message == {"role": "user", "content": result["sentMessage"]}
-        # CSM 来源先于用户输入，工具续轮逐字保留已封存前缀。
+        # CSM 来源先于用户输入，工具续轮逐字保留首轮模型实收的消息前缀。
         assert source_frames
         for frame in source_frames:
             assert frame["role"] == "user"
@@ -397,9 +429,11 @@ async def test_basic_chat_tool_loop_through_real_browser_composer(
         assert interrupt_failure["threadId"] == result["threadId"]
         assert interrupt_failure["activeJobId"] == parallel["receipts"][0]["job_id"]
         assert interrupt_failure["executionId"]
+        operation = interrupt_failure["interceptions"][0]["operationId"]
+        assert len(operation) == 32 and int(operation, 16) > 0
         assert interrupt_failure["interceptions"] == [{
             "path": "/api/v1/jobs/control", "sessionId": result["sessionId"],
-            "executionId": interrupt_failure["executionId"],
+            "operationId": operation,
             "threadId": result["threadId"], "gatewayId": gateway_id, "workspaceId": workspace_id,
         }]
         calls = parallel["calls"]

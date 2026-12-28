@@ -67,6 +67,7 @@ def _read_file_path_from_trace(trace: dict[str, Any]) -> str:
 
 
 @pytest.mark.asyncio
+@pytest.mark.upstream("model", live_only=True)
 async def test_model_searches_web_then_fetches_selected_result(
     client: httpx.AsyncClient,
 ) -> None:

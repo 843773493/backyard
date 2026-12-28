@@ -116,10 +116,10 @@ def test_128_turn_history_is_bounded_and_preserves_tool_body(
     accessed: list[int] = []
     original_read = storage.checkpoints._read_record_envelopes
 
-    def capture_read(session_id, thread_id, checkpoint_ns, rows, *, connection, snapshot):
+    def capture_read(session_id, thread_id, checkpoint_ns, rows, **options):
         rows = list(rows)
         accessed.extend(row[0] for row in rows)
-        return original_read(session_id, thread_id, checkpoint_ns, rows, connection=connection, snapshot=snapshot)
+        return original_read(session_id, thread_id, checkpoint_ns, rows, **options)
 
     def reject_full_scan(*args, **kwargs):
         raise AssertionError("有界 history 不得 materialize 全量消息")

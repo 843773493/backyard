@@ -1,15 +1,111 @@
-"""固定 dev Workspace 的活动配置和重启候选独立升级。"""
+"""固定来源的 Workspace 活动配置和重启候选独立升级。"""
 
 import json
+import subprocess
 from pathlib import Path
 
 import pytest
 
+from app.agents.policy.tool_capability import ToolMetadata
 from app.services.infrastructure.config_service import ConfigService
 from app.services.infrastructure.workspace_state_store import WorkspaceStateStore
 from configs.installer import install_user_configuration
 from configs.maintenance.startup import prepare_startup_migrations
 from configs.runtime import read_jsonc_object
+
+
+@pytest.mark.parametrize("override", ["none", "user", "user_local", "agent", "workspace", "unknown"])
+def test_insiders_memory_confirmation_preserves_explicit_policy(
+    tmp_path, monkeypatch, insiders_inline, runtime_manifest_path, override,
+):
+    home, root = tmp_path / "home", tmp_path / "workspace"
+    root.mkdir()
+    monkeypatch.setenv("BACKYARD_HOME", str(home))
+    user = home / "config/workspace.jsonc"
+    install_user_configuration(config_root=user.parent, profile="default", workspace_root=root)
+    entry = root / ".bkyd/workspace.jsonc"
+    local = user.with_name("workspace_local.jsonc")
+    policy = {"confirmation_required": ["manage_memory"]}
+    if override == "unknown":
+        document = read_jsonc_object(insiders_inline)
+        document["settings"]["workspace"]["agents"]["memory"]["name"] = "自定义记忆助手"
+        insiders_inline.write_text(json.dumps(document))
+    elif override != "none":
+        path = {"user": user, "user_local": local}.get(override, entry)
+        document = read_jsonc_object(path)
+        settings = document.setdefault("settings", {}).setdefault("workspace", {})
+        if override == "agent":
+            settings["agents"] = {"memory": {"tools": policy}}
+        else:
+            settings["tooling"] = {"restrictions": policy}
+        path.write_text(json.dumps(document))
+    if override == "user_local":
+        insiders_inline.write_bytes(insiders_inline.read_bytes().replace(b"\n", b"\r\n"))
+    original = user.read_bytes(), local.read_bytes(), entry.read_bytes()
+    metadata = ToolMetadata("manage_memory", "custom", "extension", "memory")
+    with WorkspaceStateStore(workspace_root=root) as store, monkeypatch.context() as old:
+        manifest = tmp_path / "runtime-manifest.json"
+        manifest.write_text(json.dumps({**json.loads(runtime_manifest_path.read_bytes()), "version": "1.0.23-insiders"}))
+        old.setenv("BACKYARD_RUNTIME_MANIFEST", str(manifest))
+        service = ConfigService(config_path=user, workspace_root=root, workspace_state_store=store,
+                                inline_config_path=insiders_inline)
+        service.validate_workspace_config()
+        assert service.get_tool_policy_resolver("memory").resolve(metadata).confirmation_required
+        before = store.get_active_config_snapshot("workspace")
+    if override == "none":
+        source = "d35ea6a012424ce71014b0a1d14e5f67af5f8fe0:configs/workspace_schema.jsonc"
+        user.with_name("workspace_schema.jsonc").write_bytes(subprocess.check_output(["git", "cat-file", "blob", source], timeout=10))
+    options = {"backyard_home": home, "gateway_root": home / "state/gateway", "workspaces": (root,), "project_root": Path.cwd()}
+    preview = prepare_startup_migrations(preview=True, **options)
+    with WorkspaceStateStore(workspace_root=root) as store:
+        assert store.get_active_config_snapshot("workspace") == before
+    if override == "unknown":
+        assert "configuration" not in preview
+    else:
+        assert preview["configuration"]["state"] == "migration_required"
+        assert Path(prepare_startup_migrations(**options)["configuration"]["backup_root"]).is_dir()
+    with WorkspaceStateStore(workspace_root=root) as store:
+        service = ConfigService(config_path=user, workspace_root=root, workspace_state_store=store)
+        service.validate_workspace_config()
+        assert service.get_tool_policy_resolver("memory").resolve(metadata).confirmation_required == (override != "none")
+        active = store.get_active_config_snapshot("workspace")
+        restrictions = active.source_baseline["inline"]["document"]["settings"]["workspace"]["tooling"]["restrictions"]
+        assert restrictions["confirmation_required"] == (["manage_memory"] if override == "unknown" else [])
+        if override != "unknown":
+            service._verify_snapshot_sources(service.get_snapshot())
+            assert active.source_baseline["inline"]["uri"] == service._inline_source_uri() != before.source_baseline["inline"]["uri"]
+            origins = active.source_baseline["inline"]["value_origins"]
+            assert ("/tooling/restrictions/confirmation_required" in origins) == (override in {"none", "agent"})
+    assert original == (user.read_bytes(), local.read_bytes(), entry.read_bytes())
+    assert "configuration" not in prepare_startup_migrations(**options)
+
+
+@pytest.mark.parametrize("candidate_only", [False, True])
+def test_insiders_rejects_unverified_restart_candidate(tmp_path, monkeypatch, insiders_inline, candidate_only):
+    home, root = tmp_path / "home", tmp_path / "workspace"
+    root.mkdir()
+    monkeypatch.setenv("BACKYARD_HOME", str(home))
+    user = home / "config/workspace.jsonc"
+    install_user_configuration(config_root=user.parent, profile="default", workspace_root=root)
+    with WorkspaceStateStore(workspace_root=root) as store:
+        service = ConfigService(config_path=user, workspace_root=root, workspace_state_store=store,
+                                inline_config_path=insiders_inline)
+        service.validate_workspace_config()
+        active = store.get_active_config_snapshot("workspace")
+        store.create_pending_config_candidate(
+            config_domain="workspace", candidate_id="unverified", idempotency_key="unverified",
+            payload=active.payload, source_baseline=active.source_baseline, candidate_digest="0" * 64,
+            effective_digest=active.effective_digest if candidate_only else "0" * 64, target_generation=None, fencing_token=None,
+            state="candidate_validated", base_active_revision=active.active_revision, source_generation=active.source_generation,
+        )
+        pending = store.get_pending_config_candidate(config_domain="workspace")
+    for preview in (True, False):
+        with pytest.raises(ValueError, match="原快照摘要不一致"):
+            prepare_startup_migrations(preview=preview, backyard_home=home, gateway_root=home / "state/gateway",
+                                       workspaces=(root,), project_root=Path.cwd())
+        with WorkspaceStateStore(workspace_root=root) as store:
+            assert store.get_active_config_snapshot("workspace") == active
+            assert store.get_pending_config_candidate(config_domain="workspace") == pending
 
 
 @pytest.fixture
@@ -21,9 +117,13 @@ def dev_snapshot(tmp_path, monkeypatch):
     install_user_configuration(config_root=user.parent, profile="default", workspace_root=root)
     active_path = root / ".bkyd/workspace.jsonc"
     active_document = read_jsonc_object(active_path)
-    inline = read_jsonc_object(Path.cwd() / "configs/workspace_inline.jsonc")
-    inline["settings"]["workspace"].pop("logging")
-    old_inline = tmp_path / "workspace_inline.jsonc"
+    source = "acd717d86b0882b348cf3653ec3399c027472726:configs/workspace_inline.jsonc"
+    original = tmp_path / "workspace_inline.jsonc"
+    original.write_bytes(subprocess.check_output(["git", "cat-file", "blob", source], timeout=10))
+    inline = read_jsonc_object(original)
+    settings = inline["settings"]["workspace"]
+    team, tasks = settings["runtime"].pop("team"), settings["llm"].pop("tasks")
+    old_inline = tmp_path / "supported.jsonc"
     old_inline.write_text(json.dumps(inline), encoding="utf-8")
     with WorkspaceStateStore(workspace_root=root) as store:
         service = ConfigService(config_path=user, workspace_root=root, workspace_state_store=store,
@@ -32,9 +132,10 @@ def dev_snapshot(tmp_path, monkeypatch):
         def frozen_legacy(snapshot):
             baseline, generation, revisions, digests = service._source_baseline(snapshot)
             source, = (layer for layer in baseline.values() if layer["layer"] == "inline")
-            source["document"]["settings"]["workspace"]["runtime"]["team"] = {"enabled": True}
             payload = snapshot.to_dict()
-            payload["runtime"]["team"] = {"enabled": True}
+            for layer in (source["document"]["settings"]["workspace"], payload):
+                layer["runtime"]["team"] = team
+                layer["llm"]["tasks"] = tasks
             return payload, baseline, generation, revisions, digests
 
         snapshot = service._build_candidate_snapshot(import_sources=False)
@@ -56,11 +157,11 @@ def dev_snapshot(tmp_path, monkeypatch):
             effective_digest=candidate.revision, target_generation=None, fencing_token=None,
             state="candidate_validated", base_active_revision=active.active_revision, source_generation=generation,
         )
-    return home, root, user, active.active_revision
+    return home, root, user, active.active_revision, settings["agents"]["memory"]["tools"]["allowlist"]
 
 
 def test_dev_frozen_workspace_upgrades_active_and_pending_independently(dev_snapshot):
-    home, root, user, old_revision = dev_snapshot
+    home, root, user, old_revision, old_allowlist = dev_snapshot
     options = {"backyard_home": home, "gateway_root": home / "state/gateway", "workspaces": (root,), "project_root": Path.cwd()}
     entry = root / ".bkyd/workspace.jsonc"
     original = entry.read_bytes()
@@ -78,7 +179,10 @@ def test_dev_frozen_workspace_upgrades_active_and_pending_independently(dev_snap
         snapshot = service._build_persisted_snapshot(pending, loaded_source="pending")
         assert snapshot.to_dict()["logging"]["llm_requests"]["retention"] == {"max_records": 8, "max_bytes": 1024**2}
         assert snapshot.to_dict()["runtime"]["browser"] != active.payload["runtime"]["browser"]
-        assert all("team" not in value["runtime"] for value in (active.payload, snapshot.to_dict()))
+        for value in (active.payload, snapshot.to_dict()):
+            assert "team" not in value["runtime"] and "tasks" not in value["llm"]
+            assert value["tooling"]["restrictions"]["confirmation_required"] == []
+            assert value["agents"]["memory"]["tools"]["allowlist"] == old_allowlist
     assert "configuration" not in prepare_startup_migrations(**options)
 
 

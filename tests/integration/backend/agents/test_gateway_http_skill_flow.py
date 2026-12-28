@@ -12,6 +12,7 @@ import pytest
 
 from app.core.workspace_identity import read_workspace_id
 from tests.harness.python.run_context import TestRunContext
+from tests.support.api_waiters import wait_for_workspace_ready
 from tests.support.ports import integration_ports_for_file
 from tests.support.processes.gateway import (
     LOCAL_TOKEN_HEADERS,
@@ -69,6 +70,7 @@ async def test_gateway_shared_http_skill_is_fetched_once_and_frozen_per_workspac
     )
     try:
         async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}", headers=LOCAL_TOKEN_HEADERS, timeout=60, trust_env=False) as client:
+            await wait_for_workspace_ready(client, read_workspace_id(workspace))
             assert (await client.get("/api/v1/workspace")).status_code == 200
             health = await client.get("/api/gateway/health")
             assert health.status_code == 200, health.text

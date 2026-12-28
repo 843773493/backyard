@@ -10,7 +10,9 @@ import pytest
 
 from app.gateway.config import GatewayConfigReloadService, load_gateway_config
 from app.gateway.control.gateway_state import GatewayStateStore
+from configs.inheritance.resolver import ConfigNodeValidationError
 from configs.installer import install_user_configuration
+from configs.runtime import read_jsonc_object
 
 
 @pytest.fixture
@@ -96,6 +98,68 @@ def source_service(gateway_files: Path):
 
 def write_node(path: Path, *, parent: str, settings: dict[str, object] | None = None):
     path.write_text(json.dumps({"config_version": 6, "extends": parent, "settings": settings or {}}))
+
+
+def test_user_data_replaces_the_route_and_inherits_categories_independently(gateway_files: Path):
+    root = gateway_files
+    user, local = root / "gateway.jsonc", root / "gateway_local.jsonc"
+    peer = "gateway_" + "a" * 32
+    write_node(user, parent="builtin:gateway", settings={"gateway": {"user_data": {
+        "shared_source": {"gateway_id": peer, "connection_id": "first"}, "memory": {"enabled": False},
+    }}})
+    for gateway_id in (peer, None):
+        write_node(local, parent="user:gateway", settings={"gateway": {"user_data": {
+            "shared_source": {"gateway_id": gateway_id}, "skills": {"enabled": False},
+        }}})
+        config = load_gateway_config(config_path=user, entry_path=local, schema_path=root / "gateway_schema.jsonc")
+        assert config.user_data.shared_source.gateway_id == gateway_id
+        assert config.user_data.shared_source.connection_id is None
+        assert not config.user_data.memory.enabled and not config.user_data.skills.enabled
+        assert config.user_data.instructions.enabled
+        assert config.payload["user_data"]["shared_source"] == {"gateway_id": gateway_id}
+
+
+@pytest.mark.parametrize("user_data", [
+    {"shared_source": {"gateway_id": None, "connection_id": "invalid"}},
+    {"shared_source": {"gateway_id": "host-name"}},
+    {"shared_source": {"connection_id": "missing-target"}},
+    {"instructions": {"enabled": 1}},
+    {"skills": {"shared_source": {"gateway_id": None}}},
+])
+def test_user_data_invalid_definitions_rejected_before_materialization(gateway_files: Path, user_data):
+    user = gateway_files / "gateway.jsonc"
+    write_node(user, parent="builtin:gateway", settings={"gateway": {"user_data": user_data}})
+    with GatewayStateStore(path=gateway_files / "gateway.sqlite") as store:
+        with pytest.raises(ConfigNodeValidationError):
+            load_gateway_config(config_path=user, schema_path=gateway_files / "gateway_schema.jsonc", state_store=store)
+        assert store.get_source_layer("gateway_mutable_override") is None
+
+
+def test_v6_without_user_data_retains_frozen_sources_and_digest(gateway_files: Path):
+    root = gateway_files
+    inline = root / "gateway_inline.jsonc"
+    original = read_jsonc_object(Path.cwd() / "configs/gateway_inline.jsonc")
+    defaults = original["settings"]["gateway"].pop("user_data")
+    inline.write_text(json.dumps(original))
+    args = {"config_path": root / "gateway.jsonc", "entry_path": root / "gateway_local.jsonc",
+            "schema_path": root / "gateway_schema.jsonc", "inline_config_path": inline, "gateway_id": "gateway-test"}
+    with GatewayStateStore(path=root / "gateway.sqlite") as store:
+        config = load_gateway_config(**args, state_store=store)
+        service = GatewayConfigReloadService(
+            state_store=store, config=config, config_path=root / "gateway.jsonc",
+            local_config_path=root / "gateway_local.jsonc", gateway_id="gateway-test",
+        )
+        service.initialize_active_snapshot()
+        document = service.get_source_document(source_key="gateway_mutable_override")
+        assert document.effective["user_data"] == document.source_effective["user_data"] == defaults
+        assert "user_data" not in document.source_inherited
+        assert not any(origin.path.startswith("/user_data") for origin in document.origins)
+        inline.write_bytes((Path.cwd() / "configs/gateway_inline.jsonc").read_bytes())
+        restored = load_gateway_config(**args, state_store=store, startup=True)
+        assert restored.revision == config.revision
+        assert restored.graph.source_documents == config.graph.source_documents
+        assert "user_data" not in restored.payload
+        assert restored.user_data.model_dump() == defaults
 
 
 @pytest.mark.asyncio

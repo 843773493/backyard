@@ -100,12 +100,12 @@ def test_prepare_rejects_canonical_advance_between_source_read_and_composition(
 ):
     saver, session, connection, _accepted = registry_db
     thread = saver._storage.storage.main_thread_id(session)
-    collect = preparation.source_contributions
+    register = saver.register_context_contributions
     advances = 0
 
-    def collect_and_accept(*args, **kwargs):
+    def register_and_accept(*args, **kwargs):
         nonlocal advances
-        result = collect(*args, **kwargs)
+        result = register(*args, **kwargs)
         # 冻结允许重试一次，两次快照都推进时才应向调用方报告冲突。
         advances += 1
         saver.accept_turn(
@@ -115,7 +115,7 @@ def test_prepare_rejects_canonical_advance_between_source_read_and_composition(
         )
         return result
 
-    monkeypatch.setattr(preparation, "source_contributions", collect_and_accept)
+    monkeypatch.setattr(saver, "register_context_contributions", register_and_accept)
     before = connection.execute("SELECT count(*) FROM context_assemblies").fetchone()
     with pytest.raises(preparation.ProviderPreparationConflict, match="context-prepare-state-conflict"):
         prepare_tool_context("recovery-racing-request")

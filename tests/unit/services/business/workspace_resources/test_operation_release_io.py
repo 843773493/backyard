@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -19,6 +19,9 @@ from app.services.business.workspace_resources import operations as resource_ope
 from app.services.infrastructure.external_resource_leases import ResourceLease
 from tests.support.resource_owners.browser import BrowserOwnerFixture
 from tests.support.resource_owners.lease_storage import observe_lease_commits
+from tests.support.resource_owners.operation_fixtures import (
+    advance_clock as advance_clock,  # noqa: PLC0414
+)
 from tests.support.resource_owners.operation_fixtures import (
     bundle as bundle,  # noqa: PLC0414
 )
@@ -385,7 +388,7 @@ async def test_shared_close_batch_keeps_prior_error_and_does_not_resume_cancelle
 async def test_owner_operation_exit_preserves_original_outcome_and_holder_until_release(
     bundle: TerminalOwnerFixture | BrowserOwnerFixture,
     operation_exit_write: ReleaseWrite, ending: str, write_fails: bool,
-    monkeypatch: pytest.MonkeyPatch,
+    advance_clock: Callable[[float], None],
 ) -> None:
     owner, path = bundle.owner, bundle.leases._state_path
     assert owner is not None and path is not None
@@ -398,8 +401,6 @@ async def test_owner_operation_exit_preserves_original_outcome_and_holder_until_
     native = OSError(28, "operation退出原账本写失败", str(path))
     operation_exit_write.failure = native if write_fails else None
     holder = OperationHolderGate(bundle.root / ".bkyd" / "sessions", namespace="workspace_resources")
-    if ending == "deadline":
-        monkeypatch.setattr(resource_operations, "OPERATION_CLOSE_WAIT_SECONDS", 0.05)
 
     async def invoke() -> None:
         async with owner.operation(
@@ -431,6 +432,8 @@ async def test_owner_operation_exit_preserves_original_outcome_and_holder_until_
             assert not proof.acquired, "原Thread holder须覆盖operation退出写盘"
         if ending == "close-cancel":
             pending.cancel("operation正常退出首次取消")
+        elif ending == "deadline":
+            advance_clock(resource_operations.OPERATION_CLOSE_WAIT_SECONDS + 1)
         returned_early = ending in {"close-cancel", "deadline"}
         if returned_early:
             expected = asyncio.CancelledError if ending == "close-cancel" else TimeoutError

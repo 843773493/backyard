@@ -597,6 +597,7 @@ export type TurnAttachment = Omit<WorkspaceProtocol.TurnAttachmentDTO, "name" | 
   content_type?: string | null;
   availability?: "available" | "unavailable" | null;
 };
+export type TurnHistoryGap = Omit<WorkspaceProtocol.TurnHistoryGapDTO, "logical_item_ordinal"> & { logical_item_ordinal?: number | null };
 export type TurnActivityStats = WorkspaceProtocol.TurnActivityStatsDTO;
 export type TurnDetailBatch = Omit<WorkspaceProtocol.TurnDetailBatchDTO, "items" | "next_cursor"> & {
   items: TurnDetail[];
@@ -607,7 +608,7 @@ export type TurnDetailBatchRequest = Omit<WorkspaceProtocol.TurnDetailBatchReque
   tool_call_ids?: string[] | null;
   include?: string[];
 };
-export type TurnDetail = Omit<WorkspaceProtocol.TurnDetailDTO, "created_at" | "updated_at" | "completed_at" | "started_at" | "source_message_ids" | "merged_job_ids" | "user_messages" | "assistant_text" | "thinking_blocks" | "tool_summary" | "response_items" | "items" | "activity_stats" | "last_model_request" | "first_model_request"> & {
+export type TurnDetail = Omit<WorkspaceProtocol.TurnDetailDTO, "created_at" | "updated_at" | "completed_at" | "started_at" | "source_message_ids" | "merged_job_ids" | "user_messages" | "assistant_text" | "thinking_blocks" | "tool_summary" | "history_gaps" | "response_items" | "items" | "activity_stats" | "last_model_request" | "first_model_request"> & {
   created_at: string;
   updated_at: string;
   completed_at?: string | null;
@@ -618,6 +619,7 @@ export type TurnDetail = Omit<WorkspaceProtocol.TurnDetailDTO, "created_at" | "u
   assistant_text?: string[];
   thinking_blocks?: TurnThinkingBlock[];
   tool_summary?: TurnToolSummary[];
+  history_gaps?: TurnHistoryGap[];
   response_items?: TurnResponseItem[];
   items?: TraceEventDTO[];
   activity_stats?: TurnActivityStats;
@@ -655,6 +657,7 @@ export type InternalExecutionHistory = Omit<
   WorkspaceProtocol.InternalExecutionHistoryDTO,
   | "created_at"
   | "updated_at"
+  | "history_gaps"
   | "response_items"
   | "status"
   | "logical_item_ordinal"
@@ -662,6 +665,7 @@ export type InternalExecutionHistory = Omit<
   created_at: string;
   updated_at: string;
   status: InternalExecutionStatus;
+  history_gaps?: TurnHistoryGap[];
   response_items: TurnResponseItem[];
 };
 export type TurnJobSummary = WorkspaceProtocol.TurnJobSummaryDTO;
@@ -671,7 +675,7 @@ export type TurnPage = Omit<WorkspaceProtocol.TurnPageDTO, "items" | "next_curso
 };
 export type TurnSummary = Omit<
   WorkspaceProtocol.TurnSummaryDTO,
-  "input_summary" | "created_at" | "updated_at" | "completed_at" | "started_at" | "source_message_ids" | "merged_job_ids" | "user_messages" | "thinking_blocks" | "tool_summary" | "response_items" | "activity_stats" | "last_model_request" | "first_model_request"
+  "input_summary" | "created_at" | "updated_at" | "completed_at" | "started_at" | "source_message_ids" | "merged_job_ids" | "user_messages" | "thinking_blocks" | "tool_summary" | "history_gaps" | "response_items" | "activity_stats" | "last_model_request" | "first_model_request"
 > & {
   input_summary?: WorkspaceProtocol.TurnInputSummaryDTO | null;
   created_at: string;
@@ -683,6 +687,7 @@ export type TurnSummary = Omit<
   user_messages?: TurnUserMessageSummary[];
   thinking_blocks?: TurnThinkingBlock[];
   tool_summary?: TurnToolSummary[];
+  history_gaps?: TurnHistoryGap[];
   response_items?: TurnResponseItem[];
   activity_stats?: TurnActivityStats;
   first_model_request?: WorkspaceProtocol.TurnModelRequestDTO | null;

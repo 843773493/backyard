@@ -211,10 +211,6 @@ class CommunicationLedgerService:
             )
         return record
 
-    def list_unbound_inboxes(self) -> tuple[CommunicationInboxRecord, ...]:
-        """startup 恢复用只读状态索引（不扫目录、不依赖内存 future）。"""
-        return self._store.list_target_accepted_communication_inboxes()
-
     def get_inbox(self, communication_id: str) -> CommunicationInboxRecord:
         """读取单条 inbox 投影。"""
         return self._store.get_communication_inbox(communication_id)

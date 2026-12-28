@@ -85,6 +85,8 @@ class McpConnectionOperationStore:
                     operation = self._operation(dict(row))
                     if action != operation.action:
                         raise RuntimeError("MCP 连接已有进行中的相反操作")
+                    if row["configuration_ref"] != configuration_ref:
+                        raise RuntimeError("MCP 在途连接的配置或 Gateway 路由不同")
                     connection.execute("INSERT INTO mcp_connection_operation_aliases VALUES (?, ?)", (operation_id, operation.operation_id))
                     connection.commit()
                     return operation, False

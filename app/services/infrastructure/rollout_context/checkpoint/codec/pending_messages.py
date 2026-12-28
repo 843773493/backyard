@@ -12,8 +12,12 @@ from langchain_core.messages import (
 )
 from langgraph.types import Overwrite
 
-MESSAGE_REFERENCE_SERIALIZER = "canonical_message_write_v1:"
-_BODY_FIELDS = ("id", "content", "tool_calls", "invalid_tool_calls", "artifact", "tool_call_id")
+from app.services.infrastructure.rollout_context.checkpoint.codec.groups import (
+    same_message_body,
+)
+
+MESSAGE_REFERENCE_PREFIX = "canonical_message_write_"
+MESSAGE_REFERENCE_SERIALIZER = MESSAGE_REFERENCE_PREFIX + "v2:"
 
 
 def _difference(original: Mapping[str, object], canonical: Mapping[str, object]) -> dict[str, object]:
@@ -77,7 +81,7 @@ def reference_message_write(
     if not isinstance(canonical_data, dict) or original["type"] != canonical.get("type"):
         return None
     # 这些字段是消息正文；不同版本必须先走 canonical owner，不能藏入 patch。
-    if any(original_data.get(key) != canonical_data.get(key) for key in _BODY_FIELDS):
+    if original_data.get("id") != canonical_data.get("id") or not same_message_body(original_data, canonical_data):
         return None
     return {"kind": "message", "reference": reference, "patch": _difference(original, canonical)}
 
@@ -92,7 +96,8 @@ def restore_message_write(
         original = _apply_difference(canonical, patch)
         if (original.get("type") != canonical.get("type") or not isinstance(original.get("data"), dict)
                 or not isinstance(canonical.get("data"), dict)
-                or any(original["data"].get(key) != canonical["data"].get(key) for key in _BODY_FIELDS)):
+                or original["data"].get("id") != canonical["data"].get("id")
+                or not same_message_body(original["data"], canonical["data"])):
             raise ValueError("pending message patch 不得改写 canonical 正文")
         return messages_from_dict([original])[0]
 

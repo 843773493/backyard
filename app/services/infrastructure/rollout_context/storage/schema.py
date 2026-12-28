@@ -27,9 +27,9 @@ ROLLOUT_SCHEMA_VERSION: Annotated[
     "backyard.version:rollout.schema",
     "backyard.contract-files:schema_*.py",
     "backyard.contract-files:migrations/*.sql",
-] = 86
+] = 91
 # 现有维护入口支持的独立 Thread 来源，启动阶段只结算已冻结的迁移。
-DEFERRED_ROLLOUT_SCHEMA_VERSIONS = frozenset({40, 41, 42, 43, 82, 84, 85})
+DEFERRED_ROLLOUT_SCHEMA_VERSIONS = frozenset({40, 41, 42, 43, 82, 84, 85, 86})
 RETIRED_CHECKPOINT_ENVELOPE_FIELDS = load_sql(__package__, "migrations/checkpoint/retired_checkpoint_envelope_fields.sql")
 THREAD_NOTICE_SCHEMA_SQL = load_sql(__package__, "migrations/v41_sqlite_to_v42_sqlite.sql")
 BOUNDED_VIEW_TEXT_SQL = load_sql(__package__, "migrations/views/bounded_view_text.sql")
@@ -202,6 +202,11 @@ def initialize_rollout_schema(
         + load_sql(__package__, "migrations/v82_sqlite_to_v83_sqlite.sql")
         + load_sql(__package__, "migrations/v84_sqlite_to_v85_sqlite.sql")
         + load_sql(__package__, "migrations/v85_sqlite_to_v86_sqlite.sql")
+        + load_sql(__package__, "migrations/v86_sqlite_to_v87_sqlite.sql")
+        + load_sql(__package__, "migrations/v87_sqlite_to_v88_sqlite.sql")
+        + load_sql(__package__, "migrations/v88_sqlite_to_v89_sqlite.sql")
+        + load_sql(__package__, "migrations/v89_sqlite_to_v90_sqlite.sql")
+        + load_sql(__package__, "migrations/v90_sqlite_to_v91_sqlite.sql")
     )
 
     ensure_query_indexes(connection)

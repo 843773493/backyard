@@ -54,6 +54,8 @@ api/
 
 - 视图调用所属领域 API。新增端点在发起时捕获[目标和显式连接](workspaceIdentity.ts)，通过 [http.ts](http.ts) 的 `requestJson` 取 JSON，原始响应、下载及有限流用 `requestGatewayResponse`。工作区读取示例为 `requestJson(port, path, { headers: workspaceHeader(target), signal })`。不在视图直接请求产品后端、自行选路或刷新凭据。
 - 有限正文在 `requestGatewayContent(port, path, init, consume)` 内消费，发送和读完共用一次期限。直接返回 `Response` 的入口只管响应头，调用方负责后续读取及取消。路由放在查询或管理载荷时把同一 `target` 交给请求入口。普通凭据轮换不能当作授权撤销。
+- 有限查询可由领域声明 `operation: "read"`，适用于只读 POST。共享入口按同一语义等待连接、复核凭据和处理启动拒绝，只有目录确认派发期间断线的已声明查询能沿原登记补读一次。可能触发执行、计费或候选冻结的请求不声明为只读。
+- 变更通知使原快照失效时，领域可为该快照 GET 声明 `operation: "refresh"`。遇入口 502 最多补读一次，与连接恢复共用原路由、期限和发送次数。工作区后端错误、取消、撤权或换代直接结束，持续失败保留请求错误。普通查询和写入不使用此声明。
 - 常驻观察只走 [consumeRealtimeSubscription](stream/realtime.ts)，参考[文件观察](stream/workspaceFileEvents.ts)。重连时请求工厂沿原目标读取最新已消费游标。有限搜索／模型测试流走 HTTP，终端字节、DAP、浏览器画面保留专用协议。禁止独立创建常驻 WebSocket、EventSource、SSE 或叠加传输重试。
 - 视图关闭或换目标时释放自己的观察，沿等待和读取传递 `AbortSignal`，回写前核对原目标及当前选择。取消观察不等于停止远端任务。多入口动作共用领域可用性判断，后端仍核验提交。
 - 有副作用的操作在发送前明确原操作身份和对账方式。结果未知时只查原回执，无法核实则保留未确认，禁止因取消、断线或 401 盲目重发。例如 [Goal 写入](session/sessionGoals.ts) 用 `getSessionGoalOperation` 核对原 `operation_id`，不能拿 `request_id` 代替。

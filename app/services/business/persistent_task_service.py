@@ -8,6 +8,7 @@ from dataclasses import asdict
 
 from backyard_plugin_sdk.request_context import get_current_request_id
 
+from app.abstractions.session_context import WorkspaceSessionContextAccessError
 from app.abstractions.state_conflict import SessionArchiveConflictError
 from app.core.execution_identity import get_current_gateway_id
 from app.core.resource_uri import (
@@ -78,6 +79,11 @@ class PersistentTaskService:
     async def _validate_target(self, configuration: PersistentTaskConfigurationDTO) -> PersistentTaskConfigurationDTO:
         action = configuration.action.model_copy(
             update={"target_uri": await self._validate_thread_uri(configuration.action.target_uri)})
+        if isinstance(action, HistoryMemoryActionDTO):
+            try:
+                action = await self.runtime.confirm_memory_action(action)
+            except WorkspaceSessionContextAccessError as error:
+                raise ValueError(f"无法确认长期记忆任务的发布目标: {error}") from error
         trigger = configuration.trigger
         if trigger.source_uri is not None:
             trigger = trigger.model_copy(update={"source_uri": await self._validate_thread_uri(trigger.source_uri)})

@@ -1,6 +1,8 @@
 """受信密钥解析复用连接与请求身份；不重试、不泄漏回执中的密钥。"""
 
+import asyncio
 import copy
+import json
 
 import httpx
 import pytest
@@ -13,9 +15,15 @@ from app.core.execution_identity import (
     reset_current_gateway_id,
     set_current_gateway_id,
 )
-from app.schemas.gateway.secrets import SecretBinding, SecretUse
-from app.services.infrastructure.gateway_client_common import GatewayTransportConnection
-from app.services.infrastructure.gateway_secrets.client import GatewaySecretsClient
+from app.schemas.gateway.secrets import CreateSecretRequest, SecretBinding, SecretUse
+from app.services.infrastructure.gateway_client_common import (
+    GatewayRequests,
+    GatewayTransportConnection,
+)
+from app.services.infrastructure.gateway_secrets.client import (
+    GatewaySecretsClient,
+    WorkspacePluginSecrets,
+)
 
 GATEWAY_ID = "gateway_00000000000040008000000000000001"
 SECRET_ID = "sec_" + "1" * 32
@@ -25,23 +33,27 @@ USE = SecretUse(id=SECRET_ID, binding=SecretBinding(purpose="model", provider_id
 
 
 @pytest.fixture
-def resolver(monkeypatch: pytest.MonkeyPatch):
+async def resolver():
     requests = []
     reply = {"status": 200, "request_id": "req_secret_resolve", "data": {
         "gateway_id": GATEWAY_ID, "items": {SECRET_ID: {"revision": 2, "value": "private-test-key"}},
     }}
 
-    async def post(_client, url, **kwargs):
-        requests.append({"url": url, **kwargs})
+    async def post(request: httpx.Request):
+        assert request.method == "POST"
+        requests.append({"url": str(request.url), "json": json.loads(request.content),
+                         "headers": {name: request.headers[name] for name in ("X-Local-Token", "X-Request-ID")}})
         return httpx.Response(reply["status"], headers={"X-Request-ID": reply["request_id"]},
-            request=httpx.Request("POST", url), json={"request_id": reply["request_id"], "data": reply["data"]})
+                              json={"request_id": reply["request_id"], "data": reply["data"]})
 
-    monkeypatch.setattr(httpx.AsyncClient, "post", post)
-    monkeypatch.setattr("app.services.infrastructure.gateway_secrets.client.get_gateway_local_token", lambda: "test-local-token")
     request_token = set_current_request_id("req_secret_resolve")
     gateway_token = set_current_gateway_id(GATEWAY_ID)
     try:
-        yield GatewaySecretsClient(GatewayTransportConnection(gateway_url="http://127.0.0.1:12345/")), requests, reply
+        async with httpx.AsyncClient(transport=httpx.MockTransport(post)) as client:
+            transport = GatewayRequests(GatewayTransportConnection(gateway_url="http://127.0.0.1:12345/"),
+                                        client, lambda: "test-local-token")
+            transport.bind_workspace_loop()
+            yield GatewaySecretsClient(transport), requests, reply
     finally:
         reset_current_gateway_id(gateway_token)
         reset_current_request_id(request_token)
@@ -87,3 +99,54 @@ async def test_named_secret_requires_gateway_scope_before_network(resolver) -> N
         assert requests == []
     finally:
         reset_current_gateway_id(token)
+
+
+@pytest.fixture
+def plugin_use():
+    return SecretUse(id=SECRET_ID, binding=SecretBinding(
+        purpose="plugin", target=GATEWAY_ID, layer="workspace", package_id="sample", plugin_id="probe",
+        parameter="/key", package_version="1.0.0", version=SECRET_ID.removeprefix("sec_"),
+    ))
+
+
+async def test_plugin_secret_worker_reuses_workspace_pool_and_identity(resolver, plugin_use):
+    client, requests, reply = resolver
+    vault = WorkspacePluginSecrets(client._requests, GATEWAY_ID)
+    binding = plugin_use.binding
+    create = CreateSecretRequest(id=SECRET_ID, purpose="plugin", bindings=(binding,), name="key", value="private-test-key")
+    resolved = reply["data"]
+    reply["data"] = {"gateway_id": GATEWAY_ID, "item": {
+        **create.model_dump(exclude={"value"}), "revision": 1, "created_at": "start", "updated_at": "end",
+    }}
+    assert (await asyncio.to_thread(vault.create, create)).id == SECRET_ID
+    reply["data"] = resolved
+    assert (await asyncio.to_thread(vault.resolve, [plugin_use]))[SECRET_ID].revision == 2
+    reply["data"] = {"gateway_id": GATEWAY_ID, "removed": [SECRET_ID]}
+    assert await asyncio.to_thread(vault.release_plugin_versions, [plugin_use]) == [SECRET_ID]
+    assert [row["url"].rsplit("/", 1)[1] for row in requests] == ["create", "resolve", "release-plugin"]
+    for row in requests:
+        assert row["headers"] == {"X-Local-Token": "test-local-token", "X-Request-ID": "req_secret_resolve"}
+        assert row["json"]["gateway_id"] == GATEWAY_ID
+
+
+@pytest.mark.parametrize("status, identity, exception", [
+    (403, "req_secret_resolve", PermissionError), (404, "req_secret_resolve", KeyError),
+    (403, "stale", RuntimeError), (404, "stale", RuntimeError), (200, "stale", RuntimeError),
+])
+async def test_plugin_secret_denial_requires_original_request(resolver, plugin_use, status, identity, exception):
+    client, requests, reply = resolver
+    vault = WorkspacePluginSecrets(client._requests, GATEWAY_ID)
+    reply.update(status=status, request_id=identity)
+    with pytest.raises(exception) as error:
+        await asyncio.to_thread(vault.resolve, [plugin_use])
+    assert "private-test-key" not in str(error.value)
+    assert len(requests) == 1
+
+
+async def test_plugin_secret_never_blocks_loop_or_retargets(resolver, plugin_use):
+    client, requests, _ = resolver
+    with pytest.raises(RuntimeError, match="事件循环"):
+        WorkspacePluginSecrets(client._requests, GATEWAY_ID).resolve([plugin_use])
+    with pytest.raises(RuntimeError, match="Gateway 不一致"):
+        await asyncio.to_thread(WorkspacePluginSecrets(client._requests, "other").resolve, [plugin_use])
+    assert not requests

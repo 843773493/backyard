@@ -377,8 +377,7 @@ async def test_retention_protects_sealed_activation_lineage(
         SESSION_ID,
         thread_id=thread_id,
         assembly_id=_sealed.assembly_id,
-        plan_hash=_sealed.plan_hash,
-        request_hash=_sealed.request_hash,
+        model_call_id=_sealed.model_call_id,
     )
     assert restored.to_dict() == snapshot.to_dict()
 
@@ -500,15 +499,14 @@ async def test_missing_lineage_body_returns_explicit_loss(tmp_path: Path, sessio
             SESSION_ID,
             thread_id=thread_id,
             assembly_id=sealed.assembly_id,
-            plan_hash=sealed.plan_hash,
-            request_hash=sealed.request_hash,
+            model_call_id=sealed.model_call_id,
         )
     # 明确 loss，绝不静默回退同名新资源或空 manifest。
     assert error.value.code == "resource-activation-lineage-unavailable"
 
 
 def test_restore_rejects_missing_activation_fact(tmp_path: Path, session_bundle_factory) -> None:
-    """未注入 activation store 的旧部署保持既有行为；注入后缺失即失败。"""
+    """缺少原激活记录的封存不能用当前资源代替。"""
     sessions_dir = tmp_path / "sessions"
     session_bundle_factory(sessions_dir, SESSION_ID)
     saver = _saver(sessions_dir)
@@ -534,8 +532,7 @@ def test_restore_rejects_missing_activation_fact(tmp_path: Path, session_bundle_
             binding.session_id,
             thread_id=binding.thread_id,
             assembly_id=sealed.assembly_id,
-            plan_hash=sealed.plan_hash,
-            request_hash=sealed.request_hash,
+            model_call_id=sealed.model_call_id,
         )
 
 
@@ -637,8 +634,7 @@ async def test_checkpoint_boundary_keeps_activation_ref_after_cold_restore(
         "assembly_id": sealed.assembly_id,
         "turn_id": snapshot.turn_id,
         "activation_snapshot_id": snapshot.activation_snapshot_id,
-        "plan_hash": sealed.plan_hash,
-        "request_hash": sealed.request_hash,
+        "model_call_id": sealed.model_call_id,
         "bindings_hash": snapshot.bindings_hash,
         "activation_provenance_hash": snapshot.activation_provenance_hash,
     }
@@ -656,8 +652,7 @@ async def test_checkpoint_boundary_keeps_activation_ref_after_cold_restore(
             SESSION_ID, thread_id=thread_id, assembly_id=dispatch_ref.assembly_id,
         )
         assert derived_binding is not None
-        assert derived_binding["plan_hash"] == dispatch_ref.plan_hash
-        assert derived_binding["request_hash"] == dispatch_ref.request_hash
+        assert derived_binding["model_call_id"] == dispatch_ref.sealed_model_call_id
         derived_snapshot = derived_binding["snapshot"]
         assert isinstance(derived_snapshot, ResourceActivationSnapshotRef)
         assert (derived_snapshot.execution_id, derived_snapshot.turn_id) == (
@@ -668,8 +663,7 @@ async def test_checkpoint_boundary_keeps_activation_ref_after_cold_restore(
             "assembly_id": dispatch_ref.assembly_id,
             "turn_id": dispatch_ref.turn_id,
             "activation_snapshot_id": derived_snapshot.activation_snapshot_id,
-            "plan_hash": dispatch_ref.plan_hash,
-            "request_hash": dispatch_ref.request_hash,
+            "model_call_id": dispatch_ref.sealed_model_call_id,
             "bindings_hash": derived_snapshot.bindings_hash,
             "activation_provenance_hash": derived_snapshot.activation_provenance_hash,
         })
@@ -680,13 +674,17 @@ async def test_checkpoint_boundary_keeps_activation_ref_after_cold_restore(
     for ref in expected_refs:
         restored_ref = cold.load_sealed_resource_activation(
             SESSION_ID, thread_id=thread_id, assembly_id=ref["assembly_id"],
-            plan_hash=ref["plan_hash"], request_hash=ref["request_hash"],
+            model_call_id=ref["model_call_id"],
         )
         assert restored_ref.to_dict() == expected_snapshots[ref["assembly_id"]].to_dict()
     assert len(expected_refs) == (2 if compaction_result is not None else 1)
+    with pytest.raises(RuntimeError, match="原模型调用与封存身份不一致"):
+        cold.load_sealed_resource_activation(
+            SESSION_ID, thread_id=thread_id, assembly_id=sealed.assembly_id, model_call_id="unrelated-call",
+        )
     primary_activation = cold.load_sealed_resource_activation(
         SESSION_ID, thread_id=thread_id, assembly_id=sealed.assembly_id,
-        plan_hash=sealed.plan_hash, request_hash=sealed.request_hash,
+        model_call_id=sealed.model_call_id,
     )
     assert ResourceActivationBodyStore(cold._storage, cold._detail_store).read_payload(
         snapshot=primary_activation, binding=primary_activation.bindings[0],
@@ -792,8 +790,7 @@ async def test_boundary_payload_uses_only_actual_activation_references(
     )
     assert derived_binding is not None
     assert derived_binding["assembly_id"] == dispatch_ref.assembly_id
-    assert derived_binding["plan_hash"] == dispatch_ref.plan_hash
-    assert derived_binding["request_hash"] == dispatch_ref.request_hash
+    assert derived_binding["model_call_id"] == dispatch_ref.sealed_model_call_id
     derived_snapshot = derived_binding["snapshot"]
     assert isinstance(derived_snapshot, ResourceActivationSnapshotRef)
     assert derived_snapshot.bindings == ()
@@ -802,7 +799,7 @@ async def test_boundary_payload_uses_only_actual_activation_references(
     assert saver.load_sealed_resource_activation(
         binding.session_id, thread_id=binding.thread_id,
         assembly_id=dispatch_ref.assembly_id,
-        plan_hash=dispatch_ref.plan_hash, request_hash=dispatch_ref.request_hash,
+        model_call_id=dispatch_ref.sealed_model_call_id,
     ).to_dict() == derived_snapshot.to_dict()
 
 

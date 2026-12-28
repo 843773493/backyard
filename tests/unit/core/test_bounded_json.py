@@ -121,12 +121,13 @@ def test_bound_json_value_skips_compacting_discarded_list_tail(monkeypatch) -> N
         item: object,
         max_bytes: int,
         *,
+        digest: bool,
         serialized_source: bytes | None = None,
     ) -> tuple[object, int]:
         nonlocal compacted_source_item_count
         if id(item) in source_item_ids:
             compacted_source_item_count += 1
-        return original_compact(item, max_bytes, serialized_source=serialized_source)
+        return original_compact(item, max_bytes, digest=digest, serialized_source=serialized_source)
 
     monkeypatch.setattr(bounded_json, "_compact", count_source_items)
 
@@ -161,3 +162,34 @@ def test_bound_json_value_honours_budget_at_lower_bound() -> None:
         )
         assert len(encoded) <= max_bytes, (max_bytes, len(encoded), bounded)
         assert "截断" in str(bounded)
+
+
+@pytest.mark.parametrize("source", ["文" * 4096, "\n" * 4096, {"result": ["\t" * 8192]}, [10**700], 10**700])
+def test_diagnostic_truncation_never_hashes_dropped_bytes(source, monkeypatch):
+    from types import SimpleNamespace
+
+    def unexpected_hash(*_):
+        pytest.fail("诊断在发布前散列了截断正文")
+
+    monkeypatch.setattr(bounded_json, "hashlib", SimpleNamespace(sha256=unexpected_hash))
+    for limit in (128, 256, 512):
+        encoded = bounded_json.encode_bounded_json_value(source, max_bytes=limit)
+        assert len(encoded) <= limit
+        assert json.loads(encoded) != source
+        assert b"sha256" not in encoded
+
+
+def test_diagnostic_section_fits_exact_byte_limit_with_large_integers_and_unicode():
+    source = {"消息": ["多行\r\n🚀", (True, None, 10**100, 1.25)]}
+    expected = json.dumps(source, ensure_ascii=False, separators=(",", ":")).encode()
+    assert bounded_json.encode_bounded_json_value(source, max_bytes=len(expected)) == expected
+    shortened = bounded_json.encode_bounded_json_value(source, max_bytes=len(expected) - 1)
+    assert len(shortened) < len(expected)
+    assert json.loads(shortened) != json.loads(expected)
+
+
+def test_message_stream_truncation_keeps_original_digest():
+    import hashlib
+
+    text = "正文" * 4096
+    assert hashlib.sha256(text.encode()).hexdigest() in bound_json_value(text, max_bytes=256)

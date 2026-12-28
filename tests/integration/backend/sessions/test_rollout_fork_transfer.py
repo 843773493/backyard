@@ -24,11 +24,10 @@ from app.core.resource_uri import (
     thread_resource_uri,
 )
 from app.core.text_diff import apply_source_unified_diff
-from app.domain.itemized.epoch.source_protocol import parse_source_blocks
 from app.domain.session_catalog import ForkCapturedPoint
+from app.protocol.federation import FEDERATION_CAPABILITY_DENIED
 from app.schemas.internal_v2.session import SessionForkRequest
 from app.schemas.internal_v2.session_fork_transfer import FORK_TRANSFER_CHUNK_BYTES
-from app.services.business.resource_derivations.agents import WORKSPACE_AGENTS_SOURCE_ID
 from app.services.infrastructure.attachment_blob_catalog.locator import (
     resolve_attachment_directory,
     resolve_captured_directory,
@@ -45,6 +44,14 @@ from app.services.infrastructure.rollout_context.checkpoint.saver import (
 )
 from app.testing.model_stream import build_cassette, chat_completion_frames
 from tests.harness.python.run_context import TestRunContext
+from tests.integration.backend.sessions.fork.test_compacted_prefix import _agents_blocks
+from tests.integration.backend.sessions.fork.test_prefix_integrity import (
+    _committed_tool_snapshot,
+    _wire_tool_exchange,
+)
+from tests.integration.backend.sessions.fork.test_prefix_restart import (
+    _retired_tool_cuts,
+)
 from tests.support.api_helpers import create_session, with_message_run_operation_id
 from tests.support.communication.cases import (
     _completed,
@@ -59,6 +66,7 @@ from tests.support.fork_deadline import ForkDeadlineRegistry, ForkOperationDeadl
 from tests.support.goal_control import goal_control_payload
 from tests.support.model_stream.config import ModelStreamReplay, model_stream_replay
 from tests.support.processes.gateway import close_gateway_process
+from tests.support.rollout.request_snapshots import read_retained_request_snapshots
 from tests.support.sealed_request_audit import (
     assert_frozen_requests,
     expected_replay_profile,
@@ -75,10 +83,18 @@ async def transfer_triad(request: pytest.FixtureRequest) -> AsyncIterator[
     artifacts = context.artifacts_dir / run_partition / request.node.name
     artifacts.mkdir(parents=True, exist_ok=True)
     options = getattr(request, "param", {})
+    interrupted_key = options.get("interrupt_chunk")
     same_backend_routes = bool(options.get("same_backend_routes"))
     browser_plugin_nodes = options.get("browser_plugin_nodes", ())
+
+    def prepare_home(home: Path) -> None:
+        home.mkdir(parents=True, exist_ok=True)
+        (home / "AGENTS.md").write_text(f"个人规则-{home.parent.name}", encoding="utf-8")
+
     def prepare_workspace(node_context: TestRunContext, model_port: int, gateway_port: int) -> Path:
         workspace = prepare_communication_workspace(node_context, model_port, gateway_port)
+        if options.get("user_instructions"):
+            (workspace / "AGENTS.md").write_text(f"项目规则-{workspace.parent.name}", encoding="utf-8")
         if options.get("distinct_fork_agents"):
             config_path = workspace / ".bkyd/workspace.jsonc"
             config = commentjson.loads(config_path.read_text(encoding="utf-8"))
@@ -108,8 +124,12 @@ async def transfer_triad(request: pytest.FixtureRequest) -> AsyncIterator[
         ) as model:
             control = model.control
             async with open_communication_triad(
-                context, prepare_workspace, backend_environment=model.environment,
-                backend_asgi_app="tests.support.e2e_control.backend_app:app",
+                context, prepare_workspace, backend_environment={
+                    **model.environment, **({"BACKYARD_TEST_INTERRUPT_FORK_KEY": interrupted_key} if interrupted_key else {}),
+                },
+                install_workspace_bundled=prepare_home if options.get("user_instructions") else None,
+                backend_asgi_app=("tests.support.e2e_control.fork_transfer_backend_app:app" if interrupted_key
+                                  else "tests.support.e2e_control.backend_app:app"),
                 # 共享 Backend 时真实 owner 是 A，辅助服务必须跟随该 owner 启动。
                 browser_plugin_nodes=browser_plugin_nodes,
                 prepared_developer_tools_package=request.getfixturevalue("prepared_developer_tools_package")
@@ -613,6 +633,106 @@ async def test_same_backend_two_gateway_routes_fork_and_cold_replay(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("transfer_triad", [{"user_instructions": True}], indirect=True)
+async def test_cross_workspace_fork_uses_target_user_and_project_instructions(transfer_triad):
+    nodes, model, _, _, deadlines = transfer_triad
+    source, target = nodes["b"], nodes["c"]
+    session = await create_session(source.client, "跨端指令来源")
+    await _send(source, session, "需要保留的原问题", model=model, reply="来源已答复")
+    first, = _provider_requests(model)
+    original = json.dumps(first["messages"], ensure_ascii=False)
+    assert original.index("个人规则-b") < original.index("项目规则-b")
+    mode = "full_rollout_copy"
+    point = (await source.client.get(
+        f"/api/v1/sessions/{session}/fork-source-point", params={"mode": mode},
+    )).raise_for_status().json()["data"]
+    _, _, thread = parse_session_thread_uri(point["source_uri"])
+    request = {
+        "idempotency_key": "fork-user-instructions",
+        "source_uri": thread_resource_uri(
+            source.workspace_id, session, thread,
+            gateway_authority=source.gateway_id,
+        ),
+        "source_view_id": point["source_view_id"], "source_view_revision": point["source_view_revision"],
+        "target_container_uri": workspace_session_inventory_uri(target.workspace_id, gateway_authority=target.gateway_id),
+        "creation_kind": "new_session_main", "mode": mode,
+    }
+    created = await _post_fork(target, session, request, _fork_deadline(target, request, deadlines),
+                               stage="fork_user_instructions")
+    child = created.raise_for_status().json()["data"]["session"]["session_id"]
+    await _send(target, child, "在目标工作区继续", model=model, reply="目标已答复")
+    previous, next_request = _provider_requests(model)
+    assert previous == first
+    wire = json.dumps(next_request["messages"], ensure_ascii=False)
+    assert "需要保留的原问题" in wire and "来源已答复" in wire
+    assert "个人规则-b" not in wire
+    assert wire.index("个人规则-c") < wire.index("项目规则-b") < wire.index("项目规则-c")
+    assert wire.count("个人规则-c") == wire.count("项目规则-c") == 1
+    baseline, change = _agents_blocks(next_request)
+    assert (baseline.representation, baseline.body) == ("full", "项目规则-b")
+    assert change.representation == "unified_diff"
+    assert apply_source_unified_diff(baseline.body, change.body) == "项目规则-c"
+    await _send(target, child, "保持当前指令继续", model=model, reply="指令未变")
+    _, _, following = _provider_requests(model)
+    assert _agents_blocks(following) == [baseline, change]
+    assert json.dumps(following["messages"], ensure_ascii=False).count("个人规则-c") == 1
+
+
+_INTERRUPTED_KEY = "cross-end-retired-interrupt-chunk"
+
+
+async def _interrupt_second_chunk(transfer_triad, session_id: str, request: dict[str, object]) -> None:
+    nodes, _, artifacts, control, deadlines = transfer_triad
+    source, target = nodes["b"], nodes["c"]
+    request = {**request, "idempotency_key": _INTERRUPTED_KEY}
+    key = "fork-" + hashlib.sha256(_INTERRUPTED_KEY.encode()).hexdigest()
+    phase = "test.fork.partial_response"
+    control.arm(key, phase)
+    deadline = _fork_deadline(target, request, deadlines)
+    endpoint = f"/api/v1/sessions/{session_id}/fork-context"
+    transfer = asyncio.create_task(target.client.post(endpoint, json=request))
+    try:
+        await deadline.wait(asyncio.to_thread(control.acknowledged, key, phase), "第二块响应仅传出部分字节")
+        event, = (event["details"] for event in control.events
+                  if event["operation_id"] == key and event["phase"] == phase)
+        assert 0 < event["sent_bytes"] < event["total_bytes"]
+        assert event["offset"] == FORK_TRANSFER_CHUNK_BYTES
+        exported = _capture_record(source, key)
+        receiving = _capture_record(target, key)
+        assert exported["state"] == "source_captured" and receiving["state"] == "preparing"
+        assert _creation_record(target, key, None)["state"] == "preparing"
+        source_root = source.workspace / ".bkyd/navigation" / exported["snapshot_relative_locator"]
+        target_root = target.workspace / ".bkyd/navigation" / receiving["snapshot_relative_locator"]
+        assert (source_root / "captured.json").is_file() and not (target_root / "captured.json").exists()
+        first = (target_root / event["file_name"]).read_bytes()
+        with (source_root / event["file_name"]).open("rb") as stream:
+            assert len(first) == FORK_TRANSFER_CHUNK_BYTES and first == stream.read(FORK_TRANSFER_CHUNK_BYTES)
+            assert hashlib.sha256(stream.read(FORK_TRANSFER_CHUNK_BYTES)).hexdigest() == event["chunk_sha256"]
+        control.release(key, phase)
+        response = await deadline.wait(transfer, "真实连接中断后结清未发布操作")
+    finally:
+        control.release(key, phase)
+        if not transfer.done():
+            transfer.cancel()
+        await asyncio.gather(transfer, return_exceptions=True)
+    aborted = _capture_record(target, key)
+    released = _capture_record(source, key)
+    (artifacts / "interrupted-chunk.json").write_text(json.dumps({
+        "event": event, "first_chunk_sha256": hashlib.sha256(first).hexdigest(),
+        "status": response.status_code, "response": response.text, "target": aborted, "source": released,
+    }, ensure_ascii=False, indent=2), encoding="utf-8")
+    assert response.status_code == 502, response.text
+    assert response.headers["X-Request-ID"] == response.json()["request_id"]
+    assert _creation_record(target, key, None)["state"] == aborted["state"] == released["state"] == "aborted"
+    assert aborted["export_release_state"] == "confirmed"
+    assert not target_root.exists() and not source_root.exists()
+    visible = await deadline.wait(target.client.get("/api/v1/session-catalog/export"), "确认未发布半份副本")
+    assert receiving["target_session_id"] not in {item["node_id"] for item in visible.raise_for_status().json()["data"]["items"]}
+    deadline.complete()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("transfer_triad", [{"interrupt_chunk": _INTERRUPTED_KEY}], indirect=True)
 async def test_exact_tool_prefix_survives_remote_source_completion_and_target_restart(transfer_triad):
     nodes, model, artifacts, control, fork_deadlines = transfer_triad
     source, target = nodes["b"], nodes["c"]
@@ -624,6 +744,7 @@ async def test_exact_tool_prefix_survives_remote_source_completion_and_target_re
     session_id = await create_session(source.client, "跨端冻结运行中的工具")
     source_base = f"/api/v1/sessions/{session_id}"
     main = (await source.client.get(f"{source_base}/main-thread")).raise_for_status().json()["data"]["thread_id"]
+    (source.workspace / "README.md").write_text("remote-tool-evidence", encoding="utf-8")
     tool_id = "fork-remote-pending"
     later_reply = "源 Thread 完成后才提交的正文"
     source_call, followup = await _plan_replies(source, model, session_id, [
@@ -641,9 +762,9 @@ async def test_exact_tool_prefix_survives_remote_source_completion_and_target_re
             "message": {"content": "读取当前工作区的 README"}, "run": {},
         }))).raise_for_status().json()["data"]
         await asyncio.to_thread(control.acknowledged, operation, phase, 35)
-        snapshot = (await source.client.get(
-            f"{source_base}/turns/{accepted['turn_id']}/message-stream/snapshot", params={"thread_id": main},
-        )).raise_for_status().json()["data"]
+        snapshot = await _committed_tool_snapshot(
+            source.client, session_id, main, accepted["turn_id"], operation, is_result=False,
+        )
         tool, = (row for row in snapshot["tool_calls"] if row["tool_call_id"] == operation)
         assert "result_anchor" not in tool
         anchor = tool["arguments_anchor"]
@@ -686,10 +807,99 @@ async def test_exact_tool_prefix_survives_remote_source_completion_and_target_re
     finally:
         control.release(operation, phase)
     await _completed(source.client, accepted["job_id"])
+    # 先推进来源到 C，待旧请求、日志和详情都退役后，重新从 B 的两个切点跨端复制。
+    agents_later = "# AGENTS\n\n仅来源工作区可见的后继指引。\n"
+    (source.workspace / "AGENTS.md").write_text(agents_later, encoding="utf-8")
+    await _send(source, session_id, "来源后继问题", model=model, reply="来源后继回答")
+    _, completed, later = _provider_requests(model)
+    assert "remote-tool-evidence" in _wire_tool_exchange(completed)[2][0][2]
+    assert apply_source_unified_diff(agents_before, _agents_blocks(later)[-1].body) == agents_later
+    later_call, = [event["operation_id"] for event in control.events if event["phase"] == "model.response_ready"
+                   and event["operation_id"] not in (source_call, followup)]
+    cuts = await _retired_tool_cuts(source, session_id, main, source_call, followup, later_call)
+    retired = {}
+    lifecycle = {}
+    for kind, (item_id, view_id) in cuts.items():
+        copy_request = {
+            **request, "idempotency_key": f"cross-end-retired-{kind}",
+            "source_view_id": view_id, "anchor_item_id": item_id,
+        }
+        if kind == "tool_result":
+            await _interrupt_second_chunk(transfer_triad, session_id, copy_request)
+        deadline = _fork_deadline(target, copy_request, fork_deadlines)
+        copy_key = "fork-" + hashlib.sha256(copy_request["idempotency_key"].encode()).hexdigest()
+        if kind == "tool_result":
+            # 接收端已验完文件但尚未登记捕获。回收来源、强退接收端，再沿原操作恢复。
+            phase = "copy.target.transfer_verified"
+            control.arm(copy_key, phase)
+            transfer = asyncio.create_task(target.client.post(f"{source_base}/fork-context", json=copy_request))
+            try:
+                await deadline.wait(asyncio.to_thread(control.acknowledged, copy_key, phase), "已接收退役工具切点")
+                exported = _capture_record(source, copy_key)
+                receiving = _capture_record(target, copy_key)
+                assert exported["state"] == "source_captured" and receiving["state"] == "preparing"
+                assert receiving["export_release_state"] == "pending"
+                assert await _retired_tool_cuts(source, session_id, main, source_call, followup, later_call) == cuts
+                for node, record in ((source, exported), (target, receiving)):
+                    marker = node.workspace / ".bkyd/navigation" / record["snapshot_relative_locator"] / "captured.json"
+                    assert hashlib.sha256(marker.read_bytes()).hexdigest() == exported["marker_sha256"]
+                lifecycle["verified_target_kill"] = target.restart_backend("kill")
+                interrupted = await deadline.wait(transfer, "未发布的传输中断")
+                assert interrupted.status_code >= 400, interrupted.text
+            finally:
+                control.release(copy_key, phase)
+                if not transfer.done():
+                    transfer.cancel()
+                await asyncio.gather(transfer, return_exceptions=True)
+            lifecycle["verified_target_start"] = await deadline.wait(
+                asyncio.to_thread(target.restart_backend, "start"), "重启接收端恢复原操作",
+            )
+            recovered = _capture_record(target, copy_key)
+            assert recovered["state"] == "materialized"
+            assert recovered["snapshot_sha256"] == exported["snapshot_sha256"]
+            for field in ("target_session_id", "target_thread_id", "snapshot_id", "preimage_hash"):
+                assert recovered[field] == receiving[field]
+        result = await _post_fork(target, session_id, copy_request, deadline,
+                                  stage=f"retired_remote_{kind}")
+        copy = result.raise_for_status().json()["data"]
+        assert (copy["source_view_id"], copy["anchor_item_id"]) == (view_id, item_id)
+        assert copy["export_release"] == {"state": "confirmed", "error": None}
+        for node in (source, target):
+            record = _capture_record(node, copy_key)
+            assert record["state"] == "materialized"
+            assert (record["target_session_id"], record["target_thread_id"]) == (copy["session"]["session_id"], copy["thread_id"])
+            assert not (node.workspace / ".bkyd/navigation" / record["snapshot_relative_locator"]).exists()
+        retired[kind] = copy
+
+    # 仅撤销接收端经中继访问来源的授权。新操作不能再取同一切点，已交付的独立副本仍归接收端。
+    hub = nodes["a"].client
+    gateways = (await hub.get("/api/gateway/management/gateways")).raise_for_status().json()["data"]["items"]
+    route, = (entry for entry in gateways if entry["gateway_id"] == target.gateway_id)
+    (await hub.put(f"/api/gateway/remote-gateways/{route['gateway_connection_id']}/reverse-access", json={
+        "expected_revision": route["reverse_access_revision"], "allowed": False,
+    })).raise_for_status()
+    result_item, result_view = cuts["tool_result"]
+    revoked_request = {
+        **request, "idempotency_key": "cross-end-retired-revoked",
+        "source_view_id": result_view, "anchor_item_id": result_item,
+    }
+    revoked_key = "fork-" + hashlib.sha256(revoked_request["idempotency_key"].encode()).hexdigest()
+    deadline = _fork_deadline(target, revoked_request, fork_deadlines)
+    rejected = await deadline.wait(target.client.post(f"{source_base}/fork-context", json=revoked_request), "撤权后拒绝再次复制")
+    deadline.complete()
+    assert rejected.status_code == 502 and f"code={FEDERATION_CAPABILITY_DENIED}" in rejected.json()["detail"], rejected.text
+    assert rejected.headers["X-Request-ID"] == rejected.json()["request_id"]
+    assert "remote-tool-evidence" not in rejected.text and "跨工作区共用的冻结基准" not in rejected.text
+    assert all(_capture_record(node, revoked_key) is None for node in (source, target))
+    catalog = target.workspace / ".bkyd/navigation/session-catalog.sqlite"
+    with closing(sqlite3.connect(catalog.as_uri() + "?mode=ro", uri=True)) as connection:
+        assert connection.execute(
+            "SELECT 1 FROM session_creation_records WHERE session_creation_idempotency_key=?", (revoked_key,),
+        ).fetchone() is None
     key = "fork-" + hashlib.sha256(request["idempotency_key"].encode()).hexdigest()
     capture = _capture_record(target, key)
     assert capture is not None and capture["state"] == "materialized"
-    lifecycle = {"source_offline": source.restart_backend("kill"), "target_restart": target.restart_backend()}
+    lifecycle.update(source_offline=source.restart_backend("kill"), target_restart=target.restart_backend())
     replay = await _post_fork(target, session_id, request, _fork_deadline(target, request, fork_deadlines),
                               stage="pending_remote_tool_fork_replay")
     assert replay.raise_for_status().json()["data"] == frozen
@@ -704,24 +914,39 @@ async def test_exact_tool_prefix_survives_remote_source_completion_and_target_re
     replies = [(message["tool_call_id"], message["content"]) for message in wire if message["role"] == "tool"]
     assert calls == [tool_id] and replies == [(tool_id, "分支截点尚无结果")]
     assert later_reply not in json.dumps(wire, ensure_ascii=False)
-    source_blocks = [block for message in wire
-                     if isinstance(message["content"], str) and message["content"].startswith("<context_sources")
-                     for block in parse_source_blocks(message["content"], expected_version=4)
-                     if block.source_identity == WORKSPACE_AGENTS_SOURCE_ID]
+    source_blocks = _agents_blocks({"messages": wire})
     assert [(block.representation, block.body) for block in source_blocks] == [("full", agents_before)]
     target_agents.write_text(agents_after, encoding="utf-8")
     await _send(target, target_session, "采用目标工作区的新指引", model=model, reply="已读取指引", thread_id=target_thread)
     next_wire = _provider_requests(model)[-1]["messages"]
     assert next_wire[:len(wire)] == wire
-    update, = [block for message in next_wire[len(wire):]
-               if isinstance(message["content"], str) and message["content"].startswith("<context_sources")
-               for block in parse_source_blocks(message["content"], expected_version=4)
-               if block.source_identity == WORKSPACE_AGENTS_SOURCE_ID]
+    update, = _agents_blocks({"messages": next_wire[len(wire):]})
     assert update.representation == "unified_diff" and update.revision is None
     assert apply_source_unified_diff(agents_before, update.body) == agents_after
+    for kind, copy in retired.items():
+        child, thread = copy["session"]["session_id"], copy["thread_id"]
+        await _send(target, child, "断源后从工具切点继续", model=model, reply="分支续聊完成", thread_id=thread)
+        successor = _provider_requests(model)[-1]
+        messages, calls, replies = _wire_tool_exchange(successor)
+        assert calls == [tool_id]
+        (_, call_id, body), = replies
+        assert call_id == tool_id
+        if kind == "tool_call":
+            assert body == "分支截点尚无结果"
+        else:
+            assert "remote-tool-evidence" in body
+        text = json.dumps(messages, ensure_ascii=False)
+        assert "读取当前工作区的 README" in text
+        assert later_reply not in text and "来源后继" not in text and "仅来源工作区可见" not in text
+        baseline, delta = _agents_blocks(successor)
+        assert (baseline.representation, baseline.body) == ("full", agents_before)
+        assert delta.representation == "unified_diff"
+        assert apply_source_unified_diff(agents_before, delta.body) == agents_after
+    assert source.backend.process.poll() is not None
     (artifacts / "exact-remote-tool-prefix.json").write_text(json.dumps({
-        "precheck": point_response.json(), "created": created.json(), "replay": replay.json(),
+        "precheck": point_response.json(), "created": created.json(), "replay": replay.json(), "retired": retired,
         "rejected_source_scope": {"status": denied.status_code, "response": denied_body},
+        "revoked_access": {"status": rejected.status_code, "response": rejected.json()},
         "lifecycle": lifecycle, "history": history.json(), "wire": wire, "next_wire": next_wire,
     }, ensure_ascii=False, indent=2), encoding="utf-8")
 
@@ -1333,6 +1558,23 @@ async def test_real_source_child_fork_cold_history_attachment_and_successor(
     target_file_id = published["resources"][0]["target_uri"]
     target_file = parse_resource_uri(target_file_id)
     assert (target_file.scope_id, target_file.kind, target_file.tail_segments[1:]) == (target.workspace_id, "attachments", ("original", "content"))
+    # 附件 URI 在每次跨端发布时重绑，先在发送端用原 scope 核对实收正文。
+    source_profile = expected_replay_profile(
+        source.workspace, gateway_id=source.gateway_id, workspace_id=source.workspace_id,
+    ).identity()
+    with (
+        closing(AttachmentBlobStore(source.workspace)) as store,
+        RolloutCheckpointSaver(source.workspace / ".bkyd/sessions", attachment_store=store) as saver,
+    ):
+        sent = read_retained_request_snapshots(saver._storage, source_session_id, source_thread_id)
+        source_assemblies = {item.model_call_id: item.assembly_id for item in sent}
+        source_frozen = {item.model_call_id: item.to_dict() for item in sent}
+        assert len(source_assemblies) == 2
+        assert_frozen_requests(
+            saver, source_session_id, source_thread_id, assemblies=source_assemblies, frozen=source_frozen,
+            captures={call: json.loads((model.artifacts / f"{call}.json").read_text()) for call in source_assemblies},
+            provider_versions=dict.fromkeys(source_assemblies, source_profile),
+        )
     lifecycle = {"source_offline": source.restart_backend("kill"), "target_cold_restart": target.restart_backend()}
     assert lifecycle["target_cold_restart"]["before_pid"] != lifecycle["target_cold_restart"]["after_pid"]
     (artifacts / "source-child-backend-lifecycle.json").write_text(json.dumps(lifecycle, ensure_ascii=False, indent=2) + "\n")
@@ -1377,10 +1619,10 @@ async def test_real_source_child_fork_cold_history_attachment_and_successor(
     assert target_file_id in successor_wire
     assert attachment_source["resource_uri"] not in successor_wire
     profile_by_session = {
-        session_id: expected_replay_profile(
-            node.workspace, gateway_id=node.gateway_id, workspace_id=node.workspace_id,
-        ).identity()
-        for session_id, node in ((source_session_id, source), (target_session_id, target))
+        source_session_id: source_profile,
+        target_session_id: expected_replay_profile(
+            target.workspace, gateway_id=target.gateway_id, workspace_id=target.workspace_id,
+        ).identity(),
     }
 
     # 真实执行取得目录关联后硬重启，由产品对账释放；来源保持离线，不手填待处理或恢复事实。
@@ -1388,6 +1630,7 @@ async def test_real_source_child_fork_cold_history_attachment_and_successor(
     index = resolver.resolve_thread_node(target_session_id, target_thread_id) / "rollout/index.sqlite"
     with closing(sqlite3.connect(index.as_uri() + "?mode=ro", uri=True)) as connection:
         assemblies = dict(connection.execute("SELECT model_call_id,assembly_id FROM model_calls"))
+    assert source_assemblies.items() <= assemblies.items() and len(assemblies) == len(source_assemblies) + 1
     captures = {call: json.loads((model.artifacts / f"{call}.json").read_text()) for call in assemblies}
     # 已继承的调用沿用实际发送端；本轮续聊才应绑定目标工作区。
     provider_versions = {
@@ -1412,7 +1655,8 @@ async def test_real_source_child_fork_cold_history_attachment_and_successor(
         assert directory is not None and directory.availability == "released" and directory.release_pending == 0
         saver = RolloutCheckpointSaver(target.workspace / ".bkyd/sessions", attachment_store=store)
         assert_frozen_requests(saver, target_session_id, target_thread_id,
-            assemblies=assemblies, frozen=frozen_requests, captures=captures, provider_versions=provider_versions)
+            assemblies=assemblies, frozen=frozen_requests, captures=captures, provider_versions=provider_versions,
+            verified_imports=source_frozen)
     assert not working_copy.exists(), "重建冻结请求不能物化当前附件目录"
     rebuilt = await target.client.get("/api/v1/workspace/files/download", params={"path": target_file_id})
     assert rebuilt.status_code == 200 and rebuilt.content == attachment_body, rebuilt.text
@@ -1455,7 +1699,8 @@ async def test_real_source_child_fork_cold_history_attachment_and_successor(
         assert source.backend.process.poll() is not None and target.backend.process.poll() is not None
         with RolloutCheckpointSaver(hub.workspace / ".bkyd/sessions") as saver:
             assert_frozen_requests(saver, next_session, next_thread,
-                assemblies=assemblies, frozen=frozen_requests, captures=captures, provider_versions=provider_versions)
+                assemblies=assemblies, frozen=frozen_requests, captures=captures, provider_versions=provider_versions,
+                verified_imports=frozen_requests)
         before_next = _provider_call_count(model)
         await _send(hub, next_session, "第二代目标继续使用本机附件。", thread_id=next_thread, model=model, reply=reply_text)
         assert _provider_call_count(model) == before_next + 1

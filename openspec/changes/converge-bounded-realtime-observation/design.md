@@ -91,11 +91,11 @@ Python Backend 继续使用进程内 `EventChannelService`，Node SDK 使用 Nod
 
 打开 Thread 时，页面通过既有 `/api/gateway/realtime` 按目标 Gateway、工作区、Session 和 Thread 建立正文逻辑订阅。同页同目标、同范围的视图共享正文观察，阅读位置和折叠状态各自保存。Gateway 沿原路由透明转发。Backend 复用消息流 owner，在登记观察后确认当前活动流与历史变化，登记期间发生的开始或结算由原 owner 的变化交接覆盖。执行已开始但消息流仍在准备时等待 owner 信号。Thread 空闲时保持订阅，之后无论由哪端发送、持续任务或协作触发，只要实际执行进入该 Thread 的 Transcript，就在同一订阅交付。未进入 Transcript 的派生任务仍由各自业务展示。
 
-续点是最后已应用的 `turn_stream_id + event_seq`，序号只在同一流内比较。`turn_id` 用来聚合轮次，`execution_id` 保留执行归属和控制校验，canonical `item_id` 用于正文身份及阅读锚点。暂停和继续沿原控制入口及 `expected_execution_id` 校验，steer 沿原 operation 回执核对。正文订阅不再由控制快照中的 `turn_id` 和 `execution_id` 驱动逐 Turn 建立。执行首次实际开始的权威时间仍由原 owner 提供，消息流尚未产出首个 Item 时即可显示原有计时。
+续点按[内存展示合同](../relax-streaming-text-sync/design.md)绑定最后已应用的 `turn_stream_id + stream_epoch + event_seq`，序号只在同一流的同一展示代内比较。`turn_id` 用来聚合轮次，`execution_id` 保留执行归属和控制校验，canonical `item_id` 用于正文身份及阅读锚点。暂停和继续沿原控制入口及 `expected_execution_id` 校验，steer 沿原 operation 回执核对。正文订阅不再由控制快照中的 `turn_id` 和 `execution_id` 驱动逐 Turn 建立。执行首次实际开始的权威时间仍由原 owner 提供，消息流尚未产出首个 Item 时即可显示原有计时。
 
 同一 execution 内的模型重试、回退和 steer 沿原流。同一 Turn 在上次执行结算后合法恢复为新 execution 时，订阅接收新流，旧终态只结清原流的有限读取，`event_seq` 在新流中独立推进。关闭某客户端观察只释放其订阅，其他客户端与后台执行继续工作。
 
-重连或发现缺口时，原流窗口仍覆盖续点就重放缺失事件。续点过期但原流可取时使用原权威快照，从 `stream.snapshot.event_seq` 所表示的快照高水位继续接收，只替换该快照覆盖的原流投影。跨流、原流无法恢复或错过结算时，使用现有历史版本核对是否有未覆盖的提交，只按索引补读受影响的已加载或可见范围，再衔接当前流。重连到空闲 Thread 也要核对历史版本。补读期间的变化沿原有界窗口或缺口合同处理，无法确认时沿原错误合同标记未确认。该过程复用现有历史索引、消息重放和快照，保留有界的读取范围。
+重连或发现缺口时，原流同代且条数、字节窗口仍完整覆盖续点才重放缺失事件。续点过期但原流可取时使用原权威快照，从 `stream.snapshot.event_seq` 所表示的快照高水位继续接收，只替换该快照覆盖的原流投影。跨流、原流无法恢复或错过结算时，使用现有历史版本核对是否有未覆盖的提交，只按索引补读受影响的已加载或可见范围，再衔接当前流。重连到空闲 Thread 也要核对历史版本和原流是否仍有效，版本不变仍须撤下已确认失效的临时内容。补读期间的变化沿原有界窗口或缺口合同处理，无法确认时沿原错误合同标记未确认。该过程复用现有历史索引、消息重放和快照，保留有界的读取范围。
 
 正文沿 `unify-thread-task-turns` 和 `add-activity-group-live-item-summary` 的现有展示规则合并。增量、快照和历史通过权威身份去重，保留三层折叠、稳定阅读锚点和开始时间。权威 `final_item_id` 对应的最终正文与过程折叠同次提交；旧执行终态、迟到帧和断线补读不能重置当前执行、重复显示正文或改写阅读位置。
 

@@ -65,6 +65,15 @@ try {
     if (!response.ok) throw new Error("网站填充被拒绝 HTTP " + response.status);
     return (await response.json()).data;
   };
+  const verifyIsolation = async isolated => {
+    const target = "http://" + endpoint + "/services/http/api/browsers/website-fill";
+    const denied = await fetch(target, { headers });
+    assert.equal(denied.status, 403);
+    const state = await fetch(target, { headers: { ...headers, "x-backyard-resource-owner": "gateway-website-fill" } });
+    assert.equal(state.status, 200);
+    assert.deepEqual(await state.json(), { data: { isolated } });
+  };
+  await verifyIsolation(false);
   const preview = () => post("preview");
   const ordinaryId = "browser_" + randomUUID().replaceAll("-", "");
   await manager.create({ workspaceId, browserId: ordinaryId, ownerRevision: 1, url: origin });
@@ -115,6 +124,7 @@ try {
   const approved = await preview();
   const filled = await confirm(approved);
   assert.equal(filled.status, "filled");
+  await verifyIsolation(true);
   assert(await page.evaluate(({ username, password }) => document.querySelector("#user").value === username
     && document.querySelector("input[type=password]").value === password, account));
   await assert.rejects(confirm(approved));
@@ -150,6 +160,7 @@ try {
     }
   }
   await browser.close();
+  await verifyIsolation(false);
   assert(!browser.privateViewer);
   assert.equal(browser.context, null);
   assert.equal(await manager.stateStore.readCheckpoint(browserId), null);

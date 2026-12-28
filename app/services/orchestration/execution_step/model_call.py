@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
+from functools import partial
 
 from langchain_core.messages import AIMessage
 
+from app.agents.sealed_assembly_dispatch import ProviderDelivery
 from app.core.execution_admission_context import require_current_execution_admission
 from app.domain.itemized.dispatch_ref import SealedContextDispatchRef
 from app.domain.itemized.enums import CanonicalItemStatus, SemanticKind
@@ -23,6 +25,9 @@ from app.services.infrastructure.rollout_context.checkpoint.codec.metadata impor
 )
 from app.services.infrastructure.rollout_context.checkpoint.message_codec import (
     LangChainMessageCodec,
+)
+from app.services.infrastructure.rollout_context.checkpoint.write_queue import (
+    current_execution_writes,
 )
 
 
@@ -55,12 +60,59 @@ class StepModelCallAdapter:
         self._thread_id = thread_id
         self._job_id = job_id
         self._checkpoint_ns = checkpoint_ns
+        self._registrations: dict[str, Callable[[], Awaitable[None]]] = {}
+        self._last_empty_notice_call: str | None = None
         self._previous_model_call_id: str | None = None
+        self._delivery: ProviderDelivery | None = None
         self._last_assembly_id: str | None = None
         self._last_execution_id: str | None = None
         self._failed_call_retry_binding_available = False
         self._final_convergence_message_id: str | None = None
         self._logger = logging.getLogger(__name__)
+
+    async def _write_call(self, operation: str, model_call_id: str, **fields: object) -> None:
+        """登记和结局与对应的请求、输出共用有序写入窗口。"""
+        write = partial(
+            self._ports[operation], self._session_id, thread_id=self._thread_id,
+            model_call_id=model_call_id, checkpoint_ns=self._checkpoint_ns, **fields,
+        )
+        if (queue := current_execution_writes()) is None:
+            await asyncio.to_thread(write)
+            return
+        if queue.owner != (self._session_id, self._thread_id):
+            raise RuntimeError("模型调用与当前写入窗口归属不一致")
+        if operation == "register_model_call":
+            def register(**transaction: object) -> None:
+                nonlocal empty
+                empty = write(**transaction) is False
+
+            def committed() -> None:
+                self._registrations.pop(model_call_id, None)
+                self._last_empty_notice_call = model_call_id if empty else None
+
+            empty = False
+            position = await queue.submit(
+                register, retained=write.keywords, metadata_only=not self._checkpoint_ns, on_committed=committed,
+            )
+            self._registrations[model_call_id] = partial(queue.flush, position)
+        else:
+            # 正常交接时与紧随的派发登记共用当前 Thread 写事务。失败重试和引导截断独立结算。
+            await queue.submit(
+                write, retained=write.keywords,
+                metadata_only=not self._checkpoint_ns and fields["outcome"] in {"completed", "completed_empty"},
+            )
+            if fields.get("exclude_output") or (
+                fields.get("provider_received") is False and queue.selection.previous is not None
+                and queue.selection.previous.assembly_id == self._last_assembly_id
+            ):
+                # 引导截断会重写选集，即使尚未收到首帧也要先结清原调用，再从已提交视图准备替换请求。
+                queue.selection.origin = None
+
+    async def wait_registration(self, model_call_id: str) -> bool:
+        """只等指定登记。仅当原提交已确认本次无标记时，实时消费者才可省去查询。"""
+        if wait := self._registrations.get(model_call_id):
+            await wait()
+        return self._last_empty_notice_call != model_call_id
 
     async def register(
         self,
@@ -69,7 +121,6 @@ class StepModelCallAdapter:
         model: str,
     ) -> str:
         """只绑定 dispatch 前已封存的 assembly，不从事件重建请求事实。"""
-        register = self._ports["register_model_call"]
         consume_prepared = self._ports["consume_pending_sealed_dispatch"]
         admission = require_current_execution_admission(
             langgraph_thread_id=self._thread_id
@@ -83,6 +134,7 @@ class StepModelCallAdapter:
             model_call_id=model_call_id,
             checkpoint_ns=self._checkpoint_ns,
         )
+        delivery = None
         if prepared is None:
             if (
                 not self._failed_call_retry_binding_available
@@ -115,6 +167,7 @@ class StepModelCallAdapter:
                     "prepared context dispatch handle 缺少 assembly_id/execution_id"
                 )
             reference = prepared.get("dispatch_ref")
+            delivery = prepared.get("delivery")
             if not isinstance(reference, SealedContextDispatchRef) or (
                 reference.session_id, reference.thread_id, reference.execution_id,
                 reference.turn_id, reference.assembly_id, reference.callback_model_call_id,
@@ -129,24 +182,21 @@ class StepModelCallAdapter:
                 f"session_id={self._session_id}, thread_id={self._thread_id}, "
                 f"turn_id={admission.turn_id}, execution_id={execution_id}"
             )
-        await asyncio.to_thread(
-            register,
-            self._session_id,
-            thread_id=self._thread_id,
+        await self._write_call(
+            "register_model_call", model_call_id,
             execution_id=execution_id,
-            model_call_id=model_call_id,
             attempt=attempt,
             provider=model,
             retry_of_model_call_id=self._previous_model_call_id,
             assembly_id=assembly_id,
             dispatch_state="dispatched",
-            checkpoint_ns=self._checkpoint_ns,
         )
         self._last_assembly_id = assembly_id
+        self._delivery = delivery
         self._last_execution_id = execution_id
         self._failed_call_retry_binding_available = False
-        self._logger.warning(
-            "[itemized-context] model-call registration committed: "
+        self._logger.debug(
+            "[itemized-context] model-call registration accepted: "
             "model_call_id=%s execution_id=%s assembly_id=%s",
             model_call_id,
             execution_id,
@@ -268,7 +318,6 @@ class StepModelCallAdapter:
 
     async def update_outcome(self, model_call_id: str, outcome: str, *, completion_reason: str | None = None) -> None:
         """把 provider/model stream outcome 写入同一个 v2 model-call owner。"""
-        update = self._ports["update_model_call_outcome"]
         dispatch_state = (
             "completed"
             if outcome in {"completed", "completed_empty"}
@@ -276,14 +325,13 @@ class StepModelCallAdapter:
             if outcome in {"failed", "cancelled", "interrupted"}
             else "unknown"
         )
-        await asyncio.to_thread(
-            update,
-            self._session_id,
-            model_call_id=model_call_id,
-            thread_id=self._thread_id,
+        await self._write_call(
+            "update_model_call_outcome", model_call_id,
             outcome=outcome,
             dispatch_state=dispatch_state,
-            checkpoint_ns=self._checkpoint_ns,
+            provider_received=self._delivery.received if (
+                self._delivery is not None and model_call_id == self._previous_model_call_id
+            ) else None,
             **({"exclude_output": True} if completion_reason == "steer" else {}),
         )
         if model_call_id == self._previous_model_call_id:

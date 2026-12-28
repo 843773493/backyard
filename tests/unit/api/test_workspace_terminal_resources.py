@@ -74,6 +74,27 @@ def test_api_conflict_keeps_owner_record_and_exact_associations(terminal_resourc
     terminal_owner_bundle.leases.release(lease.lease_id)
 
 
+@pytest.mark.parametrize("failure", [TimeoutError, ConnectionError])
+def test_lost_creation_receipt_is_not_an_admission_rejection(
+    terminal_resource_api_client: TestClient, terminal_owner_bundle: TerminalOwnerFixture,
+    monkeypatch: pytest.MonkeyPatch, failure: type[Exception],
+) -> None:
+    transport = terminal_owner_bundle.transport
+    create = transport.create_terminal
+
+    async def lose_receipt(**arguments: object) -> None:
+        await create(**arguments)
+        raise failure(f"创建后丢失回执: {terminal_owner_bundle.root}/private/key")
+
+    monkeypatch.setattr(transport, "create_terminal", lose_receipt)
+    response = terminal_resource_api_client.post("/api/v1/resources/terminals", json={"session_id": SESSION_A})
+    assert response.status_code == 503, response.text
+    detail = response.json()["detail"]
+    assert detail["code"] == "resource_creation_unknown" and detail["outcome"] == "unknown"
+    assert detail["stage"] == "create" and str(terminal_owner_bundle.root) not in response.text
+    assert len(transport.records) == 1
+
+
 def test_api_unknown_delete_reports_503_without_leaking_path_or_disappearing(
     terminal_resource_api_client: TestClient, terminal_owner_bundle: TerminalOwnerFixture, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

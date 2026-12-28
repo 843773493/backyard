@@ -220,7 +220,7 @@ describe("二进制与流式路径共享统一凭据刷新屏障", () => {
   test("streamThreadTranscript 凭据轮换后重试再消费流", async () => {
     const abort = new AbortController();
     const backend = installRotatingCredentialBackend({ businessResponse: () => new Response(
-      '{"type":"event","event":"transcript.history_version","id":null,"data":{"projection_epoch":1,"history_view_revision":0,"active_turn_stream_id":null}}\n',
+      '{"type":"event","event":"transcript.history_version","id":null,"data":{"projection_epoch":1,"history_view_revision":0,"active_turn_stream_id":null,"stream_epoch":null}}\n',
       { headers: { "content-type": "application/x-ndjson" } },
     ) });
 

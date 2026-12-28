@@ -7,6 +7,7 @@ import pytest
 from langchain_core.messages import AIMessage
 
 from app.abstractions.turn_terminal_status import ToolResultCompletion
+from app.agents.tool_identity import EXTENSION_TOOL_INVOKER_NAME
 from app.domain.itemized.runtime import ModelCallRecord
 from app.services.orchestration.message_stream.runtime import MessageStreamRuntime
 
@@ -88,7 +89,7 @@ def pending_stream_recovery(tool_result_sink: AsyncMock) -> _PendingStreamRecove
     message_stream_writer.snapshot = AsyncMock(
         return_value={"payload": stream_snapshot_payload}
     )
-    message_stream_writer.commit = AsyncMock()
+    message_stream_writer.emit = AsyncMock()
     canonical_item_sink = AsyncMock()
     model_call_registrar = AsyncMock(return_value="execution")
     runtime = MessageStreamRuntime(
@@ -123,7 +124,7 @@ async def test_pending_attempt_finishes_once_and_completed_batch_member_stays_te
     assert not recovery.runtime.is_resumed_tool_call("later-model", "pending")
     assert not recovery.runtime.is_resumed_tool_call("model", "never-started")
     recovery.model_call_registrar.assert_not_awaited()
-    recovery.message_stream_writer.commit.assert_not_awaited()
+    recovery.message_stream_writer.emit.assert_not_awaited()
     for provider_tool_call_id, tool_name in (
         ("done", "send_message_to_thread"),
         ("pending", "read_context"),
@@ -157,11 +158,11 @@ async def test_pending_attempt_finishes_once_and_completed_batch_member_stays_te
             result="冻结原结果",
         )
     assert [
-        call.args[0] for call in recovery.message_stream_writer.commit.await_args_list
+        call.args[0] for call in recovery.message_stream_writer.emit.await_args_list
     ] == ["tool.completed"]
     assert all(
         call.args[1]["tool_execution_id"] == "original-pending"
-        for call in recovery.message_stream_writer.commit.await_args_list
+        for call in recovery.message_stream_writer.emit.await_args_list
     )
     recovery.tool_result_sink.assert_awaited_once()
     completion: ToolResultCompletion = recovery.tool_result_sink.await_args.args[0]
@@ -172,6 +173,40 @@ async def test_pending_attempt_finishes_once_and_completed_batch_member_stays_te
     assert completion.tool_name == "read_context"
     assert completion.content == "冻结原结果"
     assert completion.tool_outcome == "success"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("conflict", [None, "execution", "model", "missing_model", "tool", "target", "attempt", "invocation", "watermark"])
+async def test_new_display_epoch_resumes_only_matching_pending_attempt(
+    pending_stream_recovery: _PendingStreamRecovery, conflict: str | None,
+) -> None:
+    recovery = pending_stream_recovery
+    snapshot = recovery.message_stream_writer.snapshot.return_value["payload"]
+    pending = snapshot["tool_executions"][0]
+    recovery.assistant_message.tool_calls[0].update(
+        name=EXTENSION_TOOL_INVOKER_NAME, args={"tool_name": "read_context", "arguments": {}},
+    )
+    pending["model_call_id"] = "foreign" if conflict == "model" else "model"
+    if conflict == "missing_model":
+        del pending["model_call_id"]
+    if conflict == "target":
+        pending["tool_name"] = EXTENSION_TOOL_INVOKER_NAME
+    if conflict in {"attempt", "invocation"}:
+        pending[f"tool_{conflict}_id"] = "foreign"
+    if conflict == "tool":
+        pending["tool_call_id"] = "model:tool-call:foreign"
+    snapshot.update(current_model_call_id=None, current_attempt=0, snapshot_seq=int(conflict == "watermark"),
+                    execution_id="foreign" if conflict == "execution" else "execution",
+                    tool_calls=[], tool_executions=[pending])
+    if conflict:
+        with pytest.raises(RuntimeError, match="恢复 checkpoint"):
+            await recovery.runtime.restore_pending_model(recovery.assistant_message, recovery.model_call)
+    else:
+        await recovery.runtime.restore_pending_model(recovery.assistant_message, recovery.model_call)
+        assert recovery.runtime.resumed_tool_execution_id(pending["tool_call_id"], "new") == "original-pending"
+        assert recovery.runtime.current_attempt == recovery.model_call.attempt
+    recovery.message_stream_writer.emit.assert_not_awaited()
+    recovery.model_call_registrar.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -186,6 +221,6 @@ async def test_mismatched_stream_never_publishes_recovery_events(
         await recovery.runtime.restore_pending_model(
             recovery.assistant_message, recovery.model_call
         )
-    recovery.message_stream_writer.commit.assert_not_awaited()
+    recovery.message_stream_writer.emit.assert_not_awaited()
     recovery.canonical_item_sink.assert_not_awaited()
     recovery.tool_result_sink.assert_not_awaited()

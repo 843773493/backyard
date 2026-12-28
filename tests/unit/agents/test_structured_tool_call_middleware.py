@@ -12,6 +12,7 @@ from pydantic import ValidationError
 from app.agents.structured_tool_call_middleware import (
     MAX_INVALID_TOOL_CALL_RETRIES,
     StructuredToolCallMiddleware,
+    tool_validation_notice,
 )
 
 
@@ -147,7 +148,11 @@ def test_unusual_invalid_json_is_returned_to_model_for_correction(
 
     assert update is not None
     assert update["jump_to"] == "model"
-    assert update["messages"][0].status == "error"
+    if message.tool_calls:
+        assert update["messages"][0].status == "error"
+    else:
+        assert "messages" not in update
+        assert "JSON" in update["_invalid_tool_call_feedback"]["call-invalid"]["error"]
 
 
 @pytest.mark.parametrize(
@@ -300,7 +305,12 @@ def test_multiple_invalid_calls_each_get_one_error_message(
     update = structured_tool_call_middleware.after_model({"messages": [message]}, None)
 
     assert update is not None
-    assert [item.tool_call_id for item in update["messages"]] == ["bad-1", "bad-2"]
+    assert list(update["_invalid_tool_call_feedback"]) == ["bad-1", "bad-2"]
+    assert "messages" not in update
+    reset = structured_tool_call_middleware.after_model(
+        {**update, "messages": [AIMessage(content="已纠正")]}, None,
+    )
+    assert reset == {"_invalid_tool_call_feedback": {}, "_invalid_tool_call_retry_count": 0}
 
 
 def test_duplicate_tool_call_id_fails_loudly(
@@ -337,7 +347,14 @@ def test_valid_parallel_call_remains_pending_while_invalid_call_gets_error(
 
     assert update is not None
     assert "jump_to" not in update
-    assert update["messages"][0].tool_call_id == "call-invalid"
+    assert "messages" not in update
+    message.response_metadata["model_call_id"] = "model-invalid"
+    owner, notice = tool_validation_notice(update, [message])
+    assert owner == "model-invalid"
+    assert "call-invalid" in notice.content and "call-valid" not in notice.content
+    assert 'trust="untrusted_data"' in notice.content
+    with pytest.raises(RuntimeError, match="缺少原模型的无效声明"):
+        tool_validation_notice(update, [AIMessage(content="", response_metadata={"model_call_id": owner})])
 
 
 def test_malformed_structured_arguments_fail_after_retry_limit(
@@ -391,11 +408,9 @@ def test_agent_returns_malformed_json_error_to_model_without_executing_tool(
 
     result = agent.invoke({"messages": [HumanMessage(content="读取文件")]})
 
-    error_message = next(
-        message for message in result["messages"] if isinstance(message, ToolMessage)
-    )
-    assert error_message.status == "error"
-    assert error_message.tool_call_id == "call-invalid"
+    assert not any(isinstance(message, ToolMessage) for message in result["messages"])
+    assert result["messages"][1].invalid_tool_calls[0]["id"] == "call-invalid"
+    assert "_invalid_tool_call_feedback" not in result
     assert tool_invocation_arguments == []
     assert result["messages"][-1].content == "已收到参数错误并停止错误调用。"
 
@@ -462,7 +477,6 @@ def test_agent_executes_corrected_call_after_malformed_first_attempt(
         message for message in result["messages"] if isinstance(message, ToolMessage)
     ]
     assert [(message.tool_call_id, message.status) for message in tool_messages] == [
-        ("call-invalid", "error"),
         ("call-corrected", "success"),
     ]
     assert tool_invocation_arguments == ["src/main.py"]
@@ -506,9 +520,9 @@ def test_agent_executes_valid_parallel_call_while_rejecting_broken_peer(
         message for message in result["messages"] if isinstance(message, ToolMessage)
     ]
     assert {(message.tool_call_id, message.status) for message in tool_messages} == {
-        ("call-bad", "error"),
         ("call-good", "success"),
     }
+    assert result["messages"][1].invalid_tool_calls[0]["id"] == "call-bad"
     assert tool_invocation_arguments == ["needle"]
 
 

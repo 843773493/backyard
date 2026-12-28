@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import type { IConfigurationService } from '../../upstream/src/vs/platform/configuration/common/configuration.js';
 import type { INotificationService } from '../../upstream/src/vs/platform/notification/common/notification.js';
 import { t } from '../../../shared/core/i18n/index.js';
-import { openWindowsNotificationSettings, readReplyNotifications, replyNotificationAvailability, replyNotificationsSetting,
+import { openWindowsNotificationSettings, questionNotificationsSetting, readReplyNotifications, replyNotificationAvailability, replyNotificationsSetting,
   requestReplyNotificationPermission, updateReplyNotifications } from './replyNotifications.js';
 
 export function ReplyNotificationSettings({ configuration, notifications }: {
@@ -16,7 +16,9 @@ export function ReplyNotificationSettings({ configuration, notifications }: {
     const refresh = () => setAvailability(replyNotificationAvailability());
     const window = globalThis.window;
     const subscription = configuration.onDidChangeConfiguration(event => {
-      if (event.affectsConfiguration(replyNotificationsSetting)) setSettings(readReplyNotifications(configuration));
+      if (event.affectsConfiguration(replyNotificationsSetting) || event.affectsConfiguration(questionNotificationsSetting)) {
+        setSettings(readReplyNotifications(configuration));
+      }
     });
     window.addEventListener('focus', refresh);
     return () => { subscription.dispose(); window.removeEventListener('focus', refresh); };
@@ -30,7 +32,9 @@ export function ReplyNotificationSettings({ configuration, notifications }: {
     <p>{t('settings.notifications.description')}</p>
     <p><label><input type="checkbox" checked={settings.enabled}
       onChange={event => change('enabled', event.currentTarget.checked)} /> {t('settings.notifications.enabled')}</label></p>
-    <p><label><input type="checkbox" checked={settings.sound} disabled={!settings.enabled}
+    <p><label><input type="checkbox" checked={settings.questions}
+      onChange={event => change('questions', event.currentTarget.checked)} /> {t('settings.notifications.questions')}</label></p>
+    <p><label><input type="checkbox" checked={settings.sound} disabled={!settings.enabled && !settings.questions}
       onChange={event => change('sound', event.currentTarget.checked)} /> {t('settings.notifications.sound')}</label></p>
     {openWindowsNotificationSettings && <>
       <p>{t('settings.notifications.windowsHint')}</p>

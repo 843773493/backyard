@@ -21,7 +21,6 @@ import pytest
 from app.core.path_utils import get_session_path_resolver
 from app.core.text_diff import apply_source_unified_diff
 from app.domain.itemized.assembly_snapshot import ContextAssemblySnapshot
-from app.domain.itemized.dispatch_ref import SealedContextDispatchRef
 from app.domain.itemized.epoch.prefix_epoch import (
     stable_prefix_bytes,
     stable_prefix_digest,
@@ -36,8 +35,8 @@ from app.domain.itemized.hashing import (
 )
 from app.schemas.internal_v2.session_context import SessionContextReadResultDTO
 from app.services.business.resource_derivations.agents import WORKSPACE_AGENTS_SOURCE_ID
-from app.services.infrastructure.rollout_context.assembly.content_store import (
-    load_snapshot,
+from app.services.infrastructure.rollout_context.checkpoint.saver import (
+    RolloutCheckpointSaver,
 )
 from app.services.infrastructure.rollout_context.storage.catalog.item_reader import (
     RolloutCanonicalReadMixin,
@@ -56,6 +55,11 @@ from tests.support.api_helpers import (
     patch_main_thread_selection,
     with_message_run_operation_id,
 )
+from tests.support.model_stream.config import ModelStreamReplay
+from tests.support.model_stream.config import (
+    fixed_provider as fixed_provider,  # noqa: PLC0414
+)
+from tests.support.model_stream.live_requests import live_composition
 from tests.support.ports import e2e_ports_for_file
 from tests.support.processes.gateway import (
     LOCAL_TOKEN_HEADERS,
@@ -69,7 +73,7 @@ from tests.support.processes.workspace import (
     start_backend_process,
     terminate_process,
 )
-from tests.support.sealed_request_audit import logged_provider_wire
+from tests.support.sealed_request_audit import assert_provider_wire
 
 _AGENTS_VERSIONS = (
     ("CIL_PROVIDER_AGENTS_A\n审计回执：CIL_PROVENANCE_TURN_1_OK\n"
@@ -90,20 +94,25 @@ def provenance_artifacts(request: pytest.FixtureRequest) -> Path:
 
 
 @pytest.fixture(scope="module")
-def e2e_backend_composition(request: pytest.FixtureRequest, e2e_workspace_config_path: str) -> tuple[str, dict[str, str]]:
+def e2e_backend_composition(
+    fixed_provider: ModelStreamReplay | None, provenance_artifacts: Path,
+    request: pytest.FixtureRequest, e2e_workspace_config_path: str, e2e_backend_composition: tuple[str, dict[str, str]],
+) -> tuple[str, dict[str, str]]:
     """真实工作区的 Skill 回查必须指向同一隔离 Gateway。"""
     configuration_path = Path(e2e_workspace_config_path)
     configuration = commentjson.loads(configuration_path.read_text(encoding="utf-8"))
     configuration["settings"]["workspace"]["logging"] = {"llm_requests": {"retention": {"max_records": 128}}}
     configuration_path.write_text(json.dumps(configuration, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     port = e2e_ports_for_file(Path(request.node.fspath)).port(1)
-    return "app.main:app", {"BACKYARD_GATEWAY_URL": f"http://127.0.0.1:{port}"}
+    app, environment = e2e_backend_composition if fixed_provider else live_composition(provenance_artifacts)
+    return app, {**environment, "BACKYARD_GATEWAY_URL": f"http://127.0.0.1:{port}"}
 
 
 @pytest.fixture
 def provenance_backend_start(
     e2e_workspace_root_path: str, e2e_backend_port: int,
     e2e_backend_composition: tuple[str, dict[str, str]],
+    e2e_model_environment: dict[str, str],
 ) -> Generator[Callable[[str], subprocess.Popen[str]], None, None]:
     """所有重启进程归同一 fixture 持有，中途断言失败也必须回收。"""
     processes: list[BackendProcess] = []
@@ -112,7 +121,7 @@ def provenance_backend_start(
         asgi_app, environment = e2e_backend_composition
         process = start_backend_process(
             workspace_root=e2e_workspace_root_path, port=e2e_backend_port,
-            log_name=log_name, asgi_app=asgi_app, env_overrides=environment,
+            log_name=log_name, asgi_app=asgi_app, env_overrides=environment | e2e_model_environment,
             refresh_user_configuration=False,
         )
         processes.append(process)
@@ -237,8 +246,8 @@ async def _trace_events(
 
 
 def _audit_calls(
-    session_node: Path, thread_node: Path, *, session_id: str, thread_id: str, job_id: str,
-    desired_revision: str, artifacts: Path, ordinal: int, succeeded: bool,
+    saver: RolloutCheckpointSaver, session_node: Path, thread_node: Path, *, session_id: str, thread_id: str, job_id: str,
+    replay: ModelStreamReplay | None, desired_revision: str, artifacts: Path, ordinal: int, succeeded: bool,
 ) -> list[tuple[ContextAssemblySnapshot, dict]]:
     logs = [json.loads(path.read_text(encoding="utf-8"))
             for path in sorted((session_node / "logs" / "llm_requests").glob("*.json"))]
@@ -258,8 +267,8 @@ def _audit_calls(
         assert log["response"]["error"] and not log["response"]["result"]
     audited = [
         _audit_attempt(
-            log, attempt, thread_node, session_id=session_id, thread_id=thread_id,
-            desired_revision=desired_revision, artifacts=artifacts,
+            saver, log, attempt, thread_node, session_id=session_id, thread_id=thread_id,
+            replay=replay, desired_revision=desired_revision, artifacts=artifacts,
             ordinal=f"{ordinal}-attempt-{index}",
         )
         for index, attempt in enumerate(attempts, 1)
@@ -271,18 +280,12 @@ def _audit_calls(
 
 
 def _audit_attempt(
-    log: dict, attempt: dict, thread_node: Path, *, session_id: str, thread_id: str,
-    desired_revision: str, artifacts: Path, ordinal: str,
+    saver: RolloutCheckpointSaver, log: dict, attempt: dict, thread_node: Path, *, session_id: str, thread_id: str,
+    replay: ModelStreamReplay | None, desired_revision: str, artifacts: Path, ordinal: str,
 ) -> tuple[ContextAssemblySnapshot, dict]:
     succeeded = attempt["error"] is None
     if succeeded:
         assert attempt["response"] is not None
-        if "input" in attempt["request"]:
-            assert attempt["response"]["status"] == "completed", "incomplete terminal 不满足真实成功验收门"
-        else:
-            choices = attempt["response"]["choices"]
-            # Chat 流日志保存 message 摘要；完成事实另核 model_call/Job 与精确正文。
-            assert len(choices) == 1 and choices[0]["message"]["role"] == "assistant"
     else:
         assert isinstance(attempt["error"], str) and attempt["error"]
     reference = attempt["sealed_dispatch"]
@@ -300,17 +303,18 @@ def _audit_attempt(
             (reference["assembly_id"], session_id, thread_id),
         ).fetchone()
         assert row is not None
-        snapshot = ContextAssemblySnapshot.from_dict(load_snapshot(connection, row["snapshot_json"]))
-        _save(artifacts / f"turn-{ordinal}-sealed-assembly.json", snapshot.to_dict())
-        snapshot.validate_hashes()
-        expected_reference = SealedContextDispatchRef.from_snapshot(
-            snapshot, checkpoint_ns=reference["checkpoint_ns"], attempt_key=reference["attempt_key"],
-            callback_model_call_id=reference["callback_model_call_id"],
+        snapshot = saver.get_context_assembly(
+            session_id, thread_id, assembly_id=reference["assembly_id"], checkpoint_ns=reference["checkpoint_ns"],
         )
-        assert reference == json.loads(json.dumps(asdict(expected_reference)))
-        actual_wire = logged_provider_wire(attempt, target_format=snapshot.target_format)
-        _save(artifacts / f"turn-{ordinal}-actual-wire.json", actual_wire)
-        assert actual_wire == snapshot.request_hash_preimage
+        _save(artifacts / f"turn-{ordinal}-sealed-assembly.json", snapshot.to_dict())
+        assert_provider_wire(attempt, saver, snapshot, artifacts=artifacts, replay=replay)
+        if succeeded:
+            if snapshot.target_format == "responses":
+                assert attempt["response"]["status"] == "completed", "incomplete terminal 不满足真实成功验收门"
+            else:
+                assert snapshot.target_format == "chat_completions"
+                message, = log["response"]["result"]
+                assert message["type"] == "ai"
         assert row["plan_hash"] == reference["plan_hash"]
         assert row["request_hash"] == reference["request_hash"]
         model_call = cursor.execute(
@@ -573,7 +577,8 @@ def _checkpoint_state(thread_node: Path) -> dict:
         message_states = dict(connection.execute(
             "SELECT value_state,count(*) FROM checkpoint_channels WHERE channel_name='messages' GROUP BY value_state"
         ))
-        assert message_states.get("snapshot", 0) > 0 and message_states.get("delta", 0) > 0
+        # 短会话在首次完整基准之前可以只有增量，手动压缩另核验完整基准。
+        assert message_states.get("delta", 0) > 0 and message_states.keys() <= {"delta", "snapshot"}
         state["version_reuse"] = {"shared_values": reused, "messages": message_states}
         return state
 
@@ -633,9 +638,11 @@ def _audit_agents_versions(
 
 
 @pytest.mark.asyncio
+@pytest.mark.upstream("model", model_plan="backup-3")
 async def test_real_provider_provenance_survives_cold_history(
     client: httpx.AsyncClient, e2e_workspace_root_path: str, e2e_backend_process: subprocess.Popen[str],
     provenance_backend_start: Callable[[str], subprocess.Popen[str]], provenance_artifacts: Path,
+    fixed_provider: ModelStreamReplay | None,
 ) -> None:
     artifacts = provenance_artifacts
     workspace = Path(e2e_workspace_root_path)
@@ -647,8 +654,12 @@ async def test_real_provider_provenance_survives_cold_history(
     session = _response(await client.post("/api/v1/sessions", json={"title": "真实 Provider provenance"}), artifacts / "created-session.json")["data"]
     session_id, thread_id = session["session_id"], session["thread_id"]
     # 只选择隔离 Session 已配置的真实 Responses Provider，不改全局配置或增加请求覆盖。
-    session = _response(await patch_main_thread_selection(client, session_id, model_plan_id="backup-3"), artifacts / "selected-model.json")["data"]
-    assert session["model_plan_id"] == "backup-3"
+    selection = _response(await patch_main_thread_selection(client, session_id, model_plan_id="backup-3"), artifacts / "selected-model.json")["data"]
+    assert selection["model_plan_id"] == "backup-3" and selection["thread_id"] == thread_id
+    if fixed_provider:
+        fixed_provider.plan_responses(session_id, thread_id, [
+            f"CIL_PROVENANCE_TURN_{index}_OK" for index in range(1, len(_AGENTS_VERSIONS) + 1)
+        ])
     resolver = get_session_path_resolver(workspace / ".bkyd" / "sessions")
     session_node = resolver.resolve_session_node(session_id)
     thread_node = resolver.resolve_thread_node(session_id, thread_id)
@@ -671,9 +682,12 @@ async def test_real_provider_provenance_survives_cold_history(
         job = await _terminal_job(client, sent["job_id"], artifacts / f"turn-{ordinal}-job.json")
         succeeded = job["status"] in {"completed", "succeeded"}
         traces = await _trace_events(client, session_id, artifacts, ordinal)
-        audited = _audit_calls(session_node, thread_node, session_id=session_id, thread_id=thread_id,
-            job_id=sent["job_id"], desired_revision=desired.revision, artifacts=artifacts,
-            ordinal=ordinal, succeeded=succeeded)
+        with RolloutCheckpointSaver(resolver.sessions_root) as saver:
+            audited = _audit_calls(
+                saver, session_node, thread_node, session_id=session_id, thread_id=thread_id,
+                job_id=sent["job_id"], desired_revision=desired.revision, artifacts=artifacts,
+                replay=fixed_provider, ordinal=ordinal, succeeded=succeeded,
+            )
         _audit_agents_versions(audited, ordinal=ordinal, artifacts=artifacts)
         model_events = [event for event in traces
                         if event["job_id"] == sent["job_id"] and event["type"] == "llm_request"]
@@ -695,7 +709,8 @@ async def test_real_provider_provenance_survives_cold_history(
         turn = history["items"][0]
         assert (turn["turn_id"], turn["job_id"]) == (snapshot.turn_id, sent["job_id"])
         assert turn["user_messages"][0]["content"] == prompt
-        projected_ids = {part["source"]["item_id"] for part in turn["response_items"]}
+        projected_ids = {part["source"]["item_id"] for part in turn["response_items"]
+                         if part["kind"] != "context_notice"}
         assert output_item_ids == projected_ids, "历史必须精确投影有效输出，不能重复 stream/shadow"
         if succeeded:
             # 先收齐来源链和冷恢复证据，最终仍以精确 marker 判定整场通过。
@@ -737,12 +752,10 @@ async def test_real_provider_provenance_survives_cold_history(
     }), artifacts / "cold-history.json")["data"]
     assert cold_history["items"] == live_history["items"]
     assert await _audit_log_api(client, session_node, session_id, artifacts, phase="cold") == live_logs
-    with closing(sqlite3.connect(f"file:{thread_node / 'rollout' / 'index.sqlite'}?mode=ro", uri=True)) as connection:
+    with RolloutCheckpointSaver(resolver.sessions_root) as cold:
         for snapshot in snapshots:
-            manifest, = connection.execute(
-                "SELECT snapshot_json FROM context_assemblies WHERE assembly_id=?", (snapshot.assembly_id,),
-            ).fetchone()
-            assert canonical_json_bytes(load_snapshot(connection, manifest)) == canonical_json_bytes(snapshot.to_dict()), (
+            restored = cold.get_context_assembly(session_id, thread_id, assembly_id=snapshot.assembly_id)
+            assert canonical_json_bytes(restored.to_dict()) == canonical_json_bytes(snapshot.to_dict()), (
                 "来源变化或重启改写了旧 assembly"
             )
     for snapshot, receipt in zip(snapshots, receipts, strict=True):
@@ -755,6 +768,7 @@ async def test_real_provider_provenance_survives_cold_history(
         "status": "failed_call" if failed_job is not None else "failed_response" if response_mismatches else "passed",
         "session_id": session_id, "thread_id": thread_id, "calls": receipts,
         "failed_job": failed_job,
+        "model_source": "handwritten" if fixed_provider else "real_provider",
         "response_mismatches": response_mismatches,
     })
     assert failed_job is None, f"真实调用失败；完整失败审计与冷恢复收据已保存: {failed_job}"

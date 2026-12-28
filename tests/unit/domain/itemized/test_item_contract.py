@@ -31,6 +31,7 @@ from app.services.infrastructure.rollout_context.checkpoint.message_codec import
 # 独立抄录规范值域；预期矩阵来自文本 fixture，不能从生产 ALLOWED_* 生成。
 KINDS = (
     "user_input",
+    "task_input",
     "assistant_output",
     "reasoning",
     "tool_call",
@@ -60,13 +61,12 @@ def test_tool_call_envelope_carries_exactly_one_declaration(user_item, call_coun
         for index in range(call_count)
     ]
     payload = {"tool_calls": calls}
-    # 重算合法 hash，确保拒绝原因是单调用合同，而非正文被篡改。
     envelope = {
         **user_item.to_dict(),
         "semantic_kind": "tool_call", "payload_kind": "tool_call",
         "turn_scope": "turn_member", "wire_role": "assistant",
         "producer_ref": {"producer_kind": "provider", "producer_id": "response"},
-        "payload": payload, "content_hash": content_hash("tool_call", payload),
+        "payload": payload,
     }
     if call_count != 1:
         with pytest.raises(ItemSchemaError, match="必须恰含一次调用"):
@@ -86,15 +86,14 @@ def test_user_attachment_identity_survives_canonical_serialization_and_job_proje
                               directory_uri=directory if has_directory else None)
     original = reference.model_dump(mode="json", exclude_none=True)
     payload = user_input_payload("用户原文", [original])
-    item = replace(user_item, payload_kind=PayloadKind.STRUCTURED_CONTENT, payload=payload,
-                   content_hash=content_hash(PayloadKind.STRUCTURED_CONTENT, payload))
+    item = replace(user_item, payload_kind=PayloadKind.STRUCTURED_CONTENT, payload=payload)
     restored = CanonicalItemRecord.from_dict(json.loads(canonical_json_bytes(item.to_dict())))
     codec = LangChainMessageCodec()
     message = codec.from_dict(codec.project_message((restored,)))
     projected, = message.response_metadata["attachments"]
     assert AttachmentRef.model_validate(projected) == reference
     assert message.content == "用户原文"
-    assert restored.content_hash == item.content_hash
+    assert "content_hash" not in restored.to_dict()
     if not has_directory:
         assert "directory_uri" not in restored.payload["attachments"][0]
 
@@ -360,7 +359,7 @@ def test_runtime_notice_cold_decode_rejects_missing_display_with_matching_hash(
 @pytest.fixture
 def item_arguments(user_item: CanonicalItemRecord) -> dict[str, object]:
     raw = user_item.to_dict()
-    for name in ("format_version", "record_type", "content_hash"):
+    for name in ("format_version", "record_type"):
         raw.pop(name)
     for name in ("projection_identity", "projection_group", "tool_result_evidence", "source_manifest", "provenance_relations"):
         raw[name] = getattr(user_item, name)
@@ -390,6 +389,7 @@ def test_full_semantic_payload_status_matrix(
         "turn_id": None,
         "turn_scope": "ambient",
         "payload": row["examples"].get(payload_kind, {}),
+        **row.get("item_fields", {}),
         "tool_result_evidence": ToolResultEvidence.from_dict(row["tool_result_evidence_by_payload"][payload_kind]) if payload_kind in row.get("tool_result_evidence_by_payload", {}) else None,
     }
     if not allowed:
@@ -470,7 +470,7 @@ def test_text_result_preserves_exact_body_and_explicit_identity(
     changed_identity = replace(
         item, tool_result_evidence=replace(item.tool_result_evidence, result_id="another-result")
     )
-    assert changed_identity.content_hash == item.content_hash
+    assert changed_identity.payload == item.payload and changed_identity != item
 
 
 @pytest.mark.parametrize("field", ["tool_call_id", "result_id"])
@@ -520,6 +520,7 @@ def test_tool_marker_extension_has_no_execution_authority(
     item = CanonicalItemRecord.create(**{
         **item_arguments, "semantic_kind": kind, "payload_kind": payload_kind,
         "payload": row["examples"][payload_kind], "turn_id": None, "turn_scope": "ambient",
+        **row.get("item_fields", {}),
         "extensions": {"backyard.test.annotations": {
             "extension_version": "1", "protection": "public", "value": {"tool_outcome": "success"},
         }},
@@ -545,7 +546,8 @@ def test_tool_marker_forbidden_in_other_semantic_kinds(
         for kind, value in row["examples"].items()
         if isinstance(value, dict)
     )
-    with pytest.raises(ItemSchemaError, match="item-schema-incompatible"):
+    error = "task_input 含未知字段: tool_outcome" if semantic_kind == "task_input" else "item-schema-incompatible"
+    with pytest.raises(ItemSchemaError, match=error):
         CanonicalItemRecord.create(
             **{
                 **item_arguments,
@@ -553,6 +555,7 @@ def test_tool_marker_forbidden_in_other_semantic_kinds(
                 "payload_kind": payload_kind,
                 "turn_scope": "ambient",
                 "turn_id": None,
+                **row.get("item_fields", {}),
                 "payload": {**payload, "tool_outcome": "unknown"},
             }
         )
@@ -629,11 +632,22 @@ def test_attachment_length_cannot_be_boolean(
         )
 
 
-def test_payload_corruption_cannot_reuse_the_original_hash(
-    user_item: CanonicalItemRecord,
-) -> None:
+def test_ordinary_item_rejects_digest_and_freezes_nested_values(user_item: CanonicalItemRecord) -> None:
+    raw = user_item.to_dict()
+    assert "content_hash" not in raw
     with pytest.raises(ItemSchemaError, match="content_hash"):
-        replace(user_item, payload="篡改正文")
+        CanonicalItemRecord.from_dict({**raw, "content_hash": content_hash(user_item.payload_kind, user_item.payload)})
+    payload = {"content": [{"type": "text", "text": "原文"}]}
+    item = replace(user_item, payload_kind="structured_content", payload=payload)
+    payload["content"][0]["text"] = "生产者修改"
+    item.to_dict()["payload"]["content"].clear()
+    assert item.payload["content"][0]["text"] == "原文"
+    with pytest.raises(TypeError):
+        item.payload["content"][0].update(text="修改")
+    with pytest.raises(TypeError):
+        item.payload["content"].append({})
+    with pytest.raises(TypeError):
+        item.payload["content"].__init__([])
 
 
 @pytest.mark.parametrize("marker", [True, 1, [], {}])
@@ -668,14 +682,14 @@ def test_canonical_item_round_trip_rejects_legacy_message_fields(
         CanonicalItemRecord.from_dict(legacy)
 
 
-@pytest.mark.parametrize("format_version", [1, 2, 3, 4.0, True, "4", 5])
+@pytest.mark.parametrize("format_version", [1, 2, 3, 4, 5.0, True, "5", 6])
 def test_canonical_item_rejects_non_exact_format_version(
     user_item: CanonicalItemRecord,
     format_version: object,
 ) -> None:
     raw = user_item.to_dict()
     raw["format_version"] = format_version
-    with pytest.raises(FormatDispatchError, match="v4 item envelope"):
+    with pytest.raises(FormatDispatchError, match="v5 item envelope"):
         CanonicalItemRecord.from_dict(raw)
 
 

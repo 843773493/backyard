@@ -23,7 +23,7 @@ FRONTMATTER = f"---\r\nname: {SKILL_NAME}\r\ndescription: Gateway raw snapshot p
 
 
 MODEL = "gateway-skill-test-model"
-ENDPOINT = "https://opencode.ai/zen/v1"
+ENDPOINT = "https://provider.invalid/v1"
 
 
 @dataclass
@@ -125,8 +125,7 @@ def _configure_model(config_path: Path, endpoint: str) -> None:
     workspace_settings["llm"]["model_plans"] = {"default": {
         "name": "默认方案", "primary": {"provider_id": "gateway-skill-test", "model_id": "default"}, "fallbacks": [],
     }}
-    for agent in workspace_settings["agents"].values():
-        # 只保留内置工具，移除与来源闭包无关的外部 Provider 引用。
-        agent["tools"]["custom"] = []
+    # 本装具只运行默认 Agent；其他 Agent 可只覆盖模型方案。
+    workspace_settings["agents"]["default"]["tools"]["custom"] = []
     workspace_settings.setdefault("runtime", {}).setdefault("gateway", {})["connection"] = {"timeout_seconds": 2}
     config_path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n")

@@ -297,8 +297,8 @@ def test_windows_gateway_readiness_probes_owned_pid_and_health_route(
         lambda _target, command: captured.update(command=command) or ["ssh", command],
     )
     monkeypatch.setattr(
-        gateway_ssh.subprocess,
-        "run",
+        gateway_ssh,
+        "capture_ssh_command",
         lambda command, **_options: subprocess.CompletedProcess(command, 0, "", ""),
     )
 
@@ -327,8 +327,8 @@ def test_windows_gateway_cleanup_kills_the_owned_process_tree(
         lambda _target, command: captured.update(command=command) or ["ssh", command],
     )
     monkeypatch.setattr(
-        gateway_ssh.subprocess,
-        "run",
+        gateway_ssh,
+        "capture_ssh_command",
         lambda command, **_options: subprocess.CompletedProcess(command, 0, "", ""),
     )
 
@@ -358,8 +358,8 @@ def test_posix_gateway_cleanup_waits_for_exit_and_surfaces_errors(
         lambda _target, command: captured.update(command=command) or ["ssh", command],
     )
     monkeypatch.setattr(
-        gateway_ssh.subprocess,
-        "run",
+        gateway_ssh,
+        "capture_ssh_command",
         lambda command, **_options: subprocess.CompletedProcess(command, 0, "", ""),
     )
 

@@ -71,13 +71,9 @@ class ObservedGatewaySkillSources(GatewaySkillSources):
             client.event_hooks["response"].append(_response)
         return client
 
-    def _navigation_request(self, request, *, gateway_id, deadline):
-        parsed, outgoing = super()._navigation_request(request, gateway_id=gateway_id, deadline=deadline)
-        _record("workspace_request", _request_values(outgoing))
-        return parsed, outgoing
-
     @staticmethod
     def _navigation_response(response, parsed, request_id, gateway_id):
+        _record("workspace_request", _request_values(response.request))
         _record_response(response)
         return GatewaySkillSources._navigation_response(response, parsed, request_id, gateway_id)
 

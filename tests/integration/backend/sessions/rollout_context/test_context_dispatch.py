@@ -50,8 +50,8 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.context
     ContextSourceDescriptor,
     ContextSourceManager,
 )
-from app.services.infrastructure.rollout_context.runtime.detail_manifest import (
-    DetailRecord,
+from app.services.infrastructure.rollout_context.runtime.detail_store import (
+    PreparedDetail,
 )
 from tests.harness.python.run_context import TestRunContext
 from tests.support.rollout.detail_payloads import DetailPayload
@@ -568,6 +568,7 @@ def test_same_plan_and_source_ids_stay_with_their_session_owner(
         ("retention_class", "assembly_audit"),
         ("visibility", "private"),
         ("content_length", 9999),
+        ("content_hash", "sha256:" + "0" * 64),
     ],
 )
 def test_detail_manifest_mismatch_prevents_assembly_commit(frozen_provider_activation,
@@ -588,8 +589,9 @@ def test_detail_manifest_mismatch_prevents_assembly_commit(frozen_provider_activ
         ).fetchall()
     register = saver._storage.assemblies._register_context_plan_detail
 
-    def register_with_corrupt_manifest(connection, record: DetailRecord, **owner) -> None:
-        register(connection, record, **owner)
+    def register_with_corrupt_manifest(connection, prepared: PreparedDetail, **owner) -> None:
+        register(connection, prepared, **owner)
+        record = prepared.record
         if record.detail_kind == "request_source":
             connection.execute(
                 f"UPDATE context_plan_details SET {column} = ? WHERE detail_ref = ?",

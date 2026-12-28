@@ -24,6 +24,7 @@ from app.schemas.internal_v2.mcp import (
     McpWorkspaceTargetDTO,
 )
 from app.services.infrastructure.config.state import ConfigConflictError
+from app.services.infrastructure.mcp.registrations import AgentRegistrationOrigin
 
 
 class _ConnectionInput(BaseModel):
@@ -106,6 +107,8 @@ def create_connections_tool(context: CustomToolFactoryContext) -> BaseTool:
 
     async def registration(request: PreviewRegistration | ChangeRegistration) -> dict[str, object]:
         target = McpWorkspaceTargetDTO(gateway_id=get_current_gateway_id(), workspace_id=service.workspace_id)
+        admission = require_current_execution_admission()
+        agent = AgentRegistrationOrigin(context.agent_id, admission.session_id, admission.thread_id, admission.execution_id)
         preview = isinstance(request, PreviewRegistration)
         action = request.action if preview else request.operation
         values = request.model_dump(mode="json", exclude={"operation", "action"})
@@ -117,13 +120,6 @@ def create_connections_tool(context: CustomToolFactoryContext) -> BaseTool:
                     raise ValueError("管理现有服务须指定 server_id")
                 current, = service.list_connections(request.server_id)
                 values["registration_id"] = current["registration_id"]
-        else:
-            if context.tool_approvals is None:
-                raise PermissionError("MCP 注册操作必须由当前用户审批")
-            context.tool_approvals.consume(
-                "connections.manage", context.invocation_context.require_tool_call_id(),
-                {"request": request.model_dump(mode="json")}, schema=ConnectionsInput,
-            )
         intent = dict(values)
         enabled = intent.pop("enabled")
         if action == "update":
@@ -138,11 +134,11 @@ def create_connections_tool(context: CustomToolFactoryContext) -> BaseTool:
             action = "remove"
         body = McpRegistrationRequestDTO.model_validate({**intent, "action": action})
         if preview:
-            result = await service.registrations.preview(body, target, actor="agent")
+            result = await service.registrations.preview(body, target, agent=agent)
             return {"preview": result.model_dump(mode="json"), "request": {
                 **values, "operation": request.action, "preview_id": result.preview_id,
             }}
-        result = await service.registrations.submit(body, target, actor="agent")
+        result = await service.registrations.submit(body, target, agent=agent)
         return {
             "authorization_layer": "server", "target": target.model_dump(mode="json"),
             "registration": result.model_dump(mode="json"),
@@ -204,6 +200,6 @@ def create_connections_tool(context: CustomToolFactoryContext) -> BaseTool:
 
     return StructuredTool.from_function(
         coroutine=manage, name="connections.manage", args_schema=ConnectionsInput,
-        description="按 server_id 查询、连接或断开当前工作区的共享 MCP Server，断开影响所有使用者。按 operation_id 查询进度。仅处理 Server 访问授权，用户通过产品入口授权；已连接 Server 要求上游应用授权时，用 search_tools 查找该 Server 已发布的管理工具并经信封调用，保留其真实授权状态，无对应能力时明确报告不支持。通过 preview 预检 register、update、unregister、stop，原样提交返回的 request 并等待用户确认。默认临时注册，保留到工作区用 update 和 persistent=true。重连不代表上游应用授权，不代填凭据。",
+        description="按 server_id 查询、连接或断开当前工作区的共享 MCP Server，断开影响所有使用者。按 operation_id 查询进度。仅处理 Server 访问授权，用户通过产品入口授权；已连接 Server 要求上游应用授权时，用 search_tools 查找该 Server 已发布的管理工具并经信封调用，保留其真实授权状态，无对应能力时明确报告不支持。通过 preview 预检 register、update、unregister、stop，在同一次执行中按已有权限原样提交返回的 request，目标或基线改变时重新预览。默认临时注册，保留到工作区用 update 和 persistent=true。重连不代表上游应用授权，不代填凭据。",
         handle_tool_error=True,
     )

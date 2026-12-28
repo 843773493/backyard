@@ -4,7 +4,7 @@ import hashlib
 import json
 import os
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Literal
@@ -95,6 +95,23 @@ class ConfigStateTransitionError(ValueError):
 
 class ConfigConflictError(RuntimeError):
     """配置来源或 active 基线已经变化，拒绝覆盖较新的记录。"""
+
+
+def verify_inline_refresh(previous: dict[str, object], candidate: dict[str, object]) -> None:
+    """内置更新只能替换冻结的发行输入，字段归属由合并结果重新计算。"""
+    if previous.keys() != candidate.keys():
+        raise ConfigConflictError("内置更新改变了原配置来源集合")
+    if sum(isinstance(item, dict) and item.get("layer") == "inline" for item in previous.values()) != 1:
+        raise ConfigConflictError("内置更新缺少唯一的原发行来源")
+    for key, before in previous.items():
+        after = candidate[key]
+        if not isinstance(before, dict) or not isinstance(after, dict):
+            raise ConfigConflictError(f"内置更新的来源记录无效: {key}")
+        ignored = {"value_origins"}
+        if before.get("layer") == "inline":
+            ignored.update(("uri", "document", "layer_digest"))
+        if any(before.get(field) != after.get(field) for field in (before.keys() | after.keys()) - ignored):
+            raise ConfigConflictError(f"内置更新改变了原配置来源: {key}")
 
 
 class ConfigEventCursorGoneError(RuntimeError):
@@ -270,8 +287,12 @@ def normalize_secret_reference(value: str) -> str:
     return f"{_LITERAL_SECRET_PREFIX}{hashlib.sha256(value.encode('utf-8')).hexdigest()}"
 
 
-def _literal_secret_digest(value: str) -> str:
-    """返回字面量秘密的不可逆摘要，只用于诊断、事件和日志。"""
+def redact_config_string(key: str, value: str) -> str:
+    """来源编辑与状态展示共用字段判定，不为每个字符串构造临时对象。"""
+    if key not in _SECRET_FIELD_NAMES:
+        return value
+    if value.startswith(("env:", "secret:", _LITERAL_SECRET_PREFIX)):
+        return normalize_secret_reference(value)
     return f"{_LITERAL_SECRET_PREFIX}{hashlib.sha256(value.encode('utf-8')).hexdigest()}"
 
 
@@ -349,7 +370,7 @@ def prepare_config_for_persistence(
     """
 
     def visit(current: object, path: tuple[str, ...]) -> object:
-        if isinstance(current, dict):
+        if isinstance(current, Mapping):
             result: dict[str, object] = {}
             for key, item in current.items():
                 key_text = str(key)
@@ -377,7 +398,7 @@ def prepare_config_for_persistence(
                 else:
                     result[key_text] = visit(item, item_path)
             return result
-        if isinstance(current, list):
+        if isinstance(current, (list, tuple)):
             return [visit(item, (*path, str(index))) for index, item in enumerate(current)]
         return current
 
@@ -395,20 +416,12 @@ def redact_config_payload(value: object) -> object:
     备份，不参与持久化，因此与 ``prepare_config_for_persistence`` 职责分离。
     """
 
-    if isinstance(value, dict):
+    if isinstance(value, Mapping):
         return {
-            str(key): (
-                (
-                    _literal_secret_digest(item)
-                    if not item.startswith(("env:", "secret:", _LITERAL_SECRET_PREFIX))
-                    else normalize_secret_reference(item)
-                )
-                if str(key) in _SECRET_FIELD_NAMES and isinstance(item, str)
-                else redact_config_payload(item)
-            )
+            str(key): redact_config_string(str(key), item) if isinstance(item, str) else redact_config_payload(item)
             for key, item in value.items()
         }
-    if isinstance(value, list):
+    if isinstance(value, (list, tuple)):
         return [redact_config_payload(item) for item in value]
     return value
 

@@ -7,7 +7,6 @@ import json
 from time import perf_counter
 
 from app.core.resource_uri import parse_resource_uri, resource_display_uri
-from app.domain.itemized.serialization import normalize_wire_request
 from app.domain.session_catalog import ForkCapturedPoint
 from app.schemas.internal_v2.session_fork_transfer import FORK_TRANSFER_CHUNK_BYTES
 from app.services.infrastructure.mcp.extension_catalog import (
@@ -33,6 +32,7 @@ from tests.integration.backend.sessions.test_rollout_fork_transfer import (
 from tests.support.api_helpers import create_session
 from tests.support.communication.federation import CommunicationNode
 from tests.support.rollout.request_snapshots import read_retained_request_snapshots
+from tests.support.sealed_request_audit import assert_ordinary_dispatch
 from tests.support.session_navigation.http_operations import submit_navigation_operation
 
 
@@ -49,12 +49,12 @@ def _sealed_aggregates(
         )
         assert assemblies
         for assembly in assemblies:
-            assembly.validate_hashes()
             if wire is not None:
-                assert assembly.request_hash_preimage == normalize_wire_request(wire)
+                assert isinstance(wire, dict)
+                assert_ordinary_dispatch(saver, assembly, wire)
             activation = saver.load_sealed_resource_activation(
                 session, thread_id=thread, assembly_id=assembly.assembly_id,
-                plan_hash=assembly.plan_hash, request_hash=assembly.request_hash,
+                model_call_id=assembly.model_call_id,
             )
             bindings = {binding.resource_id: binding for binding in activation.bindings}
             assert aggregates <= bindings.keys()

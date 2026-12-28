@@ -7,6 +7,20 @@ import httpx
 import pytest
 
 
+async def wait_for_workspace_ready(client: httpx.AsyncClient, workspace_id: str) -> None:
+    """仅等待所选工作区的启动回执，其他健康错误立即暴露。"""
+    async with asyncio.timeout(60):
+        while True:
+            response = await client.get("/api/v1/health")
+            detail = response.json().get("detail") if response.status_code == 503 else None
+            if not (isinstance(detail, dict) and detail.get("code") == "workspace_starting"
+                    and detail.get("workspace_id") == workspace_id):
+                response.raise_for_status()
+                assert response.json()["workspace_id"] == workspace_id
+                return
+            await asyncio.sleep(0.2)
+
+
 async def wait_for_job_done(client: httpx.AsyncClient, job_id: str, max_attempts: int = 60) -> dict:
     """按轮查询 Job；max_attempts 是查询轮数，只有两轮之间等待一秒。"""
     for poll_round in range(max_attempts):

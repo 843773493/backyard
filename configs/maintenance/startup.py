@@ -16,15 +16,19 @@ from backyard_plugin_sdk.logging_contract import load_runtime_log_contract
 
 from app.core.config_migration_guard import (
     ROLLOUT_V85_MIGRATION_JOURNAL,
+    ROLLOUT_V86_MIGRATION_JOURNAL,
     require_settled_migration_journal,
 )
 from app.core.sqlite_state import Migration, SQLiteStateDatabase, sqlite_file_uri
+from app.core.workspace_identity import read_workspace_id
 from app.gateway.control.gateway_registry.snapshot import read_workspace_registry
 from app.gateway.control.gateway_state import _GATEWAY_MIGRATIONS
-from app.services.infrastructure.agent_memory.store import _DATABASE as _MEMORY_DATABASE
-from app.services.infrastructure.agent_memory.store import (
-    _MIGRATIONS as _MEMORY_MIGRATIONS,
+from app.gateway.credentials import load_or_create_gateway_id
+from app.gateway.registry import REGISTRY_SCHEMA_VERSION, GatewayWorkspaceRegistry
+from app.gateway.registry.migrations.v14_json_to_v15_json import (
+    register_migrated_connections,
 )
+from app.services.infrastructure.agent_memory import store as memory
 from app.services.infrastructure.config.recovery import live_gateway_generations
 from app.services.infrastructure.external_resource_leases.database import (
     retire_empty_legacy_ledger,
@@ -80,6 +84,7 @@ from configs.maintenance.session_history import (
     validate_frozen_rollout_storage_target,
 )
 from configs.maintenance.workspace_identity_commit import (
+    commit_connection_registrations,
     commit_workspace_identity_migration,
 )
 from configs.maintenance.workspace_identity_migration import (
@@ -105,19 +110,23 @@ def _journal_state(path: Path) -> str | None:
 
 def _registry(root: Path) -> dict[str, object] | None:
     database = root / "gateway.sqlite"
+    stored = None
     if database.exists():
         with closing(sqlite3.connect(sqlite_file_uri(database) + "?mode=ro", uri=True)) as connection:
-            # 新空库没有登记；存量登记只由原 owner 解释，不扫描磁盘补身份。
+            connection.execute("BEGIN")
             if connection.execute("SELECT 1 FROM sqlite_master WHERE name='gateway_config'").fetchone():
                 stored = read_workspace_registry(connection)
-                if stored is not None:
-                    if stored.get("schema_version") not in {13, 14}:
-                        raise ValueError("工作区登记版本未知，保留原件；需要用户决定支持的升级来源")
-                    return stored
     source = root / "workspaces.json"
-    stored = json.loads(source.read_text(encoding="utf-8")) if source.exists() else None
-    if stored is not None and stored.get("schema_version") not in {13, 14}:
-        raise ValueError("工作区登记版本未知，保留原件；需要用户决定支持的升级来源")
+    if stored is None and source.exists():
+        stored = json.loads(source.read_text(encoding="utf-8"))
+        if not isinstance(stored, dict):
+            raise TypeError("工作区注册表必须是对象，保留原件")
+    if stored is not None:
+        version = stored.get("schema_version")
+        if type(version) is not int or version not in {13, 14, REGISTRY_SCHEMA_VERSION}:
+            raise ValueError("工作区登记版本未知，保留原件；需要用户决定支持的升级来源")
+        if version == REGISTRY_SCHEMA_VERSION:
+            GatewayWorkspaceRegistry.registered_connections(stored)
     return stored
 
 
@@ -165,7 +174,13 @@ def prepare_startup_migrations(
             raise RuntimeError("已完成原身份回退；保留恢复方向，本次不启动新版本服务")
     registry = _registry(gateway_root)
     roots = list(workspaces)
+    registration_candidate = None
     if registry is not None:
+        if registry["schema_version"] == 14:
+            if registry.get("gateway_id") != load_or_create_gateway_id(gateway_root / "identity.json", read_only=True):
+                raise ValueError("原 Gateway 注册身份缺失或不一致，保留原件")
+            registration_candidate = register_migrated_connections(registry)
+            GatewayWorkspaceRegistry.registered_connections(registration_candidate)
         targets = registry["targets"]
         if not isinstance(targets, list):
             raise TypeError("Gateway registry targets 必须是数组")
@@ -174,9 +189,17 @@ def prepare_startup_migrations(
     roots = list(dict.fromkeys(path.expanduser().resolve() for path in roots))
     gateway_database = (gateway_root / "gateway.sqlite", _GATEWAY_MIGRATIONS)
     gateway_upgrade = _sqlite_upgrade(*gateway_database)
-    memory_database = backyard_home / _MEMORY_DATABASE
-    memory_upgrade = _sqlite_upgrade(memory_database, _MEMORY_MIGRATIONS)
-    memory_owner_databases = [gateway_database[0], *(root / ".bkyd/state/workspace.sqlite" for root in roots)]
+    memory_databases = [
+        (backyard_home / memory.PERSONAL_DATABASE, "home", gateway_database[0],
+         lambda: load_or_create_gateway_id(gateway_root / "identity.json", read_only=True)),
+        *((root / memory.WORKSPACE_DATABASE, "workspace", root / ".bkyd/state/workspace.sqlite",
+           lambda root=root: read_workspace_id(root)) for root in roots),
+    ]
+    memory_upgrades = [
+        (upgrade, owner, read_owner)
+        for path, scope, owner, read_owner in memory_databases
+        if (upgrade := memory.plan_memory_upgrade(path, scope, read_owner)) is not None
+    ]
     session_upgrades: list[Path] = []
     session_recoveries: list[Path] = []
     # 旧索引阶段只恢复已经冻结的 journal，不以中间版本作为本次启动目标。
@@ -189,6 +212,7 @@ def prepare_startup_migrations(
         "legacy_rollout_storage": LEGACY_ROLLOUT_STORAGE_JOURNAL,
         "rollout_storage_v84": ROLLOUT_V84_MIGRATION_JOURNAL,
         "rollout_storage_v85": ROLLOUT_V85_MIGRATION_JOURNAL,
+        "rollout_storage_v86": ROLLOUT_V86_MIGRATION_JOURNAL,
         "rollout_storage": ROLLOUT_STORAGE_JOURNAL,
         "thread_reasoning_effort": THREAD_REASONING_EFFORT_JOURNAL,
         "legacy_thread_deletion": LEGACY_THREAD_DELETION_JOURNAL,
@@ -219,7 +243,7 @@ def prepare_startup_migrations(
         state = _journal_state(root / ".bkyd" / SESSION_ARCHIVE_JOURNAL)
         index_states = {key: _journal_state(root / ".bkyd" / journal) for key, journal in history_journals.items()}
         try:
-            for key in ("rollout_storage_v84", "rollout_storage_v85", "rollout_storage"):
+            for key in ("rollout_storage_v84", "rollout_storage_v85", "rollout_storage_v86", "rollout_storage"):
                 if index_states[key] not in {None, "completed"}:
                     validate_frozen_rollout_storage_target(root / ".bkyd" / history_journals[key])
             sql_upgrade = _sqlite_upgrade(root / ".bkyd/state/workspace.sqlite", _WORKSPACE_MIGRATIONS)
@@ -325,15 +349,14 @@ def prepare_startup_migrations(
     index_reports: dict[str, list[dict[str, object]]] = {key: [] for key in history_journals}
     for key, roots_to_recover in index_recoveries.items():
         for root in roots_to_recover:
-            migration = "rollout_storage" if key in {
-                "legacy_rollout_storage", "rollout_storage_v84", "rollout_storage_v85",
-            } else key
             if key in {
+                "rollout_storage_v84", "rollout_storage_v85", "rollout_storage_v86",
                 "legacy_thread_deletion", "legacy_pending_delete_control", "legacy_rollout_manifests",
                 "v33_thread_deletion", "v33_pending_delete_control",
             }:
                 report = migrate_session_history(root, frozen_history_journal=history_journals[key])
             else:
+                migration = "rollout_storage" if key == "legacy_rollout_storage" else key
                 report = migrate_session_history(root, **{migration: True})
             if report is not None:
                 if report["state"] == "restored":
@@ -425,15 +448,25 @@ def prepare_startup_migrations(
             reports["workspace_identity"] = commit_workspace_identity_migration(
                 gateway_root=gateway_root, project_root=project_root, verified_preview=identity,
             )
-    if memory_upgrade is not None:
+    if registration_candidate is not None and registry is not None:
+        reports["connection_registrations"] = (
+            {"state": "migration_required"} if preview else
+            commit_connection_registrations(gateway_root, registry, registration_candidate)
+        )
+    if memory_upgrades:
         if not preview:
             with ExitStack() as stack:
-                # 共享 Home 记忆的 writer 隶属已登记的 Workspace，先排除尚存的运行代。
-                _lock_databases(memory_owner_databases, stack)
-                stack.enter_context(closing(SQLiteStateDatabase(
-                    path=memory_database, schema_version=len(_MEMORY_MIGRATIONS), migrations=_MEMORY_MIGRATIONS,
-                )))
-        reports["agent_memory"] = {**memory_upgrade, "state": "migration_required" if preview else "completed"}
+                _lock_databases([owner for _, owner, _ in memory_upgrades], stack)
+                for upgrade, _, read_owner in memory_upgrades:
+                    stack.enter_context(upgrade.commit(read_owner))
+        reports["agent_memory"] = {
+            "state": "migration_required" if preview else "completed",
+            "databases": [
+                {"path": str(upgrade.path), "scope": upgrade.scope, "current_schema_version": upgrade.version,
+                 "target_schema_version": memory.MEMORY_SCHEMA_VERSION}
+                for upgrade, _, _ in memory_upgrades
+            ],
+        }
     if not preview and ("configuration" in reports or "workspace_identity" in reports):
         # 前序 owner 可能已推进 SQL 账本；只报告服务启动时仍待执行的部分。
         remaining = [upgrade for path, target in databases if (upgrade := _sqlite_upgrade(path, target)) is not None]

@@ -14,6 +14,15 @@ from app.core.execution_admission_context import require_current_execution_admis
 from app.core.phase_observer import observe_phase
 from app.core.shielded_cleanup import run_sync_shielded
 from app.domain.itemized.records import CanonicalItemRecord
+from app.services.infrastructure.rollout_context.checkpoint.write_queue import (
+    current_execution_writes,
+)
+from app.services.infrastructure.rollout_context.execution.item_commits import (
+    PrecedingWrites,
+    TranscriptCommit,
+    declared_tool_name,
+    freeze_tool_result,
+)
 from app.services.orchestration.event_stream.contracts import CanonicalItemObserverError
 
 
@@ -45,8 +54,8 @@ class CanonicalItemSink:
         thread_id: str,
         checkpoint_ns: str,
         committed_item_observer: Callable[[str, str, Sequence[CanonicalItemRecord]], None] | None = None,
-        on_history_changed: Callable[[], None] | None = None,
-        on_items_committed: Callable[[Sequence[CanonicalItemRecord]], Awaitable[None]] | None = None,
+        on_history_changed: Callable[[TranscriptCommit | None], None] | None = None,
+        on_items_accepted: Callable[[Sequence[CanonicalItemRecord], TranscriptCommit | None], Awaitable[None]] | None = None,
     ) -> None:
         append_items = getattr(checkpointer, "append_items", None)
         if not callable(append_items):
@@ -61,7 +70,7 @@ class CanonicalItemSink:
         self._checkpoint_ns = checkpoint_ns
         self._committed_item_observer = committed_item_observer
         self._on_history_changed = on_history_changed
-        self._on_items_committed = on_items_committed
+        self._on_items_accepted = on_items_accepted
 
     async def append(self, items: Sequence[object], *, context_selected: bool = True) -> None:
         typed_items = tuple(
@@ -73,21 +82,45 @@ class CanonicalItemSink:
             if item.semantic_kind == "tool_result" and item.tool_call_id is not None:
                 await observe_phase(item.tool_call_id, "canonical.tool_result.before_commit")
 
-        def commit() -> None:
-            self._append_items(
-                self._session_id, typed_items, thread_id=self._thread_id,
-                checkpoint_ns=self._checkpoint_ns, context_selected=context_selected,
-            )
-            self._observe_committed(typed_items)
+        await self._submit(typed_items, context_selected=context_selected)
 
-        # 提交与原账本确认共用一次 worker，取消不能留下仍在锁外写盘的原任务。
-        await run_sync_shielded(commit)
-        if batch := current_extension_dispatch_batch.get():
-            batch.acknowledge(typed_items)
-        if self._on_items_committed is not None:
-            await self._on_items_committed(typed_items)
-        if typed_items and self._on_history_changed is not None:
-            self._on_history_changed()
+    async def _submit(
+        self, items: tuple[CanonicalItemRecord, ...], *, context_selected: bool,
+    ) -> tuple[CanonicalItemRecord, ...]:
+        batch = current_extension_dispatch_batch.get()
+        queue = current_execution_writes()
+
+        transcript = TranscriptCommit() if self._on_items_accepted or self._on_history_changed else None
+
+        def accept() -> None:
+            nonlocal items
+            if queue is not None:
+                items = queue.selection.append(items, context_selected=context_selected)
+
+        def commit(*, preceding_writes: PrecedingWrites | None = None) -> None:
+            self._append_items(
+                self._session_id, items, thread_id=self._thread_id,
+                checkpoint_ns=self._checkpoint_ns, context_selected=context_selected, transcript=transcript,
+                preceding_writes=preceding_writes,
+            )
+            self._observe_committed(items)
+
+        def published() -> None:
+            if batch is not None:
+                batch.acknowledge(items)
+            if items and self._on_history_changed is not None:
+                self._on_history_changed(transcript)
+
+        if queue is None:
+            await run_sync_shielded(commit)
+            published()
+        else:
+            if queue.owner != (self._session_id, self._thread_id) or self._checkpoint_ns:
+                raise RuntimeError("活动写入与当前消息所属 Thread 不一致")
+            await queue.submit(commit, retained=items, accepts_preceding_writes=True, on_accepted=accept, on_committed=published)
+        if self._on_items_accepted is not None:
+            await self._on_items_accepted(items, transcript)
+        return items
 
     async def complete_tool_result(self, completion: ToolResultCompletion) -> CanonicalItemRecord:
         """实时完成只提交原 admission 的通知；payload 创建权归 Saver。"""
@@ -96,23 +129,38 @@ class CanonicalItemSink:
             raise RuntimeError("工具终态 sink 与原 admission owner 不一致")
         await observe_phase(completion.tool_call_id, "canonical.tool_result.before_commit")
 
+        queue = current_execution_writes()
+        if queue is not None:
+            declarations = queue.selection.tool_declarations(completion.model_call_id)
+            if declarations and completion.tool_outcome != "unknown":
+                name = declared_tool_name(admission, completion.model_call_id, completion.tool_call_id, declarations)
+                existing = queue.selection.known_items_by_id.get(completion.item_id)
+                frozen = freeze_tool_result(
+                    admission, completion, name, created_at=existing.created_at if existing else None,
+                )
+                return (await self._submit((frozen,), context_selected=True))[0]
+            # 冷恢复及未知终态须先核对已进入提交序列的真实结果。
+            await queue.flush()
+
         def commit() -> CanonicalItemRecord:
             item = self._complete_tool(
                 session_id=self._session_id, thread_id=self._thread_id,
                 job_id=admission.job_id, completion=completion, checkpoint_ns=self._checkpoint_ns,
                 # 未知结果是收尾观察；工具可能已经先于事件消费者提交真实结果。
-                recovery=completion.tool_outcome == "unknown",
+                recovery="observation" if completion.tool_outcome == "unknown" else None,
             )
+            if item is None:
+                raise RuntimeError("实时工具终态提交缺少原 attempt 的结果")
             self._observe_committed((item,))
             return item
 
         item = await run_sync_shielded(commit)
         if batch := current_extension_dispatch_batch.get():
             batch.acknowledge((item,))
-        if self._on_items_committed is not None:
-            await self._on_items_committed((item,))
+        if self._on_items_accepted is not None:
+            await self._on_items_accepted((item,), None)
         if self._on_history_changed is not None:
-            self._on_history_changed()
+            self._on_history_changed(None)
         return item
 
     def _observe_committed(self, items: Sequence[CanonicalItemRecord]) -> None:

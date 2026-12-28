@@ -279,11 +279,11 @@ def test_resource_structure_checks_preserve_pydantic_identity_revision_and_actio
         BrowserResourceOperationRequest.model_validate({"expected_revision": 1, "action": "unknown_action"})
 
 
-def test_execution_http_routes_check_actual_job_and_goal_roots(http_openapi: JsonSchemaValue) -> None:
-    schemas = http_openapi["components"]["schemas"]
+def test_execution_http_routes_check_job_thread_queue_and_goal_roots(http_openapi: JsonSchemaValue) -> None:
     pending: list[JsonSchemaValue] = []
     prefix = "/api/v1/workspaces/{workspace_id}"
     for path in ("/jobs/{job_id}", "/jobs/{job_id}/steps", "/jobs/{job_id}/control",
+                 "/jobs/control", "/sessions/{session_id}/pending-requests",
                  "/sessions/{session_id}/goal", "/sessions/{session_id}/goal-operations/{operation_id}"):
         for operation in http_openapi["paths"][prefix + path].values():
             request = operation.get("requestBody", {}).get("content", {}).get("application/json")
@@ -295,6 +295,7 @@ def test_execution_http_routes_check_actual_job_and_goal_roots(http_openapi: Jso
                     pending.append(body["schema"])
     roots = _public_roots(http_openapi, pending)
     assert roots == {"JobDTO", "StepDTO", "JobControlRequest", "JobControlResponseDTO",
+                     "ThreadExecutionControlDTO", "PendingRequestListDTO",
                      "SessionGoalSetRequest", "SessionGoalClearRequest",
                      "SessionGoalSnapshotDTO", "SessionGoalOperationResultDTO"}
     assert roots <= HTTP_JSON_DESCRIPTORS.keys(), f"执行入口缺少 proto 结构校验: {sorted(roots - HTTP_JSON_DESCRIPTORS.keys())}"
@@ -307,7 +308,9 @@ def test_execution_http_routes_check_actual_job_and_goal_roots(http_openapi: Jso
     ("StepDTO", "input_payload", {"type": "array", "items": {}}),
     ("JobControlRequest", "params", {"type": "array", "items": {}}),
     ("JobControlResponseDTO", "session_id", {"type": "integer"}),
-    ("JobDispatchSnapshotDTO", "queued_job_count", {"type": "string"}),
+    ("PendingRequestListDTO", "request_count", {"type": "string"}),
+    ("ThreadResumeControlRequest", "expected_pause_id", {"type": "integer"}),
+    ("ThreadExecutionControlDTO", "pause_id", {"type": "integer"}),
     ("SessionGoalDTO", "token_budget", {"type": "string"}),
     ("SessionGoalSetRequest", "expected_control_revision", {"type": "string"}),
     ("SessionGoalClearRequest", "operation_id", {"type": "integer"}),
@@ -422,7 +425,8 @@ def test_tool_http_routes_check_catalog_selection_test_and_connection_management
     assert roots == {
         "McpServerListResponseDTO", "McpConnectionOperationListResponseDTO", "McpConnectionOperationResponseDTO",
         "McpConnectionRequestDTO", "McpAuthorizationResponseDTO", "McpAuthorizationCallbackDTO", "ToolDTO", "ToolSelectionPatchRequest",
-        "ToolTestStartRequest", "ToolTestRunDTO", "ToolTestRunListDTO",
+        "ToolTestStartRequest", "ToolTestRunDTO", "ToolTestRunListDTO", "ToolTestHistoryDTO",
+        "McpRegistrationRequestDTO", "McpRegistrationResponseDTO",
         "McpPrivateHeaderWriteRequestDTO", "McpPrivateHeaderWriteResponseDTO",
     }
     assert roots <= HTTP_JSON_DESCRIPTORS.keys(), f"工具入口缺少 proto 结构校验: {sorted(roots - HTTP_JSON_DESCRIPTORS.keys())}"
@@ -735,13 +739,14 @@ def test_context_http_structure_checks_preserve_identity_uri_budget_and_skill_ru
     "NodeDebugStateDTO", "NodeDebugConfigurationDTO", "NodeDebugVariableDTO", "NodeDebugSetBreakpointParams",
     "WorkspaceResourceDTO", "ResourceThreadRef", "TerminalResourceCreateRequest",
     "BrowserResourceOperationRequest", "SessionResourceControlResultDTO",
-    "JobDTO", "JobDispatchSnapshotDTO", "SessionGoalDTO", "SessionGoalSetRequest", "SessionGoalClearRequest",
+    "JobDTO", "ThreadExecutionControlRequest", "ThreadExecutionControlDTO", "PendingRequestListDTO",
+    "SessionGoalDTO", "SessionGoalSetRequest", "SessionGoalClearRequest",
     "SessionGoalSnapshotDTO", "SessionGoalOperationResultDTO",
     "SessionForkRequest", "SessionForkResultDTO", "ForkSourceCaptureDTO", "SessionForkOwnerReference",
     "SessionCreateRequest", "SessionCreatedDTO", "SessionDTO", "SessionInformationSnapshotDTO",
     "ThreadSelectionDTO", "ThreadSelectionUpdateRequest",
     "SessionInformationResourceDTO",
-    "McpToolDTO", "ToolTestAttemptDTO",
+    "McpToolDTO", "ToolTestAttemptDTO", "ToolTestHistoryDTO", "WorkspaceDirectoryRevisionDTO",
     "PersistentTaskCreateRequest", "TaskInputConsumptionDTO", "TaskActionDTO",
     "TextMutationRequest", "CreateText", "EditText", "PatchText",
     "TextMutationTransferDTO", "TextMutationReceiptDTO", "TextMutationFileDTO",

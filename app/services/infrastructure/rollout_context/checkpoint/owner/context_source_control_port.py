@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from contextlib import AbstractContextManager
 from typing import TYPE_CHECKING
 
 from app.abstractions.internal_message import RuntimeContextMode
@@ -11,10 +12,10 @@ from app.domain.itemized.hashing import sha256_jcs
 from app.domain.itemized.mutation_intents import ApplySourceLifecycleDecision
 from app.domain.itemized.records import CanonicalItemRecord
 from app.services.infrastructure.rollout_context.runtime.context_sources.context_source_control_state import (
-    ContextSourceControlMutation,
-    ContextSourceControlReceipt,
+    ContextSourceControlBatch,
     ContextSourceControlState,
     ContextSourceOwnerKey,
+    ContextSourceRebuildState,
 )
 from app.services.infrastructure.rollout_context.runtime.context_sources.context_source_manager import (
     ContextSourceManager,
@@ -76,15 +77,20 @@ class ContextSourceControlOwnerMixin:
         except RolloutNotMaterializedError:
             return None
 
-    def install_runtime_context_sources(self, session_id: str, thread_id: str, manager: ContextSourceManager) -> None:
+    def install_runtime_context_sources(
+        self, session_id: str, thread_id: str, manager: ContextSourceManager, *, rebuild: ContextSourceRebuildState | None,
+    ) -> None:
         """安全prepare边界只重水合canonical状态版本，不读取任务当前定义或外部来源。"""
-        states = tuple(state for state in self.load_context_source_control_states(
-            ContextSourceOwnerKey(session_id, thread_id), source_kind="runtime_state",
-        ) if state.latest_revision is not None and state.tracking_status == "tracked")
-        if not states:
-            return
         storage = self._storage.storage
-        with storage.read_connection(session_id, thread_id) as connection:
+        # 控制版本与其正文必须来自同一提交范围；退出快照后才能向 manager 发布。
+        with storage._path_resolver.thread_resolution_scope(), storage.open_read_snapshot(session_id, thread_id) as snapshot:
+            states = tuple(state for state in self._storage.checkpoints.read_context_source_control_states(
+                session_id, thread_id=thread_id, source_kind="runtime_state", snapshot=snapshot,
+            ) if state.latest_revision is not None and state.tracking_status == "tracked")
+            if not states:
+                return
+            connection = snapshot.connection
+
             def read(source_id: str, revision: str) -> str:
                 item_id = storage.find_runtime_state_item_id(connection, source_id, revision)
                 if item_id is None:
@@ -110,8 +116,6 @@ class ContextSourceControlOwnerMixin:
                         state.source_id, state.latest_visible_committed_revision,
                     )
                 frozen.append((state, content, baseline))
-        # 同次恢复只取得一次 rebuild；登记和逐来源观察共用冻结结果，控制状态仍独立核对。
-        rebuild = manager.refresh_context_rebuild_state()
         manager.register(*(ContextSourceDescriptor(
                 source_id=state.source_id, source_kind=state.source_kind, name=state.name,
                 description="持久发布的运行态来源", internal_locator=state.source_id,
@@ -157,15 +161,10 @@ class ContextSourceControlOwnerMixin:
             source_kind=source_kind,
         )
 
-    def apply_context_source_control_mutation(
-        self,
-        mutation: ContextSourceControlMutation,
-    ) -> ContextSourceControlReceipt:
-        if not isinstance(mutation, ContextSourceControlMutation):
-            raise TypeError(
-                "apply_context_source_control_mutation 需要 ContextSourceControlMutation"
-            )
-        return self._storage.checkpoints.apply_context_source_control_mutation(mutation)
+    def context_source_control_batch(
+        self, owner: ContextSourceOwnerKey, source_ids: frozenset[str],
+    ) -> AbstractContextManager[ContextSourceControlBatch]:
+        return self._storage.checkpoints.context_source_control_batch(owner, source_ids)
 
     def apply_source_lifecycle_decision(
         self,

@@ -402,7 +402,7 @@ async def test_content_order_preserves_distinct_owners_and_original_page_order(
         domain = WorkspaceMessageSearchResultsDTO.model_validate({
             "catalog_revision": 1, "items": [{"thread": thread, "match": {
                 "turn_id": "same-turn", "message_id": None, "role": "assistant", "preview": "needle", "preview_start_codepoint": 0,
-                "reference": {"item_id": item_id, "content_hash": "same-version", "start_codepoint": 0,
+                "reference": {"item_id": item_id, "item_sequence": 1, "start_codepoint": 0,
                               "end_codepoint": 6, "category": job.key.category},
             }} for item_id in ("z-first", "a-second")],
             "cursor": "original-owner-position", "complete": False, "limited_reason": "result_limit",
@@ -555,7 +555,7 @@ async def test_content_page_counts_domain_hits_and_preserves_owner_continuation(
             "created_at": datetime.now(UTC),
         }, "match": {
             "turn_id": "turn", "message_id": None, "role": "tool" if category == "tool_result" else "assistant",
-            "reference": {"item_id": "canonical", "content_hash": "version", "start_codepoint": 3,
+            "reference": {"item_id": "canonical", "item_sequence": 1, "start_codepoint": 3,
                           "end_codepoint": 9, "category": category}, "preview": "…needle", "preview_start_codepoint": 2,
         }}
         domain = WorkspaceMessageSearchResultsDTO.model_validate({

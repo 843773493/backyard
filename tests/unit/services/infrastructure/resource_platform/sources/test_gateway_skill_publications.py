@@ -20,6 +20,7 @@ from fastapi import FastAPI
 import app.services.infrastructure.resource_platform.sources.gateway_skill_sources as gateway_sources
 from app.core.gateway_credentials import get_gateway_local_token
 from app.core.trace_middleware import TraceMiddleware
+from app.gateway.federation.skill_sources import GatewaySkillSourcePort
 from app.gateway.registry import GatewayWorkspaceRegistry, WorkspaceTarget
 from app.gateway.routes.skill_sources import router
 from app.gateway.runtime.skill_sources import GatewaySkillSourceOwner
@@ -27,7 +28,10 @@ from app.schemas.gateway.skill_sources import (
     GatewaySkillPublicationDTO,
     GatewaySkillPublicationRequest,
 )
-from app.services.infrastructure.gateway_client_common import GatewayTransportConnection
+from app.services.infrastructure.gateway_client_common import (
+    GatewayRequests,
+    GatewayTransportConnection,
+)
 from app.services.infrastructure.resource_platform.observation.resource_observation_channel import (
     ResourceObservationChannel,
 )
@@ -49,6 +53,7 @@ class PublicationCase:
     source: GatewaySkillSources
     skill: Path
     client: httpx.AsyncClient
+    registry: GatewayWorkspaceRegistry
     requests: list[httpx.Request] = field(default_factory=list)
     notification_failures: int = 0
     change_after_initial_fetch: bool = False
@@ -81,16 +86,18 @@ async def publication_case(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, requ
     app.add_middleware(TraceMiddleware)
     app.include_router(router)
     app.state.skill_source_owner, app.state.registry = owner, registry
+    app.state.skill_source_port = GatewaySkillSourcePort(owner=owner, registry=registry)
     await owner.start()
     token = get_gateway_local_token()
     transport = httpx.ASGITransport(app=app)
     client = httpx.AsyncClient(transport=transport, base_url="http://gateway.test", headers={"X-Local-Token": token})
     source = GatewaySkillSources(
-        workspace_id=WORKSPACE, connection=GatewayTransportConnection(gateway_url="http://gateway.test", timeout_seconds=1),
-        local_token_supplier=lambda: token, observation_channel=ResourceObservationChannel(),
+        workspace_id=WORKSPACE, requests=GatewayRequests(
+            GatewayTransportConnection(gateway_url="http://gateway.test", timeout_seconds=1), client, lambda: token,
+        ), observation_channel=ResourceObservationChannel(),
         update_policy=getattr(request, "param", SourceUpdatePolicy()),
     )
-    case = PublicationCase(owner, source, skill, client)
+    case = PublicationCase(owner, source, skill, client, registry)
 
     async def send(request: httpx.Request) -> httpx.Response:
         case.requests.append(request)
@@ -405,3 +412,142 @@ async def test_retired_generation_cannot_publish_late_transport_error(publicatio
     finally:
         release.set()
         await manual.close()
+
+
+@pytest.mark.parametrize("publication_case", [
+    SourceUpdatePolicy(mode="manual"), SourceUpdatePolicy(mode="poll", poll_interval="1h"),
+    SourceUpdatePolicy(mode="event"),
+], indirect=True)
+async def test_user_binding_invalidation_is_independent_of_content_policy(publication_case, tmp_path: Path):
+    case = publication_case
+    remote = "gateway_" + "b" * 32
+    path = tmp_path / "remote/skills/demo/SKILL.md"
+    path.parent.mkdir(parents=True)
+    path.write_text("远端初版")
+    owner = GatewaySkillSourceOwner(gateway_id=remote, skills_root=tmp_path / "remote/skills",
+                                    update_policy=SourceUpdatePolicy(mode="manual"))
+    async with owner.lifespan():
+        case.owner.bind_user_skills(gateway_id=remote, generation="first")
+        assert case.owner.accept_user_skills(owner.user_snapshot(), generation="first")
+        await case.source.ensure_bound(GATEWAY)
+        await _until(lambda: any(request.method == "POST" for request in case.requests))
+        first = case.source.snapshot(gateway_id=GATEWAY)
+        assert first.user_gateway_id == remote and first.user_binding_cursor
+        assert first.entries == owner.user_snapshot().entries
+        initial = await owner.wait_for_user_publication(GatewaySkillPublicationRequest())
+        path.write_text("远端新版")
+        query = GatewaySkillPublicationRequest(after_cursor=initial.cursor, wait_ms=1)
+        assert not (await owner.wait_for_user_publication(query)).changed
+        await owner.refresh()
+        notice = await owner.wait_for_user_publication(query)
+        assert notice.changed and not notice.gap and notice.revision == owner.user_snapshot().revision
+        assert case.owner.accept_user_skills(owner.user_snapshot(), generation="first")
+        assert case.owner.snapshot(workspace_id=WORKSPACE).user_binding_cursor == first.user_binding_cursor
+        if case.source._generation.policy.uses_events:
+            await _until(lambda: case.source.snapshot(gateway_id=GATEWAY).entries[0].content == "远端新版")
+        else:
+            # 跨一次控制通道保活；手动与周期消费者均不订阅远端内容。
+            await _until(lambda: sum(r.method == "POST" for r in case.requests) >= 2)
+            assert all(GatewaySkillPublicationRequest.model_validate_json(r.content).binding_only
+                       for r in case.requests if r.method == "POST")
+            assert len(case.snapshot_requests) == 1
+            assert case.source.snapshot(gateway_id=GATEWAY) is first
+        case.owner.bind_user_skills(gateway_id=remote, generation="revoked")
+        assert not case.owner.accept_user_skills(owner.user_snapshot(), generation="first")
+        state = case.source._state(GATEWAY)
+        await _until(lambda: state.snapshot is not None and not state.snapshot.available)
+        assert state.snapshot.user_binding_cursor != first.user_binding_cursor and not state.snapshot.entries
+        case.owner.bind_user_skills(gateway_id=None, generation="disabled")
+        await _until(lambda: state.snapshot.available and state.snapshot.user_gateway_id is None)
+        assert not state.snapshot.entries
+        case.owner.bind_user_skills(gateway_id=GATEWAY, generation="local")
+        await _until(lambda: state.snapshot.user_gateway_id == GATEWAY)
+        assert state.snapshot.entries == case.owner.user_snapshot().entries
+        assert state.snapshot.entries[0].content == case.skill.read_text()
+
+
+@pytest.mark.parametrize("publication_case", [SourceUpdatePolicy(mode="manual")], indirect=True)
+async def test_manual_binding_reconnect_does_not_reload_content_when_authority_is_continuous(publication_case):
+    case = publication_case
+    case.owner.bind_user_skills(gateway_id=GATEWAY, generation="local")
+    case.notification_failures = 1
+    await case.source.ensure_bound(GATEWAY)
+    first = case.source.snapshot(gateway_id=GATEWAY)
+    state = case.source._state(GATEWAY)
+    await _until(lambda: state.error == "binding-disconnected")
+    with pytest.raises(RuntimeError, match="binding-disconnected"):
+        case.source.snapshot(gateway_id=GATEWAY)
+    case.skill.write_text("本机文件已发布但当前工作区未刷新")
+    await _until(lambda: case.owner.user_snapshot().entries != first.entries)
+    await _until(lambda: state.error is None)
+    assert case.source.snapshot(gateway_id=GATEWAY) is first
+    assert len(case.snapshot_requests) == 1
+    await case.source.reconcile(gateway_id=GATEWAY)
+    assert case.source.snapshot(gateway_id=GATEWAY).entries == case.owner.user_snapshot().entries
+
+
+@pytest.fixture
+async def manual_workspace(publication_case: PublicationCase, tmp_path: Path):
+    workspace_id = "22222222-2222-4222-8222-222222222222"
+    publication_case.registry.upsert(WorkspaceTarget(
+        gateway_id=GATEWAY, workspace_id=workspace_id, name="manual", root_path=str(tmp_path / "manual"),
+        backend_url="http://manual.test", connection_kind="local", managed=False,
+    ))
+    source = GatewaySkillSources(
+        workspace_id=workspace_id, requests=GatewayRequests(
+            GatewayTransportConnection(gateway_url="http://gateway.test", timeout_seconds=1), publication_case.client, get_gateway_local_token,
+        ), observation_channel=ResourceObservationChannel(),
+        update_policy=SourceUpdatePolicy(mode="manual"),
+    )
+    source._state(GATEWAY).client = httpx.AsyncClient(transport=httpx.MockTransport(publication_case.client.send))
+    try:
+        yield source
+    finally:
+        await source.close()
+
+
+async def test_remote_event_wakes_once_and_never_advances_a_manual_binding(
+    publication_case, manual_workspace: GatewaySkillSources, tmp_path: Path,
+):
+    case = publication_case
+    root = tmp_path / "remote/skills"
+    path = root / "demo/SKILL.md"
+    path.parent.mkdir(parents=True)
+    path.write_text("旧版")
+    remote = GatewaySkillSourceOwner(gateway_id="gateway_" + "b" * 32, skills_root=root,
+                                     update_policy=SourceUpdatePolicy(mode="manual"))
+    async with remote.lifespan():
+        case.owner.bind_user_skills(gateway_id=remote.gateway_id, generation="remote")
+        case.owner.accept_user_skills(remote.user_snapshot(), generation="remote")
+        accepted = case.owner.snapshot(workspace_id=WORKSPACE)
+        await asyncio.gather(case.source.ensure_bound(GATEWAY), manual_workspace.ensure_bound(GATEWAY))
+        manual = manual_workspace.snapshot(gateway_id=GATEWAY)
+        assert manual.entries == accepted.entries and manual.workspace_id != accepted.workspace_id
+        first = await case.owner.wait_for_publication(GatewaySkillPublicationRequest(), workspace_id=WORKSPACE)
+        path.write_text("新版")
+        await remote.refresh()
+        notice = await remote.wait_for_user_publication(GatewaySkillPublicationRequest())
+        case.owner.notify_user_publication(notice, generation="remote")
+        changed = await case.owner.wait_for_publication(
+            GatewaySkillPublicationRequest(after_cursor=first.cursor, wait_ms=1), workspace_id=WORKSPACE,
+        )
+        assert changed.changed and changed.gap
+        assert case.owner.snapshot(workspace_id=WORKSPACE) == accepted
+        case.owner.accept_user_skills(remote.user_snapshot(), generation="remote")
+        current = case.owner.snapshot(workspace_id=WORKSPACE)
+        assert current.user_binding_cursor == accepted.user_binding_cursor
+        assert current.entries[0].content == "新版"
+        await _until(lambda: case.source._state(GATEWAY).snapshot == current)
+        assert case.source.snapshot(gateway_id=GATEWAY) == current
+        assert manual_workspace.snapshot(gateway_id=GATEWAY) is manual
+        assert not (await case.owner.wait_for_publication(
+            GatewaySkillPublicationRequest(after_cursor=changed.cursor, wait_ms=1), workspace_id=WORKSPACE,
+        )).changed
+        case.owner.invalidate_user_skills(generation="stale")
+        assert case.owner.snapshot(workspace_id=WORKSPACE) == current
+        case.owner.invalidate_user_skills(generation="remote")
+        assert not case.owner.snapshot(workspace_id=WORKSPACE).available
+        consumers = (case.source, manual_workspace)
+        await _until(lambda: all(not source._state(GATEWAY).snapshot.available for source in consumers))
+        for source in consumers:
+            assert not source.snapshot(gateway_id=GATEWAY).entries

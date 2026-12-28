@@ -96,7 +96,7 @@ def test_projection_matrix_is_key_identical_for_zero_and_edge_states(
             "turn_stream_id": turn_stream_id,
             "job_id": None,
             "workspace_id": None,
-            "snapshot_seq": 0,
+            "stream_epoch": "epoch", "snapshot_seq": 0,
             "stream_status": "open",
             "agent_loop_status": "running",
             "current_model_call_id": None,
@@ -268,8 +268,7 @@ async def test_recovery_control_frame_matches_http_snapshot(
     """经有限读取入口触发游标丢失，核对原 NDJSON 快照帧。"""
     api, store, session_id, turn_id = message_stream_api
     # 收紧保留上限：游标早于保留范围，订阅必须改推 stream.snapshot 控制帧。
-    monkeypatch.setattr(store_module, "MESSAGE_STREAM_MAX_BYTES", 1_000)
-    monkeypatch.setattr(store_module, "MESSAGE_STREAM_RETAINED_BYTES", 260)
+    monkeypatch.setattr(store_module, "MESSAGE_STREAM_TRANSCRIPT_REPLAY_EVENTS", 4)
     writer = await store.open(thread_id=store._path_resolver.main_thread_id(session_id), session_id=session_id, turn_id=turn_id)
     await writer.commit(
         "model.started",

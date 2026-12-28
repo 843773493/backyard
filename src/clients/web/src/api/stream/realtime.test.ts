@@ -1,7 +1,10 @@
 import { afterEach, expect, test, jest } from 'bun:test';
 import { RealtimeTestSocket, useRealtimeSocket } from '../../../../../../tests/harness/js/realtime-socket';
-import { consumeRealtimeSubscription, RealtimeConnectionExhaustedError } from './realtime';
-import { HttpRequestError } from '../http';
+import { consumeRealtimeSubscription, RealtimeConnectionExhaustedError, sharedRealtimeSnapshot } from './realtime';
+import { HttpRequestError, installWorkspaceStartupWait, invalidateGatewayToken, workspaceHeader } from '../http';
+import { observeConnectionDirectory, onConnectionInvalidated } from '../gateway/connectionDirectory';
+import { watchGatewayUserDataStatus } from '../../gatewayApi';
+import { watchThreadNoticeState } from '../threadNotices';
 import {
   consumeRealtimeEvents,
   defineRealtimeEvent,
@@ -10,7 +13,7 @@ import {
   RealtimeTransportError,
   runWithRealtimeReconnect,
 } from '../../../../../shared/realtime.js';
-import { gatewayWorkspaceKey } from '../workspaceIdentity';
+import { gatewayWorkspaceKey, workspaceRequestKey } from '../workspaceIdentity';
 import { observeWorkspaceResources } from '../workspaceResources';
 import { controlSessionResource, getSessionResources, observeSessionResources } from "../session/sessionResources";
 import { observeThreadExecution } from '../jobs';
@@ -922,6 +925,171 @@ test('握手饱和后目录优先，过期释放名额，撤权和再次断线�
   }
 });
 
+test('出队时原连接断开，观察让出名额，取消、撤权和同 ID 重建均不迟发', async () => {
+  const port = 49403, lifetime = new AbortController(), cancelled = new AbortController();
+  const mirror = observeConnectionDirectory(port, () => {}, lifetime.signal);
+  const publish = (sequence: number, status: string, replace = false) => mirror.publish({
+    instance_id: 'entry', sequence, revision: 1, local_gateway_id: 'local',
+    items: ['original', 'alternate', 'revoked', 'replaced'].map(id => ({
+      gateway_id: 'target', gateway_connection_id: id, connection_kind: 'remote_gateway', name: id,
+      generation: replace ? 2 : 1, registration_id: id === 'replaced' && replace ? 'new' : id,
+      status: id === 'alternate' ? 'connected' : id === 'revoked' && replace ? 'blocked' : status,
+      attempt: 0, actions: [],
+    })),
+  });
+  publish(1, 'connected');
+  const gates = Array.from({ length: 8 }, () => Promise.withResolvers<void>());
+  const sent: string[] = [];
+  backend(async (url, init) => {
+    const route = new Headers(init?.headers).get('X-Backyard-Gateway-Connection-Id');
+    if (route) sent.push(url.pathname + ':' + route);
+    else await gates[Number(url.pathname.slice(1))].promise;
+    return new Response(new ReadableStream());
+  });
+  const observe = (path: string, route?: string, signal = lifetime.signal) =>
+    consumeRealtimeSubscription(port, () => ({ path, headers: route ? workspaceHeader({
+      gateway_id: 'target', gateway_connection_id: route, workspace_id: 'workspace',
+    }) : undefined }), { signal, events: {}, retryLimit: 0 }).catch(error => error);
+  const work = gates.map((_, index) => observe('/' + index));
+  try {
+    await flushMicrotasks();
+    const socket = RealtimeTestSocket.sockets[0]!;
+    expect(socket.commands.filter(frame => frame.type === 'subscribe')).toHaveLength(8);
+    const revoked = observe('/revoked', 'revoked'), replaced = observe('/replaced', 'replaced');
+    work.push(revoked, replaced, observe('/cancel', 'original', cancelled.signal),
+      observe('/resume', 'original'), observe('/ready', 'alternate'));
+    publish(2, 'reconnecting');
+    gates[0].resolve();
+    await flushMicrotasks();
+    expect(sent).toEqual(['/ready:alternate']);
+    cancelled.abort();
+    publish(3, 'connected', true);
+    publish(4, 'reconnecting', true);
+    await flushMicrotasks();
+    expect(sent).toEqual(['/ready:alternate']);
+    expect(await revoked).toBeInstanceOf(Error);
+    expect(await replaced).toBeInstanceOf(Error);
+    expect(socket.commands.some(frame => frame.type === 'unsubscribe')).toBe(false);
+    publish(5, 'connected', true);
+    await flushMicrotasks();
+    expect(sent).toEqual(['/ready:alternate', '/resume:original']);
+    expect(RealtimeTestSocket.sockets).toHaveLength(1);
+  } finally {
+    lifetime.abort();
+    gates.forEach(gate => gate.resolve());
+    await Promise.all(work);
+  }
+});
+
+test('入口重启后同一本机的只读观察继续，原操作与更换本机身份的观察仍失效', async () => {
+  const port = 49409, lifetime = new AbortController();
+  const mirror = observeConnectionDirectory(port, () => {}, lifetime.signal);
+  const publish = (instance: string, gateway: string) => mirror.publish({
+    instance_id: instance, sequence: 1, revision: 1, local_gateway_id: gateway,
+    items: [{ gateway_id: gateway, name: '本地', connection_kind: 'local', status: 'connected',
+      generation: 0, attempt: 0, actions: [] }],
+  });
+  publish('before', 'local');
+  const invalidated: string[] = [];
+  const target = { gateway_id: 'local' };
+  onConnectionInvalidated(port, target, () => invalidated.push('read'), { read: true });
+  onConnectionInvalidated(port, target, () => invalidated.push('write'));
+  try {
+    mirror.interrupt();
+    publish('after', 'local');
+    expect(invalidated).toEqual(['write']);
+    publish('other', 'replacement');
+    expect(invalidated).toEqual(['write', 'read']);
+  } finally {
+    lifetime.abort();
+  }
+});
+
+test('共享观察取凭据时断线，同一登记的隧道恢复只发送一次', async () => {
+  const port = 49404, lifetime = new AbortController(), credential = Promise.withResolvers<Response>();
+  const view = new AbortController();
+  const target = { gateway_id: 'target', gateway_connection_id: 'selected', workspace_id: 'workspace' };
+  const mirror = observeConnectionDirectory(port, () => {}, lifetime.signal);
+  const publish = (sequence: number, status: string, generation: number) => mirror.publish({
+    instance_id: 'entry', sequence, revision: 1, local_gateway_id: 'local',
+    items: [{ ...target, registration_id: 'same', connection_kind: 'remote_gateway', name: 'selected',
+      status, generation, attempt: 0, actions: [] }],
+  });
+  let credentials = 0;
+  const sent: string[] = [];
+  globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (String(input).endsWith('/local-credential')) { credentials++; return credential.promise; }
+    sent.push(new Headers(init?.headers).get('X-Backyard-Gateway-Connection-Id')!);
+    return new Response(new ReadableStream());
+  }, { preconnect: originalFetch.preconnect });
+  publish(1, 'connected', 1);
+  const result = sharedRealtimeSnapshot()(port, target, 'scope', view.signal, () => {},
+    { path: '/events', headers: workspaceHeader(target) }, () => ({}));
+  try {
+    expect(credentials).toBe(1);
+    publish(2, 'reconnecting', 1);
+    credential.resolve(Response.json({ data: { token: 'token' } }));
+    await flushMicrotasks();
+    expect(RealtimeTestSocket.sockets[0]?.commands.map(command => command.type)).toEqual(['auth']);
+    publish(3, 'connected', 2);
+    await flushMicrotasks();
+    expect(sent).toEqual(['selected']);
+    expect(credentials).toBe(1);
+  } finally {
+    view.abort();
+    lifetime.abort();
+    await result;
+    invalidateGatewayToken(port);
+  }
+});
+
+test('Thread 提醒 POST 观察沿同一启动期限、连接和 ID 范围补发一次', async () => {
+  const lifetime = new AbortController(), ready = Promise.withResolvers<void>();
+  const target = { gateway_id: 'target', gateway_connection_id: 'chosen', workspace_id: 'workspace' };
+  const owner = { port: 0, workspaceKey: workspaceRequestKey(target), sessionId: 'session', threadId: 'thread' };
+  const ids = ['activity:stream:first', 'activity:stream:second'];
+  const waits: number[] = [], requests: unknown[] = [], received: number[] = [], failures: unknown[] = [];
+  const release = installWorkspaceStartupWait(async (selected, _signal, deadline, rejected) => {
+    expect(selected).toEqual(target);
+    waits.push(deadline);
+    if (rejected) {
+      expect(rejected.cursor).toBe('entry:1');
+      await ready.promise;
+    }
+  });
+  backend((url, init) => {
+    requests.push([url.pathname, init?.method, new Headers(init?.headers).get('X-Backyard-Gateway-Connection-Id'), JSON.parse(String(init?.body))]);
+    if (requests.length === 1) return Response.json({ detail: {
+      code: 'workspace_starting', gateway_id: target.gateway_id, workspace_id: target.workspace_id, directory_cursor: 'entry:1',
+    } }, { status: 503, headers: { 'X-Request-ID': 'starting', 'X-Backyard-Error-Context': JSON.stringify({
+      source: { component: 'gateway', gateway_id: target.gateway_id }, stage: 'http_request',
+    }) } });
+    return new Response(new ReadableStream({ start(controller) {
+      controller.enqueue(new TextEncoder().encode(JSON.stringify({ type: 'event', event: 'notice_state', data: {
+        session_id: owner.sessionId, thread_id: owner.threadId, covered_ids: ids, acknowledged_ids: [], rejected_ids: [], revision: 1,
+      } }) + '\n'));
+    } }));
+  });
+  const result = watchThreadNoticeState(owner, ids, lifetime.signal, state => received.push(state.revision), error => failures.push(error));
+  try {
+    await flushMicrotasks();
+    expect(waits).toHaveLength(2);
+    expect(waits[1]).toBe(waits[0]);
+    expect(requests).toHaveLength(1);
+    ready.resolve();
+    await flushMicrotasks();
+    expect(requests).toEqual(Array(2).fill(['/api/v1/sessions/session/threads/thread/status-notices/events', 'POST', 'chosen', { notice_ids: ids }]));
+    expect(received).toEqual([1]);
+    expect(failures).toEqual([]);
+  } finally {
+    ready.resolve();
+    lifetime.abort();
+    release();
+    await result;
+    invalidateGatewayToken(0);
+  }
+});
+
 test('已重试五次时父连接断开，待办只在重连实发时扣最后一次，健康观察继续', async () => {
   jest.useFakeTimers();
   const lifetime = new AbortController();
@@ -1076,4 +1244,39 @@ test("断线后立即补读新清单，上一代迟到结果不回放", async ()
     hold.resolve();
     await Promise.all(tasks);
   }
+});
+
+
+test('用户数据目录只观察被配置端，同一路由共享状态且拒绝错属快照', async () => {
+  const gateway = "gateway_00000000000070008000000000000001";
+  const other = "gateway_00000000000070008000000000000002";
+  const target = { gateway_id: gateway, gateway_connection_id: "to-A" };
+  const disabled = { enabled: false, state: "disabled", readable: false, writable: false, reason: null };
+  const data = { directory: { local_gateway_id: gateway, items: [], instance_id: "a", sequence: 1, revision: 0 },
+    source: { gateway_id: other, connection_id: "to-B" }, memory: disabled, skills: disabled, instructions: disabled };
+  const requests: URL[] = [];
+  let stream: ReadableStreamDefaultController<Uint8Array> | undefined;
+  backend(url => {
+    requests.push(url);
+    return new Response(new ReadableStream<Uint8Array>({ start(controller) { stream = controller; } }),
+      { headers: { "Content-Type": "application/x-ndjson" } });
+  });
+  const emit = () => stream!.enqueue(new TextEncoder().encode(JSON.stringify({ type: 'event', event: 'snapshot', id: null, data }) + '\n'));
+  const first = new AbortController(), second = new AbortController();
+  const seen: string[] = [];
+  const a = watchGatewayUserDataStatus(49942, target, first.signal, value => seen.push(value.source!.gateway_id!));
+  await until(() => !!stream);
+  emit();
+  await until(() => seen.length === 1);
+  const b = watchGatewayUserDataStatus(49942, target, second.signal, value => seen.push(value.memory!.state));
+  expect(seen).toEqual([other, 'disabled']);
+  expect(requests.map(url => url.pathname + url.search)).toEqual(['/api/gateway/config/user-data/events?gateway_connection_id=to-A']);
+  const command = RealtimeTestSocket.sockets[0]!.commands.find(entry => entry.type === 'subscribe')!;
+  expect(command.headers).toEqual({ 'X-Backyard-Target-Gateway-Id': gateway });
+  first.abort();
+  await a;
+  data.directory.local_gateway_id = other;
+  emit();
+  await expect(b).rejects.toThrow(gateway);
+  expect(seen).toEqual([other, 'disabled']);
 });

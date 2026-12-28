@@ -23,6 +23,7 @@ from app.agents.providers.request_parameters import (
 from app.runtime.model_metadata import (
     VOICE_MODEL_MODES,
     apply_model_metadata,
+    model_catalog_snapshot,
     model_metadata,
 )
 from app.schemas.gateway.secrets import ResolvedSecret
@@ -50,7 +51,13 @@ from app.services.infrastructure.config.source_document import (
 )
 from app.services.infrastructure.provider_usage.service import ProviderUsage
 from configs.inheritance import ConfigGraph
-from configs.inheritance.values import ConfigValue, ResolvedNode, json_pointer, thaw
+from configs.inheritance.values import (
+    ConfigValue,
+    ResolvedNode,
+    freeze,
+    json_pointer,
+    thaw,
+)
 from configs.network import ExplicitProxy, NetworkSettings
 
 _REASONING_FORMAT = ("model_options", "api_mode", "supports_reasoning")
@@ -115,14 +122,17 @@ class LlmResolution:
         self._graph_provider = graph_provider
         self._schema_provider = schema_provider
         self._provider_usage = provider_usage
+        self._plan_cache: tuple[ConfigGraph, Mapping[str, object], dict[tuple[str, bool], ConfigValue]] | None = None
         self._resolved_validator: Draft202012Validator | None = None
-        self._secrets: ContextVar[dict[str, ResolvedSecret] | None] = ContextVar(
+        self._secrets: ContextVar[tuple[dict[str, ResolvedSecret], Mapping[str, str | None]] | None] = ContextVar(
             f"llm_secrets_{id(self)}", default=None,
         )
 
     @contextmanager
-    def use_secrets(self, secrets: dict[str, ResolvedSecret]) -> Iterator[None]:
-        token = self._secrets.set(secrets)
+    def use_secrets(
+        self, secrets: dict[str, ResolvedSecret], *, environment: Mapping[str, str | None] | None = None,
+    ) -> Iterator[None]:
+        token = self._secrets.set((secrets, os.environ if environment is None else environment))
         try:
             yield
         finally:
@@ -162,6 +172,21 @@ class LlmResolution:
         if len({reference for reference, _ in members}) != len(members):
             raise ValueError(f"模型方案包含重复候选: model_plan_id={plan_id}")
         return members
+
+    def plan_models(self, graph: ConfigGraph, plan_id: str, *, preferred_only: bool) -> list[dict[str, Any]]:
+        """仅缓存一个配置图和本地能力目录的未展开配方，调用方独占可变副本。"""
+        with model_catalog_snapshot(graph.owner_id) as catalog:
+            cache = self._plan_cache
+            if cache is None or cache[0] is not graph or cache[1] is not catalog:
+                cache = self._plan_cache = (graph, catalog, {})
+            recipes = cache[2]
+            key = (plan_id, preferred_only)
+            if key not in recipes:
+                members = self.plan_members(self._workspace(graph), plan_id)
+                if preferred_only:
+                    members = members[:1]
+                recipes[key] = freeze([self.resolve_plan_member(graph, ref, parameters) for ref, parameters in members])
+            return cast(list[dict[str, Any]], thaw(recipes[key]))
 
     def resolve_plan_member(
         self, graph: ConfigGraph, reference: ModelReferenceDTO, parameters: Mapping[str, Any],
@@ -509,9 +534,10 @@ class LlmResolution:
             expanded["credential_source"] = "env:" + api_key[2:-1]
         elif "auth" not in model and api_key == "" and "credential_source" not in model:
             expanded["credential_source"] = "none"
-        prepared = self._secrets.get()
-        if prepared is None:
+        scope = self._secrets.get()
+        if scope is None:
             return expanded
+        prepared, environment = scope
         if api_key.startswith("secret:"):
             secret_id = api_key.removeprefix("secret:")
             if secret_id not in prepared:
@@ -520,7 +546,7 @@ class LlmResolution:
             expanded["credential_version"] = str(prepared[secret_id].revision)
         elif api_key.startswith("${") and api_key.endswith("}"):
             var_name = api_key[2:-1]
-            env_value = os.environ.get(var_name)
+            env_value = environment.get(var_name)
             if env_value is None:
                 raise ValueError(f"环境变量 {var_name} 未设置")
             expanded["api_key"] = env_value

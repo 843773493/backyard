@@ -1,9 +1,9 @@
-"""v2 canonical item 与 producer record 的领域定义。"""
+"""Canonical Item 与 producer record 的领域定义。"""
 
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Annotated
 from xml.etree import ElementTree
@@ -24,6 +24,9 @@ from app.domain.itemized.hashing import (
     _ensure_json_value,
     canonical_json_bytes,
     content_hash,
+    copy_json_value,
+    freeze_item_value,
+    payload_content_length,
 )
 from app.domain.itemized.identity.item_projection import (
     ItemProjectionIdentity,
@@ -49,7 +52,7 @@ from app.domain.itemized.schema import (
 from app.domain.itemized.validation import _non_empty_string
 
 _OPTIONAL_FIELDS = frozenset(
-    {"turn_id", "turn_scope", "message_group_id", "wire_role", "projection_group", "projection_identity", "tool_result_evidence", "source_manifest", "provenance_relations"}
+    {"content_hash", "turn_id", "turn_scope", "message_group_id", "wire_role", "projection_group", "projection_identity", "tool_result_evidence", "source_manifest", "provenance_relations"}
 )
 _INTERNAL_DISPLAY_KINDS = frozenset({"delegated_task", "generated_session_result"})
 _RUNTIME_NOTICE_PAYLOAD_FIELDS = frozenset({"prompt", "display_part", "attachments", "attachment_blocks"})
@@ -453,7 +456,16 @@ def _validate_payload(
             raise ItemSchemaError("compaction_summary payload 必须是 object")
         _non_empty_string(payload.get("summary_id"), "payload.summary_id")
         _non_empty_string(payload.get("view_revision"), "payload.view_revision")
-        _non_empty_string(payload.get("summary"), "payload.summary")
+        summary = payload.get("summary")
+        if isinstance(summary, Mapping):
+            if (set(summary) != {"codec", "prefix", "suffix", "execution_id", "model_call_id", "output_refs"}
+                    or summary["codec"] != "concat_html_text_v1"):
+                raise ItemSchemaError("摘要引用的字段或正文编码非法")
+            for name in ("prefix", "suffix", "execution_id", "model_call_id"):
+                _non_empty_string(summary[name], f"payload.summary.{name}")
+        else:
+            # 1.0.23 Insiders 的历史摘要只有冻结包装，不能从混合来源推断派生输出。
+            _non_empty_string(summary, "payload.summary")
 
 
 @dataclass(frozen=True, slots=True)
@@ -483,7 +495,15 @@ CANONICAL_ITEM_FORMAT_VERSION: Annotated[
     int,
     "backyard.version:rollout.canonical-jsonl",
     "backyard.contract-files:/app/services/infrastructure/rollout_context/storage/serialization.py",
-] = 4
+] = 5
+
+
+def requires_item_hash(semantic_kind: str, payload: object) -> bool:
+    """受保护的任务回传需要核对原始展示正文，普通历史只绑定身份和位置。"""
+    if semantic_kind != SemanticKind.RUNTIME_NOTICE or not isinstance(payload, Mapping):
+        return False
+    display = payload.get("display_part")
+    return isinstance(display, Mapping) and display.get("kind") == "generated_session_result"
 
 
 @dataclass(frozen=True, slots=True)
@@ -502,9 +522,10 @@ class CanonicalItemRecord:
     status: str
     # 唯一正文产生者；其它来源影响通过 provenance_relations 表达。
     producer_ref: Mapping[str, object]
-    # 按 payload_kind 校验的完整正文及其 JCS 内容摘要。
+    # 正文由历史接纳时冻结。仅独立的任务回传合同要求 JCS 摘要。
     payload: object
-    content_hash: str
+    content_hash: str | None
+    payload_length: int = field(init=False, repr=False, compare=False)
     # 不可变源 item 创建事实；create 缺省取当前 UTC，显式值原样保留，不是本次提交/投影更新时间。
     created_at: str
     # 未知扩展保留版本与 value；禁止由它控制归属、去重、工具确认或恢复。
@@ -528,8 +549,25 @@ class CanonicalItemRecord:
     # 已提交替换与导入/fork 来源；canonical 关系索引只镜像这份 typed 关系。
     provenance_relations: tuple[ItemProvenanceRelation, ...] = ()
 
+    # 仅当前读取期间持有。JSONL、目录、引用长度始终基于原始载荷。
+    resolved_summary: str | None = field(default=None, repr=False, compare=False)
+
+    @property
+    def summary_text(self) -> str:
+        if self.semantic_kind != SemanticKind.COMPACTION_SUMMARY:
+            raise ItemSchemaError("只有压缩摘要可以读取 summary_text")
+        value = self.payload["summary"]
+        if isinstance(value, str):
+            return value
+        if self.resolved_summary is None:
+            raise ItemSchemaError("压缩摘要尚未核验派生输出")
+        return self.resolved_summary
+
     def __post_init__(self) -> None:
+        for name in ("payload", "producer_ref", "extensions"):
+            object.__setattr__(self, name, freeze_item_value(getattr(self, name)))
         self.validate()
+        object.__setattr__(self, "payload_length", payload_content_length(self.payload_kind, self.payload))
 
     @classmethod
     def create(
@@ -553,6 +591,7 @@ class CanonicalItemRecord:
         turn_scope: str | TurnScope | None = None,
         message_group_id: str | None = None,
         wire_role: str | None = None,
+        resolved_summary: str | None = None,
     ) -> CanonicalItemRecord:
         semantic_value = _non_empty_string(semantic_kind, "semantic_kind")
         payload_kind_value = _non_empty_string(payload_kind, "payload_kind")
@@ -580,7 +619,7 @@ class CanonicalItemRecord:
                 else producer_ref
             ),
             payload=payload,
-            content_hash=content_hash(payload_kind_value, payload),
+            content_hash=content_hash(payload_kind_value, payload) if requires_item_hash(semantic_value, payload) else None,
             created_at=created_at_value,
             extensions=extensions if extensions is not None else {},
             projection_group=projection_group,
@@ -592,6 +631,7 @@ class CanonicalItemRecord:
             turn_scope=turn_scope_value,
             message_group_id=message_group_id,
             wire_role=wire_role,
+            resolved_summary=resolved_summary,
         )
 
     @classmethod
@@ -606,7 +646,7 @@ class CanonicalItemRecord:
         )
         if forbidden:
             raise FormatDispatchError(
-                "v2 CanonicalItemRecord 禁止 legacy message envelope 字段: "
+                "CanonicalItemRecord 禁止 legacy message envelope 字段: "
                 + ",".join(forbidden)
             )
         unknown = sorted(set(value) - set(_CORE_FIELDS) - _OPTIONAL_FIELDS)
@@ -614,6 +654,8 @@ class CanonicalItemRecord:
             raise ItemSchemaError(
                 "CanonicalItemRecord 含未知字段: " + ",".join(unknown)
             )
+        if "content_hash" in value and value["content_hash"] is None:
+            raise ItemSchemaError("无独立摘要的 Item 必须省略 content_hash")
         return cls(
             format_version=value["format_version"],
             record_type=value["record_type"],
@@ -624,7 +666,7 @@ class CanonicalItemRecord:
             status=value["status"],
             producer_ref=value["producer_ref"],
             payload=value["payload"],
-            content_hash=value["content_hash"],
+            content_hash=value.get("content_hash"),
             created_at=value["created_at"],
             extensions=value["extensions"],
             projection_group=ProjectionGroup.from_dict(value["projection_group"]) if value.get("projection_group") is not None else None,
@@ -658,6 +700,10 @@ class CanonicalItemRecord:
         if isinstance(calls, list) and len(calls) == 1:
             return calls[0]["id"]
         return None
+
+    @property
+    def source_revision(self) -> str | None:
+        return self.source_manifest.source_revision if self.source_manifest is not None else None
 
     def projection_manifest(self) -> dict[str, object]:
         """SQLite 只保存无正文 typed 投影/关系镜像，由 JSONL 逐字段核对。"""
@@ -712,9 +758,9 @@ class CanonicalItemRecord:
 
     def validate(self) -> None:
         if type(self.format_version) is not int or self.format_version != CANONICAL_ITEM_FORMAT_VERSION:
-            raise FormatDispatchError("CanonicalItemRecord 必须是 v4 item envelope")
+            raise FormatDispatchError(f"CanonicalItemRecord 必须是 v{CANONICAL_ITEM_FORMAT_VERSION} item envelope")
         if type(self.record_type) is not str or self.record_type != "item":
-            raise FormatDispatchError("CanonicalItemRecord 必须是 v4 item envelope")
+            raise FormatDispatchError("CanonicalItemRecord.record_type 必须为 item")
         if not isinstance(self.item_sequence, int) or isinstance(
             self.item_sequence, bool
         ):
@@ -746,12 +792,20 @@ class CanonicalItemRecord:
         relation_keys = [canonical_json_bytes(entry.to_dict()) for entry in self.provenance_relations]
         if len(relation_keys) != len(set(relation_keys)):
             raise ItemSchemaError("provenance_relations 不得重复")
-        # JCS 编码会完整校验 JSON 并计算摘要，不在语义检查前再递归扫描同一份正文。
-        expected_hash = content_hash(payload_type, self.payload)
         _validate_payload(semantic, payload_type, status, self.payload, self.tool_result_evidence, self.extensions)
-        if self.content_hash != expected_hash:
-            raise ItemSchemaError("content_hash 与 payload 不一致")
-        _non_empty_string(self.content_hash, "content_hash")
+        if semantic == SemanticKind.COMPACTION_SUMMARY and isinstance(self.payload["summary"], Mapping):
+            from app.domain.itemized.compaction import summary_output_refs
+
+            if self.wire_role != "user" or status != CanonicalItemStatus.COMPLETED:
+                raise ItemSchemaError("正式摘要必须是已完成的内部 user 消息")
+            summary_output_refs(self)
+        elif self.resolved_summary is not None:
+            raise ItemSchemaError("只有引用型摘要可携带已解析正文")
+        if requires_item_hash(semantic, self.payload):
+            if self.content_hash != content_hash(payload_type, self.payload):
+                raise ItemSchemaError("content_hash 与任务回传正文不一致")
+        elif self.content_hash is not None:
+            raise ItemSchemaError("普通 Item 不允许携带 content_hash")
         _non_empty_string(self.created_at, "created_at")
         if self.turn_scope is not None and self.turn_scope not in {
             value.value for value in TurnScope
@@ -804,13 +858,12 @@ class CanonicalItemRecord:
             "semantic_kind": self.semantic_kind,
             "payload_kind": self.payload_kind,
             "status": self.status,
-            "producer_ref": dict(self.producer_ref),
-            "payload": self.payload,
-            "content_hash": self.content_hash,
+            "producer_ref": copy_json_value(self.producer_ref),
+            "payload": copy_json_value(self.payload),
             "created_at": self.created_at,
-            "extensions": dict(self.extensions),
+            "extensions": copy_json_value(self.extensions),
         }
-        for field_name in ("turn_id", "turn_scope", "message_group_id", "wire_role"):
+        for field_name in ("content_hash", "turn_id", "turn_scope", "message_group_id", "wire_role"):
             value = getattr(self, field_name)
             if value is not None:
                 result[field_name] = value

@@ -23,6 +23,10 @@ from app.services.infrastructure.rollout_context.storage.catalog.item_reader imp
     ItemInspectionMetadata,
     inspect_item_metadata,
 )
+from app.services.infrastructure.rollout_context.storage.catalog.item_recovery import (
+    AvailableItems,
+    ItemReadGap,
+)
 from app.services.infrastructure.rollout_context.storage.catalog.message_search import (
     message_search_anchor_ordinal,
     message_search_candidates,
@@ -33,6 +37,7 @@ from app.services.infrastructure.rollout_context.storage.primitives import (
     HistorySnapshotBounds,
     InternalExecutionHistoryPage,
     RolloutCheckpointIndex,
+    RolloutNotMaterializedError,
     RolloutReadSnapshot,
     RolloutTurnAnchor,
 )
@@ -69,7 +74,7 @@ class RolloutContextReader:
                              call_upper_bound: int | None = None,
                              model_call_id: str | None = None, anchor: str | None = None,
                              through_model_call_id: str | None = None) -> list[ContextNoticeMetadata]:
-        return context_notice_metadata(self._storage.storage._snapshot_connection(snapshot),
+        return context_notice_metadata(snapshot.connection,
             self.context_view_id(chain), turn_ids=turn_ids, execution_ids=execution_ids,
             after=after, call_upper_bound=call_upper_bound, model_call_id=model_call_id, anchor=anchor,
             through_model_call_id=through_model_call_id, frozen_segment=chain.frozen_segment)
@@ -96,13 +101,31 @@ class RolloutContextReader:
         checkpoint_ns: str = "",
         *,
         validate_integrity: bool = False,
+        active_prefix: bool = False,
     ) -> RolloutReadSnapshot:
         return self._storage.storage.open_read_snapshot(
             session_id,
             thread_id,
             checkpoint_ns,
-            validate_integrity=validate_integrity,
+            validate_integrity=validate_integrity, active_prefix=active_prefix,
         )
+
+    @contextmanager
+    def checkpoint_snapshot(
+        self, session_id: str, thread_id: str, checkpoint_ns: str,
+    ) -> Iterator[RolloutReadSnapshot | None]:
+        """同次同步读取的索引、冻结消息和 pending 引用共用已验证的 Thread 定位。"""
+        with self._storage.storage._path_resolver.thread_resolution_scope():
+            try:
+                # 精确恢复先验证物理定位，不能把错位的消息关联当作缺失的图状态。
+                snapshot = self._storage.storage.open_read_snapshot(
+                    session_id, thread_id, checkpoint_ns, allow_damaged_locator=False,
+                )
+            except RolloutNotMaterializedError:
+                yield None
+                return
+            with snapshot:
+                yield snapshot
 
     def latest_checkpoint(
         self,
@@ -162,6 +185,7 @@ class RolloutContextReader:
         snapshot: RolloutReadSnapshot,
         *,
         item_ids: Iterable[str] | None = None,
+        max_item_bytes: int | None = None,
     ) -> list[CanonicalItemRecord]:
         """按已提交 catalog 读取 canonical item，不扫描 JSONL 头部。"""
         return self._storage.storage.read_items(
@@ -169,7 +193,16 @@ class RolloutContextReader:
             snapshot.thread_id,
             checkpoint_ns=snapshot.checkpoint_ns,
             item_ids=item_ids,
-            snapshot=snapshot,
+            snapshot=snapshot, max_item_bytes=max_item_bytes,
+        )
+
+    def read_available_items(
+        self, snapshot: RolloutReadSnapshot, *, item_ids: Iterable[str],
+    ) -> AvailableItems:
+        """按本次视图已授权的选集读取，保留不可用成员的身份和原因。"""
+        return self._storage.storage.read_available_items(
+            snapshot.session_id, snapshot.thread_id, checkpoint_ns=snapshot.checkpoint_ns,
+            item_ids=item_ids, snapshot=snapshot,
         )
 
     def read_context_items(
@@ -189,7 +222,7 @@ class RolloutContextReader:
         frozen_segment: SharedForkSegment | None = None,
     ) -> list[tuple[int, str, str, int]]:
         return message_search_candidates(
-            self._storage.storage._snapshot_connection(snapshot), view_id,
+            snapshot.connection, view_id,
             lower_ordinal=lower_ordinal, limit=limit, deadline=deadline, item_id=item_id,
             category=category, upper_ordinal=upper_ordinal, reverse=reverse, scopes=scopes,
             context_cutoff=frozen_segment.context_cutoff if frozen_segment else None,
@@ -201,7 +234,7 @@ class RolloutContextReader:
         item_id: str | None, turn_id: str | None, frozen_segment: SharedForkSegment | None = None,
     ) -> int | None:
         return message_search_anchor_ordinal(
-            self._storage.storage._snapshot_connection(snapshot), view_id,
+            snapshot.connection, view_id,
             item_id=item_id, turn_id=turn_id,
             context_cutoff=frozen_segment.context_cutoff if frozen_segment else None,
             commit_cutoff=frozen_segment.commit_cutoff if frozen_segment else None,
@@ -209,7 +242,7 @@ class RolloutContextReader:
 
     def inspect_item_metadata(self, snapshot: RolloutReadSnapshot, chain: ContextChain, *,
                               item_id: str | None, message_id: str | None) -> ItemInspectionMetadata | None:
-        return inspect_item_metadata(self._storage.storage._snapshot_connection(snapshot),
+        return inspect_item_metadata(snapshot.connection,
             self.context_view_id(chain), item_id=item_id, message_id=message_id,
             frozen_segment=chain.frozen_segment)
 
@@ -256,7 +289,7 @@ class RolloutContextReader:
         limit: int, deadline: float, item_id: str | None = None,
     ) -> list[tuple[int, str, str, str, str | None, str, str]]:
         segment = chain.frozen_segment
-        return tool_result_metadata(self._storage.storage._snapshot_connection(snapshot),
+        return tool_result_metadata(snapshot.connection,
             self.context_view_id(chain), after=after, limit=limit, deadline=deadline, item_id=item_id,
             context_cutoff=segment.context_cutoff if segment else None, commit_cutoff=segment.commit_cutoff if segment else None)
 
@@ -291,7 +324,7 @@ class RolloutContextReader:
         snapshot: RolloutReadSnapshot,
         anchor: RolloutTurnAnchor,
     ) -> list[BaseMessage]:
-        connection = self._storage.storage._snapshot_connection(snapshot)
+        connection = snapshot.connection
         sequences = self._storage.storage._view_message_sequences_from_connection(
             connection, anchor.view_id, prefix=anchor.prefix,
         )
@@ -339,13 +372,14 @@ class RolloutContextReader:
         turn_ids: Iterable[str], *, activity_before: int | None = None,
         activity_after: int | None = None, activity_around: int | None = None,
         activity_limit: int | None = None, item_ids: tuple[str, ...] | None = None,
+        tool_call_ids: frozenset[str] | None = None,
         outline: bool = False, include: frozenset[str] | None = None,
         queued_turn_ids: frozenset[str] = frozenset(),
     ) -> dict[str, dict[str, object]]:
         return self._storage.storage.read_turn_projections(
             snapshot, self.context_view_id(chain), turn_ids, activity_before=activity_before,
             activity_after=activity_after, activity_around=activity_around,
-            activity_limit=activity_limit, item_ids=item_ids, outline=outline, include=include,
+            activity_limit=activity_limit, item_ids=item_ids, tool_call_ids=tool_call_ids, outline=outline, include=include,
             queued_turn_ids=queued_turn_ids, frozen_segment=chain.frozen_segment,
         )
 
@@ -361,6 +395,7 @@ class RolloutContextReader:
         tool_call_ids: Iterable[str] | None = None,
         required_sequences: Mapping[str, Iterable[int]] | None = None,
         queued_roots: Mapping[str, int] | None = None,
+        history_gaps: dict[str, list[ItemReadGap]] | None = None,
     ) -> dict[str, list[dict[str, object]]]:
         return self._storage.checkpoints.read_indexed_records_batch(
             snapshot,
@@ -371,7 +406,7 @@ class RolloutContextReader:
             tool_kinds=tool_kinds,
             tool_call_ids=tool_call_ids,
             required_sequences=required_sequences,
-            queued_roots=queued_roots,
+            queued_roots=queued_roots, history_gaps=history_gaps,
             context_cutoff=chain.frozen_segment.context_cutoff if chain.frozen_segment else None,
             commit_cutoff=chain.frozen_segment.commit_cutoff if chain.frozen_segment else None,
         )

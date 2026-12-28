@@ -241,7 +241,7 @@ async def test_agent_uses_codex_tui_mcp_through_gateway_plugin(
         cassette = build_cassette(
             asset_id=f"codex-tui-mcp-{index}",
             model="mcp-plugin-model",
-            url="https://opencode.ai/zen/v1/chat/completions",
+            url="https://provider.invalid/v1/chat/completions",
             frames=chat_completion_frames(
                 response_id=f"chatcmpl-codex-tui-mcp-{index}",
                 model="mcp-plugin-model",

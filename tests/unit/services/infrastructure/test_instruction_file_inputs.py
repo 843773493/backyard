@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from app.core import failures
 from app.core.resource_uri import file_uri_child, resource_display_uri
 from app.core.workspace_identity import load_or_create_workspace_id
 from app.services.infrastructure.config_service import ConfigService
@@ -17,6 +18,7 @@ from app.services.infrastructure.workspace_files.paths import WorkspaceFilePaths
 from app.services.infrastructure.workspace_state_store import WorkspaceStateStore
 from tests.unit.services.infrastructure.test_config_service import (
     _base_config,
+    _initialize_workspace_config,
     _write_workspace_config,
 )
 
@@ -30,7 +32,7 @@ class FileCase:
 
     def select(self, path: Path | None, producer: str = "R01") -> None:
         value = json.loads(self.config_path.read_text(encoding="utf-8"))
-        instructions = value["agents"]["default"]["instructions"]
+        instructions = value["settings"]["workspace"]["agents"]["default"]["instructions"]
         if producer == "R02":
             instructions = instructions.setdefault(
                 "runtime_identity", {"description": "inline identity"}
@@ -44,7 +46,7 @@ class FileCase:
 def file_case(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FileCase:
     monkeypatch.setenv("TEST_API_KEY", "unused-key")
     workspace = tmp_path / "workspace"
-    (workspace / ".bkyd").mkdir(parents=True)
+    _initialize_workspace_config(workspace)
     paths = WorkspaceFilePaths(
         workspace=workspace,
         workspace_id=load_or_create_workspace_id(workspace),
@@ -80,9 +82,9 @@ async def test_file_replaces_inline_and_null_clears_lower_selector(
         if producer == "R01"
         else {"runtime_identity": {"description_file": None}}
     )
-    higher.write_text(
-        json.dumps({"agents": {"default": {"instructions": fields}}}), encoding="utf-8"
-    )
+    document = json.loads(higher.read_text(encoding="utf-8"))
+    document["settings"]["workspace"] = {"agents": {"default": {"instructions": fields}}}
+    higher.write_text(json.dumps(document), encoding="utf-8")
     assert await case.config.reload()
     assert case.config.get_revision() != before.revision
     assert case.config.get_agent_runtime_config("default")[key] == (
@@ -244,7 +246,7 @@ def test_native_file_selector_is_not_a_persisted_locator(
 ) -> None:
     case = file_case
     payload = json.loads(case.config_path.read_text())
-    payload["agents"]["default"]["instructions"]["system_prompt_file"] = value
+    payload["settings"]["workspace"]["agents"]["default"]["instructions"]["system_prompt_file"] = value
     case.config_path.write_text(json.dumps(payload))
     with pytest.raises(ValueError):
         case.config.get_snapshot()
@@ -259,7 +261,7 @@ def test_file_selector_rejects_wrong_target_workspace(file_case: FileCase) -> No
         tail_segments=("root",),
     )
     payload = json.loads(case.config_path.read_text())
-    payload["agents"]["default"]["instructions"]["system_prompt_file"] = file_uri_child(
+    payload["settings"]["workspace"]["agents"]["default"]["instructions"]["system_prompt_file"] = file_uri_child(
         root, "prompt.txt"
     )
     case.config_path.write_text(json.dumps(payload))
@@ -283,7 +285,7 @@ async def test_failed_candidate_watch_rebind_does_not_replace_the_original_error
             kind="files",
             tail_segments=("root", "wrong.txt"),
         )
-        instructions = payload["agents"]["default"]["instructions"]
+        instructions = payload["settings"]["workspace"]["agents"]["default"]["instructions"]
         instructions["system_prompt_file"] = missing
         instructions["runtime_identity"] = {"description_file": wrong}
         case.config_path.write_text(json.dumps(payload))
@@ -299,6 +301,12 @@ def instruction_diagnostic_sink(request, tmp_path: Path, monkeypatch: pytest.Mon
     blocked = tmp_path / "blocked-log-parent"
     blocked.write_text("不是目录", encoding="utf-8")
     original = logging.Logger.callHandlers
+    format_diagnostic = failures.format_failure_diagnostic
+    errors: list[BaseException] = []
+
+    def record_diagnostic(error: BaseException, **options) -> str:
+        errors.append(error)
+        return format_diagnostic(error, **options)
 
     def call_handlers(logger: logging.Logger, record: logging.LogRecord) -> None:
         original(logger, record)
@@ -307,8 +315,9 @@ def instruction_diagnostic_sink(request, tmp_path: Path, monkeypatch: pytest.Mon
                 pass
 
     caplog.set_level(logging.DEBUG)
+    monkeypatch.setattr(failures, "format_failure_diagnostic", record_diagnostic)
     monkeypatch.setattr(logging.Logger, "callHandlers", call_handlers)
-    return bool(request.param), blocked
+    return bool(request.param), blocked, errors
 
 
 @pytest.mark.parametrize("producer", ["R01", "R02"])
@@ -353,7 +362,15 @@ async def test_readiness_keeps_native_source_diagnostics_out_of_public_errors(
             assert original is failure
         else:
             assert type(original) is RuntimeError and str(path) in str(original)
+        metadata = (await case.config.get()).metadata
+        assert str(case.workspace) not in json.dumps(metadata)
+        source = next(item for item in metadata["instruction_inputs"] if item["uri"] == uri)
+        assert not source["available"] and type(original).__name__ in source["last_error"]
+        assert "C:\\private" not in source["last_error"] and "\\\\server\\share" not in source["last_error"]
         original_args = original.args
+        broken_logging, blocked, errors = instruction_diagnostic_sink
+        errors.clear()
+        caplog.clear()
         with pytest.raises(RuntimeError, match="instruction-source-unavailable") as unavailable:
             case.config.require_instruction_sources_available("default")
         detail = str(unavailable.value)
@@ -362,8 +379,8 @@ async def test_readiness_keeps_native_source_diagnostics_out_of_public_errors(
         assert uri in detail and f"error={type(original).__name__}" in detail
         assert "stage=instruction-source-readiness" in detail
         assert unavailable.value.__cause__ is original and original.args == original_args
-        assert any(record.exc_info and record.exc_info[1] is original for record in caplog.records)
-        broken_logging, blocked = instruction_diagnostic_sink
+        assert errors[0] is original
+        assert str(path) in caplog.text and all(record.exc_info is None for record in caplog.records)
         assert str(blocked) not in detail
         if broken_logging:
             assert "diagnostic_sink_error=NotADirectoryError" in detail

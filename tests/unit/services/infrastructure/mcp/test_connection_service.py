@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import asyncio
 import time
-from contextlib import aclosing
+from contextlib import aclosing, nullcontext
 from dataclasses import asdict, dataclass, replace
+from functools import partial
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from app.agents.policy import ToolPolicyResolver
 from app.domain.itemized.hashing import sha256_jcs
 from app.schemas.internal_v2.mcp import (
     McpConnectionOperationDTO,
@@ -32,6 +34,8 @@ from app.services.infrastructure.mcp.config import (
 )
 from app.services.infrastructure.mcp.connection_service import McpConnectionService
 from app.services.infrastructure.mcp.operation_store import McpConnectionOperationStore
+from app.services.infrastructure.mcp.registrations import AgentRegistrationOrigin
+from app.services.infrastructure.tool_selection_store import ToolSelectionStore
 from app.services.infrastructure.workspace_state_store import WorkspaceStateStore
 
 
@@ -45,7 +49,12 @@ class ConnectionCase:
 
 
 @pytest.fixture
-def connection_case(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ConnectionCase:
+def selection(tmp_path: Path) -> ToolSelectionStore:
+    return ToolSelectionStore(backyard_root=tmp_path / ".bkyd")
+
+
+@pytest.fixture
+def connection_case(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, selection: ToolSelectionStore) -> ConnectionCase:
     server = McpServerConfig(
         server_id="remote",
         enabled=True,
@@ -65,6 +74,7 @@ def connection_case(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Connecti
         updated_at=now,
     )
     owner = Mock(spec=McpCatalogOwner)
+    owner.connected_route.return_value = None
     owner.server_configuration.return_value = server
     owner.list_servers.return_value = [
         McpServerDTO(server_id="remote", transport="streamable_http", enabled=True, status="ready",
@@ -80,7 +90,10 @@ def connection_case(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Connecti
     monkeypatch.setattr(connection_service, "McpConnectionOperationStore", lambda _store: operations)
     state = Mock(spec=WorkspaceStateStore)
     state.workspace_root = tmp_path
-    service = McpConnectionService(owner=owner, store=state, workspace_id="workspace")
+    service = McpConnectionService(
+        owner=owner, store=state, workspace_id="workspace",
+        selection=selection,
+    )
     return ConnectionCase(service, owner, operations, server, operation)
 
 
@@ -247,7 +260,8 @@ async def test_registration_cancellation_after_admission_preserves_exact_receipt
     case, target, body = registration_case
     entered, release = asyncio.Event(), asyncio.Event()
 
-    async def publish(server_id, server):
+    async def publish(server_id, server, *, admit):
+        admit()
         entered.set()
         await release.wait()
 
@@ -273,3 +287,134 @@ async def test_registration_cannot_overwrite_inherited_service(registration_case
         await case.service.registrations.preview(body.model_copy(update={"persistent": True}), target)
     case.owner.registration_config.save_source_edit.assert_not_called()
     case.owner.publish_temporary.assert_not_awaited()
+
+
+@pytest.fixture
+def registration_agent(registration_case):
+    case, _, _ = registration_case
+    config = case.owner.registration_config
+    config.use_snapshot.side_effect = nullcontext
+    config.resolve_agent_tool_policy.return_value.enabled_extension_names = {"connections.manage"}
+    config.get_tool_policy_resolver.return_value = ToolPolicyResolver(policy_defaults={}, policy_rules={}, restrictions={})
+    return AgentRegistrationOrigin("default", "session", "thread", "execution")
+
+
+async def test_agent_registration_rechecks_runtime_selection_and_locked_policy(registration_case, registration_agent, selection):
+    case, target, body = registration_case
+    service = case.service.registrations
+    config = case.owner.registration_config
+    config.get_tool_policy_resolver.return_value = ToolPolicyResolver(
+        policy_defaults={"execution_enabled": False}, policy_rules={}, restrictions={},
+    )
+    with pytest.raises(PermissionError, match="无权"):
+        await service.preview(body, target, agent=registration_agent)
+    selection.apply_changes(agent_id="default", changes={"connections.manage": (True, False)})
+    preview = await service.preview(body, target, agent=registration_agent)
+    request = body.model_copy(update={"preview_id": preview.preview_id})
+    selection.apply_changes(agent_id="default", changes={"connections.manage": (False, False)})
+    config.get_tool_policy_resolver.return_value = ToolPolicyResolver(policy_defaults={}, policy_rules={}, restrictions={})
+    with pytest.raises(PermissionError, match="无权"):
+        await service.submit(request, target, agent=registration_agent)
+    selection.apply_changes(agent_id="default", changes={"connections.manage": (True, True)})
+    config.get_tool_policy_resolver.return_value = ToolPolicyResolver(
+        policy_defaults={}, policy_rules={}, restrictions={"execution_disabled": ["group:extension:connections"]},
+    )
+    with pytest.raises(PermissionError, match="无权"):
+        await service.submit(request, target, agent=registration_agent)
+    config.get_tool_policy_resolver.return_value = ToolPolicyResolver(policy_defaults={}, policy_rules={}, restrictions={})
+    config.resolve_agent_tool_policy.return_value.enabled_extension_names = set()
+    with pytest.raises(PermissionError, match="无权"):
+        await service.submit(request, target, agent=registration_agent)
+    case.owner.publish_temporary.assert_not_awaited()
+    config.save_source_edit.assert_not_called()
+    with pytest.raises(LookupError, match="未能核实"):
+        service.receipt(body.operation_id, target)
+
+
+async def test_temporary_registration_revoked_during_catalog_preparation(registration_case, registration_agent, selection):
+    case, target, body = registration_case
+    service = case.service.registrations
+    preview = await service.preview(body, target, agent=registration_agent)
+    request = body.model_copy(update={"preview_id": preview.preview_id})
+    publish = Mock()
+
+    async def prepare(*args, **kwargs):
+        selection.apply_changes(agent_id=registration_agent.agent_id, changes={"connections.manage": (False, False)})
+        return publish, frozenset()
+
+    case.owner._plugin_bindings = ()
+    case.owner.prepare_config.side_effect = prepare
+    case.owner.publish_temporary.side_effect = partial(McpCatalogOwner.publish_temporary, case.owner)
+    with pytest.raises(PermissionError, match="无权"):
+        await service.submit(request, target, agent=registration_agent)
+    publish.assert_not_called()
+    with pytest.raises(LookupError, match="未能核实"):
+        service.receipt(body.operation_id, target)
+
+
+async def test_agent_preview_rejects_identity_and_definition_changes(registration_case, registration_agent):
+    case, target, body = registration_case
+    service = case.service.registrations
+    preview = await service.preview(body, target, agent=registration_agent)
+    request = body.model_copy(update={"preview_id": preview.preview_id})
+    for other in (None, *(registration_agent._replace(**{key: "other"}) for key in registration_agent._fields)):
+        with pytest.raises(ConfigConflictError, match="重新预览"):
+            await service.submit(request, target, agent=other)
+    altered = request.model_copy(update={"definition": request.definition.model_copy(update={"enabled": True})})
+    with pytest.raises(ConfigConflictError, match="重新预览"):
+        await service.submit(altered, target, agent=registration_agent)
+    case.owner.publish_temporary.assert_not_awaited()
+    assert await service.submit(request, target, agent=registration_agent) == preview
+    with pytest.raises(ConfigConflictError, match="已绑定"):
+        await service.submit(request, target, agent=registration_agent._replace(execution_id="later"))
+    case.owner.publish_temporary.assert_awaited_once()
+
+
+async def test_agent_persistent_registration_lost_response_and_stale_baseline(registration_case, registration_agent, selection):
+    case, target, body = registration_case
+    service = case.service.registrations
+    config = case.owner.registration_config
+    config.get_source_document.return_value = document = Mock(
+        jsonc='{"settings":{"workspace":{}}}', source_inherited={}, file_digest="file", layer_revision=1,
+        layer_digest="layer", active_revision=1, active_digest="active",
+    )
+    config.preflight_source_snapshot = AsyncMock(return_value=Mock(revision="candidate"))
+    case.owner.writing_registration.side_effect = nullcontext
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def save(**kwargs):
+        entered.set()
+        await release.wait()
+        return Mock(edit=Mock(state="active"))
+
+    config.save_source_edit = AsyncMock(side_effect=AssertionError("预检失效不得提交"))
+    body = body.model_copy(update={"persistent": True})
+    preview = await service.preview(body, target, agent=registration_agent)
+    request = body.model_copy(update={"preview_id": preview.preview_id})
+    document.file_digest = "external-change"
+    with pytest.raises(ConfigConflictError, match="重新预览"):
+        await service.submit(request, target, agent=registration_agent)
+    config.save_source_edit.assert_not_awaited()
+    preview = await service.preview(body, target, agent=registration_agent)
+    request = body.model_copy(update={"preview_id": preview.preview_id})
+    async def revoke_during_preflight(**kwargs):
+        selection.apply_changes(agent_id=registration_agent.agent_id, changes={"connections.manage": (False, False)})
+        return Mock(revision="candidate")
+
+    config.preflight_source_snapshot.side_effect = revoke_during_preflight
+    with pytest.raises(PermissionError, match="无权"):
+        await service.submit(request, target, agent=registration_agent)
+    config.save_source_edit.assert_not_awaited()
+    config.preflight_source_snapshot.side_effect = None
+    selection.apply_changes(agent_id=registration_agent.agent_id, changes={"connections.manage": (True, True)})
+    config.save_source_edit.side_effect = save
+    pending = asyncio.create_task(service.submit(request, target, agent=registration_agent))
+    await asyncio.wait_for(entered.wait(), timeout=5)
+    pending.cancel()
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await pending
+    assert service.receipt(body.operation_id, target) == preview == await service.submit(request, target, agent=registration_agent)
+    config.save_source_edit.assert_awaited_once()
+    assert config.save_source_edit.await_args.kwargs["request"].idempotency_key == f"mcp-registration:{body.operation_id}"
+    assert config.save_source_edit.await_args.kwargs["expected_candidate_digest"] == "candidate"

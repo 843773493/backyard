@@ -29,6 +29,44 @@
 [共享实时入口](../../src/shared/realtime.js)负责页面物理连接的退避、握手限流和取消。逻辑观察保留各自的游标和重试次数。Gateway 在入口就绪后恢复登记连接，复用有效隧道和凭据。手动重连唤醒原连接的工作，不另起拨号。状态栏以一次持续中断为界提示，短时断线不逐视图告警。
 
 已知选路不可用时，普通写请求直接反馈。只有入口认证阶段提供与请求身份匹配的未转发证据、凭据仍是原代且请求体可重放时，客户端才刷新凭据后重发一次。转发后丢失回执由原业务按操作身份核对。
+
+## Workspace 发起的 Gateway 请求
+
+[工作区容器](../../app/container.py)装配 [GatewayRequests](../../app/services/infrastructure/gateway_client_common.py)，普通调用由领域方法选择读取、只读 POST、写入或仅查回执。保留本次 `request_id`，单次调用的认证、排队、发送和读取共用截止时间。未声明业务期限时采用 Gateway 连接配置。恢复由实际选路的 Gateway 处理，已派发的写入丢失回执后由原业务按操作身份核实。原连接重启可复核登记，同名重建不能继承原操作。见[连接恢复合同](../../openspec/changes/unify-gateway-connection-recovery/design.md)。
+
+| 领域入口 | 目标和语义 | 期限、回执或专用协议 |
+| --- | --- | --- |
+| [上下文和历史证据](../../app/services/infrastructure/gateway_session_context_client.py) | URI 确定来源，按角色绑定 Gateway、工作区和所选连接。联邦 relay 的取材和搜索是查询 | 核验响应身份和目标。历史变更走独立长观察，按流停滞期限释放 |
+| [记忆操作](../../app/services/infrastructure/gateway_session_context_client.py) | 个人库走管理路由，项目库走工作区代理。读取、写入、发布和撤回分别登记 | 沿原库、登记、操作和贡献身份核实。查回执不补交，核验沿上层剩余期限 |
+| [Thread 通信](../../app/services/infrastructure/gateway_communication_client.py) | 固定全局 Thread 地址。读、等待和活动查询与发信、回复、引导和撤回分开 | 等待使用原联邦等待期限及交付余量。启动就绪共用一次预算。发送后断线保留未确认状态 |
+| [通道消息](../../app/services/infrastructure/gateway_channel_client.py) | 所属 Gateway 按发起工作区、会话与 Thread 查询绑定。发送和释放来源均为写入 | 发送受工具和连接较短期限约束，核对原绑定与操作身份。拒绝回执必须对应本次请求和原 Thread |
+| [联邦搜索](../../app/services/infrastructure/gateway_search/client.py) | 只提交一次有限查询。[Quick Access 调度](../../app/gateway/search/scheduler.py)先冻结完整范围，再按分支核对登记。显式连接不用镜像替代 | 共用原期限和配额，校验序号、分支结果和汇总终态。断流不重放。显式续页携原范围、分支和游标重新核验 |
+| [Fork 与工作区复制](../../app/services/infrastructure/gateway_session_context_client.py) | 核对发起方、源和目标角色。取意图、文件及分块为查询，创建和发布为写入。复制沿已绑定的双端路由 | 等待 owner 的操作沿专用响应上限。回执校验动作和目标，复制捕获校验目录修订，单次分块受原配额约束 |
+| [文件导航](../../app/services/infrastructure/resource_platform/sources/gateway_resource_navigation.py)和[文本修改](../../app/services/infrastructure/workspace_files/gateway_text_mutation.py) | 导航是只读 POST，修改走固定 URI 的 file_write relay。同步工具从工作线程提交到原服务循环 | 原导航时间和响应字节上限，逐路径核对修改回执。缺回执保留效果未知。原生根绑定仅限同机，文件传输分片由[文件 owner](../../app/services/infrastructure/workspace_files/AGENTS.md)管理 |
+| [Skill](../../app/services/infrastructure/resource_platform/sources/gateway_skill_sources.py)和[个人资源观察](../../app/services/infrastructure/resource_platform/sources/personal_sources.py) | Skill 元数据及导航用普通读，发布等待、条件快照与个人来源观察按原 owner 共享 | 观察连接独立于普通请求，按原发布游标、受众、修订和心跳判定。独立观察由入口分配请求身份 |
+| [宿主插件](../../app/services/infrastructure/gateway_plugin_transport.py)、[配置绑定](../../app/services/infrastructure/config_service/config_workspace_plugins.py)和[凭据](../../app/services/infrastructure/gateway_secrets/client.py) | 核对目标工作区、包版本、服务实例或原凭据用途。命令、应用配置和创建凭据按写入处理 | 普通控制请求受所属协议期限约束，应用回执按原候选核对。终端字节、DAP、浏览器画面、外部 MCP 和模型 Provider 由各协议管理 |
+
+## 用户数据来源
+
+[用户数据设置](../../src/clients/workbench/src/settings/management/userDataSettings.tsx)编辑被配置 Gateway 的 `settings.gateway.user_data.shared_source`。父子层整体替换 Gateway 与连接身份，显式切回本机将两者都设为 `null`，恢复继承则移除当前层的覆盖。状态协议 `GatewayUserDataStatusDTO.source` 报告实际生效选择。候选尚未生效时，草稿和运行状态可以不同。
+
+| 数据 | 原件归属与默认读写目标 | 切换共享来源的影响 |
+| --- | --- | --- |
+| 个人记忆、用户级 Skill 和用户级 AGENTS.md | `shared`，由[消费端](../../app/gateway/user_data.py)选择一个 Gateway，默认自身。来源端只提供自有数据 | 三项一起切换，分别判断开关、可读性和写权限。未结算操作按原目标对账 |
+| 凭据和 SSH 连接登记 | `local`，正在配置的 Gateway | 无，保留原授权和用途 |
+| 项目记忆、项目 Skill、项目指令和会话历史 | `workspace`，所属工作区后端 | 无，工具执行位置和插件受众也保持原归属 |
+| 模型与 Provider、模型方案 | 各自的后端默认配置及工作区显式父链 | 无，沿原分类选择范围并保留草稿 |
+
+表中的策略名称描述默认行为。新增数据沿所属模块明确读写边界，无需增加配置枚举。[指令与记忆观察](../../app/gateway/runtime/user_data_observation.py)及 [Skill 发布](../../app/gateway/federation/skill_sources.py)在设置关闭后继续按各自合同运行。
+
+从 C 配置 A 时，配置请求只选择 A 及到达 A 的连接。A 自己解析到来源 B 的登记。[管理和导入](../../app/gateway/control/user_data.py)逐次核验调用方、有效来源和授权。可修改 A 的设置并不授予经 A 访问 B 正文的权限。切换来源保留两端原件。导入预览不向 B 上传候选正文，逐项确认绑定原目标和版本，冲突另行确认，未结清项沿原操作和登记核验。详见[用户数据合同](../../openspec/changes/unify-user-data-source/specs/user-data-source/spec.md)。
+
+## 个人记忆与工作区记忆
+
+[个人记忆](../../app/gateway/routes/agent_memory.py)由目标 Gateway 直接提供，只需 Gateway 身份和选定连接。[项目记忆](../../app/api/agent_memory.py)经工作区代理到对应 Workspace。两者使用[独立的库](../../app/services/infrastructure/agent_memory/AGENTS.md)。单条操作携带原库和条目身份，发起工作区与目标工作区各自核验。在记忆域，切换用户数据来源改变默认个人库，未结算操作继续沿原连接向原库核验。
+
+[发起工作区](../../app/services/business/agent_memory_service.py)沿取材连接复核历史，跨库发布和撤回只向接收方提供本次发布内的贡献引用。模型组装从[同一 Backend 共享的个人快照](../../app/services/infrastructure/resource_platform/sources/personal_sources.py)和项目发布视图取值。个人快照失效时保留可用的项目记忆。详见[记忆合同](../../openspec/changes/add-history-backed-agent-memory/specs/agent-memory/spec.md)。
+
 ## Provider 用量与费用归属
 
 [工作区计量服务](../../app/services/infrastructure/provider_usage/service.py)按所属 Gateway 分区保存真实发送尝试及 UTC 日汇总。共享 Backend 中各工作区独立装配。候选切换和 SDK 重试按实际 HTTP 发送计数，目录发现、本地回放及无发送的预检不入账。采集不依赖请求日志、进程采样或上下文预算。会话删除不级联删除计量明细和汇总。

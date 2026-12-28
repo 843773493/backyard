@@ -239,7 +239,7 @@ try {
   result.phase = 'execute-and-reply';
   await expect(bottom(second)).toContainText(session.session_id);
   const controlPath = `/api/v1/jobs/control?session_id=${session.session_id}&thread_id=${mainThread.thread_id}`;
-  await api(page, controlPath, { action: 'pause', operation_id: randomUUID().replaceAll('-', '') }, true);
+  const pausedControl = await api(page, controlPath, { action: 'pause', operation_id: randomUUID().replaceAll('-', '') }, true);
   const sourceId = randomUUID();
   await inbound(account.account_id, sourceId, '请回复通道闭环成功');
   const chat = bottom(second).locator('.gateway-channel-chat');
@@ -255,7 +255,7 @@ try {
   await command(second, 'workbench.action.closePanel');
   await expect(bottom(second)).toHaveCount(0);
   assert.equal(channelSubscriptions(secondObserver), 1);
-  await api(page, controlPath, { action: 'resume', expected_execution_id: null }, true);
+  await api(page, controlPath, { action: 'resume', expected_execution_id: null, expected_pause_id: pausedControl.data.pause_id }, true);
   await expect.poll(async () => (await control('sends')).receipts.filter(item => item.source_message_id === sourceId).map(item => item.text).join(''),
     { timeout: 60_000 }).toContain(input.expectedReply);
   const before = (await control('sends')).receipts;

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 from pathlib import Path
 
@@ -16,6 +15,7 @@ from app.services.infrastructure.message_stream_store import (
     MessageStreamStore,
 )
 from tests.support.catalog_session_bundle import seed_catalog_session_bundle
+from tests.support.legacy_message_stream import seed_legacy_stream
 from tests.support.messages import admit_message_stream_writer
 
 MessageStreamStoreCase = tuple[MessageStreamStore, SessionCatalogPathResolver, str]
@@ -81,7 +81,7 @@ async def test_corrupt_read_keeps_diagnostics_and_rejects_again_without_partial_
     thread = resolver.main_thread_id(session_id)
     writer = await store.open(session_id=session_id, thread_id=thread, turn_id="turn_read_errors")
     await writer.commit("stream.completed", {"status": "completed"})
-    await asyncio.gather(*store._snapshot_tasks.values())
+    await seed_legacy_stream(store, writer.turn_stream_id)
     expected = await store.get_state(writer.turn_stream_id)
     paths = {
         "events": store._stream_path(session_id, writer.turn_stream_id),
@@ -110,7 +110,7 @@ async def test_corrupt_read_keeps_diagnostics_and_rejects_again_without_partial_
             assert str(paths[artifact]) not in public and str(resolver.sessions_root) not in public
             assert marker not in public
             assert f"session_id={session_id}" in public and f"artifact={artifact}" in public
-            assert not cold._states and not cold._event_ids and not cold._event_ids_loaded
+            assert not cold._states and not cold._event_ids and not cold._replay_events
             assert paths[artifact].read_bytes() == damaged
         assert repr(marker) in caplog.text
     finally:
@@ -132,7 +132,7 @@ async def test_read_os_failure_keeps_original_cause_and_explicit_retry(
     thread = resolver.main_thread_id(session)
     writer = await store.open(session_id=session, thread_id=thread, turn_id="turn_read_os_error")
     await writer.commit("stream.completed", {"status": "completed"})
-    await asyncio.gather(*store._snapshot_tasks.values())
+    await seed_legacy_stream(store, writer.turn_stream_id)
     paths = {
         "events": store._stream_path(session, writer.turn_stream_id),
         "state": store._state_path(session, writer.turn_stream_id),
@@ -178,13 +178,11 @@ async def test_applied_events_reject_invalid_owner_before_publishing_recovery(
         "block_id": "block_owner", "operation": "append", "text": "ORIGINAL",
     }, block_id="block_owner", event_id="evt_owner_original")
     if compact:
-        monkeypatch.setattr(stream_module, "MESSAGE_STREAM_MAX_BYTES", 1_200)
-        monkeypatch.setattr(stream_module, "MESSAGE_STREAM_RETAINED_BYTES", 500)
         for _ in range(8):
             await writer.commit("block.delta", {
                 "block_id": "block_owner", "operation": "append", "text": "." * 30,
             }, block_id="block_owner")
-    await asyncio.gather(*store._snapshot_tasks.values())
+    await seed_legacy_stream(store, writer.turn_stream_id, archived_id=event["event_id"] if compact else None)
     expected = await store.get_state(writer.turn_stream_id)
     log = store._stream_path(session, writer.turn_stream_id)
     assert (event["event_id"] not in log.read_text()) is compact
@@ -217,7 +215,7 @@ async def test_applied_events_reject_invalid_owner_before_publishing_recovery(
                 await cold.open_existing(session_id=session, thread_id=thread, turn_id=writer.turn_id)
             assert "artifact=applied_event_ids" in str(caught.value)
             assert marker not in str(caught.value) and str(sidecar) not in str(caught.value)
-            assert not cold._states and not cold._event_ids and not cold._event_ids_loaded
+            assert not cold._states and not cold._event_ids and not cold._replay_events
             assert {p: p.read_bytes() for p in originals} == originals
         assert "已应用" in caplog.text
     finally:
@@ -245,14 +243,14 @@ async def test_startup_recovery_uses_full_cold_validation_before_any_publication
     first = await writer.commit("block.delta", {
         "block_id": "block_startup", "operation": "append", "text": "ORIGINAL",
     }, block_id="block_startup", event_id="evt_startup_original")
-    # 使用真实快照触发点得到与日志同一高水位的快照，不手填恢复状态。
-    for _ in range(stream_module.MESSAGE_STREAM_SNAPSHOT_INTERVAL_EVENTS - 2):
+    # 使用真实投影与同一水位的事件构造已发布格式。
+    for _ in range(8):
         await writer.commit("block.delta", {
             "block_id": "block_startup", "operation": "append", "text": ".",
         }, block_id="block_startup")
     if mode == "completed":
         await writer.commit("stream.completed", {"status": "completed"})
-    await asyncio.gather(*store._snapshot_tasks.values())
+    await seed_legacy_stream(store, writer.turn_stream_id)
     expected = await store.get_state(writer.turn_stream_id)
     state_path = store._state_path(session, writer.turn_stream_id)
     applied_path = store._applied_event_ids_path(session, writer.turn_stream_id)
@@ -280,7 +278,7 @@ async def test_startup_recovery_uses_full_cold_validation_before_any_publication
                 await cold.reconcile_unfinished_streams(resumed_job_ids=resumed, terminal_status_writer=owner)
             assert f"session_id={session}" in str(caught.value)
             assert marker not in str(caught.value) and str(target) not in str(caught.value)
-            assert not cold._states and not cold._event_ids and not cold._event_ids_loaded
+            assert not cold._states and not cold._event_ids and not cold._replay_events
             assert {p: p.read_bytes() for p in target.parent.iterdir() if p.is_file()} == originals
     finally:
         target.write_bytes(original)
@@ -313,7 +311,7 @@ async def test_startup_still_skips_logs_without_committed_events(
     path.write_bytes(empty)
     assert await store.reconcile_unfinished_streams() == 0
     assert path.read_bytes() == empty
-    assert not store._states and not store._event_ids and not store._event_ids_loaded
+    assert not store._states and not store._event_ids and not store._replay_events
 
 
 _INVALID_STREAM_LOCATORS = [
@@ -334,7 +332,7 @@ async def test_stream_locator_rejects_native_values_before_read_or_fallback(
     thread = resolver.main_thread_id(session)
     writer = await store.open(session_id=session, thread_id=thread, turn_id="turn_locator")
     await writer.commit("stream.completed", {"status": "completed"})
-    await asyncio.gather(*store._snapshot_tasks.values())
+    await seed_legacy_stream(store, writer.turn_stream_id)
     index = store._index_path(session)
     original_index = index.read_bytes()
     foreign = resolver.sessions_root / "foreign-stream.jsonl"
@@ -399,7 +397,7 @@ async def test_existing_opaque_stream_labels_keep_same_storage_and_restore_contr
         patch.setattr(stream_module, "create_prefixed_id", lambda prefix: stream_id if prefix == "strm" else generate(prefix))
         writer = await store.open(session_id=session, thread_id=thread, turn_id="turn_opaque_label")
         await writer.commit("stream.completed", {"status": "completed"})
-    await asyncio.gather(*store._snapshot_tasks.values())
+    await seed_legacy_stream(store, writer.turn_stream_id)
     cold = MessageStreamStore(path_resolver=resolver)
     reopened = await cold.open_existing(session_id=session, thread_id=thread, turn_id=writer.turn_id,
                                         turn_stream_id=stream_id)

@@ -15,8 +15,12 @@ from typing import TYPE_CHECKING, Literal, cast
 
 import psutil
 
+from app.abstractions.state_conflict import SessionArchiveConflictError
 from app.core.exceptions import NotFoundError
-from app.core.execution_identity import require_current_gateway_id
+from app.core.execution_identity import (
+    get_current_gateway_id,
+    require_current_gateway_id,
+)
 from app.core.phase_observer import observe_phase
 from app.core.session_control_communication_ledger.observations import RemoteObservation
 from app.core.session_control_primitives import CONTROL_DATABASE_NAME
@@ -41,7 +45,9 @@ from app.services.business.communication.addresses import (
     GlobalThreadAddress,
     exact_thread_address,
 )
+from app.services.business.communication.errors import CommunicationContractError
 from app.services.business.communication.wait import (
+    DEFAULT_WAIT_TIMEOUT_SECONDS,
     DeadlineTimer,
     DurableDeadline,
     WaitClock,
@@ -184,6 +190,75 @@ class CommunicationObservationService:
         if not isinstance(target_page.get("next_cursor"), str):
             raise RemoteObservationError("read-snapshot-invalid")
         return observation_id, cast(str, target_page["next_cursor"]), cast(int, value["n"])
+
+    def read_wait_result(
+        self, session_id: str, thread_id: str, operation_id: str, arguments: object,
+    ) -> str | None:
+        """只读本工作区同一等待的完整回执。跨端需要新授权，历史补齐不得发起远程请求。"""
+        service = self._communication
+        gateway_id = get_current_gateway_id()
+        if gateway_id is None:
+            return None
+        try:
+            service._sessions.assert_session_active(session_id)
+            service._sessions.path_resolver.resolve_readable_thread_node(session_id, thread_id)
+            source = GlobalThreadAddress(gateway_id, service._sessions.workspace_id, session_id, thread_id)
+            observation_id = "obs_" + _observation_hash([asdict(source), operation_id])
+            page_id = _observation_page_identity(source, operation_id)
+            with closing(service._store(session_id, read_only=True)) as store, store.read_transaction():
+                root = store.get_remote_observation(observation_id, side="source")
+                if root is None or datetime.fromisoformat(root.expires_at) <= self._clock.utc_now():
+                    return None
+                envelope = CommunicationObservationRequest.model_validate(root.request["envelope"])
+                target = envelope.target
+                if (envelope.operation != "wait" or envelope.terminal_replay or envelope.source != source
+                        or envelope.source_call_id != operation_id or envelope.observation_id != observation_id
+                        or envelope.page_identity != page_id or envelope.expires_at != datetime.fromisoformat(root.expires_at)
+                        or (target.gateway_id, target.workspace_id) != (source.gateway_id, source.workspace_id)):
+                    return None
+                service._sessions.assert_session_active(target.session_id)
+                service._sessions.path_resolver.resolve_readable_thread_node(target.session_id, target.thread_id)
+                args = json.loads(arguments) if isinstance(arguments, str) else arguments
+                if not isinstance(args, dict):
+                    return None
+                query = {key: value for key, value in envelope.query.items() if key != "deadline"}
+                selector = query["selector"]
+                expected = {"until": query["until"], "timeout_seconds": query["timeout_seconds"]}
+                if selector is not None:
+                    expected[selector["kind"] + "_id"] = selector["selector_id"]
+                supplied = {"until": "terminal", "timeout_seconds": DEFAULT_WAIT_TIMEOUT_SECONDS,
+                            **{key: value for key, value in args.items() if value is not None}}
+                if "target_thread_id" in supplied or "target_thread_uri" in supplied:
+                    if exact_thread_address(source, target_thread_id=supplied.pop("target_thread_id", None),
+                                            target_thread_uri=supplied.pop("target_thread_uri", None)) != target:
+                        return None
+                    selection = {"target": asdict(target)}
+                elif "communication_id" in supplied:
+                    selection = {"target_communication_id": supplied["communication_id"]}
+                else:
+                    return None
+                if supplied != expected or root.request["input"] != {**selection, "operation": "wait", "query": query}:
+                    return None
+                page = store.get_remote_page(observation_id, side="source", page_identity=page_id)
+                if page.page_ordinal != 0 or page.request != {"input": query, "envelope": root.request["envelope"]}:
+                    return None
+                for identity, preimage in (("source-observation|" + observation_id, root.request["input"]),
+                                           ("source-page|" + page_id, page.request)):
+                    lease = store.find_lease_by_operation(identity)
+                    if (lease is None or lease.state != "completed" or lease.operation_kind != "remote_observation"
+                            or lease.preimage_hash != _observation_hash(preimage)):
+                        return None
+                result = page.result
+                if (not isinstance(result, dict) or result != page.target_result or result.get("observation_id") != observation_id
+                        or not isinstance(result.get("observed"), list)
+                        or result.get("target") != asdict(target) or result.get("target_session_id") != target.session_id
+                        or result.get("latest_revision") != _observation_hash(result.get("observed"))
+                        or not result.get("baseline_revision") or not result.get("status")):
+                    return None
+                return json.dumps(result, ensure_ascii=False)
+        except (*_DELETED, SessionArchiveConflictError, CommunicationContractError, KeyError, ValueError):
+            # 缺失或无法核验的观察不构成回执，保留原中断提示。
+            return None
 
     async def _source_call(
         self, *, session_id: str, thread_id: str, source_call_id: str,

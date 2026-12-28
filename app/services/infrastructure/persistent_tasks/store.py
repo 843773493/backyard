@@ -10,6 +10,8 @@ from contextlib import closing, contextmanager
 from datetime import datetime
 from threading import RLock
 
+from cachetools import LRUCache
+
 from app.abstractions.state_conflict import ClientStateConflictError
 from app.core.identifier import create_prefixed_id
 from app.core.resource_uri import parse_session_thread_uri, thread_resource_uri
@@ -21,6 +23,7 @@ from app.domain.itemized.hashing import sha256_jcs
 from app.domain.persistent_task_storage import STORED_TASK_APPLICATION_TYPE
 from app.schemas.internal_v2.goal import goal_public_view
 from app.schemas.internal_v2.persistent_task import (
+    BoundHistoryMemoryAction,
     PersistentTaskCheckRequest,
     PersistentTaskConfigurationDTO,
     PersistentTaskCreateRequest,
@@ -51,6 +54,14 @@ from .history import TaskHistoryState
 from .progress import TaskProgress, task_application
 
 logger = logging.getLogger(__name__)
+
+
+def _configuration(raw: str) -> PersistentTaskConfigurationDTO:
+    definition = json.loads(raw)
+    action = definition["action"]
+    if "registration_id" in action:
+        definition["action"] = BoundHistoryMemoryAction.model_validate(action)
+    return PersistentTaskConfigurationDTO.model_validate(definition)
 
 
 _INSERT_RUN = (
@@ -89,6 +100,7 @@ class PersistentTaskStore(TaskGoals, TaskProgress, TaskHistoryState):
         self._paths = paths
         self.observations: TaskObservation | None = None
         self.input_publication_lock = RLock()
+        self._goal_model_states = LRUCache(maxsize=256)
 
     @contextmanager
     def _transaction(self) -> Iterator[sqlite3.Connection]:
@@ -115,7 +127,7 @@ class PersistentTaskStore(TaskGoals, TaskProgress, TaskHistoryState):
         return PersistentTaskRecordDTO(
             task_id=row["task_id"], workspace_id=row["workspace_id"], revision=row["revision"],
             definition_revision=row["definition_revision"], lifecycle=row["lifecycle"],
-            configuration=PersistentTaskConfigurationDTO.model_validate_json(row["configuration_json"]),
+            configuration=_configuration(row["configuration_json"]),
             phase="waiting_trigger" if row["lifecycle"] == "active" else row["lifecycle"],
             reason=row["reason"], created_at=row["created_at"], updated_at=row["updated_at"],
             next_run_at=schedule[0] if schedule and row["lifecycle"] not in {"complete", "terminated"} else None,
@@ -346,7 +358,7 @@ class PersistentTaskStore(TaskGoals, TaskProgress, TaskHistoryState):
                 "active" if request.enabled else "paused", now.isoformat(), now.isoformat(),
             ))
             connection.execute("INSERT INTO persistent_task_definitions VALUES (?,1,?)",
-                               (task_id, request.configuration.model_dump_json()))
+                               (task_id, request.configuration.model_dump_json(serialize_as_any=True)))
             set_configuration_sessions(connection, task_id, request.configuration, self.workspace_id)
             self._set_schedule(connection, task_id, request.configuration, 1, now)
             self._set_execution_source(connection, task_id, request.configuration, 1, source_cursor)
@@ -369,7 +381,7 @@ class PersistentTaskStore(TaskGoals, TaskProgress, TaskHistoryState):
             previous_sessions = self._associated_sessions(connection, task_id)
             revision = task.definition_revision + 1
             connection.execute("INSERT INTO persistent_task_definitions VALUES (?,?,?)",
-                               (task_id, revision, configuration.model_dump_json()))
+                               (task_id, revision, configuration.model_dump_json(serialize_as_any=True)))
             set_configuration_sessions(connection, task_id, configuration, self.workspace_id)
             exhausted = task.lifecycle == "active" and budget_reached(task.tokens_used, configuration.token_budget)
             connection.execute("UPDATE persistent_tasks SET revision=revision+1,definition_revision=?,lifecycle=?,reason=?,updated_at=? WHERE task_id=?",
@@ -652,7 +664,7 @@ class PersistentTaskStore(TaskGoals, TaskProgress, TaskHistoryState):
                                      (run.task_id, run.definition_revision)).fetchone()
         if row is None:
             raise RuntimeError("持久任务运行引用的定义版本缺失")
-        return PersistentTaskConfigurationDTO.model_validate_json(row[0])
+        return _configuration(row[0])
 
     def record_evaluation(self, run: PersistentTaskRunDTO, evaluation: TaskEvaluationDTO, now: datetime) -> None:
         """只登记原准入回执；正文仍由canonical owner持有。"""

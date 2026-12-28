@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import math
+import sqlite3
 import threading
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
 from copy import deepcopy
@@ -40,6 +41,8 @@ from app.agents.graph_binding import (
 from app.agents.providers.litellm_chat import BackyardLiteLLMChatModel
 from app.agents.sealed_assembly_dispatch import (
     SealedAssemblyDispatch,
+    begin_provider_delivery,
+    observe_provider_response,
     read_sealed_assembly_dispatch,
 )
 from app.agents.skill_catalog import (
@@ -187,6 +190,9 @@ def runner_case(
     config = json.loads(render_test_workspace_config(
         (Path.cwd() / "configs/tests/workspace/default.jsonc").read_text(encoding="utf-8"),
     ))
+    if records := getattr(request, "param", {}).get("request_log_records"):
+        logs = config["settings"]["workspace"].setdefault("logging", {}).setdefault("llm_requests", {})
+        logs.setdefault("retention", {})["max_records"] = records
     for provider in config["settings"]["workspace"]["llm"]["providers"].values():
         profile_name = provider["config_ref"].removeprefix("#/profiles/")
         options = config["profiles"][profile_name]["settings"]["model_options"]
@@ -314,9 +320,12 @@ async def runtime_case(
             async def send():
                 dispatch = read_sealed_assembly_dispatch(invocation_purpose=self.invocation_purpose)
                 assert dispatch is not None
+                delivery = begin_provider_delivery()
+                assert delivery is not None
                 case.model_dispatches.append(dispatch)
                 self.admission_observer(require_current_execution_admission())
                 self.request_observer(deepcopy(kwargs))
+                observe_provider_response(accepted=True)
                 if case.before_model_reply is not None:
                     await case.before_model_reply()
                 return ModelReplyStream(kwargs)
@@ -374,6 +383,8 @@ async def runtime_case(
                 )
                 await runner_case.container.team_lifecycle.stop()
                 await runner_case.container.agent_execution_service.shutdown()
+                await runner_case.container.summarization_compactor.close()
+                runner_case.container.memory_store.close()
                 await runner_case.container.trace_event_recorder.stop()
                 await runner_case.container.trace_event_store.close()
                 await runner_case.container.resource_platform.close()
@@ -968,6 +979,134 @@ async def test_real_catalog_delete_closes_exact_session_graphs_before_isolation(
         assert other_scope.state == "open"
     finally:
         await catalog.operations.stop()
+
+
+@pytest.mark.parametrize("missing", [
+    "reasoning", "user_input", "assistant_output", "checkpoint", "tool_call", "tool_result", "tool_mirror", "tool_write",
+])
+async def test_new_input_keeps_tool_pair_when_old_history_is_unreadable(
+    runtime_case: RuntimeCase, runner_gateway_context: None, gateway_skill_publication, missing: str,
+) -> None:
+    case = runtime_case
+    session_id, thread_id = await _session(case.runner)
+    (case.runner.workspace / "gap.txt").write_text("独立可用的工具结果", encoding="utf-8")
+    (case.runner.workspace / "first.txt").write_text("仅第一项工具能读取", encoding="utf-8")
+    written = case.runner.workspace / "write-once.txt"
+    tools = [("gap-read", "read_file", {"path": "gap.txt"})]
+    if missing.startswith("tool_"):
+        tools.insert(0, ("first-op", "write_file", {"file_path": written.name, "content": "只写一次"})
+                     if missing == "tool_write" else ("first-op", "read_file", {"path": "first.txt"}))
+
+    def reply(_payload):
+        if len(case.model_requests) == 1:
+            return [
+                {"choices": [{"index": 0, "delta": {
+                    "role": "assistant", "reasoning_content": "已损坏的推理", "tool_calls": [{
+                        "index": index, "id": call, "type": "function",
+                        "function": {"name": name, "arguments": json.dumps(arguments)},
+                    } for index, (call, name, arguments) in enumerate(tools)],
+                }}]},
+                {"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]},
+            ]
+        return [
+            {"choices": [{"index": 0, "delta": {"role": "assistant", "content": "原回答保留"}}]},
+            {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
+        ]
+
+    case.response_chunks = reply
+    await _complete_job(case, session_id, thread_id, timeout_seconds=20)
+    if missing == "tool_write":
+        assert written.read_text(encoding="utf-8") == "只写一次"
+        written.unlink()
+    saver = case.runner.saver
+    with session_thread_owner_scope(MutationIntentOwner(session_id, thread_id), langgraph_thread_id=thread_id):
+        original = saver.get_tuple(build_checkpoint_config(thread_id))
+        with saver._context_reader.open_snapshot(session_id, thread_id) as snapshot:
+            path = snapshot.jsonl_path
+            if missing.startswith("tool_"):
+                lose_both = missing in {"tool_result", "tool_write"}
+                offsets = snapshot.connection.execute(
+                    "SELECT jsonl_offset FROM item_catalog WHERE semantic_kind=? AND "
+                    "(tool_call_id='first-op' OR (tool_call_id LIKE '%:tool-call:first-op' AND ?))",
+                    ("tool_call" if missing == "tool_call" else "tool_result", lose_both),
+                ).fetchall()
+                assert len(offsets) == (2 if lose_both else 1)
+            elif missing != "checkpoint":
+                offsets = snapshot.connection.execute(
+                    "SELECT jsonl_offset FROM item_catalog WHERE semantic_kind=?", (missing,),
+                ).fetchall()
+                assert len(offsets) == 1
+        if missing == "checkpoint":
+            with sqlite3.connect(saver._storage.storage.index_path(session_id, thread_id=thread_id)) as connection:
+                assert connection.execute("DELETE FROM checkpoint_state_values").rowcount > 0
+            error = "checkpoint channel 版本正文缺失"
+        else:
+            with path.open("r+b") as stream:
+                for (offset,) in offsets:
+                    stream.seek(offset)
+                    stream.write(b"\xff")
+            error = "JSONL 无法解码"
+        damaged = path.read_bytes()
+        with pytest.raises(RuntimeError, match=error):
+            saver.get_tuple(original.config)
+    for turn_number in (2, 3):
+        await _complete_job(case, session_id, thread_id, timeout_seconds=20)
+        assert len(case.model_requests) == turn_number + 1
+        messages = case.model_requests[-1]["messages"]
+        content = json.dumps(messages, ensure_ascii=False)
+        if missing == "reasoning":
+            assert "已损坏的推理" not in content
+        assert content.count("上下文不完整") == (0 if missing == "checkpoint" else 1)
+        assert content.count("原回答保留") == turn_number - 1 - (missing == "assistant_output")
+        assert content.count("真实准入输入") == turn_number - (missing == "user_input")
+        expected = [call for call, _, _ in tools if call != "first-op" or missing != "tool_call"]
+        assert [call["id"] for item in messages for call in item.get("tool_calls", [])] == expected
+        replies = [item for item in messages if item["role"] == "tool"]
+        assert sorted(item["tool_call_id"] for item in replies) == expected
+        assert content.count("仅第一项工具能读取") == (missing == "tool_mirror")
+        if missing in {"tool_result", "tool_write"}:
+            receipt = next(item for item in replies if item["tool_call_id"] == "first-op")
+            assert "已成功" in receipt["content"] and "正文缺失" in receipt["content"]
+        assert not written.exists()
+        assert content.count("独立可用的工具结果") == 1
+    assert path.read_bytes().startswith(damaged)
+    with (
+        session_thread_owner_scope(MutationIntentOwner(session_id, thread_id), langgraph_thread_id=thread_id),
+        pytest.raises(RuntimeError, match=error),
+    ):
+        saver.get_tuple(original.config)
+
+
+async def test_new_input_rebuilds_unavailable_committed_agents_baseline(
+    runtime_case: RuntimeCase, runner_gateway_context: None, gateway_skill_publication,
+) -> None:
+    case = runtime_case
+    path = case.runner.workspace / "AGENTS.md"
+    path.write_text("共同规则\n旧版专有要求\n", encoding="utf-8")
+    session_id, thread_id = await _session(case.runner)
+    await _complete_job(case, session_id, thread_id, timeout_seconds=20)
+    assert "旧版专有要求" in json.dumps(case.model_requests[-1]["messages"], ensure_ascii=False)
+    await case.tracker.close(session_id=session_id)
+    index = case.runner.saver._storage.storage.index_path(session_id, thread_id=thread_id)
+    with sqlite3.connect(index) as connection:
+        assert connection.execute(
+            "DELETE FROM context_plan_details WHERE detail_ref IN (SELECT detail_ref "
+            "FROM resource_activation_bindings WHERE resource_kind='workspace_agents')",
+        ).rowcount == 1
+    path.write_text("共同规则\n当前授权要求\n", encoding="utf-8")
+    await _complete_job(case, session_id, thread_id, timeout_seconds=20)
+    content = json.dumps(case.model_requests[-1]["messages"], ensure_ascii=False)
+    assert "旧版专有要求" not in content
+    assert content.count("共同规则") == content.count("当前授权要求") == 1
+    assert content.count("已按当前授权重建上下文来源") == 1
+    await case.tracker.close(session_id=session_id)
+    path.write_text("共同规则\n后续更新要求\n", encoding="utf-8")
+    await _complete_job(case, session_id, thread_id, timeout_seconds=20)
+    content = json.dumps(case.model_requests[-1]["messages"], ensure_ascii=False)
+    assert "旧版专有要求" not in content
+    assert "-当前授权要求" in content and "+后续更新要求" in content
+    assert content.count("已按当前授权重建上下文来源") == 1
+    assert len(case.model_requests) == 3
 
 
 async def test_real_initialized_child_file_tool_reaches_canonical_commit(
@@ -1594,12 +1733,24 @@ def runner_compaction_gateway_context(
 
 async def test_real_runner_compaction_seals_candidates_then_continues_and_forks_selected_context(
     runtime_case: RuntimeCase, cold_message_stream_client: httpx.AsyncClient,
-    runner_compaction_gateway_context: None, gateway_skill_publication, fork_deadlines, perf_loop,
+    runner_compaction_gateway_context: None, gateway_skill_publication, fork_deadlines, perf_loop, monkeypatch,
 ) -> None:
-    """仅替换 Provider 响应，经过真实准入、摘要重试、checkpoint、冷流和 fork 后继。"""
+    """经真实准入、独立派生任务、checkpoint、冷流和 fork 后继，固定候选比工具回执先就绪。"""
+    from app.runtime.context_compaction import AgentSummarizationCompactor
+
     case = runtime_case
     assert gateway_skill_publication is case.runner.container.resource_platform.gateway_skill_sources
     session_id, thread_id = await _session(case.runner)
+    # 控制本用例的完成顺序。生产工具只保证接收，下一次请求只采用已经就绪的候选。
+    request_compaction = AgentSummarizationCompactor.request
+
+    async def request_before_tool_returns(compactor, *args, **kwargs):
+        handle = await request_compaction(compactor, *args, **kwargs)
+        if handle is not None and kwargs.get("manual"):
+            await compactor.wait(handle)
+        return handle
+
+    monkeypatch.setattr(AgentSummarizationCompactor, "request", request_before_tool_returns)
     phase = "history"
     history_count = 0
     candidate_count = 0
@@ -1622,9 +1773,10 @@ async def test_real_runner_compaction_seals_candidates_then_continues_and_forks_
         dispatch = case.model_dispatches[-1]
         if dispatch.snapshot.selection_policy == "derived_request":
             candidate_count += 1
-            if candidate_count % 2 == 1:
-                return text_chunks("候选私有思考，不应进入用户正文。", reasoning=True)
-            return text_chunks(summary_text if summary_round == 1 else second_summary_text)
+            return [
+                text_chunks("候选私有思考，不应进入用户正文。", reasoning=True)[0],
+                *text_chunks(summary_text if summary_round == 1 else second_summary_text),
+            ]
         if phase == "history":
             history_count += 1
             return text_chunks(f"历史段{history_count}：" + (f"阶段{history_count}已完成的详细记录。" * 300), tokens=90000)
@@ -1654,28 +1806,32 @@ async def test_real_runner_compaction_seals_candidates_then_continues_and_forks_
         ) == (session_id, thread_id, history.turn_id)
     phase = "compact"
     admission = await _complete_job(case, session_id, thread_id, timeout_seconds=30)
-    assert all(observed == admission for observed in case.model_admissions[5:])
+    assert [observed for observed in case.model_admissions[5:] if observed.turn_id] == [admission, admission]
     candidates = [dispatch for dispatch in case.model_dispatches if dispatch.snapshot.selection_policy == "derived_request"]
-    assert len(candidates) == 2 and candidate_count == 2 and compaction_calls == 2
-    assert len({dispatch.snapshot.assembly_id for dispatch in candidates}) == 2
-    assert len({dispatch.callback_model_call_id for dispatch in candidates}) == 2
+    assert len(candidates) == 1 and candidate_count == 1 and compaction_calls == 2
+    assert len({dispatch.snapshot.assembly_id for dispatch in candidates}) == 1
+    assert len({dispatch.callback_model_call_id for dispatch in candidates}) == 1
     final = case.model_dispatches[-1].snapshot
     assert final.seal_binding.prefix.state.epoch.reason.value == "compaction"
     assert final.seal_binding.prefix.consumed_transition is not None
     assert all(dispatch.snapshot.seal_binding.prefix.consumed_transition is None for dispatch in candidates)
     candidate_requests = [payload for payload, dispatch in zip(case.model_requests, case.model_dispatches, strict=True)
                           if dispatch.snapshot.selection_policy == "derived_request"]
-    assert candidate_requests[0]["tools"] and not candidate_requests[1].get("tools")
+    assert len(candidate_requests) == 1 and candidates[0].snapshot.turn_id is None
     assert all("历史段1：" in json.dumps(payload["messages"], ensure_ascii=False) for payload in candidate_requests)
-    assert all("历史段5：" not in json.dumps(payload["messages"], ensure_ascii=False) for payload in candidate_requests)
+    assert all("历史段5：" in json.dumps(payload["messages"], ensure_ascii=False) for payload in candidate_requests)
     assert all("runtime-compact" not in json.dumps(payload["messages"], ensure_ascii=False) for payload in candidate_requests)
     saver = case.runner.saver
     items = saver._storage.storage.read_items(session_id, thread_id)
     summaries = [item for item in items if item.semantic_kind == "compaction_summary"]
     assert len(summaries) == 1 and summaries[0].turn_id == admission.turn_id and summaries[0].turn_scope == "turn_member"
-    first_summary_wire = json.dumps(summaries[0].payload["summary"], ensure_ascii=False)
+    first_summary_wire = json.dumps(summaries[0].summary_text, ensure_ascii=False)
     assert json.dumps(case.model_requests[-1]["messages"], ensure_ascii=False).count(first_summary_wire) == 1
-    assert all("候选私有思考" not in json.dumps(item.payload, ensure_ascii=False) for item in items)
+    private = [item for item in items if "候选私有思考" in json.dumps(item.payload, ensure_ascii=False)]
+    assert len(private) == 1 and private[0].semantic_kind == "reasoning" and private[0].turn_id is None
+    assert private[0].projection_identity.model_call_id == candidates[0].callback_model_call_id
+    assert "候选私有思考" not in summaries[0].summary_text
+    assert "候选私有思考" not in json.dumps(case.model_requests[-1]["messages"], ensure_ascii=False)
     source_group = next(group for group in summary_source_groups(items).values()
                         if group[-1].semantic_kind == "assistant_output")
     source_message = project_summary_source(source_group)
@@ -1708,7 +1864,7 @@ async def test_real_runner_compaction_seals_candidates_then_continues_and_forks_
         )
         assert not losses
         assert "历史段1：" in str([message.content for message in messages])
-        assert "历史段5：" not in str([message.content for message in messages])
+        assert "历史段5：" in str([message.content for message in messages])
     with session_thread_owner_scope(MutationIntentOwner(session_id, thread_id), langgraph_thread_id=thread_id):
         checkpoint = await cold.aget_tuple(build_checkpoint_config(thread_id))
         restored_messages = await acheckpoint_messages(cold, checkpoint)
@@ -1719,7 +1875,7 @@ async def test_real_runner_compaction_seals_candidates_then_continues_and_forks_
         ).fetchone()
     applied_frozen = cold._storage.compactions.read(session_id, thread_id, applied_candidate_id)
     applied_result = cold._storage.compactions.read_result(session_id, thread_id, applied_candidate_id)
-    assert applied_result is not None and applied_result.text in summaries[0].payload["summary"]
+    assert applied_result is not None and applied_result.text in summaries[0].summary_text
     assert tuple(ref.ref_id for ref in applied_result.coverage) == tuple(ref.ref_id for ref in applied_frozen.refs)
     applied_source_items = cold.read_canonical_items(
         session_id, thread_id, item_ids=tuple(ref.ref_id for ref in applied_frozen.refs),
@@ -1740,6 +1896,21 @@ async def test_real_runner_compaction_seals_candidates_then_continues_and_forks_
         ))
     assert set(active_anchors).isdisjoint(ref.ref_id for ref in applied_frozen.refs)
     assert summaries[0].item_id in active_anchors
+    # 真实 Turn 投影只需摘要预览，不应为详情页的一条消息回读其所有派生输出。
+    storage = cold._storage.storage
+
+    def forbid_body_read(*args, **kwargs):
+        pytest.fail("摘要预览不应展开正文")
+
+    with storage.open_read_snapshot(session_id, thread_id) as read, monkeypatch.context() as patch:
+        patch.setattr(storage, "read_available_items", forbid_body_read)
+        patch.setattr(storage, "read_items", forbid_body_read)
+        detail = storage.read_turn_projections(
+            read, active_view, [admission.turn_id], include=frozenset({"text"}), item_ids=(summaries[0].item_id,),
+        )[admission.turn_id]
+        preview, = detail["activity_items"]
+        assert preview["item_id"] == summaries[0].item_id
+        assert preview["text"] == summaries[0].summary_text and not preview["truncated"]
     compacted_context = await case.runner.container.message_service.get_agent_context_state(session_id, thread_id)
     assert compacted_context["compacted"] is True
     assert compacted_context["raw_message_count"] == cold.raw_message_count(
@@ -1755,23 +1926,10 @@ async def test_real_runner_compaction_seals_candidates_then_continues_and_forks_
     response = await cold_message_stream_client.get(root_url + "/events", params={"thread_id": thread_id, "turn_stream_id": stream_id})
     assert response.status_code == 200, response.text
     records = response.json()["data"]
-    started = {event["model_call_id"] for event in records if event["type"] == "model.started"}
-    started_records = {record["model_call_id"]: record for record in records if record["type"] == "model.started"}
-    assert {dispatch.callback_model_call_id for dispatch in candidates} <= started
-    candidate_completed = {record["model_call_id"]: record for record in records
-                           if record["type"] == "model.completed"
-                           and record["model_call_id"] in {dispatch.callback_model_call_id for dispatch in candidates}}
-    assert set(candidate_completed) == {dispatch.callback_model_call_id for dispatch in candidates}
-    for record in candidate_completed.values():
-        assert (record["session_id"], record["thread_id"], record["turn_id"]) == (session_id, thread_id, admission.turn_id)
-        assert (record["job_id"], record["workspace_id"], record["turn_stream_id"]) == (
-            admission.job_id, case.runner.container.workspace_service.workspace_id, stream_id,
-        )
-        started_record = started_records[record["model_call_id"]]
-        assert started_record["event_seq"] < record["event_seq"]
-        assert record["payload"]["attempt"] == started_record["payload"]["attempt"]
-        assert record["payload"]["outcome"] == "accepted"
-        assert record["payload"]["reason"] == "摘要候选传输完成；正文是否可用由压缩中间件校验"
+    # 派生调用有独立执行身份，不能把其事件塞进普通用户 Turn。
+    assert {dispatch.callback_model_call_id for dispatch in candidates}.isdisjoint(
+        record["model_call_id"] for record in records if record["type"] in {"model.started", "model.completed"}
+    )
     assert "候选私有思考" not in json.dumps(records, ensure_ascii=False)
     assert summary_text not in json.dumps(records, ensure_ascii=False)
     phase = "successor"
@@ -1805,21 +1963,21 @@ async def test_real_runner_compaction_seals_candidates_then_continues_and_forks_
     second_admission = await _complete_job(case, session_id, thread_id, timeout_seconds=30)
     assert second_admission.turn_id != admission.turn_id and second_admission.execution_id != admission.execution_id
     assert second_admission.job_id != admission.job_id
-    assert all(observed == second_admission for observed in case.model_admissions[second_start:])
+    assert [observed for observed in case.model_admissions[second_start:] if observed.turn_id] == [second_admission, second_admission]
     all_candidates = [dispatch for dispatch in case.model_dispatches if dispatch.snapshot.selection_policy == "derived_request"]
-    assert len(all_candidates) == 4 and candidate_count == 4 and compaction_calls == 2
-    assert len({dispatch.snapshot.assembly_id for dispatch in all_candidates}) == 4
-    assert len({dispatch.callback_model_call_id for dispatch in all_candidates}) == 4
+    assert len(all_candidates) == 2 and candidate_count == 2 and compaction_calls == 2
+    assert len({dispatch.snapshot.assembly_id for dispatch in all_candidates}) == 2
+    assert len({dispatch.callback_model_call_id for dispatch in all_candidates}) == 2
     assert all(dispatch.snapshot.seal_binding.prefix.consumed_transition is None for dispatch in all_candidates)
     second_final = case.model_dispatches[-1].snapshot
     assert second_final.seal_binding.prefix.state.epoch.reason.value == "compaction"
     assert second_final.seal_binding.prefix.state.epoch.ordinal == final.seal_binding.prefix.state.epoch.ordinal + 1
     assert second_final.seal_binding.prefix.consumed_transition is not None
     assert second_final.seal_binding.prefix.consumed_transition.transition_id != final.seal_binding.prefix.consumed_transition.transition_id
-    second_candidate_ids = {dispatch.snapshot.assembly_id for dispatch in all_candidates[2:]}
+    second_candidate_ids = {dispatch.snapshot.assembly_id for dispatch in all_candidates[1:]}
     second_requests = [payload for payload, dispatch in zip(case.model_requests, case.model_dispatches, strict=True)
                        if dispatch.snapshot.assembly_id in second_candidate_ids]
-    assert len(second_requests) == 2 and second_requests[0]["tools"] and not second_requests[1].get("tools")
+    assert len(second_requests) == 1 and all_candidates[1].snapshot.turn_id is None
     assert all(json.dumps(payload["messages"], ensure_ascii=False).count(first_summary_wire) == 1 for payload in second_requests)
     assert all("runtime-compact-2" not in json.dumps(payload["messages"], ensure_ascii=False) for payload in second_requests)
     assert all(marker not in json.dumps(payload["messages"], ensure_ascii=False) for payload in second_requests for marker in compacted_markers)
@@ -1828,8 +1986,8 @@ async def test_real_runner_compaction_seals_candidates_then_continues_and_forks_
     assert len(all_summaries) == 2 and all_summaries[0] == summaries[0]
     latest_summary = all_summaries[1]
     assert latest_summary.turn_id == second_admission.turn_id and latest_summary.turn_scope == "turn_member"
-    assert second_summary_text in latest_summary.payload["summary"]
-    latest_summary_wire = json.dumps(latest_summary.payload["summary"], ensure_ascii=False)
+    assert second_summary_text in latest_summary.summary_text
+    latest_summary_wire = json.dumps(latest_summary.summary_text, ensure_ascii=False)
     assert json.dumps(case.model_requests[-1]["messages"], ensure_ascii=False).count(latest_summary_wire) == 1
     assert latest_summary.projection_identity.projection_message_id != summaries[0].projection_identity.projection_message_id
     trigger_snapshots = [next(dispatch.snapshot for dispatch in case.model_dispatches
@@ -1878,7 +2036,7 @@ async def test_real_runner_compaction_seals_candidates_then_continues_and_forks_
                 session_id, thread_id, frozen_candidate.as_sealed_plan(), target_format="chat_completions",
                 include_runtime_notices=True, include_summaries=True,
             )
-            assert not losses and [message.content for message in messages].count(summaries[0].payload["summary"]) == 1
+            assert not losses and [message.content for message in messages].count(summaries[0].summary_text) == 1
             assert all(marker not in str(message.content) for message in messages for marker in compacted_markers)
     with session_thread_owner_scope(MutationIntentOwner(session_id, thread_id), langgraph_thread_id=thread_id):
         repeated_checkpoint = await recovered.aget_tuple(build_checkpoint_config(thread_id))
@@ -1892,7 +2050,7 @@ async def test_real_runner_compaction_seals_candidates_then_continues_and_forks_
         ).fetchone()
     second_frozen = recovered._storage.compactions.read(session_id, thread_id, second_candidate_id)
     second_result = recovered._storage.compactions.read_result(session_id, thread_id, second_candidate_id)
-    assert second_result is not None and second_result.text in latest_summary.payload["summary"]
+    assert second_result is not None and second_result.text in latest_summary.summary_text
     assert second_result.coverage == second_frozen.refs
     second_source_items = recovered.read_canonical_items(
         session_id, thread_id, item_ids=tuple(ref.ref_id for ref in second_frozen.refs),
@@ -1938,23 +2096,10 @@ async def test_real_runner_compaction_seals_candidates_then_continues_and_forks_
     response = await cold_message_stream_client.get(root_url + "/events", params={"thread_id": thread_id, "turn_stream_id": stream_id})
     assert response.status_code == 200, response.text
     records = response.json()["data"]
-    started = {record["model_call_id"] for record in records if record["type"] == "model.started"}
-    started_records = {record["model_call_id"]: record for record in records if record["type"] == "model.started"}
-    assert {dispatch.callback_model_call_id for dispatch in all_candidates[2:]} <= started
-    candidate_completed = {record["model_call_id"]: record for record in records
-                           if record["type"] == "model.completed"
-                           and record["model_call_id"] in {dispatch.callback_model_call_id for dispatch in all_candidates[2:]}}
-    assert set(candidate_completed) == {dispatch.callback_model_call_id for dispatch in all_candidates[2:]}
-    for record in candidate_completed.values():
-        assert (record["session_id"], record["thread_id"], record["turn_id"]) == (session_id, thread_id, second_admission.turn_id)
-        assert (record["job_id"], record["workspace_id"], record["turn_stream_id"]) == (
-            second_admission.job_id, case.runner.container.workspace_service.workspace_id, stream_id,
-        )
-        started_record = started_records[record["model_call_id"]]
-        assert started_record["event_seq"] < record["event_seq"]
-        assert record["payload"]["attempt"] == started_record["payload"]["attempt"]
-        assert record["payload"]["outcome"] == "accepted"
-        assert record["payload"]["reason"] == "摘要候选传输完成；正文是否可用由压缩中间件校验"
+    # 派生调用有独立执行身份，不能把其事件塞进普通用户 Turn。
+    assert {dispatch.callback_model_call_id for dispatch in all_candidates[1:]}.isdisjoint(
+        record["model_call_id"] for record in records if record["type"] in {"model.started", "model.completed"}
+    )
     assert all(text not in json.dumps(records, ensure_ascii=False) for text in ("候选私有思考", summary_text, second_summary_text))
     phase = "successor"
     await _complete_job(case, session_id, thread_id, timeout_seconds=25)
@@ -1964,7 +2109,8 @@ async def test_real_runner_compaction_seals_candidates_then_continues_and_forks_
     forks = case.runner.container.session_context_fork_service
     point = await forks.source_point(session_id=session_id, thread_id=thread_id, mode="last_completed_turn_fork")
     fork_request = SessionForkRequest(
-        idempotency_key="runtime-compacted-fork", source_uri=point.source_uri,
+        # 在首条输入之前冷读子分支的独立 Checkpoint；引用型分支此时没有本地消息通道。
+        idempotency_key="runtime-compacted-fork", source_uri=point.source_uri, relationship="detached",
         source_view_id=point.source_view_id, source_view_revision=point.source_view_revision,
         mode="last_completed_turn_fork", creation_kind="new_child_thread", target_container_uri=point.child_container_uri,
     )
@@ -1984,7 +2130,7 @@ async def test_real_runner_compaction_seals_candidates_then_continues_and_forks_
         fork_messages = await acheckpoint_messages(recovered, fork_head)
     fork_values = {**fork_head.checkpoint["channel_values"], "messages": fork_messages}
     assert fork_values["messages"]
-    assert [message.content for message in fork_values["messages"]].count(latest_summary.payload["summary"]) == 1
+    assert [message.content for message in fork_values["messages"]].count(latest_summary.summary_text) == 1
     assert summary_text not in str([message.content for message in fork_values["messages"]])
     assert all(message.id != summaries[0].projection_identity.projection_message_id
                for message in fork_values["messages"])
@@ -3013,7 +3159,7 @@ async def test_real_runner_discovers_skill_overrides_and_downgrades_without_rebi
         assembly = case.model_dispatches[-1].snapshot
         frozen = case.runner.saver.load_sealed_resource_activation(
             session_id, thread_id=thread_id, assembly_id=assembly.assembly_id,
-            plan_hash=assembly.plan_hash, request_hash=assembly.request_hash,
+            model_call_id=assembly.model_call_id,
         )
         ref = next(binding for binding in frozen.bindings if binding.resource_id == resource_id)
         assert ref.revision == activation.revision and ref.display_uri == activation.display_uri
@@ -3157,13 +3303,17 @@ async def test_real_runner_skill_tool_consumes_frozen_provenance_after_live_refr
         model_starts.append(model_call_id)
         return result
 
+    borrowed_snapshots = []
+
     def record_resolution(
         owner_session_id, *, thread_id, tool_call_id, model_call_id=None,
-        checkpoint_ns="",
+        checkpoint_ns="", read_snapshot=None,
     ):
+        assert read_snapshot is not None and read_snapshot.connection.in_transaction
+        borrowed_snapshots.append(read_snapshot)
         snapshot, resolved_model_call_id = resolve_activation(
             owner_session_id, thread_id=thread_id, tool_call_id=tool_call_id,
-            model_call_id=model_call_id, checkpoint_ns=checkpoint_ns,
+            model_call_id=model_call_id, checkpoint_ns=checkpoint_ns, read_snapshot=read_snapshot,
         )
         assert model_call_id == resolved_model_call_id
         resolutions.append((tool_call_id, snapshot, resolved_model_call_id))
@@ -3239,6 +3389,7 @@ async def test_real_runner_skill_tool_consumes_frozen_provenance_after_live_refr
         assert dispatch.snapshot.model_call_id == dispatch.callback_model_call_id
         assert dispatch.snapshot.execution_id == admission.execution_id
         assert dispatch.snapshot.turn_id == admission.turn_id
+    assert len(borrowed_snapshots) == 2 and all(read.closed for read in borrowed_snapshots)
     assert [call_id for call_id, _, _ in resolutions] == [provider_call_id, provider_call_id]
     assert [model_call_id for _, _, model_call_id in resolutions] == callback_ids[:2]
     assert all(

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -8,7 +9,9 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 import httpx
 
 from .assets import Interaction, ModelStreamCassette
+from .context import ModelCallIdentity, scoped_model_call
 from .errors import ModelStreamMatchError
+from .references import ToolReference, normalize_verified_inputs
 
 _SENSITIVE_KEYS = {
     "api_key",
@@ -299,3 +302,54 @@ class StrictRequestMatcher:
             f"request_id: {summary.request_id!r}, body_keys: {summary.body_keys!r}, "
             f"body: {summary.selected_body!r}}}; candidates={candidates!r}"
         )
+
+
+def semantic_target(cassette: ModelStreamCassette) -> tuple[str, str, str]:
+    """首次录制只使用当前模板声明的单个协议、地址和模型，绝不消费模板响应。"""
+    targets = {
+        (entry.protocol, entry.request.url, entry.request.match.get("model"))
+        for entry in cassette.interactions
+    }
+    if len(targets) != 1 or cassette.metadata.get("protocol") == "mixed":
+        raise ModelStreamMatchError("自动录放须声明唯一模型、协议及目标")
+    protocol, url, model = targets.pop()
+    destination = httpx.URL(url)
+    if (not isinstance(model, str) or not model or destination.userinfo or destination.query
+            or not destination.is_absolute_url or destination.scheme not in {"https", "http"}):
+        raise ModelStreamMatchError("自动录放模板缺少模型或存在不可保留的目标参数")
+    return protocol, url, model
+
+
+def _digest(value: object) -> str:
+    encoded = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return hashlib.sha256(encoded.encode()).hexdigest()
+
+
+@dataclass(frozen=True, slots=True)
+class SemanticRequest:
+    identity: ModelCallIdentity
+    match: dict[str, object]
+    references: tuple[ToolReference, ...]
+
+    @classmethod
+    def bind(cls, request: httpx.Request, target: tuple[str, str, str], purpose: str) -> SemanticRequest:
+        protocol, url, model = target
+        if request.method != "POST" or request.url != httpx.URL(url):
+            raise ModelStreamMatchError("模型请求方法或目标与当前场景不符")
+        try:
+            body = json.loads(request.content)
+        except (UnicodeDecodeError, ValueError):
+            raise ModelStreamMatchError("模型请求缺少 JSON 正文") from None
+        if not isinstance(body, dict) or body.get("model") != model or body.get("stream") is not True:
+            raise ModelStreamMatchError("模型或 stream 与当前场景不符")
+        field = "input" if protocol == "openai_responses_sse" else "messages"
+        if field not in body or set(body) & _SENSITIVE_KEYS:
+            raise ModelStreamMatchError("模型请求与声明协议不符或包含认证字段")
+        identity = scoped_model_call(purpose)
+        references = normalize_verified_inputs(body, identity)
+        fields = {"messages", "input", "instructions", "tools", "system"}
+        digests = {key: _digest(body[key]) for key in fields.intersection(body)}
+        digests["parameters"] = _digest({key: value for key, value in body.items() if key not in fields})
+        return cls(identity, {
+            "model": model, "stream": True, "purpose": purpose, "semantic_sha256": digests,
+        }, references)

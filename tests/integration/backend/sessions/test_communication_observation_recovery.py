@@ -30,6 +30,7 @@ from tests.support.communication.cases import (
 from tests.support.communication.cases import (
     communication_case as communication_case,  # noqa: PLC0414 — 显式注册共享 pytest fixture
 )
+from tests.support.processes.workspace import server_pid
 
 
 async def _message(case: CommunicationCase, session_id: str, text: str) -> dict[str, object]:
@@ -174,7 +175,7 @@ async def test_hard_restart_preserves_unexpired_wait_budget_and_baseline(
     arguments = dict(arguments_for_target)
     if timeout_seconds == 300:
         arguments["timeout_seconds"] = timeout_seconds
-    _send, first, final = await case.plan(source, [
+    send, first, final = await case.plan(source, [
         _tool("send_message_to_thread", {
             **arguments_for_target, "content": "保留待绑定通信", "kind": "result",
         }, "wait-budget-send"),
@@ -216,7 +217,7 @@ async def test_hard_restart_preserves_unexpired_wait_budget_and_baseline(
             assert inbox.job_id is inbox.execution_id is None
             communication_id = inbox.communication_id
             assert frozen.snapshot["identities"] == [{"kind": "communication", "id": communication_id}]
-        # 初次在既有fixture的binder屏障暂停；重启由原claim phase挡住同一持久inbox。
+        # 首次在提交 Thread 输入前暂停，重启后仍在同一收件的领取阶段暂停。
         case.replay.control.arm(communication_id, target_phase)
         # 只用真实消息入口排队；这笔新工作不能进入原wait的冻结集合。
         future = await _message(case, target, "冻结后排队的新目标任务")
@@ -224,11 +225,12 @@ async def test_hard_restart_preserves_unexpired_wait_budget_and_baseline(
         assert future["job_id"] not in json.dumps(frozen.snapshot)
         case.replay.control.advance_wait(timeout_seconds - 10, change_origin=change_origin)
         # startup会先恢复inbox；并行等待启动，让pytest可在它准入前推进原wait预算。
+        previous_pid = server_pid(case.backend)
         restart = asyncio.create_task(case.hard_restart())
         await asyncio.to_thread(case.replay.control.acknowledged, communication_id, target_phase, 60)
         recovery_pid = next(event["pid"] for event in reversed(case.replay.control.events)
                             if event["operation_id"] == communication_id and event["phase"] == target_phase)
-        assert recovery_pid != case.backend.process.pid
+        assert recovery_pid != previous_pid
         resumed_clock = cast(dict[str, object], dispatch_control({"action": "clock"}))
         wait_limit_ns = cast(int, resumed_clock["wait_ns"]) + MAX_WAIT_TIMEOUT_SECONDS * 1_000_000_000
         case.replay.control.release(source_call, source_phase)
@@ -262,7 +264,7 @@ async def test_hard_restart_preserves_unexpired_wait_budget_and_baseline(
         assert waiting_inbox.job_id is waiting_inbox.execution_id is None
         case.replay.control.release(communication_id, target_phase)
         await restart
-        assert case.backend.process.pid == recovery_pid
+        assert server_pid(case.backend) == recovery_pid
         recovered_job = await _completed(case.client, source_dispatch["job_id"])
         with closing(SessionControlStore(source_node / CONTROL_DATABASE_NAME)) as store:
             completed, = store.list_remote_pages(frozen.observation_id, side="source")
@@ -295,11 +297,19 @@ async def test_hard_restart_preserves_unexpired_wait_budget_and_baseline(
             case.replay.control.release(communication_id, target_phase)
         if restart is not None:
             await restart
+    # 收件箱只负责接纳，领取后的 Job 归原投递操作。用发送时的地址查真实回执。
+    receipt = json.loads(case.tool_result(source, send + ":tool-call:wait-budget-send")["content"])
+    assert receipt["communication_id"] == communication_id
     async with asyncio.timeout(60):
         while True:
-            with closing(SessionControlStore(target_node / CONTROL_DATABASE_NAME)) as store:
-                bound = store.get_communication_inbox(communication_id)
-            if bound.state == "execution_bound":
+            response = await case.client.post("/api/gateway/federation/relay", json={
+                "operation": "thread_activity", "target": receipt["target"],
+                "body": {"source": receipt["source"], "target": receipt["target"], "communication_id": communication_id},
+            })
+            observed = response.raise_for_status().json()["data"]
+            if observed["disposition"] == "opened":
                 break
+            assert observed["disposition"] == "queued", observed
             await asyncio.sleep(0.05)
-    await _completed(case.client, bound.job_id)
+    assert observed["job_id"] != future["job_id"]
+    await _completed(case.client, observed["job_id"])

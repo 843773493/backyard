@@ -211,7 +211,7 @@ class DelegatedResultDelivery:
             await self._reconsider_report(session_id, operation_id)
 
     def observe_report_delivery(self, session_id: str, operation_id: str) -> None:
-        """接收原收件绑定和撤回提交，补上与目标 Job 终态交错的窗口。"""
+        """收件结算或撤回后复核回报，即使目标 Job 先结束或输入仍在排队。"""
         if not self._closed and operation_id.startswith(_EXPLICIT_REPORT_PREFIX):
             self._spawn(self._reconsider_report(session_id, operation_id))
 

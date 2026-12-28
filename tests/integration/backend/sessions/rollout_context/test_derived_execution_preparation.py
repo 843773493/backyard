@@ -5,9 +5,11 @@ from __future__ import annotations
 import asyncio
 import json
 from contextlib import contextmanager, nullcontext
+from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import httpx
 import pytest
@@ -108,7 +110,7 @@ async def derived_preparation_case(production_context, summary_model, request, m
     base = controller.scenario.cassette.interactions[0]
     model_name = base.request.match["model"]
     recipe = {"provider_id": "summary", "model_id": "summary", "model": model_name,
-        "endpoint": "https://opencode.ai/zen/v1", "api_key": "${DERIVED_TEST_KEY}", "custom_llm_provider": "openai",
+        "endpoint": "https://provider.invalid/v1", "api_key": "${DERIVED_TEST_KEY}", "custom_llm_provider": "openai",
         "api_mode": {"protocol": "chat_completions", "model_info": {}, "supports_reasoning": {}}}
     config = SimpleNamespace(
         model_cooldowns=ModelCooldowns(),
@@ -125,13 +127,12 @@ async def derived_preparation_case(production_context, summary_model, request, m
                   **config.get_agent_runtime_config("default")}
 
     async def prepare_frozen_model_plan_binding(frozen):
-        assert frozen == model_plan
         return frozen, {}
 
     def expand_llm_model(model):
         return {**model, "api_key": "test-key", "proxy_routes": ProxyRoutes.from_configuration(DirectProxy())}
 
-    config.freeze_model_plan_binding = lambda *_: model_plan
+    config.freeze_model_plan_binding = lambda *_: deepcopy(model_plan)
     config.prepare_frozen_model_plan_binding = prepare_frozen_model_plan_binding
     config.expand_llm_model = expand_llm_model
     config.use_llm_credentials = nullcontext
@@ -216,6 +217,7 @@ async def test_public_freeze_selects_ready_once_and_preserves_prefix_tail_and_co
     case = derived_preparation_case
     saver, session, thread = case.saver, case.session, case.thread
     case.recipe["api_mode"]["model_info"] = {"max_input_tokens": 20_000}
+    expected_plan = deepcopy(case.model_plan)
     case.append("covered-source", "早期唯一约束：" + "original source " * 80)
     _, tool_set = case.settings.derived_tools("default", ("read_file",))
     parent = case.prepare("derived-prefix", supplier=lambda: tool_set)
@@ -247,23 +249,30 @@ async def test_public_freeze_selects_ready_once_and_preserves_prefix_tail_and_co
     assert receipt.status == "completed", receipt.error
     assert again.task_id == first.task_id
     assert case.handler.read_input(handle) == frozen and frozen.deadline == deadline
-    assert frozen.model_plan["models"][0]["model"] == case.model_name
+    assert frozen.model_plan == expected_plan
     assert (frozen.summary_result_ref is not None) == (summary_state == "ready")
     result = case.handler.completed_result(frozen)
     snapshot = saver.get_context_assembly(session, thread, assembly_id=result["dispatch_ref"]["assembly_id"])
-    wire = snapshot.request_hash_preimage
-    assert wire == case.requests[-1]
+    assert snapshot.request_hash_preimage is None and receipt.result.dispatch_ref.request_hash is None
+    assert receipt.result.dispatch_ref.reference_hash == result["dispatch_ref"]["reference_hash"]
+    wire = case.requests[-1]
+    assert wire["model"] == case.model_name
     assert "来源 seal 之后的完整尾部" in str(wire)
     assert "受理之后不加入本次派生" not in str(wire)
-    assert wire["tools"] == parent["snapshot"].request_hash_preimage["tools"]
-    assert wire["messages"][0] == parent["snapshot"].request_hash_preimage["messages"][0]
+    assert wire["tools"] == parent["wire_request"]["tools"]
+    assert wire["messages"][0] == parent["wire_request"]["messages"][0]
     assert ("早期唯一约束" in str(wire)) == (summary_state in {"none", "generating"})
     if summary_state == "ready":
         assert summary.text in str(wire)
+        storage = saver._storage.storage
+        with patch.object(storage, "open_read_snapshot", wraps=storage.open_read_snapshot) as opened:
+            restored = saver.read_derived_summary(frozen)
+            assert restored.text == summary.text and restored.output_refs == summary.output_refs
+            opened.assert_called_once_with(session, thread, frozen.checkpoint_ns)
         assert case.connection.execute("SELECT applied_view_id FROM context_compaction_candidates WHERE candidate_id=?",
             (candidate.candidate_id,)).fetchone() == (None,)
     elif source is None:
-        assert wire["messages"][:len(parent["snapshot"].request_hash_preimage["messages"])] == parent["snapshot"].request_hash_preimage["messages"]
+        assert wire["messages"][:len(parent["wire_request"]["messages"])] == parent["wire_request"]["messages"]
     assert len(case.requests) == (2 if summary is not None else 1)
     assert case.controller.transport.hit_counts == {0: len(case.requests)}
     with case.store.control(session, read_only=True) as control:
@@ -291,9 +300,9 @@ async def test_public_freeze_keeps_only_sources_before_explicit_old_cut(derived_
     old_refs = tuple(item.item_id for item in saver.read_canonical_items(session, thread))[1:]
     late = case.append("new-input", "显式范围之后的原始输入")
     case.manager.observe("instruction:R01", "显式范围之后才生效的来源", revision="instructions:3")
-    latest = case.prepare("old-cut-late", supplier=lambda: tool_set, accepted_turn=late)["snapshot"]
-    parent_wire = latest.request_hash_preimage
-    assert "范围内有效来源" in str(kept["snapshot"].request_hash_preimage)
+    prepared = case.prepare("old-cut-late", supplier=lambda: tool_set, accepted_turn=late)
+    latest, parent_wire = prepared["snapshot"], prepared["wire_request"]
+    assert "范围内有效来源" in str(kept["wire_request"])
     assert "显式范围之后才生效的来源" in str(parent_wire)
     assert old_refs[-1] == cutoff["root_input_item_id"]
     namespace = case.connection.execute("SELECT * FROM checkpoint_namespace_state").fetchall()
@@ -312,7 +321,7 @@ async def test_public_freeze_keeps_only_sources_before_explicit_old_cut(derived_
     assert before.index("范围内原始输入") < before.index("范围内有效来源") < before.index("显式来源的最后一条输入")
     assert "显式范围之后的原始输入" not in before
     assert "显式范围之后才生效的来源" not in before
-    original = parent["snapshot"].request_hash_preimage
+    original = parent["wire_request"]
     assert wire["messages"][0] == original["messages"][0]
     assert wire["tools"] == original["tools"]
     assert case.handler.read_input(handle) == frozen
@@ -395,7 +404,7 @@ async def test_public_default_empty_authorization_pairs_denial_without_loading_o
     assert navigations == []
     assert len(case.requests) == 2
     for wire in case.requests:
-        assert wire["tools"] == parent["snapshot"].request_hash_preimage["tools"]
+        assert wire["tools"] == parent["wire_request"]["tools"]
     second = case.requests[1]
     tool, = (message for message in second["messages"] if message["role"] == "tool")
     assert tool["tool_call_id"] == "read-large" and "derived-tool-denied" in str(tool["content"])
@@ -495,7 +504,7 @@ def test_naming_seeks_across_sparse_history(derived_preparation_case, monkeypatc
             for ordinal in range(cutoff + 1, cutoff + 32769)
         ))
     plan = case.connection.execute("EXPLAIN QUERY PLAN " + _READ_VIEW_TEXT["question"],
-        {"view": view, "facet": "question", "cutoff": cutoff + 32768, "limit": 2048}).fetchall()
+        {"view": view, "facet": "question", "cutoff": cutoff + 32768, "length_only": False}).fetchall()
     print("naming query plan:", [row[3] for row in plan])
     assert any("SEARCH" in row[3] and "block_directory_question_seek" in row[3] for row in plan)
     steps.clear()

@@ -16,9 +16,6 @@ from app.domain.communication_observation import (
 )
 from app.services.business.communication.addresses import GlobalThreadAddress
 from app.services.business.communication.errors import CommunicationRelayRefused
-from app.services.infrastructure.gateway_communication_client import (
-    GatewayCommunicationClient,
-)
 from tests.support.communication.probe import (
     SOURCE_SESSION,
     SOURCE_THREAD,
@@ -38,7 +35,7 @@ from tests.unit.services.infrastructure.gateway_clients.test_gateway_communicati
 def communication_invocation(
     request: pytest.FixtureRequest, ready_responses: ReadyResponses,
 ) -> tuple[Callable[[], Awaitable[object]], dict[str, object]]:
-    client = GatewayCommunicationClient(gateway_url="http://communication-errors.test")
+    client = ready_responses.client()
     target = GlobalThreadAddress(GATEWAY_ID, WORKSPACE_ID, SOURCE_SESSION, SOURCE_THREAD)
     if request.param == "discovery":
         return (lambda: client.resolve_main(source=target, session_id=SOURCE_SESSION)), {
@@ -74,10 +71,10 @@ async def test_communication_http_error_keeps_request_and_classification_without
     async def respond(client, method, path, **kwargs):
         requests.append(copy.deepcopy({
             "method": method, "url": str(client.base_url.join(path)),
-            "headers": dict(client.headers), "json": kwargs["json"],
-            "timeout": client.timeout.as_dict(),
+            "headers": dict(kwargs["headers"]), "json": kwargs["json"],
+            "timeout": kwargs["timeout"],
         }))
-        request = httpx.Request(method, client.base_url.join(path), headers=client.headers)
+        request = httpx.Request(method, client.base_url.join(path), headers=kwargs["headers"])
         error_body = {**body, "request_id": REQUEST_ID} if isinstance(body, dict) else body
         response = httpx.Response(
             status if rejected else 200, request=request,
@@ -118,8 +115,8 @@ async def test_communication_observation_rejections_preserve_original_public_cod
     async def respond(client, method, path, **kwargs):
         requests.append(copy.deepcopy({
             "method": method, "url": str(client.base_url.join(path)),
-            "headers": dict(client.headers), "json": kwargs["json"],
-            "timeout": client.timeout.as_dict(),
+            "headers": dict(kwargs["headers"]), "json": kwargs["json"],
+            "timeout": kwargs["timeout"],
         }))
         return httpx.Response(409 if rejected else 200, request=httpx.Request(method, client.base_url.join(path)), json={
             "request_id": REQUEST_ID,
@@ -160,7 +157,7 @@ async def test_communication_error_codes_require_matching_response_identity(
             del payload["request_id"]
         if identity == "header_missing":
             del headers["X-Request-ID"]
-        request = httpx.Request(method, client.base_url.join(path), headers=client.headers)
+        request = httpx.Request(method, client.base_url.join(path), headers=kwargs["headers"])
         assert request.headers["X-Request-ID"] == REQUEST_ID
         response = httpx.Response(409, request=request, json=payload, headers=headers)
         responses.append(response)
@@ -204,10 +201,10 @@ async def test_communication_connection_failure_preserves_original_type_request_
     async def respond(client, method, path, **kwargs):
         requests.append(copy.deepcopy({
             "method": method, "url": str(client.base_url.join(path)),
-            "headers": dict(client.headers), "json": kwargs["json"],
-            "timeout": client.timeout.as_dict(),
+            "headers": dict(kwargs["headers"]), "json": kwargs["json"],
+            "timeout": kwargs["timeout"],
         }))
-        request = httpx.Request(method, client.base_url.join(path), headers=client.headers)
+        request = httpx.Request(method, client.base_url.join(path), headers=kwargs["headers"])
         if rejected:
             failure = failure_type("原生连接失败: " + native_path, request=request if with_request else None)
             failures.append(failure)

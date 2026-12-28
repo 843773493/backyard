@@ -1,9 +1,8 @@
-"""对话中的模型操作只消费已发布选项，凭据选择只交给发起窗口。"""
+"""对话中的模型操作只消费已发布选项，凭据选择与登录由本人独立办理。"""
 
 from __future__ import annotations
 
 import asyncio
-import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
@@ -18,7 +17,7 @@ from app.schemas.internal_v2.llm_probe import (
     LlmTestRequest,
     LlmTestResultDTO,
 )
-from app.services.infrastructure.client_actions import request_client_action
+from app.services.infrastructure.client_actions import client_action_required
 from app.services.infrastructure.config.llm_catalog import public_endpoint
 from app.services.infrastructure.config.state import ConfigConflictError
 from app.services.infrastructure.provider_usage.capture import model_test_scope
@@ -45,9 +44,7 @@ class ModelActionPreview:
     action: ModelAction
     request: LlmDiscoverRequest
     details: dict[str, str]
-    endpoint: str
     oauth: bool
-    profile: str | None
     baseline: dict[str, ConfigSourceBaselineDTO]
 
 
@@ -70,7 +67,6 @@ async def preview_model_action(service: ConfigService, document: ConfigSourceDoc
         raise ValueError("缺少已发布的模型选项")
     endpoint = str(node.options["endpoint"])
     oauth = bool(node.options.get("auth"))
-    profile = None
     base = {"gateway_id": document.gateway_id, "workspace_id": document.workspace_id, "provider_id": provider,
                 "mode": "active", "edit_version": 0, "expected_active_revision": inspection.active_revision,
                 "expected_active_digest": inspection.active_digest}
@@ -79,22 +75,9 @@ async def preview_model_action(service: ConfigService, document: ConfigSourceDoc
     change = "不改配置"
     activation = "仅授权本次请求，可能产生费用。结果只代表该次观察。"
     if action.action == "credential":
-        if not oauth:
-            location = next(item for item in node.chain if item.node_id == node.node_id)
-            if (not document.writable or location.source_key != document.source_key
-                    or not re.fullmatch(r"/profiles/[^/]+", location.definition_path)):
-                raise ValueError("共享、只读或继承的 Provider 请在所属设置来源绑定")
-            graph = service.get_active_snapshot().graph
-            for key, entry in document.effective["llm"]["providers"].items():
-                nodes = [graph.resolve_provider(key), *(graph.resolve_model(key, model) for model in entry["models"])]
-                for consumer in nodes:
-                    if any(parent.node_id == node.node_id for parent in consumer.chain) and (
-                            key != provider or consumer.settings["model_options"]["endpoint"] != endpoint):
-                        raise ValueError("跨服务或跨地址共享凭据的节点请在所属设置来源绑定")
-            profile = location.definition_path.split("/")[-1].replace("~1", "/").replace("~0", "~")
-            change = "在原窗口选择或新建凭据，另行确认保存工作区 Provider 引用"
-        outbound = ("由目标机的 codex login 完成 OAuth 授权" if oauth else "凭据仅提交到目标 Gateway 密钥库")
-        activation = "不调用模型。保存引用后仍需单独授权测试。"
+        change = "仅返回本人办理入口，不打开窗口或修改配置"
+        outbound = "本次不发送凭据或请求"
+        activation = "由本人在目标机完成 OAuth 登录" if oauth else "请核对服务商和地址，选择或创建凭据后另行保存来源"
     elif action.action == "discover":
         if not node.catalog_url:
             raise ValueError("当前服务不支持目录发现")
@@ -111,26 +94,19 @@ async def preview_model_action(service: ConfigService, document: ConfigSourceDoc
         "effective_diff": f"当前已发布版本 {inspection.active_revision} · {provider}",
         "outbound": outbound, "activation": activation,
     }
-    return ModelActionPreview(action, request, details, endpoint, oauth, profile, document.source_baseline)
+    return ModelActionPreview(action, request, details, oauth, document.source_baseline)
 
 
 async def select_model_credential(preview: ModelActionPreview) -> dict:
-    request = preview.request
-    result = await request_client_action("model.credential", {
-        "gateway_id": request.gateway_id, "workspace_id": request.workspace_id, "provider_id": request.provider_id,
-        "active_revision": request.expected_active_revision, "active_digest": request.expected_active_digest,
-        "endpoint": preview.endpoint, "oauth": preview.oauth,
-    })
-    state = result.get("state")
-    if state == "selected" and not preview.oauth:
-        reference = result.get("reference")
-        if isinstance(reference, str) and re.fullmatch(r"secret:sec_[a-f0-9]{32}", reference):
-            return {"state": state, "reference": reference}
-    if state == "unverified":
-        return {"state": state, "credential_bound": True, "saved": False, "verified": False}
-    if state in ("cancelled", "login_required", "unavailable", "unsupported", "busy", "failed", "unknown"):
-        return {"state": state, "verified": False}
-    raise ValueError("凭据选择回执无效")
+    provider = preview.request.provider_id
+    if preview.oauth:
+        result = client_action_required(f"服务商 {provider} 需要本人完成 OAuth 登录", "目标机的 Codex 环境 → codex login")
+    else:
+        result = client_action_required(
+            "请本人核对服务商与地址，在所属来源选择或创建凭据并保存。不要在对话中发送密钥",
+            f"设置 → 模型与 Provider → {provider} → 设置 API 密钥",
+        )
+    return {**result, "verified": False}
 
 
 async def run_model_probe(service: ConfigService, preview: ModelActionPreview, operation_id: str) -> dict:

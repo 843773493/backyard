@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
 from io import TextIOBase
@@ -16,6 +15,7 @@ from app.services.infrastructure.message_stream_store import (
     MessageStreamError,
     MessageStreamStore,
 )
+from tests.support.legacy_message_stream import seed_legacy_stream
 from tests.unit.services.infrastructure.test_message_stream_store import (
     MessageStreamStoreCase,
 )
@@ -38,8 +38,7 @@ async def test_cold_read_rejection_survives_diagnostic_sink_failure(
     thread = resolver.main_thread_id(session)
     writer = await store.open(session_id=session, thread_id=thread, turn_id="read-diagnostics")
     await writer.commit("stream.completed", {"status": "completed"})
-    if store._snapshot_tasks:
-        await asyncio.gather(*store._snapshot_tasks.values())
+    await seed_legacy_stream(store, writer.turn_stream_id)
     expected = await store.list_events(session_id=session, turn_stream_id=writer.turn_stream_id)
     paths = {
         "index": store._index_path(session),
@@ -139,7 +138,7 @@ async def test_cold_read_rejection_survives_diagnostic_sink_failure(
             assert all(str(failure) in diagnostic for failure in failures)
             assert "diagnostic_sink_error=" + type(failures[0]).__name__ in str(error)
         assert writer.turn_stream_id not in reader._states
-        assert writer.turn_stream_id not in reader._event_ids_loaded
+        assert writer.turn_stream_id not in reader._event_ids
         assert {name: path.read_bytes() if path.exists() else None for name, path in paths.items()} == damaged
     finally:
         for name, original in originals.items():
@@ -162,8 +161,7 @@ async def test_native_read_failure_keeps_exact_cause_and_all_original_bytes(
     thread = resolver.main_thread_id(session)
     writer = await store.open(session_id=session, thread_id=thread, turn_id="native-read")
     await writer.commit("stream.completed", {"status": "completed"})
-    if store._snapshot_tasks:
-        await asyncio.gather(*store._snapshot_tasks.values())
+    await seed_legacy_stream(store, writer.turn_stream_id)
     events = await store.list_events(session_id=session, turn_stream_id=writer.turn_stream_id)
     paths = {
         "events": store._stream_path(session, writer.turn_stream_id),
@@ -229,6 +227,6 @@ async def test_native_read_failure_keeps_exact_cause_and_all_original_bytes(
         assert "diagnostic_sink_error=" + type(failure).__name__ in str(caught.value)
         assert str(failure) in "".join(format_exception(caught.value))
     assert {name: path.read_bytes() if path.exists() else None for name, path in paths.items()} == originals
-    assert writer.turn_stream_id not in cold._states and writer.turn_stream_id not in cold._event_ids_loaded
+    assert writer.turn_stream_id not in cold._states and writer.turn_stream_id not in cold._event_ids
     await cold.open_existing(session_id=session, thread_id=thread, turn_id=writer.turn_id)
     assert await cold.list_events(session_id=session, turn_stream_id=writer.turn_stream_id) == events

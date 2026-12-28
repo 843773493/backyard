@@ -1278,6 +1278,11 @@ export declare type PluginPackageManifest = Message<"backyard.gateway.v2.PluginP
    * @generated from field: optional bool redistributable = 9;
    */
   redistributable?: boolean | undefined;
+
+  /**
+   * @generated from field: repeated string executables = 10;
+   */
+  executables: string[];
 };
 
 /**
@@ -2273,6 +2278,81 @@ export declare type PluginTarget = Message<"backyard.gateway.v2.PluginTarget"> &
  * Use `create(PluginTargetSchema)` to create a new message.
  */
 export declare const PluginTargetSchema: GenMessage<PluginTarget>;
+
+/**
+ * 仅在用户选择桌面服务时列出本机已认证的入站连接，不表示已获对端授权。
+ *
+ * @generated from message backyard.gateway.v2.ReverseDesktopChannelDTO
+ */
+export declare type ReverseDesktopChannelDTO = Message<"backyard.gateway.v2.ReverseDesktopChannelDTO"> & {
+  /**
+   * @generated from field: string gateway_id = 1;
+   */
+  gatewayId: string;
+
+  /**
+   * @generated from field: string gateway_connection_id = 2;
+   */
+  gatewayConnectionId: string;
+
+  /**
+   * @generated from field: string reverse_channel_id = 3;
+   */
+  reverseChannelId: string;
+};
+
+/**
+ * Describes the message backyard.gateway.v2.ReverseDesktopChannelDTO.
+ * Use `create(ReverseDesktopChannelDTOSchema)` to create a new message.
+ */
+export declare const ReverseDesktopChannelDTOSchema: GenMessage<ReverseDesktopChannelDTO>;
+
+/**
+ * @generated from message backyard.gateway.v2.ReverseDesktopDirectoryDTO
+ */
+export declare type ReverseDesktopDirectoryDTO = Message<"backyard.gateway.v2.ReverseDesktopDirectoryDTO"> & {
+  /**
+   * @generated from field: repeated backyard.gateway.v2.ReverseDesktopChannelDTO items = 1;
+   */
+  items: ReverseDesktopChannelDTO[];
+};
+
+/**
+ * Describes the message backyard.gateway.v2.ReverseDesktopDirectoryDTO.
+ * Use `create(ReverseDesktopDirectoryDTOSchema)` to create a new message.
+ */
+export declare const ReverseDesktopDirectoryDTOSchema: GenMessage<ReverseDesktopDirectoryDTO>;
+
+/**
+ * @generated from message backyard.gateway.v2.ReverseDesktopBindingDTO
+ */
+export declare type ReverseDesktopBindingDTO = Message<"backyard.gateway.v2.ReverseDesktopBindingDTO"> & {
+  /**
+   * @generated from field: backyard.gateway.v2.ReverseDesktopChannelDTO channel = 1;
+   */
+  channel?: ReverseDesktopChannelDTO | undefined;
+
+  /**
+   * @generated from field: string registration_id = 2;
+   */
+  registrationId: string;
+
+  /**
+   * @generated from field: string instance_id = 3;
+   */
+  instanceId: string;
+
+  /**
+   * @generated from field: string package_version = 4;
+   */
+  packageVersion: string;
+};
+
+/**
+ * Describes the message backyard.gateway.v2.ReverseDesktopBindingDTO.
+ * Use `create(ReverseDesktopBindingDTOSchema)` to create a new message.
+ */
+export declare const ReverseDesktopBindingDTOSchema: GenMessage<ReverseDesktopBindingDTO>;
 
 /**
  * 已安装的静态配置贡献；读取不要求运行实例，也不制造绑定。

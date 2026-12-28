@@ -30,7 +30,7 @@ class SourceConfigPaths(TypedDict):
 
 
 @pytest.fixture
-async def private_source(mcp_vault, empty_workspace_scope: tuple[str, Path], tmp_path: Path, monkeypatch):
+async def private_source(mcp_vault, config_gateway, empty_workspace_scope: tuple[str, Path], tmp_path: Path, monkeypatch):
     import app.services.infrastructure.config_service.config_source_layers as source_layers
 
     workspace_id, root = empty_workspace_scope
@@ -45,6 +45,7 @@ async def private_source(mcp_vault, empty_workspace_scope: tuple[str, Path], tmp
     kwargs = SourceConfigPaths(config_dir=directory, inline_config_path=inline, config_path=directory / "workspace.jsonc", workspace_root=root)
     with WorkspaceStateStore(workspace_root=root) as store:
         service = ConfigService(**kwargs, workspace_state_store=store)
+        config_gateway(service, lambda _: pytest.fail("私有凭据测试不得发起额外网络请求"))
         service.get_snapshot()
         service.validate_workspace_config()
         reference = await McpPrivateInputStore(workspace_root=root, config_service=service).write(
@@ -54,7 +55,7 @@ async def private_source(mcp_vault, empty_workspace_scope: tuple[str, Path], tmp
         yield workspace_id, service, store, reference, path, kwargs, initial
 
 
-async def test_reference_survives_source_candidate_cas_save_and_cold_snapshot(private_source):
+async def test_reference_survives_source_candidate_cas_save_and_cold_snapshot(private_source, config_gateway):
     workspace_id, service, store, reference, path, kwargs, initial = private_source
     assert (reference.workspace_id, reference.server_id, reference.header_name, reference.endpoint) == (
         workspace_id, "secure", "Authorization", "https://service.test/mcp",
@@ -83,6 +84,7 @@ async def test_reference_survives_source_candidate_cas_save_and_cold_snapshot(pr
     assert saved.edit.state == "active" and path.read_text() == text
     assert SECRET not in saved.model_dump_json() and "backyard-redacted:" not in saved.jsonc
     restarted = ConfigService(**kwargs, workspace_state_store=store)
+    config_gateway(restarted, lambda _: pytest.fail("冷恢复不得发起额外网络请求"))
     assert restarted.get_mcp_config()["servers"]["secure"]["headers"]["Authorization"] == reference.model_dump(mode="json")
     cold_private_store = McpPrivateInputStore(workspace_root=kwargs["workspace_root"], config_service=restarted)
     assert await cold_private_store.resolve(

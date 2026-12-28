@@ -299,7 +299,7 @@ async def test_interleaved_tool_declarations_keep_source_order_and_individual_co
             timestamp=items[0].created_at, canonical_items=items,
         )
         assert [item.item_id for item in restored] == [item.item_id for item in items]
-        assert [item.content_hash for item in restored] == [item.content_hash for item in items]
+        assert [item.payload for item in restored] == [item.payload for item in items]
         assert [item.projection_group for item in restored] == [item.projection_group for item in items]
 
     snapshot = message_stream_to_json(message_stream_to_proto(await writer.snapshot()))["payload"]
@@ -429,7 +429,7 @@ async def test_delayed_result_commit_does_not_extend_real_execution_interval(
         assert len(restored) == 1
         assert restored[0].item_id == item.item_id
         assert restored[0].payload == item.payload
-        assert restored[0].content_hash == item.content_hash
+        assert restored[0].item_sequence == item.item_sequence
         assert restored[0].tool_execution == item.tool_execution
 
     # 冷启动后走公开历史读取入口；默认工具摘要不依赖先加载结果所在页。

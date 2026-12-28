@@ -106,12 +106,22 @@ def test_detail_snapshot_rejects_same_owner_from_another_workspace(
     )
     target = DetailPayload.for_owner(store, record.detail_ref)
     before = target.read()
-    with (
-        RolloutCheckpointSaver(foreign_detail_sessions) as foreign,
-        foreign._storage.storage.open_read_snapshot(SESSION_ID, thread) as snapshot,
-        pytest.raises(ValueError, match="read snapshot 与 detail 工作区不一致"),
-    ):
-        store.read(session_id=SESSION_ID, thread_id=thread, record=record, snapshot=snapshot)
+    with RolloutCheckpointSaver(foreign_detail_sessions) as foreign:
+        with foreign._storage.storage.open_read_snapshot(SESSION_ID, thread) as snapshot:
+            with RolloutCheckpointSaver(detail_sessions) as local, pytest.raises(ValueError, match="read snapshot 与目标 rollout 工作区不一致"):
+                local._storage.executions.execution_admission_for_job(
+                    SESSION_ID, thread_id=thread, job_id="foreign-job", snapshot=snapshot,
+                )
+            with pytest.raises(ValueError, match="read snapshot 与 detail 工作区不一致"):
+                store.read(session_id=SESSION_ID, thread_id=thread, record=record, snapshot=snapshot)
+            with pytest.raises(ValueError, match="同时指定"):
+                store.read(session_id=SESSION_ID, thread_id=thread, record=record,
+                           snapshot=snapshot, connection=snapshot.connection)
+        with (
+            foreign._storage.storage.write_connection(SESSION_ID, thread) as writer,
+            pytest.raises(ValueError, match="connection 与 detail 工作区不一致"),
+        ):
+            store.read(session_id=SESSION_ID, thread_id=thread, record=record, connection=writer)
     assert target.read() == before
     assert store.read(session_id=SESSION_ID, thread_id=thread, record=record)["detail"] == {
         "text": "当前工作区的冻结正文",
@@ -146,6 +156,23 @@ def test_detail_store_round_trip_uses_thread_sqlite(
         )["detail"]
         == detail
     )
+
+
+def test_duplicate_detail_requires_same_manifest_and_payload(
+    detail_store, detail_arguments, detail_sessions,
+) -> None:
+    registry = RolloutContextStore(detail_sessions).assemblies
+    prepared = detail_store.prepare(**detail_arguments)
+    registry.register_context_plan_details((prepared, prepared))
+    other = detail_store.prepare(**detail_arguments)
+    for conflict in (
+        replace(prepared, raw=prepared.raw + b" "),
+        replace(prepared, record=replace(prepared.record, source_revision="other")),
+    ):
+        with pytest.raises(ValueError, match="detail_ref 已存在但 manifest 冲突"):
+            registry.register_context_plan_details((other, conflict))
+        assert not DetailPayload.for_owner(detail_store, other.record.detail_ref).exists()
+        assert DetailPayload.for_owner(detail_store, prepared.record.detail_ref).read() == prepared.raw
 
 
 def test_prepared_detail_freezes_bytes_and_cold_read_rejects_tampering(

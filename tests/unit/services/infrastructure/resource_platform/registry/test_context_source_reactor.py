@@ -27,7 +27,6 @@ from app.services.infrastructure.resource_platform.sources.workspace_file_resour
     WorkspaceFileResourceSnapshot,
 )
 from app.services.infrastructure.rollout_context.runtime.context_sources.context_source_control_state import (
-    ContextSourceOwnerKey,
     ContextSourceRebuildState,
 )
 from app.services.infrastructure.rollout_context.runtime.context_sources.context_source_manager import (
@@ -43,9 +42,6 @@ from app.services.infrastructure.workspace_file_watch_service import (
     WorkspaceFileChange,
     WorkspaceFileChangeBatch,
     WorkspaceFileWatchService,
-)
-from tests.support.rollout.context_registry import (
-    registry_db as registry_db,  # noqa: PLC0414 - 显式注入 pytest fixture
 )
 from tests.unit.services.infrastructure.rollout_context.conftest import (
     SourceSealCase,
@@ -153,7 +149,7 @@ async def test_reactor_marks_pending_observation_from_registry_event(
         assert manager.pending_observation_count() == 1
         initial = tuple(reactor.drain())
         assert len(initial) == 1 and initial[0].revision == registration.revision
-        assert reactor.content_for(initial[0]) == registration.content
+        assert initial[0].content == registration.content
         assert manager.pending_observation_count() == 0
 
         # 来源变化：watcher 侧定点刷新发布轻量 change 通知，reactor 只登记
@@ -172,8 +168,13 @@ async def test_reactor_marks_pending_observation_from_registry_event(
         observations = tuple(reactor.drain())
         assert [item.source_id for item in observations] == ["skill:demo"]
         assert observations[0].revision == changed.revision
-        # 正文只在消费时从 registry 的权威内存快照读取。
-        assert reactor.content_for(observations[0]) == "v2\n"
+        # drain 返回后再次发布，已交给消费者的 revision 与正文仍须成对。
+        _write_skill(tmp_path / "workspace", "v3\n")
+        newer = registry.refresh(SKILL_URI)
+        assert newer.revision != changed.revision
+        assert observations[0].content == "v2\n"
+        latest, = reactor.drain()
+        assert (latest.revision, latest.content) == (newer.revision, "v3\n")
         assert manager.pending_observation_count() == 0
         assert lifetime_scope.snapshot().resource_count == 1
     finally:
@@ -283,7 +284,7 @@ async def test_watcher_event_reaches_csm_pending_observation(tmp_path: Path) -> 
 
             observations = tuple(reactor.drain())
             assert [item.revision for item in observations] == [updated.revision]
-            assert reactor.content_for(observations[0]) == "v2\n"
+            assert observations[0].content == "v2\n"
         finally:
             await registry.stop()
     finally:
@@ -422,7 +423,7 @@ async def test_raw_watcher_overflow_reconciles_registered_sources_through_csm(
     assert any(event.gap for event in observed_events)
     assert manager.pending_observation_count() == 3
     observed = tuple(reactor.drain())
-    assert {item.source_id: reactor.content_for(item) for item in observed} == {
+    assert {item.source_id: item.content for item in observed} == {
         f"skill:demo{index}": f"overflow-{index}\n" for index in range(3)
     }
     assert {item.revision for item in observed} == {registry.snapshot(uri).revision for uri in uris}
@@ -497,7 +498,7 @@ async def test_channel_gap_marks_all_sources_and_recovers(tmp_path: Path, direct
 
 @pytest.mark.asyncio
 async def test_optional_file_reactor_and_rebuild_consume_only_published_revisions(
-    tmp_path: Path, registry_db, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, source_seal_case: SourceSealCase, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """缺失、空文件、正文与删除都先由原 reader 发布；CSM 消费与重建不读源。"""
     workspace = tmp_path / "workspace"
@@ -508,9 +509,7 @@ async def test_optional_file_reactor_and_rebuild_consume_only_published_revision
     registry = WorkspaceFileResourceRegistry(
         workspace_root=workspace, watch_service=watch, project_root=tmp_path,
     )
-    saver, session, _connection, _accepted = registry_db
-    owner = ContextSourceOwnerKey(session, saver._storage.storage.main_thread_id(session))
-    manager = ContextSourceManager(owner=owner, control_state_port=saver)
+    manager = source_seal_case.manager()
     manager.register(
         ContextSourceDescriptor(
             source_id="workspace-guide", source_kind="workspace_instructions",
@@ -525,6 +524,7 @@ async def test_optional_file_reactor_and_rebuild_consume_only_published_revision
     )
     manager.bind_published_revision_supplier(reactor.freeze_published_sources)
     revisions = []
+    applied = None
 
     def forbid_source_io(*_args, **_kwargs):
         raise AssertionError("reactor/CSM rebuild 只能消费原 owner 的已发布内存 revision")
@@ -556,11 +556,13 @@ async def test_optional_file_reactor_and_rebuild_consume_only_published_revision
                 reactor.sync_sources()
                 observed = tuple(reactor.drain())
                 assert len(observed) == 1 and observed[0].revision == published.revision
-                assert reactor.content_for(observed[0]) == published.content
-                assert manager.observe(
-                    observed[0].source_id, reactor.content_for(observed[0]),
+                assert observed[0].content == published.content
+                result = manager.observe(
+                    observed[0].source_id, observed[0].content,
                     revision=observed[0].revision,
-                ).status == "accepted"
+                )
+                assert result.status == "accepted"
+                assert result.pending is (bool(body) or applied is not None)
                 assert manager.source_observation_state("workspace-guide") == (
                     "tracked", published.revision,
                 )
@@ -568,18 +570,32 @@ async def test_optional_file_reactor_and_rebuild_consume_only_published_revision
                 assert [(item.revision, item.content) for item in frozen] == [
                     (published.revision, published.content),
                 ]
+                if body:
+                    # 观察只更新候选。真实封存后，删除才有需要撤销的模型可见基准。
+                    receipt, _ = source_seal_case.seal(manager)
+                    activation, = receipt.deltas
+                    assert (activation.kind, activation.revision) == ("activation", published.revision)
+                    applied = activation.revision
                 rebuild = ContextSourceRebuildState(
                     transition=PendingPrefixEpochTransition(
                         transition_id=f"optional-rebuild-{index}", reason=EpochReason.REWIND,
-                    ), states=saver.load_context_source_control_states(owner),
+                    ), states=source_seal_case.saver.load_context_source_control_states(source_seal_case.owner),
                 )
                 batch = manager.prepare_rebuild_sources(rebuild)
+                if applied is None:
+                    # 可选文件的缺失和空文件各有可观察版本，首次为空时都不激活。
+                    assert batch.sources == batch.deltas == ()
+                    continue
                 assert [(item.revision, item.content) for item in batch.sources] == [
                     (published.revision, published.content),
                 ]
-                assert len(batch.deltas) == 1
-                assert batch.deltas[0].kind == "rebuild"
-                assert batch.deltas[0].revision == published.revision
+                if body:
+                    assert batch.deltas == ()
+                else:
+                    removal, = batch.deltas
+                    assert (removal.kind, removal.previous_revision, removal.revision, removal.content) == (
+                        "rebuild", applied, published.revision, "",
+                    )
         assert revisions[0] == revisions[3]
         assert len(set(revisions[:3])) == 3
     finally:
@@ -633,7 +649,7 @@ async def cold_file_source_case(
         reactor.sync_sources()
         for observation in reactor.drain():
             assert manager.observe(
-                observation.source_id, reactor.content_for(observation), revision=observation.revision,
+                observation.source_id, observation.content, revision=observation.revision,
             ).status == "accepted"
         _receipt, binding = source_seal_case.seal(manager)
         assert [(item.source_id, item.previous_revision, item.revision) for item in binding.source_revisions] == [
@@ -701,7 +717,7 @@ async def test_cold_file_first_binding_reconciles_published_snapshot(
         observed = tuple(case.reactor.drain())
         assert len(observed) == 1 and observed[0].revision == published.revision
         result = case.manager.observe(
-            source_id, case.reactor.content_for(observed[0]), revision=observed[0].revision,
+            source_id, observed[0].content, revision=observed[0].revision,
         )
         batch = case.manager.prepare_sources()
         assert [(source.revision, source.content, source.applied_revision) for source in batch.sources] == [

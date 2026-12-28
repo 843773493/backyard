@@ -22,6 +22,7 @@ from tests.support.trace import get_trace_payload
 
 
 @pytest.mark.asyncio
+@pytest.mark.upstream("model", live_only=True)
 async def test_agent_initialization(client: httpx.AsyncClient):
     """验证后端可通过 HTTP 正常创建会话并接受消息。"""
     response = await client.post(
@@ -46,6 +47,7 @@ async def test_agent_initialization(client: httpx.AsyncClient):
 
 
 @pytest.mark.asyncio
+@pytest.mark.upstream("model", live_only=True)
 async def test_single_step_execution(client: httpx.AsyncClient):
     """最小单步执行测试。"""
     response = await client.post(
@@ -71,6 +73,7 @@ async def test_single_step_execution(client: httpx.AsyncClient):
 
 
 @pytest.mark.asyncio
+@pytest.mark.upstream("model", live_only=True)
 async def test_llm_request_log_round_trip(
     client: httpx.AsyncClient,
     e2e_workspace_root_path: str,
@@ -140,6 +143,7 @@ async def test_llm_request_log_round_trip(
 
 
 @pytest.mark.asyncio
+@pytest.mark.upstream("model", live_only=True)
 async def test_reply_token_usage_is_persisted_in_trace_and_message(
     client: httpx.AsyncClient,
 ):
@@ -195,6 +199,7 @@ async def test_reply_token_usage_is_persisted_in_trace_and_message(
 
 
 @pytest.mark.asyncio
+@pytest.mark.upstream("model", live_only=True)
 async def test_session_isolation(client: httpx.AsyncClient):
     """不同 session 具有隔离状态。"""
     create_a_response = await client.post(

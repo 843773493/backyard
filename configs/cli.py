@@ -58,8 +58,8 @@ def _prepare_startup_configuration(
     gateway_root: Path,
     workspace: Path | None,
     project_root: Path | None,
+    migrate_only: bool,
     preview: bool = False,
-    allow_incompatible_workspaces: bool = False,
     include_deferred_rollouts: bool = False,
 ) -> dict[str, object]:
     from configs.maintenance.layout import (
@@ -83,17 +83,24 @@ def _prepare_startup_configuration(
     legacy_gateway_root = default_root.expanduser().resolve() / ".bkyd/gateway"
     gateway_layout_target = backyard_home / "state/gateway"
     journals = (config_root / ".runtime-logging-migration.json", gateway_root / ".workspace-identity-migration.json")
-    if any(path.exists() and json.loads(path.read_text(encoding="utf-8"))["state"] != "completed" for path in journals):
+    recovering = any(path.exists() and json.loads(path.read_text(encoding="utf-8"))["state"] != "completed" for path in journals)
+    user_plan = None if recovering else plan_legacy_user_configuration(
+        config_root=config_root, gateway_schema_path=gateway_schema,
+        workspace_schema_path=workspace_schema,
+    )
+    # 预览也用于首次启动与回滚检测。只有显式提交迁移要求输入完整，旧单文件由原计划拆分。
+    if migrate_only and not preview and user_plan is None:
+        missing = [path for path in (config_root / "gateway.jsonc", config_root / "workspace.jsonc")
+                   if not path.is_file()]
+        if missing:
+            raise FileNotFoundError(f"没有可迁移的完整用户配置: {missing}")
+    if recovering:
         return {"migrated_user_layout": False, "migrated_workspace_layout": False,
                 "upgrades": prepare_startup_migrations(
                     backyard_home=backyard_home, project_root=project_root or Path.cwd(),
                     gateway_root=gateway_root, workspaces=(workspace,) if workspace is not None else (),
-                    preview=preview, allow_incompatible_workspaces=allow_incompatible_workspaces,
+                    preview=preview, allow_incompatible_workspaces=not migrate_only,
                 )}
-    user_plan = plan_legacy_user_configuration(
-        config_root=config_root, gateway_schema_path=gateway_schema,
-        workspace_schema_path=workspace_schema,
-    )
     # 预检读取尚未搬动的原 owner；真正启动仍使用同一个目标 Gateway 根。
     source_gateway_root = (legacy_gateway_root if default_home and legacy_gateway_root.exists()
                            and gateway_root == gateway_layout_target else gateway_root)
@@ -157,7 +164,7 @@ def _prepare_startup_configuration(
     upgrades = prepare_startup_migrations(
         backyard_home=backyard_home, project_root=project_root or Path.cwd(),
         gateway_root=gateway_root, workspaces=tuple(roots),
-        preview=preview, allow_incompatible_workspaces=allow_incompatible_workspaces,
+        preview=preview, allow_incompatible_workspaces=not migrate_only,
         include_deferred_rollouts=include_deferred_rollouts,
     )
     return {"migrated_user_layout": migrated_user, "migrated_workspace_layout": migrated_workspace,
@@ -363,7 +370,7 @@ def main() -> None:
             gateway_root=gateway_root,
             workspace=args.workspace,
             project_root=project_root,
-            allow_incompatible_workspaces=args.action != "migrate", preview=args.preview,
+            migrate_only=args.action == "migrate", preview=args.preview,
             include_deferred_rollouts=args.rollback_check,
         )
         if args.preview:
@@ -514,15 +521,6 @@ def main() -> None:
         return
 
     if args.action == "migrate":
-        missing_paths = [
-            config_root / f"{domain}.jsonc"
-            for domain in ("gateway", "workspace")
-            if not (config_root / f"{domain}.jsonc").is_file()
-        ]
-        if missing_paths:
-            raise FileNotFoundError(
-                f"没有可迁移的完整用户配置: {missing_paths}"
-            )
         install_user_configuration(
             config_root=config_root,
             profile="default",

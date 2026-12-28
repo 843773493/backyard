@@ -205,7 +205,7 @@ export default function SessionContextForkDialog({
           {mode === "view_prefix_fork" && !sourcePoint.anchor_item_id ? <p role="status">{t('navigation.fork.noDefaultAnchor')}</p> : null}
           <label className="session-name-field"><span>{t('navigation.fork.copyRange')}</span>
             <select aria-label={t('navigation.fork.copyRange')} title={copyRangeDescription}
-              aria-describedby={`${labelId}-fork-boundary`}
+              aria-describedby={`${labelId}-fork-boundary ${labelId}-fork-history`}
               value={copyRange} disabled={locked} onChange={(event) => {
               const value = event.target.value;
               void onSelectionChange(value === "before_selected_message"
@@ -235,6 +235,7 @@ export default function SessionContextForkDialog({
                 anchorLabel)
               : copyRangeDescription}
           </p>
+          <p id={`${labelId}-fork-history`} className="fork-secondary">{t('navigation.fork.historyDisclosure')}</p>
           <div className="fork-options">
           <details key={`advanced-${state.idempotencyKey}`}>
             <summary>{t('navigation.fork.advanced')}</summary>

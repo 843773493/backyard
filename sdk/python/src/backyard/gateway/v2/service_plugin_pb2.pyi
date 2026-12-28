@@ -506,7 +506,7 @@ class ServicePluginManifest(_message.Message):
     def __init__(self, id: _Optional[str] = ..., name: _Optional[str] = ..., instance_scope: _Optional[str] = ..., requires: _Optional[_Iterable[_Union[PluginExtensionRequirement, _Mapping]]] = ..., contributes: _Optional[_Union[PluginContributions, _Mapping]] = ..., runtime: _Optional[str] = ..., entrypoint: _Optional[_Iterable[str]] = ..., management_protocol_version: _Optional[int] = ..., workspace_host_contract_version: _Optional[int] = ...) -> None: ...
 
 class PluginPackageManifest(_message.Message):
-    __slots__ = ("manifest_version", "package_id", "version", "name", "description", "extension_contract_version", "plugins", "target", "redistributable")
+    __slots__ = ("manifest_version", "package_id", "version", "name", "description", "extension_contract_version", "plugins", "target", "redistributable", "executables")
     MANIFEST_VERSION_FIELD_NUMBER: _ClassVar[int]
     PACKAGE_ID_FIELD_NUMBER: _ClassVar[int]
     VERSION_FIELD_NUMBER: _ClassVar[int]
@@ -516,6 +516,7 @@ class PluginPackageManifest(_message.Message):
     PLUGINS_FIELD_NUMBER: _ClassVar[int]
     TARGET_FIELD_NUMBER: _ClassVar[int]
     REDISTRIBUTABLE_FIELD_NUMBER: _ClassVar[int]
+    EXECUTABLES_FIELD_NUMBER: _ClassVar[int]
     manifest_version: int
     package_id: str
     version: str
@@ -525,7 +526,8 @@ class PluginPackageManifest(_message.Message):
     plugins: _containers.RepeatedCompositeFieldContainer[ServicePluginManifest]
     target: PluginPackageTarget
     redistributable: bool
-    def __init__(self, manifest_version: _Optional[int] = ..., package_id: _Optional[str] = ..., version: _Optional[str] = ..., name: _Optional[str] = ..., description: _Optional[str] = ..., extension_contract_version: _Optional[int] = ..., plugins: _Optional[_Iterable[_Union[ServicePluginManifest, _Mapping]]] = ..., target: _Optional[_Union[PluginPackageTarget, _Mapping]] = ..., redistributable: _Optional[bool] = ...) -> None: ...
+    executables: _containers.RepeatedScalarFieldContainer[str]
+    def __init__(self, manifest_version: _Optional[int] = ..., package_id: _Optional[str] = ..., version: _Optional[str] = ..., name: _Optional[str] = ..., description: _Optional[str] = ..., extension_contract_version: _Optional[int] = ..., plugins: _Optional[_Iterable[_Union[ServicePluginManifest, _Mapping]]] = ..., target: _Optional[_Union[PluginPackageTarget, _Mapping]] = ..., redistributable: _Optional[bool] = ..., executables: _Optional[_Iterable[str]] = ...) -> None: ...
 
 class PluginRuntimeTarget(_message.Message):
     __slots__ = ("version", "abi")
@@ -915,6 +917,34 @@ class PluginTarget(_message.Message):
     gateway_id: str
     gateway_connection_id: str
     def __init__(self, gateway_id: _Optional[str] = ..., gateway_connection_id: _Optional[str] = ...) -> None: ...
+
+class ReverseDesktopChannelDTO(_message.Message):
+    __slots__ = ("gateway_id", "gateway_connection_id", "reverse_channel_id")
+    GATEWAY_ID_FIELD_NUMBER: _ClassVar[int]
+    GATEWAY_CONNECTION_ID_FIELD_NUMBER: _ClassVar[int]
+    REVERSE_CHANNEL_ID_FIELD_NUMBER: _ClassVar[int]
+    gateway_id: str
+    gateway_connection_id: str
+    reverse_channel_id: str
+    def __init__(self, gateway_id: _Optional[str] = ..., gateway_connection_id: _Optional[str] = ..., reverse_channel_id: _Optional[str] = ...) -> None: ...
+
+class ReverseDesktopDirectoryDTO(_message.Message):
+    __slots__ = ("items",)
+    ITEMS_FIELD_NUMBER: _ClassVar[int]
+    items: _containers.RepeatedCompositeFieldContainer[ReverseDesktopChannelDTO]
+    def __init__(self, items: _Optional[_Iterable[_Union[ReverseDesktopChannelDTO, _Mapping]]] = ...) -> None: ...
+
+class ReverseDesktopBindingDTO(_message.Message):
+    __slots__ = ("channel", "registration_id", "instance_id", "package_version")
+    CHANNEL_FIELD_NUMBER: _ClassVar[int]
+    REGISTRATION_ID_FIELD_NUMBER: _ClassVar[int]
+    INSTANCE_ID_FIELD_NUMBER: _ClassVar[int]
+    PACKAGE_VERSION_FIELD_NUMBER: _ClassVar[int]
+    channel: ReverseDesktopChannelDTO
+    registration_id: str
+    instance_id: str
+    package_version: str
+    def __init__(self, channel: _Optional[_Union[ReverseDesktopChannelDTO, _Mapping]] = ..., registration_id: _Optional[str] = ..., instance_id: _Optional[str] = ..., package_version: _Optional[str] = ...) -> None: ...
 
 class PluginConfigurationSchemasRequest(_message.Message):
     __slots__ = ("gateway_id", "gateway_connection_id", "workspace_id")

@@ -25,7 +25,7 @@ from app.domain.itemized.compaction import (
     FrozenCompactionRange,
 )
 from app.domain.itemized.epoch.tool_set import ToolSetSnapshot
-from app.domain.itemized.hashing import sha256_jcs
+from app.domain.itemized.hashing import content_hash, sha256_jcs
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.services.infrastructure.rollout_context.checkpoint.durable.compaction_candidates import (
     _normalize_coverage,
@@ -94,6 +94,23 @@ def test_frozen_candidate_is_idempotent_and_cold_readable_without_changing_curre
     assert connection.execute("SELECT COUNT(*) FROM item_catalog").fetchone() == rows
     assert connection.execute("SELECT head_view_id,head_checkpoint_id FROM branches WHERE status='active'").fetchall() == before
     assert connection.execute("SELECT target_view_id,status FROM retention_refs WHERE reference_id=?", (frozen.candidate_id,)).fetchone() == (prepared["snapshot"].active_view_id, "active")
+
+
+def test_old_frozen_candidate_converts_only_the_verified_reference_without_rewriting_it(candidate_case):
+    saver, session, thread, _, _, _, frozen = candidate_case
+    by_id = {item.item_id: item for item in saver.read_canonical_items(session, thread)}
+    original = frozen.to_dict()
+    for ref in original["refs"]:
+        item = by_id[ref["ref_id"]]
+        digest = content_hash(item.payload_kind, item.payload)
+        ref["content_hash"] = digest
+        ref.setdefault("source_revision", f"canonical:{item.item_id}:{digest}")
+    before = sha256_jcs(original)
+    assert FrozenCompactionRange.from_dict(original) == frozen
+    assert sha256_jcs(original) == before
+    original["refs"][0]["content_hash"] = "invalid"
+    with pytest.raises(ValueError, match="content_hash"):
+        FrozenCompactionRange.from_dict(original)
 
 
 def test_append_and_unread_source_changes_preserve_frozen_candidate(candidate_case):

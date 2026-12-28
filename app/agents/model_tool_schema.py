@@ -3,12 +3,13 @@ from __future__ import annotations
 import hashlib
 import json
 import threading
-from functools import lru_cache
+from functools import cache, lru_cache, partial
 from typing import Any, cast
 
 from cachetools import LRUCache
 from jsonschema import Draft202012Validator, validators
 from jsonschema.protocols import Validator
+from jsonschema_rs import Draft202012Validator as CompiledDraft202012Validator
 from langchain_core.tools import BaseTool, StructuredTool
 from pydantic import BaseModel
 from referencing import Registry, Resource
@@ -17,7 +18,7 @@ from referencing.jsonschema import DRAFT202012
 
 from app.domain.itemized.hashing import canonical_json_bytes
 
-_SCHEMA_VALIDATION_CACHE: LRUCache[tuple[type[Validator], bytes], bool] = LRUCache(maxsize=256)
+_SCHEMA_VALIDATION_CACHE: LRUCache[tuple[type[Validator], bool, bytes], bool] = LRUCache(maxsize=256)
 _SCHEMA_VALIDATION_LOCK = threading.Lock()
 
 
@@ -58,7 +59,19 @@ def _get_tool_call_schema(tool: BaseTool) -> type[BaseModel] | dict[str, Any] | 
     return getattr(tool, "tool_call_schema", None)
 
 
-def model_tool_schema_validator(schema: dict[str, Any]) -> Validator:
+@cache
+def _generated_schema_checker() -> CompiledDraft202012Validator:
+    # 编译标准元模式，正则与 URI 仍由原方言的格式检查器解释。
+    return CompiledDraft202012Validator(
+        Draft202012Validator.META_SCHEMA, offline=True, validate_formats=True,
+        formats={name: partial(Draft202012Validator.FORMAT_CHECKER.conforms, format=name)
+                 for name in ("regex", "uri", "uri-reference")},
+    )
+
+
+def _checked_schema(
+    schema: dict[str, Any], *, generated: bool,
+) -> tuple[dict[str, Any], bytes, type[Validator]]:
     """校验公开契约及本地引用；禁止隐式联网或未知方言降级。"""
     # 每次读取当前完整定义并隔离嵌套容器，避免调用方修改 validator/schema 后污染后续校验。
     encoded = canonical_json_bytes(schema)
@@ -71,14 +84,17 @@ def model_tool_schema_validator(schema: dict[str, Any]) -> Validator:
     if dialect.rstrip("#") != validator_type.META_SCHEMA.get("$id", validator_type.META_SCHEMA.get("id", "")).rstrip("#"):
         raise ValueError(f"工具 JSON Schema 方言不受支持: {schema.get('$schema')!r}")
     # 只保留精确内容的成功回执；不缓存可变 schema、validator 或参数验证结果。
-    key = (validator_type, hashlib.sha256(encoded).digest())
+    compiled = generated and "$schema" not in schema
+    key = (validator_type, compiled, hashlib.sha256(encoded).digest())
     with _SCHEMA_VALIDATION_LOCK:
         checked = _SCHEMA_VALIDATION_CACHE.get(key, False)
-    if not checked:
+    # 仅优化 Pydantic 生成的标准声明。显式方言、字典契约和错误详情沿用原校验器。
+    if not checked and (not compiled or not _generated_schema_checker().is_valid(schema)):
         validator_type.check_schema(schema)
-    resource = Resource.from_contents(schema, default_specification=DRAFT202012)
-    registry = Registry().with_resource("", resource)
-    if not checked:
+    # 规范 JSON 的所有引用和方言关键字都含字面 $。不存在时可直接证明引用集合为空。
+    if not checked and b"$" in encoded:
+        resource = Resource.from_contents(schema, default_specification=DRAFT202012)
+        registry = Registry().with_resource("", resource)
         pending = [(resource, registry.resolver().in_subresource(resource))]
         while pending:
             current, resolver = pending.pop()
@@ -94,9 +110,17 @@ def model_tool_schema_validator(schema: dict[str, Any]) -> Validator:
                     except Unresolvable as error:
                         raise ValueError(f"工具 JSON Schema 本地引用无法解析: {reference!r}") from error
             pending.extend((child, resolver.in_subresource(child)) for child in current.subresources())
+    if not checked:
         with _SCHEMA_VALIDATION_LOCK:
             _SCHEMA_VALIDATION_CACHE[key] = True
-    return validator_type(schema, registry=registry)
+    return schema, encoded, validator_type
+
+
+def model_tool_schema_validator(schema: dict[str, Any], *, generated: bool = False) -> Validator:
+    """只有实际参数校验才需要独立的 validator 和引用注册表。"""
+    schema, _, validator_type = _checked_schema(schema, generated=generated)
+    resource = Resource.from_contents(schema, default_specification=DRAFT202012)
+    return validator_type(schema, registry=Registry().with_resource("", resource))
 
 
 def get_model_tool_schema(tool: BaseTool) -> type[BaseModel]:
@@ -167,8 +191,8 @@ def filter_tool_event_injected_arguments(
     return tool._filter_injected_args(arguments)
 
 
-def export_model_tool_json_schema(tool: BaseTool) -> dict[str, Any]:
-    """导出发送给模型及请求回放使用的公开 JSON Schema。"""
+def freeze_model_tool_schema(tool: BaseTool) -> tuple[dict[str, Any], bytes]:
+    """同一份已校验的公开定义，分别供模型读取和目录冻结。"""
     tool_call_schema = _get_tool_call_schema(tool)
     parameters = (
         dict(tool_call_schema)
@@ -184,5 +208,10 @@ def export_model_tool_json_schema(tool: BaseTool) -> dict[str, Any]:
         extra = cast(type[BaseModel], tool.get_input_schema()).model_config.get("extra")
         if extra in {"forbid", "allow"}:
             parameters = {**parameters, "additionalProperties": extra == "allow"}
-    # validator 持有本次隔离且 JCS 规范化的定义，不再重复编码和解析导出值。
-    return cast(dict[str, Any], model_tool_schema_validator(parameters).schema)
+    schema, encoded, _ = _checked_schema(parameters, generated=not isinstance(tool_call_schema, dict))
+    return schema, encoded
+
+
+def export_model_tool_json_schema(tool: BaseTool) -> dict[str, Any]:
+    """导出发送给模型及请求回放使用的公开 JSON Schema。"""
+    return freeze_model_tool_schema(tool)[0]

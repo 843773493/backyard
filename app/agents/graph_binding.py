@@ -13,7 +13,7 @@ SessionThread 的 generation scope 持有，工厂通过 :class:`ThreadRuntimeBi
 显式绑定该 thread。跨 Turn 复用同代图，每轮 execution admission 由 Runner
 重新绑定，禁止把已编译图或首次 admission 交给其它 thread。
 
-hash 口径（deep-agent revision 19）：两个 hash 都是「确定性 canonical JSON →
+hash 口径（deep-agent revision 20）：两个 hash 都是「确定性 canonical JSON →
 sha256」的稳定内容摘要，摘要形状遵循
 ``app/services/infrastructure/events/channel_events.py`` 的同一标准
 （``sha256:`` + 恰好 64 位小写 hex，fullmatch 全匹配校验）：
@@ -22,7 +22,7 @@ sha256」的稳定内容摘要，摘要形状遵循
   （有序）+ graph_id 的确定性序列化。
 - ``capability_profile_hash``：能力 profile 平面键值映射的确定性序列化。
 
-revision 19 的 slot/profile 是代码内声明式骨架（``DEEP_AGENT_MIDDLEWARE_STACK``
+revision 20 的 slot/profile 是代码内声明式骨架（``DEEP_AGENT_MIDDLEWARE_STACK``
 等常量）。实际调度结构和可续跑工具审批规则的摘要由编译图提供，随执行检查点
 保存并在续跑时校验。
 
@@ -342,10 +342,10 @@ DEEP_AGENT_GRAPH_REVISION: Annotated[
     "backyard.contract-files:checkpoint_recovery.py",
     "backyard.contract-files:/app/services/infrastructure/rollout_context/checkpoint/codec/*.py",
     "backyard.review:checkpoint-resume",
-] = 19
+] = 20
 """deep agent 当前版本；改变已持久调度状态或续跑语义时提升版本。"""
 
-# revision 19 的 middleware 栈声明式骨架：与 build_deep_agent_middleware 的
+# revision 20 的 middleware 栈声明式骨架：与 build_deep_agent_middleware 的
 # 有序 slot 一一对应。条件 slot（按 denylist/配置/MCP 状态出现）也以固定 slot
 # 名进入声明；实际节点由执行检查点的结构摘要校验。
 DEEP_AGENT_MIDDLEWARE_STACK: Final[tuple[str, ...]] = (
@@ -362,7 +362,7 @@ DEEP_AGENT_MIDDLEWARE_STACK: Final[tuple[str, ...]] = (
     "StructuredPromptValidationMiddleware",
 )
 
-# revision 19 selector 的固定输入。新增或配置普通工具不更新这份声明；
+# revision 20 selector 的固定输入。新增或配置普通工具不更新这份声明；
 # 实际工具目录由 ToolSet owner 管理。
 DEEP_AGENT_TOOL_FACE: Final[tuple[str, ...]] = (
     "builtin-default-tools",
@@ -378,7 +378,7 @@ DEEP_AGENT_TOOL_FACE: Final[tuple[str, ...]] = (
     "skill-load-tool",
 )
 
-# revision 19 的能力 profile：main thread 产品合同（child profile
+# revision 20 的能力 profile：main thread 产品合同（child profile
 # goal_enabled=false 属于后续 ThreadRuntimePolicy 轮次）。
 DEEP_AGENT_CAPABILITY_PROFILE: Final[Mapping[str, object]] = MappingProxyType(
     {

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
 
 import pytest
 
@@ -156,3 +157,56 @@ async def test_reload_failure_state_uses_facts_and_preserves_original_exception(
     await store.reload(candidate_applier=apply_candidate)
     assert store.current() is after
     assert store.status().healthy and store.status().last_error is None
+
+@pytest.mark.asyncio
+async def test_blocked_candidate_does_not_hold_publication_or_publish_after_cancellation(workspace_config_snapshots):
+    previous = workspace_config_snapshots.base
+    candidate = workspace_config_snapshots.changed()
+    entered, release = threading.Event(), threading.Event()
+
+    def build():
+        entered.set()
+        if not release.wait(timeout=10):
+            raise TimeoutError("候选阻塞了控制事件循环")
+        return candidate
+
+    store = ConfigSnapshotStore(candidate_builder=build)
+    store.initialize(previous)
+    task = asyncio.create_task(store.reload())
+    try:
+        assert await asyncio.to_thread(entered.wait, 5)
+        assert not task.done()
+        assert await asyncio.wait_for(asyncio.to_thread(store.current), 2) is previous
+        task.cancel()
+        await asyncio.sleep(0)
+        assert not task.done()
+    finally:
+        release.set()
+        await asyncio.gather(task, return_exceptions=True)
+    assert task.cancelled()
+    assert store.current() is previous
+    assert await store.reload()
+    assert store.current() is candidate
+
+
+@pytest.mark.asyncio
+async def test_failed_candidate_cannot_publish_through_retained_callback(workspace_config_snapshots):
+    previous = workspace_config_snapshots.base
+    store = ConfigSnapshotStore(candidate_builder=workspace_config_snapshots.changed)
+    store.initialize(previous)
+    callbacks = []
+
+    async def reject(_previous, _candidate, publish):
+        callbacks.append(publish)
+        raise RuntimeError("拒绝候选")
+
+    with pytest.raises(RuntimeError, match="拒绝候选"):
+        await store.reload(candidate_applier=reject)
+    with pytest.raises(RuntimeError, match="已结束"):
+        callbacks[0]()
+    assert store.current() is previous
+    assert await store.reload()
+    published = store.current()
+    with pytest.raises(RuntimeError, match="已结束"):
+        callbacks[0]()
+    assert store.current() is published

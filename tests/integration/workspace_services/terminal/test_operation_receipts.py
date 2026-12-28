@@ -298,8 +298,8 @@ async def _assert_workspace_completion(
         detail, = leases.notification_errors
         assert f"resource_id={attachment_id}, state=released" in detail
         assert "stage=resource-state-notify, error=RuntimeError" in detail
-        assert any(record.exc_info and record.exc_info[1] is failure for record in caplog.records)
-        assert str(failure) in caplog.text
+        diagnostic, = [record for record in caplog.records if str(failure) in record.message]
+        assert diagnostic.exc_info is None and "fail_notification" in diagnostic.message
         if notification_failure == "publish-and-log":
             assert "diagnostic_sink_error=OSError" in detail
             assert any(str(sink_error) in note for note in failure.__notes__)

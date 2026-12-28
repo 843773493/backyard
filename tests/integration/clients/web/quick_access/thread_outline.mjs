@@ -1,4 +1,7 @@
 import { writeFile } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { dirname, join } from 'node:path';
 import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
 import { TestRunContext } from '../../../../harness/js/run-context.mjs';
@@ -7,6 +10,7 @@ import { newOperationId } from '../../../../support/operation_ids.mjs';
 
 const base = process.env.BACKYARD_BROWSER_BASE_URL, output = process.env.BACKYARD_BROWSER_RESULT_PATH;
 const screenshot = process.env.BACKYARD_BROWSER_SCREENSHOT_PATH;
+const contrastPort = process.env.BACKYARD_BROWSER_CONTRAST_PORT;
 if (!base || !output || !screenshot) throw new Error('Thread 大纲缺少隔离目标或产物目录');
 const run = TestRunContext.fromTestFile('tests/integration/clients/web/quick_access/test_thread_outline.py');
 const result = { classification: 'Integration', phase: 'prepare', pageErrors: [], history: [], searches: [], viewWrites: [], executions: [], apiReceipts: [], workspaceRequests: [],
@@ -15,7 +19,8 @@ const responseReads = [], responseErrors = [];
 let page, failure;
 try {
   const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,
-    headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
+    headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage',
+      ...(contrastPort ? [`--remote-debugging-port=${contrastPort}`] : [])] });
   run.addCleanup('Chromium', () => browser.close());
   page = await browser.newPage({ viewport: { width: 1500, height: 1000 }, reducedMotion: 'reduce' });
   page.on('pageerror', error => result.pageErrors.push(String(error)));
@@ -100,7 +105,7 @@ try {
   await command('workbench.action.quickOpen', '@');
   await expect.poll(() => result.history.some(read => read.path.endsWith(`/threads/${emptyThread}/history`)
     && read.body.include?.join(',') === 'input_preview' && read.receipt?.status === 200)).toBe(true);
-  await expect(quick.getByRole('option')).toHaveCount(0);
+  await expect(quick.getByRole('option')).toHaveText(['无匹配项']);
   await page.keyboard.press('Escape');
   result.emptyThreadOutline = true;
   const session = await api('/api/v1/sessions', owner, { title: '大纲分页验收' });
@@ -129,7 +134,8 @@ try {
   });
   const child = fork.thread_id;
   result.phase = 'generate-product-history';
-  for (let index = 1; index <= 22; index++) await send(child, `child 大纲消息 ${String(index).padStart(2, '0')}`);
+  const longMessage = 'child 大纲消息 06 请检查这份报告中的链接，确认长地址可以在预览内换行。https://example.org/' + 'report-'.repeat(14);
+  for (let index = 1; index <= 22; index++) await send(child, index === 6 ? longMessage : `child 大纲消息 ${String(index).padStart(2, '0')}`);
   await send(main, '仅 main 可见的后续消息');
   const uri = resourceUri(session.session_id, child);
   await command('_workbench.open', uri);
@@ -159,8 +165,9 @@ try {
     if ((await position(secondPane)).bottomGap <= 100) await page.mouse.wheel(0, -420);
     await expect.poll(async () => (await position(secondPane)).bottomGap, { timeout: 1000 }).toBeGreaterThan(100);
   }).toPass({ timeout: 8000 });
+  // 滚轮先改变 scrollTop，虚拟列表随后才挂载新窗口中的轮次。
+  await expect.poll(async () => (await position(secondPane)).anchor).toBeTruthy();
   const originalSecond = await position(secondPane);
-  expect(originalSecond.anchor).toBeTruthy();
   result.phase = 'outline-page-preview';
   const before = result.history.length, writes = result.viewWrites.length;
   await command('workbench.action.quickOpen', '@');
@@ -205,6 +212,40 @@ try {
   await expect.poll(async () => (await position(secondPane)).anchor).toBe(originalSecond.anchor);
   await expect.poll(async () => Math.abs((await position(secondPane)).offset - originalSecond.offset)).toBeLessThan(2);
   expect((await position(firstPane)).anchor).toBe(originalFirst.anchor);
+  result.phase = 'outline-layout';
+  await command('outline.focus');
+  const row = page.locator('.backyard-outline-row').filter({ hasText: 'child 大纲消息 06' });
+  await expect(row).toHaveCount(1);
+  const hover = page.locator('.backyard-outline-hover:visible');
+  const checkPreview = async () => {
+    await row.hover();
+    await expect(hover.locator('div').last()).toHaveText(longMessage);
+    const inset = await row.evaluate(el => el.firstElementChild.getBoundingClientRect().left - el.closest('.monaco-list-row').getBoundingClientRect().left);
+    expect(inset).toBe(8);
+    const [heading, body] = await hover.locator('div').evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().toJSON()));
+    expect(body.top).toBeGreaterThanOrEqual(heading.bottom);
+    expect(body.left).toBe(heading.left);
+    expect(body.width).toBeGreaterThan(240);
+    expect(await hover.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+    return { inset, heading, body };
+  };
+  if (contrastPort) {
+    for (const [theme, scheme] of [['Light Modern', 'vs'], ['Dark Modern', 'vs-dark']]) {
+      const select = command('workbench.action.selectTheme');
+      await input.fill(theme);
+      await quick.locator('.monaco-list-row').filter({ hasText: theme }).first().click();
+      await select;
+      await expect(page.locator('.monaco-workbench').first()).toHaveClass(new RegExp(`(?:^| )${scheme}(?: |$)`));
+      result.previewLayout = await checkPreview();
+      await page.screenshot({ path: join(dirname(output), `outline-${scheme}.png`) });
+      const { stdout, stderr } = await promisify(execFile)('bun', ['run', 'check:theme-contrast', '--', page.url(),
+        '--cdp', `http://127.0.0.1:${contrastPort}`, '--selector', '.backyard-outline-hover, .backyard-outline-row'], { timeout: 25000 });
+      await writeFile(join(dirname(output), `outline-${scheme}.log`), stdout + stderr);
+    }
+  } else result.previewLayout = await checkPreview();
+  await page.mouse.move(0, 0);
+  await expect(hover).toBeHidden();
+  result.phase = 'restore-editor';
   await command('workbench.action.files.newUntitledFile');
   await expect(secondPane).not.toBeVisible();
   await command('_workbench.open', uri);
@@ -229,8 +270,6 @@ try {
   result.unloadedTurnAccepted = true;
   result.phase = 'outline-context-menu';
   await command('outline.focus');
-  const row = page.locator('.backyard-outline-row').filter({ hasText: 'child 大纲消息 06' });
-  await expect(row).toHaveCount(1);
   const beforeMenu = await position(secondPane);
   await row.click({ button: 'right' });
   const menu = page.locator('.backyard-chat-item-menu:visible').first();
@@ -250,7 +289,7 @@ try {
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: new URL(base).origin });
   await row.click({ button: 'right' });
   await menu.getByText('复制输入内容', { exact: true }).click({ delay: 120 });
-  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe('child 大纲消息 06');
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(longMessage);
   for (const [label, mode] of [['本轮开始前', 'before'], ['包含本轮最终回复', 'inclusive']]) {
     await row.click({ button: 'right' });
     await menu.getByText('从此处分支', { exact: true }).hover();
@@ -275,6 +314,13 @@ try {
   await expect(page.locator('.backyard-outline-row').filter({ hasText: '正在阅读历史时收到新消息' })).toHaveCount(1, { timeout: 15000 });
   expect(outlineReads().length - readsAtRest).toBeLessThanOrEqual(3);
   result.liveOutline = true;
+  result.phase = 'narrow-outline';
+  await page.keyboard.press('Home');
+  await command('workbench.action.decreaseViewSize');
+  await command('workbench.action.decreaseViewSize');
+  await expect.poll(() => row.evaluate(el => el.clientWidth)).toBeLessThan(210);
+  result.narrowLayout = await checkPreview();
+  await page.screenshot({ path: join(dirname(output), 'outline-narrow.png') });
   result.noBusinessSearch = result.searches.length === 0;
   await expect.poll(() => responseReads.length + result.history.filter(read => read.cancelled).length).toBe(historyReads.size);
   await Promise.all(responseReads);

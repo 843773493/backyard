@@ -179,7 +179,7 @@ def section8_model_stream_runtime_config_path(
         section8_model_stream_config_path,
         runtime_root=section8_runtime,
         artifacts_dir=section8_context.run_root / "artifacts",
-        mode="replay", exact_fixture_root=fixture_root,
+        exact_fixture_root=fixture_root,
     ))
 
 
@@ -861,7 +861,7 @@ async def test_conversation_lifecycle_through_real_workbench(
         assert result["firstTurn"]["durationMs"] > 0
         assert result["firstTurn"]["itemCount"] == 4
         assert result["firstTurn"]["expanded"] is True
-        assert result["firstTurn"]["activityPreview"].endswith(" · Item 4 项")
+        assert result["firstTurn"]["activityPreview"][1] == "Item 4 项"
         assert len(result["firstTurn"]["activityOrder"]) == 3
         assert result["firstTurn"]["finalText"] == "首轮工具调用已完成。"
         assert "已运行 read_file" in result["firstTurn"]["toolText"]
@@ -874,7 +874,7 @@ async def test_conversation_lifecycle_through_real_workbench(
         assert result["secondTurn"]["durationMs"] > 0
         assert result["secondTurn"]["itemCount"] == 4
         assert result["secondTurn"]["expanded"] is True
-        assert result["secondTurn"]["activityPreview"].endswith(" · Item 4 项")
+        assert result["secondTurn"]["activityPreview"][1] == "Item 4 项"
         assert len(result["secondTurn"]["activityOrder"]) == 3
         assert result["secondTurn"]["finalText"] == "第二轮工具调用也已完成。"
         assert "已运行 read_file" in result["secondTurn"]["toolText"]

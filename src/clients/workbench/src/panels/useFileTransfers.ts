@@ -9,6 +9,19 @@ export interface ObservedTransfer extends FileTransferView {
   workspaceName: string;
 }
 
+// 原操作仅在重试时切换清单。接收期间按清单顺序更新确认量，发布结果仍读原明细。
+function withProgress(details: ObservedTransfer, current: ObservedTransfer): ObservedTransfer {
+  const confirmed = current.summary?.confirmed_by_file;
+  if (!confirmed || details.summary || details.retry_path !== current.retry_path
+      || details.files.length !== confirmed.length || !['receiving', 'paused'].includes(current.receipt.state)
+      || !['receiving', 'paused'].includes(details.receipt.state)) return current;
+  const receipt = 'items' in current.receipt && 'items' in details.receipt
+    ? { ...current.receipt, items: details.receipt.items } : current.receipt;
+  return { ...current, receipt, summary: undefined, original_paths: details.original_paths,
+    empty_directories: details.empty_directories,
+    files: details.files.map((file, index) => ({ ...file, confirmed: confirmed[index] })) };
+}
+
 export function useFileTransfers(visible: boolean, owners: { value: string; label: string }[]) {
   const [attempt, setAttempt] = useState(0);
   const [detailError, setDetailError] = useState<string>();
@@ -31,16 +44,18 @@ export function useFileTransfers(visible: boolean, owners: { value: string; labe
     const observed = JSON.parse(targets) as typeof owners;
     setTracked(previous => observed.some(owner => owner.value === previous?.workspace) ? previous : null);
     const releases = observed.map(({ value: workspace, label: workspaceName }) => {
-      const advanceTracked = (items: readonly FileTransferView[]) => setTracked(previous => {
+      const advanceTracked = (items: readonly FileTransferView[], snapshot = false) => setTracked(previous => {
         if (previous?.workspace !== workspace) return previous;
         const current = items.find(item => item.receipt.operation_id === previous.receipt.operation_id);
-        return current && current.receipt.receipt_revision > previous.receipt.receipt_revision
-          ? { ...current, workspace, workspaceName } : previous;
+        if (!current || current.receipt.receipt_revision < previous.receipt.receipt_revision
+            || !snapshot && current.receipt.receipt_revision === previous.receipt.receipt_revision) return previous;
+        const next = { ...current, workspace, workspaceName };
+        return snapshot ? next : withProgress(previous, next);
       });
       return observeWorkspaceFileTransfers(0, workspace, {
         update: (items, snapshot) => {
           setReceipts(previous => ({ ...previous, [workspace]: items.map(item => ({ ...item, workspace, workspaceName })) }));
-          advanceTracked(items);
+          advanceTracked(items, snapshot);
           if (snapshot) setSnapshots(previous => ({ ...previous, [workspace]: (previous[workspace] ?? 0) + 1 }));
           setProblems(previous => previous[workspace] ? { ...previous, [workspace]: '' } : previous);
         },
@@ -62,7 +77,8 @@ export function useFileTransfers(visible: boolean, owners: { value: string; labe
   const page = trackedWorkspace ? receipts[trackedWorkspace] : undefined;
   const onPage = page?.find(item => item.receipt.operation_id === trackedId);
   const readDetails = tracked?.summary != null;
-  const trackedVersion = tracked?.receipt.receipt_revision;
+  const detailScope = readDetails && ['receiving', 'paused'].includes(tracked.receipt.state)
+    ? tracked.retry_path : tracked?.receipt.receipt_revision;
   const trackedSnapshot = trackedWorkspace ? snapshots[trackedWorkspace] : undefined;
   const trackedOnPage = onPage != null;
   const pageReady = page !== undefined;
@@ -77,9 +93,12 @@ export function useFileTransfers(visible: boolean, owners: { value: string; labe
       if (controller.signal.aborted) return;
       setDetailError(undefined);
       lastDetailSnapshot.current = { key, snapshot: trackedSnapshot };
-      setTracked(previous => previous?.workspace === trackedWorkspace && previous.receipt.operation_id === trackedId
-        && result.receipt.receipt_revision >= previous.receipt.receipt_revision
-        ? { ...result, workspace: trackedWorkspace, workspaceName: previous.workspaceName } : previous);
+      setTracked(previous => {
+        if (previous?.workspace !== trackedWorkspace || previous.receipt.operation_id !== trackedId) return previous;
+        const details = { ...result, workspace: trackedWorkspace, workspaceName: previous.workspaceName };
+        return result.receipt.receipt_revision >= previous.receipt.receipt_revision
+          ? details : withProgress(details, previous);
+      });
     }).catch(error => {
       if (controller.signal.aborted) return;
       if (error instanceof HttpRequestError && [401, 403].includes(error.status)) {
@@ -89,7 +108,7 @@ export function useFileTransfers(visible: boolean, owners: { value: string; labe
       } else setDetailError(errorMessage(error));
     });
     return () => controller.abort();
-  }, [visible, trackedWorkspace, trackedId, trackedSnapshot, readDetails, readDetails ? trackedVersion : null, trackedOnPage, pageReady, stale, detailAttempt]);
+  }, [visible, trackedWorkspace, trackedId, trackedSnapshot, readDetails, detailScope, trackedOnPage, pageReady, stale, detailAttempt]);
   return { tracked, setTracked, receipts, problems, pageReady, onPage, detailError,
     retryDetails: () => setDetailAttempt(value => value + 1), retryObservation: () => setAttempt(value => value + 1) };
 }

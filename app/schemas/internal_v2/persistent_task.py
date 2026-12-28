@@ -22,7 +22,7 @@ from pydantic import (
 from app.core.resource_uri import parse_session_thread_uri
 from app.core.time_schedule import MisfirePolicy, TimeSchedule
 from app.schemas.canonical_params import CanonicalGatewayId, CanonicalWorkspaceId
-from app.schemas.internal_v2.agent_memory import MemoryTarget
+from app.schemas.internal_v2.agent_memory import MemoryRoute, MemoryTarget
 from app.schemas.internal_v2.goal import SessionGoalDTO, SessionGoalSnapshotDTO
 from app.schemas.internal_v2.task_usage import TaskUsageDTO
 
@@ -189,6 +189,29 @@ class HistoryMemoryActionDTO(TaskComponentDTO):
     target_uri: _TaskThreadURI
     memory_audience: Literal["workspace", "home"]
     memory_target: MemoryTarget | None = None
+    memory_default: bool = False
+
+    @model_validator(mode="after")
+    def validate_memory_target(self) -> Self:
+        if self.memory_target is not None and self.memory_target.audience != self.memory_audience:
+            raise ValueError("长期记忆任务的受众与目标库不一致")
+        if self.memory_default and self.memory_audience != "home":
+            raise ValueError("只有个人记忆可以绑定默认用户数据来源")
+        return self
+
+
+class BoundHistoryMemoryAction(HistoryMemoryActionDTO):
+    """只在确认后的不可变任务定义中保存原登记。公开请求和响应仍用父类型。"""
+
+    memory_target: MemoryTarget
+    registration_id: str | None
+
+    @property
+    def route(self) -> MemoryRoute:
+        entry = parse_session_thread_uri(self.target_uri)[0].gateway_authority
+        if entry is None:
+            raise ValueError("长期记忆任务未绑定发起 Gateway")
+        return MemoryRoute(target=self.memory_target, entry_gateway_id=entry, registration_id=self.registration_id)
 
 
 TaskActionDTO = Annotated[RuntimeSourceActionDTO | HistoryMemoryActionDTO, Field(discriminator="type_id")]
@@ -345,7 +368,7 @@ class TaskInputConsumptionDTO(BaseModel, frozen=True):
     execution_id: str
     model_call_id: str
     assembly_id: str
-    request_hash: str
+    request_hash: str | None
 
 
 class TaskInputReceiptDTO(BaseModel, frozen=True):

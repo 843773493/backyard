@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from copy import deepcopy
 
 from app.runtime.litellm_runtime import local_model_catalog
@@ -14,9 +16,24 @@ _CAPABILITIES = (
 VOICE_MODEL_MODES = {"audio_transcription", "realtime_transcription", "realtime"}
 
 
+_pinned_catalog: ContextVar[tuple[str, Mapping[str, object]] | None] = ContextVar("model_catalog", default=None)
+
+
+@contextmanager
+def model_catalog_snapshot(owner_key: str) -> Iterator[Mapping[str, object]]:
+    """同次方案解析只采用一个工作区的同一版能力目录。"""
+    catalog = local_model_catalog(owner_key=owner_key)
+    token = _pinned_catalog.set((owner_key, catalog))
+    try:
+        yield catalog
+    finally:
+        _pinned_catalog.reset(token)
+
+
 def model_metadata(provider: str, model: str, *, owner_key: str | None = None) -> dict[str, object] | None:
     """服务商和名称共同匹配；同名其它服务商的能力不能串入。"""
-    catalog = local_model_catalog(owner_key=owner_key)
+    pinned = _pinned_catalog.get()
+    catalog = pinned[1] if pinned is not None and pinned[0] == owner_key else local_model_catalog(owner_key=owner_key)
     name = model.removeprefix(provider + "/")
     for key in dict.fromkeys((f"{provider}/{name}", name)):
         entry = catalog.get(key)

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Protocol
 
-from starlette.websockets import WebSocket, WebSocketDisconnect
+from starlette.websockets import WebSocket, WebSocketDisconnect, WebSocketState
 from websockets.exceptions import ConnectionClosed
 
 from app.protocol.federation import FEDERATION_MALFORMED_FRAME, FederationError
@@ -27,7 +27,6 @@ class FastApiWebSocketTransport:
 
     def __init__(self, websocket: WebSocket) -> None:
         self._websocket = websocket
-        self._closed = False
 
     async def send_text(self, message: str) -> None:
         await self._websocket.send_text(message)
@@ -36,14 +35,16 @@ class FastApiWebSocketTransport:
         try:
             return await self._websocket.receive_text()
         except WebSocketDisconnect:
-            self._closed = True
             return None
 
     async def close(self, *, code: int, reason: str) -> None:
-        if self._closed:
+        # 收到断开事件和发送失败分别更新 Starlette 的两侧状态。
+        if WebSocketState.DISCONNECTED in (
+            self._websocket.client_state,
+            self._websocket.application_state,
+        ):
             return
         await self._websocket.close(code=code, reason=reason)
-        self._closed = True
 
 
 class WebSocketsClientTransport:

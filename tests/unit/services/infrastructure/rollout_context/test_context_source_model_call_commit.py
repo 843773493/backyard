@@ -10,7 +10,7 @@ import pytest
 
 from app.domain.itemized.epoch.tool_set import ToolSetSnapshot
 from app.domain.itemized.errors import ItemSchemaError
-from app.domain.itemized.hashing import content_hash, sha256_jcs
+from app.domain.itemized.hashing import sha256_jcs
 from app.domain.itemized.identity.item_projection import ItemSourceManifest
 from app.domain.itemized.mutation_intents import (
     ApplySourceLifecycleDecision,
@@ -87,6 +87,27 @@ def test_prepare_pending_is_readonly_and_sealed_receipt_is_idempotent(source_sea
     assert [event.kind for event in events] == ["committed"]
 
 
+def test_seal_rejects_changed_source_cut_before_publish(source_seal_case):
+    case = source_seal_case
+    manager = case.manager()
+    _activate(manager, "src_a", "a", "冻结正文")
+    before = case.saver.load_context_source_control_states(case.owner)
+    pending = manager.prepare_pending()
+    with closing(case.saver._storage.storage._connect(case.owner.thread_id, session_id=case.owner.session_id)) as connection:
+        # 位置格式合法，但它已经不再指向本次采用时核准的输入前沿。
+        connection.execute(
+            "CREATE TRIGGER move_source_cut AFTER INSERT ON context_assembly_selection_uses "
+            "WHEN NEW.source_cut_position_kind='after_canonical' BEGIN "
+            "UPDATE context_assembly_selection_uses SET source_cut_item_id='other-item' "
+            "WHERE seal_sequence=NEW.seal_sequence AND plan_ordinal=NEW.plan_ordinal; END"
+        )
+        with pytest.raises(RuntimeError, match="context assembly selection manifest"):
+            case.seal(manager)
+        assert connection.execute("SELECT count(*) FROM context_assemblies").fetchone() == (0,)
+    assert case.saver.load_context_source_control_states(case.owner) == before
+    assert manager.prepare_pending() == pending
+
+
 def test_failed_real_seal_never_advances_memory_applied_or_events(source_seal_case):
     events = []
     manager = source_seal_case.manager(lifecycle_event_sink=events.append)
@@ -152,7 +173,7 @@ def test_skill_seal_rejects_superseded_selection_and_rolls_back_batch(
     apply_sources = source_activation.ContextSourceActivationMixin._apply_sealed_context_sources
     injected = False
 
-    def supersede(context_store, connection, snapshot, *, previous):
+    def supersede(context_store, connection, snapshot, *, previous, deferred_observations):
         nonlocal injected
         injected = True
         target = "b" if conflict == "later" else "a"
@@ -168,7 +189,7 @@ def test_skill_seal_rejects_superseded_selection_and_rolls_back_batch(
                 "WHERE session_id=? AND thread_id=? AND source_id='src_z'",
                 (case.owner.session_id, case.owner.thread_id),
             )
-        return apply_sources(context_store, connection, snapshot, previous=previous)
+        return apply_sources(context_store, connection, snapshot, previous=previous, deferred_observations=deferred_observations)
 
     monkeypatch.setattr(source_activation.ContextSourceActivationMixin, "_apply_sealed_context_sources", supersede)
     with pytest.raises(ItemSchemaError, match="skill-selection-conflict: 待封存来源已被同名新选择取代"):
@@ -194,7 +215,7 @@ def test_seal_requires_the_selected_revision_not_only_source_identity(source_sea
     pending = manager.prepare_pending()
     apply_sources = source_activation.ContextSourceActivationMixin._apply_sealed_context_sources
 
-    def unselected_revision(context_store, connection, snapshot, *, previous):
+    def unselected_revision(context_store, connection, snapshot, *, previous, deferred_observations):
         # control 与回执自洽，但前缀只含 version:1/2；不能用身份相同冒充版本已选中。
         connection.execute(
             "UPDATE context_source_control_states SET latest_revision='version:unselected' "
@@ -205,7 +226,7 @@ def test_seal_requires_the_selected_revision_not_only_source_identity(source_sea
             replace(source, revision="version:unselected") if source.source_id == "instruction:versioned" else source
             for source in snapshot.seal_binding.source_revisions
         ))
-        return apply_sources(context_store, connection, replace(snapshot, seal_binding=binding), previous=previous)
+        return apply_sources(context_store, connection, replace(snapshot, seal_binding=binding), previous=previous, deferred_observations=deferred_observations)
 
     monkeypatch.setattr(source_activation.ContextSourceActivationMixin, "_apply_sealed_context_sources", unselected_revision)
     with pytest.raises(ItemSchemaError, match="applied source 没有真实 selected frame"):
@@ -327,7 +348,7 @@ def test_ordinary_lifecycle_intent_keeps_visible_revision_until_real_seal(
         decision.revision, "internal", "public",
     )
     assert item.item_sequence == prior_last_sequence + 1
-    assert item.content_hash == content_hash("text", content)
+    assert item.source_revision == decision.revision and "content_hash" not in item.to_dict()
 
     saver.consume_mutation_intent(decision)
     (replayed_state,) = saver.load_context_source_control_states(owner)
@@ -434,14 +455,14 @@ def test_frozen_batch_keeps_source_arriving_after_seal_pending(source_seal_case,
     manager = source_seal_case.manager(lifecycle_event_sink=events.append)
     _activate(manager, "src_a", "a", "alpha")
     original_batch = manager.prepare_pending()
-    original = preparation.seal_registered_plan
+    original = preparation._adopt_request
 
     def seal_then_activate(*args, **kwargs):
         snapshot = original(*args, **kwargs)
         _activate(manager, "src_b", "b", "beta")
         return snapshot
 
-    monkeypatch.setattr(preparation, "seal_registered_plan", seal_then_activate)
+    monkeypatch.setattr(preparation, "_adopt_request", seal_then_activate)
     receipt, _ = source_seal_case.seal(manager)
     assert receipt.deltas == original_batch.deltas
     assert [event.source_id for event in events] == ["src_a"]
@@ -451,10 +472,41 @@ def test_frozen_batch_keeps_source_arriving_after_seal_pending(source_seal_case,
     assert stored["src_a"].latest_visible_committed_revision == stored["src_a"].latest_revision
     assert stored["src_b"].latest_visible_committed_revision is None
 
-    monkeypatch.setattr(preparation, "seal_registered_plan", original)
+    monkeypatch.setattr(preparation, "_adopt_request", original)
     source_seal_case.seal(manager)
     assert [event.source_id for event in events] == ["src_a", "src_b"]
     assert manager.prepare_pending() is None
+
+
+def test_omitted_deactivation_stays_pending_until_selected(source_seal_case):
+    case = source_seal_case
+    events = []
+    manager = case.manager(lifecycle_event_sink=events.append)
+    source_id = "instruction:withdrawn"
+    manager.register(ContextSourceDescriptor(
+        source_id=source_id, source_kind="agent_instructions", name="可撤回指令",
+        description="失效回执校验", internal_locator="runtime:withdrawn",
+        inactive_revision="version:off",
+    ), tracking_status="tracked")
+    manager.observe(source_id, "生效正文", revision="version:on")
+    _, previous = case.seal(manager)
+    manager.observe(source_id, "", revision="version:off")
+    batch = manager.prepare_pending()
+    before = case.saver.load_context_source_control_states(case.owner)
+    observed = tuple(events)
+    # 旧回执、只选中其他来源的回执，都不能确认这条待发的停用说明。
+    for binding in (previous, replace(previous, source_revisions=())):
+        with pytest.raises(RuntimeError, match="context-source-seal-receipt-conflict"):
+            manager.acknowledge_sealed_pending(batch, binding)
+        assert manager.prepare_pending() == batch
+        assert case.saver.load_context_source_control_states(case.owner) == before
+        assert tuple(events) == observed
+    receipt, binding = case.seal(manager)
+    assert receipt.deltas == batch.deltas
+    assert manager.acknowledge_sealed_pending(batch, binding) == receipt
+    manager.observe(source_id, "", revision="version:off")
+    assert manager.prepare_pending() is None
+    assert [event.revision for event in events if event.kind == "committed"] == ["version:on", "version:off"]
 
 
 def test_acknowledgment_rejects_drifted_batch_without_memory_or_event_advance(source_seal_case):
@@ -509,8 +561,61 @@ def test_acknowledgment_reads_real_port_without_writing_or_consuming_intent(sour
     def refuse_write(*args, **kwargs):
         raise AssertionError("receipt 确认不得调用 source control writer")
 
-    monkeypatch.setattr(source_seal_case.saver, "apply_context_source_control_mutation", refuse_write)
+    monkeypatch.setattr(source_seal_case.saver, "context_source_control_batch", refuse_write)
     monkeypatch.setattr(source_seal_case.saver, "consume_mutation_intent", refuse_write)
     receipt = manager.acknowledge_sealed_pending(batch, binding)
     assert receipt.deltas == batch.deltas
     assert source_seal_case.saver.load_context_source_control_states(source_seal_case.owner) == before
+
+
+@pytest.mark.parametrize("received", ["unregistered", False, True, None],
+                         ids=["unregistered", "unsent", "received", "unknown"])
+def test_only_confirmed_unsent_closure_restores_predecessor_source(source_seal_case, received):
+    case = source_seal_case
+    saver, owner = case.saver, case.owner
+    manager = case.manager()
+    descriptor = ContextSourceDescriptor(
+        source_id="instruction:delivery", source_kind="agent_instructions", name="应用回执",
+        description="核验失败请求的来源切点", internal_locator="instruction-producer://delivery",
+    )
+    manager.register(descriptor, tracking_status="tracked")
+    for attempt, revision in enumerate(("A", "B"), start=1):
+        manager.observe(descriptor.source_id, revision, revision=revision)
+        batch = manager.prepare_pending()
+        assert batch is not None
+        receipt, binding = case.seal(manager)
+        snapshot = saver.get_context_assembly(owner.session_id, owner.thread_id, assembly_id=receipt.assembly_id)
+        if attempt == 2 and received == "unregistered":
+            saver.close_unsent_assembly(snapshot)
+            break
+        saver.register_model_call(
+            owner.session_id, thread_id=owner.thread_id, execution_id=snapshot.execution_id,
+            model_call_id=snapshot.model_call_id, attempt=attempt, provider="source-contract",
+            assembly_id=snapshot.assembly_id, dispatch_state="dispatched",
+        )
+        saver.update_model_call_outcome(
+            owner.session_id, thread_id=owner.thread_id, model_call_id=snapshot.model_call_id,
+            outcome="completed" if attempt == 1 else "failed",
+            dispatch_state="completed" if attempt == 1 else "failed",
+            provider_received=True if attempt == 1 else received,
+        )
+
+    stored, = saver.load_context_source_control_states(owner)
+    baseline = "A" if received in (False, "unregistered") else "B"
+    assert stored.latest_visible_committed_revision == baseline
+    assert stored.latest_revision == "B"
+    if received is None:
+        return
+    manager.refresh_control_states()
+    manager.restore_committed_baseline(descriptor.source_id, lambda revision: revision)
+    manager.observe(descriptor.source_id, "C", revision="C")
+    # B 的落库回执晚于 C 的观察，不得把已关闭的 B 重新设为基准，也不能吞掉 C。
+    before = saver.load_context_source_control_states(owner)
+    assert manager.confirm_adoption(batch, binding) == receipt
+    assert saver.load_context_source_control_states(owner) == before
+    delta, = manager.prepare_sources().deltas
+    assert delta.previous_revision == baseline
+    assert f"-{baseline}" in delta.content and "+C" in delta.content
+    _, binding = case.seal(manager)
+    assert binding.previous_assembly_id == (snapshot.seal_binding.previous_assembly_id if baseline == "A"
+                                            else snapshot.assembly_id)

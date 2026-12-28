@@ -386,7 +386,12 @@ async def test_gateway_generation_handoff_keeps_connection_and_tool_send(
                 target.writestr(member, content)
         await install_plugin_async(lambda path, payload: case.client.post(path, json=payload),
             gateway_id=case.gateway_id, path=str(replacement_path))
-        await _set_channel_plugin_enabled(case.client, case.gateway_id, package_version="1.0.1", enabled=True)
+        with pytest.raises(httpx.HTTPStatusError) as rejected:
+            await _set_channel_plugin_enabled(case.client, case.gateway_id, package_version="1.0.1", enabled=True)
+        assert rejected.value.response.status_code == 422
+        assert "插件私有引用不属于当前目标、插件或参数位置" in rejected.value.response.json()["detail"]
+        await _set_channel_plugin_enabled(case.client, case.gateway_id, package_version="1.0.1", enabled=True,
+                                          reauthorize_account_id=account_id)
         await _wait_for_channel_plugin(case.client, case.gateway_id)
         snapshot = await _channel_snapshot(case.client, case.gateway_id)
         replacement = next(item for item in cast(list[dict], snapshot["providers"])

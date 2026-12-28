@@ -464,6 +464,24 @@ class SessionControlStore(
         )
         # 连接创建后立即归构造作用域；配置和建表失败统一由其回收。
         self._closed = False
+        self.require_supported_schema()
+        connection = self._connection
+        connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA foreign_keys = ON")
+        connection.execute(f"PRAGMA busy_timeout = {SQLITE_BUSY_TIMEOUT_MS}")
+        if self._read_only:
+            connection.execute("PRAGMA query_only = ON")
+            return
+        journal_mode = str(
+            connection.execute("PRAGMA journal_mode = WAL").fetchone()[0]
+        )
+        if journal_mode.lower() != "wal":
+            logger.error("session control WAL 拒绝: journal_mode=%r; path=%s", journal_mode, self.database_path)
+            raise RuntimeError(_store_failure(self.database_path, "journal_mode", "session control 无法启用 WAL"))
+
+    def require_supported_schema(self) -> None:
+        """首次打开与复用只读控制连接时核对相同的版本边界。"""
+        self._ensure_open()
         connection = self._connection
         current = int(connection.execute("PRAGMA user_version").fetchone()[0])
         if current not in ((self.SCHEMA_VERSION,) if self._read_only else (0, self.SCHEMA_VERSION)):
@@ -481,15 +499,3 @@ class SessionControlStore(
                     "session control schema 版本不受支持，fail-closed 拒绝非空 v0 库（不迁移或修复）: "
                     f"user_version=0, supported={self.SCHEMA_VERSION}",
                 ))
-        connection.row_factory = sqlite3.Row
-        connection.execute("PRAGMA foreign_keys = ON")
-        connection.execute(f"PRAGMA busy_timeout = {SQLITE_BUSY_TIMEOUT_MS}")
-        if self._read_only:
-            connection.execute("PRAGMA query_only = ON")
-            return
-        journal_mode = str(
-            connection.execute("PRAGMA journal_mode = WAL").fetchone()[0]
-        )
-        if journal_mode.lower() != "wal":
-            logger.error("session control WAL 拒绝: journal_mode=%r; path=%s", journal_mode, self.database_path)
-            raise RuntimeError(_store_failure(self.database_path, "journal_mode", "session control 无法启用 WAL"))

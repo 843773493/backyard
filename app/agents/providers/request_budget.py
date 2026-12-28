@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from langchain_core.messages import SystemMessage
@@ -20,6 +21,7 @@ from app.domain.itemized.hashing import sha256_jcs
 
 if TYPE_CHECKING:
     from app.domain.itemized.assembly_snapshot import ContextAssemblySnapshot
+    from app.domain.itemized.epoch.prefix_epoch import ParentAssemblyRef
 
 # 三种协议实际携带模型输入的字段；model、stream、输出长度等不是输入正文。
 _INPUT_FIELDS = frozenset({
@@ -35,6 +37,7 @@ _OPAQUE_BLOCKS = frozenset({
 
 def sealed_canonical_token_evidence(
     snapshot: ContextAssemblySnapshot, *, excluded_item_ids: frozenset[str],
+    previous_prefix: tuple[ParentAssemblyRef, int] | None = None,
 ) -> dict[str, int] | None:
     """从既有 seal 提取可比较的 canonical 投影及文本估算，不读历史正文。
 
@@ -46,7 +49,14 @@ def sealed_canonical_token_evidence(
     if binding is None:
         return None
     evidence: dict[str, int] = {}
-    for frame in binding.prefix.state.frames:
+    prefix = binding.prefix
+    # 仅跳过本任务已经计量且由 seal 确认逐字节继承的前缀；换代、断链与采用后重新观察。
+    start = 0
+    if previous_prefix is not None:
+        previous, count = previous_prefix
+        if previous in (prefix.parent, prefix.state.parent):
+            start = count
+    for frame in prefix.state.frames[start:]:
         if any(ref.ref_type != "canonical_item" for ref in frame.item_refs):
             continue
         content = frame.content
@@ -134,6 +144,46 @@ def _render_visible_input(
     if isinstance(output_config, Mapping) and "format" in output_config:
         body["output_config"] = {"format": output_config["format"]}
     return json.dumps(body, ensure_ascii=False, separators=(",", ":")), tuple(sorted(unknown))
+
+
+@dataclass(frozen=True, slots=True)
+class ProjectedInputSize:
+    """只记录冻结历史和工具数组括号内的字节数，不持有任何请求正文。"""
+
+    history: int
+    tools: int
+    unknown: tuple[str, ...]
+
+    @classmethod
+    def measure(
+        cls, wire: Mapping[str, object], *, field: str, offset: int,
+        previous: ProjectedInputSize | None, start: int,
+    ) -> tuple[ProjectedInputSize, InputTokenEstimate]:
+        items = wire[field]
+        assert isinstance(items, list)
+        # 沿用完整估算的可见性规则。分段时先累计精确 UTF-8 字节，最后只向上取整一次。
+        tail = items[offset + start:]
+        rendered, unknown = _render_visible_input({"input": tail})
+        history = len(rendered.encode()) - len(b'{"input":[]}')
+        envelope = dict(wire)
+        envelope[field] = items[:offset]
+        if previous is not None:
+            history += previous.history + int(bool(start and tail))
+            unknown = tuple(sorted(set(unknown).union(previous.unknown)))
+        tools = 0
+        if "tools" in wire:
+            envelope["tools"] = []
+            if previous is not None:
+                tools = previous.tools
+            else:
+                definitions, _ = _render_visible_input({"tools": wire["tools"]})
+                tools = len(definitions.encode()) - len(b'{"tools":[]}')
+        current, other = _render_visible_input(envelope)
+        extra = history + tools + int(bool(offset and history))
+        return cls(history, tools, unknown), InputTokenEstimate(
+            known_tokens=estimate_utf8_text_tokens(current, additional_bytes=extra),
+            unknown_parts=tuple(sorted(set(unknown).union(other))), source="utf8-approximate-final-wire:v1",
+        )
 
 
 def estimate_wire_input(wire_request: Mapping[str, object]) -> InputTokenEstimate:

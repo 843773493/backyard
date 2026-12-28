@@ -8,6 +8,7 @@ violation 与 provider-profile-change-requires-rebuild。
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Literal
 
 import pytest
@@ -148,7 +149,7 @@ def _ref(
 
 @pytest.mark.parametrize("tracking", ["tracked", "untracked"])
 def test_canonical_reference_cannot_claim_source_tracking(tracking) -> None:
-    with pytest.raises(ItemSchemaError, match="canonical.*tracking"):
+    with pytest.raises(ItemSchemaError, match="非来源.*tracking"):
         AppendedItemRef("canonical_item", "canonical", source_tracking_at_seal=tracking)
 
 
@@ -411,7 +412,7 @@ def test_illegal_epoch_combinations_are_rejected() -> None:
     state = initial_epoch_state(
         provider_profile=PROFILE, tool_compatibility_key=KEY_A, turn_id="turn-0001"
     )
-    # epoch_reason 是闭合集合，provider profile 变化不是独立 reason。
+    # 只接受闭合集合中的 typed rebuild reason。
     for illegal in ("initial", "provider_profile_changed", EpochReason.INITIAL):
         with pytest.raises(EpochContractError):
             open_rebuild_epoch(
@@ -420,8 +421,8 @@ def test_illegal_epoch_combinations_are_rejected() -> None:
                 provider_profile=PROFILE,
                 tool_compatibility_key=KEY_A,
             )
-    # initial/toolset_changed 不经过 pending transition。
-    for reason in (EpochReason.INITIAL, EpochReason.TOOLSET_CHANGED):
+    # 新请求根据已确认的缺口即时重建，不能预先登记待消费的切换。
+    for reason in (EpochReason.INITIAL, EpochReason.TOOLSET_CHANGED, EpochReason.HISTORY_GAP):
         with pytest.raises(EpochContractError):
             PendingPrefixEpochTransition(transition_id="t-illegal", reason=reason)
     # 非 typed 的裸字符串 reason 不是 EpochReason 成员。
@@ -498,12 +499,12 @@ def test_illegal_epoch_combinations_are_rejected() -> None:
     assert REBUILD_EPOCH_REASONS == frozenset(
         {
             EpochReason.COMPACTION, EpochReason.REWIND,
-            EpochReason.TOOLSET_CHANGED, EpochReason.RUNTIME_NOTICE_CONSUMED,
-            EpochReason.PROVIDER_CHANGED,
+            EpochReason.TOOLSET_CHANGED, EpochReason.PROVIDER_CHANGED,
+            EpochReason.HISTORY_GAP,
         }
     )
     assert PENDING_TRANSITION_REASONS == frozenset(
-        {EpochReason.COMPACTION, EpochReason.REWIND, EpochReason.RUNTIME_NOTICE_CONSUMED}
+        {EpochReason.COMPACTION, EpochReason.REWIND}
     )
 
 
@@ -526,31 +527,40 @@ def test_provider_reprojection_requires_real_change_without_toolset_rebuild() ->
     assert seal_assembly(reprojected, assembly_id="provider-reprojection").consumed_transition is None
 
 
-def test_runtime_notice_epoch_requires_frozen_acceptance_and_one_seal() -> None:
+@pytest.mark.parametrize("value", ["runtime_notice_consumed", "memory_source_withdrawn"])
+def test_historical_epoch_can_only_extend_an_applied_prefix(value: str) -> None:
+    reason = EpochReason(value)
     state = initial_epoch_state(provider_profile=PROFILE, tool_compatibility_key=KEY_A)
-    acceptance = RuntimeNoticeAcceptanceRef(acceptance_commit_id=7, selection_hash=KEY_B)
-    transition = PendingPrefixEpochTransition(
+    with pytest.raises(EpochContractError, match="不是合法重建边界"):
+        open_rebuild_epoch(state, reason=reason, provider_profile=PROFILE, tool_compatibility_key=KEY_A)
+    epoch = PrefixEpoch(ordinal=2, reason=reason)
+    with pytest.raises(EpochContractError, match="已应用"):
+        replace(state, epoch=epoch)
+    parent = ParentAssemblyRef("original", 2, 0, V3_EMPTY_PREFIX_HASH)
+    applied = replace(state, epoch=epoch, parent=parent, epoch_applied=True)
+    sealed = seal_assembly(applied, assembly_id="followup")
+    assert sealed.state.epoch == epoch and sealed.parent == parent
+    assert sealed.consumed_transition is None
+
+
+def test_notice_receipt_requires_historical_consumption() -> None:
+    receipt = PendingPrefixEpochTransition(
         transition_id="notice-acceptance-7", reason=EpochReason.RUNTIME_NOTICE_CONSUMED,
-        notice_acceptance=acceptance,
+        notice_acceptance=RuntimeNoticeAcceptanceRef(acceptance_commit_id=7, selection_hash=KEY_B),
+        consumed=True,
     )
-    rebuilt = open_rebuild_epoch(
-        state, reason=EpochReason.RUNTIME_NOTICE_CONSUMED, provider_profile=PROFILE,
-        tool_compatibility_key=KEY_A, transition=transition,
-    )
-    assert rebuilt.epoch.ordinal == state.epoch.ordinal + 1
-    assert rebuilt.epoch.reason == EpochReason.RUNTIME_NOTICE_CONSUMED
-    with pytest.raises(EpochContractError):
-        seal_assembly(rebuilt, assembly_id="notice-missing-transition")
-    sealed = seal_assembly(rebuilt, assembly_id="notice-first-seal", transition=transition)
-    assert sealed.state.epoch_applied
-    assert sealed.consumed_transition is not None
-    assert sealed.consumed_transition.notice_acceptance == acceptance
-    assert sealed.consumed_transition.consumed
-    with pytest.raises(EpochContractError):
-        seal_assembly(
-            sealed.state, assembly_id="notice-second-consumption", transition=transition,
-        )
-    assert seal_assembly(sealed.state, assembly_id="notice-next-seal").consumed_transition is None
+    with pytest.raises(EpochContractError, match="已消费"):
+        replace(receipt, consumed=False)
+    with pytest.raises(EpochContractError, match="acceptance"):
+        replace(receipt, notice_acceptance=None)
+    with pytest.raises(EpochContractError, match="已消费"):
+        receipt.consume()
+
+
+@pytest.mark.parametrize("value", ["user_instructions_withdrawn", "resource_source_withdrawn"])
+def test_unreleased_withdrawal_reasons_are_not_history(value: str) -> None:
+    with pytest.raises(ValueError):
+        EpochReason(value)
 
 
 def test_toolset_mismatch_requires_rebase() -> None:
@@ -884,7 +894,7 @@ def test_multi_model_call_epochs_within_same_turn() -> None:
     ))
 
 
-def test_append_seal_prefix_chain_golden() -> None:
+def test_append_seal_prefix_chain_golden(monkeypatch: pytest.MonkeyPatch) -> None:
     """V7:initial seal -> 同 epoch 追加 seal -> hard rebase 新 epoch。"""
     tool_ref_a = _skill_load_toolset_ref("ts-0001", "plan-0001", with_mode=False)
     tool_ref_b = _skill_load_toolset_ref("ts-0002", "plan-0002", with_mode=True)
@@ -910,6 +920,14 @@ def test_append_seal_prefix_chain_golden() -> None:
         AppendedItemRef(ref_type="canonical_item", ref_id="item-0002"),
     )
     # 同 epoch 第二个 assembly:逐字节继承 asm-0001 前缀。
+    hashed = []
+    frame_hash = ProviderProfileItemFrame.frame_hash
+
+    def record_hash(frame):
+        hashed.append(frame.ordinal)
+        return frame_hash(frame)
+
+    monkeypatch.setattr(ProviderProfileItemFrame, "frame_hash", record_hash)
     state2 = append_items(
         sealed1.state,
         [_frame(3, "user", "续后追加", _ref("canonical_item", "item-0003"))],
@@ -917,6 +935,8 @@ def test_append_seal_prefix_chain_golden() -> None:
         desired_tool_compatibility_key=key_a,
     )
     sealed2 = seal_assembly(state2, assembly_id="asm-0002")
+    assert hashed == [3]
+    assert sealed2.state.frame_hashes == tuple(map(frame_hash, sealed2.state.frames))
     assert sealed2.parent == ParentAssemblyRef(
         assembly_id="asm-0001",
         epoch_ordinal=1,
@@ -925,6 +945,9 @@ def test_append_seal_prefix_chain_golden() -> None:
     )
     assert stable_prefix_bytes(sealed2.state.frames[:2]) == stable_prefix_bytes(state.frames)
     assert sealed2.prefix_hash == V7_ASM2_HASH
+    assert sealed2.extends_frames(sealed1)
+    assert not replace(sealed2).extends_frames(sealed1)
+    assert not sealed2.extends_frames(replace(sealed1, state=replace(sealed1.state)))
     # hard rebase:新 epoch 不继承旧字节前缀。
     state3 = open_rebuild_epoch(
         sealed2.state,

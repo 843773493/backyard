@@ -8,6 +8,8 @@
 harness/
 ├── test_boundary_display_fixture_lifetime.py 历史边界展示及聊天装具的准备、诊断及清理失败回收
 ├── test_catalog_fixture_lifetime.py          Catalog 根路径、owner 复用与隔离释放
+├── test_cua_voice_inputs.py                 隔离桌面的焦点、位置与身份核验
+├── test_e2e_control_phases.py          真实 TCP phase 复用、并发屏障与断线清理
 ├── test_chromium_temporary_environment.py    Windows 长路径的短 junction 归属与中断清理
 ├── test_gateway_launcher_control_endpoint.py 原生控制端点的监听、身份与清理
 ├── test_gateway_readiness.py                 Gateway 就绪探针的认证与 HTTP 拒绝

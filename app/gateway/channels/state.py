@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Literal, TypeVar
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -76,6 +77,13 @@ class _ChannelState(BaseModel):
     deliveries: dict[str, _StoredDelivery] = Field(default_factory=dict)
 
 
+@dataclass(frozen=True, slots=True)
+class _ThreadContexts:
+    payload: bytes
+    bindings: dict[ChannelBindingTarget, list[ChannelBindingDTO]]
+    sources: dict[tuple[ChannelBindingTarget, str], _StoredSource]
+
+
 def _stable_chat_payload(chat: ChannelChatIdentity) -> list[str]:
     return [
         chat.provider.package_id,
@@ -109,22 +117,33 @@ class ChannelStateOwner:
 
     def __init__(self, store: GatewayStateStore) -> None:
         self._store = store
+        self._contexts: _ThreadContexts | None = None
         self._ensure_initialized()
 
-    def _read_row(self, connection) -> _ChannelState:
+    @staticmethod
+    def _read_payload(connection) -> bytes | None:
         row = connection.execute(
-            "SELECT config_version,payload_json FROM gateway_config WHERE config_key=?",
+            "SELECT config_version,CAST(payload_json AS BLOB) FROM gateway_config WHERE config_key=?",
             (_STATE_KEY,),
         ).fetchone()
         if row is None:
-            return _ChannelState()
+            return None
         if int(row[0]) != _STRUCTURE_VERSION:
             raise RuntimeError(f"通道 KV 结构版本不受支持: {row[0]}")
+        return row[1]
+
+    @staticmethod
+    def _decode(raw: bytes | None) -> _ChannelState:
+        if raw is None:
+            return _ChannelState()
         try:
-            payload = json.loads(str(row[1]))
+            payload = json.loads(raw)
         except json.JSONDecodeError as error:
             raise RuntimeError("通道 KV JSON 无效") from error
         return _ChannelState.model_validate(payload)
+
+    def _read_row(self, connection) -> _ChannelState:
+        return self._decode(self._read_payload(connection))
 
     @staticmethod
     def _pruned(state: _ChannelState) -> _ChannelState:
@@ -189,6 +208,8 @@ class ChannelStateOwner:
                     ),
                 )
             connection.execute("COMMIT")
+            if changed:
+                self._contexts = None
             return result, after.revision
         except BaseException:
             connection.rollback()
@@ -538,14 +559,26 @@ class ChannelStateOwner:
     def thread_context(self, request: ChannelThreadContextRequest) -> ChannelThreadContextDTO:
         connection = self._store.connection()
         try:
-            state = self._read_row(connection)
+            payload = self._read_payload(connection)
         finally:
             connection.close()
-        bindings = [binding for binding in state.bindings.values() if binding.target == request.owner]
-        source = next((source for source in state.sources.values()
-                       if source.operation_id == request.source_operation_id and source.target == request.owner), None)
+        if payload is None:
+            raise RuntimeError("通道 KV 未初始化")
+        # 换代期间另一 Gateway 也可提交；精确比对已发布行，避免用时间戳或进程内序号推断版本。
+        contexts = self._contexts
+        if contexts is None or contexts.payload != payload:
+            state = self._decode(payload)
+            by_target: dict[ChannelBindingTarget, list[ChannelBindingDTO]] = {}
+            for binding in state.bindings.values():
+                by_target.setdefault(binding.target, []).append(binding)
+            contexts = _ThreadContexts(payload, by_target, {
+                (item.target, item.operation_id): item for item in state.sources.values()
+                if item.target is not None and item.operation_id is not None
+            })
+            self._contexts = contexts
+        source = contexts.sources.get((request.owner, request.source_operation_id))
         return ChannelThreadContextDTO(
-            owner=request.owner, bindings=bindings,
+            owner=request.owner, bindings=contexts.bindings.get(request.owner, []),
             source=ChannelReplyTarget(chat=source.chat, binding_revision=source.binding_revision)
                 if source is not None and source.binding_revision is not None else None,
             source_message_id=source.source_message_id if source is not None else None,
@@ -557,7 +590,7 @@ class ChannelStateOwner:
         def mutate(state: _ChannelState) -> tuple[_ChannelState, None, bool]:
             sources = dict(state.sources)
             for key, source in sources.items():
-                if source.operation_id == request.source_operation_id and source.target == request.owner:
+                if source.operation_id == request.source_operation_id and source.target == request.owner and source.state != "terminal":
                     # Workspace 接收回执可能晚于执行收尾，先释放保护，迟到回执不复活来源。
                     sources[key] = source.model_copy(update={"state": "terminal", "updated_at": utc_now_text()})
                     return state.model_copy(update={"sources": sources}), None, True

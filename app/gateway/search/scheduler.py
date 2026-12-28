@@ -2,8 +2,9 @@
 
 import asyncio
 import logging
-from collections.abc import AsyncGenerator, Awaitable, Callable
-from dataclasses import dataclass, field
+from collections import deque
+from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine
+from dataclasses import dataclass, field, replace
 from time import monotonic, time
 from typing import Literal
 
@@ -68,6 +69,7 @@ class SearchJob:
     request: WorkspaceSearchRequest | GatewayDiagnosticLogQueryRequest
     max_bytes: int
     allow_catalog_mirror: bool = False
+    registration_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -148,6 +150,8 @@ async def search_events(
     jobs: list[SearchJob], scope: GatewaySearchScopeResolutionDTO, *,
     request_id: str, query: SearchPageQuery, budget: SearchDeadline,
     publish: Callable[[FederatedSearchEventDTO], bool] = lambda _: True,
+    wait_for_route: Callable[[SearchJob, float], Coroutine[None, None, None]] | None = None,
+    check_delivery: Callable[[SearchJob], None] | None = None,
 ) -> AsyncGenerator[FederatedSearchEventDTO, None]:
     """最多并发三个整页；消费暂停时不补新任务，缓冲最多三个已分配页。"""
     queued_at = monotonic()
@@ -157,7 +161,10 @@ async def search_events(
         raise RuntimeError("搜索流未预留范围事件的输出预算")
     yield event
     # 期限从 HTTP 准入前确定；即使消费者迟迟不取下一事件，也不能重新给 owner 十五秒。
-    pending: dict[asyncio.Task[SearchPage], int] = {}
+    pending: dict[asyncio.Task[SearchPage | None], int] = {}
+    # 等待登记恢复只持有原分支位置，不占用领域读取名额或预取整页。
+    waiting: set[int] = set()
+    ready: deque[int] = deque()
     statuses: dict[int, FederatedSearchBranchDTO] = {}
     next_index = 0
 
@@ -192,11 +199,7 @@ async def search_events(
             deadline_at = time() + budget.remaining()
             if job.request.deadline_at is not None:
                 deadline_at = min(deadline_at, job.request.deadline_at)
-            reply = await query(SearchJob(
-                key=job.key, scope_branch=job.scope_branch, max_bytes=job.max_bytes,
-                allow_catalog_mirror=job.allow_catalog_mirror,
-                request=job.request.model_copy(update={"deadline_at": deadline_at}),
-            ))
+            reply = await query(replace(job, request=job.request.model_copy(update={"deadline_at": deadline_at})))
             return reply
         finally:
             if logger.isEnabledFor(logging.DEBUG):
@@ -222,8 +225,12 @@ async def search_events(
         await asyncio.gather(*pending, return_exceptions=True)
 
     try:
-        while next_index < len(jobs) or pending:
-            while next_index < len(jobs) and len(pending) < SEARCH_CONCURRENCY:
+        while next_index < len(jobs) or ready or pending:
+            while (ready or next_index < len(jobs)) and len(pending) - len(waiting) < SEARCH_CONCURRENCY:
+                if ready:
+                    index = ready.popleft()
+                    pending[asyncio.create_task(execute(jobs[index]))] = index
+                    continue
                 index, next_index = next_index, next_index + 1
                 job = jobs[index]
                 if job.scope_branch is not None and job.scope_branch.state != "registered":
@@ -233,6 +240,10 @@ async def search_events(
                     statuses[index] = status(job, state="limited", code="output_limit", cursor=job.request.cursor)
                 elif budget.monotonic_deadline <= monotonic():
                     statuses[index] = status(job, state="failed", code="deadline", message="搜索总期限已到，分支未分发", retryable=True, cursor=job.request.cursor)
+                elif job.registration_id is not None and wait_for_route is not None:
+                    waiting.add(index)
+                    pending[asyncio.create_task(wait_for_route(job, budget.monotonic_deadline))] = index
+                    continue
                 else:
                     pending[asyncio.create_task(execute(job))] = index
                     continue
@@ -250,7 +261,14 @@ async def search_events(
                 job = jobs[index]
                 page: WorkspaceSearchResultDTO | GatewayDiagnosticLogQueryResultDTO | None = None
                 try:
+                    if index in waiting:
+                        waiting.remove(index)
+                        task.result()
+                        budget.check()
+                        ready.append(index)
+                        continue
                     reply = task.result()
+                    assert reply is not None
                     page = reply.result
                     budget.check()
                     if isinstance(page, GatewayDiagnosticLogQueryResultDTO):
@@ -288,6 +306,9 @@ async def search_events(
                         raise SearchBranchError("invalid_response", "文件搜索返回了其它目录根的页")
                     if count > job.request.limit:
                         raise SearchBranchError("invalid_response", "搜索 Provider 返回结果超过分配配额")
+                    # 同批中其他页可能因下游背压暂停，已读回的页仍须核对原登记。
+                    if check_delivery is not None:
+                        check_delivery(job)
                 except asyncio.CancelledError:
                     expired = budget.monotonic_deadline <= monotonic()
                     statuses[index] = status(job, state="failed" if expired else "cancelled",

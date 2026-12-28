@@ -8,15 +8,20 @@ updated_at==created_at、name==display_name）、导航写（逻辑移动不搬�
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
+import os
 import shutil
+import sqlite3
 import uuid
+from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
+from app.abstractions.state_conflict import SessionArchiveConflictError
 from app.core.identifier import create_prefixed_id, create_uuid_hex, validate_session_id
 from app.core.session_catalog_resolver import (
     SessionCatalogFolderProjection,
@@ -31,7 +36,10 @@ from app.core.session_catalog_store.creation_envelope import (
     compute_session_creation_preimage_hash,
     serialize_session_creation_metadata,
 )
-from app.core.session_control_store import SessionControlStore
+from app.core.session_control_store import (
+    SessionControlSchemaVersionError,
+    SessionControlStore,
+)
 from app.core.session_creation import SessionCreationService
 from app.core.session_lifecycle_gate import NavigationTopologyGate
 from app.core.session_subtree_delete import SessionSubtreeDeleteService
@@ -434,6 +442,70 @@ class TestReadMethods:
         for alias in ("", "main", session_id):
             with pytest.raises(ValueError):
                 resolver.resolve_thread_node(session_id, alias)
+
+    @pytest.mark.asyncio
+    async def test_execution_admission_rechecks_archive_on_reused_reader(
+        self, resolver: SessionCatalogPathResolver, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        session_id, directory = await allocated_session(resolver)
+        child = thread_id_at(JUNE_1)
+        publish_child_thread(directory, thread_id=child, created_at=JUNE_1)
+        with closing(SessionControlStore(directory / "session-control.sqlite")) as writer:
+            async with resolver.execution_reader(session_id):
+                resolver.resolve_thread_node(session_id, child)
+                with monkeypatch.context() as patch:
+                    patch.setattr(SessionControlStore, "_connect", lambda _: pytest.fail("重复建立控制连接"))
+                    await asyncio.to_thread(resolver.require_thread_archive_open, session_id, child)
+                    writer.begin_thread_archive(
+                        session_id, child, identity=("gateway", "actor", "archive"),
+                        session_revision=resolver.get_node(session_id).node_revision,
+                        thread_revision=writer.get_thread_catalog_revision(), archived=True,
+                    )
+                    with pytest.raises(SessionArchiveConflictError) as conflict:
+                        await asyncio.to_thread(resolver.require_thread_archive_open, session_id, child)
+                    assert conflict.value.code == "archive_in_progress"
+
+    @pytest.mark.asyncio
+    async def test_execution_reads_fresh_control_facts_and_releases_handles(
+        self, resolver: SessionCatalogPathResolver,
+    ) -> None:
+        session_id, directory = await allocated_session(resolver)
+        main = resolver.main_thread_id(session_id)
+        async with resolver.execution_reader(session_id):
+            with (
+                resolver._open_published_threads(session_id, [main]) as (first, _),
+                resolver._open_published_threads(session_id, [main]) as (second, _),
+            ):
+                assert first is not second
+            with resolver._open_published_threads(session_id, [main]) as (reader, _):
+                assert reader is second
+                handle = reader.connection
+            child = thread_id_at(JUNE_1)
+            expected = publish_child_thread(directory, thread_id=child, created_at=JUNE_1)
+            assert await asyncio.to_thread(resolver.resolve_thread_node, session_id, child) == expected
+            with closing(sqlite3.connect(directory / "session-control.sqlite")) as writer:
+                writer.execute("PRAGMA user_version=123456")
+            with pytest.raises(SessionControlSchemaVersionError):
+                resolver.resolve_thread_node(session_id, main)
+        with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+            handle.execute("SELECT 1")
+
+    @pytest.mark.asyncio
+    @pytest.mark.skipif(os.name == "nt", reason="Windows 不允许替换已打开的 SQLite 文件")
+    async def test_execution_does_not_reuse_reader_after_control_file_replacement(
+        self, resolver: SessionCatalogPathResolver,
+    ) -> None:
+        session_id, directory = await allocated_session(resolver)
+        main = resolver.main_thread_id(session_id)
+        path = directory / "session-control.sqlite"
+        replacement = directory / "replacement.sqlite"
+        with closing(sqlite3.connect(replacement)) as writer:
+            writer.execute("PRAGMA user_version=123456")
+        async with resolver.execution_reader(session_id):
+            resolver.resolve_thread_node(session_id, main)
+            replacement.replace(path)
+            with pytest.raises(SessionControlSchemaVersionError):
+                resolver.resolve_thread_node(session_id, main)
 
     @pytest.mark.asyncio
     async def test_thread_selection_uses_one_control_connection(

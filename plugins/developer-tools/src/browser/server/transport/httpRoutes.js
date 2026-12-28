@@ -184,6 +184,12 @@ export function createBrowserHttpServer({ plugin, manager, workspaceId, workspac
       const businessPath = pathname.slice("/services/http".length);
       verifyRuntimeControlToken(request.headers["x-local-token"], plugin.token);
       requestWorkspace(request, url, workspaceId);
+      if (businessPath === "/api/browsers/website-fill" && request.method === "GET"
+          && request.headers["x-backyard-resource-owner"] === "gateway-website-fill") {
+        const isolated = [...manager.browsersById.values()].some(browser => browser.privateViewer);
+        sendJson(response, 200, { data: { isolated } });
+        return;
+      }
       const fill = businessPath.match(/^\/api\/browsers\/(browser_[0-9a-f]{32})\/website-fill$/);
       if (fill && request.method === "POST" && request.headers["x-backyard-resource-owner"] === "gateway-website-fill") {
         const browser = manager.get(fill[1]);

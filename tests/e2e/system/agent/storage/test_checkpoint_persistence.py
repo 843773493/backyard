@@ -79,6 +79,7 @@ async def test_checkpoint_save_reload_and_survive_restart(
     e2e_workspace_root_path: str,
     e2e_backend_port: int,
     e2e_model_stream_runtime_config_path: str,
+    e2e_model_environment: dict[str, str],
 ):
     """checkpoint 保存到磁盘、多次运行读取上下文、后端重启后仍能恢复。"""
     create_response = await client.post(
@@ -183,6 +184,7 @@ async def test_checkpoint_save_reload_and_survive_restart(
         port=e2e_backend_port,
         log_name="e2e-backend-restart",
         env_overrides={
+            **e2e_model_environment,
             "BACKYARD_TEST_MODEL_STREAM_CONFIG": e2e_model_stream_runtime_config_path,
         },
     )

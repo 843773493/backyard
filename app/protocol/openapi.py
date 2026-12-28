@@ -89,6 +89,9 @@ from app.schemas.gateway.service_plugin import (
     PluginUninstallResultDTO,
     PluginVersionRequest,
     RestartPluginRequest,
+    ReverseDesktopBindingDTO,
+    ReverseDesktopChannelDTO,
+    ReverseDesktopDirectoryDTO,
     ServicePluginManifest,
     WorkspacePluginConfigurationDTO,
 )
@@ -125,7 +128,7 @@ HTTP_JSON_DESCRIPTORS: Mapping[str, str] = {
         "WorkspaceDTO", "WorkspaceContextDTO", "WorkspaceIndexStatusDTO", "WorkspaceIndexRebuildDTO",
         "WorkspaceFileRootsDTO", "WorkspaceFileReferencesRequest", "WorkspaceFileReferencesDTO",
         "WorkspaceFileReferenceTargetDTO",
-        "WorkspaceFileWatchRequest", "WorkspaceFileListDTO", "WorkspaceFileContentDTO",
+        "WorkspaceFileWatchRequest", "WorkspaceFileListDTO", "WorkspaceFileContentDTO", "WorkspaceDirectoryRevisionDTO",
         "WorkspaceFileUpdateRequest", "WorkspaceFileCreateRequest", "WorkspaceFilePasteRequest",
         "WorkspaceFileCopyRequest", "WorkspaceFileRelocationRequest",
         "WorkspaceFileOperationReceiptDTO", "WorkspaceFileOperationStatusDTO",
@@ -140,6 +143,7 @@ HTTP_JSON_DESCRIPTORS: Mapping[str, str] = {
         "WorkspaceResourceCommandRequest", "ResourceTransportGrantDTO",
         "SessionResourceDTO", "SessionResourceListDTO", "SessionResourceControlRequest", "SessionResourceControlResultDTO",
         "JobDTO", "StepDTO", "JobControlRequest", "JobControlResponseDTO",
+        "ThreadExecutionControlDTO", "PendingRequestListDTO",
         "SessionGoalDTO", "SessionGoalSetRequest", "SessionGoalClearRequest",
         "SessionGoalSnapshotDTO", "SessionGoalOperationResultDTO",
         "MessageRunRequest", "ComposerInputAccepted", "MessageSubmissionResultDTO",
@@ -179,7 +183,7 @@ HTTP_JSON_DESCRIPTORS: Mapping[str, str] = {
         "McpPrivateHeaderRefDTO", "McpPrivateHeaderWriteRequestDTO", "McpPrivateHeaderWriteResponseDTO",
         "McpServerListResponseDTO", "McpConnectionOperationListResponseDTO",
         "McpConnectionOperationResponseDTO", "McpAuthorizationResponseDTO",
-        "ToolDTO", "ToolSelectionPatchRequest", "ToolTestStartRequest", "ToolTestRunDTO", "ToolTestRunListDTO",
+        "ToolDTO", "ToolSelectionPatchRequest", "ToolTestStartRequest", "ToolTestRunDTO", "ToolTestRunListDTO", "ToolTestHistoryDTO",
         "PersistentTaskCreateRequest", "PersistentTaskUpdateRequest", "PersistentTaskControlRequest",
         "PersistentTaskCheckRequest", "PersistentTaskNotificationRequest",
         "PersistentTaskDTO", "PersistentTaskListDTO", "PersistentTaskRunDTO",
@@ -191,7 +195,7 @@ HTTP_JSON_DESCRIPTORS: Mapping[str, str] = {
         "CompactionCatalogAdoptRequest", "CompactionCatalogMutationDTO",
         "ConfigSourceEditRequest", "ConfigSourceDocumentDTO", "ConfigSourcePreflightDTO", "ConfigEventDTO",
         "ConfigDefinitionCopyDTO", "ConfigDefinitionCopyEditDTO",
-        "ConfigDefinitionSyncExportDTO", "ConfigDefinitionSyncRequest", "ConfigDefinitionSyncPreviewDTO",
+        "ConfigDefinitionSourcesDTO", "ConfigDefinitionSyncExportDTO", "ConfigDefinitionSyncRequest", "ConfigDefinitionSyncPreviewDTO",
         "LlmDiscoverRequest", "LlmDiscoverResultDTO", "LlmModelCatalogDTO", "LlmProvidersDTO",
         "LlmTestRequest", "LlmTestStartDTO", "LlmTestDeltaDTO", "LlmTestResultDTO",
     )
@@ -204,6 +208,9 @@ GATEWAY_HTTP_JSON_DESCRIPTORS: Mapping[str, str] = {
     name: f"{gateway_public_pb2.DESCRIPTOR.package}.{name}"
     for name in (
         "GatewayManagementDirectoryDTO", "GatewayManagementTargetDTO", "UpdateReverseGatewayAccessRequest",
+        "GatewayUserDataStatusDTO", "GatewayUserDataSourceDTO", "GatewayUserDataResourceDTO",
+        "GatewayUserDataImportItemDTO", "GatewayUserDataImportPreviewDTO", "GatewayUserDataImportConfirmRequest",
+        "GatewayUserDataImportResultDTO", "GatewayUserDataFilesDTO", "GatewayUserDataFileDTO", "GatewayUserDataFileSaveRequest",
         "GatewayDirectoryListDTO", "NativeDirectoryBindRequest",
         "NativeDirectoryBindingDTO", "NativeDirectoryResolveDTO",
         "GatewayResourceAddressRequest", "GatewayThreadAddressRequest", "GatewayResourceAddressDTO",
@@ -247,6 +254,7 @@ GATEWAY_HTTP_JSON_DESCRIPTORS = dict(GATEWAY_HTTP_JSON_DESCRIPTORS) | {
     name: f"{service_plugin_pb2.DESCRIPTOR.package}.{name}"
     for name in (
         "PluginTarget", "InstallPluginRequest", "PluginVersionRequest", "RestartPluginRequest",
+        "ReverseDesktopChannelDTO", "ReverseDesktopDirectoryDTO", "ReverseDesktopBindingDTO",
         "PluginPrivateInputReference", "PluginPrivateInputWriteRequest",
         "PluginConfigurationSchemasRequest", "PluginConfigurationSchemasDTO",
         "InstalledPluginPackageDTO", "PluginInventoryResultDTO", "PluginRuntimeStatusDTO",
@@ -266,6 +274,7 @@ GATEWAY_HTTP_JSON_DESCRIPTORS = dict(GATEWAY_HTTP_JSON_DESCRIPTORS) | {
 GATEWAY_HTTP_JSON_DESCRIPTORS = dict(GATEWAY_HTTP_JSON_DESCRIPTORS) | {
     name: f"{gateway_skill_sources_pb2.DESCRIPTOR.package}.{name}"
     for name in ("PluginSkillSourceDTO", "GatewaySkillSourceEntryDTO", "GatewaySkillSourcesDTO",
+                 "GatewaySkillPublicationRequest", "GatewaySkillPublicationDTO",
                  "GatewaySkillSourceMetadataDTO", "GatewaySkillSourcesMetadataDTO")
 }
 
@@ -308,6 +317,7 @@ SSE_JSON_DESCRIPTORS: Mapping[str, Descriptor] = {
     "GatewayDiagnosticHistoryDTO": gateway_public_pb2.DESCRIPTOR.message_types_by_name["GatewayDiagnosticHistoryDTO"],
     "GatewayDiagnosticLogDTO": gateway_public_pb2.DESCRIPTOR.message_types_by_name["GatewayDiagnosticLogDTO"],
     "GatewayManagementDirectoryDTO": gateway_public_pb2.DESCRIPTOR.message_types_by_name["GatewayManagementDirectoryDTO"],
+    "GatewayUserDataStatusDTO": gateway_public_pb2.DESCRIPTOR.message_types_by_name["GatewayUserDataStatusDTO"],
     "GatewayWorkspaceListDTO": gateway_public_pb2.DESCRIPTOR.message_types_by_name["GatewayWorkspaceListDTO"],
     "GatewayConfigEventDTO": gateway_public_pb2.DESCRIPTOR.message_types_by_name["GatewayConfigEventDTO"],
 }
@@ -367,6 +377,7 @@ def assert_gateway_http_schemas(document: JsonSchemaValue, pool: DescriptorPool 
         PluginCommandContribution, PluginCommandDescriptor, PluginMenuContribution, PluginKeybindingContribution,
         PluginDebuggerContribution, PluginChannelContribution, PluginContributions,
         ServicePluginManifest, PluginPackageManifest, PluginBinding, PluginInstanceStatus, PluginTarget,
+        ReverseDesktopChannelDTO, ReverseDesktopDirectoryDTO, ReverseDesktopBindingDTO,
         InstallPluginRequest, PluginVersionRequest, RestartPluginRequest,
         PluginPrivateInputReference, PluginPrivateInputWriteRequest,
         PluginConfigurationSchemasRequest, PluginConfigurationSchemaDTO, PluginConfigurationSchemasDTO,
@@ -407,6 +418,13 @@ def assert_public_http_schemas(document: JsonSchemaValue, pool: DescriptorPool |
     components = document["components"]
     schemas = components["schemas"]
     _assert_message_stream_snapshot(schemas, components, pool)
+    # Thread 的三个动作模型共用一份协议，逐分支核对类型，合并核对字段覆盖。
+    control = document["paths"]["/api/v1/workspaces/{workspace_id}/jobs/control"]["post"]
+    control_schema = control["requestBody"]["content"]["application/json"]["schema"]
+    control_descriptor = public_pb2.ThreadExecutionControlRequest.DESCRIPTOR
+    if pool is not None:
+        control_descriptor = pool.FindMessageTypeByName(control_descriptor.full_name)
+    assert_public_schema({**control_schema, "components": components}, control_descriptor)
     # REST 的 action + params 是既有业务外形；只在此把外形投影到 proto oneof，
     # 动作成员、公共字段及嵌套参数仍由本次 descriptor 推导，不另维护字段表。
     descriptor = public_pb2.DESCRIPTOR.message_types_by_name["NodeDebugActionRequest"]

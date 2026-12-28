@@ -15,7 +15,7 @@ from websockets.exceptions import InvalidStatus
 
 from app.core.failures import failure_detail
 from app.gateway.credentials import FederationCredentialStore
-from app.gateway.federation import RemoteIdentityError
+from app.gateway.federation import RemoteIdentityError, RemotePairingRequired
 from app.gateway.federation.channel import FederationChannelSession
 from app.gateway.federation.dialer import HubDialRequest, dial_spoke_channel
 from app.gateway.federation.ports import FederationSpoke
@@ -52,6 +52,7 @@ class _Recovery:
     online_since: float | None = None
     failures: int = 0
     verifying: bool = False
+    re_pair_revision: str | None = None
 
     def settle(self, *, targets: tuple[WorkspaceTarget, ...] = (), error: Exception | None = None) -> None:
         if self.result is None:
@@ -62,6 +63,7 @@ class _Recovery:
             self.result.set_exception(error)
             self.result.exception()  # 所有手动等待者都可能已取消。
         self.result = None
+        self.re_pair_revision = None
 
     def disconnected(self, now: float) -> None:
         if self.online_since is not None and now - self.online_since >= 30:
@@ -151,12 +153,21 @@ class FederationChannelOwner:
             task.add_done_callback(lambda _: self._changed.set())
             self._tasks[key] = task
 
-    async def reconnect(self, key: str) -> tuple[WorkspaceTarget, ...]:
+    async def reconnect(self, key: str, *, re_pair_revision: str | None = None) -> tuple[WorkspaceTarget, ...]:
         self.assert_healthy()
         self._reconcile()
         state = self._recoveries.get(key)
         if state is None or state.generation != self._registry.connection_generation(key):
             raise LookupError("连接已停用或正在换代")
+        if re_pair_revision is not None:
+            if self._registry.remote_connection_revision(key) != re_pair_revision:
+                raise ValueError("连接参数已变化，请核对后重新配对")
+            if state.result is not None:
+                if re_pair_revision != state.re_pair_revision:
+                    raise ValueError("连接正在恢复，请等待本次核验完成")
+            elif "re_pair" not in self._registry.connection_state(key).actions:
+                raise ValueError("当前连接不需要重新配对")
+            state.re_pair_revision = re_pair_revision
         if state.result is None:
             state.result = asyncio.get_running_loop().create_future()
             if not state.verifying:
@@ -170,9 +181,9 @@ class FederationChannelOwner:
                 and self._registry.reusable_tunnel(key) is runtime):
             state.wake.set()
 
-    async def _restore(self, key: str) -> tuple[WorkspaceTarget, ...]:
+    async def _restore(self, key: str, *, re_pair_revision: str | None = None) -> tuple[WorkspaceTarget, ...]:
         return await restore_remote_gateway(
-            registry=self._registry, connection_id=key, log_dir=self._log_dir,
+            registry=self._registry, connection_id=key, log_dir=self._log_dir, re_pair_revision=re_pair_revision,
             health_request_timeout_seconds=self._health_timeout, health_poll_interval_seconds=self._health_poll,
         )
 
@@ -186,13 +197,13 @@ class FederationChannelOwner:
         scope: Literal["ssh", "gateway", "rpc"] = "ssh" if initial else "rpc"
         detail = None
 
-        def publish(*, retry: int | None = None, blocked: bool = False) -> None:
+        def publish(*, retry: int | None = None, blocked: bool = False, re_pair: bool = False) -> None:
             offline = loop.time() - interrupted >= 40
             self._registry.publish_connection_state(key, GatewayConnectionStateDTO(
                 generation=state.generation, attempt=state.failures + (retry is None),
                 status="blocked" if blocked else "offline" if offline else "connecting" if initial else "reconnecting",
                 failure_scope=scope, connection_error=detail, retry_after_ms=None if retry is None else retry * 1000,
-                actions=["edit"] if blocked else ["reconnect"],
+                actions=["re_pair", "edit"] if re_pair else ["edit"] if blocked else ["reconnect"],
             ))
 
         def mark_offline() -> None:
@@ -216,7 +227,7 @@ class FederationChannelOwner:
                         if self._registry.reusable_tunnel(key) is not None:
                             scope = "gateway"
                         try:
-                            targets = await self._restore(key)
+                            targets = await self._restore(key, re_pair_revision=state.re_pair_revision)
                         except RemoteProjectionPublishedError as error:
                             state.settle(error=error)
                             logger.exception("连接投影已提交，后续处理失败: %s", key)
@@ -242,6 +253,10 @@ class FederationChannelOwner:
                 state.disconnected(interrupted)
                 initial = False
                 detail = None
+                if isinstance(reason, tuple):
+                    # 已用新凭据核实并发布目标。只切换 RPC 通道，不再请求目录或消耗重试次数。
+                    targets, verify = reason, False
+                    continue
                 if reason is not None and _blocked(reason):
                     raise reason
                 # 通道断开后只核实这一路的控制面。复用健康隧道，区分目标停止与单独 RPC 失败。
@@ -266,13 +281,17 @@ class FederationChannelOwner:
                 if verify and scope != "rpc" and self._registry.reusable_tunnel(key) is not None:
                     scope = "gateway"
                 blocked = _blocked(error)
-                if blocked and scope == "rpc":
+                if blocked and (scope == "rpc" or isinstance(error, (
+                    PermissionError, RemoteIdentityError, httpx.HTTPStatusError,
+                ))):
                     scope = "gateway"
                 detail = failure_detail(error, stage=f"remote_{scope}", label="远端连接恢复失败")
+                if isinstance(error, RemotePairingRequired):
+                    detail = "原 SSH 配对凭据不可用，请在连接管理中核对目标并重新配对。"
                 state.settle(error=error if isinstance(error, (LookupError, ValueError, OSError, RuntimeError, httpx.HTTPError))
                              else RuntimeError(detail))
                 if blocked:
-                    publish(blocked=True)
+                    publish(blocked=True, re_pair=isinstance(error, RemotePairingRequired))
                     if timer is not None:
                         timer.cancel()
                     state.wake.clear()
@@ -295,7 +314,7 @@ class FederationChannelOwner:
     async def _keep_channel(
         self, request: HubDialRequest, state: _Recovery,
         targets: tuple[WorkspaceTarget, ...], attempt: asyncio.Timeout,
-    ) -> FederationError | None:
+    ) -> FederationError | tuple[WorkspaceTarget, ...] | None:
         epoch = max((item.channel_epoch for item in self._service.control_store.active_channels()), default=0)
         session = None
         try:
@@ -318,7 +337,8 @@ class FederationChannelOwner:
             state.wake.clear()
             state.settle(targets=targets)
             reason = await self._monitor(key, state, session, request.credential_token)
-            logger.warning("联邦 spoke channel 断开: peer=%s, reason=%s", request.expected_peer_gateway_id, reason)
+            if not isinstance(reason, tuple):
+                logger.warning("联邦 spoke channel 断开: peer=%s, reason=%s", request.expected_peer_gateway_id, reason)
             return reason
         finally:
             if session is not None:
@@ -372,7 +392,7 @@ class FederationChannelOwner:
 
     async def _monitor(
         self, key: str, state: _Recovery, session: FederationChannelSession, original_token: str,
-    ) -> FederationError | None:
+    ) -> FederationError | tuple[WorkspaceTarget, ...] | None:
         # 健康期间只等通道关闭或显式核实，不定时请求远端。人工与代理疑似断连共享本次核实。
         closed = asyncio.create_task(session.wait_closed())
         try:
@@ -391,7 +411,7 @@ class FederationChannelOwner:
                     async with asyncio.timeout(60):
                         targets = await self._restore(key)
                         if self._credentials.get(key).token != original_token:
-                            break
+                            return targets
                         state.settle(targets=targets)
                 except RemoteProjectionPublishedError as error:
                     state.settle(error=error)

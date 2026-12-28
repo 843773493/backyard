@@ -92,6 +92,25 @@ try {
   await configRow.click();
   result.firstAvailableMs = performance.now() - firstStarted;
   assert(result.firstAvailableMs <= 3000, `连接目录首开 ${result.firstAvailableMs}ms`);
+  result.phase = 're-pair';
+  const pair = detail.getByRole('button', { name: '重新配对', exact: true });
+  await expect(pair).toBeEnabled();
+  await verifyConnectionThemes(page, artifacts, fixture.cdpPort);
+  await configRow.click();
+  const dialog = page.getByRole('dialog', { name: '重新配对', exact: true });
+  await pair.click();
+  await expect(dialog).toContainText(fixture.gatewayB);
+  await dialog.getByRole('button', { name: '取消', exact: true }).click();
+  await expect(dialog).toBeHidden();
+  const repairPath = '/api/gateway/remote-gateways/' + fixture.configConnectionId + '/reconnect';
+  assert(!result.requests.some(item => item.path === repairPath));
+  await pair.click();
+  const verified = page.waitForResponse(response => new URL(response.url()).pathname === repairPath);
+  await dialog.getByRole('button', { name: '重新配对', exact: true }).click();
+  const repaired = await verified;
+  assert.equal(repaired.status(), 200, await repaired.text());
+  assert.match(new URL(repaired.url()).searchParams.get('re_pair_revision'), /^[0-9a-f]{64}$/);
+  await expect(detail.getByRole('button', { name: '重新连接', exact: true })).toBeEnabled();
   await detail.getByText('连接详情', { exact: true }).click();
   await expect(detail).toContainText(fixture.configConnectionId);
   await expect(detail).toContainText(fixture.gatewayB);
@@ -256,9 +275,7 @@ try {
   await expect(row('手动连接 B')).toHaveCount(0);
   assert.deepEqual(result.pageErrors, []);
   assert.deepEqual(result.unexpectedCalls, []);
-  result.phase = 'connection-status-themes';
-  await verifyConnectionThemes(page, artifacts, fixture.cdpPort);
-  assert.deepEqual(result.pageErrors, []);
+  assert.equal(result.requests.filter(item => item.path === repairPath).length, 1);
   result.phase = 'completed';
 } catch (error) {
   failure = error;

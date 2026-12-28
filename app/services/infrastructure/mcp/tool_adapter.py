@@ -19,6 +19,7 @@ from app.schemas.internal_v2.mcp import McpInvocationReceipt
 from app.services.infrastructure.mcp.invocation import (
     McpCallState,
     confirm_mcp_result,
+    invocation_metadata,
     mcp_call_scope,
 )
 from app.services.infrastructure.mcp.tool_definitions import PluginToolSource
@@ -27,12 +28,13 @@ from mcp.client.session import ClientSession
 from mcp.shared.exceptions import McpError
 
 
-def _adapt_tool(session: ClientSession, definition: mcp_types.Tool, source: PluginToolSource | None) -> BaseTool:
+def _adapt_tool(session: ClientSession, definition: mcp_types.Tool, source: PluginToolSource | None,
+                workspace_id: str | None) -> BaseTool:
     model_tool_schema_validator(definition.inputSchema)
 
     async def invoke(tool_call_id: str, tool_name: str, arguments: dict[str, object], /):
         # runtime 等字段也可能是合法的 MCP 参数，不能作为 Python 注入参数消费。
-        state = McpCallState()
+        state = McpCallState(metadata=invocation_metadata(session, source, workspace_id))
         progress_failure: Exception | None = None
         caller = asyncio.current_task()
         try:
@@ -49,7 +51,8 @@ def _adapt_tool(session: ClientSession, definition: mcp_types.Tool, source: Plug
                             if caller is not None:
                                 caller.cancel()
 
-                result = await session.call_tool(definition.name, arguments, progress_callback=report_progress)
+                result = await session.call_tool(definition.name, arguments, progress_callback=report_progress,
+                                                 meta=state.metadata)
                 confirm_mcp_result()
         except asyncio.CancelledError as error:
             receipt = McpInvocationReceipt(tool_name=tool_name, error_type=type(progress_failure or error).__name__,
@@ -107,14 +110,15 @@ def _adapt_tool(session: ClientSession, definition: mcp_types.Tool, source: Plug
     )
 
 
-async def list_mcp_tools(session: ClientSession, *, source: PluginToolSource | None = None) -> list[BaseTool]:
+async def list_mcp_tools(session: ClientSession, *, source: PluginToolSource | None = None,
+                         workspace_id: str | None = None) -> list[BaseTool]:
     """完整读取后才返回；重复 cursor 和任何无效定义均使整次刷新失败。"""
     tools: list[BaseTool] = []
     cursor: str | None = None
     seen: set[str] = set()
     while True:
         page = await session.list_tools(cursor=cursor)
-        tools.extend(_adapt_tool(session, definition, source) for definition in page.tools)
+        tools.extend(_adapt_tool(session, definition, source, workspace_id) for definition in page.tools)
         cursor = page.nextCursor
         if cursor is None:
             return tools

@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import json
 from copy import deepcopy
+from functools import partial
 from hashlib import sha256
 
 import pytest
 from langchain_core.messages import messages_to_dict
 
+from app.agents import agent_factory
 from app.agents.model_call_execution import ModelCallExecution
 from app.agents.tool_node_adapter import extract_agent_tools_by_name
 from app.core.execution_admission_context import (
@@ -67,7 +69,8 @@ async def test_team_tool_policy_reload_preserves_ordinary_root_and_old_seals(
     retry_checks = []
     guidance_versions: dict[str, str] = {}
     wrap = ModelCallExecution.aexecute
-    project = ModelCallExecution._project_prepared
+    # 本用例在配置换代后精确重试原请求，须在首次派发时即声明留存。
+    monkeypatch.setattr(agent_factory, "ModelCallExecution", partial(ModelCallExecution, exact_replay=True))
 
     async def retry_sealed_requests(bridge, admission, records, *, pending):
         manager = bridge._context_source_manager
@@ -106,7 +109,7 @@ async def test_team_tool_policy_reload_preserves_ordinary_root_and_old_seals(
                         old_admission, langgraph_thread_id=old_admission.thread_id,
                     ):
                         prepared = await bridge._aprepare(old_request)
-                        retry, messages, tools = project(bridge, old_request, prepared)
+                        retry, messages, tools = bridge._project_prepared(prepared)
                     assert retry["assembly_id"] == old_snapshot.assembly_id
                     assert canonical_json_bytes(retry["snapshot"].to_dict()) == old_bytes
                     assert canonical_json_bytes(messages_to_dict(messages)) == old_messages
@@ -297,7 +300,7 @@ async def test_team_tool_policy_reload_preserves_ordinary_root_and_old_seals(
         control = {state.source_id: state for state in saver.load_context_source_control_states(owner)}
         activation = saver.load_sealed_resource_activation(
             session_id, thread_id=thread_id, assembly_id=snapshot.assembly_id,
-            plan_hash=snapshot.plan_hash, request_hash=snapshot.request_hash,
+            model_call_id=snapshot.model_call_id,
             checkpoint_ns=saved_request.runtime.execution_info.checkpoint_ns,
         )
         assert all(entry.resource_kind != TEAM_RESOURCE_KIND for entry in activation.bindings)

@@ -23,12 +23,12 @@ from PIL import Image
 
 from app.api.messages import download_session_attachment, get_session_attachment_content
 from app.container import AppContainer
+from app.core.exceptions import ForbiddenError
 from app.core.execution_identity import (
     get_current_gateway_id,
     reset_current_gateway_id,
     set_current_gateway_id,
 )
-from app.core.exceptions import ForbiddenError
 from app.core.hashing import sha256_hex
 from app.core.resource_uri import (
     file_uri_child,
@@ -511,8 +511,8 @@ async def test_directory_file_owner_navigation_mutation_and_revision_share_origi
         await service.update_file_content(path=result_uri, content="过时写入", expected_revision=before.revision)
     edited = await container.text_mutations.execute_async(EditText(target=result_uri, old_string="second", new_string="third"))
     assert edited["status"] == "success"
-    patched = container.text_mutations.execute(PatchText(target=root,
-        input="*** Begin Patch\n*** Update File: derived/处理结果.txt\n@@\n-third Ω\n+final Ω\n*** End Patch",
+    patched = container.text_mutations.execute(PatchText(target=derived,
+        input="*** Begin Patch\n*** Update File: 处理结果.txt\n@@\n-third Ω\n+final Ω\n*** End Patch",
         explanation="只改处理输出"))
     assert patched["status"] == "success"
     assert TextMutationRequest.from_command(CreateText(target=result_uri, content="x")).command.target == result_uri

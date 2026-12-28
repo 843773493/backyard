@@ -7,6 +7,7 @@ import { expect } from 'playwright/test';
 import { TestRunContext } from '../../../../../harness/js/run-context.mjs';
 import { testControl } from '../../../../../support/e2e_control/browser_client.mjs';
 import { newOperationId } from '../../../../../support/operation_ids.mjs';
+import { verifyThreadRecovery } from './remote_thread_recovery.mjs';
 
 const fixture = JSON.parse(process.env.BACKYARD_REMOTE_URI_FIXTURE);
 const run = TestRunContext.fromTestFile('tests/integration/clients/web/quick_access/resources/test_remote_gateway_uri.py');
@@ -26,6 +27,7 @@ const result = { phase: 'initialize', scenario: fixture.scenario, classification
   boundary: '真实控制 Gateway A、远端 Gateway B 及独立 Backend；两者同 workspace UUID。SSH 配对执行和隧道是既有 loopback 替身；Backend 沿既有受控 ID／时钟测试 composition，业务与 owner 不替换。'
     + (fixture.scenario === 'resources'
       ? '模型统一精确 model_stream。仅一份真实地址解析回执在浏览器 HTTP 边界延迟；不替换地址、正文或 owner。旧 B 端口重用为另一真实 Gateway 后端 A，由原连接入口核拒绝。'
+      : fixture.tunnel ? '已选连接单独通过可中断的本机 TCP 转发。仅替换一次大纲请求的本机令牌，延迟真实凭据回执。两次模型回放产生真实错误提醒与回复。'
       : '模型零调用。CDP 与独立 socket 仅作连接容量诊断对照，页面同源 fetch 必须成功，不用独立连接继续业务。') };
 const pending = [], receiptErrors = [], records = new WeakMap();
 let page, failure, releaseParse, parseSeen, holdParse = false;
@@ -83,13 +85,17 @@ try {
     const headers = request.headers(), method = request.method();
     const observed = { phase: result.phase, path, method, gatewayId: headers['x-backyard-target-gateway-id'],
       workspaceId: headers['x-backyard-workspace-id'], connectionId: headers['x-backyard-gateway-connection-id'],
+      registrationId: headers['x-backyard-gateway-registration-id'], entry: headers['x-backyard-entry-gateway-id'],
       body: ['GET', 'HEAD'].includes(method) ? undefined : request.postDataJSON() };
     result.requests.push(observed); records.set(request, observed);
     if (path === '/api/v1/workspace/git/comparison') observed.comparison = url.searchParams.get('comparison');
     if (path.startsWith('/api/gateway/resource-addresses/')) result.addresses.push(observed);
     observed.bodyRead = /\/workspace\/files\/(raw|content)$/.test(path)
       || path === '/api/v1/resources/navigation' && observed.body?.operation === 'read'
-      || method === 'GET' && /^\/api\/v1\/sessions\/[^/]+\/(threads\/[^/]+\/)?(bootstrap|history|messages|context)(\/|$)/.test(path);
+      || method === 'GET' && /^\/api\/v1\/sessions\/[^/]+\/(threads\/[^/]+\/)?(bootstrap|history|messages|context)(\/|$)/.test(path)
+      || fixture.tunnel && (/^\/api\/v1\/sessions\/[^/]+(?:$|\/threads\/[^/]+\/(history|items\/inspect)(\/|$))/.test(path)
+        || path.endsWith('/resources/navigation') || path.endsWith('/workspace/files/references')
+        || path.endsWith('/composer-skills/setup') || path.endsWith('/status-notices/acknowledged'));
     if (observed.bodyRead) result.bodyReads.push(observed);
     if (result.phase !== 'prepare-history' && method !== 'GET' && method !== 'HEAD'
       && (/\/(messages|text-mutations|untrack)(\/|$)/.test(path)
@@ -180,7 +186,9 @@ try {
   await command('workbench.action.closeAllEditors');
   const publicFile = owner => `backyard://${owner.gatewayId}/workspace/${owner.workspaceId}/resources/files/root/same-uri.txt`;
   const publicSource = `backyard://${b.gatewayId}/workspace/${b.workspaceId}/resources/agent-spec/root/AGENTS.md`;
-  if (fixture.scenario === 'shared-working-copy') {
+  if (fixture.tunnel) {
+    await verifyThreadRecovery({ page, run, api, command, quick, phase, result, fixture, hostAction, b, ready });
+  } else if (fixture.scenario === 'shared-working-copy') {
     const [primary, alternate] = fixture.connections;
     const first = primary.gateway_connection_id, second = alternate.gateway_connection_id;
     const scm = page.locator('.scm-view');

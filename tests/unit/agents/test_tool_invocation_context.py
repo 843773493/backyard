@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from backyard_plugin_sdk.lifecycle import run_cleanup_shielded
 from langchain.agents import create_agent
 from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
@@ -23,7 +24,12 @@ from app.core.model_delta_context import (
     reset_current_model_delta_sink,
     set_current_model_delta_sink,
 )
-from app.core.turn_execution_scope import ScopeCancelledError, TurnExecutionScope
+from app.core.turn_execution_scope import (
+    ScopeCancelledError,
+    TurnExecutionScope,
+    reset_current_turn_execution_scope,
+    set_current_turn_execution_scope,
+)
 from app.schemas.gateway.channels import ChannelMessageSendRequest
 from app.schemas.internal_v2.mcp import McpInvocationReceipt
 from app.schemas.internal_v2.text_mutation import (
@@ -378,11 +384,6 @@ async def test_tool_child_scope_abort_does_not_leave_running_handler(
                 _request("call_1"), handler
             )
 
-    from app.core.turn_execution_scope import (
-        reset_current_turn_execution_scope,
-        set_current_turn_execution_scope,
-    )
-
     token = set_current_turn_execution_scope(scope)
     try:
         task = asyncio.create_task(invoke())
@@ -390,6 +391,68 @@ async def test_tool_child_scope_abort_does_not_leave_running_handler(
         assert await scope.cancel("user_requested") is True
         await asyncio.wait_for(task, timeout=1)
     finally:
+        reset_current_turn_execution_scope(token)
+        await scope.close()
+
+
+@pytest.mark.asyncio
+async def test_late_tool_cannot_start_after_turn_interrupt(tool_invocation_middleware):
+    scope = TurnExecutionScope("late-tool")
+    token = set_current_turn_execution_scope(scope)
+    handler = AsyncMock()
+    try:
+        await scope.cancel("user_requested")
+        with pytest.raises(ScopeCancelledError, match="user_requested"):
+            await tool_invocation_middleware.awrap_tool_call(_request("late"), handler)
+        handler.assert_not_awaited()
+    finally:
+        reset_current_turn_execution_scope(token)
+        await scope.close()
+
+
+@pytest.mark.asyncio
+async def test_parallel_tool_waiting_for_preparation_is_stopped_before_sibling_drains(
+    tool_invocation_middleware, tool_invocation_failure_case,
+):
+    scope = TurnExecutionScope("parallel-tools")
+    token = set_current_turn_execution_scope(scope)
+    first_started, draining, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    preparing, prepared = asyncio.Event(), asyncio.Event()
+    handler = AsyncMock()
+
+    async def first_handler(_request):
+        first_started.set()
+        try:
+            await asyncio.Future()
+        finally:
+            draining.set()
+            await release.wait()
+
+    async def prepare(_model):
+        preparing.set()
+        await run_cleanup_shielded(prepared.wait)
+
+    invoke = tool_invocation_middleware.awrap_tool_call
+    first = asyncio.create_task(invoke(_request("first"), first_handler))
+    await asyncio.wait_for(first_started.wait(), 1)
+    sink = tool_invocation_failure_case.model_delta_sink
+    sink.prepare_tool_execution.side_effect = prepare
+    sink_token = set_current_model_delta_sink(sink)
+    second = asyncio.create_task(invoke(_request("second", model_call_id="model"), handler))
+    await asyncio.wait_for(preparing.wait(), 1)
+    cancel = asyncio.create_task(scope.cancel("user_requested"))
+    try:
+        await asyncio.wait_for(draining.wait(), 1)
+        prepared.set()
+        with pytest.raises(ScopeCancelledError, match="user_requested"):
+            await asyncio.wait_for(second, 1)
+        handler.assert_not_awaited()
+        assert not first.done()
+    finally:
+        release.set()
+        prepared.set()
+        await asyncio.gather(first, second, cancel, return_exceptions=True)
+        reset_current_model_delta_sink(sink_token)
         reset_current_turn_execution_scope(token)
         await scope.close()
 
@@ -405,11 +468,6 @@ async def test_tool_local_timeout_returns_error_without_cancelling_turn():
         assert pause.latest_operation_deadline is not None
         await asyncio.sleep(1)
         return ToolMessage(content="late", tool_call_id="call_1")
-
-    from app.core.turn_execution_scope import (
-        reset_current_turn_execution_scope,
-        set_current_turn_execution_scope,
-    )
 
     token = set_current_turn_execution_scope(scope)
     try:
@@ -435,11 +493,6 @@ async def test_transport_timeout_returns_recoverable_tool_result_without_abortin
 
     async def handler(_request_value):
         raise TimeoutError("timed out")
-
-    from app.core.turn_execution_scope import (
-        reset_current_turn_execution_scope,
-        set_current_turn_execution_scope,
-    )
 
     token = set_current_turn_execution_scope(scope)
     try:
@@ -515,11 +568,6 @@ async def test_tool_invocation_does_not_infer_resource_lease_from_public_argumen
 
     async def handler(_request_value):
         return ToolMessage(content="ok", tool_call_id="call_1")
-
-    from app.core.turn_execution_scope import (
-        reset_current_turn_execution_scope,
-        set_current_turn_execution_scope,
-    )
 
     token = set_current_turn_execution_scope(scope)
     try:

@@ -12,6 +12,7 @@ from uuid import uuid4
 
 import httpx
 import pytest
+from fastapi import FastAPI, Request
 
 from app import main
 from app.container import AppContainer
@@ -40,6 +41,8 @@ from tests.support.resource_owners.workspace_lifespan import (
 )
 from tests.support.resource_owners.workspace_lifespan import (
     maintenance_case as maintenance_case,  # noqa: PLC0414 - pytest fixture
+)
+from tests.support.resource_owners.workspace_lifespan import (
     mounted_case as mounted_case,  # noqa: PLC0414 - pytest fixture
 )
 from tests.support.rollout.execution import (
@@ -576,13 +579,13 @@ async def test_shutdown_waits_for_pre_body_cancel_finalization_writer(
 
 @pytest.mark.asyncio
 async def test_double_mount_event_trace_message_background_and_catalog_isolation(
-    mounted_case: MountedCase,
+    maintenance_case: MountedCase,
     monkeypatch: pytest.MonkeyPatch,
     inprocess_model_replay,
 ) -> None:
     async with main.lifespan(main.app) as _main_lifespan_state:
         await _main_lifespan_state["after_http_startup"]()
-        a, b = mounted_case.containers
+        a, b = maintenance_case.containers
         sessions = []
         for container in (a, b):
             with workspace_context(
@@ -629,7 +632,7 @@ async def test_double_mount_event_trace_message_background_and_catalog_isolation
             await writers[0].commit("block.started", {
                 "block_id": "same-block", "block_index": 0, "carrier_type": "text",
             }, block_id="same-block")
-            assert (await asyncio.wait_for(message_subscriptions[0].get(), 2)).event["type"] == "block.started"
+            assert (await asyncio.wait_for(message_subscriptions[0].get(), 2))["type"] == "block.started"
             assert message_subscriptions[1].queue.empty()
             await writers[0].commit("block.delta", {
                 "block_id": "same-block", "carrier_type": "text", "operation": "append", "text": "仅 A",
@@ -637,7 +640,7 @@ async def test_double_mount_event_trace_message_background_and_catalog_isolation
             await writers[1].commit("block.started", {
                 "block_id": "same-block", "block_index": 0, "carrier_type": "text",
             }, block_id="same-block")
-            assert (await asyncio.wait_for(message_subscriptions[1].get(), 2)).event["type"] == "block.started"
+            assert (await asyncio.wait_for(message_subscriptions[1].get(), 2))["type"] == "block.started"
             await writers[1].commit("block.delta", {
                 "block_id": "same-block", "carrier_type": "text", "operation": "append", "text": "仅 B",
             }, block_id="same-block")
@@ -651,7 +654,8 @@ async def test_double_mount_event_trace_message_background_and_catalog_isolation
                     session_id=session_id, turn_stream_id=writers[index].turn_stream_id,
                 )
                 assert events[-1]["type"] == "stream.completed"
-                assert (node / f"message_streams/{writers[index].turn_stream_id}.jsonl").is_file()
+                assert not (node / f"message_streams/{writers[index].turn_stream_id}.jsonl").exists()
+                assert container.message_stream_store._stream_index(session_id).stream(writers[index].turn_stream_id).required_files == 0
                 with pytest.raises(MessageStreamNotFoundError):
                     await other.message_stream_store.get_state(writers[index].turn_stream_id)
 
@@ -743,7 +747,7 @@ async def test_double_mount_event_trace_message_background_and_catalog_isolation
     for connection in trace_connections:
         with pytest.raises(sqlite3.ProgrammingError, match="closed"):
             connection.execute("SELECT 1")
-    assert_closed(mounted_case)
+    assert_closed(maintenance_case)
 
 
 @pytest.mark.asyncio
@@ -771,6 +775,129 @@ async def test_subtree_delete_closes_trace_writer_before_directory_isolation(mou
             with pytest.raises(sqlite3.ProgrammingError, match="closed"):
                 connection.execute("SELECT 1")
     assert_closed(mounted_case)
+
+
+@pytest.fixture
+async def plugin_refreshes(monkeypatch: pytest.MonkeyPatch):
+    from app.gateway.server.service_plugins import WORKSPACE_PLUGIN_REFRESH_PATH
+    from app.schemas.gateway.service_plugin import (
+        WorkspacePluginConfigurationDTO,
+        WorkspacePluginRefreshRequest,
+    )
+    from app.schemas.internal_v2.common import APIResponse
+    from tests.support.mcp.http_endpoint import serve_http_app
+
+    # 本用例覆盖 Backend 发布与交接，不连接开发者正在运行的 Gateway。
+    gateway = FastAPI()
+    received = []
+
+    @gateway.post(WORKSPACE_PLUGIN_REFRESH_PATH)
+    async def refresh(workspace_id: str, request: Request):
+        payload = WorkspacePluginRefreshRequest.model_validate_json(await request.body())
+        received.append((workspace_id, payload.bindings))
+        return APIResponse(
+            data=WorkspacePluginConfigurationDTO(workspace_id=workspace_id, state="waiting"),
+            request_id=request.headers["X-Request-ID"],
+        )
+
+    async with serve_http_app(gateway) as address:
+        monkeypatch.setenv("BACKYARD_GATEWAY_URL", address)
+        yield received
+
+
+@pytest.mark.asyncio
+async def test_installed_defaults_follow_each_mounted_workspace_parent(
+    maintenance_case: MountedCase, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, inprocess_model_replay,
+    team_bundled_package: dict[str, str], plugin_refreshes,
+) -> None:
+    from app.core.path_utils import get_backyard_home
+    from app.core.workspace_identity import load_or_create_workspace_id
+    from app.schemas.gateway.service_plugin import PluginBinding
+    from app.services.infrastructure.config.source_document import parse_source_text
+    from configs.installer import (
+        install_bundled_plugins,
+        install_workspace_configuration,
+    )
+
+    case = maintenance_case
+    first, second = case.roots.values()
+    custom = tmp_path / "custom"
+    custom.mkdir()
+    install_workspace_configuration(workspace_root=custom)
+    case.roots[load_or_create_workspace_id(custom)] = custom
+    mounts = [MountedWorkspace(identity, root) for identity, root in case.roots.items()]
+    monkeypatch.setenv("BACKYARD_MOUNTED_WORKSPACES", json.dumps([mount.to_payload() for mount in mounts]))
+    manifest = tmp_path / "runtime-manifest.json"
+    monkeypatch.setenv("BACKYARD_RUNTIME_MANIFEST", str(manifest))
+    monkeypatch.setenv("BACKYARD_DISTRIBUTION", "standalone")
+    install_bundled_plugins(backyard_home=get_backyard_home(), packages=[team_bundled_package])
+    distribution = {"distribution": "standalone", "bundled_plugins": [team_bundled_package]}
+    manifest.write_text(json.dumps({**distribution, "version": "1.0.23"}))
+    inline = tmp_path / "workspace_inline.jsonc"
+    old = parse_source_text(Path("configs/workspace_inline.jsonc").read_text())
+    defaults = old["settings"]["workspace"]
+    binding = PluginBinding(package_id="backyard.team", plugin_id="team",
+                            package_version=team_bundled_package["package_version"], enabled=False)
+    defaults["plugins"]["runtime"]["entries"] = [
+        {**binding.model_dump(exclude={"workspace_id"}), "package_version": "@bundled"},
+    ]
+    defaults["runtime"]["debug"]["command_timeout_seconds"] = 17
+    defaults["resources"]["skill_sources"]["bundled_groups"].remove("backyard-settings")
+    tools = defaults["agents"]["default"]["tools"]["custom"]
+    tools[:] = [item for item in tools if item.get("tool_id") != "read_settings"]
+    inline.write_text(json.dumps(old))
+    fixture = json.loads((first / ".bkyd/workspace.jsonc").read_text())
+    llm = fixture["settings"]["workspace"]["llm"]
+    originals = {}
+    revisions = {}
+    for root in case.roots.values():
+        if root == custom:
+            # 完整自定义根不继承内置配置，即使它的字段和旧版一致。
+            document = old
+            defaults["llm"] = llm
+            defaults["agents"]["default"]["model_plan_id"] = "default"
+        else:
+            local = {"llm": llm, "agents": {"default": {"model_plan_id": "default"}}}
+            if root == first:
+                local["runtime"] = {"debug": {"command_timeout_seconds": 17}}
+                local["plugins"] = defaults["plugins"]
+            document = {"config_version": 7, "extends": "builtin:workspace", "settings": {"workspace": local}}
+        document["profiles"] = fixture["profiles"]
+        path = root / ".bkyd/workspace.jsonc"
+        path.write_text("// 保留本地注释\n" + json.dumps(document))
+        originals[path] = path.read_bytes()
+        with WorkspaceStateStore(workspace_root=root) as store:
+            service = ConfigService(workspace_root=root, workspace_state_store=store, inline_config_path=inline)
+            try:
+                service.validate_workspace_config()
+                assert service.get_debug_runtime_config()["command_timeout_seconds"] == 17
+                expected = [binding.model_copy(update={"workspace_id": load_or_create_workspace_id(root)})]
+                assert service.get_workspace_plugin_binding_snapshot() == (expected, expected)
+                revisions[root] = store.get_active_config_snapshot("workspace").active_revision
+            finally:
+                await service.close()
+
+    manifest.write_text(json.dumps({**distribution, "version": "1.0.24"}))
+    async with main.lifespan(main.app) as state:
+        await state["after_http_startup"]()
+        registry = main.app.state.workspace_container_registry
+        for identity, root in case.roots.items():
+            container = registry.get(identity)
+            service = container.config_service
+            proof = service.get_loaded_config_proof()
+            assert proof["effective_digest"] == service.get_snapshot().revision
+            assert (proof["loaded_commit_revision"] > revisions[root]) == (root != custom)
+            assert service.get_debug_runtime_config()["command_timeout_seconds"] == (10 if root == second else 17)
+            assert service.get_agent_runtime_config("default", "default")["models"][0]["model"] == "fixture-chat"
+            assert ("backyard-settings" in service.get_bundled_skill_groups()) == (root != custom)
+            tool_ids = {tool.get("tool_id") for tool in service.get_agent_tool_config("default")["custom"]}
+            assert ("read_settings" in tool_ids) == (root != custom)
+            expected = [binding.model_copy(update={"workspace_id": identity, "enabled": root == second})]
+            assert service.get_workspace_plugin_binding_snapshot() == (expected, expected)
+            if root == second:
+                assert plugin_refreshes == [(identity, expected)]
+        assert all(path.read_bytes() == contents for path, contents in originals.items())
+    assert_closed(case)
 
 
 @pytest.mark.asyncio

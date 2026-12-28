@@ -1,11 +1,5 @@
-import { ICommandService } from "../../upstream/src/vs/platform/commands/common/commands.js";
-import { registerWorkspaceManagement } from "../settings/workspaceManagement.js";
 import { IProgressService } from '../../upstream/src/vs/platform/progress/common/progress.js';
 import { INotificationService } from '../../upstream/src/vs/platform/notification/common/notification.js';
-import { IQuickInputService } from "../../upstream/src/vs/platform/quickinput/common/quickInput.js";
-import { IStorageService } from "../../upstream/src/vs/platform/storage/common/storage.js";
-import { registerModelCredential } from "../settings/modelCredential.js";
-import { IDialogService } from '../../upstream/src/vs/platform/dialogs/common/dialogs.js';
 import { IWorkbenchThemeService } from '../../upstream/src/vs/workbench/services/themes/common/workbenchThemeService.js';
 import { IUserDataProfileService } from '../../upstream/src/vs/workbench/services/userDataProfile/common/userDataProfile.js';
 import { registerWorkbenchSettings } from '../settings/clientActions.js';
@@ -23,7 +17,8 @@ import { Registry } from '../../upstream/src/vs/platform/registry/common/platfor
 import { SyncDescriptor } from '../../upstream/src/vs/platform/instantiation/common/descriptors.js';
 import { EditorPaneDescriptor, IEditorPaneRegistry } from '../../upstream/src/vs/workbench/browser/editor.js';
 import { EditorExtensions, IEditorFactoryRegistry } from '../../upstream/src/vs/workbench/common/editor.js';
-import { ThreadInput, ThreadSerializer, UnavailableThreadInput } from './threadInput.js';
+import { URI } from '../../upstream/src/vs/base/common/uri.js';
+import { threadOpenOptions, ThreadInput, ThreadSerializer, UnavailableThreadInput } from './threadInput.js';
 import { ThreadPane } from './threadPane.js';
 import { Disposable } from '../../upstream/src/vs/base/common/lifecycle.js';
 import { registerWorkbenchContribution2, WorkbenchPhase } from '../../upstream/src/vs/workbench/common/contributions.js';
@@ -70,14 +65,10 @@ registerWorkbenchContribution2('backyard.threadOutline', ThreadOutlineCreator, W
 class ThreadAttentionContribution extends Disposable {
   constructor(@IEditorService editors: IEditorService, @ILogService log: ILogService,
     @IConfigurationService configuration: IConfigurationService, @IWorkbenchThemeService themes: IWorkbenchThemeService,
-    @IUserDataProfileService profiles: IUserDataProfileService, @IDialogService dialogs: IDialogService,
-    @IProgressService progress: IProgressService, @INotificationService notifications: INotificationService,
-    @IQuickInputService quick: IQuickInputService, @IStorageService storage: IStorageService,
-    @ICommandService commands: ICommandService) {
+    @IUserDataProfileService profiles: IUserDataProfileService,
+    @IProgressService progress: IProgressService, @INotificationService notifications: INotificationService) {
     super();
-    this._register(toDisposable(registerWorkbenchSettings(configuration, themes, profiles, dialogs, { quick, notifications, progress })));
-    this._register(toDisposable(registerWorkspaceManagement(quick, dialogs, commands)));
-    this._register(toDisposable(registerModelCredential(quick, storage, dialogs)));
+    this._register(toDisposable(registerWorkbenchSettings(configuration, themes, profiles, { notifications, progress })));
     const observations = new Map<string, { editor: ThreadInput; route: string; stop: () => void }>();
     const actionStops = new Map<string, () => void>();
     const activityStops = new Map<string, () => void>();
@@ -86,14 +77,39 @@ class ThreadAttentionContribution extends Disposable {
       const document = getActiveDocument();
       return document.visibilityState === 'visible' && document.hasFocus() && active instanceof ThreadInput ? active.owner : undefined;
     };
-    this._register(observeReplyNotifications(configuration, log, key => observations.get(key)?.editor.getName()));
+    this._register(observeReplyNotifications(configuration, log, key => observations.get(key)?.editor.getName(), (event, title) => {
+      const target = workspaceRequestTargetFromKey(event.route);
+      const owner = { ...ThreadInput.ownerFromResource(URI.parse(event.key)), title, workspaceKey: gatewayWorkspaceKey(target),
+        gatewayConnectionId: target.gateway_connection_id };
+      const binding = ThreadInput.currentBinding(owner);
+      const entry = workspaceContext.getSnapshot().gatewayId;
+      const profile = profiles.currentProfile.id;
+      return () => {
+        if (profile !== profiles.currentProfile.id || entry !== workspaceContext.getSnapshot().gatewayId
+          || (owner.gatewayConnectionId && (!binding || ThreadInput.currentBinding(owner)?.registrationId !== binding.registrationId))) {
+          notifications.error(t('quickAccess.resource.identityChanged'));
+          return;
+        }
+        const existing = observations.get(event.key);
+        const input = existing?.route === event.route ? existing.editor : new ThreadInput(owner, binding);
+        void editors.openEditor(input, threadOpenOptions(existing?.route === event.route ? undefined : owner.gatewayConnectionId,
+          { pinned: true, revealIfOpened: true })).then(pane => {
+          const opened = pane instanceof ThreadPane ? pane.threadTarget : undefined;
+          if (!opened || opened.input.resource.toString() !== event.key || workspaceRequestKey(opened.input.owner) !== event.route) {
+            throw new Error(t('quickAccess.resource.identityChanged'));
+          }
+          threadAttention.acknowledge(opened.input.owner);
+          if (event.kind === 'question') opened.conversation.revealQuestions();
+        }).catch(error => notifications.error(error));
+      };
+    }));
     const sync = () => {
       const readyWorkspaces = workspaceContext.getSnapshot().workspaces.filter(workspace => workspace.status === 'ready');
       const ready = new Set(readyWorkspaces.map(gatewayWorkspaceKey));
       const routes = new Set(readyWorkspaces.map(workspaceRequestKey));
       const open = new Map<string, ThreadInput>();
       for (const { editor } of editors.getEditors(EditorsOrder.SEQUENTIAL)) {
-        if (editor instanceof ThreadInput) {
+        if (editor instanceof ThreadInput && editor.connectionCurrent) {
           const key = editor.resource.toString();
           if (!open.has(key) || (editor.owner.gatewayConnectionId && editor === editors.activeEditor)) open.set(key, editor);
           if (editor.owner.gatewayConnectionId) routes.add(workspaceRequestKey(editor.owner));

@@ -9,7 +9,6 @@ from __future__ import annotations
 import sqlite3
 from typing import TYPE_CHECKING, Literal
 
-from app.core.hashing import sha256_hex
 from app.domain.itemized.records import CanonicalItemRecord
 from app.services.infrastructure.rollout_context.execution.terminal_helpers import (
     require_failed_turn_execution,
@@ -55,8 +54,6 @@ _VISIBLE_NORMAL_TURN_PREDICATE = (
     "AND visible_user_message.role = 'user' "
     "AND visible_user_message.visibility = 'visible')"
 )
-_EMPTY_LIST_CONTENT_HASH = sha256_hex(b"[]")
-# 与 str.strip() 使用相同的空白字符，包括 Unicode 空白。
 
 
 class RolloutViewAnchorMixin:
@@ -184,10 +181,10 @@ class RolloutViewAnchorMixin:
                     "SELECT message.message_sequence, projection.has_visible_text "
                     + members + "JOIN message_projections projection USING(message_sequence) " + scope
                     + "AND message.role='assistant' AND projection.has_tool_calls=0 "
-                    "AND (projection.has_visible_text=1 OR message.content_hash<>? AND ("
-                    "projection.visible_text_truncated=1 OR item.payload_kind<>'text' OR item.semantic_kind='reasoning' "
-                    "OR json_extract(item.projection_manifest_json,'$.projection_group.content_form')='list'))",
-                    (*bounds, _EMPTY_LIST_CONTENT_HASH),
+                    "AND (projection.has_visible_text=1 OR projection.visible_text_truncated=1 "
+                    "OR item.payload_kind<>'text' OR item.semantic_kind='reasoning' "
+                    "OR json_extract(item.projection_manifest_json,'$.projection_group.content_form')='list')",
+                    bounds,
                 ).fetchall()
                 has_reply = any(visible for _, visible in replies)
                 if not has_reply:
@@ -212,7 +209,7 @@ class RolloutViewAnchorMixin:
     ) -> list[CanonicalItemRecord]:
         """按 active view 的 item 索引读取 canonical item，不扫描物理前缀。"""
         view_id = strict_text(view_id, field="context_views.view_id")
-        connection = self._storage._snapshot_connection(snapshot)
+        connection = snapshot.connection
         rows = connection.execute(
             "SELECT item.item_id,member.item_sequence FROM context_view_item_blocks refs "
             "CROSS JOIN context_membership_items member USING(block_id) "
@@ -256,7 +253,7 @@ class RolloutViewAnchorMixin:
         因为物理 sequence 或全局 control sequence 较大而选错上下文。
         """
         return self._resolve_turn_anchor_connection(
-            self._storage._snapshot_connection(snapshot),
+            snapshot.connection,
             turn_id,
             checkpoint_ns=snapshot.checkpoint_ns,
             anchor_mode=anchor_mode,
@@ -275,7 +272,7 @@ class RolloutViewAnchorMixin:
         起点。这里先按 active head 到祖先 view 的逻辑顺序查找最近完成的
         normal Turn，再复用同一个 Turn resolver 取得 source view/checkpoint。
         """
-        connection = self._storage._snapshot_connection(snapshot)
+        connection = snapshot.connection
         active = connection.execute(
             "SELECT b.head_view_id FROM branches b WHERE b.branch_id = (SELECT active_branch_id FROM checkpoint_namespace_state WHERE checkpoint_ns = ?)",
             (snapshot.checkpoint_ns,),
@@ -472,12 +469,12 @@ class RolloutViewAnchorMixin:
                         "SELECT call.assembly_id, root.plan_ordinal "
                         "FROM executions execution CROSS JOIN model_calls call "
                         "ON call.execution_id=execution.execution_id "
-                        "JOIN context_assembly_selections root ON root.assembly_id=call.assembly_id "
+                        "JOIN context_assembly_explicit_selections root ON root.assembly_id=call.assembly_id "
                         "AND root.ref_type='canonical_item' AND root.ref_id=? AND root.included=1 "
                         "WHERE execution.turn_id=? AND call.dispatch_state IN ('dispatched','completed','failed') "
                         "ORDER BY call.rowid LIMIT 1) "
                         "SELECT notice.ref_id FROM dispatched "
-                        "CROSS JOIN context_assembly_selections notice ON notice.assembly_id=dispatched.assembly_id "
+                        "CROSS JOIN context_assembly_explicit_selections notice ON notice.assembly_id=dispatched.assembly_id "
                         "AND notice.plan_ordinal<dispatched.plan_ordinal AND notice.ref_type='canonical_item' "
                         "AND notice.included=1 "
                         "CROSS JOIN item_catalog item ON item.item_id=notice.ref_id "

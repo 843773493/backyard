@@ -66,6 +66,8 @@ def test_bad_database_reports_failure_without_file_location(
     assert "artifact=external_resource_leases" in detail and "stage=read" in detail
     assert str(path) in caplog.text and path.read_bytes() == damaged
     assert isinstance(raised.value.__cause__, sqlite3.DatabaseError)
+    assert raised.value.sqlite_errorcode == raised.value.__cause__.sqlite_errorcode
+    assert raised.value.sqlite_errorname == raised.value.__cause__.sqlite_errorname
     if ledger_log_failure is not None:
         assert "diagnostic_sink_error=OSError" in detail
         assert any(str(ledger_log_failure) in note for note in raised.value.__cause__.__notes__)
@@ -88,7 +90,7 @@ def test_native_failure_preserves_original_lease_and_explicit_retry(
     original_bytes = path.read_bytes()
     original_record = owner.get("terminal_original")
     original_leases = owner.leases_for_resource("terminal_original")
-    native = PermissionError(errno.EACCES, "原生拒绝", str(path))
+    native = PermissionError(errno.EACCES, "原生拒绝 /private/ledger-data", str(path))
     with caplog.at_level("ERROR"), monkeypatch.context() as fault:
         def unavailable(*args, **kwargs):
             raise native
@@ -99,7 +101,7 @@ def test_native_failure_preserves_original_lease_and_explicit_retry(
             else:
                 owner.acquire_operation(resource_id="terminal_original", holder_id="holder", operation_id="new")
     error = raised.value
-    assert str(path) in str(error) and "原生拒绝" in str(error)
+    assert str(path) not in str(error) and "/private/ledger-data" not in str(error)
     assert error.filename is None
     assert error.errno == errno.EACCES and error.__cause__ is native
     assert f"stage={stage}" in str(error)

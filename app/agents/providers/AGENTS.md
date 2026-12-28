@@ -2,7 +2,7 @@
 
 ## 目录用途
 
-`app/agents/providers/` 存放 LangChain `BaseChatModel` 包装层。OpenAI Chat Completions 走 LiteLLM `completion/acompletion`，Anthropic Messages 直发封存正文并复用 LiteLLM 传输与响应解析，OpenAI Responses API 走 LiteLLM `responses/aresponses`；本目录负责把各模型输出统一成经过 `message_content_schema.py` 校验的 **LangChain 有序 content blocks**，供 `app/services/orchestration/agent_execution_service` 通过 SSE 推送给前端、并写入 LangGraph checkpoint 用于多轮对话。
+`app/agents/providers/` 存放 LangChain `BaseChatModel` 包装层。OpenAI Chat Completions 走 LiteLLM `completion/acompletion`，Anthropic Messages 直发封存正文并复用 LiteLLM 传输与响应解析，OpenAI Responses API 走 LiteLLM `responses/aresponses`。模型输出统一为经过 `message_content_schema.py` 校验的 **LangChain 有序 content blocks**，供执行图和消息流消费。页面经 Gateway 的 `/api/gateway/realtime` WebSocket 订阅消息流，续聊由 Rollout Saver 恢复。
 
 本目录是"接入新模型"的入口：所有 provider 实现 + 它们的格式自检工具都在这里。
 

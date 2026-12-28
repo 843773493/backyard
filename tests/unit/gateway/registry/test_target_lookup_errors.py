@@ -185,6 +185,22 @@ def test_lookup_failure_survives_diagnostic_sink_failure(
     assert registry.route_reference_counts(FIRST_WORKSPACE_ID) == (1, 0)
 
 
+def test_management_route_distinguishes_missing_and_ambiguous_connections(registry_case):
+    registry, _ = registry_case
+    with pytest.raises(LookupError, match="没有登记"):
+        registry.connection_for_gateway(REMOTE_GATEWAY_ID)
+    for key in ("first", "second"):
+        registry.upsert_remote_gateway(RemoteGatewayConnection(
+            connection_id=f"rgw_{key}", name=key, host="remote.test", port=22,
+            username=key, private_key_path=None, ssh_config_host=None,
+            remote_gateway_port=8014, remote_gateway_id=REMOTE_GATEWAY_ID, protocol_version=FEDERATION_PROTOCOL_VERSION,
+            source_owner="manual",
+        ))
+    with pytest.raises(LookupError, match="明确 gateway_connection_id"):
+        registry.connection_for_gateway(REMOTE_GATEWAY_ID)
+    assert registry.connection_for_gateway(REMOTE_GATEWAY_ID, connection_id="rgw_second").name == "second"
+
+
 @pytest.mark.parametrize("native_path", [
     "/private/remote-lookup-marker/connection", r"C:\private\remote-lookup-marker\connection",
     r"\\server\private\remote-lookup-marker\connection",
@@ -202,6 +218,7 @@ def test_remote_lookup_preserves_committed_state_and_can_resolve_known_connectio
         source_owner="manual",
     )
     registry.upsert_remote_gateway(connection)
+    connection = registry.remote_gateway_connection(connection.connection_id)
     original = state.load_workspace_registry()
     targets = [asdict(target) for target in registry.targets()]
     revision, active = registry.registry_revision, registry.active_workspace

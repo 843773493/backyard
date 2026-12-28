@@ -59,7 +59,11 @@ from tests.integration.backend.sessions.test_thread_runtime_runner import (
 from tests.integration.backend.sessions.test_thread_runtime_runner import (
     runtime_case as runtime_case,  # noqa: PLC0414
 )
-from tests.support.api_helpers import create_session, with_message_run_operation_id
+from tests.support.api_helpers import (
+    create_session,
+    wait_for_opened_message,
+    with_message_run_operation_id,
+)
 from tests.support.communication.cases import (
     CommunicationCase,
     _completed,
@@ -68,6 +72,7 @@ from tests.support.communication.cases import (
     communication_case as communication_case,  # noqa: PLC0414
 )
 from tests.support.e2e_control.harness import control_request
+from tests.support.processes.workspace import server_pid
 
 
 def _exclusive_available(path: Path) -> bool:
@@ -480,10 +485,10 @@ def _upload_state(case: CommunicationCase, session: str) -> dict[str, list[dict[
         },
         node / "rollout/index.sqlite": {
             "acceptances": "SELECT * FROM turn_acceptances ORDER BY created_at,turn_id",
-            "roots": "SELECT item_id,item_sequence,turn_id,content_hash FROM item_catalog "
+            "roots": "SELECT item_id,item_sequence,turn_id FROM item_catalog "
                      "WHERE semantic_kind='user_input' ORDER BY item_sequence",
-            "queue_identity": "SELECT job_id,execution_id,admission_commit_id,input_hash,input_json,created_at "
-                              "FROM execution_queue ORDER BY admission_commit_id",
+            "queue_identity": "SELECT composer_message_id,composer_operation_id,composer_received_commit_id,created_at "
+                              "FROM execution_queue ORDER BY composer_received_commit_id",
             "queue": "SELECT job_id,phase FROM execution_queue ORDER BY admission_commit_id",
         },
     }
@@ -524,7 +529,7 @@ async def test_gateway_attachment_upload_recovers_after_process_loss(
     upload = asyncio.create_task(case.client.post(f"/api/v1/sessions/{session}/messages", json=with_message_run_operation_id(payload)))
     try:
         crash = await asyncio.to_thread(control.acknowledged_match, barrier)
-        assert crash["pid"] == case.backend.process.pid
+        assert crash["pid"] == server_pid(case.backend)
         assert set(crash["details"]) == {"session_id", "thread_id", "message_id", "lease_id"} | ({"attachment_id"} if boundary != "pin_acquired" else set())
         before = _upload_state(case, session)
         pin, = before["pins"]
@@ -535,9 +540,16 @@ async def test_gateway_attachment_upload_recovers_after_process_loss(
         accepted = boundary == "accepted"
         published = boundary in {"published", "accepted"}
         assert before["rollout_database"] == [{"exists": accepted}]
-        assert len(before["acceptances"]) == len(before["roots"]) == len(before["queue_identity"]) == int(accepted)
+        # 入队提交和领取创建 Turn 是两个边界。强退前只允许留下原始输入的接纳身份。
+        assert before["acceptances"] == before["roots"] == []
+        assert len(before["queue_identity"]) == int(accepted)
+        if accepted:
+            queued, = before["queue_identity"]
+            assert queued["composer_message_id"] == crash["details"]["message_id"]
+            assert queued["composer_operation_id"] == payload["operation_id"]
+            assert queued["composer_received_commit_id"] is not None
         assert len(before["refs"]) == len(before["directories"]) == int(published)
-        assert before["queue"] == ([{"job_id": before["queue_identity"][0]["job_id"], "phase": "queued"}] if accepted else [])
+        assert before["queue"] == ([{"job_id": None, "phase": "queued"}] if accepted else [])
         attachments_root = case.workspace / ".bkyd/attachments"
         staging = None
         if boundary == "pin_acquired":
@@ -572,11 +584,15 @@ async def test_gateway_attachment_upload_recovers_after_process_loss(
             assert after["ingests"][0]["ingest_id"] == before["ingests"][0]["ingest_id"]
             assert after["ingests"][0]["state"] == ("published" if published else "aborted")
         assert [ref["state"] for ref in after["refs"]] == (["active" if accepted else "released"] if published else [])
-        for name in ("acceptances", "roots", "queue_identity"):
-            assert after[name] == before[name], name
+        assert after["queue_identity"] == before["queue_identity"]
+        assert len(after["acceptances"]) == len(after["roots"]) <= int(accepted)
         case.record("upload-recovered", {"boundary": boundary, "state": after})
         if accepted:
-            job_id = before["queue_identity"][0]["job_id"]
+            opened = await wait_for_opened_message(case.client, {
+                "session_id": session, "thread_id": thread, "operation_id": payload["operation_id"],
+                "message_id": crash["details"]["message_id"],
+            })
+            job_id = opened["job_id"]
         else:
             assert not (case.replay.artifacts / (call + ".json")).exists()
             # 未接受的上传明确失败，重新走相同产品入口上传，不能替产品补写准入。
@@ -599,6 +615,8 @@ async def test_gateway_attachment_upload_recovers_after_process_loss(
         assert content.status_code == 200 and content.content == body
         assert file_id in json.dumps(case.request(call)["messages"], ensure_ascii=False)
         final = _upload_state(case, session)
+        if accepted:
+            assert final["queue_identity"] == before["queue_identity"]
         assert len(final["acceptances"]) == len(final["roots"]) == len(final["queue"]) == 1
         assert final["queue"] == [{"job_id": job_id, "phase": "terminal"}]
         # 已发布但未接受的上传释放工作副本；重新上传拥有另一个独立目录。

@@ -54,7 +54,7 @@ class BackupCase:
 
 
 def _accept_legacy_attachment(container: AppContainer, message: MessageDTO, attachment: AttachmentRef) -> None:
-    # 历史引用不经过当前上传归一化；由真实 Turn owner 冻结正文、hash 及排队输入。
+    # 历史引用不经过当前上传归一化；由真实 Turn owner 冻结正文及排队输入。
     created_at = message.created_at.isoformat()
     metadata = build_human_response_metadata(
         message_id=message.message_id, display_content=None, attachments=[attachment],
@@ -132,6 +132,10 @@ def legacy_schema3_inputs() -> Callable[[str], tuple[Path, dict[str, object]]]:
             metadata["snapshot"] = str(snapshot)
         saved = target / "workspace"
         shutil.move(workspace, saved)
+        # 固定旧版使用 .boxteam。仅调整隔离样本的元数据目录，不改旧库和原始回执。
+        (saved / ".boxteam").rename(saved / ".bkyd")
+        for key in ("index", "original"):
+            metadata[key] = (Path(".bkyd") / Path(metadata[key]).relative_to(".boxteam")).as_posix()
         generated[scenario] = saved, metadata
         return saved, metadata
 
@@ -182,7 +186,7 @@ def legacy_case_factory(
         message = messages[metadata["session_id"]]
         index_path = resolver.resolve_session_node(message.session_id) / "threads" / message.thread_id / "rollout/index.sqlite"
         with closing(sqlite3.connect(index_path)) as connection:
-            items = tuple(connection.execute("SELECT item_id, content_hash FROM item_catalog ORDER BY item_sequence"))
+            items = tuple(connection.execute("SELECT item_id, item_sequence FROM item_catalog ORDER BY item_sequence"))
         if scenario in {"terminal", "browser"}:
             locator = f".bkyd/{scenario}-resources.json"
             records = json.loads((source / locator).read_bytes())

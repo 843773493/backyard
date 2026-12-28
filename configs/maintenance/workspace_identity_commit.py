@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from contextlib import ExitStack, closing
 from dataclasses import asdict, replace
@@ -14,6 +15,11 @@ import portalocker
 from app.core.sqlite_state import SQLiteProcessOwnership
 from app.gateway.control.gateway_registry.snapshot import read_workspace_registry
 from app.gateway.control.gateway_state import GatewayStateStore
+from app.gateway.credentials import load_or_create_gateway_id
+from app.gateway.registry.migrations.v14_json_to_v15_json import (
+    publish_registered_connections,
+    register_migrated_connections,
+)
 from configs.installer import atomic_write
 from configs.maintenance.runtime_logging_commit import (
     MigrationAsset,
@@ -89,7 +95,8 @@ def _prepare(root: Path, preview: WorkspaceIdentityPreview, connections: dict[Pa
         legacy = read_identity_migration_object(root / "workspaces.json")
         assert legacy is not None
         with GatewayStateStore(path=after) as store:
-            store.replace_workspace_registry(migrated_registry(legacy, preview), expected_revision=0, owner="registry")
+            candidate_registry = register_migrated_connections(migrated_registry(legacy, preview))
+            store.replace_workspace_registry(candidate_registry, expected_revision=0, owner="registry")
             payload = store.load_workspace_registry()
         assets.append({"kind": "file", "path": str(database), "before": str(backup_root / "gateway.absent"),
                        "after": str(after), "before_digest": None, "after_digest": _digest(after)})
@@ -167,3 +174,34 @@ def commit_workspace_identity_migration(
         return {"state": journal["state"], "migration_id": journal["migration_id"],
                 "backup_root": journal["backup_root"], "format_notice": journal["format_notice"],
                 "recovery_output": str(recovery_file) if not restore else None}
+
+
+# TODO(1.0.23-insiders): 该额外来源退出支持后移除独立登记转换。
+def commit_connection_registrations(
+    root: Path, original: dict[str, object], candidate: dict[str, object],
+) -> dict[str, str]:
+    """只发布权威注册表这一项，SQLite 事务或 JSON 原子替换后重入直接读取新登记。"""
+    database = root / "gateway.sqlite"
+    with ExitStack() as stack:
+        connections = _lock_databases([database], stack)
+        connection = connections.get(database)
+        payload = read_workspace_registry(connection) if connection is not None else None
+        path = root / "workspaces.json"
+        content = None
+        if payload is None:
+            content = path.read_bytes()
+            payload = json.loads(content)
+        owner = load_or_create_gateway_id(root / "identity.json", read_only=True)
+        if payload != original or owner != original["gateway_id"]:
+            raise ValueError("连接登记预检后原件已变化，请重新预检")
+        backup_root = root / "migration-backups/workspace-identity" / str(uuid4())
+        backup_root.mkdir(parents=True, mode=0o700)
+        if content is None:
+            assert connection is not None
+            _backup_database(database, backup_root / "gateway.before.sqlite")
+            publish_registered_connections(connection, candidate)
+            connection.commit()
+        else:
+            atomic_write(backup_root / "workspaces.before.json", content, 0o600)
+            atomic_write(path, _json_bytes(candidate), 0o600)
+    return {"state": "completed", "backup_root": str(backup_root)}

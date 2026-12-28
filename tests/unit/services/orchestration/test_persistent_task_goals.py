@@ -425,8 +425,8 @@ async def test_job_started_listener_does_not_reenter_goal_lock(
     job_service.job = SimpleNamespace(
         job_id="job_1", session_id="sess_1", thread_id="thr_sess_1"
     )
-    goal = await goal_service.set("sess_1", objective="完成目标")
-
+    await goal_service.set("sess_1", objective="完成目标")
+    goal = await goal_service.set("sess_1", token_budget=100)
     goal_lock = goal_service.lock_for("sess_1")
     await goal_lock.acquire()
     try:
@@ -436,6 +436,8 @@ async def test_job_started_listener_does_not_reenter_goal_lock(
             timeout=0.1,
         )
         assert goal_runtime.store.execution_owners("job_1") == [(goal.goal_id, "goal")]
+        entry = goal_runtime.store.usage_state(goal.goal_id).accounted_jobs["job_1"]
+        assert entry.execution.control_revision == goal.control_revision
     finally:
         goal_lock.release()
 

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from contextvars import copy_context
 from pathlib import Path
 
 import pytest
@@ -86,6 +88,38 @@ def test_next_rollout_operation_checks_live_thread_owner(
         run()
 
 
+def test_writer_resolves_once_across_submission_contexts_only_inside_sync_operation(
+    rollout: tuple[RolloutContextStore, str, str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store, session_id, thread_id = rollout
+    storage = store.storage
+    storage.initialize(session_id, thread_id=thread_id)
+    catalog = storage._path_resolver.catalog_store
+    resolve = catalog.resolve_session_locator
+    reads = []
+
+    def track(locator: str) -> Path:
+        reads.append(locator)
+        return resolve(locator)
+
+    def locate() -> Path:
+        return storage.jsonl_path(session_id, thread_id=thread_id)
+
+    monkeypatch.setattr(catalog, "resolve_session_locator", track)
+    submissions = [copy_context(), copy_context()]
+    with storage.write_connection(session_id, thread_id):
+        expected = locate()
+        for context in submissions:
+            assert context.run(locate) == expected
+        assert len(reads) == 1
+        captured = copy_context()
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            assert executor.submit(captured.run, locate).result() == expected
+        assert len(reads) == 2
+    assert captured.run(locate) == expected
+    assert len(reads) == 3
+
+
 def test_scoped_live_node_does_not_override_private_fork_source(
     rollout: tuple[RolloutContextStore, str, str], tmp_path: Path,
 ) -> None:
@@ -133,3 +167,55 @@ def test_repeated_initialization_still_rejects_damage_before_namespace_write(
     assert canonical.read_bytes() == original
     with sqlite3.connect(index) as connection:
         assert connection.execute("SELECT 1 FROM checkpoint_namespace_state WHERE checkpoint_ns='new-namespace'").fetchone() is None
+
+
+@pytest.mark.parametrize("damage,message", [
+    ("ddl", "缺少 view 创建顺序结构"),
+    ("replace", "缺少 view 创建顺序结构"),
+    ("journal", "checksum"),
+    ("version", "版本高于"),
+    ("state", "尚未完成发布"),
+])
+def test_warm_read_reuses_only_verified_layout(
+    rollout: tuple[RolloutContextStore, str, str], monkeypatch: pytest.MonkeyPatch,
+    damage: str, message: str,
+) -> None:
+    store, session_id, thread_id = rollout
+    storage = store.storage
+    storage.initialize(session_id, thread_id=thread_id)
+    index = storage.index_path(session_id, thread_id=thread_id)
+    owner = storage._maintenance_owner
+    original = owner._validate_schema_state
+    checks = []
+
+    def validate(connection, **kwargs):
+        checks.append(connection.in_transaction)
+        return original(connection, **kwargs)
+
+    monkeypatch.setattr(owner, "_validate_schema_state", validate)
+    for _ in range(2):
+        with storage.open_read_snapshot(session_id, thread_id) as snapshot:
+            assert snapshot.manifest.rollout_id
+    assert checks == [True]
+    target = index
+    if damage == "replace":
+        target = index.with_suffix(".replacement")
+        with closing(sqlite3.connect(index)) as source, closing(sqlite3.connect(target)) as copy:
+            cookie = source.execute("PRAGMA schema_version").fetchone()[0]
+            source.backup(copy)
+    with closing(sqlite3.connect(target)) as connection, connection:
+        if damage in ("ddl", "replace"):
+            connection.execute("DROP INDEX context_views_creation_sequence")
+            if damage == "replace":
+                # 替换库恰好有相同的 SQLite schema cookie，不能沿用原文件的回执。
+                connection.execute(f"PRAGMA schema_version={cookie}")
+        elif damage == "journal":
+            connection.execute("UPDATE schema_migrations SET migration_checksum='broken' WHERE from_version=0")
+        elif damage == "version":
+            connection.execute("UPDATE database_meta SET schema_version=9999")
+        else:
+            connection.execute("UPDATE database_meta SET database_state='migrating'")
+    if target != index:
+        target.replace(index)
+    with pytest.raises(RuntimeError, match=message), storage.open_read_snapshot(session_id, thread_id):
+        pytest.fail("损坏的库不能取得可用快照")

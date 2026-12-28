@@ -36,13 +36,13 @@ export interface DerivedItemReferenceDTO {
   session_id: string;
   thread_id: string;
   item_id: string;
-  content_hash: string;
+  item_sequence: number;
 }
 
 export interface DerivedDispatchReferenceDTO {
   assembly_id: string;
   model_call_id: string;
-  request_hash: string;
+  request_hash?: string | undefined;
   reference_hash: string;
 }
 
@@ -225,7 +225,7 @@ export const DerivedExecutionScopeRequest: MessageFns<DerivedExecutionScopeReque
 };
 
 function createBaseDerivedItemReferenceDTO(): DerivedItemReferenceDTO {
-  return { session_id: "", thread_id: "", item_id: "", content_hash: "" };
+  return { session_id: "", thread_id: "", item_id: "", item_sequence: 0 };
 }
 
 export const DerivedItemReferenceDTO: MessageFns<DerivedItemReferenceDTO> = {
@@ -234,7 +234,7 @@ export const DerivedItemReferenceDTO: MessageFns<DerivedItemReferenceDTO> = {
       session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : "",
       thread_id: isSet(object.thread_id) ? globalThis.String(object.thread_id) : "",
       item_id: isSet(object.item_id) ? globalThis.String(object.item_id) : "",
-      content_hash: isSet(object.content_hash) ? globalThis.String(object.content_hash) : "",
+      item_sequence: isSet(object.item_sequence) ? globalThis.Number(object.item_sequence) : 0,
     };
   },
 
@@ -249,8 +249,8 @@ export const DerivedItemReferenceDTO: MessageFns<DerivedItemReferenceDTO> = {
     if (message.item_id !== "") {
       obj.item_id = message.item_id;
     }
-    if (message.content_hash !== "") {
-      obj.content_hash = message.content_hash;
+    if (message.item_sequence !== 0) {
+      obj.item_sequence = Math.round(message.item_sequence);
     }
     return obj;
   },
@@ -263,13 +263,13 @@ export const DerivedItemReferenceDTO: MessageFns<DerivedItemReferenceDTO> = {
     message.session_id = object.session_id ?? "";
     message.thread_id = object.thread_id ?? "";
     message.item_id = object.item_id ?? "";
-    message.content_hash = object.content_hash ?? "";
+    message.item_sequence = object.item_sequence ?? 0;
     return message;
   },
 };
 
 function createBaseDerivedDispatchReferenceDTO(): DerivedDispatchReferenceDTO {
-  return { assembly_id: "", model_call_id: "", request_hash: "", reference_hash: "" };
+  return { assembly_id: "", model_call_id: "", request_hash: undefined, reference_hash: "" };
 }
 
 export const DerivedDispatchReferenceDTO: MessageFns<DerivedDispatchReferenceDTO> = {
@@ -277,7 +277,7 @@ export const DerivedDispatchReferenceDTO: MessageFns<DerivedDispatchReferenceDTO
     return {
       assembly_id: isSet(object.assembly_id) ? globalThis.String(object.assembly_id) : "",
       model_call_id: isSet(object.model_call_id) ? globalThis.String(object.model_call_id) : "",
-      request_hash: isSet(object.request_hash) ? globalThis.String(object.request_hash) : "",
+      request_hash: isSet(object.request_hash) ? globalThis.String(object.request_hash) : undefined,
       reference_hash: isSet(object.reference_hash) ? globalThis.String(object.reference_hash) : "",
     };
   },
@@ -290,7 +290,7 @@ export const DerivedDispatchReferenceDTO: MessageFns<DerivedDispatchReferenceDTO
     if (message.model_call_id !== "") {
       obj.model_call_id = message.model_call_id;
     }
-    if (message.request_hash !== "") {
+    if (message.request_hash !== undefined) {
       obj.request_hash = message.request_hash;
     }
     if (message.reference_hash !== "") {
@@ -306,7 +306,7 @@ export const DerivedDispatchReferenceDTO: MessageFns<DerivedDispatchReferenceDTO
     const message = createBaseDerivedDispatchReferenceDTO();
     message.assembly_id = object.assembly_id ?? "";
     message.model_call_id = object.model_call_id ?? "";
-    message.request_hash = object.request_hash ?? "";
+    message.request_hash = object.request_hash ?? undefined;
     message.reference_hash = object.reference_hash ?? "";
     return message;
   },

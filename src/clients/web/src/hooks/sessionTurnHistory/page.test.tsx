@@ -145,7 +145,7 @@ describe("指定 Turn 的真实 history reader", () => {
   });
   test("消息引用沿 around 核验，定位原文只返回调用方而不进入时间线缓存", async () => {
     const located: TurnMessageLocationDTO = { turn_id: "turn-found", role: "user", content: "😀定位词",
-      reference: { item_id: "item-found", content_hash: "opaque", start_codepoint: 1, end_codepoint: 4 } };
+      reference: { item_id: "item-found", item_sequence: 7, start_codepoint: 1, end_codepoint: 4 } };
     const harness = aroundHarness(9148, () => aroundResponse(aroundPage("turn-found", { located_message: located })));
     let result!: ReturnType<LoadAroundTurn>;
     await act(async () => { result = harness.load("turn-found", undefined, located.reference); await result; });
@@ -175,7 +175,7 @@ describe("指定 Turn 的真实 history reader", () => {
 
   test("历史在定位响应回来前推进，重新读取同一目标后才交付原文", async () => {
     const original: TurnMessageLocationDTO = { turn_id: "turn-found", role: "user", content: "原文",
-      reference: { item_id: "item-found", content_hash: "opaque", start_codepoint: 0, end_codepoint: 2 } };
+      reference: { item_id: "item-found", item_sequence: 7, start_codepoint: 0, end_codepoint: 2 } };
     const first = deferredHistory();
     const reached = deferredHistory();
     const fresh = { source_view_id: HISTORY_SOURCE_BINDING.source_view_id, source_view_revision: 2 };
@@ -343,7 +343,7 @@ describe("指定 Turn 的真实 history reader", () => {
     const before = applyTurnHistoryPage(harness.timeline(), aroundPage("turn-existing"), "around");
     harness.replaceTimeline(before);
     await expect(harness.load("turn-found", undefined, {
-      item_id: "old-item", content_hash: "old", start_codepoint: 0, end_codepoint: 1,
+      item_id: "old-item", item_sequence: 3, start_codepoint: 0, end_codepoint: 1,
     })).rejects.toMatchObject({ name: "StaleTurnReferenceHttpError" });
     expect(harness.timeline()).toEqual(before);
     expect(harness.timeline().turnsById).toBe(before.turnsById);

@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import json
 import sqlite3
+from contextlib import closing
+from datetime import UTC, datetime
 from time import perf_counter
 
 import pytest
@@ -15,6 +17,9 @@ from app.schemas.internal_v2.session import (
     SessionForkResultDTO,
     SessionForkSourcePointDTO,
     ThreadCompactionStatusDTO,
+)
+from app.services.infrastructure.rollout_context.checkpoint.saver import (
+    RolloutCheckpointSaver,
 )
 from app.services.infrastructure.rollout_context.store import RolloutContextStore
 from tests.integration.backend.sessions.attachments.test_thread_isolation import (
@@ -47,10 +52,32 @@ async def submit(case: CommunicationCase, session: str, thread: str, text: str) 
     return accepted
 
 
-async def complete(case: CommunicationCase, session: str, thread: str, text: str, reply: str) -> ComposerInputAccepted:
-    await case.plan(session, [{"content": reply}], thread_id=thread)
+async def _audit_call(case: CommunicationCase, call: str) -> dict[str, object]:
+    # 默认按线程和用途各保留最近一份日志。在下次派发前按实际调用定位并核对原封存。
+    sessions = case.workspace / ".bkyd/sessions"
+    resolver = get_session_path_resolver(sessions)
+    identity = case.planned_calls[call]
+    session, thread = identity["session_id"], identity["thread_id"]
+    capture = json.loads((case.replay.artifacts / f"{call}.json").read_bytes())
+    assert capture["identity"] == identity
+    match = await case.client.get(f"/api/v1/sessions/{session}/threads/{thread}/llm-request-logs/by-model-call/{call}")
+    file_name = match.raise_for_status().json()["data"]["reference"]["file_name"]
+    return audit_sealed_requests(
+        resolver.resolve_thread_node(session, thread) / "rollout/index.sqlite",
+        [resolver.resolve_session_node(session) / "logs/llm_requests" / file_name], {call: capture},
+        read_inherited_items=RolloutContextStore(sessions).storage.read_shared_fork_items,
+    )
+
+
+async def complete(
+    case: CommunicationCase, session: str, thread: str, text: str, reply: str, *,
+    proofs: dict[str, dict[str, object]] | None = None,
+) -> ComposerInputAccepted:
+    call, = await case.plan(session, [{"content": reply}], thread_id=thread)
     accepted = await submit(case, session, thread, text)
     await _completed(case.client, accepted.job_id)
+    if proofs is not None:
+        proofs[call] = await _audit_call(case, call)
     return accepted
 
 
@@ -130,7 +157,8 @@ async def _assert_main_replay_isolated(case: CommunicationCase, *, action: str, 
     main_response = await case.client.get(f"/api/v1/sessions/{session}/main-thread")
     assert main_response.status_code == 200, main_response.text
     main = main_response.json()["data"]["thread_id"]
-    initial = await complete(case, session, main, "共同的冻结输入", "共同的冻结回答")
+    proofs = {}
+    initial = await complete(case, session, main, "共同的冻结输入", "共同的冻结回答", proofs=proofs)
     forked = await fork_child(case, session, "rewind-isolated-child")
     child = forked.thread_id
     assert forked.session.session_id == session and child != main
@@ -140,12 +168,20 @@ async def _assert_main_replay_isolated(case: CommunicationCase, *, action: str, 
 
     original_input = "main 专有的原始输入"
     replay_input = "main 编辑后的输入" if action == "edit_and_continue" else original_input
-    target = await complete(case, session, main, original_input, "main 将被隐藏的旧回答")
+    target = await complete(case, session, main, original_input, "main 将被隐藏的旧回答", proofs=proofs)
     target_call = next(reversed(case.planned_calls))
     tail = [
-        await complete(case, session, main, f"切点外输入 {index}", f"切点外回答 {index}")
+        await complete(case, session, main, f"切点外输入 {index}", f"切点外回答 {index}", proofs=proofs)
         for index in range(tail_turns)
     ]
+    if tail_turns:
+        log = f"/api/v1/sessions/{session}/threads/{main}/llm-request-logs/by-model-call/{target_call}"
+        assert (await case.client.get(log)).status_code == 404
+        target_proof, = proofs[target_call]["requests"]
+        with RolloutCheckpointSaver(case.workspace / ".bkyd/sessions") as saver:
+            saver.retire_settled_request_replays(session, main, now=datetime.now(UTC))
+            with pytest.raises(KeyError, match="context-request-expired"):
+                saver.get_context_assembly(session, main, assembly_id=target_proof["assembly_id"])
     assert [turn.turn_id for turn in (await history(case, session, main)).items] == [
         initial.turn_id, target.turn_id, *(accepted.turn_id for accepted in tail),
     ]
@@ -154,11 +190,24 @@ async def _assert_main_replay_isolated(case: CommunicationCase, *, action: str, 
     replay_call, = await case.plan(session, [{"content": "main 重生成后的新回答"}], thread_id=main)
     control = case.replay.control
     phase = "model.response_ready"
+
+    async def wait_dispatched(thread: str, call: str) -> None:
+        await asyncio.to_thread(control.acknowledged, call, phase, 30)
+        # Provider 到达响应屏障时，派发登记可能尚未提交。等本线程写完再比较完整存储。
+        index = roots[thread] / "index.sqlite"
+        async with asyncio.timeout(20):
+            with closing(sqlite3.connect(index.as_uri() + "?mode=ro", uri=True)) as connection:
+                while not connection.execute(
+                    "SELECT 1 FROM model_calls WHERE model_call_id=? AND dispatch_state='dispatched' AND outcome='unknown'",
+                    (call,),
+                ).fetchone():
+                    await asyncio.sleep(0.02)
+
     for call in (child_call, replay_call):
         control.arm(call, phase)
     try:
         child_input = await submit(case, session, child, "child 专有的独立输入")
-        await asyncio.to_thread(control.acknowledged, child_call, phase, 30)
+        await wait_dispatched(child, child_call)
         assert state(roots[main]) == main_before_child
         active_child = state(roots[child])
         active_child_history = await history(case, session, child)
@@ -178,7 +227,7 @@ async def _assert_main_replay_isolated(case: CommunicationCase, *, action: str, 
         replayed = MessageReplayAccepted.model_validate(receipt["data"])
         assert replayed.thread_id == main and replayed.replaced_message_id == target.message_id
         assert replayed.turn_id != target.turn_id and replayed.message_id != target.message_id
-        await asyncio.to_thread(control.acknowledged, replay_call, phase, 30)
+        await wait_dispatched(main, replay_call)
         assert state(roots[child]) == active_child
         assert await history(case, session, child) == active_child_history
 
@@ -224,6 +273,8 @@ async def _assert_main_replay_isolated(case: CommunicationCase, *, action: str, 
         assert state(roots[thread]) == finished[thread]
         assert await history(case, session, thread) == pages[thread]
 
+    for call in (replay_call, child_call):
+        proofs[call] = await _audit_call(case, call)
     child_call, = await case.plan(session, [{"content": "child 冷恢复后继续完成"}], thread_id=child)
     successor = await submit(case, session, child, "child 冷恢复后的后继输入")
     await _completed(case.client, successor.job_id)
@@ -238,12 +289,8 @@ async def _assert_main_replay_isolated(case: CommunicationCase, *, action: str, 
         original_input, replay_input, "main 将被隐藏的旧回答", "main 重生成后的新回答",
     ))
     assert (roots[child] / "rollout.jsonl").read_bytes().startswith(child_before.canonical)
-    captures = {call: json.loads((case.replay.artifacts / (call + ".json")).read_text()) for call in case.planned_calls}
-    logs = list((resolver.resolve_session_node(session) / "logs/llm_requests").glob("*.json"))
-    read_inherited_items = RolloutContextStore(case.workspace / ".bkyd/sessions").storage.read_shared_fork_items
-    proofs = {thread: audit_sealed_requests(roots[thread] / "index.sqlite", logs, captures,
-                                          read_inherited_items=read_inherited_items)
-              for thread in (main, child)}
+    proofs[child_call] = await _audit_call(case, child_call)
+    assert proofs.keys() == case.planned_calls.keys()
     assert len(case.planned_calls) == 5 + tail_turns
     case.record("thread-rewind-isolation", {
         "session_id": session, "main_thread_id": main, "child_thread_id": child,
@@ -270,18 +317,20 @@ async def test_main_compaction_preserves_child_storage_request_and_restart(
     # 六轮完整长回答使中段足够长，保留近期消息后仍可真正缩短正文。
     shared = [(f"compaction-shared-question-{index}", f"compaction-shared-answer-{index}:" + "已完成的详细记录。" * 120)
               for index in range(6)]
-    initial = [await complete(case, session, main, text, reply) for text, reply in shared]
+    proofs = {}
+    initial = [await complete(case, session, main, text, reply, proofs=proofs) for text, reply in shared]
     forked = await fork_child(case, session, "compaction-isolated-child")
     child = forked.thread_id
     assert child != main
     resolver = get_session_path_resolver(case.workspace / ".bkyd/sessions")
     roots = {thread: resolver.resolve_thread_node(session, thread) / "rollout" for thread in (main, child)}
     main_before = state(roots[main])
-    child_input = await complete(case, session, child, "child 未摘要的独立输入", "child 未摘要的独立回答")
+    child_input = await complete(case, session, child, "child 未摘要的独立输入", "child 未摘要的独立回答", proofs=proofs)
     assert state(roots[main]) == main_before
     child_before = state(roots[child])
     child_history = await history(case, session, child)
     assert [turn.turn_id for turn in child_history.items] == [item.turn_id for item in (*initial, child_input)]
+    assert state(roots[child]) == child_before
 
     summary = "main 专有摘要：已经完成中段工作，继续处理保留的近期记录。"
     summary_call, final_call = await case.plan(session, [
@@ -341,12 +390,9 @@ async def test_main_compaction_preserves_child_storage_request_and_restart(
     assert all(text in wire for text in ("child 未摘要的独立输入", "child 未摘要的独立回答", "child 未摘要历史冷恢复后的后继输入"))
     assert all(text not in wire for text in (summary, "main 专有的摘要后输入", "main 摘要后专有的回答"))
     assert (roots[child] / "rollout.jsonl").read_bytes().startswith(child_before.canonical)
-    captures = {call: json.loads((case.replay.artifacts / (call + ".json")).read_text()) for call in case.planned_calls}
-    logs = list((resolver.resolve_session_node(session) / "logs/llm_requests").glob("*.json"))
-    read_inherited_items = RolloutContextStore(case.workspace / ".bkyd/sessions").storage.read_shared_fork_items
-    proofs = {thread: audit_sealed_requests(roots[thread] / "index.sqlite", logs, captures,
-                                          read_inherited_items=read_inherited_items)
-              for thread in (main, child)}
+    for call in (summary_call, final_call, child_call):
+        proofs[call] = await _audit_call(case, call)
+    assert proofs.keys() == case.planned_calls.keys()
     assert len(case.planned_calls) == 10
     case.record("thread-compaction-isolation", {
         "session_id": session, "main_thread_id": main, "child_thread_id": child,

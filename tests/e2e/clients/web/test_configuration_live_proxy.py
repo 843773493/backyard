@@ -19,13 +19,16 @@ import httpx
 import pytest
 from dotenv import dotenv_values
 
+from app.core.filesystem import atomic_write_private
 from tests.harness.python.run_context import TestRunContext
+from tests.harness.python.upstream import UpstreamSelection
 from tests.harness.python.web_workbench import (
     source_workbench_assets,
 )
 from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414
 )
+from tests.support.api_waiters import wait_for_workspace_ready
 from tests.support.developer_tools import seed_developer_tools_package
 from tests.support.gateway_config import prepare_test_home
 from tests.support.paths import chromium_temporary_environment
@@ -41,8 +44,6 @@ from tests.support.workspaces import (
 )
 
 PROXY_VARIABLES = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy")
-# autouse 装具随后会改写 BACKYARD_HOME；在收集阶段冻结真实验收来源。
-LIVE_SOURCE_HOME = Path(os.getenv("BACKYARD_HOME", str(Path.home() / ".backyard"))).expanduser()
 
 
 @pytest.fixture
@@ -51,15 +52,14 @@ def live_web_assets(request: pytest.FixtureRequest) -> Path:
     return source_workbench_assets(request, prepared)
 
 
-@pytest.mark.skipif(os.getenv("BACKYARD_CONFIGURATION_LIVE") != "1",
-    reason="真实模型请求须显式设置 BACKYARD_CONFIGURATION_LIVE=1")
+@pytest.mark.upstream("model", live_only=True)
 async def test_configuration_live_proxy_pty_and_formal_model_entry(
     request: pytest.FixtureRequest,
     prepared_developer_tools_package: Path,
     monkeypatch: pytest.MonkeyPatch,
-    live_web_assets: Path,
+    live_web_assets: Path, upstream: UpstreamSelection,
 ) -> None:
-    await _run_configuration_live_proxy(request, prepared_developer_tools_package, monkeypatch, assets=live_web_assets, scenario="live")
+    await _run_configuration_live_proxy(request, prepared_developer_tools_package, monkeypatch, upstream, assets=live_web_assets, scenario="live")
 
 
 @pytest.mark.skipif(os.getenv("BACKYARD_CONFIGURATION_SHELL") != "1",
@@ -68,13 +68,13 @@ async def test_configuration_jsonc_preserves_pty_environment(
     request: pytest.FixtureRequest,
     prepared_developer_tools_package: Path,
     monkeypatch: pytest.MonkeyPatch,
-    live_web_assets: Path,
+    live_web_assets: Path, upstream: UpstreamSelection,
 ) -> None:
-    await _run_configuration_live_proxy(request, prepared_developer_tools_package, monkeypatch, assets=live_web_assets, scenario="shell-environment")
+    await _run_configuration_live_proxy(request, prepared_developer_tools_package, monkeypatch, upstream, assets=live_web_assets, scenario="shell-environment")
 
 
 async def _run_configuration_live_proxy(request: pytest.FixtureRequest, prepared_developer_tools_package: Path,
-    monkeypatch: pytest.MonkeyPatch, *, assets: Path, scenario: str) -> None:
+    monkeypatch: pytest.MonkeyPatch, upstream: UpstreamSelection, *, assets: Path, scenario: str) -> None:
     shell_only = scenario == "shell-environment"
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     project = context.project_root
@@ -83,14 +83,17 @@ async def _run_configuration_live_proxy(request: pytest.FixtureRequest, prepared
     assert executable, "真实产品验收需要 Chromium"
     strace = shutil.which("strace")
     assert strace, "本验收使用 connect-only strace 核验产品后代出网目标"
-    source_env = Path(os.getenv("BACKYARD_CONFIGURATION_LIVE_ENV_SOURCE", str(LIVE_SOURCE_HOME / "config/.env"))).expanduser()
-    if not source_env.is_file():
-        # 当前验收明确授权根 .env；常规测试不会隐式采用这个来源。
-        source_env = project / ".env"
-    values = dotenv_values(source_env, interpolate=False)
+    source_env = None
+    if shell_only:
+        values = {name: os.environ[name] for name in PROXY_VARIABLES if name in os.environ}
+    else:
+        upstream.require_real("model")
+        source_env = Path(os.getenv("BACKYARD_CONFIGURATION_LIVE_ENV_SOURCE", str(project / ".env"))).expanduser()
+        source_env_digest = hashlib.sha256(source_env.read_bytes()).hexdigest()
+        values = dotenv_values(source_env, interpolate=False)
     proxy = values.get("HTTPS_PROXY") or values.get("https_proxy")
     assert proxy, "验收来源必须显式提供标准 HTTPS 代理"
-    secret_name = os.getenv("BACKYARD_CONFIGURATION_LIVE_SECRET", "OPENCODE_ZEN_API_KEY")
+    secret_name = os.getenv("BACKYARD_CONFIGURATION_LIVE_SECRET", "HYF_NEW_API_KEY")
     if not shell_only:
         assert values.get(secret_name), "真实模型所需凭据在已授权来源中缺失"
     environment_digest = hashlib.sha256(json.dumps([[name, values.get(name)] for name in PROXY_VARIABLES],
@@ -98,12 +101,15 @@ async def _run_configuration_live_proxy(request: pytest.FixtureRequest, prepared
     home = context.backyard_home_for_node(request.node.nodeid)
     prepare_test_home(home)
     copied_env = home / "config/.env"
-    shutil.copy2(source_env, copied_env)
-    copied_env.chmod(0o600)
+    allowed = {*PROXY_VARIABLES, "NO_PROXY", "no_proxy"}
+    if not shell_only:
+        allowed.add(secret_name)
+    selected = {name: value for name, value in values.items() if name in allowed and value is not None}
+    content = "".join(f"{name}={json.dumps(value, ensure_ascii=False)}\n" for name, value in selected.items())
+    atomic_write_private(copied_env, content, exclusive=True, sync_directory=False)
     request.addfinalizer(lambda: copied_env.unlink(missing_ok=True))
-    source_env_digest = hashlib.sha256(source_env.read_bytes()).hexdigest()
-    assert hashlib.sha256(copied_env.read_bytes()).hexdigest() == source_env_digest, "基线必须完整复制原始环境配置"
-    # 排除 pytest conftest 加载根 .env 的影响，产品必须从独立 Home 加载。
+    copied_digest = hashlib.sha256(copied_env.read_bytes()).hexdigest()
+    assert dotenv_values(copied_env, interpolate=False) == selected
     for variable in (*PROXY_VARIABLES, "NO_PROXY", "no_proxy", secret_name):
         monkeypatch.delenv(variable, raising=False)
     workspace = prepare_test_workspace(
@@ -128,7 +134,7 @@ async def _run_configuration_live_proxy(request: pytest.FixtureRequest, prepared
     seed_developer_tools_package(prepared_developer_tools_package, home)
     proxy_url = urlsplit(proxy)
     evidence = {"phase": "starting", "env_source": str(source_env), "isolated_home": str(home),
-        "env_copied_without_changes": True, "proxy": {"scheme": proxy_url.scheme,
+        "environment_names": sorted(selected), "proxy": {"scheme": proxy_url.scheme,
             "host": proxy_url.hostname, "port": proxy_url.port}, "secret_environment_name": secret_name,
         "assets": str(assets), "main_sha256": hashlib.sha256((assets / "out/main.js").read_bytes()).hexdigest(),
         "scenario": scenario,
@@ -155,13 +161,14 @@ async def _run_configuration_live_proxy(request: pytest.FixtureRequest, prepared
             response = await client.get("/api/gateway/workspaces")
             response.raise_for_status()
             owner = response.json()["data"]["active_workspace"]
+            await wait_for_workspace_ready(client, owner["workspace_id"])
         fixture = {"baseUrl": base_url, "gatewayId": owner["gateway_id"], "workspaceId": owner["workspace_id"],
             "scenario": scenario, "environmentDigest": environment_digest,
-            "endpoint": os.getenv("BACKYARD_CONFIGURATION_LIVE_ENDPOINT", "https://opencode.ai/zen/v1"),
-            "model": os.getenv("BACKYARD_CONFIGURATION_LIVE_MODEL", "big-pickle"), "secretName": secret_name,
+            "endpoint": os.getenv("BACKYARD_CONFIGURATION_LIVE_ENDPOINT", "https://newapi.hyf2333.top/v1"),
+            "model": os.getenv("BACKYARD_CONFIGURATION_LIVE_MODEL", "deepseek-flash"), "secretName": secret_name,
             "failureProxy": f"http://127.0.0.1:{failure_port}"}
         command = ["timeout", "480s", "bash", "-c", 'ulimit -d 4194304; exec "$@"', "bash",
-            "bun", "tests/e2e/clients/web/configuration_live_proxy.mjs"]
+            "bun", "--no-env-file", "tests/e2e/clients/web/configuration_live_proxy.mjs"]
         with chromium_temporary_environment(context.runtime_root_for_node("browser") / "chromium-tmp") as temporary:
             completed = await asyncio.to_thread(subprocess.run, command, cwd=project, capture_output=True,
                 text=True, check=False, timeout=495, start_new_session=True,
@@ -203,8 +210,9 @@ async def _run_configuration_live_proxy(request: pytest.FixtureRequest, prepared
             "connections": connections, "external": external, "failure_phase": rejected,
             "boundary": "connect-only系统调用，不采集CONNECT报文；真实Home环境代理未改写",
         }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        assert hashlib.sha256(copied_env.read_bytes()).hexdigest() == source_env_digest, "运行不得改写独立环境副本"
-        assert hashlib.sha256(source_env.read_bytes()).hexdigest() == source_env_digest, "运行不得改写真实环境来源"
+        assert hashlib.sha256(copied_env.read_bytes()).hexdigest() == copied_digest, "运行不得改写独立环境副本"
+        if source_env is not None:
+            assert hashlib.sha256(source_env.read_bytes()).hexdigest() == source_env_digest, "运行不得改写真实环境来源"
         evidence["phase"] = "completed"
     finally:
         await asyncio.to_thread(close_gateway_process, gateway)

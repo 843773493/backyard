@@ -2,16 +2,14 @@
 
 import asyncio
 import time
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator
 from contextlib import aclosing
 
 import httpx
 from httpx_sse import EventSource
 
 from app.abstractions.session_context import WorkspaceSessionContextAccessError
-from app.core.search_deadline import (
-    SEARCH_MAX_SECONDS,
-)
+from app.core.search_deadline import SEARCH_MAX_SECONDS, bounded_seconds, child_deadline
 from app.schemas.gateway.search import (
     GatewaySearchScopeDTO,
     GatewayWorkspaceDiscoveryResultsDTO,
@@ -22,7 +20,10 @@ from app.schemas.search_federation import (
     FederatedSearchEventDTO,
     FederatedSearchRequest,
 )
-from app.services.infrastructure.gateway_client_common import GatewayTransportConnection
+from app.services.infrastructure.gateway_client_common import (
+    GatewayCall,
+    GatewayRequests,
+)
 
 
 class IncompleteSearchStreamError(RuntimeError):
@@ -116,18 +117,8 @@ class GatewaySearchEventValidator:
 
 
 class GatewayResourceSearchClient:
-    def __init__(
-        self, *, http_client: httpx.AsyncClient, connection: GatewayTransportConnection,
-        local_token_supplier: Callable[[], str],
-    ) -> None:
-        self._http = http_client
-        self._connection = connection
-        self._local_token_supplier = local_token_supplier
-
-    def _headers(self, request_id: str) -> dict[str, str]:
-        if not request_id:
-            raise ValueError("Gateway 搜索需要发起者提供 request_id")
-        return {"X-Local-Token": self._local_token_supplier(), "X-Request-ID": request_id}
+    def __init__(self, requests: GatewayRequests) -> None:
+        self._requests = requests
 
     @staticmethod
     async def _check_response(response: httpx.Response, request_id: str) -> None:
@@ -152,9 +143,8 @@ class GatewayResourceSearchClient:
         params: dict[str, str | int | bool] = {"query": query, "limit": limit, "include_folders": include_folders}
         if cursor is not None:
             params["cursor"] = cursor
-        response = await self._http.get(
-            self._connection.resolve_gateway_url() + "/api/gateway/search/workspaces",
-            params=params, headers=self._headers(request_id), timeout=self._connection.resolve_timeout_seconds(),
+        response, _ = await self._requests.request(
+            GatewayCall.READ, f"/api/gateway/search/workspaces?{httpx.QueryParams(params)}", request_id=request_id,
         )
         await self._check_response(response, request_id)
         payload = response.json()
@@ -166,19 +156,26 @@ class GatewayResourceSearchClient:
         self, request: FederatedSearchRequest, *, request_id: str, connection_id: str | None = None,
     ) -> AsyncIterator[FederatedSearchEventDTO]:
         # 建连、全部事件和关闭共用一个总期限；没有逐工作区重试或续期。
-        deadline = min(time.time() + SEARCH_MAX_SECONDS, request.deadline_at if request.deadline_at is not None else float("inf"))
-        deadline = min(deadline, time.time() + self._connection.resolve_timeout_seconds())
-        request = request.model_copy(update={"deadline_at": deadline})
-        if deadline <= time.time():
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        seconds = bounded_seconds(SEARCH_MAX_SECONDS, request.deadline_at, utc_now=time.time())
+        deadline = self._requests.deadline(started + seconds)
+        if loop.time() >= deadline:
             raise TimeoutError("Gateway 搜索期限已到，不发起请求")
-        headers = {**self._headers(request_id), "Accept": "text/event-stream"}
+        headers = self._requests.headers(request_id, {"Accept": "text/event-stream"})
         if connection_id is not None:
             headers["X-Backyard-Gateway-Connection-Id"] = connection_id
+        url = self._requests.connection.resolve_gateway_url() + "/api/gateway/search/agent"
+        now = time.time()
+        remaining = bounded_seconds(deadline - loop.time(), request.deadline_at, utc_now=now)
+        if remaining <= 0:
+            raise TimeoutError("Gateway 搜索期限已到，不发起请求")
+        request = request.model_copy(update={"deadline_at": child_deadline(now, remaining, request.deadline_at)})
         lifecycle = GatewaySearchEventValidator(request, request_id=request_id)
-        async with asyncio.timeout(max(0, deadline - time.time())):
-            async with self._http.stream(
-                "POST", self._connection.resolve_gateway_url() + "/api/gateway/search/agent",
-                json=request.model_dump(mode="json"), headers=headers, timeout=max(0, deadline - time.time()),
+        async with asyncio.timeout_at(deadline):
+            async with self._requests.client.stream(
+                GatewayCall.QUERY.method, url,
+                json=request.model_dump(mode="json"), headers=headers, timeout=remaining,
             ) as response:
                 await self._check_response(response, request_id)
                 async with aclosing(EventSource(response).aiter_sse()) as frames:

@@ -10,11 +10,11 @@ from typing import cast
 import httpx
 import pytest
 from fastapi import FastAPI
-from pydantic import ValidationError
 
 from app.api.deps import get_session_skill_untrack_service, verify_local_token
 from app.api.sessions import router
 from app.core.trace_middleware import TraceMiddleware
+from app.domain.itemized.assembly_snapshot import ContextAssemblySnapshot
 from app.domain.itemized.epoch.source_protocol import parse_source_blocks
 from app.domain.itemized.hashing import canonical_json_bytes
 from app.schemas.internal_v2.common import JobStatus
@@ -40,6 +40,15 @@ runner_case = runner.runner_case
 runtime_case = runner.runtime_case
 runner_gateway_context = runner.runner_gateway_context
 gateway_skill_publication = runner.gateway_skill_publication
+
+
+def _committed_bytes(saver: RolloutCheckpointSaver, adopted: ContextAssemblySnapshot) -> bytes:
+    """异步提交可以推进视图坐标，后续回退和重开必须保留提交时的全部字节。"""
+    committed = saver.get_context_assembly(adopted.session_id, adopted.thread_id, assembly_id=adopted.assembly_id)
+    assert committed.active_view_id and committed.history_view_revision >= adopted.history_view_revision
+    expected = adopted.with_history_view(committed.active_view_id, committed.history_view_revision)
+    assert committed.to_dict() == expected.to_dict()
+    return canonical_json_bytes(committed.to_dict())
 
 
 async def test_product_skill_modes_restore_the_selected_checkpoint(
@@ -125,7 +134,7 @@ async def test_product_skill_modes_restore_the_selected_checkpoint(
             if mode != "untrack":
                 assert receipt["append_status"] == "already_active"
         snapshot = case.model_dispatches[-1].snapshot
-        originals.append((snapshot.assembly_id, canonical_json_bytes(snapshot.to_dict())))
+        originals.append((snapshot.assembly_id, _committed_bytes(saver, snapshot)))
 
     # 回退前的状态均由上面的真实 ToolNode 执行及正常 checkpoint writer 创建。
     assert initial_member is not None
@@ -161,7 +170,7 @@ async def test_product_skill_modes_restore_the_selected_checkpoint(
             assert cold.load_context_source_control_states(owner) == saver.load_context_source_control_states(owner)
             for assembly_id, frozen in originals:
                 restored = cold.get_context_assembly(session, thread, assembly_id=assembly_id)
-                restored.validate_hashes()
+                assert restored.request_hash is restored.request_hash_preimage is None
                 assert canonical_json_bytes(restored.to_dict()) == frozen
 
 
@@ -220,7 +229,7 @@ async def test_product_untrack_rejects_bad_response_and_retains_committed_histor
     before, = [state for state in saver.load_context_source_control_states(owner) if state.source_kind == "skill" and state.name == name]
     assert before.tracking_status == "tracked"
     snapshot = case.model_dispatches[-1].snapshot
-    frozen = canonical_json_bytes(snapshot.to_dict())
+    frozen = _committed_bytes(saver, snapshot)
     url = f"/api/v1/sessions/{session_id}/threads/{thread_id}/skills/untrack"
     original = ContextSourceManager.load_skill
     statuses: list[str] = []
@@ -237,18 +246,19 @@ async def test_product_untrack_rejects_bad_response_and_retains_committed_histor
             return replace(receipt, display_uri=_bad_address)
 
         request_id = f"request-untrack-bad-{index}"
+        caplog.clear()
         with monkeypatch.context() as patch:
             # 仅破坏已完成原 mutation 后的内部回执，不替产品构造 tracking/checkpoint。
             patch.setattr(ContextSourceManager, "load_skill", corrupt_receipt)
             response = await untrack_http.post(url, json={"name": name}, headers={"X-Request-ID": request_id})
         assert response.status_code == 500, response.text
         assert response.json()["request_id"] == response.headers["X-Request-ID"] == request_id
-        assert response.json()["data"] is None and "display_uri" not in response.text
-        assert not bad_address or bad_address not in response.text
-        errors = [record.exc_info[1] for record in caplog.records if record.exc_info
-                  and isinstance(record.exc_info[1], ValidationError)]
-        assert any(issue["input"] == bad_address and issue["loc"] == ("display_uri",)
-                   for error in errors for issue in error.errors())
+        assert response.json()["data"] is None
+        assert "display_uri" in response.text and "ValidationError" in response.text
+        error, = [record for record in caplog.records if record.name == "app.core.failures"]
+        assert error.exc_info is None
+        assert "display_uri" in error.getMessage() and "ValidationError" in error.getMessage()
+        assert not bad_address or (bad_address not in response.json()["message"] and bad_address not in caplog.text)
         after, = [state for state in saver.load_context_source_control_states(owner) if state.source_kind == "skill" and state.name == name]
         assert after.tracking_status == "untracked"
         assert after.state_revision == before.state_revision + 1
@@ -261,5 +271,5 @@ async def test_product_untrack_rejects_bad_response_and_retains_committed_histor
     with RolloutCheckpointSaver(saver._storage.storage.sessions_dir) as cold:
         assert cold.load_context_source_control_states(owner) == saver.load_context_source_control_states(owner)
         restored = cold.get_context_assembly(session_id, thread_id, assembly_id=snapshot.assembly_id)
-        restored.validate_hashes()
+        assert restored.request_hash is restored.request_hash_preimage is None
         assert canonical_json_bytes(restored.to_dict()) == frozen

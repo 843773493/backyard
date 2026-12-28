@@ -52,9 +52,9 @@ def workspace_business_error(
 def session_context_revision_http_error(error: SessionContextRevisionChangedError, *, search: bool = False) -> HTTPException:
     """原上下文与统一搜索保留同一版本冲突信封。"""
     return workspace_business_error(409, {
-        "code": "snapshot_changed", "expected_revision": error.expected_revision,
+        "owner": "context_revision", "code": "snapshot_changed", "expected_revision": error.expected_revision,
         "actual_revision": error.actual_revision, "message": str(error),
-        **({"owner": "context_revision", "requery": True} if search else {}),
+        **({"requery": True} if search else {}),
     })
 
 

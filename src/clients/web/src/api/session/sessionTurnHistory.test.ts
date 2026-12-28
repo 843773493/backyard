@@ -44,7 +44,7 @@ afterEach(() => {
 describe("Turn 历史 API client", () => {
   test("正文查询固定精确 Thread，定位沿原 around 请求传递独立引用", async () => {
     const requests: Array<{ path: string; body: unknown; workspace: string | null }> = [];
-    const reference = { item_id: "item-1", content_hash: "a".repeat(64), start_codepoint: 2, end_codepoint: 5 };
+    const reference = { item_id: "item-1", item_sequence: 17, start_codepoint: 2, end_codepoint: 5 };
     installSessionApiFetchMock(({ path, init }) => {
       requests.push({ path, body: JSON.parse(String(init?.body)), workspace: new Headers(init?.headers).get("X-Backyard-Workspace-Id") });
       return apiResponse(path.endsWith("/search")

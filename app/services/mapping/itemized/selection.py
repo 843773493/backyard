@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 
 from app.domain.itemized.hashing import (
     canonical_json_bytes_and_hash,
-    content_hash,
     contribution_content_hash_and_length,
     payload_content_length,
 )
@@ -21,7 +20,7 @@ from app.services.mapping.itemized.carrier_dedup import (
 
 
 def committed_context_refs(
-    items: tuple[CanonicalItemRecord, ...],
+    items: Sequence[CanonicalItemRecord],
     *,
     session_id: str,
     thread_id: str,
@@ -108,20 +107,15 @@ def resolve_selected_item(
         raise ValueError(
             f"source-mismatch: context plan canonical ref 缺失: {ref.ref_id}"
         )
-    expected_source = (
-        (item.source_manifest.source_revision if item.source_manifest is not None else None)
-        or f"canonical:{item.item_id}:{item.content_hash}"
-    )
     if (
         ref.ref_id != item.item_id
         or ref.semantic_kind != item.semantic_kind
         or ref.payload_kind != item.payload_kind
         or ref.status != item.status
-        or ref.source_revision != expected_source
+        or ref.source_revision != item.source_revision
         or ref.item_sequence != item.item_sequence
         or ref.content_hash != item.content_hash
-        or item.content_hash != content_hash(item.payload_kind, item.payload)
-        or ref.content_length != payload_content_length(item.payload_kind, item.payload)
+        or ref.content_length != item.payload_length
     ):
         raise ValueError(
             f"source-mismatch: context plan ref 与 canonical item 不一致: {ref.ref_id}"

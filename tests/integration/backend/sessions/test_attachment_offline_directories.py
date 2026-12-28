@@ -83,7 +83,7 @@ async def test_cli_materializes_shared_blob_as_independent_directories_without_t
     assert all(file_digest(case.output / "data" / name) == digest for name, digest in before.items())
     assert case.original.read_bytes() == BODY
     with closing(sqlite3.connect(case.index_path)) as connection:
-        assert tuple(connection.execute("SELECT item_id, content_hash FROM item_catalog ORDER BY item_sequence")) == case.canonical_items
+        assert tuple(connection.execute("SELECT item_id, item_sequence FROM item_catalog ORDER BY item_sequence")) == case.canonical_items
         assert connection.execute("SELECT phase FROM execution_queue").fetchone() == ("queued",)
     with closing(sqlite3.connect(case.workspace / ".bkyd/attachments/catalog.sqlite")) as connection:
         assert connection.execute("PRAGMA user_version").fetchone() == (3,)

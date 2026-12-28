@@ -70,7 +70,7 @@ def test_internal_aggregates_keep_explicit_null_through_seal_restart_and_fork(
     assembly = read_retained_request_snapshots(saver._storage, session, thread)[-1]
     activation = saver.load_sealed_resource_activation(
         session, thread_id=thread, assembly_id=assembly.assembly_id,
-        plan_hash=assembly.plan_hash, request_hash=assembly.request_hash,
+        model_call_id=assembly.model_call_id,
     )
     bindings = {binding.resource_id: binding for binding in activation.bindings}
     for resource_id in aggregate_ids:
@@ -99,7 +99,7 @@ def test_internal_aggregates_keep_explicit_null_through_seal_restart_and_fork(
     with RolloutCheckpointSaver(sessions) as restarted:
         restored = restarted.load_sealed_resource_activation(
             target, thread_id=target_thread, assembly_id=assembly.assembly_id,
-            plan_hash=assembly.plan_hash, request_hash=assembly.request_hash,
+            model_call_id=assembly.model_call_id,
         )
         assert restored.to_dict() == original
         assert restored.bindings_hash == activation.bindings_hash
@@ -124,7 +124,7 @@ async def test_product_activation_cold_read_rejects_raw_locations_without_republ
     assembly = read_retained_request_snapshots(saver._storage, session, thread)[-1]
     original = saver.load_sealed_resource_activation(
         session, thread_id=thread, assembly_id=assembly.assembly_id,
-        plan_hash=assembly.plan_hash, request_hash=assembly.request_hash,
+        model_call_id=assembly.model_call_id,
     )
     binding = next(binding for binding in original.bindings if binding.display_uri is not None)
     storage = saver._storage.storage
@@ -164,7 +164,7 @@ async def test_product_activation_cold_read_rejects_raw_locations_without_republ
                 ):
                     cold.load_sealed_resource_activation(
                         session, thread_id=thread, assembly_id=assembly.assembly_id,
-                        plan_hash=assembly.plan_hash, request_hash=assembly.request_hash,
+                        model_call_id=assembly.model_call_id,
                     )
                 error = caught.value
                 assert error.code == expected_code
@@ -180,7 +180,7 @@ async def test_product_activation_cold_read_rejects_raw_locations_without_republ
     with RolloutCheckpointSaver(storage.sessions_dir) as cold:
         restored = cold.load_sealed_resource_activation(
             session, thread_id=thread, assembly_id=assembly.assembly_id,
-            plan_hash=assembly.plan_hash, request_hash=assembly.request_hash,
+            model_call_id=assembly.model_call_id,
         )
         assert restored.to_dict() == original.to_dict()
     second = await _send(case, session, "按原历史继续执行。")

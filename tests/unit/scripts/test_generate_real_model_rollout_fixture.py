@@ -1,107 +1,46 @@
-import os
+"""长期 fixture 导出只能由本次明确选择真实上游，拒绝时不触碰工作区。"""
+
+import sys
 from pathlib import Path
 
-import psutil
 import pytest
 
 from scripts import generate_real_model_rollout_fixture as generator
 
 
-def test_inherit_running_provider_environment_selects_same_project_backend(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    provider_key = "BACKYARD_TEST_PROVIDER_KEY"
-    organization_id = "BACKYARD_TEST_PROVIDER_ORGANIZATION"
-    existing_key = "BACKYARD_TEST_PROVIDER_EXISTING_KEY"
-    monkeypatch.delenv(provider_key, raising=False)
-    monkeypatch.delenv(organization_id, raising=False)
-    monkeypatch.setenv(existing_key, "shell-value")
-    monkeypatch.setattr(generator, "PROJECT_ROOT", tmp_path.resolve())
-
-    class ProcessStub:
-        def __init__(
-            self,
-            *,
-            cwd: Path,
-            command: list[str],
-            environment: dict[str, str],
-        ) -> None:
-            self.info = {"cwd": str(cwd), "cmdline": command}
-            self._environment = environment
-            self.pid = 4321
-
-        def environ(self) -> dict[str, str]:
-            return self._environment
-
-        def cwd(self) -> str:
-            return str(self.info["cwd"])
-
-    processes = [
-        ProcessStub(
-            cwd=tmp_path / "another-project",
-            command=["python", "-m", "app.main"],
-            environment={provider_key: "wrong-project"},
-        ),
-        ProcessStub(
-            cwd=tmp_path,
-            command=["python", "worker.py"],
-            environment={provider_key: "wrong-command"},
-        ),
-        ProcessStub(
-            cwd=tmp_path,
-            command=["python", "-m", "app.main"],
-            environment={
-                provider_key: "backend-value",
-                organization_id: "backend-organization",
-                existing_key: "must-not-replace-shell-value",
-            },
-        ),
-    ]
-
-    def process_iter(*, attrs: tuple[str, ...]) -> list[ProcessStub]:
-        assert attrs == ("cmdline",)
-        return processes
-
-    monkeypatch.setattr(generator.psutil, "process_iter", process_iter)
-
-    generator._inherit_running_provider_environment(
-        {provider_key, organization_id, existing_key}
-    )
-
-    assert os.environ[provider_key] == "backend-value"
-    assert os.environ[organization_id] == "backend-organization"
-    assert os.environ[existing_key] == "shell-value"
+@pytest.mark.parametrize("arguments", [
+    [], ["--upstream=replay"], ["--upstream=record"], ["--up=live"],
+    ["--upstream=live", "--upstream=live"],
+])
+def test_export_rejects_implicit_or_ambiguous_selection(monkeypatch, tmp_path, arguments):
+    monkeypatch.setenv("HYF_NEW_API_KEY", "fixture")
+    monkeypatch.setenv("PYTEST_ADDOPTS", "--upstream=live")
+    monkeypatch.setattr(sys, "argv", ["generator", "--workspace", str(tmp_path), *arguments])
+    monkeypatch.setattr(generator, "generate", lambda *a, **kw: pytest.fail("未授权生成"))
+    monkeypatch.setattr(generator, "_restore_generation_backup", lambda *_: pytest.fail("未授权恢复"))
+    with pytest.raises(SystemExit) as error:
+        generator.main()
+    assert error.value.code == 2
 
 
-def test_inherit_running_provider_environment_reports_inaccessible_backend(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    provider_key = "BACKYARD_TEST_PROVIDER_KEY_UNREADABLE"
-    monkeypatch.delenv(provider_key, raising=False)
-    monkeypatch.setattr(generator, "PROJECT_ROOT", tmp_path.resolve())
+def test_export_requires_explicit_live_command(monkeypatch, tmp_path: Path):
+    selected = []
+    monkeypatch.setattr(sys, "argv", ["generator", "--workspace", str(tmp_path), "--upstream=live"])
+    monkeypatch.setattr(generator, "generate", lambda workspace, **_: selected.append(workspace))
+    generator.main()
+    assert selected == [tmp_path.resolve()]
 
-    class ProcessStub:
-        def __init__(self) -> None:
-            self.pid = 4321
-            self.info = {
-                "cmdline": ["python", "-m", "app.main"],
-            }
 
-        def cwd(self) -> str:
-            return str(tmp_path)
-
-        def environ(self) -> dict[str, str]:
-            raise psutil.AccessDenied(pid=self.pid, name="python")
-
-    monkeypatch.setattr(
-        generator.psutil,
-        "process_iter",
-        lambda **_kwargs: [ProcessStub()],
-    )
-
-    with pytest.raises(RuntimeError, match=r"pid=4321, missing=BACKYARD_TEST_PROVIDER_KEY_UNREADABLE") as raised:
-        generator._inherit_running_provider_environment({provider_key})
-
-    assert isinstance(raised.value.__cause__, psutil.AccessDenied)
+def test_history_plan_uses_only_newapi_and_preserves_workspace(tmp_path: Path, monkeypatch):
+    config = tmp_path / ".bkyd/workspace.jsonc"
+    config.parent.mkdir()
+    config.write_text("目标工作区的模型配置不应被读取或覆盖", encoding="utf-8")
+    monkeypatch.setenv("HYF_NEW_API_KEY", "synthetic-key")
+    with generator._model_config(tmp_path, explicit_models=False) as service:
+        service.validate_workspace_config()
+        plan = service.get_agent_runtime_config("default", model_plan_id="history")
+        assert [(model["provider_id"], model["model_id"]) for model in plan["models"]] == [
+            ("hyf_newapi", "deepseek-flash"), ("hyf_newapi", "gpt-6-luna"),
+        ]
+    assert list(config.parent.iterdir()) == [config]
+    assert config.read_text(encoding="utf-8") == "目标工作区的模型配置不应被读取或覆盖"

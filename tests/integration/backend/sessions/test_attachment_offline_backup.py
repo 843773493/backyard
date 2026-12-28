@@ -103,7 +103,7 @@ async def test_prepare_and_verify_via_cli_preserve_product_history_and_pending_i
     root = case.workspace / ".bkyd"
     restored_index = case.output / "data" / case.index_path.relative_to(root)
     with closing(sqlite3.connect(restored_index.as_uri() + "?mode=ro&immutable=1", uri=True)) as connection:
-        assert tuple(connection.execute("SELECT item_id, content_hash FROM item_catalog ORDER BY item_sequence")) == case.canonical_items
+        assert tuple(connection.execute("SELECT item_id, item_sequence FROM item_catalog ORDER BY item_sequence")) == case.canonical_items
         assert connection.execute("SELECT phase FROM execution_queue").fetchone() == ("queued",)
     assert (case.output / "data" / case.original.relative_to(root)).read_bytes() == BODY
     assert file_digest(case.original) == source_hash

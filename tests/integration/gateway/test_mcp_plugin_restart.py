@@ -10,6 +10,7 @@ from pathlib import Path
 
 import psutil
 
+from tests.support.api_waiters import wait_for_workspace_ready
 from tests.support.mcp.plugin_lifecycle import (
     McpPluginCase,
     _catalog,
@@ -120,6 +121,7 @@ async def test_explicit_plugin_restart_invalidates_old_instance_without_automati
         psutil.wait_procs, [restarted_instance, *restarted_children], timeout=5,
     )
     assert not alive, [process.pid for process in alive]
+    await wait_for_workspace_ready(case.client, case.workspace_id)
     cold_plugin = await _plugin(case, state="ready")
     assert cold_plugin["instance"]["instance_id"] != current["instance"]["instance_id"]
     await _catalog(case)

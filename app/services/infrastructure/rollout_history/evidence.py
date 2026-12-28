@@ -158,7 +158,7 @@ def missing_evidence(
             WHERE NOT EXISTS (
                 SELECT 1 FROM item_catalog item
                 WHERE item.item_id=json_extract(proof.value,'$[0]')
-                  AND item.content_hash=json_extract(proof.value,'$[1]')
+                  AND CAST(item.item_sequence AS TEXT)=json_extract(proof.value,'$[1]')
                   AND (EXISTS (
                     SELECT 1 FROM context_membership_items member INDEXED BY membership_items_identity
                     CROSS JOIN context_view_item_blocks refs ON refs.block_id=member.block_id
@@ -273,7 +273,7 @@ def read_evidence(
         projected = canonical_projection_content(item)
         if projected and (item.source_manifest is None or item.source_manifest.protection == "public"):
             items.append(HistoryEvidenceItem(
-                item_id=item_id, version=item.content_hash, created_at=datetime.fromisoformat(item.created_at), text=projected,
+                item_id=item_id, version=str(item.item_sequence), created_at=datetime.fromisoformat(item.created_at), text=projected,
                 role="user" if item.semantic_kind == "user_input" else "tool" if item.semantic_kind == "tool_result" else "assistant",
             ))
     evidence = tuple(items)

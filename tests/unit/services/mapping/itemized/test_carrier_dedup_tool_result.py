@@ -23,7 +23,6 @@ from app.domain.itemized.enums import (
     SemanticKind,
     TurnScope,
 )
-from app.domain.itemized.hashing import content_hash
 from app.domain.itemized.identity.item_projection import (
     ItemProjectionIdentity,
     ItemProvenanceRelation,
@@ -213,7 +212,7 @@ def _request_tool_result(sequence: int = 6) -> CanonicalItemRecord:
 
 def _with_outcome(item: CanonicalItemRecord, outcome: str) -> CanonicalItemRecord:
     payload = {**item.payload, "tool_outcome": outcome, "execution_confirmed": outcome != "unknown"}
-    return replace(item, payload=payload, content_hash=content_hash(item.payload_kind, payload))
+    return replace(item, payload=payload)
 
 
 @pytest.mark.parametrize("outcome", ["success", "failure", "unknown"])
@@ -302,16 +301,15 @@ def parallel_checkpoint_carriers():
         projection_group=ProjectionGroup(1, 3, "list"),
         projection_identity=ItemProjectionIdentity(model_call_id=MODEL_CALL))
     checkpoint = replace(first, item_sequence=6, payload=payload,
-        projection_group=ProjectionGroup(2, 3, "list"), content_hash=content_hash(first.payload_kind, payload))
+        projection_group=ProjectionGroup(2, 3, "list"))
     stream = _stream_tool_call()
     second_payload = {**stream.payload, "tool_call_id": f"{MODEL_CALL}:tool-call:{second_id}",
                       "tool_invocation_id": f"tool-invocation:{MODEL_CALL}:{second_id}"}
     second = replace(stream, item_sequence=3, item_id="parallel-stream-call",
-                     payload=second_payload, content_hash=content_hash(stream.payload_kind, second_payload))
+                     payload=second_payload)
     result = _request_tool_result(7)
     result_payload = {**result.payload, "tool_call_id": second_id, "result_id": "parallel-result"}
     second_result = replace(result, item_sequence=8, item_id="parallel-result", payload=result_payload,
-                            content_hash=content_hash(result.payload_kind, result_payload),
                             message_group_id="parallel-result", projection_identity=ItemProjectionIdentity(
                                 projection_message_id="parallel-result", model_call_id=MODEL_CALL,
                             ))
@@ -330,6 +328,13 @@ def test_closed_checkpoint_replaces_remaining_parallel_stream_call(parallel_chec
     assert [call["id"] for call in assistant.tool_calls] == [first.tool_call_id, second.tool_call_id]
 
 
+def test_partial_checkpoint_only_replaces_the_confirmed_duplicate_result(parallel_checkpoint_carriers):
+    """另一成员仍缺结果时，单项真实回执可以去重，不能据此退休整组声明。"""
+    stream, _, confirmed = parallel_checkpoint_carriers
+    late = _live_tool_result(9)
+    assert superseded_item_ids((stream, *confirmed[:-1], late)) == {late.item_id}
+
+
 @pytest.mark.parametrize("boundary", ["missing_result", "foreign_turn", "foreign_model_call", "extra_call"])
 def test_parallel_stream_subset_requires_closed_matching_checkpoint(parallel_checkpoint_carriers, boundary: str):
     """子集匹配不能吞掉缺结果、不同归属或未被完整声明覆盖的调用。"""
@@ -342,7 +347,7 @@ def test_parallel_stream_subset_requires_closed_matching_checkpoint(parallel_che
         stream = replace(stream, projection_identity=replace(stream.projection_identity, model_call_id="another-call"))
     else:
         payload = {**stream.payload, "tool_call_id": f"{MODEL_CALL}:tool-call:unknown-call"}
-        stream = replace(stream, payload=payload, content_hash=content_hash(stream.payload_kind, payload))
+        stream = replace(stream, payload=payload)
     assert stream.item_id not in superseded_item_ids((stream, *confirmed))
 
 
@@ -424,7 +429,7 @@ def test_split_tool_message_uses_its_declared_anchor_identity(content_kind):
         companion = replace(anchor, item_id="first-parallel-item", item_sequence=4,
                             projection_group=ProjectionGroup(0, 2, "list"),
                             projection_identity=ItemProjectionIdentity(model_call_id=MODEL_CALL),
-                            payload=payload, content_hash=content_hash(anchor.payload_kind, payload))
+                            payload=payload)
     messages = project_canonical_items((companion, anchor), preserve_order=True)
     assert len(messages) == 1
     message, = messages
@@ -449,7 +454,6 @@ def test_split_final_message_uses_text_anchor_identity(protected_reasoning_carri
     anchor = replace(
         _confirmed_tool_call(), semantic_kind=SemanticKind.ASSISTANT_OUTPUT,
         payload_kind=PayloadKind.TEXT, payload="最终回答",
-        content_hash=content_hash(PayloadKind.TEXT, "最终回答"),
     )
     message, = project_canonical_items((reasoning, anchor), preserve_order=True)
     identity = anchor.projection_identity
@@ -467,7 +471,6 @@ def test_unknown_reasoning_extension_stays_unsupported(
     _block, reasoning = protected_reasoning_carrier
     body = reasoning.to_dict()
     body["payload"][field] = value
-    body["content_hash"] = content_hash(body["payload_kind"], body["payload"])
     unknown = CanonicalItemRecord.from_dict(body)
     losses: list[str] = []
     messages = project_canonical_items((unknown,), capability_losses=losses)

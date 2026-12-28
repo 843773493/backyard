@@ -114,13 +114,15 @@ class ObservedSourceHandle:
         )
         for field_name in ("file_path", "allowed_root"):
             value = getattr(self, field_name)
-            if not isinstance(value, str) or not value:
+            if not isinstance(value, str) or not Path(value).is_absolute():
                 raise ValueError(
                 f"文件来源 handle.{field_name} 必须是绝对路径字符串"
             )
-        resolved_root = Path(self.allowed_root or "").resolve()
-        resolved_path = Path(self.file_path or "").resolve()
-        if not resolved_path.is_relative_to(resolved_root):
+        # 可选文件只绑定固定位置，缺失和拒绝由 reader 发布。必需文件在建立绑定时就核验目标。
+        path = Path(self.file_path or "")
+        if not self.allow_missing:
+            path = path.resolve()
+        if ".." in path.parts or not path.is_relative_to(self.allowed_root or ""):
             raise StableSourceReadError(
                 "outside_allowed_root",
                 f"来源路径越过允许根目录: uri={self.descriptor.display_uri}",
@@ -187,7 +189,7 @@ class ObservedSourceRevision:
 class StableSourceReader:
     """内置文件来源的稳定读取协议。
 
-    每次读取:允许根校验、最终组件 no-follow(islink + O_NOFOLLOW)、
+    每次读取:允许根校验、最终组件 no-follow(lstat + O_NOFOLLOW + 句柄核验)、
     普通文件校验、固定 byte 上限;最多三次 attempt,每次 attempt 内做
     前后 fstat signature 比对与同 fd 双读 hash 比对;严格 UTF-8 解码;
     revision 为完整原始 byte 的 sha256。任何失败抛出带 reason_code 的
@@ -197,16 +199,24 @@ class StableSourceReader:
     def read(self, handle: ObservedSourceHandle) -> ObservedSourceRevision:
         file_path = Path(handle.file_path or "")
         uri = handle.descriptor.display_uri
-        if os.path.islink(file_path):
-            raise StableSourceReadError(
-            "symlink_rejected", f"来源路径是符号链接，拒绝跟随: uri={uri}"
-        )
+        allowed_root = Path(handle.allowed_root or "")
         open_flags = (
             os.O_RDONLY
             | getattr(os, "O_NOFOLLOW", 0)
+            | getattr(os, "O_NONBLOCK", 0)
             | getattr(os, "O_BINARY", 0)
         )
         try:
+            # 断链仍须核对其指向，不能将越界的父目录伪装为可选文件缺失。
+            if not Path(os.path.realpath(file_path.parent)).is_relative_to(allowed_root):
+                raise StableSourceReadError("outside_allowed_root", f"来源路径越过允许根目录: uri={uri}")
+            entry = file_path.lstat()
+            if stat_module.S_ISLNK(entry.st_mode) or (
+                getattr(entry, "st_file_attributes", 0) & stat_module.FILE_ATTRIBUTE_REPARSE_POINT
+            ):
+                raise StableSourceReadError("symlink_rejected", f"来源路径是符号链接或重解析点，拒绝跟随: uri={uri}")
+            if not stat_module.S_ISREG(entry.st_mode):
+                raise StableSourceReadError("not_regular_file", f"来源不是普通文件: uri={uri}")
             fd = os.open(file_path, open_flags)
         except FileNotFoundError as error:
             if handle.allow_missing:
@@ -233,10 +243,11 @@ class StableSourceReader:
             ) from error
         try:
             st_first = os.fstat(fd)
-            if not stat_module.S_ISREG(st_first.st_mode):
-                raise StableSourceReadError(
-                "not_regular_file", f"来源不是普通文件: uri={uri}"
-                )
+            # Windows 无 O_NOFOLLOW，POSIX 也可能替换中间目录。读取前核对实际打开的对象。
+            if not os.path.samestat(entry, st_first) or not Path(
+                os.path.realpath(file_path.parent, strict=True)
+            ).is_relative_to(allowed_root):
+                raise StableSourceReadError("unstable_read", f"打开时来源路径发生变化: uri={uri}")
             if st_first.st_size > MAX_STABLE_READ_BYTES:
                 raise StableSourceReadError(
                 "oversize",

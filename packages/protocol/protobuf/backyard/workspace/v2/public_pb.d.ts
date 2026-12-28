@@ -2064,6 +2064,37 @@ export declare type ConfigDefinitionCopyDTO = Message<"backyard.workspace.v2.Con
 export declare const ConfigDefinitionCopyDTOSchema: GenMessage<ConfigDefinitionCopyDTO>;
 
 /**
+ * @generated from message backyard.workspace.v2.ConfigDefinitionSourcesDTO
+ */
+export declare type ConfigDefinitionSourcesDTO = Message<"backyard.workspace.v2.ConfigDefinitionSourcesDTO"> & {
+  /**
+   * @generated from field: string gateway_id = 1;
+   */
+  gatewayId: string;
+
+  /**
+   * @generated from field: string workspace_id = 2;
+   */
+  workspaceId: string;
+
+  /**
+   * @generated from field: repeated backyard.common.v1.ConfigNodeInspectionDTO nodes = 3;
+   */
+  nodes: ConfigNodeInspectionDTO[];
+
+  /**
+   * @generated from field: map<string, string> layer_by_key = 4;
+   */
+  layerByKey: { [key: string]: string };
+};
+
+/**
+ * Describes the message backyard.workspace.v2.ConfigDefinitionSourcesDTO.
+ * Use `create(ConfigDefinitionSourcesDTOSchema)` to create a new message.
+ */
+export declare const ConfigDefinitionSourcesDTOSchema: GenMessage<ConfigDefinitionSourcesDTO>;
+
+/**
  * @generated from message backyard.workspace.v2.ConfigDefinitionSyncExportDTO
  */
 export declare type ConfigDefinitionSyncExportDTO = Message<"backyard.workspace.v2.ConfigDefinitionSyncExportDTO"> & {
@@ -2091,6 +2122,16 @@ export declare type ConfigDefinitionSyncExportDTO = Message<"backyard.workspace.
    * @generated from field: google.protobuf.Struct definitions = 5;
    */
   definitions?: JsonObject | undefined;
+
+  /**
+   * @generated from field: string source_revision = 6;
+   */
+  sourceRevision: string;
+
+  /**
+   * @generated from field: repeated string omitted_paths = 7;
+   */
+  omittedPaths: string[];
 };
 
 /**
@@ -2109,6 +2150,8 @@ export declare type ConfigDefinitionSyncRequest = Message<"backyard.workspace.v2
   intent?: ConfigSourceEditRequest | undefined;
 
   /**
+   * 首选类别及该类的条目。其它类别按类别名分组，一起在同一份草稿上预检。
+   *
    * @generated from field: string kind = 2;
    */
   kind: string;
@@ -2117,6 +2160,11 @@ export declare type ConfigDefinitionSyncRequest = Message<"backyard.workspace.v2
    * @generated from field: map<string, google.protobuf.Struct> definitions = 3;
    */
   definitions: { [key: string]: JsonObject };
+
+  /**
+   * @generated from field: map<string, google.protobuf.Struct> related_definitions = 4;
+   */
+  relatedDefinitions: { [key: string]: JsonObject };
 };
 
 /**
@@ -2148,6 +2196,36 @@ export declare type ConfigDefinitionSyncPreviewDTO = Message<"backyard.workspace
    * @generated from field: repeated string credentials_missing = 4;
    */
   credentialsMissing: string[];
+
+  /**
+   * @generated from field: repeated string unchanged = 5;
+   */
+  unchanged: string[];
+
+  /**
+   * @generated from field: repeated string changed_paths = 6;
+   */
+  changedPaths: string[];
+
+  /**
+   * @generated from field: string candidate_digest = 7;
+   */
+  candidateDigest: string;
+
+  /**
+   * @generated from field: repeated string shadowed_paths = 8;
+   */
+  shadowedPaths: string[];
+
+  /**
+   * @generated from field: repeated string restart_paths = 9;
+   */
+  restartPaths: string[];
+
+  /**
+   * @generated from field: repeated string effective_paths = 10;
+   */
+  effectivePaths: string[];
 };
 
 /**
@@ -2890,6 +2968,11 @@ export declare type TeamTaskSummaryDTO = Message<"backyard.workspace.v2.TeamTask
    * @generated from field: optional bool cancellable = 13;
    */
   cancellable?: boolean | undefined;
+
+  /**
+   * @generated from field: optional string pause_id = 14;
+   */
+  pauseId?: string | undefined;
 };
 
 /**
@@ -4311,6 +4394,11 @@ export declare type JobControlRequest = Message<"backyard.workspace.v2.JobContro
    * @generated from field: optional google.protobuf.Struct params = 6;
    */
   params?: JsonObject | undefined;
+
+  /**
+   * @generated from field: optional string expected_pause_id = 7;
+   */
+  expectedPauseId?: string | undefined;
 };
 
 /**
@@ -4347,6 +4435,11 @@ export declare type JobControlResponseDTO = Message<"backyard.workspace.v2.JobCo
    * @generated from field: string thread_id = 5;
    */
   threadId: string;
+
+  /**
+   * @generated from field: optional string pause_id = 6;
+   */
+  pauseId?: string | undefined;
 };
 
 /**
@@ -4373,6 +4466,11 @@ export declare type ThreadExecutionControlRequest = Message<"backyard.workspace.
    * @generated from field: optional string operation_id = 3;
    */
   operationId?: string | undefined;
+
+  /**
+   * @generated from field: optional string expected_pause_id = 4;
+   */
+  expectedPauseId?: string | undefined;
 };
 
 /**
@@ -4455,6 +4553,11 @@ export declare type ThreadExecutionControlDTO = Message<"backyard.workspace.v2.T
    * @generated from field: optional backyard.workspace.v2.ThreadInterruptReceiptDTO interrupt_receipt = 14;
    */
   interruptReceipt?: ThreadInterruptReceiptDTO | undefined;
+
+  /**
+   * @generated from field: optional string pause_id = 15;
+   */
+  pauseId?: string | undefined;
 };
 
 /**
@@ -5073,6 +5176,79 @@ export declare type McpServiceReferenceDTO = Message<"backyard.workspace.v2.McpS
 export declare const McpServiceReferenceDTOSchema: GenMessage<McpServiceReferenceDTO>;
 
 /**
+ * 受管 MCP 请求的 params._meta。原调用、取消与执行释放沿同一连接传递。
+ *
+ * @generated from message backyard.workspace.v2.McpInvocation
+ */
+export declare type McpInvocation = Message<"backyard.workspace.v2.McpInvocation"> & {
+  /**
+   * @generated from field: int32 contract_version = 1;
+   */
+  contractVersion: number;
+
+  /**
+   * @generated from field: string source_gateway_id = 2;
+   */
+  sourceGatewayId: string;
+
+  /**
+   * @generated from field: string workspace_id = 3;
+   */
+  workspaceId: string;
+
+  /**
+   * @generated from field: string session_id = 4;
+   */
+  sessionId: string;
+
+  /**
+   * @generated from field: string thread_id = 5;
+   */
+  threadId: string;
+
+  /**
+   * @generated from field: string execution_id = 6;
+   */
+  executionId: string;
+
+  /**
+   * @generated from field: string model_call_id = 7;
+   */
+  modelCallId: string;
+
+  /**
+   * @generated from field: string operation_id = 8;
+   */
+  operationId: string;
+
+  /**
+   * @generated from field: string request_id = 9;
+   */
+  requestId: string;
+
+  /**
+   * @generated from field: string target_gateway_id = 10;
+   */
+  targetGatewayId: string;
+
+  /**
+   * @generated from field: string instance_id = 11;
+   */
+  instanceId: string;
+
+  /**
+   * @generated from field: string service_id = 12;
+   */
+  serviceId: string;
+};
+
+/**
+ * Describes the message backyard.workspace.v2.McpInvocation.
+ * Use `create(McpInvocationSchema)` to create a new message.
+ */
+export declare const McpInvocationSchema: GenMessage<McpInvocation>;
+
+/**
  * @generated from message backyard.workspace.v2.McpServerDTO
  */
 export declare type McpServerDTO = Message<"backyard.workspace.v2.McpServerDTO"> & {
@@ -5229,6 +5405,39 @@ export declare type McpServerDefinitionDTO = Message<"backyard.workspace.v2.McpS
 export declare const McpServerDefinitionDTOSchema: GenMessage<McpServerDefinitionDTO>;
 
 /**
+ * 只在本次登记或连接操作使用，不能写入稳定的服务引用。
+ *
+ * @generated from message backyard.workspace.v2.McpServiceRouteDTO
+ */
+export declare type McpServiceRouteDTO = Message<"backyard.workspace.v2.McpServiceRouteDTO"> & {
+  /**
+   * @generated from field: string gateway_connection_id = 1;
+   */
+  gatewayConnectionId: string;
+
+  /**
+   * @generated from field: string registration_id = 2;
+   */
+  registrationId: string;
+
+  /**
+   * @generated from field: string instance_id = 3;
+   */
+  instanceId: string;
+
+  /**
+   * @generated from field: optional string reverse_channel_id = 4;
+   */
+  reverseChannelId?: string | undefined;
+};
+
+/**
+ * Describes the message backyard.workspace.v2.McpServiceRouteDTO.
+ * Use `create(McpServiceRouteDTOSchema)` to create a new message.
+ */
+export declare const McpServiceRouteDTOSchema: GenMessage<McpServiceRouteDTO>;
+
+/**
  * @generated from message backyard.workspace.v2.McpRegistrationRequestDTO
  */
 export declare type McpRegistrationRequestDTO = Message<"backyard.workspace.v2.McpRegistrationRequestDTO"> & {
@@ -5271,6 +5480,11 @@ export declare type McpRegistrationRequestDTO = Message<"backyard.workspace.v2.M
    * @generated from field: optional string preview_id = 8;
    */
   previewId?: string | undefined;
+
+  /**
+   * @generated from field: optional backyard.workspace.v2.McpServiceRouteDTO service_route = 9;
+   */
+  serviceRoute?: McpServiceRouteDTO | undefined;
 };
 
 /**
@@ -5478,6 +5692,11 @@ export declare type McpConnectionRequestDTO = Message<"backyard.workspace.v2.Mcp
    * @generated from field: string action = 3;
    */
   action: string;
+
+  /**
+   * @generated from field: optional backyard.workspace.v2.McpServiceRouteDTO service_route = 4;
+   */
+  serviceRoute?: McpServiceRouteDTO | undefined;
 };
 
 /**
@@ -16803,9 +17022,42 @@ export declare type TurnDetailCursorDTO = Message<"backyard.workspace.v2.TurnDet
 export declare const TurnDetailCursorDTOSchema: GenMessage<TurnDetailCursorDTO>;
 
 /**
+ * 缺口只标记已授权历史中的缺失位置，不是消息或可用于重放的 Item。
+ *
+ * @generated from message backyard.workspace.v2.TurnHistoryGapDTO
+ */
+export declare type TurnHistoryGapDTO = Message<"backyard.workspace.v2.TurnHistoryGapDTO"> & {
+  /**
+   * @generated from field: string item_id = 1;
+   */
+  itemId: string;
+
+  /**
+   * @generated from field: optional int64 logical_item_ordinal = 2;
+   */
+  logicalItemOrdinal?: bigint | undefined;
+
+  /**
+   * @generated from field: string reason = 3;
+   */
+  reason: string;
+};
+
+/**
+ * Describes the message backyard.workspace.v2.TurnHistoryGapDTO.
+ * Use `create(TurnHistoryGapDTOSchema)` to create a new message.
+ */
+export declare const TurnHistoryGapDTOSchema: GenMessage<TurnHistoryGapDTO>;
+
+/**
  * @generated from message backyard.workspace.v2.TurnDetailDTO
  */
 export declare type TurnDetailDTO = Message<"backyard.workspace.v2.TurnDetailDTO"> & {
+  /**
+   * @generated from field: repeated backyard.workspace.v2.TurnHistoryGapDTO history_gaps = 39;
+   */
+  historyGaps: TurnHistoryGapDTO[];
+
   /**
    * @generated from field: string turn_id = 1;
    */
@@ -17194,11 +17446,6 @@ export declare type TurnMessageReferenceDTO = Message<"backyard.workspace.v2.Tur
   itemId: string;
 
   /**
-   * @generated from field: string content_hash = 2;
-   */
-  contentHash: string;
-
-  /**
    * @generated from field: int64 start_codepoint = 3;
    */
   startCodepoint: bigint;
@@ -17212,6 +17459,11 @@ export declare type TurnMessageReferenceDTO = Message<"backyard.workspace.v2.Tur
    * @generated from field: optional string category = 5;
    */
   category?: string | undefined;
+
+  /**
+   * @generated from field: int64 item_sequence = 6;
+   */
+  itemSequence: bigint;
 };
 
 /**
@@ -17708,6 +17960,11 @@ export declare const TurnHistoryPageDTOSchema: GenMessage<TurnHistoryPageDTO>;
  * @generated from message backyard.workspace.v2.InternalExecutionHistoryDTO
  */
 export declare type InternalExecutionHistoryDTO = Message<"backyard.workspace.v2.InternalExecutionHistoryDTO"> & {
+  /**
+   * @generated from field: repeated backyard.workspace.v2.TurnHistoryGapDTO history_gaps = 15;
+   */
+  historyGaps: TurnHistoryGapDTO[];
+
   /**
    * @generated from field: string execution_id = 1;
    */
@@ -18357,6 +18614,11 @@ export declare const TurnInputSummaryDTOSchema: GenMessage<TurnInputSummaryDTO>;
  * @generated from message backyard.workspace.v2.TurnSummaryDTO
  */
 export declare type TurnSummaryDTO = Message<"backyard.workspace.v2.TurnSummaryDTO"> & {
+  /**
+   * @generated from field: repeated backyard.workspace.v2.TurnHistoryGapDTO history_gaps = 42;
+   */
+  historyGaps: TurnHistoryGapDTO[];
+
   /**
    * @generated from field: string turn_id = 1;
    */
@@ -20246,6 +20508,8 @@ export declare type TaskHistoryTargetDTO = Message<"backyard.workspace.v2.TaskHi
   gatewayId: string;
 
   /**
+   * 取材和项目记忆必须指定工作区，个人记忆必须省略。
+   *
    * @generated from field: string workspace_id = 2;
    */
   workspaceId: string;
@@ -20349,6 +20613,13 @@ export declare type TaskActionDTO = Message<"backyard.workspace.v2.TaskActionDTO
    * @generated from field: optional backyard.workspace.v2.TaskHistoryTargetDTO memory_target = 8;
    */
   memoryTarget?: TaskHistoryTargetDTO | undefined;
+
+  /**
+   * 由默认个人来源解析的目标在首次交接前仍需与当前选择一致。
+   *
+   * @generated from field: optional bool memory_default = 9;
+   */
+  memoryDefault?: boolean | undefined;
 };
 
 /**
@@ -20801,9 +21072,9 @@ export declare type TaskInputConsumptionDTO = Message<"backyard.workspace.v2.Tas
   assemblyId: string;
 
   /**
-   * @generated from field: string request_hash = 4;
+   * @generated from field: optional string request_hash = 4;
    */
-  requestHash: string;
+  requestHash?: string | undefined;
 };
 
 /**
@@ -21356,9 +21627,9 @@ export declare type ContextContentReferenceDTO = Message<"backyard.workspace.v2.
   executionId?: string | undefined;
 
   /**
-   * @generated from field: optional string content_hash = 8;
+   * @generated from field: optional int64 item_sequence = 9;
    */
-  contentHash?: string | undefined;
+  itemSequence?: bigint | undefined;
 };
 
 /**
@@ -21438,11 +21709,6 @@ export declare type ThreadItemLocationDTO = Message<"backyard.workspace.v2.Threa
    * @generated from field: string semantic_kind = 7;
    */
   semanticKind: string;
-
-  /**
-   * @generated from field: string content_hash = 8;
-   */
-  contentHash: string;
 
   /**
    * @generated from field: int64 byte_length = 9;

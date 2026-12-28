@@ -16,6 +16,7 @@ from typing import TextIO
 import httpx
 import pytest
 from backyard_plugin_sdk.logging import runtime_log_file_identity
+from backyard_process_runtime import process_supervisor_path
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 
@@ -36,7 +37,7 @@ def offline_runtime(request: pytest.FixtureRequest, prepared_mcp_stdio_package: 
     dependencies = root / "package/python/site-packages"
     # -S 排除全局与开发 venv，唯一附加路径必须来自制品。审计拒绝外网和产品导入。
     guard = root / "guard.py"
-    guard.write_text('''import ipaddress, runpy, sys
+    guard.write_text('''import ipaddress, os, runpy, sys
 def audit(event, args):
     if event == "import" and args[0].split(".")[0] in {"app", "configs"}:
         raise RuntimeError("离线制品不得导入产品源码")
@@ -46,6 +47,7 @@ def audit(event, args):
             raise RuntimeError("离线制品不得连接外网")
 sys.addaudithook(audit)
 sys.argv = sys.argv[1:]
+sys.path.insert(0, os.path.dirname(sys.argv[0]))
 runpy.run_path(sys.argv[0], run_name="__main__")
 ''', encoding="utf-8")
     environment = {key: value for key, value in os.environ.items()
@@ -190,6 +192,11 @@ async def test_independent_sdk_maintenance_commands_logging_and_drain(offline_ru
 
 async def test_complete_mcp_bridge_uses_bundled_sdk_without_product_imports(offline_runtime) -> None:
     root, environment, context, port = offline_runtime
+    # 宿主随运行时提供原生监督器，Python 调用入口只从已解包制品加载。
+    supervisor = process_supervisor_path(root)
+    supervisor.parent.mkdir(parents=True)
+    shutil.copy2(process_supervisor_path(Path.cwd()), supervisor)
+    environment["BACKYARD_PROJECT_ROOT"] = str(root)
     server = root / "schema_server.py"
     shutil.copyfile(Path.cwd() / "tests/support/mcp/schema_server.py", server)
     definitions, receipts = root / "definitions.json", root / "receipts.jsonl"

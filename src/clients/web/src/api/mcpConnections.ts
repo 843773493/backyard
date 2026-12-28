@@ -1,5 +1,5 @@
 import type {
-  McpRegistrationRequestDTO, McpRegistrationResponseDTO, McpAuthorizationCallbackDTO, McpAuthorizationResponseDTO, McpConnectionOperationDTO,
+  McpServiceRouteDTO, McpRegistrationRequestDTO, McpRegistrationResponseDTO, McpAuthorizationCallbackDTO, McpAuthorizationResponseDTO, McpConnectionOperationDTO,
   McpConnectionOperationListResponseDTO, McpConnectionOperationResponseDTO, McpServerDTO, McpServerListResponseDTO,
   McpPrivateHeaderRefDTO, McpPrivateHeaderWriteRequestDTO, McpPrivateHeaderWriteResponseDTO,
 } from "@backyard/protocol/json/workspace/v2/public";
@@ -58,9 +58,9 @@ export async function listMcpOperations(port: number, target: GatewayWorkspaceRe
   return unwrapApiData(await request<McpConnectionOperationListResponseDTO>(port, target, "connection-operations", { signal }));
 }
 
-export async function submitMcpOperation(port: number, target: GatewayWorkspaceRequestTarget, serverId: string, action: "connect" | "disconnect", signal: AbortSignal) {
+export async function submitMcpOperation(port: number, target: GatewayWorkspaceRequestTarget, serverId: string, action: "connect" | "disconnect", signal: AbortSignal, service_route?: McpServiceRouteDTO) {
   const response = await request<McpConnectionOperationResponseDTO>(port, target, "connection-operations", {
-    method: "POST", body: JSON.stringify({ operation_id: crypto.randomUUID(), server_id: serverId, action }), signal,
+    method: "POST", body: JSON.stringify({ operation_id: crypto.randomUUID(), server_id: serverId, action, service_route }), signal,
   });
   return unwrapApiData({ ...response, data: response.data ?? null });
 }

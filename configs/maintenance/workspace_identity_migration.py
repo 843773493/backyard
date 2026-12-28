@@ -8,7 +8,7 @@ import subprocess
 from contextlib import closing
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
-from typing import Literal, cast
+from typing import cast
 
 import httpx
 

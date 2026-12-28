@@ -29,6 +29,7 @@ def _require_skill_document_uri(uri: str) -> str:
 _SkillDocumentURI = Annotated[
     str, AfterValidator(_require_skill_document_uri), PlainSerializer(_require_skill_document_uri),
 ]
+_PublicationCursor = Annotated[str, Field(pattern=r"^[0-9a-f]{32}:[1-9][0-9]{0,19}$")]
 
 
 class PluginSkillSourceDTO(BaseModel):
@@ -80,9 +81,23 @@ class GatewaySkillSourcesDTO(BaseModel):
 
     gateway_id: str
     workspace_id: str
+    user_gateway_id: str | None = None
+    user_binding_cursor: _PublicationCursor | None = None
     revision: str
     entries: tuple[GatewaySkillSourceEntryDTO, ...]
     plugins: tuple[PublishedPluginDTO, ...] = ()
+    available: bool
+    error_code: Literal["source-unavailable"] | None = None
+
+
+class GatewayUserSkillsDTO(BaseModel):
+    """只包含来源端自有用户文件，独立于它的消费设置、插件和网络来源。"""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+
+    gateway_id: str
+    revision: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    entries: tuple[GatewaySkillSourceEntryDTO, ...]
     available: bool
     error_code: Literal["source-unavailable"] | None = None
 
@@ -117,22 +132,28 @@ class GatewaySkillPublicationRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    after_cursor: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}:[1-9][0-9]{0,19}$")
+    after_cursor: _PublicationCursor | None = None
     wait_ms: int = Field(default=4000, strict=True, ge=1, le=4000)
+    binding_only: bool = Field(default=False, strict=True)
 
 
-class GatewaySkillPublicationDTO(BaseModel):
+class GatewayUserSkillPublicationDTO(BaseModel):
     """发布后轻量通知，禁止承载正文、私有地址或凭据。"""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     gateway_id: str
-    workspace_id: str
-    cursor: str = Field(pattern=r"^[0-9a-f]{32}:[1-9][0-9]{0,19}$")
+    cursor: _PublicationCursor
     revision: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
     available: bool
     changed: bool
     gap: bool
+
+
+class GatewaySkillPublicationDTO(GatewayUserSkillPublicationDTO):
+    """消费端把通知限定到已登记工作区。"""
+
+    workspace_id: str
 
 
 class GatewaySkillRefreshDTO(BaseModel):

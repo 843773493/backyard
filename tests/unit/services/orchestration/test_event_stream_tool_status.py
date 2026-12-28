@@ -101,7 +101,7 @@ def test_plain_text_success_without_declaration_keeps_text_heuristic() -> None:
 
 @pytest.fixture
 async def tool_status_runtime():
-    writer = SimpleNamespace(commit=AsyncMock(), turn_stream_id="stream_declared_failure")
+    writer = SimpleNamespace(emit=AsyncMock(), turn_stream_id="stream_declared_failure")
     sink = AsyncMock()
     runtime = MessageStreamRuntime(writer, canonical_item_sink=AsyncMock(), tool_result_sink=sink)
     await runtime.start_model("model_declared_failure", "primary")

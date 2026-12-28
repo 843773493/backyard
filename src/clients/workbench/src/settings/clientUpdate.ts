@@ -1,8 +1,7 @@
-import { t } from '../../../shared/core/i18n/index.js';
 import type { ClientActionContext } from '../../../web/src/api/clientActions.js';
 import { updateBridge } from '../host/code-oss/installedUpdateBridge.js';
 
-export async function requestClientUpdate(action: string, context: Pick<ClientActionContext, 'begin' | 'signal'>, confirm: (message: string) => Promise<boolean>): Promise<Record<string, unknown>> {
+export async function requestClientUpdate(action: string, context: Pick<ClientActionContext, 'begin' | 'signal'>): Promise<Record<string, unknown>> {
   const bridge = updateBridge();
   if (!bridge) return { state: 'unsupported' };
   const installation = await bridge.installation();
@@ -12,10 +11,6 @@ export async function requestClientUpdate(action: string, context: Pick<ClientAc
   const prepare = action === 'prepare_update' && before.phase === 'available';
   let current = false;
   if (check || prepare) {
-    const origin = installation.source_url ? new URL(installation.source_url).origin : '—';
-    const prompt = before.phase === 'idle' ? t('settings.assisted.check', origin)
-      : t('settings.assisted.prepare', origin, before.release.version, before.release.bytes);
-    if (!await confirm(prompt)) return { state: 'cancelled' };
     await context.begin();
     const latest = await bridge.installation();
     if (latest.source_url !== installation.source_url || latest.operation !== installation.operation

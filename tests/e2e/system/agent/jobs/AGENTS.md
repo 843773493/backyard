@@ -7,10 +7,10 @@
 ```text
 jobs/
 ├── test_job_scheduling.py   同 Session FIFO、跨 Session 并行、Job 事件历史
-└── test_session_interrupt.py 真实 SSE 中断 text/tool 阶段并验证后续消息
+└── test_session_interrupt.py 真实 Trace NDJSON 中断 text/tool 阶段并验证后续消息
 ```
 
-按被验证的 Job 生命周期选文件：队列次序、并行 Session 与事件历史归入 `test_job_scheduling.py`；通过 Session trace SSE 在执行中打断并验证下一条消息的恢复归入 `test_session_interrupt.py`。
+按被验证的 Job 生命周期选文件：队列次序、并行 Session 与事件历史归入 `test_job_scheduling.py`；通过 Session Trace NDJSON 在执行中打断并验证下一条消息的恢复归入 `test_session_interrupt.py`。
 
 # 可修改内容
 

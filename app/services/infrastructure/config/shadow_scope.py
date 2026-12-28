@@ -15,6 +15,7 @@ from typing import Literal
 
 from backyard_plugin_sdk.lifecycle import LifetimeScope
 
+from app.core.shielded_cleanup import run_sync_shielded
 from app.domain.itemized.hashing import sha256_jcs
 from app.services.infrastructure.config.contracts import ConfigPublication
 
@@ -116,7 +117,7 @@ class ConfigShadowLifecycleOwner:
             scope: LifetimeScope | None = None
             active: ConfigShadowGeneration | None = None
             try:
-                self._validator(config)
+                await run_sync_shielded(self._validator, config)
                 self._validate_bootstrap(config)
                 scope = LifetimeScope("config-generation-bootstrap")
                 activate = await self._reconcile(config, scope)
@@ -165,7 +166,7 @@ class ConfigShadowLifecycleOwner:
             await self._drain_retired()
             candidate: ConfigShadowGeneration | None = None
             try:
-                self._validator(config)
+                await run_sync_shielded(self._validator, config)
             except Exception as error:
                 raise ConfigShadowLifecycleError(
                     "candidate_invalid",

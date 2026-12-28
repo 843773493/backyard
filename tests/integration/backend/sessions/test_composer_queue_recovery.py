@@ -221,9 +221,8 @@ async def test_composer_queue_reconciles_original_input_across_restart(
         response = await case.client.post(messages, json=submission(f"history-{i}", f"历史第 {i} 轮"))
         await _completed(case.client, response.raise_for_status().json()["data"]["job_id"])
 
-    assert (await case.client.post(control, json={"action": "pause", "operation_id": uuid4().hex})).raise_for_status().json()[
-        "data"
-    ]["state"] == "paused"
+    paused = (await case.client.post(control, json={"action": "pause", "operation_id": uuid4().hex})).raise_for_status().json()["data"]
+    assert paused["state"] == "paused"
     index = case.main_thread_node(session) / "rollout/index.sqlite"
     with closing(sqlite3.connect(index)) as connection:
         items = connection.execute("SELECT count(*) FROM item_catalog").fetchone()[0]
@@ -289,7 +288,7 @@ async def test_composer_queue_reconciles_original_input_across_restart(
     })
     control_endpoint = json.loads(replay.environment["BACKYARD_E2E_TEST_CONTROL"])
     resumed_at = perf_counter()
-    resume_request = asyncio.create_task(case.client.post(control, json={"action": "resume", "expected_execution_id": None}))
+    resume_request = asyncio.create_task(case.client.post(control, json={"action": "resume", "expected_execution_id": None, "expected_pause_id": paused["pause_id"]}))
     try:
         claim = await asyncio.to_thread(replay.acknowledged_match, claim_barrier)
         with closing(sqlite3.connect(index)) as connection:
@@ -491,8 +490,22 @@ async def test_steering_replaces_inflight_request_and_bypasses_ordinary_queue(
     replay.arm(followup, "model.response_ready")
     replay.arm(next_turn, "model.response_ready")
     try:
-        running = await submit("A")
-        await asyncio.to_thread(replay.acknowledged, first, phase, 25)
+        # 首次采用根输入会推进队列版本。第一条回复仍被阻塞时，订阅者应已拿到可用于 CAS 的版本。
+        events = f"/api/v1/jobs/control/events?session_id={session}&thread_id={thread}"
+        async with case.client.stream("GET", events) as stream, asyncio.timeout(35):
+            records = stream.raise_for_status().aiter_lines()
+            await anext(records)
+            running = await submit("A")
+            await asyncio.to_thread(replay.acknowledged, first, phase, 25)
+            opened = await receipt("A")
+            assert opened["assembly_id"]
+            async for line in records:
+                frame = json.loads(line)
+                if frame.get("event") == "pending" and frame["data"]["thread_revision"] == opened["revision"]:
+                    assert frame["data"]["active_job_id"] == running["job_id"]
+                    break
+            else:
+                pytest.fail("根输入封存后未收到同版本的待发队列")
         assert (await submit("B"))["disposition"] == "queued"
         will_steer = await submit("C")
         snapshot = (await case.client.get(queue)).raise_for_status().json()["data"]

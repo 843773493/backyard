@@ -265,7 +265,7 @@ async def complete_file_transfer(
 @router.get("")
 async def list_file_transfers(workspace: TransferWorkspace, actor: TransferActor, request_id: TransferRequestId,
                               before: Annotated[int | None, Query(gt=0)] = None):
-    result = await run_sync_shielded(workspace.file_operations.store.transfer_snapshot, actor, before)
+    result = await workspace.file_operations.upload_receiver.observation_snapshot(actor, before)
     return APIResponse(data=result, request_id=request_id)
 
 
@@ -307,7 +307,7 @@ async def get_file_transfer(
 ):
     receiver = workspace.file_operations.upload_receiver
     try:
-        record = await run_sync_shielded(receiver.get, operation_id, actor)
+        record = await receiver.observe_transfer(operation_id, actor)
         result = _public_receipt(record.receipt)
         if isinstance(record, AttachmentTransferRecord) and result_key is not None:
             if not compare_digest(record.payload["result_key_hash"], digest(result_key)):
@@ -331,7 +331,7 @@ async def get_file_transfer_details(
 ):
     owner = workspace.file_operations
     try:
-        record = await run_sync_shielded(owner.upload_receiver.get, operation_id, actor)
+        record = await owner.upload_receiver.observe_transfer(operation_id, actor)
         result = owner.store.transfer_view(record.payload, record.receipt)
         if "intent" in record.payload:
             result["intent"] = record.payload["intent"]

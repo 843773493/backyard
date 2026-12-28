@@ -15,6 +15,7 @@ import pytest
 from pydantic import ValidationError
 
 from app.core.failures import mark_public_failure, public_failure_message
+from app.core.filesystem import native_io_path
 from app.core.resource_uri import resource_display_uri
 from app.schemas.internal_v2.resource_navigation import (
     ResourceNavigationOperation,
@@ -891,6 +892,8 @@ async def test_describe_reports_real_stat_without_reading_binary_content(
     owner, workspace, uri = navigation_case
     binary = workspace / "二进制 %.bin"
     binary.write_bytes(b"\xff\x00\x80")
+    replacement = workspace / "updated.bin"
+    replacement.write_bytes(b"\x80\x00\xff\x01")
 
     def reject_content_read(*_args, **_kwargs):
         pytest.fail("describe 不应读取正文")
@@ -900,18 +903,25 @@ async def test_describe_reports_real_stat_without_reading_binary_content(
 
     @contextmanager
     def open_without_read(path, *args, **kwargs):
-        assert path == binary and args == ("rb",) and not kwargs
+        assert path == native_io_path(binary) and args == ("rb",) and not kwargs
+        # 权限核实与供 Webview 复用的版本必须来自同一个实际文件。
+        replacement.replace(binary)
         with original_open(path, *args, **kwargs) as stream:
             handles.append(stream)
-            yield SimpleNamespace(read=reject_content_read)
+            yield SimpleNamespace(read=reject_content_read, fileno=stream.fileno)
 
-    monkeypatch.setattr(Path, "open", open_without_read)
     monkeypatch.setattr(owner, "_read", reject_content_read)
     for path, address, shape in ((workspace, uri, "directory"),
                                  (binary, uri + "/%E4%BA%8C%E8%BF%9B%E5%88%B6%20%25.bin", "file")):
         request = ResourceNavigationRequest(uri=address, operation="describe")
-        result = owner.navigate_sync(request, local_gateway_id=GATEWAY_ID) if synchronous else await owner.navigate(request, local_gateway_id=GATEWAY_ID)
-        metadata = path.stat()
+        with monkeypatch.context() as patch:
+            patch.setattr(Path, "open", open_without_read)
+            result = owner.navigate_sync(request, local_gateway_id=GATEWAY_ID) if synchronous else await owner.navigate(request, local_gateway_id=GATEWAY_ID)
+        if shape == "file":
+            with original_open(path, "rb") as current:
+                metadata = os.fstat(current.fileno())
+        else:
+            metadata = path.stat()
         assert result.node.resource_shape == shape
         assert result.node.stat is not None
         assert result.node.stat.size == metadata.st_size
@@ -941,7 +951,7 @@ async def test_describe_rejects_current_file_read_denial_before_returning_stat(
     error = PermissionError(errno.EACCES, "当前用户不可读取文件", str(path))
 
     def deny_open(target, *args, **kwargs):
-        assert target == path and args == ("rb",) and not kwargs
+        assert target == native_io_path(path) and args == ("rb",) and not kwargs
         raise error
 
     request = ResourceNavigationRequest(uri=address, operation="describe")

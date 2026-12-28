@@ -66,6 +66,7 @@ def federated_search_network(request: pytest.FixtureRequest, integration_workspa
     ports = integration_ports_for_file(Path(request.node.path))
     use_model_stream = getattr(request, "param", {}).get("model_stream", False)
     if use_model_stream:
+        monkeypatch.setenv("BACKYARD_E2E_MODEL_KEY", "e2e-local-model-key")
         workspace = prepare_source_workspace(context, ports.port(10))
     secondary, stopped = workspace / "secondary-b", workspace / "stopped-c"
     for root in (secondary, stopped):

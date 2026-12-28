@@ -1,6 +1,6 @@
 # 目录用途
 
-Windows、Linux 和网页共用的 Workbench 新回复通知设置和宿主投递入口。
+Windows、Linux 和网页共用的 Workbench 新回复和 Agent 留言通知设置和宿主投递入口。
 
 ## 可修改内容
 
@@ -12,4 +12,4 @@ Windows、Linux 和网页共用的 Workbench 新回复通知设置和宿主投�
 
 ## 规范
 
-从原 Thread 未读事件消费通知，使用 Workbench 当前用户 Profile。浏览器权限只通过用户操作申请，桌面 API 只由原生宿主调用。
+新回复沿用未读变化，留言消费工作区活动中的首次创建事件。两类通知按当前 Workbench 用户 Profile 独立开关，共用声音偏好。点击沿原连接打开对应 Thread，留言另展开列表。浏览器权限只通过用户操作申请，桌面 API 只由原生宿主调用。

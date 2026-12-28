@@ -18,6 +18,7 @@ import httpx
 import pytest
 
 from app.gateway.credentials import FederationCredentialStore
+from app.testing.model_stream import load_model_stream_config
 from configs.installer import install_bundled_plugins
 from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import (
@@ -105,7 +106,6 @@ def integration_backend_process(
         Path.cwd() / "configs/tests/model_stream/model_stream_web_child_thread_delegate.jsonc",
         runtime_root=context.runtime_root_for_node(request.node.nodeid),
         artifacts_dir=context.run_root / "artifacts",
-        mode="replay",
     )
     gateway_port = integration_ports_for_file(Path(request.node.path)).port(22)
     trace = context.run_root / "artifacts/directory-opens.jsonl"
@@ -124,7 +124,8 @@ def integration_backend_process(
                 "BACKYARD_DIRECTORY_TRACE": str(trace),
                 "BACKYARD_GATEWAY_URL": f"http://127.0.0.1:{gateway_port}",
                 "BACKYARD_TEST_MODEL_STREAM_CONFIG": str(replay_config),
-                "OPENCODE_ZEN_API_KEY": "model-stream-replay-test-key",
+                "BACKYARD_TEST_MODEL_STREAM_RECEIVER": "1",
+                "TEST_REPLAY_API_KEY": "model-stream-replay-test-key",
             },
         )
 
@@ -136,7 +137,7 @@ def integration_backend_process(
         backend = launch(initial=False)
 
     try:
-        yield team_env, trace, restart
+        yield team_env, trace, restart, load_model_stream_config(str(replay_config)).transport.artifact_root
     finally:
         close_backend_process(backend)
 
@@ -238,7 +239,7 @@ async def test_child_thread_panel_through_real_web_surface(
     peer = FederationCredentialStore(storage_path=home / "state/gateway/credentials/federation.json").issue(
         connection_id="thread-deletion-peer", peer_gateway_id="gateway_thread_deletion_peer", issued_via_ssh_pairing=True,
     ) if scenario == "deletion" else None
-    team_env, trace, restart = integration_backend_process
+    team_env, trace, restart, model_artifacts = integration_backend_process
     gateway = start_gateway_process(
         workspace_root=workspace_root,
         default_backend_url=backend_url,
@@ -279,6 +280,7 @@ async def test_child_thread_panel_through_real_web_surface(
                 "BACKYARD_BROWSER_SCREENSHOT_PATH": str(screenshot_path),
                 "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium_path,
                 "BACKYARD_CHILD_THREAD_SCENARIO": scenario,
+                "BACKYARD_MODEL_STREAM_ARTIFACT_ROOT": str(model_artifacts),
                 "BACKYARD_DIRECTORY_TRACE": str(trace),
             }
         )

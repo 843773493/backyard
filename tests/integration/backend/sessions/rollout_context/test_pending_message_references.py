@@ -7,7 +7,7 @@ import sqlite3
 from copy import deepcopy
 
 import pytest
-from langchain_core.messages import AIMessage, HumanMessage, RemoveMessage
+from langchain_core.messages import AIMessage, HumanMessage, RemoveMessage, ToolMessage
 from langgraph.checkpoint.serde.types import _DeltaSnapshot
 from langgraph.graph.message import REMOVE_ALL_MESSAGES
 from langgraph.types import Overwrite
@@ -15,6 +15,12 @@ from langgraph.types import Overwrite
 from app.core.checkpoint_config import build_checkpoint_config
 from app.services.infrastructure.rollout_context.checkpoint.codec.pending_messages import (
     MESSAGE_REFERENCE_SERIALIZER,
+)
+from app.services.infrastructure.rollout_context.checkpoint.durable import (
+    message_writes,
+)
+from app.services.infrastructure.rollout_context.checkpoint.message_codec import (
+    LangChainMessageCodec,
 )
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
@@ -64,20 +70,62 @@ def _cold(saver):
     return RolloutCheckpointSaver(saver._storage.storage.sessions_dir)
 
 
+async def test_checkpoint_read_resolves_thread_once_and_rechecks_after_worker_write(pending_case, monkeypatch):
+    saver, admission, user, _index = pending_case
+    resolver = saver._storage.storage._path_resolver
+    published = resolver._open_published_threads
+    lookups = []
+
+    def locate(session_id, thread_ids, **kwargs):
+        lookups.append((session_id, tuple(thread_ids)))
+        return published(session_id, thread_ids, **kwargs)
+
+    with _execution_scope(admission):
+        root = saver.put(build_checkpoint_config(admission.thread_id), _checkpoint("root", [user]), {}, {})
+        answer = AIMessage(content="已提交的增量", id="published-answer")
+        saver.put_writes(root, [("messages", [answer])], "task", "model")
+        child = saver.put(root, _checkpoint("child", [user, answer]), {}, {})
+        with monkeypatch.context() as patch:
+            patch.setattr(resolver, "_open_published_threads", locate)
+            assert saver.get_tuple(root).pending_writes == [("task", "messages", [answer])]
+            assert lookups == [(SESSION_ID, (admission.thread_id,))]
+        await saver.aput_writes(root, [("state", 1)], "other", "state")
+        lookups.clear()
+        with monkeypatch.context() as patch:
+            patch.setattr(resolver, "_open_published_threads", locate)
+            assert ("other", "state", 1) in (await saver.aget_tuple(root)).pending_writes
+            assert lookups == [(SESSION_ID, (admission.thread_id,))]
+            history = saver.get_delta_channel_history(config=child, channels=["messages"])
+            assert history["messages"]["writes"] == []
+            assert lookups == [(SESSION_ID, (admission.thread_id,))] * 2
+
+
 @pytest.mark.parametrize("asynchronous", [False, True])
-async def test_unpublished_write_survives_restart_then_publishes_lossless_reference(pending_case, asynchronous):
+async def test_unpublished_write_survives_restart_then_publishes_lossless_reference(pending_case, asynchronous, monkeypatch):
     saver, admission, user, index = pending_case
     answer = AIMessage(content="不可变正文 Ω" * 3000, id="pending-answer", response_metadata={"finish_reason": "stop"})
     with _execution_scope(admission):
         root = saver.put(build_checkpoint_config(admission.thread_id), _checkpoint("pending-root", [user]), {}, {})
         saver.put_writes(root, [("messages", [answer])], "task", "model")
         staged = _pending_row(index)
-        assert staged[0] != MESSAGE_REFERENCE_SERIALIZER
+        assert not staged[0].startswith(MESSAGE_REFERENCE_SERIALIZER)
         cold = _cold(saver)
         restored = await cold.aget_tuple(root) if asynchronous else cold.get_tuple(root)
         assert restored.pending_writes == [("task", "messages", [answer])]
         checkpoint = _checkpoint("pending-child", [user, answer])
-        child = await cold.aput(root, checkpoint, {}, {}) if asynchronous else cold.put(root, checkpoint, {}, {})
+        to_dict = LangChainMessageCodec.to_dict
+
+        def encode(codec, message):
+            assert message is not answer, "新消息定位不应先展开整份输入"
+            return to_dict(codec, message)
+
+        def reject_reread(*args, **kwargs):
+            pytest.fail("同一事务内发布新消息引用不应再从 JSONL 读回正文")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(LangChainMessageCodec, "to_dict", encode)
+            patch.setattr(message_writes, "read_message_group", reject_reread)
+            child = await cold.aput(root, checkpoint, {}, {}) if asynchronous else cold.put(root, checkpoint, {}, {})
         published = _pending_row(index)
         assert published[0].startswith(MESSAGE_REFERENCE_SERIALIZER)
         assert published[2] < staged[2] / 10
@@ -99,6 +147,66 @@ async def test_unpublished_write_survives_restart_then_publishes_lossless_refere
         assert [(message.id, message.content) for message in messages] == [
             (message.id, message.content) for message in (user, answer)
         ]
+
+
+def test_pending_payload_is_hashed_once_on_insert_and_verified_on_retry(pending_case, monkeypatch):
+    saver, admission, user, index = pending_case
+    answer = AIMessage(content="本次原始结果" * 1000, id="result")
+    verified = []
+    digest = message_writes.sha256_hex
+
+    def verify(blob):
+        verified.append(blob)
+        return digest(blob)
+
+    with _execution_scope(admission):
+        root = saver.put(build_checkpoint_config(admission.thread_id), _checkpoint("root", [user]), {}, {})
+        monkeypatch.setattr(message_writes, "sha256_hex", verify)
+        saver.put_writes(root, [("messages", [answer])], "task", "model")
+        _, blob, length, stored = _pending_row(index)
+        assert (length, stored) == (len(blob), digest(blob))
+        assert verified == []
+        with sqlite3.connect(index) as connection:
+            connection.execute("UPDATE pending_writes SET value_hash=? WHERE channel='messages'", ("0" * 64,))
+        with pytest.raises(RuntimeError, match="pending_writes.value_hash"):
+            saver.put_writes(root, [("messages", [answer])], "task", "model")
+        assert verified == [blob]
+        assert _pending_row(index)[3] == "0" * 64
+
+
+def test_tool_callbacks_publish_once_in_task_order_and_keep_original_results(pending_case):
+    saver, admission, user, index = pending_case
+    calls = AIMessage(
+        id="batch-call", content="", response_metadata={"model_call_id": "batch-model"},
+        tool_calls=[{"name": "read_file", "id": key, "args": {"path": key}} for key in ("a", "b")],
+    )
+    results = [
+        ToolMessage(id=f"result-{key}", name="read_file", tool_call_id=key, content=f"原回执 {key}")
+        for key in ("a", "b")
+    ]
+    with _execution_scope(admission):
+        root = saver.put(build_checkpoint_config(admission.thread_id), _checkpoint("calls", [user, calls]), {}, {})
+        for result in reversed(results):
+            for _ in range(2):
+                saver.put_writes(root, [("messages", [result])], result.tool_call_id, "tools")
+        checkpoint = _checkpoint("results", [user, calls, *results])
+        child = saver.put(root, checkpoint, {}, {})
+        assert saver.put(root, checkpoint, {}, {}) == child
+        with _cold(saver) as cold:
+            assert cold.get_tuple(root).pending_writes == [
+                (result.tool_call_id, "messages", [result]) for result in results
+            ]
+            restored = cold.get_tuple(child).checkpoint["channel_values"]["messages"]
+            assert [(value.tool_call_id, value.content) for value in restored[-2:]] == [
+                ("a", "原回执 a"), ("b", "原回执 b"),
+            ]
+        with sqlite3.connect(index) as connection:
+            assert connection.execute("SELECT COUNT(*) FROM messages WHERE role='tool'").fetchone() == (2,)
+            rows = connection.execute(
+                "SELECT task_id,serializer_name FROM pending_writes WHERE channel='messages' ORDER BY task_id"
+            ).fetchall()
+            assert [task for task, _ in rows] == ["a", "b"]
+            assert all(serializer.startswith(MESSAGE_REFERENCE_SERIALIZER) for _, serializer in rows)
 
 
 @pytest.mark.parametrize("shape", ["remove", "clear", "overwrite", "reset", "empty", "tuple"])
@@ -143,7 +251,7 @@ def test_failed_checkpoint_leaves_staging_and_jsonl_unchanged(pending_case, monk
         assert _cold(saver).get_tuple(root).pending_writes == [("task", "messages", [answer])]
 
 
-@pytest.mark.parametrize("field", ["session_id", "thread_id", "checkpoint_ns", "group", "item_id"])
+@pytest.mark.parametrize("field", ["session_id", "thread_id", "checkpoint_ns", "group", "float_sequence", "item_id"])
 def test_reference_requires_exact_historical_owner_namespace_and_version(pending_case, field):
     saver, admission, user, index = pending_case
     with _execution_scope(admission):
@@ -153,7 +261,12 @@ def test_reference_requires_exact_historical_owner_namespace_and_version(pending
         row = _pending_row(index)
         value = _descriptor(saver, row)
         reference = value["write"]["values"][0]["reference"]
-        reference[field] = [["item-forged", "sha256:forged"]] if field == "group" else "forged"
+        if field in {"group", "float_sequence"}:
+            item_id, sequence = reference["group"][0]
+            assert item_id == reference["item_id"] and sequence > 0
+            reference["group"][0][1] = sequence + 1 if field == "group" else float(sequence)
+        else:
+            reference[field] = "forged"
         _replace_descriptor(saver, index, value)
         with pytest.raises((RuntimeError, ValueError), match="pending message canonical"):
             _cold(saver).get_tuple(root)

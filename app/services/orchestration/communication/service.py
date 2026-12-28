@@ -94,7 +94,6 @@ from app.services.infrastructure.rollout_context.checkpoint.saver import (
 )
 from app.services.orchestration.communication.inbox_admission_worker import (
     InboxAdmissionRejected,
-    InboxAdmissionTarget,
     InboxAdmissionWorker,
 )
 from app.services.orchestration.communication.observation_service import (
@@ -745,13 +744,12 @@ class SessionCommunicationService:
                     store, request.source, request.target, team_scope, connection,
                 )
 
-    async def _bind(self, target: InboxAdmissionTarget) -> ComposerQueueReceipt:
-        inbox = target.inbox
+    async def _submit_inbox(self, inbox: CommunicationInboxRecord) -> ComposerQueueReceipt:
         async with self._locks.lock_for(inbox.communication_id):
             with closing(self._store(inbox.session_id, read_only=True)) as store:
                 if store.get_communication_inbox(inbox.communication_id).terminal_outcome == "withdrawn":
                     raise InboxAdmissionRejected("withdrawn")
-            return await self._bind_input(target)
+            return await self._dispatch_input(inbox)
 
     def bind_team_policy(
         self, policy: TeamCommunicationPolicy, require_ready: Callable[[], None],
@@ -826,8 +824,7 @@ class SessionCommunicationService:
 
             yield eligible
 
-    async def _bind_input(self, target: InboxAdmissionTarget) -> ComposerQueueReceipt:
-        inbox = target.inbox
+    async def _dispatch_input(self, inbox: CommunicationInboxRecord) -> ComposerQueueReceipt:
         source = GlobalThreadAddress(inbox.source_gateway_id, inbox.source_workspace_id, inbox.source_session_id, inbox.source_thread_id)
         destination = GlobalThreadAddress(inbox.target_gateway_id, inbox.target_workspace_id, inbox.session_id, inbox.target_thread_id)
         delivery = (None if inbox.collaboration_json is None else _DELIVERY.validate_json(inbox.collaboration_json))
@@ -882,16 +879,16 @@ class SessionCommunicationService:
     async def _consume_session(self, session_id: str, *, communication_id: str | None = None) -> None:
         async with self._inbox_locks.lock_for(session_id):
             with closing(self._store(session_id)) as store:
-                worker = InboxAdmissionWorker(store=store, session_id=session_id, lease_settlement=self._sessions.session_lease_settlement, claim_owner="backend-inbox-owner", binder=self._bind)
-                worker.start()
+                worker = InboxAdmissionWorker(
+                    store=store, session_id=session_id, lease_settlement=self._sessions.session_lease_settlement,
+                    claim_owner="backend-inbox-owner", submit_input=self._submit_inbox,
+                )
                 try:
-                    attempts = await worker.admit_pending_once(communication_id=communication_id)
-                    for attempt in attempts:
-                        if attempt.bound_inbox is not None:
-                            self._local_report_delivery_changed(store, attempt.bound_inbox)
-                    await self.observations.notify()
+                    async for attempt in worker.admit_pending(communication_id=communication_id):
+                        if attempt.inbox is not None:
+                            self._local_report_delivery_changed(store, attempt.inbox)
                 finally:
-                    worker.stop()
+                    await self.observations.notify()
 
     async def _schedule(self, session_id: str) -> None:
         if not self._started:

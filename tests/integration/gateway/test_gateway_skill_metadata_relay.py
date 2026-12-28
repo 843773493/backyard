@@ -258,3 +258,68 @@ def test_gateway_skill_metadata_native_and_relay_use_exact_owner(
     assert refresh_observation["path"] == "/api/gateway/skill-sources/refresh"
 
     assert metadata(client_b, "skill-metadata-native-final", relay=False) == plugin_metadata
+
+
+def test_selected_user_skill_publication_is_independent_of_source_preferences(
+    target_gateway_network: TargetGatewayNetwork,
+) -> None:
+    """真实双 Gateway 用 RPC 读取 B 用户文件。B 停用自己的消费不影响 A。"""
+    network = target_gateway_network
+    client, peer = network.clients
+    gateway_a, gateway_b = network.gateway_ids
+    topology = json.loads((network.context.artifacts_dir / "topology.json").read_text(encoding="utf-8"))
+    paired = client.post("/api/gateway/remote-gateways", json={
+        "name": "用户 Skill 来源", "host": "127.0.0.1", "port": 22, "username": "user-skills",
+        "private_key_path": topology["private_key"], "remote_gateway_port": topology["ports"][3],
+    }).raise_for_status().json()["data"]
+    target, = [item for item in paired["items"] if item["gateway_id"] == gateway_b]
+    connection = target["remote_gateways"][0]["gateway_connection_id"]
+
+    def select(local: httpx.Client, settings: dict) -> None:
+        path = "/api/gateway/config/sources/gateway_mutable_override"
+        source = local.get(path).raise_for_status().json()["data"]
+        document = commentjson.loads(source["jsonc"])
+        document["settings"]["gateway"]["user_data"] = settings
+        result = local.put(path, json={
+            "gateway_id": source["gateway_id"], "source_key": source["source_key"], "jsonc": json.dumps(document),
+            "base_file_digest": source["file_digest"], "base_layer_revision": source["layer_revision"],
+            "base_layer_digest": source["layer_digest"], "expected_active_revision": source["active_revision"],
+            "expected_active_digest": source["active_digest"], "idempotency_key": str(uuid4()),
+        }).raise_for_status().json()["data"]
+        assert result["edit"]["state"] == "active"
+
+    select(peer, {"skills": {"enabled": False}})
+    skill = network.gateway_homes[1] / "skills" / "personal-proof" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("用户文件初版", encoding="utf-8")
+    peer.post("/api/gateway/skill-sources/refresh").raise_for_status()
+    source = {"gateway_id": gateway_b, "connection_id": connection}
+    select(client, {"shared_source": source, "memory": {"enabled": False}, "instructions": {"enabled": False}})
+    path = f"/api/gateway/skill-source-connections/{gateway_a}/workspaces/{network.workspace_id}"
+    status = "/api/gateway/config/user-data/status"
+    deadline = time.monotonic() + 15
+    while True:
+        response = client.get(path)
+        if response.status_code == 200 and response.json()["data"]["available"]:
+            break
+        assert time.monotonic() < deadline, response.text
+        time.sleep(0.1)
+    snapshot = response.json()["data"]
+    assert snapshot["user_gateway_id"] == gateway_b
+    entry, = [item for item in snapshot["entries"] if item["name"] == "personal-proof"]
+    assert entry["content"] == "用户文件初版" and gateway_b in entry["display_uri"]
+    assert client.get(status).raise_for_status().json()["data"]["skills"]["state"] == "ready"
+    assert peer.get(status).raise_for_status().json()["data"]["skills"]["state"] == "disabled"
+    wait_path = path + "/publications/wait"
+    cursor = client.post(wait_path, json={}).raise_for_status().json()["data"]["cursor"]
+    skill.write_text("用户文件新版", encoding="utf-8")
+    peer.post("/api/gateway/skill-sources/refresh").raise_for_status()
+    notice = client.post(wait_path, json={"after_cursor": cursor}).raise_for_status().json()["data"]
+    assert notice["changed"] and "entries" not in notice
+    refreshed = client.get(path).raise_for_status().json()["data"]
+    assert any(item["content"] == "用户文件新版" for item in refreshed["entries"])
+    assert refreshed["user_binding_cursor"] == snapshot["user_binding_cursor"]
+    select(client, {"shared_source": source, "skills": {"enabled": False}})
+    disabled = client.get(path).raise_for_status().json()["data"]
+    assert disabled["user_gateway_id"] is None
+    assert all(item["name"] != "personal-proof" for item in disabled["entries"])

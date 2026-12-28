@@ -24,6 +24,7 @@ async def _wait_for_tool_test(
 
 
 @pytest.mark.asyncio
+@pytest.mark.upstream("model", live_only=True, model_plan="backup-3")
 async def test_tool_catalog_selection_and_real_apply_patch_model_test(
     client: httpx.AsyncClient,
     e2e_workspace_root_path: str,
@@ -78,7 +79,7 @@ async def test_tool_catalog_selection_and_real_apply_patch_model_test(
         "/api/v1/tools/apply_patch/tests",
         json={
             "agent_id": "default",
-            "model_refs": [{"provider_id": "backup_3", "model_id": "default"}],
+            "model_refs": [{"provider_id": "hyf_newapi", "model_id": "gpt-6-luna"}],
             "repetitions": 1,
         },
     )
@@ -95,7 +96,7 @@ async def test_tool_catalog_selection_and_real_apply_patch_model_test(
         attempt["execution_succeeded"] is True for attempt in run["attempts"]
     ), run
     assert all(attempt["passed"] is True for attempt in run["attempts"]), run
-    assert run["models"][0]["model_ref"] == {"provider_id": "backup_3", "model_id": "default"}
+    assert run["models"][0]["model_ref"] == {"provider_id": "hyf_newapi", "model_id": "gpt-6-luna"}
     assert run["models"][0]["success_rate"] == 100
 
     result_file = (
@@ -111,7 +112,7 @@ async def test_tool_catalog_selection_and_real_apply_patch_model_test(
         / ".bkyd"
         / "tool_tests"
         / "apply_patch"
-        / "backup_3"
+        / "hyf_newapi"
         / "apply_patch_update_single_file"
         / "response.json"
     )

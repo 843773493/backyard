@@ -174,8 +174,8 @@ async def test_compaction_and_derived_scope_through_real_workbench(
             retained_inputs[owner_thread] = detail_ref_from_key(retained[0])
             output_refs = receipt["result"]["output_refs"]
             outputs = saver.read_canonical_items(session, owner_thread, item_ids=[ref["item_id"] for ref in output_refs])
-            assert {(item.item_id, item.content_hash) for item in outputs} == {
-                (ref["item_id"], ref["content_hash"]) for ref in output_refs
+            assert {(item.item_id, item.item_sequence) for item in outputs} == {
+                (ref["item_id"], ref["item_sequence"]) for ref in output_refs
             }
             assert [item.payload for item in outputs] == [[{"type": "text", "text": expected_text}]]
             matching_logs = [log for log in logs if log["request"]["execution_id"] == receipt["result"]["execution_id"]]

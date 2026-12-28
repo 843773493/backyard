@@ -15,7 +15,7 @@ from app.services.infrastructure.rollout_context.storage.catalog.history_scope i
     require_historical_scope,
 )
 from app.services.infrastructure.rollout_context.storage.catalog.projections import (
-    CANONICAL_PROJECTION_BODY,
+    item_preview_text,
     unpack_projection_text,
 )
 from app.services.infrastructure.rollout_context.storage.catalog.tool_result_identity import (
@@ -104,7 +104,7 @@ class InternalExecutionHistoryMixin:
     def read_item_position(self, snapshot: RolloutReadSnapshot, view_id: str, item_id: str, *,
                            context_cutoff: int | None = None, commit_cutoff: int | None = None) -> tuple[int, str | None]:
         """按单个 Item locator 核可见成员，再找同 view 的最近 Turn root。"""
-        connection = self._snapshot_connection(snapshot)
+        connection = snapshot.connection
         row = connection.execute(
             "SELECT membership.logical_item_ordinal,item.turn_id FROM context_view_items membership "
             "JOIN item_catalog item ON item.item_id=membership.item_id "
@@ -137,7 +137,7 @@ class InternalExecutionHistoryMixin:
     ) -> HistorySnapshotBounds:
         """读取同一 view/snapshot 的两条分页 lane 共用 logical item 坐标上界。"""
         view_id = strict_text(view_id, field="context_views.view_id")
-        connection = self._snapshot_connection(snapshot)
+        connection = snapshot.connection
         if (
             connection.execute(
                 "SELECT 1 FROM context_views WHERE view_id = ?",
@@ -217,7 +217,7 @@ class InternalExecutionHistoryMixin:
         if first_logical_turn_ordinal > last_logical_turn_ordinal:
             raise ValueError("Turn item window 起始 ordinal 不得大于结束 ordinal")
 
-        connection = self._snapshot_connection(snapshot)
+        connection = snapshot.connection
         view_exists = (
             connection.execute(
                 "SELECT 1 FROM context_views WHERE view_id = ?",
@@ -347,7 +347,7 @@ class InternalExecutionHistoryMixin:
     def _internal_history_scope(
         self, snapshot: RolloutReadSnapshot, view_id: str,
     ) -> tuple[sqlite3.Connection, str, str]:
-        connection = self._snapshot_connection(snapshot)
+        connection = snapshot.connection
         if connection.execute(
             "SELECT 1 FROM context_views WHERE view_id = ?", (view_id,),
         ).fetchone() is None:
@@ -497,28 +497,24 @@ class InternalExecutionHistoryMixin:
             strict_text(row[1], field="item_catalog.item_id")
             for row in selected
         )
-        metadata_by_id = {}
+        # 轮廓只为普通文本和独立 notice 调取正文；工具和思考仅从本页安全投影取身份。
+        metadata = {}
         if outline and item_ids:
-            # 页内成员已受256条预算约束；一次批量取安全投影，不逐Item执行同一查询。
-            metadata_by_id = {
-                row[0]: row[1:] for row in connection.execute(
-                    "SELECT item.item_id,item.semantic_kind,item.payload_kind,item.status,item.created_at,item.projection_manifest_json,"
-                    "item.tool_call_id,CASE WHEN item.semantic_kind IN ('assistant_output','tool_call') THEN ip.content ELSE '' END, "
-                    "item.message_group_id,reasoning.kind FROM item_catalog item JOIN item_projections ip USING(item_sequence) "
-                    "LEFT JOIN reasoning_blocks reasoning ON reasoning.item_id=item.item_id "
-                    f"WHERE item.item_id IN ({','.join('?' for _ in item_ids)})", item_ids,
-                )
-            }
-            if len(metadata_by_id) != len(item_ids):
-                raise RuntimeError("internal 活动缺少索引元数据")
-        # notice 是独立展示入口，不属于可隐藏的思考／工具正文。
-        body_ids = tuple(item_id for item_id in item_ids
-            if not outline or metadata_by_id[item_id][0] == "runtime_notice")
-        items = self.read_items(snapshot.session_id, snapshot.thread_id,
-            checkpoint_ns=snapshot.checkpoint_ns, item_ids=body_ids, snapshot=snapshot) if body_ids else ()
-        items_by_id = {item.item_id: item for item in items}
-        if len(items_by_id) != len(body_ids):
-            raise RuntimeError("internal history page item locator 不完整")
+            metadata = {row[0]: row[1:] for row in connection.execute(
+                "SELECT item.item_id,item.semantic_kind,item.status,item.created_at,item.projection_manifest_json,"
+                "item.tool_call_id,CASE WHEN item.semantic_kind='tool_call' THEN ip.content ELSE '' END,"
+                "item.message_group_id,reasoning.kind FROM json_each(?) requested "
+                "CROSS JOIN item_catalog item ON item.item_id=requested.value "
+                "LEFT JOIN item_projections ip ON ip.item_sequence=item.item_sequence "
+                "LEFT JOIN reasoning_blocks reasoning ON reasoning.item_id=item.item_id",
+                (json.dumps(item_ids),),
+            )}
+        body_ids = tuple(key for key in item_ids if not outline or metadata[key][0] in {"assistant_output", "runtime_notice"})
+        available = self.read_available_items(
+            session_id, thread_id, checkpoint_ns=snapshot.checkpoint_ns, item_ids=body_ids, snapshot=snapshot,
+        ) if body_ids else None
+        items_by_id = {item.item_id: item for item in available.items} if available else {}
+        gaps = {gap.item_id: gap for gap in available.gaps} if available else {}
         # elapsed 的前驱是同 execution 的前一 visible/display_only 成员，
         # 包括已被替代的载体；只为本页返回项点读，不对全历史做 LAG。
         previous_times = {}
@@ -536,38 +532,35 @@ class InternalExecutionHistoryMixin:
             previous_times[row[1]] = previous[0] if previous is not None else row[8]
         activities: dict[str, dict[str, object]] = {}
         if outline:
-            canonical_texts = self.read_projection_texts(
-                snapshot.session_id, snapshot.thread_id,
-                ((item_id, metadata[6]) for item_id, metadata in metadata_by_id.items()
-                 if metadata[6] == CANONICAL_PROJECTION_BODY),
-                checkpoint_ns=snapshot.checkpoint_ns, snapshot=snapshot,
-            )
             for row in selected:
-                metadata = metadata_by_id[row[1]]
-                if metadata[0] == "runtime_notice":
+                key = row[1]
+                kind, status, created, manifest_json, call_id, name, group_id, reasoning_kind = metadata[key]
+                if key in gaps or kind == "runtime_notice":
                     continue
-                manifest = ItemProjectionManifest.from_dict(json.loads(metadata[4]))
+                manifest = ItemProjectionManifest.from_dict(json.loads(manifest_json))
                 identity = manifest.projection_identity
-                kind = ("content" if manifest.output_block_type is not None else "text") if metadata[0] == "assistant_output" else metadata[0]
-                if metadata[0] == "reasoning":
-                    kind = strict_text(metadata[8], field=f"reasoning_blocks.kind:{row[1]}")
-                content = canonical_texts[row[1]] if row[1] in canonical_texts else unpack_projection_text(metadata[6])
-                common = {"item_id": row[1], "item_sequence": row[0], "logical_item_ordinal": row[7],
-                    "created_at": metadata[3], "status": metadata[2], "model_call_id": identity.model_call_id if identity else None,
-                    "message_group": {"message_group_id": metadata[7],
-                        "ordinal": manifest.projection_group.ordinal, "size": manifest.projection_group.size}
-                    if manifest.projection_group is not None else None}
-                activities[row[1]] = {"activity_items": [{**common, "kind": kind,
-                    "carrier_type": manifest.output_block_type,
-
+                group = manifest.projection_group
+                text, truncated = "", False
+                if kind == "assistant_output":
+                    kind = "content" if manifest.output_block_type is not None else "text"
+                    text, _, truncated, _, _ = item_preview_text(items_by_id[key])
+                elif kind == "reasoning":
+                    kind = strict_text(reasoning_kind, field=f"reasoning_blocks.kind:{key}")
+                activities[key] = {"activity_items": [{
+                    "item_id": key, "item_sequence": row[0], "logical_item_ordinal": row[7],
+                    "created_at": created, "status": status, "model_call_id": identity.model_call_id if identity else None,
+                    "message_group": {"message_group_id": group_id, "ordinal": group.ordinal, "size": group.size}
+                    if group is not None else None, "kind": kind, "carrier_type": manifest.output_block_type,
                     "content_block_index": identity.block_index if identity else None,
-                    "tool_call_id": metadata[5], "tool_name": content if kind == "tool_call" else None,
-                    "text": content if kind == "text" else "", "truncated": False}]}
+                    "tool_call_id": call_id, "tool_name": unpack_projection_text(name) if kind == "tool_call" else None,
+                    "text": text if kind == "text" else "", "truncated": bool(truncated),
+                }]}
         coordinates = {}
         coordinate_items: dict[str, list[str]] = {}
+        non_activity = gaps.keys() | {key for key, item in items_by_id.items() if item.semantic_kind == "runtime_notice"}
         for row in selected:
             item_id = row[1]
-            if item_id in items_by_id and items_by_id[item_id].semantic_kind == "runtime_notice":
+            if item_id in non_activity:
                 continue
             coordinate_items.setdefault(row[2], []).append(item_id)
         for coordinate_execution, ids in coordinate_items.items():
@@ -577,7 +570,7 @@ class InternalExecutionHistoryMixin:
             for execution_id in dict.fromkeys(row[2] for row in selected)
         }
         tool_results = read_tool_result_summaries(
-            connection, view_id, tuple(row[1] for row in selected), snapshot_upper=snapshot_upper,
+            connection, view_id, tuple(key for key in item_ids if key not in gaps), snapshot_upper=snapshot_upper,
         )
         entries = tuple(
             InternalExecutionHistoryEntry(
@@ -596,9 +589,10 @@ class InternalExecutionHistoryMixin:
                     row[7], field="context_view_items.logical_item_ordinal"
                 ),
                 # notice 是执行的输入锚点，可能早于准入；它自身不是计时活动。
-                elapsed_ms=0 if row[1] in items_by_id and items_by_id[row[1]].semantic_kind == "runtime_notice" else _item_elapsed_ms(
-                    metadata_by_id[row[1]][3] if outline else items_by_id[row[1]].created_at, previous_times[row[1]]),
-                item=items_by_id.get(row[1]), activity=activities.get(row[1]), coordinates=coordinates.get(row[1]),
+                elapsed_ms=0 if row[1] in non_activity else _item_elapsed_ms(
+                    metadata[row[1]][2] if outline else items_by_id[row[1]].created_at, previous_times[row[1]]),
+                gap=gaps.get(row[1]), item=None if row[1] in activities else items_by_id.get(row[1]),
+                activity=activities.get(row[1]), coordinates=coordinates.get(row[1]),
                 tool_execution=tool_results[row[1]].tool_execution if row[1] in tool_results else None,
                 tool_outcome=tool_results[row[1]].tool_outcome if row[1] in tool_results else None,
             )

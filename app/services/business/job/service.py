@@ -16,7 +16,10 @@ from datetime import datetime
 from typing import Literal, Protocol, TypeVar
 
 from backyard_plugin_sdk.lifecycle import run_cleanup_shielded
-from backyard_plugin_sdk.request_context import get_current_request_id
+from backyard_plugin_sdk.request_context import (
+    get_current_request_id,
+    set_current_request_id,
+)
 
 from app.abstractions.execution_queue import (
     ExecutionQueueClaimProtocol,
@@ -33,7 +36,7 @@ from app.abstractions.job_service import ThreadNotIdleError
 from app.abstractions.state_conflict import SessionArchiveConflictError
 from app.abstractions.turn_terminal_status import TurnTerminalStatusWriter
 from app.core.exceptions import NotFoundError
-from app.core.execution_identity import get_current_gateway_id
+from app.core.execution_identity import get_current_gateway_id, set_current_gateway_id
 from app.core.execution_pause import ExecutionPause
 from app.core.failures import execution_failure_message, public_error, report_failure
 from app.core.identifier import create_prefixed_id
@@ -62,6 +65,7 @@ from app.domain.itemized.execution_queue import (
     ExecutionQueueRecord,
     QueueOrderConflictError,
 )
+from app.domain.session_stop import SessionStopPolicy, ThreadInterruptBinding
 from app.schemas.internal_v2.common import ControlAction, JobStatus, RunMode
 from app.schemas.internal_v2.execution_control import ThreadExecutionControlDTO
 from app.schemas.internal_v2.job import (
@@ -661,12 +665,14 @@ class JobService:
             return "interrupt_in_progress"
         return None if job.status == JobStatus.running else "execution_not_running"
 
-    async def bind_thread_interrupt(self, session_id: str, thread_id: str, operation_id: str) -> str | None:
+    async def bind_thread_interrupt(
+        self, session_id: str, thread_id: str, operation_id: str, *, policy: SessionStopPolicy,
+    ) -> ThreadInterruptBinding:
         async with self._queue_write_admission(session_id), self._dispatch_lock:
             current = self.active_thread_execution_admission(session_id, thread_id)
             return await self._pending_requests.execution_queue.bind_thread_interrupt(
                 session_id, thread_id, operation_id=operation_id,
-                execution_id=None if current is None else current.execution_id,
+                binding=ThreadInterruptBinding(execution_id=None if current is None else current.execution_id, policy=policy),
             )
 
     def resident_interrupt_id(self, job_id: str) -> str | None:
@@ -681,9 +687,16 @@ class JobService:
                 or job.queue_record.cursor.admission != admission
                 or self._is_terminal_status(job.status)):
             raise ValueError("用户中断的目标执行已不再活动")
-        if job.user_interrupt.request_id is None and self._on_interrupt_accepted is not None:
-            self._on_interrupt_accepted(admission.session_id, admission.thread_id, admission.execution_id)
+        if job.user_interrupt.request_id is not None:
+            if job.user_interrupt.request_id != request_id:
+                raise ValueError("原 Job 已接受另一条打断请求")
+            return job.user_interrupt
         job.user_interrupt.request_id = request_id
+        if self._on_interrupt_accepted is not None:
+            try:
+                self._on_interrupt_accepted(admission.session_id, admission.thread_id, admission.execution_id)
+            except Exception as error:  # noqa: BLE001 — 插件观察失败不能撤回已提交的控制决定。
+                report_failure(error, detail=f"打断已受理，插件观察通知失败: request_id={request_id}")
         return job.user_interrupt
 
     async def permits_idle_input(self, session_id: str, thread_id: str) -> bool:
@@ -920,7 +933,7 @@ class JobService:
         await self._dispatch_next_queued_execution(session_id, thread_id=thread_id)
 
     def notify_execution_input_changed(self, session_id: str, thread_id: str) -> None:
-        self._control_service.notify_changed(session_id, thread_id)
+        self._control_service.notify_from_writer(session_id, thread_id)
 
     async def thread_control_snapshot(self, session_id: str, thread_id: str) -> ThreadExecutionControlDTO:
         return await self._control_service.snapshot(session_id, thread_id)
@@ -947,14 +960,16 @@ class JobService:
 
     async def control_thread_advancement(
         self, session_id: str, thread_id: str, *, action: str,
-        expected_execution_id: str | None = None, operation_id: str | None = None,
+        expected_execution_id: str | None = None, expected_pause_id: str | None = None,
+        operation_id: str | None = None,
         resume_execution: Callable[[ExecutionQueuePause], Awaitable[str]] | None = None,
     ) -> ThreadExecutionControlDTO:
         if action not in {"pause", "resume"}:
             raise ValueError(f"不是推进控制动作: {action}")
 
         return await self._control_service.change_advancement(
-            session_id, thread_id, action=action, expected_execution_id=expected_execution_id, operation_id=operation_id,
+            session_id, thread_id, action=action, expected_execution_id=expected_execution_id,
+            expected_pause_id=expected_pause_id, operation_id=operation_id,
             admit=lambda: self._execution_write_admission(session_id, thread_id), resume_execution=resume_execution,
         )
 
@@ -1170,7 +1185,10 @@ class JobService:
                     elif not await self._persist_terminal_execution_status(entry.cursor.admission, "cancelled"):
                         raise RuntimeError(f"Thread 删除缺少 Job 终态写入 owner: {entry.cursor.admission.job_id}")
         async with self._dispatch_lock:
-            if pause_pending and not discard_pending:
+            if thread_deletion:
+                assert thread_id is not None
+                self._control_service.retire_deleted_thread(session_id, thread_id)
+            elif pause_pending and not discard_pending:
                 targets = {self._jobs[job_id].thread_id for job_id in self._pending_queue.queued_job_ids(session_id, thread_id)}
                 targets.update(entry.thread_id for entry in composer)
                 targets.update(self._control_service.paused_threads(session_id, thread_id))
@@ -1459,6 +1477,10 @@ class JobService:
 
         async def converge() -> None:
             nonlocal persisted
+            # 首次派发前就被取消时没有执行器收尾。原提示先交给 source owner，
+            # 避免终态移出启动恢复队列后再也找不到未提交的提示。
+            if admission is not None and runtime is not None and runtime.user_interrupt.persist_reminder is not None:
+                await runtime.user_interrupt.persist_reminder()
             persisted = await asyncio.to_thread(
                 writer.mark_job_terminal_status,
                 session_id=job.session_id, thread_id=job.thread_id,
@@ -1577,11 +1599,15 @@ class JobService:
 
         # 每个 job 都是独立执行根，不能继承创建方工具调用中的 LangChain callback
         # 和 tracing ContextVar，否则跨会话 job 的模型事件会回流到发送方事件流。
+        # 调度与终态接力只携带本次准入冻结的请求身份，排队后继另建自己的作用域。
+        job_context = contextvars.Context()
+        job_context.run(set_current_gateway_id, job.gateway_id)
+        job_context.run(set_current_request_id, job.request_id)
         job.task = loop.create_task(
             self._run_job_background(job.job_id, job.session_id, job.message),
-            context=contextvars.Context(),
+            context=job_context,
         )
-        job.task.add_done_callback(_task_done_callback)
+        job.task.add_done_callback(_task_done_callback, context=job_context.copy())
 
     async def restore_active_job(self, job: JobState) -> None:
         """先保留原 thread 槽，再恢复 FIFO；启动阶段不提前执行工具。"""
@@ -1612,7 +1638,6 @@ class JobService:
                     raise RuntimeError(f"恢复 Job 丢失原 thread active 槽: {job.job_id}")
                 await job.queue_claim.start()
                 self._control_service.notify_changed(job.session_id, job.thread_id)
-                await self._pending_requests.refresh_version(job.session_id)
                 job.started_dispatch = await self._existing_dispatch_snapshot(job)
                 job.restoring_execution = False
                 self._start_job_task(job)
@@ -1808,8 +1833,6 @@ class JobService:
                 if job.status in TERMINAL_JOB_STATUSES:
                     return
                 normalized_step = step.strip()
-                if normalized_step == "model_request_started":
-                    self._control_service.notify_changed(job.session_id, job.thread_id)
                 if not normalized_step:
                     raise ValueError("Job 进度事件缺少 current_step")
                 now = datetime.now()  # noqa: DTZ005
@@ -2369,8 +2392,7 @@ class JobService:
                     if head is None:
                         self._thread_current_job.pop(key, None)
                         self._pending_requests.clear_head_wait(session_id, thread_id)
-                        next_job = None
-                        break
+                        return False
                     message_id = head.message_id if isinstance(head, ComposerPendingRecord) else head.input.message_id
                     candidate = None
                     if isinstance(head, ExecutionQueueRecord):
@@ -2426,11 +2448,8 @@ class JobService:
                     transition_job_status(candidate, JobStatus.running)
                     next_job = candidate
                 break
-            if next_job is None:
-                await self._pending_requests.refresh_version(session_id)
-                return False
             # durable claim 不随 FIFO 镜像移除；任务创建失败仍沿原 Job 重试。
-            # claim 到 start 之间没有版本消费者，启动提交后再刷新发布版本。
+            # 启动提交后只发布当前 Thread 的版本，聚合版本留给会话级查询。
             async with self._queue_dispatch_admission(session_id) as admitted:
                 if (
                     not admitted
@@ -2447,7 +2466,6 @@ class JobService:
                 except QueueOrderConflictError:
                     return False
                 self._control_service.notify_changed(session_id, thread_id)
-                await self._pending_requests.refresh_version(session_id)
                 next_job.started_dispatch = await self._existing_dispatch_snapshot(next_job)
                 self._start_job_task(next_job)
                 return True

@@ -95,7 +95,7 @@ async def test_packaged_electron_chat_files_and_restart_cache(
             port=ports.port(20), backyard_home=server_home, artifacts_dir=artifacts,
             asgi_app="tests.support.e2e_control.gateway_app:app",
             extra_env=browser_temporary | replay.environment | {
-                "OPENCODE_ZEN_API_KEY": "integration-replay-key",
+                "TEST_REPLAY_API_KEY": "integration-replay-key",
                 "BACKYARD_DEFAULT_BACKEND_PORT": str(ports.port(0)),
                 "BACKYARD_E2E_WORKSPACE_STARTUP_PHASE": "1",
             },
@@ -119,9 +119,9 @@ async def test_packaged_electron_chat_files_and_restart_cache(
             ({"content": f"{ANSWER}\n\n" + "原生窗口历史正文。" * 680 + f"\n\n{ANSWER}"}, "stop"),
         ]
         interactions = [cast(list[dict[str, object]], build_cassette(
-            asset_id=f"packaged-electron-chat-{index}", model="big-pickle",
-            url="https://opencode.ai/zen/v1/chat/completions",
-            frames=chat_completion_frames(response_id=f"chatcmpl-packaged-electron-{index}", model="big-pickle",
+            asset_id=f"packaged-electron-chat-{index}", model="fixture-chat",
+            url="https://provider.invalid/v1/chat/completions",
+            frames=chat_completion_frames(response_id=f"chatcmpl-packaged-electron-{index}", model="fixture-chat",
                 deltas=({"role": "assistant"}, delta), finish_reason=reason),
         ).raw["interactions"])[0] for index, (delta, reason) in enumerate(replies)]
         result_path = artifacts / "native-result.json"

@@ -453,7 +453,7 @@ test('采纳新基线确认期间重选连接，迟到确认保留旧草稿基�
 const syncCode = await declarations('src/clients/workbench/src/settings/models/definitionSync.ts', ['syncDefinitions']);
 const lifecycleCode = await declarations('src/clients/workbench/src/workspace/managementTarget.ts', ['createManagementTargetLifecycle']);
 
-for (const change of ['切换来源', '原连接撤权']) test(`配置同步${change}后丢弃迟到预检，不打开确认或写入草稿`, async () => {
+for (const change of ['切换来源', '原连接撤权', '确认期间目标变更', '确认期间来源变更', '调整选择', '确认成功']) test(`配置导入仅在两端仍有效时写入草稿：${change}`, async () => {
   const parent = new AbortController();
   const directory = observeConnectionDirectory(0, () => {}, parent.signal);
   const target = { gateway_id: 'remote', gateway_connection_id: 'A', generation: 1, status: 'connected' };
@@ -464,14 +464,24 @@ for (const change of ['切换来源', '原连接撤权']) test(`配置同步${ch
     subscribe: () => () => {}, getSnapshot: () => ({ gatewayId: 'local' }),
     readDirectory: async () => ({ items: [{ gateway_id: 'remote', workspace_id: 'ws' }] }),
   };
+  let reads = 0;
   const dependencies = {
-    CancellationTokenSource, workspaceContext, onConnectionInvalidated, onGatewayTokenInvalidated: () => () => {},
+    HttpRequestError, errorSummary, CancellationTokenSource, workspaceContext, onConnectionInvalidated, onGatewayTokenInvalidated: () => () => {},
     listManagementTargets: () => [target], managementTargetDisplayName: item => item.gateway_id,
     workspaceLabels: () => item => item.workspace_id, settingsSourceScope: () => 'workspace',
+    sourceCaption: () => 'workspace', pickSyncSource: () => ({ node: { source_key: 'origin' }, label: 'origin' }),
     ConfigurationSourceOwner: class {
       constructor(target) { this.target = target; }
-      async list() { return { sources: [{ source_key: 'origin', presence: 'present', layer: 'inline' }] }; }
-      async readDefinitionSync() { return { labels: { a: 'A' }, definitions: { a: {} } }; }
+      async listDefinitionSources() { return { nodes: [{ source_key: 'origin' }], layer_by_key: { origin: 'inline' } }; }
+      async readDefinitionSync(key, items, signal, revision) {
+        expect(key).toBe('origin');
+        expect(revision).toBe(reads++ ? 'revision' : undefined);
+        if (reads === (change === '调整选择' ? 4 : 3)) {
+          expect(items).toEqual([]);
+          if (change === '确认期间来源变更') throw new Error('来源已变化');
+        }
+        return { source_revision: 'revision', labels: { 'providers/p': 'P', 'agents/a': 'A' }, omitted_paths: [], definitions: { agents: { a: {} } } };
+      }
     },
   };
   const sync = localizedFunction(...Object.keys(dependencies), lifecycleCode + syncCode + '\nreturn syncDefinitions;')(...Object.values(dependencies));
@@ -481,15 +491,43 @@ for (const change of ['切换来源', '原连接撤权']) test(`配置同步${ch
   const source = {
     document: { workspace_id: 'ws', gateway_id: 'local', writable: true, source_baseline: {} },
     location: { gateway_id: 'local' }, workspaceDraftKey: () => 'draft',
-    previewDefinitionSync(_kind, _definitions, signal) { started.resolve(signal); return preview.promise; },
-    applyDocumentDraft() { commits++; },
+    previewDefinitionSync(_definitions, signal) {
+      if (change === '调整选择' && reads === 2) throw new HttpRequestError(422, 'Invalid', '缺少模型方案', '/preview', 'test');
+      started.resolve(signal);
+      return preview.promise;
+    },
+    async preflightDraft(signal, options) {
+      expect(options.jsonc).toBe('{}');
+      expect(signal.aborted).toBe(false);
+      return { candidate_digest: change === '确认期间目标变更' ? 'changed' : 'verified' };
+    },
+    applyDocumentDraft(jsonc) { expect(jsonc).toBe('{}'); commits++; },
   };
   try {
-    const pending = sync(source, 'agents', { pick: async (items, options) => options.canPickMany ? items : items[0] },
+    const pending = sync(source, 'agents', { pick: async (items, options) => {
+      if (!options.canPickMany) return items[0];
+      expect(options.activeItem).toBe(items[1]);
+      expect(items[0].picked).toBe(false);
+      expect(items[1].picked).toBe(change === '调整选择' && reads === 2);
+      return [items[1]];
+    } },
       { confirm() { confirmations++; return { confirmed: true }; } },
       { entryGatewayId: 'local', signal: controller.signal }, () => {});
     const signal = await started.promise;
     expect(signal.aborted).toBe(false);
+    if (change.startsWith('确认') || change === '调整选择') {
+      preview.resolve({ additions: ['agents/a'], updates: [], credentials_missing: [], jsonc: '{}', unchanged: [],
+        candidate_digest: 'verified', changed_paths: ['/agents/a'], shadowed_paths: [], effective_paths: ['/agents/a'], restart_paths: [] });
+      if (change === '调整选择') {
+        expect(await pending).toBe(true);
+        expect([reads, confirmations, commits]).toEqual([4, 2, 1]);
+        return;
+      }
+      if (change === '确认成功') expect(await pending).toBe(true);
+      else await expect(pending).rejects.toThrow(change === '确认期间目标变更' ? t('configuration.sync.changed') : '来源已变化');
+      expect([reads, confirmations, commits]).toEqual([3, 1, Number(change === '确认成功')]);
+      return;
+    }
     if (change === '切换来源') controller.abort();
     else publish(2, 'blocked');
     expect(signal.aborted).toBe(true);

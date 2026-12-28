@@ -23,6 +23,7 @@ import { gatewayRequestKey, gatewayWorkspaceKey, requireGatewayWorkspaceRequestT
 import { workspaceContext } from '../workspace/workspaceContext.js';
 import { managementGateway, managementWorkspace, onDidChangePanelManagementTarget } from '../workspace/managementTarget.js';
 import { WorkspaceMcpCatalog, mcpCatalogKey, pendingMcpOperation, type McpWorkspaceRequestTarget } from './catalog.js';
+import { chooseDesktop } from './configuration.js';
 import { WorkspaceMcpServer } from './server.js';
 import { watchPluginRuntimeStatus } from '../../../web/src/api/pluginRuntimeStatus.js';
 import './mcp.css';
@@ -342,7 +343,8 @@ export class WorkspaceMcpService extends Disposable implements IMcpService {
     const key = mcpCatalogKey(target);
     let scope = this.scopes.get(key);
     if (!scope) {
-      scope = { catalog: new WorkspaceMcpCatalog(target, label, () => this.publish()), models: new Map() };
+      scope = { catalog: new WorkspaceMcpCatalog(target, label, () => this.publish(),
+        async (service, signal) => (await chooseDesktop(this.quickInput, target.gateway_id, signal, service)).route), models: new Map() };
       this.scopes.set(key, scope);
     }
     return scope;

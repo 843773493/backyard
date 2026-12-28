@@ -55,6 +55,7 @@ from app.schemas.internal_v2.derived_execution import (
 )
 from app.schemas.internal_v2.job import JobDTO
 from app.schemas.internal_v2.persistent_task import (
+    BoundHistoryMemoryAction,
     HistoryMemoryActionDTO,
     PersistentTaskConfigurationDTO,
     PersistentTaskRecordDTO,
@@ -261,10 +262,9 @@ class PersistentTaskRuntime:
             # 发布事务不能重新进入 Goal 异步锁，也不能把归属捕获延迟到编辑之后。
             owner = self.goals.started_owner(event.payload.session_id, event.payload.thread_id)
             if owner is not None:
-                goal = self.store.goal_read(event.payload.session_id)
-                assert goal is not None
-                bind_execution(self, owner, session_id=event.payload.session_id, thread_id=event.payload.thread_id,
-                               job_id=event.job_id, control_revision=goal.control_revision)
+                goal_id, revision = owner
+                bind_execution(self, goal_id, session_id=event.payload.session_id, thread_id=event.payload.thread_id,
+                               job_id=event.job_id, control_revision=revision)
             task_owner = self._saver.task_execution_owner(event.payload.session_id, event.payload.thread_id, event.job_id)
             if task_owner is not None:
                 task_id, run_id, revision = task_owner
@@ -413,6 +413,14 @@ class PersistentTaskRuntime:
                     resource, owner_session, owner_thread = parse_session_thread_uri(configuration.action.target_uri)
                     if (resource.scope_id, owner_session, owner_thread) == target:
                         deliveries.append((run, configuration))
+            # 删除准入已关闭。远端核验不能占用任务锁或会话删除结算锁。
+            memory_receipts = {
+                run.run_id: await self._delivery_receipt(run, configuration, session_id, thread_id, None)
+                for run, configuration in deliveries if isinstance(configuration.action, HistoryMemoryActionDTO)
+            }
+            async with self.locks.lock_for(task.task_id):
+                deliveries = [(run, configuration) for run, configuration in deliveries
+                              if self.store.run(task.task_id, run.run_id).phase == "delivering"]
                 usage = self.store.usage_state(task.task_id).accounted_jobs
                 jobs = {job_id for job_id, entry in usage.items() if entry.execution is not None
                         and entry.execution.role == "work" and entry.outcome is None
@@ -421,9 +429,12 @@ class PersistentTaskRuntime:
                     async with self._sessions.session_deletion_settlement(session_id):
                         self._sessions.path_resolver.resolve_thread_node(session_id, thread_id)
                         for run, configuration in deliveries:
-                            delivery = await self._delivery_receipt(
-                                run, configuration, session_id, thread_id, action_context(configuration, run),
-                            )
+                            if isinstance(configuration.action, HistoryMemoryActionDTO):
+                                delivery = memory_receipts[run.run_id]
+                            else:
+                                delivery = await self._delivery_receipt(
+                                    run, configuration, session_id, thread_id, action_context(configuration, run),
+                                )
                             if delivery is None:
                                 self.store.advance(run, phase="suppressed", now=self.clock(),
                                                    error="原投递未受理，目标已删除", lifecycle="needs_attention")
@@ -699,11 +710,15 @@ class PersistentTaskRuntime:
         source_id = f"persistent-task:{run.task_id}"
         action = configuration.action
         if isinstance(action, HistoryMemoryActionDTO):
+            gateway_token = set_current_gateway_id(parse_session_thread_uri(action.target_uri)[0].gateway_authority)
             token = set_current_request_id(run.request_id)
             try:
-                revision = await self._memory.history_publication_revision(run.run_id, target=action.memory_target)
+                revision = await self._memory.history_publication_revision(
+                    run.run_id, route=action.route if isinstance(action, BoundHistoryMemoryAction) else None,
+                )
             finally:
                 reset_current_request_id(token)
+                reset_current_gateway_id(gateway_token)
             return TaskDeliveryDTO(state="saved", source_id=source_id, source_revision=revision) if revision else None
         assert message is not None
         if action.delivery_mode == "mailbox":
@@ -751,6 +766,24 @@ class PersistentTaskRuntime:
         self.notify(run.task_id, run.run_id)
         return delivery.job_id
 
+    def _may_deliver(self, run: PersistentTaskRunDTO) -> bool:
+        if self.store.run(run.task_id, run.run_id).phase != "delivering":
+            return False
+        task = self.store.get_persistent_task(run.task_id)
+        if task.revision == run.task_revision and (task.lifecycle == "active" or run.check_only):
+            return True
+        self.store.advance(run, phase="suppressed", now=self.clock(), error="任务 revision 或生命周期已变化，未投递动作")
+        self.notify(run.task_id, run.run_id)
+        return False
+
+    @asynccontextmanager
+    async def _delivery_admission(self, run: PersistentTaskRunDTO) -> AsyncIterator[None]:
+        # 跨端核验结束后才领取短锁。原操作已交接时只查回执，不再走新准入。
+        async with self.locks.lock_for(run.task_id):
+            if not self._may_deliver(run):
+                raise HistoryRunSupersededError("任务已变化，取消本次准入")
+            yield
+
     async def _process_run(self, run: PersistentTaskRunDTO) -> None:
         await observe_phase(run.run_id, "task.run.loaded", details={"task_id": run.task_id})
         configuration = self.store.configuration(run)
@@ -771,179 +804,140 @@ class PersistentTaskRuntime:
         message = None if isinstance(action, HistoryMemoryActionDTO) else action_context(configuration, run)
         context_mode = configuration.context.mode
         input_receipt = None
-        async with self.locks.lock_for(run.task_id):
-            if self.store.run(run.task_id, run.run_id).phase != "delivering":
-                return
-            # 先核对原 source owner，再判断新准入；暂停或编辑不能抹掉已接受事实。
-            try:
-                if isinstance(action, HistoryMemoryActionDTO):
+        if self.store.run(run.task_id, run.run_id).phase != "delivering":
+            return
+        model = configuration.condition.model
+        gateway_token = set_current_gateway_id(resource.gateway_authority)
+        request_token = set_current_request_id(run.request_id)
+        input_operation_id = None
+        stage = "delivery-reconcile"
+        delivery = None
+        try:
+            # 原操作可能已经提交。即使任务被暂停，仍须承认这份回执。
+            if isinstance(action, HistoryMemoryActionDTO):
+                delivery = await self._delivery_receipt(run, configuration, session_id, thread_id, message)
+            else:
+                async with self.locks.lock_for(run.task_id), self._sessions.session_read_admission(session_id):
+                    self._sessions.path_resolver.resolve_readable_thread_node(session_id, thread_id)
                     delivery = await self._delivery_receipt(run, configuration, session_id, thread_id, message)
+            if delivery is None:
+                if model is not None and model.history is not None:
+                    async with self.locks.lock_for(run.task_id):
+                        if not self._may_deliver(run):
+                            return
+                        sources = self.store.history_sources(run.run_id)
+                    lost = await lost_history_sources(self._history_transport, model.history, sources)
+                    if lost:
+                        async with self._delivery_admission(run):
+                            self.store.reopen_history_delivery(run, lost)
+                            self.notify(run.task_id, run.run_id)
+                        return
+                if isinstance(action, HistoryMemoryActionDTO):
+                    stage = "history-memory-publication"
+                    assert model is not None and model.history is not None
+                    if not isinstance(action, BoundHistoryMemoryAction):
+                        raise TaskCheckError("长期记忆任务缺少已确认的发布目标，请重新确认")
+                    revision = await self._memory.publish_history(
+                        session_id, thread_id, action_id=run.run_id, audience=action.memory_audience,
+                        entries=history_memory_entries(model.history, sources), route=action.route,
+                        default_personal=action.memory_default, handoff=self._delivery_admission(run),
+                    )
+                    delivery = TaskDeliveryDTO(state="saved", source_id=source_id, source_revision=revision)
                 else:
-                    async with self._sessions.session_read_admission(session_id):
-                        self._sessions.path_resolver.resolve_readable_thread_node(session_id, thread_id)
-                        delivery = await self._delivery_receipt(run, configuration, session_id, thread_id, message)
-            except SessionArchiveConflictError as error:
-                if error.code != "thread_deleted":
-                    raise
+                    stage = ("mailbox-admission" if action.delivery_mode == "mailbox"
+                             else "context-admission" if action.delivery_mode == "context_only" else "execution-admission")
+                    async with self._delivery_admission(run):
+                        if action.delivery_mode == "context_only":
+                            assert message is not None
+                            receipt = await self._dispatcher.publish_context(
+                                session_id, thread_id, message, source_id=source_id, idempotency_key=run.run_id,
+                                context_mode=context_mode,
+                            )
+                            delivery = TaskDeliveryDTO(state="saved", source_id=source_id, item_id=receipt.item_id,
+                                                       source_revision=receipt.revision)
+                        elif action.delivery_mode == "mailbox":
+                            assert message is not None
+                            received = await self.mailbox.emit(
+                                session_id, thread_id, message.content, message_id=run.run_id, source_id=source_id,
+                                authorize=lambda: self._sessions.assert_new_work(session_id, thread_id),
+                            )
+                            delivery = TaskDeliveryDTO(state="mailbox_received", source_id=source_id,
+                                                       mailbox_message_id=received.message_id)
+                        else:
+                            assert message is not None
+                            metadata = {**message.metadata, "task_run_id": run.run_id}
+                            queued = PreparedInternalMessage(message.content, metadata)
+                            publication = None
+                            if context_mode == "state":
+                                publication = await self._dispatcher.publish_context(
+                                    session_id, thread_id, message, source_id=source_id,
+                                    idempotency_key=run.run_id, context_mode="state",
+                                )
+                                await observe_phase(run.run_id, "task.state.published_before_input", details={
+                                    "task_id": run.task_id, "item_id": publication.item_id,
+                                })
+                                queued = internal_message_factory.build(
+                                    kind="runtime_state_changed",
+                                    control="按本任务来源的状态处理请求，状态正文由上下文来源提供。",
+                                    sections=(PromptSection("control_context", {
+                                        "source_id": source_id, "content_revision": publication.revision,
+                                    }),),
+                                    metadata={"source": "persistent_task", "task_id": run.task_id,
+                                              "task_revision": run.task_revision, "task_run_id": run.run_id},
+                                )
+                            digest = runtime_source_operation_digest(session_id, thread_id, run.run_id)
+                            input_operation_id = f"task:{digest}"
+                            input_receipt = await self._dispatcher.submit_source_input(
+                                session_id, thread_id, queued, source="persistent_task", source_id=source_id,
+                                operation_id=input_operation_id, message_id=f"rmsg_{digest}",
+                                submission_hash=sha256_jcs({"content": queued.content, "metadata": queued.metadata,
+                                                            "delivery": action.delivery_mode}),
+                                delivery="after_execution" if action.delivery_mode == "queue" else "start_or_steer_turn",
+                            )
+                            delivery = TaskDeliveryDTO(
+                                state="accepted", source_id=source_id, input_operation_id=input_receipt.operation_id,
+                                item_id=publication.item_id if publication is not None else None,
+                                source_revision=publication.revision if publication is not None else None,
+                            )
+        except HistoryRunSupersededError:
+            return
+        except (SessionArchiveConflictError, SessionDeletionPendingError) as error:
+            if isinstance(error, SessionArchiveConflictError) and error.code != "thread_deleted":
+                raise
+            if self.store.run(run.task_id, run.run_id).phase == "delivering":
                 self._waiting_actions.add(run.run_id)
-                return
-            except SessionDeletionPendingError:
-                self._waiting_actions.add(run.run_id)
-                return
-            except WorkspaceSessionContextAccessError as error:
-                self._wait_for_history_connection(run, error)
-                return
-            except NotFoundError as error:
-                self.store.advance(run, phase="failed", now=self.clock(),
-                    error=failure_detail(error, stage="delivery-reconcile",
-                        label=f"无法核实原投递: task_id={run.task_id}, run_id={run.run_id}, target={action.target_uri}"),
-                    lifecycle="needs_attention")
-                self.notify(run.task_id, run.run_id)
-                return
-            except (SQLiteError, OSError) as error:
+            return
+        except WorkspaceSessionContextAccessError as error:
+            async with self.locks.lock_for(run.task_id):
+                if self.store.run(run.task_id, run.run_id).phase == "delivering":
+                    self._wait_for_history_connection(run, error)
+            return
+        except (NotFoundError, ValueError, SQLiteError, OSError) as error:
+            if isinstance(error, (SQLiteError, OSError)) and not isinstance(error, PermissionError):
                 if not isinstance(action, HistoryMemoryActionDTO):
                     raise
-                self.store.advance(run, phase="failed", now=self.clock(),
-                    error=failure_detail(error, stage="delivery-reconcile",
-                        label=f"无法核实长期记忆动作结果: task_id={run.task_id}, run_id={run.run_id}"),
-                    lifecycle="needs_attention")
-                self.notify(run.task_id, run.run_id)
-                return
-            if delivery is None:
-                task = self.store.get_persistent_task(run.task_id)
-                if task.revision != run.task_revision or (task.lifecycle != "active" and not run.check_only):
-                    self.store.advance(run, phase="suppressed", now=self.clock(), error="任务 revision 或生命周期已变化，未投递动作")
-                    self.notify(run.task_id, run.run_id)
-                    return
-                model = configuration.condition.model
-                frozen_publication = (isinstance(action, HistoryMemoryActionDTO) and action.memory_target is not None
-                                      and await self._memory.delivery_target(run.run_id) is not None)
-                if model is not None and model.history is not None and not frozen_publication:
-                    request_token = set_current_request_id(run.request_id)
-                    try:
-                        lost = await lost_history_sources(
-                            self._history_transport, model.history, self.store.history_sources(run.run_id),
-                        )
-                    except WorkspaceSessionContextAccessError as error:
-                        self._wait_for_history_connection(run, error)
-                        return
-                    finally:
-                        reset_current_request_id(request_token)
-                    if lost:
-                        self.store.reopen_history_delivery(run, lost)
-                        self.notify(run.task_id, run.run_id)
-                        return
-                gateway_token = set_current_gateway_id(resource.gateway_authority)
-                request_token = set_current_request_id(run.request_id)
-                input_operation_id = None
-                try:
-                    # 同一任务管理操作与 source 准入串行；不等待工作模型完成。
-                    if isinstance(action, HistoryMemoryActionDTO):
-                        assert model is not None and model.history is not None
-                        entries = history_memory_entries(model.history, self.store.history_sources(run.run_id))
-                        revision = await self._memory.publish_history(
-                            session_id, thread_id, action_id=run.run_id, audience=action.memory_audience, entries=entries,
-                            target=action.memory_target,
-                        )
-                        delivery = TaskDeliveryDTO(state="saved", source_id=source_id, source_revision=revision)
-                    elif action.delivery_mode == "context_only":
-                        assert message is not None
-                        receipt = await self._dispatcher.publish_context(
-                            session_id, thread_id, message, source_id=source_id, idempotency_key=run.run_id,
-                            context_mode=context_mode,
-                        )
-                        delivery = TaskDeliveryDTO(state="saved", source_id=source_id, item_id=receipt.item_id,
-                                                   source_revision=receipt.revision)
-                    elif action.delivery_mode == "mailbox":
-                        assert message is not None
-                        received = await self.mailbox.emit(
-                            session_id, thread_id, message.content, message_id=run.run_id, source_id=source_id,
-                            authorize=lambda: self._sessions.assert_new_work(session_id, thread_id),
-                        )
-                        delivery = TaskDeliveryDTO(state="mailbox_received", source_id=source_id,
-                                                   mailbox_message_id=received.message_id)
-                    else:
-                        assert message is not None
-                        metadata = {**message.metadata, "task_run_id": run.run_id}
-                        queued = PreparedInternalMessage(message.content, metadata)
-                        publication = None
-                        if context_mode == "state":
-                            publication = await self._dispatcher.publish_context(
-                                session_id, thread_id, message, source_id=source_id,
-                                idempotency_key=run.run_id, context_mode="state",
-                            )
-                            await observe_phase(run.run_id, "task.state.published_before_input", details={
-                                "task_id": run.task_id, "item_id": publication.item_id,
-                            })
-                            queued = internal_message_factory.build(
-                                kind="runtime_state_changed",
-                                control="按本任务来源的状态处理请求，状态正文由上下文来源提供。",
-                                sections=(PromptSection("control_context", {
-                                    "source_id": source_id, "content_revision": publication.revision,
-                                }),),
-                                metadata={"source": "persistent_task", "task_id": run.task_id,
-                                          "task_revision": run.task_revision, "task_run_id": run.run_id},
-                            )
-                        digest = runtime_source_operation_digest(session_id, thread_id, run.run_id)
-                        input_operation_id = f"task:{digest}"
-                        input_receipt = await self._dispatcher.submit_source_input(
-                            session_id, thread_id, queued, source="persistent_task", source_id=source_id,
-                            operation_id=input_operation_id, message_id=f"rmsg_{digest}",
-                            submission_hash=sha256_jcs({"content": queued.content, "metadata": queued.metadata,
-                                                        "delivery": action.delivery_mode}),
-                            delivery="after_execution" if action.delivery_mode == "queue" else "start_or_steer_turn",
-                        )
-                        delivery = TaskDeliveryDTO(
-                            state="accepted", source_id=source_id, input_operation_id=input_receipt.operation_id,
-                            item_id=publication.item_id if publication is not None else None,
-                            source_revision=publication.revision if publication is not None else None,
-                        )
-                except SessionArchiveConflictError as error:
-                    if error.code != "thread_deleted":
-                        raise
-                    self._waiting_actions.add(run.run_id)
-                    return
-                except SessionDeletionPendingError:
-                    self._waiting_actions.add(run.run_id)
-                    return
-                except WorkspaceSessionContextAccessError as error:
-                    self._wait_for_history_connection(run, error)
-                    return
-                except (NotFoundError, PermissionError, TaskCheckError, ValueError) as error:
-                    # 已受理后的派发故障保留原 Run 供对账，不能结算为准入失败。
-                    if input_operation_id is not None and self._saver.composer_queue_receipt(
-                        session_id, thread_id, input_operation_id,
-                    ) is not None:
-                        raise
-                    stage = (
-                        "history-memory-publication" if isinstance(action, HistoryMemoryActionDTO)
-                        else "mailbox-admission" if action.delivery_mode == "mailbox"
-                        else "context-admission" if action.delivery_mode == "context_only" else "execution-admission"
-                    )
-                    self.store.advance(run, phase="failed", now=self.clock(),
-                        error=failure_detail(error, stage=stage,
-                            label=f"持久任务动作准入失败: task_id={run.task_id}, run_id={run.run_id}, target={action.target_uri}"),
-                        lifecycle="needs_attention")
-                    self.notify(run.task_id, run.run_id)
-                    return
-                except (SQLiteError, OSError) as error:
-                    if not isinstance(action, HistoryMemoryActionDTO):
-                        raise
+                if stage == "history-memory-publication":
                     try:
                         delivery = await self._delivery_receipt(run, configuration, session_id, thread_id, message)
                     except (SQLiteError, OSError) as receipt_error:
                         error.add_note(f"原动作回执查询失败: {type(receipt_error).__name__}")
-                        delivery = None
-                    if delivery is None:
-                        self.store.advance(run, phase="failed", now=self.clock(),
-                            error=failure_detail(error, stage="history-memory-publication",
-                                label=f"长期记忆动作结果未确认: task_id={run.task_id}, run_id={run.run_id}"),
-                            lifecycle="needs_attention")
-                        self.notify(run.task_id, run.run_id)
+            if input_operation_id is not None and self._saver.composer_queue_receipt(
+                session_id, thread_id, input_operation_id,
+            ) is not None:
+                raise
+            if delivery is None:
+                async with self.locks.lock_for(run.task_id):
+                    if self.store.run(run.task_id, run.run_id).phase != "delivering":
                         return
-                finally:
-                    reset_current_gateway_id(gateway_token)
-                    reset_current_request_id(request_token)
+                    self.store.advance(run, phase="failed", now=self.clock(),
+                        error=failure_detail(error, stage=stage,
+                            label=f"持久任务动作失败: task_id={run.task_id}, run_id={run.run_id}, target={action.target_uri}"),
+                        lifecycle="needs_attention")
+                    self.notify(run.task_id, run.run_id)
+                return
+        finally:
+            reset_current_gateway_id(gateway_token)
+            reset_current_request_id(request_token)
         if input_receipt is None and delivery.input_operation_id is not None:
             input_receipt = await self._dispatcher.recover_source_input(
                 session_id, thread_id, operation_id=delivery.input_operation_id,
@@ -961,6 +955,25 @@ class PersistentTaskRuntime:
             if job_id is not None:
                 self._usage_pending.setdefault(run.task_id, set()).add(job_id)
                 self._execution_pending.add(run.task_id)
+
+    async def confirm_memory_action(self, action: HistoryMemoryActionDTO) -> BoundHistoryMemoryAction:
+        default = action.memory_default or (action.memory_audience == "home" and action.memory_target is None)
+        route = await self._memory.resolve_publication_route(
+            audience=action.memory_audience, target=None if default else action.memory_target,
+        )
+        if default and action.memory_target is not None and action.memory_target != route.target:
+            raise ValueError("个人记忆来源已变更，请重新确认发布目标")
+        if route.entry_gateway_id != parse_session_thread_uri(action.target_uri)[0].gateway_authority:
+            raise ValueError("长期记忆任务的发起 Gateway 与选路入口不一致")
+        if isinstance(action, BoundHistoryMemoryAction):
+            if action.route != route:
+                raise ValueError("记忆目标的原连接登记已变更，请重新确认发布目标")
+            return action
+        return BoundHistoryMemoryAction(
+            type_id=action.type_id, version=action.version, target_uri=action.target_uri,
+            memory_audience=action.memory_audience, memory_default=default, memory_target=route.target,
+            registration_id=route.registration_id,
+        )
 
     async def _check(self, run: PersistentTaskRunDTO,
                      configuration: PersistentTaskConfigurationDTO) -> PersistentTaskRunDTO | None:
@@ -983,7 +996,7 @@ class PersistentTaskRuntime:
                 self.store.advance(run, phase="suppressed", now=self.clock(), error="任务 revision 或生命周期已变化，未执行判断")
                 self.notify(run.task_id, run.run_id)
                 return None
-            if launching and (not model_check or history is not None):
+            if launching and not model_check:
                 self.store.advance(run, phase="checking", now=self.clock())
                 run = run.model_copy(update={"phase": "checking"})
                 self.notify(run.task_id, run.run_id)
@@ -995,14 +1008,34 @@ class PersistentTaskRuntime:
                 async def evaluate(batch_key: str, previous: str | None, evidence: BoundedDerivedText) -> str | None:
                     return await self._check_model(run, configuration, batch_key=batch_key, previous=previous, evidence=evidence)
 
+                action = configuration.action
+                gateway_token = set_current_gateway_id(parse_session_thread_uri(action.target_uri)[0].gateway_authority)
                 request_token = set_current_request_id(run.request_id)
                 try:
+                    if launching:
+                        if isinstance(action, HistoryMemoryActionDTO):
+                            if not isinstance(action, BoundHistoryMemoryAction):
+                                raise TaskCheckError("长期记忆任务缺少已确认的发布目标，请重新确认")
+                            try:
+                                await self.confirm_memory_action(action)
+                            except ValueError as error:
+                                raise TaskCheckError(str(error)) from error
+                        async with self.locks.lock_for(run.task_id):
+                            task = self.store.get_persistent_task(run.task_id)
+                            if task.revision != run.task_revision or (task.lifecycle != "active" and not run.check_only):
+                                self.store.advance(run, phase="suppressed", now=self.clock(), error="任务已变化，取消历史取材")
+                                self.notify(run.task_id, run.run_id)
+                                return None
+                            self.store.advance(run, phase="checking", now=self.clock())
+                            run = run.model_copy(update={"phase": "checking"})
+                            self.notify(run.task_id, run.run_id)
                     decision = await check_history(
                         self.store, self._history_transport, run, history, evaluate,
                         memory_output=isinstance(configuration.action, HistoryMemoryActionDTO),
                     )
                 finally:
                     reset_current_request_id(request_token)
+                    reset_current_gateway_id(gateway_token)
             elif model_check:
                 content = await self._check_model(run, configuration)
                 if content is None:
@@ -1157,7 +1190,7 @@ class PersistentTaskRuntime:
         watcher.add_done_callback(lambda _completed: self._wake.set())
 
     def _wait_for_history_connection(self, run: PersistentTaskRunDTO, error: WorkspaceSessionContextAccessError) -> None:
-        if error.status_code is not None and error.status_code < 500 and error.status_code != 408:
+        if error.owner_rejected:
             self.store.advance(run, phase="failed", now=self.clock(), error=str(error),
                                lifecycle=None if run.check_only else "needs_attention")
             self.notify(run.task_id, run.run_id)

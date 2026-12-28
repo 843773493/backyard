@@ -8,11 +8,14 @@ from app.domain.itemized.execution_admission import (
     ExecutionAdmission,
     ExecutionTerminalResult,
     InternalExecutionInterrupt,
+    TurnExecutionInterrupt,
 )
-from app.domain.itemized.hashing import canonical_json_bytes
+from app.domain.itemized.execution_queue import ExecutionQueueRecord
+from app.domain.itemized.hashing import freeze_item_value
 from app.domain.itemized.identity.item_projection import ToolExecutionEvidence
 from app.domain.itemized.records import CanonicalItemRecord
 
+ToolResultRecovery = Literal["observation", "restart"]
 ToolResultContent = str | list[str | dict[str, object]]
 
 
@@ -48,7 +51,9 @@ class ToolResultCompletion:
                 raise ValueError(f"ToolResultCompletion.{name} 必须是真实非空身份")
         if not isinstance(self.content, (str, list)):
             raise TypeError("工具终态正文必须是字符串或有序内容块")
-        canonical_json_bytes({"content": self.content, "artifact": self.artifact})
+        # 交接时脱离工具的可复用容器，Item owner 可直接沿用已冻结的子树。
+        object.__setattr__(self, "content", freeze_item_value(self.content))
+        object.__setattr__(self, "artifact", freeze_item_value(self.artifact))
         if self.tool_outcome not in {"success", "failure", "cancelled", "unknown"}:
             raise ValueError(f"未知工具终态: {self.tool_outcome}")
         if self.tool_execution is not None and (
@@ -67,15 +72,19 @@ class TurnTerminalStatusWriter(Protocol):
 
     def execution_terminal_result(self, admission: ExecutionAdmission, *, checkpoint_ns: str = "") -> ExecutionTerminalResult | None: ...
 
+    def execution_queue_record(self, session_id: str, thread_id: str, job_id: str) -> ExecutionQueueRecord: ...
+
+    def turn_execution_interrupt(self, admission: ExecutionAdmission) -> TurnExecutionInterrupt | None: ...
+
     def internal_execution_interrupt(self, admission: ExecutionAdmission) -> InternalExecutionInterrupt | None: ...
 
     def execution_admission_for_job(self, session_id: str, *, thread_id: str, job_id: str, checkpoint_ns: str = "") -> ExecutionAdmission | None: ...
 
     def commit_tool_result(
         self, *, session_id: str, thread_id: str, job_id: str,
-        completion: ToolResultCompletion, recovery: bool = False,
+        completion: ToolResultCompletion, recovery: ToolResultRecovery | None = None,
         checkpoint_ns: str = "",
-    ) -> CanonicalItemRecord: ...
+    ) -> CanonicalItemRecord | None: ...
 
     def mark_job_terminal_status(
         self,

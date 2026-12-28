@@ -10,7 +10,6 @@ from collections.abc import Mapping
 import pytest
 
 from app.domain.itemized.hashing import canonical_json_bytes
-from app.domain.itemized.serialization import normalize_wire_request
 from tests.integration.backend.sessions.test_persistent_tasks import _target
 from tests.integration.backend.sessions.test_runtime_source_pipeline import (
     RuntimeSourceCase,
@@ -22,6 +21,7 @@ from tests.integration.backend.sessions.test_runtime_source_pipeline import (
     source_case as source_case,  # noqa: PLC0414 - 使用当前文件的隔离工作区和真实 Terminal。
 )
 from tests.support.rollout.request_snapshots import read_retained_request_snapshots
+from tests.support.sealed_request_audit import assert_ordinary_dispatch
 
 
 @pytest.mark.skipif(os.name == "nt", reason="真实 POSIX 符号链接循环；Windows 原生路径另行验收")
@@ -76,7 +76,7 @@ async def test_native_workdir_failure_is_private_durable_and_recoverable(
     (directory / "probe.txt").write_text("NATIVE_CWD_RECOVERED", encoding="utf-8")
     second, final = await case.plan(session_id, [
         _tool_reply("exec_command", {"cmd": "cat probe.txt", "workdir": directory.name,
-                                    "yield_time_ms": 1000}, "cwd-recovered"),
+                                    "yield_time_ms": 10000}, "cwd-recovered"),
         {"content": "指定目录恢复后已执行。"},
     ])
     successor = await _send(case, session_id, "原目录已修复，重新执行同一命令。")
@@ -98,10 +98,11 @@ async def test_native_workdir_failure_is_private_durable_and_recoverable(
     previous_job = await case.client.get(f"/api/v1/jobs/{job_id}")
     assert previous_job.status_code == 200 and previous_job.json()["data"] == job
     assert case.call_count(session_id, thread_id) == 4
-    for assembly in read_retained_request_snapshots(case.container.checkpointer._storage, session_id, thread_id):
+    assemblies = read_retained_request_snapshots(case.container.checkpointer._storage, session_id, thread_id)
+    assert [item.model_call_id for item in assemblies] == [first_call, failure_read, second, final]
+    for assembly in assemblies:
         assert (assembly.session_id, assembly.thread_id) == (session_id, thread_id)
         assert isinstance(assembly.model_call_id, str)
-        assert assembly.request_hash_preimage == normalize_wire_request(case.request(assembly.model_call_id))
-        assembly.validate_hashes()
+        assert_ordinary_dispatch(case.container.checkpointer, assembly, case.request(assembly.model_call_id))
     case.write_actual("native-cwd-failure", {"job": job, "stream": frozen_stream,
         "tool_result": result.payload, "recovered": executed, "calls": [first_call, failure_read, second, final]})

@@ -3,13 +3,9 @@
 from __future__ import annotations
 
 import asyncio
-import contextvars
 import time
-from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
 
 import httpx
-from backyard_plugin_sdk.request_context import require_current_request_id
 from pydantic import ValidationError
 
 from app.core.failures import (
@@ -28,7 +24,11 @@ from app.schemas.internal_v2.resource_navigation import (
     ResourceNavigationRequest,
     ResourceNavigationResultDTO,
 )
-from app.services.infrastructure.gateway_client_common import GatewayTransportConnection
+from app.services.infrastructure.gateway_client_common import (
+    GatewayCall,
+    GatewayRequests,
+    GatewayResponseTooLarge,
+)
 from app.services.infrastructure.resource_platform.navigation_contract import (
     NAVIGATION_DEADLINE_HEADER,
     ResourceFileOperationError,
@@ -55,59 +55,47 @@ def navigation_http_error(error: httpx.HTTPStatusError, *, uri: str, request_id:
     return mark_public_failure(failure, detail)
 
 
-async def send_navigation_request(outgoing: httpx.Request, *, deadline: float) -> httpx.Response:
-    """HTTPX 分阶段 timeout 之外，整个发送/读取共用原调用总期限。"""
+async def send_navigation_request(
+    requests: GatewayRequests, path: str, request: ResourceNavigationRequest, *, deadline: float,
+) -> tuple[httpx.Response, str]:
+    """文件和 Skill 导航共用原期限及响应上限，错误仍归导航合同。"""
     check_navigation_deadline(deadline)
     try:
-        async with asyncio.timeout(max(0, deadline - time.monotonic())):
-            async with httpx.AsyncClient(trust_env=False, follow_redirects=False) as client:
-                return await client.send(outgoing)
+        return await requests.request(
+            GatewayCall.QUERY, path, json_body=request.model_dump(),
+            target_headers={NAVIGATION_DEADLINE_HEADER: str(navigation_deadline_at(deadline))},
+            deadline=asyncio.get_running_loop().time() + (deadline - time.monotonic()),
+            max_response_bytes=request.max_response_bytes,
+        )
     except (TimeoutError, httpx.TimeoutException) as error:
         raise ResourceFileOperationError("output_limit_exceeded", "文件导航超过本次总期限", reason="deadline") from error
-
-
-def send_navigation_request_sync(outgoing: httpx.Request, *, deadline: float) -> httpx.Response:
-    # 同步工具也使用同一有界 HTTP 实现；独立事件循环不借用来源观察连接。
-    context = contextvars.copy_context()
-    with ThreadPoolExecutor(max_workers=1, thread_name_prefix="file-navigation") as executor:
-        return executor.submit(context.run, asyncio.run, send_navigation_request(outgoing, deadline=deadline)).result()
-
+    except GatewayResponseTooLarge as error:
+        raise ResourceFileOperationError("output_limit_exceeded", "Gateway 文件导航回执超过响应预算", reason="response_byte_limit") from error
 
 
 class GatewayResourceNavigation:
     """只传输固定 URI，不接受宿主路径、endpoint 或激活工作区。"""
 
-    def __init__(self, *, workspace_id: str, connection: GatewayTransportConnection, local_token_supplier: Callable[[], str]) -> None:
+    def __init__(self, *, workspace_id: str, requests: GatewayRequests) -> None:
         self._workspace_id = workspace_id
-        self._connection, self._local_token_supplier = connection, local_token_supplier
-
-    def _request(self, request: ResourceNavigationRequest, *, deadline: float) -> tuple[str, httpx.Request]:
-        parsed = parse_resource_uri(request.uri)
-        if parsed.gateway_authority is None or parsed.scope not in {"workspace", "gateway"}:
-            raise ResourceUriResolveError("scope_mismatch", "Gateway 文件传输必须固定目标 authority 和资源根")
-        request_id = require_current_request_id("Gateway 文件导航")
-        outgoing = httpx.Request("POST", self._connection.resolve_gateway_url()
-            + f"/api/gateway/resource-navigation/workspaces/{self._workspace_id}",
-            headers={"X-Local-Token": self._local_token_supplier(), "X-Request-ID": request_id,
-                     NAVIGATION_DEADLINE_HEADER: str(navigation_deadline_at(deadline))},
-            json=request.model_dump(), extensions={"timeout": httpx.Timeout(min(
-                self._connection.resolve_timeout_seconds(), max(0, deadline - time.monotonic()),
-            )).as_dict()})
-        return parsed.gateway_authority, outgoing
+        self._requests = requests
 
     def navigate_sync(self, request: ResourceNavigationRequest, *, deadline: float | None = None) -> ResourceNavigationResultDTO:
         deadline = navigation_deadline(request, deadline=deadline)
-        gateway_id, outgoing = self._request(request, deadline=deadline)
-        response = send_navigation_request_sync(outgoing, deadline=deadline)
-        result = self._response(response, request, outgoing.headers["X-Request-ID"], gateway_id)
-        check_navigation_deadline(deadline)
-        return result
+        try:
+            return self._requests.from_worker(lambda: self.navigate(request, deadline=deadline), deadline=deadline)
+        except TimeoutError as error:
+            raise ResourceFileOperationError("output_limit_exceeded", "文件导航超过本次总期限", reason="deadline") from error
 
     async def navigate(self, request: ResourceNavigationRequest, *, deadline: float | None = None) -> ResourceNavigationResultDTO:
         deadline = navigation_deadline(request, deadline=deadline)
-        gateway_id, outgoing = self._request(request, deadline=deadline)
-        response = await send_navigation_request(outgoing, deadline=deadline)
-        result = self._response(response, request, outgoing.headers["X-Request-ID"], gateway_id)
+        parsed = parse_resource_uri(request.uri)
+        if parsed.gateway_authority is None or parsed.scope not in {"workspace", "gateway"}:
+            raise ResourceUriResolveError("scope_mismatch", "Gateway 文件传输必须固定目标 authority 和资源根")
+        response, request_id = await send_navigation_request(
+            self._requests, f"/api/gateway/resource-navigation/workspaces/{self._workspace_id}", request, deadline=deadline,
+        )
+        result = self._response(response, request, request_id, parsed.gateway_authority)
         check_navigation_deadline(deadline)
         return result
 
@@ -137,6 +125,4 @@ class GatewayResourceNavigation:
             raise FederationError(FEDERATION_MALFORMED_FRAME, "Gateway 文件导航响应不符合目标 owner 合同") from error
         if envelope.code != 0 or envelope.data is None:
             raise FederationError(FEDERATION_MALFORMED_FRAME, "Gateway 文件导航响应缺少成功结果")
-        if len(response.content) > request.max_response_bytes:
-            raise ResourceFileOperationError("output_limit_exceeded", "Gateway 文件导航回执超过响应预算", reason="response_byte_limit")
         return qualify_navigation_result(envelope.data, uri=request.uri, gateway_id=gateway_id)

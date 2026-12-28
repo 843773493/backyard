@@ -63,7 +63,7 @@ async def test_tool_error_closes_activity_without_fabricating_a_result(
     )
     assert result.successful_tool_calls == ()
     assert get_interruptible_phase() == "text"
-    activities = [call.args for call in writer.commit.await_args_list if call.args[0].startswith("activity.")]
+    activities = [call.args for call in writer.emit.await_args_list if call.args[0].startswith("activity.")]
     assert [entry[0] for entry in activities] == ["activity.started", "activity.updated", "activity.failed"]
     assert {entry[1]["kind"] for entry in activities} == {kind}
     assert len({entry[1]["activity_id"] for entry in activities}) == 1
@@ -80,13 +80,13 @@ async def test_tool_error_closes_activity_without_fabricating_a_result(
     assert str(error) in diagnostic.getMessage()
     # callback 交付的原异常可能尚未被 raise；不能为它伪造 traceback。
     assert "PermissionError:" in diagnostic.getMessage()
-    assert not [call for call in writer.commit.await_args_list if call.args[0] == "tool.completed"]
+    assert not [call for call in writer.emit.await_args_list if call.args[0] == "tool.completed"]
 
     # 框架处理异常后的配对消息才是权威正文，不能被早到callback异常字符串替换。
     message = ToolMessage(content="框架返回的完整错误（含参数与校验提示）", status="error", tool_call_id="call_invalid", name=tool_name)
     await runtime.complete_tool_from_message(message, model_call_id="model_error")
     await runtime.complete_tool_from_message(message, model_call_id="model_error")
-    results = [call.args[1] for call in writer.commit.await_args_list if call.args[0] == "tool.completed"]
+    results = [call.args[1] for call in writer.emit.await_args_list if call.args[0] == "tool.completed"]
     assert len(results) == 1 and results[0]["result"] == message.content
     assert results[0]["tool_execution_id"] == "run_invalid" and results[0]["status"] == "failed"
     tool_result_sink.assert_awaited_once()

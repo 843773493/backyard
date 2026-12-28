@@ -5,13 +5,11 @@ from __future__ import annotations
 import hashlib
 import json
 import zipfile
-from collections.abc import Iterator
-from contextlib import contextmanager
 from pathlib import Path
 
 import commentjson
 import httpx
-from websockets.sync.client import ClientConnection, connect
+from websockets.sync.client import ClientConnection
 
 from app.schemas.gateway.service_plugin import PluginSlotStatusDTO
 from tests.harness.python.run_context import TestRunContext
@@ -20,31 +18,10 @@ from tests.support.plugin_package import install_plugin, native_plugin_target
 OBSERVATION_BASE = "/api/gateway/service-plugins/stream.probe/streams/services/events/observations"
 
 
-@contextmanager
-def plugin_realtime_socket(client: httpx.Client) -> Iterator[ClientConnection]:
-    url = str(client.base_url).replace("http:", "ws:").rstrip("/") + "/api/gateway/realtime"
-    with connect(url, open_timeout=10, close_timeout=3) as socket:
-        socket.send(json.dumps({"type": "auth", "token": client.headers["X-Local-Token"]}))
-        assert json.loads(socket.recv(timeout=5))["type"] == "ready"
-        yield socket
-
-
 def subscribe_plugin_observation(socket: ClientConnection, identity: int, suffix: str,
                                  headers: dict[str, str] | None = None) -> None:
     socket.send(json.dumps({"type": "subscribe", "subscription_id": identity,
         "path": OBSERVATION_BASE + suffix, "headers": headers or {}}))
-
-
-def receive_observation(socket: ClientConnection) -> dict:
-    while True:
-        raw = socket.recv(timeout=10)
-        assert isinstance(raw, str)
-        frame = json.loads(raw)
-        if frame["type"] in {"event", "heartbeat"}:
-            socket.send(json.dumps({"type": "ack", "subscription_id": frame["subscription_id"],
-                "consumed_bytes": len(raw.encode())}))
-        if frame["type"] != "heartbeat":
-            return frame
 
 
 STREAM_PLUGIN_SOURCE = '''

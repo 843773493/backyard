@@ -3,10 +3,17 @@ from __future__ import annotations
 import asyncio
 
 import pytest
+from starlette.types import Message
+from starlette.websockets import WebSocket, WebSocketDisconnect, WebSocketState
 from websockets.exceptions import ConnectionClosed
 
-from app.gateway.federation.channel import ChannelHandshake, FederationChannelSession
+from app.gateway.federation.channel import (
+    ChannelHandshake,
+    FederationChannelSession,
+    FederationTransport,
+)
 from app.gateway.federation.identity import FederationPeerIdentity
+from app.gateway.federation.protocol import FRAME_PING, FederationFrame
 from app.gateway.federation.transport import (
     FastApiWebSocketTransport,
     WebSocketsClientTransport,
@@ -46,6 +53,8 @@ class _FailOnceConnection(FakeConnection):
 
 
 class _FailOnceWebSocket:
+    client_state = application_state = WebSocketState.CONNECTED
+
     def __init__(self) -> None:
         self.close_calls = 0
 
@@ -105,8 +114,6 @@ async def test_server_adapter_close_failure_does_not_mark_transport_closed() -> 
 
 @pytest.mark.asyncio
 async def test_server_adapter_close_keeps_code_and_reason_when_connected() -> None:
-    from starlette.websockets import WebSocket
-
     sent: list[dict[str, object]] = []
 
     async def receive() -> dict[str, object]:
@@ -146,7 +153,35 @@ async def test_server_adapter_close_keeps_code_and_reason_when_connected() -> No
     assert sum(message["type"] == "websocket.close" for message in sent) == 1
 
 
-def _channel(transport: WebSocketsClientTransport) -> FederationChannelSession:
+@pytest.mark.asyncio
+async def test_server_disconnect_during_pong_preserves_cause_and_joins() -> None:
+    ping = FederationFrame(frame_type=FRAME_PING, payload={}).encode()
+
+    messages = iter(
+        [{"type": "websocket.connect"}, {"type": "websocket.receive", "text": ping}]
+    )
+
+    async def receive() -> Message:
+        return next(messages)
+
+    async def send(message: Message) -> None:
+        if message["type"] == "websocket.send":
+            raise BrokenPipeError("peer disconnected")
+
+    websocket = WebSocket({"type": "websocket"}, receive, send)
+    await websocket.accept()
+    session = _channel(FastApiWebSocketTransport(websocket))
+    session.start()
+    reason = await session.wait_closed()
+    await session.close()
+    await session.join()
+
+    assert reason is not None and reason.code == FEDERATION_CHANNEL_CLOSED
+    assert isinstance(reason.__cause__, WebSocketDisconnect)
+    assert reason.__cause__.code == 1006
+
+
+def _channel(transport: FederationTransport) -> FederationChannelSession:
     class Handler:
         async def handle(self, *, method, request, session, deadline_at):
             del method, request, session, deadline_at

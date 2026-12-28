@@ -15,6 +15,7 @@ from app.agents.instruction_producers import (
     register_instruction_producer,
 )
 from app.agents.tools.skill_loading import create_skill_load_tool
+from app.domain.itemized.errors import ItemSchemaError
 from app.domain.itemized.hashing import canonical_json_bytes
 from app.services.infrastructure.rollout_context.runtime.context_sources.context_source_manager import (
     ContextSourceDescriptor,
@@ -86,7 +87,9 @@ async def test_skill_mode_and_cold_restore_preserve_same_name_instruction(
     restored = source_seal_case.saver.get_context_assembly(
         source_seal_case.owner.session_id, source_seal_case.owner.thread_id, assembly_id=sealed.assembly_id,
     )
-    restored.validate_hashes()
+    assert restored.plan_hash is None and restored.request_hash is None
+    with pytest.raises(ItemSchemaError, match="context-request-unavailable"):
+        restored.validate_hashes()
     assert canonical_json_bytes(restored.to_dict()) == sealed_bytes
 
 

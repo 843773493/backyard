@@ -4,6 +4,7 @@ import React, { useState } from "react";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import ThreadStatusBar, { type ThreadStatusBarProps } from "./ThreadStatusBar";
 import Actions from "./ComposerActionButtons";
+import ComposerQuestions from "./ComposerQuestions";
 import { ComposerDiagnosticsContext } from "./ComposerDiagnosticsContext";
 import { conversation } from "../chat/turn/chatTurnTestFixtures";
 import { createSessionTurnTimeline } from "../../state/session/turnTimeline";
@@ -18,9 +19,28 @@ import * as sessions from "../../api/session/sessions";
 import type { MessageStreamActivity } from "../../state/messageStream/types";
 import { t } from "../../../../shared/core/i18n/index.js";
 
+test("留言首行仅提取独立标题，跨日显示月日，复杂 Markdown 保留在正文", () => {
+  const title = "维护窗口".repeat(50);
+  const items = [`## ${title}\r\n请确认开始时间。`, "普通问题", "**请确认** 这是正文", "**[文档](https://example.org)**\n\n正文", "**只有标题**"]
+    .map((markdown, index) => ({ markdown, question_id: String(index), sequence: index + 1,
+      created_at: new Date(2022, 9, 26, 15, 7).toISOString() }));
+  let renderer!: ReactTestRenderer;
+  act(() => { renderer = create(<ComposerQuestions items={items} count={items.length} ready hasMore={false}
+    loading={false} removing={false} removeFailed={false} remove={async () => {}} loadMore={async () => {}} retry={() => {}} />); });
+  const rows = renderer.root.findAllByType("article");
+  expect(rows.map(row => row.findByProps({ className: "composer-question-meta" }).findAllByType("strong").map(node => node.children[0])))
+    .toEqual([[title], [], [], [], []]);
+  expect(rows[0].findByType("time").children[0]).toMatch(/10.*26.*15:07/);
+  expect(rows[1].findByProps({ className: "chat-markdown" }).findByType("p").children).toEqual(["普通问题"]);
+  expect(rows[3].findByType("a").props.href).toBe("https://example.org");
+  act(() => renderer.unmount());
+});
+
 function props(): ThreadStatusBarProps {
   return { conversations: [], timeline: { ...createSessionTurnTimeline("scope"), phase: "ready" }, activeJobId: null, active: true };
 }
+const workspaceKey = gatewayWorkspaceKey({ gatewayId: "gateway_00000000000040008000000000000001",
+  workspaceId: "00000000-0000-4000-8000-000000000001" });
 const menuSource = { ownerDocument: { defaultView: null }, getRootNode: () => ({}) };
 const queued = { ...conversation("queued"), jobId: null, pending: true, queueReorderable: true, queueOperationId: "original-queued",
   queueWithdrawable: true, queueSteerable: true, waitingReason: "等待当前执行结清",
@@ -148,7 +168,7 @@ test("二次压缩使用原订阅显示进度，容量失败提供模型切换�
   const observe = spyOn(sessions, "observeThreadCompaction").mockImplementation(async (...args) => {
     publishStatus = args[5];
   });
-  const owner = { port: 8027, workspaceKey: "workspace", sessionId: "session", threadId: "thread" };
+  const owner = { port: 8027, workspaceKey, sessionId: "session", threadId: "thread" };
   const target = { session_id: owner.sessionId, thread_id: owner.threadId };
   let renderer!: ReactTestRenderer;
   try {
@@ -230,7 +250,7 @@ test("只有当前线程的活动确认等待才读取，终态与历史不触�
     await act(async () => {
       const element = <ChatItemMenuContext.Provider value={request => { menu = request; }}>
         <ThreadStatusBar {...props()} conversations={conversations} mcpAuthorizationHref="/mcp/authorization" backendBlocked={blocked} active={!blocked}
-          threadOwner={{ port: 8014, workspaceKey: "workspace-long", sessionId: "session-long", threadId }} />
+          threadOwner={{ port: 8014, workspaceKey, sessionId: "session-long", threadId }} />
       </ChatItemMenuContext.Provider>;
       if (renderer) renderer.update(element);
       else renderer = create(element, { createNodeMock: element => element.props.role === "group" ? row : null });
@@ -249,7 +269,7 @@ test("只有当前线程的活动确认等待才读取，终态与历史不触�
     // SSE 与刷新恢复的快照都通过同一 ConversationView 入口。
     await render([waiting]);
     expect(read).toHaveBeenCalledTimes(1);
-    expect(read.mock.calls[0].slice(0, 4)).toEqual([8014, "workspace-long", "session-long", "thread-main"]);
+    expect(read.mock.calls[0].slice(0, 4)).toEqual([8014, workspaceKey, "session-long", "thread-main"]);
     const announcement = () => renderer!.root.findByProps({ className: "thread-status-announcement" });
     const approvalAnnouncement = announcement().findAllByType("span").at(1);
     expect(announcement().props["aria-atomic"]).toBe(false);
@@ -353,8 +373,7 @@ test("极窄状态栏只保留一个入口，菜单仍可打开待授权详情",
 test("返回已缓存的活动页会取消在途翻页，迟到响应不改变当前页", async () => {
   const owner = {
     port: 49867, sessionId: "session", threadId: "thread",
-    workspaceKey: gatewayWorkspaceKey({ gatewayId: "gateway_00000000000040008000000000000001",
-      workspaceId: "00000000-0000-4000-8000-000000000001" }),
+    workspaceKey,
   };
   let current!: ReturnType<typeof useActivityNoticePage>;
   function ActivityPage() {
@@ -415,8 +434,7 @@ test("返回已缓存的活动页会取消在途翻页，迟到响应不改变�
 test("同一执行转入历史时保留当前活动页，按原游标接管并随执行切换释放", async () => {
   const owner = {
     port: 49868, sessionId: "session", threadId: "thread",
-    workspaceKey: gatewayWorkspaceKey({ gatewayId: "gateway_00000000000040008000000000000001",
-      workspaceId: "00000000-0000-4000-8000-000000000001" }),
+    workspaceKey,
   };
   const activities: MessageStreamActivity[] = Array.from({ length: 65 }, (_, index) => ({
     activity_id: String(index), kind: "resource.operation", scope_ref: "test", status: "failed",

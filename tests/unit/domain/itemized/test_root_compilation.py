@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 from app.domain.itemized.epoch.prefix_epoch import (
@@ -113,6 +115,21 @@ def test_compile_initial_epoch_builds_single_system_root() -> None:
         ],
     )
     assert changed is not None and changed.frame_hash() != item.frame_hash()
+
+
+def test_new_gateway_instructions_precede_inherited_project_without_renumbering() -> None:
+    state = initial_epoch_state(provider_profile=PROFILE, tool_compatibility_key=KEY_A)
+    project = replace(_candidate("workspace", 1, content="项目", revision=REV_1), source_kind="workspace_agents")
+    other = _candidate("other", 2, content="独立来源", revision=REV_2)
+    personal = replace(_candidate("gateway", 3, content="个人", revision=REV_3), source_kind="user_instructions")
+    root = compile_root_item(state, [other, personal, project])
+    assert root is not None
+    assert [source.source_ordinal for source in root.sources] == [3, 1, 2]
+    assert [block["body"] for block in parse_root_section(root.content, tag="context_sources")["sources"]] == [
+        "个人", "项目", "独立来源",
+    ]
+    with pytest.raises(RootCompileConflictError):
+        replace(root, sources=(root.sources[0], root.sources[2], root.sources[1]))
 
 
 def test_compile_rejects_tail_only_candidate() -> None:

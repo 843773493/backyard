@@ -76,7 +76,7 @@ class SessionTurnHistoryService:
     async def transcript_context_notices(
         self, session_id: str, thread_id: str, event: Mapping[str, object],
     ) -> TranscriptContextNoticesDTO | None:
-        recovery = event["type"] == "stream.snapshot"
+        recovery = event["type"] in {"stream.snapshot", "transcript.snapshot_reference"}
         payload = event["payload"]
         model_call_id = payload.get("current_model_call_id") if recovery and isinstance(payload, Mapping) else event.get("model_call_id")
         if model_call_id is None:
@@ -231,16 +231,16 @@ class SessionTurnHistoryService:
             reference.session_id, reference.thread_id, reference.execution_id,
         )
         if result is None or not any(
-            (ref["session_id"], ref["thread_id"], ref["ref_id"], ref["content_hash"]) ==
-            (reference.session_id, reference.thread_id, reference.item_id, reference.content_hash)
+            (ref["session_id"], ref["thread_id"], ref["ref_id"], ref["item_sequence"]) ==
+            (reference.session_id, reference.thread_id, reference.item_id, reference.item_sequence)
             for ref in result["output_refs"]
         ):
             raise NotFoundError("引用不属于该完整执行的最终结果")
         item = self._checkpointer.get_canonical_item(
             reference.session_id, thread_id=reference.thread_id, item_id=reference.item_id,
         )
-        if item is None or item.content_hash != reference.content_hash:
-            raise RuntimeError("已发布执行输出的 canonical 正文缺失或 hash 不一致")
+        if item is None or item.item_sequence != reference.item_sequence:
+            raise RuntimeError("已发布执行输出的 canonical 正文缺失或序号不一致")
         byte_length = len(canonical_json_bytes(item.to_dict()))
         if byte_length > 8 * 1024 * 1024:
             raise ValueError("单个 Item 超过 8 MiB 内容读取上限，请打开其原始资源")
@@ -249,7 +249,7 @@ class SessionTurnHistoryService:
             contents = [content.model_copy(update={"content": None}) for content in contents]
         return ThreadItemInspectionDTO(content_ref=reference, contents=contents, location=ThreadItemLocationDTO(
             item_id=item.item_id, execution_id=reference.execution_id, semantic_kind=item.semantic_kind,
-            content_hash=item.content_hash, byte_length=byte_length,
+            byte_length=byte_length,
             model_call_id=result["dispatch_ref"]["sealed_model_call_id"],
         ))
 

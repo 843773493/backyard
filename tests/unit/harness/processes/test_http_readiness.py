@@ -57,7 +57,7 @@ def backend_connections(monkeypatch: pytest.MonkeyPatch) -> Mock:
     backend.children.return_value = []
     monkeypatch.setattr(workspace_processes, "psutil", SimpleNamespace(
         Process=Mock(return_value=backend), CONN_LISTEN=psutil.CONN_LISTEN,
-        NoSuchProcess=psutil.NoSuchProcess,
+        NoSuchProcess=psutil.NoSuchProcess, AccessDenied=psutil.AccessDenied,
     ))
     return backend
 
@@ -377,12 +377,13 @@ def test_windows_child_exit_does_not_hide_another_owned_listener(
     process: Mock, backend_connections: Mock, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     vanished, listening = Mock(), Mock()
+    listening.pid = 9876
     vanished.net_connections.side_effect = psutil.NoSuchProcess(999)
     listening.net_connections.return_value = backend_connections.net_connections.return_value
     backend_connections.net_connections.return_value = []
     backend_connections.children.return_value = [vanished, listening]
     monkeypatch.setattr(workspace_processes, "sys", SimpleNamespace(platform="win32"))
-    assert workspace_processes._process_is_listening(process, 4312, {"127.0.0.1"})
+    assert workspace_processes.server_pid(Mock(process=process, port=4312)) == 9876
 
 
 def test_windows_child_inspection_denial_remains_an_error(
@@ -395,7 +396,7 @@ def test_windows_child_inspection_denial_remains_an_error(
     backend_connections.children.return_value = [child]
     monkeypatch.setattr(workspace_processes, "sys", SimpleNamespace(platform="win32"))
     with pytest.raises(psutil.AccessDenied) as failure:
-        workspace_processes._process_is_listening(process, 4312, {"127.0.0.1"})
+        workspace_processes._listener_pid(process, 4312, {"127.0.0.1"})
     assert failure.value is error
 
 
@@ -404,7 +405,7 @@ def test_posix_listener_does_not_enumerate_descendants(
 ) -> None:
     backend_connections.net_connections.return_value = []
     monkeypatch.setattr(workspace_processes, "sys", SimpleNamespace(platform="linux"))
-    assert not workspace_processes._process_is_listening(process, 4312, {"127.0.0.1"})
+    assert workspace_processes._listener_pid(process, 4312, {"127.0.0.1"}) is None
     backend_connections.children.assert_not_called()
 
 
@@ -530,6 +531,31 @@ def test_workspace_early_exit_keeps_existing_error_contract(
     with pytest.raises(RuntimeError, match="后端进程提前退出.*returncode=7"):
         workspace_processes.wait_for_backend_ready(4312, process, "workspace-expected")
     connect.assert_not_called()
+
+
+@pytest.mark.parametrize("error_type", [psutil.NoSuchProcess, psutil.AccessDenied])
+def test_workspace_exit_during_listener_scan_preserves_returncode(
+    error_type, process: Mock, backend_connections: Mock,
+) -> None:
+    error = error_type(process.pid)
+    backend_connections.net_connections.side_effect = error
+    process.wait.return_value = 68
+    with pytest.raises(RuntimeError, match="后端进程提前退出.*returncode=68") as failure:
+        workspace_processes.wait_for_backend_ready(4312, process, "workspace-expected")
+    assert failure.value.__cause__ is error
+
+
+def test_workspace_live_inspection_failure_preserves_error_and_deadline(
+    process: Mock, backend_connections: Mock, clock: ManualClock, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(workspace_processes, "TEST_READY_TIMEOUT_SECONDS", 0.05)
+    error = psutil.AccessDenied(process.pid)
+    backend_connections.net_connections.side_effect = error
+    process.wait.side_effect = subprocess.TimeoutExpired("backend", 0.05)
+    with pytest.raises(psutil.AccessDenied) as failure:
+        workspace_processes.wait_for_backend_ready(4312, process, "workspace-expected")
+    assert failure.value is error
+    process.wait.assert_called_once_with(timeout=0.05)
 
 
 @pytest.mark.parametrize("entry", ["gateway", "http", "workspace"])

@@ -109,8 +109,8 @@ def _item_ref_to_dict(ref: AppendedItemRef, version: SealBindingVersion) -> dict
     return fields
 
 
-def _state_to_dict(state: PrefixEpochState, version: SealBindingVersion) -> dict[str, object]:
-    fields = state.to_dict()
+def _state_to_dict(state: PrefixEpochState, version: SealBindingVersion, *, frame_index: dict[str, object] | None) -> dict[str, object]:
+    fields = state.to_dict(frame_index=frame_index)
     # TODO：v1—v3 只重编码原历史合同；新准备与所有消费者共用有序 item_refs。
     if version < 4:
         fields["frames"] = tuple(
@@ -129,7 +129,7 @@ def _notice_acceptance(value: object) -> RuntimeNoticeAcceptanceRef | None:
     return RuntimeNoticeAcceptanceRef(**raw)
 
 
-def context_seal_binding_to_dict(binding: ContextSealBinding) -> dict[str, object]:
+def context_seal_binding_to_dict(binding: ContextSealBinding, *, frame_index: dict[str, object] | None = None) -> dict[str, object]:
     """完整封存值；不派生缺失字段，不读取资源或任何状态 owner。"""
     prefix = binding.prefix
     transition = prefix.consumed_transition
@@ -139,15 +139,21 @@ def context_seal_binding_to_dict(binding: ContextSealBinding) -> dict[str, objec
         if binding.format_version >= 5:
             stored_transition.pop("notice_acceptance")
     root = None
-    if binding.root is not None:
-        root = asdict(binding.root)
-        root["epoch"]["reason"] = binding.root.epoch.reason.value
-        if binding.root.source_protocol is None:
-            root.pop("source_protocol")
+    if (compiled := binding.root) is not None:
+        root = {
+            "epoch": {"ordinal": compiled.epoch.ordinal, "reason": compiled.epoch.reason.value,
+                      "turn_id": compiled.epoch.turn_id},
+            "provider_profile": compiled.provider_profile,
+            "tool_compatibility_key": compiled.tool_compatibility_key,
+            "content": compiled.content,
+            "sources": tuple(source.to_dict() for source in compiled.sources),
+        }
+        if compiled.source_protocol is not None:
+            root["source_protocol"] = compiled.source_protocol
     stored = {
         "prefix": {
             "assembly_id": prefix.assembly_id,
-            "state": _state_to_dict(prefix.state, binding.format_version),
+            "state": _state_to_dict(prefix.state, binding.format_version, frame_index=frame_index),
             "parent": asdict(prefix.parent) if prefix.parent is not None else None,
             "appended_refs": tuple(_item_ref_to_dict(ref, binding.format_version) for ref in prefix.appended_refs),
             "prefix_byte_length": prefix.prefix_byte_length,

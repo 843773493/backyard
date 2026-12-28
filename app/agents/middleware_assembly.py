@@ -2,19 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
 from pathlib import Path
-from typing import Any
 
 from deepagents.backends.protocol import BackendProtocol
 from deepagents.middleware.filesystem import FilesystemMiddleware
 from deepagents.middleware.permissions import FilesystemPermission
-from langchain.agents.middleware import (
-    InterruptOnConfig,
-    ModelRequest,
-    ModelResponse,
-    TodoListMiddleware,
-)
+from langchain.agents.middleware import InterruptOnConfig
 from langchain.agents.middleware.types import AgentMiddleware
 from langchain_core.language_models.chat_models import BaseChatModel
 
@@ -22,7 +15,6 @@ from app.abstractions.resource_file_content import ResourceFileReader
 from app.agents.instruction_producers import (
     InstructionProducerSpec,
     InstructionUpdateBinding,
-    register_instruction_producer,
 )
 from app.agents.middleware_prompts import (
     COMPACT_CONVERSATION_SYSTEM_PROMPT,
@@ -41,18 +33,20 @@ from app.agents.skill_context import (
 from app.agents.structured_prompt_validation_middleware import (
     StructuredPromptValidationMiddleware,
 )
-from app.agents.structured_tool_call_middleware import StructuredToolCallMiddleware
+from app.agents.structured_tool_call_middleware import (
+    SourceOwnedTodoListMiddleware,
+    StructuredToolCallMiddleware,
+)
 from app.agents.summarization.tool_middleware import (
     CompactionToolsMiddleware,
 )
 from app.agents.tool_confirmation_middleware import (
-    ToolApprovals,
+    ReviewDescription,
     ToolConfirmationMiddleware,
 )
-from app.agents.tool_identity import ToolDefinitionLike, tool_definition_name
+from app.agents.tool_identity import tool_definition_name
 from app.agents.tool_invocation_context import ToolInvocationContextMiddleware
 from app.agents.tool_output_middleware import ToolOutputMiddleware
-from app.agents.tools.settings import SettingsSession
 from app.agents.workspace_filesystem_tools import configure_workspace_filesystem_tools
 from app.domain.itemized.hashing import sha256_jcs
 from app.domain.itemized.mutation_intents import MutationIntentOwner
@@ -76,41 +70,28 @@ from app.services.infrastructure.workspace_files.text_owner import (
 FILESYSTEM_INTERNAL_TOOL_DENYLIST = {"execute"}
 
 
-class SourceOwnedTodoListMiddleware(TodoListMiddleware):
-    """保留第三方 Todo 工具/状态合同，说明只由 R04 source 进入 assembly。"""
+class _WorkspaceFilesystemMiddleware(FilesystemMiddleware):
+    """保留模型输入处理和文件权限，工具结果已关闭框架转存。"""
 
-    def wrap_model_call(
-        self, request: ModelRequest,
-        handler: Callable[[ModelRequest], ModelResponse],
-    ) -> ModelResponse:
-        return handler(request)
+    name = FilesystemMiddleware.__name__
+    wrap_tool_call = AgentMiddleware.wrap_tool_call
+    awrap_tool_call = AgentMiddleware.awrap_tool_call
 
-    async def awrap_model_call(
-        self, request: ModelRequest,
-        handler: Callable[[ModelRequest], Awaitable[ModelResponse]],
-    ) -> ModelResponse:
-        return await handler(request)
+    # 上游在判断前复制完整列表。只读判定沿用原方法，需要改写才让上游构造副本和命令。
+    def _evict_and_truncate_messages(self, request):
+        if not any(self._check_eviction_needed(request.messages)):
+            return None
+        return super()._evict_and_truncate_messages(request)
 
-
-def filter_tools_by_name(
-    tools: list[ToolDefinitionLike],
-    denylist: set[str],
-) -> list[ToolDefinitionLike]:
-    if not denylist:
-        return tools
-    return [tool for tool in tools if tool_definition_name(tool) not in denylist]
+    async def _aevict_and_truncate_messages(self, request):
+        if not any(self._check_eviction_needed(request.messages)):
+            return None
+        return await super()._aevict_and_truncate_messages(request)
 
 
-def _filter_middleware_tools(middleware: Any, denylist: set[str]) -> None:
-    if not denylist:
-        return
-
-    middleware_tools = getattr(middleware, "tools", None)
-    if not isinstance(middleware_tools, list):
-        return
-
-    filtered_tools = filter_tools_by_name(list(middleware_tools), denylist)
-    middleware.tools = filtered_tools
+def _filter_middleware_tools(middleware: AgentMiddleware, denylist: set[str]) -> None:
+    if denylist and (tools := getattr(middleware, "tools", ())):
+        middleware.tools = [tool for tool in tools if tool_definition_name(tool) not in denylist]
 
 
 def build_deep_agent_tool_middleware(
@@ -135,7 +116,7 @@ def build_workspace_filesystem_middleware(
     response_byte_limit: int = 50 * 1024,
 ) -> FilesystemMiddleware:
     """正式 Thread 与派生执行共用唯一文件工具构造和权限装配。"""
-    filesystem_middleware = FilesystemMiddleware(
+    filesystem_middleware = _WorkspaceFilesystemMiddleware(
         backend=backend,
         system_prompt="",
         custom_tool_descriptions=FILESYSTEM_TOOL_DESCRIPTIONS,
@@ -158,6 +139,7 @@ def build_workspace_filesystem_middleware(
 
 def build_deep_agent_middleware(
     *,
+    instruction_producers: list[InstructionProducerSpec],
     model: BaseChatModel,
     backend: BackendProtocol,
     tool_middleware: tuple[SourceOwnedTodoListMiddleware, FilesystemMiddleware],
@@ -176,16 +158,16 @@ def build_deep_agent_middleware(
     tool_invocation_context_middleware: ToolInvocationContextMiddleware,
     tool_output_middleware: ToolOutputMiddleware,
     custom_tool_confirmation_names: frozenset[str] = frozenset(),
-    settings_session: SettingsSession | None = None,
-    tool_approvals: ToolApprovals | None = None,
+    review_descriptions: dict[str, ReviewDescription] | None = None,
 ) -> list[AgentMiddleware]:
     middleware_stack: list[AgentMiddleware] = [
         tool_invocation_context_middleware,
         tool_output_middleware,
     ]
     todo_middleware, filesystem_middleware = tool_middleware
-    if "write_todos" not in resolved_tool_denylist:
-        middleware_stack.append(todo_middleware)
+    todo = None if "write_todos" in resolved_tool_denylist else todo_middleware
+    if todo is not None:
+        middleware_stack.append(todo)
     if (resolved_skills is not None and resolved_skills.entries) or source_registry is not None:
         middleware_stack.append(WorkspaceSkillsMiddleware(
             catalog=resolved_skills,
@@ -201,16 +183,18 @@ def build_deep_agent_middleware(
     if filesystem_middleware.tools:
         middleware_stack.append(filesystem_middleware)
 
-    if custom_tool_confirmation_names or interrupt_on or tool_approvals is not None:
+    # after_model 逆序执行。并行 Todo 校验始终在最后一步，复用该步的检查点。
+    if custom_tool_confirmation_names or interrupt_on:
         middleware_stack.append(
             ToolConfirmationMiddleware(custom_tool_confirmation_names, interrupt_on=interrupt_on,
-                                       settings_session=settings_session, tool_approvals=tool_approvals)
+                                       review_descriptions=review_descriptions, todo=todo)
         )
+        todo = None
 
     middleware_stack.extend([
         CompactionToolsMiddleware(compactor=compaction_runtime, owner=compaction_owner,
                                   agent_id=agent_id),
-        StructuredToolCallMiddleware(),
+        StructuredToolCallMiddleware(todo=todo),
     ])
     # D3-B 起 AGENTS 来源注册由 WorkspaceSkillsMiddleware 的唯一 CSM 链承载，
     # 不再有独立的 AGENTS 注入 middleware 槽位。
@@ -233,7 +217,7 @@ def build_deep_agent_middleware(
             source_id = f"instruction:{source_name}"
             if present or context_source_manager.has_source(source_id):
                 publication_revision = sha256_jcs({"content": content})
-                register_instruction_producer(context_source_manager, InstructionProducerSpec(
+                instruction_producers.append(InstructionProducerSpec(
                     producer_id=producer_id, source_id=source_id,
                     source_kind=source_name, name=source_name, content=content,
                     revision=publication_revision,

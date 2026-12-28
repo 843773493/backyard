@@ -40,11 +40,19 @@ ForkingPickler.register(WatchfilesRustInternalError, _reduce_native_error)
 
 def _serve(connection: Connection) -> None:
     send_lock = Lock()
+    disconnected = False
     workers: dict[int, tuple[Thread, Event]] = {}
 
     def send(message: _Message) -> None:
+        nonlocal disconnected
         with send_lock:
-            connection.send(message)
+            if disconnected:
+                return
+            try:
+                connection.send(message)
+            except (BrokenPipeError, ConnectionResetError):
+                # 父端可能在 recv 读到 EOF 前退出，已无接收者可接收错误或停止回执。
+                disconnected = True
 
     def observe(token: int, roots: tuple[Path, ...], options: dict[str, object], stop: Event) -> None:
         try:
@@ -80,8 +88,9 @@ def _serve(connection: Connection) -> None:
                     worker[1].set()
             else:
                 raise ValueError(f"未知文件监听指令: {command}")
-    except EOFError:
-        pass
+    except (EOFError, ConnectionResetError):
+        with send_lock:
+            disconnected = True
     finally:
         pending = tuple(workers.values())
         for _, stop in pending:

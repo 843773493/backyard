@@ -170,7 +170,7 @@ async def test_workspace_shadow_keeps_gateway_tracked_and_sealed_binding(
     def restored_catalog(reader: RolloutCheckpointSaver, sealed: ContextAssemblySnapshot):
         activation = reader.load_sealed_resource_activation(
             session, thread_id=thread, assembly_id=sealed.assembly_id,
-            plan_hash=sealed.plan_hash, request_hash=sealed.request_hash,
+            model_call_id=sealed.model_call_id,
         )
         catalog = skill_catalog_from_activation(
             activation, lambda frozen, binding: reader.read_resource_activation_payload(
@@ -188,7 +188,7 @@ async def test_workspace_shadow_keeps_gateway_tracked_and_sealed_binding(
 
     frozen_activation = saver.load_sealed_resource_activation(
         session, thread_id=thread, assembly_id=initial.assembly_id,
-        plan_hash=initial.plan_hash, request_hash=initial.request_hash,
+        model_call_id=initial.model_call_id,
     )
     metadata_ref = next(
         ref for ref in frozen_activation.bindings
@@ -357,12 +357,18 @@ async def test_directory_read_failure_keeps_publication_alive_and_recovers(
         if failure_type is PermissionError:
             assert f"errno={errno.EACCES}" in rejected.error
         broken_logging, blocked = skill_diagnostic_sink
-        for detail in (unavailable.error, rejected.error):
-            assert str(root) not in detail and str(blocked) not in detail
+        assert unavailable.error is not None and str(root) not in unavailable.error
+        assert str(blocked) not in unavailable.error and str(blocked) not in rejected.error
+        # 已知原生文件错误可在目录诊断中指明目标，不能进入 Skill catalog。
+        assert (str(root) in rejected.error) == (failure_type is PermissionError)
         if broken_logging:
             assert "diagnostic_sink_error=NotADirectoryError" in rejected.error
             assert str(blocked) in "\n".join(failure.__notes__)
-        assert any(record.exc_info and record.exc_info[1] is failure for record in caplog.records)
+        diagnostics = [record for record in caplog.records if record.name == "app.core.failures"
+                       and f"directory_id={directory_id}" in record.getMessage()]
+        assert any(f"{failure_type.__name__}: " in record.getMessage()
+                   and "固定根枚举失败" in record.getMessage() for record in diagnostics)
+        assert all(record.exc_info is None for record in diagnostics)
 
         failed = False
         _write_shared_skill(root, "Workspace 同入口恢复", WORKSPACE_BODY)

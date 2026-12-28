@@ -1,7 +1,8 @@
 import type { SessionTurnTimeline, TurnRecord } from "./turnTimeline";
 import type { InternalExecutionRecord } from "./internalExecutionHistory";
 import { TERMINAL_TURN_STATUSES } from "../conversations/conversationMerge";
-import type { TurnHistoryPage, TurnResponseItem } from "../../types/backend";
+import type { TurnHistoryGap, TurnHistoryPage, TurnResponseItem } from "../../types/backend";
+import { mergeCanonicalItems } from "../timeline/responseItems";
 
 const bodyEncoder = new TextEncoder();
 const bodyBytesByPart = new WeakMap<object, number>();
@@ -66,13 +67,43 @@ export type ActivityOutline = {
   slices?: OutlineSlice[];
 };
 
+/** 片段只核销实际重读成功的成员，不能用空页清除范围外的缺口。 */
+export function mergeHistoryGaps(current: TurnHistoryGap[] | undefined,
+  incoming: Pick<TurnRecord, "response_items" | "history_gaps" | "user_messages" | "root_input_item_id">) {
+  if (!current?.length) return incoming.history_gaps;
+  const gaps = new Map(current.map(gap => [gap.item_id, gap]));
+  for (const part of incoming.response_items ?? []) {
+    if (part.kind !== "context_notice" && part.source.item_id && part.projection === "detail") gaps.delete(part.source.item_id);
+  }
+  for (const user of incoming.user_messages ?? []) {
+    const id = user.supplement_item_id ?? incoming.root_input_item_id;
+    if (id) gaps.delete(id);
+  }
+  for (const gap of incoming.history_gaps ?? []) gaps.set(gap.item_id, gap);
+  return [...gaps.values()];
+}
+
+export function readableHistoryParts(parts: TurnResponseItem[], gaps: TurnHistoryGap[] | undefined) {
+  if (!gaps?.length) return parts;
+  const missing = new Set(gaps.map(gap => gap.item_id));
+  return parts.filter(part => part.kind === "context_notice" || !part.source.item_id || !missing.has(part.source.item_id));
+}
+
+export function mergeTurnFragment(current: TurnRecord, detail: TurnRecord, page: TurnHistoryPage, direction?: ActivityPageDirection) {
+  const history_gaps = mergeHistoryGaps(current.history_gaps, detail);
+  const response_items = readableHistoryParts(mergeCanonicalItems(current.response_items ?? [], detail.response_items ?? []), history_gaps);
+  return { history_gaps, ...(direction ? keepActivityWindow(current.activityOutline, page, direction, detail, response_items)
+    : { response_items }) };
+}
+
 /** 过程窗口以相邻两页为限，使用保留页自身的双向游标。 */
 export function keepActivityWindow<Part extends TurnResponseItem>(
   current: ActivityOutline | undefined, page: TurnHistoryPage, direction: ActivityPageDirection,
-  incoming: readonly TurnResponseItem[], combined: Part[],
+  incoming: Pick<TurnRecord, "response_items" | "history_gaps">, combined: Part[],
 ): { activityOutline: ActivityOutline; response_items: Part[] } {
-  const positions = incoming.flatMap(part => part.kind !== "context_notice" && part.source.logical_item_ordinal != null
+  const positions = (incoming.response_items ?? []).flatMap(part => part.kind !== "context_notice" && part.source.logical_item_ordinal != null
     ? [part.source.logical_item_ordinal] : []);
+  for (const gap of incoming.history_gaps ?? []) if (gap.logical_item_ordinal != null) positions.push(gap.logical_item_ordinal);
   const before = page.before_cursor ?? null, after = page.after_cursor ?? null;
   if (!positions.length) {
     const activityOutline = current
@@ -102,6 +133,8 @@ function withoutBody(turn: TurnRecord): TurnRecord {
     created_at: turn.created_at, updated_at: turn.updated_at, completed_at: turn.completed_at,
     source_view_id: turn.source_view_id, source_view_revision: turn.source_view_revision,
     root_logical_item_ordinal: turn.root_logical_item_ordinal,
+    root_input_item_id: turn.root_input_item_id,
+    history_gaps: turn.history_gaps,
     merged_job_ids: turn.merged_job_ids,
     bodyEvicted: true,
   };
@@ -175,7 +208,7 @@ export function releaseProcessBodies(timeline: SessionTurnTimeline, processKeys?
     }
     const summary = summaryTurnsById[id];
     if (summary) {
-      const nextSummary = summary === current ? next : releaseTurnProcess(summary, processKeys, items);
+      const nextSummary = releaseTurnProcess(summary, processKeys, items);
       if (nextSummary !== summary) {
         if (summaryTurnsById === timeline.summaryTurnsById) summaryTurnsById = { ...summaryTurnsById };
         summaryTurnsById[id] = nextSummary;

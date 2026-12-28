@@ -626,10 +626,10 @@ async def test_failed_responses_stream_open_cannot_rebind_successor_tool_deltas(
     lifecycle = AgentRunLifecycleCallbackHandler(sink)
     token = set_current_model_delta_sink(sink)
     try:
-        lifecycle.on_chat_model_start(run_id="failed-run")
+        await lifecycle.on_chat_model_start(run_id="failed-run")
         with pytest.raises(RuntimeError, match="无法建立上游流"):
             await anext(failed._astream([HumanMessage(content="调用工具")]))
-        lifecycle.on_chat_model_start(run_id="new-run")
+        await lifecycle.on_chat_model_start(run_id="new-run")
         _ = [chunk async for chunk in successor._astream([HumanMessage(content="调用工具")])]
         assert sink.tool_runs == {"new-run"}
     finally:

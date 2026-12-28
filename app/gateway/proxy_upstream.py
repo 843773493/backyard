@@ -28,7 +28,13 @@ from app.core.async_channel import close_channel
 from app.core.failures import HTTP_FAILURE_HEADER, mark_http_failure
 from app.core.identifier import validate_gateway_id
 from app.protocol.event_stream import encode_event
-from app.protocol.gateway_http import TARGET_GATEWAY_ID_HEADER
+from app.protocol.gateway_http import (
+    DISPATCH_STAGE_HEADER,
+    ENTRY_GATEWAY_ID_HEADER,
+    GATEWAY_READ_DEADLINE_HEADER,
+    GATEWAY_REGISTRATION_ID_HEADER,
+    TARGET_GATEWAY_ID_HEADER,
+)
 from app.protocol.realtime import (
     REALTIME_ERROR_EVENT,
     REALTIME_MAX_ERROR_BYTES,
@@ -108,6 +114,10 @@ GATEWAY_PROXY_DROPPED_HEADERS = frozenset(
         "x-backyard-gateway-id",
         "x-backyard-target-gateway-id",
         "x-backyard-gateway-connection-id",
+        DISPATCH_STAGE_HEADER.lower(),
+        GATEWAY_READ_DEADLINE_HEADER.lower(),
+        GATEWAY_REGISTRATION_ID_HEADER.lower(),
+        ENTRY_GATEWAY_ID_HEADER.lower(),
         "x-backyard-navigation-actor",
         "x-backyard-extension-client-id",
         HTTP_FAILURE_HEADER.lower(),

@@ -148,7 +148,10 @@
           "$ref": "#/$defs/networkSettings"
         },
         "gateway": {
-          "type": "object"
+          "type": "object",
+          "properties": {
+            "user_data": { "$ref": "#/$defs/gatewaySettings/properties/user_data" }
+          }
         }
       }
     },
@@ -359,6 +362,14 @@
         }
       }
     },
+    "userDataCategory": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled"],
+      "properties": {
+        "enabled": { "type": "boolean", "default": true }
+      }
+    },
     "gatewaySettings": {
       "type": "object",
       "additionalProperties": false,
@@ -367,6 +378,29 @@
         "logging"
       ],
       "properties": {
+        "user_data": {
+          "type": "object",
+          "description": "个人记忆、用户 Skill 和用户指令共用一个来源，分别启停。切换来源不迁移数据。",
+          "additionalProperties": false,
+          "properties": {
+            "shared_source": {
+              "type": "object",
+              "x-merge": "replace",
+              "description": "整体覆盖来源。gateway_id 为 null 时使用本机；远端未指定连接时须能唯一选路。",
+              "additionalProperties": false,
+              "required": ["gateway_id"],
+              "properties": {
+                "gateway_id": { "type": ["string", "null"], "pattern": "^gateway_[0-9a-f]{32}$" },
+                "connection_id": { "type": ["string", "null"], "pattern": "^[A-Za-z0-9_-]+$" }
+              },
+              "if": { "properties": { "gateway_id": { "type": "null" } } },
+              "then": { "properties": { "connection_id": { "type": "null" } } }
+            },
+            "memory": { "$ref": "#/$defs/userDataCategory" },
+            "skills": { "$ref": "#/$defs/userDataCategory" },
+            "instructions": { "$ref": "#/$defs/userDataCategory" }
+          }
+        },
         "auxiliary_windows": {
           "type": "object",
           "x-merge": "replace",
@@ -932,6 +966,9 @@
           "type": "integer",
           "const": 6
         },
+        "user_data": {
+          "$ref": "#/$defs/gatewaySettings/properties/user_data"
+        },
         "auxiliary_windows": {
           "$ref": "#/$defs/gatewaySettings/properties/auxiliary_windows"
         },
@@ -1016,6 +1053,18 @@
     },
     {
       "pattern": "/network/**",
+      "policy": "immediate_read",
+      "activation_scope": "current",
+      "identity_key": null
+    },
+    {
+      "pattern": "/user_data",
+      "policy": "immediate_read",
+      "activation_scope": "current",
+      "identity_key": null
+    },
+    {
+      "pattern": "/user_data/**",
       "policy": "immediate_read",
       "activation_scope": "current",
       "identity_key": null

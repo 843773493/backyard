@@ -12,7 +12,9 @@ from app.schemas.internal_v2.history_evidence import HistoryEvidenceRequest
 from app.services.infrastructure.rollout_context.checkpoint.message_codec import (
     LangChainMessageCodec,
 )
-from app.services.infrastructure.rollout_context.storage.catalog.history_time import history_time_candidates
+from app.services.infrastructure.rollout_context.storage.catalog.history_time import (
+    history_time_candidates,
+)
 from tests.support.rollout.context_registry import (
     registry_db as registry_db,  # noqa: PLC0414 - 显式注入 pytest fixture
 )
@@ -79,6 +81,20 @@ def test_time_evidence_freezes_visibility_and_preserves_same_timestamp_order(com
     assert [item.item_id for item in final.items] == [third, fourth]
     assert final.boundary == page.boundary
     assert final.complete and final.next_cursor is None
+
+
+def test_evidence_version_must_match_the_visible_item_sequence(committed_evidence, registry_db):
+    append, _, read = committed_evidence
+    saver, session_id, _, _ = registry_db
+    thread_id = saver._storage.storage.main_thread_id(session_id)
+    item_id, = append((AIMessage(id="proof", content="原始证据"), "2025-12-31T00:00:00Z"))
+    page = read(HistoryEvidenceRequest(
+        mode="time_range", start=datetime.fromisoformat("2025-12-30T00:00:00Z"),
+        end=datetime.fromisoformat("2026-01-01T00:00:00Z"), limit=1,
+    ))
+    proof, = page.items
+    stale = (item_id, str(int(proof.version) + 1))
+    assert saver.missing_history_evidence(session_id, thread_id, ((item_id, proof.version), stale)) == (stale,)
 
 
 def test_filtered_pages_advance_and_uncovered_large_item_is_reported(committed_evidence):

@@ -448,15 +448,22 @@ async def test_extension_invoker_dispatches_configured_tool_without_skill_activa
 
 @pytest.mark.asyncio
 async def test_extension_invoker_rechecks_effective_execution_policy(
-    custom_tool_factory_context: CustomToolFactoryContext,
+    custom_tool_factory_context: CustomToolFactoryContext, monkeypatch: pytest.MonkeyPatch,
 ):
+    enabled = True
+
+    async def revoke_during_commit():
+        nonlocal enabled
+        enabled = False
+
+    monkeypatch.setattr("app.agents.tool_invocation_context.flush_execution_writes", revoke_during_commit)
     custom_tool = create_test_tool_2(custom_tool_factory_context)
     invoker = create_extension_tool_invoker_tool(
         [custom_tool],
         catalog_binding_resolver=create_extension_catalog_resolver_from_tools(
             [custom_tool]
         ),
-        is_tool_execution_enabled=lambda _tool: False,
+        is_tool_execution_enabled=lambda _tool: enabled,
     )
 
     # 权限撤销在执行点拒绝，并按 envelope 合同返回真实 paired 错误结果。
@@ -619,3 +626,36 @@ async def test_extension_invoker_preserves_container_injected_invocation_context
         context.invocation_context.reset_tool_call_id(token)
 
     assert result == "call_from_outer_invoker"
+
+
+@pytest.mark.parametrize("name, arguments", [
+    ("search_settings", {"query": "模型"}), ("read_settings", {"domain": "agent", "identity": "default"}),
+])
+async def test_only_registered_settings_reads_skip_commit(custom_tool_factory_context, monkeypatch, name, arguments):
+    from app.agents.tools.settings import (
+        create_read_settings_tool,
+        create_search_settings_tool,
+    )
+
+    settings = MagicMock(run=AsyncMock(return_value={"ok": True}))
+    context = replace(custom_tool_factory_context, settings_session=settings)
+    factory = create_read_settings_tool if name == "read_settings" else create_search_settings_tool
+    target = factory(context)
+    flush = AsyncMock(side_effect=OSError("提交失败"))
+    monkeypatch.setattr("app.agents.tool_invocation_context.flush_execution_writes", flush)
+
+    async def invoke(tool):
+        envelope = create_extension_tool_invoker_tool(
+            [tool], catalog_binding_resolver=create_extension_catalog_resolver_from_tools([tool]),
+        )
+        return await envelope.ainvoke({
+            "type": "tool_call", "id": "settings-call", "name": envelope.name,
+            "args": {"tool_name": name, "arguments": arguments},
+        })
+
+    result = await invoke(target)
+    assert result.status == "success"
+    flush.assert_not_awaited()
+    with pytest.raises(OSError, match="提交失败"):
+        await invoke(target.model_copy(update={"metadata": None}))
+    settings.run.assert_awaited_once()

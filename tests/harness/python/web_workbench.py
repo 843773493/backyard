@@ -25,7 +25,7 @@ WORKBENCH_BUILD_MEMORY_LIMIT_KB = 4194304
 def validate_source_workbench_assets(project_root: Path, assets: Path) -> dict[str, object]:
     """只在装具准备阶段校验显式注入的当前源码制品。"""
     result = subprocess.run(
-        ["bun", "src/clients/workbench/scripts/build-receipt.mjs", str(project_root), str(assets)],
+        ["bun", "--no-env-file", "src/clients/workbench/scripts/build-receipt.mjs", str(project_root), str(assets)],
         cwd=project_root, capture_output=True, text=True, timeout=WORKBENCH_BUILD_TIMEOUT_SECONDS, check=False,
     )
     if result.returncode:
@@ -54,7 +54,7 @@ def shared_web_workbench_build(integration_test_gate: None) -> WorkbenchBuild:
     artifacts = context.run_root / "artifacts"
     artifacts.mkdir(parents=True, exist_ok=True)
     assets = context.runtime_root_for_node("shared-workbench-build") / "dist"
-    command = ["bun", "run", "build", "--outdir", str(assets)]
+    command = ["bun", "--no-env-file", "run", "build", "--outdir", str(assets)]
     supervised_command = [
         *bounded_command_args(context.project_root),
         "--memory-limit-kb", str(WORKBENCH_BUILD_MEMORY_LIMIT_KB),

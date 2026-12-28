@@ -34,7 +34,12 @@ from app.core import session_control_store
 from app.core.path_utils import SessionCatalogComponents, workspace_context
 from app.core.trace_middleware import TraceMiddleware
 from app.core.workspace_identity import load_or_create_workspace_id
-from app.domain.itemized.execution_admission import InternalExecutionIntent
+from app.domain.itemized.execution_admission import (
+    InternalExecutionIntent,
+    TurnExecutionIdentity,
+    TurnExecutionInterrupt,
+)
+from app.domain.itemized.execution_queue import ExecutionQueueInput
 from app.schemas.internal_v2.session import SessionCreateRequest
 from app.services.business.session_service import SessionService
 from app.services.infrastructure.config_service import ConfigService
@@ -632,11 +637,24 @@ async def test_directory_cold_read_keeps_cancel_failure_and_interrupt_distinct(
     for status, interrupt, expected in (
         ("cancelled", None, "cancelled"), ("failed", None, "failed"), ("cancelled", "interrupt-user", "interrupted"),
     ):
+        binding = TurnExecutionIdentity(f"job-{expected}", f"turn-{expected}", f"admission-{expected}")
         accepted = checkpoint_saver.accept_turn(
-            session.session_id, thread_id=session.thread_id,
+            session.session_id, thread_id=session.thread_id, turn_id=binding.turn_id,
             accepted_ingress_id=f"ingress-{expected}", acceptance_idempotency_key=f"accept-{expected}",
-            job_id=f"job-{expected}", admission_idempotency_key=f"admission-{expected}", payload="测试当前轮次",
+            root_item_id=f"item-ingress-{expected}",
+            job_id=binding.job_id, admission_idempotency_key=binding.admission_idempotency_key, payload="测试当前轮次",
+            queue_input=ExecutionQueueInput(
+                execution_binding=binding, message_id=f"ingress-{expected}", agent_id="default", model_plan_id="default",
+                queue_dispatch_policy="after_execution", gateway_id=None, request_id=None, created_at="2026-10-01T00:00:00Z",
+            ),
         )
+        if interrupt is not None:
+            claim = checkpoint_saver.claim_execution_queue(
+                session.session_id, session.thread_id, job_id=binding.job_id, claim_owner="directory", previous_generation=0,
+            )
+            checkpoint_saver.request_turn_execution_interrupt(TurnExecutionInterrupt(
+                claim.cursor.admission, interrupt, "user_requested", "已打断", {"checkpoint_event_id": interrupt},
+            ))
         assert checkpoint_saver.mark_job_terminal_status(
             session_id=session.session_id, thread_id=session.thread_id, job_id=f"job-{expected}",
             status=status, interrupt_request_id=interrupt,

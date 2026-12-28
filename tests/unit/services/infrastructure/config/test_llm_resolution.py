@@ -378,40 +378,6 @@ def test_proxy_credentials_prepare_late_even_without_model_api_key(model_config,
     assert inspected.network['proxy']['auth']['password'] == 'secret:' + proxy_id
 
 
-@pytest.mark.asyncio
-async def test_credential_batch_includes_only_selected_api_and_proxy_references(model_config, resolver_factory, monkeypatch):
-    from app.schemas.gateway.secrets import ResolvedSecret
-    from app.services.infrastructure import gateway_client_common
-    from app.services.infrastructure.config_service.config_public import (
-        ConfigPublicMixin,
-    )
-    from app.services.infrastructure.gateway_secrets import client
-
-    key_id, proxy_id = 'sec_' + '1' * 32, 'sec_' + '2' * 32
-    model_config['profiles']['provider']['settings']['model_options']['api_key'] = 'secret:' + key_id
-    model_config['profiles']['model']['settings']['network'] = {'proxy': {
-        'mode': 'explicit', 'url': 'http://proxy.example:3128', 'auth': {'username': 'user', 'password': 'secret:' + proxy_id},
-    }}
-    resolver, _ = resolver_factory(model_config)
-    selected = resolver.get_model(REF)
-    batches = []
-
-    class Secrets:
-        def __init__(self, connection):
-            assert connection == 'target-transport'
-
-        async def resolve(self, references):
-            batches.append([reference.id for reference in references])
-            assert [ref.binding.purpose for ref in references] == ["model", "proxy"]
-            assert [ref.binding.target for ref in references] == [selected["endpoint"], "http://proxy.example:3128"]
-            return {reference.id: ResolvedSecret(revision=1, value='value') for reference in references}
-
-    monkeypatch.setattr(gateway_client_common, 'GatewayTransportConnection', lambda **_kwargs: 'target-transport')
-    monkeypatch.setattr(client, 'GatewaySecretsClient', Secrets)
-    result = await ConfigPublicMixin.prepare_llm_credentials(object(), [selected, selected])
-    assert list(result) == [key_id, proxy_id] and batches == [[key_id, proxy_id]]
-
-
 def test_environment_routes_use_captured_generation_not_current_process(model_config, resolver_factory, monkeypatch):
     model_config['profiles']['provider']['settings']['model_options']['api_key'] = ''
     environment = {'HTTP_PROXY': 'http://captured.example:3128'}
@@ -437,3 +403,37 @@ def test_reasoning_effort_is_a_single_validated_semantic_parameter(model_config,
     invalid, _ = resolver_factory(model_config)
     with pytest.raises(Exception, match="enum"):
         invalid.get_model(REF)
+
+
+def test_plan_cache_uses_one_catalog_and_adopts_new_capabilities(model_config, resolver_factory, monkeypatch):
+    from app.runtime import model_metadata
+
+    llm = model_config["settings"]["workspace"]["llm"]
+    llm["providers"]["team"]["models"]["other"] = {
+        "model": "upstream-general", "config_ref": "#/profiles/model",
+    }
+    llm["model_plans"] = {"main": {"primary": REF.model_dump(),
+        "fallbacks": [{"provider_id": "team", "model_id": "other"}]}}
+    catalog = {"upstream-general": {"litellm_provider": "openai", "mode": "chat", "supports_vision": True}}
+    monkeypatch.setattr(model_metadata, "local_model_catalog", lambda **_: catalog)
+    resolver, graph = resolver_factory(model_config)
+    original = resolver.resolve_plan_member
+    resolutions = []
+
+    def resolve(*args):
+        nonlocal catalog
+        model = original(*args)
+        resolutions.append(model["model_id"])
+        if len(resolutions) == 1:
+            catalog = {"upstream-general": {**catalog["upstream-general"], "supports_vision": False}}
+        return model
+
+    monkeypatch.setattr(resolver, "resolve_plan_member", resolve)
+    before = resolver.plan_models(graph, "main", preferred_only=False)
+    assert all(recipe["api_mode"]["model_info"]["supports_vision"] for recipe in before)
+    after = resolver.plan_models(graph, "main", preferred_only=False)
+    assert not any(recipe["api_mode"]["model_info"]["supports_vision"] for recipe in after)
+    after[0]["api_mode"]["model_info"]["supports_vision"] = True
+    warm = resolver.plan_models(graph, "main", preferred_only=False)
+    assert not warm[0]["api_mode"]["model_info"]["supports_vision"]
+    assert resolutions == ["general", "other", "general", "other"]

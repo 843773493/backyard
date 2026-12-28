@@ -15,6 +15,7 @@
 
 # 规范
 
+- 手写模型流回放使用 `default.jsonc` 的虚构模型。仅在显式选择真实调用或录制时使用 `live.jsonc` 的 `hyf_newapi`。
 - 配置必须使用 `../../workspace_schema.jsonc` 校验最终 Workspace 结构。
 - 文件名使用稳定的测试场景名，并保留 `.jsonc` 格式。
 - Provider 凭据只能使用环境变量引用；测试工作区必须写入 `out/tests/` 对应隔离运行目录。

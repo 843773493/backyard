@@ -37,6 +37,10 @@ class NodeDebugStateReadMixin:
         async with self._admit_mutation(session_id, thread_id) as owner, self._owner_lock(owner):
             return await self._get_state_admitted(*owner)
 
+    def action_revision(self, session_id: str, thread_id: str) -> object | None:
+        """仅用于识别本进程内同一 Thread 的调试动作是否有新发布。"""
+        return self._session_state.action_revision((session_id, thread_id))
+
     async def latest_human_run_action(
         self, session_id: str, thread_id: str,
     ) -> tuple[str, str, str] | None:

@@ -359,6 +359,8 @@ class RolloutTurnsMixin:
                             root_locator[2], field="root.jsonl_length"
                         ),
                     )
+                if item_content_hash(restored_root.payload_kind, restored_root.payload) != existing_payload_hash:
+                    raise RuntimeError("acceptance 与 root item 正文不一致")
                 if _json(restored_root.extensions) != _json(extensions_value):
                     raise ValueError("acceptance identity 冲突：extensions 不一致")
                 if restored_root.provenance_relations != provenance_relations:
@@ -386,7 +388,7 @@ class RolloutTurnsMixin:
                             "acceptance 已存在但 acceptance commit 缺失"
                         )
                     checkpoint_commit = connection.execute(
-                        "SELECT ic.commit_id, ic.content_hash "
+                        "SELECT ic.commit_id "
                         "FROM item_catalog AS ic "
                         "JOIN turn_records AS tr ON tr.root_input_item_id = ic.item_id "
                         "WHERE tr.turn_id = ?",
@@ -395,7 +397,6 @@ class RolloutTurnsMixin:
                     if (
                         checkpoint_commit is None
                         or checkpoint_commit[0] is None
-                        or checkpoint_commit[1] != existing_payload_hash
                     ):
                         raise RuntimeError(
                             "checkpoint-origin acceptance 缺少一致的 root item commit"
@@ -403,7 +404,6 @@ class RolloutTurnsMixin:
                     if (
                         not isinstance(checkpoint_commit[0], int)
                         or isinstance(checkpoint_commit[0], bool)
-                        or not isinstance(checkpoint_commit[1], str)
                     ):
                         raise RuntimeError(
                             "checkpoint-origin acceptance root item commit 字段类型非法"
@@ -548,7 +548,7 @@ class RolloutTurnsMixin:
                 turn_scope=TurnScope.TURN_ROOT,
                 wire_role="user",
             )
-            commit_id, _offset = self._storage._append_v2_records_transaction(
+            commit_id, _offset = self._storage._append_records_transaction(
                 connection,
                 owner_thread_id,
                 checkpoint_ns,

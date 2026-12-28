@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 
 import pytest
-from langchain.agents.middleware import ModelRequest
+from langchain.agents.middleware import ModelRequest, ModelResponse
 from langgraph.runtime import ExecutionInfo, Runtime
 
 from app.agents.skill_context import WorkspaceSkillsMiddleware
@@ -42,10 +42,10 @@ async def test_model_source_observation_does_not_read_before_preparation_owns_lo
     loop = asyncio.get_running_loop()
     acquire = _RolloutFileLock.acquire
 
-    def record_read(lock):
+    def record_read(lock, *, execution=None):
         if lock._path == path.resolve() and not lock._exclusive:
             loop.call_soon_threadsafe(read_attempted.set)
-        return acquire(lock)
+        return acquire(lock, execution=execution)
 
     async def hold_writer():
         lock = _RolloutFileLock(path, exclusive=True)
@@ -62,7 +62,13 @@ async def test_model_source_observation_does_not_read_before_preparation_owns_lo
     try:
         await asyncio.wait_for(entered.wait(), 3)
         # 旧实现此时在同一事件循环同步读 rebuild，直接触发锁竞争错误。
-        assert middleware.before_model({}, None) is None
+        request = ModelRequest(model=captured["model"], messages=[])
+
+        async def observe(actual):
+            assert actual is request
+            return ModelResponse(result=[])
+
+        await middleware.awrap_model_call(request, observe)
         assert not read_attempted.is_set()
         preparation = asyncio.create_task(asyncio.to_thread(dispatch, "source-read-lock"))
         await asyncio.wait_for(read_attempted.wait(), 3)
@@ -106,10 +112,10 @@ async def test_async_provider_preparation_waits_for_writer_without_blocking_its_
     loop = asyncio.get_running_loop()
     acquire = _RolloutFileLock.acquire
 
-    def record_read(lock):
+    def record_read(lock, *, execution=None):
         if lock._path == path.resolve() and not lock._exclusive:
             loop.call_soon_threadsafe(read_attempted.set)
-        return acquire(lock)
+        return acquire(lock, execution=execution)
 
     async def hold_writer():
         async with _RolloutFileLock(path, exclusive=True):

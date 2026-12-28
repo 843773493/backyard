@@ -1,6 +1,6 @@
 ## Context
 
-每次执行尝试对应独立的流。消息流 owner 保存实时 JSONL、最新快照及裁剪后的显式事件去重记录。原执行 owner 持久提交终态，再把终态镜像到消息流。Composer 的活动索引能按原流读取失败摘要和校验确认来源，确认事实属于 Thread rollout。现有启动恢复逐条打开日志，既处理未结束的执行，也从原流更新派生索引。[消息流 owner](../../../app/services/infrastructure/message_stream_store.py) · [活动索引](../../../app/services/infrastructure/message_stream_index/AGENTS.md) · [跨端恢复](../../specs/cross-end-state-sync/spec.md#requirement-transcript-通过-thread-观察连续执行)
+每次执行尝试对应独立的流。有过程文件的流由消息流 owner 保存实时 JSONL、最新快照及裁剪后的显式事件去重记录。原执行 owner 持久提交终态，再把终态镜像到消息流。Composer 的活动索引能按原流读取失败摘要和校验确认来源，确认事实属于 Thread rollout。现有启动恢复逐条打开日志，既处理未结束的执行，也从原流更新派生索引。[消息流 owner](../../../app/services/infrastructure/message_stream_store.py) · [活动索引](../../../app/services/infrastructure/message_stream_index/AGENTS.md) · [跨端恢复](../../specs/cross-end-state-sync/spec.md#requirement-transcript-通过-thread-观察连续执行)
 
 ## Goals / Non-Goals
 
@@ -16,6 +16,8 @@
 复用消息流 owner 的活动索引现有流记录，登记终态交接的提交身份及过程文件的回收状态。沿用 SQLite 的 `retire_after` 索引列，将非空值用于标记交接完成和候选排序。新写入使用交接时间，已有记录的排序值继续有效。首次写入需等权威终态及历史投影可读、终态镜像已提交、最后一次活动索引更新成功。保留流身份和已有失败摘要供精确定位，无需逐事件增加维护写入。
 
 由原会话目录 owner 按稳定 ID 有界分页，再在单个 Session 内按到期与待清理索引取候选。现有全量 `list_nodes()` 会逐项投影，供界面用的 Session 列表还会取总数。维护只需稳定 ID 和定位，原 owner 缺少这种范围读时补最小查询。分别限制访问的 Session 数、流数和批次运行时间。跳过占用或失败项时继续推进游标，下轮循回重试，范围用尽即结束本轮。候选发现不打开原流文件，也不增加工作区级流目录。[会话目录入口](../../../app/core/session_catalog_resolver.py:361)
+
+[内存展示](../relax-streaming-text-sync/design.md)沿原活动索引的登记格式判定文件义务。此类流在持久交接后立即释放活动投影，保留原归属、终态与必要业务事实，无文件可删，不进入过程文件候选。已授权读取先看明确过期标记，否则返回可确认的业务基线和展示缺口。下述文件核对和物理清理仅适用于登记为有文件的流。
 
 ### 在消息流 owner 内完成文件交接
 

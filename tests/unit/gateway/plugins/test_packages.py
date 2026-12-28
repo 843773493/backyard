@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import shutil
+import stat
+import sys
 import zipfile
 from pathlib import Path
 
@@ -11,7 +14,10 @@ from PIL import Image
 
 from app.gateway.plugins.extension_points import EXTENSION_POINTS
 from app.gateway.plugins.packages import PluginPackageStore
-from app.schemas.gateway.service_plugin import PluginPresentationImageRequest
+from app.schemas.gateway.service_plugin import (
+    PluginPackageManifest,
+    PluginPresentationImageRequest,
+)
 from tests.support.plugin_package import native_plugin_target
 
 
@@ -106,6 +112,93 @@ def _install_manifest(tmp_path: Path, manifest: dict[str, object]) -> None:
     PluginPackageStore(tmp_path / "installed").install_zip(archive_path)
 
 
+@pytest.mark.parametrize(("names", "message"), [
+    (["../outside"], "路径越界"),
+    (["/bin/probe"], "相对 POSIX"),
+    (["C:/probe"], "路径越界"),
+    (["bin\\probe"], "相对 POSIX"),
+    (["bin//probe"], "路径越界"),
+    (["custom/docs"], "程序文件不存在"),
+    (["bin/missing"], "程序文件不存在"),
+    (["bin/probe", "bin/probe"], "路径不能重复"),
+    (["implementations/engine/browser/start.mjs"], "文件头"),
+])
+def test_invalid_executable_declaration_is_rejected_before_publication(
+    tmp_path: Path, names: list[str], message: str,
+) -> None:
+    manifest = {**_manifest(), "executables": names}
+    archive = _write_manifest_archive(tmp_path, manifest)
+    store = PluginPackageStore(tmp_path / "installed")
+    for action in (store.inspect_zip, store.install_zip):
+        with pytest.raises(ValueError, match=message):
+            action(archive)
+    assert store.inventory() == []
+
+
+@pytest.mark.parametrize("link", ["zip", "symlink", "hardlink"])
+def test_executable_links_cannot_change_external_file(tmp_path: Path, link: str) -> None:
+    archive = _write_manifest_archive(tmp_path, {**_manifest(), "executables": ["probe"]})
+    outside = tmp_path / "outside"
+    shutil.copyfile(sys.executable, outside)
+    before = outside.stat().st_mode
+    store = PluginPackageStore(tmp_path / "installed")
+    if link == "zip":
+        with zipfile.ZipFile(archive, "a") as package:
+            info = zipfile.ZipInfo("probe")
+            info.external_attr = (stat.S_IFLNK | 0o777) << 16
+            package.writestr(info, "../outside")
+        with pytest.raises(ValueError, match="符号链接"):
+            store.install_zip(archive)
+    else:
+        source = tmp_path / "source"
+        with zipfile.ZipFile(archive) as package:
+            package.extractall(source)
+        path = source / "probe"
+        if link == "symlink":
+            try:
+                path.symlink_to(outside)
+            except PermissionError as error:
+                pytest.skip(f"当前系统不允许创建符号链接: {error}")
+        else:
+            path.hardlink_to(outside)
+        with pytest.raises(ValueError, match="链接"):
+            store.install_directory(source)
+    assert outside.stat().st_mode == before
+    assert store.inventory() == []
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux 归档执行位与暂存权限")
+def test_only_declared_program_gets_owner_execute_and_preparation_failure_keeps_old_version(
+    tmp_path: Path, configured_node_bin: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = PluginPackageStore(tmp_path / "installed")
+
+    def candidate(version: str) -> Path:
+        manifest = {**_manifest(), "version": version, "executables": ["bin/probe"]}
+        archive = _write_manifest_archive(tmp_path, manifest)
+        with zipfile.ZipFile(archive, "a") as package:
+            for name in ("bin/probe", "bin/data"):
+                info = zipfile.ZipInfo(name)
+                info.external_attr = (stat.S_IFREG | 0o7777) << 16
+                package.writestr(info, Path("/bin/echo").read_bytes())
+        return archive
+
+    old = store.install_zip(candidate("1.0.0"))
+    assert stat.S_IMODE((old.root / "bin/probe").stat().st_mode) == 0o500
+    assert not (old.root / "bin/data").stat().st_mode & 0o7111
+    assert store.get("example.tools", "1.0.0").manifest.executables == ["bin/probe"]
+
+    def deny_chmod(path: Path, mode: int) -> None:
+        assert path.name == "probe" and path.is_relative_to(store.root) and ".install-" in str(path)
+        raise PermissionError("无法准备执行权限")
+
+    monkeypatch.setattr(Path, "chmod", deny_chmod)
+    with pytest.raises(PermissionError, match="无法准备执行权限"):
+        store.install_zip(candidate("2.0.0"))
+    assert store.inventory() == [old]
+    assert not list((store.root / "example.tools").glob(".install-*"))
+
+
 @pytest.mark.parametrize("source_field", ["directory", "archive"])
 def test_workspace_entrypoint_requires_current_bundled_artifact(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source_field: str,
@@ -133,6 +226,15 @@ def test_workspace_entrypoint_requires_current_bundled_artifact(
         install(source)
     assert store.inventory() == []
     package = install(source, bundled=True)
+    assert "executables" not in package.manifest.model_dump(mode="json")
+    if source_field == "archive":
+        assert package.digest == hashlib.sha256(source.read_bytes()).hexdigest()
+    else:
+        expected = hashlib.sha256()
+        for name, content in sorted(files.items()):
+            for part in (name.encode(), content):
+                expected.update(len(part).to_bytes(8, "big") + part)
+        assert package.digest == expected.hexdigest()
     runtime_manifest = tmp_path / "runtime-manifest.json"
     runtime_manifest.write_text(json.dumps({"bundled_plugins": [{
         "package_id": "example.workspace", "package_version": "1.0.0", source_field: source.name,
@@ -606,6 +708,8 @@ def presentation_archive(tmp_path: Path):
 def test_presentation_is_declarative_and_image_is_scoped(tmp_path: Path, presentation_archive) -> None:
     store = PluginPackageStore(tmp_path / "installed")
     installed = store.install_zip(presentation_archive({"icon": "icon.png", "examples": ["Try me"]}))
+    with pytest.raises(ValueError, match="仅代码插件包"):
+        PluginPackageManifest.model_validate({**installed.manifest.model_dump(), "executables": ["icon.png"]})
     plugin = installed.manifest.plugins[1]
     assert plugin.runtime is None and plugin.contributes.presentation.examples == ["Try me"]
     request = PluginPresentationImageRequest(gateway_id="host", package_id="example.guide",

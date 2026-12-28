@@ -53,6 +53,7 @@ from app.gateway.routes._shared import (
     get_registry,
     require_installation_origin,
 )
+from app.gateway.routes.workspaces import management_directory
 from app.gateway.runtime.development_restart import (
     RESTART_DELAY_MS,
     resolve_development_restart_command,
@@ -82,7 +83,12 @@ from app.schemas.gateway.diagnostics import (
     DevelopmentRuntimeRestartDTO,
     GatewayHealthDTO,
 )
+from app.schemas.gateway.management_targets import GatewayUserDataStatusDTO
 from app.schemas.gateway.ui_settings import GatewayAuxiliaryWindowsDTO
+from app.schemas.gateway.user_data import (
+    GatewayUserDataFilesDTO,
+    GatewayUserDataImportPreviewDTO,
+)
 from app.schemas.internal_v2.common import APIResponse
 from app.schemas.internal_v2.sse import SseErrorDTO, event_responses
 from app.services.infrastructure.config.policy import gateway_config_policy
@@ -212,6 +218,10 @@ async def _relay_gateway_config(
                 if not isinstance(envelope, dict) or envelope.get("request_id") != request_id:
                     raise ValueError("远端来源响应 request_id 不匹配")
                 data = response_model.model_validate(envelope.get("data"))
+                if isinstance(data, GatewayUserDataStatusDTO) and data.directory.local_gateway_id != target.gateway_id:
+                    raise ValueError("远端用户数据目录不属于配置目标")
+                if isinstance(data, (GatewayUserDataFilesDTO, GatewayUserDataImportPreviewDTO)) and data.gateway_id != target.gateway_id:
+                    raise ValueError("远端用户数据响应不属于配置目标")
                 document = data.document if isinstance(data, GatewayConfigSourcePreflightDTO) else data
                 if isinstance(document, GatewayConfigSourceDocumentDTO) and (
                     document.gateway_id, document.source_key
@@ -336,6 +346,74 @@ async def restart_development_runtime(
         ),
         request_id=request_id,
     )
+
+
+@router.get("/api/gateway/config/user-data/status", response_model=APIResponse[GatewayUserDataStatusDTO])
+async def user_data_status(
+    request: Request,
+    auth: Annotated[GatewayAuthContext, Depends(verify_gateway_access)],
+    target: Annotated[_GatewayConfigTarget | None, Depends(_gateway_config_target)],
+    request_id: Annotated[str, Depends(get_request_id)],
+) -> APIResponse[GatewayUserDataStatusDTO] | Response:
+    relayed = await _relay_gateway_config(
+        request, auth=auth, target=target, method="GET", endpoint="user-data/status",
+        request_id=request_id, response_model=GatewayUserDataStatusDTO,
+    )
+    if relayed is not None:
+        return relayed
+    return APIResponse(data=_user_data_snapshot(request, auth), request_id=request_id)
+
+
+def _user_data_snapshot(request: Request, auth: GatewayAuthContext) -> GatewayUserDataStatusDTO:
+    directory = management_directory(get_registry(request))
+    # 配置目标的候选列表只需要连接身份与状态，不向远端设置页公开 SSH 细节。
+    if auth.kind == "federation":
+        directory = directory.model_copy(update={"items": [
+            item.model_copy(update=dict.fromkeys(("host", "username", "ssh_config_host", "private_key_path",
+                                                  "port", "remote_gateway_port", "connection_error")))
+            for item in directory.items
+        ]})
+    return request.app.state.user_data.status(directory)
+
+
+@router.get("/api/gateway/config/user-data/events", response_class=StreamingResponse, responses=event_responses(
+    "用户数据有效来源、连接目录和各项资源的当前可用性",
+    {"snapshot": GatewayUserDataStatusDTO}, models={"GatewayUserDataStatusDTO": GatewayUserDataStatusDTO},
+))
+async def watch_user_data_status(
+    request: Request,
+    auth: Annotated[GatewayAuthContext, Depends(verify_gateway_access)],
+    target: Annotated[_GatewayConfigTarget | None, Depends(_gateway_config_target)],
+    request_id: Annotated[str, Depends(get_request_id)],
+):
+    relayed = await _relay_gateway_config(
+        request, auth=auth, target=target, method="GET", endpoint="user-data/events", request_id=request_id, stream=True,
+    )
+    if relayed is not None:
+        return relayed
+
+    async def snapshots():
+        changed = asyncio.Event()
+        registry = get_registry(request)
+        with ExitStack() as subscriptions:
+            for owner in request.app.state.personal_observations.values():
+                subscriptions.enter_context(owner.observe_selection(request, auth))
+            registry.add_directory_observer(changed.set)
+            subscriptions.callback(registry.remove_directory_observer, changed.set)
+            subscriptions.callback(request.app.state.user_data.subscribe_status(changed.set))
+            while True:
+                changed.clear()
+                current = verify_gateway_access(
+                    request.headers.get("X-Local-Token"), request.headers.get("X-Backyard-Federation-Token"),
+                )
+                if current != auth:
+                    raise HTTPException(403, "用户数据观察授权已变化")
+                yield encode_event("snapshot", _user_data_snapshot(request, auth))
+                await changed.wait()
+
+    return StreamingResponse(stream_events_with_heartbeat(
+        snapshots(), heartbeat_interval_seconds=EVENT_HEARTBEAT_INTERVAL_SECONDS, close_source_on_exit=True,
+    ), media_type="application/x-ndjson", headers=EVENT_NO_CACHE_HEADERS)
 
 
 @router.get(

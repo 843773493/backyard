@@ -17,6 +17,7 @@ import pytest
 
 from app.core.config_migration_guard import (
     ROLLOUT_V84_MIGRATION_JOURNAL,
+    ROLLOUT_V86_MIGRATION_JOURNAL,
 )
 from app.core.config_sources import config_revision
 from app.core.session_catalog_components import build_session_catalog_components
@@ -27,11 +28,14 @@ from app.core.session_control_store import (
 )
 from app.core.sqlite_state import SQLiteProcessOwnership, SQLiteStateDatabase
 from app.core.workspace_identity import load_or_create_workspace_id
+from app.domain.itemized.errors import FormatDispatchError
 from app.domain.itemized.hashing import sha256_jcs
 from app.gateway.control.gateway_state import (
     _GATEWAY_MIGRATIONS,
     GatewayStateStore,
 )
+from app.gateway.federation import FEDERATION_PROTOCOL_VERSION
+from app.gateway.registry import REGISTRY_SCHEMA_VERSION, GatewayWorkspaceRegistry
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
@@ -45,6 +49,7 @@ from app.services.infrastructure.rollout_context.storage.migrations.v83_sqlite_t
     upgrade_rollout_v83,
 )
 from app.services.infrastructure.rollout_context.storage.schema import (
+    ROLLOUT_FORMAT_VERSION,
     ROLLOUT_SCHEMA_VERSION,
 )
 from app.services.infrastructure.rollout_context.store import RolloutContextStore
@@ -62,6 +67,7 @@ from app.services.infrastructure.workspace_state_store import (
 )
 from configs import WORKSPACE_CONFIG_VERSION
 from configs.cli import main
+from configs.installer import install_user_configuration
 from configs.maintenance import runtime_logging_commit as publisher
 from configs.maintenance import session_history, startup
 from configs.maintenance.session_history import (
@@ -90,6 +96,7 @@ from tests.support.rollout.context_registry import (
     restore_rollout_v42,
     restore_rollout_v46,
     restore_rollout_v82,
+    restore_rollout_v86,
 )
 from tests.support.workspaces import write_model_fixture_inline
 from tests.unit.configs.conftest import LegacyGateway
@@ -184,6 +191,7 @@ def startup_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 def rollout_v37_schema() -> Callable[[sqlite3.Connection], None]:
     """按当时的新库 DDL 形态预备停写升级的来源。"""
     def prepare(connection: sqlite3.Connection) -> None:
+        restore_rollout_v86(connection)
         restore_rollout_v46(connection)
         connection.execute("DROP INDEX item_catalog_turnless_execution_index")
         connection.execute("DROP INDEX checkpoints_active_parent")
@@ -468,7 +476,7 @@ def test_initialize_leaves_v37_to_workspace_but_recovers_frozen_fork_journal(
     monkeypatch.setattr("sys.argv", [*arguments, "--preview"])
     with pytest.raises(ValueError, match="会话历史升级不支持 rollout v37"):
         main()
-    with pytest.raises(RuntimeError, match=f"current=37, target={ROLLOUT_SCHEMA_VERSION}"), storage.read_connection(session_id, thread_id):
+    with pytest.raises(FormatDispatchError, match=f"current=4, expected={ROLLOUT_FORMAT_VERSION}"), storage.read_connection(session_id, thread_id):
         pytest.fail("旧 rollout 不能被当前 Workspace 打开")
     assert not journal.exists() and not startup_home.exists()
     assert index.read_bytes() == sqlite_before
@@ -550,10 +558,10 @@ async def test_startup_preview_and_first_history_read_upgrade_v85(
     if snapshot_lease:
         async with storage.read_lease(session_id, thread_id, "", allow_unmaterialized=False, with_snapshot=True) as live:
             assert live is not None
-            assert live.connection.execute("SELECT schema_version FROM database_meta").fetchone() == (86,)
+            assert live.connection.execute("SELECT schema_version FROM database_meta").fetchone() == (ROLLOUT_SCHEMA_VERSION,)
         assert live.closed
     with storage.read_connection(session_id, thread_id) as connection:
-        assert connection.execute("SELECT schema_version FROM database_meta").fetchone() == (86,)
+        assert connection.execute("SELECT schema_version FROM database_meta").fetchone() == (ROLLOUT_SCHEMA_VERSION,)
         assert connection.execute("PRAGMA integrity_check").fetchone() == ("ok",)
     assert jsonl.read_bytes() == canonical
     assert not previous_journal.exists()
@@ -582,8 +590,10 @@ def test_initialize_accepts_current_rollout_without_migration(
     ("thread", 84, "prepared", True), ("thread", 84, "completed", True),
     ("workspace", 84, "prepared", True), ("workspace", 84, "completed", True),
     ("workspace", 84, "restoring", True),
-    ("thread", ROLLOUT_SCHEMA_VERSION, "applying", True),
-    ("workspace", ROLLOUT_SCHEMA_VERSION, "applying", True),
+    ("thread", 86, "applying", True),
+    ("workspace", 86, "applying", True),
+    ("thread", 86, "prepared", True),
+    ("workspace", 86, "prepared", True),
     ("thread", ROLLOUT_SCHEMA_VERSION, "prepared", False),
     ("workspace", ROLLOUT_SCHEMA_VERSION, "prepared", False),
     ("workspace", ROLLOUT_SCHEMA_VERSION, "completed", False),
@@ -611,9 +621,14 @@ def test_frozen_rollout_target_is_verified_before_resuming(
             upgrade_to_current(candidate, jsonl=jsonl)
 
     journal_dir = index.parent if scope == "thread" else workspace / ".bkyd"
-    journal_path = journal_dir / (ROLLOUT_V84_MIGRATION_JOURNAL if legacy else ROLLOUT_STORAGE_JOURNAL)
+    # 曾有 v86 候选沿用 v84 回执，另覆盖真正的 v86 回执。
+    old_version = 86 if target == 86 and phase == "prepared" else 84
+    old_journal = ROLLOUT_V86_MIGRATION_JOURNAL if old_version == 86 else ROLLOUT_V84_MIGRATION_JOURNAL
+    journal_path = journal_dir / (old_journal if legacy else ROLLOUT_STORAGE_JOURNAL)
     plan = session_history.SessionHistoryPlan(workspace, ((index, convert),), (), source_commit)
-    journal = session_history._prepare(plan, ROLLOUT_STORAGE_JOURNAL)
+    journal = session_history._prepare(
+        plan, ROLLOUT_STORAGE_JOURNAL if target == ROLLOUT_SCHEMA_VERSION else old_journal,
+    )
     if scope == "thread":
         journal["guards"] = []
     journal_path.write_text(json.dumps(journal), encoding="utf-8")
@@ -623,7 +638,7 @@ def test_frozen_rollout_target_is_verified_before_resuming(
             # 索引已切换，模拟最终发布回执或回退尚未落盘。
             journal["state"] = phase
             journal_path.write_text(json.dumps(journal), encoding="utf-8")
-    asset, = journal["assets"]
+    asset = journal["assets"][-1]
     files = (index, jsonl, journal_path, Path(asset["before"]), Path(asset["after"]))
     frozen = {path: path.read_bytes() for path in files}
 
@@ -642,7 +657,10 @@ def test_frozen_rollout_target_is_verified_before_resuming(
                 backyard_home=startup_home, project_root=Path.cwd(), gateway_root=startup_home / "state/gateway",
                 workspaces=(workspace,), preview=False,
             )
-            assert report["rollout_storage_v84"]["state"] == "completed"
+            assert report[f"rollout_storage_v{old_version}"]["state"] == "completed"
+            with closing(sqlite3.connect(index)) as current:
+                assert current.execute("SELECT schema_version FROM database_meta").fetchone() == (target,)
+            assert not (workspace / ".bkyd" / ROLLOUT_STORAGE_JOURNAL).exists()
         else:
             result = migrate_session_history(workspace, rollout_storage=True)
             assert result is not None and result["state"] == "completed"
@@ -763,7 +781,8 @@ def test_initialize_upgrades_control_and_defers_naming_history(
         assert rollout.execute("SELECT schema_version FROM database_meta").fetchone() == (ROLLOUT_SCHEMA_VERSION,)
         assert rollout.execute("SELECT COUNT(*) FROM thread_notice_acknowledgements").fetchone() == (0,)
     migrated, = (workspace / ".bkyd/session-history-migrations").glob(f"*/{ROLLOUT_STORAGE_JOURNAL}")
-    original, = json.loads(migrated.read_bytes())["assets"]
+    body, original = json.loads(migrated.read_bytes())["assets"]
+    assert Path(body["before"]).read_bytes() == before[jsonl]
     assert Path(original["before"]).read_bytes() == before[index]
     assert jsonl.read_bytes() == before[jsonl]
     main()
@@ -1074,7 +1093,7 @@ def test_startup_rollout_index_upgrade_resumes_and_restores(
     old_version = 37 if interrupted_step == "replay_header_index" else 38
     with pytest.raises(ValueError, match=f"会话历史升级不支持 rollout v{old_version}"):
         main()
-    with pytest.raises(RuntimeError, match=f"current={old_version}, target={ROLLOUT_SCHEMA_VERSION}"), storage.read_connection(session_id, thread_id):
+    with pytest.raises(FormatDispatchError, match=f"current=4, expected={ROLLOUT_FORMAT_VERSION}"), storage.read_connection(session_id, thread_id):
         pytest.fail("旧 rollout 不能被当前 Workspace 打开")
     assert not journal.exists() and not startup_home.exists() and index.read_bytes() == before
 
@@ -1440,16 +1459,16 @@ def test_startup_resumes_failed_sql_and_repairs_committed_data_forward(
     startup_home: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """只在隔离的原 owner 上模拟两个新版本，不改变生产迁移链。"""
-    path = startup_home / startup._MEMORY_DATABASE
-    initial = ("CREATE TABLE facts (id INTEGER PRIMARY KEY, body TEXT NOT NULL);",)
-    with (
-        closing(SQLiteStateDatabase(path=path, schema_version=1, migrations=initial)),
-        closing(sqlite3.connect(path)) as db, db,
-    ):
+    memory = startup.memory
+    path = startup_home / memory.PERSONAL_DATABASE
+    initial = memory._MIGRATIONS
+    gateway_id = startup.load_or_create_gateway_id(startup_home / "state/gateway/identity.json")
+    with closing(memory.AgentMemoryStore.personal(startup_home, gateway_id)), closing(sqlite3.connect(path)) as db, db:
+        db.execute("CREATE TABLE facts (id INTEGER PRIMARY KEY, body TEXT NOT NULL)")
         db.execute("INSERT INTO facts VALUES (1, '原始')")
 
     def migrate(*steps: str, preview: bool = False) -> dict[str, object]:
-        monkeypatch.setattr(startup, "_MEMORY_MIGRATIONS", (*initial, *steps))
+        monkeypatch.setattr(memory, "_MIGRATIONS", (*initial, *steps))
         return prepare_startup_migrations(
             backyard_home=startup_home, gateway_root=startup_home / "state/gateway",
             project_root=Path.cwd(), preview=preview,
@@ -1463,11 +1482,15 @@ def test_startup_resumes_failed_sql_and_repairs_committed_data_forward(
     broken = "INSERT INTO missing_step VALUES (1);"
     original = [(1, "原始")]
     assert "agent_memory" in migrate(incorrect, broken, preview=True)
-    with pytest.raises((sqlite3.OperationalError, RuntimeError), match="missing_step"):
+    with pytest.raises(sqlite3.OperationalError, match="stage=initialize") as failure:
         migrate(incorrect, broken)
+    assert failure.value.sqlite_errorcode == sqlite3.SQLITE_ERROR
+    assert "missing_step" not in str(failure.value) and str(path) not in str(failure.value)
+    assert isinstance(failure.value.__cause__, sqlite3.OperationalError)
+    assert "missing_step" in str(failure.value.__cause__)
     assert rows(path) == original
-    assert SQLiteStateDatabase.preview_upgrade(path, (*initial, incorrect, broken)) == 1
-    backup = next(path.parent.glob("agent-memory.sqlite.v1-*.bak"))
+    assert SQLiteStateDatabase.preview_upgrade(path, (*initial, incorrect, broken)) == len(initial)
+    backup = next(path.parent.glob(f"agent-memory.sqlite.v{len(initial)}-*.bak"))
     assert rows(backup) == original
 
     completed = "CREATE INDEX idx_body ON facts(body);"
@@ -1477,9 +1500,24 @@ def test_startup_resumes_failed_sql_and_repairs_committed_data_forward(
     repair = "UPDATE facts SET body='修正' WHERE id=1 AND body='待修正';"
     migrate(incorrect, completed, repair)
     assert rows(path) == [(1, "修正"), (2, "升级后新增")]
-    assert rows(next(path.parent.glob("agent-memory.sqlite.v3-*.bak"))) == [(1, "待修正"), (2, "升级后新增")]
+    assert rows(next(path.parent.glob(f"agent-memory.sqlite.v{len(initial)+2}-*.bak"))) == [(1, "待修正"), (2, "升级后新增")]
     assert rows(backup) == original
     assert "agent_memory" not in migrate(incorrect, completed, repair)
+
+
+def test_migrate_checks_missing_configuration_before_writing_memory(
+    startup_home: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    path = startup_home / startup.memory.PERSONAL_DATABASE
+    startup.load_or_create_gateway_id(startup_home / "state/gateway/identity.json")
+    with SQLiteStateDatabase(path=path, schema_version=2, migrations=startup.memory._MIGRATIONS[:2]):
+        pass
+    original = path.read_bytes()
+    monkeypatch.setattr("sys.argv", ["backyard", "migrate", "--project-root", str(Path.cwd())])
+    with pytest.raises(FileNotFoundError, match="没有可迁移的完整用户配置"):
+        main()
+    assert path.read_bytes() == original
+    assert not list(path.parent.glob("agent-memory.sqlite.v2-*.bak"))
 
 
 def test_rollback_checks_are_read_only_and_reject_pending_migrations(
@@ -1813,3 +1851,59 @@ def test_initialize_previews_and_retires_only_empty_resource_ledger(
     assert not (workspace / ".bkyd/state/workspace.sqlite").exists()
     main()
     assert json.loads(capsys.readouterr().out)["upgrades"] == {}
+
+
+@pytest.mark.parametrize("storage", ["sqlite", "json"])
+def test_registration_upgrade_requires_verified_source_and_survives_restart(
+    startup_home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], storage: str,
+) -> None:
+    install_user_configuration(config_root=startup_home / "config", profile="default")
+    root = startup_home / "state/gateway"
+    gateway_id = startup.load_or_create_gateway_id(root / "identity.json")
+    source = root / "workspaces.json"
+    database = root / "gateway.sqlite"
+    payload = {
+        "schema_version": 14, "gateway_id": gateway_id, "targets": [], "managed_backends": [],
+        "remote_gateway_connections": [{
+            "connection_id": "rgw_upgrade", "name": "remote", "host": "remote.example", "port": 22,
+            "username": "user", "remote_gateway_port": 8014, "remote_gateway_id": "gateway_" + "1" * 32,
+            "protocol_version": FEDERATION_PROTOCOL_VERSION, "source_owner": "manual",
+        }],
+    }
+    if storage == "sqlite":
+        with GatewayStateStore(path=database) as store:
+            store.replace_workspace_registry(payload, expected_revision=0)
+    else:
+        source.write_text(json.dumps(payload))
+
+    def run(*args: str) -> dict:
+        monkeypatch.setattr("sys.argv", ["backyard", *args, "--project-root", str(Path.cwd())])
+        main()
+        return json.loads(capsys.readouterr().out)["upgrades"]
+
+    original = startup._registry(root)
+    with monkeypatch.context() as mismatch:
+        mismatch.setattr(startup, "load_or_create_gateway_id", lambda *args, **kwargs: "gateway_" + "2" * 32)
+        with pytest.raises(ValueError, match="原 Gateway 注册身份缺失或不一致"):
+            run("migrate", "--preview")
+    assert run("migrate", "--preview")["connection_registrations"]["state"] == "migration_required"
+    assert startup._registry(root) == original and not (root / "migration-backups").exists()
+    report = run("migrate")["connection_registrations"]
+    assert report["state"] == "completed"
+    backup = Path(report["backup_root"])
+    if storage == "sqlite":
+        with closing(sqlite3.connect(backup / "gateway.before.sqlite")) as connection:
+            assert startup.read_workspace_registry(connection) == original
+    else:
+        assert json.loads((backup / "workspaces.before.json").read_text()) == original
+    current = startup._registry(root)
+    assert current["schema_version"] == REGISTRY_SCHEMA_VERSION
+    registration = current["remote_gateway_connections"][0]["registration_id"]
+    assert len(registration) == 32
+    assert "connection_registrations" not in run("migrate", "--preview")
+    assert "connection_registrations" not in run("initialize", "--gateway-startup")
+    with GatewayStateStore(path=database) as store, closing(GatewayWorkspaceRegistry(
+        gateway_id=gateway_id, storage_path=source, state_store=store,
+    )) as registry:
+        assert registry.connection_registration_id("rgw_upgrade") == registration
+    assert startup._registry(root)["remote_gateway_connections"][0]["registration_id"] == registration

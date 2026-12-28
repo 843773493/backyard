@@ -76,10 +76,11 @@ def test_unknown_dispatched_call_requires_complete_committed_group(pending_owner
     assert model.model_call_id == assembly.model_call_id
     assert assembly_id == assembly.assembly_id
     assert case.saver.read_resumable_model_call(admission, assembly.model_call_id, carrier_items=items[:-1]) is None
-    with closing(case.saver._storage.storage._connect(admission.thread_id, session_id=admission.session_id)) as connection:
-        connection.execute("UPDATE item_catalog SET content_hash=? WHERE item_id=?", ("sha256:" + "f" * 64, items[0].item_id))
-        connection.commit()
-    assert case.saver.read_resumable_model_call(admission, assembly.model_call_id, carrier_items=items) is None
+    call, = items[-1].payload["tool_calls"]
+    changed = replace(items[-1], payload={"tool_calls": [{**call, "name": "another_tool"}]})
+    assert case.saver.read_resumable_model_call(
+        admission, assembly.model_call_id, carrier_items=(*items[:-1], changed),
+    ) is None
 
 
 @pytest.mark.parametrize("defect", ["partial", "missing_group"])

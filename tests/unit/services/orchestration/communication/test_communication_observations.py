@@ -15,6 +15,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from app.abstractions.state_conflict import SessionArchiveConflictError
 from app.core.execution_identity import (
     reset_current_gateway_id,
     set_current_gateway_id,
@@ -100,6 +101,12 @@ class _Clock:
 class _Paths:
     def __init__(self, root: Path) -> None:
         self.sessions_root = root
+        self.deleted_thread: str | None = None
+
+    def resolve_readable_thread_node(self, session_id: str, thread_id: str) -> Path:
+        if thread_id == self.deleted_thread:
+            raise SessionArchiveConflictError("thread_deleted", session_id, thread_id, "Thread 已删除")
+        return self.resolve_thread_node(session_id, thread_id)
 
     def resolve_session_node(self, session_id: str) -> Path:
         assert session_id in {SOURCE_SESSION, TARGET_SESSION}
@@ -490,6 +497,42 @@ async def test_target_snapshot_commit_keeps_original_lease_token(
         )
 
 
+async def test_read_wait_result_requires_original_local_operation_and_complete_page(harness: _Harness) -> None:
+    harness.saver.rows = [_row(state="completed")]
+    expected = await harness.wait(selector=WaitSelector("job", "job_original"))
+    harness.restore()
+    read = harness.service.observations.read_wait_result
+    args = {"target_thread_uri": thread_resource_uri(WORKSPACE_ID, TARGET_SESSION, TARGET_THREAD),
+            "job_id": "job_original", "timeout_seconds": 1}
+    assert json.loads(read(SOURCE_SESSION, SOURCE_THREAD, "cop_wait", args)) == expected
+    assert read(SOURCE_SESSION, SOURCE_THREAD, "cop_other", args) is None
+    for thread in (SOURCE_THREAD, TARGET_THREAD):
+        harness.sessions.path_resolver.deleted_thread = thread
+        assert read(SOURCE_SESSION, SOURCE_THREAD, "cop_wait", args) is None
+    harness.sessions.path_resolver.deleted_thread = None
+    for changes in ({"job_id": "another"}, {"timeout_seconds": 2}, {"until": "state_change"},
+                    {"target_thread_uri": thread_resource_uri(WORKSPACE_ID, SOURCE_SESSION, SOURCE_THREAD)}):
+        assert read(SOURCE_SESSION, SOURCE_THREAD, "cop_wait", {**args, **changes}) is None
+    with closing(harness.store(SOURCE_SESSION)) as store:
+        store.connection.execute(
+            "UPDATE remote_observation_pages SET result_json=json_remove(result_json, '$.observed') WHERE side='source'",
+        )
+    assert read(SOURCE_SESSION, SOURCE_THREAD, "cop_wait", args) is None
+    assert len(harness.transport.requests) == 1
+
+
+async def test_read_wait_result_never_promotes_a_read_or_an_expired_wait(harness: _Harness, read_request) -> None:
+    await harness.read("cop_read", read_request)
+    await harness.wait()
+    read = harness.service.observations.read_wait_result
+    args = {"target_thread_uri": thread_resource_uri(WORKSPACE_ID, TARGET_SESSION, TARGET_THREAD), "timeout_seconds": 1}
+    assert read(SOURCE_SESSION, SOURCE_THREAD, "cop_read", args) is None
+    assert read(SOURCE_SESSION, SOURCE_THREAD, "cop_wait", args) is not None
+    harness.clock.now += timedelta(days=1)
+    assert read(SOURCE_SESSION, SOURCE_THREAD, "cop_wait", args) is None
+    assert len(harness.transport.requests) == 2
+
+
 async def test_idle_wait_does_not_subscribe_future_job(harness: _Harness) -> None:
     first = await harness.wait()
     assert first["status"] == "idle" and first["observed"] == []
@@ -565,12 +608,13 @@ async def test_wait_detects_execution_identity_replacement(harness: _Harness) ->
         await asyncio.wait_for(pending, 2)
 
 
-async def test_pending_communication_observes_binding_notification(
-    harness: _Harness,
+@pytest.mark.parametrize("source", ["queue_receipt", "historical_binding"])
+async def test_pending_communication_observes_original_job(
+    harness: _Harness, source: str,
 ) -> None:
     communication_id = "comm_" + "1" * 32
     with closing(harness.store(TARGET_SESSION)) as store:
-        store.create_or_get_communication_inbox(
+        inbox, _ = store.create_or_get_communication_inbox(
             session_id=TARGET_SESSION,
             communication_id=communication_id,
             source_gateway_id=GATEWAY,
@@ -592,18 +636,20 @@ async def test_pending_communication_observes_binding_notification(
     )
     await harness.frozen_wait()
     harness.saver.rows = [_row(state="completed")]
-    with closing(harness.store(TARGET_SESSION)) as store:
-        store.claim_communication_inbox_admission(
-            communication_id, claim_owner="test_binder", claim_generation=1
+    if source == "queue_receipt":
+        harness.saver.composer_receipt = ComposerQueueReceipt(
+            inbox.admission_id, "message-original", 10, inbox.payload_hash, "after_execution", "opened",
+            "job_original", "execution_original", "turn_original", None, 1,
         )
-        store.mark_communication_inbox_execution_bound(
-            communication_id,
-            job_id="job_original",
-            execution_id="execution_original",
-            turn_id=None,
-            claim_owner="test_binder",
-            claim_generation=1,
-        )
+        with closing(harness.store(TARGET_SESSION)) as store:
+            assert store.get_communication_inbox(communication_id).job_id is None
+    else:
+        with closing(harness.store(TARGET_SESSION)) as store:
+            claim = {"claim_owner": "historical-worker", "claim_generation": 1}
+            store.claim_communication_inbox_admission(communication_id, **claim)
+            store.mark_communication_inbox_execution_bound(
+                communication_id, job_id="job_original", execution_id="execution_original", turn_id=None, **claim,
+            )
     await harness.service.observations.notify()
     result = await asyncio.wait_for(pending, 2)
     assert (

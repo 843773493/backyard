@@ -2,7 +2,7 @@
 
 本 mixin 只把 coordinator 冻结的内存 snapshot 交给唯一 storage owner，并在
 ``assembly_sealed`` 事务里原子绑定 activation snapshot 与 assembly 的
-selection/plan hash，同时提供幂等重试的只读核对。它不做 stat/scan/read/HTTP
+模型调用身份，同时提供幂等重试的只读核对。它不做 stat/scan/read/HTTP
 fetch/memory-provider lookup，也不回退当前 Registry。
 
 每个 Saver 始终持有基于同一 storage/detail store 的唯一 activation store。
@@ -11,6 +11,8 @@ fetch/memory-provider lookup，也不回退当前 Registry。
 from __future__ import annotations
 
 import sqlite3
+from contextlib import nullcontext
+from typing import TYPE_CHECKING
 from uuid import UUID
 
 from app.core.execution_admission_context import require_current_execution_admission
@@ -40,6 +42,9 @@ from app.services.infrastructure.rollout_context.activation.common import (
 from app.services.infrastructure.rollout_context.activation.store import (
     ResourceActivationStore,
 )
+from app.services.infrastructure.rollout_context.checkpoint.active_selection import (
+    activation_payload_key,
+)
 from app.services.infrastructure.rollout_context.runtime.context_sources.models import (
     SkillCatalogActivationSnapshot,
     SkillCatalogSnapshotConflict,
@@ -50,6 +55,11 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.skill_c
 from app.services.infrastructure.rollout_context.storage.primitives import (
     RolloutReadSnapshot,
 )
+
+if TYPE_CHECKING:
+    from app.services.infrastructure.rollout_context.assembly.reader import (
+        AppliedSourceVersion,
+    )
 
 
 class _ActivationBinding:
@@ -109,25 +119,49 @@ class ResourceActivationOwnerMixin:
             read_snapshot=read_snapshot,
         )
 
+    def read_applied_resource_sources(
+        self, session_id: str, thread_id: str, *, checkpoint_ns: str, source_id: str, source_kind: str,
+        assembly_id: str | None, inherited_only: bool, include_history: bool,
+        visible_refs: frozenset[tuple[str, str]] | None = None,
+    ) -> tuple[tuple[AppliedSourceVersion, object], ...]:
+        return ResourceActivationBodyStore(self._storage, self._detail_store).read_applied_sources(
+            session_id, thread_id, checkpoint_ns=self.context_owner_namespace(checkpoint_ns),
+            source_id=source_id, source_kind=source_kind, assembly_id=assembly_id, inherited_only=inherited_only,
+            include_history=include_history, visible_refs=visible_refs,
+        )
+
     def load_tool_call_resource_activation(
         self, session_id: str, *, thread_id: str, tool_call_id: str,
-        model_call_id: str | None = None, checkpoint_ns: str = "",
+        model_call_id: str | None = None, checkpoint_ns: str = "", read_snapshot: RolloutReadSnapshot | None = None,
     ) -> tuple[ResourceActivationSnapshotRef, str]:
         """tool_call 只按 canonical assistant provenance 定位原 model-call/assembly。"""
         checkpoint_ns = self.context_owner_namespace(checkpoint_ns)
-        try:
-            manifest = self._read_tool_call_context_manifest(
-                session_id, thread_id=thread_id, tool_call_id=tool_call_id,
-                model_call_id=model_call_id, checkpoint_ns=checkpoint_ns,
+        with (
+            self._storage.storage.open_read_snapshot(session_id, thread_id, checkpoint_ns)
+            if read_snapshot is None else nullcontext(read_snapshot)
+        ) as current:
+            try:
+                active = self._active_tool_call_context(
+                    session_id, thread_id=thread_id, tool_call_id=tool_call_id,
+                    model_call_id=model_call_id, checkpoint_ns=checkpoint_ns,
+                )
+                if active is not None:
+                    assembly, selection = active
+                    if selection.activation is None:
+                        raise RuntimeError("tool_call 原派发缺少冻结资源快照")
+                    return selection.activation, assembly.model_call_id
+                manifest, emitting_call_id = self._read_tool_call_context_manifest(
+                    session_id, thread_id=thread_id, tool_call_id=tool_call_id,
+                    model_call_id=model_call_id, checkpoint_ns=checkpoint_ns, snapshot=current,
+                )
+            except RuntimeError as error:
+                raise ExtensionCatalogUnavailableError(str(error)) from error
+            snapshot = self.load_sealed_resource_activation(
+                session_id, thread_id=thread_id, assembly_id=manifest["assembly_id"],
+                model_call_id=manifest["model_call_id"],
+                checkpoint_ns=checkpoint_ns, snapshot=current,
             )
-        except RuntimeError as error:
-            raise ExtensionCatalogUnavailableError(str(error)) from error
-        snapshot = self.load_sealed_resource_activation(
-            session_id, thread_id=thread_id, assembly_id=manifest["assembly_id"],
-            plan_hash=manifest["plan_hash"], request_hash=manifest["request_hash"],
-            checkpoint_ns=checkpoint_ns,
-        )
-        return snapshot, manifest["model_call_id"]
+            return snapshot, emitting_call_id
 
     def load_tool_call_skill_catalog(
         self, session_id: str, *, thread_id: str, tool_call_id: str, skill_name: str,
@@ -136,12 +170,11 @@ class ResourceActivationOwnerMixin:
         """按原调用的目录解析所选 Skill；catalog、metadata 和正文共用读取快照。"""
         checkpoint_ns = self.context_owner_namespace(checkpoint_ns)
         try:
-            activation, _ = self.load_tool_call_resource_activation(
-                session_id, thread_id=thread_id, tool_call_id=tool_call_id,
-                model_call_id=model_call_id, checkpoint_ns=checkpoint_ns,
-            )
-            # 复用仅限本次同步读取，每份正文仍由同一 owner 校验归属和摘要。
             with self._storage.storage.open_read_snapshot(session_id, thread_id, checkpoint_ns) as current:
+                activation, _ = self.load_tool_call_resource_activation(
+                    session_id, thread_id=thread_id, tool_call_id=tool_call_id,
+                    model_call_id=model_call_id, checkpoint_ns=checkpoint_ns, read_snapshot=current,
+                )
                 catalog = skill_catalog_from_activation(
                     activation, lambda frozen, binding: self.read_resource_activation_payload(
                         frozen, binding, storage_owner=(session_id, thread_id),
@@ -163,13 +196,12 @@ class ResourceActivationOwnerMixin:
     ) -> FrozenToolCatalog:
         """恢复原调用的完整目录，所有定义正文共用一次 rollout 读取快照。"""
         checkpoint_ns = self.context_owner_namespace(checkpoint_ns)
-        activation, _ = self.load_tool_call_resource_activation(
-            session_id, thread_id=thread_id, tool_call_id=tool_call_id,
-            model_call_id=model_call_id, checkpoint_ns=checkpoint_ns,
-        )
         body_store = ResourceActivationBodyStore(self._storage, self._detail_store)
-        # 复用仅限本次同步目录读取；每份正文仍检查归属、manifest 和摘要。
         with self._storage.storage.open_read_snapshot(session_id, thread_id, checkpoint_ns) as current:
+            activation, _ = self.load_tool_call_resource_activation(
+                session_id, thread_id=thread_id, tool_call_id=tool_call_id,
+                model_call_id=model_call_id, checkpoint_ns=checkpoint_ns, read_snapshot=current,
+            )
             return restore_frozen_tool_catalog(
                 activation, lambda frozen, binding: body_store.read_payload(
                     snapshot=frozen, binding=binding, storage_owner=(session_id, thread_id),
@@ -181,14 +213,17 @@ class ResourceActivationOwnerMixin:
         self, session_id: str, *, thread_id: str, tool_call_id: str,
         model_call_id: str | None = None, checkpoint_ns: str = "",
     ) -> FrozenExtensionDispatch:
-        snapshot, model_call_id = self.load_tool_call_resource_activation(
-            session_id, thread_id=thread_id, tool_call_id=tool_call_id,
-            model_call_id=model_call_id, checkpoint_ns=checkpoint_ns,
-        )
-        return self.extension_dispatch(snapshot, model_call_id, checkpoint_ns=checkpoint_ns)
+        checkpoint_ns = self.context_owner_namespace(checkpoint_ns)
+        with self._storage.storage.open_read_snapshot(session_id, thread_id, checkpoint_ns) as current:
+            snapshot, model_call_id = self.load_tool_call_resource_activation(
+                session_id, thread_id=thread_id, tool_call_id=tool_call_id, model_call_id=model_call_id,
+                checkpoint_ns=checkpoint_ns, read_snapshot=current,
+            )
+            return self.extension_dispatch(snapshot, model_call_id, checkpoint_ns=checkpoint_ns, read_snapshot=current)
 
     def extension_dispatch(
         self, snapshot: ResourceActivationSnapshotRef, model_call_id: str, *, checkpoint_ns: str = "",
+        read_snapshot: RolloutReadSnapshot | None = None,
     ) -> FrozenExtensionDispatch:
         parents = tuple(
             binding for binding in snapshot.bindings
@@ -197,12 +232,17 @@ class ResourceActivationOwnerMixin:
         if len(parents) != 1:
             raise ExtensionCatalogUnavailableError("tool_call sealed snapshot 缺少唯一 MCP parent")
         binding = parents[0]
-        dispatch = restore_frozen_extension_dispatch(
-            snapshot=snapshot, binding=binding,
-            payload=self.read_resource_activation_payload(
+        # 同一次准备已校验目录指引。冷恢复仍只读传入快照对应的原始正文。
+        writes = self.active_writes() if read_snapshot is None and not checkpoint_ns else None
+        if writes is not None and writes.selection.activation is snapshot:
+            payload = writes.selection.payloads[activation_payload_key(snapshot, binding)]
+        else:
+            payload = self.read_resource_activation_payload(
                 snapshot, binding, storage_owner=(snapshot.owner_session_id, snapshot.owner_thread_id),
-                checkpoint_ns=checkpoint_ns,
-            ),
+                checkpoint_ns=checkpoint_ns, read_snapshot=read_snapshot,
+            )
+        dispatch = restore_frozen_extension_dispatch(
+            snapshot=snapshot, binding=binding, payload=payload,
             model_call_id=model_call_id,
         )
         return FrozenExtensionDispatch(snapshot, binding, dispatch)
@@ -236,6 +276,10 @@ class ResourceActivationOwnerMixin:
             model_bound and snapshot.model_call_id != model_call_id
         ):
             raise ValueError("resource-activation-snapshot-conflict: Provider snapshot 与真实 model-call 不一致")
+        # 原 Turn 已核实同一个不可变快照。新模型边界与冷恢复仍从存储核对。
+        writes = self.active_writes() if not checkpoint_ns and not model_bound else None
+        if writes is not None and writes.selection.activation is snapshot:
+            return
         frozen = self.read_resource_activation_snapshot(
             session_id, thread_id=thread_id,
             activation_snapshot_id=snapshot.activation_snapshot_id,
@@ -334,8 +378,7 @@ class ResourceActivationOwnerMixin:
         *,
         thread_id: str,
         assembly_id: str,
-        plan_hash: str,
-        request_hash: str,
+        model_call_id: str | None,
         checkpoint_ns: str = "",
         snapshot: RolloutReadSnapshot | None = None,
     ) -> ResourceActivationSnapshotRef:
@@ -361,22 +404,13 @@ class ResourceActivationOwnerMixin:
                 "resource-activation-unavailable: 已提交 assembly 缺少 activation "
                 f"绑定: {assembly_id}"
             )
-        if binding["plan_hash"] != plan_hash or binding["request_hash"] != request_hash:
-            raise RuntimeError(
-                "resource-activation-hash-mismatch: sealed assembly 的 activation "
-                f"binding 与已提交 plan/request hash 不一致: {assembly_id}"
-            )
+        if binding["model_call_id"] != model_call_id:
+            raise RuntimeError(f"resource-activation-snapshot-conflict: 原模型调用与封存身份不一致: {assembly_id}")
         activation = binding["snapshot"]
         if not isinstance(activation, ResourceActivationSnapshotRef):
             raise TypeError(
                 "load_sealed_resource_activation 需要 domain "
                 "ResourceActivationSnapshotRef"
-            )
-        expected_owner = (binding["session_id"], binding["thread_id"])
-        if (activation.owner_session_id, activation.owner_thread_id) != expected_owner:
-            raise RuntimeError(
-                "resource-activation-snapshot-conflict: sealed activation owner "
-                f"与 assembly owner 不一致: {assembly_id}"
             )
         return activation
 

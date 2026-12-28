@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import Awaitable, Callable
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal, TypeVar
 
@@ -28,7 +27,6 @@ from tests.support.session_navigation.catalog_intents import (
 )
 from tests.unit.services.business.session_service_test_support import (
     BACKUP_PLAN,
-    PRIMARY_PLAN,
     SessionServiceConfigStub,
 )
 
@@ -268,7 +266,7 @@ async def test_catalog_snapshot_enriches_session_nodes_and_reuses_cached_metadat
 
 
 @pytest.mark.asyncio
-async def test_catalog_keeps_frozen_plan_when_workspace_default_changes(
+async def test_catalog_reuses_session_projection_when_workspace_default_changes(
     tmp_path: Path, session_bundle_factory, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     config = SessionServiceConfigStub()
@@ -280,7 +278,10 @@ async def test_catalog_keeps_frozen_plan_when_workspace_default_changes(
     count = _count_catalog_snapshots(monkeypatch, resolver)
     catalog = SessionCatalogService(session_service=service)
     first = await catalog.export_index()
-    assert first.items[0].session.current_model_plan_id == PRIMARY_PLAN
+    session = first.items[0].session
+    assert session is not None and session.session_id == session_id
+    assert session.thread_id == resolver.catalog_store.get_node(session_id).main_thread_id
+    assert "current_model_plan_id" not in session.model_dump()
 
     config.set_workspace_default_model_plan("default", BACKUP_PLAN)
     second = await catalog.export_index()
@@ -810,10 +811,7 @@ async def test_catalog_snapshot_keeps_one_revision_when_writer_commits_after_rea
     def write_after_snapshot(*, check=None):
         revision, rows = original(check=check)
         resolver.catalog_store.move_node(child_id, parent_id)
-        resolver.catalog_store.update_session_configuration(
-            child_id, current_agent_id="default", current_model_plan_id=BACKUP_PLAN,
-            updated_at=datetime(2026, 10, 9, tzinfo=UTC),
-        )
+        resolver.catalog_store.rename_node(child_id, "快照后改名")
         return revision, rows
 
     monkeypatch.setattr(resolver.catalog_store, "read_nodes_snapshot", write_after_snapshot)
@@ -821,7 +819,8 @@ async def test_catalog_snapshot_keeps_one_revision_when_writer_commits_after_rea
     first_child = next(node for node in first.items if node.node_id == child_id)
     assert first_child.session is not None
     assert first_child.parent_node_id is first_child.session.parent_session_id is None
-    assert first_child.session.current_model_plan_id == PRIMARY_PLAN
+    assert first_child.name == first_child.session.title == before.display_name
+    assert first_child.node_revision == before.revision
     assert first_child.session.updated_at.isoformat() == before.updated_at
     assert first.catalog_revision < resolver.revision
     assert service.get_calls == []
@@ -830,8 +829,9 @@ async def test_catalog_snapshot_keeps_one_revision_when_writer_commits_after_rea
     second_child = next(node for node in second.items if node.node_id == child_id)
     assert second_child.session is not None
     assert second_child.parent_node_id == second_child.session.parent_session_id == parent_id
-    assert second_child.session.current_model_plan_id == BACKUP_PLAN
-    assert second_child.session.updated_at == datetime(2026, 10, 9, tzinfo=UTC)
+    assert second_child.name == second_child.session.title == "快照后改名"
+    assert second_child.node_revision == resolver.catalog_store.get_node(child_id).revision > before.revision
+    assert second_child.session.updated_at == first_child.session.updated_at
     assert second.catalog_revision == resolver.revision
 
 async def test_cursor_survives_catalog_writes_without_node_changes(
@@ -900,9 +900,10 @@ async def test_bounded_page_uses_same_casefold_order_across_configuration_change
     exported = await catalog.export_index()
     page = await catalog.list_children(parent_node_id=None, limit=2, cursor=None)
     assert page.revision == exported.revision
-    assert [node.node_id for node in page.items] == [node.node_id for node in sorted(exported.items, key=lambda node: (node.kind != "folder", node.name.casefold(), node.node_id))[:2]]
+    expected = sorted(exported.items, key=lambda node: (node.name.casefold(), node.node_id))
+    assert page.items == expected[:2] and page.cursor is not None
     config.set_workspace_default_model_plan("default", BACKUP_PLAN)
     second = await catalog.list_children(parent_node_id=None, limit=2, cursor=page.cursor)
     assert second.revision == page.revision
     assert second.catalog_revision == page.catalog_revision
-    assert [node.node_id for node in [*page.items, *second.items]] == [node.node_id for node in exported.items]
+    assert second.items == expected[2:] and second.cursor is None

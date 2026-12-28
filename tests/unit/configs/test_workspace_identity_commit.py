@@ -158,7 +158,7 @@ def test_interrupted_publish_blocks_startup_and_resumes_original_plan(
     assert result["state"] == "completed"
     require_settled_config_migration(case.database)
     with GatewayStateStore(path=case.database) as state:
-        assert state.load_workspace_registry()["schema_version"] == 14
+        assert state.load_workspace_registry()["schema_version"] == 15
 
 
 def test_restore_preserves_complete_before_state_and_rejects_new_writes(legacy_gateway: LegacyGateway) -> None:

@@ -212,6 +212,7 @@ class ResourceOperations:
                     return
             self._lease_refs[record.resource_id] = self._owner._acquire(
                 record, self._thread, self._holder_id, self._operation_id,
+                existing_resource_tool=not creating,
             )
 
         acquiring = asyncio.create_task(run_sync_shielded(acquire))

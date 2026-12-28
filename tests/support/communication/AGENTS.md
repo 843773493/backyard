@@ -28,6 +28,8 @@ communication/
 
 - 每个联邦节点的工作区、端口和进程都由调用方上下文显式拥有并释放。
 - 目标 Gateway 先监听，入口 Gateway 随后配对，最后并行启动各 Backend。Backend 初始化 MCP 时需要访问所属 Gateway。启动失败必须先等所有并行任务移交句柄，再统一释放，不取消尚持有启动线程的兄弟任务。
+- 本机 SSH 每次在测试目录生成独立密钥，只监听回环地址。由 sshd 直接写日志，客户端沿用 `capture_ssh_command`，配对沿用 `build_remote_pair_command`，不改宿主 SSH 配置。
+- `open_communication_triad` 在各节点经 Gateway 核对本地工作区健康后才交给业务测试。需要通道换代时用 `interrupt_tunnel_to` 中断入口所持有、目标转发端口唯一匹配的 SSH 子进程。手动重连可以复用健康隧道。
 - 启动前用公共 `TestFilePorts` 独立申请并持有 Backend、Gateway、辅助服务与 sshd 的实际端口；隧道池显式连续申请。所有服务退出后由公共 owner 归还端口，避免自动出站源端口抢占；不另建租约，不终止未知监听进程或修改宿主端口配置。
 - fault backend 必须保留原始异常和真实 owner 的调用顺序，不补造业务回执。
 - 新通信测试辅助按 probe、组合装配或进程注入职责放置，并同步更新 `tests/support/AGENTS.md`。

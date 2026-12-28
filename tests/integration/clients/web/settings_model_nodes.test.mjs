@@ -29,7 +29,7 @@ ${methods(0, 'ProviderSettings', ['nodeKey', 'rememberNode', 'nodeReady', 'inspe
 }
 `) + '\nreturn Editor;')(definitionObject, definitionValue, localProfilePath, () => `uuid-${++uuid}`, t);
 const Source = new Function('parseTree', 'applyEdits', 'setProperty', 't', compile(`class Source {
-${methods(1, 'SourceSettings', ['editDocumentPaths', 'workspaceDraftKey'])}
+${methods(1, 'SourceSettings', ['editDocumentPaths', 'applyDocumentDraft', 'workspaceDraftKey'])}
 }
 `) + '\nreturn Source;')(parseTree, applyEdits, setProperty, t);
 
@@ -60,6 +60,7 @@ function fixture({ shared = false, owner = 'workspace', document, modelId, paren
   } } } }, profiles: { original: { extends: parentRef, settings: { model_options: { endpoint: 'https://old.example/v1', api_key: 'secret:sec_test' } } } } });
   let version = 1;
   const history = [], selections = [];
+  let nextUndoGroup = true;
   const source = new Source();
   const editor = new Editor();
   const selector = { provider_id: 'service', ...(modelId ? { model_id: modelId } : {}) };
@@ -71,7 +72,13 @@ function fixture({ shared = false, owner = 'workspace', document, modelId, paren
   };
   Object.assign(source, { document: { workspace_id: 'workspace-test', writable: true, source_key: 'workspace', source_baseline: { workspace: { uri } } }, readDraft: () => parse(raw),
     model: { textEditorModel: { getValue: () => raw, getVersionId: () => version, getFullModelRange: () => ({}),
-      pushEditOperations(_selection, edits) { history.push(raw); raw = edits[0].text; version++; if (!editor.editingNode) editor.nodeTargets.clear(); } } },
+      pushStackElement() { nextUndoGroup = true; },
+      pushEditOperations(_selection, edits) {
+        if (nextUndoGroup) history.push(raw);
+        nextUndoGroup = false;
+        raw = edits[0].text; version++;
+        if (!editor.editingNode) editor.nodeTargets.clear();
+      } } },
     async preflightDraft(_signal, selection) { selections.push(selection); return { candidate: parse(raw).settings.workspace,
       provider_options: inspection, model_options: inspection }; },
   });

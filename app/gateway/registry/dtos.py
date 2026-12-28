@@ -238,6 +238,7 @@ class RegistryDtosMixin:
                         GatewayRemoteConnectionSummaryDTO(
                             **registry.connection_state(connection_id).model_dump(),
                             gateway_connection_id=remote_connection.connection_id,
+                            registration_id=remote_connection.registration_id,
                             gateway_id=remote_connection.remote_gateway_id,
                             name=remote_connection.name,
                             host=remote_connection.host,

@@ -25,11 +25,11 @@ if TYPE_CHECKING:
     from app.gateway.runtime.diagnostic_events import DiagnosticEvents
 
 
-_REGISTRY_SCHEMA_VERSION: Annotated[
+REGISTRY_SCHEMA_VERSION: Annotated[
     int,
     "backyard.version:gateway.workspace-registry",
     "backyard.contract-files:/configs/maintenance/workspace_identity_*.py",
-] = 14
+] = 15
 WorkspaceKey = tuple[str, str]
 WorkspaceSelector = str | WorkspaceKey
 _UNSET = object()
@@ -90,6 +90,7 @@ class WorkspaceTarget:
 class RemoteGatewayReference:
     connection_id: str
     runtime: WorkspaceRuntime
+    registration_id: str
 
     @property
     def key(self) -> tuple[str, int]:

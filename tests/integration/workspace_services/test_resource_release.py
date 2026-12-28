@@ -16,7 +16,7 @@ from websockets.exceptions import ConnectionClosed
 from app.api import resources as resource_api_module
 from app.core.gateway_credentials import get_gateway_local_token
 from app.core.mounted_workspaces import MountedWorkspace
-from app.schemas.internal_v2.execution_control import ThreadExecutionControlRequest
+from app.schemas.internal_v2.execution_control import ThreadStopControlRequest
 from app.schemas.internal_v2.session import SessionCreateRequest
 from app.services.business.workspace_resources import owner as owner_module
 from app.services.business.workspace_resources.owner import ResourceConflict
@@ -53,7 +53,7 @@ async def test_session_stop_preserves_resource_and_thread_association(
         resource_id = resource["resource_id"]
         thread_id = container.session_catalog.resolver.main_thread_id(session_id)
         result = await container.session_stop_service.control_execution(
-            session_id, thread_id, ThreadExecutionControlRequest(action="stop", expected_execution_id=None),
+            session_id, thread_id, ThreadStopControlRequest(action="stop", expected_execution_id=None),
         )
         assert result.state == "idle"
         stopped = await owner.get_resource(resource_id)
@@ -120,7 +120,7 @@ async def test_session_stop_revokes_only_its_shared_resource_connections(
                 connections.append(socket)
             stopped_socket, peer_socket = connections
             result = await container.session_stop_service.control_execution(
-                session_id, thread_id, ThreadExecutionControlRequest(action="stop", expected_execution_id=None),
+                session_id, thread_id, ThreadStopControlRequest(action="stop", expected_execution_id=None),
             )
             assert result.state == "idle"
             with pytest.raises(ConnectionClosed):

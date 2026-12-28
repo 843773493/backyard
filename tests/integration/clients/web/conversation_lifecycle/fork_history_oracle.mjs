@@ -12,7 +12,11 @@ export function freezeForkCanonicalItems(rows, members, rolloutFormatVersion) {
     assert.ok(member, "canonical 原件必须属于冻结 view");
     assert.deepEqual([item.item_sequence, item.turn_id ?? null, item.created_at],
       [member.item_sequence, member.turn_id, member.created_at]);
-    assert.equal(item.content_hash, digestJcsJson({ payload_kind: item.payload_kind, payload: item.payload }));
+    if (item.semantic_kind === "runtime_notice" && item.payload.display_part?.kind === "generated_session_result") {
+      assert.equal(item.content_hash, digestJcsJson({ payload_kind: item.payload_kind, payload: item.payload }));
+    } else {
+      assert.equal(Object.hasOwn(item, "content_hash"), false);
+    }
     byId.delete(item.item_id);
     return { bytes, item };
   });

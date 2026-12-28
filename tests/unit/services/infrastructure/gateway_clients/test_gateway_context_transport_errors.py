@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import copy
 from collections.abc import Awaitable, Callable
+from types import SimpleNamespace
 
+import httpcore
 import httpx
 import pytest
 
@@ -18,6 +20,7 @@ from app.schemas.internal_v2.session_context import SessionContextSearchRequest
 from app.schemas.internal_v2.session_fork_transfer import SessionForkTransferRequest
 from app.services.infrastructure.gateway_client_common import (
     MODEL_RECOVERABLE_HTTP_STATUSES,
+    GatewayCall,
 )
 from app.services.infrastructure.gateway_session_context_client import (
     GatewaySessionContextClient,
@@ -260,3 +263,31 @@ async def test_context_cursor_error_rehydrates_only_for_original_read_or_search(
         assert f"request_id={requests[0].headers['X-Request-ID']}" in caught.value.__notes__[0]
     else:
         assert str(original) not in str(caught.value)
+
+
+async def test_gateway_reuses_recent_socket_but_retires_it_before_server_idle_close(
+    gateway_clients: list[GatewaySessionContextClient], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = GatewaySessionContextClient(local_token_supplier=lambda: "transport-test")
+    gateway_clients.append(client)
+    now = 0.0
+    connections: list[httpcore.AsyncMockStream] = []
+
+    async def connect(*args, **kwargs) -> httpcore.AsyncMockStream:
+        stream = httpcore.AsyncMockStream([b"HTTP/1.1 204 No Content\r\n\r\n"] * 2)
+        connections.append(stream)
+        return stream
+
+    monkeypatch.setattr(httpcore.AnyIOBackend, "connect_tcp", connect)
+    monkeypatch.setattr("httpcore._async.http11.time", SimpleNamespace(monotonic=lambda: now))
+    path = "/api/gateway/internal/channels/context"
+    for now in (0.0, 1.0):
+        await client.requests.request(GatewayCall.QUERY, path, json_body={})
+    assert len(connections) == 1
+
+    # 服务端从发完响应开始计时，客户端稍后才归还连接，此时还可能没观察到断开。
+    now += 4.999
+    await connections[0].aclose()
+    response, _ = await client.requests.request(GatewayCall.QUERY, path, json_body={})
+    assert response.status_code == 204
+    assert len(connections) == 2

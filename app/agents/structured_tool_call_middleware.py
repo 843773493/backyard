@@ -5,16 +5,25 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Annotated, Any, NotRequired
 
-from langchain.agents.middleware import AgentMiddleware, hook_config
+from langchain.agents.middleware import AgentMiddleware, TodoListMiddleware, hook_config
 from langchain.agents.middleware.types import AgentState, PrivateStateAttr
-from langchain_core.messages import AIMessage, ToolMessage
+from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
 from langgraph.runtime import Runtime
+
+from app.abstractions.internal_message import PreparedInternalMessage
+from app.agents.tool_confirmation_middleware import complete_unexecuted_tool
+from app.core.model_delta_context import get_current_model_delta_sink
+from app.prompting import PromptSection, internal_message_factory
+from app.services.infrastructure.rollout_context.checkpoint.message_codec import (
+    LangChainMessageCodec,
+)
 
 MAX_INVALID_TOOL_CALL_RETRIES = 5
 
 
 class StructuredToolCallState(AgentState):
     _invalid_tool_call_retry_count: Annotated[NotRequired[int], PrivateStateAttr]
+    _invalid_tool_call_feedback: Annotated[NotRequired[dict[str, dict[str, str]]], PrivateStateAttr]
 
 
 @dataclass(frozen=True, slots=True)
@@ -86,7 +95,7 @@ def _invalid_structured_tool_calls(
                 )
             arguments = function.get("arguments")
             if not isinstance(arguments, str):
-                raise RuntimeError(
+                raise RuntimeError(  # noqa: TRY004 - 上游协议错误与其它无效响应共用运行时异常合同
                     "结构化工具调用参数格式无效："
                     "arguments 应为 JSON object 字符串，"
                     f"实际类型为 {type(arguments).__name__}，"
@@ -128,17 +137,70 @@ def _invalid_structured_tool_calls(
     return list(invalid_by_id.values())
 
 
+def tool_validation_notice(
+    state: Mapping[str, object], messages: Sequence[BaseMessage],
+) -> tuple[str, PreparedInternalMessage] | None:
+    feedback = state.get("_invalid_tool_call_feedback")
+    if not feedback:
+        return None
+    codec = LangChainMessageCodec()
+    assistant = next((m for m in reversed(codec.latest_graph_group(messages)) if isinstance(m, AIMessage)), None)
+    model_call_id = codec.model_call_id(assistant) if assistant is not None else None
+    if not model_call_id or not isinstance(feedback, dict) or not feedback.keys() <= {
+        call["id"] for call in assistant.invalid_tool_calls
+    }:
+        raise RuntimeError("工具参数错误反馈缺少原模型的无效声明")
+    return model_call_id, internal_message_factory.build(
+        kind="tool_call_validation",
+        control="下列工具参数不是合法的 JSON 对象，调用未执行。请根据错误修正参数后再调用，勿重复已执行的其它调用。",
+        sections=(PromptSection("history_evidence", {"errors": feedback}),),
+    )
+
+
+class SourceOwnedTodoListMiddleware(TodoListMiddleware):
+    """保留官方工具、状态和并行校验。指令由 R04 提供，校验随最后一个模型后置节点提交。"""
+
+    wrap_model_call = AgentMiddleware.wrap_model_call
+    awrap_model_call = AgentMiddleware.awrap_model_call
+    after_model = AgentMiddleware.after_model
+    aafter_model = AgentMiddleware.aafter_model
+
+    def finish(self, state: AgentState, runtime: Runtime, update: dict[str, Any]) -> list[ToolMessage]:
+        errors = super().after_model(state, runtime)
+        if not errors:
+            return []
+        # 只在并行冲突时核对本批已有回执。模型可在下一批复用调用 ID。
+        messages = update.get("messages", [])
+        settled = {message.tool_call_id for message in messages}
+        for message in reversed(state["messages"]):
+            if isinstance(message, AIMessage):
+                break
+            if isinstance(message, ToolMessage):
+                settled.add(message.tool_call_id)
+        # 上游只写调用 ID。图消息与原调用的未执行结果必须带同一工具名。
+        pending = [
+            error.model_copy(update={"name": "write_todos"})
+            for error in errors["messages"] if error.tool_call_id not in settled
+        ]
+        if pending:
+            update["messages"] = messages + pending
+        return pending
+
+
 class StructuredToolCallMiddleware(AgentMiddleware):
     """将损坏的结构化工具参数作为错误结果返回模型重新生成。"""
 
     state_schema = StructuredToolCallState
+
+    def __init__(self, *, todo: SourceOwnedTodoListMiddleware | None = None) -> None:
+        self._todo = todo
 
     def before_agent(
         self,
         state: StructuredToolCallState,
         runtime: Runtime,
     ) -> dict[str, Any]:
-        return {"_invalid_tool_call_retry_count": 0}
+        return {"_invalid_tool_call_retry_count": 0, "_invalid_tool_call_feedback": {}}
 
     @hook_config(can_jump_to=["model"])
     def after_model(
@@ -146,6 +208,36 @@ class StructuredToolCallMiddleware(AgentMiddleware):
         state: StructuredToolCallState,
         runtime: Runtime,
     ) -> dict[str, Any] | None:
+        update = self._validate_arguments(state)
+        if state.get("_invalid_tool_call_feedback"):
+            update = update or {}
+            update.setdefault("_invalid_tool_call_feedback", {})
+        if self._todo is None or (update and "jump_to" in update):
+            return update
+        update = update or {}
+        self._todo.finish(state, runtime, update)
+        return update or None
+
+    @hook_config(can_jump_to=["model"])
+    async def aafter_model(
+        self, state: StructuredToolCallState, runtime: Runtime,
+    ) -> dict[str, Any] | None:
+        update = self.after_model(state, runtime)
+        if not update:
+            return update
+        for message in update.get("messages", ()):
+            await complete_unexecuted_tool(state, message, reason="invalid_tool_call")
+        feedback = update.get("_invalid_tool_call_feedback")
+        if feedback and (sink := get_current_model_delta_sink()) is not None:
+            model_call_id = LangChainMessageCodec().model_call_id(state["messages"][-1])
+            if not model_call_id:
+                raise RuntimeError("工具参数错误缺少原模型调用身份")
+            for call_id, detail in feedback.items():
+                await sink.reject_invalid_tool_call(model_call_id, call_id, detail["error"])
+        return update
+
+    @staticmethod
+    def _validate_arguments(state: StructuredToolCallState) -> dict[str, Any] | None:
         messages = state.get("messages", [])
         if not messages or not isinstance(messages[-1], AIMessage):
             return None
@@ -165,6 +257,9 @@ class StructuredToolCallMiddleware(AgentMiddleware):
             )
 
         invalid_ids = {call.call_id for call in invalid_calls}
+        declared = {call["id"] for call in message.tool_calls}
+        # LangChain 可将截断的 JSON 修复成可执行声明。只有这种声明才允许配对工具回执。
+        # 完全无法解析的片段保留在原消息上，纠错提示随下一次请求的执行来源交付。
         error_messages = [
             ToolMessage(
                 content=(
@@ -175,15 +270,17 @@ class StructuredToolCallMiddleware(AgentMiddleware):
                 tool_call_id=call.call_id,
                 status="error",
             )
-            for call in invalid_calls
+            for call in invalid_calls if call.call_id in declared
         ]
-        update: dict[str, Any] = {
-            "messages": error_messages,
-            "_invalid_tool_call_retry_count": retry_count + 1,
+        feedback = {
+            call.call_id: {"name": call.name, "error": call.error}
+            for call in invalid_calls if call.call_id not in declared
         }
-        has_valid_pending_call = any(
-            call.get("id") not in invalid_ids for call in message.tool_calls
-        )
-        if not has_valid_pending_call:
+        update: dict[str, Any] = {"_invalid_tool_call_retry_count": retry_count + 1}
+        if error_messages:
+            update["messages"] = error_messages
+        if feedback:
+            update["_invalid_tool_call_feedback"] = feedback
+        if not declared.difference(invalid_ids):
             update["jump_to"] = "model"
         return update

@@ -205,7 +205,7 @@ try {
   const stalePattern = `**/threads/${child}/history`;
   const stale = async route => {
     const data = route.request().postDataJSON();
-    await route.continue({ postData: JSON.stringify({ ...data, anchor_message: { ...data.anchor_message, content_hash: 'changed' } }) });
+    await route.continue({ postData: JSON.stringify({ ...data, anchor_message: { ...data.anchor_message, item_sequence: data.anchor_message.item_sequence + 1 } }) });
   };
   await page.route(stalePattern, stale);
   try {

@@ -440,7 +440,7 @@ async def test_recovery_clock_and_manual_waiters(
     calls = []
     release = asyncio.Event()
 
-    async def restore(identity: str):
+    async def restore(identity: str, *, re_pair_revision: str | None = None):
         calls.append(identity)
         if len(calls) <= 7:
             raise OSError("测试连接中断")
@@ -503,7 +503,7 @@ async def test_first_attempt_crosses_offline_threshold_and_stops(
     monkeypatch.setattr(loop, "time", lambda: now)
     started, stopped = asyncio.Event(), asyncio.Event()
 
-    async def blocked_restore(identity: str):
+    async def blocked_restore(identity: str, *, re_pair_revision: str | None = None):
         assert identity == key
         started.set()
         try:
@@ -524,3 +524,45 @@ async def test_first_attempt_crosses_offline_threshold_and_stops(
     finally:
         await owner.stop()
     assert stopped.is_set() and not owner._tasks and not owner._recoveries
+
+
+async def test_re_pair_coalesces_and_never_replays_authorization(
+    federation_case: _FederationCase, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    owner, key = federation_case.owner, federation_case.request.connection_id
+    registry = owner._registry
+    revision = registry.remote_connection_revision(key)
+    attempts = []
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def restore(identity: str, *, re_pair_revision: str | None = None):
+        assert identity == key
+        attempts.append(re_pair_revision)
+        if re_pair_revision is None:
+            raise channel_owner_module.RemotePairingRequired("原配对失效")
+        entered.set()
+        await release.wait()
+        raise ConnectionError("SSH 回执丢失")
+
+    monkeypatch.setattr(owner, "_restore", restore)
+    await owner.start()
+    try:
+        async with asyncio.timeout(5):
+            while registry.connection_state(key).status != "blocked":
+                await asyncio.sleep(0)
+            assert "re_pair" in registry.connection_state(key).actions
+            with pytest.raises(ValueError, match="连接参数"):
+                await owner.reconnect(key, re_pair_revision="stale")
+            first = asyncio.create_task(owner.reconnect(key, re_pair_revision=revision))
+            await entered.wait()
+            second = asyncio.create_task(owner.reconnect(key, re_pair_revision=revision))
+            await asyncio.sleep(0)
+            release.set()
+            for waiter in (first, second):
+                with pytest.raises(ConnectionError):
+                    await waiter
+            while len(attempts) < 3:
+                await asyncio.sleep(0.01)
+            assert attempts == [None, revision, None]
+    finally:
+        await owner.stop()

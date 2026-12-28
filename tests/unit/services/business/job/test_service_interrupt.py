@@ -5,11 +5,21 @@ import contextvars
 import sqlite3
 from contextlib import AsyncExitStack, aclosing, nullcontext
 from datetime import UTC, datetime
-from unittest.mock import AsyncMock, call
+from unittest.mock import AsyncMock, Mock, call
 
 import pytest
+from backyard_plugin_sdk.request_context import (
+    get_current_request_id,
+    reset_current_request_id,
+    set_current_request_id,
+)
 from langchain_core.runnables import RunnableLambda
 
+from app.core.execution_identity import (
+    get_current_gateway_id,
+    reset_current_gateway_id,
+    set_current_gateway_id,
+)
 from app.core.job_event_bus import JobEventBus
 from app.core.path_utils import get_session_path_resolver
 from app.domain.itemized.execution_queue import ExecutionQueueInput
@@ -105,13 +115,13 @@ async def test_execution_observation_shares_one_projection_per_affected_thread(
         pending.assert_has_awaits([call(session, thread_id=main), call(session, thread_id=sibling)], any_order=True)
         pending.reset_mock()
 
-        await service.control_thread_advancement(session, main, action="pause", expected_execution_id=None)
+        paused = await service.control_thread_advancement(session, main, action="pause")
         assert [value.state for value in await asyncio.gather(anext(left), anext(right))] == ["paused", "paused"]
         assert pending.await_args_list == [call(session, thread_id=main)]
         await left.aclose()
 
         pending.reset_mock()
-        await service.control_thread_advancement(session, main, action="resume", expected_execution_id=None)
+        await service.control_thread_advancement(session, main, action="resume", expected_pause_id=paused.pause_id)
         assert (await anext(right)).state == "idle"
         assert pending.await_args_list == [call(session, thread_id=main)]
     assert not service._control_service._observations
@@ -201,7 +211,7 @@ async def test_delete_tombstone_blocks_new_session_writes(job_service_factory,
 
 @pytest.mark.asyncio
 async def test_pause_resume_preserves_current_job_and_execution(
-    job_service_factory, session_lifecycle_guard, boundary_executor,
+    job_service_factory, session_lifecycle_guard, boundary_executor, monkeypatch,
 ):
     service = job_service_factory(
         job_event_bus=JobEventBus(), job_executor=boundary_executor,
@@ -220,7 +230,17 @@ async def test_pause_resume_preserves_current_job_and_execution(
     await boundary_executor.started.wait()
     original_task, original_execution = job.task, job.execution_task
     execution_id = job.queue_record.cursor.admission.execution_id
+    pause_state = service._pending_requests.execution_queue.pause_state
+    reads = pause_state.await_count
     try:
+        # 工具循环里的模型进度仍刷新 Job，但不触发 Thread 队列重读。
+        with monkeypatch.context() as patch:
+            notify = Mock(wraps=service._control_service.notify_changed)
+            patch.setattr(service._control_service, "notify_changed", notify)
+            for _ in range(3):
+                boundary_executor.runtimes[0].progress_reporter("model_request_started")
+            assert job.current_step == "model_request_started"
+            notify.assert_not_called()
         result = await service.control_thread_advancement(
             session_id, thread_id, action="pause", operation_id="a" * 32,
         )
@@ -234,13 +254,15 @@ async def test_pause_resume_preserves_current_job_and_execution(
         assert snapshot.job_id == job.job_id
         assert snapshot.execution_id == execution_id
         assert snapshot.advancement_paused and snapshot.can_resume
+        assert snapshot.pause_id == result.pause_id and snapshot.pause_id
+        assert pause_state.await_count == reads
         assert not boundary_executor.continued.is_set()
         assert boundary_executor.runtimes[0].execution_pause is job.execution_pause
         await asyncio.sleep(0.15)
         assert not original_task.done() and not original_execution.done()
 
         result = await service.control_thread_advancement(
-            session_id, thread_id, action="resume", expected_execution_id=execution_id,
+            session_id, thread_id, action="resume", expected_execution_id=execution_id, expected_pause_id=snapshot.pause_id,
         )
         await boundary_executor.continued.wait()
         assert result.state == "running"
@@ -279,7 +301,7 @@ async def test_idle_thread_pause_blocks_new_job_dispatch_until_resume(
     assert job.status == JobStatus.queued and job.task is None
     assert not await service._dispatch_next_queued_execution(session_id, thread_id=thread_id)
     snapshot = await service.control_thread_advancement(
-        session_id, thread_id, action="resume", expected_execution_id=None,
+        session_id, thread_id, action="resume", expected_pause_id=snapshot.pause_id,
     )
     await job.task
     assert job.status == JobStatus.completed
@@ -293,6 +315,11 @@ async def test_job_task_starts_in_fresh_context(job_service_factory, session_lif
         default=None,
     )
     observed_values: list[str | None] = []
+    wakeups = []
+
+    def wake(_session_id, _thread_id, job_id):
+        wakeups.append((job_id, get_current_gateway_id(), get_current_request_id(), inherited_value.get()))
+        return False
 
     class _ContextRecordingJobExecutor:
         async def run(self, job):
@@ -305,7 +332,10 @@ async def test_job_task_starts_in_fresh_context(job_service_factory, session_lif
         job_executor=_ContextRecordingJobExecutor(),
         session_lifecycle_guard=session_lifecycle_guard,
     )
-    service._jobs = {}
+    service.bind_thread_settlement(wake_continuations=wake, publish=lambda *_: None)
+    gateway_id = "gateway_9c65b6f74b8dc349e3f5b7c61da3e622"
+    gateway_token = set_current_gateway_id(gateway_id)
+    request_token = set_current_request_id("queued-input-request")
     context_token = inherited_value.set("sender_context")
     try:
         dispatch = await service.start_job(
@@ -321,8 +351,11 @@ async def test_job_task_starts_in_fresh_context(job_service_factory, session_lif
         await job_task
     finally:
         inherited_value.reset(context_token)
+        reset_current_request_id(request_token)
+        reset_current_gateway_id(gateway_token)
 
     assert observed_values == [None]
+    assert wakeups == [(job_id, gateway_id, "queued-input-request", None)]
 
 
 @pytest.mark.asyncio
@@ -807,13 +840,20 @@ async def test_direct_cancel_releases_after_execution_head_without_interrupt_bou
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("observer_fails", [False, True])
 async def test_pause_resume_and_duplicate_interrupt_notify_only_accepted_execution(
-    job_service_factory, session_lifecycle_guard, boundary_executor,
+    job_service_factory, session_lifecycle_guard, boundary_executor, observer_fails, caplog,
 ):
     observed = []
+
+    def observe(*fact):
+        observed.append(fact)
+        if observer_fails:
+            raise RuntimeError("插件观察不可用")
+
     service = job_service_factory(
         job_event_bus=JobEventBus(), job_executor=boundary_executor, session_lifecycle_guard=session_lifecycle_guard,
-        on_interrupt_accepted=lambda *fact: observed.append(fact),
+        on_interrupt_accepted=observe,
     )
     session_id = "session_interrupt_hook"
     thread_id = job_fixture_thread_id(session_id)
@@ -823,15 +863,19 @@ async def test_pause_resume_and_duplicate_interrupt_notify_only_accepted_executi
     admission = job.queue_record.cursor.admission
     try:
         await boundary_executor.started.wait()
-        await service.control_thread_advancement(session_id, thread_id, action="pause", operation_id="a" * 32)
+        pause = await service.control_thread_advancement(session_id, thread_id, action="pause", operation_id="a" * 32)
         boundary_executor.finish_first.set()
         await boundary_executor.first_finished.wait()
         await service.control_thread_advancement(session_id, thread_id, action="resume",
-                                                 expected_execution_id=admission.execution_id)
+                                                 expected_execution_id=admission.execution_id, expected_pause_id=pause.pause_id)
         await boundary_executor.continued.wait()
         assert not observed
         service.accept_user_interrupt(admission, "interrupt")
         service.accept_user_interrupt(admission, "interrupt")
+        with pytest.raises(ValueError, match="另一条打断"):
+            service.accept_user_interrupt(admission, "another")
+        assert service.resident_interrupt_id(job.job_id) == "interrupt"
+        assert ("打断已受理，插件观察通知失败" in caplog.text) == observer_fails
         assert observed == [(session_id, thread_id, admission.execution_id)]
     finally:
         boundary_executor.finish_job.set()

@@ -19,6 +19,10 @@ from app.schemas.gateway.service_plugin import PluginBinding
 from app.schemas.gateway.service_plugin_workspace import WorkspacePluginCreation
 from app.services.infrastructure.config.state import ConfigConflictError
 from app.services.infrastructure.config_service import ConfigService
+from app.services.infrastructure.gateway_client_common import (
+    GatewayRequests,
+    GatewayTransportConnection,
+)
 from app.services.infrastructure.workspace_state_store import WorkspaceStateStore
 
 GATEWAY = "gateway_" + "a" * 32
@@ -54,12 +58,6 @@ async def creation_config(empty_workspace_scope: tuple[str, Path], tmp_path: Pat
         data = {"workspace_id": workspace_id, "state": "ready"} if request.url.path.endswith("/refresh") else True
         return httpx.Response(200, json={"code": 0, "data": data, "request_id": request.headers["X-Request-ID"]})
 
-    async def send(_client, request, **_options):
-        response = respond(request)
-        response.request = request
-        return response
-
-    monkeypatch.setattr(httpx.AsyncClient, "send", send)
     with WorkspaceStateStore(workspace_root=root) as store:
         service = ConfigService(config_dir=directory, inline_config_path=inline, config_path=directory / "workspace.jsonc",
             workspace_root=root, workspace_state_store=store)
@@ -67,12 +65,16 @@ async def creation_config(empty_workspace_scope: tuple[str, Path], tmp_path: Pat
         service.validate_workspace_config()
         container = Mock(spec=AppContainer)
         container.config_service, container.workspace_id = service, workspace_id
-        token = set_current_gateway_id(GATEWAY)
-        try:
-            yield container, service, store, path, calls
-        finally:
-            reset_current_gateway_id(token)
-            await service.close()
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            service.bind_gateway_requests(GatewayRequests(
+                GatewayTransportConnection(config_service=service), client, lambda: "test-token",
+            ))
+            token = set_current_gateway_id(GATEWAY)
+            try:
+                yield container, service, store, path, calls
+            finally:
+                reset_current_gateway_id(token)
+                await service.close()
 
 
 @pytest.fixture

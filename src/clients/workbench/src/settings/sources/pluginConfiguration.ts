@@ -129,7 +129,7 @@ function privateParameterStatus(document: ConfigDocument, binding: Configuration
     + t('plugins.privateRevisionsStatus', document.active_revision ?? t('plugins.none'), document.status?.pending_revision ?? t('plugins.none'));
 }
 
-async function chooseSource(quickInput: IQuickInputService, sources: Source[], scope: Scope, target: GatewayRequestTarget, title: string,
+async function chooseSource(quickInput: IQuickInputService | undefined, sources: Source[], scope: Scope, target: GatewayRequestTarget, title: string,
   token?: CancellationToken): Promise<Source | undefined> {
   // 范围开关只能修改该范围；跨工作区的用户配置仍从正式设置来源编辑器管理。
   // 目录只公布来源层；是否可写仍读取所选文档的权威 writable，不猜测缺失字段。
@@ -137,6 +137,7 @@ async function chooseSource(quickInput: IQuickInputService, sources: Source[], s
     && settingsSourceScope(target, source) === (scope === 'workspace' ? 'workspace' : 'gateway'));
   if (!candidates.length) throw new Error(t('plugins.noWritableScopeSource'));
   if (candidates.length === 1) return candidates[0];
+  if (!quickInput) return;
   const selected = await quickInput.pick(candidates.map(source => ({
     label: source.layer === 'user_local' ? t('plugins.source.localOverride') : source.layer === 'user'
       ? t('plugins.source.gateway') : source.layer === 'workspace' ? t('workbench.settings.workspaceSettings') : t('plugins.source.custom'),
@@ -157,7 +158,7 @@ async function readBindingDocument(owner: ConfigurationSourceOwner, sources: Sou
 }
 
 async function chooseBindingSource(owner: ConfigurationSourceOwner, sources: Source[], scope: Scope,
-  path: string[], enabled: boolean | null | 'preserve', quickInput: IQuickInputService, token: CancellationToken,
+  path: string[], enabled: boolean | null | 'preserve', quickInput: IQuickInputService | undefined, token: CancellationToken,
   signal: AbortSignal): Promise<Source | undefined> {
   const title = scope === 'workspace' ? t('plugins.chooseWorkspaceSource') : t('plugins.chooseGatewaySource');
   if (enabled !== 'preserve') return chooseSource(quickInput, sources, scope, owner.target, title, token);
@@ -203,7 +204,7 @@ export async function readPluginBindingState(scope: Scope, target: GatewayReques
 }
 
 export async function setPluginBindings(scope: Scope, target: PluginTarget, workspace: GatewayWorkspaceRequestTarget | undefined,
-  quickInput: IQuickInputService, bindings: BindingEdit[], enabled: boolean | 'preserve', check: () => void,
+  quickInput: IQuickInputService | undefined, bindings: BindingEdit[], enabled: boolean | 'preserve', check: () => void,
   token: CancellationToken, signal: AbortSignal): Promise<{ binding: ConfigurationBinding; configuration: string | Error }[] | undefined> {
   if (scope === 'workspace' && !workspace) throw new Error(t('plugins.noWorkspaceSelected'));
   check();

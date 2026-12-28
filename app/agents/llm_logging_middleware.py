@@ -1,27 +1,25 @@
 from __future__ import annotations
 
-import json
 import logging
+import sys
 import time
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import asdict, dataclass
 from functools import partial
 from typing import Any, Literal
 
-from backyard_plugin_sdk.lifecycle import run_cleanup_shielded
 from langchain.agents.middleware import AgentMiddleware, ModelRequest, ModelResponse
 from langchain.agents.middleware.types import ExtendedModelResponse, StateT
 from langchain_core.messages import AIMessage, BaseMessage
 from langchain_core.tools import BaseTool
 from langgraph.runtime import Runtime
-from pydantic import JsonValue, TypeAdapter
 
-from app.agents.upstream_request_trace import (
-    begin_upstream_capture,
-    end_upstream_capture,
+from app.agents.llm_log_view import MAX_SECTION_BYTES, LogView, encode_log
+from app.agents.upstream_attempts import (
+    begin_upstream_attempts,
+    end_upstream_attempts,
     record_upstream_error,
 )
-from app.core.bounded_json import encode_bounded_json_value
 from app.core.execution_admission_context import require_current_execution_admission
 from app.core.failures import (
     execution_failure_message,
@@ -29,58 +27,12 @@ from app.core.failures import (
     report_failure,
 )
 from app.core.job_context import get_current_model_plan_binding
-from app.core.shielded_cleanup import run_sync_shielded
 from app.domain.itemized.execution_admission import (
     DerivedExecutionReference,
     ExecutionAdmission,
 )
 from app.services.infrastructure.llm_request_log_reader import LLMRequestLogReader
-
-_JSON_VALUE_ADAPTER = TypeAdapter(JsonValue)
-LLM_LOG_MAX_PAYLOAD_BYTES = 256 * 1024
-
-
-def _json_value(value: object) -> JsonValue:
-    return _JSON_VALUE_ADAPTER.validate_python(value)
-
-
-def _json_object(value: object, *, label: str) -> dict[str, JsonValue]:
-    normalized = _json_value(value)
-    if not isinstance(normalized, dict):
-        raise TypeError(
-            f"{label} 序列化结果必须为 JSON object，"
-            f"实际类型为 {type(normalized).__name__}"
-        )
-    return normalized
-
-
-def _serialize_message(message: BaseMessage) -> dict[str, JsonValue]:
-    # 消息模型已完成 JSON 转换，只补日志统一字段，不再套模型校验后重新展开。
-    payload = message.model_dump(mode="json")
-    return {
-        "type": payload["type"],
-        "content": payload.get("content", ""),
-        "additional_kwargs": payload.get("additional_kwargs", {}),
-        "response_metadata": payload.get("response_metadata", {}),
-        "tool_calls": payload.get("tool_calls", []),
-        "tool_call_id": payload.get("tool_call_id"),
-        **payload,
-    }
-
-
-def _serialize_tool(tool: BaseTool | dict[str, Any]) -> dict[str, JsonValue]:
-    if isinstance(tool, BaseTool):
-        payload: object = {
-            "type": "tool",
-            "name": tool.name,
-            "description": tool.description,
-            "args": tool.args,
-        }
-    elif isinstance(tool, Mapping):
-        payload = dict(tool)
-    else:
-        raise TypeError(f"不支持的模型工具定义类型: {type(tool).__name__}")
-    return _json_object(payload, label="模型工具定义")
+from app.services.infrastructure.llm_request_logs.pending import LogCandidate
 
 
 def _response_messages(
@@ -117,7 +69,7 @@ class ModelCallLogRequest:
 
 
 class LLMLoggingMiddleware(AgentMiddleware[StateT, Any, Any]):
-    """把每次模型调用的完整请求和响应写入当前工作区。"""
+    """记录本地模型视图和上游尝试，以当前会话的诊断额度为限。"""
 
     def __init__(self, logs: LLMRequestLogReader) -> None:
         self._logs = logs
@@ -138,93 +90,67 @@ class LLMLoggingMiddleware(AgentMiddleware[StateT, Any, Any]):
             request.tools, request.system_message,
         )
 
-    def _save_log(
+    def _enqueue(
         self,
         request: ModelCallLogRequest,
         response: ModelResponse[Any] | AIMessage | ExtendedModelResponse[Any] | None,
         upstream_attempts: list[dict[str, Any]],
-        error: BaseException | None = None,
+        error: BaseException | None,
     ) -> None:
         admission = request.admission
-        session_id = admission.session_id
-        # handler 结束或失败后组装日志的 epoch 毫秒时刻。
-        logged_at_ms = int(time.time() * 1000)
-        serialized_tools = (
-            [_serialize_tool(tool) for tool in request.tools]
-            if request.tools
-            else []
-        )
-        job_id = admission.job_id
+        purpose = request.task_type if request.purpose == "derived" else request.purpose
+        if purpose is None:
+            raise ValueError("派生任务缺少可核实的日志用途")
+        records, size = self._logs.limits(purpose)
+        logged_at = time.time_ns() // 1_000_000
+        header = {
+            "format_version": 1, "timestamp": logged_at,
+            "session_id": admission.session_id, "job_id": admission.job_id,
+        }
         plan = get_current_model_plan_binding()
-        request_log = {
-            "timestamp": logged_at_ms,
-            "session_id": session_id,
-            "job_id": job_id,
-            "thread_id": admission.thread_id,
-            "execution_id": admission.execution_id,
-            "turn_id": admission.turn_id,
-            "purpose": request.purpose,
-            "task_type": request.task_type,
+        local, result = LogView(size // 3), LogView(size // 3)
+        request_log = local.request({
+            "timestamp": logged_at, "session_id": admission.session_id, "job_id": admission.job_id,
+            "thread_id": admission.thread_id, "execution_id": admission.execution_id, "turn_id": admission.turn_id,
+            "purpose": request.purpose, "task_type": request.task_type,
             "model_plan": None if plan is None else {
                 key: plan[key] for key in ("model_plan_id", "model_plan_name", "config_revision")
             },
             "derived_reference": asdict(request.derived_reference) if request.derived_reference is not None else None,
-            "model_name": (
-                getattr(request.model, "model_name", None)
-                or getattr(request.model, "model", None)
-            ),
-            "messages": [_serialize_message(message) for message in request.messages],
-            "tools": serialized_tools or None,
-            "system_message": (
-                _serialize_message(request.system_message)
-                if request.system_message is not None
-                else None
-            ),
-        }
-        response_messages = _response_messages(response) if response is not None else []
-        response_log = {
-            "result": [_serialize_message(message) for message in response_messages],
-            "structured_response": _json_value(
-                getattr(response, "structured_response", None) if response is not None else None
-            ),
-            "error": execution_failure_message(error) if error is not None else None,
-        }
-
-        header = {
-            "format_version": 1,
-            "timestamp": logged_at_ms,
-            "session_id": session_id,
-            "job_id": job_id,
-        }
-        payloads = {
-            "request": request_log,
-            "response": response_log,
-            "upstream": {"attempts": _json_value(upstream_attempts)},
-        }
-        # 根对象与保留的段正文各序列化一次，文件字节及诊断定位保持原合同。
-        serialized_log = b"".join((
-            json.dumps(header, ensure_ascii=False, separators=(",", ":")).encode()[:-1],
-            *(
-                f',"{name}":'.encode() + encode_bounded_json_value(payload, max_bytes=LLM_LOG_MAX_PAYLOAD_BYTES)
-                for name, payload in payloads.items()
-            ),
-            b"}",
-        ))
-        model_call_ids = {value for attempt in upstream_attempts
-                          if isinstance((value := attempt.get("model_call_id")), str) and value}
-        model_call_ids.update(value for message in response_messages
-                              if isinstance((value := message.response_metadata.get("model_call_id")), str) and value)
-        if request.model_call_id:
-            model_call_ids.add(request.model_call_id)
-        purpose = request.task_type if request.purpose == "derived" else request.purpose
-        if purpose is None:
-            raise ValueError("旧派生任务缺少可核实的日志用途")
-        self._logs.append(
-            session_id, admission.thread_id, purpose, job_id, serialized_log,
-            logged_at=logged_at_ms,
-            model_call_ids=model_call_ids,
-            message_ids={message.id for message in response_messages if message.id},
+            "model_name": getattr(request.model, "model_name", None) or getattr(request.model, "model", None),
+        }, request.messages, request.system_message, request.tools,
+            previous=self._logs.pending.retained_request((admission.session_id, admission.thread_id, purpose)),
         )
+        responses = _response_messages(response) if response is not None else []
+        # 每次尝试先保留结果与派发身份。较大的来源目录不能挤掉后续尝试。
+        attempts = []
+        attempt_bytes = 0
+        per_attempt = min(size // 3, MAX_SECTION_BYTES) // max(len(upstream_attempts), 1)
+        for attempt in upstream_attempts:
+            view = LogView(per_attempt)
+            attempts.append(view.section(attempt))
+            attempt_bytes += view.retained + 16
+        sections = {
+            "request": request_log,
+            "response": result.section({
+                "error": execution_failure_message(error) if error is not None else None,
+                "result": responses, "structured_response": getattr(response, "structured_response", None),
+            }),
+            "upstream": {"attempts": attempts},
+        }
+        calls = {value for attempt in upstream_attempts
+                 if isinstance((value := attempt.get("model_call_id")), str) and value}
+        calls.update(value for message in responses
+                     if isinstance((value := message.response_metadata.get("model_call_id")), str) and value)
+        if request.model_call_id:
+            calls.add(request.model_call_id)
+        message_ids = frozenset(message.id for message in responses if message.id)
+        identities = sum(sys.getsizeof(value) + 128 for value in (*calls, *message_ids))
+        self._logs.pending.submit(LogCandidate(
+            admission.session_id, admission.thread_id, purpose, admission.job_id, logged_at,
+            frozenset(calls), message_ids, local.retained + result.retained + attempt_bytes + identities + 2048,
+            partial(encode_log, header, sections), request=request_log,
+        ), records)
 
     def _record(
         self,
@@ -235,7 +161,7 @@ class LLMLoggingMiddleware(AgentMiddleware[StateT, Any, Any]):
     ) -> None:
         try:
             log_request = request if isinstance(request, ModelCallLogRequest) else self._log_request(request)
-            self._save_log(log_request, response, attempts, error)
+            self._enqueue(log_request, response, attempts, error)
         except Exception as log_error:  # noqa: BLE001 — 诊断失败不替换模型结果。
             detail = f"LLM 请求日志写入失败: error={type(log_error).__name__}, reason={failure_message(log_error)}"
             if error is not None:
@@ -247,14 +173,14 @@ class LLMLoggingMiddleware(AgentMiddleware[StateT, Any, Any]):
         request: ModelRequest[Any],
         handler: Callable[[ModelRequest[Any]], ModelResponse[Any]],
     ) -> ModelResponse[Any] | AIMessage | ExtendedModelResponse[Any]:
-        capture_token = begin_upstream_capture()
+        attempts_token = begin_upstream_attempts()
         try:
             response = handler(request)
         except BaseException as error:
             record_upstream_error(error)
-            self._record(request, None, end_upstream_capture(capture_token), error)
+            self._record(request, None, end_upstream_attempts(attempts_token), error)
             raise
-        self._record(request, response, end_upstream_capture(capture_token))
+        self._record(request, response, end_upstream_attempts(attempts_token))
         return response
 
     async def awrap_model_call(
@@ -269,14 +195,14 @@ class LLMLoggingMiddleware(AgentMiddleware[StateT, Any, Any]):
         request: ModelRequest[Any] | ModelCallLogRequest,
         handler: Callable[[], Awaitable[ModelResponse[Any]]],
     ) -> ModelResponse[Any] | AIMessage | ExtendedModelResponse[Any]:
-        """Graph 与独立派生请求复用同一采集和受保护写盘链。"""
-        capture_token = begin_upstream_capture()
+        """调用上下文内结束采集。后台写入不延长成功、取消或失败路径。"""
+        attempts_token = begin_upstream_attempts()
         try:
             response = await handler()
         except BaseException as error:
             record_upstream_error(error)
-            attempts = end_upstream_capture(capture_token)
-            await run_cleanup_shielded(partial(run_sync_shielded, self._record, request, None, attempts, error))
+            attempts = end_upstream_attempts(attempts_token)
+            self._record(request, None, attempts, error)
             raise
-        await run_sync_shielded(self._record, request, response, end_upstream_capture(capture_token))
+        self._record(request, response, end_upstream_attempts(attempts_token))
         return response

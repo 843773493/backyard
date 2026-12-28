@@ -55,8 +55,7 @@ def activation_case(native_dispatch_workspace, session_bundle_factory, inspectio
 def _load_activation(saver, snapshot):
     return saver.load_sealed_resource_activation(
         snapshot.session_id, thread_id=snapshot.thread_id,
-        assembly_id=snapshot.assembly_id, plan_hash=snapshot.plan_hash,
-        request_hash=snapshot.request_hash,
+        assembly_id=snapshot.assembly_id, model_call_id=snapshot.model_call_id,
     )
 
 

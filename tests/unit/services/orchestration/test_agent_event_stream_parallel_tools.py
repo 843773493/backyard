@@ -562,7 +562,7 @@ async def dispatch_watchdog_case(
         ],
     ))
     await runtime.finish_model()
-    writer.commit.reset_mock()
+    writer.emit.reset_mock()
     sink.reset_mock()
     tool_result_sink.reset_mock()
     starts = [
@@ -618,9 +618,9 @@ async def test_tool_dispatch_progress_refreshes_wait_for_full_parallel_batch(dis
     ])
     await case.process(agent)
 
-    started = [call.args[1] for call in case.writer.commit.await_args_list
+    started = [call.args[1] for call in case.writer.emit.await_args_list
                if call.args[0] == "tool.started"]
-    completed = [call.args[1] for call in case.writer.commit.await_args_list
+    completed = [call.args[1] for call in case.writer.emit.await_args_list
                  if call.args[0] == "tool.completed"]
     assert [event["tool_call_id"] for event in started] == case.call_ids
     assert [event["tool_call_id"] for event in completed] == list(reversed(case.call_ids))
@@ -676,12 +676,12 @@ async def test_chain_noise_cannot_refresh_stalled_dispatch(dispatch_watchdog_cas
     assert raised.value.code == "tool_dispatch_timeout"
     assert agent.emitted_events < claimed_count + 12
     assert agent.closed
-    incomplete = [call.args[1] for call in case.writer.commit.await_args_list
+    incomplete = [call.args[1] for call in case.writer.emit.await_args_list
                   if call.args[0] == "tool_call.completed" and call.args[1]["status"] == "incomplete"]
     assert [event["tool_call_id"] for event in incomplete] == case.call_ids[claimed_count:]
     assert all(event["completion_reason"] == "tool_dispatch_timeout" for event in incomplete)
     assert set(case.runtime._active_tool_executions) == {f"run_{index}" for index in range(claimed_count)}
-    assert not [call for call in case.writer.commit.await_args_list if call.args[0] == "tool.completed"]
+    assert not [call for call in case.writer.emit.await_args_list if call.args[0] == "tool.completed"]
 
 
 @pytest.mark.asyncio
@@ -728,12 +728,12 @@ async def test_tool_message_without_real_start_remains_pending_until_dispatch_ti
     assert case.runtime._completed_tool_result_call_ids == set()
     assert case.tool_result_sink.await_count == 0
     assert not [
-        call for call in case.writer.commit.await_args_list
+        call for call in case.writer.emit.await_args_list
         if call.args[0] in {"tool.started", "tool.completed"}
     ]
     incomplete = [
         call.args[1]
-        for call in case.writer.commit.await_args_list
+        for call in case.writer.emit.await_args_list
         if call.args[0] == "tool_call.completed"
     ]
     assert [event["tool_call_id"] for event in incomplete] == case.call_ids
@@ -788,7 +788,7 @@ async def test_dispatch_stream_exhaustion_fails_only_unclaimed_calls(dispatch_wa
     with pytest.raises(AgentEventStreamTimeoutError, match="事件流结束时仍存在未分派") as raised:
         await case.process(FakeAgent([case.starts[0]]))
     assert raised.value.code == "tool_dispatch_timeout"
-    incomplete = [call.args[1] for call in case.writer.commit.await_args_list
+    incomplete = [call.args[1] for call in case.writer.emit.await_args_list
                   if call.args[0] == "tool_call.completed" and call.args[1]["status"] == "incomplete"]
     assert [event["tool_call_id"] for event in incomplete] == case.call_ids[1:]
     assert set(case.runtime._active_tool_executions) == {"run_0"}
@@ -809,7 +809,7 @@ async def test_user_cancellation_after_dispatch_progress_keeps_user_reason(
 
     with pytest.raises(asyncio.CancelledError, match="user_requested"):
         await case.process(CancellingAgent([case.starts[0]]), cancellation_signal=cancellation_signal)
-    assert not [call for call in case.writer.commit.await_args_list
+    assert not [call for call in case.writer.emit.await_args_list
                 if call.args[0] == "tool_call.completed" and call.args[1]["status"] == "incomplete"]
     assert [item[0] for item in case.runtime.pending_tool_calls()] == case.call_ids[1:]
 
@@ -856,7 +856,7 @@ async def test_tool_dispatch_timeout_does_not_escape_as_agent_cancellation(
     assert raised.value.code == "tool_dispatch_timeout"
     completed = [
         call.args[1]
-        for call in writer.commit.await_args_list
+        for call in writer.emit.await_args_list
         if call.args[0] == "tool_call.completed"
     ]
     expected_tool_call_id = (
@@ -1066,7 +1066,7 @@ async def test_parallel_schema_errors_keep_original_provider_arguments_and_claim
         message_stream_runtime=runtime,
     )
     scoped_ids = [f"model_schema_calls:tool-call:{call_id}" for call_id in call_ids]
-    started = [call.args[1] for call in writer.commit.await_args_list
+    started = [call.args[1] for call in writer.emit.await_args_list
                if call.args[0] == "tool.started"]
     assert [payload["tool_call_id"] for payload in started] == [scoped_ids[index] for index in order]
     shown_args = [payload["args"] for event, payload in published
@@ -1182,7 +1182,7 @@ async def test_custom_tool_execution_keeps_provider_tool_call_identity(
         message_stream_runtime=runtime,
     )
 
-    stream_events = [call.args for call in writer.commit.await_args_list]
+    stream_events = [call.args for call in writer.emit.await_args_list]
     tool_started = next(payload for event_type, payload, *_ in stream_events if event_type == "tool.started")
     tool_completed = next(payload for event_type, payload, *_ in stream_events if event_type == "tool.completed")
     expected_tool_call_id = "model_unknown_tool:tool-call:call_unknown_tool"
@@ -1297,7 +1297,7 @@ async def test_model_failed_custom_event_is_published_to_trace(workspace_root: P
             "name": "backyard_model_failed",
             "data": {
                 "provider_id": "primary",
-                "model": "big-pickle",
+                "model": "fixture-chat",
                 "error_type": "RateLimitError",
                 "error": "Rate limit exceeded",
             },
@@ -1337,13 +1337,13 @@ async def test_model_failed_custom_event_is_published_to_trace(workspace_root: P
             EventType.MODEL_FAILED,
             {
                 "provider_id": "primary",
-                "model": "big-pickle",
+                "model": "fixture-chat",
                 "error_type": "RateLimitError",
                 "error": "Rate limit exceeded",
             },
         )
     ]
-    stream_events = [call.args for call in writer.commit.await_args_list]
+    stream_events = [call.args for call in writer.emit.await_args_list]
     assert [event_type for event_type, _payload, *_rest in stream_events] == [
         "model.started",
         "model.failed",
@@ -2181,16 +2181,15 @@ async def test_model_end_output_recovers_text_missing_from_stream_callback(
         if event_type != EventType.LLM_REQUEST
     ] == [
         EventType.TEXT_START,
-        EventType.TEXT_DELTA,
         EventType.TEXT_END,
     ]
-    text_delta_payloads = [
+    text_end_payloads = [
         payload
         for event_type, payload in published
-        if event_type == EventType.TEXT_DELTA
+        if event_type == EventType.TEXT_END
     ]
-    assert len(text_delta_payloads) == 1
-    assert text_delta_payloads[0]["text"] == "工具前的说明文字"
+    assert len(text_end_payloads) == 1
+    assert text_end_payloads[0]["text"] == "工具前的说明文字"
 
 
 @pytest.mark.asyncio
@@ -2311,11 +2310,11 @@ async def test_model_end_does_not_replay_text_already_committed_by_provider_hook
     assert [
         payload["text"]
         for event_type, payload in published
-        if event_type == EventType.TEXT_DELTA
+        if event_type == EventType.TEXT_END
     ] == ["已经提交的正文"]
     assert [
         payload.get("text")
-        for call in writer.commit.await_args_list
+        for call in writer.emit.await_args_list
         if call.args and call.args[0] == "block.delta"
         for payload in [call.args[1]]
     ] == ["已经提交的正文"]
@@ -2405,7 +2404,7 @@ async def test_runtime_preserves_protected_carriers_without_publishing_secrets(s
         chunks[2], chunks[3],
     ]
     assert all(item.semantic_kind == "reasoning" for item in items)
-    public_payloads = repr(writer.commit.await_args_list)
+    public_payloads = repr(writer.emit.await_args_list)
     for secret in ("sig-", "tail", "sealed-secret", "encrypted-secret", "source_content"):
         assert secret not in public_payloads
     assert "安全摘要" in public_payloads
@@ -2742,7 +2741,7 @@ async def test_task_tool_is_projected_as_subagent_activity(
 
     activity_events = [
         call.args
-        for call in writer.commit.await_args_list
+        for call in writer.emit.await_args_list
         if call.args[0].startswith("activity.")
     ]
     assert [event[0] for event in activity_events] == [
@@ -2818,7 +2817,7 @@ async def test_resource_tool_is_projected_as_resource_activity(
 
     activity_events = [
         call.args
-        for call in writer.commit.await_args_list
+        for call in writer.emit.await_args_list
         if call.args[0].startswith("activity.")
     ]
     assert [event[0] for event in activity_events] == [
@@ -2930,7 +2929,7 @@ async def test_retryable_resource_failure_does_not_abort_event_stream(
 
     activity_events = [
         call.args
-        for call in writer.commit.await_args_list
+        for call in writer.emit.await_args_list
         if call.args[0].startswith("activity.")
     ]
     assert result.final_text == ""

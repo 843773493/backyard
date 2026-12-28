@@ -85,4 +85,4 @@ class ContextPlanRegistryStorageMixin:
             current = matches[0]
             if len(matches) != 1 and current != (session_id, thread_id):
                 raise ValueError("source-mismatch: 历史 plan 必须携带唯一精确 scope")
-            return read_registration(connection, *current, plan_id)
+            return read_registration(connection, *current, plan_id, storage=self._storage, checkpoint_ns=checkpoint_ns)

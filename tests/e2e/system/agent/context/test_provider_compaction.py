@@ -9,7 +9,6 @@ import sqlite3
 import subprocess
 from collections.abc import Callable
 from contextlib import closing
-from dataclasses import asdict
 from pathlib import Path
 from typing import cast
 from uuid import uuid4
@@ -23,13 +22,7 @@ from langchain_core.runnables import RunnableConfig
 from app.core.checkpoint_config import build_checkpoint_config
 from app.core.path_utils import get_session_path_resolver
 from app.core.session_thread_context import session_thread_owner_scope
-from app.domain.itemized.assembly_snapshot import ContextAssemblySnapshot
-from app.domain.itemized.dispatch_ref import SealedContextDispatchRef
-from app.domain.itemized.hashing import canonical_json_bytes
 from app.domain.itemized.mutation_intents import MutationIntentOwner
-from app.services.infrastructure.rollout_context.assembly.content_store import (
-    load_snapshot,
-)
 from app.services.infrastructure.rollout_context.checkpoint.codec.message_channel import (
     acheckpoint_messages,
 )
@@ -62,29 +55,25 @@ from tests.e2e.system.agent.context.test_provider_provenance import (
     provenance_gateway as provenance_gateway,  # noqa: PLC0414
 )
 from tests.support.api_helpers import with_message_run_operation_id
+from tests.support.model_stream.config import ModelStreamReplay
+from tests.support.model_stream.config import (
+    fixed_provider as fixed_provider,  # noqa: PLC0414
+)
 from tests.support.processes.workspace import terminate_process
-from tests.support.sealed_request_audit import logged_provider_wire
+from tests.support.sealed_request_audit import assert_provider_wire
 
 
 @pytest.fixture(scope="module", autouse=True)
-def provider_compaction_config(e2e_workspace_config_path: str) -> None:
-    """手动压缩不依赖自动阈值；主调用和摘要均使用同一真实 Provider。"""
+def provider_compaction_config(e2e_workspace_config_path: str, fixed_provider: ModelStreamReplay | None) -> None:
+    """手动压缩不依赖自动阈值；主调用和摘要均使用同一 Provider。"""
     path = Path(e2e_workspace_config_path)
     config = commentjson.loads(path.read_text(encoding="utf-8"))
     settings = config["settings"]["workspace"]
     settings.setdefault("context", {})["compaction"] = {}
     settings.setdefault("ui", {})["auto_summarize"] = False
     llm = settings["llm"]
-    selected_plan = os.environ.get("BACKYARD_TEST_COMPACTION_PROVIDER_PLAN")
-    if selected_plan is not None:
-        primary = llm["model_plans"][selected_plan]["primary"]
-    else:
-        # 使用固定模型，避免免费路由改变摘要语义。容量只用于本地预算。
-        llm["providers"]["backup_1"]["models"]["default"]["model"] = "inclusionai/ling-3.2-flash:free"
-        options = config["profiles"]["provider.backup_1"]["settings"]["model_options"]
-        options["api_mode"]["model_info"]["max_input_tokens"] = 1048576
-        primary = {"provider_id": "backup_1", "model_id": "default"}
-    llm["model_plans"]["default"].update({"primary": primary, "fallbacks": []})
+    selected_plan = "backup-3" if fixed_provider else os.environ.get("BACKYARD_TEST_COMPACTION_PROVIDER_PLAN", "default")
+    llm["model_plans"]["default"].update(primary=llm["model_plans"][selected_plan]["primary"], fallbacks=[])
     path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
@@ -110,8 +99,11 @@ def _history(saver: RolloutCheckpointSaver, owner: MutationIntentOwner) -> str:
     return "\n".join(pages)
 
 
-def _sealed_calls(thread_node: Path, logs: list[dict], owner: MutationIntentOwner) -> list[dict]:
-    """摘要与普通调用都核实际 wire、owner 及 hash，不假设摘要输出是普通回复。"""
+def _sealed_calls(
+    saver: RolloutCheckpointSaver, thread_node: Path, logs: list[dict], owner: MutationIntentOwner,
+    artifacts: Path, replay: ModelStreamReplay | None,
+) -> list[dict]:
+    """摘要与普通调用都核实收输入、封存身份及 owner，不假设摘要输出是普通回复。"""
     snapshots = []
     index = thread_node / "rollout" / "index.sqlite"
     with closing(sqlite3.connect(index.as_uri() + "?mode=ro", uri=True)) as connection:
@@ -122,20 +114,11 @@ def _sealed_calls(thread_node: Path, logs: list[dict], owner: MutationIntentOwne
             assert attempts and attempts[-1]["error"] is None
             for attempt in attempts:
                 reference = attempt["sealed_dispatch"]
-                row = connection.execute(
-                    "SELECT snapshot_json FROM context_assemblies WHERE assembly_id=? "
-                    "AND session_id=? AND thread_id=?",
-                    (reference["assembly_id"], owner.session_id, owner.thread_id),
-                ).fetchone()
-                assert row is not None
-                snapshot = ContextAssemblySnapshot.from_dict(load_snapshot(connection, row[0]))
-                snapshot.validate_hashes()
-                expected = SealedContextDispatchRef.from_snapshot(
-                    snapshot, checkpoint_ns=reference["checkpoint_ns"], attempt_key=reference["attempt_key"],
-                    callback_model_call_id=reference["callback_model_call_id"],
+                snapshot = saver.get_context_assembly(
+                    owner.session_id, owner.thread_id, assembly_id=reference["assembly_id"],
+                    checkpoint_ns=reference["checkpoint_ns"],
                 )
-                assert reference == json.loads(canonical_json_bytes(asdict(expected)))
-                assert logged_provider_wire(attempt, target_format=snapshot.target_format) == snapshot.request_hash_preimage
+                assert_provider_wire(attempt, saver, snapshot, artifacts=artifacts, replay=replay)
                 assert connection.execute(
                     "SELECT session_id,thread_id,execution_id,assembly_id FROM model_calls WHERE model_call_id=?",
                     (reference["sealed_model_call_id"],),
@@ -145,9 +128,11 @@ def _sealed_calls(thread_node: Path, logs: list[dict], owner: MutationIntentOwne
     return snapshots
 
 
+@pytest.mark.upstream("model")
 async def test_real_provider_compacts_product_history_and_resumes_after_restart(
     client: httpx.AsyncClient, e2e_workspace_root_path: str, e2e_backend_process: subprocess.Popen[str],
     provenance_backend_start: Callable[[str], subprocess.Popen[str]], provenance_artifacts: Path,
+    fixed_provider: ModelStreamReplay | None,
 ) -> None:
     artifacts = provenance_artifacts
     workspace = Path(e2e_workspace_root_path)
@@ -174,6 +159,10 @@ async def test_real_provider_compacts_product_history_and_resumes_after_restart(
     owner = MutationIntentOwner(session_id, thread_id)
     assert session["initial_thread_selection"]["model_plan_id"] == "default"
     marker = f"COMPACTION_COLD_{uuid4().hex}_OK"
+    if fixed_provider:
+        fixed_provider.plan_responses(session_id, thread_id, [
+            *[f"ACK_{index}" for index in range(6)], f"会话恢复回执是 {marker}。", "COMPACTED_OK", marker,
+        ])
     archive_markers = [f"COMPACTION_DETAIL_{uuid4().hex}" for _ in range(6)]
     prompts = []
     turn_ids = []
@@ -266,7 +255,7 @@ async def test_real_provider_compacts_product_history_and_resumes_after_restart(
     logs = await _audit_log_api(client, session_node, session_id, artifacts, phase="live")
     assert len([log for log in logs if log["job_id"] == compact_job_id]) == 1, "ready 采用不能再次生成摘要"
     assert len([log for log in logs if log["job_id"].startswith("summary-job:")]) == 1
-    snapshots = _sealed_calls(thread_node, logs, owner)
+    snapshots = _sealed_calls(saver, thread_node, logs, owner, artifacts, fixed_provider)
     _save(artifacts / "live-sealed-assemblies.json", snapshots)
     request = {"direction": "head", "turns": len(turn_ids), "include": ["user", "text", "final_response", "metadata"]}
     live = _response(await client.post(f"/api/v1/sessions/{session_id}/history", json=request), artifacts / "live-history.json")["data"]
@@ -274,6 +263,7 @@ async def test_real_provider_compacts_product_history_and_resumes_after_restart(
     assert [turn["user_messages"][0]["content"] for turn in live["items"][:6]] == prompts
     assert [turn["final_response"].strip() for turn in live["items"]] == [*[f"ACK_{i}" for i in range(6)], "COMPACTED_OK"]
     storage_before = _checkpoint_state(thread_node)
+    assert storage_before["version_reuse"]["messages"]["snapshot"] > 0
     _save(artifacts / "before-restart-storage.json", storage_before)
     terminate_process(e2e_backend_process)
     provenance_backend_start("provider-compaction-cold-backend")
@@ -285,7 +275,7 @@ async def test_real_provider_compacts_product_history_and_resumes_after_restart(
     assert cold_saver._storage.compactions.read(session_id, thread_id, frozen.candidate_id) == frozen
     assert cold_saver._storage.compactions.read_result(session_id, thread_id, frozen.candidate_id) == result
     assert await _audit_log_api(client, session_node, session_id, artifacts, phase="cold") == logs
-    assert _sealed_calls(thread_node, logs, owner) == snapshots
+    assert _sealed_calls(cold_saver, thread_node, logs, owner, artifacts, fixed_provider) == snapshots
     assert _checkpoint_state(thread_node) == storage_before
     assert _history(cold_saver, owner) == archive and not history_file.exists()
     continuation = "不要调用工具。只回复我们第一轮约定的完整会话恢复回执，不加其它内容。"
@@ -303,7 +293,7 @@ async def test_real_provider_compacts_product_history_and_resumes_after_restart(
     ]
     for live_record, cold_record in zip(logs[-len(retained_logs):], retained_logs, strict=True):
         assert live_record == cold_record, cold_record["file_name"]
-    all_snapshots = _sealed_calls(thread_node, continued_logs, owner)
+    all_snapshots = _sealed_calls(cold_saver, thread_node, continued_logs, owner, artifacts, fixed_provider)
     by_assembly = {snapshot["assembly_id"]: snapshot for snapshot in snapshots}
     continued_assemblies = {attempt["sealed_dispatch"]["assembly_id"] for log in continued_logs
                             if log["job_id"] == continued_job_id for attempt in log["upstream"]["attempts"]}
@@ -328,5 +318,6 @@ async def test_real_provider_compacts_product_history_and_resumes_after_restart(
         "candidate_id": frozen.candidate_id, "coverage": [ref.to_dict() for ref in frozen.refs],
         "assemblies": all_snapshots,
         "reported_usage": usage_samples,
-        "boundary": "real_gateway_backend_external_provider_async_execution_safe_restart",
+        "boundary": "real_gateway_backend_async_execution_safe_restart",
+        "model_source": "handwritten" if fixed_provider else "real_provider",
     })

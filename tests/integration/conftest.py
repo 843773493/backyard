@@ -30,10 +30,19 @@ from tests.support.federated_search import (
     federated_search_network as federated_search_network,  # noqa: PLC0414 - pytest fixture
 )
 from tests.support.mcp.plugin_lifecycle import (
+    mcp_gateway_app as mcp_gateway_app,  # noqa: PLC0414 - pytest fixture
+)
+from tests.support.mcp.plugin_lifecycle import (
     mcp_plugin_case as mcp_plugin_case,  # noqa: PLC0414 - pytest fixture
 )
 from tests.support.mcp.plugin_lifecycle import (
+    mcp_plugin_custom_tools as mcp_plugin_custom_tools,  # noqa: PLC0414 - pytest fixture
+)
+from tests.support.mcp.plugin_lifecycle import (
     mcp_plugin_tool_restrictions as mcp_plugin_tool_restrictions,  # noqa: PLC0414 - pytest fixture
+)
+from tests.support.mcp.plugin_lifecycle import (
+    mcp_plugin_vision as mcp_plugin_vision,  # noqa: PLC0414 - pytest fixture
 )
 from tests.support.model_stream.config import ModelStreamReplay, model_stream_replay
 from tests.support.paths import output_root_for_test

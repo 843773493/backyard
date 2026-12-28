@@ -91,10 +91,16 @@ export function attachThreadAttention(window, origin, icon, registerWindowsShort
     if (!trusted(event)) throw new Error('当前页面无权打开 Windows 通知设置');
     return shell.openExternal('ms-settings:notifications');
   });
-  if (linux || registerWindowsShortcut) contents.ipc.on('backyard:unread-session-notification', (event, title, body, sound) => {
+  if (linux || registerWindowsShortcut) contents.ipc.on('backyard:unread-session-notification', (event, title, body, sound, id) => {
     if (!trusted(event)) return;
     if (inForeground()) return;
-    if (typeof title !== 'string' || !title.trim() || title.length > 128 || typeof body !== 'string' || typeof sound !== 'boolean') return;
+    if (typeof title !== 'string' || !title.trim() || title.length > 128 || typeof body !== 'string' || typeof sound !== 'boolean'
+      || typeof id !== 'string' || id.length !== 36) return;
+    const open = () => {
+      if (pending.signal.aborted) return;
+      openWorkbench();
+      if (trusted(event)) contents.send('backyard:session-notification-click', id);
+    };
     const subtitle = body.slice(0, 180);
     if (linux) {
       // Electron 45 的 libnotify 实现忽略 silent，由桌面通知工具提交 Freedesktop 声音提示。
@@ -105,18 +111,18 @@ export function attachThreadAttention(window, origin, icon, registerWindowsShort
         '--expire-time=10000', '--action', `default=${title}`, '--', title, label,
       ], { signal: pending.signal, timeout: 30_000 }, (error, action) => {
         if (error) {
-          if (!pending.signal.aborted && !error.killed) console.error('Linux 显示新回复通知失败', error.message);
-        } else if (action.trim() === 'default') openWorkbench();
+          if (!pending.signal.aborted && !error.killed) console.error('Linux 显示会话通知失败', error.message);
+        } else if (action.trim() === 'default') open();
       });
       return;
     }
     void registerWindowsShortcut?.().then(() => {
       if (pending.signal.aborted || inForeground()) return;
       const notification = new Notification({ toastXml: windowsReplyToast(title, subtitle, icon, sound) });
-      notification.once('click', openWorkbench);
-      notification.once('failed', (_event, error) => console.error('显示新回复通知失败', error));
+      notification.once('click', open);
+      notification.once('failed', (_event, error) => console.error('显示会话通知失败', error));
       notification.show();
-    }).catch(error => console.error('登记 Windows 新回复通知失败', error));
+    }).catch(error => console.error('登记 Windows 会话通知失败', error));
   });
   contents.on('did-navigate', () => render(0, ''));
   // Linux 的徽标属于应用，关闭窗口时也要清除。

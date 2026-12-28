@@ -28,10 +28,11 @@ from app.domain.itemized.epoch.source_protocol import (
 from app.domain.itemized.hashing import canonical_json_bytes, contribution_content_hash
 from app.domain.itemized.identity.detail_ref import DetailRef
 from app.domain.itemized.identity.refs import selection_ref_identity
+from app.domain.itemized.identity.tool_call_identity import software_tool_operation_id
 from app.domain.itemized.plans.request import ContextRequestPlan
 from app.domain.itemized.records import CanonicalItemRecord
 from app.domain.itemized.selection import ContextSelectionEntry
-from app.domain.itemized.serde.registry import parse_context_ref
+from app.domain.itemized.serde.registry import parse_frozen_context_ref
 from app.prompting import internal_message_factory
 from app.prompting.validation import validate_internal_message
 from app.services.mapping.itemized.canonical_langchain import (
@@ -104,19 +105,21 @@ def project_sealed_prefix(
     binding: ContextSealBinding,
     items: Mapping[tuple[str, str, str], CanonicalItemRecord],
     bodies: Mapping[str, object],
+    *, frame_start: int = 0,
 ) -> list[BaseMessage]:
     """每一 wire frame 都必须对应同一 assembly 的真实 canonical/source selection。"""
     if binding.prefix.assembly_id != plan.assembly_id:
         raise ValueError("source-mismatch: prefix 与 sealed plan assembly 不一致")
+    selection = validate_projection_selection(plan.selection)
     if plan.selection_policy != "derived_request" and any(entry.included and entry.ref.ref_type == "canonical_item"
-           and entry.ref.thread_id != plan.thread_id for entry in plan.selection):
+           and entry.ref.thread_id != plan.thread_id for entry in selection):
         raise ValueError("source-mismatch: stable prefix 不得跨 thread 拼接 canonical refs")
     entries = {
-        selection_ref_identity(entry.ref): entry for entry in validate_projection_selection(plan.selection)
+        selection_ref_identity(entry.ref): entry for entry in selection
         if entry.included and entry.ref.ref_type != "tool_set"
     }
     contributions = {source.contribution_id: source for source in plan.contributions}
-    canonical_entries = {selection_ref_identity(entry.ref): entry for entry in plan.selection if entry.ref.ref_type == "canonical_item"}
+    canonical_entries = {selection_ref_identity(entry.ref): entry for entry in selection if entry.ref.ref_type == "canonical_item"}
     canonical_by_id: dict[str, ContextSelectionEntry] = {}
     for entry in entries.values():
         if entry.ref.ref_type == "canonical_item":
@@ -124,7 +127,7 @@ def project_sealed_prefix(
                 raise ValueError("source-mismatch: canonical frame item owner 不唯一")
             canonical_by_id[entry.ref.ref_id] = entry
     used: set[tuple[str, ...]] = set()
-    root = binding.root
+    root = None if frame_start else binding.root
     if root is not None:
         blocks = parse_source_blocks(root.content, expected_version=root.source_protocol) if root.source_protocol is not None else ()
         if blocks and len(blocks) != len(root.sources):
@@ -162,10 +165,18 @@ def project_sealed_prefix(
             raise ValueError("source-mismatch: compiled root 正文与来源顺序不一致")
     replacements = SourceReplacementIndex()
     messages: list[BaseMessage] = []
-    groups: dict[tuple[str, ...], tuple[list[dict[str, object]], int]] = {}
+    groups: dict[tuple[str, ...], tuple[list[BaseMessage], int]] = {}
     tool_group: set[str] = set()
     tool_replies: set[str] = set()
-    for frame in binding.prefix.state.frames:
+    frames = binding.prefix.state.frames
+    tail = frames[frame_start:]
+    # 新来源可能声明替代前文中的另一项技能。只在确有来源追加时核对历史来源关系。
+    if frame_start and any(frame.source_protocol is not None for frame in tail):
+        for frame in frames[:frame_start]:
+            if frame.source_protocol is not None:
+                for block in parse_source_blocks(frame.content, expected_version=frame.source_protocol):
+                    replacements.record(block)
+    for frame in tail:
         if frame.role != "tool":
             tool_group.clear()
             tool_replies.clear()
@@ -179,24 +190,48 @@ def project_sealed_prefix(
             messages.append(SystemMessage(content=root.content, id=ref.ref_id,
                                           response_metadata={"context_source_protocol": frame.source_protocol}))
             continue
-        if ref.ref_type == "fork_tool_receipt":
+        if ref.ref_type in {"fork_tool_receipt", "history_tool_receipt"}:
             entry = entries.get(("request_only", ref.ref_id, plan.thread_id))
             source = contributions.get(entry.contribution_id) if entry is not None else None
-            if source is None or source.contribution_kind != "fork_tool_receipt":
-                raise ValueError("source-mismatch: 分支回执缺少专用 selection")
+            if source is None or source.contribution_kind != ref.ref_type:
+                raise ValueError("source-mismatch: 工具回执缺少专用 selection")
             body = resolve_selected_request_body(contributions, entry, bodies)
             if (canonical_json_bytes(body) != canonical_json_bytes(frame.content)
-                    or not isinstance(body, Mapping) or set(body) != {"call_item_id"}
+                    or not isinstance(body, Mapping)
                     or not isinstance(body["call_item_id"], str) or body["call_item_id"] not in tool_group):
-                raise ValueError("source-mismatch: 分支回执缺少同组已选工具声明")
+                raise ValueError("source-mismatch: 工具回执缺少同组已选工具声明")
             call = resolve_selected_item(canonical_by_id[body["call_item_id"]], items)
             call_ids = normalized_tool_call_ids(call)
             if (call.semantic_kind != "tool_call" or len(call_ids) != 1
                     or call.projection_identity is None or call.projection_identity.model_call_id is None
                     or tool_replies.intersection(call_ids)):
-                raise ValueError("source-mismatch: 分支回执的调用不唯一或已有结果")
+                raise ValueError("source-mismatch: 工具回执的调用不唯一或已有结果")
             call_id = next(iter(call_ids))
-            messages.append(ToolMessage(content="分支截点尚无结果", tool_call_id=call_id, id=ref.ref_id))
+            content = "分支截点尚无结果"
+            if "wait_result" in body:
+                tool = call.payload.get("tool_calls", [call.payload])[0]
+                if tool["name"] != "wait_for_thread" or body["operation_id"] != software_tool_operation_id(
+                    "wait", plan.session_id, plan.thread_id, call.projection_identity.model_call_id, call_id,
+                ):
+                    raise ValueError("source-mismatch: 等待回执不属于原调用")
+                content = body["wait_result"]
+            elif ref.ref_type == "history_tool_receipt":
+                # 只认可宿主保留的纯读取入口。动态扩展和不能证明只读的操作保留未知结局。
+                payload = call.payload
+                tool = payload["tool_calls"][0] if "tool_calls" in payload else payload
+                read_only = tool["name"] in {"read_file", "glob", "grep", "read_compaction_history", "search_tools"}
+                content = {
+                    "success": "工具已成功执行，但历史结果正文缺失。",
+                    "failure": "工具执行失败，历史结果正文缺失。",
+                    "cancelled": "工具执行已取消，历史结果正文缺失。",
+                    "not_executed": "重启前仍在等待审批，工具未执行。旧决定已失效，禁止自动重试。",
+                    "interrupted": "aborted：只读工具调用已中断，结果不可用。" if read_only else "结果未知，可能已执行，先核实，禁止自动重试。",
+                    "unknown": "历史只读工具结果不可用。" if read_only else "历史工具结果不可用，结果未知，可能已执行，先核实。",
+                }[body["outcome"]]
+            messages.append(ToolMessage(
+                content=content, tool_call_id=call_id, id=ref.ref_id,
+                status="error" if "wait_result" not in body and body.get("outcome", "success") != "success" else "success",
+            ))
             tool_replies.add(call_id)
             used.add(selection_ref_identity(entry.ref))
             continue
@@ -240,7 +275,7 @@ def project_sealed_prefix(
                 result_ref = DetailRef.from_dict(body["result_ref"])
                 dispatch_ref = SealedContextDispatchRef.from_dict(body["dispatch_ref"])
                 result_ref.require_owner(plan.session_id, plan.thread_id)
-                output_refs = tuple(parse_context_ref(value) for value in body["output_refs"])
+                output_refs = tuple(parse_frozen_context_ref(value) for value in body["output_refs"])
                 if not output_refs:
                     raise ValueError("source-mismatch: 合并摘要缺少原 canonical outputs")
                 outputs = []
@@ -260,7 +295,7 @@ def project_sealed_prefix(
                     ))):
                     raise ValueError("source-mismatch: 合并摘要正文与 canonical output 不一致")
                 for value in body["coverage"]:
-                    covered = parse_context_ref(value)
+                    covered = parse_frozen_context_ref(value)
                     selected = canonical_entries.get(selection_ref_identity(covered))
                     if selected is None or selected.ref != covered:
                         raise ValueError("source-mismatch: 合并摘要缺少冻结 coverage")
@@ -319,7 +354,7 @@ def project_sealed_prefix(
                     or {"human": "user", "ai": "assistant"}[projected.type] != frame.role):
                 raise ValueError("source-mismatch: 文本分片与实际 canonical 正文不一致")
             messages.append(projected)
-            groups[key] = ([content["message"]], 1)
+            groups[key] = ([projected], 1)
             used.add(selection_ref_identity(entry.ref))
             continue
         if key not in groups:
@@ -336,11 +371,11 @@ def project_sealed_prefix(
             )
             if losses:
                 raise ValueError("provider-history-projection-unsupported: " + ",".join(losses))
-            groups[key] = ([message_to_dict(message) for message in expected], 0)
+            groups[key] = (expected, 0)
         expected, index = groups[key]
-        if index >= len(expected) or canonical_json_bytes(content["message"]) != canonical_json_bytes(expected[index]):
+        if index >= len(expected) or canonical_json_bytes(content["message"]) != canonical_json_bytes(message_to_dict(expected[index])):
             raise ValueError("source-mismatch: canonical wire frame 与真实来源投影不一致")
-        projected = messages_from_dict([expected[index]])[0]
+        projected = expected[index]
         if {"human": "user", "ai": "assistant", "tool": "tool"}[projected.type] != frame.role:
             raise ValueError("source-mismatch: canonical frame wire role 不一致")
         if frame.role == "assistant":

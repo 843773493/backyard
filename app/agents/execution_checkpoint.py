@@ -109,7 +109,7 @@ def checkpoint_accepted_execution_input(
 
     config = build_checkpoint_config(thread_id)
     with execution_admission_scope(admission, langgraph_thread_id=thread_id):
-        tup = checkpointer.get_tuple(config)
+        tup, input_checkpointed = checkpointer.checkpoint_for_input(config, message_id)
     if tup is None:
         # 首次执行尚无 LangGraph tuple，后续图执行会建立 checkpoint。
         return AcceptedExecutionInput(admission, message, False)
@@ -127,17 +127,7 @@ def checkpoint_accepted_execution_input(
         and existing.response_metadata.get("message_id") == message_id
         for existing in raw_messages
     )
-    input_uncheckpointed = False
-    if execution_intent is None:
-        frozen_tuple = checkpointer.get_tuple(tup.config)
-        if frozen_tuple is None:
-            raise RuntimeError("已解析的冻结 checkpoint 在执行期间消失")
-        frozen_messages = checkpoint_messages(checkpointer, frozen_tuple)
-        input_uncheckpointed = not any(
-            isinstance(existing, HumanMessage)
-            and existing.response_metadata.get("message_id") == message_id
-            for existing in frozen_messages
-        )
+    input_uncheckpointed = execution_intent is None and not input_checkpointed
     stale_execution_state = (
         _STALE_EXECUTION_CHANNEL in channel_values
         or _STALE_EXECUTION_CHANNEL in checkpoint.get("channel_versions", {})

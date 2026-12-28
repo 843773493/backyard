@@ -33,7 +33,7 @@ from tests.integration.backend.sessions.test_runtime_source_pipeline import (
 from tests.integration.backend.sessions.test_runtime_source_pipeline import (
     source_case as source_case,  # noqa: PLC0414 - 复用真实服务与model_stream
 )
-from tests.support.e2e_control.runtime_ports import control_request
+from tests.support.e2e_control.harness import control_request
 from tests.support.fork_deadline import ForkDeadlineRegistry
 
 pytestmark = pytest.mark.parametrize("source_case", [{

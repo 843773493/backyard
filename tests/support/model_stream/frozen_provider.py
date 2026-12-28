@@ -109,8 +109,7 @@ def create_frozen_provider_activation() -> Callable[..., dict[str, object]]:
                 ):
                     frozen = saver.load_sealed_resource_activation(
                         admission.session_id, thread_id=admission.thread_id,
-                        assembly_id=sealed.assembly_id, plan_hash=sealed.plan_hash,
-                        request_hash=sealed.request_hash, checkpoint_ns=checkpoint_ns,
+                        assembly_id=sealed.assembly_id, model_call_id=sealed.model_call_id, checkpoint_ns=checkpoint_ns,
                     )
                 return {"model_call_id": sealed.model_call_id, "activation_snapshot": frozen}
             execution_plan_key = (
@@ -254,7 +253,7 @@ def create_frozen_provider_prepare(
 
 def create_frozen_summary_prepare(wire, activation):
     """不调用模型，真实登记独立 execution、来源与 sealed assembly。"""
-    def prepare(saver, session_id, thread_id, *, key, items, wire_arguments=None, checkpoint_ns=""):
+    def prepare(saver, session_id, thread_id, *, key, items, wire_arguments=None, checkpoint_ns="", exact_replay: bool = False):
         from dataclasses import replace
 
         reference = DerivedExecutionReference(f"task:{key}", f"summary-plan:{key}")
@@ -285,7 +284,7 @@ def create_frozen_summary_prepare(wire, activation):
                 session_id, thread_id, turn_id=None, execution_id=admission.execution_id,
                 plan_creation_idempotency_key=f"summary-create:{key}", seal_idempotency_key=f"summary-seal:{key}",
                 frozen_plan=plan, context_preparation=preparation, request_only_content=bodies,
-                checkpoint_ns=checkpoint_ns, **arguments,
+                checkpoint_ns=checkpoint_ns, exact_replay=exact_replay, **arguments,
                 **activation(saver, plan_creation_idempotency_key=f"summary-create:{key}", checkpoint_ns=checkpoint_ns),
             )
 

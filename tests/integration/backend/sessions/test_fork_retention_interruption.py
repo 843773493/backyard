@@ -136,12 +136,14 @@ async def test_product_retention_release_rejects_missing_artifact_without_losing
         assert path.read_bytes() == raw
 
 
-@pytest.mark.parametrize("first", ["claim", "delete"])
+@pytest.mark.parametrize(("first", "mode"), [
+    ("claim", "view_prefix_fork"), ("claim", "full_rollout_copy"), ("delete", "view_prefix_fork"),
+])
 @pytest.mark.parametrize("committed", [False, True], ids=["before-commit", "after-commit"])
 async def test_fork_retention_and_subtree_delete_recover_catalog_commit_winner(
     production_fork_container: AppContainer, fork_execution_source: SessionDTO,
     monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest,
-    first: str, committed: bool,
+    first: str, mode: str, committed: bool,
 ) -> None:
     container = production_fork_container
     source = fork_execution_source
@@ -173,7 +175,7 @@ async def test_fork_retention_and_subtree_delete_recover_catalog_commit_winner(
                     resolver.main_thread_id(source.session_id) / "rollout/rollout.jsonl")
     source_history = history_path.read_bytes()
     fork_request = await _fork_request(
-        context, source.session_id, creation_kind="new_session_main", relationship="pinned",
+        context, source.session_id, creation_kind="new_session_main", relationship="pinned", mode=mode,
     )
     key = context.forks._creation_key(fork_request.idempotency_key)
     delete_key = "delete-retention-commit-winner"
@@ -269,14 +271,30 @@ async def test_fork_retention_and_subtree_delete_recover_catalog_commit_winner(
     # 回滚的一方没有 winner；让另一方先提交，检验迟到恢复服从已 durable 的结果。
     fork_wins = (first == "claim") == committed
     with workspace_context(restarted.workspace_id, restarted.workspace_root, session_catalog=restarted.session_catalog):
-        if fork_wins:
-            if first == "claim":
+        if first == "claim":
+            if committed:
                 with pytest.raises(SourceRetentionOperationPendingError) as blocked:
                     await resolver.delete_subtree(idempotency_key=delete_key, root_node_id=folder)
                 assert blocked.value.claim_id == capture.fork_id
                 assert blocked.value.source_session_id == source.session_id
                 assert blocked.value.target_session_id == creation.session_id
-            response = await retry_fork()
+            else:
+                await resolver.delete_subtree(idempotency_key=delete_key, root_node_id=folder)
+        response = await retry_fork()
+        direct_interrupted = first == "claim" and mode == "view_prefix_fork"
+        if direct_interrupted:
+            # 本地前缀直写没有独立来源制品。原操作只能中止并结清预留，不能重新捕获。
+            assert response.status_code == 500 and "本地分支在发布前中断" in response.text, response.text
+            assert catalog.get_creation_record(key).state == "aborted"
+            assert catalog.get_fork_source_capture(copy_operation_id=key).state == "aborted"
+            assert not catalog.list_pinned_claims_for_source(source.session_id)
+            if committed:
+                assert catalog.get_fork_retention_claim(capture.fork_id).state == "released"
+            assert not (resolver.sessions_root / ".staging" / creation.session_id).exists()
+            assert not catalog.resolve_session_locator(creation.storage_relative_locator).exists()
+            with pytest.raises(KeyError):
+                catalog.get_node(creation.session_id)
+        elif fork_wins:
             assert response.status_code == 200, response.text
             result = response.json()["data"]
             frozen = catalog.get_creation_record(key)
@@ -296,21 +314,20 @@ async def test_fork_retention_and_subtree_delete_recover_catalog_commit_winner(
                 with pytest.raises(SourceRetainedByForkError) as blocked:
                     await resolver.delete_subtree(idempotency_key=delete_key, root_node_id=folder)
                 assert blocked.value.claim_id == claim.fork_retention_claim_id
+        else:
+            assert response.status_code == (404 if first == "claim" else 409), response.text
+        if fork_wins:
             assert catalog.get_subtree_delete_record(delete_key).state == "aborted"
             assert {node_id: catalog.get_node(node_id) for node_id in node_ids} == before_nodes
             assert history_path.read_bytes() == source_history
         else:
-            if first == "claim":
-                await resolver.delete_subtree(idempotency_key=delete_key, root_node_id=folder)
-            response = await retry_fork()
-            assert response.status_code == (404 if first == "claim" else 409), response.text
             if first == "delete":
                 assert catalog.get_fork_source_capture(copy_operation_id=key) is None
                 with pytest.raises(KeyError):
                     catalog.get_creation_record(key)
                 results = await resolver.recover_pending_subtree_deletes()
                 assert len(results) == 1 and results[0].record_state == "completed"
-            else:
+            elif not direct_interrupted:
                 assert catalog.get_creation_record(key).state == "aborted"
                 assert catalog.get_fork_source_capture(copy_operation_id=key).state == "aborted"
             record = catalog.get_subtree_delete_record(delete_key)
@@ -329,7 +346,7 @@ async def test_fork_retention_and_subtree_delete_recover_catalog_commit_winner(
                     history_path.relative_to(directories[source.session_id])).read_bytes() == source_history
     artifacts = TestRunContext.from_test_file(Path(__file__)).prepare().artifacts_dir
     (artifacts / f"{first}-{committed}-{source.session_id}.json").write_text(json.dumps({
-        "first": first, "interruption": interrupted[0], "fork_wins": fork_wins,
+        "first": first, "mode": mode, "interruption": interrupted[0], "fork_wins": fork_wins,
         "subtree": node_ids, "delete_state": catalog.get_subtree_delete_record(delete_key).state,
         "fork_http_status": response.status_code,
     }, ensure_ascii=False, indent=2), encoding="utf-8")

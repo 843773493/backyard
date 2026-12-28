@@ -4,6 +4,7 @@ import json
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, contextmanager, nullcontext
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -37,6 +38,7 @@ from app.agents.checkpoint_recovery import (
 from app.agents.custom_tools import CustomToolFactoryContext, build_custom_tools
 from app.agents.default_tools import build_default_tools
 from app.agents.extension_dispatch_batch import current_extension_dispatch_batch
+from app.agents.file_read_ahead import FileReadAhead, WorkspaceReadTool
 from app.agents.instruction_producers import (
     InstructionProducerSpec,
     InstructionUpdateBinding,
@@ -68,12 +70,12 @@ from app.agents.policy.tool_capability import (
 from app.agents.skill_catalog import (
     PublishedSkillCatalog,
     build_workspace_skill_catalog,
+    require_current_user_skill_access,
 )
 from app.agents.summarization.tool_middleware import (
     COMPACT_CONVERSATION_TOOL,
     READ_COMPACTION_HISTORY_TOOL,
 )
-from app.agents.tool_confirmation_middleware import ToolApprovals
 from app.agents.tool_identity import (
     EXTENSION_TOOL_INVOKER_NAME,
     TOOL_DISCOVERY_NAME,
@@ -87,6 +89,7 @@ from app.agents.tool_invocation_context import (
 )
 from app.agents.tool_output_middleware import ToolOutputMiddleware
 from app.agents.tool_set_producer import RegisteredToolSetProducer
+from app.agents.tools.agent_memory import review_memory_write
 from app.agents.tools.extension_invocation import (
     create_extension_catalog_resolver_from_tools,
     create_extension_tool_invoker_tool,
@@ -297,12 +300,20 @@ def assemble_deep_agent(
     if workspace_session_context_client is None:
         raise RuntimeError("assemble_deep_agent 需要显式传入 WorkspaceSessionContextClient")
 
+    debug_observation: tuple[str, object | None] | None = None
+
     async def prepare_debug_context(admission: ExecutionAdmission) -> None:
+        nonlocal debug_observation
         assert node_debug_service is not None and runtime_source_dispatcher is not None
         session_id, thread_id = admission.session_id, admission.thread_id
+        # 只复用本次执行内已发布的观察。读取中有新动作时，下一次仍须重新查询。
+        observation = admission.execution_id, node_debug_service.action_revision(session_id, thread_id)
+        if debug_observation == observation:
+            return
         async with session_service.session_read_admission(session_id):
             entry = await node_debug_service.latest_human_run_action(session_id, thread_id)
         if entry is None:
+            debug_observation = observation
             return
         action_id, action, outcome = entry
         message = internal_message_factory.build(
@@ -316,11 +327,15 @@ def assemble_deep_agent(
             session_id, thread_id, message, source_id="debug:human-control",
             idempotency_key=f"debug-human:{action_id}",
         )
+        debug_observation = observation
 
     workspace_root = workspace_root.resolve()
-    settings_session = SettingsSession(config_service, agent_id, usage_diagnostics)
-    tool_approvals = ToolApprovals()
+    settings_session = SettingsSession(config_service, agent_id, tool_selection_reader, usage_diagnostics)
+    review_descriptions = {"apply_settings": settings_session.review}
+    if agent_memory_service is not None:
+        review_descriptions["manage_memory"] = partial(review_memory_write, agent_memory_service, agent_id)
 
+    declared_custom_tools: list[BaseTool] = []
     if tools is None:
         if browser_resource_owner is None:
             raise RuntimeError(
@@ -346,7 +361,7 @@ def assemble_deep_agent(
                 terminal_resource_owner=terminal_resource_owner,
                 browser_resource_owner=browser_resource_owner,
                 invocation_context=tool_invocation_context,
-                settings_session=settings_session, tool_approvals=tool_approvals,
+                settings_session=settings_session,
                 node_debug_service=node_debug_service,
                 mcp_connection_service=mcp_connection_service,
                 gateway_channel_client=gateway_channel_client,
@@ -431,7 +446,7 @@ def assemble_deep_agent(
         lifecycle_event_sink=context_source_event_sink,
     )
     # 事件驱动 reaction：reactor 订阅来源 owner 的轻量 change 通知，并把
-    # 「有新 revision」标记为 CSM 的 pending observation；before_model 只消费
+    # 「有新 revision」标记为 CSM 的 pending observation；模型请求中间件只消费
     # 已排队的 observation，不再遍历 descriptor 轮询内存快照。
     # 订阅必须随 agent 生命周期释放；调用方没有提供 scope 时在代码内留 TODO，
     # 不允许在这里新建第二套 dispose 抽象。
@@ -449,7 +464,7 @@ def assemble_deep_agent(
             reactor_id=f"agent:{agent_id}:session:{session_id}",
         )
     extension_confirmation_names: set[str] = set()
-    direct_confirmation_names: set[str] = set()
+    resolved_interrupt_on = dict(interrupt_on or {})
     extension_policies: dict[str, ToolCapabilityPolicy] = {}
     custom_metadata: dict[str, ToolMetadata] = {}
     custom_specs_by_name = {spec.name: spec for spec in custom_tool_specs}
@@ -460,31 +475,21 @@ def assemble_deep_agent(
     custom_tools: list[BaseTool] = []
     extension_invoker: BaseTool | None = None
 
-    def _absorb_builtin_tool(tool: BaseTool) -> None:
-        """内置工具的唯一准入路径：策略解析 + 可见性/确认登记。
-
-        显式 ``tools`` 与默认工具集两条来源只在「是否过滤 denylist、是否跳过
-        非 BaseTool 项」上不同，策略准入与登记必须共用这一条实现。
-        """
+    def _admit_builtin_tool(tool: ToolDefinitionLike) -> bool:
+        """直接注册和中间件注册共用执行准入与确认策略。"""
+        name = tool_definition_name(tool)
         policy = capability_resolver.resolve(
             metadata_for_tool(tool, origin="builtin"),
-            execution_override=resolved_execution_overrides.get(tool.name),
-            model_visibility_override=resolved_model_visibility_overrides.get(tool.name),
+            execution_override=resolved_execution_overrides.get(name),
+            model_visibility_override=resolved_model_visibility_overrides.get(name),
         )
-        if not policy.execution_enabled:
-            return
-        resolved_tools.append(tool)
-        if policy.confirmation_required:
-            direct_confirmation_names.add(tool.name)
+        if policy.execution_enabled and policy.confirmation_required:
+            resolved_interrupt_on[name] = True
+        return policy.execution_enabled
 
     if tools is not None:
         declared_tools = list(tools)
-        resolved_tools = []
-        for tool in tools:
-            if not isinstance(tool, BaseTool):
-                resolved_tools.append(tool)
-                continue
-            _absorb_builtin_tool(tool)
+        resolved_tools = [tool for tool in tools if _admit_builtin_tool(tool)]
     else:
         visible_tools = build_default_tools(
             session_id=session_id,
@@ -505,7 +510,7 @@ def assemble_deep_agent(
             file_sender=file_sender,
         )
         apply_terminal_tool_ui([*visible_tools, *declared_custom_tools], config_service)
-        declared_tools = [*visible_tools, *declared_custom_tools, *(mcp_tools or ())]
+        declared_tools = [*visible_tools, *(mcp_tools or ())]
         custom_tools = []
         for tool in declared_custom_tools:
             if tool.name in resolved_tool_denylist:
@@ -538,11 +543,10 @@ def assemble_deep_agent(
             *custom_tools,
             *mcp_tools_for_agent,
         ]
-        resolved_tools = []
-        for tool in visible_tools:
-            if tool.name in resolved_tool_denylist:
-                continue
-            _absorb_builtin_tool(tool)
+        resolved_tools = [
+            tool for tool in visible_tools
+            if tool.name not in resolved_tool_denylist and _admit_builtin_tool(tool)
+        ]
     # 固定信封即使当前没有可执行 target 也必须存在；target 的启停只改变
     # 封存目录与执行准入，不改变 Provider 工具面。
     target_resolver = None
@@ -567,6 +571,8 @@ def assemble_deep_agent(
             policies[entry.tool_id] = policy
         return policies
 
+    # 建图已过滤固定策略。暂停或审批期间仍可撤销执行，但不改写已封存的模型工具集。
+    current_execution_overrides = resolved_execution_overrides
     if resource_activation is not None:
         if not isinstance(checkpointer, RolloutCheckpointSaver) or mcp_catalog_owner is None:
             raise RuntimeError("正式 runtime 需要唯一 Saver 与真实 MCP Owner")
@@ -601,31 +607,39 @@ def assemble_deep_agent(
             plugins=resolved_skills.plugins, workspace_id=resolved_skills.workspace_id,
             gateway_id=resolved_skills.gateway_id if resolved_skills is not None else None,
         )
-        unsubscribe = mcp_catalog_owner.subscribe_publication(publisher.publish)
-        try:
-            reactor_lifetime_scope.register(unsubscribe, label="MCP catalog publication")
-        except BaseException:
-            unsubscribe()
-            raise
+        unsubscribe_catalog: Callable[[], None] | None = None
 
-        def republish_extension_context() -> None:
+        def refresh_tool_selection() -> None:
+            nonlocal current_execution_overrides
             # 与 relist 共用原 Owner 发布锁，不能用锁外读到的旧目录覆盖新 publication。
             with mcp_catalog_owner.publication_lock:
-                publisher.publish(mcp_catalog_owner.publication_snapshot())
+                current_execution_overrides = tool_selection_reader.snapshot(agent_id).execution_overrides
+                if unsubscribe_catalog is not None:
+                    publisher.publish(mcp_catalog_owner.publication_snapshot())
 
-        unsubscribe_selection = tool_selection_reader.subscribe(agent_id, republish_extension_context)
+        unsubscribe_selection = tool_selection_reader.subscribe(agent_id, refresh_tool_selection)
         try:
-            reactor_lifetime_scope.register(unsubscribe_selection, label="extension tool selection publication")
+            reactor_lifetime_scope.register(unsubscribe_selection, label="tool selection publication")
         except BaseException:
             unsubscribe_selection()
             raise
+        # 两个订阅都会立即交付当前值。选择先就位，首次目录由 MCP Owner 在锁内完整发布一次。
+        with mcp_catalog_owner.publication_lock:
+            unsubscribe_catalog = mcp_catalog_owner.subscribe_publication(publisher.publish)
+        try:
+            reactor_lifetime_scope.register(unsubscribe_catalog, label="MCP catalog publication")
+        except BaseException:
+            unsubscribe_catalog()
+            raise
 
         def resolve_skill_snapshot(name: str):
-            return checkpointer.load_tool_call_skill_catalog(
+            catalog = checkpointer.load_tool_call_skill_catalog(
                 session_id, thread_id=thread_id, skill_name=name,
                 tool_call_id=tool_invocation_context.require_tool_call_id(),
                 model_call_id=tool_invocation_context.require_model_call_id(),
             )
+            require_current_user_skill_access(catalog, registry=resource_registry)
+            return catalog
 
         skill_snapshot_resolver = resolve_skill_snapshot
 
@@ -742,17 +756,13 @@ def assemble_deep_agent(
             control_admission=skill_control_admission,
         )
         declared_tools.append(skill_tool)
-        if tools is not None or "skill_load" not in resolved_tool_denylist:
-            _absorb_builtin_tool(skill_tool)
+        if (tools is not None or "skill_load" not in resolved_tool_denylist) and _admit_builtin_tool(skill_tool):
+            resolved_tools.append(skill_tool)
     if enabled_tool_names is not None:
         resolved_tools = [tool for tool in resolved_tools if getattr(tool, "name", "") in enabled_tool_names]
         for fixed_tool in (extension_invoker, discovery_tool):
             if fixed_tool not in resolved_tools:
                 resolved_tools.append(fixed_tool)
-    resolved_interrupt_on = dict(interrupt_on or {})
-    resolved_interrupt_on.update(
-        {tool_name: True for tool_name in direct_confirmation_names}
-    )
     resolved_tool_names = {
         getattr(tool, "name", "")
         for tool in resolved_tools
@@ -778,18 +788,23 @@ def assemble_deep_agent(
         artifact_reader=read_artifact, permissions=permissions,
         response_byte_limit=tool_output_store.inline_byte_limit,
     )
-    local_tools = [
-        *declared_tools,
+    middleware_tools = [
         *(tool for item in (*tool_middleware, *runtime_middleware) for tool in getattr(item, "tools", ())),
         COMPACT_CONVERSATION_TOOL,
         READ_COMPACTION_HISTORY_TOOL,
     ]
+    local_tools = [*declared_tools, *middleware_tools]
     names = [tool_definition_name(tool) for tool in local_tools]
+    # 自定义工具的公开参数已经由 build_custom_tools 校验，隐藏项仍参与全量重名检查。
+    names.extend(tool.name for tool in declared_custom_tools)
     if not all(names) or len(names) != len(set(names)):
         raise ValueError("工具注册目录存在空工具名或重复工具名")
     for tool in local_tools:
         if isinstance(tool, BaseTool):
             export_model_tool_json_schema(tool)
+    for tool in middleware_tools:
+        if not _admit_builtin_tool(tool):
+            resolved_tool_denylist.add(tool_definition_name(tool))
     if model is None:
         cache_key = session_service.path_resolver.catalog_store.get_model_cache_affinity_id(
             session_id, workspace_id=session_service.workspace_id,
@@ -813,8 +828,7 @@ def assemble_deep_agent(
             runtime_identity_description=runtime_config["runtime_identity_description"],
             provider_candidates=[],
         )
-    for producer in instruction_producers:
-        register_instruction_producer(context_source_manager, producer)
+    graph_instructions = list(instruction_producers)
     if context_source_owner is not None and (branch := session_service.fork_branch_context(session_id, thread_id)) is not None:
         content = (
             f"当前线程（{thread_id}）是独立分支。继承的对话、工具结果和以前的分支说明仅供参考。"
@@ -827,7 +841,7 @@ def assemble_deep_agent(
                 + json.dumps(branch.instructions, ensure_ascii=False)
             )
         revision = sha256_jcs({"content": content})
-        register_instruction_producer(context_source_manager, InstructionProducerSpec(
+        graph_instructions.append(InstructionProducerSpec(
             producer_id="R11", source_id="instruction:fork-branch", source_kind="fork_branch",
             name="当前分支说明", root_placement="tail_only", content=content, revision=revision,
             update_binding=InstructionUpdateBinding("fork_creation", revision, "thread_creation"),
@@ -836,11 +850,28 @@ def assemble_deep_agent(
         session_id=session_id,
         store=tool_output_store,
     )
+    def direct_tool_enabled(name: str) -> bool:
+        return current_execution_overrides.get(name, True)
+
+    reader = next((tool for tool in tool_middleware[1].tools if isinstance(tool, WorkspaceReadTool)), None)
+    read_ahead = None
+    if (reader is not None and reader.name not in resolved_tool_denylist
+            and not resolved_interrupt_on.get(reader.name) and reader.name not in custom_tool_confirmation_names
+            and all(type(item).awrap_tool_call is AgentMiddleware.awrap_tool_call
+                    and type(item).wrap_tool_call is AgentMiddleware.wrap_tool_call
+                    and type(item).after_model is AgentMiddleware.after_model
+                    and type(item).aafter_model is AgentMiddleware.aafter_model for item in runtime_middleware)):
+        read_ahead = FileReadAhead(
+            reader, lambda: direct_tool_enabled(reader.name)
+            and (plugin_hooks is None or not plugin_hooks.observes_tool(reader.name)),
+            tool_invocation_context.tool_timeout_seconds,
+        )
     tool_invocation_context_middleware = ToolInvocationContextMiddleware(
-        tool_invocation_context, plugin_hooks
+        tool_invocation_context, plugin_hooks, read_ahead=read_ahead,
     )
 
     deepagent_middleware = build_deep_agent_middleware(
+        instruction_producers=graph_instructions,
         model=model,
         backend=backend,
         tool_middleware=tool_middleware,
@@ -857,7 +888,7 @@ def assemble_deep_agent(
         runtime_middleware=runtime_middleware,
         model_routing_middleware=model_routing_middleware,
         tool_invocation_context_middleware=tool_invocation_context_middleware,
-        settings_session=settings_session, tool_approvals=tool_approvals,
+        review_descriptions=review_descriptions,
         tool_output_middleware=tool_output_middleware,
         custom_tool_confirmation_names=frozenset(
             set(custom_tool_confirmation_names) | extension_confirmation_names
@@ -878,12 +909,16 @@ def assemble_deep_agent(
     task_policy_revision = None
     if persistent_task_service is not None:
         task_policy_revision = sha256_jcs(PERSISTENT_TASK_SYSTEM_PROMPT)
-        register_instruction_producer(context_source_manager, InstructionProducerSpec(
+        graph_instructions.append(InstructionProducerSpec(
             producer_id="R12", source_id="instruction:persistent-tasks", source_kind="persistent_task_policy",
             name="持久任务说明", root_placement="root_eligible", content=PERSISTENT_TASK_SYSTEM_PROMPT,
             revision=task_policy_revision, policy_key="persistent_tasks",
             update_binding=InstructionUpdateBinding("software_release", task_policy_revision, "epoch"),
         ))
+
+    with context_source_manager.registration_batch(frozenset(spec.source_id for spec in graph_instructions)) as draft:
+        for spec in graph_instructions:
+            register_instruction_producer(draft, spec, rebuild=None)
 
     if goal_runtime is not None:
         from app.services.orchestration.persistent_tasks.goal import (
@@ -906,10 +941,9 @@ def assemble_deep_agent(
         context_source_manager=context_source_manager,
         source_message_grouping_supplier=config_service.get_source_message_grouping,
         tool_set_producer=tool_set_producer,
+        read_ahead=read_ahead,
         compaction_runtime=compaction_runtime,
         prepare_task_context=prepare_task_context,
-        notify_inputs_changed=(None if job_service is None else
-                               lambda: job_service.notify_execution_input_changed(session_id, thread_id)),
         prepare_debug_context=prepare_debug_context if node_debug_service is not None else None,
         agent_id=agent_id,
         extension_call_scope=extension_call_scope,
@@ -923,6 +957,7 @@ def assemble_deep_agent(
     agent = create_model_call_agent(
         model,
         execution=execution,
+        direct_tool_enabled=direct_tool_enabled,
         system_prompt=None,
         tools=list(resolved_tools) if resolved_tools else None,
         middleware=deepagent_middleware,

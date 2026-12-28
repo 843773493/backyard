@@ -45,6 +45,12 @@ class _ThreadControlObservation:
     task: asyncio.Task[None] | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class _ThreadPause:
+    pause_id: str
+    gate: ExecutionPause
+
+
 class JobControlTarget(PendingJob, Protocol):
     task: asyncio.Task | None
     execution_pause: ExecutionPause
@@ -81,13 +87,19 @@ class JobControlService:
         self._schedule_after_cancel = schedule_after_cancel
         self._persist_terminal_status = persist_terminal_status
         # 只持有尚未恢复的 Thread 门；不复制队列、执行结果或任务生命周期。
-        self._paused_threads: dict[tuple[str, str], ExecutionPause] = {}
+        self._paused_threads: dict[tuple[str, str], _ThreadPause] = {}
         self._channels = EventChannelService()
         self._observations: dict[tuple[str, str], _ThreadControlObservation] = {}
 
     def notify_changed(self, session_id: str, thread_id: str) -> None:
         if observation := self._observations.get((session_id, thread_id)):
             observation.changed.set()
+
+    def notify_from_writer(self, session_id: str, thread_id: str) -> None:
+        # 封存可能在写线程完成。只唤醒此次提交时仍在观察的任务。
+        observation = self._observations.get((session_id, thread_id))
+        if observation is not None and observation.task is not None:
+            observation.task.get_loop().call_soon_threadsafe(observation.changed.set)
 
     async def changes(
         self, session_id: str, thread_id: str, *,
@@ -100,10 +112,10 @@ class JobControlService:
                 name=channel_name("job.control", f"{session_id}:{thread_id}"), max_queue_size=1, history_size=1,
             ))
             observation = _ThreadControlObservation(channel, asyncio.Event())
-            self._observations[key] = observation
             observation.task = asyncio.create_task(
                 self._project_changes(observation, session_id, thread_id, admit),
             )
+            self._observations[key] = observation
         subscription = observation.channel.subscribe(label="thread-execution-control")
         try:
             sequence = 0
@@ -146,7 +158,8 @@ class JobControlService:
                     pending = await self._pending_requests.list(session_id, thread_id=thread_id)
                 observation.channel.publish((snapshot, pending))
                 job = self._current(session_id, thread_id)
-                gate = self._paused_threads.get((session_id, thread_id)) or (job.execution_pause if job else None)
+                paused = self._paused_threads.get((session_id, thread_id))
+                gate = paused.gate if paused else job.execution_pause if job else None
                 if gate is None:
                     await observation.changed.wait()
                     continue
@@ -175,14 +188,30 @@ class JobControlService:
 
     def restore_pauses(self, pauses: tuple[ExecutionQueuePause, ...]) -> None:
         for pause in pauses:
-            gate = self._paused_threads.setdefault((pause.session_id, pause.thread_id), ExecutionPause())
-            gate.request()
+            self._bind_pause(pause, None)
 
-    async def _snapshot(self, session_id: str, thread_id: str) -> ThreadExecutionControlDTO:
+    def _bind_pause(self, pause: ExecutionQueuePause, job: JobControlTarget | None) -> None:
+        key = (pause.session_id, pause.thread_id)
+        existing = self._paused_threads.get(key)
+        if existing is not None:
+            if existing.pause_id != pause.pause_id:
+                raise JobControlRuntimeError("Thread 暂停门与持久化暂停身份不一致")
+            return
+        gate = job.execution_pause if job else ExecutionPause()
+        self._paused_threads[key] = _ThreadPause(pause.pause_id, gate)
+        gate.request()
+
+    async def _read_control(
+        self, session_id: str, thread_id: str,
+    ) -> tuple[ThreadExecutionControlDTO, ExecutionQueuePause | None]:
         job = self._current(session_id, thread_id)
-        gate = self._paused_threads.get((session_id, thread_id))
-        pause = (await self._pending_requests.execution_queue.pause_state(session_id, thread_id)
-                 if gate is not None and job is None else None)
+        paused = self._paused_threads.get((session_id, thread_id))
+        # 活动执行与暂停身份已在调度锁内绑定。执行离开后才需要从原队列核对是否失联。
+        pause = None
+        if paused and job is None:
+            pause = await self._pending_requests.execution_queue.pause_state(session_id, thread_id)
+            if pause is None or pause.pause_id != paused.pause_id:
+                raise JobControlRuntimeError("Thread 暂停门与持久化暂停身份不一致")
         if job is not None and job.queue_record is None:
             raise JobControlRuntimeError(f"当前 Job 缺少权威 execution admission: {job.job_id}")
         return ThreadExecutionControlDTO(
@@ -192,18 +221,20 @@ class JobControlService:
             composer_operation_id=job.queue_record.composer_operation_id if job else None,
             execution_id=(job.queue_record.cursor.admission.execution_id if job else
                           pause.execution_id if pause is not None and pause.outcome == "execution_lost" else None),
-            state=gate.state if gate else "running" if job else "idle",
-            advancement_paused=gate is not None,
-            can_resume=gate is not None,
-        )
+            state=paused.gate.state if paused else "running" if job else "idle",
+            advancement_paused=paused is not None,
+            can_resume=paused is not None,
+            pause_id=paused.pause_id if paused else None,
+        ), pause
 
     async def snapshot(self, session_id: str, thread_id: str) -> ThreadExecutionControlDTO:
         async with self._dispatch_lock:
-            return await self._snapshot(session_id, thread_id)
+            snapshot, _ = await self._read_control(session_id, thread_id)
+            return snapshot
 
     async def change_advancement(
         self, session_id: str, thread_id: str, *, action: Literal["pause", "resume"],
-        expected_execution_id: str | None, operation_id: str | None,
+        expected_execution_id: str | None, expected_pause_id: str | None, operation_id: str | None,
         admit: Callable[[], AbstractAsyncContextManager[None]],
         resume_execution: Callable[[ExecutionQueuePause], Awaitable[str]] | None = None,
     ) -> ThreadExecutionControlDTO:
@@ -212,22 +243,24 @@ class JobControlService:
             if action == "pause":
                 pausable_job = job if job is not None and job.status in PAUSABLE_JOB_STATUSES else None
                 await self._change_gate(session_id, thread_id, action=action, job=pausable_job, operation_id=operation_id)
-                return await self._snapshot(session_id, thread_id)
-            observed = await self._snapshot(session_id, thread_id)
+                snapshot, _ = await self._read_control(session_id, thread_id)
+                return snapshot
+            observed, pause = await self._read_control(session_id, thread_id)
             if observed.execution_id != expected_execution_id:
                 raise JobControlValueError("执行已变化，请刷新控制状态后重试")
-            pause = await self._pending_requests.execution_queue.pause_state(session_id, thread_id)
-            if pause is None:
+            if observed.pause_id is None:
                 raise JobControlValueError("当前 Thread 没有可继续的暂停")
+            if observed.pause_id != expected_pause_id:
+                raise JobControlValueError("Thread 暂停意图已变化，请刷新控制状态后重试")
         continuation_job_id = None
-        if job is None and pause.outcome == "execution_lost":
+        if pause is not None and pause.outcome == "execution_lost":
             if resume_execution is None:
                 raise JobControlRuntimeError("跨进程继续缺少内部执行准入 owner")
             # 不持调度锁进入消息准入；持久暂停门在新输入接受完成前保持关闭。
             continuation_job_id = await resume_execution(pause)
         async with admit(), self._dispatch_lock:
             await self._change_gate(session_id, thread_id, action="resume", job=job,
-                                    pause_id=pause.pause_id, continuation_job_id=continuation_job_id)
+                                    pause_id=observed.pause_id, continuation_job_id=continuation_job_id)
         await self._schedule_after_resume(session_id, thread_id)
         return await self.snapshot(session_id, thread_id)
 
@@ -249,11 +282,9 @@ class JobControlService:
                 pause = await self._pending_requests.execution_queue.pause(
                     session_id, thread_id, execution_id=execution_id, operation_id=operation_id,
                 )
-                if pause is None or key in self._paused_threads:
+                if pause is None:
                     return
-                gate = job.execution_pause if job else ExecutionPause()
-                self._paused_threads[key] = gate
-                gate.request()
+                self._bind_pause(pause, job)
             else:
                 pause = await self._pending_requests.execution_queue.pause_state(session_id, thread_id)
                 if pause is None or pause_id is not None and pause.pause_id != pause_id:
@@ -261,10 +292,14 @@ class JobControlService:
                 await self._pending_requests.execution_queue.resume(
                     session_id, thread_id, pause_id=pause.pause_id, continuation_job_id=continuation_job_id,
                 )
-                self._paused_threads.pop(key).resume()
+                self._paused_threads.pop(key).gate.resume()
             self.notify_changed(session_id, thread_id)
         # 提交与内存发布必须一起结算；请求取消不能留下已落盘但仍推进的运行时。
         await run_cleanup_shielded(commit)
+
+    def retire_deleted_thread(self, session_id: str, thread_id: str) -> None:
+        """旧 Job 和队列已结清。持久暂停随历史删除，不再唤醒原执行或派发后继。"""
+        self._paused_threads.pop((session_id, thread_id), None)
 
     async def clear_advancement(self, session_id: str, thread_id: str | None) -> None:
         """停止策略要求继续或丢弃队列时释放暂停门；调用方持有调度锁。"""
@@ -275,8 +310,10 @@ class JobControlService:
     async def pause_pending_thread(self, session_id: str, thread_id: str) -> None:
         """停止已结算执行后仅保留队列暂停，取消旧的继续意图；调用方持调度锁。"""
         async def commit() -> None:
-            await self._pending_requests.execution_queue.pause(session_id, thread_id, execution_id=None)
-            self._paused_threads.setdefault((session_id, thread_id), ExecutionPause()).request()
+            pause = await self._pending_requests.execution_queue.pause(session_id, thread_id, execution_id=None)
+            if pause is None:
+                raise JobControlRuntimeError("停止后保留队列未取得暂停身份")
+            self._bind_pause(pause, None)
             self.notify_changed(session_id, thread_id)
         await run_cleanup_shielded(commit)
 
@@ -289,6 +326,7 @@ class JobControlService:
         task_to_cancel: asyncio.Task | None = None
         job_to_finalize: JobControlTarget | None = None
         pending_session_id: str | None = None
+        pause_id: str | None = None
         async with admission or nullcontext(), self._dispatch_lock:
             job = self._get_jobs().get(job_id)
             if job is None:
@@ -308,8 +346,14 @@ class JobControlService:
                     raise JobControlRuntimeError(f"Job 没有可暂停的执行任务: job_id={job_id} status={job.status.value}")
                 if self._current(job.session_id, job.thread_id) is not job:
                     raise JobControlValueError("Job 已不再是当前执行")
-                await self._change_gate(job.session_id, job.thread_id,
-                                  action="pause" if action == ControlAction.pause else "resume", job=job)
+                if action == ControlAction.resume and not control_request.expected_pause_id:
+                    raise JobControlValueError("继续 Job 必须指定原暂停身份")
+                await self._change_gate(
+                    job.session_id, job.thread_id, action="pause" if action == ControlAction.pause else "resume",
+                    job=job, pause_id=control_request.expected_pause_id,
+                )
+                if action == ControlAction.pause:
+                    pause_id = self._paused_threads[job.session_id, job.thread_id].pause_id
             elif job.status in {JobStatus.accepted, JobStatus.queued}:
                 await self._persist_terminal_status(job, "cancelled")
                 if job.status == JobStatus.queued:
@@ -334,5 +378,5 @@ class JobControlService:
             await self._schedule_after_resume(job.session_id, job.thread_id)
         return JobControlResponseDTO(
             job_id=job_id, session_id=job.session_id, thread_id=job.thread_id,
-            status=job.status, control_state=job.execution_pause.state,
+            status=job.status, control_state=job.execution_pause.state, pause_id=pause_id,
         )

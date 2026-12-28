@@ -157,7 +157,7 @@ def _plan_debug_calls(
             delta["tool_calls"] = [call]
         cassette = build_cassette(
             asset_id=f"debug-prompt-{index}", model="debug-e2e-model",
-            url="https://opencode.ai/zen/v1/chat/completions",
+            url="https://provider.invalid/v1/chat/completions",
             frames=chat_completion_frames(
                 response_id=f"chatcmpl-debug-e2e-{index}", model="debug-e2e-model",
                 deltas=(delta,), finish_reason="tool_calls" if call is not None else "stop",
@@ -199,7 +199,7 @@ def scripted_gateway_process(
     prepared_developer_tools_package: Path,
 ) -> Generator[ScriptedGatewayState, None, None]:
     state = scripted_model_replay
-    endpoint = "https://opencode.ai/zen/v1"
+    endpoint = "https://provider.invalid/v1"
     config_path = Path(integration_workspace_config_path)
     config = _json_object(commentjson.loads(config_path.read_text(encoding="utf-8")))
     workspace_settings = _json_object(_json_object(config["settings"])["workspace"])

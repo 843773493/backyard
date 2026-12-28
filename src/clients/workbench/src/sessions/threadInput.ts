@@ -38,6 +38,7 @@ type ThreadTarget = Omit<ThreadOwner, 'workspaceKey' | 'title' | 'gatewayConnect
 interface StoredThread {
   version: 2;
   target: ThreadTarget;
+  connection?: { entry: string; id: string; registrationId: string };
   title: string;
   viewState: ThreadViewState;
 }
@@ -61,9 +62,11 @@ export class ThreadInput extends EditorInput {
   static readonly onDidChangeRoute = ThreadInput.routeChanges.event;
 
   selectConnection(connectionId: string): void {
-    if (this.owner.gatewayConnectionId === connectionId) return;
+    if (this.owner.gatewayConnectionId === connectionId && this.connectionCurrent) return;
     this.modelPlanObservation.clear();
+    this.presentationGateway = undefined;
     this.owner.gatewayConnectionId = connectionId;
+    this.binding = ThreadInput.currentBinding(this.owner);
     ThreadInput.routeChanges.fire(this);
     this.refreshLabelState();
   }
@@ -99,12 +102,14 @@ export class ThreadInput extends EditorInput {
   private refreshedSession?: Session;
   private presentationGateway?: string;
   private labelState: ReturnType<typeof threadAttention.labelState>;
-  constructor(readonly owner: ThreadOwner) {
+  constructor(readonly owner: ThreadOwner, private binding?: StoredThread['connection']) {
     super();
+    this.binding ??= ThreadInput.currentBinding(this.owner);
     this.resource = ThreadInput.resourceForOwner(owner);
     this.labelState = threadAttention.labelState(this.resource.toString(), owner);
     this._register(threadAttention.onDidChange(() => this.refreshLabelState()));
-    this._register({ dispose: onGatewayTokenInvalidated(0, () => {
+    this._register({ dispose: onGatewayTokenInvalidated(0, reason => {
+      if (reason === 'refresh') return;
       this.presentationGateway = undefined;
       this.modelPlanObservation.clear();
     }) });
@@ -112,6 +117,22 @@ export class ThreadInput extends EditorInput {
       if (this.presentationGateway !== workspaceContext.getSnapshot().gatewayId) this.presentationGateway = undefined;
       this._onDidChangeLabel.fire();
     }) });
+  }
+  /** 显式连接是编辑器的选择，既不改变资源身份，也不能交给同名的新登记。 */
+  static currentBinding(owner: ThreadOwner): StoredThread['connection'] {
+    const id = owner.gatewayConnectionId;
+    if (!id) return;
+    const { gatewayId: entry, workspaces } = workspaceContext.getSnapshot();
+    const workspace = workspaces.find(item => item.gateway_id === owner.gatewayId && item.workspace_id === owner.workspaceId);
+    const registrationId = workspace?.remote_gateways.find(route => route.gateway_connection_id === id)?.registration_id;
+    return entry && registrationId ? { entry, id, registrationId } : undefined;
+  }
+  get connection(): StoredThread['connection'] { return this.binding; }
+  get connectionCurrent(): boolean {
+    if (!this.owner.gatewayConnectionId) return true;
+    const current = ThreadInput.currentBinding(this.owner);
+    return !!current && current.entry === this.binding?.entry && current.id === this.binding.id
+      && current.registrationId === this.binding.registrationId;
   }
   static resourceForOwner(owner: ThreadTarget): URI {
     return URI.from({ scheme: 'backyard-thread', authority: owner.gatewayId,
@@ -134,7 +155,7 @@ export class ThreadInput extends EditorInput {
       const controller = new AbortController();
       let gatewayId = workspaceContext.getSnapshot().gatewayId;
       const invalidate = () => controller.abort(new Error(t('quickAccess.resource.identityChanged')));
-      const releaseToken = onGatewayTokenInvalidated(0, invalidate);
+      const releaseToken = onGatewayTokenInvalidated(0, reason => { if (reason !== 'refresh') invalidate(); });
       const releaseGateway = workspaceContext.subscribe(() => {
         const current = workspaceContext.getSnapshot().gatewayId;
         // 冷启动的首次身份发布不是切换；发布后即冻结，包括离开后又切回。
@@ -143,7 +164,16 @@ export class ThreadInput extends EditorInput {
       });
       this.resolving = gateway.workspaces(false, controller.signal).then(({ items }) => {
         controller.signal.throwIfAborted();
-        this.owner.workspaceKey = gatewayWorkspaceKey(requireGatewayWorkspaceRequestTarget(items, this.owner));
+        const workspace = requireGatewayWorkspaceRequestTarget(items, this.owner);
+        const id = this.owner.gatewayConnectionId;
+        if (id) {
+          if (!this.binding) {
+            this.binding = ThreadInput.currentBinding(this.owner);
+            if (this.binding) ThreadInput.routeChanges.fire(this);
+          }
+          if (!this.connectionCurrent) throw new Error(t('quickAccess.resource.identityChanged'));
+        }
+        this.owner.workspaceKey = gatewayWorkspaceKey(workspace);
         return { owner: this.owner, workspaces: items };
       }).finally(() => { releaseToken(); releaseGateway(); this.resolving = undefined; });
     }
@@ -198,7 +228,7 @@ export class ThreadInput extends EditorInput {
   }
   getPresentation() {
     const { gatewayId, workspaces, settings, error } = workspaceContext.getSnapshot();
-    if (!this.restorable || !this.latestSession || !settings || error || !gatewayId || this.presentationGateway !== gatewayId
+    if (!this.restorable || !this.latestSession || !settings || error || !gatewayId || this.presentationGateway !== gatewayId || !this.connectionCurrent
       || !workspaces.some(workspace => gatewayWorkspaceKey(workspace) === this.owner.workspaceKey)) return undefined;
     return { session: this.latestSession, workspaces, settings, browserViewScope: gatewayId };
   }
@@ -230,7 +260,7 @@ export class ThreadInput extends EditorInput {
   }
   override copy(): ThreadInput {
     // 原版分屏复制输入；每个组持有自己的展示态，业务 owner 保持相同。
-    const input = new ThreadInput({ ...this.owner });
+    const input = new ThreadInput({ ...this.owner }, this.connection);
     input.restorable = this.restorable;
     input.restoreViewState(structuredClone(this.getViewState()));
     return input;
@@ -261,13 +291,15 @@ export class ThreadInput extends EditorInput {
 
 export class ThreadSerializer implements IEditorSerializer {
   canSerialize(input: EditorInput): input is ThreadInput | UnavailableThreadInput {
-    return input instanceof UnavailableThreadInput || input instanceof ThreadInput && input.restorable;
+    return input instanceof UnavailableThreadInput || input instanceof ThreadInput && input.restorable
+      && (!input.owner.gatewayConnectionId || !!input.connection);
   }
   serialize(input: EditorInput): string | undefined {
+    if (!this.canSerialize(input)) return undefined;
     if (input instanceof UnavailableThreadInput) return JSON.stringify({ version: 2, unavailable: input.stored, reason: input.reason, title: input.getName() });
-    if (!(input instanceof ThreadInput) || !input.restorable) return undefined;
     const { gatewayId, workspaceId, sessionId, threadId, title } = input.owner;
-    const stored: StoredThread = { version: 2, target: { gatewayId, workspaceId, sessionId, threadId }, title, viewState: input.getViewState() };
+    const stored: StoredThread = { version: 2, target: { gatewayId, workspaceId, sessionId, threadId },
+      connection: input.connection, title, viewState: input.getViewState() };
     return JSON.stringify(stored);
   }
   deserialize(_instantiation: IInstantiationService, serialized: string): ThreadInput | UnavailableThreadInput {
@@ -293,7 +325,14 @@ export class ThreadSerializer implements IEditorSerializer {
       || !data.target.gatewayId || !data.target.workspaceId || !data.target.sessionId || !data.target.threadId) {
       return new UnavailableThreadInput(data, t('thread.restore.ownerMissing'), title);
     }
-    const input = new ThreadInput({ ...data.target, title, workspaceKey: '' });
+    const connection = data.connection;
+    if (connection !== undefined && (!connection || [connection.entry, connection.id, connection.registrationId]
+      .some(value => typeof value !== 'string' || !value.trim()))) {
+      return new UnavailableThreadInput(data, t('quickAccess.resource.identityChanged'), title);
+    }
+    const { gatewayId, workspaceId, sessionId, threadId } = data.target;
+    const input = new ThreadInput({ gatewayId, workspaceId, sessionId, threadId,
+      ...(connection && { gatewayConnectionId: connection.id }), title, workspaceKey: '' }, connection);
     input.restoreViewState(data.viewState);
     return input;
   }

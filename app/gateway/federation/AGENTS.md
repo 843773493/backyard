@@ -12,6 +12,7 @@ federation/
 ├── __init__.py                    hub/spoke 组合与 Gateway 管理调用
 ├── router.py → endpoint.py        FastAPI 接入、WebSocket 握手与请求分发入口
 ├── channel.py + transport.py      双向 channel 状态机和服务端/拨号端传输适配
+├── desktop.py                     原通道上的反向桌面流、读取额度、取消与断流
 ├── channel_owner.py + dialer.py   已登记 peer 的长连接、重连与 hub 主动拨号
 ├── rpc.py                         channel 绑定、discovery/transit、operation 执行与授权
 ├── protocol.py + messages.py      帧合同、载荷校验、hop/deadline 预算

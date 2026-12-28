@@ -48,6 +48,19 @@ const internalExecution: InternalExecutionHistory = {
 };
 
 describe("internal execution transcript items", () => {
+  test("独立执行缺口不拆开同一分段，也不跨越其它轮次", () => {
+    const gap = (ordinal: number) => ({ item_id: `missing-${ordinal}`, logical_item_ordinal: ordinal, reason: "invalid_record" });
+    const parts = [1, 4].map((ordinal): TurnResponseItem => ({
+      kind: "text", projection: "detail", id: `part-${ordinal}`, text: "正文",
+      source: { item_id: `id-${ordinal}`, message_sequence: ordinal, logical_item_ordinal: ordinal, process_segment_item_id: "id-1" },
+    }));
+    const items = chatTranscriptItems([turn("next", 1, 5, 5, 5)], [{ ...internalExecution,
+      response_items: parts, history_gaps: [gap(3), gap(6), gap(2)] }], true);
+    expect(items.map(item => item.kind)).toEqual(["execution_response", "turn", "execution_gap"]);
+    expect(items[0]).toMatchObject({ parts, historyGaps: [gap(2)] });
+    expect(items[2]).toMatchObject({ gap: gap(6) });
+  });
+
   test("输出前后的上下文补页补齐身份，但不越过中间的消息", () => {
     const placeholder: TurnResponseItem = {
       kind: "context_notice", id: "notice-before-output", projection: "summary",

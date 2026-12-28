@@ -242,6 +242,12 @@ function isFinalResponse(group: RenderGroup | undefined): boolean {
     group.item.responseSources?.some(part => part.final || part.kind === "final_text") === true;
 }
 
+function HistoryGapNotice({ user = false }: { user?: boolean }) {
+  return <div className="chat-history-notice" data-history-gap="" role="note">
+    <span className="codicon codicon-warning" aria-hidden="true" /> {t(user ? "chat.history.userGap" : "chat.history.gap")}
+  </div>;
+}
+
 /** 普通 Turn 与内部 execution 使用同一过程展示；阶段只取所属过程的真实状态。 */
 export function ProcessActivity({ process, groups, settled, stats, startedAt, sourceLabel, usage, status, systemNotice, binding, loadDetails, showRawDetails, onForkItem, segment, outline, truncated, showTiming = true, history = settled, activityItems = [], itemRunning = false, itemStatus, terminalActivities = [], defaultOpen = !settled, renderSupplemental }: {
   process: ProcessRef | {kind: "stream"; id: string}; groups: RenderGroup[]; settled: boolean;
@@ -303,8 +309,9 @@ export function ProcessActivity({ process, groups, settled, stats, startedAt, so
   }, [retainProcess, process.kind, process.id, open, focus.root]);
   // 只把连续位于末尾的最终响应留在折叠外，避免把中途正文挪过后续活动。
   let finalStart = groups.length;
-  while (finalStart > 0 && isFinalResponse(groups[finalStart - 1])) finalStart--;
+  while (finalStart > 0 && (isFinalResponse(groups[finalStart - 1]) || groups[finalStart - 1].kind === "history_gap")) finalStart--;
   const processGroups = groups.slice(0, finalStart);
+  const foldedGap = !open && processGroups.find(group => group.kind === "history_gap");
   const imageGroups = new Map<string, string[]>();
   let latestImageGroup: string | undefined;
   if (open) {
@@ -423,8 +430,9 @@ export function ProcessActivity({ process, groups, settled, stats, startedAt, so
   const finalRef = useVisibleHistoryRead<HTMLDivElement>(
     needsTail ? JSON.stringify([binding, process.id]) : undefined, Boolean(needsTail), () => void fetchOutline());
   const historyError = error ? <div role="alert" className="chat-inline-error bkyd-error-notice">{failureSummary(error)}</div> : null;
-  const finalResponses = finalGroups.map(group => group.kind === "response"
-    ? <ResponsePart key={group.id} item={group.item} onForkItem={onForkItem} load={load} /> : null);
+  const finalResponses = finalGroups.map(group => group.kind === "history_gap"
+    ? <HistoryGapNotice key={group.id} user={group.user} />
+    : group.kind === "response" ? <ResponsePart key={group.id} item={group.item} onForkItem={onForkItem} load={load} /> : null);
   return <>
     {hasContents || status || duration || usage || sourceLabel ? <section ref={focus.root} data-status-kind={status?.kind} data-item-count={itemCount} data-duration-ms={stats?.duration_ms ?? undefined} className={`chat-thinking chat-turn-activity ${open ? "is-open" : "is-complete"}`}>
       <div className="chat-process-header">
@@ -450,6 +458,7 @@ export function ProcessActivity({ process, groups, settled, stats, startedAt, so
           {hasContents ? <span className={`codicon codicon-chevron-${open ? "down" : "right"}`} aria-hidden="true" /> : null}
         </button>
       </div>
+      {foldedGap && <HistoryGapNotice user={foldedGap.user} />}
       {detail ? <details className="chat-process-failure">
         <summary className="chat-process-notice-link" aria-label={`${status?.title} · ${t("chat.process.detail")}`}
           {...nodeAttributes(nodeKey(process, "status"), header)}>
@@ -461,6 +470,7 @@ export function ProcessActivity({ process, groups, settled, stats, startedAt, so
         {canRead && beforeCursor ? <div ref={beforeEdge} data-process-history-edge="before" style={{ height: 1 }} aria-hidden="true" /> : null}
         {historyError}
         {renderProcessRows(processGroups, processGroupMembers, group => {
+          if (group.kind === "history_gap") return <HistoryGapNotice user={group.user} />;
           if (group.kind === "supplemental") return renderSupplemental?.(group.input, header);
           if (group.kind === "response") return <ResponsePart item={group.item} parentNode={header} onForkItem={onForkItem} load={load} />;
           const member = settled ? undefined : activityItemForGroup(group, groups, activityItems);
@@ -489,11 +499,12 @@ export function ProcessActivity({ process, groups, settled, stats, startedAt, so
 
 export function InternalExecutionActivity({ execution, item, loadDetails, showRawDetails, report = false }: {
   execution: InternalExecutionRecord;
-  item: Extract<ChatTranscriptItem, {kind: "execution_response" | "execution_header"}>;
+  item: Extract<ChatTranscriptItem, {kind: "execution_response" | "execution_header" | "execution_gap"}>;
   loadDetails?: LoadTurnDetails;
   showRawDetails: boolean;
   report?: boolean;
 }) {
+  if (item.kind === "execution_gap") return <HistoryGapNotice />;
   const settled = execution.terminal_commit_id != null;
   const interrupted = execution.status === "interrupted" || execution.status === "cancelled";
   const uncertain = execution.status === "execution_lost" || execution.status === "unknown";
@@ -511,7 +522,7 @@ export function InternalExecutionActivity({ execution, item, loadDetails, showRa
     groups={buildRenderGroups(responseItemsToTimelineItems(parts, {
       terminalFailure: settled && !interrupted && (failed || uncertain),
       terminalCancellation: settled && interrupted,
-    }))}
+    }), undefined, item.kind === "execution_response" ? item.historyGaps : undefined)}
     showTiming={first} stats={{duration_ms: durationMs}} showRawDetails={showRawDetails} loadDetails={loadDetails}
     systemNotice={first && execution.failure ? { ...execution.failure, id: execution.execution_id, kind: "execution", location:
       processHeading({ kind: "execution", id: execution.execution_id }, item.kind === "execution_response" ? item.itemId : undefined) } : null}
@@ -535,7 +546,7 @@ export function TurnActivitySummary({ conversation, groups, usage, showRawDetail
   const boundaryStatus = turnBoundaryStatus(conversation);
   const turnStatus = conversation.turnStatus ?? "";
   const succeeded = turnStatus === "completed" || turnStatus === "succeeded";
-  const hasFinal = isFinalResponse(groups.at(-1));
+  const hasFinal = isFinalResponse(groups.findLast(group => group.kind !== "history_gap"));
   const streamCompleted = conversation.messageStream?.streamStatus === "completed";
   // 有最终回答时等权威正文到达，再同时显示成功和折叠过程。
   const settled = Boolean(boundaryStatus || systemNotice?.recovery)
@@ -550,13 +561,14 @@ export function TurnActivitySummary({ conversation, groups, usage, showRawDetail
   // 不能用「本页看不到更早过程」或「恰好是首个标记」把中途来源提升到此处。
   let openingCount = 0;
   const opening = [];
-  if (root != null) {
-    for (const group of groups) {
-      if (group.kind !== "response" || group.item.kind !== "context_event"
-        || group.item.position.context_anchor_ordinal !== root + 1) break;
-      openingCount++;
+  for (const group of groups) {
+    if (group.kind === "history_gap" && group.user) {
+      opening.push(<HistoryGapNotice key={group.id} user />);
+    } else if (root != null && group.kind === "response" && group.item.kind === "context_event"
+      && group.item.position.context_anchor_ordinal === root + 1) {
       opening.push(<ContextNotice key={group.id} notices={group.item.notices} taskTrigger={conversation.taskTrigger} />);
-    }
+    } else break;
+    openingCount++;
   }
   return <>{opening}<ProcessActivity process={{ kind: conversation.turnId ? "turn" : "stream", id: conversation.turnId ?? conversation.conversationId }} settled={settled}
     activityItems={activityItems} terminalActivities={terminalActivities}

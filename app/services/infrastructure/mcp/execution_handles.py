@@ -32,6 +32,7 @@ from app.services.infrastructure.mcp.extension_catalog import (
 )
 from app.services.infrastructure.mcp.invocation import (
     ExtensionExecutionTarget,
+    McpExecutionOwner,
     McpResourceUse,
 )
 from app.services.infrastructure.mcp.session_runtime import McpServerRuntime
@@ -52,10 +53,10 @@ class _Reservation:
     handles: dict[str, McpExecutionHandle]
     lease_ids: tuple[str, ...]
     deadline: datetime
-    pending_operations: set[str] | None = None
+    pending_operations: dict[str, bool] | None = None
     timer: asyncio.TimerHandle | None = None
-    owner_scope: LifetimeScope | None = None
     binding_ref: ExtensionCatalogBindingRef | None = None
+    execution_owner: McpExecutionOwner | None = None
 
 
 class McpExecutionHandles:
@@ -136,17 +137,17 @@ class McpExecutionHandles:
         key = ("execution", session_id, thread_id, execution_id)
         reservation = self._reservations.get(key)
         if reservation is not None:
-            if (reservation.owner_scope is not scope or scope.state != "open"
-                    or reservation.binding_ref != binding):
+            if (reservation.execution_owner is None or reservation.execution_owner.scope is not scope or scope.state != "open"
+                    or reservation.binding_ref is None or reservation.binding_ref.binding_hash != binding.binding_hash):
                 raise ExtensionTargetResolutionError("MCP 原执行 scope 已关闭或冻结目录不一致")
             return reservation
         if scope.state != "open":
             raise ExtensionTargetResolutionError("MCP 原执行 scope 已关闭")
         # 继承资格直接复用原 handle；只有首次发放才展开冻结目录。
-        targets = {target.target_id: target for target in binding.targets.values() if target.origin == "mcp"}
         reservation = _Reservation(
-            {name: self._resolve_active(target) for name, target in targets.items()}, (),
-            datetime.now(UTC) + timedelta(seconds=self._timeout_seconds), owner_scope=scope, binding_ref=binding,
+            self._resolve_handles(binding), (),
+            datetime.now(UTC) + timedelta(seconds=self._timeout_seconds), binding_ref=binding,
+            execution_owner=McpExecutionOwner(execution_id, scope),
         )
         self._register_qualification(key, reservation, prefix="mcp-execution:v1:",
                                      operation_id=execution_id, session_id=session_id, thread_id=thread_id)
@@ -154,11 +155,15 @@ class McpExecutionHandles:
         def release() -> None:
             with self._lock:
                 for owned_key, owned in tuple(self._reservations.items()):
-                    if owned.owner_scope is scope:
+                    if owned.execution_owner is reservation.execution_owner:
                         self._release(owned_key, owned)
 
         scope.register(release, label=f"mcp-execution:{execution_id}")
         return reservation
+
+    def _resolve_handles(self, binding: ExtensionCatalogBindingRef) -> dict[str, McpExecutionHandle]:
+        return {member.member_id: self._resolve_active(binding.resolve(member.member_id))
+                for member in binding.members if member.member_kind == "mcp" and member_readiness(member) == "ready"}
 
     @contextmanager
     def reserve_model_call(
@@ -174,20 +179,24 @@ class McpExecutionHandles:
                 raise ExtensionTargetResolutionError("MCP 原 model-call 资格不可重复发放")
             if (execution_id is None) != (execution_scope is None):
                 raise ValueError("MCP 执行资格需要完整 execution owner 和 scope")
-            inherited = None
             if execution_id is not None and execution_scope is not None:
                 inherited = self._execution_qualification(binding, session_id=session_id, thread_id=thread_id,
                                                           execution_id=execution_id, scope=execution_scope)
-            # 原执行仍可生成失败说明；失效目标只撤销工具资格，不封锁整个模型。
-            handles = {name: handle for name, handle in inherited.handles.items()
-                       if datetime.now(UTC) < inherited.deadline and self._retention_error(handle.binding) is None} if inherited is not None else {
-                target.target_id: self._resolve_active(target)
-                for target in binding.targets.values() if target.origin == "mcp"
-            }
-            deadline = inherited.deadline if inherited is not None else datetime.now(UTC) + timedelta(seconds=self._timeout_seconds)
-            reservation = _Reservation(handles, (), deadline, owner_scope=execution_scope)
-            self._register_qualification(key, reservation, prefix="mcp-prepared:v1:",
-                                         operation_id=model_call_id, session_id=session_id, thread_id=thread_id)
+                owner = inherited.execution_owner
+                assert owner is not None
+                if model_call_id in owner.issued_model_calls:
+                    raise ExtensionTargetResolutionError("MCP 原封存资格已结算，不能重新发放")
+                # 同一冻结目录由执行级租约和定时器保护。模型调用只收窄自己的可用目标与操作。
+                handles = {name: handle for name, handle in inherited.handles.items()
+                           if self._retention_error(handle.binding) is None} if datetime.now(UTC) < inherited.deadline else {}
+                reservation = _Reservation(handles, (), inherited.deadline, execution_owner=owner)
+                owner.issued_model_calls.add(model_call_id)
+                self._reservations[key] = reservation
+            else:
+                handles = self._resolve_handles(binding)
+                reservation = _Reservation(handles, (), datetime.now(UTC) + timedelta(seconds=self._timeout_seconds))
+                self._register_qualification(key, reservation, prefix="mcp-prepared:v1:",
+                                             operation_id=model_call_id, session_id=session_id, thread_id=thread_id)
 
         def retain(calls: Sequence[ToolCall]) -> None:
             with self._lock:
@@ -197,7 +206,7 @@ class McpExecutionHandles:
                 if self._reservations.get(key) is not reservation:
                     return
                 identity = ItemProjectionIdentity(model_call_id=model_call_id)
-                operations: set[str] = set()
+                operations: dict[str, bool] = {}
                 for call in calls:
                     if call["name"] != "invoke_extension_tool":
                         continue
@@ -210,10 +219,10 @@ class McpExecutionHandles:
                     member = binding.find_member(target_name.strip())
                     if member is None or member_readiness(member) != "ready":
                         continue
-                    operations.add(software_tool_operation_id(
+                    operations[software_tool_operation_id(
                         "mcp_call", session_id, thread_id, model_call_id,
                         provider_tool_call_id(identity, call_id),
-                    ))
+                    )] = False
                 reservation.pending_operations = operations
                 # HITL 的显式 edit 可改为原封存目录内其它目标；不能只保留模型
                 # 初选目标。未进入 MCP 的调用在 canonical 结果提交后结算。
@@ -245,7 +254,7 @@ class McpExecutionHandles:
                     "mcp_call", session_id, thread_id, identity.model_call_id,
                     provider_tool_call_id(identity, item.tool_call_id),
                 )
-                reservation.pending_operations.discard(operation_id)
+                reservation.pending_operations.pop(operation_id, None)
                 if not reservation.pending_operations:
                     self._release(key, reservation)
 
@@ -273,7 +282,7 @@ class McpExecutionHandles:
             handle = reservation.handles.get(binding.target_id)
             if (handle is None or handle.binding != binding or not handle.runtime.running
                     or reservation.pending_operations is None
-                    or use.operation_id not in reservation.pending_operations):
+                    or reservation.pending_operations.get(use.operation_id) is not False):
                 raise ExtensionTargetResolutionError("MCP 原连接的执行 handle 或调用资格不匹配")
             assert binding.connection_ref is not None
             self._leases.acquire_operation(
@@ -281,7 +290,9 @@ class McpExecutionHandles:
                 operation_id=use.operation_id, lease_id=lease_id,
                 holder_session_id=use.session_id, holder_thread_id=use.thread_id,
             )
-        execution = ExtensionExecutionTarget(handle.tool)
+            # 租约按连接登记，审批编辑可切换连接；同一调用取得占用后即不可再选第二个目标。
+            reservation.pending_operations[use.operation_id] = True
+        execution = ExtensionExecutionTarget(handle.tool, use=use, owner=reservation.execution_owner)
         try:
             yield execution
         finally:
@@ -295,7 +306,7 @@ class McpExecutionHandles:
                         binding.connection_ref, lifetime_scope="workspace", status=record.status,
                         unresolved_lease_id=lease_id,
                     )
-                reservation.pending_operations.discard(use.operation_id)
+                reservation.pending_operations.pop(use.operation_id, None)
                 if not reservation.pending_operations:
                     self._release(key, reservation)
 
@@ -318,7 +329,14 @@ class McpExecutionHandles:
             if self._reservations.get(key) is not reservation:
                 return
             self._release(key, reservation)
-            if reservation.owner_scope is not None and reservation.owner_scope.state == "open":
+            owner = reservation.execution_owner
+            if owner is not None and owner.scope.state == "open" and reservation.binding_ref is not None:
+                # 已输出、仍待审批的调用只保留原期限和身份，迟到决定能区分到期与冷启动丢失。
+                for child in self._reservations.values():
+                    if child.execution_owner is owner:
+                        child.handles.clear()
+                for release in owner.sessions.values():
+                    owner.scope.start_task(release.revoke, label=release.label)
                 # 原 execution 活着时保留到期身份，不能在下一轮重新计时发放。
                 # 释放所有原工具／runtime 引用，scope 关闭时移除这份短期标记。
                 reservation.handles = {}

@@ -4,10 +4,12 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from copy import copy
+from functools import cache
 from pathlib import Path
 from types import MappingProxyType
 from typing import Literal, cast
 from urllib.parse import quote, unquote, urlsplit
+from weakref import ReferenceType, ref
 
 from backyard_plugin_sdk.failures import validation_issues
 from jsonpointer import resolve_pointer
@@ -38,6 +40,14 @@ class ConfigNodeValidationError(ValueError):
 
     def __init__(self, error: ValidationError, *, source_uri: str, document_path: bool) -> None:
         self.issues = validation_issues(error)
+        # 只公开已知字段名，不将任意额外键或其值复制到诊断。
+        if (error.validator == "additionalProperties"
+                and tuple(error.absolute_path) == ("settings", "gateway", "user_data")
+                and "source" in error.instance):
+            self.issues[0].update(
+                path=["settings", "gateway", "user_data", "source"], path_exact=True,
+                message="不支持 settings.gateway.user_data.source，请使用 settings.gateway.user_data.shared_source",
+            )
         if not document_path:
             # 合并后的 settings/options 坐标不等于任一来源文档的原文路径。
             for issue in self.issues:
@@ -69,13 +79,18 @@ class ConfigGraph:
         document_schema: dict[str, object] | None = None,
     ) -> None:
         self.domain, self.version, self.owner_id = domain, version, owner_id
-        self.entry = NodeLocation(entry.expanduser().resolve())
-        self._aliases = {key: path.expanduser().resolve() for key, path in aliases.items()}
+        # 入口、别名和登记 URI 可以指向同一文件。只在本次建图时共享路径解析。
+        @cache
+        def resolve_path(path: Path) -> Path:
+            return path.expanduser().resolve()
+
+        self.entry = NodeLocation(resolve_path(entry))
+        self._aliases = {key: resolve_path(path) for key, path in aliases.items()}
         allowed_aliases = {f"builtin:{domain}", f"user:{domain}", f"user:{domain}_local"}
         if self._aliases.keys() - allowed_aliases:
             raise ValueError("配置别名不属于当前配置域")
         self._registered_uris = {
-            uri: path.expanduser().resolve() for uri, path in (registered_uris or {}).items()
+            uri: resolve_path(path) for uri, path in (registered_uris or {}).items()
         }
         for uri in self._registered_uris:
             self._require_config_uri(uri)
@@ -88,12 +103,13 @@ class ConfigGraph:
         self._documents: dict[Path, Mapping[str, ConfigValue]] = {}
         self._source_locations: dict[str, Path] = {}
         self._dependencies: dict[Path, StableConfigFile] = {}
+        self._previous_graph: ReferenceType[ConfigGraph] | None = None
         self._nodes: dict[NodeLocation, ResolvedNode] = {}
         self._scope: ResolvedNode | None = None
         self._scope_settings_override = scope_settings_override
         self.proxy_environment = MappingProxyType(dict(proxy_environment or {}))
         self._local_settings: dict[NodeLocation, Mapping[str, ConfigValue]] = {}
-        self._validated_options: set[NodeLocation] = set()
+        self._validated: set[tuple[NodeLocation, Literal["settings", "options"]]] = set()
         self._resolving: list[NodeLocation] = []
         self._merger = SettingsMerger(settings_schema)
         # schema 由原配置 owner 校验；候选只验证数据，不能每次按模型重复元校验相同的 $defs。
@@ -148,7 +164,7 @@ class ConfigGraph:
                 self._source_keys[""] = "workspace_runtime_override"
                 scope = ResolvedNode(node_id, location, scope, merged, origins)
                 self._nodes[location] = scope
-            self._validate(self._settings_validator, scope.settings, self.entry)
+            self._validate_node(scope, "settings")
             self._scope = scope
         return self._scope
 
@@ -166,7 +182,7 @@ class ConfigGraph:
         graph._scope_settings_override = None
         graph._nodes = {node.location: node for node in scope.chain}
         graph._local_settings = {node.location: self.local_settings(node) for node in scope.chain}
-        graph._validated_options = set()
+        graph._validated = set()
         graph._resolving = []
         return graph
 
@@ -205,11 +221,21 @@ class ConfigGraph:
     def resolve_reference(self, reference: str, *, declared_at: NodeLocation) -> ResolvedNode:
         self.resolve_scope()
         result = self._resolve(self._reference_location(reference, declared_at))
-        if result.location not in self._validated_options:
-            options = {key: value for key, value in result.settings.items() if key in {"network", "model_options"}}
-            self._validate(self._options_validator, options, result.location)
-            self._validated_options.add(result.location)
+        self._validate_node(result, "options")
         return result
+
+    def _validate_node(self, node: ResolvedNode, kind: Literal["settings", "options"]) -> None:
+        key = (node.location, kind)
+        if key in self._validated:
+            return
+        previous = self._previous_graph() if self._previous_graph else None
+        if previous is None or previous._nodes.get(node.location) is not node or key not in previous._validated:
+            if kind == "settings":
+                self._validate(self._settings_validator, node.settings, self.entry)
+            else:
+                options = {key: value for key, value in node.settings.items() if key in {"network", "model_options"}}
+                self._validate(self._options_validator, options, node.location)
+        self._validated.add(key)
 
     def _reference_location(self, reference: str, declared_at: NodeLocation) -> NodeLocation:
         source, separator, fragment = reference.partition("#")
@@ -242,6 +268,22 @@ class ConfigGraph:
             path = declared_at.path.parent / path
         return NodeLocation(path.resolve(), pointer)
 
+    def reuse_validated_nodes_from(self, previous: ConfigGraph) -> None:
+        """只借用同一 owner 和 schema 的验证结果，不保留旧图或跳过本次依赖读取。"""
+        def same_schema(current: Mapping, prior: Mapping) -> bool:
+            # owner 给相同的 $defs 加上入口引用。只认同一份定义，避免把 true 和 1 当成相同约束。
+            return current is prior or (current.keys() == prior.keys() and all(
+                value is prior[key] for key, value in current.items()
+            ))
+
+        if (self.owner_id == previous.owner_id and self.domain == previous.domain
+                and self.version == previous.version
+                and self._document_validator.schema is previous._document_validator.schema
+                and same_schema(self._settings_validator.schema, previous._settings_validator.schema)
+                and same_schema(self._options_validator.schema, previous._options_validator.schema)
+                and previous._source_documents is None):
+            self._previous_graph = ref(previous)
+
     def _document(self, path: Path) -> Mapping[str, ConfigValue]:
         if path in self._documents:
             return self._documents[path]
@@ -261,6 +303,13 @@ class ConfigGraph:
         else:
             snapshot = self._read_source(path)
             self._dependencies[path] = snapshot
+            previous = self._previous_graph() if self._previous_graph else None
+            if (previous is not None and uri not in self._document_overrides
+                    and uri not in previous._document_overrides and previous._source_locations.get(uri) == path
+                    and snapshot.raw_bytes is not None and path in previous._documents
+                    and snapshot.raw_bytes == previous._dependencies[path].raw_bytes):
+                self._documents[path] = previous._documents[path]
+                return self._documents[path]
             document = (self._document_overrides[uri] if uri in self._document_overrides
                         else parse_stable_config_file(snapshot))
             if document is None:
@@ -300,13 +349,21 @@ class ConfigGraph:
             self._local_settings[location] = settings
             parent_ref = definition.get("extends")
             parent = self._resolve(self._reference_location(parent_ref, location)) if isinstance(parent_ref, str) else None
-            origin = FieldOrigin(self._node_id(location), self._source_uri(location.path),
+            # 本次已经重新鉴权、读取文件并解析父引用。父节点或本地定义任一变化均从此处重算。
+            previous = self._previous_graph() if self._previous_graph else None
+            node_id = self._node_id(location)
+            if (previous is not None and (prior := previous._nodes.get(location)) is not None
+                    and prior.node_id == node_id and prior.parent is parent
+                    and previous._local_settings[location] is settings):
+                self._nodes[location] = prior
+                return prior
+            origin = FieldOrigin(node_id, self._source_uri(location.path),
                                  (*self._pointer_parts(location.pointer), "settings"))
             merged, origins = self._merger.merge(
                 parent.settings if parent else None, settings,
                 origin=origin, inherited_origins=parent.origins if parent else None,
             )
-            result = ResolvedNode(self._node_id(location), location, parent,
+            result = ResolvedNode(node_id, location, parent,
                                   cast(Mapping[str, ConfigValue], merged), origins)
             self._nodes[location] = result
             return result

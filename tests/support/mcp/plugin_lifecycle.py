@@ -23,7 +23,7 @@ from app.services.infrastructure.rollout_context.checkpoint.saver import (
 from app.testing.model_stream import build_cassette, chat_completion_frames
 from tests.harness.python.run_context import TestRunContext
 from tests.support.api_helpers import create_session, with_message_run_operation_id
-from tests.support.api_waiters import wait_for_job_done
+from tests.support.api_waiters import wait_for_job_done, wait_for_workspace_ready
 from tests.support.mcp.http_endpoint import (
     http_schema_endpoint_factory as http_schema_endpoint_factory,  # noqa: PLC0414 - 唯一真实 HTTP MCP 装具
 )
@@ -65,11 +65,29 @@ def mcp_plugin_tool_restrictions() -> dict[str, list[str]]:
 
 
 @pytest.fixture
+def mcp_plugin_custom_tools() -> list[str]:
+    return []
+
+
+@pytest.fixture
+def mcp_plugin_vision() -> bool:
+    return True
+
+
+@pytest.fixture
+def mcp_gateway_app() -> str:
+    return "tests.support.e2e_control.gateway_app:app"
+
+
+@pytest.fixture
 async def mcp_plugin_case(
     request: pytest.FixtureRequest,
     integration_workspace_root_path: str,
     integration_workspace_config_path: str,
     mcp_plugin_tool_restrictions: dict[str, list[str]],
+    mcp_plugin_custom_tools: list[str],
+    mcp_plugin_vision: bool,
+    mcp_gateway_app: str,
     prepared_mcp_stdio_version: str,
 ) -> AsyncIterator[McpPluginCase]:
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
@@ -94,10 +112,10 @@ async def mcp_plugin_case(
     }}
     config["profiles"]["provider.mcp-plugin-replay"] = {"extends": "context:workspace", "settings": {
         "model_options": {
-            "endpoint": "https://opencode.ai/zen/v1", "api_key": "${MCP_PLUGIN_REPLAY_KEY}",
+            "endpoint": "https://provider.invalid/v1", "api_key": "${MCP_PLUGIN_REPLAY_KEY}",
             "custom_llm_provider": "openai",
             "api_mode": {"protocol": "chat_completions", "supports_reasoning": {"reasoning_content": False}, "model_info": {
-                "supports_function_calling": True, "supports_vision": True,
+                "supports_function_calling": True, "supports_vision": mcp_plugin_vision,
                 "supports_audio_input": True,
             }},
         },
@@ -106,7 +124,9 @@ async def mcp_plugin_case(
         "name": "默认方案", "primary": {"provider_id": "mcp-plugin-replay", "model_id": "default"}, "fallbacks": [],
     }}
     # 只隔离测试实际调用的 Agent，保留产品内置派生执行的工具策略。
-    workspace_settings["agents"]["default"].setdefault("tools", {})["custom"] = []
+    workspace_settings["agents"]["default"].setdefault("tools", {})["custom"] = [
+        {"tool_id": name} for name in mcp_plugin_custom_tools
+    ]
     if mcp_plugin_tool_restrictions:
         workspace_settings["agents"]["default"]["tools"].setdefault("policy", {})["restrictions"] = mcp_plugin_tool_restrictions
     workspace_settings["mcp"] = {"servers": {}}
@@ -127,7 +147,7 @@ async def mcp_plugin_case(
                     "BACKYARD_TEST_DROP_PLUGIN_CANDIDATE_RESPONSE": str(
                         context.artifacts_dir / "drop-plugin-candidate-response",
                     )},
-                asgi_app="tests.support.e2e_control.gateway_app:app",
+                asgi_app=mcp_gateway_app,
             )
 
         gateway = start_gateway()
@@ -150,12 +170,14 @@ async def mcp_plugin_case(
                     "X-Backyard-Gateway-Id": gateway_id,
                     "X-Backyard-Workspace-Id": workspace_id,
                 })
+                await wait_for_workspace_ready(client, workspace_id)
                 yield McpPluginCase(
                     client, context, replay, gateway_id, workspace_id,
                     Path(integration_workspace_root_path), restart_gateway, prepared_mcp_stdio_version,
                 )
         finally:
-            close_gateway_process(gateway)
+            # 工作区关闭期间仍会向当前事件循环内的 HTTP MCP 服务发送 DELETE。
+            await asyncio.to_thread(close_gateway_process, gateway)
 
 
 def _package(path: Path, prepared_package: Path) -> Path:
@@ -293,7 +315,7 @@ async def _agent_call(case: McpPluginCase, *, phase: str, load_skill: bool = Fal
     deltas = [{"tool_calls": discovery}, {"tool_calls": tool_calls[1:]}, {"content": f"MCP_PLUGIN_{phase}_OK"}]
     interactions = [cast(dict[str, list[dict[str, object]]], build_cassette(
         asset_id=f"mcp-plugin-{phase}-{index}", model="mcp-plugin-model",
-        url="https://opencode.ai/zen/v1/chat/completions",
+        url="https://provider.invalid/v1/chat/completions",
         frames=chat_completion_frames(
             response_id=f"chatcmpl-mcp-plugin-{phase}-{index}", model="mcp-plugin-model",
             deltas=({"role": "assistant", **delta},),

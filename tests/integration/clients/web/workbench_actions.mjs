@@ -61,54 +61,48 @@ try {
     await page.bringToFront();
     await thread(page).getByTestId('composer-input').fill('请处理工作台设置 ' + id);
     const accepted = page.waitForResponse(r => r.url().endsWith('/threads/' + threadId + '/messages') && r.request().method() === 'POST');
+    let interrupted;
+    if (fault) {
+      const phase = fault === 'lost' ? 'finish' : 'begin';
+      await page.route('**/client-actions/reply', route => route.request().postDataJSON().phase === phase
+        ? route.abort() : route.continue());
+      interrupted = page.waitForRequest(r => r.url().endsWith('/client-actions/reply') && r.postDataJSON().phase === phase);
+    }
     const finish = fault ? null : page.waitForResponse(r => r.url().endsWith('/client-actions/reply') && r.request().postDataJSON().phase === 'finish', { timeout: 60000 });
     await expect(thread(page).getByTestId('composer-send')).toHaveAttribute('aria-disabled', 'false');
     await thread(page).getByTestId('composer-input').press('Enter');
     const receipt = await accepted;
     expect(receipt.status()).toBe(200);
     expect(receipt.request().headers()['x-backyard-client-channel']).toMatch(/^[a-f0-9]{64}$/);
-    if (args.action !== 'check_update' && !['stale-digest', 'unsupported-plugin'].includes(id)) {
-      await expect(dialog(page)).toBeVisible({ timeout: 30000 });
-      await expect(dialog(page)).toContainText(target.workspace_id);
-      await expect(dialog(page === owner ? observer : owner)).toHaveCount(0);
-      if (args.digest) {
-        await expect(dialog(page)).toContainText(args.digest);
-        await expect(dialog(page)).toContainText('proof.workspace@1.0.0');
-        await expect(dialog(page)).not.toContainText('FORGED_AUTHORIZATION');
+    if (interrupted) {
+      const reply = (await interrupted).postDataJSON();
+      if (fault === 'lost') {
+        expect(reply.result).toMatchObject({ state: 'applied', actual: args.value });
+        evidence.results.push(reply.result);
       }
-      if (contrast) {
-        const checked = spawnSync('bun', ['run', 'check:theme-contrast', '--', page.url(), '--cdp',
-          'http://127.0.0.1:' + cdp, '--selector', '.monaco-dialog-box'], { encoding: 'utf8', timeout: 20000 });
-        await writeFile(artifact('contrast-' + id + '.log'), checked.stdout + checked.stderr);
-        expect(checked.status).toBe(0);
-        expect(checked.stdout).toMatch(/已判定 [1-9]\d* 项，警告 0 项/);
-        await page.screenshot({ path: artifact(id + '.png') });
-      }
-      const approve = () => dialog(page).getByRole('button', { name: '仅允许本次' }).press('Enter');
-      if (fault) {
-        if (fault === 'lost') {
-          await page.route('**/client-actions/reply', route => route.request().postDataJSON().phase === 'finish'
-            ? route.abort() : route.continue());
-          const receipt = page.waitForRequest(r => r.url().endsWith('/client-actions/reply') && r.postDataJSON().phase === 'finish');
-          await approve();
-          const result = (await receipt).postDataJSON().result;
-          expect(result).toMatchObject({ state: 'applied', actual: args.value });
-          evidence.results.push(result);
-        }
-        await page.close();
-        const other = page === owner ? observer : owner;
-        await expect(thread(other).getByText(answer, { exact: true })).toBeVisible({ timeout: 30000 });
-        await expect(dialog(other)).toHaveCount(0);
-        return;
-      }
-      if (id === 'reject-install') await page.keyboard.press('Escape');
-      else await approve();
+      await page.close();
+      const other = page === owner ? observer : owner;
+      await expect(thread(other).getByText(answer, { exact: true })).toBeVisible({ timeout: 30000 });
+      await expect(dialog(other)).toHaveCount(0);
+      return;
     }
     const completed = await finish;
     expect(completed.status()).toBe(200);
     const { result } = completed.request().postDataJSON();
     evidence.results.push(result);
     await expect(thread(page).getByText(answer, { exact: true })).toBeVisible({ timeout: 30000 });
+    for (const client of [owner, observer]) {
+      await expect(dialog(client)).toHaveCount(0);
+      await expect(client.locator('.quick-input-widget')).toBeHidden();
+    }
+    if (contrast) {
+      const checked = spawnSync('bun', ['run', 'check:theme-contrast', '--', page.url(), '--cdp',
+        'http://127.0.0.1:' + cdp, '--selector', '.monaco-workbench .part.editor'], { encoding: 'utf8', timeout: 20000 });
+      await writeFile(artifact('contrast-' + id + '.log'), checked.stdout + checked.stderr);
+      expect(checked.status).toBe(0);
+      expect(checked.stdout).toMatch(/已判定 [1-9]\d* 项，警告 0 项/);
+      await page.screenshot({ path: artifact(id + '.png') });
+    }
     return result;
   };
   if (process.env.BACKYARD_BROWSER_SCENARIO === 'client-install') {
@@ -116,7 +110,7 @@ try {
     await checkInstallation(owner, submit);
   } else {
     const first = await submit(owner, 'read-initial', { action: 'read' }, true);
-    expect(first.sound).toBe(true);
+    expect(first).toMatchObject({ sound: true, permission: 'default', entry: expect.stringContaining('允许浏览器通知') });
     const next = first.theme.includes('Light') ? 'Dark Modern' : 'Light Modern';
     expect(first.themes).toContain(next);
     expect(await submit(owner, 'switch-theme', { action: 'set', setting: 'theme', value: next })).toMatchObject({ actual: next, state: 'applied' });
@@ -126,7 +120,7 @@ try {
     expect(await submit(owner, 'unsupported', { action: 'check_update' })).toEqual({ state: 'unsupported' });
     expect(await submit(owner, 'read-owner', { action: 'read' })).toMatchObject({ sound: false, theme: next, font_size: 19 });
     expect(await submit(observer, 'read-observer', { action: 'read' })).toEqual(first);
-    // 关闭确认窗口后不改投。换一个全新 Profile，再丢弃实际写入后的回执。
+    // 拦截开始回执后关闭窗口，不能改投。再丢弃实际写入后的回执。
     await submit(observer, 'closed', { action: 'set', setting: 'sound', value: false }, false, 'closed');
     observer = await launch('observer');
     await open(observer);

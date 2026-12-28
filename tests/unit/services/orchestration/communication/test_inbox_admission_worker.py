@@ -8,6 +8,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -22,28 +23,30 @@ from app.core.session_lifecycle_gate import (
 )
 from app.domain.itemized.execution_queue import ComposerQueueReceipt
 from app.services.orchestration.communication.inbox_admission_worker import (
-    InboxAdmissionTarget,
+    InboxAdmissionAttempt,
+    InboxAdmissionError,
     InboxAdmissionWorker,
 )
+from app.services.orchestration.communication.service import SessionCommunicationService
 from tests.support.graph_binding import TEST_THREAD_GRAPH_BINDING
 
 DEFAULT_CREATED_AT = datetime(2026, 9, 19, 12, 0, tzinfo=UTC)
 
 
 @dataclass
-class FakeBinder:
-    """可编程 fake binder：失败模式可注入，记录调用过的 wakeup_key。"""
+class FakeSubmitter:
+    """记录提交的原输入身份，可注入提交失败。"""
 
     fail_message: str | None = None
-    seen_wakeup_keys: list[str] | None = None
+    seen_admission_ids: list[str] | None = None
 
-    async def __call__(self, target: InboxAdmissionTarget) -> ComposerQueueReceipt:
-        if self.seen_wakeup_keys is not None:
-            self.seen_wakeup_keys.append(target.inbox.wakeup_key)
+    async def __call__(self, inbox: CommunicationInboxRecord) -> ComposerQueueReceipt:
+        if self.seen_admission_ids is not None:
+            self.seen_admission_ids.append(inbox.admission_id)
         if self.fail_message is not None:
             raise RuntimeError(self.fail_message)
         return ComposerQueueReceipt(
-            target.inbox.admission_id, f"rmsg_{target.inbox.communication_id}", 1, target.inbox.payload_hash,
+            inbox.admission_id, f"rmsg_{inbox.communication_id}", 1, inbox.payload_hash,
             "after_execution", "queued", None, None, None, None, 1,
         )
 
@@ -120,47 +123,50 @@ def seed_pending_inbox(
     return record
 
 
-def test_constructor_requires_binder(harness: StoreHarness) -> None:
-    with pytest.raises(TypeError, match="binder"):
-        InboxAdmissionWorker(session_id=harness.session_id, lease_settlement=harness.lease_settlement, store=harness.store, claim_owner="worker-a", binder=None)
+async def collect(
+    worker: InboxAdmissionWorker, *, communication_id: str | None = None,
+) -> list[InboxAdmissionAttempt]:
+    return [attempt async for attempt in worker.admit_pending(communication_id=communication_id)]
 
 
-async def test_startup_recovery_binds_pending_inbox(harness: StoreHarness) -> None:
+def test_constructor_requires_submit_input(harness: StoreHarness) -> None:
+    with pytest.raises(TypeError, match="submit_input"):
+        InboxAdmissionWorker(session_id=harness.session_id, lease_settlement=harness.lease_settlement, store=harness.store, claim_owner="worker-a", submit_input=None)
+
+
+async def test_startup_recovery_submits_pending_inbox(harness: StoreHarness) -> None:
     inbox = seed_pending_inbox(harness)
     worker = InboxAdmissionWorker(session_id=harness.session_id, lease_settlement=harness.lease_settlement,
         store=harness.store,
         claim_owner="worker-a",
-        binder=FakeBinder(),
+        submit_input=FakeSubmitter(),
     )
-    worker.start()
-    attempts = (await worker.admit_pending_once())
-    worker.stop()
-    assert [attempt.outcome for attempt in attempts] == ["bound"]
-    bound = harness.store.get_communication_inbox(inbox.communication_id)
-    assert bound.state == "target_accepted" and bound.job_id is None
+    attempts = await collect(worker)
+    assert [attempt.outcome for attempt in attempts] == ["accepted"]
+    accepted = harness.store.get_communication_inbox(inbox.communication_id)
+    assert accepted.state == "target_accepted" and accepted.job_id is None
     assert harness.store.find_lease_by_operation("communication-target|" + inbox.communication_id).state == "completed"
-    assert bound.admission_claim_owner == "worker-a"
+    assert accepted.admission_claim_owner == "worker-a"
 
 
-async def test_recovery_after_restart_binds_remaining_inboxes(
+async def test_recovery_after_restart_submits_remaining_inboxes(
     harness: StoreHarness,
 ) -> None:
     first = seed_pending_inbox(harness)
     second = seed_pending_inbox(harness)
-    binder = FakeBinder()
+    submit_input = FakeSubmitter()
     worker = InboxAdmissionWorker(session_id=harness.session_id, lease_settlement=harness.lease_settlement,
-        store=harness.store, claim_owner="worker-a", binder=binder
+        store=harness.store, claim_owner="worker-a", submit_input=submit_input
     )
-    worker.start()
-    (await worker.admit_pending_once())
+    await collect(worker)
     # 模拟 backend 重启后新 worker（同 owner 更高 generation 接管语义由
-    # store claim 提供；这里只验证新一轮恢复仍只消费未绑定行）。
+    # store claim 提供；这里只验证新一轮恢复仍只消费未结算行）。
     third = seed_pending_inbox(
         harness,
         communication_id=f"comm_{uuid.uuid4().hex}",
         payload_hash="1" * 64,
     )
-    attempts = (await worker.admit_pending_once())
+    attempts = await collect(worker)
     assert [attempt.communication_id for attempt in attempts] == [
         third.communication_id
     ]
@@ -173,14 +179,13 @@ async def test_duplicate_claim_by_same_owner_is_idempotent(
     harness: StoreHarness,
 ) -> None:
     inbox = seed_pending_inbox(harness)
-    # binder 失败：claim 已持有但 state 保持 target_accepted（可恢复）。
-    binder = FakeBinder(fail_message="job service 暂不可用")
+    # submit_input 失败：claim 已持有但 state 保持 target_accepted（可恢复）。
+    submit_input = FakeSubmitter(fail_message="job service 暂不可用")
     worker = InboxAdmissionWorker(session_id=harness.session_id, lease_settlement=harness.lease_settlement,
-        store=harness.store, claim_owner="worker-a", binder=binder
+        store=harness.store, claim_owner="worker-a", submit_input=submit_input
     )
-    worker.start()
     with pytest.raises(RuntimeError, match="显式失败"):
-        (await worker.admit_pending_once())
+        await collect(worker)
     # 同 owner 同 generation 重入 claim 幂等（崩溃恢复重入契约面）。
     reclaimed = harness.store.claim_communication_inbox_admission(
         inbox.communication_id, claim_owner="worker-a", claim_generation=1
@@ -191,21 +196,19 @@ async def test_duplicate_claim_by_same_owner_is_idempotent(
 
 async def test_two_workers_claim_conflict_classified(harness: StoreHarness) -> None:
     seed_pending_inbox(harness)
-    # worker-a 先 claim（binder 失败保持 target_accepted 可恢复）。
+    # worker-a 先 claim（submit_input 失败保持 target_accepted 可恢复）。
     failing = InboxAdmissionWorker(session_id=harness.session_id, lease_settlement=harness.lease_settlement,
         store=harness.store,
         claim_owner="worker-a",
-        binder=FakeBinder(fail_message="job service 暂不可用"),
+        submit_input=FakeSubmitter(fail_message="job service 暂不可用"),
     )
-    failing.start()
     with pytest.raises(RuntimeError, match="显式失败"):
-        (await failing.admit_pending_once())
+        await collect(failing)
     # worker-b 不同 owner：claim 冲突按并发契约分类，不覆盖不重基。
     succeeding = InboxAdmissionWorker(session_id=harness.session_id, lease_settlement=harness.lease_settlement,
-        store=harness.store, claim_owner="worker-b", binder=FakeBinder()
+        store=harness.store, claim_owner="worker-b", submit_input=FakeSubmitter()
     )
-    succeeding.start()
-    attempts = (await succeeding.admit_pending_once())
+    attempts = await collect(succeeding)
     assert [attempt.outcome for attempt in attempts] == ["skipped_claim_held"]
 
 
@@ -214,12 +217,11 @@ async def test_stale_generation_is_rejected(harness: StoreHarness, monkeypatch: 
     newer = InboxAdmissionWorker(session_id=harness.session_id, lease_settlement=harness.lease_settlement,
         store=harness.store,
         claim_owner="worker-a",
-        binder=FakeBinder(),
+        submit_input=FakeSubmitter(),
     )
-    newer.start()
-    assert (await newer.admit_pending_once())[0].outcome == "bound"
-    [repeated] = await newer.admit_pending_once(communication_id=inbox.communication_id)
-    assert repeated.outcome == "skipped_already_bound"
+    assert (await collect(newer))[0].outcome == "accepted"
+    [repeated] = await collect(newer, communication_id=inbox.communication_id)
+    assert repeated.outcome == "skipped_already_accepted"
     # 同 owner 更高 generation 持有 claim 后，低 generation 重入被拒绝
     # （generation 只增不减，fail closed）。
     fresh = seed_pending_inbox(harness)
@@ -230,29 +232,27 @@ async def test_stale_generation_is_rejected(harness: StoreHarness, monkeypatch: 
     stale = InboxAdmissionWorker(session_id=harness.session_id, lease_settlement=harness.lease_settlement,
         store=harness.store,
         claim_owner="worker-a",
-        binder=FakeBinder(),
+        submit_input=FakeSubmitter(),
     )
-    stale.start()
     with pytest.raises(RuntimeError, match="generation"):
-        (await stale.admit_pending_once())
+        await collect(stale)
 
 
-async def test_binder_failure_keeps_recoverable_then_retries(
+async def test_submit_input_failure_keeps_recoverable_then_retries(
     harness: StoreHarness,
 ) -> None:
     inbox = seed_pending_inbox(harness)
     failing = InboxAdmissionWorker(session_id=harness.session_id, lease_settlement=harness.lease_settlement,
         store=harness.store,
         claim_owner="worker-a",
-        binder=FakeBinder(fail_message="job service 暂不可用"),
+        submit_input=FakeSubmitter(fail_message="job service 暂不可用"),
     )
-    failing.start()
-    with pytest.raises(RuntimeError, match="stage=execution_binding, error_type=RuntimeError"):
-        (await failing.admit_pending_once())
+    with pytest.raises(RuntimeError, match="stage=thread_input_admission, error_type=RuntimeError"):
+        await collect(failing)
     current = harness.store.get_communication_inbox(inbox.communication_id)
     assert current.state == "target_accepted"
     assert current.last_error is not None
-    assert "stage=execution_binding, error_type=RuntimeError" in current.last_error
+    assert "stage=thread_input_admission, error_type=RuntimeError" in current.last_error
     other = seed_pending_inbox(harness)
     harness.store.claim_communication_inbox_admission(
         other.communication_id, claim_owner="worker-a", claim_generation=8,
@@ -261,24 +261,58 @@ async def test_binder_failure_keeps_recoverable_then_retries(
     recovered = InboxAdmissionWorker(session_id=harness.session_id, lease_settlement=harness.lease_settlement,
         store=harness.store,
         claim_owner="worker-a",
-        binder=FakeBinder(),
+        submit_input=FakeSubmitter(),
     )
-    recovered.start()
-    attempts = await recovered.admit_pending_once(communication_id=inbox.communication_id)
-    assert [attempt.outcome for attempt in attempts] == ["bound"]
-    bound = harness.store.get_communication_inbox(inbox.communication_id)
-    assert (bound.state, bound.admission_claim_generation, bound.last_error) == ("target_accepted", 2, None)
+    attempts = await collect(recovered, communication_id=inbox.communication_id)
+    assert [attempt.outcome for attempt in attempts] == ["accepted"]
+    accepted = harness.store.get_communication_inbox(inbox.communication_id)
+    assert (accepted.state, accepted.admission_claim_generation, accepted.last_error) == ("target_accepted", 2, None)
     pending = harness.store.get_communication_inbox(other.communication_id)
     assert (pending.state, pending.admission_claim_generation) == ("target_accepted", 8)
 
 
-async def test_binder_receives_frozen_wakeup_key(harness: StoreHarness) -> None:
+async def test_submit_input_receives_frozen_admission_id(harness: StoreHarness) -> None:
     inbox = seed_pending_inbox(harness)
     seen: list[str] = []
-    binder = FakeBinder(seen_wakeup_keys=seen)
+    submit_input = FakeSubmitter(seen_admission_ids=seen)
     worker = InboxAdmissionWorker(session_id=harness.session_id, lease_settlement=harness.lease_settlement,
-        store=harness.store, claim_owner="worker-a", binder=binder
+        store=harness.store, claim_owner="worker-a", submit_input=submit_input
     )
-    worker.start()
-    (await worker.admit_pending_once())
-    assert seen == [inbox.wakeup_key]
+    await collect(worker)
+    assert seen == [inbox.admission_id]
+
+
+async def test_one_failed_inbox_does_not_hide_other_delivery(
+    harness: StoreHarness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    accepted = seed_pending_inbox(harness)
+    failed = seed_pending_inbox(harness)
+    reported: list[str] = []
+
+    def settlement(session_id: str, store: SessionControlStore, lease: SessionOperationLease):
+        return StoreHarness(store, harness.session_id, harness.gate).lease_settlement(session_id, store, lease)
+
+    service = SessionCommunicationService(
+        sessions=SimpleNamespace(
+            path_resolver=SimpleNamespace(sessions_root=tmp_path, resolve_session_node=lambda _: tmp_path),
+            session_lease_settlement=settlement,
+        ),
+        saver=None, jobs=None, persistent_tasks=None, query_service=None, transport=None, dispatcher=None,
+    )
+
+    async def submit(inbox: CommunicationInboxRecord) -> ComposerQueueReceipt:
+        if inbox.communication_id == failed.communication_id:
+            raise RuntimeError("仅该条收件失败")
+        return await FakeSubmitter()(inbox)
+
+    monkeypatch.setattr(service, "_submit_inbox", submit)
+    monkeypatch.setattr(service, "_local_report_delivery_changed", lambda _, item: reported.append(item.communication_id))
+    with pytest.raises(InboxAdmissionError, match=failed.communication_id):
+        await service.admit_session(harness.session_id)
+    assert reported == [accepted.communication_id]
+    assert service.observations._change_revision == 1
+    assert [i.communication_id for i in harness.store.list_target_accepted_communication_inboxes()] == [failed.communication_id]
+    monkeypatch.setattr(service, "_submit_inbox", FakeSubmitter())
+    await service.admit_session(harness.session_id)
+    assert reported == [accepted.communication_id, failed.communication_id]
+    assert harness.store.list_target_accepted_communication_inboxes() == ()

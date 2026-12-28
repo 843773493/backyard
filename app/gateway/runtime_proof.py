@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import (
@@ -582,7 +583,8 @@ def _should_preserve_gateway_generation_for_handoff(
             active_generation is not None
             and active_generation.generation_id != generation_id
         )
-    if startup_candidate_ref is not None:
+    # 独立启动没有跨代持有子进程的 Launcher，保存待重启配置后退出仍须正常回收。
+    if startup_candidate_ref is not None or not os.environ.get("BACKYARD_LAUNCHER_CONTROL"):
         return False
     status = gateway_config_reload.status()
     if status.candidate_ref is None or status.state not in {

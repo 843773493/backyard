@@ -33,7 +33,8 @@ def test_inline_default_and_dev_template_share_activation_contract(
     development_workspace_config: dict[str, object],
 ) -> None:
     workspace_config_validator.validate(inline_workspace_config)
-    workspace_config_validator.validate(development_workspace_config)
+    # 开发模板只声明覆盖项，完整配置还包含从 builtin:workspace 继承的必填字段。
+    workspace_config_validator.validate(merge_json_objects(inline_workspace_config, development_workspace_config))
     expected = {
         "default_boundary": "turn",
         "overrides": {"mcp_tool_catalog": "turn"},

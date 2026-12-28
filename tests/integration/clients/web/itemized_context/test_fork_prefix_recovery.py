@@ -15,11 +15,13 @@ from contextlib import ExitStack, closing
 from pathlib import Path
 
 import commentjson
+import httpx
 import psutil
 import pytest
 
 from app.core.path_utils import get_session_path_resolver
 from app.core.session_control_primitives import CONTROL_DATABASE_NAME
+from app.core.workspace_identity import read_workspace_id
 from app.gateway.runtime.process_lifecycle import ManagedProcess
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
@@ -32,10 +34,15 @@ from tests.harness.python.web_workbench import (
 from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414 - 复用正式构建装具
 )
+from tests.support.api_waiters import wait_for_workspace_ready
 from tests.support.model_stream.config import ModelStreamReplay, model_stream_replay
 from tests.support.paths import chromium_temporary_environment
 from tests.support.ports import integration_ports_for_file
-from tests.support.processes.gateway import close_gateway_process, start_gateway_process
+from tests.support.processes.gateway import (
+    LOCAL_TOKEN_HEADERS,
+    close_gateway_process,
+    start_gateway_process,
+)
 from tests.support.processes.scope import capture_test_processes, register_test_process
 from tests.support.sealed_request_audit import audit_sealed_requests
 
@@ -125,7 +132,9 @@ async def _run_browser(
     scenario: str,
     timeout: int,
 ) -> dict[str, object]:
-    base_url, _, replay, gateway_pid, token_file = prefix_runtime
+    base_url, workspace, replay, gateway_pid, token_file = prefix_runtime
+    async with httpx.AsyncClient(base_url=base_url, headers=LOCAL_TOKEN_HEADERS, trust_env=False, timeout=60) as client:
+        await wait_for_workspace_ready(client, read_workspace_id(workspace))
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     artifacts = context.artifacts_dir
     ports = integration_ports_for_file(Path(request.node.path))
@@ -286,7 +295,7 @@ async def test_earlier_answer_fork_excludes_later_tools_after_refresh_and_backen
     for thread, index in indexes.items():
         with closing(sqlite3.connect(index.as_uri() + "?mode=ro", uri=True)) as connection:
             rows[thread] = connection.execute(
-                "SELECT i.item_id,i.item_sequence,i.execution_id,i.turn_id,i.content_hash,i.source_revision,e.session_id,e.thread_id "
+                "SELECT i.item_id,i.item_sequence,i.execution_id,i.turn_id,i.source_revision,e.session_id,e.thread_id "
                 "FROM item_catalog i JOIN executions e USING(execution_id) WHERE i.turn_id=? ORDER BY i.item_sequence",
                 (facts["sourceTurnIds"][0],),
             ).fetchall()
@@ -298,7 +307,9 @@ async def test_earlier_answer_fork_excludes_later_tools_after_refresh_and_backen
         child["sessionId"], child["threadId"], tuple(row[0] for row in rows[source["threadId"]]),
     )
     assert all(
-        (item.item_sequence, item.turn_id, item.content_hash, owner) == (row[1], row[3], row[4], tuple(row[-2:]))
+        (item.item_id, item.item_sequence, item.turn_id,
+         item.source_manifest.source_revision if item.source_manifest else None, owner)
+        == (row[0], row[1], row[3], row[4], tuple(row[-2:]))
         for row in rows[source["threadId"]] for item, owner in (prefix[row[0]],)
     )
     (artifacts / "sealed-request-audit.json").write_text(

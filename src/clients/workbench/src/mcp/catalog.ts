@@ -4,7 +4,7 @@ import {
   watchMcpCatalog, cancelMcpOperation, getMcpCatalog, listMcpOperations, submitMcpOperation,
   type McpConnectionOperationDTO, type McpServerDTO,
 } from '../../../web/src/api/mcpConnections.js';
-import type { McpServerListResponseDTO } from '@backyard/protocol/json/workspace/v2/public';
+import type { McpServiceReferenceDTO, McpServiceRouteDTO, McpServerListResponseDTO } from '@backyard/protocol/json/workspace/v2/public';
 import type { GatewayWorkspaceRequestTarget } from '../../../web/src/api/workspaceIdentity.js';
 import { authorizeMcpInWindow } from './authorizationWindow.js';
 import type { PluginRuntimeStatusDTO } from '@backyard/protocol/json/gateway/v2/service_plugin';
@@ -39,7 +39,8 @@ export class WorkspaceMcpCatalog {
   private reading?: { promise: Promise<void>; refresh: boolean };
   private readonly controller = new AbortController();
 
-  constructor(target: McpWorkspaceRequestTarget, readonly label: string, private readonly changed: () => void) {
+  constructor(target: McpWorkspaceRequestTarget, readonly label: string, private readonly changed: () => void,
+    private readonly selectRoute?: (service: McpServiceReferenceDTO, signal: AbortSignal) => Promise<McpServiceRouteDTO>) {
     this.target = Object.freeze({ ...target });
     this.key = mcpCatalogKey(this.target);
   }
@@ -157,7 +158,17 @@ export class WorkspaceMcpCatalog {
           ? await authorizeMcpInWindow(0, this.target, operation, this.controller.signal)
           : await cancelMcpOperation(0, this.target, operation.operation_id, this.controller.signal);
       } else {
-        result = await submitMcpOperation(0, this.target, serverId, action, this.controller.signal);
+        const original = this.server(serverId);
+        const service = original?.service;
+        let route: McpServiceRouteDTO | undefined;
+        if (action === 'connect' && service && service.gateway_id !== this.target.gateway_id) {
+          if (!this.selectRoute) throw new Error(t('workbench.mcp.noPluginService'));
+          route = await this.selectRoute(service, this.controller.signal);
+          const current = this.server(serverId);
+          if (current?.registration_id !== original.registration_id || current?.service?.gateway_id !== service.gateway_id ||
+            current.service.package_version !== service.package_version) throw new Error(t('workbench.mcp.targetChanged'));
+        }
+        result = await submitMcpOperation(0, this.target, serverId, action, this.controller.signal, route);
       }
       if (!this.controller.signal.aborted && this.operation(serverId) === operation) this.updateOperation(result);
     } catch (error) {

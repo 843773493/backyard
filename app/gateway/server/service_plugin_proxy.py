@@ -13,6 +13,7 @@ from urllib.parse import unquote
 
 import httpx
 from backyard_plugin_sdk.http import get_request_id
+from backyard_plugin_sdk.mcp import mcp_request_invocation, verify_mcp_sender
 from fastapi import (
     APIRouter,
     Depends,
@@ -35,6 +36,7 @@ from app.gateway.auth import (
     GatewayAuthContext,
     verify_gateway_access,
 )
+from app.gateway.federation.channel import FederationChannelSession
 from app.gateway.proxy_upstream import (
     GATEWAY_PROXY_DROPPED_HEADERS,
     ProxyStreamingResponse,
@@ -59,7 +61,13 @@ from app.protocol.event_stream import (
     EVENT_NO_CACHE_HEADERS,
     encode_event,
 )
-from app.protocol.gateway_http import TARGET_GATEWAY_ID_HEADER
+from app.protocol.federation import FederationError
+from app.protocol.gateway_http import (
+    EXECUTION_BOUND_MCP_SERVICE,
+    GATEWAY_REGISTRATION_ID_HEADER,
+    REVERSE_DESKTOP_CHANNEL_HEADER,
+    TARGET_GATEWAY_ID_HEADER,
+)
 from app.protocol.realtime import (
     PLUGIN_REALTIME_MAX_LINE_BYTES,
     REALTIME_ERROR_EVENT,
@@ -68,7 +76,11 @@ from app.protocol.realtime import (
     realtime_frame,
 )
 from app.schemas.canonical_params import CanonicalWorkspaceId
-from app.schemas.gateway.service_plugin import PluginBinding, PluginTarget
+from app.schemas.gateway.service_plugin import (
+    PluginBinding,
+    PluginTarget,
+    ReverseDesktopChannelDTO,
+)
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -105,6 +117,8 @@ class _ServiceRoute:
     gateway_id: str
     remote: bool = False
     package_digest: str | None = field(default=None, kw_only=True)
+    mcp_peer: str | None = field(default=None, kw_only=True)
+    reverse: FederationChannelSession | None = field(default=None, kw_only=True)
     debug_ready: dict[str, object] | None = field(default=None, kw_only=True)
 
 
@@ -166,9 +180,19 @@ async def _route(references: ExitStack, connection: HTTPConnection, auth: Gatewa
     routing_params = {"token", "target_gateway_id"}
     if websocket:
         routing_params.add("gateway_connection_id")
-    remote = references.enter_context(management_gateway_route(
-        connection, gateway_id=gateway_id, gateway_connection_id=connection_id, auth=auth,
-        workspace_id=workspace_id, streaming=websocket or bounded_stream))
+    reverse = remote = None
+    channel_id = connection.headers.get(REVERSE_DESKTOP_CHANNEL_HEADER)
+    if channel_id is not None:
+        if (auth.kind != "local" or not connection_id or gateway_id == registry.gateway_id or debug_control
+                or (package_id, plugin_id, service_id) != EXECUTION_BOUND_MCP_SERVICE
+                or websocket or bounded_stream or connection.method not in {"GET", "POST", "DELETE"}):
+            raise PermissionError("反向通道只接受来源工作区的桌面 MCP 请求")
+        reverse = connection.app.state.federation_rpc_service.desktop_channel(ReverseDesktopChannelDTO(
+            gateway_id=gateway_id, gateway_connection_id=connection_id, reverse_channel_id=channel_id))
+    else:
+        remote = references.enter_context(management_gateway_route(
+            connection, gateway_id=gateway_id, gateway_connection_id=connection_id, auth=auth,
+            workspace_id=workspace_id, streaming=websocket or bounded_stream))
     query = [(key, value) for key, value in connection.query_params.multi_items() if key not in routing_params]
     headers = {key: value for key, value in connection.headers.items()
                if key.lower() in {"content-type", "content-encoding", "accept", "last-event-id", "mcp-session-id", "mcp-protocol-version", "x-backyard-plugin-instance-id", "x-backyard-workspace-id"}}
@@ -184,6 +208,43 @@ async def _route(references: ExitStack, connection: HTTPConnection, auth: Gatewa
         raise ValueError("插件实例路径与请求头身份冲突")
     selected_instance = instance_id or header_instance
     expected_digest = connection.headers.get("X-Backyard-Plugin-Package-Digest")
+    mcp_peer = None
+    if (package_id, plugin_id, service_id) == EXECUTION_BOUND_MCP_SERVICE:
+        if not isinstance(connection, Request) or workspace_id is not None or not caller_workspace_id or path:
+            raise PermissionError("受管 MCP 需要工作区执行入口及 Gateway 级服务")
+        if auth.kind == "local":
+            source_gateway = registry.gateway_id
+            if (remote or reverse) and (not connection_id or not connection.headers.get(GATEWAY_REGISTRATION_ID_HEADER)
+                                       or not selected_instance):
+                raise PermissionError("跨端 MCP 缺少已选连接登记或运行实例")
+            generation = connection.headers.get("X-Backyard-Backend-Generation", "")
+            sender = registry.require_backend_writer(caller_workspace_id, generation)
+            await verify_mcp_sender(connection, sender)
+        else:
+            mcp_peer = auth.peer_gateway_id
+            if (remote is not None or not mcp_peer or mcp_peer == registry.gateway_id or not selected_instance
+                    or connection.headers.get("X-Backyard-Gateway-Id") != mcp_peer):
+                raise PermissionError("受管 MCP 的联邦来源或目标实例不可核实")
+            source_gateway = mcp_peer
+        if connection.method == "POST":
+            try:
+                invocation = mcp_request_invocation(await connection.json())
+            except (TypeError, ValueError) as error:
+                raise ValueError("受管 MCP 请求格式或执行身份无效") from error
+            if invocation is not None and (
+                invocation.source_gateway_id != source_gateway or invocation.workspace_id != caller_workspace_id
+                or invocation.target_gateway_id != gateway_id or invocation.instance_id != selected_instance
+                or invocation.service_id != service_id or invocation.request_id != get_request_id(connection)
+                or not expected_digest or not connection.headers.get("mcp-session-id")
+            ):
+                raise PermissionError("受管 MCP 请求身份与原工作区、调用或插件实例不一致")
+        if auth.kind == "local" and registry.require_backend_writer(caller_workspace_id, generation) != sender:
+            raise PermissionError("受管 MCP 原工作区进程已更换")
+        if reverse is not None:
+            if expected_digest is not None:
+                headers["x-backyard-plugin-package-digest"] = expected_digest
+            return _ServiceRoute(httpx.URL(str(connection.url)), headers, asyncio.Event(), selected_instance or "",
+                                 gateway_id, True, reverse=reverse)
     if remote is not None:
         if debug_control:
             raise PermissionError("调试运行控制必须由原生 Gateway 转发")
@@ -193,7 +254,7 @@ async def _route(references: ExitStack, connection: HTTPConnection, auth: Gatewa
         url = build_upstream_url(remote.base_url, (), connection.url.path.lstrip("/"))
         return _ServiceRoute(url.copy_merge_params(tuple(query)), headers, remote.stopped, selected_instance or "", gateway_id, True)
     # 工作区插件与 Backend 路由换代分离；Backend 单独重启不能退役原服务连接。
-    native_workspace = workspace_id or caller_workspace_id
+    native_workspace = workspace_id or (caller_workspace_id if mcp_peer is None else None)
     if native_workspace is not None:
         target = registry.resolve((gateway_id, native_workspace))
         if target.connection_kind != "local":
@@ -230,7 +291,8 @@ async def _route(references: ExitStack, connection: HTTPConnection, auth: Gatewa
     query = [(key, value) for key, value in query if key not in {"package_version", "workspace_id"}]
     url = httpx.URL(endpoint.url) if debug_control else build_upstream_url(endpoint.url, (), path)
     return _ServiceRoute(url.copy_merge_params(tuple(query)), headers, endpoint.stopped,
-        endpoint.instance_id, gateway_id, package_digest=endpoint.package_digest, debug_ready=debug_ready)
+        endpoint.instance_id, gateway_id, package_digest=endpoint.package_digest, debug_ready=debug_ready,
+        mcp_peer=mcp_peer)
 
 
 async def _watch_route(stopped: asyncio.Event) -> None:
@@ -346,9 +408,17 @@ class _ServiceResponse(StreamingResponse):
 
         async def forward(message: Message) -> None:
             nonlocal started, completed
-            if self.bounded_stream and self.route.stopped.is_set():
+            if self.route.stopped.is_set():
                 # 由退役监听结清流，退役后的帧不能进入待写窗口。
                 await asyncio.Future()
+            if self.route.mcp_peer and message.get("body"):
+                # 授权撤销后，已产生而尚未交付的控件正文和截图也不得外发。
+                if check := getattr(self.request.state, "reverse_desktop_check", None):
+                    check()
+                else:
+                    current = verify_gateway_access(None, self.request.headers.get("X-Backyard-Federation-Token"))
+                    if current.peer_gateway_id != self.route.mcp_peer:
+                        raise PermissionError("受管 MCP 的原联邦授权已变化")
             if message["type"] == "http.response.start":
                 started = True
             elif message["type"] == "http.response.body" and not message.get("more_body", False):
@@ -423,7 +493,7 @@ async def service_request(package_id: str, plugin_id: str, service_id: str,
                 path=path, observation_id=observation_id, bounded_stream=bounded_stream, policy=policy)
         except PluginObservationUnavailable as error:
             raise HTTPException(error.status_code, str(error)) from error
-        except LookupError as error:
+        except (LookupError, FederationError) as error:
             raise HTTPException(409, str(error)) from error
         except ValueError as error:
             raise HTTPException(422, str(error)) from error
@@ -433,14 +503,23 @@ async def service_request(package_id: str, plugin_id: str, service_id: str,
             raise HTTPException(503 if observation_id is not None else 409, "插件原路由已退役")
         client = request.app.state.service_plugins.client
         timeout = httpx.Timeout(REALTIME_STALL_SECONDS) if bounded_stream else None
-        upstream = client.build_request(request.method, route.url, content=None if bounded_stream else request.stream(),
-            headers=route.headers, timeout=timeout)
         response: httpx.Response | None = None
 
         async def open_response() -> None:
             nonlocal response, body
             request.state.proxy_request = True
-            response = await send_upstream_request(client, upstream)
+            if route.reverse is not None:
+                response = await route.reverse.desktop.open({
+                    "method": request.method, "request_id": get_request_id(request), "headers": route.headers,
+                    "package_version": package_version, "registration_id": request.headers[GATEWAY_REGISTRATION_ID_HEADER],
+                    "body": (await request.body()).decode(),
+                })
+            else:
+                upstream = client.build_request(request.method, route.url, content=None if bounded_stream else request.stream(),
+                    headers=route.headers, timeout=timeout)
+                if check := getattr(request.state, "reverse_desktop_check", None):
+                    check()
+                response = await send_upstream_request(client, upstream)
             body = UpstreamResponseBody(response, routes.close)
 
         async def open_bounded_stream() -> None:

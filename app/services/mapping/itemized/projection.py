@@ -22,7 +22,7 @@ class ProjectionEvidence:
     session_id: str
     plan_id: str
     assembly_id: str
-    plan_hash: str
+    plan_hash: str | None
     history_view_revision: int
     source_overlay_epoch: int
     selection: tuple[Mapping[str, object], ...]
@@ -54,10 +54,10 @@ def build_projection_evidence(
     losses: Iterable[str] = (),
     resource_refs: tuple[SessionContextResourceDTO, ...] = (),
 ) -> ProjectionEvidence:
-    """从本次已验证的 assembly 建立证据，复用其已计算的 plan 摘要。
+    """从本次已验证的 assembly 建立证据，仅透传已有的精确重放摘要。
 
     selection 保留原始顺序；这里不重建 plan、重算同一摘要或重新选择正文。
-    冷读的 plan/request hash 仍由 Saver 在进入映射前独立校验。
+    冷读时已有的 plan/request hash 仍由 Saver 在进入映射前独立校验。
     """
     # snapshot 构造已保证 sealed、顺序及 session/assembly 归属；这里只补 plan 约束。
     for entry in snapshot.selection:

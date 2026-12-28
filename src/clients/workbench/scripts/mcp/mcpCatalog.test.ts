@@ -93,7 +93,7 @@ for (const workspaceId of [undefined, target.workspace_id]) test(`插件运行�
   const runtimeBefore = JSON.stringify(catalog.pluginRuntime);
   mocks.submit.mockResolvedValue({ ...operation, action: 'disconnect', status: 'succeeded' });
   await instance.stop();
-  expect(mocks.submit).toHaveBeenCalledWith(0, target, 'secure', 'disconnect', expect.any(AbortSignal));
+  expect(mocks.submit).toHaveBeenCalledWith(0, target, 'secure', 'disconnect', expect.any(AbortSignal), undefined);
   expect(JSON.stringify(catalog.pluginRuntime)).toBe(runtimeBefore);
   catalog.pluginRuntime.error = '运行状态流断开 · request-runtime';
   expect(instance.serviceStatusLabel).toContain('request-runtime');
@@ -129,7 +129,7 @@ test('完整目录封套与精确 owner 保留，同名服务共享原对象但�
   expect(Object.isFrozen(a.target)).toBe(true);
   expect(ma.id).not.toBe(mb.id);
   await ma.start();
-  expect(mocks.submit).toHaveBeenCalledWith(0, target, 'secure', 'connect', expect.any(AbortSignal));
+  expect(mocks.submit).toHaveBeenCalledWith(0, target, 'secure', 'connect', expect.any(AbortSignal), undefined);
   expect(b.snapshot.operations).toEqual([]);
   expect(ma.local).toBeUndefined();
   expect(ma.tools.get()).toEqual([]);
@@ -356,7 +356,7 @@ test('兄弟服务等待授权不会改变 ready 服务的 Stop 派生；只改�
   catalog.snapshot = { ...catalog.snapshot, actionError: 'new-error' };
   expect(schema.changed()).toBe(true);
   await schema.stop();
-  expect(mocks.submit).toHaveBeenCalledWith(0, target, 'schema', 'disconnect', expect.any(AbortSignal));
+  expect(mocks.submit).toHaveBeenCalledWith(0, target, 'schema', 'disconnect', expect.any(AbortSignal), undefined);
   expect(mocks.cancel).not.toHaveBeenCalled();
 });
 
@@ -584,4 +584,20 @@ test('旧入口读取在切换后报错，新入口的并发刷新不复用该�
     expect(workspaceContext.getSnapshot()).toMatchObject({ gatewayId: other.gateway_id, loading: false,
       error: null, activeId: gatewayWorkspaceKey(other) });
   } finally { fixture.restore(); }
+});
+
+test('跨端桌面重连仅交付本次选择的连接和插件实例，工作区目标保持不变', async () => {
+  const route = { gateway_connection_id: 'selected', registration_id: 'b'.repeat(32), instance_id: 'instance' };
+  const service = { gateway_id: other.gateway_id, package_id: 'backyard.cua-driver', package_version: '1',
+    plugin_id: 'desktop', service_id: 'mcp' };
+  const catalog = new WorkspaceMcpCatalog(target, 'owner', () => {}, async current => {
+    expect(current).toEqual(service);
+    return route;
+  });
+  catalogs.push(catalog);
+  mocks.read.mockResolvedValue(envelope(target, [{ ...server, service }]));
+  await catalog.refresh();
+  await model(catalog).start();
+  expect(mocks.submit).toHaveBeenCalledWith(0, target, 'secure', 'connect', expect.any(AbortSignal), route);
+  expect(model(catalog).serviceStatusLabel).toBe(other.gateway_id);
 });

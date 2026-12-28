@@ -13,7 +13,6 @@ import psutil
 import pytest
 
 from app.domain.itemized.identity.tool_call_identity import provider_tool_call_id
-from app.domain.itemized.serialization import normalize_wire_request
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
@@ -32,6 +31,7 @@ from tests.support.mcp.plugin_lifecycle import (
 from tests.support.plugin_package import install_plugin_async
 from tests.support.processes.gateway import LOCAL_TOKEN_HEADERS
 from tests.support.processes.scope import process_is_alive
+from tests.support.sealed_request_audit import assert_ordinary_dispatch
 
 
 @pytest.fixture
@@ -96,7 +96,7 @@ async def test_backend_loss_keeps_plugin_and_never_replays_original_call(
             deltas.append({"content": "独立新执行已完成。"})
         interactions = [cast(dict[str, list[dict[str, object]]], build_cassette(
             asset_id=f"{call_id}-{index}", model="mcp-plugin-model",
-            url="https://opencode.ai/zen/v1/chat/completions",
+            url="https://provider.invalid/v1/chat/completions",
             frames=chat_completion_frames(response_id=f"chatcmpl-{call_id}-{index}", model="mcp-plugin-model",
                 deltas=({"role": "assistant", **delta},),
                 finish_reason="tool_calls" if "tool_calls" in delta else "stop"),
@@ -232,23 +232,26 @@ async def test_backend_loss_keeps_plugin_and_never_replays_original_call(
         with cold._storage.storage.read_connection(session, thread) as connection:
             executions = connection.execute("SELECT job_id,outcome FROM executions ORDER BY created_at").fetchall()
         assert executions == [(lost_job, "execution_lost"), (new_job, "completed")] + ([(resumed_job, "completed")] if resumed_job else [])
-        unknown, = [item for item in cold._storage.storage.read_items(session, thread)
-            if item.semantic_kind == "tool_result" and item.tool_call_id is not None
-            and item.projection_identity is not None
+        # 强退后保留原调用，不补写虚构的结果。下一轮仅在请求投影时补齐配对。
+        interrupted, = [item for item in cold._storage.storage.read_items(session, thread)
+            if item.semantic_kind in {"tool_call", "tool_result"} and item.tool_call_id is not None
             and provider_tool_call_id(item.projection_identity, item.tool_call_id) == lost_call]
-        assert unknown.projection_identity is not None and unknown.tool_call_id is not None
-        assert provider_tool_call_id(unknown.projection_identity, unknown.tool_call_id) == lost_call
-        assert unknown.projection_identity.model_call_id == lost_calls[-1]
-        assert isinstance(unknown.payload, dict) and unknown.payload["tool_outcome"] == "unknown"
-        assert unknown.payload["execution_confirmed"] is False
+        assert interrupted.semantic_kind == "tool_call" and interrupted.projection_identity is not None
+        assert interrupted.projection_identity.model_call_id == lost_calls[-1]
+        expected = ("重启前仍在等待审批，工具未执行。旧决定已失效，禁止自动重试。" if boundary == "approval"
+                    else "结果未知，可能已执行，先核实，禁止自动重试。")
         for call_id in [*lost_calls, *new_calls, *resumed_calls]:
             record = json.loads((case.replay.artifacts / f"{call_id}.json").read_text())
             with cold._storage.storage.read_connection(session, thread) as connection:
                 assembly_id, = connection.execute("SELECT assembly_id FROM context_assemblies WHERE model_call_id=?",
                     (record["identity"]["model_call_id"],)).fetchone()
             assembly = cold.get_context_assembly(session, thread, assembly_id=assembly_id)
-            assert assembly.request_hash_preimage == normalize_wire_request(record["request"])
-            assembly.validate_hashes()
+            assert_ordinary_dispatch(cold, assembly, record["request"])
+            if call_id not in lost_calls:
+                messages = record["request"]["messages"]
+                index, = [i for i, message in enumerate(messages) if message.get("tool_call_id") == lost_call]
+                assert index > 0 and messages[index - 1]["tool_calls"][0]["id"] == lost_call
+                assert messages[index] == {"role": "tool", "tool_call_id": lost_call, "content": expected}
     await _publish(case, {"mcp": {"servers": {}}, "plugins": {"runtime": {"entries": []}}}, "loss-unbind")
     response = await case.client.post("/api/gateway/service-plugins/uninstall", json={
         "gateway_id": case.gateway_id, "package_id": "backyard.mcp-stdio", "package_version": case.package_version,

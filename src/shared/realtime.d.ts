@@ -40,7 +40,8 @@ export function openRealtimeSubscription(
   request: RealtimeSubscriptionRequest,
   signal?: AbortSignal,
   headerTimeoutMs?: number,
-  onSend?: () => void,
+  /** 准入通过时同步返回；返回等待时不占用名额，唤醒后再次复核。 */
+  onSend?: (signal: AbortSignal) => void | Promise<void>,
 ): Promise<RealtimeSubscription>;
 export function invalidateRealtimeConnection(url: string): void;
 

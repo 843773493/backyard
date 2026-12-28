@@ -10,10 +10,11 @@ import pytest
 
 from app.services.business.communication.addresses import GlobalThreadAddress
 from app.services.business.communication.errors import CommunicationContractError
-from app.services.infrastructure.gateway_communication_client import (
-    GatewayCommunicationClient,
+from tests.support.communication.probe import (
+    SOURCE_SESSION,
+    SOURCE_THREAD,
+    WORKSPACE_ID,
 )
-from tests.support.communication.probe import SOURCE_SESSION, SOURCE_THREAD, WORKSPACE_ID
 from tests.unit.services.infrastructure.gateway_clients.test_gateway_communication_client import (
     GATEWAY_ID,
     REQUEST_ID,
@@ -50,15 +51,15 @@ async def test_discovery_response_error_keeps_contract_cause_and_same_request_re
     async def respond(client, method, path, **kwargs):
         requests.append(copy.deepcopy({
             "method": method, "url": str(client.base_url.join(path)),
-            "headers": dict(client.headers), "json": kwargs["json"],
-            "timeout": client.timeout.as_dict(),
+            "headers": dict(kwargs["headers"]), "json": kwargs["json"],
+            "timeout": kwargs["timeout"],
         }))
         return httpx.Response(200, request=httpx.Request(method, client.base_url.join(path)), json={
             "request_id": REQUEST_ID, "data": damaged if rejected else valid,
         }, headers={"X-Request-ID": REQUEST_ID})
 
     monkeypatch.setattr(httpx.AsyncClient, "request", respond)
-    client = GatewayCommunicationClient(gateway_url="http://discovery-errors.test")
+    client = ready_responses.client()
     with pytest.raises(expected_type) as caught:
         await client.resolve_main(source=source, session_id=SOURCE_SESSION)
     public = str(caught.value)

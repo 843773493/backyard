@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from dataclasses import replace
 from typing import Protocol
 
@@ -12,10 +13,8 @@ from app.agents.providers.wire_finalize import (
     ChatWireProfile,
     ResponsesWireProfile,
 )
-from app.core.failures import mark_public_failure
-from app.domain.context_compaction import ContextCapacityError, ModelCapacity
+from app.domain.context_compaction import ModelCapacity
 from app.domain.itemized.assembly_snapshot import ContextAssemblySnapshot
-from app.domain.itemized.enums import SemanticKind
 from app.domain.itemized.hash.request_hash import _context_request_hash_preimage
 from app.domain.itemized.hashing import (
     canonical_json_bytes,
@@ -26,6 +25,7 @@ from app.domain.itemized.identity.refs import ContextRef, ref_identity
 from app.domain.itemized.plans.request import ContextRequestPlan
 from app.domain.itemized.records import CanonicalItemRecord
 from app.domain.itemized.resource_activation import ResourceActivationSnapshotRef
+from app.domain.itemized.selection import AdoptedSelection
 from app.services.infrastructure.rollout_context.assembly.plans.registry import (
     _ValidatedPredecessors,
 )
@@ -36,6 +36,7 @@ from app.services.infrastructure.rollout_context.assembly.plans.types import (
 from app.services.infrastructure.rollout_context.assembly.seal_preflight import (
     canonical_tool_pairings,
     validate_seal_dispatch_invariants,
+    validate_tool_append,
 )
 from app.services.infrastructure.rollout_context.checkpoint.owner.context_projection import (
     ContextProjectionInput,
@@ -97,17 +98,19 @@ def _project_wire_snapshot(
     )
     request.input_requirements.require_encodable()
     preimage = request.wire_request
-    if model_capacity is not None and model_capacity.capacity_known:
-        budget = request.budget(model_capacity)
-        if budget.exceeds_capacity:
-            raise mark_public_failure(ContextCapacityError(budget))
-    # snapshot 来自本次 composer，只替换 wire；冷读仍独立验证所有 hash。
+    # 已登记的计划在原失败审计范围内检查实测前缀和独立重投影，不能用偏小的估算放行。
+    if prepared_request is not None and prepared_request.input_estimate is not None:
+        prepared_request.require_capacity(model_capacity)
+    request.require_capacity(model_capacity)
+    if prepared_request is not None:
+        return snapshot, request.projection
+    # 直接封存不经过预算预览，首次投影时才有实际请求。
     snapshot = replace(
         snapshot, request_hash_preimage=preimage,
         request_hash=sha256_jcs(_context_request_hash_preimage(
             sealed_plan, snapshot.provider_version,
             projector_id=snapshot.projector_id, projector_version=snapshot.projector_version,
-            target_format=snapshot.target_format, wire_request=preimage,
+            target_format=snapshot.target_format, normalized_wire_request=preimage,
             recomputed_plan_hash=snapshot.plan_hash,
         )),
     )
@@ -132,6 +135,56 @@ def _activation_binding_callable(
     return _bind
 
 
+def _canonical_refs(snapshot: ContextAssemblySnapshot, *, include_omitted: bool = False) -> Iterator[ContextRef]:
+    if isinstance(snapshot.selection, AdoptedSelection):
+        return (ref for ref in snapshot.selection.refs if ref.ref_type == "canonical_item")
+    return (entry.ref for entry in snapshot.selection if isinstance(entry.ref, ContextRef)
+            and entry.ref.ref_type == "canonical_item" and (entry.included or include_omitted))
+
+
+def selected_tool_refs(snapshot: ContextAssemblySnapshot) -> Iterator[ContextRef]:
+    return (ref for ref in _canonical_refs(snapshot) if ref.semantic_kind in {"tool_call", "tool_result"})
+
+
+def validate_adopted_tools(
+    snapshot: ContextAssemblySnapshot,
+    items: Sequence[CanonicalItemRecord],
+    *,
+    previous: ContextAssemblySnapshot | None = None,
+    tail: tuple[CanonicalItemRecord, ...] | None = None,
+    prefix_model_calls: AbstractSet[str] | None = None,
+) -> None:
+    """仅由活动选集交付已核验的直接前驱及其模型调用索引。"""
+    if previous is not None and tail is not None and prefix_model_calls is not None:
+        offset = len(items) - len(tail)
+        if (offset >= 0 and all(items[offset + i] is item for i, item in enumerate(tail))
+                and validate_tool_append(snapshot, previous, tail, prefix_model_calls, offset)):
+            return
+    tools = {item.item_id: item for item in items if item.semantic_kind in {"tool_call", "tool_result"}}
+    validate_selected_tools(snapshot, {ref_identity(ref): tools[ref.ref_id] for ref in selected_tool_refs(snapshot)})
+
+
+def validate_selected_tools(
+    snapshot: ContextAssemblySnapshot, items: Mapping[tuple[str, str, str], CanonicalItemRecord],
+) -> None:
+    # seal 与已提交 retry 都必须先通过唯一 preflight；冲突 fail closed，
+    # 不进入字节比对或 detail 写入。
+    tool_receipt_ids = {source.contribution_id for source in snapshot.contributions
+                        if source.is_tool_receipt}
+    tool_receipts = {}
+    if tool_receipt_ids and snapshot.seal_binding is not None:
+        # 正式 wire projector 已核验专用正文、冻结依据及帧内调用归属。
+        tool_receipts = {frame.content["call_item_id"]: frame.item_refs[0].ref_id
+                         for frame in snapshot.seal_binding.prefix.state.frames
+                         if frame.item_refs[0].ref_id in tool_receipt_ids}
+    validate_seal_dispatch_invariants(
+        snapshot,
+        tool_pairings=canonical_tool_pairings(
+            items, tool_receipts=tool_receipts,
+        ),
+    )
+
+
 def seal_snapshot(
     owner,
     session_id: str,
@@ -153,18 +206,7 @@ def seal_snapshot(
     prepared_request: ProviderContextRequest | None = None,
     boundary_inputs: tuple[CanonicalItemRecord, ...] = (),
 ) -> tuple[ContextAssemblySealReceipt, ContextProjectionResult | None]:
-    source_refs = tuple(
-        entry.ref for entry in snapshot.selection
-        if entry.ref.ref_type == "canonical_item" and (
-            entry.included or snapshot.selection_policy == "derived_request"
-        )
-    )
-    tool_refs = tuple(
-        entry.ref for entry in snapshot.selection
-        if entry.included and entry.ref.ref_type == "canonical_item"
-        and entry.ref.semantic_kind in (SemanticKind.TOOL_CALL.value, SemanticKind.TOOL_RESULT.value)
-    )
-    tool_keys = frozenset(ref_identity(ref) for ref in tool_refs)
+    source_refs = tuple(_canonical_refs(snapshot, include_omitted=snapshot.selection_policy == "derived_request"))
     items: dict[tuple[str, str, str], CanonicalItemRecord] = {}
     projection = None
     if wire is not None:
@@ -206,27 +248,17 @@ def seal_snapshot(
     # 已提交 assembly 的幂等重试不重新绑定 activation：旧 assembly 若在接入前
     # 封存，其 activation 事实必须由显式迁移 quarantine 表达，不得在重试时补造。
     bind_activation = _activation_binding_callable(activation_binding, snapshot)
-    if wire is None and tool_refs:
-        # 直接 snapshot seal 保留 tool-first：非工具正文错误不得抢先于 preflight。
-        items = owner._storage.storage.read_ref_items(
-            session_id, thread_id, refs=tool_refs, checkpoint_ns=checkpoint_ns,
-        )
-    # seal 与已提交 retry 都必须先通过唯一 preflight；冲突 fail closed，
-    # 不进入字节比对或 detail 写入。
-    fork_receipt_ids = {source.contribution_id for source in snapshot.contributions
-                        if source.contribution_kind == "fork_tool_receipt"}
-    fork_receipts = {}
-    if fork_receipt_ids and wire is not None:
-        # 正式 wire projector 已核验专用正文、冻结依据及帧内调用归属。
-        fork_receipts = {frame.content["call_item_id"]: frame.item_refs[0].ref_id
-                         for frame in snapshot.seal_binding.prefix.state.frames
-                         if frame.item_refs[0].ref_id in fork_receipt_ids}
-    validate_seal_dispatch_invariants(
-        snapshot,
-        tool_pairings=canonical_tool_pairings(
-            {key: item for key, item in items.items() if key in tool_keys}, fork_receipts=fork_receipts,
-        ),
-    )
+    if wire is None:
+        # 直接封存先只读工具。原 registry 也作为下方读取其余正文时的排除集合。
+        if tool_refs := tuple(selected_tool_refs(snapshot)):
+            items = owner._storage.storage.read_ref_items(
+                session_id, thread_id, refs=tool_refs, checkpoint_ns=checkpoint_ns,
+            )
+        tool_items = items
+    else:
+        tool_keys = {ref_identity(ref) for ref in selected_tool_refs(snapshot)}
+        tool_items = {key: item for key, item in items.items() if key in tool_keys}
+    validate_selected_tools(snapshot, tool_items)
     if (registered.session_id, registered.thread_id, registered.draft.plan_id) != (
         snapshot.session_id, snapshot.thread_id, snapshot.plan_id,
     ):
@@ -301,7 +333,7 @@ def seal_snapshot(
             # 空补集仍经过 fresh reader，保留原 source authority 边界。
             items.update(owner._storage.storage.read_ref_items(
                 session_id, thread_id, checkpoint_ns=checkpoint_ns,
-                refs=tuple(ref for ref in source_refs if ref_identity(ref) not in tool_keys),
+                refs=tuple(ref for ref in source_refs if ref_identity(ref) not in items),
             ))
         owner._validate_snapshot_sources(
             snapshot, checkpoint_ns, items=items, prepared_details=prepared_details,

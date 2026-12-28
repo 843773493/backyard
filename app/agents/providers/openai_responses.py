@@ -26,6 +26,7 @@ from openai._models import construct_type_unchecked
 from openai.types.responses import Response
 from pydantic import Field
 
+from app.agents.file_read_ahead import confirmed_function
 from app.agents.model_retry_policy import (
     asend_model_request,
     record_visible_model_text,
@@ -39,6 +40,7 @@ from app.agents.providers.litellm_chat import (
 )
 from app.agents.providers.litellm_stream_types import (
     _as_dict,
+    _as_mapping,
     _close_sync_stream,
     _ResponsesToolCall,
     _StreamPartState,
@@ -52,6 +54,7 @@ from app.agents.providers.openai_response_history import (
     _responses_usage_metadata,
     _without_server_state,
 )
+from app.agents.providers.provider_http_client import sdk_delivery
 from app.agents.providers.request_parameters import WIRE_EXCLUDED_KEYS
 from app.agents.providers.stream_normalization import message_chunk_has_semantic_delta
 from app.agents.providers.wire_finalize import (
@@ -66,10 +69,9 @@ from app.agents.sealed_assembly_dispatch import (
     read_sealed_provider_request,
     validate_composer_prediction_messages,
 )
-from app.agents.upstream_request_trace import (
-    apply_upstream_call_details,
+from app.agents.upstream_attempts import (
+    record_upstream_attempt,
     record_upstream_error,
-    record_upstream_request,
     record_upstream_response,
 )
 from app.core.cancelable_stream import CancelableStream, close_async_stream
@@ -103,6 +105,29 @@ logger = logging.getLogger(__name__)
 # 最终被外层错误归类为首事件超时，既没有可诊断的 provider 阶段，也无法触发
 # 已配置的候选模型 fallback。
 DEFAULT_RESPONSES_STREAM_OPEN_TIMEOUT_SECONDS = 45.0
+
+
+class _ResponsesUsage:
+    """在本次流的 SDK 解析入口区分终态缺报和上游明确报告的零。"""
+
+    # TODO：LiteLLM 1.115.1 关闭计数仍会给缺报终态补零。SDK 支持关闭回填后移除此适配。
+    def __init__(self, stream: Any) -> None:
+        self.missing = False
+        self.config = getattr(stream, "responses_api_provider_config", None)
+        if self.config is not None:
+            stream.responses_api_provider_config = self
+
+    def transform_streaming_response(self, *, model: str, parsed_chunk: dict, logging_obj: Any) -> Any:
+        if parsed_chunk.get("type") in {"response.completed", "response.incomplete"}:
+            response = parsed_chunk.get("response")
+            self.missing = isinstance(response, dict) and response.get("usage") is None
+        return self.config.transform_streaming_response(model=model, parsed_chunk=parsed_chunk, logging_obj=logging_obj)
+
+    def reported(self, event: Any) -> Any:
+        if self.missing and event.type in {"response.completed", "response.incomplete"}:
+            response = event.response.model_copy(update={"usage": None})
+            return event.model_copy(update={"response": response})
+        return event
 
 
 class BackyardOpenAIResponsesModel(BackyardLiteLLMChatModel):
@@ -254,6 +279,7 @@ class BackyardOpenAIResponsesModel(BackyardLiteLLMChatModel):
         kwargs: dict[str, Any],
         *,
         deadline: float | None = None,
+        frozen_history: bool = False,
     ) -> dict[str, Any]:
         if stop is not None:
             raise ValueError("Responses API 不支持 stop 参数")
@@ -270,7 +296,7 @@ class BackyardOpenAIResponsesModel(BackyardLiteLLMChatModel):
         sdk_params = {key: value for key, value in payload.items() if key in WIRE_EXCLUDED_KEYS}
         sealed = read_sealed_provider_request(
             invocation_purpose=self.invocation_purpose, profile=responses_wire_profile(self),
-            params=wire_params,
+            params=wire_params, frozen_history=frozen_history,
         )
         if sealed is not None:
             # 封存正文记录 HTTP 顶层字段，LiteLLM 通过 extra_body 发送这些扩展字段。
@@ -381,6 +407,16 @@ class BackyardOpenAIResponsesModel(BackyardLiteLLMChatModel):
             unfinished = [call.call_id for call in part_state.responses_tool_calls.values() if not call.completed]
             if unfinished:
                 raise RuntimeError(f"Responses 流协议错误: terminal event 到达时工具参数未完成: {unfinished}")
+            output = getattr(response, "output", None)
+            if output:
+                for index, call in part_state.responses_tool_calls.items():
+                    if not call.item_confirmed:
+                        continue
+                    item = _as_mapping(output[index]) if index < len(output) else {}
+                    if (item.get("type") != "function_call" or item.get("id") != call.item_id
+                            or item.get("call_id") != call.call_id or item.get("name") != call.name
+                            or item.get("arguments") != call.arguments):
+                        raise RuntimeError(f"Responses function_call 最终声明冲突: output_index={index}")
             record_upstream_response(response)
             usage = getattr(response, "usage", None)
             metadata = {
@@ -412,7 +448,7 @@ class BackyardOpenAIResponsesModel(BackyardLiteLLMChatModel):
             and event_item_dict.get("type") == "function_call"
         ):
             output_index = getattr(event, "output_index", None)
-            if isinstance(output_index, bool) or not isinstance(output_index, int):
+            if isinstance(output_index, bool) or not isinstance(output_index, int) or output_index < 0:
                 raise RuntimeError("Responses function_call 缺少有效 output_index")
             item_id = event_item_dict.get("id")
             call_id = event_item_dict.get("call_id")
@@ -474,6 +510,14 @@ class BackyardOpenAIResponsesModel(BackyardLiteLLMChatModel):
             if not isinstance(value, str):
                 raise RuntimeError(f"Responses function_call 参数必须是字符串: call_id={call.call_id}")
             delta = call.append(value) if event_type.endswith(".delta") else call.finish(value)
+            # arguments.done 可以已补齐全部参数；项终态即使没有新分片也要独立交接。
+            if (event_type == "response.output_item.done" and not call.item_confirmed
+                    and event_item_dict.get("id") == call.item_id and event_item_dict.get("call_id") == call.call_id
+                    and event_item_dict.get("name") == call.name and event_item_dict.get("arguments") == call.arguments
+                    and event_item_dict.get("status", "completed") == "completed"):
+                call.item_confirmed = True
+                confirmed_function(output_index, part_state.responses_tool_calls)
+                call.parsed = None
             if not delta:
                 return current_index, current_output_index, current_sub_index, None
             tool_chunk: dict[str, Any] = {
@@ -579,15 +623,15 @@ class BackyardOpenAIResponsesModel(BackyardLiteLLMChatModel):
         record_upstream_response(body)
         return self._canonicalize_chat_result(result)
 
-    def _record_responses_request(self, payload: dict[str, Any], *, asynchronous: bool,
+    def _record_responses_attempt(self, *, asynchronous: bool,
                                   model_call_id: str | None) -> None:
         binding = read_sealed_assembly_dispatch(invocation_purpose=self.invocation_purpose)
-        record_upstream_request(
-            request=payload, model=self.model, provider=self.custom_llm_provider,
+        record_upstream_attempt(
+            model=self.model, provider=self.custom_llm_provider,
             api_base=self.api_base, call_type="aresponses" if asynchronous else "responses",
             dispatch_ref=binding.reference if binding is not None else None,
             model_call_id=model_call_id,
-            resource_refs=binding.resource_refs if binding is not None else (),
+            diagnostic_resources=binding.diagnostic_resources if binding is not None else None,
         )
 
     def _prepare_responses_request(self, payload: dict[str, Any], *, asynchronous: bool) -> None:
@@ -610,7 +654,7 @@ class BackyardOpenAIResponsesModel(BackyardLiteLLMChatModel):
 
         def send() -> Any:
             self._prepare_oauth_request(payload)
-            self._record_responses_request(payload, asynchronous=False, model_call_id=model_call_id)
+            self._record_responses_attempt(asynchronous=False, model_call_id=model_call_id)
             try:
                 return litellm.responses(**payload)
             except ScopeCancelledError:
@@ -625,13 +669,17 @@ class BackyardOpenAIResponsesModel(BackyardLiteLLMChatModel):
                                 model_call_id: str | None = None) -> Any:
         self._prepare_responses_request(payload, asynchronous=True)
 
+        async def prepare() -> None:
+            await asyncio.to_thread(self._prepare_oauth_request, payload)
+
+        prepare_auth = prepare if self.chatgpt_account is not None else None
+
         async def send() -> Any:
-            if self.chatgpt_account is not None:
-                await asyncio.to_thread(self._prepare_oauth_request, payload)
-            self._record_responses_request(payload, asynchronous=True, model_call_id=model_call_id)
+            self._record_responses_attempt(asynchronous=True, model_call_id=model_call_id)
             try:
-                request = litellm.aresponses(**payload)
-                return await request if stream else await self._await_nonstream_response(request)
+                with sdk_delivery(payload, "input") as params:
+                    request = litellm.aresponses(**params)
+                    return await request if stream else await self._await_nonstream_response(request)
             except ScopeCancelledError:
                 raise
             except Exception as error:
@@ -640,12 +688,14 @@ class BackyardOpenAIResponsesModel(BackyardLiteLLMChatModel):
 
         limit = 1 + int(self.max_retries or 0)
         if not stream:
-            return await asend_model_request(send, limit=limit, delay=0.5)
+            return await asend_model_request(send, limit=limit, delay=0.5, prepare=prepare_auth)
         provider_id = self.provider_id or self.custom_llm_provider or "<unknown>"
         open_timeout = asyncio.timeout(DEFAULT_RESPONSES_STREAM_OPEN_TIMEOUT_SECONDS)
         try:
             async with open_timeout:
-                return await asend_model_request(send, limit=limit, delay=0.5)
+                return await asend_model_request(
+                    send, limit=limit, delay=0.5, prepare=prepare_auth, open_timeout=open_timeout,
+                )
         except TimeoutError as error:
             if not open_timeout.expired():
                 raise
@@ -729,12 +779,12 @@ class BackyardOpenAIResponsesModel(BackyardLiteLLMChatModel):
             with meter.sending():
                 stream = self._send_responses(payload, model_call_id=str(run_manager.run_id) if run_manager else None)
             try:
-                apply_upstream_call_details(stream)
                 current_index = current_output_index = current_sub_index = -1
                 part_state = _StreamPartState()
                 original_schema = kwargs.get("response_format")
                 delta_sink = get_current_model_delta_sink()
                 try:
+                    usage = _ResponsesUsage(stream)
                     iterator = iter(stream)
                 except ScopeCancelledError:
                     raise
@@ -760,6 +810,7 @@ class BackyardOpenAIResponsesModel(BackyardLiteLLMChatModel):
                     except Exception as error:
                         self._record_responses_error(error, payload)
                         raise
+                    event = usage.reported(event)
                     meter.observe(event, streaming=True)
                     try:
                         (
@@ -825,6 +876,7 @@ class BackyardOpenAIResponsesModel(BackyardLiteLLMChatModel):
                     stop,
                     kwargs,
                     deadline=payload_deadline,
+                    frozen_history=True,
                 ),
                 timeout=DEFAULT_RESPONSES_PAYLOAD_BUILD_TIMEOUT_SECONDS,
             )
@@ -851,7 +903,6 @@ class BackyardOpenAIResponsesModel(BackyardLiteLLMChatModel):
         with capture(self._usage_target) as meter:
             with meter.sending():
                 stream = await self._asend_responses(raw_payload, stream=True, model_call_id=model_call_id)
-            apply_upstream_call_details(stream)
             logger.info(
                 "Responses provider stream open complete: provider=%s model=%s",
                 provider_id,
@@ -870,6 +921,7 @@ class BackyardOpenAIResponsesModel(BackyardLiteLLMChatModel):
                     await close_async_stream(response)
 
             try:
+                usage = _ResponsesUsage(stream)
                 cancelable_stream = CancelableStream(
                     stream,
                     signal,
@@ -901,6 +953,7 @@ class BackyardOpenAIResponsesModel(BackyardLiteLLMChatModel):
                     except Exception as error:
                         self._record_responses_error(error, raw_payload)
                         raise
+                    event = usage.reported(event)
                     meter.observe(event, streaming=True)
                     if scope is not None:
                         scope.raise_if_cancelled()

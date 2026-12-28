@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from pathlib import Path
 from typing import cast
 
@@ -18,7 +18,7 @@ from app.schemas.config_nodes import ConfigNodeInspectionDTO
 from app.schemas.internal_v2.mcp import McpPrivateHeaderRefDTO
 from app.services.infrastructure.config.state import (
     normalize_secret_reference,
-    redact_config_payload,
+    redact_config_string,
 )
 from configs.inheritance import ConfigGraph
 from configs.inheritance.resolver import ConfigNodeValidationError
@@ -75,13 +75,11 @@ def remove_source_value(text: str, path: tuple[str, ...]) -> str:
 
 
 def _edit_source_member(text: str, path: tuple[str, ...], value: object, *, remove: bool) -> str:
-    """用原 JSONC 语法树和 lexer 定位单个成员，保留其余注释、格式与秘密占位。"""
+    """校验 JSONC 后按同一 lexer 的位置编辑成员，保留其余注释、格式与秘密占位。"""
     parse_source_text(text)
     if not path:
         raise ValueError("来源编辑必须指定成员路径")
-    tree = parser.parse(text)
     tokens = list(parser.lex(text))
-    indices = {token.pos_in_stream: index for index, token in enumerate(tokens)}
     closing: dict[int, int] = {}
     stack: list[int] = []
     for index, token in enumerate(tokens):
@@ -92,16 +90,21 @@ def _edit_source_member(text: str, path: tuple[str, ...], value: object, *, remo
     opening = 0
     newline = "\r\n" if "\r\n" in text else "\n"
     for depth, part in enumerate(path):
-        if tree.data != "object":
+        if tokens[opening].type != "LBRACE":
             raise ValueError("来源编辑的祖先成员必须是对象")
-        pairs = [child for child in tree.children if isinstance(child, Tree)]
-        matches = [pair for pair in pairs if json.loads(str(pair.children[0].children[0])) == part]
-        if len(matches) > 1:
-            raise ValueError("来源编辑路径存在重复成员，不能猜测目标")
+        # 语法已校验。每个键后依次为冒号、值和分隔符，容器值直接跳到配对的闭括号。
+        match = None
+        index = opening + 1
+        while index < closing[opening]:
+            if json.loads(str(tokens[index])) == part:
+                if match is not None:
+                    raise ValueError("来源编辑路径存在重复成员，不能猜测目标")
+                match = index
+            index = closing.get(index + 2, index + 2) + 2
         position = tokens[opening].pos_in_stream
         prefix = text[text.rfind("\n", 0, position) + 1:position]
         indent = prefix[:len(prefix) - len(prefix.lstrip(" \t"))]
-        if not matches:
+        if match is None:
             if remove:
                 raise ValueError("当前来源没有该成员，无法清除覆盖")
             nested = value
@@ -110,10 +113,9 @@ def _edit_source_member(text: str, path: tuple[str, ...], value: object, *, remo
             fragment = json.dumps({part: nested}, ensure_ascii=False, indent=2)[1:-1]
             fragment = fragment.replace("\n", newline + indent)
             start = tokens[opening].pos_in_stream + 1
-            return text[:start] + fragment.rstrip() + ("," if pairs else "") + newline + indent + text[start:]
-        pair, = matches
-        key_token = pair.children[0].children[0]
-        opening = indices[key_token.pos_in_stream] + 2  # key、冒号、value 均由同一官方 lexer 提供。
+            return text[:start] + fragment.rstrip() + ("," if closing[opening] > opening + 1 else "") + newline + indent + text[start:]
+        key_token = tokens[match]
+        opening = match + 2
         if depth == len(path) - 1:
             end = tokens[closing.get(opening, opening)]
             if remove:
@@ -131,7 +133,6 @@ def _edit_source_member(text: str, path: tuple[str, ...], value: object, *, remo
             indent = prefix[:len(prefix) - len(prefix.lstrip(" \t"))]
             replacement = json.dumps(value, ensure_ascii=False, indent=2).replace("\n", newline + indent)
             return text[:start] + replacement + text[end.pos_in_stream + len(end):]
-        tree = pair.children[1]
     raise RuntimeError("来源成员编辑未取得目标")
 
 
@@ -155,7 +156,7 @@ def _secret(path: tuple[str, ...], value: str) -> bool:
     # 模型来源保留公开引用；真实值只在执行凭据作用域展开。
     if model_key and (not value or normalize_secret_reference(value).startswith(("env:", "secret:"))):
         return False
-    if redact_config_payload({path[-1]: value}) != {path[-1]: value}:
+    if redact_config_string(path[-1], value) != value:
         return True
     logical = path[2:] if path[:2] in {("settings", "workspace"), ("settings", "gateway")} else path
     return ((len(logical) >= 5 and logical[:2] == ("mcp", "servers") and logical[3] in {"env", "headers"})
@@ -163,7 +164,11 @@ def _secret(path: tuple[str, ...], value: str) -> bool:
 
 
 def redact_source_payload(value: object, path: tuple[str, ...] = ()) -> object:
-    if isinstance(value, dict):
+    if isinstance(value, str):
+        if _secret(path, value):
+            return _MASK_PREFIX + "/" + "/".join(part.replace("~", "~0").replace("/", "~1") for part in path)
+        return value
+    if isinstance(value, Mapping):
         logical = path[2:] if path[:2] in {("settings", "workspace"), ("settings", "gateway")} else path
         if len(logical) == 5 and logical[:2] == ("mcp", "servers") and logical[3] == "headers":
             try:
@@ -173,10 +178,8 @@ def redact_source_payload(value: object, path: tuple[str, ...] = ()) -> object:
             else:
                 return reference.model_dump(mode="json")
         return {str(key): redact_source_payload(item, (*path, str(key))) for key, item in value.items()}
-    if isinstance(value, list):
+    if isinstance(value, (list, tuple)):
         return [redact_source_payload(item, (*path, str(index))) for index, item in enumerate(value)]
-    if isinstance(value, str) and _secret(path, value):
-        return _MASK_PREFIX + "/" + "/".join(part.replace("~", "~0").replace("/", "~1") for part in path)
     return value
 
 
@@ -235,6 +238,9 @@ def is_source_placeholder(value: str) -> bool:
 def restore_source_text(text: str, original: str) -> str:
     """秘密只在原路径及所属连接绑定中还原；模型密钥引用按原文保存。"""
     incoming, previous = parse_source_text(text), parse_source_text(original)
+    # 没有占位时无需定位两份原始 token。Unicode 转义可能拼出占位，仍逐个检查（含重复键）。
+    if _MASK_PREFIX not in text and "\\u" not in text:
+        return text
     redacted_previous = redact_source_payload(previous)
     originals = {path: (json.loads(str(token)), str(token)) for path, token in _strings(parser.parse(original))}
     replacements = []

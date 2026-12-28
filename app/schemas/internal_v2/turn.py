@@ -292,6 +292,14 @@ class TurnModelRequestDTO(BaseModel):
     thread_id: str | None = None
 
 
+class TurnHistoryGapDTO(BaseModel):
+    """仅标记视图内已授权的缺口，不携带原文或物理路径。"""
+
+    item_id: str = Field(min_length=1)
+    logical_item_ordinal: int | None = Field(default=None, ge=0)
+    reason: Literal["missing_catalog", "invalid_record", "invalid_locator", "invalid_projection"]
+
+
 class TurnBaseDTO(BaseModel):
     """Turn summary 与 detail 共享的稳定身份和状态。
 
@@ -299,6 +307,7 @@ class TurnBaseDTO(BaseModel):
     独立创建时刻；此处按 history 已加载消息投影，不把两种事件时间混同。
     """
 
+    history_gaps: list[TurnHistoryGapDTO] = Field(default_factory=list)
     failure: PublicErrorDTO | None = None
     turn_id: str = Field(min_length=1)
     job_id: str = Field(min_length=1)
@@ -651,6 +660,8 @@ class TurnHistoryLoadRequest(BaseModel):
 
 class InternalExecutionHistoryDTO(BaseModel):
     """Turn 之外的 standalone internal execution 历史投影。"""
+
+    history_gaps: list[TurnHistoryGapDTO] = Field(default_factory=list)
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 

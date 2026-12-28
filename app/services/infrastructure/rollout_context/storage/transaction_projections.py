@@ -7,6 +7,7 @@ from collections.abc import Mapping
 
 from app.core.identifier import create_uuid_hex
 from app.services.infrastructure.rollout_context.storage.checkpoint_state_values import (
+    inherit_state_values,
     persist_state_value,
 )
 from app.services.infrastructure.rollout_context.storage.serialization import (
@@ -25,7 +26,7 @@ class RolloutTransactionProjectionMixin:
     def _insert_checkpoint_channels(
         self,
         connection: sqlite3.Connection,
-        checkpoint_id: str,
+        checkpoint_sequence: int,
         checkpoint: Mapping[str, object],
         view_id: str,
         timestamp: str,
@@ -33,14 +34,8 @@ class RolloutTransactionProjectionMixin:
         parent_checkpoint_id: str | None, new_versions: Mapping[str, object],
         messages_state: str = "view",
     ) -> None:
-        checkpoint_id = strict_text(
-            checkpoint_id, field="checkpoint_channels.checkpoint_id"
-        )
         view_id = strict_text(view_id, field="checkpoint_channels.context_view_id")
         strict_text(timestamp, field="checkpoint_channels.created_at")
-        checkpoint_sequence, = connection.execute(
-            "SELECT control_sequence FROM checkpoints WHERE checkpoint_id=?", (checkpoint_id,),
-        ).fetchone()
         view_sequence, = connection.execute(
             "SELECT creation_sequence FROM context_views WHERE view_id=?", (view_id,),
         ).fetchone()
@@ -73,6 +68,15 @@ class RolloutTransactionProjectionMixin:
         names.update(versions)
         names.update(updated_index_by_name)
         names.add("messages")
+        unchanged = {
+            name: versions[name] for name in values
+            if name != "messages" and name not in new_versions and isinstance(versions.get(name), str)
+        }
+        inherited = inherit_state_values(
+            self, connection, parent_checkpoint_id=parent_checkpoint_id,
+            checkpoint_ns=checkpoint_ns, versions=unchanged, values=values,
+        ) if parent_checkpoint_id is not None and unchanged else {}
+        bindings = []
         for name in sorted(names):
             version = versions.get(name)
             if name in values and version is None:
@@ -82,63 +86,25 @@ class RolloutTransactionProjectionMixin:
                     version,
                     field=f"checkpoint channel version: {name}",
                 )
-            updated_index = updated_index_by_name.get(name)
             if name == "messages":
-                result = connection.execute(
-                    "INSERT INTO checkpoint_channel_bindings(checkpoint_sequence, channel_name, storage_kind, value_state, channel_version, view_sequence, updated_index, created_at) VALUES (?, ?, 'rollout_view', ?, ?, ?, ?, ?)",
-                    (
-                        checkpoint_sequence,
-                        name,
-                        messages_state,
-                        version,
-                        view_sequence,
-                        updated_index,
-                        timestamp,
-                    ),
-                )
-                if result.rowcount != 1:
-                    raise RuntimeError(
-                        f"checkpoint channels.messages 写入失败: {checkpoint_id}"
-                    )
+                binding = ("rollout_view", messages_state, version, None, None, None, view_sequence)
             elif name in values:
-                value_id, value_session_id, value_thread_id = persist_state_value(
+                value = inherited.get(name) or persist_state_value(
                     self, connection, session_id=session_id, thread_id=thread_id,
                     checkpoint_ns=checkpoint_ns, channel=name, version=version,
-                    candidate=values[name], parent_checkpoint_id=parent_checkpoint_id,
-                    is_new_version=name in new_versions,
+                    candidate=values[name],
                 )
-                result = connection.execute(
-                    "INSERT INTO checkpoint_channel_bindings(checkpoint_sequence, channel_name, storage_kind, value_state, channel_version, value_id, value_session_id, value_thread_id, updated_index, created_at) VALUES (?, ?, 'sqlite_value', 'present', ?, ?, ?, ?, ?, ?)",
-                    (
-                        checkpoint_sequence,
-                        name,
-                        version,
-                        value_id,
-                        value_session_id,
-                        value_thread_id,
-                        updated_index,
-                        timestamp,
-                    ),
-                )
-                if result.rowcount != 1:
-                    raise RuntimeError(
-                        f"checkpoint channel 写入失败: {checkpoint_id}/{name}"
-                    )
+                binding = ("sqlite_value", "present", version, *value, None)
             else:
-                result = connection.execute(
-                    "INSERT INTO checkpoint_channel_bindings(checkpoint_sequence, channel_name, storage_kind, value_state, channel_version, updated_index, created_at) VALUES (?, ?, 'sqlite_value', 'absent', ?, ?, ?)",
-                    (
-                        checkpoint_sequence,
-                        name,
-                        version,
-                        updated_index,
-                        timestamp,
-                    ),
-                )
-                if result.rowcount != 1:
-                    raise RuntimeError(
-                        f"checkpoint absent channel 写入失败: {checkpoint_id}/{name}"
-                    )
+                binding = ("sqlite_value", "absent", version, None, None, None, None)
+            bindings.append((checkpoint_sequence, name, *binding, updated_index_by_name.get(name), timestamp))
+        result = connection.executemany(
+            "INSERT INTO checkpoint_channel_bindings(checkpoint_sequence,channel_name,storage_kind,value_state,"
+            "channel_version,value_id,value_session_id,value_thread_id,view_sequence,updated_index,created_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?)", bindings,
+        )
+        if result.rowcount != len(bindings):
+            raise RuntimeError(f"checkpoint 通道写入不完整: sequence={checkpoint_sequence}")
 
     @staticmethod
     def next_control_sequence(connection: sqlite3.Connection) -> int:

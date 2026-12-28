@@ -11,6 +11,7 @@ from tests.support.text import normalize_text
 
 
 @pytest.mark.asyncio
+@pytest.mark.upstream("model", live_only=True)
 async def test_agent_name_matches_system_prompt_after_switch(client: httpx.AsyncClient):
     """Agent 切换后，system prompt 中的名称应随之变化。"""
     create_response = await client.post(
@@ -69,6 +70,7 @@ async def test_agent_name_matches_system_prompt_after_switch(client: httpx.Async
 
 
 @pytest.mark.asyncio
+@pytest.mark.upstream("model", live_only=True)
 async def test_denied_tools_are_hidden_from_model(client: httpx.AsyncClient):
     """工具 denylist 中的工具不应被模型看到。"""
     create_response = await client.post(

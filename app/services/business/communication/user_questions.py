@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import logging
+
+from backyard_plugin_sdk.lifecycle import run_cleanup_shielded
 
 from app.core.shielded_cleanup import run_sync_shielded
 from app.schemas.internal_v2.user_question import (
@@ -19,13 +22,16 @@ from app.services.infrastructure.events.event_channel_service import (
 from app.services.infrastructure.rollout_context.execution.user_questions import (
     UserQuestionStore,
 )
+from app.services.infrastructure.workspace_state_store import WorkspaceActivityService
 
 
 class UserQuestionService:
-    def __init__(self, *, sessions: SessionService, store: UserQuestionStore, events: EventChannelService) -> None:
+    def __init__(self, *, sessions: SessionService, store: UserQuestionStore, events: EventChannelService,
+                 activity: WorkspaceActivityService) -> None:
         self.sessions = sessions
         self.store = store
         self.events = events
+        self.activity = activity
 
     def channel(self, session_id: str, thread_id: str) -> EventChannel:
         return self.events.ensure_channel(EventChannelSpec(
@@ -51,12 +57,24 @@ class UserQuestionService:
                      model_call_id: str, turn_id: str | None) -> str:
         if not markdown.strip() or len(markdown.encode("utf-8")) > 64 * 1024:
             raise ValueError("留言须为非空 Markdown，且不超过 64 KiB")
+
+        async def save_and_notify() -> None:
+            created = await asyncio.to_thread(self.store.create, session_id, thread_id,
+                question_id=question_id, markdown=markdown, model_call_id=model_call_id, turn_id=turn_id)
+            if created:
+                self._publish(session_id, thread_id, True)
+                # 留言已提交。通知故障不能让模型误以为需要重新提问。
+                try:
+                    self.activity.append(event_id=f"question:{session_id}:{thread_id}:{question_id}",
+                        session_id=session_id, thread_id=thread_id, status="question_created", summary="Agent 有新留言")
+                except Exception:
+                    logging.getLogger(__name__).exception("留言已保存，工作区活动发布失败: question_id=%s", question_id)
+
         async with self.sessions.session_write_admission(session_id):
             await self.assert_main_agent(session_id, thread_id)
-            result = await run_sync_shielded(self.store.create, session_id, thread_id,
-                question_id=question_id, markdown=markdown, model_call_id=model_call_id, turn_id=turn_id)
-            self._publish(session_id, thread_id, True)
-            return result
+            # 写入期间收到打断也要完成提交后的通知，再释放会话。
+            await run_cleanup_shielded(save_and_notify, propagate_cancel=True)
+            return question_id
 
     async def delete(self, session_id: str, thread_id: str, question_id: str | None = None) -> UserQuestionSummaryDTO:
         async with self.sessions.session_write_admission(session_id, thread_id=thread_id):

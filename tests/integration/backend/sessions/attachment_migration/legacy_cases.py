@@ -160,6 +160,6 @@ async def test_generate_forks(production_fork_container, fork_execution_message,
         items = tuple(database.execute("SELECT item_id, content_hash FROM item_catalog ORDER BY item_sequence"))
     locator = connection.execute("SELECT relative_locator FROM attachment_blobs LIMIT 1").fetchone()[0]
     case = BackupCase(container.workspace_root, container.workspace_root / "unused-snapshot", index,
-                      container.workspace_root / ".bkyd/attachments" / locator,
+                      container.workspace_root / ".boxteam/attachments" / locator,
                       source.session_id, thread, accepted.message_id, items)
     publish(case, fork_keys=keys, fork_payloads=payloads, captures=[asdict(capture) for capture in captures])

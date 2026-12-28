@@ -187,6 +187,8 @@ export function areChatTurnPropsEqual(
     && left.sourceViewRevision === right.sourceViewRevision
     && left.activityOutline === right.activityOutline
     && left.historyTruncated === right.historyTruncated
+    && left.historyGaps === right.historyGaps
+    && left.rootInputItemId === right.rootInputItemId
     && left.bodyEvicted === right.bodyEvicted
     && left.turnItemsView === right.turnItemsView
     && left.supplementalInputs === right.supplementalInputs

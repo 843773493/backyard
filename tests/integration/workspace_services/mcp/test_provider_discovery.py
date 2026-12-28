@@ -1,15 +1,12 @@
-"""真实 Provider 自主发现受控 MCP；不使用模型回放，不把协议资产称为 E2E。"""
+"""两轮真实 MCP 发现与调用。只有显式 live 检查模型自主发现及当前上游用量。"""
 
 from __future__ import annotations
 
 import asyncio
 import hashlib
 import json
-import os
-import sqlite3
 import sys
 from collections.abc import AsyncIterator
-from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
@@ -24,12 +21,7 @@ from langchain_core.runnables import RunnableConfig
 from app.core.checkpoint_config import build_checkpoint_config
 from app.core.path_utils import get_session_path_resolver
 from app.core.session_thread_context import session_thread_owner_scope
-from app.domain.itemized.assembly_snapshot import ContextAssemblySnapshot
-from app.domain.itemized.hashing import canonical_json_bytes
 from app.domain.itemized.mutation_intents import MutationIntentOwner
-from app.services.infrastructure.rollout_context.assembly.content_store import (
-    load_snapshot,
-)
 from app.services.infrastructure.rollout_context.checkpoint.codec.message_channel import (
     acheckpoint_messages,
 )
@@ -38,12 +30,18 @@ from app.services.infrastructure.rollout_context.checkpoint.saver import (
 )
 from configs.runtime import read_jsonc_object
 from tests.harness.python.run_context import TestRunContext
+from tests.harness.python.upstream import UpstreamSelection
 from tests.support.api_helpers import create_session, with_message_run_operation_id
 from tests.support.mcp.plugin_lifecycle import (
     _package,
     _plugin,
     _publish,
 )
+from tests.support.model_stream.config import ModelStreamReplay
+from tests.support.model_stream.config import (
+    fixed_provider as fixed_provider,  # noqa: PLC0414
+)
+from tests.support.model_stream.live_requests import live_composition
 from tests.support.plugin_package import install_plugin_async
 from tests.support.ports import TestFilePorts
 from tests.support.processes.gateway import (
@@ -55,7 +53,7 @@ from tests.support.processes.workspace import (
     close_backend_process,
     start_backend_process,
 )
-from tests.support.sealed_request_audit import logged_provider_wire
+from tests.support.sealed_request_audit import assert_provider_wire
 
 _TOOL_ID = "mcp__schema__probe"
 _SCHEMA = {
@@ -84,10 +82,13 @@ async def provider_case(
     request: pytest.FixtureRequest,
     integration_workspace_root_path: str, integration_workspace_config_path: str,
     integration_backend_port: int, integration_service_ports: TestFilePorts, prepared_mcp_stdio_package: Path,
-    prepared_mcp_stdio_version: str,
+    prepared_mcp_stdio_version: str, upstream: UpstreamSelection,
+    fixed_provider: ModelStreamReplay | None,
 ) -> AsyncIterator[ProviderCase]:
-    if not os.environ.get("CCTQ_API_KEY"):
-        pytest.fail("UNMET_PREREQUISITE: CCTQ_API_KEY 未配置；本验收不能回退到模型回放")
+    credentials = (
+        {**fixed_provider.environment, "TEST_REPLAY_API_KEY": "replay-test-key"} if fixed_provider
+        else upstream.credentials("model", "HYF_NEW_API_KEY")
+    )
     workspace = Path(integration_workspace_root_path)
     artifacts = TestRunContext.from_test_file(Path(request.node.path)).artifacts_dir
     artifacts.mkdir(parents=True, exist_ok=True)
@@ -96,8 +97,15 @@ async def provider_case(
     config_path = Path(integration_workspace_config_path)
     config = cast(dict, read_jsonc_object(config_path))
     workspace_settings = config["settings"]["workspace"]
-    provider = workspace_settings["llm"]["providers"]["backup_3"]
-    workspace_settings["llm"]["providers"] = {"backup_3": provider}
+    # 默认只保留最后一条；两轮发现和执行要逐次核对实收输入。
+    workspace_settings.setdefault("logging", {}).setdefault("llm_requests", {})["retention"] = {"max_records": 32}
+    if not fixed_provider:
+        live = read_jsonc_object(Path.cwd() / "configs/tests/workspace/live.jsonc")
+        workspace_settings["llm"] = live["settings"]["workspace"]["llm"]
+        config["profiles"] = live["profiles"]
+    providers = workspace_settings["llm"]["providers"]
+    selected = workspace_settings["llm"]["model_plans"]["backup-3"]["primary"]["provider_id"]
+    workspace_settings["llm"]["providers"] = {selected: providers[selected]}
     workspace_settings["llm"]["model_plans"] = {
         "default": workspace_settings["llm"]["model_plans"]["backup-3"],
     }
@@ -108,10 +116,12 @@ async def provider_case(
     _save(config_path, config)
     gateway_port = integration_service_ports.port(1)
     package = _package(artifacts / "mcp-bridge.zip", prepared_mcp_stdio_package)
+    app, environment = ("tests.support.e2e_control.backend_app:app", {}) if fixed_provider else live_composition(artifacts)
     backend = await asyncio.to_thread(
         start_backend_process, workspace_root=str(workspace), port=integration_backend_port,
+        asgi_app=app,
         log_name="real-provider-discovery",
-        env_overrides={"BACKYARD_GATEWAY_URL": f"http://127.0.0.1:{gateway_port}"},
+        env_overrides={**environment, **credentials, "BACKYARD_GATEWAY_URL": f"http://127.0.0.1:{gateway_port}"},
     )
     try:
         gateway = await asyncio.to_thread(
@@ -179,33 +189,29 @@ async def _terminal(case: ProviderCase, job_id: str, ordinal: int) -> dict:
     pytest.fail("真实 Provider 执行未在观察期限内结束，最后状态已保留")
 
 
-def _audit_requests(case: ProviderCase, session: str, thread: str, job_ids: list[str]) -> list[dict]:
+def _audit_requests(
+    case: ProviderCase, session: str, thread: str, job_ids: list[str], replay: ModelStreamReplay | None,
+) -> list[dict]:
     resolver = get_session_path_resolver(case.workspace / ".bkyd/sessions")
     session_node = resolver.resolve_session_node(session)
-    thread_node = resolver.resolve_thread_node(session, thread)
     logs = [json.loads(path.read_text(encoding="utf-8"))
             for path in sorted((session_node / "logs/llm_requests").glob("*.json"))]
     logs = [log for log in logs if log["job_id"] in job_ids]
     _save(case.artifacts / "provider-logs.json", logs)
     encoding = tiktoken.get_encoding("o200k_base")
     rows = []
-    with closing(sqlite3.connect((thread_node / "rollout/index.sqlite").as_uri() + "?mode=ro", uri=True)) as connection:
+    with RolloutCheckpointSaver(resolver.sessions_root) as saver:
         for log in logs:
             for attempt in log["upstream"]["attempts"]:
                 ref = attempt["sealed_dispatch"]
                 assert (ref["session_id"], ref["thread_id"]) == (session, thread)
-                manifest = connection.execute(
-                    "SELECT snapshot_json FROM context_assemblies WHERE assembly_id=? AND session_id=? AND thread_id=?",
-                    (ref["assembly_id"], session, thread),
-                ).fetchone()
-                assert manifest is not None
-                snapshot = ContextAssemblySnapshot.from_dict(load_snapshot(connection, manifest[0]))
-                snapshot.validate_hashes()
-                wire = logged_provider_wire(attempt, target_format=snapshot.target_format)
-                assert canonical_json_bytes(wire) == canonical_json_bytes(snapshot.request_hash_preimage)
+                snapshot = saver.get_context_assembly(
+                    session, thread, assembly_id=ref["assembly_id"], checkpoint_ns=ref["checkpoint_ns"],
+                )
+                wire = assert_provider_wire(attempt, saver, snapshot, artifacts=case.artifacts, replay=replay)
                 # 单独计量实际输入中的完整定义；这是固定 tokenizer 的估算，非 Provider 计费归因。
                 definitions = []
-                for item in attempt["request"].get("input", []):
+                for item in wire.get("input", []):
                     if item.get("type") != "function_call_output" or not isinstance(item.get("output"), str):
                         continue
                     content = item["output"]
@@ -216,7 +222,7 @@ def _audit_requests(case: ProviderCase, session: str, thread: str, job_ids: list
                 rows.append({
                     "job_id": log["job_id"], "model_call_id": ref["callback_model_call_id"],
                     "request_hash": snapshot.request_hash, "assembly_id": snapshot.assembly_id,
-                    "provider": attempt["provider"], "model": attempt["request"]["model"],
+                    "provider": attempt["provider"], "model": attempt["model"],
                     "error": attempt["error"], "provider_usage": usage,
                     "cached_tokens": usage.get("input_tokens_details", {}).get("cached_tokens") if usage is not None else None,
                     "definition_result_bytes": sum(len(body.encode()) for body in definitions),
@@ -228,12 +234,30 @@ def _audit_requests(case: ProviderCase, session: str, thread: str, job_ids: list
     return rows
 
 
-async def test_real_provider_discovers_complete_schema_and_records_cache_usage(provider_case: ProviderCase) -> None:
+@pytest.mark.upstream("model")
+async def test_real_provider_discovers_complete_schema_and_records_cache_usage(
+    provider_case: ProviderCase, fixed_provider: ModelStreamReplay | None,
+) -> None:
     case = provider_case
     session = await create_session(case.client, "真实 Provider 工具发现指标")
     response = await case.client.get(f"/api/v1/sessions/{session}/main-thread")
     assert response.status_code == 200, response.text
     thread = response.json()["data"]["thread_id"]
+    if fixed_provider:
+        def call(name: str, identity: str, args: dict) -> dict:
+            return {"id": f"fc-{identity}", "call_id": f"call-{identity}", "status": "completed",
+                    "type": "function_call", "name": name, "arguments": json.dumps(args)}
+
+        def lanes(turn: int) -> list[dict]:
+            return [call("invoke_extension_tool", f"{turn}-{lane}", {
+                "tool_name": _TOOL_ID,
+                "arguments": {"proof": _SCHEMA["properties"]["proof"]["const"], "lane": lane},
+            }) for lane in ("left", "right")]
+
+        planned = fixed_provider.plan_responses(session, thread, [
+            [call("search_tools", "discover", {"tool_ids": [_TOOL_ID]})],
+            lanes(1), "MCP_PROVIDER_DISCOVERY_OK", lanes(2), "MCP_PROVIDER_REUSE_OK",
+        ])
     jobs = []
     metrics: list[dict] = []
     for ordinal, prompt in enumerate((
@@ -251,10 +275,12 @@ async def test_real_provider_discovers_complete_schema_and_records_cache_usage(p
         jobs.append(entry["job_id"])
         _save(case.artifacts / f"turn-{ordinal}-entry.json", entry)
         job = await _terminal(case, entry["job_id"], ordinal)
-        metrics = _audit_requests(case, session, thread, jobs)
+        metrics = _audit_requests(case, session, thread, jobs, fixed_provider)
         assert job["status"] in {"completed", "succeeded"}, job
         assert metrics and all(row["error"] is None for row in metrics)
 
+    if fixed_provider:
+        assert [row["model_call_id"] for row in metrics] == planned
     with (
         RolloutCheckpointSaver(case.workspace / ".bkyd/sessions") as cold,
         session_thread_owner_scope(MutationIntentOwner(session, thread), langgraph_thread_id=thread),
@@ -275,22 +301,27 @@ async def test_real_provider_discovers_complete_schema_and_records_cache_usage(p
                       "arguments": call["args"], "outcome": matching[0].status})
     successes = sum(pair["outcome"] == "success" for pair in pairs)
     _save(case.artifacts / "discovery-metrics.json", {
-        "model_source": "real_provider", "mcp_source": "controlled_schema_server",
+        "model_source": "handwritten" if fixed_provider else "real_provider", "mcp_source": "controlled_schema_server",
         "session_id": session, "thread_id": thread, "sample_executions": len(jobs),
         "discovery_calls": len(search), "invocation_attempts": len(pairs),
         "successful_invocations": successes, "success_rate": successes / len(pairs) if pairs else None,
         "first_invocation_succeeded": pairs[0]["outcome"] == "success" if pairs else None,
         "definition_token_estimator": "tiktoken o200k_base, complete search ToolResult text per actual request; excludes protocol overhead",
-        "cache_evidence": "raw Provider response usage per request; absent is unavailable, zero is no reported hit; no savings guarantee",
+        "cache_evidence": "unavailable" if fixed_provider else "raw Provider response usage per request; zero is no reported hit",
         "pairs": pairs, "server_receipts": received, "requests": metrics,
     })
     assert search, "真实模型未使用发现入口"
+    # 固定模型即使发现失败也会按计划调用，执行回执不能代替发现回执。
+    for discovery in search:
+        result, = [row for row in results if row.tool_call_id == discovery["id"]]
+        assert result.status == "success", f"search_tools 未取得冻结定义: {discovery['id']}"
     assert len(pairs) == successes == len(received) == 4
     assert {receipt["name"] for receipt in received} == {"probe"}
     assert all(receipt["arguments"]["proof"] == _SCHEMA["properties"]["proof"]["const"] for receipt in received)
     assert sorted(receipt["arguments"]["lane"] for receipt in received) == ["left", "left", "right", "right"]
     assert all(pair["arguments"]["tool_name"] == _TOOL_ID for pair in pairs)
     assert any(row["definition_result_estimated_tokens"] > 0 for row in metrics)
-    assert all(row["provider_usage"] is not None for row in metrics), "真实 Provider 未提供用量，不能伪造缓存指标"
+    if not fixed_provider:
+        assert all(row["provider_usage"] is not None for row in metrics), "真实 Provider 未提供用量，不能伪造缓存指标"
     assert len({row["toolset"] for row in metrics}) == 1
     assert len({row["epoch"] for row in metrics}) == 1

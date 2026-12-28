@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterator
+from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 
 import httpx
@@ -14,6 +14,11 @@ from backyard_plugin_sdk.request_context import (
 )
 
 from app.services.infrastructure import gateway_communication_client as client_module
+from app.services.infrastructure.gateway_client_common import (
+    GatewayCall,
+    GatewayRequests,
+    GatewayTransportConnection,
+)
 from app.services.infrastructure.gateway_communication_client import (
     GatewayCommunicationClient,
 )
@@ -27,7 +32,10 @@ WORKSPACE_HEALTH = f"/api/v1/workspaces/{WORKSPACE_ID}/health"
 
 @dataclass
 class StartupClock:
-    now: float = 0
+    now: float = 0.0
+
+    def timeout_at(self, deadline: float) -> asyncio.Timeout:
+        return asyncio.timeout(deadline - self.now)
 
     def get_running_loop(self) -> StartupClock:
         return self
@@ -42,6 +50,12 @@ class StartupClock:
 
 @dataclass
 class ReadyResponses:
+    http: httpx.AsyncClient
+
+    def client(self, seconds: float = 1) -> GatewayCommunicationClient:
+        connection = GatewayTransportConnection(gateway_url="http://gateway-ready.test", timeout_seconds=seconds)
+        return GatewayCommunicationClient(GatewayRequests(connection, self.http, lambda: "communication-ready-token"))
+
     gateway_id: str = GATEWAY_ID
     workspace_id: str = WORKSPACE_ID
     gateway_request_id: str = REQUEST_ID
@@ -75,26 +89,37 @@ class ReadyResponses:
         return response
 
 
+@pytest.mark.parametrize("header", ["x-Request-ID", "X-LOCAL-Token", "x-backyard-gateway-read-deadline"])
+async def test_write_cannot_supply_transport_headers(ready_responses: ReadyResponses, header: str) -> None:
+    transport = GatewayRequests(GatewayTransportConnection(), ready_responses.http, lambda: "local")
+    with pytest.raises(ValueError, match="不能覆盖"):
+        await transport.request(GatewayCall.WRITE, "/api/gateway/communication", json_body={},
+                                request_id=REQUEST_ID, target_headers={header: "untrusted"})
+    assert not ready_responses.requests
+
+
 @pytest.fixture
-def ready_responses(monkeypatch: pytest.MonkeyPatch) -> Iterator[ReadyResponses]:
-    responses = ReadyResponses()
+async def ready_responses(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[ReadyResponses]:
+    responses = ReadyResponses(http=httpx.AsyncClient(trust_env=False))
     monkeypatch.setattr(client_module, "asyncio", responses.clock)
+    monkeypatch.setattr("app.services.infrastructure.gateway_client_common.asyncio", responses.clock)
+    monkeypatch.setattr("app.services.infrastructure.gateway_client_common.time", responses.clock)
 
     async def request(client: httpx.AsyncClient, method: str, path: str, **kwargs: object) -> httpx.Response:
         return await responses.respond(client, method, path, **kwargs)
 
     monkeypatch.setattr(httpx.AsyncClient, "request", request)
-    monkeypatch.setattr(client_module, "get_gateway_local_token", lambda: "communication-ready-token")
     token = set_current_request_id(REQUEST_ID)
     try:
         yield responses
     finally:
         reset_current_request_id(token)
+        await responses.http.aclose()
 
 
 @pytest.mark.asyncio
 async def test_ready_gateway_does_not_skip_unreachable_source_backend(ready_responses: ReadyResponses) -> None:
-    client = GatewayCommunicationClient(gateway_url="http://gateway-ready.test", timeout_seconds=1)
+    client = ready_responses.client(1)
     await client.wait_ready(gateway_id=GATEWAY_ID, workspace_id=WORKSPACE_ID)
     assert [request.url.path for request in ready_responses.requests] == [
         GATEWAY_HEALTH, WORKSPACE_HEALTH, WORKSPACE_HEALTH, WORKSPACE_HEALTH,
@@ -113,7 +138,7 @@ async def test_startup_ready_rejects_identity_drift(ready_responses: ReadyRespon
         ready_responses.workspace_request_id = "other-request"
     else:
         ready_responses.gateway_request_id = "other-request"
-    client = GatewayCommunicationClient(gateway_url="http://gateway-ready.test", timeout_seconds=1)
+    client = ready_responses.client(1)
     with pytest.raises(RuntimeError, match="身份|request_id"):
         await client.wait_ready(gateway_id=GATEWAY_ID, workspace_id=WORKSPACE_ID)
 
@@ -123,7 +148,7 @@ async def test_unreachable_source_backend_fails_with_bounded_diagnostic(
     ready_responses: ReadyResponses, caplog: pytest.LogCaptureFixture,
 ) -> None:
     ready_responses.workspace_http_statuses = [503]
-    client = GatewayCommunicationClient(gateway_url="http://gateway-ready.test", timeout_seconds=0.1)
+    client = ready_responses.client(0.1)
     with pytest.raises(RuntimeError, match="workspace_id=.*stage=backend_readiness, status=503") as caught:
         await client.wait_ready(gateway_id=GATEWAY_ID, workspace_id=WORKSPACE_ID)
     assert isinstance(caught.value.__cause__, httpx.HTTPStatusError)
@@ -147,7 +172,7 @@ async def test_startup_transport_error_keeps_classification_and_original_diagnos
 
     async def fail(client, method, path, **kwargs):
         if client.base_url.join(path).path == endpoint:
-            request = httpx.Request(method, client.base_url.join(path), headers=client.headers)
+            request = httpx.Request(method, client.base_url.join(path), headers=kwargs["headers"])
             ready_responses.requests.append(request)
             failure = failure_type("连接失败: " + native_diagnostic, request=request if with_request else None)
             failures.append(failure)
@@ -155,7 +180,7 @@ async def test_startup_transport_error_keeps_classification_and_original_diagnos
         return await ready_responses.respond(client, method, path, **kwargs)
 
     monkeypatch.setattr(httpx.AsyncClient, "request", fail)
-    client = GatewayCommunicationClient(gateway_url="http://gateway-ready.test", timeout_seconds=1)
+    client = ready_responses.client(1)
     retryable = failure_type in (httpx.ConnectError, httpx.ConnectTimeout)
     with pytest.raises(RuntimeError if retryable else failure_type) as caught:
         await client.wait_ready(gateway_id=GATEWAY_ID, workspace_id=WORKSPACE_ID)
@@ -185,7 +210,7 @@ async def test_startup_backend_diagnostic_is_logged_without_changing_readiness(
 ) -> None:
     ready_responses.workspace_http_statuses = [502] if status_kind == "unreachable" else [200]
     ready_responses.workspace_status = ready_responses.service_error = native_diagnostic
-    client = GatewayCommunicationClient(gateway_url="http://gateway-ready.test", timeout_seconds=1)
+    client = ready_responses.client(1)
     with pytest.raises(RuntimeError) as caught:
         await client.wait_ready(gateway_id=GATEWAY_ID, workspace_id=WORKSPACE_ID)
     public = str(caught.value)
@@ -211,14 +236,14 @@ async def test_startup_http_failure_preserves_response_and_does_not_retry(
     async def reject(client, method, path, **kwargs):
         if client.base_url.join(path).path != endpoint:
             return await ready_responses.respond(client, method, path, **kwargs)
-        request = httpx.Request(method, client.base_url.join(path), headers=client.headers)
+        request = httpx.Request(method, client.base_url.join(path), headers=kwargs["headers"])
         # 无可信 request_id 的 503 不当作原 Workspace 的临时就绪结果。
         response = httpx.Response(status, request=request, text=native_diagnostic)
         failed_responses.append(response)
         return response
 
     monkeypatch.setattr(httpx.AsyncClient, "request", reject)
-    client = GatewayCommunicationClient(gateway_url="http://gateway-ready.test", timeout_seconds=1)
+    client = ready_responses.client(1)
     with pytest.raises(httpx.HTTPStatusError) as caught:
         await client.wait_ready(gateway_id=GATEWAY_ID, workspace_id=WORKSPACE_ID)
     assert len(failed_responses) == 1
@@ -247,7 +272,7 @@ async def test_startup_transient_connection_failure_retries_original_target(
         return await ready_responses.respond(client, method, path, **kwargs)
 
     monkeypatch.setattr(httpx.AsyncClient, "request", transient)
-    client = GatewayCommunicationClient(gateway_url="http://gateway-ready.test", timeout_seconds=1)
+    client = ready_responses.client(1)
     await client.wait_ready(gateway_id=GATEWAY_ID, workspace_id=WORKSPACE_ID)
     retried = next(request for request in ready_responses.requests if request.url.path == endpoint)
     assert original_requests[0].url == retried.url and original_requests[0].headers == retried.headers
@@ -268,7 +293,26 @@ async def test_startup_gateway_and_backend_share_one_deadline(
         return await ready_responses.respond(client, method, path, **kwargs)
 
     monkeypatch.setattr(httpx.AsyncClient, "request", consume_gateway_budget)
-    client = GatewayCommunicationClient(gateway_url="http://gateway-ready.test", timeout_seconds=1)
+    client = ready_responses.client(1)
     with pytest.raises(RuntimeError, match="stage=backend_readiness, status=503"):
         await client.wait_ready(gateway_id=GATEWAY_ID, workspace_id=WORKSPACE_ID)
     assert ready_responses.clock.now == 1 and budgets == pytest.approx([0.25, 0.15, 0.05])
+
+
+async def test_startup_cancels_unfinished_response_without_retry(
+    ready_responses: ReadyResponses, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    requests = []
+    closed = asyncio.Event()
+
+    async def blocked(client, method, path, **kwargs):
+        requests.append(path)
+        try:
+            await asyncio.Event().wait()
+        finally:
+            closed.set()
+
+    monkeypatch.setattr(httpx.AsyncClient, "request", blocked)
+    with pytest.raises(RuntimeError, match="恢复等待超时"):
+        await ready_responses.client(0.05).wait_ready(gateway_id=GATEWAY_ID, workspace_id=WORKSPACE_ID)
+    assert closed.is_set() and len(requests) == 1

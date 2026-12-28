@@ -59,8 +59,8 @@ def chat_backend_backyard_home(request: pytest.FixtureRequest, scenario: str) ->
 
 # 自动命名会改变下一次真实模型调用，切换场景时一并重建工作区和后端。
 @pytest.mark.parametrize(("chat_backend", "integration_workspace_root_path", "scenario"), [
-    pytest.param({"assisted_settings": True}, scenario, scenario, id=scenario)
-    for scenario in ("existing-plan", "new-provider", "client-action", "client-install")
+    pytest.param({"assisted_settings": True, "settings_approval": scenario == "explicit-approval"}, scenario, scenario, id=scenario)
+    for scenario in ("existing-plan", "new-provider", "explicit-approval", "client-action", "client-install")
 ], indirect=["chat_backend", "integration_workspace_root_path"], scope="module")
 async def test_assisted_settings_in_workbench(chat_backend, chat_backend_backyard_home, chat_loop_web_assets, request, scenario):
     second_provider = scenario == "new-provider"
@@ -89,7 +89,6 @@ async def test_assisted_settings_in_workbench(chat_backend, chat_backend_backyar
                 env={**os.environ, **temporary, **replay.environment,
                      "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium,
                      "BACKYARD_BROWSER_SCENARIO": scenario,
-                     "BACKYARD_BROWSER_SECOND_PROVIDER": str(int(second_provider)),
                      "BACKYARD_BROWSER_BASE_URL": f"http://127.0.0.1:{gateway.port}",
                      "BACKYARD_BROWSER_MODEL_ENDPOINT": f"http://127.0.0.1:{ports.port(10)}/v1/chat/completions",
                      "BACKYARD_BROWSER_CDP_PORT": str(ports.port(22)),
@@ -126,7 +125,7 @@ async def test_assisted_settings_in_workbench(chat_backend, chat_backend_backyar
             assert b"test-secret-secondary-naming" not in path.read_bytes(), path
     if scenario == "client-install":
         assert evidence["phase"] == "done"
-        assert evidence["actions"] == {"owner": 12, "observer": 0}
+        assert evidence["actions"] == {"owner": 11, "observer": 0}
         return
     if scenario == "client-action":
         assert evidence["phase"] == "done"
@@ -136,9 +135,26 @@ async def test_assisted_settings_in_workbench(chat_backend, chat_backend_backyar
                       if item["role"] == "tool" and item.get("tool_call_id") == name]
             assert json.loads(reply["content"]) == {"state": state}
         return
-    for operation in evidence["approvals"]:
+    assert evidence["approvalPosts"] == (2 if scenario == "explicit-approval" else 0)
+    for operation in evidence["operations"]:
         output = [entry for entry in records[operation["apply"]]["messages"] if entry.get("role") == "tool"
                   and entry.get("tool_call_id") == operation["preview"]]
         assert len(output) == 1 and operation["previewId"] in output[0]["content"]
+        step = operation["step"]
+        reply, = [entry for entry in records[operation["result"]]["messages"]
+                  if entry.get("role") == "tool" and entry.get("tool_call_id") == "apply-" + step]
+        if step == "reject":
+            continue
+        result = json.loads(reply["content"])
+        if step == "credential":
+            assert result["state"] == "user_action_required" and not result["verified"]
+            assert "设置 API 密钥" in result["entry"] and "reference" not in result and "saved" not in result
+        else:
+            assert result["state"] == "active" and result["saved"] and result["operation_id"]
+    # 实际下一次模型请求须看到本轮刚启用的设置，不能混入提交前的固定版本。
+    readback, = [entry for entry in records[evidence["readbackRequest"]]["messages"]
+                 if entry.get("role") == "tool" and entry.get("tool_call_id") == "read-after-apply"]
+    item, = json.loads(readback["content"])["items"]
+    assert item["effective"] == item["saved"] == {"enabled": True, "model_plan_id": "daily" if second_provider else "naming"}
     title = records[evidence["planned"][-2]]
     assert not title.get("tools") and "请检查隔离目录" in json.dumps(title["messages"], ensure_ascii=False)

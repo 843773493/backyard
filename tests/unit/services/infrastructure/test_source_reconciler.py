@@ -11,6 +11,7 @@ import ast
 import errno
 import hashlib
 import json
+import os
 from dataclasses import asdict
 from pathlib import Path
 
@@ -187,6 +188,31 @@ def test_open_symlink_race_keeps_symlink_reason(
     assert str(tmp_path) not in str(caught.value)
 
 
+def test_reader_rejects_a_different_opened_file_before_reading_bytes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = tmp_path / "SKILL.md"
+    source.write_bytes(b"allowed")
+    handle = _file_handle(source, tmp_path)
+    replacement = tmp_path / "replacement"
+    replacement.write_bytes(b"other")
+    original_open = os.open
+
+    def replace_on_open(path: Path, flags: int) -> int:
+        replacement.replace(path)
+        return original_open(path, flags)
+
+    def forbid_read(_fd: int, _size: int) -> bytes:
+        raise AssertionError("不能读取已被替换的文件")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "open", replace_on_open)
+        patch.setattr(os, "read", forbid_read)
+        with pytest.raises(StableSourceReadError) as raised:
+            StableSourceReader().read(handle)
+    assert raised.value.reason_code == "unstable_read"
+
+
 def test_unstable_read_exhausts_attempts_and_reconciler_retains_previous(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -284,8 +310,9 @@ def test_notify_fires_only_on_observed_change(tmp_path: Path) -> None:
 
 
 def test_reader_and_reconciler_are_only_used_by_publication_owners() -> None:
-    """来源及配置发布 owner 可读文件，CSM/工具/模型准备不得直接读取。"""
+    """来源、配置发布及 Gateway 用户文件 owner 可读文件，CSM/工具/模型准备不得直接读取。"""
     allowed = {
+        "app/gateway/runtime/user_files.py",
         "app/services/infrastructure/resource_platform/sources/observed_source.py",
         "app/services/infrastructure/resource_platform/sources/workspace_file_resources.py",
         "app/services/infrastructure/resource_platform/registry/context_source_reactor.py",

@@ -159,7 +159,7 @@ async def test_all_scope_keeps_removed_owner_and_excludes_later_registration(fed
             assert {owner["workspace_id"] for owner in refreshed[0]["scope"]["scope"]["owners"]} == {
                 owners[workspace_a]["workspace_id"], owners[workspace_c]["workspace_id"], later_owner["workspace_id"]}
             assert not (federated_search_network.stopped / ".bkyd/sessions").exists() and not (later_root / ".bkyd/sessions").exists()
-            assert not transport._http_client.cookies
+            assert not transport.requests.client.cookies
     finally:
         await transport.aclose()
         if gateway is not None:

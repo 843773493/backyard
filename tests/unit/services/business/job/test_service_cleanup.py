@@ -133,6 +133,6 @@ async def test_stop_keeps_queue_paused_until_explicit_resume(
     assert service._jobs[queued.job_id].task is None
     snapshot = await service.thread_control_snapshot(session_id, thread_id)
     assert snapshot.state == "paused" and snapshot.can_resume and snapshot.execution_id is None
-    await service.control_thread_advancement(session_id, thread_id, action="resume", expected_execution_id=None)
+    await service.control_thread_advancement(session_id, thread_id, action="resume", expected_pause_id=snapshot.pause_id)
     await asyncio.wait_for(service._jobs[queued.job_id].task, timeout=1)
     assert service._jobs[queued.job_id].status == JobStatus.completed

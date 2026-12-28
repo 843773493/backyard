@@ -6,7 +6,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, nullcontext
+from copy import copy
 from types import EllipsisType
 
 from app.domain.itemized.epoch.root_compilation import RETIRED_INSTRUCTION_SOURCE_IDS
@@ -92,12 +94,50 @@ class ContextSourceManager(
         ] | None = None
         self.refresh_control_states()
 
-    def restore_committed_baseline(self, source_id: str, read_content: Callable[[str], str | None]) -> None:
+    @contextmanager
+    def registration_batch(self, source_ids: frozenset[str]) -> Iterator[ContextSourceManager]:
+        """建图时对同一批已知来源逐项 register/observe，提交前不发布候选或事件。"""
+        self.refresh_context_rebuild_state()
+        owner, port = self._owner, self._control_state_port
+        transaction = (
+            port.context_source_control_batch(owner, source_ids)
+            if port is not None and owner is not None else nullcontext(None)
+        )
+        # register 先复制并绑定单个 SourceState，observe 只修改本批新绑定的对象。
+        draft = copy(self)
+        draft._sources = self._sources.copy()
+        draft._source_ids_by_kind_and_name = self._source_ids_by_kind_and_name.copy()
+        draft._pending = self._pending.copy()
+        draft._published_source_revisions = self._published_source_revisions.copy()
+        events: list[ContextSourceEvent] = []
+        draft._lifecycle_event_sink = events.append
+        with transaction as batch:
+            draft._control_batch = batch
+            yield draft
+        self._sources = draft._sources
+        self._source_ids_by_kind_and_name = draft._source_ids_by_kind_and_name
+        self._pending = draft._pending
+        self._published_source_revisions = draft._published_source_revisions
+        if self._lifecycle_event_sink is not None:
+            for event in events:
+                self._lifecycle_event_sink(event)
+
+    def needs_runtime_source_restore(self) -> bool:
+        """控制刷新后，仅为新来源、变化版本或冷启动补读运行态正文。"""
+        return any(
+            state.source_kind == "runtime_state" and state.tracked and state.latest_revision is not None
+            and (state.latest_content is None or (
+                state.latest_visible_committed_revision is not None and state.latest_visible_committed_content is None
+            ))
+            for state in self._sources.values()
+        )
+
+    def restore_committed_baseline(self, source_id: str, read_content: Callable[[str], str | None]) -> str | None:
         """只补齐已 applied revision 的内存正文；不改 observation、pending 或控制版本。"""
         state = self._sources[source_id]
         revision = state.latest_visible_committed_revision
         if revision is None or state.latest_visible_committed_content is not None:
-            return
+            return state.latest_visible_committed_content
         content = read_content(revision)
         if content is None:
             return
@@ -106,6 +146,7 @@ class ContextSourceManager(
         state.latest_visible_committed_content = content
         if state.latest_revision == revision and state.latest_content is None:
             state.latest_content = content
+        return content
 
     def bind_published_revision_supplier(
         self,

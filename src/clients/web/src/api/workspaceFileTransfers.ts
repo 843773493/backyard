@@ -90,7 +90,7 @@ export interface FileTransferView {
   retry_path: string | null;
   original_paths: string[];
   server_source: string | null;
-  summary?: { title: string; entry_count: number; total: number; confirmed: number };
+  summary?: { title: string; entry_count: number; total: number; confirmed: number; confirmed_by_file: number[] };
 }
 
 export function getWorkspaceFileTransferDetails(port: number, workspace: string, operationId: string, signal?: AbortSignal) {

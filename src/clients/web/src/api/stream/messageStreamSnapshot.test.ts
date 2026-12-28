@@ -3,7 +3,7 @@ import { validateMessageStreamSnapshotPayload } from "./messageStreamSnapshot";
 
 function minimalSnapshot(): Record<string, unknown> {
   return {
-    snapshot_seq: 4,
+    snapshot_seq: 4, stream_epoch: "epoch",
     stream_status: "open",
     agent_loop_status: "running",
     current_attempt: 1,

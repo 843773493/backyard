@@ -263,8 +263,7 @@ def _projection_text_parts(item: CanonicalItemRecord) -> Iterator[str]:
         value = payload.get("content") if isinstance(payload, Mapping) else payload
         yield from _preview_text_parts(value)
     elif item.semantic_kind == SemanticKind.COMPACTION_SUMMARY:
-        value = payload.get("summary") if isinstance(payload, Mapping) else None
-        yield from _preview_text_parts(value)
+        yield item.summary_text
     elif item.semantic_kind == SemanticKind.USER_INPUT:
         # 审核过的用户输入结构：附件、Skill 等生成块不属于用户正文。
         content = payload.get("content", payload) if isinstance(payload, Mapping) else payload
@@ -302,7 +301,6 @@ def _decode_item_projection_row(row: tuple[object, ...]) -> dict[str, object]:
         content_length,
         content_truncated,
         phase,
-        content_hash,
         created_at,
         updated_at,
     ) = row
@@ -355,9 +353,6 @@ def _decode_item_projection_row(row: tuple[object, ...]) -> dict[str, object]:
     ) or (not content_truncated and content_length != len(content)):
         raise RuntimeError(f"item_projections.content_length/truncated 不一致: {item_id}")
     phase = strict_optional_text(phase, field=f"item_projections.phase:{item_id}")
-    content_hash = strict_text(
-        content_hash, field=f"item_projections.content_hash:{item_id}"
-    )
     created_at = strict_text(created_at, field=f"item_projections.created_at:{item_id}")
     updated_at = strict_text(updated_at, field=f"item_projections.updated_at:{item_id}")
     return {
@@ -377,11 +372,53 @@ def _decode_item_projection_row(row: tuple[object, ...]) -> dict[str, object]:
         "has_reasoning": int(semantic_kind == SemanticKind.REASONING),
         "has_tool_calls": int(semantic_kind == SemanticKind.TOOL_CALL),
         "phase": phase,
-        "content_hash": content_hash,
         "projection_version": 1,
         "created_at": created_at,
         "updated_at": updated_at,
     }
+
+
+def item_preview_text(item: CanonicalItemRecord) -> tuple[str, int, int, int, str | None]:
+    """从已验证的正文生成唯一有界展示投影，读取、首次写入和局部重建共用。"""
+    # 摘要只保留前缀；逐段累计原始字符数，避免先拼接完整长正文再丢弃。
+    parts: list[str] = []
+    content_length = 0
+    if item.semantic_kind != SemanticKind.REASONING:
+        for text in _projection_text_parts(item):
+            if content_length < _VISIBLE_TEXT_LIMIT:
+                parts.append(text[:_VISIBLE_TEXT_LIMIT - content_length])
+            content_length += len(text)
+    content = "".join(parts)
+    if item.semantic_kind == SemanticKind.TOOL_RESULT:
+        content = download_confirmation_preview(content) if content_length <= _VISIBLE_TEXT_LIMIT else ""
+        content_length = len(content)
+    if item.semantic_kind in {SemanticKind.USER_INPUT, SemanticKind.ASSISTANT_OUTPUT, SemanticKind.COMPACTION_SUMMARY} and not content.strip():
+        content, content_length = "", 0
+    phase = {
+        SemanticKind.USER_INPUT: "user_input",
+        SemanticKind.ASSISTANT_OUTPUT: "assistant_text",
+        SemanticKind.REASONING: "reasoning",
+        SemanticKind.TOOL_CALL: "tool_request",
+        SemanticKind.TOOL_RESULT: "tool_result",
+        SemanticKind.RUNTIME_NOTICE: "runtime_notice",
+        SemanticKind.COMPACTION_SUMMARY: "summary",
+    }.get(item.semantic_kind)
+    if item.has_read_file_image:
+        phase = "tool_result_image"
+    return content, content_length, int(content_length > _VISIBLE_TEXT_LIMIT), int(content.startswith("[拒绝]")), phase
+
+
+ItemPreview = tuple[str | bytes, int, int, int, str | None]
+
+
+def item_preview(item: CanonicalItemRecord, jsonl_length: int, *, final_answer: bool = False) -> ItemPreview:
+    content, length, truncated, refusal, phase = item_preview_text(item)
+    packed = pack_projection_text(content)
+    if (item.semantic_kind in {SemanticKind.USER_INPUT, SemanticKind.ASSISTANT_OUTPUT, SemanticKind.COMPACTION_SUMMARY}
+            and item.resolved_summary is None
+            and jsonl_length <= _CANONICAL_BODY_LIMIT and len(packed) >= 128):
+        packed = CANONICAL_PROJECTION_BODY
+    return packed, length, truncated, refusal, "final_answer" if final_answer else phase
 
 
 class RolloutProjectionMixin:
@@ -630,52 +667,14 @@ class RolloutProjectionMixin:
         self,
         connection: sqlite3.Connection,
         item: CanonicalItemRecord,
-        commit_recorded_at: str,
-        *,
-        jsonl_length: int,
+        updated_at: str,
+        preview: ItemPreview,
     ) -> None:
-        """写入 bounded projection；updated_at 取本次提交记录时刻。"""
-        # 摘要只保留前缀；逐段累计原始字符数，避免先拼接完整长正文再丢弃。
-        parts: list[str] = []
-        content_length = 0
-        if item.semantic_kind != SemanticKind.REASONING:
-            for text in _projection_text_parts(item):
-                if content_length < _VISIBLE_TEXT_LIMIT:
-                    parts.append(text[:_VISIBLE_TEXT_LIMIT - content_length])
-                content_length += len(text)
-        content = "".join(parts)
-        if item.semantic_kind == SemanticKind.TOOL_RESULT:
-            content = download_confirmation_preview(content) if content_length <= _VISIBLE_TEXT_LIMIT else ""
-            content_length = len(content)
-        if item.semantic_kind in {SemanticKind.USER_INPUT, SemanticKind.ASSISTANT_OUTPUT, SemanticKind.COMPACTION_SUMMARY} and not content.strip():
-            content, content_length = "", 0
-        phase = {
-            SemanticKind.USER_INPUT: "user_input",
-            SemanticKind.ASSISTANT_OUTPUT: "assistant_text",
-            SemanticKind.REASONING: "reasoning",
-            SemanticKind.TOOL_CALL: "tool_request",
-            SemanticKind.TOOL_RESULT: "tool_result",
-            SemanticKind.RUNTIME_NOTICE: "runtime_notice",
-            SemanticKind.COMPACTION_SUMMARY: "summary",
-        }.get(item.semantic_kind)
-        if item.has_read_file_image:
-            phase = "tool_result_image"
-        packed = pack_projection_text(content)
-        if (item.semantic_kind in {SemanticKind.USER_INPUT, SemanticKind.ASSISTANT_OUTPUT, SemanticKind.COMPACTION_SUMMARY}
-                and jsonl_length <= _CANONICAL_BODY_LIMIT and len(packed) >= 128):
-            packed = CANONICAL_PROJECTION_BODY
+        """写入同一快照核定的展示投影和更新时间。"""
         result = connection.execute(
             "INSERT INTO item_projections(item_sequence, content, content_length, content_truncated, is_refusal, "
             "phase, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (
-                item.item_sequence,
-                packed,
-                content_length,
-                int(content_length > _VISIBLE_TEXT_LIMIT),
-                int(content.startswith("[拒绝]")),
-                phase,
-                commit_recorded_at,
-            ),
+            (item.item_sequence, *preview, updated_at),
         )
         if result.rowcount != 1:
             raise RuntimeError(f"item projection 写入影响行数异常: {item.item_id}")
@@ -718,7 +717,7 @@ class RolloutProjectionMixin:
                 query = (
                     "SELECT ic.item_sequence, ic.item_id, ic.semantic_kind, ic.payload_kind, ic.status, "
                     "ic.turn_id, ic.turn_scope, ic.message_group_id, ic.wire_role, ip.content, "
-                    "ip.content_length, ip.content_truncated, ip.phase, ic.content_hash, ic.created_at, ip.updated_at "
+                    "ip.content_length, ip.content_truncated, ip.phase, ic.created_at, ip.updated_at "
                     "FROM item_catalog AS ic CROSS JOIN item_projections AS ip ON ip.item_sequence=ic.item_sequence "
                 )
                 if values:

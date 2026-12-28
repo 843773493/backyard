@@ -36,16 +36,17 @@ async function withTransport(callback, asset = async target => page(target.uri),
   const routes = spyOn(gateway, 'resolveWorkspace').mockImplementation(async () => {
     throw new Error('规范引用已携完整 owner，不应重复请求全部工作区登记');
   });
-  const direct = spyOn(gateway, 'request').mockImplementation(async (path, init, workspaceKey) => {
-    expect(path).toBe('/api/v1/workspace/files/references'); expect(init.method).toBe('POST');
-    const [gatewayId, workspaceId] = JSON.parse(workspaceKey), owner = { gatewayId, workspaceId };
-    const request = JSON.parse(init.body);
-    expect(Object.keys(request)).toEqual(['paths']); expect(request.paths.length).toBeLessThanOrEqual(100);
-    expect(request.paths.every(path => path.startsWith(root(owner) + '/'))).toBe(true);
-    metadata.push({ owner, paths: request.paths });
-    return { uris: await metadataReply(request.paths, owner, init.signal) };
-  });
   installSessionApiFetchMock(async ({ path, init }) => {
+    if (path === '/api/v1/workspace/files/references') {
+      expect(init.method).toBe('POST');
+      const headers = new Headers(init.headers);
+      const owner = { gatewayId: headers.get('X-Backyard-Target-Gateway-Id'), workspaceId: headers.get('X-Backyard-Workspace-Id') };
+      const request = JSON.parse(init.body);
+      expect(Object.keys(request)).toEqual(['paths']); expect(request.paths.length).toBeLessThanOrEqual(100);
+      expect(request.paths.every(path => path.startsWith(root(owner) + '/'))).toBe(true);
+      metadata.push({ owner, paths: request.paths });
+      return Response.json({ request_id: 'metadata', data: { uris: await metadataReply(request.paths, owner, init.signal) } });
+    }
     paths.push(path);
     if (path !== '/api/gateway/search') throw new Error(`文件搜索出现旧请求：${path}`);
     const request = JSON.parse(init.body), id = `file-request-${calls.length}`;
@@ -85,10 +86,9 @@ async function withTransport(callback, asset = async target => page(target.uri),
     const result = await callback(calls);
     expect(paths.every(path => path === '/api/gateway/search')).toBe(true);
     expect(metadata).toEqual(expectedMetadata);
-    expect(direct).toHaveBeenCalledTimes(expectedMetadata.length);
     expect(routes).not.toHaveBeenCalled();
     return result;
-  } finally { unwrapSessionApiFetch(); routes.mockRestore(); direct.mockRestore(); }
+  } finally { unwrapSessionApiFetch(); routes.mockRestore(); }
 }
 
 describe('唯一 SearchService 文件联邦合同（网络页为显式资产）', () => {

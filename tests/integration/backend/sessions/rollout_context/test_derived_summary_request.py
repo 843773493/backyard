@@ -8,11 +8,14 @@ import threading
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
+from unittest.mock import patch
 
 import httpx
 import pytest
 from langchain_core.messages import AIMessage
+from langgraph.checkpoint.base import empty_checkpoint
 
+from app.agents.llm_logging_middleware import LLMLoggingMiddleware
 from app.agents.model_call_execution import (
     DerivedModelRequest,
     DerivedModelResult,
@@ -29,9 +32,11 @@ from app.agents.providers.wire_finalize import (
     responses_wire_params,
     responses_wire_profile,
 )
+from app.core.checkpoint_config import build_checkpoint_config
 from app.core.execution_admission_context import execution_admission_scope
 from app.core.path_utils import get_session_path_resolver
 from app.core.session_thread_context import session_thread_owner_scope
+from app.domain.itemized.compaction import ApplyCompactionCandidateIntent
 from app.domain.itemized.execution_admission import (
     DerivedExecutionReference,
     InternalExecutionIntent,
@@ -41,6 +46,7 @@ from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.runtime.model_stream import ModelStreamTransportController
 from app.runtime.network_proxy import ProxyRoutes
 from app.runtime.provider_model import build_model_from_provider
+from app.services.infrastructure.llm_request_log_reader import LLMRequestLogReader
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
@@ -65,6 +71,20 @@ pytestmark = pytest.mark.parametrize("registry_db", ["protected"], indirect=True
 
 
 @pytest.fixture
+def dispatched_wires(monkeypatch):
+    """按本次实际派发的 assembly 记录内存 wire，冷读不补造原请求。"""
+    wires = {}
+    dispatch = ModelCallExecution._dispatch_scope
+
+    def capture(owner, prepared):
+        wires[prepared["assembly_id"]] = prepared["wire_request"]
+        return dispatch(owner, prepared)
+
+    monkeypatch.setattr(ModelCallExecution, "_dispatch_scope", capture)
+    return wires
+
+
+@pytest.fixture
 async def summary_model(request, monkeypatch):
     scenario_id, protocol, adapter, suffix, *variants = request.param
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
@@ -85,13 +105,15 @@ async def summary_model(request, monkeypatch):
             ]},
         ]
         frames = responses_frames(response_id="resp_multi", model=provider_request.match["model"], output=output)
+        output[0]["content"][0]["text"] = "前段 <保留> & "
+        output[2]["content"][0]["text"] = '后段 "结论"。' + "&" * 4096
         merged_frames = responses_frames(response_id="resp_merged", model=provider_request.match["model"], output=output)
         cassette = replace(scenario.cassette, path=None, interactions=(
             replace(interaction, request=replace(interaction.request, match={**interaction.request.match,
-                                                                             "input_types": ["message"] * 3}),
+                                                                             "input_types": ["message"] * 4}),
                     response=replace(interaction.response, frames=frames)),
             replace(interaction, index=1,
-                    request=replace(interaction.request, match={**interaction.request.match, "input_types": ["message"] * 4}),
+                    request=replace(interaction.request, match={**interaction.request.match, "input_types": ["message"] * 3}),
                     response=replace(interaction.response, frames=merged_frames)),
         ))
         controller.scenario = replace(scenario, cassette=cassette)
@@ -135,7 +157,10 @@ async def summary_model(request, monkeypatch):
 def summary_runner(production_context, summary_model, frozen_provider_activation):
     saver, session, thread, _connection, _manager, _prepare = production_context
     model, _controller, _protocol = summary_model
-    owner = ModelCallExecution(checkpointer=saver, session_id=session, thread_id=thread)
+    logs = LLMRequestLogReader(saver._storage.storage.sessions_dir, limits=lambda _: (1, 1024**2))
+    owner = ModelCallExecution(
+        checkpointer=saver, session_id=session, thread_id=thread, model_logs=LLMLoggingMiddleware(logs),
+    )
 
     async def run(
         *, candidate, items, derived_summaries=(), stage="chunk", prepare_only=False, source_refs=None,
@@ -172,14 +197,20 @@ def summary_runner(production_context, summary_model, frozen_provider_activation
                                           activation["activation_snapshot"], activation["model_call_id"])
             if prepare_only:
                 return await owner._aprepare_derived(request)
-            result = await run_derived_agent(
-                request, execution=owner, max_model_calls=max_model_calls, tools=tools,
-                candidates=(ProviderModelCandidate("summary", "summary", model, frozenset({"text_input"})),),
-                allowed_tool_ids=allowed_tool_ids, completion_deadline=completion_deadline,
-            )
+            with patch.object(owner, "_dispatch_scope", wraps=owner._dispatch_scope) as dispatch:
+                result = await run_derived_agent(
+                    request, execution=owner, max_model_calls=max_model_calls, tools=tools,
+                    candidates=(ProviderModelCandidate("summary", "summary", model, frozenset({"text_input"})),),
+                    allowed_tool_ids=allowed_tool_ids, completion_deadline=completion_deadline,
+                )
+            logs.pending.flush()
             assert isinstance(result, DerivedModelResult)
             snapshot = saver.get_context_assembly(session, thread, assembly_id=result.dispatch_ref.assembly_id)
-            assert snapshot.request_hash_preimage == preview.wire_request
+            assert snapshot.request_hash_preimage is None and result.dispatch_ref.request_hash is None
+            assert dispatch.call_args.args[0]["wire_request"] == preview.wire_request
+            if not snapshot.tool_snapshot:
+                assert preview.wire_request.get("tools") in (None, [])
+                assert not any(key in preview.wire_request for key in ("tool_choice", "parallel_tool_calls", "response_format"))
             return result
 
     return run
@@ -225,12 +256,10 @@ async def test_chunk_has_its_own_execution_and_keeps_parent_sources_and_open_too
                for source in snapshot.contributions)
     activation = saver.load_sealed_resource_activation(
         session, thread_id=thread, assembly_id=snapshot.assembly_id,
-        plan_hash=snapshot.plan_hash, request_hash=snapshot.request_hash,
+        model_call_id=snapshot.model_call_id,
     )
     assert snapshot.tool_snapshot == () and activation.bindings == ()
     assert activation.execution_id == snapshot.execution_id
-    assert snapshot.request_hash_preimage.get("tools") in (None, [])
-    assert not any(key in snapshot.request_hash_preimage for key in ("tool_choice", "parallel_tool_calls", "response_format"))
     assert connection.execute("SELECT outcome FROM executions WHERE execution_id=?", (snapshot.execution_id,)).fetchone() == ("completed",)
     assert connection.execute("SELECT outcome,dispatch_state FROM model_calls WHERE execution_id=?", (snapshot.execution_id,)).fetchone() == ("completed", "completed")
     assert result.output_refs
@@ -251,17 +280,22 @@ async def test_chunk_has_its_own_execution_and_keeps_parent_sources_and_open_too
     assert log["request"]["execution_id"] == snapshot.execution_id
     assert log["request"]["turn_id"] is None
     assert log["request"]["derived_reference"]["task_id"] == candidate.task_id
-    assert len(log["upstream"]["attempts"]) == 1
+    attempt, = log["upstream"]["attempts"]
+    assert "request" not in attempt
+    assert attempt["model_call_id"] == result.dispatch_ref.callback_model_call_id
+    assert attempt["sealed_dispatch"] == result.dispatch_ref.binding_identity()
     detail_ref = saver._storage.compactions.publish_result(candidate, output_refs=result.output_refs, dispatch_ref=result.dispatch_ref)
     with RolloutCheckpointSaver(saver._storage.storage.sessions_dir) as cold:
         ready = cold._storage.compactions.read_result(session, thread, candidate.candidate_id)
         assert ready.result_ref == detail_ref
         assert ready.text == result.response.result[0].text
-        assert cold.read_context_for_dispatch(
-            result.dispatch_ref,
-            wire_profile=responses_wire_profile(summary_model[0]) if result.dispatch_ref.target_format == "responses" else chat_wire_profile(summary_model[0]),
-            wire_params=responses_wire_params(summary_model[0], kwargs={}) if result.dispatch_ref.target_format == "responses" else chat_wire_params(summary_model[0], stop=None, kwargs={}, stream=True),
-        )["snapshot"] == snapshot
+        assert ready.dispatch_ref == result.dispatch_ref
+        with pytest.raises(ValueError, match="context-request-unavailable"):
+            cold.read_context_for_dispatch(
+                result.dispatch_ref,
+                wire_profile=responses_wire_profile(summary_model[0]) if result.dispatch_ref.target_format == "responses" else chat_wire_profile(summary_model[0]),
+                wire_params=responses_wire_params(summary_model[0], kwargs={}) if result.dispatch_ref.target_format == "responses" else chat_wire_params(summary_model[0], stop=None, kwargs={}, stream=True),
+            )
 
 
 @pytest.mark.asyncio
@@ -291,15 +325,13 @@ async def test_merge_uses_real_result_and_rejects_forged_text_after_cold_read(pr
     owner.discard(session, thread, candidate.candidate_id, reason="merged")
     saver.gc_context_plan_details(session, thread, expired_before=datetime.max.replace(tzinfo=UTC))
     with RolloutCheckpointSaver(saver._storage.storage.sessions_dir) as cold:
-        payload = cold.read_context_for_dispatch(
-            merged.dispatch_ref,
-            wire_profile=responses_wire_profile(summary_model[0]) if merged.dispatch_ref.target_format == "responses" else chat_wire_profile(summary_model[0]),
-            wire_params=responses_wire_params(summary_model[0], kwargs={}) if merged.dispatch_ref.target_format == "responses" else chat_wire_params(summary_model[0], stop=None, kwargs={}, stream=True),
-        )
-        assert cold._storage.compactions.read_result(session, thread, merge_candidate.candidate_id).text == ready.text
+        snapshot = cold.get_context_assembly(session, thread, assembly_id=merged.dispatch_ref.assembly_id)
+        messages = cold.project_context_plan_to_messages(session, thread, snapshot.as_sealed_plan(), include_summaries=True)
+        final = cold._storage.compactions.read_result(session, thread, merge_candidate.candidate_id)
+        assert len(final.output_refs) == 2 and final.text == '前段 <保留> & 后段 "结论"。' + "&" * 4096
         assert any(ready.text in message.content and message.response_metadata.get("compaction_summary")
-                   for message in payload["messages"])
-        canonical = [entry for entry in payload["snapshot"].selection if entry.ref.ref_type == "canonical_item"]
+                   for message in messages)
+        canonical = [entry for entry in snapshot.selection if entry.ref.ref_type == "canonical_item"]
         assert canonical and all(not entry.included for entry in canonical)
     forged_candidate = owner.freeze(session, thread, candidate_id="forged", task_id="task-forged",
                                     item_ids=[item.item_id for item in items], model_config_hash=sha256_jcs({}))
@@ -307,6 +339,27 @@ async def test_merge_uses_real_result_and_rejects_forged_text_after_cold_read(pr
     with pytest.raises(ValueError, match="immutable identity/hash 冲突"):
         await summary_runner(candidate=forged_candidate, items=(), derived_summaries=(replace(ready, text="伪造摘要"),), stage="merge")
     assert summary_model[1].transport.call_count == before
+
+    admission = saver.execution_admission_for_job(session, thread_id=thread, job_id="merge-source-job")
+    with (session_thread_owner_scope(MutationIntentOwner(session, thread), langgraph_thread_id=thread),
+          execution_admission_scope(admission, langgraph_thread_id=thread)):
+        config = saver.put(build_checkpoint_config(thread), empty_checkpoint(), {"source": "input", "step": -1}, {})
+        with saver._storage.storage.open_read_snapshot(session, thread) as read:
+            view = saver._storage.checkpoints.active_view_id(read)
+        adopted = saver.adopt_candidate(config, ApplyCompactionCandidateIntent(merge_candidate, view))
+        summary, = adopted.checkpoint["channel_values"]["messages"]
+        assert '前段 &lt;保留&gt; &amp; 后段 "结论"。' in summary.content
+        assert ready.text not in summary.content and "核对后续结论" not in summary.content
+    with RolloutCheckpointSaver(saver._storage.storage.sessions_dir) as cold:
+        item, = [item for item in cold.read_canonical_items(session, thread) if item.semantic_kind == "compaction_summary"]
+        assert item.summary_text == summary.content
+        assert item.payload["summary"]["output_refs"] == [ref.to_dict() for ref in final.output_refs]
+        # 原始输出和引用均能读入，包装后仍需按实际 UTF-8 长度限流。
+        size = len(summary.content.encode("utf-8"))
+        with pytest.raises(ValueError, match="摘要展开正文超过内容读取上限"):
+            cold._storage.storage.read_items(session, thread, item_ids=[item.item_id], max_item_bytes=size - 1)
+        exact, = cold._storage.storage.read_items(session, thread, item_ids=[item.item_id], max_item_bytes=size)
+        assert exact.summary_text == summary.content
 
 
 @pytest.mark.asyncio
@@ -323,18 +376,29 @@ async def test_partial_chunks_cannot_publish_whole_range_before_full_merge(produ
     owner = saver._storage.compactions
     frozen = owner.freeze(session, thread, candidate_id="chunks", task_id="task-chunks",
                           item_ids=[item.item_id for item in items], model_config_hash=sha256_jcs({}))
+    maintenance = saver._storage.storage._maintenance_owner
     results = []
     for index in range(2):
         chunk = await summary_runner(candidate=frozen, items=items[index:index + 1],
                                      source_refs=frozen.refs[index:index + 1], suffix=f":{index}")
         with pytest.raises(ValueError, match="完整覆盖冻结范围"):
             owner.publish_result(frozen, output_refs=chunk.output_refs, dispatch_ref=chunk.dispatch_ref)
-        saved = owner.save_summary_result(frozen, output_refs=chunk.output_refs, dispatch_ref=chunk.dispatch_ref)
+        with patch.object(maintenance, "open_read_snapshot", wraps=maintenance.open_read_snapshot) as opened:
+            saved = owner.save_summary_result(frozen, output_refs=chunk.output_refs, dispatch_ref=chunk.dispatch_ref)
+            opened.assert_not_called()
+            assert owner.prior_request(frozen, f"summary-plan:chunks:{index}") == ("completed", saved)
+            assert opened.call_count == 1
         assert saved.coverage == frozen.refs[index:index + 1]
         assert owner.read_result(session, thread, frozen.candidate_id) is None
         results.append(saved)
     merged = await summary_runner(candidate=frozen, items=(), derived_summaries=tuple(results), stage="merge", suffix=":merge")
-    owner.publish_result(frozen, output_refs=merged.output_refs, dispatch_ref=merged.dispatch_ref)
+    with (
+        patch.object(maintenance, "open_read_snapshot", wraps=maintenance.open_read_snapshot) as opened,
+        patch.object(owner._details, "read", wraps=owner._details.read) as read,
+    ):
+        owner.publish_result(frozen, output_refs=merged.output_refs, dispatch_ref=merged.dispatch_ref)
+        opened.assert_not_called()
+        assert [call.kwargs["record"].detail_ref for call in read.call_args_list] == [part.result_ref for part in results]
     assert owner.read_result(session, thread, frozen.candidate_id).coverage == frozen.refs
     assert connection.execute("SELECT COUNT(*) FROM context_compaction_candidates WHERE result_detail_ref IS NOT NULL").fetchone() == (1,)
 

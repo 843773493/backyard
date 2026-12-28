@@ -11,11 +11,12 @@ from pathlib import Path
 
 import pytest
 
-from tests.harness.python.retention import RunRetention, write_receipt as _write
+from tests.harness.python.retention import RunRetention
+from tests.harness.python.retention import write_receipt as _write
 from tests.harness.python.run_context import (
-    TestRunContext,
     _PROCESS_RUN_ID,
     _PROCESS_STARTED_AT,
+    TestRunContext,
     _node_directory_name,
     test_path_observer,
 )
@@ -340,4 +341,8 @@ def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo):
 
 @pytest.hookimpl(trylast=True)
 def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
-    session.config.stash[_session_key].close(int(exitstatus))
+    from tests.harness.python.upstream_assets import settle_recordings
+
+    state = session.config.stash[_session_key]
+    settle_recordings(session, state.nodes)
+    state.close(int(session.exitstatus))

@@ -13,6 +13,7 @@ import pytest
 
 from configs.installer import install_workspace_configuration
 from configs.runtime import read_jsonc_object
+from tests.support.api_waiters import wait_for_workspace_ready
 from tests.support.gateway_config import prepare_test_home
 from tests.support.mcp.config_recovery import (
     prepare_recovery_workspace,
@@ -64,7 +65,7 @@ def product_case(request: pytest.FixtureRequest, product_workspace, free_tcp_por
         }
         payload.setdefault("profiles", {})["provider.control-replay"] = {
             "extends": "context:workspace", "settings": {"model_options": {
-                "endpoint": "https://opencode.ai/zen/v1", "api_key": "", "custom_llm_provider": "openai",
+                "endpoint": "https://provider.invalid/v1", "api_key": "", "custom_llm_provider": "openai",
                 "api_mode": {"protocol": "chat_completions", "model_info": {"supports_function_calling": True},
                              "supports_reasoning": {"reasoning_content": False}},
             }},
@@ -107,13 +108,7 @@ def product_case(request: pytest.FixtureRequest, product_workspace, free_tcp_por
                     base_url=gateway_url, timeout=30,
                     headers={**LOCAL_TOKEN_HEADERS, "X-Workspace-ID": case.mount.workspace_id},
                 ) as client:
-                    async with asyncio.timeout(60):
-                        while True:
-                            result = await client.get("/api/v1/health")
-                            if result.status_code != 503 or result.json().get("detail", {}).get("code") != "workspace_starting":
-                                result.raise_for_status()
-                                break
-                            await asyncio.sleep(0.2)
+                    await wait_for_workspace_ready(client, case.mount.workspace_id)
                     yield client, replay, case
             finally:
                 try:

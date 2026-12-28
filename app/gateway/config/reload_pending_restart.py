@@ -6,9 +6,11 @@ import sys
 from dataclasses import replace
 from datetime import UTC, datetime
 
+from app.core.config_sources import read_stable_config_file, verify_stable_config_file
 from app.services.infrastructure.config import ConfigReloadStatus
 from app.services.infrastructure.config.apply_settlement import ConfigApplySettlement
 from app.services.infrastructure.config.policy import gateway_config_policy
+from app.services.infrastructure.config.source_uri import installed_inline_change
 from app.services.infrastructure.config.state import (
     ConfigConflictError,
     ConfigEventInput,
@@ -22,7 +24,10 @@ from .loader import (
     _consumer_health_digests_from_proof,
     _require_gateway_consumer_health_digests,
 )
-from .sources import record_gateway_restart_startup_failure
+from .sources import (
+    _gateway_persisted_source_details,
+    record_gateway_restart_startup_failure,
+)
 
 
 class ReloadPendingRestartMixin:
@@ -60,6 +65,8 @@ class ReloadPendingRestartMixin:
             raise ConfigConflictError(
                 "Gateway restart intent 绑定的 pending candidate 不存在或不可加载"
             )
+        if installed_inline_change(_gateway_persisted_source_details(pending.source_baseline), logical_name="gateway_inline"):
+            raise ConfigConflictError("Gateway 发行来源已变化，请在设置中对原来源重新预检后保存")
         if intent.state in {"pending", "recovery_required"}:
             _, pending, _ = self._state_store.begin_gateway_restart_apply(
                 candidate_ref=candidate_ref,
@@ -271,14 +278,21 @@ class ReloadPendingRestartMixin:
             if old_generation_id is not None
             else intent.old_generation
         )
-        # 固定来源定义用于恢复；发布仍核验真实文件，不能拿历史定义充当磁盘 CAS。
-        candidate = self._source_config()
-        current_baseline, _, _, _ = self._source_baseline(candidate)
         prepared = self._state_store.get_pending_config_candidate(
             config_domain=self._CONFIG_DOMAIN, candidate_id=intent.candidate_id,
         )
         if prepared is None:
             raise ConfigConflictError("Gateway pending candidate 已消失")
+        # 安装事务仅消费原 active 和本次发行文件，用户重启仍复核全部磁盘依赖。
+        inline = None
+        if prepared.source_edit is None and prepared.idempotency_key.startswith("installed-upgrade:"):
+            candidate = self._config
+            inline = read_stable_config_file(candidate.inline_path)
+            if inline.digest != prepared.source_baseline["inline:0"]["layer_digest"]:
+                raise ConfigConflictError("Gateway 内置文件在启动准备后发生变化，请核对安装包")
+        else:
+            candidate = self._source_config()
+        current_baseline, _, _, _ = self._source_baseline(candidate)
         if candidate.revision != prepared.effective_digest or current_baseline != prepared.source_baseline:
             raise ConfigConflictError("Gateway pending 的父依赖已改变，禁止发布旧候选")
         pending = self.begin_pending_restart(candidate_ref=candidate_ref)
@@ -327,7 +341,10 @@ class ReloadPendingRestartMixin:
             )
 
             def promote_pending():
-                self._verify_source_dependencies(candidate)
+                if inline is not None:
+                    verify_stable_config_file(inline)
+                else:
+                    self._verify_source_dependencies(candidate)
                 return self._state_store.promote_active_config_snapshot(
                     config_domain=self._CONFIG_DOMAIN,
                     candidate_id=pending.candidate_id,
@@ -343,6 +360,7 @@ class ReloadPendingRestartMixin:
                     ),
                     expected_pending_revision=pending.pending_revision,
                     expected_source_baseline=baseline,
+                    frozen_active_sources=journal.active_baseline if inline is not None else None,
                     expected_source_generation=(
                         pending.source_generation
                         if pending.source_generation is not None

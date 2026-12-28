@@ -14,11 +14,10 @@ from websockets.sync.client import connect
 
 from app.protocol.realtime import REALTIME_MAX_SUBSCRIPTIONS
 from app.schemas.gateway.service_plugin import PluginSlotStatusDTO
+from tests.support.gateway_realtime import gateway_realtime_socket, receive_observation
 from tests.support.service_plugin_stream_probe import (
     OBSERVATION_BASE,
     install_stream_plugin,
-    plugin_realtime_socket,
-    receive_observation,
     subscribe_plugin_observation,
 )
 
@@ -49,7 +48,7 @@ def test_declared_observation_uses_one_stream_and_releases_retired_instance(
     assert unavailable.headers["X-Request-ID"] == "observation-retry-original"
     assert not {"x-local-token", "set-cookie"} & set(unavailable.headers)
     instance_path = f"/api/gateway/service-plugins/stream.probe/streams/instances/{instance_id}/services/events"
-    with plugin_realtime_socket(client) as observer, plugin_realtime_socket(client) as sibling:
+    with gateway_realtime_socket(client) as observer, gateway_realtime_socket(client) as sibling:
         subscribe_plugin_observation(observer, 1, "/probe/events?mode=hold")
         assert receive_observation(observer)["status"] == 200
         subscribe_plugin_observation(sibling, 1, "/state/events")
@@ -89,7 +88,7 @@ def test_declared_observation_uses_one_stream_and_releases_retired_instance(
         assert baseline["data"]["revision"] == 0
 
     current = instance_path.replace(instance_id, replacement.instance.instance_id)
-    with plugin_realtime_socket(client) as saturated:
+    with gateway_realtime_socket(client) as saturated:
         for identity in range(1, REALTIME_MAX_SUBSCRIPTIONS + 1):
             subscribe_plugin_observation(saturated, identity, "/state/events")
             try:

@@ -22,10 +22,12 @@ test("请求日志解析完整 Skill 回执后才截断展示，不按文件读�
   expect(summary.acceptedSkillLoads).toEqual([name]);
 });
 
-test("buildUpstreamAttemptDisplay exposes merged upstream payloads", () => {
+test("上游调用保留旧请求，缺失时不从本地消息补造", () => {
   const log = requestLogRecordFixture({
+    request: { messages: [{ content: "本地消息" }] },
     upstream: {
       attempts: [
+        { response: { finish_reason: "stop" } },
         {
           call_type: "aresponses",
           provider: "openai",
@@ -39,17 +41,18 @@ test("buildUpstreamAttemptDisplay exposes merged upstream payloads", () => {
     },
   });
 
-  expect(buildUpstreamAttemptDisplay(log)).toEqual([
-    {
-      callType: "aresponses",
-      provider: "openai",
-      model: "gpt-5.6-luna",
-      apiBase: "https://example.com/v1",
-      request: { input: "hello" },
-      response: { status: "completed" },
-      error: null,
-    },
-  ]);
+  const [current, legacy] = buildUpstreamAttemptDisplay(log);
+  expect(current.request).toBeNull();
+  expect(current.response).toEqual({ finish_reason: "stop" });
+  expect(legacy).toEqual({
+    callType: "aresponses",
+    provider: "openai",
+    model: "gpt-5.6-luna",
+    apiBase: "https://example.com/v1",
+    request: { input: "hello" },
+    response: { status: "completed" },
+    error: null,
+  });
 });
 
 function assert(condition: unknown, message: string): asserts condition {

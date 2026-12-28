@@ -25,8 +25,8 @@ _MODEL = "sec_" + "1" * 32
 _PROXY = "sec_" + "2" * 32
 
 
-@pytest.fixture
-def installed_v1(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+@pytest.fixture(params=[14, 15])
+def installed_v1(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest):
     home = tmp_path / "home"
     gateway = home / "state/gateway"
     workspace = tmp_path / "workspace"
@@ -48,7 +48,7 @@ def installed_v1(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     with GatewayStateStore(path=gateway / "gateway.sqlite") as store:
         target = {"gateway_id": gateway_id, "workspace_id": workspace_id}
         store.replace_workspace_registry({
-            "schema_version": 14, "gateway_id": gateway_id, "active_workspace": target,
+            "schema_version": request.param, "gateway_id": gateway_id, "active_workspace": target,
             "targets": [{**target, "root_path": str(workspace), "connection_kind": "local"}],
         }, expected_revision=0)
         local = config / "gateway_local.jsonc"

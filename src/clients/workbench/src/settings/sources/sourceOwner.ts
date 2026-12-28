@@ -2,8 +2,9 @@ import { t } from '../../../../shared/core/i18n/index.js';
 import type { GatewayConfigSourceDocumentDTO, GatewayConfigSourceEditRequest, GatewayConfigSourcePreflightDTO, GatewayConfigSourcesDTO } from '@backyard/protocol/json/gateway/v2/public';
 import type { ConfigDefinitionSyncRequest, ConfigSourceDocumentDTO, ConfigSourceEditRequest } from '@backyard/protocol/json/workspace/v2/public';
 import type { GatewayRequestTarget, GatewayWorkspaceRequestTarget } from '../../../../web/src/api/workspaceIdentity.js';
+import type { RequestJsonInit } from '../../../../web/src/api/http.js';
 import { getConfigSourceDocument, inspectSourcePlanModels, watchConfigChanges, listConfigSources, preflightConfigSource,
-  prepareConfigDefinitionCopy, previewConfigDefinitionSync, readConfigDefinitionSync, saveConfigSource } from '../../../../web/src/api/configSources.js';
+  listDefinitionSources, prepareConfigDefinitionCopy, previewConfigDefinitionSync, readConfigDefinitionSync, saveConfigSource } from '../../../../web/src/api/configSources.js';
 import { watchPluginConfigurationSchemas } from '../../../../web/src/api/pluginConfigurationSchemas.js';
 import { gateway } from '../../workspace/agentApi.js';
 import type { PluginConfigurationSchemasDTO } from '@backyard/protocol/json/gateway/v2/service_plugin';
@@ -18,6 +19,31 @@ export function settingsSourceScope(target: Pick<GatewayRequestTarget, 'workspac
   if (!target.workspace_id) return 'gateway';
   return source.layer === 'workspace' || source.layer === 'runtime_override'
     || source.layer === 'source' && source.uri?.startsWith('backyard://workspace/') ? 'workspace' : 'backend';
+}
+
+/** 展示配置层的用途，读写仍使用目录返回的 source_key。 */
+export function workspaceSourceInfo(layer: string) {
+  switch (layer) {
+    case 'inline': return { label: t('workbench.settings.builtInSource'), description: 'workspace_inline.jsonc', detail: t('configuration.sync.inlineHint') };
+    case 'user': return { label: t('workbench.settings.sharedDefaults'), description: 'workspace.jsonc', detail: t('configuration.sync.defaultsHint') };
+    case 'user_local': return { label: t('workbench.settings.sharedOverrides'), description: 'workspace_local.jsonc', detail: t('configuration.sync.overridesHint') };
+    case 'workspace': return { label: t('workbench.settings.workspaceOnly'), description: '.bkyd/workspace.jsonc', detail: t('configuration.sync.workspaceHint') };
+    default: return undefined;
+  }
+}
+
+/** 技术编辑器保留可搜索的来源标识和优先级，层名称与同步选择器一致。 */
+export function sourceEditorChoice(target: GatewayRequestTarget, source: {
+  layer: string; source_key?: string | null; presence: string; precedence: number; uri?: string | null;
+}) {
+  const info = target.workspace_id ? workspaceSourceInfo(source.layer) : undefined;
+  return {
+    sourceKey: source.source_key!,
+    label: info?.label ?? source.source_key!,
+    description: info?.description ?? t('settings.editor.layerPresencePriority', source.layer, source.presence, source.precedence),
+    detail: info ? t('settings.editor.layerPresencePriority', source.source_key!, source.presence, source.precedence) : source.uri ?? undefined,
+    tooltip: source.uri ?? undefined,
+  };
 }
 
 /** 业务投影保持平铺；原文档路径由明确的 Gateway／Workspace 目标决定。 */
@@ -48,7 +74,7 @@ export class ConfigurationSourceOwner {
     if (idempotencyKey) query.set('idempotency_key', idempotencyKey);
     return '/api/gateway/config/sources' + (sourceKey === undefined ? '' : '/' + encodeURIComponent(sourceKey)) + operation + (query.size ? '?' + query : '');
   }
-  private request<T>(path: string, options: RequestInit = {}): Promise<T> {
+  private request<T>(path: string, options: RequestJsonInit = {}): Promise<T> {
     return gateway.request<T>(path, { ...options, target: this.target, cache: 'no-store', headers: {
       'X-Backyard-Target-Gateway-Id': this.target.gateway_id,
       ...(this.target.gateway_connection_id ? { 'X-Backyard-Gateway-Connection-Id': this.target.gateway_connection_id } : {}),
@@ -76,9 +102,9 @@ export class ConfigurationSourceOwner {
       || key && document.edit && document.edit.idempotency_key !== key) throw new Error(t('settings.source.receiptOwnerMismatch'));
     return document;
   }
-  async read(sourceKey: string, key?: string, signal?: AbortSignal): Promise<SourceDocument> {
-    if (this.target.workspace_id) return getConfigSourceDocument(0, this.workspace, sourceKey, { idempotencyKey: key, signal });
-    const document = await this.request<GatewayConfigSourceDocumentDTO>(this.path(sourceKey, '', key), { signal });
+  async read(sourceKey: string, key?: string, signal?: AbortSignal, operation?: 'refresh'): Promise<SourceDocument> {
+    if (this.target.workspace_id) return getConfigSourceDocument(0, this.workspace, sourceKey, { idempotencyKey: key, signal, operation });
+    const document = await this.request<GatewayConfigSourceDocumentDTO>(this.path(sourceKey, '', key), { signal, operation });
     return this.document(document, sourceKey, key);
   }
   intent(sourceKey: string, jsonc: string, baseline: SourceBaseline): SourceIntent {
@@ -93,13 +119,17 @@ export class ConfigurationSourceOwner {
     if (!this.target.workspace_id || !('workspace_id' in intent)) throw new Error(t('configuration.entities.workspaceRequired'));
     return prepareConfigDefinitionCopy(this.workspace, intent, providerId, modelId, name, signal);
   }
-  readDefinitionSync(sourceKey: string, kind: string, selection: readonly string[], signal: AbortSignal) {
+  listDefinitionSources(signal: AbortSignal) {
     if (!this.target.workspace_id) throw new Error(t('configuration.entities.workspaceRequired'));
-    return readConfigDefinitionSync(this.workspace, sourceKey, kind, selection, signal);
+    return listDefinitionSources(this.workspace, signal);
   }
-  previewDefinitionSync(intent: SourceIntent, kind: string, definitions: ConfigDefinitionSyncRequest['definitions'], signal: AbortSignal) {
+  readDefinitionSync(sourceKey: string, selection: readonly string[], signal: AbortSignal, sourceRevision?: string) {
+    if (!this.target.workspace_id) throw new Error(t('configuration.entities.workspaceRequired'));
+    return readConfigDefinitionSync(this.workspace, sourceKey, selection, signal, sourceRevision);
+  }
+  previewDefinitionSync(intent: SourceIntent, definitions: ConfigDefinitionSyncRequest['definitions'], signal: AbortSignal) {
     if (!this.target.workspace_id || !('workspace_id' in intent)) throw new Error(t('configuration.entities.workspaceRequired'));
-    return previewConfigDefinitionSync(this.workspace, intent, kind, definitions, signal);
+    return previewConfigDefinitionSync(this.workspace, intent, definitions, signal);
   }
   async preflight(intent: SourceIntent, signal?: AbortSignal, modelRef?: { provider_id: string; model_id?: string }) {
     if (this.target.workspace_id) return preflightConfigSource(0, this.workspace, intent as ConfigSourceEditRequest, signal, modelRef);

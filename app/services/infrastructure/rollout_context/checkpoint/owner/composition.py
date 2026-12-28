@@ -2,20 +2,17 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from contextlib import nullcontext
-from dataclasses import replace
 
 from app.domain.itemized.assembly_snapshot import ContextAssemblySnapshot
 from app.domain.itemized.enums import BaseDeltaRole, SemanticKind
 from app.domain.itemized.epoch.tool_set import ToolSetSnapshot
+from app.domain.itemized.history_pages import HistoryPages
 from app.domain.itemized.identity.refs import ContextRef
 from app.domain.itemized.plans.contributions import ContextContribution, SourceBinding
 from app.domain.itemized.plans.request import ContextRequestPlan
-from app.domain.itemized.records import CanonicalItemRecord
-from app.services.infrastructure.rollout_context.runtime.composer import (
-    ContextPlanComposer,
-)
+from app.domain.itemized.selection import AdoptedSelection
 from app.services.infrastructure.rollout_context.storage.primitives import (
     RolloutReadSnapshot,
 )
@@ -47,48 +44,6 @@ def _manifest_optional_non_negative_int(value: object, *, field: str) -> int | N
 
 
 class ContextPlanCompositionMixin:
-    def _composer_for(
-        self,
-        session_id: str,
-        thread_id: str,
-        checkpoint_ns: str = "",
-    ) -> ContextPlanComposer:
-        key = (
-            _manifest_string(session_id, field="session_id"),
-            _manifest_string(thread_id, field="thread_id"),
-            checkpoint_ns,
-        )
-        with self._lock:
-            composer = self._context_plan_composers.get(key)
-            if composer is None:
-                composer = ContextPlanComposer()
-                self._context_plan_composers[key] = composer
-            return composer
-
-    def compose_context_plan(
-        self,
-        *,
-        session_id: str,
-        thread_id: str,
-        plan_id: str,
-        refs: Sequence[ContextRef],
-        tool_set: ToolSetSnapshot,
-        history_view_revision: int = 0,
-        source_overlay_epoch: int = 0,
-        compiler_version: str = "itemized-context-v1",
-    ) -> ContextRequestPlan:
-        """业务层唯一的 ContextRequestPlan 入口。"""
-        return self._composer_for(session_id, thread_id).compose(
-            session_id=session_id,
-            thread_id=thread_id,
-            plan_id=plan_id,
-            refs=refs,
-            tool_set=tool_set,
-            history_view_revision=history_view_revision,
-            source_overlay_epoch=source_overlay_epoch,
-            compiler_version=compiler_version,
-        )
-
     def register_context_contribution(
         self,
         session_id: str,
@@ -99,35 +54,17 @@ class ContextPlanCompositionMixin:
         request_content: object | None = None,
         expected_source_revision: str | None = None,
     ) -> None:
-        """登记 middleware/source provenance；贡献正文仍由 request-only source 持有。"""
-        composer = self._composer_for(session_id, thread_id, checkpoint_ns)
-        request_body = contribution.body if request_content is None else request_content
+        """显式草稿只在清单登记成功后发布正文，避免 CAS 失败污染现有草稿。"""
         with self._lock:
-            # SQLite registry 是提交边界；先完成持久化，再更新运行时 ledger/body
-            # cache，避免 storage 失败后出现仅内存可见的 source。
-            source_ordinal = self._storage.assemblies.register_context_contribution(
-                session_id,
-                thread_id,
-                contribution,
-                checkpoint_ns=checkpoint_ns,
+            self._storage.assemblies.register_context_contribution(
+                session_id, thread_id, contribution, checkpoint_ns=checkpoint_ns,
                 expected_source_revision=expected_source_revision,
             )
-            # 唯一 writer 返回同一提交分配的稳定顺序；不为单个 receipt 重读
-            # 整个 registry。assembly 顺序仍由 seal 的 contribution_ordinal 固化。
-            # ledger 与冷恢复统一只镜像已提交 manifest；正文沿原 cache/detail
-            # 提供。相同来源重新观察到正文不改变 immutable contribution 身份。
-            contribution = replace(
-                contribution, body=None,
-                source_ordinal=source_ordinal,
-            )
-            if contribution.replacement_policy == "replaceable":
-                composer.ledger.replace_contribution(contribution)
-            else:
-                composer.ledger.add_contribution(contribution)
-            if request_body is not None:
+            body = contribution.body if request_content is None else request_content
+            if body is not None:
                 self._request_only_content[
                     (session_id, thread_id, checkpoint_ns, contribution.contribution_id)
-                ] = request_body
+                ] = body
 
     def compose_committed_context_plan(
         self,
@@ -156,7 +93,8 @@ class ContextPlanCompositionMixin:
             )
             return self._compose_committed_context_plan(
                 snapshot, plan_id=plan_id, tool_set=tool_set,
-                compiler_version=compiler_version, committed_items=items,
+                compiler_version=compiler_version,
+                committed_refs=committed_context_refs(items, session_id=session_id, thread_id=thread_id),
                 predecessor=predecessor,
             )
 
@@ -167,17 +105,16 @@ class ContextPlanCompositionMixin:
         plan_id: str,
         tool_set: ToolSetSnapshot,
         compiler_version: str = "itemized-context-v1",
-        committed_items: tuple[CanonicalItemRecord, ...],
+        committed_refs: tuple[ContextRef, ...] | HistoryPages[ContextRef],
+        appended: tuple[ContextRef, ...] = (),
         predecessor: ContextAssemblySnapshot | None,
+        source_ids: set[str] | None = None,
     ) -> ContextRequestPlan:
         """组合当前 snapshot 已物化的选集，不重新读取 canonical 正文。"""
         session_id = snapshot.session_id
         thread_id = snapshot.thread_id
         checkpoint_ns = snapshot.checkpoint_ns
-        committed_refs = committed_context_refs(
-            committed_items, session_id=session_id, thread_id=thread_id,
-        )
-        refs = list(committed_refs)
+        refs: list[ContextRef] = []
         seen_overlay_bindings: set[tuple[str, str]] = set()
         active_overlay_contribution_ids: set[str] = set()
         persisted_overlays = self._storage.assemblies.list_source_overlays(
@@ -187,16 +124,14 @@ class ContextPlanCompositionMixin:
             active_only=True,
             snapshot=snapshot,
         )
-        inherited_selections = {
-            entry.contribution_id for entry in (() if predecessor is None else predecessor.selection)
-            if entry.included and entry.availability == "available"
-        }
-        inherited_overlays = {
-            source.source_binding.overlay_id
-            for source in (() if predecessor is None else predecessor.contributions)
-            if source.contribution_id in inherited_selections and source.source_binding is not None
-            and source.source_binding.overlay_id is not None
-        }
+        inherited_overlays: set[str] = set()
+        # 已验证前缀只需原选集和本次来源。overlay 的 backing 必须重新按当前活动状态选择。
+        for source in (() if predecessor is None else predecessor.selected_contributions):
+            binding = source.source_binding
+            if binding is not None and binding.overlay_id is not None:
+                inherited_overlays.add(binding.overlay_id)
+            elif source_ids is not None:
+                source_ids.add(source.contribution_id)
         active_overlays = [
             overlay
             for overlay in persisted_overlays
@@ -326,12 +261,12 @@ class ContextPlanCompositionMixin:
         history_view_revision = snapshot.manifest.history_view_revision
         source_overlay_epoch = snapshot.manifest.source_overlay_epoch
         active_view_id = self._storage.checkpoints.active_view_id(snapshot)
-        composer = self._composer_for(session_id, thread_id, checkpoint_ns)
         loaded_contributions = self._storage.assemblies.list_context_contributions(
             session_id,
             thread_id,
             checkpoint_ns=checkpoint_ns,
             overlay_contribution_ids=active_overlay_contribution_ids,
+            source_ids=source_ids,
             snapshot=snapshot,
         )
         for contribution in loaded_contributions:
@@ -380,14 +315,16 @@ class ContextPlanCompositionMixin:
                 "plan-order-integrity: active overlay contribution manifest 缺失: "
                 + ",".join(missing_overlay_contributions)
             )
-        # storage snapshot 是本次 plan 的唯一 registry 输入；清掉同一
-        # session 内已失效的 in-memory overlay，避免重启前后映射集合不同。
-        composer.ledger.reconcile_contributions(loaded_contributions)
-        return composer.compose(
+        # 同一次读取已按 registry 的 source_ordinal 和 identity 排序，直接绑定到本次计划。
+        return self._context_plan_composer.compose(
+            contributions=loaded_contributions,
             session_id=session_id,
             thread_id=thread_id,
             plan_id=plan_id,
-            refs=tuple(refs),
+            refs=tuple(refs), committed=committed_refs, appended=appended,
+            previous=predecessor.selection.local_index if predecessor is not None and isinstance(
+                predecessor.selection, AdoptedSelection
+            ) else None,
             tool_set=tool_set,
             history_view_revision=history_view_revision,
             source_overlay_epoch=source_overlay_epoch,

@@ -21,6 +21,7 @@ const active = new Map();
 const receipts = [];
 const sendAttempts = [];
 let nextSendOutcome;
+let releaseSend;
 let starts = 0, stops = 0, eventStreamStarts = 0, eventStreamActive = 0, channelContext;
 
 function providerIdentity(context) {
@@ -128,18 +129,22 @@ const handler = {
   },
   async send(request) {
     if (!active.has(request.account_id)) throw new PluginChannelError("fixture_account_not_connected", "Fixture 账号未连接");
-    const controlledOutcome = nextSendOutcome;
-    nextSendOutcome = undefined;
+    const controlledOutcome = nextSendOutcome?.segment_index === request.segment.segment_index
+      ? nextSendOutcome.outcome : undefined;
+    if (controlledOutcome) nextSendOutcome = undefined;
     sendAttempts.push({
       account_id: request.account_id,
       source_message_id: request.source_message_id,
       delivery_id: request.segment.delivery_id,
       segment_index: request.segment.segment_index,
-      outcome: controlledOutcome ?? "sent",
+      outcome: controlledOutcome === "hold" ? "sent" : controlledOutcome ?? "sent",
     });
     if (sendAttempts.length > 256) sendAttempts.splice(0, sendAttempts.length - 256);
     if (controlledOutcome === "unknown") {
       throw new Error("Fixture 发送已开始但未取得平台终态");
+    }
+    if (controlledOutcome === "failed") {
+      throw new PluginChannelError("platform_rejected", "平台明确拒绝", false, { deliveryOutcome: "failed" });
     }
     const platformMessageId = `fixture-${request.segment.delivery_id}-${request.segment.segment_index}`;
     receipts.push({
@@ -151,6 +156,10 @@ const handler = {
       platform_message_id: platformMessageId,
     });
     if (receipts.length > 256) receipts.splice(0, receipts.length - 256);
+    // 平台已经实收，在返回 SDK 回执前允许测试通过正式入口改绑。
+    if (controlledOutcome === "hold") {
+      await new Promise(resolve => { releaseSend = resolve; });
+    }
     return platformMessageId;
   },
 };
@@ -210,11 +219,17 @@ server = http.createServer(async (request, response) => {
     if (pathname === "/test/channels/send-outcome") {
       if (request.method !== "POST") throw Object.assign(new Error("send-outcome 只接受 POST"), { statusCode: 405 });
       const payload = await readJson(request);
-      if (payload.outcome !== "unknown" || nextSendOutcome !== undefined) {
-        throw Object.assign(new Error("send-outcome 必须设置唯一的 unknown 一次性结果"), { statusCode: 409 });
+      const segment = payload.segment_index ?? 0;
+      if (payload.outcome === "release" && releaseSend) {
+        releaseSend();
+        releaseSend = undefined;
+      } else if (["unknown", "failed", "hold"].includes(payload.outcome)
+          && Number.isSafeInteger(segment) && segment >= 0 && !nextSendOutcome && !releaseSend) {
+        nextSendOutcome = { outcome: payload.outcome, segment_index: segment };
+      } else {
+        throw Object.assign(new Error("send-outcome 必须指定唯一的一次性分段结果或释放已挂起的回执"), { statusCode: 409 });
       }
-      nextSendOutcome = payload.outcome;
-      sendJson(response, 200, { accepted: true, outcome: nextSendOutcome });
+      sendJson(response, 200, { accepted: true, outcome: payload.outcome });
       return;
     }
     if (request.method !== "GET") throw Object.assign(new Error("Fixture 观察端点只接受 GET"), { statusCode: 405 });
@@ -223,7 +238,7 @@ server = http.createServer(async (request, response) => {
         instance_id: management.identity.instance_id,
         attempts: sendAttempts,
         receipts,
-        next_send_outcome: nextSendOutcome ?? null,
+        next_send_outcome: nextSendOutcome?.outcome ?? null,
       });
       return;
     }

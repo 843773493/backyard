@@ -374,6 +374,7 @@ def summary(detail: TurnDetailDTO) -> TurnSummaryDTO:
                 "completed_at",
             },
         ),
+        history_gaps=detail.history_gaps,
         source_message_ids=detail.source_message_ids[:32],
         source_message_count=len(detail.source_message_ids),
         sources_truncated=len(detail.source_message_ids) > 32,

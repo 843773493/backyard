@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import fields, replace
 
-from app.domain.itemized.hashing import canonical_json_bytes, content_hash
+from app.domain.itemized.hashing import canonical_json_bytes
 from app.domain.itemized.identity.item_projection import (
     ItemProjectionIdentity,
     ItemProjectionManifest,
@@ -25,6 +25,36 @@ from app.services.mapping.itemized.canonical_langchain import (
     project_reasoning_carrier,
 )
 from app.services.mapping.itemized.content_blocks import semantic_content_payload
+
+
+def same_message_value(left: object, right: object) -> bool:
+    """比较已接纳的 JSON 值，不为每次重试重新编码整份正文。"""
+    if left is right:
+        return True
+    if isinstance(left, str):
+        return left == right
+    if isinstance(left, bool) or isinstance(right, bool):
+        return False
+    if isinstance(left, (list, tuple)):
+        return isinstance(right, (list, tuple)) and len(left) == len(right) and all(
+            same_message_value(a, b) for a, b in zip(left, right, strict=True)
+        )
+    if isinstance(left, Mapping):
+        return isinstance(right, Mapping) and len(left) == len(right) and all(
+            key in right and same_message_value(value, right[key]) for key, value in left.items()
+        )
+    # 超出安全整数范围的数可能有相同的 IEEE-754 表示，仅核对该叶值的 JCS 语义。
+    if isinstance(left, (int, float)) and isinstance(right, (int, float)) and abs(left) >= 2**53:
+        return canonical_json_bytes(left) == canonical_json_bytes(right)
+    return left == right
+
+
+def same_message_body(left: Mapping[str, object], right: Mapping[str, object]) -> bool:
+    """比较正文，逻辑消息 ID 由调用方按其定位方式核对。"""
+    return all(
+        same_message_value(left.get(key), right.get(key))
+        for key in ("content", "tool_calls", "invalid_tool_calls", "artifact", "tool_call_id")
+    )
 
 
 def message_projection_id(item: CanonicalItemRecord) -> str:
@@ -96,8 +126,7 @@ def expand_message(
         else:
             payload_kind = "structured_content"
             payload = {"content": anchor.payload, "invalid_tool_calls": list(invalid_tool_calls)}
-        result[-1] = replace(anchor, payload=payload, payload_kind=payload_kind,
-                             content_hash=content_hash(payload_kind, payload))
+        result[-1] = replace(anchor, payload=payload, payload_kind=payload_kind)
     return tuple(result)
 
 
@@ -227,18 +256,15 @@ def restore_group_manifests(
                 else {key: value for key, value in item.payload.items() if key not in binding_keys}
             )
             values["payload"] = {**payload, **binding}
-            values["content_hash"] = content_hash(item.payload_kind, values["payload"])
         if manifest.tool_execution is not None:
             if item.semantic_kind != "tool_result" or not isinstance(values["payload"], Mapping):
                 raise ValueError("checkpoint 工具执行证据只属于结构化 tool_result")
             # 轻量 manifest 是原结果 payload 的镜像，不是 canonical 顶层字段。
             values["payload"] = {**values["payload"], "tool_execution": manifest.tool_execution.to_dict()}
-            values["content_hash"] = content_hash(item.payload_kind, values["payload"])
         if manifest.tool_outcome is not None:
             if item.semantic_kind != "tool_result" or not isinstance(values["payload"], Mapping):
                 raise ValueError("checkpoint 结果 marker 只属于结构化 tool_result")
             values["payload"] = {**values["payload"], "tool_outcome": manifest.tool_outcome}
-            values["content_hash"] = content_hash(item.payload_kind, values["payload"])
         evidence = manifest.tool_result_evidence
         if evidence is not None:
             if item.semantic_kind != "tool_result" or not isinstance(
@@ -254,14 +280,13 @@ def restore_group_manifests(
                     "checkpoint text tool_result evidence 与消息调用/正文不一致"
                 )
             values["payload_kind"], values["payload"] = "text", item.payload["content"]
-            values["content_hash"] = content_hash("text", values["payload"])
         # 已解析的 typed 字段直接参与比较和 replace，不再字典往返或重复构造。
         # 镜像与正文未变时复用候选；自由扩展仍按 JCS 比较，不能把布尔值当作数字。
         candidate = (
             item
             if values["payload"] is item.payload
             and all(getattr(item, name) == value for name, value in values.items())
-            and canonical_json_bytes(manifest.extensions) == canonical_json_bytes(item.extensions)
+            and same_message_value(manifest.extensions, item.extensions)
             else replace(item, **values)
         )
         if candidate.projection_group != item.projection_group:

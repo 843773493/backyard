@@ -42,13 +42,18 @@
 
 #### Scenario: 刷新和后端重启不丢失协作身份
 
-- **WHEN** 测试harness在target进程外持有`CommunicationAdmissionBarrier`协调状态，target经内部test port在一条communication已经target-accepted但尚未execution-bound时暂停；测试重启target workspace backend，新进程重连同一barrier，随后由harness释放，在source尚未调用read/wait时先观察只读communication/trace证据，再调用wait并刷新页面
-- **THEN** InboxAdmissionWorker已主动恢复同一job/turn binding，wait只观察该binding并只产生一次目标ambient item；main/child locator、独立历史、communication/wait 终态、cold residency、item 数量和时序及侧边栏选择均从权威持久事实恢复。需要续跑原执行时，依据该执行检查点校验 Graph 与调度结构
+- **WHEN** 测试装具在目标进程外持有 `CommunicationAdmissionBarrier`，分别在收件已持久接收但尚未提交 Thread 输入、输入已受理但尚未结清收件租约时暂停。重启目标工作区后端并释放原屏障，在来源调用 read/wait 前先检查只读通信与 Trace 证据，再调用 wait 并刷新页面
+- **THEN** InboxAdmissionWorker 按原 admission_id 与 payload_hash 恢复同一条 Thread 输入。排队期间允许尚无 Job，队列领取后按原操作查得唯一 Job 和 Turn。wait 只观察，目标历史仅产生一条对应输入。主线程和子线程的位置、独立历史、通信与等待终态、冷驻留、Item 数量和时序及侧边栏选择均从权威持久事实恢复。需要续跑原执行时，依据该执行检查点校验 Graph 与调度结构
+
+#### Scenario: 同批收件部分失败时保留其他回报
+
+- **WHEN** 同一 Session 恢复多条收件，其中一条已获 Thread 输入回执，另一条提交失败
+- **THEN** 已结算收件仍通知委派回报和等待方，失败的收件保留原身份和错误，批次显式报告失败。再次恢复只提交尚未结清的输入，不重发成功消息
 
 #### Scenario: source 丢失 receipt 后仍只投递一次
 
-- **WHEN**target已经durable acceptance，而source在持久化receipt前由harness终止；测试重启source并恢复同一tool/API invocation
-- **THEN**source按原send operation找回同一outbox/communication，target以新grant返回原acceptance receipt；DOM、双端communication/trace和target history证明没有第二个ambient item、Job、Turn或可见消息。AgentLoop 自动续接仅适用于 itemized identity requirement 定义的可证明非终态 pending `send/read/wait` checkpoint；丢失 receipt 本身不授权重放 Provider 或其它外部副作用
+- **WHEN** 目标已持久接收通信，来源在持久化回执前被测试装具终止，重启后恢复同一工具或 API 操作
+- **THEN** 来源按原发送操作找回同一发件箱记录和通信身份。目标经新授权返回原接收回执。DOM、双端通信记录、Trace 和目标历史证明没有重复的 Thread 输入、Job、Turn 或可见消息。AgentLoop 自动续接仅适用于 itemized identity requirement 定义的可证明非终态 pending `send/read/wait` checkpoint。丢失回执本身不授权重放 Provider 或其它外部副作用
 
 #### Scenario: source 丢失 read 或 wait response 后恢复同一 observation
 
@@ -68,8 +73,8 @@
 
 #### Scenario: Session 删除与新副作用在 Web E2E 中线性化
 
-- **WHEN**E2E用外置barrier分别让child发布、team fanout、target inbox/execution binding及独立`skill_load`/ToolSet control与同一Session删除竞争，并在workspace catalog已deleting但部分local fence仍active的故障点重启backend
-- **THEN**操作先行时只存在捕获旧generation的可恢复lease且删除等待terminal；删除先行时没有新thread/context/inbox/ambient/wakeup/Job/attachment副作用。cold history在topology shared内取得shared `SessionReadGuard`后立即释放topology，原reader尚未完成时删除即可提交catalog deleting并拒绝新reader；已开始的reader可完成，删除等待其guard及全部handle关闭后才关闭local fence并隔离目录；catalog已deleting但部分local fence仍active的崩溃恢复窗口只允许catalog metadata观察，新的thread history/detail和mutation明确`session_deletion_pending`。删除排空期间不持gate，受许可旧lease可短时重取gate完成settlement，随后继续同一删除且不重新active或接受late callback
+- **WHEN**E2E用外置barrier分别让child发布、team fanout、目标收件、Thread 输入提交及队列领取及独立`skill_load`/ToolSet control与同一Session删除竞争，并在workspace catalog已deleting但部分local fence仍active的故障点重启backend
+- **THEN**操作先行时只存在捕获旧generation的可恢复lease且删除等待terminal；删除先行时没有新增 Thread、上下文、收件、队列输入、唤醒、Job 或附件等副作用。cold history在topology shared内取得shared `SessionReadGuard`后立即释放topology，原reader尚未完成时删除即可提交catalog deleting并拒绝新reader；已开始的reader可完成，删除等待其guard及全部handle关闭后才关闭local fence并隔离目录；catalog已deleting但部分local fence仍active的崩溃恢复窗口只允许catalog metadata观察，新的thread history/detail和mutation明确`session_deletion_pending`。删除排空期间不持gate，受许可旧lease可短时重取gate完成settlement，随后继续同一删除且不重新active或接受late callback
 - **AND**target read/wait在建立`RemoteObservationRecord`前同样竞争gate；删除先行时无snapshot/baseline/subscription，observation先行时删除返回明确target-deleted或完成原冻结结果并等待lease terminal。catalog tombstone后普通resolver不可打开隔离节点，但source丢失response后可在恢复窗口内以同一source call和新授权定点取得相同terminal envelope；窗口结束才物理清理并明确`operation-retry-expired`，不因最长300秒wait遗失恢复事实或静默重开
 
 #### Scenario: Web E2E 验证 copy 的 source snapshot 与删除竞态

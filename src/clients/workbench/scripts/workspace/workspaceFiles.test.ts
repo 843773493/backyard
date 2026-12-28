@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test, spyOn } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, test, spyOn } from 'bun:test';
 import { URI } from '../../upstream/src/vs/base/common/uri.js';
 import { addTrailingPathSeparator, joinPath, relativePath, isEqualOrParent } from '../../upstream/src/vs/base/common/resources.js';
 import { FileService } from '../../upstream/src/vs/platform/files/common/fileService.js';
@@ -6,6 +6,7 @@ import { FileType, FileChangeType, FileSystemProviderErrorCode, toFileSystemProv
 import { VSBuffer } from '../../upstream/src/vs/base/common/buffer.js';
 import { NullLogService } from '../../upstream/src/vs/platform/log/common/log.js';
 import { UriIdentityService } from '../../upstream/src/vs/platform/uriIdentity/common/uriIdentityService.js';
+import { workspaceContext } from '../../src/workspace/workspaceContext.js';
 import { gateway, GatewayRequestError } from '../../src/workspace/agentApi.js';
 import { installBackendFiles, workspaceFileUri, workspaceFileSource, workspaceFileEditorInput, workspaceFileMimeType } from '../../src/workspace/workspaceFiles.js';
 import type { IEditorResolverService } from '../../upstream/src/vs/workbench/services/editor/common/editorResolverService.js';
@@ -27,7 +28,12 @@ const owner = { gatewayId: 'gateway_file_test', workspaceId: 'workspace-a' };
 const ownerKey = gatewayWorkspaceKey(owner);
 const root = `backyard://${owner.gatewayId}/workspace/${owner.workspaceId}/resources/files/root`;
 
-afterEach(restoreGatewayTestEnvironment);
+const initial = workspaceContext.getSnapshot();
+beforeEach(() => workspaceContext.publish({ ...initial, gatewayId: owner.gatewayId }));
+afterEach(() => {
+  workspaceContext.publish(initial);
+  restoreGatewayTestEnvironment();
+});
 
 function rawFileResponses(respond: (request: GatewayFetchRequest) => Response | Promise<Response>) {
   const requests: GatewayFetchRequest[] = [];
@@ -158,6 +164,7 @@ describe('后端文件目录根和稳定投影', () => {
         const [endpoint, options, routeId] = request.mock.calls.at(-1)!;
         expect(endpoint).toBe(`/api/v1/workspaces/${owner.workspaceId}/resources/navigation`);
         expect(options?.method).toBe('POST');
+        expect(options?.operation).toBe('read');
         expect(JSON.parse(String(options?.body))).toEqual({ uri: path, operation: 'describe' });
         expect(routeId).toBe(ownerKey);
       }
@@ -169,11 +176,28 @@ describe('后端文件目录根和稳定投影', () => {
     } finally { discovery.mockRestore(); request.mockRestore(); files.dispose(); }
   });
 
+});
+
+describe('文件写入与操作回执', () => {
+  let restoreEvents: () => void;
+  beforeEach(() => {
+    const events = spyOn(fileEvents, 'streamWorkspaceFileEvents').mockImplementation(async (port, paths, options) => {
+      if (!options?.operations || !options.signal) throw new Error('缺少文件操作观察范围');
+      const { operations, signal } = options;
+      expect([port, paths, options.workspaceId, operations.workspaceId]).toEqual([0, [], ownerKey, owner.workspaceId]);
+      // 就绪后才查首份回执。首读期间的变化事件要求再次读取尚未终态的操作。
+      options.onReady?.([]);
+      options.onBatch?.({ operation_ids: [...operations.ids], event_id: 1, overflow: false, changes: [], directories: [], invalidated_roots: [], snapshots: [] });
+      await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+    });
+    restoreEvents = () => events.mockRestore();
+  });
+  afterEach(() => restoreEvents());
+
   for (const concurrentWrite of [false, true]) test(`首次文件写入复用 create intent 与空文件 CAS，创建后并发修改=${concurrentWrite}`, async () => {
     const files = fileService();
     const path = root + '/.vscode/settings.json';
     const resource = workspaceFileUri(owner, path, root);
-    const workspaceKey = gatewayWorkspaceKey(owner);
     const store = await openWorkspaceFileIntentStore();
     const request = spyOn(gateway, 'request');
     const roots = spyOn(fileApi, 'getWorkspaceFileRoots').mockResolvedValue({ workspace_uri: root, filesystem_uri: 'backyard://gateway/gateway_file_test/resources/files/root', filesystem_label: '/' });
@@ -219,11 +243,10 @@ describe('后端文件目录根和稳定投影', () => {
           if (uri === root || created.has(uri)) return { node: { uri, resource_shape: uri === path ? 'file' : 'directory', stat: { size: currentContent.length, modified_at_ms: 1, changed_at_ms: 1 } } };
           throw new GatewayRequestError(404, 'Not Found', 'missing', endpoint, 'missing');
         }
-        if (endpoint.startsWith('/api/v1/workspace/files?')) {
+        if (endpoint.startsWith('/api/v1/workspace/files/directory-revision?')) {
           const directory = new URLSearchParams(endpoint.split('?')[1]).get('path')!;
-          order.push(`list:${directory}`);
-          return { path: directory, directory_key: { workspace_id: owner.workspaceId, scope: 'workspace', root, path: directory },
-            directory_revision: 2, items: [], root_path: root, truncated: false, limit: 500 };
+          order.push(`revision:${directory}`);
+          return { exists: true, directory_key: { workspace_id: owner.workspaceId, scope: 'workspace', root, path: directory }, directory_revision: 2 };
         }
         if (endpoint.startsWith('/api/v1/workspace/files/content?') && options?.method === 'PUT') {
           const update = JSON.parse(String(options.body));
@@ -239,7 +262,7 @@ describe('后端文件目录根和稳定投影', () => {
       expect(create.mock.calls.map(([, directoryPath, payload]) => [directoryPath, payload.name, payload.kind])).toEqual([
         [root, '.vscode', 'directory'], [root + '/.vscode', 'settings.json', 'file'],
       ]);
-      expect(order.indexOf(`status:${previous.intent.client_operation_id}`)).toBeLessThan(order.indexOf(`list:${root}`));
+      expect(order.indexOf(`status:${previous.intent.client_operation_id}`)).toBeLessThan(order.indexOf(`revision:${root}`));
       expect(create.mock.calls.map(([, , payload]) => payload.intent.client_sequence)).toEqual([
         previous.intent.client_sequence + 1, previous.intent.client_sequence + 2,
       ]);
@@ -248,7 +271,7 @@ describe('后端文件目录根和稳定投影', () => {
       expect(currentContent).toBe(concurrentWrite ? 'external writer' : '{}');
       expect(request.mock.calls.filter(([endpoint, options]) => endpoint.startsWith('/api/v1/workspace/files/content?') && options?.method !== 'PUT')).toHaveLength(concurrentWrite ? 1 : 0);
       expect(await store.load(scope)).toEqual([]);
-      expect(roots.mock.calls[0]).toEqual([0, workspaceKey]);
+      expect(roots).not.toHaveBeenCalled();
     } finally { await store.remove(previous); create.mockRestore(); status.mockRestore(); raw.mockRestore(); roots.mockRestore(); request.mockRestore(); files.dispose(); }
   });
 
@@ -339,7 +362,7 @@ describe('后端文件目录根和稳定投影', () => {
               stat: { size: content.get(uri)?.length ?? 0, modified_at_ms: 1, changed_at_ms: 1 } } };
             throw new GatewayRequestError(404, 'Not Found', '新文件尚未创建', endpoint, 'mkdirp-file-missing');
           }
-          if (endpoint.startsWith('/api/v1/workspace/files?')) {
+          if (endpoint.startsWith('/api/v1/workspace/files/directory-revision?')) {
             const directory = new URLSearchParams(endpoint.split('?')[1]).get('path')!;
             expect([root, parent]).toContain(directory);
             if (directory === root) {
@@ -347,8 +370,7 @@ describe('后端文件目录根和稳定投影', () => {
               if (++parentSnapshots === 2) bothSnapshots.resolve();
               await bothSnapshots.promise;
             }
-            return { path: directory, directory_key: { workspace_id: owner.workspaceId, scope: 'workspace', root, path: directory },
-              directory_revision: 1, items: [], root_path: root, truncated: false, limit: 500 };
+            return { exists: true, directory_key: { workspace_id: owner.workspaceId, scope: 'workspace', root, path: directory }, directory_revision: 1 };
           }
           if (endpoint.startsWith('/api/v1/workspace/files/content?') && options?.method === 'PUT') {
             const path = new URLSearchParams(endpoint.split('?')[1]).get('path')!;
@@ -458,8 +480,7 @@ describe('后端文件目录根和稳定投影', () => {
           stat: { size: content?.length ?? 0, modified_at_ms: 1, changed_at_ms: 1 } } };
         throw new GatewayRequestError(404, 'Not Found', '文件尚未创建', endpoint, 'recovery-file-missing');
       }
-      if (endpoint.startsWith('/api/v1/workspace/files?')) return { path: root, directory_key: input.directoryKey,
-        directory_revision: 1, items: [], root_path: root, truncated: false, limit: 500 };
+      if (endpoint.startsWith('/api/v1/workspace/files/directory-revision?')) return { exists: true, directory_key: input.directoryKey, directory_revision: 1 };
       if (endpoint.startsWith('/api/v1/workspace/files/content?') && options?.method === 'PUT') {
         const update = JSON.parse(String(options.body));
         expect(update.expected_revision).toBe(createHash('sha256').update('').digest('hex'));
@@ -625,6 +646,9 @@ describe('后端文件目录根和稳定投影', () => {
     } finally { await store.remove(record); create.mockRestore(); status.mockRestore(); roots.mockRestore(); }
   });
 
+});
+
+describe('后端文件正文和观察', () => {
   test('stat 不推进读入版本，保存仍以原内容 CAS 拒绝覆盖', async () => {
     const files = fileService();
     const path = root + '/x.txt';
@@ -729,6 +753,8 @@ describe('后端文件目录根和稳定投影', () => {
         body.resolve();
         expect(await observed).toMatchObject({ name: 'AbortError' });
         expect(raw.length - before).toBe(1);
+        // 旧读取已撤销。用户再次保存前，原入口须已恢复身份。
+        if (interruption === 'credential') workspaceContext.publish({ ...workspaceContext.getSnapshot(), gatewayId: owner.gatewayId });
         await provider.writeFile(resource, new TextEncoder().encode('saved'), { create: false, overwrite: true, unlock: false, atomic: false });
         expect(JSON.parse(String(request.mock.calls.at(-1)?.[1]?.body)).expected_revision).toBe(createHash('sha256').update('original').digest('hex'));
       } finally {
@@ -858,7 +884,7 @@ describe('后端文件目录读取', () => {
       }
       expect(stat.mock.calls).toEqual([[resource]]); expect(readdir.mock.calls).toEqual([[resource]]);
       expect(request.mock.calls).toEqual([[`/api/v1/workspaces/${owner.workspaceId}/resources/navigation`, {
-        method: 'POST', body: JSON.stringify({ uri: root, operation: 'describe' }),
+        method: 'POST', operation: 'read', body: JSON.stringify({ uri: root, operation: 'describe' }),
       }, ownerKey]]);
       expect(list.mock.calls).toEqual([[0, root, ownerKey, undefined, { complete: true }]]);
       expect(discovery).not.toHaveBeenCalled();

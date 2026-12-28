@@ -1,7 +1,7 @@
-"""itemized v2 schema 的闭合集合与兼容矩阵。
+"""Item schema 的闭合集合与兼容矩阵。
 
 本模块只包含 provider-neutral 的值域和组合校验，不访问 SQLite、JSONL、
-LangChain 或 provider。所有 v2 reader/writer 必须使用这里的矩阵，避免
+LangChain 或 provider。所有读写入口必须使用这里的矩阵，避免
 不同投影器各自解释 semantic/payload/status。
 """
 
@@ -32,7 +32,6 @@ CORE_FIELDS = (
     "status",
     "producer_ref",
     "payload",
-    "content_hash",
     "created_at",
     "extensions",
 )

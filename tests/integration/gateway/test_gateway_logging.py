@@ -193,7 +193,7 @@ def test_warning_keeps_real_terminal_tool_bytes_and_workspace_records(logging_ca
     }}]}, {"content": "已读取原始输出和退出码。"}]
     calls = case.replay.control.plan_model_calls(session_id, thread_id, [cast(list[dict[str, object]], build_cassette(
         asset_id="logging-terminal-bytes", model="e2e-stub-model",
-        url="https://opencode.ai/zen/v1/chat/completions",
+        url="https://provider.invalid/v1/chat/completions",
         frames=chat_completion_frames(
             response_id=f"chatcmpl-logging-{index}", model="e2e-stub-model",
             deltas=({"role": "assistant", **reply},),

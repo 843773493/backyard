@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
@@ -13,10 +14,12 @@ from fastapi import HTTPException
 from starlette.requests import HTTPConnection, Request
 
 from app.core.path_utils import get_gateway_root
+from app.core.search_deadline import bounded_seconds
 from app.gateway.auth import GatewayAuthContext
 from app.gateway.credentials import FederationCredential, FederationCredentialStore
 from app.gateway.protocol.proxy import is_realtime_subscription_path
 from app.gateway.proxy_upstream import (
+    UPSTREAM_RESPONSE_HEADERS_TIMEOUT_SECONDS,
     ProxyStreamingResponse,
     UpstreamResponseBody,
     budgeted_realtime_response,
@@ -24,8 +27,14 @@ from app.gateway.proxy_upstream import (
     send_upstream_request,
 )
 from app.gateway.registry import GatewayWorkspaceRegistry, WorkspaceRouteLease
+from app.gateway.registry.core import RemoteGatewayReference
 from app.gateway.registry.routes import BackendManagementRoute
 from app.protocol.event_stream import EVENT_NO_CACHE_HEADERS
+from app.protocol.gateway_http import (
+    ENTRY_GATEWAY_ID_HEADER,
+    GATEWAY_READ_DEADLINE_HEADER,
+    GATEWAY_REGISTRATION_ID_HEADER,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -34,19 +43,52 @@ class GatewayManagementRoute:
     remote: bool
     headers: dict[str, str]
     leases: list[WorkspaceRouteLease]
-    connection_id: str | None = None
-    connection_identity: tuple[object, object] | None = None
+    reference: RemoteGatewayReference
     management_routes: tuple[BackendManagementRoute, ...] = ()
     credential: FederationCredential = field(kw_only=True)
     stopped: asyncio.Event = field(default_factory=asyncio.Event)
 
+    @property
+    def connection_id(self) -> str:
+        return self.reference.connection_id
+
+
+async def wait_for_remote_read(
+    request: Request, *, gateway_id: str, connection_id: str | None, workspace_id: str | None = None,
+) -> None:
+    """仅限本跳已核验的读取。等待后仍由原路由入口重新取得租约和凭据。"""
+    raw = request.headers.get(GATEWAY_READ_DEADLINE_HEADER)
+    if raw is None:
+        return
+    registry: GatewayWorkspaceRegistry = request.app.state.registry
+    if request.headers.get(ENTRY_GATEWAY_ID_HEADER, registry.gateway_id) != registry.gateway_id:
+        raise LookupError("原入口 Gateway 已更换")
+    connection = (registry.connection_for_gateway(gateway_id, connection_id=connection_id)
+                  if workspace_id is None else registry.remote_connection_for_target(
+                      registry.resolve((gateway_id, workspace_id)), connection_id=connection_id,
+                  ))
+    registration = request.headers.get(GATEWAY_REGISTRATION_ID_HEADER, connection.registration_id)
+    try:
+        remaining = bounded_seconds(UPSTREAM_RESPONSE_HEADERS_TIMEOUT_SECONDS, float(raw), utc_now=time.time())
+    except ValueError as error:
+        raise HTTPException(400, "Gateway 读取期限无效") from error
+    try:
+        await registry.wait_for_connection_read(
+            connection.connection_id, registration_id=registration,
+            deadline=asyncio.get_running_loop().time() + remaining,
+        )
+    except TimeoutError as error:
+        raise HTTPException(504, "等待原 Gateway 连接超时") from error
+    if connection_id is None:
+        # 等待期间另一条连接可能使隐式选择产生歧义，不能改投新登记。
+        current = (registry.connection_for_gateway(gateway_id) if workspace_id is None else
+                   registry.remote_connection_for_target(registry.resolve((gateway_id, workspace_id))))
+        if current.registration_id != registration:
+            raise LookupError("等待期间原 Gateway 连接已变化")
+
 
 def check_management_route(request: HTTPConnection, route: GatewayManagementRoute) -> None:
-    if route.connection_id is not None:
-        registry = request.app.state.registry
-        current = registry.remote_gateway_route_identity(route.connection_id)
-        if route.connection_identity is None or any(before is not after for before, after in zip(route.connection_identity, current, strict=True)):
-            raise LookupError("远端 Gateway 管理路由已换代，请重新发现原目标")
+    request.app.state.registry.require_remote_gateway_reference(route.reference)
     if any(lease.invalidated.is_set() for lease in route.leases):
         raise LookupError("Backend 管理路由已失效")
 
@@ -59,8 +101,11 @@ def management_gateway_route(request: HTTPConnection, *, gateway_id: str,
     registry = request.app.state.registry
     if not isinstance(registry, GatewayWorkspaceRegistry):
         raise TypeError("Gateway 原 registry 尚未初始化")
+    if request.headers.get(ENTRY_GATEWAY_ID_HEADER, registry.gateway_id) != registry.gateway_id:
+        raise LookupError("原入口 Gateway 已更换")
+    registration_id = request.headers.get(GATEWAY_REGISTRATION_ID_HEADER)
     if gateway_id == registry.gateway_id:
-        if gateway_connection_id is not None:
+        if gateway_connection_id is not None or registration_id is not None:
             raise ValueError("原生 Gateway 不能指定远端连接")
         yield None
         return
@@ -71,17 +116,12 @@ def management_gateway_route(request: HTTPConnection, *, gateway_id: str,
             registry.resolve((gateway_id, workspace_id)), connection_id=gateway_connection_id,
         )
     else:
-        connections = [connection for connection in registry.remote_gateway_connections()
-                       if connection.remote_gateway_id == gateway_id
-                       and (gateway_connection_id is None or connection.connection_id == gateway_connection_id)]
-        if len(connections) != 1:
-            raise LookupError("目标 Gateway 管理连接不能唯一确定，请明确 gateway_connection_id")
-        connection = connections[0]
-    credential = FederationCredentialStore(storage_path=get_gateway_root() / "credentials/federation.json").get(connection.connection_id)
-    identity = registry.remote_gateway_route_identity(connection.connection_id)
+        connection = registry.connection_for_gateway(gateway_id, connection_id=gateway_connection_id)
     if streaming is None:
         streaming = request.scope["type"] == "websocket" or is_realtime_subscription_path(request.scope["method"], request.url.path)
-    reference = registry.acquire_remote_gateway_reference(connection.connection_id, streaming=streaming)
+    reference = registry.acquire_remote_gateway_reference(
+        connection.connection_id, streaming=streaming, expected_registration_id=registration_id,
+    )
     def check() -> None:
         try:
             check_management_route(request, route)
@@ -92,9 +132,10 @@ def management_gateway_route(request: HTTPConnection, *, gateway_id: str,
         except LookupError:
             route.stopped.set()
     try:
+        credential = FederationCredentialStore(storage_path=get_gateway_root() / "credentials/federation.json").get(connection.connection_id)
         route = GatewayManagementRoute(reference.base_url, True, {"X-Request-ID": get_request_id(request),
             "X-Backyard-Federation-Token": credential.token, "X-Backyard-Target-Gateway-Id": gateway_id,
-            "X-Backyard-Gateway-Id": registry.gateway_id}, [], connection.connection_id, identity, credential=credential)
+            "X-Backyard-Gateway-Id": registry.gateway_id}, [], reference, credential=credential)
         check_management_route(request, route)
         registry.add_directory_observer(check)
         try:

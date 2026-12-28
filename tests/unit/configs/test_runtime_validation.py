@@ -12,6 +12,7 @@ from app.services.infrastructure.config.source_uri import config_file_uri
 from app.services.infrastructure.config_service import ConfigService
 from configs import WORKSPACE_CONFIG_VERSION
 from configs.inheritance import ConfigGraph
+from configs.inheritance.resolver import ConfigNodeValidationError
 from configs.installer import ConfigProfile, install_user_configuration
 from configs.runtime import (
     merge_json_objects,
@@ -20,6 +21,29 @@ from configs.runtime import (
     validate_config_document_payload,
     validate_config_payload,
 )
+
+
+def test_schema_reuse_still_checks_each_candidate_and_schema_change(monkeypatch: pytest.MonkeyPatch) -> None:
+    checks = []
+    validator = jsonschema.Draft202012Validator
+    check = validator.check_schema
+
+    def count(schema):
+        checks.append(schema)
+        check(schema)
+
+    monkeypatch.setattr(validator, "check_schema", staticmethod(count))
+    schema = {"properties": {"port_for_schema_reuse": {"type": "integer"}}}
+    validate_config_payload({"port_for_schema_reuse": 42}, schema=schema)
+    with pytest.raises(ValueError, match="stage=config"):
+        validate_config_payload({"port_for_schema_reuse": "bad"}, schema=schema)
+    assert len(checks) == 1
+    schema["properties"]["port_for_schema_reuse"]["type"] = "string"
+    validate_config_payload({"port_for_schema_reuse": "ok"}, schema=schema)
+    schema["properties"]["port_for_schema_reuse"]["type"] = "unknown"
+    with pytest.raises(ValueError, match="stage=schema"):
+        validate_config_payload({}, schema=schema)
+    assert len(checks) == 3
 
 
 @pytest.fixture(scope="module")
@@ -53,6 +77,16 @@ def workspace_graph(tmp_path: Path, workspace_schema: dict[str, object], profile
     )
 
 
+@pytest.mark.parametrize("profile", ["default"])
+def test_workspace_rejects_gateway_user_data(workspace_graph: ConfigGraph) -> None:
+    entry = workspace_graph.entry.path
+    document = read_jsonc_object(entry)
+    document["settings"] = {"workspace": {"user_data": {"memory": {"enabled": False}}}}
+    entry.write_text(json.dumps(document))
+    with pytest.raises(ConfigNodeValidationError):
+        workspace_graph.resolve_scope()
+
+
 @pytest.mark.parametrize("profile", ["default", "development"])
 def test_workspace_initialization_resolves_the_written_chain_and_all_model_nodes(workspace_graph: ConfigGraph, profile: ConfigProfile) -> None:
     scope = workspace_graph.resolve_scope()
@@ -76,7 +110,6 @@ def test_workspace_initialization_resolves_the_written_chain_and_all_model_nodes
             assert options["model_options"]["api_mode"]["streaming"] is True
     assert "newapi_deepseek" not in providers
     assert {provider_id: provider["name"] for provider_id, provider in providers.items()} == {
-        "primary": "OpenCode Zen",
         "backup_1": "Kilo Gateway",
         "backup_2": "OpenRouter",
         "backup_3": "New API",
@@ -107,8 +140,9 @@ def test_workspace_initialization_resolves_the_written_chain_and_all_model_nodes
     assert deepseek["api_mode"]["protocol"] == "chat_completions"
     assert deepseek["api_key"] == "${HYF_NEW_API_KEY}"
     assert deepseek["request_options"]["parameters"] == {"reasoning_effort": "xhigh"}
-    fallbacks = scope.settings["workspace"]["llm"]["model_plans"]["default"]["fallbacks"]
-    assert {"provider_id": "backup_3", "model_id": "deepseek-flash"} in fallbacks
+    plan = scope.settings["workspace"]["llm"]["model_plans"]["default"]
+    assert plan["primary"] == {"provider_id": "backup_3", "model_id": "deepseek-flash"}
+    assert plan["primary"] not in plan["fallbacks"]
     assert workspace_graph.resolve_provider("DeepSeek-V4.1-Flash").settings["network"]["proxy"]["mode"] == "direct"
 
 

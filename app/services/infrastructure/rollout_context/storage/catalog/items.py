@@ -1,4 +1,4 @@
-"""v2 canonical catalog 写入与按 SQLite locator 读取。"""
+"""canonical catalog 写入与按 SQLite locator 读取。"""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import sqlite3
 from collections.abc import Iterable, Mapping, Sequence
 from contextlib import nullcontext
 from functools import partial
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, BinaryIO
 
 from app.core.sqlite_state import utc_now_text as _now
 from app.domain.itemized.enums import (
@@ -14,9 +14,6 @@ from app.domain.itemized.enums import (
     CommitMode,
     ControlOutcome,
     SemanticKind,
-)
-from app.domain.itemized.hashing import (
-    payload_content_length,
 )
 from app.domain.itemized.identity.refs import ContextRef, ref_identity
 from app.domain.itemized.records import (
@@ -39,13 +36,18 @@ from app.services.infrastructure.rollout_context.storage.catalog.history_scope i
 )
 from app.services.infrastructure.rollout_context.storage.catalog.integrity import (
     encode_item_projection,
-    read_catalog_body,
-    validate_catalog_projection,
 )
 from app.services.infrastructure.rollout_context.storage.catalog.item_reader import (
     CATALOG_READ_COLUMNS,
     CATALOG_READ_JOINS,
     validate_catalog_read_boundary,
+)
+from app.services.infrastructure.rollout_context.storage.catalog.item_recovery import (
+    AvailableItems,
+    DerivedRepair,
+    ItemReadGap,
+    read_catalog_entry,
+    repair_scope,
 )
 from app.services.infrastructure.rollout_context.storage.catalog.message_groups import (
     find_message_locator,
@@ -53,6 +55,9 @@ from app.services.infrastructure.rollout_context.storage.catalog.message_groups 
 )
 from app.services.infrastructure.rollout_context.storage.catalog.message_revisions import (
     validate_message_revision_source,
+)
+from app.services.infrastructure.rollout_context.storage.catalog.projections import (
+    item_preview,
 )
 from app.services.infrastructure.rollout_context.storage.catalog.tool_result_identity import (
     _strict_db_optional_text,
@@ -199,7 +204,6 @@ class RolloutItemsMixin:
     ) -> None:
         """写入唯一 canonical catalog，并生成对应 item projection。"""
         # 提交事务在追加 JSONL 前已完整校验 item；这里只提取镜像字段，不重复编码正文。
-        source_revision = item.source_manifest.source_revision if item.source_manifest is not None else None
         if item.projection_group is None or item.projection_group.ordinal == item.projection_group.size - 1:
             validate_message_revision_source(connection, item)
         if (
@@ -218,14 +222,13 @@ class RolloutItemsMixin:
         if jsonl_length == 0:
             raise RuntimeError("item_catalog.jsonl_length 必须是正整数")
         # 正文长度与唯一 canonical locator 在本次提交中登记。
-        payload_length = payload_content_length(item.payload_kind, item.payload)
         connection.execute(
             "INSERT INTO item_catalog(item_sequence, item_id, semantic_kind, "
             "payload_kind, status, turn_id, turn_scope, message_group_id, "
-            "wire_role, producer_ref_json, payload_length, source_revision_override, "
-            "content_hash, jsonl_offset, jsonl_length, commit_id, "
+            "wire_role, producer_ref_json, payload_length, source_revision, "
+            "jsonl_offset, jsonl_length, commit_id, "
             "searchable, created_at, projection_manifest_json, tool_call_id) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 item.item_sequence,
                 item.item_id,
@@ -237,9 +240,8 @@ class RolloutItemsMixin:
                 item.message_group_id,
                 item.wire_role,
                 _json(item.producer_ref),
-                payload_length,
-                source_revision,
-                item.content_hash,
+                item.payload_length,
+                item.source_revision,
                 jsonl_offset,
                 jsonl_length,
                 commit_id,
@@ -252,7 +254,7 @@ class RolloutItemsMixin:
                 item.tool_call_id,
             ),
         )
-        self._insert_item_projection(connection, item, commit_recorded_at, jsonl_length=jsonl_length)
+        self._insert_item_projection(connection, item, commit_recorded_at, item_preview(item, jsonl_length))
         self._insert_canonical_relations(connection, item)
         if item.semantic_kind == SemanticKind.TOOL_RESULT:
             output = HistoricalToolOutput.from_payload(item.payload)
@@ -336,6 +338,8 @@ class RolloutItemsMixin:
                 raise RuntimeError("user_turn request item admission 缺少真实 Turn")
             if origin == "internal" and turn_id is not None:
                 raise RuntimeError("internal request item admission 必须 Turn-less")
+            if not message_locators:
+                return ()
             # 同一批请求共用提交与历史授权的校验结果；每个成员仍读取实际正文并核对边界和投影。
             read_item = partial(self._read_item_at, validated_commits=set(), validated_scopes=set())
             with self.jsonl_path(session_id, checkpoint_ns, thread_id=thread_id).open("rb") as stream:
@@ -367,7 +371,7 @@ class RolloutItemsMixin:
         if outcome not in {value.value for value in ControlOutcome}:
             raise ValueError(f"未知 control outcome: {outcome}")
         with self.write_connection(session_id, thread_id, checkpoint_ns) as connection:
-            commit_id, _offset = self._append_v2_records_transaction(
+            commit_id, _offset = self._append_records_transaction(
                 connection,
                 thread_id,
                 checkpoint_ns,
@@ -406,7 +410,7 @@ class RolloutItemsMixin:
         ) as read:
             if (read.session_id, read.thread_id, read.checkpoint_ns) != (session_id, thread_id, checkpoint_ns):
                 raise ValueError("read snapshot 与目标 rollout 不一致")
-            connection = self._snapshot_connection(read)
+            connection = read.connection
             owner = current_scope(connection)
             if owner != (session_id, thread_id):
                 raise ValueError("source-mismatch: canonical ref reader 物理 owner 不一致")
@@ -486,7 +490,7 @@ class RolloutItemsMixin:
                     if not remaining:
                         break
         if remaining:
-            raise KeyError("canonical item catalog 缺少请求的 item: " + ",".join(sorted(remaining)))
+            raise KeyError("canonical item catalog 缺少请求的 item: " + ",".join(key for key in item_ids if key in remaining))
         return items
 
     def read_items(
@@ -501,7 +505,39 @@ class RolloutItemsMixin:
         require_all: bool = True,
         max_item_bytes: int | None = None,
     ) -> list[CanonicalItemRecord]:
-        """在一致的 rollout 读边界内读取已提交 v2 item。
+        """精确读取不接受损坏或缺失的依赖。"""
+        return self._read_catalog_items(
+            session_id, thread_id, checkpoint_ns=checkpoint_ns, item_ids=item_ids,
+            snapshot=snapshot, connection=connection, require_all=require_all,
+            max_item_bytes=max_item_bytes, gaps=None,
+        )
+
+    def read_available_items(
+        self, session_id: str, thread_id: str, *, item_ids: Iterable[str],
+        checkpoint_ns: str = "", snapshot: RolloutReadSnapshot | None = None,
+        connection: sqlite3.Connection | None = None,
+    ) -> AvailableItems:
+        """仅消费调用方按可见视图选定的 ID。缺口和可用记录均沿用原选集顺序。"""
+        values = tuple(dict.fromkeys(item_ids))
+        gaps: list[ItemReadGap] = []
+        items = self._read_catalog_items(
+            session_id, thread_id, checkpoint_ns=checkpoint_ns, item_ids=values,
+            snapshot=snapshot, connection=connection, require_all=False,
+            max_item_bytes=None, gaps=gaps,
+        )
+        by_id = {item.item_id: item for item in items}
+        by_gap = {gap.item_id: gap for gap in gaps}
+        return AvailableItems(
+            tuple(by_id[key] for key in values if key in by_id),
+            tuple(by_gap.get(key) or ItemReadGap(key, None, "missing_catalog") for key in values if key not in by_id),
+        )
+
+    def _read_catalog_items(
+        self, session_id: str, thread_id: str, *, checkpoint_ns: str, item_ids: Iterable[str] | None,
+        snapshot: RolloutReadSnapshot | None, connection: sqlite3.Connection | None,
+        require_all: bool, max_item_bytes: int | None, gaps: list[ItemReadGap] | None,
+    ) -> list[CanonicalItemRecord]:
+        """在一致的 rollout 读边界内读取已提交的 Item。
 
         普通读取持有 rollout 文件锁，writer 读取复用已持锁的事务连接，直到
         JSONL 正文完成校验；否则 compaction/backup 可能在 SQLite locator
@@ -520,14 +556,23 @@ class RolloutItemsMixin:
                     self._require_rollout_readable(read_connection)
                 # None 请求全部；显式空选集仍须过滤，不得读回全部历史。
                 query = (
-                    "SELECT item.item_sequence,item.item_id,item.content_hash,item.payload_length,"
+                    "SELECT item.item_sequence,item.item_id,item.payload_length,"
                     "item.source_revision,item.jsonl_offset,item.jsonl_length,item.projection_manifest_json,"
-                    "item.tool_call_id," + CATALOG_READ_COLUMNS + CATALOG_READ_JOINS
+                    "item.tool_call_id," + CATALOG_READ_COLUMNS
                 )
-                if item_ids is not None:
-                    query += f"WHERE item.item_id IN ({','.join('?' for _ in values)}) "
+                if gaps is not None:
+                    query += (
+                        ",CASE WHEN turn.final_item_id=item.item_id THEN turn.updated_at END,"
+                        "item.turn_id,item.execution_id,item.semantic_kind,item.payload_kind,item.status,"
+                        "item.turn_scope,item.message_group_id,p.content,p.content_length,p.content_truncated,p.is_refusal,p.phase"
+                    )
+                query += CATALOG_READ_JOINS
+                if gaps is not None:
+                    query += "LEFT JOIN item_projections p ON p.item_sequence=item.item_sequence "
+
+                where = f"WHERE item.item_id IN ({','.join('?' for _ in values)}) " if item_ids is not None else ""
                 rows = read_connection.execute(
-                    query + "ORDER BY item.item_sequence", values,
+                    query + where + "ORDER BY item.item_sequence", values,
                 ).fetchall()
                 if values and require_all:
                     found_ids = {
@@ -562,77 +607,94 @@ class RolloutItemsMixin:
                     checkpoint_ns,
                     thread_id=thread_id,
                 )
+                repairs: list[DerivedRepair] = []
+                locators: dict[int, dict[int, tuple[int, int]]] = {}
                 with path.open("rb") as stream:
-                    for (
-                        sequence_value,
-                        item_id,
-                        expected_hash,
-                        expected_payload_length,
-                        expected_source_revision,
-                        offset_value,
-                        length_value,
-                        expected_projection_manifest,
-                        expected_tool_call_id,
-                        *boundary,
-                    ) in rows:
-                        sequence = strict_non_negative_int(
-                            sequence_value,
-                            field=f"item_catalog.item_sequence: {item_id}",
-                        )
-                        if not isinstance(item_id, str) or not item_id:
-                            raise RuntimeError("item_catalog.item_id 必须是非空字符串")
-                        if not isinstance(expected_hash, str) or not expected_hash:
-                            raise RuntimeError(
-                                f"item_catalog.content_hash 必须是非空字符串: {item_id}"
-                            )
-                        payload_length_value = strict_non_negative_int(
-                            expected_payload_length,
-                            field=f"item_catalog.payload_length: {item_id}",
-                        )
-                        if not isinstance(expected_source_revision, str):
-                            raise TypeError(
-                                f"item_catalog.source_revision 必须是字符串: {item_id}"
-                            )
-                        offset = strict_non_negative_int(
-                            offset_value,
-                            field=f"item_catalog.jsonl_offset: {item_id}",
-                        )
-                        length = strict_non_negative_int(
-                            length_value,
-                            field=f"item_catalog.jsonl_length: {item_id}",
-                        )
-                        if length == 0:
-                            raise RuntimeError(
-                                f"item_catalog.jsonl_length 必须大于 0: {item_id}"
-                            )
+                    for sequence, item_id, payload_length, revision, offset, length, manifest, tool_call_id, *boundary in rows:
+                        strict_non_negative_int(sequence, field="item_catalog.item_sequence")
+                        strict_text(item_id, field="item_catalog.item_id")
+                        preview = None
+                        final_at = None
+                        if gaps is not None:
+                            preview = tuple(boundary[-5:])
+                            final_at, turn_id, execution_id, *identity = boundary[-13:-5]
+                            del boundary[-13:]
+                            if (turn_id is not None and boundary[-5] is None
+                                    or execution_id is not None and boundary[-7] is None):
+                                raise ValueError(f"source-mismatch: Item 缺少 Turn 或 execution 归属: {item_id}")
                         if max_item_bytes is not None and length > max_item_bytes:
                             raise RuntimeError(f"item JSONL locator 超过投影读取上限: {item_id}")
+                        # 可用读取先核对该提交本身和授权，只有派生坐标可以另行求证。
+                        start = strict_non_negative_int(boundary[1], field="storage commit jsonl_start_offset")
+                        end = strict_non_negative_int(boundary[2], field="storage commit jsonl_end_offset")
                         validate_catalog_read_boundary(
-                            read_connection, boundary, item_id=item_id, offset=offset, length=length,
+                            read_connection, boundary, item_id=item_id, offset=start, length=end-start,
                             validated_commits=validated_commits, validated_scopes=validated_scopes,
                         )
-                        stream.seek(offset)
-                        raw = stream.read(length)
-                        if len(raw) != length:
-                            raise RuntimeError(f"item JSONL locator 长度不足: {item_id}")
-                        item = read_catalog_body(
-                            raw, sequence=sequence, item_id=item_id,
-                            catalog_hash=expected_hash, payload_length=payload_length_value,
-                            source_revision=expected_source_revision,
+                        entry = read_catalog_entry(
+                            read_connection, stream, item_id=item_id, sequence=sequence,
+                            payload_length=payload_length, source_revision=revision, offset=offset, length=length,
+                            manifest=manifest, tool_call_id=tool_call_id, relations=relations_by_item.get(sequence, ()),
+                            max_item_bytes=max_item_bytes,
+                            commit=boundary[:4], preview=preview, final_at=final_at, repairs=repairs, locators=locators,
+                            identity=(turn_id, *identity) if gaps is not None else None,
                         )
-                        validate_catalog_projection(
-                            item,
-                            connection=read_connection,
-                            projection_manifest_json=expected_projection_manifest,
-                            tool_call_id=expected_tool_call_id,
-                            relation_rows=relations_by_item.get(item.item_sequence, ()),
-                        )
-                        result.append(item)
+                        if isinstance(entry, ItemReadGap):
+                            assert gaps is not None
+                            gaps.append(entry)
+                        else:
+                            result.append(entry)
+                    if (repairs and connection is None and not (snapshot and snapshot.frozen_copy)
+                            and self.fork_paths.source_snapshot(session_id) is None):
+                        # 读锁固定 JSONL，SQLite 写事务串行化派生索引的原子替换。
+                        scope = repair_scope(read_connection, checkpoint_ns)
+                        observed = {row[1]: row for row in rows}
+                        with self._connect(thread_id, checkpoint_ns, session_id=session_id) as writer:
+                            writer.execute("BEGIN IMMEDIATE")
+                            if repair_scope(writer, checkpoint_ns) != scope:
+                                raise RuntimeError("recovery_required: 派生索引重建时提交范围或分支已变化")
+                            for repair in repairs:
+                                # 同一分支和水位内，归属、提交坐标或展示投影仍可能已被另一连接修改。
+                                item_id = repair.item.item_id
+                                current = writer.execute(query + "WHERE item.item_id=?", (item_id,)).fetchone()
+                                original = observed[item_id]
+                                if current != original:
+                                    # 同一读快照可能再次遇到已按原证据修好的行；无需重复写入。
+                                    if current == (
+                                        *original[:4], repair.offset, repair.length, *original[6:-5],
+                                        *(repair.preview if repair.preview is not None else original[-5:]),
+                                    ):
+                                        continue
+                                    raise RuntimeError(f"recovery_required: 派生索引重建时记录已变化: {item_id}")
+                                self._repair_derived_item(writer, stream, repair)
                 return result
         except RolloutNotMaterializedError:
             if values:
                 raise
             return []
+
+    def _repair_derived_item(
+        self, connection: sqlite3.Connection, stream: BinaryIO, repair: DerivedRepair,
+    ) -> None:
+        item, commit_id, offset, length, locator_changed, preview, final_at = repair
+        row = connection.execute(
+            "SELECT c.created_at FROM item_catalog i JOIN storage_commits c USING(commit_id) "
+            "WHERE i.item_id=? AND i.item_sequence=? AND i.commit_id=?",
+            (item.item_id, item.item_sequence, commit_id),
+        ).fetchone()
+        if row is None:
+            raise RuntimeError(f"recovery_required: 派生索引重建时提交身份已变化: {item.item_id}")
+        if locator_changed:
+            connection.execute(
+                "UPDATE item_catalog SET jsonl_offset=?,jsonl_length=? WHERE item_sequence=?",
+                (offset, length, item.item_sequence),
+            )
+        restored = self._read_item_at(connection, stream, sequence=item.item_sequence, offset=offset, length=length)
+        if restored != item:
+            raise RuntimeError(f"recovery_required: 派生索引重建时正文已变化: {item.item_id}")
+        if preview is not None:
+            connection.execute("DELETE FROM item_projections WHERE item_sequence=?", (item.item_sequence,))
+            self._insert_item_projection(connection, restored, final_at if final_at is not None else row[0], preview)
 
     @staticmethod
     def _bind_canonical_item_execution(

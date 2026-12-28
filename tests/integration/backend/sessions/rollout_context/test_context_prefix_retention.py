@@ -21,17 +21,17 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.context
     ContextSourceManager,
 )
 from tests.harness.python.run_context import TestRunContext
-from tests.integration.backend.sessions.rollout_context.test_runtime_notice_consumption import (
-    notice_case as notice_case,  # noqa: PLC0414 - 按当前文件隔离正式工作区
+from tests.integration.backend.sessions.rollout_context.test_admission_prefix_continuity import (
+    admission_case as admission_case,  # noqa: PLC0414 - 按当前文件隔离正式工作区
 )
 
 
 @pytest.mark.parametrize("source_count", [1, 8])
 @pytest.mark.parametrize("revisions", [(2,), (2, 1, 3)])
 def test_root_rebuild_visits_retained_source_refs_linearly(
-    notice_case, monkeypatch, request, source_count, revisions,
+    admission_case, monkeypatch, request, source_count, revisions,
 ):
-    case = notice_case
+    case = admission_case
     accepted, admission = case.user("retained-sources")
     manager = ContextSourceManager(owner=ContextSourceOwnerKey(case.session, case.thread), control_state_port=case.saver)
     expected = {}

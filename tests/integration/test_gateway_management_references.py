@@ -181,4 +181,4 @@ def test_unavailable_connection_never_acquires_reference(
     with pytest.raises((LookupError, RuntimeError)):
         registry.acquire_remote_gateway_reference(CONNECTION)
     with pytest.raises(RuntimeError, match="重复释放"):
-        registry.release_remote_gateway_reference(RemoteGatewayReference(CONNECTION, runtime))
+        registry.release_remote_gateway_reference(RemoteGatewayReference(CONNECTION, runtime, registry.connection_registration_id(CONNECTION)))

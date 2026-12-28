@@ -196,7 +196,7 @@ async def test_canonical_rejection_keeps_dynamic_fields_out_of_public_execution_
         assert "private-canonical-field.sqlite" not in "\n".join(connection.iterdump())
     assert any(record.exc_info and record.exc_info[1] is error for record in caplog.records)
     assert str(error) in caplog.text
-    original_items = case.sql(session_id, thread_id, "SELECT item_id,content_hash FROM item_catalog ORDER BY item_sequence")
+    original_items = case.sql(session_id, thread_id, "SELECT item_id,item_sequence,jsonl_offset,jsonl_length FROM item_catalog ORDER BY item_sequence")
 
     monkeypatch.setattr(agent_factory, "create_model_call_agent", original_builder)
     await case.plan(session_id, [{"content": "同一会话继续处理已有材料。"}])
@@ -209,7 +209,7 @@ async def test_canonical_rejection_keeps_dynamic_fields_out_of_public_execution_
     assert "private-canonical-field.sqlite" not in json.dumps(case.requests(), ensure_ascii=False)
     original = await case.client.get(root + "/snapshot", params={"thread_id": thread_id})
     assert original.status_code == 200 and original.json()["data"] == snapshot.json()["data"]
-    assert case.sql(session_id, thread_id, "SELECT item_id,content_hash FROM item_catalog ORDER BY item_sequence")[:len(original_items)] == original_items
+    assert case.sql(session_id, thread_id, "SELECT item_id,item_sequence,jsonl_offset,jsonl_length FROM item_catalog ORDER BY item_sequence")[:len(original_items)] == original_items
     case.write_actual("canonical-validation-failure", {"job": failed, "tool_result": result.payload, "stream": snapshot.json()})
 
 
@@ -297,7 +297,7 @@ async def test_web_dependency_failure_keeps_native_diagnostics_out_of_execution_
     assert any(record.name == "app.core.failures" and str(dependency_error) in record.getMessage()
                for record in caplog.records)
     assert str(location) in caplog.text
-    original_items = case.sql(session_id, thread_id, "SELECT item_id,content_hash FROM item_catalog ORDER BY item_sequence")
+    original_items = case.sql(session_id, thread_id, "SELECT item_id,item_sequence,jsonl_offset,jsonl_length FROM item_catalog ORDER BY item_sequence")
 
     # 只恢复外部依赖；原会话再次调用同一工具，旧失败和canonical身份保持。
     failing = False
@@ -309,7 +309,7 @@ async def test_web_dependency_failure_keeps_native_diagnostics_out_of_execution_
     assert len(observed) == 2 and case.call_count(session_id, thread_id) == 4
     original = await case.client.get(root + "/snapshot", params={"thread_id": thread_id})
     assert original.status_code == 200 and original.json()["data"] == frozen_stream
-    assert case.sql(session_id, thread_id, "SELECT item_id,content_hash FROM item_catalog ORDER BY item_sequence")[:len(original_items)] == original_items
+    assert case.sql(session_id, thread_id, "SELECT item_id,item_sequence,jsonl_offset,jsonl_length FROM item_catalog ORDER BY item_sequence")[:len(original_items)] == original_items
     case.write_actual(tool_name + "-dependency-failure", {"job": job, "tool_result": result.payload, "message_stream": frozen_stream})
 
 

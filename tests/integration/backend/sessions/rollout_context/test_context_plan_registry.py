@@ -373,7 +373,7 @@ def test_seal_requires_current_draft_and_atomic_snapshot(registry_db, monkeypatc
         return called
 
     for name, event in (
-        ("runtime_seal_bytes_and_hash", "hash"),
+        ("runtime_seal_projection", "hash"),
         ("read_registration", "read"),
         ("validate_sealed_plan", "validate"),
     ):
@@ -399,7 +399,7 @@ def test_seal_requires_current_draft_and_atomic_snapshot(registry_db, monkeypatc
     with pytest.raises(ItemSchemaError, match="context assembly plan_hash"):
         preflight(damaged)
     prepared = preflight(detail_key='引号"\\\n𐀀\ue000,"snapshot":')
-    assert prepared.snapshot_json.encode() == canonical_json_bytes(snapshot.to_dict())
+    assert canonical_json_bytes(prepared.projection) == canonical_json_bytes(snapshot.to_dict())
     with pytest.raises(ValueError, match="同事务 assembly"), connection:
         connection.execute("BEGIN IMMEDIATE")
         registered = preflight()

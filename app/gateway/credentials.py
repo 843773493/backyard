@@ -29,6 +29,13 @@ class FederationCredential:
         return datetime.now(UTC) >= self.expires_at
 
 
+class _Unchecked:
+    pass
+
+
+_UNCHECKED = _Unchecked()
+
+
 class FederationCredentialStore:
     """独立保存 Gateway 联邦凭据，不把密钥混入工作区注册表。"""
 
@@ -55,7 +62,7 @@ class FederationCredentialStore:
         assert issued is not None
         return issued
 
-    def put(self, credential: FederationCredential, *, expected: FederationCredential | None = None) -> None:
+    def put(self, credential: FederationCredential, *, expected: FederationCredential | None | _Unchecked = _UNCHECKED) -> None:
         self._update_credential(credential.connection_id, credential, expected=expected)
 
     def get(self, connection_id: str) -> FederationCredential:
@@ -101,14 +108,14 @@ class FederationCredentialStore:
 
     def _update_credential(
         self, connection_id: str, credential: FederationCredential | None, *, renew: bool = False,
-        expected: FederationCredential | None = None,
+        expected: FederationCredential | None | _Unchecked = _UNCHECKED,
     ) -> FederationCredential | None:
         # SSH 配对命令与 Gateway 可能并发写同一文件；原子替换只保护读者，
         # 读改写须共同持有独立锁文件，不能锁住即将被替换的凭据 inode。
         self._storage_path.parent.mkdir(parents=True, exist_ok=True)
         with portalocker.Lock(self._storage_path.with_suffix(".lock"), mode="a+b", timeout=10):
             credentials = self._load()
-            if expected is not None and credentials.get(connection_id) != expected:
+            if expected is not _UNCHECKED and credentials.get(connection_id) != expected:
                 raise PermissionError("续期期间原配对凭据已变化，请重新核验")
             if credential is not None:
                 if renew:

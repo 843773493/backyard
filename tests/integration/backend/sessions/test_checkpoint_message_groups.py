@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import sqlite3
 import subprocess
-from copy import deepcopy
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -17,7 +16,7 @@ from app.agents.execution_checkpoint import finalize_assistant_checkpoint
 from app.core.execution_admission_context import execution_admission_scope
 from app.core.session_thread_context import session_thread_owner_scope
 from app.domain.itemized.epoch.tool_set import ToolSetSnapshot
-from app.domain.itemized.hashing import sha256_jcs
+from app.domain.itemized.hashing import copy_json_value, sha256_jcs
 from app.domain.itemized.identity.item_projection import (
     ItemProjectionIdentity,
     ItemProvenanceRelation,
@@ -294,7 +293,7 @@ def test_same_body_checkpoint_rejects_changed_opaque_or_member_provenance(
     _, session_dir, _, checkpoint = group_case
     saver, config = _save(tmp_path, group_case)
     messages = list(saver.get_tuple(config).checkpoint["channel_values"]["messages"])
-    metadata = deepcopy(messages[1].response_metadata)
+    metadata = copy_json_value(messages[1].response_metadata)
     if mutation == "extensions":
         metadata[CANONICAL_GROUP_FIELD][0]["extensions"]["vendor.opaque"]["value"] = (
             "changed"
@@ -1093,7 +1092,7 @@ def test_tool_summary_keeps_group_source_without_loading_siblings_or_body(tmp_pa
     def reject_body_read(*args, **kwargs):
         pytest.fail("单调用摘要不得读取canonical正文或其它组成员")
 
-    monkeypatch.setattr(cold._context_reader, "read_canonical_items", reject_body_read)
+    monkeypatch.setattr(cold._storage.storage, "_read_catalog_items", reject_body_read)
     selected = cold.load_history(session_id, thread, TurnHistoryLoadRequest(
         turn_ids=["turn-tool-result"], item_ids=[group[-1].item_id], include=["tool_summary"],
         source_view_id=page.source_view_id, source_view_revision=page.source_view_revision,
@@ -1173,11 +1172,11 @@ def test_tool_coordinates_follow_selected_view_without_reading_sibling_bodies(tm
         turn_ids=["turn-tool-result"], include=["metadata"],
     ))
 
-    read_bodies = cold._context_reader.read_canonical_items
+    read_bodies = cold._storage.storage._read_catalog_items
 
     def reject_body_read(*args, **kwargs):
         pytest.fail("工具摘要不应补读参数、结果或原消息组正文")
-    monkeypatch.setattr(cold._context_reader, "read_canonical_items", reject_body_read)
+    monkeypatch.setattr(cold._storage.storage, "_read_catalog_items", reject_body_read)
 
     selected = cold.load_history(session_id, thread_id, TurnHistoryLoadRequest(
         turn_ids=["turn-tool-result"], item_ids=[selector],
@@ -1192,7 +1191,7 @@ def test_tool_coordinates_follow_selected_view_without_reading_sibling_bodies(tm
     assert projected.arguments is None and projected.result is None
     if excluded == "declarations":
         assert projected.source.assistant_message_sequence is None
-        monkeypatch.setattr(cold._context_reader, "read_canonical_items", read_bodies)
+        monkeypatch.setattr(cold._storage.storage, "_read_catalog_items", read_bodies)
         detail = cold.load_history(session_id, thread_id, TurnHistoryLoadRequest(
             turn_ids=["turn-tool-result"], item_ids=[selector], include=["tool_result"],
             source_view_id=page.source_view_id, source_view_revision=page.source_view_revision,
@@ -1216,6 +1215,8 @@ def test_single_semantic_member_preserves_message_shape(tmp_path, group_case, co
         "invalid_tool_calls": [{"id": "invalid", "name": "read", "args": "{",
                                 "error": "invalid JSON", "type": "invalid_tool_call"}]})
     messages[1] = original
+    if not with_tools:
+        del messages[2]  # 无工具声明时也去掉装具配套的工具结果。
     _, config = _save(tmp_path, group_case)
     with RolloutCheckpointSaver(tmp_path) as cold:
         restored = cold.get_tuple(config).checkpoint["channel_values"]["messages"][1]
@@ -1305,10 +1306,10 @@ def test_runtime_commit_indexes_reasoning_only_message(tmp_path, group_case, mon
     with RolloutCheckpointSaver(tmp_path) as cold:
         original_read = cold._storage.checkpoints._read_record_envelopes
 
-        def reject_body_read(session_id, thread_id, checkpoint_ns, rows, *, connection, snapshot):
+        def reject_body_read(session_id, thread_id, checkpoint_ns, rows, **options):
             rows = list(rows)
-            assert not rows, "思考安全投影不得读取JSONL正文"
-            return original_read(session_id, thread_id, checkpoint_ns, rows, connection=connection, snapshot=snapshot)
+            assert not rows, "思考安全投影不得物化整条消息"
+            return original_read(session_id, thread_id, checkpoint_ns, rows, **options)
 
         monkeypatch.setattr(cold._storage.checkpoints, "_read_record_envelopes", reject_body_read)
         page = cold.load_history(session_id, thread_id, TurnHistoryLoadRequest(
@@ -1400,10 +1401,10 @@ async def test_final_group_reuses_original_items_and_survives_cold_read(
 
         original_read = cold._storage.checkpoints._read_record_envelopes
 
-        def reject_body_read(session_id, thread_id, checkpoint_ns, rows, *, connection, snapshot):
+        def reject_body_read(session_id, thread_id, checkpoint_ns, rows, **options):
             rows = list(rows)
-            assert not rows, "final摘要不得读取JSONL正文"
-            return original_read(session_id, thread_id, checkpoint_ns, rows, connection=connection, snapshot=snapshot)
+            assert not rows, "final摘要不得物化整条消息"
+            return original_read(session_id, thread_id, checkpoint_ns, rows, **options)
 
         monkeypatch.setattr(cold._storage.checkpoints, "_read_record_envelopes", reject_body_read)
         page = reader.load(session_id, thread, TurnHistoryLoadRequest(
@@ -1485,7 +1486,7 @@ def test_activity_continuation_rejects_new_view_after_result_append(tmp_path, gr
     first = saver.load_history(session_id, thread, TurnHistoryLoadRequest(
         turn_ids=["turn-tool-result"], include=["activity_outline"], **binding,
     ))
-    assert len(first.items[0].response_items) == 256 and first.before_cursor
+    assert len(first.items[0].response_items) == 100 and first.before_cursor
     assert first.items[0].activity_stats.item_count == 301
     call, = [item for item in saver.read_canonical_items(session_id, thread) if item.semantic_kind == "tool_call"]
     saver.append_items(session_id, LangChainMessageCodec().items_for_message(
@@ -1534,10 +1535,10 @@ async def test_large_final_group_uses_the_same_bounded_item_continuation(
     with RolloutCheckpointSaver(tmp_path) as cold:
         original_read = cold._storage.checkpoints._read_record_envelopes
 
-        def no_body(session_id, thread_id, checkpoint_ns, rows, *, connection, snapshot):
+        def no_body(session_id, thread_id, checkpoint_ns, rows, **options):
             rows = list(rows)
-            assert not rows, "final与活动续读只消费SQLite投影，不物化整条原消息"
-            return original_read(session_id, thread_id, checkpoint_ns, rows, connection=connection, snapshot=snapshot)
+            assert not rows, "final与活动续读不物化整条原消息"
+            return original_read(session_id, thread_id, checkpoint_ns, rows, **options)
 
         monkeypatch.setattr(cold._storage.checkpoints, "_read_record_envelopes", no_body)
         reader = RolloutHistoryReader(RolloutContextReader(cold._storage))
@@ -1563,7 +1564,7 @@ async def test_large_final_group_uses_the_same_bounded_item_continuation(
                 source_view_id=initial.source_view_id, source_view_revision=initial.source_view_revision,
             ))
             members = page.items[0].response_items
-            assert len(members) <= 256
+            assert len(members) <= 100
             assert not seen.intersection(part.id for part in members)
             seen.update(part.id for part in members)
             pages.append(page)
@@ -1576,12 +1577,13 @@ async def test_large_final_group_uses_the_same_bounded_item_continuation(
             if not page.before_cursor:
                 break
             cursor = page.before_cursor
-            assert len(pages) < 4, "有界续页必须推进真实Item成员"
-        assert len(pages) == 3
+            assert len(pages) < 7, "有界续页必须推进真实Item成员"
+        assert [len(page.items[0].response_items) for page in pages] == [100] * 6 + [6]
         assert {part.id for page in pages for part in page.items[0].response_items if part.final} == expected
         assert len(seen) == 606
         # 首段不在尾页，定点读取仍可直接到达，不追读上述续页。
-        target = next(part for part in pages[-1].items[0].response_items if part.final)
+        target = next(part for page in reversed(pages) for part in page.items[0].response_items if part.final)
+        assert target.text == messages[-1].content[1]["text"]
         point = reader.load(session_id, thread, TurnHistoryLoadRequest(
             turn_ids=["turn-tool-result"], item_ids=[target.id], include=["final_response"],
             source_view_id=initial.source_view_id, source_view_revision=initial.source_view_revision,

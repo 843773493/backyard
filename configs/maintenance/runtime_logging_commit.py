@@ -291,9 +291,9 @@ def validate_runtime_logging_plan(
                     plan, item.path, item.payload, item.source_baseline or {}, project_root=project_root,
                 )
                 continue
-            if item.upgrades_dev_request_logs or item.retires_workspace_team or item.retires_workspace_naming:
+            if item.maintains_workspace_v7:
                 prepare_workspace_v7_maintenance_snapshot(
-                    plan, item.path, item.payload, item.source_baseline or {}, project_root=project_root,
+                    plan, item.path, item.payload, item.source_baseline or {}, item.digest, project_root=project_root,
                 )
                 continue
             candidate = migrated_active_payload(item.payload, item.domain, plan, baseline=item.source_baseline or {})

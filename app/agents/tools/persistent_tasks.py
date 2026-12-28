@@ -208,7 +208,10 @@ def create_manage_task_tool(*, service: PersistentTaskService, invocation_contex
                 "context_only 只发布上下文；mailbox 只将事件内容持久收件，持续状态不能使用邮箱。"
                 "用户明确选择长期记忆作为完整历史任务的输出时，用 action.type_id=builtin.history_memory，"
                 "以当前 Thread 为 target_uri，memory_audience 用用户选定的 workspace 或 home；"
-                "另选发布工作区时用 action.memory_target 指定 gateway_id、workspace_id 和所选 connection_id。"
+                "确认前列明取材范围、受众、目标库和连接。省略 action.memory_target 时，workspace 写当前项目，"
+                "home 绑定确认时选定的个人来源。改选或停用后须重新确认，编辑时保留返回的 memory_default。"
+                "用户明确指定目标时，memory_target 填 gateway_id 和适用的 connection_id，项目库另填 workspace_id，"
+                "个人库必须省略 workspace_id。显式指定的目标不随默认来源切换。"
                 "只需要首次成功投递时用 policies.completion=after_delivery。"
             )),
         ] = None,

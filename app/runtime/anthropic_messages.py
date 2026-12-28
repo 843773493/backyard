@@ -75,10 +75,6 @@ def complete_anthropic_messages(
         litellm_params={"custom_llm_provider": "anthropic", "no-log": no_log}, optional_params=options,
         custom_llm_provider="anthropic",
     )
-    if not no_log:
-        logging.pre_call(input=messages, api_key=api_key, additional_args={
-            "complete_input_dict": body, "api_base": api_base, "headers": headers,
-        })
     timeout = params.get("timeout") or sdk.request_timeout
     common = {
         "model": model, "messages": messages, "api_base": api_base, "custom_prompt_dict": {},

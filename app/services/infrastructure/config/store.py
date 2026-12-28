@@ -7,6 +7,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 
 from app.core.failures import failure_detail
+from app.core.shielded_cleanup import run_sync_shielded
 from app.services.infrastructure.config.contracts import ConfigSnapshotPublisher
 from app.services.infrastructure.config.snapshot import (
     ConfigReloadFailureReason,
@@ -61,18 +62,23 @@ class ConfigSnapshotStore:
             if before_build is not None and not before_build():
                 return False
             try:
-                candidate = self._candidate_builder()
+                candidate = await run_sync_shielded(self._candidate_builder)
             except Exception as error:
                 self._record_failure(error, reason="invalid_config")
                 raise
             changed = candidate.revision != previous.revision
             published = False
+            finished = False
 
             def publish() -> None:
                 nonlocal published
                 with self.publication_lock:
                     if published:
                         raise RuntimeError("配置候选只能发布一次")
+                    if finished:
+                        raise RuntimeError("配置候选已结束，拒绝迟到的发布")
+                    if self._snapshot is not previous:
+                        raise RuntimeError("配置候选基线已变化，拒绝迟到的发布")
                     self._commit(candidate)
                     published = True
 
@@ -89,6 +95,8 @@ class ConfigSnapshotStore:
                     "restart_required" if isinstance(error, ConfigRestartRequiredError) else "apply_failed"
                 ))
                 raise
+            finally:
+                finished = True
             if changed:
                 logger.info("配置热重载成功: revision=%s", candidate.revision)
             return changed

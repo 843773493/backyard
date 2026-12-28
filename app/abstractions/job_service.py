@@ -14,6 +14,7 @@ from app.domain.itemized.execution_admission import (
 from app.domain.itemized.execution_queue import (
     ExecutionQueuePause,
 )
+from app.domain.session_stop import SessionStopPolicy, ThreadInterruptBinding
 from app.schemas.internal_v2.execution_control import ThreadExecutionControlDTO
 from app.schemas.internal_v2.job import (
     JobControlRequest,
@@ -42,7 +43,6 @@ class ThreadNotIdleError(RuntimeError):
 class JobServiceProtocol(Protocol):
     async def dispatch_composer_input(self, session_id: str, thread_id: str) -> None: ...
 
-    def notify_execution_input_changed(self, session_id: str, thread_id: str) -> None: ...
     def advancement_paused(self, session_id: str, thread_id: str) -> bool: ...
     def thread_has_execution_slot(self, session_id: str, thread_id: str) -> bool: ...
     def running_thread_jobs(self) -> tuple[tuple[str, str, str], ...]: ...
@@ -68,7 +68,8 @@ class JobServiceProtocol(Protocol):
 
     async def control_thread_advancement(
         self, session_id: str, thread_id: str, *, action: str,
-        expected_execution_id: str | None = None, operation_id: str | None = None,
+        expected_execution_id: str | None = None, expected_pause_id: str | None = None,
+        operation_id: str | None = None,
         resume_execution: Callable[[ExecutionQueuePause], Awaitable[str]] | None = None,
     ) -> ThreadExecutionControlDTO: ...
 
@@ -93,7 +94,9 @@ class JobServiceProtocol(Protocol):
 
     def active_thread_execution_admission(self, session_id: str, thread_id: str) -> ExecutionAdmission | None: ...
 
-    async def bind_thread_interrupt(self, session_id: str, thread_id: str, operation_id: str) -> str | None: ...
+    async def bind_thread_interrupt(
+        self, session_id: str, thread_id: str, operation_id: str, *, policy: SessionStopPolicy,
+    ) -> ThreadInterruptBinding: ...
 
     def accept_user_interrupt(self, admission: ExecutionAdmission, request_id: str) -> JobInterrupt: ...
 

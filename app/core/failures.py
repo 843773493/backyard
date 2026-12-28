@@ -28,10 +28,38 @@ from app.domain.context_compaction import ContextCapacityError
 logger = logging.getLogger(__name__)
 
 _ABSOLUTE_PATH = re.compile(r"(?:[A-Za-z]:[\\/]|/)[^\s,;'\"\)\]]+")
+_FAILURE_LOCATION = re.compile(
+    r"""(?i)(?P<url>https?://[^\s,'"<>]+)|(?<![\w:/])(?:[A-Za-z]:[\\/]|\\\\|/(?!/))[^\s,;'"|)]+"""
+)
+_REQUEST_ECHO = re.compile(
+    r"""(?i)(?:["'](?:messages|instructions|input|tools|complete_input_dict|request_body)\\*["']\s*:|\b(?:request body|request_body|complete_input_dict)\s*[:=])"""
+)
 
 
 def _contains_absolute_path(value: str) -> bool:
     return _ABSOLUTE_PATH.search(value) is not None
+
+
+def _provider_diagnostic(text: str, *, public: bool) -> str:
+    # SDK 异常可能把请求 JSON 附在错误后。保留此前的原因，不解析或复制剩余载荷。
+    match = _REQUEST_ECHO.search(text)
+    if match:
+        start = text.find("{", text.rfind("\n", 0, match.start()) + 1, match.start())
+        text = text[:start if start >= 0 else match.start()] + "[已省略模型请求]"
+
+    return redact_failure_locations(text, public=public)
+
+
+def redact_failure_locations(text: str, *, public: bool = True) -> str:
+    """只脱敏公开投影，原生位置仍保留在既有诊断中。"""
+    def location(found: re.Match[str]) -> str:
+        if url := found["url"]:
+            return url.partition("?")[0].partition("#")[0]
+        return "<path>" if public else found[0]
+
+    return _FAILURE_LOCATION.sub(location, text)
+
+
 _PROVIDER_FAILURE_ATTRIBUTE = "_backyard_provider_failure"
 _PUBLIC_FAILURE_ATTRIBUTE = "_backyard_public_failure"
 _HTTP_FAILURE_ATTRIBUTE = "_backyard_http_failure"
@@ -84,10 +112,16 @@ def mark_provider_failure(
         return error
     known_secrets = tuple(secret for secret in secrets if secret)
     # 为消费者覆盖 code/stage 预留 JSON 转义预算，保留同一安全原因树。
-    fact = build_public_error(error, secrets=known_secrets, max_bytes=PUBLIC_ERROR_BYTES - 4096)
+    def project_message(current: BaseException) -> str:
+        reason = failure_message(current, secrets=known_secrets)
+        return _provider_diagnostic(reason, public=True)
+
+    fact = build_public_error(
+        error, secrets=known_secrets, max_bytes=PUBLIC_ERROR_BYTES - 4096, project_message=project_message,
+    )
     if diagnostic_logger is not None:
         report_failure(error, detail=f"模型上游请求失败: error={type(error).__name__}",
-            diagnostic_logger=diagnostic_logger, secrets=known_secrets)
+            diagnostic_logger=diagnostic_logger, secrets=known_secrets, provider_source=True)
     mark_public_failure(error, fact["message"])
     setattr(error, _PROVIDER_FAILURE_ATTRIBUTE, fact)
     return error
@@ -219,6 +253,7 @@ def report_failure(
     diagnostic_logger: logging.Logger = logger,
     extra: Mapping[str, object] | None = None,
     secrets: tuple[str, ...] = (),
+    provider_source: bool = False,
 ) -> str:
     """沿原日志出口记录有界安全诊断，不重复输出原始堆栈。"""
     detail = bounded_failure_text(detail, secrets=secrets)
@@ -227,6 +262,8 @@ def report_failure(
             error, secrets=secrets, max_bytes=DIAGNOSTIC_BYTES - len(detail.encode("utf-8")) - 1,
         )
     )
+    if provider_source:
+        diagnostic = _provider_diagnostic(diagnostic, public=False)
     try:
         diagnostic_logger.error("%s\n%s", detail, diagnostic, extra=extra)
     except Exception as sink_error:  # noqa: BLE001 — 不递归写入失败sink，原异常继续携带两份原因。

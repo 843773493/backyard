@@ -44,6 +44,7 @@ class ResourceOwnerSessionsFake:
             SESSION_B: [THREAD_B],
         }
         self.closed: set[str] = set()
+        self.archived: set[tuple[str, str]] = set()
         self.admitted: list[str] = []
         self.unloading_generation = 1
 
@@ -55,7 +56,7 @@ class ResourceOwnerSessionsFake:
 
     @asynccontextmanager
     async def session_write_admission(
-        self, session_id: str, *, new_operation: bool = False, thread_id: str | None = None,
+        self, session_id: str, *, new_operation: bool = False,
     ) -> AsyncIterator[None]:
         if session_id in self.closed:
             raise ValueError("Session 准入已关闭")
@@ -73,8 +74,9 @@ class ResourceOwnerSessionsFake:
                           updated_at=datetime(2026, 10, 5, tzinfo=UTC),
                           thread_id=self.thread_ids_by_session[session_id][0])
 
-    def main_thread_id(self, session_id: str) -> str:
-        return self.thread_ids_by_session[session_id][0]
+    def assert_new_work(self, session_id: str, thread_id: str) -> None:
+        if (session_id, thread_id) in self.archived:
+            raise ValueError("Thread 已归档")
 
     def resolve_thread_node(self, session_id: str, thread_id: str) -> Path:
         if thread_id not in self.thread_ids_by_session[session_id]:

@@ -523,6 +523,16 @@ def parse_message_attachment_uri(uri: str, *, local_gateway_id: str | None = Non
     return parsed
 
 
+def gateway_agent_spec_display_uri(gateway_id: str) -> str:
+    """构造并校验 Gateway 用户指令的固定资源地址。"""
+    return resource_display_uri(
+        scope="gateway",
+        scope_id=gateway_id,
+        kind="agent-spec",
+        tail_segments=("root", "AGENTS.md"),
+    )
+
+
 def workspace_agent_spec_display_uri(workspace_id: str) -> str:
     """构造并校验 workspace AGENTS 规范 display URI。"""
     return resource_display_uri(

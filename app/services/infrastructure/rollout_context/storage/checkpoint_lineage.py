@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from collections.abc import Iterator, Mapping, Sequence
 from functools import lru_cache
@@ -73,9 +74,9 @@ def checkpoint_history_metadata(metadata: Mapping[str, object]) -> str:
     return canonical_json_text({key: value for key, value in metadata.items() if key not in _RUNTIME_METADATA})
 
 
-def encode_submitted_message_ranges(sequences: Sequence[int]) -> str:
+def encode_submitted_message_ranges(sequences: Sequence[int], *, prefix: str | None = None) -> str:
     """保留检查点提交顺序，仅用于同 ID 的重试，不参与选集恢复。"""
-    ranges: list[list[int]] = []
+    ranges: list[list[int]] = json.loads(prefix) if prefix is not None else []
     for sequence in sequences:
         if ranges and sequence == ranges[-1][1] + 1:
             ranges[-1][1] = sequence
@@ -88,6 +89,7 @@ def write_checkpoint_rewind_index(
     connection: sqlite3.Connection, checkpoint_id: str, *,
     members: Literal["context_membership_items", "context_membership_item_ids"] = "context_membership_item_ids",
     shared_members: bool = True,
+    inherited_roots: bool = False,
 ) -> None:
     """在冻结事务内保存可达基点和每个可见根的连续成员边界。"""
     current_sequence = "current.control_sequence" if shared_members else "view.control_sequence"
@@ -133,6 +135,9 @@ def write_checkpoint_rewind_index(
         "UPDATE checkpoints SET rewind_base_control_sequence=? WHERE checkpoint_id=?",
         (parent_base if parent_status == "active" else sequence, checkpoint_id),
     )
+    if inherited_roots:
+        # 同一 Turn 的纯追加已连同不变的根边界复制成员页，父链基点仍须逐次推进。
+        return
     if shared_members:
         if share_rewind_member_set(connection, messages_view, parent_view):
             return
@@ -306,7 +311,9 @@ def require_checkpoint_messages_view(
         "JOIN checkpoint_channels channel USING(checkpoint_id) "
         "JOIN context_views messages ON messages.view_id=channel.context_view_id "
         "WHERE history.view_id=? AND checkpoint.checkpoint_id=? AND messages.view_id=? "
-        "AND checkpoint.branch_id=history.branch_id AND channel.channel_name='messages'",
+        "AND checkpoint.branch_id=history.branch_id AND channel.channel_name='messages' "
+        "AND channel.storage_kind='rollout_view' AND channel.value_state IN ('view','delta','snapshot') "
+        "AND channel.value_id IS NULL AND channel.value_session_id IS NULL AND channel.value_thread_id IS NULL",
         (history_view_id, checkpoint_id, messages_view_id),
     ).fetchone()
     if (

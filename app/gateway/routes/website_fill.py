@@ -84,11 +84,14 @@ async def website_fill(request: Request, response: Response, payload: WebsiteFil
 
     try:
         if payload.action == "confirm":
-            # 先让原插件确认已切断所有观察路径，未核实前不向插件交付任何表单内容。
-            if (await send({**body, "action": "isolate"}))["status"] != "isolated":
-                raise ValueError("浏览器尚未隔离")
-            body["account"] = json.loads(resolved[use.id].value.get_secret_value())
-        data = await send(body)
+            async with state.service_plugins.website_fill_delivery():
+                # 先让原插件确认已切断所有观察路径，未核实前不向插件交付任何表单内容。
+                if (await send({**body, "action": "isolate"}))["status"] != "isolated":
+                    raise ValueError("浏览器尚未隔离")
+                body["account"] = json.loads(resolved[use.id].value.get_secret_value())
+                data = await send(body)
+        else:
+            data = await send(body)
         if payload.action == "preview":
             public = {key: data[key] for key in ("origin", "page_id", "submission_url", "confirmation_id")}
         else:
@@ -97,5 +100,7 @@ async def website_fill(request: Request, response: Response, payload: WebsiteFil
                 raise ValueError("操作状态不一致")
             public = {"status": status}
         return APIResponse(data=public, request_id=request_id)
+    except PermissionError as error:
+        raise HTTPException(409, str(error)) from error
     except (httpx.HTTPError, ValueError, KeyError, TypeError):
         raise HTTPException(502, "浏览器回执未核实，请检查原生窗口，勿自动重试") from None

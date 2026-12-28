@@ -5,7 +5,7 @@ import { gatewayRequestKey, gatewayWorkspaceKey, workspaceRequestKey, type Gatew
 import { consumeRealtimeSubscription } from "./stream/realtime";
 import { validateConfigEventDTO, validateGatewayConfigEventDTO } from "../../../../shared/sseRuntimeValidators.js";
 import type { APIResponse, ConfigSourcesDTO } from "../types/backend";
-import type { ConfigDefinitionCopyDTO, ConfigDefinitionSyncExportDTO, ConfigDefinitionSyncPreviewDTO, ConfigDefinitionSyncRequest } from "@backyard/protocol/json/workspace/v2/public";
+import type { ConfigDefinitionCopyDTO, ConfigDefinitionSourcesDTO, ConfigDefinitionSyncExportDTO, ConfigDefinitionSyncPreviewDTO, ConfigDefinitionSyncRequest } from "@backyard/protocol/json/workspace/v2/public";
 import type { ConfigReloadStatusDTO, ConfigSourceDocumentDTO, ConfigSourceEditRequest, ConfigSourcePreflightDTO, LlmDiscoverRequest, LlmTestRequest, LlmTestStartDTO, LlmTestDeltaDTO, LlmTestResultDTO } from "@backyard/protocol/json/workspace/v2/public";
 import { LlmProbeObservationDTO, LlmDiscoverResultDTO, LlmModelCatalogDTO } from "@backyard/protocol/json/workspace/v2/public";
 import type { LlmProvidersDTO, ModelTestHistoryDTO } from "@backyard/protocol/json/workspace/v2/public";
@@ -165,12 +165,12 @@ export async function testLlmModel(port: number, target: GatewayWorkspaceRequest
 
 /** 正文与 CAS 只消费原来源 owner；查询提交沿用原幂等键。 */
 export async function getConfigSourceDocument(port: number, target: GatewayWorkspaceRequestTarget, sourceKey: string,
-  { idempotencyKey, signal }: { idempotencyKey?: string; signal?: AbortSignal } = {}): Promise<ConfigSourceDocumentDTO> {
+  { idempotencyKey, signal, operation }: { idempotencyKey?: string; signal?: AbortSignal; operation?: "refresh" } = {}): Promise<ConfigSourceDocumentDTO> {
   const route = { ...target };
   const query = idempotencyKey === undefined ? "" : `?${new URLSearchParams({ idempotency_key: idempotencyKey })}`;
   const document = unwrapApiData(await requestJson<APIResponse<ConfigSourceDocumentDTO>>(port,
     `/api/v1/config/sources/${encodeURIComponent(sourceKey)}${query}`, {
-      headers: gatewayWorkspaceRequestHeaders(route), cache: "no-store", signal,
+      headers: gatewayWorkspaceRequestHeaders(route), cache: "no-store", signal, operation,
     }));
   assertDocumentTarget(document, route, sourceKey, idempotencyKey);
   return document;
@@ -181,7 +181,7 @@ export async function inspectSourcePlanModels(target: GatewayWorkspaceRequestTar
   const query = new URLSearchParams({ plan_id: planId });
   return unwrapApiData(await requestJson<APIResponse<ConfigPlanModelOptionsDTO[]>>(0,
     `/api/v1/config/sources/${encodeURIComponent(sourceKey)}/model-options?${query}`, {
-      ...(intent ? { method: "POST", body: JSON.stringify(intent) } : {}),
+      operation: "read", ...(intent ? { method: "POST", body: JSON.stringify(intent) } : {}),
       headers: gatewayWorkspaceRequestHeaders(target), cache: "no-store", signal,
     }));
 }
@@ -217,9 +217,19 @@ export async function prepareConfigDefinitionCopy(target: GatewayWorkspaceReques
     }));
 }
 
+export async function listDefinitionSources(target: GatewayWorkspaceRequestTarget, signal: AbortSignal) {
+  const result = unwrapApiData(await requestJson<APIResponse<ConfigDefinitionSourcesDTO>>(0,
+    '/api/v1/config/definition-sync/sources', { headers: gatewayWorkspaceRequestHeaders(target), cache: 'no-store', signal }));
+  if (result.gateway_id !== target.gateway_id || result.workspace_id !== target.workspace_id) {
+    throw new Error('导入目录不属于原 Gateway／工作区');
+  }
+  return result;
+}
+
 export async function readConfigDefinitionSync(target: GatewayWorkspaceRequestTarget, sourceKey: string,
-  kind: string, selection: readonly string[], signal: AbortSignal): Promise<ConfigDefinitionSyncExportDTO> {
-  const query = new URLSearchParams({ kind });
+  selection: readonly string[], signal: AbortSignal, sourceRevision?: string): Promise<ConfigDefinitionSyncExportDTO> {
+  const query = new URLSearchParams();
+  if (sourceRevision !== undefined) query.set('source_revision', sourceRevision);
   for (const id of selection) query.append('item', id);
   const result = unwrapApiData(await requestJson<APIResponse<ConfigDefinitionSyncExportDTO>>(0,
     `/api/v1/config/sources/${encodeURIComponent(sourceKey)}/definition-sync?${query}`, {
@@ -230,9 +240,13 @@ export async function readConfigDefinitionSync(target: GatewayWorkspaceRequestTa
 }
 
 export async function previewConfigDefinitionSync(target: GatewayWorkspaceRequestTarget, intent: ConfigSourceEditRequest,
-  kind: string, definitions: ConfigDefinitionSyncRequest['definitions'], signal: AbortSignal): Promise<ConfigDefinitionSyncPreviewDTO> {
+  batch: ConfigDefinitionSyncRequest['definitions'], signal: AbortSignal): Promise<ConfigDefinitionSyncPreviewDTO> {
   if (intent.gateway_id !== target.gateway_id || intent.workspace_id !== target.workspace_id) throw new Error('配置编辑意图不属于原 Gateway／工作区');
-  const request: ConfigDefinitionSyncRequest = { kind, intent, definitions };
+  const [kind] = Object.keys(batch);
+  if (!kind) throw new Error('请选择要导入的配置');
+  const { [kind]: definitions, ...related_definitions } = batch;
+  if (!definitions) throw new Error('请选择要导入的配置');
+  const request: ConfigDefinitionSyncRequest = { intent, kind, definitions, related_definitions };
   return unwrapApiData(await requestJson<APIResponse<ConfigDefinitionSyncPreviewDTO>>(0,
     `/api/v1/config/sources/${encodeURIComponent(intent.source_key)}/definition-sync`, {
       method: 'POST', headers: gatewayWorkspaceRequestHeaders(target), body: JSON.stringify(request), cache: 'no-store', signal,

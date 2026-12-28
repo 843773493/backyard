@@ -76,3 +76,25 @@ Windows Electron 安装版、Linux Electron 和浏览器 Workbench SHALL 在会�
 
 - **WHEN** 站点尚未获准通知或浏览器不支持通知
 - **THEN** 工作台继续展示蓝点；设置页显示权限状态，只有用户主动请求时才触发浏览器授权
+
+### Requirement: Agent 新留言独立通知
+
+Windows 安装版、Linux Electron 和网页 Workbench SHALL 复用工作区会话活动游标和系统通知入口。主 Agent 首次提交留言后发布 `question_created`，不等待执行结束，不改变运行状态、蓝点规则或任务栏数字。当前 Profile 的 `backyard.notifications.newQuestion` 默认开启，独立于新回复开关，两者共用声音设置。通知只显示事件类型和会话名称。
+
+#### Scenario: 后台连续提问
+
+- **WHEN** 工作台所有窗口都在后台，已观察工作区内同一 Thread 在短时间连续保存多条新留言
+- **THEN** 即使标签已关闭也只提醒一次，前台、初始摘要、历史重载、工具重放、删除和清空均不提醒
+- **AND** 断线恢复沿原游标去重，失效后重新取基线不播报旧记录
+
+#### Scenario: 点击系统通知
+
+- **WHEN** 用户点击新回复或留言通知
+- **THEN** 恢复工作台，沿事件所属的 Gateway、连接、工作区、会话和 Thread 打开原目标，留言通知额外展开仍存在的留言
+- **AND** 原路由失效时明确提示，不切到其它连接或会话，不自动删除或回复留言
+
+#### Scenario: 从通知首次打开仍在执行的 Thread
+
+- **WHEN** 执行快照触发的输入历史先于 Thread 初始化响应返回
+- **THEN** 工作台按请求的 Thread 身份校验并接纳所属输入，拒绝其它 Thread 的数据
+- **AND** 留言列表可展开及手动折叠，后续初始化完成时不重复提醒

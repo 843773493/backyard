@@ -24,6 +24,10 @@ from tests.harness.python.web_workbench import (
 from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414
 )
+from tests.integration.clients.web.gateway_recovery_search import (
+    assert_recovery_dispatch,
+    prepare_search,
+)
 from tests.support.communication.federation import open_communication_triad
 from tests.support.model_stream.config import model_stream_replay
 from tests.support.paths import chromium_temporary_environment
@@ -85,20 +89,28 @@ async def test_cross_end_state_sync_through_two_gateways(
         context.artifacts_dir, runtime_root=context.runtime_root_for_node(request.node.nodeid),
         business_assertion="two-gateways-workbench-goal-message-catalog-sync",
     ) as replay:
+        recovery = scope == "connection_recovery"
+        trace = context.artifacts_dir / "background.jsonl"
         async with open_communication_triad(
-            context, _prepare_workspace, entry_nodes=("a", "c"),
+            context, _prepare_workspace, entry_nodes=("a",) if recovery else ("a", "c"),
+            gateway_asgi_apps={"a": "tests.integration.clients.web.gateway_recovery_search:app"} if recovery else None,
             backend_asgi_app="tests.support.e2e_control.backend_app:app",
             backend_environment={**replay.environment, "LITELLM_LOCAL_MODEL_COST_MAP": "true", "BACKYARD_TEST_MODEL_API_KEY": "e2e-local-model-key"},
-            gateway_environment={"BACKYARD_WEB_ASSETS": str(state_sync_web_assets)},
+            gateway_environment={"BACKYARD_WEB_ASSETS": str(state_sync_web_assets), "BACKYARD_TEST_RECOVERY_TRACE": str(trace)},
         ) as nodes:
             source, target, secondary = nodes["a"], nodes["b"], nodes["c"]
             assert source.gateway is not None and target.gateway is not None and secondary.gateway is not None
-            recovery = scope == "connection_recovery"
             if recovery:
                 (source.workspace / "local-health.txt").write_text("LOCAL_WORKBENCH_READY\n", encoding="utf-8")
                 remote = psutil.Process(target.gateway.process.pid)
 
-                def control_gateway(operation: str) -> dict[str, int]:
+                loop = asyncio.get_running_loop()
+                background, resume = await prepare_search(nodes, trace)
+
+                def control_gateway(operation: str) -> dict[str, object]:
+                    if operation in {"background", "continuation"}:
+                        check = background if operation == "background" else resume
+                        return asyncio.run_coroutine_threadsafe(check(), loop).result(timeout=90)
                     if operation == "restart":
                         previous = source.gateway
                         assert previous and source.gateway_start and previous.process.poll() is None
@@ -167,12 +179,15 @@ async def test_cross_end_state_sync_through_two_gateways(
                             remote.resume()
             (context.artifacts_dir / "browser-process.json").write_text(json.dumps({
                 "command": command, "exit_code": completed.returncode,
-                "boundary": "real Workbench, A/C→B, localhost SSH, B owns the observed Workspace/Backend, model_stream replay",
+                "boundary": ("two Workbench contexts on A, A→B/C over localhost SSH, suspended B, first page EOF on A"
+                             if recovery else "real Workbench, A/C→B, localhost SSH, B owns the observed Workspace/Backend, model_stream replay"),
             }, indent=2) + "\n", encoding="utf-8")
             assert completed.returncode == 0, log.read_text(encoding="utf-8")
             result = json.loads((context.artifacts_dir / "state-sync.json").read_text(encoding="utf-8"))
             assert result["status"] == "passed", result
             if recovery:
+                assert_recovery_dispatch(context.artifacts_dir, result["background"])
+                assert result["background"]["runId"] == result["continuation"]["runId"]
                 timings = {}
                 for phase in ("baseline", "degraded"):
                     first, *warm = result[phase]

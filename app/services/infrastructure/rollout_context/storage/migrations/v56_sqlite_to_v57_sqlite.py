@@ -5,7 +5,6 @@ from pathlib import Path
 
 from app.core.identifier import create_uuid_hex
 from app.core.sqlite_state import load_sql, utc_now_text
-from app.domain.itemized.assembly_snapshot import ContextAssemblySnapshot
 from app.services.infrastructure.rollout_context.assembly.content_store import (
     restore_snapshot,
     snapshot_manifest,
@@ -18,6 +17,9 @@ from app.services.infrastructure.rollout_context.storage.migrations.assembly.con
     expand_retired_snapshot,
     expand_snapshot_content,
     read_snapshot_manifest,
+)
+from app.services.infrastructure.rollout_context.storage.migrations.assembly.v2_json_to_v3_json import (
+    validate_v2_snapshot,
 )
 from app.services.infrastructure.rollout_context.storage.rollout_maintenance_owner import (
     migrate_schema_snapshot,
@@ -42,7 +44,7 @@ def upgrade_rollout_v56(connection: sqlite3.Connection, *, jsonl: Path) -> None:
                 raise ValueError(f"source-mismatch: 封存身份不一致: {assembly_id}")
             if retired is None:
                 snapshot = expand_snapshot_content(connection, manifest, jsonl=jsonl)
-                ContextAssemblySnapshot.from_dict(snapshot).validate_hashes()
+                validate_v2_snapshot(snapshot)
                 packed = content_pack_through_v58.pack_snapshot_manifest(
                     content_pack_through_v62.encode_replay(snapshot_manifest(snapshot)),
                 )

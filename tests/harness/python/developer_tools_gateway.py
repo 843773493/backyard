@@ -348,7 +348,7 @@ async def developer_tools_gateway_for_workspace(
         expected_workspace = workspace_id
 
         class InProcessRegistry(GatewayWorkspaceRegistry):
-            def require_usage_writer(self, workspace_id: str, generation: str) -> None:
+            def require_backend_writer(self, workspace_id: str, generation: str) -> None:
                 if (workspace_id, generation) != (expected_workspace, backend_generation):
                     raise PermissionError("计量交接不属于当前测试工作区或 Backend 代次")
 

@@ -175,6 +175,26 @@ def test_payload_is_required_protected_and_uses_canonical_hash_and_length(
     ) == payload
 
 
+def test_activation_payload_schema_checked_once_per_read_snapshot(activation_body_store) -> None:
+    storage, body_store, thread_id = activation_body_store
+    payloads = tuple({"skill": f"demo-{i}"} for i in range(2))
+    refs = body_store.write_resource_bodies(
+        owner_session_id=SESSION_ID, owner_thread_id=thread_id, checkpoint_ns="", payloads=payloads,
+    )
+    bodies = [_snapshot_with_detail(ref[0], payload, thread_id) for ref, payload in zip(refs, payloads, strict=True)]
+    owner = (SESSION_ID, thread_id)
+    for _ in range(2):
+        with storage.storage.open_read_snapshot(*owner) as read:
+            statements: list[str] = []
+            read.connection.set_trace_callback(statements.append)
+            for (snapshot, binding), payload in zip(bodies, payloads, strict=True):
+                assert body_store.read_payload(
+                    snapshot=snapshot, binding=binding, storage_owner=owner, read_snapshot=read,
+                ) == payload
+            assert sum("FROM resource_activation_schema_state" in sql for sql in statements) == 1
+            assert sum("SELECT payload FROM context_plan_details" in sql for sql in statements) == len(payloads)
+
+
 def test_payload_read_rejects_resource_ordinal_and_hash_conflicts(
     activation_body_store,
 ) -> None:

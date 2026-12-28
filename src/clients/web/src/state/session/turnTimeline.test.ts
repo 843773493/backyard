@@ -26,10 +26,35 @@ import {
 } from "./turnTimeline";
 import { responseItemsToTimelineItems } from "../timeline/responseItems";
 import { releaseProcessBodies } from "./turnBodyRetention";
+import { conversationFromTurn } from "../conversations/turnProjection";
 
 const SESSION_ID = "ses_turns";
 const THREAD_ID = "thr_018f0000000070008000000000000001";
 const SCOPE_KEY = `workspace::${SESSION_ID}`;
+
+test("缺口页替换已读坏行，跨页去重并保留可用正文，换视图后清空", () => {
+  const part = (id: number): TurnResponseItem => ({
+    id: `item-${id}:part`, kind: "text", projection: "detail", text: `正文 ${id}`,
+    source: { item_id: `item-${id}`, message_sequence: id, logical_item_ordinal: id },
+  });
+  const gap = (id: number) => ({ item_id: `item-${id}`, logical_item_ordinal: id, reason: "invalid_record" });
+  const original = { ...detail("process", 1), root_input_item_id: "item-10", response_items: [part(11), part(12), part(14)],
+    user_messages: [{ message_id: "user", created_at: "2026-07-01T12:00:00Z", content: "已失效的输入" }] };
+  const page = { thread_id: THREAD_ID, source_view_id: original.source_view_id, source_view_revision: 1,
+    projection_epoch: 1, items: [original], before_cursor: "main" };
+  const initial = applyTurnHistoryPage(createSessionTurnTimeline(SCOPE_KEY), page, "around");
+  const damaged = applyHistoryFragment(initial, { ...page, items: [{ ...detail("process", 1), history_gaps: [gap(12), gap(13)] }] }, "tail");
+  expect(damaged.turnsById.process.activityOutline?.slices).toMatchObject([{ first: 12, last: 13 }]);
+  const repeated = applyHistoryFragment(damaged, { ...page,
+    items: [{ ...detail("process", 1), history_gaps: [gap(10), gap(12)], response_items: [part(11), part(14)] }] });
+  expect(repeated.turnsById.process.response_items).toEqual([part(11), part(14)]);
+  expect(repeated.turnsById.process.history_gaps?.map(gap => gap.item_id).sort()).toEqual(["item-10", "item-12", "item-13"]);
+  expect(conversationFromTurn(repeated.turnsById.process, THREAD_ID).userMessage).toBeNull();
+  const repaired = applyHistoryFragment(repeated, { ...page, items: [{ ...detail("process", 1), response_items: [part(12)] }] });
+  expect(repaired.turnsById.process.history_gaps).toEqual([gap(13), gap(10)]);
+  expect(repaired.beforeCursor).toBe(initial.beforeCursor);
+  expect(upsertTurn(repaired, { ...original, source_view_revision: 2, history_gaps: [] }).turnsById.process.history_gaps).toEqual([]);
+});
 
 test("Item 片段与迟到轮廓保留其它正文和主游标，旧快照不能回写", () => {
   const part = (id: number, projection: "summary" | "detail"): TurnResponseItem => ({
@@ -488,6 +513,17 @@ describe("Turn timeline revision 合并", () => {
 
     timeline = applyTurnBootstrap(timeline, 2, bootstrap(summary("current", 2)));
     expect(timeline.orderedTurnIds).toEqual(["current"]);
+  });
+
+  test("冷开活动 Thread 时输入历史可以先于 bootstrap 到达，仍拒绝其它 Thread", () => {
+    const loading = beginTurnBootstrap(createSessionTurnTimeline(SCOPE_KEY), 1, THREAD_ID);
+    const page = { thread_id: THREAD_ID, projection_epoch: 1, items: [detail("early", 1)] };
+    expect(() => applyTurnInputHistory(loading, { ...page, thread_id: "other" })).toThrow("Thread");
+    const early = applyTurnInputHistory(loading, page);
+    expect(early).toMatchObject({ phase: "bootstrapping", threadId: THREAD_ID, projectionEpoch: 1 });
+    expect(early.turnsById.early).toBeDefined();
+    expect(() => beginTurnBootstrap(early, 2, "other")).toThrow("Thread");
+    expect(applyTurnBootstrap(early, 1, bootstrap(summary("new", 2), 2)).orderedTurnIds).toEqual(["new"]);
   });
 
   test("bootstrap 绑定 thread 后重复摘要仍推进历史视图版本", () => {

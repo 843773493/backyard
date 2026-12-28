@@ -13,6 +13,15 @@ from app.schemas.event import Event
 from tests.support.job_thread_fixture import job_fixture_thread_id
 
 
+@pytest.mark.asyncio
+async def test_job_bus_rejects_streaming_text_fragments():
+    with pytest.raises(ValueError, match="Unknown event type: text_delta"):
+        await JobEventBus().publish(
+            job_id="job_text", event_type="text_delta",
+            payload={"part_id": "part", "kind": "markdown", "text": "片段"},
+        )
+
+
 @pytest.fixture
 def tool_output_payload() -> dict[str, object]:
     uri = session_artifact_uri(

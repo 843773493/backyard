@@ -134,6 +134,7 @@ class ResourceActivationCoordinator:
         policy: ResourceActivationPolicySnapshot,
         checkpoint_ns: str = "",
         require_sources_ready: Callable[[], None] | None = None,
+        retain_payload: Callable[[ResourceProvenanceRef, object], None] | None = None,
     ) -> ResourceActivationSnapshotRef:
         """active slot 先恢复唯一冻结事实；同用户 Turn retry 只建立新 execution 关联。"""
 
@@ -184,6 +185,7 @@ class ResourceActivationCoordinator:
                 policy=policy,
                 snapshots=snapshots,
                 parent=None,
+                retain_payload=retain_payload,
                 model_call_id=None,
                 checkpoint_ns=checkpoint_ns,
             )
@@ -321,6 +323,7 @@ class ResourceActivationCoordinator:
         model_call_id: str | None,
         checkpoint_ns: str,
         reuse_parent_bindings: tuple[ResourceProvenanceRef, ...] = (),
+        retain_payload: Callable[[ResourceProvenanceRef, object], None] | None = None,
     ) -> ResourceActivationSnapshotRef:
         snapshot_id = _snapshot_id(
             snapshot_kind=snapshot_kind,
@@ -375,6 +378,8 @@ class ResourceActivationCoordinator:
                     members=item.members,
                 )
             )
+            if retain_payload is not None:
+                retain_payload(new_bindings[-1], item.payload)
         return ResourceActivationSnapshotRef(
             activation_snapshot_id=snapshot_id,
             snapshot_kind=snapshot_kind,

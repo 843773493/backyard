@@ -55,6 +55,7 @@ function event(
       ...envelope,
       type,
       payload: validateMessageStreamSnapshotPayload({
+        stream_epoch: "epoch-1",
         blocks: [],
         tool_executions: [],
         tool_calls: [],
@@ -69,18 +70,18 @@ function event(
 }
 
 describe("message stream reducer", () => {
-  test("steer 只闭合旧模型调用，原消息流继续活动", () => {
+  test.each(["steer", "source_changed"])("%s 只闭合旧模型调用，原消息流继续活动", (reason) => {
     const initial = createMessageStreamState("ses_1", "turn_1", "strm_1", "test-workspace::ses_1", "thr_00000000400070008000000000000002");
     const started = applyMessageStreamEvent(initial, event(1, "model.started", { model_call_id: "old", attempt: 1, model: "primary" }));
     const closed = applyMessageStreamEvent(started, event(2, "model.failed", {
-      model_call_id: "old", attempt: 1, outcome: "interrupted", completion_reason: "steer",
-      error_code: "steer", message: "补充要求", retryable: false,
+      model_call_id: "old", attempt: 1, outcome: "interrupted", completion_reason: reason,
+      error_code: reason, message: "重新准备", retryable: false,
     }));
     expect(closed.streamStatus).toBe("open");
     expect(closed.failure).toBeNull();
     expect(closed.agentLoopStatus).toBe("validating");
     expect(closed.activeState).toBeNull();
-    expect(closed.modelCalls.old?.completion_reason).toBe("steer");
+    expect(closed.modelCalls.old?.completion_reason).toBe(reason);
     const next = applyMessageStreamEvent(closed, event(3, "model.started", { model_call_id: "new", attempt: 2, model: "primary" }));
     expect(next.currentModelCallId).toBe("new");
     expect(next.agentLoopStatus).toBe("model_running");
@@ -180,23 +181,45 @@ describe("message stream reducer", () => {
     expect(streams.get("gateway_b::strm_same")).toBe(right);
   });
 
-  test("乱序事件缓冲有明确上限，溢出后要求 snapshot 恢复", () => {
+  test.each(["条数", "容量"])("乱序事件超过%s上限后丢弃整个缺口队列，只接受快照恢复", (limit) => {
     let state = applyMessageStreamEvent(
       createMessageStreamState("ses_1", "turn_1", "", "test-workspace::ses_1", "thr_00000000400070008000000000000002"),
       event(1, "stream.opened", { status: "open" }),
     );
-    for (let seq = 3; seq < 303; seq += 1) {
+    const last = limit === "条数" ? 35 : 4;
+    for (let seq = 3; seq <= last; seq += 1) {
       state = applyMessageStreamEvent(state, event(seq, "block.delta", {
         block_id: "b1",
         operation: "append",
-        text: "x",
+        text: limit === "条数" ? "x" : "🌍".repeat(35_000),
+      }));
+      if (seq < last) expect(state.pendingEvents).toHaveLength(seq - 2);
+    }
+    expect(state.pendingEvents.length).toBe(0);
+    expect(state.protocolError).toContain("必须通过 snapshot 恢复");
+    const late = applyMessageStreamEvent(state, event(2, "block.delta", { block_id: "b1", operation: "append", text: "迟到" }));
+    expect(late.lastEventSeq).toBe(1);
+    const reset = applyMessageStreamEvent(late, event(last, "stream.snapshot", {
+      snapshot_seq: last, stream_status: "open", agent_loop_status: "running", current_attempt: 1, resumable: true,
+    }));
+    expect(reset.connectionStatus).toBe("connected");
+    expect(reset.lastEventSeq).toBe(last);
+  });
+
+  test("超长工具参数保留完整字符和首尾，不把截断的参数标为完整", () => {
+    let state = createMessageStreamState("ses_1", "turn_1", "", "scope", "thr_00000000400070008000000000000002");
+    for (const [index, text] of ["首", "🌍".repeat(55_000), "尾"].entries()) {
+      state = applyMessageStreamEvent(state, event(index + 1, "tool_call.delta", {
+        tool_call_id: "call", tool_name: "read_file", arguments_delta: text,
       }));
     }
-
-    expect(state.pendingEvents).toHaveLength(256);
-    expect(state.pendingEvents[0]?.event_seq).toBe(3);
-    expect(state.pendingEvents[255]?.event_seq).toBe(258);
-    expect(state.protocolError).toContain("必须通过 snapshot 恢复");
+    state = applyMessageStreamEvent(state, event(4, "tool_call.completed", { tool_call_id: "call", arguments_complete: true }));
+    const raw = (state.toolCalls.call.arguments as { raw: string }).raw;
+    expect(raw.length).toBeLessThanOrEqual(64 * 1024);
+    expect(raw.startsWith("首") && raw.endsWith("尾")).toBe(true);
+    expect(raw.split("消息流展示已截断")).toHaveLength(2);
+    expect(new TextDecoder().decode(new TextEncoder().encode(raw)) === raw).toBe(true);
+    expect(state.toolCalls.call.arguments_complete).toBe(false);
   });
 
   test("全局流缓存仅保留最近八个终态 Turn，并保留活动流", () => {

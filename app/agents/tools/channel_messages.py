@@ -15,8 +15,8 @@ from app.domain.tool_ids import SEND_CHANNEL_MESSAGE_TOOL_ID
 from app.schemas.gateway.channels import (
     ChannelMessageSendRequest,
     ChannelReplyTarget,
-    ChannelThreadContextDTO,
 )
+from app.services.infrastructure.gateway_channel_client import ChannelSendRejected
 
 
 class SendChannelMessageInput(BaseModel):
@@ -41,8 +41,7 @@ def create_send_channel_message_tool(context: CustomToolFactoryContext) -> BaseT
             recovery=sink.is_resumed_tool_call(context.invocation_context.require_model_call_id(),
                 context.invocation_context.require_tool_call_id()) if sink else False,
             text=text, target=target,
-            timeout_ms=max(1, int(min(context.invocation_context.tool_timeout_seconds or 30,
-                client.connection.resolve_timeout_seconds()) * 1000)),
+            timeout_ms=client.send_timeout_ms(context.invocation_context.tool_timeout_seconds),
         )
         try:
             result = await client.send(request)
@@ -50,17 +49,10 @@ def create_send_channel_message_tool(context: CustomToolFactoryContext) -> BaseT
         except asyncio.CancelledError as error:
             # 原工具超时中间件消费同一受信请求，输出 unknown 而不是可重试通用错误。
             raise asyncio.CancelledError(request) from error
-        except (httpx.HTTPError, ValueError) as error:
-            rejected = isinstance(error, httpx.HTTPStatusError) and 400 <= error.response.status_code < 500
-            projection = None
-            if rejected and error.response.status_code == 409:
-                detail = error.response.json().get("detail")
-                if isinstance(detail, dict) and "context" in detail:
-                    projection = ChannelThreadContextDTO.model_validate(detail["context"])
-                    if projection.owner != request.owner:
-                        raise ValueError("通道拒绝回执的 owner 不匹配") from error
+        except (httpx.HTTPError, TimeoutError, ValueError) as error:
+            projection = error.context if isinstance(error, ChannelSendRejected) else None
             # 恢复调用缺少确定回执时，当前拒绝不能证明崩溃前没有发送。
-            failed = rejected and not request.recovery
+            failed = projection is not None and not request.recovery
             return json.dumps({
                 "context": projection.model_dump(mode="json") if projection else None,
                 "operation_id": request.operation_id, "status": "failed" if failed else "unknown",

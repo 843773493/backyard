@@ -28,7 +28,9 @@ from app.core.session_control_store.contracts import ThreadSelection
 from app.core.shielded_cleanup import run_sync_shielded
 from app.domain.itemized.execution_queue import TurnExecutionState
 from app.domain.itemized.runtime_wakeup import RuntimeExecutionWakeup
-from app.schemas.internal_v2.execution_control import ThreadExecutionControlRequest
+from app.schemas.internal_v2.common import ControlAction
+from app.schemas.internal_v2.execution_control import ThreadResumeControlRequest
+from app.schemas.internal_v2.job import JobControlRequest
 from app.schemas.internal_v2.message import MessageRunAccepted
 from app.schemas.internal_v2.team import (
     SessionTeamDirectoryDTO,
@@ -163,6 +165,7 @@ class TeamCoordinationService:
                 if state is None:
                     continue
                 task.execution_id = state.execution_id
+                task.pause_id = state.pause_id
                 task.execution_state = self._execution_state(state)
                 if task.execution_state == "running":
                     board.running_count += 1
@@ -237,7 +240,7 @@ class TeamCoordinationService:
 
     async def control_task(
         self, *, session_id: str, thread_id: str, team_id: str, task_id: str,
-        action: TeamTaskControlAction, expected_execution_id: str | None,
+        action: TeamTaskControlAction, expected_execution_id: str | None, expected_pause_id: str | None = None,
     ) -> TeamTaskDTO:
         self._fanout.require_ready()
         if action == "cancel":
@@ -260,9 +263,14 @@ class TeamCoordinationService:
             raise ClientStateConflictError("团队任务执行状态已变化，请刷新后重试")
         if action == "interrupt":
             await self._controls.interrupt(session_id, thread_id=task.assignee_thread_id, execution_id=expected_execution_id)
+        elif action == "pause":
+            # 团队动作只控制所选任务，不能让延迟请求暂停成员的下一项工作。
+            await self._jobs.control(state.job_id, JobControlRequest(action=ControlAction.pause))
         else:
-            await self._controls.control_execution(session_id, task.assignee_thread_id, ThreadExecutionControlRequest(
-                action=action, expected_execution_id=state.pause_execution_id if action == "resume" else expected_execution_id,
+            if not expected_pause_id or state.pause_id != expected_pause_id:
+                raise ClientStateConflictError("团队任务暂停已变化，请刷新后重试")
+            await self._controls.control_execution(session_id, task.assignee_thread_id, ThreadResumeControlRequest(
+                action="resume", expected_execution_id=state.pause_execution_id, expected_pause_id=expected_pause_id,
             ))
         return task
 
@@ -418,7 +426,7 @@ class TeamCoordinationService:
             state = states.get(row["assignee_thread_id"], {}).get(row["assigned_turn_id"])
             if state is not None:
                 row.update(execution_id=state.execution_id, execution_state=self._execution_state(state),
-                           execution_outcome=state.outcome)
+                           execution_outcome=state.outcome, pause_id=state.pause_id)
         return payload
 
     async def get_board(self, *, requester_session_id: str, requester_thread_id: str, team_id: str) -> TeamBoardDTO:

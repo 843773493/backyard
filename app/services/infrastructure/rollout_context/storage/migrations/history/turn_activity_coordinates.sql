@@ -94,21 +94,23 @@ WITH finals AS MATERIALIZED (
     FROM ranked WHERE survives AND representative=1
         OR (:item_ids IS NOT NULL AND item_id IN (SELECT value FROM json_each(:item_ids)))
 ), coordinates AS (
-    SELECT *,FIRST_VALUE(item_id) OVER (PARTITION BY turn_id,activity_group ORDER BY
+    SELECT *,NOT is_final AND kind!='reasoning_encrypted'
+        AND item_id NOT IN (SELECT value FROM json_each(:missing_item_ids)) AS counted,
+        FIRST_VALUE(item_id) OVER (PARTITION BY turn_id,activity_group ORDER BY
         NOT survives OR representative!=1,
         kind NOT IN ('reasoning','reasoning_summary','reasoning_encrypted','tool_call','tool_result'),logical_item_ordinal) AS group_item
     FROM boundaries
 ), stats AS (
-    SELECT turn_id,COUNT(*) FILTER (WHERE NOT is_final AND kind!='reasoning_encrypted') AS item_count,
-        MIN(item_sequence) FILTER (WHERE NOT is_final AND kind!='reasoning_encrypted') AS first_item_sequence,
-        MAX(item_sequence) FILTER (WHERE NOT is_final AND kind!='reasoning_encrypted') AS last_item_sequence,
+    SELECT turn_id,COUNT(*) FILTER (WHERE counted) AS item_count,
+        MIN(item_sequence) FILTER (WHERE counted) AS first_item_sequence,
+        MAX(item_sequence) FILTER (WHERE counted) AS last_item_sequence,
         MIN(logical_item_ordinal) FILTER (WHERE :include_final OR NOT is_final) AS first_ordinal,
         MAX(logical_item_ordinal) FILTER (WHERE :include_final OR NOT is_final) AS last_ordinal
     FROM coordinates WHERE survives AND representative=1 GROUP BY turn_id
 ), page AS (
     SELECT item.item_id,item.kind,item.logical_item_ordinal,previous.created_at AS previous_created_at,
         item.group_item,item.turn_id,NULL AS item_count,NULL AS first_item_sequence,NULL AS last_item_sequence,item.is_final,
-        NULL AS first_ordinal,NULL AS last_ordinal
+        NULL AS first_ordinal,NULL AS last_ordinal,item.tool_call_id,item.part_scope
     FROM coordinates item
     LEFT JOIN coordinates previous ON previous.turn_id=item.turn_id
         AND previous.logical_item_ordinal=item.previous_counted_ordinal
@@ -122,4 +124,4 @@ WITH finals AS MATERIALIZED (
 )
 SELECT * FROM page
 UNION ALL
-SELECT NULL,NULL,NULL,NULL,NULL,turn_id,item_count,first_item_sequence,last_item_sequence,0,first_ordinal,last_ordinal FROM stats
+SELECT NULL,NULL,NULL,NULL,NULL,turn_id,item_count,first_item_sequence,last_item_sequence,0,first_ordinal,last_ordinal,NULL,NULL FROM stats

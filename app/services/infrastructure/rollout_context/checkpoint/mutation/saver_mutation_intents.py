@@ -28,6 +28,10 @@ from app.services.infrastructure.rollout_context.checkpoint.mutation.mutation_in
     MutationIntentPortError,
     SessionThreadMutationIntents,
 )
+from app.services.infrastructure.rollout_context.execution.item_commits import (
+    PrecedingWrites,
+    TranscriptCommit,
+)
 
 # SemanticKind → AppendCanonicalItemIntent.item_kind 的闭合映射；
 # runtime_notice/compaction_summary/extension 不属于 canonical append intent，
@@ -111,6 +115,8 @@ class _AppendIntentBatch:
     records: tuple[CanonicalItemRecord, ...]
     item_ids: frozenset[str]
     context_selected: bool
+    transcript: TranscriptCommit | None
+    preceding_writes: PrecedingWrites | None
     commit_ids: tuple[int, ...] | None = None
 
 
@@ -215,12 +221,13 @@ class RolloutMutationIntentPortMixin:
                 execution_id=batch.execution_id,
                 checkpoint_ns=batch.checkpoint_ns,
                 context_selected=batch.context_selected,
+                transcript=batch.transcript, preceding_writes=batch.preceding_writes,
             )
 
     def _mutation_intent_facade(
         self, owner: MutationIntentOwner
     ) -> SessionThreadMutationIntents:
-        """取得（或建立）owner 的 mutation intent facade；调用方需持 self._lock。"""
+        """取得（或建立）owner 的 mutation intent facade；调用方需持 self._append_lock。"""
         facade = self._mutation_intent_facades.get(owner)
         if facade is None:
             facade = SessionThreadMutationIntents(owner=owner, port=self)

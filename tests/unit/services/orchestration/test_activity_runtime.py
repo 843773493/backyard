@@ -15,7 +15,7 @@ from app.services.orchestration.message_stream.activities import (
 @pytest.fixture()
 def activity_writer() -> AsyncMock:
     message_stream_writer = AsyncMock()
-    message_stream_writer.commit.side_effect = lambda event_type, payload: {
+    message_stream_writer.emit.side_effect = lambda event_type, payload: {
         "type": event_type,
         "payload": payload,
     }
@@ -52,7 +52,7 @@ async def test_activity_handler_failure_degrades_detail_only(
     native_path: str,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    activity_writer.commit.side_effect = lambda _event_type, payload: payload
+    activity_writer.emit.side_effect = lambda _event_type, payload: payload
     error = PermissionError(13, f"不能读取 {native_path}", native_path)
 
     class BrokenHandler:
@@ -88,7 +88,9 @@ async def test_activity_handler_failure_degrades_detail_only(
     assert isinstance(detail_error, str)
     assert "PermissionError" in detail_error
     assert "errno=13" in detail_error
-    assert "reason=" + str(error) in detail_error
+    assert "stage=projection" in detail_error
+    assert "不能读取 <path>" in detail_error
+    assert "private-activity" not in detail_error
     diagnostic, = [record for record in caplog.records if record.name == "app.core.failures"]
     assert diagnostic.exc_info is None
     assert str(error) in diagnostic.getMessage()
@@ -100,7 +102,7 @@ async def test_known_activity_handler_only_projects_whitelisted_detail(
     activity_writer: AsyncMock,
     activity_runtime: ActivityRuntime,
 ) -> None:
-    activity_writer.commit.side_effect = lambda _event_type, payload: payload
+    activity_writer.emit.side_effect = lambda _event_type, payload: payload
 
     payload = await activity_runtime.started(
         activity_id="activity_1",

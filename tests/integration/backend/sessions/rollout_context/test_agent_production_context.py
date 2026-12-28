@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 from contextlib import nullcontext
+from functools import partial
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -174,7 +175,6 @@ def factory_context(text_mutations_factory, registry_db, request, monkeypatch):
     for middleware in captured["middleware"]:
         if isinstance(middleware, WorkspaceSkillsMiddleware):
             middleware.before_agent({}, None, {})
-            assert middleware.before_model({}, None) is None
     model_chain = _chain_model_call_handlers([
         middleware.wrap_model_call for middleware in captured["middleware"]
         if middleware.__class__.wrap_model_call is not AgentMiddleware.wrap_model_call
@@ -289,6 +289,20 @@ def test_sealed_skill_metadata_follows_skill_load_without_read_file(
     }) is skill_enabled
 
 
+@pytest.fixture
+def exact_factory(monkeypatch):
+    monkeypatch.setattr(agent_factory, "ModelCallExecution", partial(ModelCallExecution, exact_replay=True))
+
+
+def test_normal_adoption_rejects_exact_retry(factory_context):
+    _saver, _session, _thread, connection, *_context, dispatch, _files = factory_context
+    dispatch("ordinary")
+    with pytest.raises(ValueError, match="assembly-idempotency-conflict: 普通请求已采用"):
+        dispatch("ordinary")
+    assert connection.execute("SELECT count(*) FROM context_assemblies").fetchone() == (1,)
+
+
+@pytest.mark.usefixtures("exact_factory")
 def test_runtime_selection_hard_rebase_preserves_retry_and_graph_registration(factory_context, monkeypatch):
     saver, session, thread, _connection, selection, manager, captured, registered, dispatch, _file_registry = factory_context
     first = dispatch("first")
@@ -354,7 +368,7 @@ def test_factory_skill_graph_blocks_required_capture_and_recovers_without_semant
     sealed = read_retained_request_snapshots(saver._storage, session, thread)[-1]
     frozen = saver.load_sealed_resource_activation(
         session, thread_id=thread, assembly_id=sealed.assembly_id,
-        plan_hash=sealed.plan_hash, request_hash=sealed.request_hash,
+        model_call_id=sealed.model_call_id,
     )
     restored = skill_catalog_from_activation(frozen, lambda snapshot, binding: saver.read_resource_activation_payload(snapshot, binding, storage_owner=(session, thread)))
     assert restored is not None and restored.entries["example"].body == original.payload["body"]
@@ -375,7 +389,7 @@ def test_frozen_skill_tool_uses_durable_body_after_live_catalog_changes(
     sealed = read_retained_request_snapshots(saver._storage, session, thread)[-1]
     activation = saver.load_sealed_resource_activation(
         session, thread_id=thread, assembly_id=sealed.assembly_id,
-        plan_hash=sealed.plan_hash, request_hash=sealed.request_hash,
+        model_call_id=sealed.model_call_id,
     )
     frozen = skill_catalog_from_activation(
         activation, lambda snapshot, binding: saver.read_resource_activation_payload(
@@ -407,7 +421,7 @@ def test_frozen_skill_tool_uses_durable_body_after_live_catalog_changes(
         reads.append(sealed.assembly_id)
         restored = saver.load_sealed_resource_activation(
             session, thread_id=thread, assembly_id=sealed.assembly_id,
-            plan_hash=sealed.plan_hash, request_hash=sealed.request_hash,
+            model_call_id=sealed.model_call_id,
         )
         return skill_catalog_from_activation(
             restored, lambda snapshot, binding: saver.read_resource_activation_payload(
@@ -441,7 +455,7 @@ def test_frozen_skill_tool_uses_durable_body_after_live_catalog_changes(
     with RolloutCheckpointSaver(saver._storage.storage.sessions_dir) as restarted:
         restored = restarted.load_sealed_resource_activation(
             session, thread_id=thread, assembly_id=sealed.assembly_id,
-            plan_hash=sealed.plan_hash, request_hash=sealed.request_hash,
+            model_call_id=sealed.model_call_id,
         )
         catalog = skill_catalog_from_activation(
             restored, lambda snapshot, binding: restarted.read_resource_activation_payload(

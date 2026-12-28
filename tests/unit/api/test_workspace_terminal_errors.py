@@ -89,7 +89,7 @@ def test_transport_error_body_stays_in_diagnostics_after_owner_restart(
         if failure == "http" else
         f"{error_type}: 终端管理器响应协议错误: stage={stage}；请查看工作区终端服务日志"
     )
-    if value_error:
+    if value_error or failure == "http":
         assert failed.json() == {"detail": expected}
         assert failed.headers["X-Request-ID"]
     else:
@@ -124,7 +124,7 @@ def test_transport_error_body_stays_in_diagnostics_after_owner_restart(
     current = observed.json()["data"]
     assert current["error"] == expected
     assert current["reconciliation_status"] == "unknown"
-    assert current["available_actions"] == ["stop", "delete"]
+    assert current["available_actions"] == ["stop", "delete", "terminal-appearance"]
     listed = terminal_resource_api_client.get("/api/v1/resources?kind=terminal")
     assert listed.status_code == 200, listed.text
     assert listed.json()["data"]["items"] == [current]

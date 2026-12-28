@@ -32,12 +32,13 @@ from app.gateway.federation import (
     PAIRING_OS_PROBE,
     PAIRING_SSH_TIMEOUT_SECONDS,
     RemoteGatewayConnection,
+    RemoteIdentityError,
     discover_remote_gateway,
     obtain_pairing_credential_over_ssh,
     start_remote_gateway_tunnel,
 )
 from app.gateway.registry import GatewayWorkspaceRegistry, WorkspaceTarget
-from app.gateway.registry.core import _REGISTRY_SCHEMA_VERSION
+from app.gateway.registry.core import REGISTRY_SCHEMA_VERSION
 from app.gateway.remote_gateway import reconcile_configured_remote_gateways
 from app.gateway.routes.workspaces_lifecycle import router as lifecycle_router
 from app.gateway.routes.workspaces_managed import _inbound_gateway_access_list
@@ -222,9 +223,9 @@ def test_pairing_resolves_installed_posix_cli_and_runs_it_once(
         cli = home / install_path
         cli.parent.mkdir(parents=True, exist_ok=True)
         payload = json.dumps({
-            "peer_gateway_id": "remote_gateway",
+            "connection_id": "rgw_test:gateway_local", "peer_gateway_id": "gateway_local",
             "token": "test-token",
-            "expires_at": "2026-08-05T00:00:00+00:00",
+            "expires_at": "2099-08-05T00:00:00+00:00",
         })
         cli.write_text(
             '#!/bin/sh\nif [ "$3" = "--help" ]; then printf "%s\\n" --owner-runtime; exit 0; fi\n'
@@ -264,10 +265,10 @@ def test_pairing_resolves_installed_posix_cli_and_runs_it_once(
         "ssh_config_host": "name-containing-windows",
     }
     if error:
-        with pytest.raises(RuntimeError, match=error):
+        with pytest.raises(PermissionError, match=error):
             obtain_pairing_credential_over_ssh(**params)
     else:
-        assert obtain_pairing_credential_over_ssh(**params).peer_gateway_id == "remote_gateway"
+        assert obtain_pairing_credential_over_ssh(**params).peer_gateway_id == "gateway_local"
     assert len(commands) == 2
     assert not (home / "legacy-signed").exists()
     if install_path:
@@ -314,6 +315,27 @@ def test_pairing_does_not_sign_when_ssh_probe_fails(monkeypatch: pytest.MonkeyPa
         )
 
 
+@pytest.mark.parametrize(("status", "error"), [(0, RemoteIdentityError), (255, ConnectionError)])
+def test_ssh_renewal_rejects_foreign_receipt_and_does_not_disclose_token(
+    monkeypatch: pytest.MonkeyPatch, status: int, error: type[Exception],
+) -> None:
+    def capture(command, **_):
+        assert "--renew" in command[-1]
+        return subprocess.CompletedProcess(command, status, json.dumps({
+            "connection_id": "other:gateway_local", "peer_gateway_id": "gateway_local",
+            "token": "private-receipt", "expires_at": "2099-01-01T00:00:00+00:00",
+        }), "")
+
+    monkeypatch.setattr("app.gateway.federation.capture_ssh_command", capture)
+    with pytest.raises(error) as caught:
+        obtain_pairing_credential_over_ssh(
+            connection_id="rgw_test", local_gateway_id="gateway_local", host="remote.example.com",
+            port=22, remote_gateway_port=8014, username="developer", private_key_path=None,
+            ssh_config_host="dev", remote_pair_command="pair", expected_gateway_id=_REMOTE_GATEWAY_ID,
+        )
+    assert "private-receipt" not in str(caught.value)
+
+
 def test_pairing_rejects_empty_explicit_command() -> None:
     with pytest.raises(ValueError, match="配对命令不能为空"):
         obtain_pairing_credential_over_ssh(
@@ -341,7 +363,7 @@ def test_windows_ssh_pairing_uses_installed_runtime(
         if command[-1] == PAIRING_OS_PROBE:
             return subprocess.CompletedProcess(command, 0, probe_output, "")
         return subprocess.CompletedProcess(command, 0, json.dumps({
-            "peer_gateway_id": "remote_gateway", "token": "token", "expires_at": "2026-01-01T00:00:00+00:00",
+            "connection_id": "rgw_test:gateway_local", "peer_gateway_id": "gateway_local", "token": "token", "expires_at": "2099-01-01T00:00:00+00:00",
         }), "")
 
     monkeypatch.setattr("app.gateway.federation.capture_ssh_command", run)
@@ -362,8 +384,9 @@ def test_windows_ssh_pairing_uses_installed_runtime(
     assert f"'--expected-gateway-id' '{_REMOTE_GATEWAY_ID}'" in script
 
 
+@pytest.mark.parametrize("re_pair", [False, True])
 def test_explicit_ssh_pairing_uses_source_runtime_without_probe(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, re_pair: bool,
 ) -> None:
     captured: dict[str, object] = {}
 
@@ -375,9 +398,9 @@ def test_explicit_ssh_pairing_uses_source_runtime_without_probe(
             0,
             json.dumps(
                 {
-                    "peer_gateway_id": "remote_gateway",
+                    "connection_id": "rgw_test:gateway_local", "peer_gateway_id": "gateway_local",
                     "token": "token",
-                    "expires_at": "2026-01-01T00:00:00+00:00",
+                    "expires_at": "2099-01-01T00:00:00+00:00",
                 }
             ),
             "",
@@ -395,13 +418,14 @@ def test_explicit_ssh_pairing_uses_source_runtime_without_probe(
         private_key_path=None,
         ssh_config_host="source-workstation",
         remote_pair_command='powershell -NoProfile -Command "& J:\\source\\python.exe -m app.gateway.federation_pairing {pairing_args}"',
-        expected_gateway_id=_REMOTE_GATEWAY_ID,
+        expected_gateway_id=_REMOTE_GATEWAY_ID, re_pair=re_pair,
     )
 
     command = captured["command"]
     assert isinstance(command, list)
     assert "powershell -NoProfile" in command[-1]
     assert "--gateway-port 8030" in command[-1]
+    assert ("--renew" in command[-1]) is not re_pair
     assert command[-1].endswith(f'--expected-gateway-id {_REMOTE_GATEWAY_ID}"')
     assert "BACKYARD_HOME" not in command[-1]
     assert "J:\\source\\python.exe" in command[-1]
@@ -1602,7 +1626,7 @@ def test_registry_rejects_legacy_source_owner(tmp_path: Path) -> None:
         storage_path.write_text(
             json.dumps(
                 {
-                    "schema_version": _REGISTRY_SCHEMA_VERSION,
+                    "schema_version": REGISTRY_SCHEMA_VERSION,
                     "managed_backends": [],
                     "remote_gateway_connections": [connection],
                     "targets": [],

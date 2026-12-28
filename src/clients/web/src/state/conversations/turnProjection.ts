@@ -23,7 +23,9 @@ function turnConversationStatus(
 
 export function conversationFromTurn(turn: TurnRecord, threadId: string): ConversationView {
   const userMessages = turn.user_messages ?? [];
-  const firstUserMessage = userMessages.find(message => !message.supplement_item_id);
+  const missing = turn.history_gaps?.length ? new Set(turn.history_gaps.map(gap => gap.item_id)) : undefined;
+  const firstUserMessage = turn.root_input_item_id && missing?.has(turn.root_input_item_id)
+    ? undefined : userMessages.find(message => !message.supplement_item_id);
   const userContent = firstUserMessage
     ? "content" in firstUserMessage ? firstUserMessage.content : firstUserMessage.preview ?? ""
     : "";
@@ -94,6 +96,8 @@ export function conversationFromTurn(turn: TurnRecord, threadId: string): Conver
     sourceViewId: turn.source_view_id,
     activityOutline: turn.activityOutline,
     historyTruncated: isTurnDetail(turn) && turn.detail_truncated,
+    historyGaps: turn.history_gaps,
+    rootInputItemId: turn.root_input_item_id,
     sourceViewRevision: turn.source_view_revision,
     turnOrdinal: turn.ordinal,
     turnItemsView: isTurnDetail(turn) ? "full" : "summary",
@@ -122,7 +126,7 @@ export function conversationFromTurn(turn: TurnRecord, threadId: string): Conver
       : undefined,
     sessionId: turn.session_id,
     userMessage,
-    supplementalInputs: userMessages.flatMap(message => message.supplement_item_id
+    supplementalInputs: userMessages.flatMap(message => message.supplement_item_id && !missing?.has(message.supplement_item_id)
       ? [{ ...message, supplement_item_id: message.supplement_item_id }] : []),
     assistantMessages,
     thinkingBlocks,

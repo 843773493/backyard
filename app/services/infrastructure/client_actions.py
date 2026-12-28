@@ -1,16 +1,15 @@
-"""工作区内的临时执行端。通道、消息绑定与确认均不跨断线或 Job 恢复。"""
+"""工作区内的临时执行端。通道、消息绑定与机器回执均不跨断线或 Job 恢复。"""
 from __future__ import annotations
 
 import asyncio
 import secrets
 from collections.abc import AsyncIterator, Iterator
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 
 from app.core.execution_admission_context import require_current_execution_admission
 from app.core.execution_identity import require_current_gateway_id
-from app.core.execution_pause import current_execution_pause
 from app.protocol.event_stream import encode_event
 from app.schemas.internal_v2.message import (
     ClientActionReadyDTO,
@@ -18,7 +17,9 @@ from app.schemas.internal_v2.message import (
     ClientActionRequestDTO,
 )
 
-CLIENT_ACTION_KINDS = frozenset({"workspace_management", "workbench_settings", "model.credential"})
+MACHINE_REPLY_TIMEOUT_SECONDS = 3
+# 安装与启用会完成包校验、配置提交和实际状态回读，仍只允许等待原窗口的机器回执。
+PACKAGE_REPLY_TIMEOUT_SECONDS = 15
 
 
 @dataclass
@@ -106,24 +107,38 @@ class ClientActions:
                 raise PermissionError("客户端动作已开始或开始回执无效")
             pending.started = True
         else:
-            if not pending.started and ("saved" in reply.result or reply.result.get("state") in (
-                    "selected", "applied", "not_effective", "opened")):
+            if not pending.started and reply.result.get("state") in ("applied", "not_effective"):
                 raise PermissionError("写入回执缺少原窗口开始确认")
             pending.result.set_result(reply.result)
 
 
-async def request_client_action(kind: str, payload: dict) -> dict:
-    if kind not in CLIENT_ACTION_KINDS:
-        raise ValueError("未登记的客户端动作")
+def _current_origin() -> _Origin | None:
     origin = _origin.get()
     if not origin or origin.channel.closed:
-        return {"state": "unavailable"}
+        return None
     admission = require_current_execution_admission()
     channel = origin.channel
     if (admission.execution_origin != "turn" or channel.gateway != require_current_gateway_id("客户端动作")
             or (admission.session_id, admission.thread_id, admission.job_id)
             != (origin.session_id, origin.thread_id, origin.job_id)):
         raise PermissionError("当前执行未绑定发起窗口")
+    return origin
+
+
+def client_action_required(reason: str, entry: str) -> dict:
+    """用户只能从原入口另行办理，不向任何窗口投递待选内容。"""
+    if _current_origin() is None:
+        return {"state": "unavailable", "reason": f"发起窗口不可用，{reason}", "entry": entry}
+    return {"state": "user_action_required", "reason": reason, "entry": entry}
+
+
+async def request_client_action(kind: str, payload: dict) -> dict:
+    if kind != "workbench_settings":
+        raise ValueError("未登记的客户端机器动作")
+    origin = _current_origin()
+    if origin is None:
+        return {"state": "unavailable"}
+    channel = origin.channel
     if channel.events.full() or len(channel.pending) >= 16:
         return {"state": "busy"}
     action_id = secrets.token_hex(16)
@@ -131,11 +146,10 @@ async def request_client_action(kind: str, payload: dict) -> dict:
                                      session_id=origin.session_id, thread_id=origin.thread_id, kind=kind, payload=payload)
     pending = channel.pending[action_id] = _Pending(asyncio.get_running_loop().create_future())
     channel.events.put_nowait(request)
-    pause = current_execution_pause()
     try:
-        with pause.wait_for_external_input() if pause else nullcontext():
-            async with asyncio.timeout(180):
-                return await pending.result
+        timeout = PACKAGE_REPLY_TIMEOUT_SECONDS if payload.get("action") in ("install_package", "enable_plugin") else MACHINE_REPLY_TIMEOUT_SECONDS
+        async with asyncio.timeout(timeout):
+            return await pending.result
     except TimeoutError:
         return pending.unavailable()
     finally:

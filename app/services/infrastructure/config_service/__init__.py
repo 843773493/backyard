@@ -1,11 +1,4 @@
-"""工作区配置服务（facade）：组合各方法族 mixin，对外保持 ConfigService 单一出口。
-
-本包只保留 ConfigService 的 __init__、极少量直通访问器，以及模块级 inline URI
-判定与来源层权威表（后者唯一定义在 config_service_common）；其余 100+ 方法按族
-逐字搬迁到同包各 mixin，由 ConfigService 多继承装配（共享同一 self 与 __init__
-槽位）。对外导入路径与符号名保持不变：
-``app.services.infrastructure.config_service.ConfigService``。
-"""
+"""装配同一工作区的配置来源、运行快照、候选发布和读取服务。"""
 
 from __future__ import annotations
 
@@ -31,7 +24,10 @@ from app.services.infrastructure.config import (
     ConfigSnapshotStore,
     WorkspaceSourceOwner,
 )
-from app.services.infrastructure.config.contracts import ConfigPublication
+from app.services.infrastructure.config.contracts import (
+    ConfigCandidateApplier,
+    ConfigPublication,
+)
 from app.services.infrastructure.config.event_cursor import ConfigEventCursor
 from app.services.infrastructure.config.instruction_inputs import (
     InstructionFileInputs,
@@ -64,9 +60,6 @@ from app.services.infrastructure.config_service.config_reload import ConfigReloa
 from app.services.infrastructure.config_service.config_runtime_accessors import (
     ConfigRuntimeAccessorsMixin,
 )
-from app.services.infrastructure.config_service.config_service_common import (
-    ConfigCandidateApplier,
-)
 from app.services.infrastructure.config_service.config_snapshot import (
     ConfigSnapshotMixin,
 )
@@ -80,6 +73,7 @@ from app.services.infrastructure.config_service.config_workspace_plugins import 
     ConfigWorkspacePluginsMixin,
 )
 from app.services.infrastructure.events.event_channel_service import EventChannelService
+from app.services.infrastructure.gateway_client_common import GatewayRequests
 from app.services.infrastructure.provider_usage.service import ProviderUsage
 from app.services.infrastructure.workspace_state_store import WorkspaceStateStore
 from configs.installer import resolve_config_resource_source
@@ -124,6 +118,7 @@ class ConfigService(ConfigSourceLayersMixin,
             if config_dir
             else get_user_workspace_config_path().parent
         )
+        self._gateway_requests: GatewayRequests | None = None
         self._config_dir = resolved_config_dir
         self._config_path = (
             Path(config_path).expanduser().resolve() if config_path else None
@@ -205,7 +200,7 @@ class ConfigService(ConfigSourceLayersMixin,
         self._pending_restart = PendingRestartCoordinator(
             store=self._workspace_state_store,
             config_domain=self._CONFIG_DOMAIN,
-            reload_status_provider=self._reload_status.get_reload_status,
+            reload_status_provider=self.get_reload_status,
         )
         self._event_cursor = ConfigEventCursor(
             store=self._workspace_state_store,
@@ -224,12 +219,21 @@ class ConfigService(ConfigSourceLayersMixin,
             default_agent_id_provider=self.get_default_agent_id,
         )
 
-    def _get_effective_config(self) -> dict[str, Any]:
-        return self._require_snapshot().to_dict()
+    def bind_gateway_requests(self, requests: GatewayRequests) -> None:
+        """Workspace 容器在配置可读后绑定，离线配置解析不持有网络资源。"""
+        if self._gateway_requests is not None:
+            raise RuntimeError("工作区配置已经绑定 Gateway 请求入口")
+        self._gateway_requests = requests
+
+    @property
+    def gateway_requests(self) -> GatewayRequests:
+        if self._gateway_requests is None:
+            raise RuntimeError("工作区配置未绑定 Gateway 请求入口")
+        return self._gateway_requests
 
     def require_instruction_sources_available(self, agent_id: str) -> None:
         """仅新冻结边界检查来源 readiness；历史快照读取不检查当前文件。"""
-        self._instruction_inputs.require_available(self._get_effective_config(), self._normalize_agent_id(agent_id))
+        self._instruction_inputs.require_available(self._require_snapshot().read_only, self._normalize_agent_id(agent_id))
 
     def get_mcp_cleanup_diagnostics(self) -> tuple[McpCleanupDTO, ...]:
         with self.publication_lock:

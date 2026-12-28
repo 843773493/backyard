@@ -58,7 +58,7 @@ def test_seal_matches_applied_sources_with_one_prefix_pass(
     apply_sources = source_activation.ContextSourceActivationMixin._apply_sealed_context_sources
     calls, active = [], []
 
-    def observe_apply(context_store, connection, snapshot, *, previous):
+    def observe_apply(context_store, connection, snapshot, *, previous, deferred_observations):
         binding = snapshot.seal_binding
         call = {"identity_reads": 0, "guidance_identity_reads": 0, "applied": len(binding.source_revisions),
                 "root_sources": len(binding.root.sources) if binding.root else 0,
@@ -67,7 +67,7 @@ def test_seal_matches_applied_sources_with_one_prefix_pass(
         calls.append(call)
         active.append(call)
         try:
-            return apply_sources(context_store, connection, snapshot, previous=previous)
+            return apply_sources(context_store, connection, snapshot, previous=previous, deferred_observations=deferred_observations)
         finally:
             active.pop()
 
@@ -150,12 +150,12 @@ def test_prepare_resolves_source_delta_placement_with_linear_work(
             active[-1]["identity_reads"] += 1
         return attribute(descriptor, name)
 
-    def observe_batch(batch):
+    def observe_batch(batch, *, registered):
         call = {"sources": len(batch.sources), "deltas": len(batch.deltas), "identity_reads": 0}
         calls.append(call)
         active.append(call)
         try:
-            result = original(batch)
+            result = original(batch, registered=registered)
         finally:
             active.pop()
         full, deltas = result[:len(batch.sources)], result[len(batch.sources):]

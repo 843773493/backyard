@@ -30,17 +30,28 @@ from tests.support.workbench.metadata import (
 
 @pytest.fixture(autouse=True)
 def steering_web_assets(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("BACKYARD_STEERING_SCENARIO", request.node.callspec.params["scenario"])
     prepared = os.getenv("BACKYARD_SOURCE_WEB_ASSETS")
     assets = source_workbench_assets(request, prepared)
     assert (assets / "version.json").is_file(), assets
     monkeypatch.setenv("BACKYARD_WEB_ASSETS", str(assets))
 
 
-@pytest.mark.parametrize("metadata_case", [{"gateway_app": "tests.support.e2e_control.gateway_app:app"}], indirect=True)
-@pytest.mark.parametrize("scenario", [
+_SCENARIOS = [
     "transcript", "steering", "goal-control", "thread-pause", "thread-interrupt", "recoverable-steering", "mixed-queue", "queue-pagination",
     "waiting-attachments", "waiting-attachments-recovery", "task-mailbox", "task-model-edit", "queue-history-short", "queue-history-long",
-])
+    "control-natural", "control-crash",
+    *(f"control-{action}-{load}" for action in ("interrupt", "pause")
+      for load in ("normal", "stream", "rollout", "diagnostics")),
+]
+
+
+@pytest.mark.parametrize(("scenario", "metadata_case"), [
+    pytest.param(scenario, {"gateway_app": (
+        "tests.integration.clients.web.control_timing_gateway:app" if scenario.startswith("control-") or scenario == "thread-interrupt"
+        else "tests.support.e2e_control.gateway_app:app"
+    )}, id=scenario) for scenario in _SCENARIOS
+], indirect=["metadata_case"])
 async def test_two_clients_observe_thread_steering_and_reconnect(
     request: pytest.FixtureRequest,
     metadata_case: tuple[httpx.AsyncClient, TestRunContext, Path, ModelStreamReplay],

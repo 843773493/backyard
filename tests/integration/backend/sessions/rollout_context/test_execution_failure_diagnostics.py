@@ -10,7 +10,6 @@ import pytest
 from langchain_core.messages import ToolMessage
 
 from app.domain.itemized.hashing import canonical_json_bytes
-from app.domain.itemized.serialization import normalize_wire_request
 from tests.integration.backend.sessions.test_persistent_tasks import _target
 from tests.integration.backend.sessions.test_runtime_source_pipeline import (
     RuntimeSourceCase,
@@ -29,6 +28,7 @@ from tests.support.diagnostic_failures import (
     diagnostic_sink as diagnostic_sink,  # noqa: PLC0414 - 真实日志写入产生 ENOTDIR。
 )
 from tests.support.rollout.request_snapshots import read_retained_request_snapshots
+from tests.support.sealed_request_audit import assert_ordinary_dispatch
 
 
 @pytest.mark.parametrize("source_case", [{"managed_gateway": True}], indirect=True)
@@ -56,7 +56,7 @@ async def test_failed_diagnostic_preserves_execution_terminal_and_same_thread_su
         "filename='/private/execution-secret', diagnostic_sink_error=NotADirectoryError"
     )
     assert diagnostic_sink.errors and all(error.errno == errno.ENOTDIR for error in diagnostic_sink.errors)
-    assert all(record.exc_info and record.exc_info[1] is original for record in diagnostic_sink.records)
+    assert all(record.exc_info is None and str(original) in record.getMessage() for record in diagnostic_sink.records)
     assert any(str(diagnostic_sink.errors[0]) in note for note in original.__notes__)
     storage = case.container.checkpointer._storage.storage
     items = storage.read_items(session_id, thread_id)
@@ -79,7 +79,7 @@ async def test_failed_diagnostic_preserves_execution_terminal_and_same_thread_su
     frozen_stream = snapshot.json()["data"]
     assert frozen_stream["stream_status"] == "failed"
     frozen_items = canonical_json_bytes([item.to_dict() for item in items])
-    catalog_query = "SELECT item_id,content_hash FROM item_catalog ORDER BY item_sequence"
+    catalog_query = "SELECT item_id,item_sequence,jsonl_offset,jsonl_length FROM item_catalog ORDER BY item_sequence"
     original_catalog = case.sql(session_id, thread_id, catalog_query)
 
     # 解除诊断故障后只发送新输入，不补写旧执行的任何状态。
@@ -108,13 +108,20 @@ async def test_failed_diagnostic_preserves_execution_terminal_and_same_thread_su
     for assembly in assemblies:
         assert (assembly.session_id, assembly.thread_id) == (session_id, thread_id)
         assert isinstance(assembly.model_call_id, str)
-        assert assembly.request_hash_preimage == normalize_wire_request(case.request(assembly.model_call_id))
-        assembly.validate_hashes()
+        assert_ordinary_dispatch(case.container.checkpointer, assembly, case.request(assembly.model_call_id))
     public = json.dumps([failed_job, frozen_stream, result.payload, case.requests()], ensure_ascii=False)
     assert "execution-secret" in public and "diagnostic-log-secret" not in public
     with storage._connect(thread_id, session_id=session_id, read_only=True) as connection:
         persisted = "\n".join(connection.iterdump())
-    assert "execution-secret" not in persisted and "diagnostic-log-secret" not in persisted
+        (metadata,), = connection.execute(
+            "SELECT metadata_json FROM storage_commits WHERE commit_kind='terminal_convergence' "
+            "AND subject_id=? AND outcome='failed'", (accepted["turn_id"],),
+        )
+    # 失败镜像的原始消息属于终态事实，日志写入失败的位置不得写入业务库。
+    failure = json.loads(metadata)["failure"]
+    assert failure["message"] == frozen_stream["failure"]["message"]
+    assert "execution-secret" in failure["message"] and persisted.count("execution-secret") == 1
+    assert "diagnostic-log-secret" not in persisted
     case.write_actual("execution-failure-diagnostic", {
         "failed_job": failed_job, "terminal": terminal, "stream": frozen_stream,
         "tool_result": result.payload, "calls": [first_call, second_call],

@@ -1,4 +1,5 @@
 import { useMemo } from 'react';
+import { workspaceRequestKey } from '../../../web/src/api/workspaceIdentity.js';
 import ChatPanel from '../../../web/src/components/panels/ChatPanel.js';
 import { ContextNoticeContinuationContext, OpenChatItemContentContext, OpenModelRequestContext, TranscriptEditorContext } from '../../../web/src/components/chat/itemContextMenu.js';
 import { conversationFromTurn } from '../../../web/src/state/conversations/turnProjection.js';
@@ -16,7 +17,7 @@ export function CachedThreadHistory({ owner, timeline }: {
   return <div className="native-thread-cached-history">
     <OpenChatItemContentContext.Provider value={null}><OpenModelRequestContext.Provider value={null}>
     <TranscriptEditorContext.Provider value={null}><ContextNoticeContinuationContext.Provider value={null}>
-      <ChatPanel apiPort={0} workspaceId={owner.workspaceKey} sessionId={owner.sessionId} threadId={owner.threadId}
+      <ChatPanel apiPort={0} workspaceId={workspaceRequestKey(owner)} sessionId={owner.sessionId} threadId={owner.threadId}
         conversations={conversations} internalExecutions={timeline.internalExecutions} expandDetails={false}
         hasActiveSession={false} hasNewerMessages={false} hasOlderMessages={false} loadingNewerMessages={false}
         loadingOlderMessages={false} historyLoading projectionState="ready" historyError={null}

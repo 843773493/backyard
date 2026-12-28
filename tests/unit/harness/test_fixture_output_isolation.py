@@ -96,7 +96,7 @@ def test_collection_marks_only_the_items_in_each_layer(
         module = pytest.Module.from_parent(request.session, path=Path.cwd() / f"tests/{layer}/test_probe.py")
         for name in ("first", "second"):
             item = pytest.Function.from_parent(module, name=name, callobj=lambda: None)
-            item.add_marker("live_model")
+            item.add_marker(pytest.mark.upstream("model", live_only=True))
             items.append(item)
 
     root_fixtures.pytest_collection_modifyitems(request.config, items)
@@ -105,7 +105,7 @@ def test_collection_marks_only_the_items_in_each_layer(
     for item in items:
         layer = item.path.relative_to(Path.cwd() / "tests").parts[0]
         assert {mark.name for mark in item.iter_markers()} & set(layers.values()) == {layers[layer]}
-        assert item.get_closest_marker("live_model") is not None
+        assert item.get_closest_marker("upstream") is not None
         group = list(item.iter_markers("xdist_group"))
         if layer in {"integration", "e2e"}:
             assert len(group) == 1

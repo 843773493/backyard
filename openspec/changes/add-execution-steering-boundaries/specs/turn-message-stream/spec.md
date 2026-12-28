@@ -22,7 +22,7 @@
 #### Scenario: Steer and resume do not rewrite committed deltas
 
 - **WHEN** AgentLoop 在允许控制输入的状态收到 steer 或 resume
-- **THEN** 控制只影响后续模型输入、等待状态或恢复策略，不修改已经持久化的 block.delta，不覆盖已有 event_seq，也不把历史中间 ModelCall 改写成最终答案
+- **THEN** 控制只影响后续模型输入、等待状态或恢复策略，不修改同代已经接纳的 block.delta，不覆盖已有 event_seq，也不把历史中间 ModelCall 改写成最终答案
 
 #### Scenario: Host shutdown retains an external cancellation reason
 

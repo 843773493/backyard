@@ -96,7 +96,7 @@ class RolloutExecutionRecoveryMixin:
                 execution_id=execution_id, job_id=job_id, accepted_ingress_id=ingress_id,
                 admission_idempotency_key=admission_key, payload_hash=payload_hash,
             )
-            self._storage._append_v2_records_transaction(
+            self._storage._append_records_transaction(
                 connection, owner_thread_id, checkpoint_ns, (), session_id=session_id,
                 commit_kind=CommitKind.EXECUTION_ADMISSION.value, commit_mode=CommitMode.METADATA_ONLY.value,
                 outcome=None, subject_id=execution_id, idempotency_key=admission_key,

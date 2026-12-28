@@ -3,8 +3,8 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import json
-from collections.abc import Awaitable, Callable, Mapping
-from contextlib import AbstractContextManager, nullcontext
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from contextlib import AbstractContextManager, asynccontextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime
 from math import isfinite
@@ -13,12 +13,14 @@ from uuid import UUID
 from backyard_plugin_sdk.lifecycle import run_cleanup_shielded
 from langchain.agents.middleware import AgentMiddleware
 from langchain_core.messages import AIMessage, ToolMessage
+from langchain_core.tools import BaseTool
 from langgraph.prebuilt.tool_node import ToolCallRequest
 from langgraph.types import Command
 
+from app.agents.file_read_ahead import FileReadAhead
 from app.agents.tool_output_middleware import executed_tool_identity
 from app.agents.tool_result_text import tool_output_status
-from app.core.execution_pause import current_execution_pause
+from app.core.execution_pause import current_execution_pause, execution_pause_boundary
 from app.core.failures import failure_detail
 from app.core.identifier import uuid7_datetime_from_hex, validate_thread_id
 from app.core.model_delta_context import (
@@ -52,6 +54,27 @@ from app.services.infrastructure.plugin_hooks import WorkspacePluginHooks
 from app.services.infrastructure.rollout_context.checkpoint.message_codec import (
     LangChainMessageCodec,
 )
+from app.services.infrastructure.rollout_context.checkpoint.write_queue import (
+    current_execution_writes,
+    flush_execution_writes,
+)
+
+
+def tool_requires_commit(tool: BaseTool | None) -> bool:
+    # 只信任本机实际注册的只读实现，未知目标和 MCP 都先提交原调用与依赖。
+    return tool is None or (tool.metadata or {}).get("backyard_read_only") is not True
+
+
+@asynccontextmanager
+async def tool_execution_boundary(tool: BaseTool | None) -> AsyncIterator[None]:
+    if tool_requires_commit(tool):
+        await flush_execution_writes()
+    async with execution_pause_boundary():
+        if queue := current_execution_writes():
+            queue.check()
+        if scope := get_current_turn_execution_scope():
+            scope.raise_if_cancelled()
+        yield
 
 
 @dataclass(frozen=True, slots=True)
@@ -189,7 +212,9 @@ class ToolInvocationContext:
 class ToolInvocationContextMiddleware(AgentMiddleware):
     """在统一执行层注入调用身份，业务工具通过闭包读取。"""
 
-    def __init__(self, context: ToolInvocationContext, hooks: WorkspacePluginHooks | None = None) -> None:
+    def __init__(self, context: ToolInvocationContext, hooks: WorkspacePluginHooks | None = None,
+                 *, read_ahead: FileReadAhead | None = None) -> None:
+        self._read_ahead = read_ahead
         self._hooks = hooks
         self._context = context
 
@@ -231,30 +256,46 @@ class ToolInvocationContextMiddleware(AgentMiddleware):
         )
 
         async def invoke_tool() -> ToolMessage | Command[object]:
+            if parent_scope is not None:
+                parent_scope.cancellation_signal.raise_if_cancelled()
             thread = self._context.thread_binding
             if self._hooks is None or thread is None:
                 return await execute()
             name, call_id = executed_tool_identity(request)
             if not self._hooks.observes_tool(name):
                 return await execute()
-            operation = (self._context.require_operation_id("plugin_hook")
-                         if get_current_model_delta_sink() is not None else call_id)
+            sink = get_current_model_delta_sink()
+            operation = self._context.require_operation_id("plugin_hook") if sink is not None else call_id
             status = "failed"
             try:
                 denial = await self._hooks.check_tool(thread.session_id, thread.thread_id, operation, name)
                 if denial is not None:
                     status = "denied"
-                    return ToolMessage(content=denial, name=request.tool_call["name"], tool_call_id=call_id, status="error")
+                    message = ToolMessage(content=denial, name=request.tool_call["name"], tool_call_id=call_id, status="error")
+                    if sink is not None:
+                        await sink.complete_tool_without_execution(
+                            message, model_call_id=self._context.require_model_call_id(), reason="plugin_denied",
+                        )
+                    return message
                 result = await execute()
                 if not isinstance(result, ToolMessage) or tool_output_status(result) != "error":
                     status = "completed"
                 return result
-            except asyncio.CancelledError:
+            except (asyncio.CancelledError, ScopeCancelledError):
                 status = "cancelled"
                 raise
             finally:
                 self._hooks.notify("tool.finished", thread.session_id, thread.thread_id, operation,
                                    tool_id=name, status=status)
+
+        async def dispatch() -> ToolMessage | Command[object]:
+            # 准备和审批的收尾可屏蔽任务取消。局部超时仍由本工具处理。
+            if parent_scope is not None:
+                parent_scope.cancellation_signal.raise_if_cancelled()
+            if self._read_ahead is not None and self._read_ahead.pending:
+                async with self._read_ahead.invocation(request, self._context.require_model_call_id()):
+                    return await handler(request)
+            return await handler(request)
 
         async def execute() -> ToolMessage | Command[object]:
             delta_sink = get_current_model_delta_sink()
@@ -264,12 +305,12 @@ class ToolInvocationContextMiddleware(AgentMiddleware):
                 )
             try:
                 if delta_sink is None:
-                    return await handler(request)
+                    return await dispatch()
                 model_call_id = self._context.require_model_call_id()
                 tool_call_id = self._context.require_tool_call_id()
                 with model_tool_invocation_scope(model_call_id, tool_call_id):
                     await observe_phase(f"{model_call_id}:tool-call:{tool_call_id}", "agent.tool.before_invoke")
-                    return await handler(request)
+                    return await dispatch()
             except asyncio.CancelledError as error:
                 mcp_receipt = mcp_cancelled_receipt(error)
                 if delta_sink is not None and mcp_receipt is not None:

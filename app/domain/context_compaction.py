@@ -9,9 +9,9 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 UTF8_BYTES_PER_ESTIMATED_TOKEN = 4
 
 
-def estimate_utf8_text_tokens(text: str) -> int:
+def estimate_utf8_text_tokens(text: str, *, additional_bytes: int = 0) -> int:
     """沿最终请求的 UTF-8 字节口径向上取整。"""
-    return (len(text.encode("utf-8")) + UTF8_BYTES_PER_ESTIMATED_TOKEN - 1) // UTF8_BYTES_PER_ESTIMATED_TOKEN
+    return (len(text.encode("utf-8")) + additional_bytes + UTF8_BYTES_PER_ESTIMATED_TOKEN - 1) // UTF8_BYTES_PER_ESTIMATED_TOKEN
 
 
 class CompactionPolicy(BaseModel):

@@ -65,7 +65,8 @@ try {
   function observeControl(target, index) {
     const monitor = observeRealtime(target, { data(request, frame, bytes) {
       if (new URL(request.url).pathname.endsWith('/jobs/control/events') && frame.type === 'event' && frame.event === 'control') {
-        controlEvents.push({ phase: result.phase, client: index, thread: frame.data.thread_id, state: frame.data.state, bytes });
+        controlEvents.push({ at: performance.timeOrigin + performance.now(), phase: result.phase, client: index,
+          thread: frame.data.thread_id, state: frame.data.state, bytes });
       }
       if (new URL(request.url).pathname.endsWith('/jobs/control/events') && frame.type === 'event' && frame.event === 'pending') {
         pendingEvents.push({ phase: result.phase, client: index, thread: frame.data.thread_id, revision: frame.data.thread_revision, bytes });
@@ -163,7 +164,7 @@ try {
       message: { content }, run: { delivery: 'after_execution' } });
     await planChatCalls(session.session_id, thread, Array.from({ length: historyTurns }, (_, i) => ({
       label: `history-${i + 1}`, text: `历史回复 ${i + 1}。`,
-    })), 'big-pickle', required('BACKYARD_STEER_MODEL_ENDPOINT') + '/chat/completions');
+    })), 'fixture-chat', required('BACKYARD_STEER_MODEL_ENDPOINT') + '/chat/completions');
     for (let index = 1; index <= historyTurns; index++) {
       const accepted = await send(`历史问题 ${index}。`);
       const jobPath = `/api/v1/jobs/${accepted.job_id}`;
@@ -215,7 +216,33 @@ try {
       await selected;
       await expect(page.locator('.monaco-workbench')).toHaveClass(new RegExp(`(?:^| )${scheme}(?: |$)`));
     };
-  if (transcript) {
+  const checkControlContrast = async (scenario, selector) => {
+    for (const [name, scheme] of [['Dark Modern', 'vs-dark'], ['Light Modern', 'vs']]) {
+      await selectTheme(name, scheme);
+      await writeFile(artifact(`${scenario}-contrast-${scheme}.log`), execFileSync('bun', [
+        'run', 'check:theme-contrast', '--', page.url(), '--cdp', `http://127.0.0.1:${cdpPort}`,
+        '--selector', selector,
+      ], { timeout: 25_000, encoding: 'utf8' }));
+    }
+  };
+  const chooseInterrupt = async send => {
+    await send.click({ button: 'right' });
+    const menu = page.getByRole('menu', { name: '执行控制', exact: true });
+    await menu.getByRole('menuitem', { name: '默认设置', exact: true }).hover();
+    await menu.getByRole('menuitemcheckbox').filter({ hasText: '主按钮：打断' }).click({ delay: 120 });
+    await expect(send).toHaveAttribute('aria-label', '打断');
+  };
+  if (process.env.BACKYARD_STEERING_SCENARIO.startsWith('control-')) {
+    const { measureControls } = await import('./control_timing.mjs');
+    await measureControls({ result, api, pages, section, session, threadRoot, control, responseAt, modelRequest,
+      chooseInterrupt, controlEvents, run, turnFor, endpoint: required('BACKYARD_STEER_MODEL_ENDPOINT') });
+    if (process.env.BACKYARD_STEERING_SCENARIO === 'control-interrupt-diagnostics') {
+      result.phase = 'control-contrast';
+      await contexts[1].close();
+      await page.bringToFront();
+      await checkControlContrast('control-interrupt', '.backyard-react-surface >> .chat-turn-activity, .composer-actions');
+    }
+  } else if (transcript) {
     const [first, followup] = await planChatCalls(session.session_id, thread, [
       { label: 'inspect-batch', reasoning: '先同时查看项目说明和工作区配置。', calls: [
         { id: 'read-doc', name: 'read_file', arguments: { path: 'README.md' } },
@@ -223,7 +250,7 @@ try {
       ] },
       { label: 'after-steering', reasoning: '已收到引导，只总结 README 中的启动步骤。', text: '先安装依赖，再启动开发服务。' },
       { label: 'boundary-root', text: '验证时先确认服务健康，再打开工作台。' },
-    ], 'big-pickle', required('BACKYARD_STEER_MODEL_ENDPOINT') + '/chat/completions');
+    ], 'fixture-chat', required('BACKYARD_STEER_MODEL_ENDPOINT') + '/chat/completions');
     const batch = await holdToolResult(first, 'read-doc');
     await hold(followup);
     const send = async (text, key) => {
@@ -332,7 +359,7 @@ try {
     const [first, next] = await planChatCalls(session.session_id, thread, [
       { label: 'tool-before-stop', calls: [{ id: 'read-doc', name: 'read_file', arguments: { path: 'README.md' } }] },
       { label: 'recovered-input', text: '已收到重新发送的消息。' },
-    ], 'big-pickle', required('BACKYARD_STEER_MODEL_ENDPOINT') + '/chat/completions');
+    ], 'fixture-chat', required('BACKYARD_STEER_MODEL_ENDPOINT') + '/chat/completions');
     const batch = await holdToolResult(first, 'read-doc');
     const send = (content, delivery) => api(`${threadRoot}/messages`, {
       operation_id: crypto.randomUUID(), message: { content }, run: { delivery },
@@ -370,7 +397,7 @@ try {
     }
     await page.screenshot({ path: artifact('recoverable-steering-only.png') });
     await expect.poll(async () => (await api(control)).state).toBe('idle');
-    await api(control, { action: 'pause', operation_id: crypto.randomUUID().replaceAll('-', '') });
+    const recoveryPause = await api(control, { action: 'pause', operation_id: crypto.randomUUID().replaceAll('-', '') });
     const queued = [
       await send('列出本地开发所需的依赖。', 'after_execution'),
       await send('再说明如何运行测试。', 'after_execution'),
@@ -421,7 +448,7 @@ try {
     const messageIds = queued.map(item => item.message_id);
     const withdrawn = await api(`${threadRoot}/pending-requests/withdraw`, { message_ids: messageIds });
     expect(withdrawn.outcomes).toEqual(Object.fromEntries(messageIds.map(id => [id, 'withdrawn'])));
-    await api(control, { action: 'resume', expected_execution_id: null });
+    await api(control, { action: 'resume', expected_execution_id: null, expected_pause_id: recoveryPause.pause_id });
     for (const target of pages) await expect(trigger(target)).toHaveAccessibleName(queueName(target));
     await moreAction.click();
     const discardAction = page.getByRole('menuitem', { name: '丢弃', exact: true });
@@ -453,7 +480,7 @@ try {
       { label: 'pause-after-handoff', text: '下一轮完成。' },
       interrupt ? { label: 'execution-after-interrupt', text: '打断后的执行正常完成。' }
         : { label: 'execution-after-pause', text: '继续后才运行排队消息。' },
-    ], 'big-pickle', required('BACKYARD_STEER_MODEL_ENDPOINT') + '/chat/completions');
+    ], 'fixture-chat', required('BACKYARD_STEER_MODEL_ENDPOINT') + '/chat/completions');
     await hold(firstCall);
     await hold(nextCall);
     await hold(laterCall);
@@ -467,13 +494,7 @@ try {
     const shown = await api(control);
     expect(shown.execution_id).toBeTruthy();
     await expect(send).toHaveAttribute('aria-label', '暂停');
-    if (interrupt) {
-      await send.click({ button: 'right' });
-      const menu = page.getByRole('menu', { name: '执行控制', exact: true });
-      await menu.getByRole('menuitem', { name: '默认设置', exact: true }).hover();
-      await menu.getByRole('menuitemcheckbox').filter({ hasText: '主按钮：打断' }).click({ delay: 120 });
-      await expect(send).toHaveAttribute('aria-label', '打断');
-    }
+    if (interrupt) await chooseInterrupt(send);
     const controlRoute = url => url.pathname === '/api/v1/jobs/control' && url.searchParams.get('thread_id') === thread;
     const intercepted = Promise.withResolvers();
     await page.route(controlRoute, pending => {
@@ -491,9 +512,18 @@ try {
     const next = await api(control);
     expect(next.execution_id).toBeTruthy();
     expect(next.execution_id).not.toEqual(shown.execution_id);
-    const response = page.waitForResponse(responseAt('/api/v1/jobs/control'));
-    await route.continue();
-    const http = await response;
+    let http;
+    if (interrupt) {
+      // 只丢浏览器回执。真实 Gateway 已处理这次操作，和 C 竞争的重试复用同一身份。
+      http = await route.fetch();
+      const refresh = page.waitForResponse(responseAt('/api/v1/jobs/control', 'GET'));
+      await route.abort('failed');
+      expect((await refresh).ok()).toBe(true);
+    } else {
+      const response = page.waitForResponse(responseAt('/api/v1/jobs/control'));
+      await route.continue();
+      http = await response;
+    }
     const receipt = await http.json();
     expect(http.status()).toBe(200);
     expect(receipt.request_id).toEqual(http.headers()['x-request-id']);
@@ -508,10 +538,23 @@ try {
       await waitFrame(laterCall);
       const later = await api(control);
       expect(later.execution_id).toBeTruthy();
+      expect([shown.execution_id, next.execution_id]).not.toContain(later.execution_id);
+      const reminders = JSON.stringify((await modelRequest(laterCall)).messages).split('主动取消。').length - 1;
+      expect(reminders).toBe(1);
       expect(await api(control, command)).toMatchObject({ execution_id: later.execution_id, interrupt_receipt: receipt.data.interrupt_receipt });
       expect(await api(control, idleCommand)).toMatchObject({ execution_id: later.execution_id, interrupt_receipt: { execution_id: null } });
+      await releaseFrame(nextCall);
+      await expect.poll(async () => (await api(control)).execution_id).toBe(later.execution_id);
       await releaseFrame(laterCall);
-      await expect(section(pages[1])).toContainText('打断后的执行正常完成。');
+      await Promise.all(pages.map(target => expect(section(target)).toContainText('打断后的执行正常完成。')));
+      await expect.poll(async () => (await api(control)).state).toBe('idle');
+      expect((await api(`/api/v1/jobs/${later.job_id}`)).status).toBe('completed');
+      const observations = await testControl({ action: 'events' });
+      expect(observations.filter(item => item.phase === 'control.cancelled')
+        .map(item => [item.operation_id, item.details.execution])).toEqual([[command.operation_id, next.execution_id]]);
+      expect(observations.filter(item => item.phase === 'model.request_received')
+        .map(item => item.operation_id)).toEqual([firstCall, nextCall, laterCall]);
+      result.interruptSuccessor = { execution: later.execution_id, reminders, droppedReceipt: receipt.request_id };
     } else {
       expect(receipt.data).toMatchObject({ execution_id: next.execution_id, advancement_paused: true });
       const remoteSend = section(pages[1]).getByTestId('composer-send');
@@ -524,15 +567,18 @@ try {
       expect(paused).toMatchObject({ advancement_paused: true, state: 'paused' });
       const receiptPath = `${threadRoot}/message-submissions/${following.operation_id}`;
       expect((await api(receiptPath)).accepted).toMatchObject({ disposition: 'queued', execution_id: null });
-      for (const [name, scheme] of [['Dark Modern', 'vs-dark'], ['Light Modern', 'vs']]) {
-        await selectTheme(name, scheme);
-        await writeFile(artifact(`thread-pause-contrast-${scheme}.log`), execFileSync('bun', [
-          'run', 'check:theme-contrast', '--', page.url(), '--cdp', `http://127.0.0.1:${cdpPort}`,
-          '--selector', '.backyard-react-surface >> .composer-actions',
-        ], { timeout: 25_000, encoding: 'utf8' }));
-      }
+      await checkControlContrast('thread-pause', '.backyard-react-surface >> .composer-actions');
+      expect(paused.pause_id).toBe(receipt.data.pause_id);
+      // 当前执行可以在主题切换期间自然结束，暂停门仍是同一份。
       const beforeResume = await api(control);
-      await api(control, { action: 'resume', expected_execution_id: beforeResume.execution_id });
+      expect(beforeResume.pause_id).toBe(paused.pause_id);
+      const resumed = pages[1].waitForResponse(responseAt('/api/v1/jobs/control'));
+      await remoteSend.click();
+      const resume = await resumed;
+      expect(resume.request().postDataJSON()).toEqual({
+        action: 'resume', expected_execution_id: beforeResume.execution_id, expected_pause_id: paused.pause_id,
+      });
+      expect(resume.status()).toBe(200);
       await waitFrame(laterCall);
       expect(await api(control, command)).toMatchObject({ advancement_paused: false });
       await releaseFrame(laterCall);
@@ -623,7 +669,7 @@ try {
       policies: { completion: 'continuous', misfire: 'skip', match_mode: 'each_match' },
     };
     const tool = (id, args) => ({ id, name: 'manage_task', arguments: { kind: 'persistent_task', ...args } });
-    const callOptions = ['big-pickle', required('BACKYARD_STEER_MODEL_ENDPOINT') + '/chat/completions'];
+    const callOptions = ['fixture-chat', required('BACKYARD_STEER_MODEL_ENDPOINT') + '/chat/completions'];
     const send = async content => {
       const accepted = await api(`${threadRoot}/messages`, { operation_id: crypto.randomUUID(),
         message: { content }, run: { delivery: 'after_execution' } });
@@ -813,7 +859,7 @@ try {
       { label: 'held', calls: [{ id: 'hold-queue', name: 'read_file', arguments: { path: 'README.md' } }] },
       { label: 'finished', text: '当前模型请求完成。' },
       { label: 'user-next', text: '处理排队用户输入。' },
-    ], 'big-pickle', required('BACKYARD_STEER_MODEL_ENDPOINT') + '/chat/completions');
+    ], 'fixture-chat', required('BACKYARD_STEER_MODEL_ENDPOINT') + '/chat/completions');
     const activeTool = await holdToolResult(active, 'hold-queue');
     await hold(user);
     const submit = content => api(`${threadRoot}/messages`, {
@@ -957,7 +1003,7 @@ try {
       { label: 'current', text: '本轮已完成。' },
       { label: 'plain', text: '先处理已被后端接收的普通消息。' },
       { label: 'attached', text: '已收到这份附件。' },
-    ], 'big-pickle', required('BACKYARD_STEER_MODEL_ENDPOINT') + '/chat/completions');
+    ], 'fixture-chat', required('BACKYARD_STEER_MODEL_ENDPOINT') + '/chat/completions');
     await hold(current);
     await hold(attached);
     await api(`${threadRoot}/messages`, {
@@ -1305,7 +1351,7 @@ try {
       const [original, followup] = await planChatCalls(session.session_id, thread,
         [{ label: 'goal-before-steer', reasoning: '先检查工作区。', text: '这段不会进入替换请求。' },
           { label: 'goal-controlled', text: '显式控制不会中断这一轮' }],
-        'big-pickle', required('BACKYARD_STEER_MODEL_ENDPOINT') + '/chat/completions');
+        'fixture-chat', required('BACKYARD_STEER_MODEL_ENDPOINT') + '/chat/completions');
       for (const operation_id of [original, followup]) {
         await testControl({ action: 'arm', operation_id, phase: 'model.response_frame/1' });
         run.addCleanup(`release-${operation_id}`, () => testControl({ action: 'release', operation_id, phase: 'model.response_frame/1' }));
@@ -1452,7 +1498,7 @@ try {
           { id: 'goal-pause-from-steering', name: 'manage_task', arguments: { kind: 'goal', action: 'pause' } },
         ] },
         { label: 'goal-paused-final', text: '目标已根据补充要求暂停' },
-      ], 'big-pickle', required('BACKYARD_STEER_MODEL_ENDPOINT') + '/chat/completions');
+      ], 'fixture-chat', required('BACKYARD_STEER_MODEL_ENDPOINT') + '/chat/completions');
       const batchBarrier = { operation_id: beforeBatch + ':tool-call:goal-read-2', phase: 'canonical.tool_result.before_commit' };
       await testControl({ action: 'arm', ...batchBarrier });
       run.addCleanup('release-goal-batch', () => testControl({ action: 'release', ...batchBarrier }));
@@ -1494,7 +1540,7 @@ try {
     { label: 'active', calls: [{ id: 'read-doc', name: 'read_file', arguments: { path: 'README.md' } }] },
     { label: 'after-guidance', text: '引导已经采用。' },
     { label: 'ordinary', text: '普通消息另开一轮。' },
-  ], 'big-pickle', required('BACKYARD_STEER_MODEL_ENDPOINT') + '/chat/completions');
+  ], 'fixture-chat', required('BACKYARD_STEER_MODEL_ENDPOINT') + '/chat/completions');
   const currentBatch = await holdToolResult(first, 'read-doc');
   for (const id of [next, ordinary]) await hold(id);
   const send = async (text, key = 'Enter', delivery = 'after_execution') => {
@@ -1662,10 +1708,11 @@ try {
   await expect(childPane.getByTestId('composer-input')).toBeEditable();
   await expect.poll(() => controlEvents.some(item => item.client === 2 && item.thread === child.thread_id && item.state === 'idle')).toBe(true);
   const start = controlEvents.length;
-  expect((await api(control, { action: 'pause', operation_id: crypto.randomUUID().replaceAll("-", "") })).state).toBe('paused');
+  const observedPause = await api(control, { action: 'pause', operation_id: crypto.randomUUID().replaceAll("-", "") });
+  expect(observedPause.state).toBe('paused');
   await expect.poll(() => controlEvents.slice(start).some(item => item.client === 1 && item.thread === thread && item.state === 'paused')).toBe(true);
   await childContext.close();
-  expect((await api(control, { action: 'resume', expected_execution_id: null })).state).toBe('idle');
+  expect((await api(control, { action: 'resume', expected_execution_id: null, expected_pause_id: observedPause.pause_id })).state).toBe('idle');
   await expect.poll(() => controlEvents.slice(start).some(item => item.client === 1 && item.thread === thread && item.state === 'idle')).toBe(true);
   expect(controlEvents.slice(start).filter(item => item.thread === child.thread_id)).toEqual([]);
   result.threadScope = { main: thread, child: child.thread_id, events: controlEvents.slice(start) };

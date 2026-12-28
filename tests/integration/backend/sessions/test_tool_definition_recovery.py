@@ -42,7 +42,8 @@ def _reply(content: str, *, tool: str | None = None, arguments: dict[str, object
 
 
 async def test_search_history_releases_old_catalog_and_can_fork_after_compaction(
-    runtime_case, runner_compaction_gateway_context, gateway_skill_publication, fork_deadlines,
+    runtime_case, runner_compaction_gateway_context, gateway_skill_publication, fork_deadlines, execution_projections,
+    monkeypatch,
 ):
     case = runtime_case
     session, thread = await runner._session(case.runner)
@@ -66,8 +67,47 @@ async def test_search_history_releases_old_catalog_and_can_fork_after_compaction
     case.response_chunks = reply
     for _ in range(2):
         await runner._complete_job(case, session, thread, timeout_seconds=25)
+
+    def collect(cold):
+        now = datetime.now(UTC)
+        cold.retire_settled_request_replays(session, thread, now=now)
+        cold.retire_settled_resource_activations(session, thread)
+        cold.gc_context_plan_details(session, thread, expired_before=now, checkpoint_ns=None)
+
+    storage = case.runner.saver._storage.storage
+    append = case.runner.saver.append_items
+    queued = []
+
+    def collect_before_append(session_id, items, **kwargs):
+        # 写队列已接纳结果，但还未进入 SQLite 提交。由另一个 Saver 运行正式维护。
+        for item in items:
+            if item.semantic_kind != "tool_result" or item.payload["name"] != "search_tools":
+                continue
+            entry, = json.loads(item.payload["content"])["results"]
+            source = entry["provenance"]
+            queued.append((item.item_id, source))
+            with RolloutCheckpointSaver(case.runner.workspace / ".bkyd/sessions") as cold:
+                collect(cold)
+            with storage.read_connection(session, thread) as connection:
+                assert connection.execute(
+                    "SELECT 1 FROM item_catalog WHERE item_id=?", (item.item_id,),
+                ).fetchone() is None
+                assert connection.execute(
+                    "SELECT 1 FROM resource_activation_snapshots snapshot "
+                    "JOIN resource_activation_bindings binding ON binding.activation_snapshot_id IN "
+                    "(snapshot.activation_snapshot_id,snapshot.parent_execution_snapshot_id) "
+                    "JOIN context_plan_details detail ON detail.detail_ref=binding.detail_ref "
+                    "WHERE snapshot.activation_snapshot_id=? AND snapshot.payload_retired=0 "
+                    "AND binding.facet='definition' AND binding.resource_id=? AND binding.revision=? "
+                    "AND detail.payload IS NOT NULL",
+                    (source["activation_snapshot_id"], source["resource_id"], source["revision"]),
+                ).fetchone() == (1,)
+        return append(session_id, items, **kwargs)
+
     phase = "discover"
-    discovery_admission = await runner._complete_job(case, session, thread, timeout_seconds=35)
+    with monkeypatch.context() as patch:
+        patch.setattr(case.runner.saver, "append_items", collect_before_append)
+        discovery_admission = await runner._complete_job(case, session, thread, timeout_seconds=35)
     assert not any(source.source_kind == "extension_tool_definition"
                    for source in case.model_dispatches[-1].snapshot.contributions)
     result, = [message for message in case.model_requests[-1]["messages"]
@@ -81,7 +121,6 @@ async def test_search_history_releases_old_catalog_and_can_fork_after_compaction
     phase = "compact"
     await runner._complete_job(case, session, thread, timeout_seconds=40)
     # 压缩工具的回执表示已受理，后台写完摘要后由下一请求采用。
-    storage = case.runner.saver._storage.storage
     async with asyncio.timeout(30):
         while True:
             with storage.read_connection(session, thread) as connection:
@@ -95,7 +134,9 @@ async def test_search_history_releases_old_catalog_and_can_fork_after_compaction
                     break
             await asyncio.sleep(0.05)
     phase = "successor"
+    before_compaction = len(execution_projections)
     await runner._complete_job(case, session, thread, timeout_seconds=25)
+    assert len(execution_projections) == before_compaction + 1
     snapshot = case.model_dispatches[-1].snapshot
     assert snapshot.seal_binding.prefix.state.epoch.reason.value == "compaction"
     assert not any(source.source_kind == "extension_tool_definition" for source in snapshot.contributions)
@@ -110,13 +151,10 @@ async def test_search_history_releases_old_catalog_and_can_fork_after_compaction
         assert definition_counts[0] > definition_counts[1] == definition_counts[2] > 0
     with RolloutCheckpointSaver(case.runner.workspace / ".bkyd/sessions") as cold:
         assert cold.get_context_assembly(session, thread, assembly_id=snapshot.assembly_id).to_dict() == snapshot.to_dict()
-        now = datetime.now(UTC)
-        cold.retire_settled_request_replays(session, thread, now=now)
-        cold.retire_settled_resource_activations(session, thread)
-        cold.gc_context_plan_details(session, thread, expired_before=now, checkpoint_ns=None)
+        collect(cold)
         cold.load_sealed_resource_activation(
             session, thread_id=thread, assembly_id=snapshot.assembly_id,
-            plan_hash=snapshot.plan_hash, request_hash=snapshot.request_hash,
+            model_call_id=snapshot.model_call_id,
         )
         with cold._storage.storage.read_connection(session, thread) as connection:
             assert connection.execute(
@@ -147,6 +185,13 @@ async def test_search_history_releases_old_catalog_and_can_fork_after_compaction
                 "WHERE call.tool_name='search_tools' AND call.tool_call_id=?",
                 ("definition-search_tools",),
             ).fetchone()
+            # 结果回执和图消息是同次调用的两份载体，按原 ModelCall 核对，不混用 Item ID。
+            (receipt, provenance), = queued
+            assert provenance == entry["provenance"]
+            assert connection.execute(
+                "SELECT json_extract(projection_manifest_json,'$.projection_identity.model_call_id') "
+                "FROM item_catalog WHERE item_id=? AND semantic_kind='tool_result'", (receipt,),
+            ).fetchone() == (search_model_call,)
     # 源历史可能尚未经过本次维护。即使旧关联还在，Fork 也只复制工具结果。
     with storage.write_connection(session, thread) as connection:
         assert connection.execute(
@@ -182,6 +227,7 @@ async def test_search_history_releases_old_catalog_and_can_fork_after_compaction
             (old_activation,),
         ).fetchone() is None
     await runner._complete_job(case, target_session, forked.thread_id, timeout_seconds=35)
+    assert len(execution_projections) == before_compaction + 2
     assert not any(source.source_kind == "extension_tool_definition"
                    for source in case.model_dispatches[-1].snapshot.contributions)
     assert case.model_dispatches[-1].snapshot.thread_id == forked.thread_id
@@ -202,6 +248,7 @@ async def test_search_history_releases_old_catalog_and_can_fork_after_compaction
             await asyncio.sleep(0.02)
 
     await asyncio.wait_for(wait_replay(), 35)
+    assert len(execution_projections) == before_compaction + 3
     rewound = case.model_dispatches[-1].snapshot
     assert rewound.thread_id == thread
     assert rewound.seal_binding.prefix.state.epoch.reason.value == "rewind"

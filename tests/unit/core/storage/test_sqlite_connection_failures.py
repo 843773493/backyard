@@ -70,9 +70,11 @@ def test_prepare_failure_closes_unpublished_connection_and_retries(
         fault.setattr(sqlite3, "connect", partial(original_connect, factory=RejectedPrepare))
         with pytest.raises(sqlite3.OperationalError) as caught:
             sqlite_state.SQLiteStateDatabase(path=state_path, schema_version=2, migrations=state_migrations)
-    connection, = connections
-    with pytest.raises(sqlite3.ProgrammingError, match="closed"):
-        sqlite3.Connection.execute(connection, "SELECT 1")
+    # 前两条语句在原只读预检已执行，后两条只在写入连接上执行。
+    assert len(connections) == (2 if statement.startswith(("PRAGMA journal_mode", "PRAGMA synchronous")) else 1)
+    for connection in connections:
+        with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+            sqlite3.Connection.execute(connection, "SELECT 1")
     assert caught.value.__cause__ is native[0]
     assert caught.value.sqlite_errorcode == native[0].sqlite_errorcode
     assert caught.value.sqlite_errorname == native[0].sqlite_errorname
@@ -175,7 +177,7 @@ def test_migration_rollback_and_close_failures_keep_native_order_and_original_ro
         chain.append(current)
         current = current.__cause__ or current.__context__
     assert [error for error in reversed(chain) if error in failures] == failures
-    assert len(connections) == 3
+    assert len(connections) == 4  # 只读预检、原迁移连接、备份源和目标。
     for connection in connections:
         with pytest.raises(sqlite3.ProgrammingError, match="closed"):
             sqlite3.Connection.execute(connection, "SELECT 1")

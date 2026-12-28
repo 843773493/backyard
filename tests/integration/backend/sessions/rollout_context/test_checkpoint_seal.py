@@ -110,7 +110,6 @@ def test_unregistered_plan_is_rejected_without_allocating(
 ):
     saver, session, connection, accepted = registry_db
     monkeypatch.setattr(saver._detail_store, "prepare", _no_allocation)
-    monkeypatch.setattr(saver._detail_store, "prepare", _no_allocation)
     before = _state(saver, session, connection)
     with pytest.raises(KeyError, match="context plan 不存在"):
         _seal(saver, session, draft, accepted)
@@ -152,7 +151,8 @@ def test_overlay_source_binding_matches_before_real_plan_seal_writes(
         content_hash=contribution.content_hash,
     )
     plan = replace(
-        saver.compose_context_plan(
+        ContextPlanComposer().compose(
+            contributions=saver._storage.assemblies.list_context_contributions(session, draft.thread_id),
             session_id=session,
             thread_id=draft.thread_id,
             plan_id=draft.plan_id,
@@ -243,7 +243,6 @@ def test_seal_restart_and_retry_reuse_committed_identity(
     before = _state(saver, session, connection)
     with RolloutCheckpointSaver(saver._detail_store.sessions_dir) as restarted:
         monkeypatch.setattr(restarted._detail_store, "prepare", _no_allocation)
-        monkeypatch.setattr(restarted._detail_store, "prepare", _no_allocation)
         monkeypatch.setattr(
             "app.services.infrastructure.rollout_context.checkpoint.seal.lifecycle.create_uuid_hex",
             _no_allocation,
@@ -282,7 +281,6 @@ def test_retry_input_conflict_precedes_random_allocation(
     plan = saver.create_context_plan(session, draft).draft
     _seal(saver, session, plan, accepted)
     before = _state(saver, session, connection)
-    monkeypatch.setattr(saver._detail_store, "prepare", _no_allocation)
     monkeypatch.setattr(saver._detail_store, "prepare", _no_allocation)
     monkeypatch.setattr(
         "app.services.infrastructure.rollout_context.checkpoint.seal.lifecycle.create_uuid_hex",
@@ -375,7 +373,6 @@ def test_lost_response_never_removes_committed_source_detail(
     )
     before = _state(saver, session, connection)
     monkeypatch.setattr(saver._detail_store, "prepare", _no_allocation)
-    monkeypatch.setattr(saver._detail_store, "prepare", _no_allocation)
     assert _seal(saver, session, plan, accepted).to_dict() == snapshot.to_dict()
     assert _state(saver, session, connection) == before
 
@@ -399,6 +396,7 @@ def test_prepare_registers_final_filter_and_restarts_without_recompose(frozen_pr
         "tool_set_supplier": lambda: EMPTY_TOOL_SET,
         **frozen_provider_wire("prepare-provider", "responses"),
 
+        "exact_replay": True,
         "plan_creation_idempotency_key": "prepare-create",
         "seal_idempotency_key": "prepare-seal",
     }
@@ -442,7 +440,6 @@ def test_prepare_registers_final_filter_and_restarts_without_recompose(frozen_pr
     ) as restarted:
         monkeypatch.setattr(restarted, "compose_committed_context_plan", _no_allocation)
         monkeypatch.setattr(restarted._detail_store, "prepare", _no_allocation)
-        monkeypatch.setattr(restarted._detail_store, "prepare", _no_allocation)
         retry = restarted.prepare_context_for_provider(
             session, restarted._storage.storage.main_thread_id(session), **options,
             **frozen_provider_activation(restarted, plan_creation_idempotency_key=(options)['plan_creation_idempotency_key']),
@@ -467,13 +464,13 @@ def test_dispatch_attempt_identity_reuses_registered_source(frozen_provider_acti
 
         "context_source_manager": source_manager,
         "tool_set_supplier": lambda: EMPTY_TOOL_SET,
+        "exact_replay": True,
         "plan_creation_idempotency_key": "checkpoint-call:create",
         "seal_idempotency_key": "checkpoint-call:seal",
     }
     first = saver.prepare_context_for_provider(session, thread, **options, **frozen_provider_activation(saver, plan_creation_idempotency_key=(options)['plan_creation_idempotency_key']))
     before = _state(saver, session, connection)
     monkeypatch.setattr(saver, "compose_committed_context_plan", _no_allocation)
-    monkeypatch.setattr(saver._detail_store, "prepare", _no_allocation)
     monkeypatch.setattr(saver._detail_store, "prepare", _no_allocation)
     retry = saver.prepare_context_for_provider(session, thread, **options, **frozen_provider_activation(saver, plan_creation_idempotency_key=(options)['plan_creation_idempotency_key']))
     assert retry["assembly_id"] == first["assembly_id"]
@@ -518,7 +515,6 @@ def test_low_level_header_detail_retry_does_not_allocate(registry_db, monkeypatc
     )
     before = _state(saver, session, connection)
     monkeypatch.setattr(saver._detail_store, "prepare", _no_allocation)
-    monkeypatch.setattr(saver._detail_store, "prepare", _no_allocation)
     assert (
         saver.seal_context_assembly(
             session, saver._storage.storage.main_thread_id(session), snapshot, **options
@@ -552,8 +548,9 @@ def test_changed_registered_manifest_cannot_reuse_seal(registry_db, draft):
 @pytest.mark.parametrize(
     "change", ["messages", "turn", "execution", "provider", "target"]
 )
+@pytest.mark.parametrize("exact_replay", [False, True])
 def test_prepare_rejects_different_input_without_source_side_effects(frozen_provider_activation,
-    frozen_provider_wire, registry_db, draft, monkeypatch, change, source_manager
+    frozen_provider_wire, registry_db, draft, monkeypatch, change, source_manager, exact_replay
 ):
     saver, session, connection, accepted = registry_db
     options = {
@@ -563,6 +560,7 @@ def test_prepare_rejects_different_input_without_source_side_effects(frozen_prov
         "tool_set_supplier": lambda: EMPTY_TOOL_SET,
         **frozen_provider_wire("prepare-provider", "responses"),
 
+        "exact_replay": exact_replay,
         "plan_creation_idempotency_key": "prepare-input",
         "seal_idempotency_key": "prepare-input-seal",
     }
@@ -582,7 +580,6 @@ def test_prepare_rejects_different_input_without_source_side_effects(frozen_prov
         options.update(frozen_provider_wire("prepare-provider", "chat_completions"))
     before = _state(saver, session, connection)
     monkeypatch.setattr(saver, "compose_committed_context_plan", _no_allocation)
-    monkeypatch.setattr(saver._detail_store, "prepare", _no_allocation)
     monkeypatch.setattr(saver._detail_store, "prepare", _no_allocation)
     with pytest.raises(
         (RuntimeError, ValueError), match="admission|assembly-idempotency-conflict"
@@ -630,6 +627,7 @@ def test_sealed_prepare_retry_keeps_binding_and_pending_desired(frozen_provider_
         "execution_id": accepted["initial_execution_id"],
         **frozen_provider_wire("prepare-provider", "responses"),
 
+        "exact_replay": True,
         "plan_creation_idempotency_key": "desired:create",
         "seal_idempotency_key": "desired:seal",
         "context_source_manager": source_manager,

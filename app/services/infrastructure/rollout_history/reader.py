@@ -27,6 +27,7 @@ from app.schemas.internal_v2.turn import (
     InternalExecutionHistoryDTO,
     TranscriptContextNoticesDTO,
     TurnDetailDTO,
+    TurnHistoryGapDTO,
     TurnHistoryInclude,
     TurnHistoryLoadRequest,
     TurnHistoryPageDTO,
@@ -214,7 +215,9 @@ class RolloutHistoryReader(HistoryPageReadMixin):
             if request.operation in {"content_metadata", "content", "raw_content", "input_text"}:
                 if location.byte_length > 8 * 1024 * 1024:
                     raise ValueError("单个 Item 超过 8 MiB 内容读取上限，请打开其原始资源")
-                item, = self._context_reader.read_canonical_items(snapshot, item_ids=[location.item_id])
+                item, = self._context_reader.read_canonical_items(
+                    snapshot, item_ids=[location.item_id], max_item_bytes=8 * 1024 * 1024,
+                )
                 if request.operation == "input_text":
                     _, text = visible_input(item, project_annotations(item))
                     if not text:
@@ -582,7 +585,7 @@ class RolloutHistoryReader(HistoryPageReadMixin):
             include=frozenset(fields),
             tool_call_ids=tool_call_ids,
         )
-        return build_detail(
+        detail = build_detail(
             session_id,
             span.ordinal,
             messages,
@@ -598,6 +601,11 @@ class RolloutHistoryReader(HistoryPageReadMixin):
             tool_call_ids=tool_call_ids,
             include_final=bool(fields & {"final_response", "assistant"}),
         )
+        detail.history_gaps = [
+            TurnHistoryGapDTO(item_id=gap.item_id, logical_item_ordinal=ordinal, reason=gap.reason)
+            for ordinal, gap in projection.get("history_gaps", {}).values()
+        ]
+        return detail
 
     @staticmethod
     def _serialized_message_type(record: Mapping[str, object]) -> str | None:
@@ -688,20 +696,26 @@ class RolloutHistoryReader(HistoryPageReadMixin):
             chain,
             [span.turn_id for span in spans],
             activity_limit=activity_limit, item_ids=item_ids, outline="activity_outline" in include, include=frozenset(include),
-            queued_turn_ids=frozenset(queued_roots),
+            queued_turn_ids=frozenset(queued_roots), tool_call_ids=selected_tool_call_ids,
         )
         if input_preview:
             root_ids = [projections[span.turn_id]["root_input_item_id"] for span in spans]
-            roots = {item.item_id: item for item in self._context_reader.read_canonical_items(
+            available = self._context_reader.read_available_items(
                 snapshot, item_ids=[root for root in root_ids if root is not None],
-            )}
+            )
+            roots = {item.item_id: item for item in available.items}
+            gaps = {gap.item_id: gap for gap in available.gaps}
             summaries: list[TurnSummaryDTO] = []
             for span, root in zip(spans, root_ids, strict=True):
                 projection = projections[span.turn_id]
                 detail = self._load_indexed_span(session_id, span, snapshot=snapshot, chain=chain,
                                                  records=[], projection=projection, include=include)
                 turn = summary(detail)
-                if root is not None:
+                if root in gaps:
+                    turn.history_gaps = [TurnHistoryGapDTO(
+                        item_id=root, logical_item_ordinal=span.root_logical_item_ordinal, reason=gaps[root].reason,
+                    )]
+                elif root is not None:
                     turn.input_summary, _ = visible_input(roots[root], project_annotations(roots[root]))
                 turn.final_item_id = projection.get("final_item_id")
                 summaries.append(turn)
@@ -758,6 +772,7 @@ class RolloutHistoryReader(HistoryPageReadMixin):
             record_roles.clear()
             tool_kinds.clear()
             required_sequences.clear()
+        message_gaps = {}
         records_by_turn = self._context_reader.read_projection_records_batch(
             snapshot,
             turn_ids=[span.turn_id for span in spans],
@@ -766,7 +781,7 @@ class RolloutHistoryReader(HistoryPageReadMixin):
             tool_kinds=tool_kinds,
             tool_call_ids=selected_tool_call_ids,
             required_sequences=required_sequences,
-            queued_roots=queued_roots,
+            queued_roots=queued_roots, history_gaps=message_gaps,
         )
         if item_ids is not None:
             records_by_turn = {}
@@ -779,6 +794,13 @@ class RolloutHistoryReader(HistoryPageReadMixin):
         # 先为窗口末端分配正文预算，避免旧回复耗尽预算后截空最新回复。
         # DTO 仍按请求的原顺序返回。
         for span in reversed(spans):
+            projection = projections[span.turn_id]
+            for gap in message_gaps.get(span.turn_id, ()):
+                if gap.item_id == projection["root_input_item_id"]:
+                    ordinal = span.root_logical_item_ordinal
+                else:
+                    ordinal = next((pos[1] for pos in projection["user_supplements"].values() if pos[0] == gap.item_id), None)
+                projection["history_gaps"].setdefault(gap.item_id, (ordinal, gap))
             detail = self._load_indexed_span(
                 session_id,
                 span,
@@ -793,10 +815,12 @@ class RolloutHistoryReader(HistoryPageReadMixin):
             if projections[span.turn_id].get("activity_has_more") is True:
                 detail.detail_truncated = True
             if item_ids is not None:
-                detail_ids = tuple(dict.fromkeys(part.source.item_id for part in detail.response_items
-                                                if part.projection == "detail" or part.kind == "content"))
+                detail_ids = tuple(dict.fromkeys(
+                    part.source.item_id for part in detail.response_items
+                    if part.kind != "compaction_summary" and (part.projection == "detail" or part.kind == "content")
+                ))
                 if detail_ids:
-                    canonical = self._context_reader.read_canonical_items(snapshot, item_ids=detail_ids)
+                    canonical = [projection["selected_items"][item_id] for item_id in detail_ids]
                     detail.response_items = enrich_selected_items(detail.response_items, canonical, include=frozenset(include))
             detail.response_items.extend(notices.get(span.turn_id, ()))
             if activity_limit is None and item_ids is None:
@@ -889,12 +913,14 @@ class RolloutHistoryReader(HistoryPageReadMixin):
                     turn.source_view_revision = view.revision
                     self._place_response_items(turn.response_items, part.item_offset)
                     if part.item_offset:
+                        self._place_gaps(turn.history_gaps, part.item_offset, root_id=turn.root_input_item_id)
                         for message in turn.user_messages:
                             if message.logical_item_ordinal is not None:
                                 message.logical_item_ordinal += part.item_offset
                     collection[turn.turn_id] = turn
             for execution in projected_executions:
                 self._place_response_items(execution.response_items, part.item_offset)
+                self._place_gaps(execution.history_gaps, part.item_offset)
                 executions.append(execution)
         return TurnHistoryPageDTO(
             items=[] if "input_preview" in include else [items[span.turn_id] for span in spans],
@@ -912,6 +938,14 @@ class RolloutHistoryReader(HistoryPageReadMixin):
             has_after=has_after,
             projection_epoch=projection_epoch,
         )
+
+    @staticmethod
+    def _place_gaps(gaps: list[TurnHistoryGapDTO], offset: int, *, root_id: str | None = None) -> None:
+        # 根坐标由目标 Turn 窗口给出；仅平移来自物理段的局部成员坐标。
+        if offset:
+            for index, gap in enumerate(gaps):
+                if gap.logical_item_ordinal is not None and gap.item_id != root_id:
+                    gaps[index] = gap.model_copy(update={"logical_item_ordinal": gap.logical_item_ordinal + offset})
 
     @staticmethod
     def _place_response_items(parts: list[TurnResponseItemDTO], offset: int) -> None:

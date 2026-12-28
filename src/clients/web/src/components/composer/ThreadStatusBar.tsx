@@ -36,6 +36,8 @@ export interface ThreadStatusBarProps extends ThreadStatusInput {
   };
   queueEditAction?: React.ComponentProps<typeof PendingQueueDetails>["editAction"];
   revealQueueOperationId?: string;
+  onQuestionsRevealed?: () => void;
+  onQuoteQuestion?: (markdown: string) => Promise<void>;
   waitingUploads?: { operationIds: readonly string[]; rows: readonly React.ReactNode[] };
   submission?: Pick<SubmissionRecoveryView, "rows" | "attention" | "feedback">;
   tasks?: ComposerTasks;
@@ -100,7 +102,7 @@ function statusTitle(item: StatusItem): string {
 }
 
 /** 只组合既有 owner 的展示事实与操作，不注册轮询或保存业务状态。 */
-export default function ThreadStatusBar({ queueActions: queue, queueEditAction, revealQueueOperationId, waitingUploads, submission, tasks, teams, threadOwner, mcpAuthorizationHref, mcpAuthorizationPending, availability, systemNotices, onFocusComposer, onRetrySync, backendBlocked = false, noticeReadBlocked = backendBlocked, ...input }: ThreadStatusBarProps) {
+export default function ThreadStatusBar({ queueActions: queue, queueEditAction, revealQueueOperationId, onQuestionsRevealed, onQuoteQuestion, waitingUploads, submission, tasks, teams, threadOwner, mcpAuthorizationHref, mcpAuthorizationPending, availability, systemNotices, onFocusComposer, onRetrySync, backendBlocked = false, noticeReadBlocked = backendBlocked, ...input }: ThreadStatusBarProps) {
   const queueActions = backendBlocked ? undefined : queue;
   const availabilityScope = useMemo(() => ({ current: false }), [
     backendBlocked, threadOwner?.port, threadOwner?.workspaceKey, threadOwner?.sessionId, threadOwner?.threadId,
@@ -155,11 +157,12 @@ export default function ThreadStatusBar({ queueActions: queue, queueEditAction, 
   const showMenu = useContext(ChatItemMenuContext);
   const [confirmQuestions, setConfirmQuestions] = useState(false);
   const restoreQuestionFocus = useRef<() => void>();
-  const closeQuestions = () => {
-    setConfirmQuestions(false);
+  useLayoutEffect(() => {
+    // 确认框卸载、浏览器解除模态限制后，才允许把焦点交回状态栏。
+    if (confirmQuestions) return;
     restoreQuestionFocus.current?.();
     restoreQuestionFocus.current = undefined;
-  };
+  }, [confirmQuestions]);
   const withdraw = async (ids: readonly string[], run: () => Promise<Record<string, string>>) => {
     if (withdrawing || !canWrite()) return;
     const attempt = { scope: availabilityScope, ids };
@@ -213,6 +216,11 @@ export default function ThreadStatusBar({ queueActions: queue, queueEditAction, 
   const requestedSection = detailSection(openDetail);
   const openSection = inlineQueue && requestedSection === "queue" ? undefined : requestedSection;
   const questions = useUserQuestions(backendBlocked ? undefined : threadOwner, openSection === "questions", report);
+  useEffect(() => {
+    if (!onQuestionsRevealed || backendBlocked || !questions.ready) return;
+    if (questions.count) setPresentation(current => ({ ...current, open: "questions" }));
+    onQuestionsRevealed();
+  }, [onQuestionsRevealed, backendBlocked, questions.ready, questions.count]);
   useEffect(() => {
     if (backendBlocked) {
       restoreQuestionFocus.current = undefined;
@@ -451,7 +459,7 @@ export default function ThreadStatusBar({ queueActions: queue, queueEditAction, 
         setConfirmQuestions(true);
       },
     } : undefined,
-    content: openSection === "questions" && <ComposerQuestions {...questions} />,
+    content: openSection === "questions" && <ComposerQuestions {...questions} onQuote={onQuoteQuestion} />,
   });
   if (teams && (teams.items.length || teams.error)) items.push({
     id: "teams", count: teams.items.length, attention: Boolean(teams.error),
@@ -612,7 +620,7 @@ export default function ThreadStatusBar({ queueActions: queue, queueEditAction, 
       </span>
     </div>}
     {!backendBlocked && confirmQuestions ? <WarmActionDialog open title={t("composer.questions.clear")} description={t("thread.status.clearQuestionsConfirm")}
-      confirmText={t("composer.questions.clear")} danger onClose={closeQuestions}
+      confirmText={t("composer.questions.clear")} danger onClose={() => setConfirmQuestions(false)}
       onConfirm={async () => {
         if (!canWrite()) return;
         await questions.remove();

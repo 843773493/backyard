@@ -19,8 +19,11 @@ from app.gateway.federation.protocol import (
     FRAME_REQUEST,
     FederationFrame,
     build_request_frame,
+    build_response_frame,
+    require_correlation_id,
 )
 from app.protocol.federation import (
+    FEDERATION_AUTHORIZATION_REVOKED,
     FEDERATION_CHANNEL_CLOSED,
     FEDERATION_CHANNEL_HEARTBEAT_TIMEOUT,
     FEDERATION_DEADLINE_EXCEEDED,
@@ -409,6 +412,72 @@ async def test_request_on_closed_channel_fails() -> None:
     with pytest.raises(Exception) as error:
         await session.request(method="federation.status", request={}, timeout=1)
     assert "federation-channel-closed" in str(error.value)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("timeout", [None, 0.05], ids=["cancel", "timeout"])
+async def test_late_response_is_consumed_once_without_affecting_next_request(
+    timeout: float | None,
+) -> None:
+    transport = _MemoryTransport()
+    session = _session(transport, heartbeat_interval_seconds=30)
+    session.start()
+    try:
+        old = asyncio.create_task(session.request(
+            method="gateway.skill_sources", request={"kind": "user_publication"}, timeout=timeout,
+        ))
+        await asyncio.sleep(0)
+        old_id = require_correlation_id(FederationFrame.decode(transport.sent[0]).payload)
+        if timeout is None:
+            old.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await old
+        else:
+            with pytest.raises(FederationError) as failure:
+                await old
+            assert failure.value.code == FEDERATION_DEADLINE_EXCEEDED
+
+        current = asyncio.create_task(session.request(method="federation.status", request={}))
+        await asyncio.sleep(0)
+        current_id = require_correlation_id(FederationFrame.decode(transport.sent[1]).payload)
+        late = build_response_frame(correlation_id=old_id, result={"stale": True}).encode()
+        transport.incoming.put_nowait(late)
+        revoked = FederationError(FEDERATION_AUTHORIZATION_REVOKED, "连接授权已撤销")
+        transport.incoming.put_nowait(build_response_frame(correlation_id=current_id, error=revoked).encode())
+        with pytest.raises(FederationError) as failure:
+            await asyncio.wait_for(current, timeout=5)
+        assert failure.value.to_wire() == revoked.to_wire()
+        assert not session.closed
+
+        transport.incoming.put_nowait(late)
+        reason = await asyncio.wait_for(session.wait_closed(), timeout=5)
+        assert reason is not None and reason.code == FEDERATION_MALFORMED_FRAME
+    finally:
+        await session.close()
+        await session.join()
+
+
+@pytest.mark.asyncio
+async def test_malformed_late_response_still_fails_channel() -> None:
+    transport = _MemoryTransport()
+    session = _session(transport, heartbeat_interval_seconds=30)
+    session.start()
+    try:
+        old = asyncio.create_task(session.request(method="federation.status", request={}))
+        await asyncio.sleep(0)
+        old.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await old
+        old_id = require_correlation_id(FederationFrame.decode(transport.sent[0]).payload)
+        frame = build_response_frame(correlation_id=old_id, result={})
+        frame.payload["result"] = []
+        transport.incoming.put_nowait(frame.encode())
+        reason = await asyncio.wait_for(session.wait_closed(), timeout=5)
+        assert reason is not None and reason.code == FEDERATION_MALFORMED_FRAME
+        assert "result" in reason.message
+    finally:
+        await session.close()
+        await session.join()
 
 
 @pytest.mark.asyncio

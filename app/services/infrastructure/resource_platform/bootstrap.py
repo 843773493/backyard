@@ -24,7 +24,7 @@ from app.services.infrastructure.events.channel_events import (
 from app.services.infrastructure.events.event_channel_service import (
     EventChannelService,
 )
-from app.services.infrastructure.gateway_client_common import GatewayTransportConnection
+from app.services.infrastructure.gateway_client_common import GatewayRequests
 from app.services.infrastructure.resource_platform.observation.resource_observation_channel import (
     ResourceObservationChannel,
 )
@@ -135,8 +135,7 @@ def bootstrap_resource_platform(
     process_scope_name: str = "resource-platform-root",
     event_service: EventChannelService | None = None,
     workspace_id: str | None = None,
-    gateway_connection: GatewayTransportConnection | None = None,
-    gateway_token_supplier: Callable[[], str] | None = None,
+    gateway_requests: GatewayRequests | None = None,
     file_paths: WorkspaceFilePaths | None = None,
     artifact_reader: ResourceFileReader | None = None,
     gateway_skill_updates: SourceUpdatePolicy | None = None,
@@ -174,16 +173,12 @@ def bootstrap_resource_platform(
     )
     gateway_skill_sources = None
     gateway_navigation = None
-    if (gateway_connection is not None or gateway_token_supplier is not None) and not all(
-        value is not None for value in (gateway_connection, gateway_token_supplier, workspace_id)
-    ):
-        raise ValueError("Gateway Skill source 装配必须同时提供连接、凭据供应方和Workspace身份")
-    if gateway_connection is not None and gateway_token_supplier is not None and workspace_id is not None:
-        gateway_navigation = GatewayResourceNavigation(workspace_id=workspace_id,
-            connection=gateway_connection, local_token_supplier=gateway_token_supplier)
+    if gateway_requests is not None:
+        if workspace_id is None:
+            raise ValueError("Gateway 资源装配必须提供 Workspace 身份")
+        gateway_navigation = GatewayResourceNavigation(workspace_id=workspace_id, requests=gateway_requests)
         gateway_skill_sources = GatewaySkillSources(
-            workspace_id=workspace_id, connection=gateway_connection,
-            local_token_supplier=gateway_token_supplier, observation_channel=observation_channel,
+            workspace_id=workspace_id, requests=gateway_requests, observation_channel=observation_channel,
             update_policy=gateway_skill_updates,
         )
         scope.register(gateway_skill_sources.close, label="gateway-skill-sources")

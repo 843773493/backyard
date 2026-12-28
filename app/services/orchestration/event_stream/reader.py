@@ -13,7 +13,7 @@ from app.agents.model_capability_routing import MODEL_FAILED_CUSTOM_EVENT
 from app.agents.providers.stream_normalization import message_chunk_has_semantic_delta
 from app.core.execution_pause import ExecutionPause, current_execution_pause
 from app.core.turn_execution_scope import (
-    MODEL_CALL_ENDED_FOR_STEERING_EVENT,
+    MODEL_CALL_REPLACED_EVENT,
     CancellationSignal,
     ScopeCancelledError,
 )
@@ -29,7 +29,7 @@ if TYPE_CHECKING:
 DEFAULT_INITIAL_EVENT_TIMEOUT_SECONDS = 180.0
 DEFAULT_MODEL_IDLE_TIMEOUT_SECONDS = 60.0
 DEFAULT_TOOL_DISPATCH_TIMEOUT_SECONDS = 30.0
-_MODEL_CALL_END_CUSTOM_EVENTS = (MODEL_FAILED_CUSTOM_EVENT, MODEL_CALL_ENDED_FOR_STEERING_EVENT)
+_MODEL_CALL_END_CUSTOM_EVENTS = (MODEL_FAILED_CUSTOM_EVENT, MODEL_CALL_REPLACED_EVENT)
 
 
 def _is_progress_event(event: dict[str, Any]) -> bool:
@@ -218,18 +218,22 @@ async def iter_agent_events(
                     # 保证这里的等待超时只产生本地 tool_dispatch_timeout；
                     # 生成器任务在 finally 中单独收束，不能把清理取消冒泡成
                     # execution_lost。
-                    timer = asyncio.create_task(pause.sleep_active(timeout))
-                    try:
-                        done, _ = await asyncio.wait(
-                            {next_event_task, timer}, return_when=asyncio.FIRST_COMPLETED,
-                        )
-                        if next_event_task not in done:
-                            timeout_triggered = True
-                            await raise_stream_timeout(phase, code=timeout_code)
-                        event = next_event_task.result()
-                    finally:
-                        timer.cancel()
-                        await asyncio.gather(timer, return_exceptions=True)
+                    # 活动时间只可能比墙钟短。通常一次等待就能读到事件，无须每帧启动并排空计时协程。
+                    done, _ = await asyncio.wait((next_event_task,), timeout=timeout)
+                    if not done and pause.clock() < deadline:
+                        # 等待期间发生了暂停或等待用户输入，仅在这种情况下跟随剩余的活动时钟。
+                        timer = asyncio.create_task(pause.sleep_until(lambda deadline=deadline: deadline))
+                        try:
+                            done, _ = await asyncio.wait(
+                                (next_event_task, timer), return_when=asyncio.FIRST_COMPLETED,
+                            )
+                        finally:
+                            timer.cancel()
+                            await asyncio.gather(timer, return_exceptions=True)
+                    if next_event_task not in done:
+                        timeout_triggered = True
+                        await raise_stream_timeout(phase, code=timeout_code)
+                    event = next_event_task.result()
                 next_event_task = None
             except StopAsyncIteration:
                 next_event_task = None

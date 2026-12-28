@@ -10,6 +10,7 @@ import shutil
 import sqlite3
 import subprocess
 from contextlib import closing
+from dataclasses import replace
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -19,6 +20,7 @@ import httpx
 import pytest
 from backyard_process_runtime import bounded_command_args
 
+from app.gateway.credentials import FederationCredentialStore
 from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import (
     source_workbench_assets,
@@ -129,6 +131,17 @@ def test_connections_keep_original_source_and_remote_data(
         "boundary": topology["transport_boundary"],
     }, ensure_ascii=False, indent=2) + "\n")
 
+    # 模拟目标保留未过期令牌，但已无可核实的原 SSH 授权。
+    peer = FederationCredentialStore(storage_path=network.gateway_homes[1] / "state/gateway/credentials/federation.json")
+    peer_key = f"{connection_id}:{gateway_a}"
+    original = peer.get(peer_key)
+    peer.put(replace(original, issued_via_ssh_pairing=False), expected=original)
+    reconnect = f"/api/gateway/remote-gateways/{connection_id}/reconnect"
+    refused = local.post(reconnect)
+    assert refused.status_code == 409, refused.text
+    assert peer.get(peer_key).token == original.token
+    assert local.post(reconnect, params={"re_pair_revision": "0" * 64}).status_code == 409
+    assert not peer.get(peer_key).issued_via_ssh_pairing
     marker = network.workspace_roots[1] / "connection-kept.txt"
     marker.write_text("移除连接必须保留远端文件\n")
     created = remote.post("/api/v1/sessions", json={"title": "连接解绑保留的会话"}).raise_for_status().json()["data"]
@@ -163,6 +176,12 @@ def test_connections_keep_original_source_and_remote_data(
     assert observed["sidebarOpened"] is False
     assert marker.read_text() == "移除连接必须保留远端文件\n"
     assert remote.get(f"/api/v1/sessions/{created['session_id']}").raise_for_status().json()["data"]["session_id"] == created["session_id"]
+    repaired = peer.get(peer_key)
+    assert repaired.issued_via_ssh_pairing and repaired.token != original.token
+    assert local.get("/api/v1/workspace", headers={
+        "X-Backyard-Target-Gateway-Id": gateway_b, "X-Backyard-Gateway-Connection-Id": connection_id,
+        "X-Backyard-Workspace-Id": network.workspace_id,
+    }).status_code == 200
     remaining = local.get("/api/gateway/management/gateways").raise_for_status().json()["data"]["items"]
     assert [item["gateway_connection_id"] for item in remaining if item["connection_kind"] == "remote_gateway"] == [connection_id]
 

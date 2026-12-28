@@ -23,6 +23,9 @@ from app.services.infrastructure.message_stream_store import MessageStreamWriter
 from app.services.infrastructure.rollout_context.runtime.stream_accumulator import (
     CanonicalBlockAccumulator,
 )
+from app.services.orchestration.event_stream.tool_events import (
+    build_tool_display_context,
+)
 from app.services.orchestration.message_stream.activities import (
     ActivityHandlerRegistry,
     ActivityRuntime,
@@ -127,6 +130,17 @@ class MessageStreamRuntime(
         self._model_completed = False
         self._interruption_facts_finalized = False
 
+    async def _emit_block(
+        self, event_type: str, payload: dict[str, object], model_call_id: str | None,
+    ) -> None:
+        if self.writer is None:
+            await self._observe_normalized_block(event_type, payload)
+            return
+        await self.writer.emit(
+            event_type, payload, model_call_id=model_call_id, block_id=str(payload["block_id"]),
+            on_committed=self._observe_normalized_block,
+        )
+
     async def _observe_normalized_block(
         self, event_type: str, payload: Mapping[str, object],
     ) -> None:
@@ -134,13 +148,22 @@ class MessageStreamRuntime(
             await self._normalized_block_observer(event_type, payload)
 
     async def restore_pending_model(self, assistant: AIMessage, model_call: ModelCallRecord) -> None:
-        """由原 checkpoint carrier 与原 stream 恢复登记镜像，不补模型事件或 item。"""
+        """模型身份由已核验的固定 checkpoint 和 Rollout 提供，流只贡献原工具与展示事实。"""
         model_call_id = model_call.model_call_id
         snapshot = (await self.writer.snapshot())["payload"] if self.writer is not None else None
         if snapshot is not None:
-            if snapshot["stream_status"] != "open" or snapshot["current_model_call_id"] != model_call_id:
+            if (snapshot["stream_status"] != "open"
+                    or (snapshot["session_id"], snapshot["thread_id"]) != (model_call.session_id, model_call.thread_id)
+                    or snapshot.get("execution_id") not in (None, model_call.execution_id)):
+                raise RuntimeError("恢复 checkpoint 与原 TurnStream 的 execution/状态不一致")
+            if snapshot["current_model_call_id"] is None:
+                # 进程重启后展示从零开始，必须有相同执行登记和一致的未闭合工具。
+                if (snapshot.get("execution_id") != model_call.execution_id or snapshot["snapshot_seq"] != 0
+                        or snapshot["current_attempt"] != 0):
+                    raise RuntimeError("恢复 checkpoint 缺少原执行的展示代起点")
+            elif snapshot["current_model_call_id"] != model_call_id:
                 raise RuntimeError("恢复 checkpoint 与原 TurnStream 的 ModelCall/状态不一致")
-            if snapshot["current_attempt"] != model_call.attempt:
+            elif snapshot["current_attempt"] != model_call.attempt:
                 raise RuntimeError("恢复 checkpoint 与原 TurnStream 的 model attempt 不一致")
             for block in snapshot["blocks"]:
                 block_id = block["block_id"]
@@ -175,6 +198,18 @@ class MessageStreamRuntime(
                     self._completed_tool_call_ids.add(call["tool_call_id"])
             for execution in snapshot["tool_executions"]:
                 call_id = execution["tool_call_id"]
+                if execution["status"] == "running":
+                    index = self._tool_call_indexes_by_id.get(call_id)
+                    if index is None:
+                        raise RuntimeError("未闭合工具缺少恢复 checkpoint 的原调用")
+                    # checkpoint 保存扩展信封，执行事件保存解析后的目标名称。
+                    call = assistant.tool_calls[index]
+                    target = build_tool_display_context(raw_tool_name=call["name"], raw_tool_args=call["args"])
+                    if (execution.get("model_call_id", snapshot["current_model_call_id"]) != model_call_id
+                            or execution["tool_name"] != target.tool_name
+                            or execution.get("tool_invocation_id") != self._tool_invocation_id_for(call_id)
+                            or execution.get("tool_attempt_id") != execution["tool_execution_id"]):
+                        raise RuntimeError("未闭合工具与恢复 checkpoint 的原调用不一致")
                 if call_id in self._tool_call_model_call_ids:
                     execution_id = execution["tool_execution_id"]
                     if call_id in self._resuming_tool_executions:

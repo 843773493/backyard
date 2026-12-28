@@ -16,8 +16,8 @@ from app.core.session_thread_context import session_thread_owner_scope
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.runtime.network_proxy import ProxyRoutes
 from app.schemas.internal_v2.model_reference import ModelReferenceDTO
-from app.services.infrastructure.rollout_context.assembly.content_store import (
-    load_snapshot,
+from app.services.infrastructure.rollout_context.checkpoint.saver import (
+    RolloutCheckpointSaver,
 )
 from scripts import generate_real_model_rollout_fixture as generator
 from tests.harness.python.run_context import TestRunContext
@@ -86,7 +86,7 @@ def real_generator_case(
         template_root=Path.cwd() / "tests/fixtures/workspaces/default_test_workspace",
     )
     bundle = seed_catalog_session_bundle(
-        workspace / ".bkyd" / "sessions", generator.SESSION_ID
+        workspace / ".bkyd" / "sessions", generator.SESSION_ID, current_model_plan_id="old-plan",
     )
     http_state, endpoint = native_http_server
     models = [
@@ -108,8 +108,12 @@ def real_generator_case(
         def validate_workspace_config(self):
             pass
 
-        def get_agent_runtime_config(self, _agent_id):
-            return {"models": models, "model_plan_id": "default"}
+        async def close(self):
+            pass
+
+        def get_agent_runtime_config(self, _agent_id, *, model_plan_id):
+            assert model_plan_id == "history"
+            return {"models": models, "model_plan_id": model_plan_id}
 
         def expand_llm_model(self, model):
             return model
@@ -121,9 +125,6 @@ def real_generator_case(
             return nullcontext()
 
     monkeypatch.setattr(generator, "ConfigService", FixtureConfig)
-    monkeypatch.setattr(
-        generator, "_inherit_running_provider_environment", lambda _names: None
-    )
     tool_every = request.param[2]
     if tool_every:
         http_state.output_tool_name = "inspect_fixture"
@@ -138,9 +139,19 @@ def real_generator_case(
     pytest.param(("chat_completions", "chat_completions", 0, "shared"), id="same-provider-two-models"),
 ], indirect=True)
 def test_provider_stub_generator_writes_real_canonical_owner_and_admissions(
-    real_generator_case,
+    real_generator_case, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     workspace, bundle, http_state, tool_every = real_generator_case
+    # 普通请求只在派发期间持有协议正文，先记录真实 Saver 交付，再独立核对接收端和冷读选集。
+    prepare = RolloutCheckpointSaver.prepare_context_for_provider
+    frozen = []
+
+    def record_request(saver, *args, **kwargs):
+        prepared = prepare(saver, *args, **kwargs)
+        frozen.append((prepared["snapshot"], dict(prepared["wire_request"])))
+        return prepared
+
+    monkeypatch.setattr(RolloutCheckpointSaver, "prepare_context_for_provider", record_request)
     generator.generate(workspace, end_turn=2, tool_every=tool_every, strict_model_sequence=True)
     expected_calls = 3 if tool_every else 2
     manifest = json.loads((bundle.directory / "session.json").read_text(encoding="utf-8"))
@@ -166,11 +177,17 @@ def test_provider_stub_generator_writes_real_canonical_owner_and_admissions(
         assert connection.execute(
             "SELECT COUNT(*) FROM model_calls WHERE dispatch_state='completed' AND outcome='completed'"
         ).fetchone() == (expected_calls,)
-        sealed_requests = [
-            load_snapshot(connection, row[0])["request_hash_preimage"]
-            for row in connection.execute("SELECT snapshot_json FROM context_assemblies ORDER BY created_at")
-        ]
+        assert connection.execute("SELECT COUNT(*) FROM context_assemblies").fetchone() == (expected_calls,)
+    with RolloutCheckpointSaver(resolver.sessions_root) as saver:
+        for original, _ in frozen:
+            restored = saver.get_context_assembly(bundle.session_id, bundle.main_thread_id, assembly_id=original.assembly_id)
+            assert restored.model_call_id == original.model_call_id
+            assert restored.selection == original.selection
+            assert restored.seal_binding == original.seal_binding
+            assert restored.request_hash is None and not restored.has_wire_request
+    sealed_requests = [body for _, body in frozen]
     assert sealed_requests == [request["body"] for request in http_state.requests]
+    assert all("models" not in body and "model_plan_id" not in body for body in sealed_requests)
     assert len(sealed_requests) == expected_calls
     if tool_every:
         tool_results = [item for item in sealed_requests[1]["input"] if item.get("type") == "function_call_output"]

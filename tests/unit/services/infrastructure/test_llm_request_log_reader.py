@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import sqlite3
+from contextlib import closing
 from types import SimpleNamespace
 
 import pytest
@@ -126,6 +128,29 @@ def test_pending_rotation_survives_index_retire_and_file_unlink_failure(store, t
     assert len(summary(reopened).items) == 2
     assert find(reopened, call="new")
     assert not path.exists()
+
+
+def test_publication_failure_keeps_unlinked_retirement_for_same_recovery(store, tmp_path):
+    owner, directory, policy = store
+    policy.limits = (1, 1024**2)
+    put(owner, call="old")
+    old = directory / find(owner, call="old").reference.file_name
+    with closing(sqlite3.connect(directory / "index.sqlite")) as db:
+        db.execute("""
+            CREATE TRIGGER refuse_publish BEFORE UPDATE OF state ON records
+            WHEN NEW.state='visible' BEGIN SELECT RAISE(ABORT, 'publish interrupted'); END
+        """)
+        with pytest.raises(sqlite3.IntegrityError, match="publish interrupted"):
+            put(owner, call="new")
+        assert not old.exists()
+        assert db.execute("SELECT state FROM records ORDER BY sequence").fetchall() == [("retired",), ("staging",)]
+        assert not summary(owner).items
+        db.execute("DROP TRIGGER refuse_publish")
+    reopened = LLMRequestLogReader(tmp_path, limits=lambda _: policy.limits)
+    reopened.recover_session(SESSION)
+    reopened.recover_session(SESSION)
+    assert [row.file_name for row in summary(reopened).items] == [find(reopened, call="new").reference.file_name]
+    assert len(list(directory.glob("*.json"))) == 1
 
 
 def test_downgrade_is_batched_and_resumes_without_another_model_result(store):
@@ -302,3 +327,217 @@ def test_search_and_summary_can_cross_512_records(store):
     hit, = page.items
     assert hit.reference.file_name == records[0].file_name
     assert find(owner, call="514").reference.file_name == records[0].file_name
+
+
+def test_pending_diagnostics_share_memory_and_recheck_limits_without_losing_old_records(store, monkeypatch):
+    from threading import Event
+
+    from app.services.infrastructure.llm_request_logs import pending
+
+    owner, _, policy = store
+    policy.limits = (3, 1024**2)
+    put(owner, "旧记录", job="old")
+    blocked, release = Event(), Event()
+    encoded = []
+
+    def enqueue(name, *, thread="main", purpose="agent"):
+        def encode(maximum):
+            encoded.append((name, maximum))
+            if name == "A":
+                blocked.set()
+                assert release.wait(10)
+            if name == "bad":
+                raise ValueError("无法编码")
+            return json.dumps({"timestamp": 10, "job_id": name, "request": {"name": name}, "response": {}}).encode()
+
+        owner.pending.submit(pending.LogCandidate(
+            SESSION, thread, purpose, name, 10, frozenset(), frozenset(), 1000, encode,
+        ), policy.limits[0])
+
+    monkeypatch.setattr(pending, "_MAX_BYTES", 4000)
+    try:
+        enqueue("A", thread="other")
+        assert blocked.wait(5)
+        enqueue("B")
+        enqueue("C")
+        enqueue("独立用途", purpose="summary")
+        enqueue("超额", thread="overflow")
+        assert owner.pending.counts["capacity"] == 1
+        policy.limits = (1, 4096)
+        enqueue("bad")
+        assert owner.pending.counts["merged"] == 2
+    finally:
+        release.set()
+        owner.pending.flush()
+    assert encoded == [("A", 1024**2), ("独立用途", 4096), ("bad", 4096)]
+    assert owner.pending.counts["failed"] == 1
+    assert {owner.read_session_log(SESSION, item.file_name).job_id for item in summary(owner).items} == {"old", "A", "独立用途"}
+    assert pending.PendingLogs._records == pending.PendingLogs._bytes == 0
+
+
+def test_thread_delete_waits_for_inflight_and_rejects_late_diagnostics(store):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from app.services.infrastructure.llm_request_logs.pending import LogCandidate
+
+    owner, _, _ = store
+    put(owner, "其他线程", thread="other", job="sibling")
+    blocked, release = Event(), Event()
+    encoded = []
+
+    def enqueue(name):
+        def encode(_):
+            encoded.append(name)
+            blocked.set()
+            assert release.wait(10)
+            return b'{"timestamp":1,"request":{},"response":{}}'
+
+        owner.pending.submit(LogCandidate(
+            SESSION, "main", "agent", name, 10, frozenset(), frozenset(), 1000, encode,
+        ), 1)
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        try:
+            enqueue("writing")
+            assert blocked.wait(5)
+            enqueue("queued")
+            deletion = executor.submit(owner.delete_thread, SESSION, "main")
+            from app.services.infrastructure.llm_request_logs import pending
+
+            with pending._changed:
+                assert pending._changed.wait_for(lambda: owner.pending.counts["deleted"] == 1, timeout=3)
+            assert not deletion.done()
+            enqueue("during-delete")
+        finally:
+            release.set()
+        deletion.result(timeout=5)
+    enqueue("late")
+    owner.pending.flush()
+    assert encoded == ["writing"]
+    assert owner.pending.counts["closed"] == 2
+    assert [owner.read_session_log(SESSION, item.file_name).job_id for item in summary(owner).items] == ["sibling"]
+
+
+@pytest.mark.parametrize("text", ["正常正文", "多字节正文" * 2000, '\n"\\' * 2000], ids=["short", "utf8", "escaped"])
+def test_async_publication_hashes_only_final_file_bytes(store, monkeypatch, text):
+    from functools import partial
+    from hashlib import sha256
+
+    from app.agents.llm_log_view import encode_log
+    from app.core import bounded_json
+    from app.services.infrastructure.llm_request_logs.pending import LogCandidate
+
+    owner, directory, policy = store
+    policy.limits = (1, 1024)
+    hashed = []
+
+    def record(body):
+        hashed.append(body)
+        return sha256(body)
+
+    for module in (log_module, bounded_json):
+        monkeypatch.setattr(module, "hashlib", SimpleNamespace(sha256=record))
+    sections = {"request": {"input": text}, "response": {}, "upstream": {}}
+    owner.pending.submit(LogCandidate(
+        SESSION, "main", "agent", "job", 10, frozenset({"call"}), frozenset(), len(text.encode()),
+        partial(encode_log, {"timestamp": 10}, sections),
+    ), 1)
+    owner.pending.flush()
+    file, = directory.glob("*.json")
+    body = file.read_bytes()
+    assert len(body) <= 1024
+    assert hashed == [body]
+    assert find(owner, call="call").reference.content_version == sha256(body).hexdigest()
+    request = json.loads(body)["request"]
+    if len(text) < 1024:
+        assert request == {"input": text}
+    else:
+        assert "截断" in str(request) or "__backyard_truncated__" in str(request)
+
+
+def test_tiny_budget_settles_existing_group_even_when_no_header_fits(store):
+    from functools import partial
+
+    from app.agents.llm_log_view import encode_log
+    from app.services.infrastructure.llm_request_logs.pending import LogCandidate
+
+    owner, directory, policy = store
+    put(owner)
+    put(owner, purpose="summary", job="sibling")
+    policy.limits = (1, 1)
+    owner.pending.submit(LogCandidate(
+        SESSION, "main", "agent", "tiny", 10, frozenset(), frozenset(), 1000,
+        partial(encode_log, {"timestamp": 10}, {"request": {}, "response": {}, "upstream": {}}),
+    ), 1)
+    owner.pending.flush()
+    assert owner.pending.counts == {"failed": 1}
+    row, = summary(owner).items
+    assert owner.read_session_log(SESSION, row.file_name).job_id == "sibling"
+    assert list(directory.glob("*.json")) == [directory / row.file_name]
+
+
+def test_budget_change_after_write_does_not_publish_or_evict_valid_previous_log(store, monkeypatch):
+    from app.services.infrastructure.llm_request_logs.pending import LogCandidate
+
+    owner, directory, _ = store
+    put(owner, job="old")
+    old_file, = directory.glob("*.json")
+    body = json.dumps({"timestamp": 1, "request": {"input": "x" * 2048}, "response": {}}).encode()
+    observed = []
+
+    def limits(_):
+        observed.append(len(list(directory.glob("*.json"))))
+        return 1, 1024 if observed[-1] == 2 else 4096
+
+    monkeypatch.setattr(owner, "_limits", limits)
+    owner.pending.submit(LogCandidate(
+        SESSION, "main", "agent", "hot", 10, frozenset(), frozenset(), len(body), lambda _: body,
+    ), 1)
+    owner.pending.flush()
+    assert observed == [1, 1, 2]
+    assert owner.pending.counts == {"failed": 1}
+    assert list(directory.glob("*.json")) == [old_file]
+    assert [row.file_name for row in summary(owner).items] == [old_file.name]
+
+
+def test_two_workspaces_share_capacity_without_serializing_writes(store, tmp_path, session_bundle_factory, monkeypatch):
+    from threading import Event
+
+    from app.services.infrastructure.llm_request_logs import pending
+
+    first, _, _ = store
+    other_path = tmp_path / "other"
+    session_bundle_factory(other_path, SESSION)
+    second = LLMRequestLogReader(other_path, limits=lambda _: (1, 4096))
+    entered, release = Event(), Event()
+    monkeypatch.setattr(pending, "_MAX_BYTES", 2000)
+
+    def enqueue(owner, name, size):
+        def encode(_):
+            if name == "A":
+                entered.set()
+                assert release.wait(10)
+            return json.dumps({"timestamp": 1, "job_id": name, "request": {}, "response": {}}).encode()
+
+        owner.pending.submit(pending.LogCandidate(
+            SESSION, "main", "agent", name, 1, frozenset(), frozenset(), size, encode,
+        ), 1)
+
+    try:
+        enqueue(first, "A", 1000)
+        assert entered.wait(5)
+        enqueue(second, "overflow", 1001)
+        assert second.pending.counts == {"capacity": 1}
+        enqueue(second, "B", 1000)
+        second.pending.flush()
+        row, = summary(second).items
+        assert second.read_session_log(SESSION, row.file_name).job_id == "B"
+        assert pending.PendingLogs._bytes == 1000
+    finally:
+        release.set()
+        first.pending.flush()
+        second.pending.flush()
+    row, = summary(first).items
+    assert first.read_session_log(SESSION, row.file_name).job_id == "A"
+    assert pending.PendingLogs._records == pending.PendingLogs._bytes == 0

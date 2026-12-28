@@ -12,6 +12,7 @@ import subprocess
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from hashlib import sha256
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Literal
@@ -25,6 +26,12 @@ from app.core.filesystem import atomic_write_private
 from app.runtime.network_proxy import ProxyRoutes
 from configs.network import EnvironmentProxy
 from tests.harness.python.run_context import TestRunContext
+from tests.harness.python.upstream import UpstreamSelection
+from tests.harness.python.upstream_assets import ScenarioCache, register_recording
+from tests.support.model_stream.config import (
+    ModelStreamRecording,
+    prepare_e2e_model_stream_config,
+)
 from tests.support.processes import gateway, workspace
 
 _OPENAI = httpx.URL("https://api.openai.com/v1")
@@ -91,11 +98,57 @@ class LiveVoiceUpstream:
     home: Path
     artifacts_dir: Path
     _routes: ProxyRoutes = field(repr=False)
-    _strace: str
+    _strace: str | None
+
+    def scenario(self, request: pytest.FixtureRequest, upstream: UpstreamSelection, *, operation: str,
+                 phrase: str, answer: str, audio_sha256: str, model_source: Path | None = None,
+                 inputs: object = None, seed: int | None = None) -> tuple[dict[str, str], int | None]:
+        nodes = (request.node.nodeid,)
+        context = TestRunContext.from_test_file(request.node.path)
+        if upstream.dependencies != ({"voice", "model"} if model_source else {"voice"}):
+            raise ValueError("语音场景依赖与模型模板不匹配")
+        mode = upstream.mode_for("voice")
+        model = None
+        identity = {
+            "generator": "flite-slt-wav-48000-v1", "operation": operation, "phrase": phrase,
+            "audio_sha256": audio_sha256, "protocol": 1,
+        }
+        if model_source:
+            model = ModelStreamRecording.from_template(model_source, mode=mode, artifacts_dir=self.artifacts_dir)
+            identity.update(plan=upstream.model_plan, scenario=model.scenario_id, target=model.target)
+        if inputs is not None or seed is not None:
+            identity.update(inputs=inputs, seeded=seed is not None)
+        cache = None if mode == "live" else ScenarioCache(
+            context, nodes=nodes, dependencies=upstream.dependencies, inputs=identity,
+        )
+        assets = {}
+        if mode == "replay":
+            assets, saved = cache.read()
+            if (saved is None) != (seed is None) or (saved is not None and type(saved) is not int):
+                raise ValueError("场景录制与声明的合成种子不匹配")
+            seed = saved
+        asset = json.loads(assets["voice"]) if mode == "replay" else None
+        if asset is not None and (asset["schema_version"] != 1 or bool(asset["frames"]) != (operation == "call")):
+            raise ValueError("语音资产版本或协议不符")
+        env = {"BACKYARD_TEST_VOICE_EXCHANGE": json.dumps({
+            "mode": mode, "operation": operation, "artifacts": str(self.artifacts_dir), "phrase": phrase,
+            "answer": answer, "audio_sha256": audio_sha256 if mode != "live" else None, "asset": asset,
+        }), **({"OPENAI_API_KEY": "synthetic-voice"} if mode == "replay" else {})}
+        if model:
+            runtime = context.runtime_root_for_node(request.node.nodeid)
+            env["BACKYARD_TEST_MODEL_STREAM_CONFIG"] = str(prepare_e2e_model_stream_config(
+                model_source, runtime_root=runtime, artifacts_dir=self.artifacts_dir, upstream=upstream,
+                recorded_fixture_root=model.replay_root(runtime, assets=assets),
+            ))
+        register_recording(request.config, nodes, VoiceScenario(self.artifacts_dir, cache, mode, model, seed))
+        return env, seed
 
     @contextmanager
     def trace_start(self, owner: Literal["gateway", "workspace"] = "gateway") -> Iterator[None]:
         """包住原启动装具；Gateway 创建的受管 Workspace 会被同一次跟踪覆盖。"""
+        if not self._strace:
+            yield
+            return
         original_popen = subprocess.Popen
         prefix = self.artifacts_dir / f"voice-connect-{owner}"
 
@@ -113,6 +166,8 @@ class LiveVoiceUpstream:
         return {path: path.stat().st_size for path in self.artifacts_dir.glob("voice-connect-*.*")}
 
     def verify_egress(self, checkpoint: Mapping[Path, int], operation: Literal["transcription", "call"]) -> None:
+        if not self._routes.routes:
+            return
         proxy = voice_proxy(self._routes, _OPENAI)
         host, port = proxy.url.host, proxy.url.port or (443 if proxy.url.scheme == "https" else 80)
         try:
@@ -150,14 +205,44 @@ class LiveVoiceUpstream:
             assert (await client.get(target, headers=headers)).status_code == 200, "回环控制连接未返回 HTTP 200"
 
 
+@dataclass
+class VoiceScenario:
+    artifacts: Path
+    cache: ScenarioCache | None
+    mode: str
+    model: ModelStreamRecording | None = None
+    seed: int | None = None
+
+    def receipt(self) -> dict:
+        receipt = json.loads((self.artifacts / "voice-receipt.json").read_bytes())
+        model = self.model.receipt() if self.model else {
+            "mode": "replay", "source": "handwritten", "sent": 0, "usage": None,
+        }
+        receipt.update(source="local" if self.mode == "replay" else "provider", model=model)
+        steps = ["https", "wss"] if receipt["operation"] == "call" else ["https"]
+        if (receipt["schema_version"] != 1 or receipt["dependency"] != "voice" or receipt["mode"] != self.mode
+                or (self.model and not model["accepted"])
+                or not receipt["accepted"] or receipt["steps"] != steps or receipt["denied"]
+                or receipt["sent"] != (0 if self.mode == "replay" else len(steps))):
+            receipt["accepted"] = False
+        return receipt
+
+    def publish(self, receipt: dict) -> None:
+        assets = self.model.assets(receipt["model"]) if self.model else {}
+        payload = (self.artifacts / "voice-asset.json").read_bytes()
+        if sha256(payload).hexdigest() != receipt["asset_sha256"]:
+            raise ValueError("语音录制暂存摘要不匹配")
+        assets["voice"] = payload
+        self.cache.publish(assets, seed=self.seed)
+
+
 @pytest.fixture
 def live_voice_upstream(
-    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, upstream: UpstreamSelection,
 ) -> Iterator[LiveVoiceUpstream]:
-    if not request.config.getoption("--live-voice-tests"):
-        pytest.skip("真实语音验收仅在显式传入 --live-voice-tests 后运行")
-    strace = shutil.which("strace")
-    if strace is None:
+    replay = upstream.mode_for("voice") == "replay"
+    strace = None if replay else shutil.which("strace")
+    if not replay and strace is None:
         pytest.fail("真实语音验收未满足前置条件：需要 Linux strace 采集连接证据", pytrace=False)
     context = TestRunContext.from_test_file(request.node.path).prepare()
     home = context.backyard_home_for_node(request.node.nodeid)
@@ -166,5 +251,9 @@ def live_voice_upstream(
         for name in tuple(os.environ):
             if name.casefold() in _PROXY_NAMES or name in {"OPENAI_API_KEY", "REQUEST_METHOD", "PYTHON_DOTENV_DISABLED"}:
                 environment.delenv(name)
+        if replay:
+            yield LiveVoiceUpstream(home, context.artifacts_dir, ProxyRoutes(()), None)
+            return
+        upstream.require_real("voice")
         with isolated_voice_credentials(context.project_root / ".env", home) as routes:
             yield LiveVoiceUpstream(home, context.artifacts_dir, routes, strace)

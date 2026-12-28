@@ -3,14 +3,14 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import Literal, cast
 
 from langchain.agents.middleware.human_in_the_loop import HITLRequest
 from langchain_core.messages import AIMessage
-from langgraph.types import Command, StateSnapshot
+from langgraph.types import Command, Interrupt, StateSnapshot
 from pydantic import TypeAdapter
 
 from app.core.execution_pause import current_execution_pause
@@ -20,6 +20,9 @@ from app.schemas.internal_v2.tool_approval import (
     ToolApprovalCommandDTO,
     ToolApprovalDTO,
     ToolApprovalSubmitRequest,
+)
+from app.services.infrastructure.rollout_context.checkpoint.write_queue import (
+    flush_execution_writes,
 )
 from app.services.orchestration.message_stream.activities import (
     current_activity_runtime,
@@ -39,10 +42,23 @@ def checkpoint_approvals(
     assistant = next((message for message in reversed(messages) if isinstance(message, AIMessage)), None)
     if assistant is None:
         raise RuntimeError("工具审批检查点缺少原模型工具调用")
+    return [
+        ToolApprovalDTO(
+            approval_id=approval_id, checkpoint_id=checkpoint_id, job_id=job_id,
+            session_id=session_id, thread_id=thread_id, actions=actions,
+        )
+        for approval_id, actions in approval_actions(assistant, snapshot.interrupts)
+    ]
+
+
+def approval_actions(
+    assistant: AIMessage, interrupts: Sequence[Interrupt],
+) -> list[tuple[str, list[ToolApprovalActionDTO]]]:
+    """活动审批与重启核查按同一规则定位原始调用，不能沿当前策略重新选择。"""
     calls = assistant.tool_calls
     matched: set[str] = set()
-    approvals: list[ToolApprovalDTO] = []
-    for interrupt in snapshot.interrupts:
+    approvals = []
+    for interrupt in interrupts:
         request = _REQUEST.validate_python(interrupt.value)
         actions = request["action_requests"]
         reviews = request["review_configs"]
@@ -70,10 +86,7 @@ def checkpoint_approvals(
                     break
             else:
                 raise RuntimeError("工具审批请求无法精确关联原 tool_call_id")
-        approvals.append(ToolApprovalDTO(
-            approval_id=interrupt.id, checkpoint_id=checkpoint_id,
-            job_id=job_id, session_id=session_id, thread_id=thread_id, actions=projected,
-        ))
+        approvals.append((interrupt.id, projected))
     return approvals
 
 
@@ -108,6 +121,8 @@ class ToolApprovalService:
         self, snapshot: StateSnapshot, *, job_id: str, session_id: str,
         thread_id: str, inbox: AgentControlInbox,
     ) -> Command:
+        # 活动图快照可领先于磁盘，向用户公开审批前必须能恢复原中断。
+        await flush_execution_writes()
         requests = checkpoint_approvals(snapshot, job_id=job_id, session_id=session_id, thread_id=thread_id)
         if not requests or job_id in self._waiting:
             raise RuntimeError("工具审批等待必须对应唯一非空检查点")
@@ -166,7 +181,8 @@ class ToolApprovalService:
     async def process(self, command: AgentControlCommand) -> dict[str, object]:
         job_id = command.payload.get("job_id")
         waiting = self._waiting.get(job_id) if isinstance(job_id, str) else None
-        if waiting is None or waiting.response.done() or waiting.inbox.get(command.command_id) != command:
+        if (waiting is None or waiting.response.done() or waiting.inbox.get(command.command_id) != command
+                or command.payload.get("checkpoint_id") != waiting.requests[0].checkpoint_id):
             return {"status": "rejected", "reason": "approval_not_active"}
         request = ToolApprovalSubmitRequest.model_validate({key: value for key, value in command.payload.items() if key != "job_id"})
         resume = self._resume(waiting, request)

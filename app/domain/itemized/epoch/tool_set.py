@@ -14,10 +14,12 @@ from app.domain.itemized.epoch.root_compilation import (
 from app.domain.itemized.errors import ItemSchemaError
 from app.domain.itemized.hashing import (
     canonical_json_bytes,
+    copy_json_value,
+    freeze_item_value,
     sha256_jcs,
     validate_hash_token,
 )
-from app.domain.itemized.identity.refs import ToolSetRef, _tool_identity
+from app.domain.itemized.identity.refs import ToolSetRef, _tool_identity, _ToolManifest
 from app.domain.itemized.validation import _non_empty_string
 
 
@@ -37,7 +39,7 @@ def tool_set_manifest_compatibility_key(ref: ToolSetRef) -> str:
 
 @dataclass(frozen=True, slots=True, init=False)
 class ToolSetSnapshot:
-    """模型调用边界的 desired 快照；正文只有一份规范 JSON。
+    """模型调用边界的 desired 快照；正文只持有一份已冻结定义。
 
     selection_revision 是 ToolSelectionStore 的原子快照版本；Provider 可见
     manifest/policy 决定 compatibility key。隐藏工具的执行开关变化可以改变
@@ -48,8 +50,8 @@ class ToolSetSnapshot:
     policy_keys: tuple[SourcePolicyKey, ...]
     policy_version: str
     wire_tool_order: tuple[str, ...]
-    _tools_json: bytes
-    _revision: str = field(init=False, repr=False, compare=False)
+    _manifest: _ToolManifest = field(init=False, repr=False, compare=False)
+    _revision: str = field(init=False, repr=False)
 
     def __init__(
         self,
@@ -77,14 +79,15 @@ class ToolSetSnapshot:
         object.__setattr__(
             self, "wire_tool_order", tuple(_tool_identity(tool) for tool in tools)
         )
-        object.__setattr__(self, "_tools_json", canonical_json_bytes(ordered))
+        # 保留 JCS 规范化后的数字、键顺序和数组形态，工具目录变化时才建立新清单。
+        frozen = tuple(map(freeze_item_value, json.loads(canonical_json_bytes(ordered))))
+        policy = freeze_item_value({"enabled_policy_keys": keys, "wire_tool_order": self.wire_tool_order})
+        object.__setattr__(self, "_manifest", _ToolManifest(frozen, policy, policy_version))
         names = self.tool_names
         if len(names) != len(set(names)):
             raise ItemSchemaError("ToolSetSnapshot 存在重复工具名")
-        # 正文 bytes、policy 和 wire 顺序均已冻结，只在构造时计算一次 revision。
-        # tools 仍逐次解析为独立容器；新定义必须创建新快照，不沿用旧 token。
         object.__setattr__(self, "_revision", sha256_jcs({
-            "tools": self.tools,
+            "tools": frozen,
             "policy_keys": self.policy_keys,
             "policy_version": self.policy_version,
             "wire_tool_order": self.wire_tool_order,
@@ -92,12 +95,12 @@ class ToolSetSnapshot:
 
     @property
     def tools(self) -> tuple[Mapping[str, object], ...]:
-        return tuple(json.loads(self._tools_json))
+        return copy_json_value(self._manifest.tools)
 
     @property
     def tool_names(self) -> tuple[str, ...]:
         result = []
-        for tool in self.tools:
+        for tool in self._manifest.tools:
             function = tool.get("function")
             name = (
                 function.get("name")
@@ -118,18 +121,12 @@ class ToolSetSnapshot:
     def bind(self, *, session_id: str, thread_id: str, plan_id: str) -> ToolSetRef:
         """只在真正的 ContextStore owner 创建 plan 时取得 plan 归属。"""
         revision = self.revision
-        return ToolSetRef.from_tool_snapshot(
-            snapshot_id=f"tool-set:{revision}",
+        return ToolSetRef._bind_manifest(
+            self._manifest, snapshot_id=self.snapshot_id,
             session_id=session_id,
             thread_id=thread_id,
             plan_id=plan_id,
             source_revision=revision,
-            tools=self.tools,
-            tool_policy={
-                "enabled_policy_keys": list(self.policy_keys),
-                "wire_tool_order": list(self.wire_tool_order),
-            },
-            tool_policy_version=self.policy_version,
         )
 
     def compatibility_key(self, ref: ToolSetRef) -> str:
@@ -138,13 +135,7 @@ class ToolSetSnapshot:
         if (
             ref.ref_id != f"tool-set:{revision}"
             or ref.source_revision != revision
-            or ref.tools != self.tools
-            or ref.tool_policy
-            != {
-                "enabled_policy_keys": list(self.policy_keys),
-                "wire_tool_order": list(self.wire_tool_order),
-            }
-            or ref.tool_policy_version != self.policy_version
+            or ref.content_hash != self._manifest.content_hash
         ):
             raise ItemSchemaError("ToolSetSnapshot 与 ToolSetRef manifest 不一致")
         return tool_set_manifest_compatibility_key(ref)

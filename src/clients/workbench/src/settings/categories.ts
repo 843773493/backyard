@@ -15,6 +15,7 @@ const categories = [
   { id: 'agents', icon: 'hubot', label: 'configuration.entities.agentsTitle', scopes: ['backend', 'workspace'], groups: ['agents', 'default_agent', ...agentSharedGroups] },
   { id: 'plugins', icon: 'extensions', label: 'settings.category.plugins', scopes: ['gateway', 'workspace'], groups: ['plugins'] },
   { id: 'vault', icon: 'key', label: 'settings.category.vault', scopes: ['gateway', 'backend', 'workspace'], groups: [] },
+  { id: 'userData', icon: 'account', label: 'settings.category.userData', scopes: ['gateway'], groups: [] },
   { id: 'connections', icon: 'remote', label: 'settings.category.connections', scopes: ['gateway'], groups: ['workspaces'] },
   { id: 'auxiliaryWindows', icon: 'multiple-windows', label: 'workbench.auxiliaryWindows.title', scopes: ['gateway'], groups: ['auxiliary_windows'] },
   { id: 'network', icon: 'globe', label: 'settings.category.network', scopes: ['backend', 'workspace', 'gateway'], groups: ['network'] },

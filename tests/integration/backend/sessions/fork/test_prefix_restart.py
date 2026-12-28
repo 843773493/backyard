@@ -9,6 +9,7 @@ import traceback
 from collections.abc import Iterator
 from contextlib import closing
 from dataclasses import asdict
+from datetime import UTC, datetime
 from pathlib import Path
 
 import httpx
@@ -16,22 +17,37 @@ import pytest
 
 from app.core.path_utils import get_session_path_resolver
 from app.core.session_control_primitives import CONTROL_DATABASE_NAME
+from app.core.text_diff import apply_source_unified_diff
 from app.protocol.gateway_http import GATEWAY_ID_HEADER
 from app.services.business.session_context_fork_service import SessionContextForkService
+from app.services.infrastructure.rollout_context.assembly.content_store import (
+    read_snapshot_manifest,
+)
+from app.services.infrastructure.rollout_context.checkpoint.saver import (
+    RolloutCheckpointSaver,
+)
 from app.services.infrastructure.rollout_context.fork.source_capture import (
     capture_directory,
     read_captured_snapshot,
 )
+from tests.integration.backend.sessions.fork.test_compacted_prefix import _agents_blocks
+from tests.integration.backend.sessions.fork.test_prefix_integrity import (
+    _fork_exact_tool,
+    _wire_tool_exchange,
+)
+from tests.integration.backend.sessions.fork.test_task_context import _send_thread
 from tests.integration.backend.sessions.test_runtime_source_pipeline import (
     RestartRuntimeSourceCase,
     _job,
     _send,
+    _tool_reply,
     _wire_text,
 )
 from tests.integration.backend.sessions.test_runtime_source_pipeline import (
     restart_source_case as restart_source_case,  # noqa: PLC0414 - 复用真实进程及model_stream
 )
 from tests.support.api_helpers import create_session, with_message_run_operation_id
+from tests.support.communication.federation import CommunicationNode
 from tests.support.fork_deadline import ForkDeadlineRegistry
 
 
@@ -49,7 +65,7 @@ def _read(database: Path, query: str, params: tuple = ()) -> list[tuple]:
         return connection.execute(query, params).fetchall()
 
 
-def _sql(case: RestartRuntimeSourceCase, session: str, thread: str, query: str, params: tuple = ()) -> list[tuple]:
+def _sql(case: RestartRuntimeSourceCase | CommunicationNode, session: str, thread: str, query: str, params: tuple = ()) -> list[tuple]:
     resolver = get_session_path_resolver(case.workspace / ".bkyd/sessions")
     return _read(resolver.resolve_thread_node(session, thread) / "rollout/index.sqlite", query, params)
 
@@ -295,3 +311,115 @@ async def test_public_prefix_hard_restart_reuses_capture_after_source_advances(
         "expected": expected, "actual": actual, "target_call": child_call,
         "backend_pids": [backend.process.pid for backend in case.backends],
     })
+
+
+async def _retired_tool_cuts(
+    case: RestartRuntimeSourceCase | CommunicationNode, session: str, thread: str,
+    tool: str, reply: str, later: str,
+) -> dict[str, tuple[str, str]]:
+    route = f"/api/v1/sessions/{session}/threads/{thread}/llm-request-logs/by-model-call"
+    for call in (tool, reply):
+        assert (await case.client.get(f"{route}/{call}")).status_code == 404
+    assert (await case.client.get(f"{route}/{later}")).status_code == 200
+
+    sessions = case.workspace / ".bkyd/sessions"
+    with RolloutCheckpointSaver(sessions) as saver:
+        saver.retire_settled_request_replays(session, thread, now=datetime.now(UTC))
+        saver.retire_settled_resource_activations(session, thread)
+        saver.gc_context_plan_details(session, thread, expired_before=datetime.max.replace(tzinfo=UTC))
+        rows = _sql(case, session, thread,
+            "SELECT assembly_id,model_call_id,snapshot_json,plan_hash,request_hash FROM context_assemblies")
+        assert {row[1] for row in rows} == {tool, reply, later}
+        for assembly, call, raw, plan_hash, request_hash in rows:
+            assert plan_hash is None and request_hash is None and "_replay" not in read_snapshot_manifest(raw)
+            if call != later:
+                with pytest.raises(KeyError, match="context-request-expired"):
+                    saver.get_context_assembly(session, thread, assembly_id=assembly)
+
+    anchors = _sql(case, session, thread,
+        "SELECT item.semantic_kind,item.item_id,branch.head_view_id FROM checkpoint_namespace_state namespace "
+        "JOIN branches branch ON branch.branch_id=namespace.active_branch_id "
+        "JOIN context_view_items member ON member.view_id=branch.head_view_id JOIN item_catalog item USING(item_id) "
+        "WHERE namespace.checkpoint_ns='' AND member.visible=1 AND member.context_selected=1 "
+        "AND item.semantic_kind IN ('tool_call','tool_result') ORDER BY member.context_ordinal")
+    # 流和检查点可各自记录同一结果，按当前视图选首次出现的切点。
+    cuts = {}
+    for kind, anchor, view in anchors:
+        cuts.setdefault(kind, (anchor, view))
+    assert list(cuts) == ["tool_call", "tool_result"]
+    return cuts
+
+
+@pytest.mark.parametrize("restart_source_case", [{"managed_gateway": True}], indirect=True)
+async def test_cold_tool_prefix_uses_retired_source_cut(
+    restart_source_case: RestartRuntimeSourceCase, fork_deadlines: ForkDeadlineRegistry,
+) -> None:
+    case = restart_source_case
+    session = await create_session(case.client, "退役工具切点")
+    agents = case.workspace / "AGENTS.md"
+    b, c, d = (f"# AGENTS\n\nretired-source-{v}\n" for v in "BCD")
+    agents.write_text(b, encoding="utf-8")
+    (case.workspace / "evidence.txt").write_text("retired-tool-evidence", encoding="utf-8")
+    tool, reply = await case.plan(session, [
+        _tool_reply("read_file", {"path": "evidence.txt"}, "retired-read"),
+        {"content": "outside-tool-cut"},
+    ])
+    accepted = await _send(case, session, "retired-tool-question")
+    thread = (await _job(case, accepted["job_id"]))["thread_id"]
+    assert "retired-tool-evidence" in _wire_text(case.request(reply)["messages"])
+    agents.write_text(c, encoding="utf-8")
+    later, = await case.plan(session, [{"content": "outside-later-answer"}])
+    await _job(case, (await _send(case, session, "outside-later-question"))["job_id"])
+    assert apply_source_unified_diff(b, _agents_blocks(case.request(later))[-1].body) == c
+    cuts = await _retired_tool_cuts(case, session, thread, tool, reply, later)
+    sessions = case.workspace / ".bkyd/sessions"
+    targets = {}
+    for kind, (anchor, view) in cuts.items():
+        for detached in (False, True):
+            key = f"retired-{kind}-{detached}"
+            target = await _fork_exact_tool(case, fork_deadlines, session, thread, view, anchor, key,
+                                            independent_copy=detached)
+            targets[target] = kind, detached
+    assert len(targets) == 4
+
+    def change_source() -> None:
+        agents.write_text(d, encoding="utf-8")
+
+    await case.restart(hard=True, while_stopped=change_source)
+    resumed, = await case.plan(session, [{"content": "cold-main-answer"}])
+    await _job(case, (await _send(case, session, "cold-main-question"))["job_id"])
+    main = case.request(resumed)
+    prior = case.request(later)["messages"]
+    assert main["messages"][:len(prior)] == prior
+    baseline, first_delta, next_delta = _agents_blocks(main)
+    assert baseline.body == b and apply_source_unified_diff(b, first_delta.body) == c
+    assert apply_source_unified_diff(c, next_delta.body) == d
+
+    for target, (kind, detached) in targets.items():
+        with RolloutCheckpointSaver(sessions) as cold:
+            assert bool(cold._storage.storage.fork_history_segments(session, target)) != detached
+            if detached:
+                assert not _sql(case, session, target, "SELECT 1 FROM context_assemblies WHERE replay_retired_at IS NULL")
+            else:
+                assert not cold._storage.storage.root(session, thread_id=target).exists()
+        history = await case.client.post(f"/api/v1/sessions/{session}/threads/{target}/history",
+                                         json={"turn_ids": [accepted["turn_id"]]})
+        assert history.status_code == 200, history.text
+        inherited, = history.json()["data"]["items"]
+        assert inherited["status"] == "truncated" and not inherited["final_response"]
+        call, = await case.plan(session, [{"content": "cold-answer"}], thread_id=target)
+        await _job(case, (await _send_thread(case, session, target, "cold-question"))["job_id"])
+        request = case.request(call)
+        baseline, update = _agents_blocks(request)
+        assert (baseline.representation, baseline.body) == ("full", b)
+        assert update.representation == "unified_diff" and apply_source_unified_diff(b, update.body) == d
+        messages, calls, replies = _wire_tool_exchange(request)
+        wire = _wire_text(messages)
+        assert "retired-tool-question" in wire and "outside-" not in wire and "retired-source-C" not in wire
+        assert calls == ["retired-read"]
+        (_, result_id, result), = replies
+        assert result_id == "retired-read"
+        if kind == "tool_call":
+            assert result == "分支截点尚无结果"
+        else:
+            assert "retired-tool-evidence" in result

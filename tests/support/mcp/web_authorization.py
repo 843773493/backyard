@@ -11,7 +11,6 @@ import subprocess
 import pytest
 
 from app.core.path_utils import get_session_path_resolver
-from app.domain.itemized.serialization import normalize_wire_request
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
@@ -19,6 +18,10 @@ from tests.support.api_helpers import create_session
 from tests.support.api_waiters import wait_for_job_done
 from tests.support.paths import chromium_temporary_environment
 from tests.support.rollout.request_snapshots import read_retained_request_snapshots
+from tests.support.sealed_request_audit import (
+    assert_captured_inputs,
+    sealed_request_inputs,
+)
 
 
 @pytest.fixture
@@ -113,9 +116,9 @@ async def verify_web_authorization(
         with RolloutCheckpointSaver(resolver.sessions_root) as saver:
             assemblies = read_retained_request_snapshots(saver._storage, session, thread)
             assert len(assemblies) == len(records) == 6
-            for assembly, record in zip(assemblies, records, strict=True):
-                assert assembly.request_hash_preimage == normalize_wire_request(record)
-                assembly.validate_hashes()
+            for call, assembly, record in zip(first + second, assemblies, records, strict=True):
+                assert (assembly.session_id, assembly.thread_id, assembly.model_call_id) == (session, thread, call)
+                assert_captured_inputs(assembly, sealed_request_inputs(saver, session, thread, assembly), record)
             canonical = saver._storage.storage.read_items(session, thread)
             assert all(secret not in json.dumps([item.to_dict() for item in canonical]) for secret in secrets)
         # 私有凭据仅在专用凭据 owner；服务日志不保存原回调 query。

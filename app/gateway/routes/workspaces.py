@@ -67,6 +67,7 @@ def management_directory(registry: GatewayWorkspaceRegistry) -> GatewayManagemen
     items = [GatewayManagementTargetDTO(gateway_id=registry.gateway_id, name="本地", connection_kind="local", status="connected", generation=0, attempt=0, actions=[])]
     items.extend(GatewayManagementTargetDTO(gateway_id=connection.remote_gateway_id, name=connection.name,
         connection_kind="remote_gateway", gateway_connection_id=connection.connection_id,
+        registration_id=connection.registration_id,
         source_owner=connection.source_owner,
         remote_gateway_port=connection.remote_gateway_port, host=connection.host, port=connection.port,
         username=connection.username, ssh_config_host=connection.ssh_config_host, private_key_path=connection.private_key_path,

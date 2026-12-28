@@ -49,7 +49,7 @@ async def test_full_copy_preserves_original_activation_identity_and_local_bodies
     with RolloutCheckpointSaver(sessions) as restarted:
         restored = restarted.load_sealed_resource_activation(
             TARGET_SESSION_ID, thread_id=target_thread, assembly_id=sealed.assembly_id,
-            plan_hash=sealed.plan_hash, request_hash=sealed.request_hash,
+            model_call_id=sealed.model_call_id,
         )
         assert restored.to_dict() == original.to_dict()
         assert restored.owner_session_id == SESSION_ID and restored.owner_thread_id == source_thread

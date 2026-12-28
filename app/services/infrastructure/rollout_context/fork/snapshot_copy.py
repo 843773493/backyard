@@ -52,6 +52,9 @@ from app.services.infrastructure.rollout_context.storage.checkpoint_state_values
 from app.services.infrastructure.rollout_context.storage.migrations.v42_sqlite_to_v86_sqlite import (
     ROLLOUT_STORAGE_UPGRADES,
 )
+from app.services.infrastructure.rollout_context.storage.migrations.v86_sqlite_to_v91_sqlite import (
+    finish_rollout_upgrade,
+)
 from app.services.infrastructure.rollout_context.storage.primitives import (
     _storage_failure,
     _storage_io,
@@ -230,7 +233,12 @@ def prepare_target_snapshot(
             if registered is None:
                 raise ValueError(f"source-mismatch: captured SQLite schema v{version} 不受支持")
             _, upgrade = registered
-            upgrade(connection, jsonl=stage / "rollout.jsonl")
+            original = stage / "rollout.jsonl"
+            candidate = stage / "rollout-v5.jsonl"
+            upgrade(connection, jsonl=original)
+            finish_rollout_upgrade(connection, jsonl=original, destination=candidate)
+            candidate.replace(original)
+            synced_links.discard(original)
             old_details = stage / "context-plan-details"
             if old_details.exists():
                 shutil.rmtree(old_details)
@@ -264,10 +272,9 @@ def prepare_target_snapshot(
         ))
         if prefix and not snapshot.rollout.selected_prefix:
             select_view_prefix(
-                storage, connection, source_view_id=source_view_id,
+                storage, connection, source_view_id=source_view_id, source_jsonl=stage / "rollout.jsonl",
                 anchor_item_id=anchor_item_id, context_cutoff=context_cutoff,
                 source_checkpoint_id=source_checkpoint_id, checkpoint_ns=checkpoint_ns,
-                jsonl_path=native_io_path(stage / "rollout.jsonl"),
             )
         # 候选记录属于来源 Thread 的任务，已采用记录也不能成为目标的任务。
         # 历史摘要、provenance 与封存正文仍由各自不可变引用保留。

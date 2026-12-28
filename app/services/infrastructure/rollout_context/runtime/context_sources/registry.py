@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from contextlib import nullcontext
 from dataclasses import replace
 from types import EllipsisType
 
 from app.domain.itemized.epoch.root_compilation import RETIRED_INSTRUCTION_SOURCE_IDS
 from app.services.infrastructure.rollout_context.runtime.context_sources.context_source_control_state import (
+        ContextSourceControlBatch,
         ContextSourceControlMutation,
         ContextSourceControlOperation,
         ContextSourceControlState,
@@ -27,6 +29,7 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.state i
 
 class SourceRegistryMixin:
         _sources: dict[str, SourceState]
+        _control_batch: ContextSourceControlBatch | None = None
         _source_ids_by_kind_and_name: dict[tuple[str, str], str]
 
         def has_source(self, source_id: str) -> bool:
@@ -37,7 +40,7 @@ class SourceRegistryMixin:
             return tuple(source_id for source_id, state in self._sources.items()
                          if state.source_kind == source_kind and state.tracked)
 
-        def refresh_control_states(self) -> None:
+        def refresh_control_states(self, states: tuple[ContextSourceControlState, ...] | None = None) -> None:
             """初始化及新 activation 边界从唯一 owner 对齐已提交控制状态。
 
             不读取来源正文；相同 revision 的内存正文和未提交 pending 保留。
@@ -48,7 +51,9 @@ class SourceRegistryMixin:
                 return
             refreshed: dict[str, SourceState] = {}
             seen: set[str] = set()
-            for stored in port.load_context_source_control_states(owner):
+            if states is None:
+                states = port.load_context_source_control_states(owner)
+            for stored in states:
                 if stored.owner != owner:
                     raise RuntimeError(
                         "ContextSourceManager 恢复的控制状态 owner 不匹配: "
@@ -68,11 +73,29 @@ class SourceRegistryMixin:
                     if stored.state_revision != old.persisted_state_revision or stored.durable_fields() != old.persisted_fields:
                         raise RuntimeError("context-source-control-state-conflict: 持久控制版本回退或同版本事实变化")
                     continue
+                # 已采用的 B→C 可能只提交了 B。只推进持久水位，不能覆盖 C 或其后的观察。
+                if (old is not None and old.adopted_control_revision is not None
+                        and stored.state_revision <= old.adopted_control_revision):
+                    if (stored.source_kind, stored.name, stored.binding_revision, stored.tracking_status,
+                            stored.selection_sequence) != (
+                        old.source_kind, old.name, old.binding_revision, old.tracking_status, old.selection_sequence,
+                    ):
+                        raise RuntimeError("context-source-control-state-conflict: 在途来源绑定已变化")
+                    if stored.state_revision == old.adopted_control_revision:
+                        if stored.latest_visible_committed_revision != old.latest_visible_committed_revision:
+                            raise RuntimeError("context-source-control-state-conflict: 来源提交与采用位置不符")
+                        if old.latest_revision == stored.latest_revision:
+                            old.adopted_control_revision = None
+                    old.persisted_state_revision = stored.state_revision
+                    old.persisted_fields = stored.durable_fields()
+                    continue
                 state = SourceState.from_control_state(stored)
                 if old is not None:
                     if old.descriptor is not None:
                         state.bind_descriptor(old.descriptor)
-                    if old.latest_revision == state.latest_revision:
+                    # 未发送的应用被关闭后，哪怕观察版本没变，也须由 owner 重新观察并入队。
+                    if (old.latest_revision == state.latest_revision
+                            and old.latest_visible_committed_revision == state.latest_visible_committed_revision):
                         state.latest_content = old.latest_content
                         state.observed_revisions = list(old.observed_revisions)
                     if old.latest_visible_committed_revision == state.latest_visible_committed_revision:
@@ -134,19 +157,14 @@ class SourceRegistryMixin:
                 )
             # 同批目录只在入口对齐 rebuild；各来源仍独立校验 descriptor 并持久化控制状态。
             self.refresh_context_rebuild_state(rebuild)
-            descriptors = (descriptor, *additional_descriptors)
-            durable_states: dict[str, ContextSourceControlState] | None = None
-            port, owner = self._control_state_port, self._owner
-            for candidate_descriptor in descriptors:
+            for candidate_descriptor in (descriptor, *additional_descriptors):
                 state = self._registration_candidate(candidate_descriptor, binding_revision, tracking_status)
-                if durable_states is None and port is not None and owner is not None and state.has_durable_interest():
-                    # 本批目录一次定位持久控制行；纯目录来源不触发读取，实际 mutation 仍由 owner 核 CAS。
-                    source_ids = frozenset(value.source_id for value in descriptors if tracking_status == "tracked"
-                        or (current := self._sources.get(value.source_id)) is not None and current.has_durable_interest())
-                    durable_states = {stored.source_id: stored for stored in port.load_context_source_control_states(
-                        owner, source_ids=source_ids,
-                    )}
-                self._persist_control_state(state, operation="register", durable_states=durable_states)
+                # 描述符重绑不改变已确认的控制事实。新的观察或绑定仍由原 owner 核对 CAS。
+                previous = self._sources.get(state.source_id)
+                if previous is not None and previous.persisted_state_revision and previous.binding_revision == state.binding_revision:
+                    self._install_registration(state)
+                    continue
+                self._persist_control_state(state, operation="register")
                 self._install_registration(state)
 
         def _registration_candidate(
@@ -231,7 +249,6 @@ class SourceRegistryMixin:
             *,
             operation: ContextSourceControlOperation,
             replaced_state: SourceState | None = None,
-            durable_states: dict[str, ContextSourceControlState] | None = None,
         ) -> None:
             """唯一 owner 确认候选；rebind 的新观察和旧冻结同事务提交。"""
             port, owner = self._control_state_port, self._owner
@@ -243,27 +260,26 @@ class SourceRegistryMixin:
                             if value.source_kind == "skill" and _normalize_skill_name(value.name) == _normalize_skill_name(state.name)),
                     )
                 return
-            if durable_states is None:
-                source_ids = {state.source_id}
+            # 单项决策和建图登记共用控制事务，CAS 与 applied 核对不另开 Rollout 读快照。
+            if self._control_batch is None:
+                ids = {state.source_id}
                 if replaced_state is not None:
-                    source_ids.add(replaced_state.source_id)
-                durable_states = {
-                    stored.source_id: stored
-                    for stored in port.load_context_source_control_states(owner, source_ids=frozenset(source_ids))
-                }
-            durable = durable_states.get(state.source_id)
-            snapshot = self._control_state_snapshot(state, durable)
-            replaced = (
-                self._control_state_snapshot(replaced_state, durable_states.get(replaced_state.source_id))
-                if replaced_state is not None else None
-            )
-            if operation != "activate_skill" and replaced is None and durable is not None and durable.durable_fields() == snapshot.durable_fields():
-                state.persisted_state_revision = durable.state_revision
-                state.persisted_fields = durable.durable_fields()
-                return
-            receipt = port.apply_context_source_control_mutation(
-                ContextSourceControlMutation(operation, snapshot, replaced),
-            )
+                    ids.add(replaced_state.source_id)
+                transaction = port.context_source_control_batch(owner, frozenset(ids))
+            else:
+                transaction = nullcontext(self._control_batch)
+            with transaction as batch:
+                durable = batch.states.get(state.source_id)
+                if (operation == "register" and state.adopted_control_revision is not None and durable is not None
+                        and state.binding_revision == durable.binding_revision
+                        and state.tracking_status == durable.tracking_status):
+                    return
+                snapshot = self._control_state_snapshot(state, durable)
+                replaced = (
+                    self._control_state_snapshot(replaced_state, batch.states.get(replaced_state.source_id))
+                    if replaced_state is not None else None
+                )
+                receipt = batch.apply(ContextSourceControlMutation(operation, snapshot, replaced))
             pairs = [(state, receipt.state)]
             if replaced_state is not None:
                 if receipt.replaced_state is None:
@@ -277,8 +293,6 @@ class SourceRegistryMixin:
                 candidate.persisted_fields = stored.durable_fields()
                 candidate.selection_sequence = stored.selection_sequence
                 candidate.latest_visible_selection_sequence = stored.latest_visible_selection_sequence
-                # 同批重复 source 必须继续使用刚提交的回执，不能拿旧 CAS 基准再次写入。
-                durable_states[candidate.source_id] = stored
 
         def _control_state_snapshot(
             self, state: SourceState, durable: ContextSourceControlState | None,

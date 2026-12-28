@@ -318,3 +318,100 @@ async def test_agent_transfer_retries_original_target_uri(communication_triad: F
     assert retried["operation_id"] == operation_id
     assert (await settled())["state"] == "committed"
     assert conflict.read_bytes() == source.read_bytes()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("communication_triad", [{
+    "gateway_asgi_apps": {"a": "tests.integration.gateway.file_transfer_hold:app"},
+}], indirect=True)
+async def test_agent_transfer_survives_thread_interrupt_and_remote_pause(
+    communication_triad: FederatedCommunicationCase,
+) -> None:
+    case = communication_triad
+    origin, target = case.nodes["a"], case.nodes["b"]
+    assert origin.gateway_home is not None
+    for node in (origin, target):
+        node.client.headers.update({"X-Backyard-Target-Gateway-Id": node.gateway_id,
+                                    "X-Backyard-Workspace-Id": node.workspace_id})
+    gate = origin.gateway_home / "hold-upload"
+    blocked = origin.gateway_home / "blocked-upload"
+    source = origin.workspace / "transfer-folder"
+    source.mkdir()
+    files = {"one.txt": b"one" * 4096, "two.txt": b"two" * 4096}
+    for name, content in files.items():
+        (source / name).write_bytes(content)
+    (origin.workspace / "probe.txt").write_text("proof-local-read-during-transfer", encoding="utf-8")
+    destination = target.workspace / "destination"
+    destination.mkdir()
+    source_uri = resource_display_uri(scope="workspace", scope_id=origin.workspace_id, kind="files",
+        tail_segments=("root", source.name), gateway_authority=origin.gateway_id)
+    destination_uri = resource_display_uri(scope="workspace", scope_id=target.workspace_id, kind="files",
+        tail_segments=("root", destination.name), gateway_authority=target.gateway_id)
+    session = await create_session(origin.client, "跨工作区传输与打断")
+    calls = await case.plan(origin, session, [
+        _tool("workspace_file_transfer", {"action": "start", "source": source_uri, "target": destination_uri}, "start"),
+        _tool("read_file", {"path": "probe.txt"}, "probe"),
+        {"content": "不应等待文件传输完成。"},
+    ])
+    phase = "model.response_ready"
+    case.replay.control.arm(calls[1], phase)
+    case.replay.control.arm(calls[-1], phase)
+    gate.touch()
+    try:
+        response = await origin.client.post(f"/api/v1/sessions/{session}/messages", json=with_message_run_operation_id({
+            "message": {"content": "交接目录传输后继续读本地文件。"},
+            "run": {"mode": "single_agent", "agent_id": "default"},
+        }))
+        response.raise_for_status()
+        await asyncio.to_thread(case.replay.control.acknowledged, calls[1], phase, 60)
+        receipt = json.loads(case.tool_result(session, calls[0] + ":tool-call:start")["content"])
+        assert receipt["state"] == "receiving", receipt
+        operation = TRANSFER + "/" + receipt["operation_id"]
+        async with asyncio.timeout(25):
+            while not blocked.is_file():
+                await asyncio.sleep(0.05)
+        assert blocked.read_text(encoding="utf-8") == operation + "/parts/0/chunk"
+        assert receipt["operation_id"] in str(case.request(calls[1]))
+        case.replay.control.release(calls[1], phase)
+        await asyncio.to_thread(case.replay.control.acknowledged, calls[-1], phase, 60)
+        assert "proof-local-read-during-transfer" in str(case.request(calls[2]))
+        thread = case.planned_calls[calls[0]]["thread_id"]
+        interrupted = (await origin.client.post(f"/api/v1/jobs/control?session_id={session}&thread_id={thread}",
+            json={"action": "interrupt", "operation_id": uuid4().hex})).raise_for_status().json()["data"]
+        assert interrupted["interrupt_receipt"]
+        assert not list(destination.iterdir())
+        remote = target.client
+        assert (await remote.get(operation)).raise_for_status().json()["data"]["state"] == "receiving"
+        assert (await remote.post(operation + "/pause")).raise_for_status().json()["data"]["state"] == "receiving"
+        details = (await remote.get(operation + "/details")).raise_for_status().json()["data"]
+        assert details["pause_requested"] and details["server_source"] == source_uri
+    finally:
+        gate.unlink(missing_ok=True)
+        case.replay.control.release(calls[1], phase)
+        case.replay.control.release(calls[-1], phase)
+
+    async def wait_state(state):
+        async with asyncio.timeout(25):
+            while True:
+                current = (await remote.get(operation)).raise_for_status().json()["data"]
+                if current["state"] == state:
+                    return current
+                await asyncio.sleep(0.1)
+
+    paused = await wait_state("paused")
+    assert not list(destination.iterdir())
+    resume = {"source_uri": source_uri, "target_gateway": target.gateway_id, "intent": details["intent"],
+              "client_id": details["client_id"], "resume": True}
+    resumed = (await origin.client.post(TRANSFER + "/server", json=resume)).raise_for_status().json()["data"]
+    assert resumed["operation_id"] == receipt["operation_id"]
+    published = await wait_state("committed")
+    assert {path.name: path.read_bytes() for path in (destination / source.name).iterdir()} == files
+    assert (await remote.post(operation + "/cancel")).raise_for_status().json()["data"] == published
+    await asyncio.to_thread(origin.restart_backend, "kill")
+    assert (await remote.get(operation)).raise_for_status().json()["data"] == published
+    await asyncio.to_thread(origin.restart_backend, "start")
+    assert (await remote.get(operation)).raise_for_status().json()["data"] == published
+    (case.artifacts / "transfer-interrupt.json").write_text(json.dumps({
+        "calls": calls, "accepted": receipt, "interrupted": interrupted, "paused": paused, "published": published,
+        "bytes": {name: len(content) for name, content in files.items()},
+    }, ensure_ascii=False, indent=2), encoding="utf-8")

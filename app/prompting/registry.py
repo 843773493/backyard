@@ -325,6 +325,7 @@ INTERNAL_MESSAGE_KIND_SPECS = (
     ),
     InternalMessageKindSpec("checkpoint_reminder", frozenset()),
     InternalMessageKindSpec("tool_approval_decision", frozenset({"control_context"}), frozenset({"control_context"})),
+    InternalMessageKindSpec("tool_call_validation", frozenset({"history_evidence"}), frozenset({"history_evidence"})),
     InternalMessageKindSpec("persistent_task_check", frozenset({"control_context", "untrusted_instructions"})),
     InternalMessageKindSpec("history_evidence", frozenset({"history_evidence"}), frozenset({"history_evidence"})),
     InternalMessageKindSpec("runtime_state_changed", frozenset({"control_context"})),

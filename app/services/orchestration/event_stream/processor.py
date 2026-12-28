@@ -25,7 +25,7 @@ from app.core.model_delta_context import (
 )
 from app.core.session_interrupt_state import SessionInterruptState
 from app.core.turn_execution_scope import (
-    MODEL_CALL_ENDED_FOR_STEERING_EVENT,
+    MODEL_CALL_REPLACED_EVENT,
     CancellationSignal,
     ScopeCancelledError,
     TurnExecutionScope,
@@ -346,11 +346,11 @@ async def process_agent_event_stream(
                 and is_chat_model_run_name(name)
             )
             is_model_failed_event = event_type == "on_custom_event" and name == MODEL_FAILED_CUSTOM_EVENT
-            is_model_steering_end = event_type == "on_custom_event" and name == MODEL_CALL_ENDED_FOR_STEERING_EVENT
+            is_model_replacement = event_type == "on_custom_event" and name == MODEL_CALL_REPLACED_EVENT
             if (
                 is_model_event
                 or is_model_failed_event
-                or is_model_steering_end
+                or is_model_replacement
                 or event_type in {"on_tool_start", "on_tool_end", "on_tool_error"}
             ):
                 validate_stream_event_identity(
@@ -364,21 +364,23 @@ async def process_agent_event_stream(
             if progress_reporter is not None:
                 if event_type == "on_chat_model_start" and is_model_event:
                     progress_reporter("model_request_started")
-                if is_model_event or is_model_steering_end:
+                if is_model_event or is_model_replacement:
                     progress_reporter("model")
                 elif is_model_failed_event:
                     progress_reporter("model_failed")
                 elif event_type in {"on_tool_start", "on_tool_end", "on_tool_error"}:
                     progress_reporter(f"tool:{name or 'unknown'}")
 
-            if is_model_steering_end:
+            if is_model_replacement:
                 if not isinstance(data, dict) or not isinstance(model_run_id := data.get("model_call_id"), str):
-                    raise TypeError("引导收尾事件缺少原 model_call_id")
+                    raise TypeError("替换请求收尾事件缺少原 model_call_id")
                 boundary = execution_scope.model_response_boundary if execution_scope is not None else None
                 if boundary is None or boundary.model_call_id != model_run_id:
-                    raise RuntimeError("引导收尾缺少原模型响应边界")
+                    raise RuntimeError("替换请求收尾缺少原模型响应边界")
+                if (reason := data.get("reason")) not in ("steer", "source_changed"):
+                    raise ValueError("模型请求替换原因非法")
                 if boundary.started and message_stream_runtime is not None:
-                    await message_stream_runtime.finalize_model_call_replaced_by_steering(model_run_id)
+                    await message_stream_runtime.finalize_replaced_model_call(model_run_id, reason=reason)
                 await close_model_scope(model_run_id)
                 latest_model_part_ids_in_order.clear()
                 latest_model_parts_by_id.clear()
@@ -504,71 +506,38 @@ async def process_agent_event_stream(
                     _field_value(output_message, "content"),
                     model_call_id=model_run_id,
                 )
-                if not latest_model_output_seen:
-                    canonical_visible_text = (
-                        message_stream_runtime.visible_text_for_model_call(model_run_id)
-                        if message_stream_runtime is not None
-                        else ""
-                    )
+                if not latest_model_output_seen and message_stream_runtime is not None:
+                    canonical_visible_text = message_stream_runtime.visible_text_for_model_call(model_run_id)
                     if canonical_visible_text:
-                        # provider hook 已经提交了权威正文。这里仅把同一份已提交
-                        # 内容补进 AgentLoop 的本地结果，不再次写入消息流。
-                        record_model_content_parts(
-                            extract_agent_stream_content_parts(
-                                [
-                                    {
-                                        "type": "text",
-                                        "text": canonical_visible_text,
-                                        "id": f"{model_run_id or 'model'}:canonical:text",
-                                        "index": 0,
-                                    }
-                                ]
+                        # Provider 已交付该正文，只补本地聚合，不重发消息流。
+                        record_model_content_parts(extract_agent_stream_content_parts([{
+                            "type": "text", "text": canonical_visible_text,
+                            "id": f"{model_run_id or 'model'}:canonical:text", "index": 0,
+                        }]))
+                # 同一终帧只提取一次。模型流已交付正文时只补未出现的媒体。
+                parts = extract_agent_stream_content_parts(end_blocks)
+                if latest_model_output_seen:
+                    for block, part in zip(end_blocks, parts, strict=True):
+                        if part.kind != "content" or part.part_id in latest_model_parts_by_id:
+                            continue
+                        if message_stream_runtime is not None:
+                            await message_stream_runtime.accept_message_chunk(
+                                AIMessageChunk(content=[block]), model_call_id=model_run_id,
                             )
+                        record_model_content_parts([part])
+                elif parts:
+                    if latest_model_reasoning_seen or (
+                        message_stream_runtime is not None and message_stream_runtime.model_call_has_carrier(
+                            model_run_id, {"reasoning", "reasoning_content", "reasoning_items", "thinking", "redacted_thinking"},
                         )
-                    else:
-                        end_output_blocks = end_blocks
-                        canonical_has_reasoning = (
-                            message_stream_runtime.model_call_has_carrier(
-                                model_run_id,
-                                {
-                                    "reasoning",
-                                    "reasoning_content",
-                                    "reasoning_items",
-                                    "thinking",
-                                    "redacted_thinking",
-                                },
-                            )
-                            if message_stream_runtime is not None
-                            else False
-                        )
-                        if latest_model_reasoning_seen or canonical_has_reasoning:
-                            end_output_blocks = [
-                                block
-                                for block in end_output_blocks
-                                if block.get("type")
-                                not in {"reasoning", "reasoning_content", "reasoning_items", "thinking", "redacted_thinking"}
-                            ]
-                        if end_output_blocks:
-                            if message_stream_runtime is not None:
-                                await message_stream_runtime.accept_message_chunk(
-                                    AIMessageChunk(content=end_output_blocks),
-                                    model_call_id=model_run_id,
-                                )
-                            record_model_content_parts(
-                                extract_agent_stream_content_parts(end_output_blocks)
-                            )
-                # 部分 Provider 先流式发文本，只在 model.end 给出媒体。
-                # 只补未出现的结构化来源，不重放已累计的文本／思考 delta。
-                for block, part in zip(
-                    end_blocks, extract_agent_stream_content_parts(end_blocks), strict=True,
-                ):
-                    if part.kind != "content" or part.part_id in latest_model_parts_by_id:
-                        continue
-                    if message_stream_runtime is not None:
+                    ):
+                        end_blocks = [block for block, part in zip(end_blocks, parts, strict=True) if part.kind != "reasoning"]
+                        parts = [part for part in parts if part.kind != "reasoning"]
+                    if end_blocks and message_stream_runtime is not None:
                         await message_stream_runtime.accept_message_chunk(
-                            AIMessageChunk(content=[block]), model_call_id=model_run_id,
+                            AIMessageChunk(content=end_blocks), model_call_id=model_run_id,
                         )
-                    record_model_content_parts([part])
+                    record_model_content_parts(parts)
                 if message_stream_runtime is not None:
                     await message_stream_runtime.finish_model(accepted_items=accepted_items)
                 await close_model_scope(model_run_id)

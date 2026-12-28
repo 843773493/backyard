@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Mapping
+from contextlib import nullcontext
 from dataclasses import replace
 from typing import Any, Literal
 
@@ -12,13 +13,22 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.prebuilt.tool_node import ToolCallRequest, ToolNode, ToolRuntime
 from langgraph.types import Command
 
+from app.agents.model_tool_schema import CallBoundStructuredTool
 from app.agents.tool_confirmation_middleware import (
     approved_tool_call,
-    complete_tool_approval_results,
+    complete_unexecuted_tool,
 )
 from app.agents.tool_identity import EXTENSION_TOOL_INVOKER_NAME
-from app.core.execution_pause import execution_pause_boundary
+from app.agents.tool_invocation_context import (
+    tool_execution_boundary,
+    tool_requires_commit,
+)
+from app.core.execution_pause import current_execution_pause
 from app.core.shielded_cleanup import run_sync_shielded
+from app.core.turn_execution_scope import get_current_turn_execution_scope
+from app.services.infrastructure.rollout_context.checkpoint.write_queue import (
+    current_execution_writes,
+)
 
 
 class DerivedToolPolicyMiddleware(AgentMiddleware):
@@ -64,13 +74,30 @@ class DerivedToolPolicyMiddleware(AgentMiddleware):
 class AgentToolNode(ToolNode):
     """沿用框架调度，应用审批覆盖、保留原调用配对和完整内容块。"""
 
+    def __init__(self, tools, *, direct_tool_enabled: Callable[[str], bool] | None = None, **options) -> None:
+        super().__init__(tools, **options)
+        self._direct_tool_enabled = direct_tool_enabled
+
+    def _denied_result(self, request: ToolCallRequest, emitting: ToolCall) -> ToolMessage | None:
+        target = request.tool_call["name"]
+        # 扩展由信封解析冻结绑定后检查真实目标。
+        if (self._direct_tool_enabled is None or target == EXTENSION_TOOL_INVOKER_NAME
+                or self._direct_tool_enabled(target)):
+            return None
+        return ToolMessage(
+            name=emitting["name"], tool_call_id=emitting["id"], status="error",
+            content=f"工具 {target!r} 已被策略禁用",
+        )
+
     async def _arun_one(
         self, call: ToolCall, input_type: Literal["list", "dict", "tool_calls"],
         tool_runtime: ToolRuntime,
     ) -> ToolMessage | Command | list[Command | ToolMessage]:
         # 暂停等待发生在所有工具中间件之前，尚未准入时不创建局部超时 scope。
-        async with execution_pause_boundary():
-            return await super()._arun_one(call, input_type, tool_runtime)
+        pause = current_execution_pause()
+        while pause is not None and pause.requested:
+            await pause.wait_state_change(pause.state)
+        return await super()._arun_one(call, input_type, tool_runtime)
 
     def _apply_tool_approval(self, request: ToolCallRequest) -> ToolCallRequest:
         approved_call = approved_tool_call(request.state, request.tool_call)
@@ -82,17 +109,33 @@ class AgentToolNode(ToolNode):
     # 在现有身份／结果中间件之后覆盖，保证 emitting call 始终取自原 AI carrier。
     def _execute_tool_sync(self, request: ToolCallRequest, input_type, config: RunnableConfig):
         execution_request = self._apply_tool_approval(request)
+        if queue := current_execution_writes():
+            if tool_requires_commit(execution_request.tool):
+                queue.flush_sync()
+            else:
+                queue.check()
+        if scope := get_current_turn_execution_scope():
+            scope.raise_if_cancelled()
+        if denied := self._denied_result(execution_request, request.tool_call):
+            return denied
         result = super()._execute_tool_sync(execution_request, input_type, config)
         return self._restore_emitting_tool_name(result, request.tool_call, input_type) if execution_request is not request else result
 
     async def _execute_tool_async(self, request: ToolCallRequest, input_type, config: RunnableConfig):
         execution_request = self._apply_tool_approval(request)
-        result = await super()._execute_tool_async(execution_request, input_type, config)
+        # 扩展信封需要先解析原封存目标，不能按模型传入的目标名称判定只读。
+        tool = execution_request.tool
+        envelope = isinstance(tool, CallBoundStructuredTool) and tool.name == EXTENSION_TOOL_INVOKER_NAME
+        async with nullcontext() if envelope else tool_execution_boundary(tool):
+            if denied := self._denied_result(execution_request, request.tool_call):
+                await complete_unexecuted_tool(request.state, denied, reason="policy_denied")
+                return denied
+            result = await super()._execute_tool_async(execution_request, input_type, config)
         if execution_request is not request:
             result = self._restore_emitting_tool_name(result, request.tool_call, input_type)
             if execution_request.tool is None:
                 assert isinstance(result, ToolMessage)
-                await complete_tool_approval_results(request.state, (result,))
+                await complete_unexecuted_tool(request.state, result, reason="policy_denied")
         return result
 
     def _restore_emitting_tool_name(
@@ -132,7 +175,9 @@ class AgentToolNode(ToolNode):
                 if isinstance(item, Command) else item for item in response]
 
 
-def adapt_agent_tool_node(node: ToolNode) -> ToolNode:
+def adapt_agent_tool_node(
+    node: ToolNode, *, direct_tool_enabled: Callable[[str], bool] | None = None,
+) -> ToolNode:
     """在 SDK 发出工具终态事件之前统一处理工具主动声明的业务失败。"""
     # BaseTool 只转换 ToolException，并沿原 on_tool_end 发布配对结果。
     # 在 ToolNode 捕获会晚于 on_tool_error，实时事件将看不到该工具结果。
@@ -141,7 +186,7 @@ def adapt_agent_tool_node(node: ToolNode) -> ToolNode:
         for tool in node.tools_by_name.values()
     ]
     return AgentToolNode(
-        tools, name=node.name,
+        tools, name=node.name, direct_tool_enabled=direct_tool_enabled,
         tags=list(node.tags) if node.tags is not None else None,
         handle_tool_errors=node._handle_tool_errors, messages_key=node._messages_key,
         wrap_tool_call=node._wrap_tool_call, awrap_tool_call=node._awrap_tool_call,

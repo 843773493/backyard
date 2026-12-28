@@ -5,13 +5,15 @@ from pathlib import Path
 
 from app.core.identifier import create_uuid_hex
 from app.core.sqlite_state import utc_now_text
-from app.domain.itemized.assembly_snapshot import ContextAssemblySnapshot
 from app.services.infrastructure.rollout_context.assembly.content_store import (
     restore_snapshot,
 )
 from app.services.infrastructure.rollout_context.storage.migrations.assembly import (
     content_pack_through_v58,
     content_pack_through_v62,
+)
+from app.services.infrastructure.rollout_context.storage.migrations.assembly.v2_json_to_v3_json import (
+    validate_v2_snapshot,
 )
 from app.services.infrastructure.rollout_context.storage.rollout_maintenance_owner import (
     migrate_schema_snapshot,
@@ -36,7 +38,7 @@ def upgrade_rollout_v58(connection: sqlite3.Connection, *, jsonl: Path) -> None:
             if ("_replay" in manifest) != (retired is None):
                 raise ValueError(f"source-mismatch: 封存保留状态不一致: {assembly}")
             if retired is None:
-                ContextAssemblySnapshot.from_dict(restore_snapshot(connection, content_pack_through_v62.decode_replay(manifest))).validate_hashes()
+                validate_v2_snapshot(restore_snapshot(connection, content_pack_through_v62.decode_replay(manifest)))
             packed = content_pack_through_v62.pack_snapshot_manifest(manifest)
             if content_pack_through_v62.read_snapshot_manifest(packed) != manifest:
                 raise ValueError(f"source-mismatch: 封存清单升级改变了原内容: {assembly}")

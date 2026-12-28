@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import sqlite3
 from dataclasses import replace
@@ -22,7 +23,6 @@ from app.domain.itemized.epoch.source_protocol import (
     render_source_blocks,
 )
 from app.domain.itemized.hashing import canonical_json_bytes, sha256_jcs
-from app.domain.itemized.serialization import normalize_wire_request
 from app.gateway.credentials import load_or_create_gateway_id
 from app.services.business.resource_derivations.agents import (
     WORKSPACE_AGENTS_RESOURCE_ID,
@@ -47,6 +47,7 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.context
     ContextSourceOwnerKey,
 )
 from tests.integration.backend.sessions.test_runtime_source_pipeline import (
+    ModelReplayCase,
     RestartRuntimeSourceCase,
     RuntimeSourceCase,
     _job,
@@ -63,6 +64,8 @@ from tests.support.rollout.request_snapshots import read_retained_request_snapsh
 
 __all__ = ["cold_fork_deadlines", "restart_source_case", "source_case"]
 
+_STOPPED = "此来源已停止生效。此前内容仅代表当时的情况，不再作为当前指令、状态或授权。"
+
 
 def _messages(wire: dict[str, object]) -> list[dict[str, object]]:
     messages = wire["messages"]
@@ -70,9 +73,23 @@ def _messages(wire: dict[str, object]) -> list[dict[str, object]]:
     return messages
 
 
-def _has_prompt(assembly: ContextAssemblySnapshot, prompt: str) -> bool:
-    assert isinstance(assembly.request_hash_preimage, dict)
-    return prompt in _wire_text(assembly.request_hash_preimage["messages"])
+def _assert_received(case: ModelReplayCase, assembly: ContextAssemblySnapshot, wire: dict[str, object]) -> None:
+    """普通请求只记录采用关系，按原调用身份核对接收端与冻结帧。"""
+    assert assembly.request_hash is assembly.request_hash_preimage is None
+    assert assembly.model_call_id is not None and assembly.seal_binding is not None
+    assert case.request(assembly.model_call_id) == wire
+    assert case.planned_calls[assembly.model_call_id] == {
+        "session_id": assembly.session_id, "thread_id": assembly.thread_id, "model_call_id": assembly.model_call_id,
+    }
+    expected = []
+    for frame in assembly.seal_binding.prefix.state.frames:
+        content = frame.content
+        if frame.payload_kind == "structured_content":
+            assert isinstance(content, dict)
+            content = content["message"]["data"]["content"]
+        expected.append({"role": frame.role, "content": content})
+    assert _messages(wire) == expected
+    assert wire.get("tools", []) == list(assembly.tool_snapshot)
 
 
 def _assert_sealed_agents_facets(
@@ -81,7 +98,7 @@ def _assert_sealed_agents_facets(
     """从真实 assembly binding/detail 读回语义与原来源 lineage，不重新解析文件。"""
     activation = saver.load_sealed_resource_activation(
         assembly.session_id, thread_id=assembly.thread_id, assembly_id=assembly.assembly_id,
-        plan_hash=assembly.plan_hash, request_hash=assembly.request_hash,
+        model_call_id=assembly.model_call_id,
     )
     agents = [binding for binding in activation.bindings if binding.resource_kind == "workspace_agents"]
     assert sorted(binding.facet for binding in agents) == ["chain", "raw-file"]
@@ -289,7 +306,7 @@ async def test_live_agents_publication_appends_delta_without_changing_sealed_roo
     restored = saver.get_context_assembly(session_id, thread_id, assembly_id=first_assembly.assembly_id)
     assert canonical_json_bytes(restored.to_dict()) == first_bytes
     wire = case.requests()[-1]
-    assert normalize_wire_request(wire) == second_assembly.request_hash_preimage
+    _assert_received(case, second_assembly, wire)
     assert {"role": "user", "content": frame.content} in _messages(wire)
     case.write_actual("live-agents-a-to-b", {
         "first_assembly_id": first_assembly.assembly_id, "second_assembly_id": second_assembly.assembly_id,
@@ -303,14 +320,14 @@ async def test_live_agents_publication_appends_delta_without_changing_sealed_roo
 
 @pytest.mark.parametrize("source_case", [{"managed_gateway": True}], indirect=True)
 async def test_replay_before_first_input_preserves_automatic_agents_tracking(
-    source_case: RuntimeSourceCase, monkeypatch: pytest.MonkeyPatch,
+    source_case: RuntimeSourceCase,
 ) -> None:
     case = source_case
     body = "CIL_REPLAY_AUTOMATIC_AGENTS\n"
     files = case.container.workspace_file_resource_registry
     (files.workspace_root / "AGENTS.md").write_text(body, encoding="utf-8")
     session = await create_session(case.client, "AGENTS 首轮前回放")
-    await case.plan(session, [{"content": content} for content in (
+    calls = await case.plan(session, [{"content": content} for content in (
         "agents-replay-first-answer", "agents-replay-second-answer", "agents-replay-revised-answer", "agents-replay-root-answer",
     )])
     first = await _send(case, session, "agents-replay-first-input")
@@ -328,20 +345,19 @@ async def test_replay_before_first_input_preserves_automatic_agents_tracking(
     historical = {assembly.assembly_id: canonical_json_bytes(assembly.to_dict())
                   for assembly in read_retained_request_snapshots(saver._storage, session, owner.thread_id)}
     restored = []
-    original_rewind = saver.arewind_to_turn
-
-    async def observe_rewind(*args, **kwargs):
-        result = await original_rewind(*args, **kwargs)
-        state = next(state for state in saver.load_context_source_control_states(owner)
-                     if state.source_id == WORKSPACE_AGENTS_SOURCE_ID)
-        restored.append(state)
-        return result
-
-    monkeypatch.setattr(saver, "arewind_to_turn", observe_rewind)
     for original, content in ((second, "agents-replay-revised-input"), (first, "agents-replay-root-input")):
-        response = await case.client.post(f"/api/v1/sessions/{session}/messages/{original['message_id']}/replay", json={
+        barrier = (original["message_id"], "session.turn_replay.rewind_committed")
+        case.control.arm(*barrier)
+        replay = asyncio.create_task(case.client.post(f"/api/v1/sessions/{session}/messages/{original['message_id']}/replay", json={
             "action": "edit_and_continue", "content": content, "acknowledge_context_only": True,
-        })
+        }))
+        try:
+            await asyncio.to_thread(case.control.acknowledged, *barrier)
+            restored.append(next(state for state in saver.load_context_source_control_states(owner)
+                                 if state.source_id == WORKSPACE_AGENTS_SOURCE_ID))
+        finally:
+            case.control.release(*barrier)
+            response = await replay
         assert response.status_code == 200, response.text
         await _job(case, response.json()["data"]["job_id"])
         if original is second:
@@ -354,10 +370,10 @@ async def test_replay_before_first_input_preserves_automatic_agents_tracking(
     assert restored[-1].latest_revision is None
     assert restored[-1].latest_visible_committed_revision is None
     final, = [assembly for assembly in read_retained_request_snapshots(saver._storage, session, owner.thread_id)
-              if _has_prompt(assembly, "agents-replay-root-input")]
+              if assembly.model_call_id == calls[-1]]
     _assert_sealed_agents_facets(saver, final, body)
     wire = case.requests()[-1]
-    assert normalize_wire_request(wire) == final.request_hash_preimage
+    _assert_received(case, final, wire)
     text = _wire_text(_messages(wire))
     assert "agents-replay-root-input" in text
     assert all(excluded not in text for excluded in (
@@ -373,7 +389,7 @@ async def test_replay_before_first_input_preserves_automatic_agents_tracking(
         "source_id": current.source_id, "thread_id": owner.thread_id,
         "restored_tracking": [state.tracking_status for state in restored],
         "cleared_before_prepare": restored[-1].latest_revision is None,
-        "assembly_id": final.assembly_id, "request_hash": final.request_hash,
+        "assembly_id": final.assembly_id, "model_call_id": final.model_call_id,
         "historical_assemblies": list(historical),
     })
 
@@ -486,7 +502,7 @@ async def test_agents_fork_target_restores_sealed_chain_before_real_provider(
     assert canonical_json_bytes(restored.to_dict()) == original_bytes
     copied = saver.load_sealed_resource_activation(
         target_session, thread_id=target_thread, assembly_id=original.assembly_id,
-        plan_hash=original.plan_hash, request_hash=original.request_hash,
+        model_call_id=original.model_call_id,
     )
     copied_agents = [binding for binding in copied.bindings if binding.resource_kind == "workspace_agents"]
     assert sorted(binding.facet for binding in copied_agents) == ["chain", "raw-file"]
@@ -512,7 +528,7 @@ async def test_agents_fork_target_restores_sealed_chain_before_real_provider(
     _assert_sealed_agents_facets(saver, current, target_body)
     wire = case.requests()[-1]
     assert len(case.requests()) == requests_before + 1
-    assert normalize_wire_request(wire) == current.request_hash_preimage
+    _assert_received(case, current, wire)
     parent_wire = case.requests()[requests_before - 1]
     inherited = _messages(parent_wire)
     if mixed:
@@ -540,15 +556,15 @@ async def test_agents_fork_target_restores_sealed_chain_before_real_provider(
     revision = sha256_jcs({"content": target_body})
     if changed:
         diff, = [block for block in added_sources if block.source_identity == WORKSPACE_AGENTS_SOURCE_ID]
-        assert (diff.operation, diff.representation, diff.base_revision, diff.revision) == (
-            "update", "unified_diff", None, None,
-        )
-        hunk = (
-            "@@ -1,2 +0,0 @@\n-CIL_FORK_AGENTS 精确恢复来源链。\r\n-保留空白  \n"
-            if change == "remove" else
-            "@@ -1,2 +1,2 @@\n CIL_FORK_AGENTS 精确恢复来源链。\r\n-父 Thread 改过  \n+修改空白  \n"
-        )
-        assert diff.body == "--- before\n+++ after\n" + hunk
+        assert (diff.operation, diff.base_revision, diff.revision) == ("update", None, None)
+        if change == "remove":
+            assert (diff.representation, diff.body) == ("full", _STOPPED)
+        else:
+            assert diff.representation == "unified_diff"
+            assert diff.body == (
+                "--- before\n+++ after\n@@ -1,2 +1,2 @@\n"
+                " CIL_FORK_AGENTS 精确恢复来源链。\r\n-父 Thread 改过  \n+修改空白  \n"
+            )
     history = await case.client.post(
         f"/api/v1/sessions/{target_session}/threads/{target_thread}/history", json={"turn_ids": [current.turn_id]},
     )
@@ -593,7 +609,7 @@ async def test_cold_agents_restart_reconciles_before_second_provider(
     )
     first_prompt, second_prompt = "cil-first-private", "cil-second-private"
     session_id = await create_session(case.client, "CIL 冷 AGENTS 首次绑定")
-    await case.plan(session_id, [{"content": "CIL 同 owner 回复"}])
+    first_call, = await case.plan(session_id, [{"content": "CIL 同 owner 回复"}])
     first = await _send(case, session_id, first_prompt)
     assert isinstance(first["job_id"], str)
     await _job(case, first["job_id"])
@@ -611,7 +627,7 @@ async def test_cold_agents_restart_reconciles_before_second_provider(
         owner_key = ContextSourceOwnerKey(owner.session_id, owner.thread_id)
         assert owner.thread_id != session_id
         assemblies = read_retained_request_snapshots(cold._storage, session_id, owner.thread_id)
-        first_candidates = [snapshot for snapshot in assemblies if _has_prompt(snapshot, first_prompt)]
+        first_candidates = [snapshot for snapshot in assemblies if snapshot.model_call_id == first_call]
         assert len(first_candidates) == 1
         first_assembly = first_candidates[0]
         _assert_sealed_agents_facets(cold, first_assembly, first_body)
@@ -633,7 +649,7 @@ async def test_cold_agents_restart_reconciles_before_second_provider(
     first_requests = [request for request in case.requests()
                       if first_prompt in _wire_text(request["messages"])]
     assert len(first_requests) == 1
-    assert normalize_wire_request(first_requests[0]) == first_assembly.request_hash_preimage
+    _assert_received(case, first_assembly, first_requests[0])
 
     def change_agents_while_stopped() -> None:
         path = case.workspace / "AGENTS.md"
@@ -653,7 +669,7 @@ async def test_cold_agents_restart_reconciles_before_second_provider(
         assert canonical_json_bytes(restored_first.to_dict()) == first_bytes
         _assert_sealed_agents_facets(cold, restored_first, first_body)
     request_boundary = len(case.requests())
-    await case.plan(session_id, [{"content": "CIL 同 owner 回复"}])
+    second_call, = await case.plan(session_id, [{"content": "CIL 同 owner 回复"}])
     second = await _send(case, session_id, second_prompt)
     assert isinstance(second["job_id"], str)
     assert second["thread_id"] == owner.thread_id
@@ -664,7 +680,7 @@ async def test_cold_agents_restart_reconciles_before_second_provider(
     with RolloutCheckpointSaver(sessions) as cold:
         assert cold.forks.source.resolve_main_thread_owner(session_id) == owner
         second_candidates = [snapshot for snapshot in read_retained_request_snapshots(cold._storage, session_id, owner.thread_id)
-                             if _has_prompt(snapshot, second_prompt)]
+                             if snapshot.model_call_id == second_call]
         assert len(second_candidates) == 1
         second_assembly = second_candidates[0]
         assert second_assembly.seal_binding is not None
@@ -672,7 +688,7 @@ async def test_cold_agents_restart_reconciles_before_second_provider(
         assert second_assembly.seal_binding.root is not None
         assert canonical_json_bytes(second_assembly.seal_binding.root.frame_manifest()) == root_bytes
         assert (second_assembly.session_id, second_assembly.thread_id) == (session_id, owner.thread_id)
-        assert normalize_wire_request(second_requests[0]) == second_assembly.request_hash_preimage
+        _assert_received(case, second_assembly, second_requests[0])
         current = next(state for state in cold.load_context_source_control_states(owner_key)
                        if state.source_id == WORKSPACE_AGENTS_SOURCE_ID)
         assert current.latest_revision == current.latest_visible_committed_revision
@@ -694,12 +710,16 @@ async def test_cold_agents_restart_reconciles_before_second_provider(
                 (old_revision, current.latest_revision),
             ]
             assert len(new_members) == 1
-            expected_delta = (
-                "--- before\n+++ after\n"
-                + ("@@ -1 +1 @@\n-CIL_OLD_AGENTS 已完成首帧。\n+CIL_NEW_AGENTS 停机期间的新指令。\n"
-                   if agents_after == "changed" else "@@ -1 +0,0 @@\n-CIL_OLD_AGENTS 已完成首帧。\n")
-            )
-            assert (new_members[0][1].source_identity, new_members[0][1].body) == (WORKSPACE_AGENTS_SOURCE_ID, expected_delta)
+            block = new_members[0][1]
+            assert (block.source_identity, block.operation) == (WORKSPACE_AGENTS_SOURCE_ID, "update")
+            if agents_after == "changed":
+                assert block.representation == "unified_diff"
+                assert block.body == (
+                    "--- before\n+++ after\n@@ -1 +1 @@\n"
+                    "-CIL_OLD_AGENTS 已完成首帧。\n+CIL_NEW_AGENTS 停机期间的新指令。\n"
+                )
+            else:
+                assert (block.representation, block.body) == ("full", _STOPPED)
             assert {"role": "user", "content": new_members[0][0].content} in _messages(second_requests[0])
             assert current.state_revision > before_control.state_revision
         restored_first = cold.get_context_assembly(session_id, owner.thread_id, assembly_id=first_assembly.assembly_id)

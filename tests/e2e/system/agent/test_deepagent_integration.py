@@ -12,8 +12,7 @@ import pytest
 
 from tests.support.api_helpers import with_message_run_operation_id
 from tests.support.api_waiters import wait_for_job_done
-from tests.support.sse import read_sse_events_until
-from tests.support.trace import get_trace_payload
+from tests.support.trace import get_trace_payload, read_trace_events_until
 
 
 def _assert_event_order(events: list[dict]) -> None:
@@ -38,7 +37,7 @@ def _assert_event_order(events: list[dict]) -> None:
         # tool_call_end 必须在 agent_end 之前
         assert te < agent_end_idx, f"tool_call_end 必须在 agent_end 之前：{types}"
 
-    # text 文本流（如果出现）必须 start < end 且中间只有 text_delta
+    # Trace 只记录文本块边界，正文随结束事件提交。
     if "text_start" in types and "text_end" in types:
         text_start_idx = types.index("text_start")
         text_end_idx = types.index("text_end")
@@ -51,6 +50,7 @@ def _assert_event_order(events: list[dict]) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.upstream("model", live_only=True)
 async def test_deepagent_trace_stream(client: httpx.AsyncClient, is_debug: bool):
     print("\n=== 测试 test_tool 工具调用链路 ===")
 
@@ -81,7 +81,7 @@ async def test_deepagent_trace_stream(client: httpx.AsyncClient, is_debug: bool)
         assert message_response.status_code == 200
         job_id = message_response.json()["data"]["job_id"]
 
-        events = await read_sse_events_until(
+        events = await read_trace_events_until(
             stream_response,
             lambda event: event.get("type") == "agent_end",
             timeout_seconds=timeout,

@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from collections.abc import AsyncIterator, Iterator, Mapping
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from langchain_core.language_models.fake_chat_models import FakeListChatModel
@@ -174,6 +174,94 @@ def local_factory_arguments(factory_workspace: Path, factory_config: ConfigServi
     }
 
 
+async def test_initial_catalog_publication_combines_selection_and_mcp_subscriptions(local_factory_arguments):
+    from threading import RLock
+
+    from backyard_plugin_sdk.lifecycle import LifetimeScope
+
+    scope = LifetimeScope("catalog-subscriptions")
+    owner = MagicMock()
+    owner.publication_lock = RLock()
+    publications = []
+    selection = local_factory_arguments["tool_selection_reader"]
+    catalog = local_factory_arguments["skill_catalog"]
+    catalog.plugins = {}
+    catalog.workspace_id = None
+    saver = MagicMock(spec=agent_factory.RolloutCheckpointSaver)
+    saver.context_source_control_owner_available.return_value = False
+    local_factory_arguments.update(
+        tools=[], middleware=[], checkpointer=saver, resource_activation=MagicMock(),
+        mcp_catalog_owner=owner, reactor_lifetime_scope=scope,
+    )
+
+    def subscribe(callback):
+        callback(owner.publication_snapshot())
+        publications.append(callback)
+        return publications.clear
+
+    owner.subscribe_publication.side_effect = subscribe
+    try:
+        with (
+            patch.object(agent_factory, "McpCatalogResourcePublisher") as publisher,
+            patch.object(agent_factory, "prepare_agent_model", side_effect=RuntimeError("停止在模型构造")),
+            pytest.raises(RuntimeError, match="停止在模型构造"),
+        ):
+            agent_factory.assemble_deep_agent(**local_factory_arguments)
+        publish = publisher.return_value.publish
+        publish.assert_called_once_with(owner.publication_snapshot())
+        selection.apply_changes(agent_id="default", changes={"read_file": (False, False)})
+        assert publish.call_count == 2
+        publications[0](owner.publication_snapshot())
+        assert publish.call_count == 3
+    finally:
+        await scope.close()
+    assert not publications
+    selection.apply_changes(agent_id="default", changes={"read_file": (True, True)})
+    assert publish.call_count == 3
+
+
+async def test_debug_feedback_only_rechecks_after_publication_or_new_execution(local_factory_arguments):
+    from types import SimpleNamespace
+
+    debug = MagicMock()
+    debug.action_revision.return_value = None
+    debug.latest_human_run_action = AsyncMock(return_value=None)
+    publish = AsyncMock()
+    local_factory_arguments["runtime_source_dispatcher"].publish_context = publish
+    local_factory_arguments.update(
+        node_debug_service=debug, model=FakeListChatModel(responses=[]),
+        checkpointer=InMemorySaver(), custom_tool_specs=(), tools=[], middleware=[],
+        instruction_producers=runtime_instruction_producers(
+            agent_id="default", content="测试提示词", config_revision="config:1",
+            runtime_identity_description="测试身份说明", provider_candidates=(("fixture", "model"),),
+        ),
+    )
+    with patch.object(agent_factory, "create_model_call_agent") as create:
+        agent_factory.assemble_deep_agent(**local_factory_arguments)
+    prepare = create.call_args.kwargs["execution"]._prepare_debug_context
+    admission = SimpleNamespace(
+        session_id=local_factory_arguments["session_id"], thread_id=local_factory_arguments["thread_id"],
+        execution_id="first",
+    )
+    for _ in range(20):
+        await prepare(admission)
+    debug.latest_human_run_action.assert_awaited_once()
+    publish.assert_not_awaited()
+    debug.action_revision.return_value = object()
+    debug.latest_human_run_action.return_value = ("step", "step_over", "success")
+    publish.side_effect = [RuntimeError("未提交"), None]
+    with pytest.raises(RuntimeError, match="未提交"):
+        await prepare(admission)
+    await prepare(admission)
+    await prepare(admission)
+    assert publish.await_count == 2
+    assert publish.await_args.kwargs["idempotency_key"] == "debug-human:step"
+    admission.execution_id = "second"
+    debug.latest_human_run_action.return_value = None
+    await prepare(admission)
+    assert debug.latest_human_run_action.await_count == 4
+
+
 @pytest.mark.parametrize(
     "factory_config,automatic_enabled", [(False, False), (True, True)],
     indirect=["factory_config"], ids=["automatic-disabled", "automatic-enabled"],
@@ -221,6 +309,26 @@ def test_agent_factory_registers_compaction_tools_without_a_durable_owner(
     assert {"compact_conversation", "read_compaction_history"} <= set(extract_agent_tools_by_name(agent))
 
 
+@pytest.mark.parametrize("disable_read", [False, True])
+def test_reviewer_registers_only_allowed_middleware_tools(local_factory_arguments, disable_read):
+    """静态禁令不能被覆盖，只隐藏模型定义的工具仍可执行。"""
+    local_factory_arguments.update(
+        agent_id="reviewer", model=FakeListChatModel(responses=[]),
+        checkpointer=InMemorySaver(), custom_tool_specs=(), middleware=[],
+        execution_overrides={"write_file": True, "read_file": not disable_read},
+        model_visibility_overrides={"grep": False},
+        instruction_producers=runtime_instruction_producers(
+            agent_id="reviewer", content="只读审查", config_revision="config:1",
+            runtime_identity_description="测试身份说明", provider_candidates=(("fixture", "model"),),
+        ),
+    )
+    agent = agent_factory.assemble_deep_agent(**local_factory_arguments)
+    expected = {EXTENSION_TOOL_INVOKER_NAME, TOOL_DISCOVERY_NAME, "glob", "grep"}
+    if not disable_read:
+        expected.add("read_file")
+    assert set(extract_agent_tools_by_name(agent)) == expected
+
+
 def test_local_factory_error_precedes_model_construction_and_graph(local_factory_arguments, monkeypatch):
     def forbidden(*_args, **_kwargs):
         pytest.fail("本地 factory 失败不能继续构造默认工具、来源管理器、模型或图")
@@ -236,21 +344,33 @@ def test_local_factory_error_precedes_model_construction_and_graph(local_factory
 def test_dynamic_factory_constructed_once_before_model_failure(local_factory_arguments, monkeypatch):
     from langchain_core.tools import StructuredTool
 
+    from app.agents import model_tool_schema
+
     built = []
+    validations = []
+    validate_schema = model_tool_schema._checked_schema
     failure = RuntimeError("选定模型构造失败")
+
+    def count_validations(schema, *, generated=False):
+        if schema.get("title") == "dynamic":
+            validations.append(schema)
+        return validate_schema(schema, generated=generated)
 
     def construct(context):
         built.append(context.invocation_context.thread_binding)
-        return StructuredTool(name="dynamic", description="动态工具", args_schema={"type": "object"})
+        return StructuredTool(name="dynamic", description="动态工具", args_schema={"type": "object", "title": "dynamic"})
 
     def fail_model(*_args, **_kwargs):
         raise failure
 
     monkeypatch.setattr("app.agents.custom_tools.load_custom_tool_factory", lambda _: construct)
+    monkeypatch.setattr(model_tool_schema, "_checked_schema", count_validations)
     monkeypatch.setattr(agent_factory, "prepare_agent_model", fail_model)
     with pytest.raises(RuntimeError) as observed:
         agent_factory.assemble_deep_agent(**local_factory_arguments)
     assert observed.value is failure
+    # factory 校验声明、目录冻结当前定义各一次，重复名检查不再导出后丢弃。
+    assert len(validations) == 2
     assert [(binding.session_id, binding.thread_id) for binding in built] == [
         (local_factory_arguments["session_id"], local_factory_arguments["thread_id"]),
     ]

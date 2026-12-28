@@ -7,8 +7,8 @@ from pathlib import Path
 from app.core.filesystem import native_io_path
 from app.core.identifier import create_uuid_hex
 from app.core.sqlite_state import load_sql, utc_now_text
-from app.services.infrastructure.rollout_context.storage.catalog.integrity import (
-    read_catalog_body,
+from app.services.infrastructure.rollout_context.storage.migrations.v4_jsonl_to_v5_jsonl import (
+    read_v4_item,
 )
 from app.services.infrastructure.rollout_context.storage.rollout_maintenance_owner import (
     migrate_schema_snapshot,
@@ -38,7 +38,7 @@ def upgrade_rollout_v82(connection: sqlite3.Connection, *, jsonl: Path) -> None:
         with native_io_path(jsonl).open("rb", buffering=0) as body:
             for sequence, item_id, offset, length, digest, payload_length, revision in chain((first,), rows):
                 body.seek(offset)
-                item = read_catalog_body(
+                item = read_v4_item(
                     body.read(length), sequence=sequence, item_id=item_id, catalog_hash=digest,
                     payload_length=payload_length, source_revision=revision,
                 )

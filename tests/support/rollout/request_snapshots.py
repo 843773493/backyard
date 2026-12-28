@@ -1,4 +1,4 @@
-"""观察测试中仍可精确恢复的模型请求。"""
+"""观察测试中仍可读取的请求装配记录。"""
 
 from app.domain.itemized.assembly_snapshot import ContextAssemblySnapshot
 from app.services.infrastructure.rollout_context.store import RolloutContextStore
@@ -12,7 +12,7 @@ def read_retained_request_snapshots(
     turn_id: str | None = None,
     checkpoint_ns: str = "",
 ) -> tuple[ContextAssemblySnapshot, ...]:
-    """在同一只读快照中按封存顺序读取仍保留正文的请求。"""
+    """在同一只读快照中按采用顺序读取装配记录，普通请求不含完整请求正文。"""
     query = (
         "SELECT assembly_id FROM context_assemblies "
         "WHERE status IN ('sealed','terminal') AND replay_retired_at IS NULL"

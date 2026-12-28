@@ -20,6 +20,9 @@ from app.domain.itemized.identity.item_projection import (
     ItemProjectionManifest,
 )
 from app.domain.itemized.identity.tool_call_identity import provider_tool_call_id
+from app.services.infrastructure.rollout_context.execution.terminal_helpers import (
+    interrupted_tool_receipt,
+)
 
 CONFLICT_CODE = "tool-protocol-boundary-conflict"
 
@@ -200,6 +203,50 @@ def _same_tool_pair(call: _ToolCarrier, result: _ToolCarrier, call_id: str) -> b
         and provider_tool_call_id(call.identity, call_id)
         == provider_tool_call_id(result.identity, result.tool_call_id)
     )
+
+
+def history_tool_receipts(
+    connection: sqlite3.Connection, missing: Sequence[MissingToolResult], damaged: set[str],
+) -> dict[str, dict[str, str]]:
+    """仅对原配对索引已结清、身份明确且正文确属本次缺口的结果提供请求证据。"""
+    receipts = {}
+    for declaration in missing:
+        row = connection.execute(
+            "SELECT call.result_message_sequence,item.item_id,item.projection_manifest_json,call.status "
+            "FROM tool_calls call LEFT JOIN messages result ON result.message_sequence=call.result_message_sequence "
+            "LEFT JOIN item_catalog item ON item.jsonl_offset=result.jsonl_offset AND item.jsonl_length=result.jsonl_length "
+            "AND item.execution_id=result.execution_id AND item.turn_id IS result.turn_id "
+            "AND item.semantic_kind='tool_result' "
+            "WHERE call.assistant_message_sequence=? AND call.tool_call_id=? "
+            "AND call.fork_missing_result_item_id IS NULL",
+            (declaration.assistant_sequence, declaration.stored_call_id),
+        ).fetchone()
+        if row is None:
+            continue
+        result_sequence, result_id, manifest, status = row
+        if result_sequence is None:
+            if status == "pending" and (receipt := interrupted_tool_receipt(connection, declaration.call_item_id)):
+                receipts[declaration.call_item_id] = receipt
+            continue
+        if result_id not in damaged or result_sequence <= declaration.assistant_sequence:
+            continue
+        carriers = _tool_carriers(connection, (declaration.assistant_sequence, result_sequence))
+        if not _same_tool_pair(carriers[declaration.assistant_sequence], carriers[result_sequence], declaration.stored_call_id):
+            continue
+        evidence = ItemProjectionManifest.from_dict(json.loads(manifest))
+        if status not in {"success", "error"} or evidence.tool_execution is not None and evidence.tool_execution.status == "running":
+            continue
+        # 纯文本结果没有结构化的 tool_outcome，成功必须同时有原配对与同一调用的执行确认。
+        text = evidence.tool_result_evidence
+        if text is not None and (not text.execution_confirmed or text.tool_call_id != carriers[result_sequence].tool_call_id):
+            raise RuntimeError("history-unavailable: 纯文本结果与原操作凭据不一致")
+        outcome = evidence.tool_outcome or ("success" if text is not None else "unknown")
+        if (status == "success") != (outcome == "success"):
+            raise RuntimeError("history-unavailable: 工具回执与原操作结局不一致")
+        receipts[declaration.call_item_id] = {
+            "call_item_id": declaration.call_item_id, "result_item_id": result_id, "outcome": outcome,
+        }
+    return receipts
 
 
 def _cutoff_conflicts(

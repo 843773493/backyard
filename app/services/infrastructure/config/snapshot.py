@@ -1,14 +1,16 @@
 from __future__ import annotations
 
-import hashlib
 import json
+import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from hashlib import sha256
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any, Literal, cast
 
-from app.core.config_sources import ConfigSource
+from app.core.config_sources import ConfigSource, config_revision
 from app.core.history_loading import HistoryLoadingConfig
 from app.runtime.network_proxy import ProxyRoutes
 from configs.inheritance import ConfigGraph
@@ -39,6 +41,8 @@ class ConfigSnapshot:
     effective_values: Mapping[str, ConfigValue] = field(init=False, repr=False, compare=False)
     history_loading: HistoryLoadingConfig = field(init=False, repr=False, compare=False)
     network_revision: str = field(init=False)
+    graph_revision: str = field(init=False)
+    agent_tool_revisions: Mapping[str, str] = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         """同一不可变快照只解析一次；模型暖读不复制整份工作区配置。"""
@@ -66,15 +70,57 @@ class ConfigSnapshot:
                     for model_id, model in definition["models"].items()},
             }
         effective = {**payload, "llm": {**payload["llm"], "providers": providers}}
-        object.__setattr__(self, "effective_values", cast(Mapping[str, ConfigValue], freeze(effective)))
+        object.__setattr__(self, "effective_values", MappingProxyType({
+            **self.read_only,
+            "llm": MappingProxyType({**self.read_only["llm"], "providers": freeze(providers)}),
+        }))
         networks = [payload["network"], *(provider["options"]["network"] for provider in providers.values()),
             *(model["options"]["network"] for provider in providers.values() for model in provider["models"].values())]
         routes = (ProxyRoutes.from_configuration(EnvironmentProxy(), environment=self.graph.proxy_environment)
                   if any(network["proxy"]["mode"] == "environment" for network in networks) else ProxyRoutes(()))
         object.__setattr__(self, "network_revision", routes.revision)
-        object.__setattr__(self, "revision", hashlib.sha256(json.dumps(
-            effective, ensure_ascii=False, sort_keys=True, separators=(",", ":"),
-        ).encode()).hexdigest())
+        object.__setattr__(self, "revision", config_revision(effective))
+        # 只有随附组在建图时选定。远端来源由原目录持续发布，激活策略由每次执行冻结。
+        agents = payload["agents"]
+        object.__setattr__(self, "graph_revision", config_revision({
+            "tooling": payload.get("tooling"),
+            "plugins": payload.get("plugins"),
+            "bundled_groups": payload["resources"]["skill_sources"]["bundled_groups"],
+            "test_tools": payload.get("development", {}).get("test_tools", False),
+            "delegation": {key: (agent.get("name"), agent.get("description")) for key, agent in agents.items()},
+        }))
+        object.__setattr__(self, "agent_tool_revisions", MappingProxyType({
+            key: config_revision(agent.get("tools", {})) for key, agent in agents.items()
+        }))
+
+    def graph_model_inputs(self, binding: Mapping[str, Any]) -> tuple[str, dict[str, str | None]]:
+        """驻留键只含凭据摘要；另交编译作用域本次读取的环境值，避免排空旧代期间发生轮换。"""
+        models = []
+        credentials: dict[str, str | None] = {}
+        for recipe in binding["models"]:
+            model = dict(recipe)
+            environment = model.pop("proxy_environment", None)
+            if any(model.get(key, {}).get("proxy", {}).get("mode") == "environment"
+                   for key in ("network", "auth_network")):
+                if binding["config_revision"] == self.revision and environment == self.graph.proxy_environment:
+                    model["proxy_environment"] = self.network_revision
+                else:
+                    model["proxy_environment"] = ProxyRoutes.from_configuration(
+                        EnvironmentProxy(), environment=recipe["proxy_environment"],
+                    ).revision
+            key = model.get("api_key", "")
+            if key.startswith("${") and key.endswith("}"):
+                name = key[2:-1]
+                if name not in credentials:
+                    credentials[name] = os.environ.get(name)
+                value = credentials[name]
+                model["credential_version"] = sha256(value.encode()).hexdigest() if value is not None else None
+            elif key and not key.startswith("secret:"):
+                model["api_key"] = sha256(key.encode()).hexdigest()
+            models.append(model)
+        # 请求扩展允许布尔和数字，不能用 Python 的 True == 1 判断线上等价。
+        inputs = {key: value for key, value in binding.items() if key not in {"models", "config_revision", "model_plan_name"}}
+        return json.dumps({**inputs, "models": models}, ensure_ascii=False, sort_keys=True, separators=(",", ":")), credentials
 
     def to_dict(self) -> dict[str, Any]:
         value = json.loads(self.canonical_json)

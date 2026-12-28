@@ -11,7 +11,7 @@ from typing import Literal
 
 from app.core.identifier import validate_gateway_id
 from app.core.workspace_identity import validate_workspace_id
-from app.gateway.ssh_command import ssh_path_option
+from app.gateway.ssh_command import capture_ssh_command, ssh_executable, ssh_path_option
 from configs.backyard import SSH_KEY_NAME, install_gateway_development_assets
 
 READY_TIMEOUT_SECONDS = 60
@@ -48,7 +48,6 @@ class GatewayTargetE2EPaths:
 
 def build_remote_pair_command(target: GatewaySshTarget) -> str:
     if target.platform == "windows":
-        # TODO: 获得 VMware Windows 资源后执行真实联邦配对 E2E。
         python = _remote_python(target)
         return (
             'powershell.exe -NoProfile -Command "'
@@ -358,13 +357,7 @@ def wait_for_remote_gateway_ready(
                 f"curl -fsS --max-time 5 http://127.0.0.1:{remote_gateway_port}"
                 "/api/gateway/health"
             )
-        result = subprocess.run(
-            ssh_command(target, remote_command),
-            capture_output=True,
-            text=True,
-            timeout=15,
-            check=False,
-        )
+        result = capture_ssh_command(ssh_command(target, remote_command), timeout=15)
         if result.returncode == 73:
             raise RuntimeError(
                 "容器内远程 Gateway 进程已退出: "
@@ -385,32 +378,10 @@ def stop_remote_gateway(target: GatewaySshTarget, process_id: str) -> None:
     _stop_remote_processes(target, [process_id])
 
 
-def run_checked_command(
-    command: list[str],
-    *,
-    env: dict[str, str] | None = None,
-    timeout: int = 120,
-) -> subprocess.CompletedProcess[str]:
-    result = subprocess.run(
-        command,
-        capture_output=True,
-        text=True,
-        env=env,
-        timeout=timeout,
-        check=False,
-    )
-    if result.returncode != 0:
-        raise RuntimeError(
-            "命令执行失败: "
-            f"{' '.join(command)}\nstdout:\n{result.stdout}\nstderr:\n{result.stderr}"
-        )
-    return result
-
-
 def ssh_command(target: GatewaySshTarget, remote_command: str) -> list[str]:
     target.known_hosts_path.parent.mkdir(parents=True, exist_ok=True)
     return [
-        "ssh",
+        ssh_executable(),
         "-o",
         ssh_path_option("IdentityFile", str(target.private_key)),
         "-p",
@@ -434,7 +405,13 @@ def run_ssh_command(
     *,
     timeout: int = 120,
 ) -> subprocess.CompletedProcess[str]:
-    return run_checked_command(ssh_command(target, remote_command), timeout=timeout)
+    result = capture_ssh_command(ssh_command(target, remote_command), timeout=timeout)
+    if result.returncode:
+        raise RuntimeError(
+            f"SSH 命令执行失败: target={target.target_id}, exit={result.returncode}, "
+            f"stdout={result.stdout}, stderr={result.stderr}"
+        )
+    return result
 
 
 def read_remote_workspace_owner(
@@ -474,13 +451,7 @@ def wait_for_ssh_ready(target: GatewaySshTarget) -> None:
     deadline = time.monotonic() + READY_TIMEOUT_SECONDS
     last_error = ""
     while time.monotonic() < deadline:
-        result = subprocess.run(
-            ssh_command(target, "echo ready"),
-            capture_output=True,
-            text=True,
-            timeout=5,
-            check=False,
-        )
+        result = capture_ssh_command(ssh_command(target, "echo ready"), timeout=5)
         if result.returncode == 0 and result.stdout.strip() == "ready":
             return
         last_error = result.stderr.strip()
@@ -511,13 +482,7 @@ def _stop_remote_processes(
                 "}",
             ]
         )
-        result = subprocess.run(
-            ssh_command(target, _powershell_command(script)),
-            capture_output=True,
-            text=True,
-            timeout=20,
-            check=False,
-        )
+        result = capture_ssh_command(ssh_command(target, _powershell_command(script)), timeout=20)
         if result.returncode != 0:
             raise RuntimeError(
                 "Windows 远端进程树清理失败: "
@@ -546,13 +511,7 @@ def _stop_remote_processes(
         'echo "远端进程仍在运行: $target_pid" >&2; exit 1; fi; '
         "fi; done"
     )
-    result = subprocess.run(
-        ssh_command(target, command),
-        capture_output=True,
-        text=True,
-        timeout=10,
-        check=False,
-    )
+    result = capture_ssh_command(ssh_command(target, command), timeout=10)
     if result.returncode != 0:
         raise RuntimeError(
             "POSIX 远端进程清理失败: "

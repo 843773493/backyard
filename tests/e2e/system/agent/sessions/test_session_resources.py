@@ -31,6 +31,7 @@ async def wait_for_background_task_resource(
 
 
 @pytest.mark.asyncio
+@pytest.mark.upstream("model", live_only=True)
 async def test_session_resource_api_lists_and_controls_model_created_background_task(
     client: httpx.AsyncClient,
 ):

@@ -266,6 +266,17 @@ async def test_declared_failure_bypasses_output_preview(mode, declaration):
         result = await middleware.awrap_tool_call(request, completed)
     assert result is source
     store.limit_message.assert_not_called()
+    store.alimit_message.assert_not_called()
+
+
+async def test_small_output_needs_no_worker_and_still_validates_utf8(workspace_root, monkeypatch):
+    store = ToolOutputStore(workspace_root=workspace_root)
+    monkeypatch.setattr("asyncio.to_thread", Mock(side_effect=AssertionError("短结果不需要工作线程")))
+    options = {"session_id": "ses_small", "tool_name": "read_file", "tool_call_id": "call"}
+    source = ToolMessage(content="内容\n📄", tool_call_id="call")
+    assert await store.alimit_message(message=source, **options) is source
+    with pytest.raises(UnicodeEncodeError):
+        await store.alimit_message(message=source.model_copy(update={"content": "\ud800"}), **options)
 
 
 def test_tool_output_uri_reopens_after_owner_restart_and_rejects_other_session(workspace_root, session_bundle_factory):

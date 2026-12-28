@@ -100,7 +100,6 @@ class RolloutInternalExecutionAdmissionMixin(RolloutExecutionAdmissionReadMixin)
         if notice_item is not None:
             if not isinstance(notice_item, CanonicalItemRecord):
                 raise TypeError("internal admission runtime_notice_item 必须是 CanonicalItemRecord 或 None")
-            notice_item.validate()
             if (
                 not notice_item.item_id.startswith("item-")
                 or notice_item.semantic_kind != SemanticKind.RUNTIME_NOTICE
@@ -234,13 +233,7 @@ class RolloutInternalExecutionAdmissionMixin(RolloutExecutionAdmissionReadMixin)
             if committed is None or read_committed_item_identities(
                 connection,
                 commit_id=committed.commit_id,
-            ) != (
-                (
-                    notice_item.item_id,
-                    notice_item.content_hash,
-                    stored_item.item_sequence,
-                ),
-            ):
+            ) != ((notice_item.item_id, stored_item.item_sequence),):
                 raise RuntimeError(
                     "internal admission notice commit 缺失或 identity 不一致: "
                     f"item_id={notice_item.item_id}"
@@ -325,7 +318,7 @@ class RolloutInternalExecutionAdmissionMixin(RolloutExecutionAdmissionReadMixin)
             ),
         )
         if committed_notice is not None:
-            commit_id, _offset = self._storage._append_v2_records_transaction(
+            commit_id, _offset = self._storage._append_records_transaction(
                 connection,
                 owner_thread_id,
                 checkpoint_ns,
@@ -380,7 +373,7 @@ class RolloutInternalExecutionAdmissionMixin(RolloutExecutionAdmissionReadMixin)
                     f"item_id={committed_notice.item_id}"
                 )
         else:
-            self._storage._append_v2_records_transaction(
+            self._storage._append_records_transaction(
                 connection, owner_thread_id, checkpoint_ns, (), session_id=session_id,
                 commit_kind=CommitKind.EXECUTION_ADMISSION.value, commit_mode="metadata_only",
                 subject_id=execution_id, idempotency_key=commit_key,

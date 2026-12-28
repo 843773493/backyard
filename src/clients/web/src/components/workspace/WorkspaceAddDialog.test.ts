@@ -29,12 +29,13 @@ describe("工作区设备选项", () => {
   test("本机使用用户可理解的名称和可用状态", () => {
     const [local] = buildWorkspaceAddGatewayChoices([createWorkspace({})]);
 
-    expect(local).toMatchObject({
+    expect(local).toEqual({
+      key: "local",
+      connectionId: null,
       kind: "local",
       name: "当前电脑",
-      detail: "当前电脑",
-      workspaceCount: 1,
-      statusLabel: "可用",
+      detail: "",
+      status: "ready",
     });
   });
 
@@ -42,33 +43,36 @@ describe("工作区设备选项", () => {
     const choices = buildWorkspaceAddGatewayChoices([
       createWorkspace({
         connection_kind: "remote_gateway",
-        remote_gateways: [{ gateway_connection_id: "connection-1", gateway_id: "gateway-1", name: "127.0.0.1", host: "127.0.0.1", port: 22222, username: "backyard", ssh_config_host: "backyard-gateway-e2e", remote_gateway_port: 8014, restart_required: false, status: "connected", generation: 1, attempt: 0, actions: [] }],
+        remote_gateways: [{ gateway_connection_id: "connection-1", registration_id: "1".repeat(32), gateway_id: "gateway-1", name: "127.0.0.1", host: "127.0.0.1", port: 22222, username: "backyard", ssh_config_host: "backyard-gateway-e2e", remote_gateway_port: 8014, restart_required: false, status: "connected", generation: 1, attempt: 0, actions: [] }],
       }),
     ]);
 
-    expect(choices[1]).toMatchObject({
+    expect(choices[1]).toEqual({
+      key: "connection-1",
+      connectionId: "connection-1",
       kind: "remote",
       name: "backyard-gateway-e2e",
       detail: "backyard@127.0.0.1:22222",
-      statusLabel: "SSH 已连接",
+      status: "ready",
     });
   });
 
-  test("没有别名和自定义名时使用 user@host，异常信息不会被吞掉", () => {
+  test("没有别名和自定义名时使用 user@host，连接失败时标为离线", () => {
     const choices = buildWorkspaceAddGatewayChoices([
       createWorkspace({
         connection_kind: "remote_gateway",
         connection_error: "SSH 握手超时",
-        remote_gateways: [{ gateway_connection_id: "connection-2", gateway_id: "gateway-2", name: "10.0.0.8", host: "10.0.0.8", port: 22, username: "dev", remote_gateway_port: 8014, restart_required: false, status: "connected", generation: 1, attempt: 0, actions: [] }],
+        remote_gateways: [{ gateway_connection_id: "connection-2", registration_id: "2".repeat(32), gateway_id: "gateway-2", name: "10.0.0.8", host: "10.0.0.8", port: 22, username: "dev", remote_gateway_port: 8014, restart_required: false, status: "connected", generation: 1, attempt: 0, actions: [] }],
       }),
     ]);
 
-    expect(choices[1]).toMatchObject({
+    expect(choices[1]).toEqual({
+      key: "connection-2",
+      connectionId: "connection-2",
+      kind: "remote",
       name: "dev@10.0.0.8",
       detail: "dev@10.0.0.8:22",
       status: "offline",
-      statusLabel: "SSH 连接异常",
-      error: "SSH 握手超时",
     });
   });
 });

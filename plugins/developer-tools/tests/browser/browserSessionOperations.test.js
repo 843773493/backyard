@@ -98,6 +98,32 @@ function transitionSession(onCommand = () => undefined) {
 }
 
 describe("浏览器帧回调与关闭的生命周期", () => {
+  test("工具截图等待原件发布，页面观察随操作终态只保存和通知一次", async () => {
+    const { browser, persisted } = transitionSession();
+    const states = [];
+    browser.on("state", state => states.push(state));
+    const writing = Promise.withResolvers();
+    const published = Promise.withResolvers();
+    browser.page.screenshot = async () => Buffer.from("png");
+    browser.manager.writeScreenshot = async (id, buffer) => {
+      writing.resolve([id, buffer.toString()]);
+      return published.promise;
+    };
+    const operation = browser.enqueueOperation({ actor: "agent", action: "screenshot" }, () => browser.screenshot({}));
+    expect(await writing.promise).toEqual([browser.id, "png"]);
+    expect(persisted).toHaveLength(0);
+    expect(states).toHaveLength(1);
+    expect(states[0].active_operation.action).toBe("screenshot");
+    published.resolve({ screenshot_id: "screenshot_ready" });
+    const result = await operation;
+    expect(result).toMatchObject({ screenshot_id: "screenshot_ready", byte_length: 3 });
+    expect(persisted).toHaveLength(1);
+    expect(states).toHaveLength(2);
+    for (const state of [persisted[0], states[1]]) {
+      expect(state).toMatchObject({ title: "page_first", active_operation: null, last_operation: result.operation });
+    }
+  });
+
   test("Agent 停止拒绝保留连接和修订；接纳后禁止后到附着和操作", async () => {
     const { browser } = transitionSession();
     const client = { close: () => { throw new Error("拒绝停止不应关闭用户连接"); } };

@@ -167,6 +167,7 @@ def test_plain_request_recovery_requires_explicit_source_identity(
         entry = second.selection[2]
         assert entry.ref.source_ref == first.selection[2].detail_ref
         assert entry.detail_ref != entry.ref.source_ref
+        assert entry.detail_ref.detail_id == entry.ref.source_ref.detail_id
         entry.detail_ref.require_owner(
             session_id, second.thread_id, second.assembly_id
         )
@@ -198,6 +199,7 @@ def test_sealed_detail_shape_is_typed_and_not_part_of_context_ref(
     included = [entry for entry in snapshot.selection if entry.detail_ref is not None]
     assert refs == {entry.detail_ref for entry in included}
     assert len(included) == 2
+    assert [entry.detail_ref.detail_id for entry in included] == ["source-0", "source-1"]
     for entry in included:
         assert not hasattr(entry.ref, "detail_ref")
         assert "detail_ref" not in entry.ref.to_dict()
@@ -295,7 +297,7 @@ def test_corrupt_typed_selection_binding_is_rejected_after_restart(
 
 
 @pytest.mark.parametrize(
-    "port,projection_saver", [("seal", None), ("prepare", "protected")],
+    "port,projection_saver", [("seal", None), ("ordinary", "protected"), ("exact", "protected")],
     indirect=["projection_saver"],
 )
 def test_seal_failure_keeps_prepared_details_out_of_durable_storage(frozen_provider_activation,
@@ -305,7 +307,7 @@ def test_seal_failure_keeps_prepared_details_out_of_durable_storage(frozen_provi
     thread = saver._storage.storage.main_thread_id(session_id)
     activation = (
         frozen_provider_activation(saver, plan_creation_idempotency_key='create:cleanup-prepare')
-        if port == 'prepare' else {}
+        if port != "seal" else {}
     )
 
     body = [{"type": "text", "text": "typed cleanup source"}]
@@ -393,8 +395,8 @@ def test_seal_failure_keeps_prepared_details_out_of_durable_storage(frozen_provi
                     turn_id="turn-1",
                     execution_id=str(arguments["execution_id"]),
                     context_source_manager=manager, tool_set_supplier=lambda: selected,
+                    exact_replay=port == "exact",
                     **frozen_provider_wire("typed-contract", "responses"),
-
                     **activation,
                 )
     assert durable_facts() == before
@@ -405,13 +407,17 @@ def test_seal_failure_keeps_prepared_details_out_of_durable_storage(frozen_provi
             f"SELECT plan_id, plan_state, assembly_id, seal_idempotency_key, seal_hash, seal_input_hash "
             f"FROM context_plans WHERE plan_id NOT IN ({plan_placeholders}) ORDER BY plan_id", plan_ids,
         ).fetchall()
-        assert len(plans) == 1
-        assert plans[0][1:] == ("unsealed", None, None, None, None)
         additions = connection.execute(
             f"SELECT request_only, assembly_id, contribution_ordinal, binding_manifest_json "
             f"FROM context_contributions WHERE contribution_id NOT IN ({contribution_placeholders})",
             contribution_ids,
         ).fetchall()
+        if port == "ordinary":
+            # 来源先登记，普通采用失败不能留下独立草稿或将来源绑定到失败请求。
+            assert plans == [] and additions
+        else:
+            assert len(plans) == 1
+            assert plans[0][1:] == ("unsealed", None, None, None, None)
         for request_only, assembly_id, contribution_ordinal, manifest in additions:
             assert (request_only, assembly_id, contribution_ordinal) == (1, None, None)
             assert set(json.loads(manifest)) == {"root_placement", "source_binding", "extensions"}

@@ -1,4 +1,4 @@
-"""v2 canonical item 的 JSONL/SQLite 原子提交协调器。
+"""当前 canonical Item 的 JSONL/SQLite 原子提交协调器。
 
 该模块只负责 item-bearing commit 的跨文件 durability barrier。SQLite schema、
 projection 生成和 session 业务状态仍由上层 storage owner 注入，避免把事务
@@ -20,6 +20,7 @@ from app.domain.itemized.enums import CommitKind, CommitMode, ControlOutcome
 from app.domain.itemized.errors import ItemSchemaError
 from app.domain.itemized.records import CanonicalItemRecord
 from app.services.infrastructure.rollout_context.storage.guards import (
+    JsonlPrefix,
     register_jsonl_guard,
 )
 from app.services.infrastructure.rollout_context.storage.serialization import (
@@ -129,7 +130,7 @@ def validate_stored_commit(
     )
     status = strict_text(commit[4], field=f"storage commit status: {commit_id}")
     if status != "committed":
-        raise RuntimeError(f"v2 storage commit 未收敛: commit_id={commit_id}")
+        raise RuntimeError(f"storage commit 未收敛: commit_id={commit_id}")
     commit_kind = strict_text(
         commit[5], field=f"storage commit kind: {commit_id}"
     )
@@ -138,16 +139,16 @@ def validate_stored_commit(
     )
     if commit_kind not in _COMMIT_KIND_VALUES:
         raise RuntimeError(
-            f"v2 storage commit kind 非法: commit_id={commit_id}, kind={commit_kind}"
+            f"storage commit kind 非法: commit_id={commit_id}, kind={commit_kind}"
         )
     if commit_mode not in _COMMIT_MODE_VALUES:
         raise RuntimeError(
-            f"v2 storage commit mode 非法: commit_id={commit_id}, mode={commit_mode}"
+            f"storage commit mode 非法: commit_id={commit_id}, mode={commit_mode}"
         )
     outcome = commit[7]
     if outcome is not None and not isinstance(outcome, str):
         raise RuntimeError(
-            f"v2 storage commit outcome 必须是字符串或 null: commit_id={commit_id}"
+            f"storage commit outcome 必须是字符串或 null: commit_id={commit_id}"
         )
     try:
         validate_commit_contract(
@@ -158,12 +159,12 @@ def validate_stored_commit(
         )
     except (ItemSchemaError, TypeError, ValueError) as error:
         raise RuntimeError(
-            f"v2 storage commit contract 非法: commit_id={commit_id}: {error}"
+            f"storage commit contract 非法: commit_id={commit_id}: {error}"
         ) from error
     metadata_json = commit[8]
     if not isinstance(metadata_json, str) or not metadata_json:
         raise RuntimeError(
-            f"v2 storage commit metadata_json 必须是非空字符串: commit_id={commit_id}"
+            f"storage commit metadata_json 必须是非空字符串: commit_id={commit_id}"
         )
     # 仅在本次完整校验内复用相同字节的纯解析结果；每条 commit 的合同和边界仍独立校验。
     if validated_metadata is None or metadata_json not in validated_metadata:
@@ -171,11 +172,11 @@ def validate_stored_commit(
             metadata_value = json.loads(metadata_json)
         except (TypeError, json.JSONDecodeError) as error:
             raise RuntimeError(
-                f"v2 storage commit metadata_json 非法: commit_id={commit_id}"
+                f"storage commit metadata_json 非法: commit_id={commit_id}"
             ) from error
         if not isinstance(metadata_value, Mapping) or _json(metadata_value) != metadata_json:
             raise RuntimeError(
-                "v2 storage commit metadata_json 不是 RFC 8785 JCS object: "
+                "storage commit metadata_json 不是 RFC 8785 JCS object: "
                 f"commit_id={commit_id}"
             )
         if "physical_record_count" in metadata_value or "compacted" in metadata_value:
@@ -187,7 +188,7 @@ def validate_stored_commit(
             validated_metadata.add(metadata_json)
     if end < start:
         raise RuntimeError(
-            f"v2 storage commit JSONL offset 链断裂: commit_id={commit_id}, start={start}, end={end}"
+            f"storage commit JSONL offset 链断裂: commit_id={commit_id}, start={start}, end={end}"
         )
     strict_text(commit[9], field=f"storage commit timestamp: {commit_id}")
     if commit_mode == CommitMode.METADATA_ONLY.value and (
@@ -281,6 +282,7 @@ def strict_optional_text(value: object, *, field: str) -> str | None:
 
 def validate_commit_boundary(
     connection: sqlite3.Connection, jsonl_size: int, *, database: Literal["main", "frozen"] = "main",
+    allow_damaged_locator: bool = False,
 ) -> int:
     """普通读写共用末尾提交边界；未消费旧历史由恢复或显式全检报告。"""
     meta = connection.execute(
@@ -308,19 +310,24 @@ def validate_commit_boundary(
     elif last_commit_id is not None or offset != 0:
         raise RuntimeError("database_meta.last_commit_id 或 committed_jsonl_offset 指向不存在的 storage commit")
     item = connection.execute(
-        f"SELECT item_sequence,jsonl_offset,jsonl_length FROM {database}.item_catalog ORDER BY item_sequence DESC LIMIT 1"
+        f"SELECT i.item_sequence,i.jsonl_offset,i.jsonl_length,c.jsonl_start_offset FROM {database}.item_catalog i "
+        f"LEFT JOIN {database}.storage_commits c ON c.commit_id=i.commit_id AND c.status='committed' "
+        "AND c.jsonl_record_count>0 AND c.jsonl_start_offset<c.jsonl_end_offset AND c.jsonl_end_offset=? "
+        "ORDER BY i.item_sequence DESC LIMIT 1", (offset,),
     ).fetchone()
-    if item is None:
-        catalog_end, sequence = 0, 0
-    else:
-        sequence = strict_non_negative_int(item[0], field="item_catalog.item_sequence")
-        item_offset = strict_non_negative_int(item[1], field="item_catalog.jsonl_offset")
-        length = strict_non_negative_int(item[2], field="item_catalog.jsonl_length")
-        if length == 0:
-            raise RuntimeError("item_catalog.jsonl_length 必须大于 0")
-        catalog_end = item_offset + length
-    if catalog_end != offset or sequence != last_sequence:
+    if (item is None and (offset or last_sequence)) or (item is not None and item[0] != last_sequence):
         raise RuntimeError("database_meta 与 item catalog 末尾边界不一致")
+    # 只读快照仍可按末条所属提交验证其实际坐标。写入和迁移必须先取得一致定位。
+    if item is not None:
+        _, at, length, commit_start = item
+        locator_ok = type(at) is int and type(length) is int and at >= 0 and length > 0 and at + length == offset
+        commit_ok = type(commit_start) is int and commit_start >= 0
+        if allow_damaged_locator:
+            valid = locator_ok or commit_ok
+        else:
+            valid = locator_ok and commit_ok and at >= commit_start
+        if not valid:
+            raise RuntimeError("database_meta 与 item catalog 末尾边界不一致")
     if jsonl_size < offset:
         raise RuntimeError("recovery_required: rollout.jsonl 小于 SQLite 已提交偏移")
     return offset
@@ -475,23 +482,57 @@ def read_committed_item_identities(
     connection: sqlite3.Connection,
     *,
     commit_id: int,
-) -> tuple[tuple[str, str, int], ...]:
+) -> tuple[tuple[str, int], ...]:
     """严格读取 commit 绑定的 canonical item identity。"""
     return tuple(
         (
             _required_text(row[0], field="item_catalog.item_id"),
-            _required_text(row[1], field="item_catalog.content_hash"),
-            _non_negative_int(row[2], field="item_catalog.item_sequence"),
+            _non_negative_int(row[1], field="item_catalog.item_sequence"),
         )
         for row in connection.execute(
-            "SELECT item_id, content_hash, item_sequence FROM item_catalog "
+            "SELECT item_id, item_sequence FROM item_catalog "
             "WHERE commit_id = ? ORDER BY item_sequence",
             (commit_id,),
         ).fetchall()
     )
 
 
-class V2ItemCommitCoordinator:
+def validate_committed_item_replay(
+    connection: sqlite3.Connection,
+    jsonl_path: Path,
+    *,
+    commit: CommittedStorageCommit,
+    items: Sequence[CanonicalItemRecord],
+    compare_sequence: bool = True,
+) -> None:
+    """只有实际重放才核对原字节。终态序号由首次提交分配，创建时间也沿用原值。"""
+    rows = connection.execute(
+        "SELECT item_id,item_sequence,created_at,jsonl_offset,jsonl_length FROM item_catalog "
+        "WHERE commit_id=? ORDER BY item_sequence", (commit.commit_id,),
+    ).fetchall()
+    if len(rows) != len(items) or len(rows) != commit.record_count:
+        raise ValueError("storage commit 幂等键冲突：item 数量不一致")
+    if not items:
+        return
+    offset = commit.offset_before
+    with jsonl_path.open("rb") as stream:
+        stream.seek(offset)
+        for item, (item_id, sequence, created_at, start, length) in zip(items, rows, strict=True):
+            if start != offset or length <= 0 or start + length > commit.offset_after:
+                raise RuntimeError(f"storage commit 重放时 item 边界不一致: {item_id}")
+            envelope = item.to_dict()
+            if not compare_sequence:
+                envelope["item_sequence"] = sequence
+            envelope["created_at"] = created_at
+            if (item_id != item.item_id or sequence != envelope["item_sequence"]
+                    or stream.read(length) != canonical_json_line(envelope)):
+                raise ValueError("storage commit 幂等键冲突：item identity/content/sequence 不一致")
+            offset += length
+    if offset != commit.offset_after:
+        raise RuntimeError(f"storage commit 重放时 JSONL 范围不一致: {commit.commit_id}")
+
+
+class ItemCommitCoordinator:
     """执行一批已经校验的 immutable item commit。"""
 
     def __init__(
@@ -499,9 +540,11 @@ class V2ItemCommitCoordinator:
         *,
         jsonl_path: Path,
         canonical_writer: CanonicalItemWriter,
+        observed_prefix: JsonlPrefix | None = None,
     ) -> None:
         self._jsonl_path = jsonl_path
         self._canonical_writer = canonical_writer
+        self._observed_prefix = observed_prefix
 
     def append(
         self,
@@ -568,17 +611,9 @@ class V2ItemCommitCoordinator:
             item_count=len(items),
         )
         if existing_commit is not None:
-            existing_items = read_committed_item_identities(
-                connection,
-                commit_id=existing_commit.commit_id,
+            validate_committed_item_replay(
+                connection, self._jsonl_path, commit=existing_commit, items=items,
             )
-            requested_items = tuple(
-                (item.item_id, item.content_hash, item.item_sequence) for item in items
-            )
-            if existing_items != requested_items:
-                raise ValueError(
-                    "storage commit 幂等键冲突：item identity/content/sequence 不一致"
-                )
             return existing_commit.commit_id, existing_commit.offset_after
 
         meta = connection.execute(
@@ -593,14 +628,19 @@ class V2ItemCommitCoordinator:
         current_offset = _non_negative_int(
             meta[1], field="database_meta.committed_jsonl_offset"
         )
-        if current_offset != self._jsonl_path.stat().st_size:
+        before = self._jsonl_path.stat()
+        original_file_size = before.st_size
+        if current_offset != original_file_size:
             raise RuntimeError("rollout JSONL 与 database_meta committed offset 不一致")
-        original_file_size = self._jsonl_path.stat().st_size
         prepared: list[tuple[CanonicalItemRecord, bytes, int]] = []
         offset = current_offset
+        batch_ids: set[str] = set()
         for item in items:
-            # 必须在追加文件前检查当前正文；metadata 提取不再重复完整校验。
-            item.validate()
+            if not isinstance(item, CanonicalItemRecord):
+                raise ItemSchemaError("写入需要已接纳的 CanonicalItemRecord")
+            if item.item_id in batch_ids:
+                raise ItemSchemaError(f"同批 canonical item_id 重复: {item.item_id}")
+            batch_ids.add(item.item_id)
             expected_sequence = last_item_sequence + len(prepared) + 1
             if item.item_sequence != expected_sequence:
                 raise ValueError(
@@ -608,16 +648,14 @@ class V2ItemCommitCoordinator:
                     f"expected={expected_sequence}, got={item.item_sequence}"
                 )
             existing = connection.execute(
-                "SELECT content_hash, item_sequence FROM item_catalog WHERE item_id = ?",
+                "SELECT 1 FROM item_catalog WHERE item_id = ?",
                 (item.item_id,),
             ).fetchone()
             if existing is not None:
-                if existing[0] != item.content_hash:
-                    raise ItemSchemaError(f"canonical item_id 内容不可变: {item.item_id}")
-                raise ValueError(f"canonical item_id 已存在: {item.item_id}")
+                raise ItemSchemaError(f"canonical item_id 已存在，内容不可变: {item.item_id}")
             # rollout.jsonl 只保存 CanonicalItemRecord；LangChain message 是
             # 可重建 projection，不能作为第二份 payload/identity 事实随 item
-            # 写入。旧 envelope 不在 v2 runtime 中降级读取，必须经过显式迁移。
+            # 写入。旧 envelope 不在当前 runtime 中降级读取，必须经过显式迁移。
             raw = canonical_json_line(item.to_dict())
             prepared.append((item, raw, offset))
             offset += len(raw)
@@ -643,6 +681,8 @@ class V2ItemCommitCoordinator:
                         stream.write(raw)
                     stream.flush()
                     os.fsync(stream.fileno())
+                if self._observed_prefix is not None:
+                    self._observed_prefix.appended(before, self._jsonl_path, offset)
             timestamp = _now() if timestamp is None else timestamp
             commit_cursor = connection.execute(
                 "INSERT INTO storage_commits(jsonl_start_offset, jsonl_end_offset, "
@@ -708,7 +748,7 @@ class V2ItemCommitCoordinator:
 __all__ = [
     "CanonicalItemWriter",
     "CommittedStorageCommit",
-    "V2ItemCommitCoordinator",
+    "ItemCommitCoordinator",
     "load_committed_idempotency_commit",
     "load_committed_storage_commit",
     "read_committed_item_identities",
@@ -718,4 +758,5 @@ __all__ = [
     "strict_text",
     "validate_commit_boundary",
     "validate_commit_contract",
+    "validate_committed_item_replay",
 ]

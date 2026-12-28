@@ -149,6 +149,7 @@ export interface MessageStreamState {
   threadId: string;
   turnId: string;
   turnStreamId: string;
+  streamEpoch?: string;
   executionId?: string;
   startedAt?: string;
   lastEventSeq: number;
@@ -180,6 +181,7 @@ export interface MessageStreamState {
   resourceRefs: Record<string, Record<string, unknown>>;
   recovery: Record<string, unknown> | null;
   pendingEvents: MessageStreamEvent[];
+  requiresSnapshot?: boolean;
   resumable: boolean;
   connectionStatus:
     | "connecting"

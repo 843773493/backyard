@@ -20,6 +20,7 @@ from app.services.infrastructure.config.state import (
     dump_json,
     load_json_object,
     validate_state_transition,
+    verify_inline_refresh,
 )
 
 from .sql_statements import (
@@ -214,12 +215,13 @@ class WorkspaceStateStoreSnapshotMixin:
         expected_pending_revision: int | None = None,
         expected_pending_state: ConfigLifecycleState | None = None,
         expected_fencing_token: str | None = None,
+        frozen_active_sources: dict[str, object] | None = None,
         event: ConfigEventInput | None = None,
     ) -> ConfigActiveSnapshotRecord:
         with closing(cast("WorkspaceStateStore", self)._database.connection()) as connection, connection:
             connection.execute("BEGIN IMMEDIATE")
             active_row = connection.execute(
-                "SELECT active_revision FROM config_active_snapshot WHERE config_domain = ?",
+                "SELECT active_revision, source_baseline_json, state FROM config_active_snapshot WHERE config_domain = ?",
                 (config_domain,),
             ).fetchone()
             current_active_revision = (
@@ -231,6 +233,13 @@ class WorkspaceStateStoreSnapshotMixin:
                     f"domain={config_domain}, current={current_active_revision}, "
                     f"expected={expected_active_revision}"
                 )
+            if frozen_active_sources is not None:
+                # 磁盘来源可能已有更新的用户候选。安装事务只消费锁内核实的 active。
+                if (active_row is None or active_row[2] != "active"
+                        or load_json_object(str(active_row[1]), field="active source baseline") != frozen_active_sources):
+                    raise ConfigConflictError("内置更新的 active 来源基线已变化")
+                verify_inline_refresh(frozen_active_sources, source_baseline)
+                expected_source_generation = expected_source_baseline = expected_layer_revisions = None
             if expected_source_generation is not None:
                 source_keys = tuple((expected_layer_revisions or {}).keys())
                 if not source_keys:

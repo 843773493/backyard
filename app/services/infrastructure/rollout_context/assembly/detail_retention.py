@@ -14,6 +14,9 @@ from app.services.infrastructure.rollout_context.assembly.detail_identity import
     detail_ref_from_key,
     detail_ref_key,
 )
+from app.services.infrastructure.rollout_context.assembly.replay_retention import (
+    APPLIED_RESOURCE_BODIES,
+)
 from app.services.infrastructure.rollout_context.runtime.detail_manifest import (
     RESOURCE_BODY_OWNER,
 )
@@ -29,6 +32,10 @@ from app.services.infrastructure.rollout_context.storage.transaction import stri
 
 _REFERENCE_QUERY_BATCH_SIZE = 100
 
+_APPLIED_RESOURCE_REFERENCE = (
+    f"EXISTS (SELECT 1 FROM ({APPLIED_RESOURCE_BODIES}) applied WHERE applied.detail_ref={{detail_ref}})"
+)
+
 # 请求、激活快照或候选退役后，仍由原引用检查保护正文。
 _RETIRED_DETAIL = (
     "("
@@ -36,10 +43,11 @@ _RETIRED_DETAIL = (
     "AND EXISTS (SELECT 1 FROM context_assemblies assembly WHERE assembly.assembly_id=detail.assembly_id "
     "AND assembly.session_id=detail.session_id AND assembly.thread_id=detail.thread_id "
     "AND assembly.replay_retired_at IS NOT NULL) "
-    "AND NOT EXISTS (SELECT 1 FROM context_assembly_selections selection WHERE selection.assembly_id=detail.assembly_id "
+    "AND NOT EXISTS (SELECT 1 FROM context_assembly_explicit_selections selection WHERE selection.assembly_id=detail.assembly_id "
     "AND selection.detail_ref=detail.detail_ref AND selection.included=1)) OR ("
     f"detail.assembly_id='{RESOURCE_BODY_OWNER}' "
     "AND NOT EXISTS (SELECT 1 FROM executions WHERE outcome='unknown') "
+    f"AND NOT {_APPLIED_RESOURCE_REFERENCE.format(detail_ref='detail.detail_ref')} "
     "AND detail.detail_ref NOT IN (SELECT detail_ref FROM resource_activation_bindings WHERE detail_ref IS NOT NULL)) OR ("
     "detail.retention_class IN ('resource_activation_payload','resource_activation_provenance') "
     "AND COALESCE((SELECT activation.payload_retired FROM resource_activation_snapshots activation "
@@ -68,7 +76,7 @@ _SUMMARY_RESULT_REFERENCE = (
     "JOIN context_assemblies assembly USING(assembly_id) "
     "WHERE json_extract(contribution.binding_manifest_json,'$.source_binding.summary_result_ref')={detail_ref} "
     "AND assembly.status IN ('sealed','terminal') "
-    "AND EXISTS (SELECT 1 FROM context_assembly_selections selection "
+    "AND EXISTS (SELECT 1 FROM context_assembly_explicit_selections selection "
     "WHERE selection.assembly_id=assembly.assembly_id AND selection.included=1 "
     "AND selection.contribution_id=contribution.contribution_id))"
 )
@@ -97,8 +105,9 @@ def _activation_referenced(
         return True
     return connection.execute(
         "SELECT 1 FROM resource_activation_bindings WHERE session_id = ? AND thread_id = ? "
-        "AND (snapshot_ref = ? OR detail_ref = ?) LIMIT 1",
-        (session_id, thread_id, detail_ref, detail_ref),
+        "AND (snapshot_ref = ? OR detail_ref = ?) UNION ALL SELECT 1 WHERE "
+        + _APPLIED_RESOURCE_REFERENCE.format(detail_ref="?") + " LIMIT 1",
+        (session_id, thread_id, detail_ref, detail_ref, detail_ref),
     ).fetchone() is not None
 
 
@@ -118,7 +127,7 @@ def _referenced(
         "WHERE d.session_id = ? AND d.thread_id = ? AND d.checkpoint_ns = ? AND d.detail_ref = ? "
         "AND (? IS NULL OR a.assembly_id = ?) AND a.status IN ('sealed','terminal') "
         "AND (a.detail_ref = d.detail_ref OR EXISTS ("
-        "SELECT 1 FROM context_assembly_selections s WHERE s.assembly_id = a.assembly_id "
+        "SELECT 1 FROM context_assembly_explicit_selections s WHERE s.assembly_id = a.assembly_id "
         "AND s.included = 1 AND s.detail_ref = d.detail_ref)) LIMIT 1",
         (session_id, thread_id, checkpoint_ns, detail_ref, assembly_id, assembly_id),
     ).fetchone() is not None:
@@ -303,7 +312,7 @@ class DetailRetentionMixin:
                     "AND d.checkpoint_ns = ? AND d.detail_ref = c.detail_ref "
                     "AND a.assembly_id = c.assembly_id AND a.status IN ('sealed','terminal') "
                     "AND (a.detail_ref = d.detail_ref OR EXISTS ("
-                    "SELECT 1 FROM context_assembly_selections AS s "
+                    "SELECT 1 FROM context_assembly_explicit_selections AS s "
                     "WHERE s.assembly_id = a.assembly_id AND s.included = 1 "
                     "AND s.detail_ref = d.detail_ref)))",
                     (checkpoint_ns,),
@@ -343,7 +352,8 @@ class DetailRetentionMixin:
                         "AND s.lineage_detail_ref = c.detail_ref AND s.payload_retired=0) OR EXISTS ("
                         "SELECT 1 FROM resource_activation_bindings AS b "
                         "WHERE b.session_id = c.session_id AND b.thread_id = c.thread_id "
-                        "AND (b.snapshot_ref = c.detail_ref OR b.detail_ref = c.detail_ref))",
+                        "AND (b.snapshot_ref = c.detail_ref OR b.detail_ref = c.detail_ref)) OR "
+                        + _APPLIED_RESOURCE_REFERENCE.format(detail_ref="c.detail_ref"),
                     )
                     context_keys.update(activation_keys)
                 referenced.update(refs_by_key[key] for key in context_keys)

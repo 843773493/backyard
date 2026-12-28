@@ -12,12 +12,13 @@ from dataclasses import replace
 from pathlib import Path
 from time import perf_counter
 from typing import Literal
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 import pytest
 
 from app.agents import agent_factory, tool_set_producer
+from app.core.job_event_bus import EventType
 from app.core.path_utils import get_session_path_resolver
 from app.core.resource_uri import thread_resource_uri
 from app.domain.itemized.epoch.prefix_epoch import EpochReason
@@ -26,6 +27,7 @@ from app.domain.itemized.hashing import sha256_jcs
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
+from app.services.orchestration.persistent_tasks import goal as goal_context
 from tests.harness.performance.report import distribution
 from tests.integration.backend.sessions.test_runtime_source_pipeline import (
     ModelReplayCase,
@@ -46,6 +48,7 @@ from tests.integration.backend.sessions.test_runtime_source_pipeline import (
 from tests.support.api_helpers import create_session, wait_for_opened_message
 from tests.support.e2e_control.harness import control_request
 from tests.support.goal_control import goal_control_payload
+from tests.support.sealed_request_audit import assert_ordinary_dispatch
 from tests.support.session_navigation.http_operations import submit_navigation_operation
 
 ROOT = "/api/v1/persistent-tasks"
@@ -119,17 +122,21 @@ async def _control(case: ModelReplayCase, task: dict, action: str) -> dict:
     })
 
 
-async def _run_input(case: ModelReplayCase, run: dict, *, wait_for_job: bool = True) -> dict:
-    """用正式定点回执取得实际领取的执行，Run 接收时可以尚无 Job。"""
+async def _run_input(
+    case: ModelReplayCase, run: dict, *, wait_for: Literal["job_id", "model_call_id"] | None = "job_id",
+) -> dict:
+    """按所需事实等候正式回执。Job 领取、上游实收、本地调用登记可以先后完成。"""
     async with asyncio.timeout(30):
         while True:
             response = await case.client.get(f"{ROOT}/{run['task_id']}/runs/{run['run_id']}")
             assert response.status_code == 200, response.text
             receipt = response.json()["data"]["input_receipt"]
             assert receipt is not None
-            if not wait_for_job or receipt["job_id"] is not None:
+            if wait_for is None or receipt[wait_for] is not None:
                 return receipt
-            assert receipt["disposition"] in {"queued", "pending_steering"}, receipt
+            assert receipt["disposition"] in {"queued", "pending_steering"} or (
+                wait_for == "model_call_id" and receipt["disposition"] == "applied"
+            ), receipt
             await asyncio.sleep(0.02)
 
 
@@ -147,9 +154,9 @@ async def test_task_queue_reorders_before_user_and_new_input_preserves_order(
     root = f"/api/v1/sessions/{session}/threads/{thread}"
     queue = f"/api/v1/sessions/{session}/pending-requests"
     controls = f"/api/v1/jobs/control?session_id={session}&thread_id={thread}"
-    await _post(case, controls, {"action": "pause", "operation_id": uuid4().hex})
+    paused = await _post(case, controls, {"action": "pause", "operation_id": uuid4().hex})
     run = await _run(case, task, await _check(case, task))
-    accepted = await _run_input(case, run, wait_for_job=False)
+    accepted = await _run_input(case, run, wait_for=None)
     assert accepted["job_id"] is accepted["execution_id"] is None and accepted["disposition"] == "queued"
     first_user = await _send(case, session, "U1")
     first_page = (await case.client.get(queue, params={"thread_id": thread})).raise_for_status().json()["data"]
@@ -180,7 +187,7 @@ async def test_task_queue_reorders_before_user_and_new_input_preserves_order(
         # 只延迟原来源的裁决，使用真实队列、Gateway 和模型传输。
         fault.setattr(store, "can_adopt_input", no_source_evidence)
         fault.setattr(queue_owner, "claim", claim)
-        await _post(case, controls, {"action": "resume", "expected_execution_id": None})
+        await _post(case, controls, {"action": "resume", "expected_execution_id": None, "expected_pause_id": paused["pause_id"]})
         assert looked_up and set(looked_up) == {(task["task_id"], run["run_id"])}
         attempts = claim.await_count
         assert attempts > 0
@@ -227,8 +234,8 @@ async def test_task_steering_shares_adoption_without_charging_the_entire_turn(so
         await asyncio.to_thread(case.control.acknowledged, tool, tool_phase, 25)
         queued = await _run(case, queue_task, await _check(case, queue_task))
         started = await _run(case, steer_task, await _check(case, steer_task))
-        normal = await _run_input(case, queued, wait_for_job=False)
-        steered = await _run_input(case, started, wait_for_job=False)
+        normal = await _run_input(case, queued, wait_for=None)
+        steered = await _run_input(case, started, wait_for=None)
         assert normal["disposition"] == "queued" and steered["disposition"] == "pending_steering"
         pending_payloads = (
             "SELECT COUNT(*) FROM composer_input_payloads p JOIN execution_queue q "
@@ -247,7 +254,7 @@ async def test_task_steering_shares_adoption_without_charging_the_entire_turn(so
         assert case.call_count(session, thread) == 1
         case.control.release(tool, tool_phase)
         await asyncio.to_thread(case.control.acknowledged, boundary, "model.response_ready", 25)
-        receipts = [await _run_input(case, run) for run in (queued, started)]
+        receipts = [await _run_input(case, run, wait_for="model_call_id") for run in (queued, started)]
         assert all(receipt["disposition"] == "applied" and receipt["job_id"] == user["job_id"]
                    and receipt["model_call_id"] == boundary for receipt in receipts), (receipts, boundary)
         assert receipts[0]["assembly_id"] == receipts[1]["assembly_id"]
@@ -369,6 +376,7 @@ async def test_context_only_task_is_saved_once_and_real_user_consumes_it(source_
     assert consumed["configuration"] == before["configuration"] and consumed["action_content"] == before["action_content"]
     proof = consumed["consumption"]
     assert proof is not None
+    assert proof["request_hash"] is None
     assert case.sql(session_id, thread_id, "SELECT m.execution_id,m.model_call_id,a.assembly_id,a.request_hash "
                     "FROM model_calls m JOIN context_assemblies a USING(assembly_id) WHERE m.dispatch_state='completed'") == [(
         proof["execution_id"], proof["model_call_id"], proof["assembly_id"], proof["request_hash"],
@@ -393,6 +401,7 @@ async def test_context_only_task_is_saved_once_and_real_user_consumes_it(source_
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("source_case", [{"managed_gateway": True}], indirect=True)
 async def test_published_reminder_is_read_at_next_tool_boundary_of_same_execution(
     source_case: RuntimeSourceCase,
 ) -> None:
@@ -535,14 +544,14 @@ async def test_after_delivery_task_runs_accepted_work_after_automatic_completion
     try:
         await asyncio.to_thread(case.control.acknowledged, user_call, "model.response_ready", 30)
         user_wire = case.request(user_call)
-        user_seal = sealed(user_call, saver).to_dict()
+        user_seal = sealed(user_call, saver)
         run = await _check(case, task)
         actual = await _run(case, task, run)
         current = (await case.client.get(f"{ROOT}/{task['task_id']}")).json()["data"]
         assert current["lifecycle"] == "complete" and current["revision"] == task["revision"] + 1
         assert case.call_count(session_id, thread_id) == 1
         assert "task-original-private" not in _wire_text(user_wire["messages"])
-        assert "task-original-private" not in _wire_text(user_seal["request_hash_preimage"])
+        assert_ordinary_dispatch(saver, user_seal, user_wire)
     finally:
         case.control.release(user_call, "model.response_ready")
     await _job(case, user["job_id"])
@@ -571,9 +580,9 @@ async def test_after_delivery_task_runs_accepted_work_after_automatic_completion
     assert not _wire_text(messages[result_index]["content"]).startswith("Error:")
     assert case.call_count(session_id, thread_id) == 4
     with RolloutCheckpointSaver(saver._storage.storage.sessions_dir) as cold:
-        assert sealed(user_call, cold).to_dict() == user_seal
+        assert sealed(user_call, cold).to_dict() == user_seal.to_dict()
         assert sealed(task_call, cold).to_dict() == task_seal
-        assert sealed(following_call, cold).request_hash == sealed(following_call, saver).request_hash
+        assert_ordinary_dispatch(cold, sealed(following_call, cold), following_wire)
 
 
 @pytest.mark.asyncio
@@ -637,7 +646,7 @@ async def test_busy_task_queues_without_fake_user_turn_and_cancels_unstarted_wor
     assert delivery["input_operation_id"] == barrier["details"]["input_operation_id"]
     await _job(case, user["job_id"])
     async with asyncio.timeout(20):
-        while (receipt := await _run_input(case, actual, wait_for_job=False))["disposition"] != "withdrawn":
+        while (receipt := await _run_input(case, actual, wait_for=None))["disposition"] != "withdrawn":
             await asyncio.sleep(0.02)
     assert receipt["job_id"] is None and receipt["execution_id"] is None and receipt["assembly_id"] is None
     await _composer_job(case, successor)
@@ -742,7 +751,7 @@ async def test_rollout_maintenance_waits_for_workspace_owner_without_changing_pe
     session, thread, _ = await _target(case)
     controls = f"/api/v1/jobs/control?session_id={session}&thread_id={thread}"
     queue = f"/api/v1/sessions/{session}/pending-requests"
-    await _post(case, controls, {"action": "pause", "operation_id": uuid4().hex})
+    paused = await _post(case, controls, {"action": "pause", "operation_id": uuid4().hex})
     contents = ("维护前的队首输入", "维护前的下一条输入")
     inputs = [await _send(case, session, content) for content in contents]
     expected = [item["message_id"] for item in inputs]
@@ -778,7 +787,7 @@ async def test_rollout_maintenance_waits_for_workspace_owner_without_changing_pe
     assert await pending() == expected
     assert case.call_count(session, thread) == 0
     calls = await case.plan(session, [{"content": "第一条已处理"}, {"content": "第二条已处理"}])
-    await _post(case, controls, {"action": "resume", "expected_execution_id": None})
+    await _post(case, controls, {"action": "resume", "expected_execution_id": None, "expected_pause_id": paused["pause_id"]})
     for accepted in inputs:
         await _composer_job(case, accepted)
     assert case.call_count(session, thread) == 2
@@ -1135,18 +1144,20 @@ async def test_persistent_task_policy_retires_legacy_goal_prompt_at_toolset_boun
 ) -> None:
     case = source_case
     session, thread, _ = await _target(case)
-    register = agent_factory.register_instruction_producer
+    instruction = agent_factory.InstructionProducerSpec
     policy_keys = tool_set_producer.build_toolset_policy_keys
     old_id = "instruction:goal-control"
     source_id = "instruction:persistent-tasks"
 
-    def register_legacy(manager, spec):
+    def legacy_instruction(**kwargs):
+        # 在建图收集本批来源身份前切换旧声明，仍由真实注册和控制事务核验归属。
+        spec = instruction(**kwargs)
         if spec.source_id == source_id:
             revision = sha256_jcs({"content": spec.content})
             spec = replace(spec, source_id=old_id, source_kind="goal_control_policy", name="Goal 控制规则",
                            root_placement="tail_only", policy_key=None, revision=revision,
                            update_binding=replace(spec.update_binding, publication_revision=revision))
-        register(manager, spec)
+        return spec
 
     def policy_frames(call, identity=source_id):
         return [
@@ -1162,7 +1173,7 @@ async def test_persistent_task_policy_retires_legacy_goal_prompt_at_toolset_boun
         return case.container.checkpointer.get_context_assembly(session, thread, assembly_id=assembly_id)
 
     with monkeypatch.context() as old_release:
-        old_release.setattr(agent_factory, "register_instruction_producer", register_legacy)
+        old_release.setattr(agent_factory, "InstructionProducerSpec", legacy_instruction)
         old_release.setattr(tool_set_producer, "build_toolset_policy_keys", lambda names, **_: policy_keys(names))
         old_call, = await case.plan(session, [{"content": "旧版正常结束"}], thread_id=thread)
         await _job(case, (await _send(case, session, "旧版用户消息"))["job_id"])
@@ -1198,6 +1209,73 @@ async def test_persistent_task_policy_retires_legacy_goal_prompt_at_toolset_boun
         else:
             assert binding.prefix.state.epoch.ordinal == new_epoch.ordinal + 1
     assert assembly(old_call).to_dict() == old_seal
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source_case", [{"model_protocol": "responses", "managed_gateway": True}], indirect=True)
+async def test_goal_slot_is_read_once_until_created_during_tool_batch(
+    source_case: RuntimeSourceCase, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    case = source_case
+    session, thread, _ = await _target(case)
+    database = case.container.workspace_activity_service.store
+    connect = database.connection
+    reads: list[str] = []
+    store = case.container.persistent_task_runtime.store
+    load_control = Mock(wraps=store.goal_model_state)
+    build_message = Mock(wraps=goal_context.goal_state_message)
+    monkeypatch.setattr(store, "goal_model_state", load_control)
+    monkeypatch.setattr(goal_context, "goal_state_message", build_message)
+
+    def track(statement: str) -> None:
+        if "FROM persistent_tasks t" in statement and "t.application_type='goal'" in statement and session in statement:
+            reads.append(statement)
+
+    def traced_connection() -> sqlite3.Connection:
+        connection = connect()
+        connection.set_trace_callback(track)
+        return connection
+
+    monkeypatch.setattr(database, "connection", traced_connection)
+    name = "goal-slot-fixed.txt"
+    content = "goal-slot-checked-content"
+    (case.workspace / name).write_text(content, encoding="utf-8")
+    calls = await case.plan(session, [
+        *(_tool_reply("read_file", {"path": name}, f"goal-slot-{index}") for index in range(6)),
+        {"content": "已完成核对。"},
+    ], thread_id=thread)
+    barrier = f"{calls[3]}:tool-call:goal-slot-3"
+    phase = "canonical.tool_result.before_commit"
+    case.control.arm(barrier, phase)
+    objective = "在工具运行期间新增的暂停目标"
+    try:
+        job = await _send(case, session, "连续检查工作区说明。")
+        await asyncio.to_thread(case.control.acknowledged, barrier, phase, 20)
+        before = len(reads)
+        created = await case.client.put(f"/api/v1/sessions/{session}/goal", json=await goal_control_payload(
+            case.client, session, {"objective": objective, "status": "paused"},
+        ))
+        created.raise_for_status()
+        after_control = len(reads)
+    finally:
+        case.control.release(barrier, phase)
+    await _job(case, job["job_id"])
+    case.write_actual("goal-slot", {"calls": calls, "reads": reads, "before": before,
+                                   "control_loads": load_control.call_count, "message_builds": build_message.call_count,
+                                   "after_control": after_control, "requests": case.requests()})
+    for index, call in enumerate(calls[1:]):
+        output, = [
+            item["output"] for item in case.request(call)["input"]
+            if item.get("type") == "function_call_output" and item["call_id"] == f"goal-slot-{index}"
+        ]
+        assert content in output
+    assert all(objective not in _wire_text(case.request(call)["input"]) for call in calls[:4])
+    assert all(objective in _wire_text(case.request(call)["input"]) for call in calls[4:])
+    # JOB_STARTED 的归属和控制写入各自核对，模型准备每个稳定区间只查一次。
+    assert sum("control_origin" in sql for sql in reads[:before]) == 1
+    assert sum("control_origin" in sql for sql in reads[after_control:]) == 1
+    assert load_control.call_count == 2
+    build_message.assert_called_once()
 
 
 @pytest.mark.asyncio
@@ -1264,9 +1342,29 @@ async def test_goal_edit_during_tool_batch_only_updates_the_next_request(source_
 @pytest.mark.asyncio
 @pytest.mark.parametrize("source_case", [{"model_protocol": "responses"}], indirect=True)
 @pytest.mark.parametrize("tool_batch", [False, True], ids=["terminal", "inflight"])
-async def test_goal_budget_only_closes_the_original_turn(source_case: RuntimeSourceCase, tool_batch: bool) -> None:
+async def test_goal_budget_only_closes_the_original_turn(
+    source_case: RuntimeSourceCase, tool_batch: bool, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     case = source_case
     session_id, thread_id, _ = await _target(case)
+    store = case.container.persistent_task_runtime.store
+    accounting = Mock(wraps=store.goal_job_accounting)
+    monkeypatch.setattr(store, "goal_job_accounting", accounting)
+    publish = case.container.job_event_bus.publish
+    started_reads: list[tuple[str, int]] = []
+
+    async def observe_start(**event):
+        if event["event_type"] != EventType.JOB_STARTED:
+            return await publish(**event)
+        # 只统计启动归属，排除工具读取、用量结算和后续状态观察。
+        with monkeypatch.context() as scope:
+            read = Mock(wraps=store.goal_read)
+            scope.setattr(store, "goal_read", read)
+            result = await publish(**event)
+            started_reads.append((result.job_id, read.call_count))
+            return result
+
+    monkeypatch.setattr(case.container.job_event_bus, "publish", observe_start)
     terminal = {"content": "只报告已完成的工作。"}
     if tool_batch:
         call = _tool_reply("manage_task", {"kind": "goal", "action": "get"}, "goal-budget-get")
@@ -1305,7 +1403,11 @@ async def test_goal_budget_only_closes_the_original_turn(source_case: RuntimeSou
         assert case.sql(session_id, thread_id, "SELECT COUNT(*) FROM turn_records") == [(1,)]
         assert case.sql(session_id, thread_id, "SELECT job_id,execution_id FROM runtime_execution_wakeups") == [wakeup]
         assert case.call_count(session_id, thread_id) == len(calls)
-        case.write_actual(f"goal-budget-{tool_batch}", {"state": state, "wakeup": wakeup, "requests": case.requests()})
+        assert [call.args for call in accounting.call_args_list] == [(state["goal_id"], wakeup[0])] * len(calls)
+        case.write_actual(f"goal-budget-{tool_batch}", {"state": state, "wakeup": wakeup, "requests": case.requests(),
+                                                        "started_reads": started_reads,
+                                                        "accounting_reads": accounting.call_count})
+        assert started_reads == [(wakeup[0], 1)]
     finally:
         if tool_batch:
             case.control.release(calls[1], "model.response_ready")
@@ -1609,7 +1711,7 @@ async def test_session_archival_serializes_with_messages_and_persistent_task(res
     rejected = await case.client.post(f"{root}/messages", json=next_message)
     assert rejected.status_code == 409 and rejected.json()["detail"]["code"] == "session_archived", rejected.text
     blocked_resume = await case.client.post(control_path, json={
-        "action": "resume", "expected_execution_id": control["execution_id"],
+        "action": "resume", "expected_execution_id": control["execution_id"], "expected_pause_id": control["pause_id"],
     })
     assert blocked_resume.status_code == 409
     queue_path = f"{root}/pending-requests"
@@ -1641,7 +1743,10 @@ async def test_session_archival_serializes_with_messages_and_persistent_task(res
     assert (sent["disposition"], sent["job_id"], sent["turn_id"]) == ("queued", None, None)
     assert (await case.client.get(control_path)).json()["data"]["state"] == "paused"
     assert case.call_count(session_id, thread_id) == 1
-    await _post(case, control_path, {"action": "resume", "expected_execution_id": restarted_control["execution_id"]})
+    await _post(case, control_path, {
+        "action": "resume", "expected_execution_id": restarted_control["execution_id"],
+        "expected_pause_id": restarted_control["pause_id"],
+    })
     await _job(case, (await wait_for_opened_message(case.client, queued))["job_id"])
     await _job(case, (await wait_for_opened_message(case.client, sent))["job_id"])
     assert case.call_count(session_id, thread_id) == 3

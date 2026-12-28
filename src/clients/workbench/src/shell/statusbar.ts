@@ -178,7 +178,8 @@ ${detail}`, command: 'backyard.debug.manage',
   }
 }
 
-registerWorkbenchContribution2('backyard.statusbar', HarnessStatusbar, WorkbenchPhase.AfterRestored);
+// 先登记窗口共用的管理目录观察，恢复中的编辑器才能在首个远端请求前等待目录首帧。
+registerWorkbenchContribution2('backyard.statusbar', HarnessStatusbar, WorkbenchPhase.BlockRestore);
 
 registerAction2(class extends Action2 {
   constructor() { super({ id: gatewayMenuCommand, title: { value: t('gateway.control.connections'), original: 'Remote Connections' }, f1: false }); }

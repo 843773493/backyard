@@ -46,7 +46,7 @@ def test_c3_linux_identity_uses_saved_launch_arguments_without_reading_cmdline(
     executable = Path(sys.executable).resolve()
     start_ticks = "394396094"
     stat_fields = ["S", "1", str(pid), str(pid), *(["0"] * 15), start_ticks]
-    launch_arguments = [str(executable), "-D", "-e", "-f", str(config_file)]
+    launch_arguments = [str(executable), "-D", "-E", str(ssh_root / "sshd.log"), "-f", str(config_file)]
     process = SimpleNamespace(pid=pid, args=launch_arguments)
     original_read_text = Path.read_text
     original_read_bytes = Path.read_bytes
@@ -100,7 +100,7 @@ def test_c3_non_linux_posix_identity_uses_psutil(
     config_file = ssh_root / "sshd_config"
     pid = 42_002
     executable = Path(sys.executable).resolve()
-    launch_arguments = [str(executable), "-D", "-e", "-f", str(config_file)]
+    launch_arguments = [str(executable), "-D", "-E", str(ssh_root / "sshd.log"), "-f", str(config_file)]
     process = SimpleNamespace(pid=pid, args=launch_arguments)
     create_time = 1_790_000_123.125
     process_probe = SimpleNamespace(
@@ -144,7 +144,7 @@ def test_c3_windows_identity_is_revalidated_before_process_tree_termination(
     config_file = ssh_root / "sshd_config"
     pid = 42_003
     executable = Path(sys.executable).resolve()
-    launch_arguments = [str(executable), "-D", "-e", "-f", str(config_file)]
+    launch_arguments = [str(executable), "-D", "-E", str(ssh_root / "sshd.log"), "-f", str(config_file)]
     process = SimpleNamespace(pid=pid, args=launch_arguments)
     start_time = [1_790_000_123.125]
     parent_probe = SimpleNamespace(

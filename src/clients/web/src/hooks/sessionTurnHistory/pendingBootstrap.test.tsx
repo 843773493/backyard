@@ -235,7 +235,8 @@ describe("useSessionTurnHistory pending bootstrap", () => {
       } else {
         expect(projected.assistantMessages).toBe(live.assistantMessages);
         expect(projected.events).toBe(live.events);
-        expect(projected.responseItems).toBeUndefined();
+        // 活动投影保留已经读取的历史成员，实时消息与事件仍沿用原对象。
+        expect(projected.responseItems).toEqual(order === "metadata_then_full" || order === "full_then_metadata" ? fullParts : []);
       }
       if (order === "metadata_then_full" || order === "full_then_metadata") {
         expect(currentState.turnTimelinesByThreadScope.get(SCOPE_KEY)?.turnsById[turnId]?.response_items)

@@ -1,4 +1,4 @@
-"""ConfigSourceLayersMixin：ConfigService 的 source-layer 读取与来源权威表方法族（纯搬迁）。"""
+"""工作区配置来源的读取、校验与导入。"""
 
 from __future__ import annotations
 
@@ -164,14 +164,15 @@ class ConfigSourceLayersMixin:
         workspace_id: str | None = None,
         schema_path: Path | None = None,
         entry: Path | None = None,
+        locations: Mapping[Path, tuple[str, ConfigSourceLayer]] | None = None,
     ) -> ConfigGraph:
         schema = self._load_schema(schema_path)
         if entry is None:
             entry = (get_workspace_config_path(self._workspace_root) if self._workspace_root is not None
                      else self._get_workspace_local_config_path())
-        known = self._source_locations()
+        known = self._source_locations() if locations is None else locations
         overrides = self._runtime_config_overrides if runtime_override is None else runtime_override
-        inline_path = self._inline_config_path.resolve()
+        inline_path = self._inline_config_path.resolve() if frozen_inline_uri is not None else None
         owner_id = workspace_id or self._source_owner_workspace_id or (
             load_or_create_workspace_id(self._workspace_root) if self._workspace_root is not None else user_scope_id()
         )
@@ -182,7 +183,7 @@ class ConfigSourceLayersMixin:
                 return frozen_inline_uri
             return self._source_uri_for_path(path, workspace_id=owner_id, locations=known)
 
-        return ConfigGraph(
+        graph = ConfigGraph(
             domain="workspace", version=WORKSPACE_CONFIG_VERSION,
             owner_id=owner_id,
             entry=entry, aliases={"builtin:workspace": self._inline_config_path,
@@ -199,6 +200,11 @@ class ConfigSourceLayersMixin:
             proxy_environment=capture_proxy_environment(),
             document_schema=schema,
         )
+        # 每次重新授权并读取实际文件，只复用两次都未被草稿替换的同内容节点。
+        current = getattr(self, "_candidate_source_graph", None)
+        if current is not None:
+            graph.reuse_validated_nodes_from(current)
+        return graph
 
     def configuration_file_graph(
         self, *, schema_path: Path, workspace_id: str | None, inline_uri: str,
@@ -227,59 +233,81 @@ class ConfigSourceLayersMixin:
                 resolved[json_pointer((provider_id, model_id))] = graph.resolve_model(provider_id, model_id)
         return resolved
 
+    @staticmethod
+    def _validate_source_layer(source: Mapping[str, object], key: str, layer: ConfigSourceLayer) -> None:
+        check_private_input_source(source, key)
+        settings = cast(Mapping[str, Mapping[str, object]], source["settings"])
+        if layer in {"user", "user_local"} and workspace_plugin_entries(settings.get("workspace", {})):
+            raise ValueError("plugins.runtime.entries 只能写入明确工作区的配置来源")
+
     def _read_effective_config(
         self, *, source_override: tuple[str, dict[str, object]] | None = None,
-        import_sources: bool = True, source_payloads: dict[str, dict[str, object]] | None = None,
-        source_files: dict[str, StableConfigFile] | None = None, operation_only: bool = False,
+        mode: Literal["import", "candidate", "inspect", "values"],
+        source_payloads: dict[str, dict[str, object]] | None = None,
+        source_files: dict[str, StableConfigFile] | None = None,
         frozen_files: Mapping[Path, StableConfigFile] | None = None,
+        locations: Mapping[Path, tuple[str, ConfigSourceLayer]] | None = None,
     ) -> tuple[dict[str, Any], tuple[Path, ...], tuple[ConfigSource, ...], Path, ConfigGraph]:
         """唯一显式父链；来源物化仍由原 Workspace store 和 fan-out owner 持有。"""
+        validate_candidate = mode in {"import", "candidate"}
+
         def read_source(path: Path) -> StableConfigFile:
             require_settled_config_migration(path)
             if frozen_files is not None and path in frozen_files:
                 return frozen_files[path]
             return read_stable_config_file(path)
 
-        locations = self._source_locations()
-        paths = {key: path for path, (key, _) in locations.items()}
-        current = getattr(self, "_candidate_source_graph", None)
-        if current is not None:
-            paths.update({current.source_keys[uri]: path for uri, path in current.source_locations.items()})
-        overrides = ({self._source_uri_for_path(paths[source_override[0]], locations=locations): source_override[1]}
-                     if source_override is not None else None)
-        graph = self._build_source_graph(document_overrides=overrides, read_source=read_source)
-        self._candidate_source_graph = graph
+        if locations is None:
+            locations = self._source_locations()
+        overrides = None
+        if source_override is not None:
+            key, document = source_override
+            path, _, _ = cast("ConfigService", self)._source_target(key, locations=locations)
+            if path is None:
+                raise ValueError("配置来源没有文件正文")
+            overrides = {self._source_uri_for_path(path, locations=locations): document}
+        graph = self._build_source_graph(document_overrides=overrides, read_source=read_source, locations=locations)
         try:
             scope = graph.resolve_scope()
             workspace = cast(Mapping[str, ConfigValue], scope.settings["workspace"])
             # 所有已配置消费者在发布前解析，暖读与历史恢复不延迟读取新文件。
             self.resolve_configured_models(graph, workspace)
             # 声明所依赖的文件也进入同一份来源基线，包括被工作区覆盖的共享成员。
-            self._resolve_source_declarations(graph, validate=not operation_only)
+            self._resolve_source_declarations(graph, validate=validate_candidate)
         except Exception as error:
-            if import_sources:
+            if mode == "import":
                 self._record_failed_source_read(graph, error)
             raise
+        finally:
+            # 候选在线程内构建；只交接解析结束的图，失败时仍保留已发现的监听路径。
+            self._candidate_source_graph = graph
         ordered = list(dict.fromkeys([node.location.path for node in scope.chain] + list(graph.dependencies)))
         source_uris = {path: uri for uri, path in graph.source_locations.items()}
         details = []
-        source_configs: dict[Path, dict[str, object]] = {}
+        documents = graph.source_documents
+        source_configs: dict[Path, Mapping[str, object]] = {}
         for precedence, path in enumerate(ordered):
             uri = source_uris[path]
             key = graph.source_keys[uri]
             _, layer = self._source_identity(path, locations=locations)
             file = graph.dependencies[path]
-            document = cast(dict[str, object], thaw(graph.source_documents[uri]))
-            check_private_input_source(document, key)
-            source_configs[path] = document
-            business = cast(dict[str, object], document["settings"]).get("workspace", {})
-            if layer in {"user", "user_local"} and workspace_plugin_entries(business):
-                raise ValueError("plugins.runtime.entries 只能写入明确工作区的配置来源")
-            if not operation_only:
+            source = documents[uri]
+            self._validate_source_layer(source, key, layer)
+            source_configs[path] = source
+            if source_files is not None:
+                source_files[key] = file
+            # 只读工具不编辑文件，无需读取各层数据库正文或构造编辑基线。
+            if mode == "values":
+                continue
+            document = cast(dict[str, object], thaw(source))
+            if source_payloads is not None:
+                source_payloads[key] = document
+            if validate_candidate:
                 prepare_config_for_persistence(document, resolve_environment=False)
+                business = cast(dict[str, dict[str, object]], document["settings"]).get("workspace", {})
                 ConfigAgentToolsMixin._preflight_custom_tool_factories(business)
             record = self._workspace_state_store.get_source_layer(key) if self._workspace_state_store is not None else None
-            if import_sources and self._workspace_state_store is not None and layer != "inline":
+            if mode == "import" and self._workspace_state_store is not None and layer != "inline":
                 verify_stable_config_file(file)
                 previous_generation = record.source_generation if record is not None else 0
                 shared_key = self._shared_source_key(key)
@@ -295,17 +323,15 @@ class ConfigSourceLayersMixin:
                 source_key=key, presence="present", layer_revision=record.layer_revision if record else None,
                 layer_digest=record.layer_digest if record else file.digest,
                 source_generation=record.source_generation if record else None))
-            if source_payloads is not None:
-                source_payloads[key] = document
-            if source_files is not None:
-                source_files[key] = file
         if self._runtime_config_overrides:
-            details.append(replace(self._runtime_override_source(), precedence=len(details)))
+            if mode != "values":
+                details.append(replace(self._runtime_override_source(), precedence=len(details)))
             if source_payloads is not None:
                 source_payloads[self._RUNTIME_OVERRIDE_CONFIG_KEY] = {"settings": {"workspace": {"ui": dict(self._runtime_config_overrides)}}}
-        settings = cast(dict[str, object], thaw(scope.settings))
+        # 只读投影在脱敏时才需要可变副本，直接使用已验证的不可变配置。
+        settings = scope.settings if mode == "values" else cast(dict[str, object], thaw(scope.settings))
         config = {**settings["workspace"], "network": settings["network"], "config_version": WORKSPACE_CONFIG_VERSION}
-        if not operation_only:
+        if validate_candidate:
             self._validate_agent_tool_policies(config)
         return config, tuple(ordered), tuple(details), self._resolve_schema_path(source_configs=source_configs), graph
 
@@ -336,16 +362,19 @@ class ConfigSourceLayersMixin:
             visit(scope.settings[namespace], (namespace,))
         return result
 
-    def _read_saved_source_view(self) -> tuple[
+    def _read_saved_source_view(
+        self, *, values_only: bool = False, locations: Mapping[Path, tuple[str, ConfigSourceLayer]] | None = None,
+    ) -> tuple[
         dict[str, Any], dict[str, dict[str, object]],
-        dict[str, StableConfigFile], dict[str, ConfigSourceBaselineDTO],
+        dict[str, StableConfigFile], dict[str, ConfigSourceBaselineDTO], ConfigGraph,
     ]:
         """读取本次保存态及原来源版本；不导入来源、发布候选或执行运行时审计。"""
         service = cast("ConfigService", self)
         layers: dict[str, dict[str, object]] = {}
         files: dict[str, StableConfigFile] = {}
-        config, _, sources, _, _ = service._read_effective_config(
-            import_sources=False, source_payloads=layers, source_files=files, operation_only=True,
+        config, _, sources, _, graph = service._read_effective_config(
+            mode="values" if values_only else "inspect", source_payloads=None if values_only else layers,
+            source_files=files, locations=locations,
         )
         baseline = {}
         for source in sources:
@@ -358,7 +387,7 @@ class ConfigSourceLayersMixin:
                 file_presence=file.presence if file is not None else None,
                 file_digest=file.digest if file is not None else None,
             )
-        return config, layers, files, baseline
+        return config, layers, files, baseline, graph
 
     def _runtime_override_source(self) -> ConfigSource:
         # runtime_override 是逻辑来源；物理 carrier 不属于来源身份，且没有来源文件，

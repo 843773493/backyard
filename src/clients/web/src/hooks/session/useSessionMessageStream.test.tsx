@@ -186,7 +186,10 @@ function eventBlock(event: MessageStreamEvent): string {
 
 /** 由事件序列拼出完整的 application/x-ndjson 响应。 */
 function eventResponse(events: MessageStreamEvent[]): Response {
-  return new Response(events.map(eventBlock).join(""), {
+  const position = JSON.stringify({ type: "event", event: "transcript.history_version", id: null, data: {
+    projection_epoch: 1, history_view_revision: 1, active_turn_stream_id: events[0]!.turn_stream_id, stream_epoch: "test",
+  } }) + "\n";
+  return new Response(position + events.map(eventBlock).join(""), {
     status: 200,
     headers: { "content-type": "application/x-ndjson", "X-Message-Stream-ID": events[0]!.turn_stream_id },
   });
@@ -240,7 +243,7 @@ function openAfterTerminalStreamResponse(): Response {
 function snapshotStreamResponse(failureJson: string): Response {
   return eventResponse([
     streamEvent("failure_norm", "ses_failure_norm", "turn_failure_norm", 1, "stream.snapshot", {
-      snapshot_seq: 1,
+      snapshot_seq: 1, stream_epoch: "test",
       stream_status: "failed",
       agent_loop_status: "failed",
       current_attempt: 1,
@@ -325,6 +328,67 @@ async function flushReconnectRounds(
 }
 
 describe("useSessionMessageStream 有界重连", () => {
+  test("按不同 Thread 限制页面观察，共享和释放原观察不占新名额", async () => {
+    const open = spyOn(messageStreamApi, "streamThreadTranscript").mockResolvedValue(undefined);
+    const failure = mock((_message: string) => {});
+    const watch = (id: number) => observeTranscript(49_759, {
+      sessionId: "ses_page_budget", threadId: `thr_${id}`, workspaceRequestKey: WORKSPACE_KEY,
+    }, { failure });
+    const stops = Array.from({ length: 16 }, (_, i) => watch(i));
+    try {
+      stops.push(watch(0), watch(16));
+      await Promise.resolve();
+      expect(open).toHaveBeenCalledTimes(16);
+      expect(failure).toHaveBeenCalledTimes(1);
+      expect(failure.mock.calls[0][0]).toContain("页面");
+      stops[1]();
+      stops.push(watch(16));
+      await Promise.resolve();
+      expect(open).toHaveBeenCalledTimes(17);
+    } finally {
+      for (const stop of stops) stop();
+    }
+  });
+
+  test("多个块合计超限撤销续点，超额快照只报告容量错误", async () => {
+    const sessionId = "ses_body_limit", turnId = "turn_body_limit";
+    let receive!: Parameters<typeof messageStreamApi.streamThreadTranscript>[2];
+    spyOn(messageStreamApi, "streamThreadTranscript").mockImplementation(async (_port, _owner, options) => {
+      receive = options;
+    });
+    const stop = observeTranscript(49_759, {
+      sessionId, threadId: "thr_00000000400070008000000000000002", workspaceRequestKey: WORKSPACE_KEY,
+    }, {});
+    try {
+      await Promise.resolve();
+      receive.onHistoryVersion({ projection_epoch: 1, history_view_revision: 1,
+        active_turn_stream_id: "strm_bulk", stream_epoch: "bulk" });
+      let seq = 0;
+      const send = (kind: MessageStreamEvent["type"], payload: Record<string, unknown>) =>
+        receive.onEvent(streamEvent("bulk", sessionId, turnId, ++seq, kind, payload));
+      send("stream.opened", {});
+      const blocks = Array.from({ length: 4 }, (_, index) => ({
+        block_id: `block_${index}`, carrier_type: "text", block_index: index,
+        text: "文".repeat(256 * 1024), status: "completed", items: [],
+      }));
+      for (const { text, ...block } of blocks.slice(0, 3)) {
+        send("block.started", block);
+        send("block.delta", { block_id: block.block_id, text, operation: "append" });
+      }
+      expect(receive.cursor()?.afterSeq).toBe(seq);
+      send("block.started", { block_id: blocks[3].block_id, carrier_type: "text", block_index: 3 });
+      expect(() => send("block.delta", {
+        block_id: blocks[3].block_id, text: blocks[3].text, operation: "append",
+      })).toThrow("展示上限");
+      expect(receive.cursor()).toBeNull();
+      expect(() => send("stream.snapshot", { snapshot_seq: seq + 1, blocks, stream_status: "open",
+        tool_calls: [], tool_executions: [], activities: [], model_calls: [], resource_refs: [],
+      })).toThrow("快照超过");
+    } finally {
+      stop();
+    }
+  });
+
   test("两个视图共享原 Thread 订阅，换 execution 后忽略原流迟到终态", async () => {
     installGatewayTestWindow(49_759);
     const sessionId = "ses_shared_transcript";
@@ -343,15 +407,15 @@ describe("useSessionMessageStream 有界重连", () => {
     try {
       expect(stream).toHaveBeenCalledTimes(1);
       await act(async () => {
-        observe.onHistoryVersion({ projection_epoch: 1, history_view_revision: 1, active_turn_stream_id: "strm_first" });
+        observe.onHistoryVersion({ projection_epoch: 1, history_view_revision: 1, active_turn_stream_id: "strm_first", stream_epoch: "first" });
         observe.onEvent({ ...streamEvent("first", sessionId, turnId, 1, "stream.opened", {}), execution_id: "exec_first" });
         observe.onEvent({ ...streamEvent("first", sessionId, turnId, 2, "stream.completed", {}), execution_id: "exec_first" });
-        observe.onHistoryVersion({ projection_epoch: 1, history_view_revision: 2, active_turn_stream_id: "strm_second" });
+        observe.onHistoryVersion({ projection_epoch: 1, history_view_revision: 2, active_turn_stream_id: "strm_second", stream_epoch: "second" });
         observe.onEvent({ ...streamEvent("second", sessionId, turnId, 1, "stream.opened", {}), execution_id: "exec_second" });
         observe.onEvent({ ...streamEvent("first", sessionId, turnId, 3, "stream.failed", {}), execution_id: "exec_first" });
       });
       expect(streamOf(mirror)).toMatchObject({ executionId: "exec_second", streamStatus: "open" });
-      expect(observe.cursor()).toEqual({ turnStreamId: "strm_second", afterSeq: 1 });
+      expect(observe.cursor()).toEqual({ turnStreamId: "strm_second", streamEpoch: "second", afterSeq: 1 });
       await act(async () => renderer.update(<Views split={false} />));
       expect(observe.signal.aborted).toBe(false);
       expect(stream).toHaveBeenCalledTimes(1);
@@ -370,7 +434,7 @@ describe("useSessionMessageStream 有界重连", () => {
     const started = streamEvent(streamName, sessionId, turnId, 2, "model.started", { model_call_id: "call_resume", attempt: 1 });
     const next = streamEvent(streamName, sessionId, turnId, 3, "model.started", { model_call_id: "call_next", attempt: 2 });
     const position = JSON.stringify({ type: "event", event: "transcript.history_version", id: null, data: {
-      projection_epoch: 2, history_view_revision: 8, active_turn_stream_id: streamId,
+      projection_epoch: 2, history_view_revision: 8, active_turn_stream_id: streamId, stream_epoch: "resume",
     } }) + "\n";
     const marker = (seq: number, epoch: number, id: string) => JSON.stringify({
       type: "event", event: "transcript.context_notices", id: null, data: {
@@ -383,6 +447,7 @@ describe("useSessionMessageStream 有界重连", () => {
     const requests: Array<string | null> = [];
     installGatewayFetch(({ url }) => {
       requests.push(new URL(url).searchParams.get("after_seq"));
+      expect(new URL(url).searchParams.get("stream_epoch")).toBe(requests.length === 1 ? null : "resume");
       if (requests.length === 1) {
         return new Response(position + eventBlock(opened) + prefix, {
           headers: { "content-type": "application/x-ndjson" },
@@ -1171,27 +1236,45 @@ test("换代首个权威快照可回退水位并撤下未提交尾文，同轮�
     observe = options;
     await new Promise<void>(resolve => options.signal.addEventListener("abort", () => resolve(), { once: true }));
   });
-  const version = { projection_epoch: 3, history_view_revision: 5, active_turn_stream_id: "strm_tail" };
+  const version = { projection_epoch: 3, history_view_revision: 5, active_turn_stream_id: "strm_tail", stream_epoch: "original" };
   const snapshot = (seq: number, text: string) => streamEvent("tail", sessionId, turnId, seq, "stream.snapshot", {
-    snapshot_seq: seq, stream_status: "open", agent_loop_status: "running", current_attempt: 1,
+    snapshot_seq: seq, stream_epoch: version.stream_epoch, stream_status: "open", agent_loop_status: "running", current_attempt: 1,
     blocks: [{ block_id: "b", carrier_type: "text", status: "running", text, items: [] }],
     tool_calls: [], tool_executions: [], model_calls: [], activities: [], resource_refs: [], resumable: true,
   });
   const { unmount } = await renderHarness(Harness);
   try {
-    observe.onHistoryVersion(version);
+    observe.onHistoryVersion({ ...version });
     observe.onEvent(snapshot(8, "旧尾文"));
     for (const seq of [6, 6, 8]) {
       observe.onDisconnected(new Error("工作区重连"));
-      observe.onHistoryVersion(version);
+      version.stream_epoch += "a";
+      observe.onHistoryVersion({ ...version });
+      expect(observe.cursor()).toBeNull();
+      expect(streamOf(mirror)).toBeUndefined();
       const text = "正文" + seq + streamOf(mirror)?.blocks[0]?.text;
       observe.onEvent(snapshot(seq, text));
       observe.onEvent(snapshot(seq - 1, "迟到"));
       expect(streamOf(mirror)?.blocks[0]?.text).toBe(text);
-      expect(observe.cursor()).toEqual({ turnStreamId: "strm_tail", afterSeq: seq });
+      expect(observe.cursor()).toEqual({ turnStreamId: "strm_tail", streamEpoch: version.stream_epoch, afterSeq: seq });
     }
+    const outOfOrder = (seq: number, text: string) => observe.onEvent(streamEvent(
+      "tail", sessionId, turnId, seq, "block.delta", { block_id: "b", operation: "append", text },
+    ));
+    expect(() => outOfOrder(10, "🌍".repeat(70_000))).toThrow("超过接收上限");
+    observe.onDisconnected(new Error("超出缓冲"));
+    expect(observe.cursor()).toBeNull();
+    observe.onHistoryVersion({ ...version });
+    observe.onEvent(snapshot(10, "新基线"));
+    expect(() => outOfOrder(12, "尾")).toThrow("event_seq 不连续");
+    observe.onDisconnected(new Error("短缺口"));
+    expect(observe.cursor()?.afterSeq).toBe(10);
+    observe.onHistoryVersion({ ...version });
+    observe.onEvent(snapshot(11, "中间"));
+    expect(observe.cursor()?.afterSeq).toBe(12);
+    expect(streamOf(mirror)?.blocks[0]?.text).toBe("中间尾");
     observe.onDisconnected(new Error("工作区换代"));
-    observe.onHistoryVersion({ ...version, active_turn_stream_id: null });
+    observe.onHistoryVersion({ ...version, active_turn_stream_id: null, stream_epoch: null });
     expect(observe.cursor()).toBeNull();
     expect(streamOf(mirror)).toBeUndefined();
   } finally { unmount(); }

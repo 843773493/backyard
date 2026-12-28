@@ -144,7 +144,7 @@ async def test_search_disconnect_retains_request_and_original_network_cause(
                 async def headers_received(response: httpx.Response) -> None:
                     await release.get(url + "/release/python")
 
-                client._http_client.event_hooks["response"].append(headers_received)
+                client.requests.client.event_hooks["response"].append(headers_received)
             with pytest.raises(httpx.RemoteProtocolError if truncated else IncompleteSearchStreamError) as caught:
                 async for item in client.resource_search.search(FederatedSearchRequest.model_validate({
                     "scope": {"mode": "origin", "origin": OWNER},

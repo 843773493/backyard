@@ -14,6 +14,7 @@ from app.core.config_sources import (
     ConfigSourceLayer,
     StableConfigFile,
     config_revision,
+    parse_stable_config_file,
     read_stable_config_file,
     verify_stable_config_file,
 )
@@ -58,6 +59,7 @@ from .sources import _gateway_persisted_source_details
 from .values import (
     REQUIRED_GATEWAY_CONSUMER_HEALTH_IDS,
     GatewayConfig,
+    GatewayUserDataConfig,
     _nested_config_value,
     _positive_integer_config,
     _positive_number_config,
@@ -81,6 +83,7 @@ def load_gateway_config(
     allow_new_connection_ids: bool = True,
     entry_path: Path | None = None,
     dependencies: dict[Path, StableConfigFile] | None = None,
+    refresh_inline: GatewayConfig | None = None,
 ) -> GatewayConfig:
     """从明确入口解析唯一父链；业务消费者继续读取本域平面投影。"""
     resolved_config_path = config_path or get_user_gateway_config_path()
@@ -127,6 +130,22 @@ def load_gateway_config(
     loaded_persisted_snapshot = False
     persisted_source_baseline: dict[str, object] | None = None
     documents = None
+    if refresh_inline is not None:
+        if refresh_inline.graph is None or startup or source_overrides:
+            raise ConfigConflictError("Gateway 内置更新必须使用独立的冻结来源图")
+        source = next(item for item in refresh_inline.source_details if item.layer == "inline")
+        inline = read_source(resolved_inline_config_path)
+        document = parse_stable_config_file(inline)
+        if not source.uri or not source.layer_digest or document is None:
+            raise ConfigConflictError("Gateway 发行内置配置或原来源缺失，请核对安装包和设置")
+        documents = dict(refresh_inline.graph.source_documents)
+        del documents[source.uri]
+        uri = source_uri(resolved_inline_config_path.resolve())
+        documents[uri] = document
+        source_details = [
+            replace(item, uri=uri, layer_digest=inline.digest) if item is source else item
+            for item in refresh_inline.source_details
+        ]
     if startup and state_store is not None:
         if startup_restart is not None:
             candidate_ref = startup_restart.candidate_ref
@@ -184,6 +203,7 @@ def load_gateway_config(
         domain="gateway", version=GATEWAY_CONFIG_VERSION, owner_id=gateway_id or "local", entry=entry,
         aliases={"builtin:gateway": resolved_inline_config_path, "user:gateway": resolved_config_path,
                  "user:gateway_local": resolved_local_config_path},
+        document_schema=schema,
         settings_schema={"$ref": "#/$defs/effectiveSettings", "$defs": schema["$defs"]},
         options_schema={"type": "object"}, source_uri=source_uri,
         source_key=lambda path: source_identity(path)[0],
@@ -195,7 +215,7 @@ def load_gateway_config(
                             for key, document in (source_overrides or {}).items()},
     )
     scope = graph.resolve_scope()
-    if loaded_persisted_snapshot:
+    if documents is not None:
         source_paths = list(graph.source_locations.values())
     if not loaded_persisted_snapshot:
         settings = cast(dict[str, object], thaw(scope.settings))
@@ -203,7 +223,7 @@ def load_gateway_config(
                               "network": settings["network"], "config_version": GATEWAY_CONFIG_VERSION}
     _normalize_connection_ids(
         raw_gateway_config,
-        state_store=state_store if not loaded_persisted_snapshot else None,
+        state_store=state_store if documents is None else None,
         persist_migrations=False,
         allow_new_ids=allow_new_connection_ids,
     )
@@ -277,6 +297,7 @@ def load_gateway_config(
             _nested_config_value(raw_gateway_config, "resources", "skill_sources", "local_updates") or {}
         ),
         skill_sources=validate_skill_sources(_nested_config_value(raw_gateway_config, "resources", "skill_sources", "sources") or []),
+        user_data=GatewayUserDataConfig.model_validate(raw_gateway_config.get("user_data", {})),
         revision=config_revision(raw_gateway_config),
         schema_path=resolved_schema_path,
         source_paths=tuple(source_paths),
@@ -284,7 +305,7 @@ def load_gateway_config(
         payload=dict(raw_gateway_config),
         graph=graph, inline_path=resolved_inline_config_path, entry_path=entry,
     )
-    if not loaded_persisted_snapshot:
+    if documents is None:
         for file in graph.dependencies.values():
             verify_stable_config_file(file)
         if state_store is not None and persist_migrations:

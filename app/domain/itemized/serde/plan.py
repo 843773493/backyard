@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 
 from app.domain.itemized.errors import FormatDispatchError, ItemSchemaError
+from app.domain.itemized.identity.refs import CONTEXT_MANIFEST_VERSION
 from app.domain.itemized.plans.request import ContextRequestPlan
 from app.domain.itemized.serde.registry import (
     _optional_string,
@@ -13,6 +14,7 @@ from app.domain.itemized.serde.registry import (
     parse_context_ref,
     parse_contribution,
     parse_tool_set_ref,
+    parse_v2_evidence,
 )
 
 
@@ -26,10 +28,10 @@ def unsealed_context_plan_from_dict(value: object) -> ContextRequestPlan:
         "selection_policy", "refs", "tool_set_refs", "contributions", "selection",
         "compiler_version", "plan_creation_idempotency_key", "plan_hash",
     }
-    if set(value) != fields:
+    if set(value) - {"v2_evidence"} != fields:
         raise ItemSchemaError("ContextRequestPlan draft manifest 字段不完整或包含未知字段")
-    if type(value["format_version"]) is not int or value["format_version"] != 2:
-        raise FormatDispatchError("ContextRequestPlan 只支持 v2 format_version")
+    if type(value["format_version"]) is not int or value["format_version"] != CONTEXT_MANIFEST_VERSION:
+        raise FormatDispatchError(f"ContextRequestPlan 只支持 v{CONTEXT_MANIFEST_VERSION} format_version")
     if value["plan_state"] != "unsealed" or value["assembly_id"] is not None:
         raise ItemSchemaError("unsealed plan 不得带 assembly binding")
     for field in ("refs", "tool_set_refs", "contributions", "selection"):
@@ -39,11 +41,13 @@ def unsealed_context_plan_from_dict(value: object) -> ContextRequestPlan:
         raise ItemSchemaError("unsealed plan 不得带 selection")
     if not all(isinstance(ref, Mapping) for ref in value["refs"]):
         raise ItemSchemaError("ContextRequestPlan.refs 元素非法")
+    refs = tuple(parse_context_ref(ref) for ref in value["refs"])
     plan = ContextRequestPlan(
         session_id=_required_string(value["session_id"], "ContextRequestPlan.session_id"),
         thread_id=_required_string(value["thread_id"], "ContextRequestPlan.thread_id"),
         plan_id=_required_string(value["plan_id"], "ContextRequestPlan.plan_id"),
-        refs=tuple(parse_context_ref(ref) for ref in value["refs"]),
+        refs=refs,
+        v2_evidence=parse_v2_evidence(value, refs),
         contributions=tuple(
             parse_contribution(raw, sealed=False) for raw in value["contributions"]
         ),

@@ -84,6 +84,8 @@
 
 - [x] 17.1 迁齐上下文、文件导航、Fork 与通信的业务拒绝产出方和收件方。沿现有联邦信封承载公开业务结果，移除通用 Workspace HTTP port 按业务路径及代码改写结果的分支，保留请求 ID、授权披露和有界错误合同。
 - [x] 17.2 从实际联邦入口核对原版本冲突详情、新领域错误、禁止披露的请求以及未取得响应的传输错误。核对同一请求 ID、原状态和现有客户端恢复语义。
+  - Linux `run-f7ab535e99f7` 文件导航在指定 SSH 隧道中断并重建后继续原游标，同组通信启动错误另经 `run-33bc834e7958` 验证。未注册目录的实际编辑、写入、补丁、明确权限拒绝与越界检查见 `run-65027a2a5370`，89 项通过。三 Gateway 文件操作原组 4 项通过，图片用例修正后 `run-b54ef5dcf42f` 单跑通过。核实工具回执引用、相邻消息内对应调用的 WebP、重启后 PNG 字节、缩略图、删除结算和删除后拒绝。见 `continuation-merge/artifacts/{channels1181,native1196,nav1187,media1196}.log`。
+  - `run-78f8a361cc43` 与 `ctxred1183.log` 复现直接读取、搜索的版本冲突缺少原 owner。Workspace 统一返回 `context_revision` 后，Linux 三 Gateway `run-fc3ba26fbd7c` 核对 `req_a04_stale_revision`、原版本和实际版本，hyf_win 上下文及网关错误测试 223 项通过。Linux `run-33bc834e7958` 断开指定 SSH 转发，通道换代后强退来源，原发件箱恢复且目标只执行一次。见 `out/tests/temp/2026/12/27/continuation-merge/artifacts/{ctx1186,ctx1188,channel1185}.log`，Windows 完整输出为 `ctx1188.log.remote`。
   - 验证：真实联邦上下文版本冲突与文件导航故障恢复通过；公开／隐藏拒绝、同一请求 ID 与无响应传输故障另用受控 HTTP port 和真实 channel 验证。
 
 ## 18. 联邦通信等待期限

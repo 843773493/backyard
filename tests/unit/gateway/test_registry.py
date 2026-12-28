@@ -1,5 +1,6 @@
 import asyncio
 import json
+from contextlib import closing
 from dataclasses import asdict, replace
 from pathlib import Path
 from urllib.parse import urlparse
@@ -97,7 +98,8 @@ def test_remote_gateway_sqlite_publication_survives_registry_reopen(
             revision = registry.registry_revision
             saved = state.load_workspace_registry()
             assert saved is not None
-            assert saved["remote_gateway_connections"] == [asdict(connection)]
+            registration = registry.connection_registration_id(connection.connection_id)
+            assert registration and saved["remote_gateway_connections"] == [{**asdict(connection), "registration_id": registration}]
             saved_targets = saved["targets"]
             assert isinstance(saved_targets, list) and len(saved_targets) == 1
             assert saved_targets[0]["workspace_id"] == target.workspace_id
@@ -112,6 +114,7 @@ def test_remote_gateway_sqlite_publication_survives_registry_reopen(
         )
         try:
             assert reopened.registry_revision == revision
+            assert reopened.connection_registration_id(connection.connection_id) == registration
             assert (
                 reopened.remote_gateway_connection(connection.connection_id)
                 == connection
@@ -169,7 +172,7 @@ def test_removing_last_projection_preserves_registered_connection(
             revision = registry.registry_revision
             saved = state.load_workspace_registry()
             assert saved is not None
-            assert saved["remote_gateway_connections"] == [asdict(connection)]
+            assert saved["remote_gateway_connections"] == [asdict(registry.remote_gateway_connection(connection.connection_id))]
             assert saved["targets"] == []
         finally:
             registry.close()
@@ -196,6 +199,8 @@ def test_removing_last_projection_preserves_registered_connection(
         ("remote_config_state", 7),
         ("remote_restart_required", "false"),
         ("remote_candidate_ref", 7),
+        ("registration_id", None),
+        ("registration_id", "fake"),
     ],
 )
 def test_registry_reopen_rejects_invalid_persisted_connection_fields(
@@ -795,6 +800,27 @@ def test_registry_persists_owner_namespace_and_generation(tmp_path: Path) -> Non
     assert restored_target.target_generation == target.target_generation
 
 
+def test_registration_replacement_cas_failure_preserves_original_proof(
+    tmp_path: Path, remote_registry_connection: RemoteGatewayConnection,
+) -> None:
+    key = remote_registry_connection.connection_id
+    path = tmp_path / "gateway.json"
+    with GatewayStateStore(path=tmp_path / "gateway.sqlite") as state, closing(
+        GatewayWorkspaceRegistry(gateway_id=LOCAL_GATEWAY, storage_path=path, state_store=state),
+    ) as first:
+        first.upsert_remote_gateway(remote_registry_connection)
+        original = first.connection_registration_id(key)
+        with closing(GatewayWorkspaceRegistry(gateway_id=LOCAL_GATEWAY, storage_path=path, state_store=state)) as writer:
+            writer.upsert_remote_gateway(replace(remote_registry_connection, name="已保存"))
+            assert writer.connection_registration_id(key) == original
+        with pytest.raises(ConfigConflictError, match="CAS"):
+            first.upsert_remote_gateway(replace(remote_registry_connection, username="another"))
+        assert first.connection_registration_id(key) == original
+        with closing(GatewayWorkspaceRegistry(gateway_id=LOCAL_GATEWAY, storage_path=path, state_store=state)) as current:
+            assert current.connection_registration_id(key) == original
+            assert current.remote_gateway_connection(key).name == "已保存"
+
+
 def test_registry_cas_failure_restores_uncommitted_memory(tmp_path: Path) -> None:
     state = GatewayStateStore(path=tmp_path / "gateway.sqlite")
     try:
@@ -904,7 +930,7 @@ def test_registry_rejects_legacy_contract_without_rewriting_identity_or_running_
 
 def test_registry_rejects_removed_ssh_direct_backend_in_current_schema(tmp_path: Path) -> None:
     path = tmp_path / "gateway.json"
-    path.write_text(json.dumps({"schema_version": 14, "gateway_id": LOCAL_GATEWAY, "managed_backends": [], "targets": [{
+    path.write_text(json.dumps({"schema_version": 15, "gateway_id": LOCAL_GATEWAY, "managed_backends": [], "targets": [{
         "gateway_id": LOCAL_GATEWAY, "workspace_id": WORKSPACE_ID, "name": "Old SSH", "root_path": None,
         "backend_url": "http://127.0.0.1:41000", "connection_kind": "ssh", "managed": True,
         "owner": "manual", "target_namespace": "gateway", "target_generation": "removed-ssh-generation",

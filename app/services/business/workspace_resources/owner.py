@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from asyncio import timeout
 from collections.abc import AsyncIterator, Callable, Iterable
 from contextlib import AsyncExitStack, asynccontextmanager
@@ -15,6 +16,7 @@ from typing import Literal
 from backyard_plugin_sdk.lifecycle import run_cleanup_shielded
 
 from app.abstractions.workspace_resources import (
+    ResourceAdmissionTimeout,
     ResourceChanges,
     ResourceKind,
     ResourceRequestNotDispatched,
@@ -88,6 +90,7 @@ class ResourceConflict(ValueError):
 class WorkspaceResourceOwner:
     kind: ResourceKind
     lease_kind: str
+    guarded_tool_lease_prefix: str | None = None
 
     def __init__(
         self,
@@ -157,19 +160,26 @@ class WorkspaceResourceOwner:
                 async with budget:
                     # 锁序与删除一致：先holder，后Session；禁止网络等待长期持Session独占锁。
                     await lifetime.enter_async_context(self.deletion_holder.lock_for(session_id, exclusive=False))
-                    ref = ThreadRef(session_id, thread_id or await run_sync_shielded(self._threads.main_thread_id, session_id))
-                    async with self._sessions.session_write_admission(
-                        session_id, new_operation=True, thread_id=None if releasing else ref.thread_id,
-                    ):
+                    async with self._sessions.session_write_admission(session_id, new_operation=True):
                         session = await self._sessions.get(session_id)
                         if session.workspace_id != self.workspace_id:
                             raise ValueError("外部资源 来源 Session 不属于当前工作区")
+                        target = session.thread_id if thread_id is None else thread_id
+                        if not target:
+                            raise ValueError(f"外部资源缺少目标 Thread: session_id={session_id}")
+                        ref = ThreadRef(session_id, target)
 
-                        await run_sync_shielded(self._threads.resolve_thread_node, ref.session_id, ref.thread_id)
+                        def check_thread() -> None:
+                            # 已归档的 Thread 仍可解除原关联，不能取得新资源。
+                            if not releasing:
+                                self._sessions.assert_new_work(ref.session_id, ref.thread_id)
+                            self._threads.resolve_thread_node(ref.session_id, ref.thread_id)
+
+                        await run_sync_shielded(check_thread)
             except TimeoutError as error:
                 if not budget.expired():
                     raise
-                raise TimeoutError(
+                raise ResourceAdmissionTimeout(
                     "外部资源 Thread 准入等待超过 30 秒: "
                     f"workspace_id={self.workspace_id}, session_id={session_id}, thread_id={thread_id}"
                 ) from error
@@ -1157,17 +1167,28 @@ class WorkspaceResourceOwner:
         operation_id: str,
         *,
         allow_unverified: bool = False,
+        existing_resource_tool: bool = False,
     ) -> str:
+        prefix = self.guarded_tool_lease_prefix if existing_resource_tool else None
         return self._leases.acquire_operation(
             resource_id=record.resource_id,
             holder_id=holder_id,
             operation_id=operation_id,
             holder_session_id=None if ref is None else ref.session_id,
             holder_thread_id=None if ref is None else ref.thread_id,
-            lease_id=f"{self.kind}:{create_uuid_hex()}",
+            lease_id=f"{prefix or self.kind}:{create_uuid_hex()}",
             allow_stopped=True,
             allow_unverified=allow_unverified,
         ).lease_id
+
+    def _can_release_idle_tool_lease(self, lease: ResourceLease) -> bool:
+        # 前缀由 owner 独占分配，不从外部 holder 或模型提供的 operation_id 推导。
+        prefix, _, identity = lease.lease_id.rpartition(":")
+        return (
+            prefix == self.guarded_tool_lease_prefix
+            and re.fullmatch(r"[0-9a-f]{32}", identity) is not None
+            and lease.holder_session_id is not None and lease.holder_thread_id is not None
+        )
 
     @asynccontextmanager
     async def _management_lease(

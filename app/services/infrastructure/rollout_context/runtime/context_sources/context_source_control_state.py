@@ -13,6 +13,8 @@ owner 所有，并在重启后由它们重建，不进入本状态。
 
 from __future__ import annotations
 
+from collections.abc import Callable, Mapping
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from typing import Literal, Protocol
 
@@ -147,7 +149,8 @@ class ContextSourceRebuildState:
     source_assembly: ContextAssemblySnapshot | None = None
     retained_source_refs: frozenset[tuple[str, str]] = frozenset()
     rewind_source_refs: frozenset[tuple[str, str]] = frozenset()
-    retired_source_identity: tuple[str, str, str] | None = None
+    # 退役后没有完整请求，仍有原选集及冻结来源。
+    source_assembly_id: str | None = None
 
 
 ContextSourceControlOperation = Literal["register", "observe", "track", "untrack", "activate_skill"]
@@ -200,6 +203,14 @@ class ContextSourceControlReceipt:
     replaced_state: ContextSourceControlState | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class ContextSourceControlBatch:
+    """仅在当前事务内使用，states 随逐项写入更新，退出成功后整批生效。"""
+
+    states: Mapping[str, ContextSourceControlState]
+    apply: Callable[[ContextSourceControlMutation], ContextSourceControlReceipt]
+
+
 class ContextSourceControlStatePort(Protocol):
     """CSM 的注册/观察/跟踪写端口与只读 reconcile；事务归唯一 owner。"""
 
@@ -222,18 +233,15 @@ class ContextSourceControlStatePort(Protocol):
         """只读已提交的 view rebuild；pending 不代表已应用的 prefix epoch。"""
         ...
 
-    def apply_context_source_control_mutation(
-        self,
-        mutation: ContextSourceControlMutation,
-    ) -> ContextSourceControlReceipt:
-        """在同一 owner read/write 事务中消费控制决策，返回已确认的状态。
-
-        控制字段与已存记录完全一致时必须幂等返回，不推进 ``state_revision``。
-        """
+    def context_source_control_batch(
+        self, owner: ContextSourceOwnerKey, source_ids: frozenset[str],
+    ) -> AbstractContextManager[ContextSourceControlBatch]:
+        """同一事务读取并核验控制决策，幂等写入不推进 state_revision。"""
         ...
 
 
 __all__ = [
+    "ContextSourceControlBatch",
     "ContextSourceControlMutation",
     "ContextSourceControlOperation",
     "ContextSourceControlReceipt",

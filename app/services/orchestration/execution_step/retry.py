@@ -12,6 +12,7 @@ from typing import Any
 from langgraph.types import Command, StateSnapshot
 
 from app.core.job_event_bus import EventType
+from app.core.shielded_cleanup import run_sync_shielded
 from app.domain.itemized.execution_admission import ExecutionAdmission
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
@@ -110,9 +111,10 @@ async def run_agent_with_retries(
     if (admission.session_id, admission.thread_id, admission.job_id, admission.turn_id) != (session_id, thread_id, job_id, turn_id):
         raise ValueError("Agent retry 的 Session/Thread/Job/Turn 与 execution admission 不一致")
 
-    def register_retry(*, message_id: str, kind: str, reminder: str, metadata: dict[str, object]) -> None:
-        checkpointer.register_execution_source(
-            admission, source_id=f"retry:{message_id}", message_id=message_id,
+    async def register_retry(*, message_id: str, kind: str, reminder: str, metadata: dict[str, object]) -> None:
+        await checkpointer.flush_writes()
+        await run_sync_shielded(
+            checkpointer.register_execution_source, admission, source_id=f"retry:{message_id}", message_id=message_id,
             message=internal_retry_message(kind=kind, reminder=reminder, metadata=metadata),
         )
 
@@ -228,7 +230,7 @@ async def run_agent_with_retries(
                     "agent_id": resolved_agent_id,
                 },
             )
-            register_retry(
+            await register_retry(
                 message_id=f"{job_id}:missing_custom_tool_retry:{custom_tool_response_retries}",
                 kind="missing_custom_tool_retry",
                 reminder=reminder,
@@ -256,7 +258,7 @@ async def run_agent_with_retries(
                 },
             )
             kind = missing_obligation.kind
-            register_retry(
+            await register_retry(
                 message_id=f"{job_id}:{kind}:{obligation_retries}",
                 kind=kind,
                 reminder=missing_obligation.reminder(obligation_retries),
@@ -291,7 +293,7 @@ async def run_agent_with_retries(
                 "agent_id": resolved_agent_id,
             },
         )
-        register_retry(
+        await register_retry(
             message_id=f"{job_id}:empty_response_retry:{empty_response_retries}",
             kind="empty_response_retry",
             reminder=reminder,

@@ -10,6 +10,7 @@ from app.prompting import PromptSection, internal_message_factory
 
 if TYPE_CHECKING:
     from app.core.session_catalog_resolver import SessionCatalogPathResolver
+    from app.core.turn_execution_scope import InterruptDecision
     from app.services.infrastructure.message_stream_store import MessageStreamWriter
     from app.services.infrastructure.rollout_context.checkpoint.saver import (
         RolloutCheckpointSaver,
@@ -58,3 +59,15 @@ def admit_message_stream_writer(writer: MessageStreamWriter, resolver: SessionCa
         payload="消息流恢复测试", initial_execution_id=f"execution:{writer.turn_id}",
     )
     return saver
+
+
+def accepted_stream_interrupt(writer: MessageStreamWriter) -> InterruptDecision:
+    """无 Job 的流与 Provider 夹具显式注入已受理决定。真实裁决由 SessionInterruptService 用例验证。"""
+    async def decide(command, accepted):
+        accepted()
+        return await writer.commit(
+            "interrupt.requested", {"interrupt_request_id": command.command_id, **command.payload},
+            event_id=command.command_id,
+        )
+
+    return decide

@@ -613,11 +613,12 @@ try {
         .toEqual([original.turn_id, original.turn_id]);
       const oldStream = opened(transcriptFrames[0], original.job_id);
       const controlPath = `/api/v1/jobs/control?session_id=${owner.sessionId}&thread_id=${owner.threadId}`;
-      const change = (action, execution) => api(pages[0], controlPath, { method: "POST", body: JSON.stringify({
+      const change = (action, pause) => api(pages[0], controlPath, { method: "POST", body: JSON.stringify({
         action, ...(action === "pause" ? { operation_id: crypto.randomUUID().replaceAll("-", "") }
-          : { expected_execution_id: execution }),
+          : { expected_execution_id: pause.execution_id, expected_pause_id: pause.pause_id }),
       }) });
-      await change("pause", oldStream.execution_id);
+      const pausedControl = (await change("pause")).body.data;
+      expect(pausedControl.execution_id).toBe(oldStream.execution_id);
       await expect(attachment).toBeEnabled();
       await composer.fill("停机前草稿");
       const mountedComposer = await composer.elementHandle();
@@ -672,7 +673,7 @@ try {
       const { body: _firstBody, ...firstSample } = firstRead;
       result.threadControlReads = { first: firstSample, warm, owner,
         state: control.state };
-      await change("resume", oldStream.execution_id);
+      await change("resume", pausedControl);
       await testControl({ action: "acknowledged", operation_id: nextCall, phase });
       resumed = (await api(pages[0], controlPath)).body.data;
       assert(resumed.job_id);

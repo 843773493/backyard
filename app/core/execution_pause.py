@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator, Callable, Iterator
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from math import isfinite
 from time import monotonic
@@ -146,11 +146,36 @@ def bind_execution_pause(pause: ExecutionPause | None) -> Iterator[None]:
         _CURRENT_PAUSE.reset(token)
 
 
+_ACTIVE_OPERATION: ContextVar[tuple[ExecutionPause, AsyncExitStack] | None] = ContextVar(
+    "backyard_active_operation", default=None,
+)
+
+
+async def recheck_execution_pause() -> None:
+    """准备或退避期间收到暂停时，归还本操作的在途名额，在原门上重新准入。"""
+    pause = current_execution_pause()
+    if pause is None or not pause.requested:
+        return
+    operation = _ACTIVE_OPERATION.get()
+    if operation is None or operation[0] is not pause:
+        while pause.requested:
+            await pause.wait_state_change(pause.state)
+        return
+    stack = operation[1]
+    await stack.aclose()
+    await stack.enter_async_context(pause.boundary())
+
+
 @asynccontextmanager
 async def execution_pause_boundary() -> AsyncIterator[None]:
     pause = current_execution_pause()
     if pause is None:
         yield
     else:
-        async with pause.boundary():
-            yield
+        async with AsyncExitStack() as stack:
+            await stack.enter_async_context(pause.boundary())
+            token = _ACTIVE_OPERATION.set((pause, stack))
+            try:
+                yield
+            finally:
+                _ACTIVE_OPERATION.reset(token)

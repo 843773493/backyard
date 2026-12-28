@@ -87,7 +87,7 @@ def _task(invocation, service: _DelegateProbe, agent_ids: dict[str, object] | No
 async def test_task_turns_unavailable_target_model_plan_into_recoverable_error(invocation):
     """目标 Agent 方案不可用是可归因失败：交回模型换 Agent，而不是打死整轮。"""
     probe = _DelegateProbe(ValueError(
-        "Agent reviewer 的模型方案 review 当前不可用: 环境变量 OPENCODE_ZEN_API_KEY 未设置"
+        "Agent reviewer 的模型方案 review 当前不可用: 环境变量 TEST_REPLAY_API_KEY 未设置"
     ))
     tool = _task(invocation, probe)
     job_token = set_current_job_id("job_parent")

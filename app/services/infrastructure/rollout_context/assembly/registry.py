@@ -66,18 +66,32 @@ class AssemblyRegistryMixin(DetailRegistryMixin):
         checkpoint_ns: str = "",
         expected_source_revision: str | None = None,
     ) -> int:
-        """保存 request-only source 的 compact provenance，不保存其正文。"""
-        contribution_id, expected = self._context_contribution_values(
-            session_id, thread_id, contribution, checkpoint_ns=checkpoint_ns,
+        ordinal, = self.register_context_contributions(
+            session_id, thread_id, ((contribution, expected_source_revision),), checkpoint_ns=checkpoint_ns,
         )
+        return ordinal
+
+    def register_context_contributions(
+        self, session_id: str, thread_id: str,
+        entries: tuple[tuple[ContextContribution, str | None], ...], *, checkpoint_ns: str = "",
+    ) -> tuple[int, ...]:
+        """同一批来源按输入顺序登记。任一身份或 CAS 冲突时整批回滚。"""
+        if not entries:
+            return ()
+        rows = [
+            (*self._context_contribution_values(
+                session_id, thread_id, contribution, checkpoint_ns=checkpoint_ns,
+            ), revision)
+            for contribution, revision in entries
+        ]
         with self._storage.write_connection(session_id, thread_id, checkpoint_ns) as connection:
             connection.execute("BEGIN IMMEDIATE")
-            source_ordinal = self._write_context_contribution(
-                connection, contribution_id, expected,
-                expected_source_revision=expected_source_revision,
+            return tuple(
+                self._write_context_contribution(
+                    connection, contribution_id, expected, expected_source_revision=revision,
+                )
+                for contribution_id, expected, revision in rows
             )
-            connection.commit()
-            return source_ordinal
 
     def _register_context_contribution(
         self, connection: sqlite3.Connection, *, session_id: str, thread_id: str,
@@ -233,6 +247,7 @@ class AssemblyRegistryMixin(DetailRegistryMixin):
         *,
         checkpoint_ns: str = "",
         overlay_contribution_ids: set[str] | None = None,
+        source_ids: set[str] | None = None,
         snapshot: RolloutReadSnapshot | None = None,
     ) -> tuple[ContextContribution, ...]:
         session_id = strict_text(session_id, field="list_context_contributions.session_id")
@@ -251,9 +266,12 @@ class AssemblyRegistryMixin(DetailRegistryMixin):
             ) as connection:
                 query = 'SELECT contribution_id, source_kind, source_revision, content_hash, content_length, request_only, contribution_kind, visibility, protection, selection_role, replacement_policy, assembly_id, contribution_ordinal, source_ordinal, binding_manifest_json, created_at FROM context_contributions'
                 params: tuple[str, ...] = ()
-                # 普通组合只恢复当前 overlay backing；其他来源照常读取，显式全量读取不筛选。
-                # 筛选依据 typed binding，不能用 contribution ID 前缀或自由扩展推断来源。
-                if overlay_contribution_ids is not None:
+                if source_ids is not None:
+                    # 由已验证前驱和本次来源按主键取清单，避免扫描历次登记的旧版本。
+                    query += " WHERE contribution_id IN (SELECT value FROM json_each(?))"
+                    params = (_json(sorted(source_ids.union(overlay_contribution_ids or ()))),)
+                elif overlay_contribution_ids is not None:
+                    # 冷建按 typed binding 排除已停用的 overlay，显式全量读取不筛选。
                     query += " WHERE json_extract(binding_manifest_json, '$.source_binding.overlay_id') IS NULL OR contribution_id IN (SELECT value FROM json_each(?))"
                     params = (_json(sorted(overlay_contribution_ids)),)
                 rows = connection.execute(query + ' ORDER BY source_ordinal, contribution_id', params).fetchall()

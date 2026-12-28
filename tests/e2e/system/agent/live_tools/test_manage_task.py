@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
@@ -19,8 +18,10 @@ from app.services.infrastructure.rollout_context.checkpoint.saver import (
 from tests.e2e.system.agent.live_tools.harness import LiveTools, ToolRun, data
 from tests.support.api_helpers import read_job_trace
 from tests.support.goal_control import goal_control_payload
+from tests.support.model_stream.live_requests import read_live_requests
+from tests.support.sealed_request_audit import assert_provider_wire
 
-pytestmark = pytest.mark.asyncio
+pytestmark = [pytest.mark.asyncio, pytest.mark.upstream("model", "live_tools", live_only=True)]
 
 
 def assert_task_steps(run: ToolRun, kind: str, *actions: str) -> None:
@@ -34,7 +35,9 @@ def assert_task_steps(run: ToolRun, kind: str, *actions: str) -> None:
     assert run.observed["tool_steps"]["successful"] == len(expected)
 
 
-def _tool_request_user_texts(run: ToolRun, workspace: Path, thread: str, action: str) -> list[str]:
+def _tool_request_user_texts(
+    run: ToolRun, workspace: Path, thread: str, action: str, artifacts: Path,
+) -> list[str]:
     call, = [call for call in run.calls if call["args"].get("kind") == "goal" and call["args"].get("action") == action]
     emitted = next(entry for entry in run.logs if any(
         candidate["id"] == call["id"]
@@ -43,16 +46,16 @@ def _tool_request_user_texts(run: ToolRun, workspace: Path, thread: str, action:
     dispatched = next(attempt for attempt in reversed(emitted["upstream"]["attempts"]) if attempt["error"] is None)
     binding = dispatched["sealed_dispatch"]
     sessions = workspace / ".bkyd/sessions"
-    # 大请求的 HTTP 日志正文可能被裁剪；用实际上游 attempt 的 hash 核对完整封存。
+    # 先按派发身份核验 HTTPX 实收摘要，再检查对应封存中的完整用户正文。
     with (
         closing(build_session_catalog_components(sessions, read_workspace_id(workspace), read_only=True)) as catalog,
         catalog_provider_scope(catalog),
         RolloutCheckpointSaver(sessions) as saver,
     ):
-        sealed = saver.get_context_assembly(run.session_id, thread, assembly_id=binding["assembly_id"])
-    assert sealed.request_hash == binding["request_hash"] and sealed.execution_id == binding["execution_id"]
-    wire = sealed.request_hash_preimage
-    assert isinstance(wire, dict)
+        sealed = saver.get_context_assembly(
+            run.session_id, thread, assembly_id=binding["assembly_id"], checkpoint_ns=binding["checkpoint_ns"],
+        )
+        wire = assert_provider_wire(dispatched, saver, sealed, artifacts=artifacts, replay=None)
     entries = wire["input" if sealed.target_format == "responses" else "messages"]
     texts = []
     for item in entries:
@@ -64,7 +67,7 @@ def _tool_request_user_texts(run: ToolRun, workspace: Path, thread: str, action:
         "model_call_id": binding["sealed_model_call_id"], "request_hash": sealed.request_hash,
         "execution_id": sealed.execution_id, "assembly_id": sealed.assembly_id,
         "provider": dispatched["provider"], "model": dispatched["model"],
-        "bytes": len(json.dumps(wire, ensure_ascii=False).encode("utf-8")),
+        "bytes": read_live_requests(artifacts, binding["callback_model_call_id"])[-1]["wire_bytes"],
     }
     return texts
 
@@ -123,7 +126,7 @@ async def test_pause_running_goal_from_chat(
         run.observed["previous_execution"] = baseline
         run.observed["submitted_at"] = datetime.now(UTC).isoformat()
         if delivery == "queue":
-            accepted = await live_tools.submit_message(run, prompt, seconds=145)
+            accepted = await live_tools.submit_message(run, prompt)
             assert accepted["job_id"] != baseline["job_id"] and accepted["status"] == "queued", accepted
             return accepted["job_id"]
         steer_path = f"{root}/threads/{thread}/message-submissions/{operation_id}"
@@ -143,7 +146,9 @@ async def test_pause_running_goal_from_chat(
             run.observed["goal"] = paused
             assert paused["goal_id"] == goal["goal_id"] and paused["status"] == "paused", paused
             assert_task_steps(run, "goal", "pause")
-            users = _tool_request_user_texts(run, Path(e2e_workspace_root_path), thread, "pause")
+            users = _tool_request_user_texts(
+                run, Path(e2e_workspace_root_path), thread, "pause", live_tools.context.run_root / "artifacts",
+            )
             assert any(prompt in item for item in users)
             assert any("untrusted_objective" in item and objective in item and goal["goal_id"] in item for item in users)
             if steer_path is not None:
@@ -182,7 +187,9 @@ async def test_edit_paused_goal(live_tools: LiveTools, e2e_workspace_root_path: 
         assert run.successful("manage_task", kind="goal", action="edit",
                               expected_revision=original["control_revision"])
         assert_task_steps(run, "goal", "edit")
-        users = _tool_request_user_texts(run, Path(e2e_workspace_root_path), goal["thread_id"], "edit")
+        users = _tool_request_user_texts(
+            run, Path(e2e_workspace_root_path), goal["thread_id"], "edit", live_tools.context.run_root / "artifacts",
+        )
         state, = [source for item in users if item.startswith("<context_sources") for source in parse_source_blocks(item)
                   if source.source_identity == "persistent-task:goal-control"]
         assert state.representation == "full" and isinstance(state.body, str)

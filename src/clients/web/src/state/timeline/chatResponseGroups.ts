@@ -1,5 +1,6 @@
 import { t } from "../../../../shared/core/i18n/index.js";
 import type { ConversationView } from "../../types/frontend";
+import type { TurnHistoryGap } from "../../types/backend";
 import type { TimelineItem } from "./timelineTypes";
 import { responseItemsToTimelineItems } from "./responseItems";
 
@@ -8,6 +9,7 @@ export type WorkItem = Extract<TimelineItem, { kind: "aggregated_text" }> | Extr
 export type SupplementalInput = NonNullable<ConversationView["supplementalInputs"]>[number];
 export type RenderGroup = { kind: "work"; id: string; items: WorkItem[] }
   | { kind: "response"; id: string; item: TimelineItem }
+  | { kind: "history_gap"; id: string; user: boolean }
   | { kind: "supplemental"; id: string; input: SupplementalInput };
 export type TurnBoundaryStatus = { kind: string; icon: string; title: string; detail?: string; role?: "alert" };
 
@@ -57,9 +59,19 @@ export function responseItemsForConversation(conversation: ConversationView): Ti
   });
 }
 
+/** 只在同一历史范围内合并连续缺口，无法定位的记录共用一条范围提示。 */
+export function historyGapRuns(gaps: readonly TurnHistoryGap[]) {
+  const sorted = [...gaps].sort((a, b) => (a.logical_item_ordinal ?? -1) - (b.logical_item_ordinal ?? -1));
+  return sorted.filter(({logical_item_ordinal: ordinal}, index) => {
+    if (!index) return true;
+    const previous = sorted[index - 1].logical_item_ordinal;
+    return ordinal != null && (previous == null || ordinal > previous + 1);
+  });
+}
+
 /** 历史按成员坐标，未提交的流式正文按首次采用该输入的模型调用对齐。 */
-export function buildRenderGroups(items: TimelineItem[], conversation?: ConversationView): RenderGroup[] {
-  const insertions = new Map<number, SupplementalInput[]>();
+export function buildRenderGroups(items: TimelineItem[], conversation?: ConversationView, gaps = conversation?.historyGaps): RenderGroup[] {
+  const insertions = new Map<number, RenderGroup[]>();
   const calls = conversation?.messageStream?.modelCalls;
   const inputs = [...(conversation?.supplementalInputs ?? [])].sort((a, b) =>
     (a.logical_item_ordinal ?? Infinity) - (b.logical_item_ordinal ?? Infinity));
@@ -92,15 +104,33 @@ export function buildRenderGroups(items: TimelineItem[], conversation?: Conversa
     // 暂无可证实的流式位置时等原调用坐标／canonical 投影，不把消息插到轮首。
     if (position === undefined) continue;
     const here = insertions.get(position) ?? [];
-    here.push(input);
+    here.push({ kind: "supplemental", id: input.supplement_item_id, input });
     insertions.set(position, here);
+  }
+  if (gaps?.length) {
+    let position = 0;
+    for (const gap of historyGapRuns(gaps)) {
+      const ordinal = gap.logical_item_ordinal;
+      while (ordinal != null && position < items.length) {
+        const item = items[position];
+        const next = item.kind === "context_event" ? item.position.context_anchor_ordinal
+          : item.responseSources?.[0]?.source.logical_item_ordinal;
+        if (next == null || next > ordinal) break;
+        position++;
+      }
+      const here = insertions.get(position) ?? [];
+      const later = here.findIndex(group => group.kind === "supplemental"
+        && (group.input.logical_item_ordinal ?? Infinity) > (ordinal ?? -1));
+      here.splice(later < 0 ? here.length : later, 0, {
+        kind: "history_gap", id: `gap:${gap.item_id}`, user: gap.item_id === conversation?.rootInputItemId,
+      });
+      insertions.set(position, here);
+    }
   }
   const groups: RenderGroup[] = [];
   const startedWorkGroups = new Set<string>();
   for (let index = 0; index <= items.length; index += 1) {
-    for (const input of insertions.get(index) ?? []) {
-      groups.push({ kind: "supplemental", id: input.supplement_item_id, input });
-    }
+    groups.push(...insertions.get(index) ?? []);
     const item = items[index];
     if (!item) break;
     const isWork = item.kind === "aggregated_tool" || (item.kind === "aggregated_text" && item.partKind === "reasoning");

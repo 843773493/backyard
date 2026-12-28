@@ -48,16 +48,16 @@ class DerivedExecutionScopeRequest(_message.Message):
     def __init__(self, session_id: _Optional[str] = ..., thread_id: _Optional[str] = ...) -> None: ...
 
 class DerivedItemReferenceDTO(_message.Message):
-    __slots__ = ("session_id", "thread_id", "item_id", "content_hash")
+    __slots__ = ("session_id", "thread_id", "item_id", "item_sequence")
     SESSION_ID_FIELD_NUMBER: _ClassVar[int]
     THREAD_ID_FIELD_NUMBER: _ClassVar[int]
     ITEM_ID_FIELD_NUMBER: _ClassVar[int]
-    CONTENT_HASH_FIELD_NUMBER: _ClassVar[int]
+    ITEM_SEQUENCE_FIELD_NUMBER: _ClassVar[int]
     session_id: str
     thread_id: str
     item_id: str
-    content_hash: str
-    def __init__(self, session_id: _Optional[str] = ..., thread_id: _Optional[str] = ..., item_id: _Optional[str] = ..., content_hash: _Optional[str] = ...) -> None: ...
+    item_sequence: int
+    def __init__(self, session_id: _Optional[str] = ..., thread_id: _Optional[str] = ..., item_id: _Optional[str] = ..., item_sequence: _Optional[int] = ...) -> None: ...
 
 class DerivedDispatchReferenceDTO(_message.Message):
     __slots__ = ("assembly_id", "model_call_id", "request_hash", "reference_hash")

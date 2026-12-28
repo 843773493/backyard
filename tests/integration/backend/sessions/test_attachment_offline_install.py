@@ -84,7 +84,7 @@ def assert_installed(case: BackupCase) -> tuple[dict[str, object], Path]:
             assert not original.parent.stat().st_mode & 0o222
             assert not saved.stat().st_mode & 0o222
     with closing(sqlite3.connect(case.index_path)) as connection:
-        assert tuple(connection.execute("SELECT item_id, content_hash FROM item_catalog ORDER BY item_sequence")) == case.canonical_items
+        assert tuple(connection.execute("SELECT item_id, item_sequence FROM item_catalog ORDER BY item_sequence")) == case.canonical_items
         assert connection.execute("SELECT COUNT(*) FROM execution_queue WHERE phase='queued'").fetchone()[0] == 1
     retired = root / (".attachments-" + journal["backup_id"] + ".schema3")
     assert (retired / case.original.relative_to(live)).read_bytes() == BODY
@@ -187,7 +187,7 @@ async def test_installed_catalog_starts_product_owner_preserves_history_and_acce
         assert store.read(case.session_id, legacy_file_id, owner_thread_id=case.thread_id).data == BODY
         assert canonical_path.read_bytes() == canonical_bytes
         with closing(sqlite3.connect(case.index_path)) as connection:
-            assert tuple(connection.execute("SELECT item_id, content_hash FROM item_catalog ORDER BY item_sequence")) == case.canonical_items
+            assert tuple(connection.execute("SELECT item_id, item_sequence FROM item_catalog ORDER BY item_sequence")) == case.canonical_items
         new = await container.message_service.prepare_user_input(case.session_id, MessageCreateRequest(
             content="迁移后继续上传", attachments=[AttachmentRef(
                 file_id="inline:new.txt", name="new.txt", content_type="text/plain",
@@ -206,8 +206,8 @@ async def test_installed_catalog_starts_product_owner_preserves_history_and_acce
         assert store.read(case.session_id, created.file_id, owner_thread_id=case.thread_id).data == BODY
         assert canonical_path.read_bytes()[:len(canonical_bytes)] == canonical_bytes
         with closing(sqlite3.connect(case.index_path)) as connection:
-            persisted = dict(connection.execute("SELECT item_id, content_hash FROM item_catalog"))
-            assert all(persisted[item_id] == digest for item_id, digest in case.canonical_items)
+            persisted = dict(connection.execute("SELECT item_id, item_sequence FROM item_catalog"))
+            assert all(persisted[item_id] == sequence for item_id, sequence in case.canonical_items)
             current_queue = tuple(connection.execute(
                 "SELECT job_id,input_hash,input_json,phase,admission_commit_id FROM execution_queue ORDER BY admission_commit_id",
             ))

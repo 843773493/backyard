@@ -12,6 +12,8 @@ import { ITelemetryService } from '../../upstream/src/vs/platform/telemetry/comm
 import { IThemeService } from '../../upstream/src/vs/platform/theme/common/themeService.js';
 import { IStorageService } from '../../upstream/src/vs/platform/storage/common/storage.js';
 import { IDialogService } from '../../upstream/src/vs/platform/dialogs/common/dialogs.js';
+import { IQuickInputService } from '../../upstream/src/vs/platform/quickinput/common/quickInput.js';
+import { CancellationError } from '../../upstream/src/vs/base/common/errors.js';
 import { ICommandService } from '../../upstream/src/vs/platform/commands/common/commands.js';
 import type { Dimension } from '../../upstream/src/vs/base/browser/dom.js';
 import type { CancellationToken } from '../../upstream/src/vs/base/common/cancellation.js';
@@ -20,7 +22,7 @@ import type { PluginInventoryResultDTO, PluginRuntimeStatusDTO } from '@backyard
 import { errorMessage } from '../../../web/src/utils/errorMessage.js';
 import { gateway } from '../workspace/agentApi.js';
 import { ReactSurface } from '../react/surface.js';
-import { changeRegistration, RegistrationUnknown, registrationActions } from './configuration.js';
+import { chooseDesktop, changeRegistration, RegistrationUnknown, registrationActions } from './configuration.js';
 import { openWorkspaceMcpServerCommand } from './service.js';
 import type { McpWorkspaceRequestTarget } from './catalog.js';
 import styles from './registrationEditor.css?text';
@@ -41,6 +43,7 @@ class RegistrationPane extends EditorPane {
   private surface?: ReactSurface;
   constructor(group: IEditorGroup, @ITelemetryService telemetry: ITelemetryService, @IThemeService themes: IThemeService,
     @IStorageService storage: IStorageService, @IDialogService private readonly dialogs: IDialogService,
+    @IQuickInputService private readonly quick: IQuickInputService,
     @ICommandService private readonly commands: ICommandService) { super(RegistrationPane.ID, group, telemetry, themes, storage); }
   protected override createEditor(parent: HTMLElement) {
     this.container = parent.ownerDocument.createElement('section');
@@ -51,7 +54,7 @@ class RegistrationPane extends EditorPane {
     await super.setInput(input, options, context, token);
     if (token.isCancellationRequested || this.input !== input) return;
     this.surface = new ReactSurface(this.container, [styles]);
-    this.surface.render(<RegistrationForm input={input} dialogs={this.dialogs} commands={this.commands}
+    this.surface.render(<RegistrationForm input={input} quick={this.quick} dialogs={this.dialogs} commands={this.commands}
       close={() => this.group.closeEditor(input)} />);
   }
   override layout(size: Dimension) { this.container.style.height = `${size.height}px`; }
@@ -85,13 +88,16 @@ async function loadServices(route: McpWorkspaceRequestTarget, signal: AbortSigna
 const serviceKey = (service: McpServiceReferenceDTO) =>
   `${service.package_id}@${service.package_version} · ${service.plugin_id}/${service.service_id}`;
 
-function RegistrationForm({ input, dialogs, commands, close }: {
-  input: RegistrationInput; dialogs: IDialogService; commands: ICommandService; close: () => Promise<boolean>;
+function RegistrationForm({ input, quick, dialogs, commands, close }: {
+  input: RegistrationInput; quick: IQuickInputService; dialogs: IDialogService; commands: ICommandService; close: () => Promise<boolean>;
 }) {
   const { route, server } = input;
   const initial = server?.definition;
   const [transport, setTransport] = useState(initial?.transport ?? 'streamable_http');
   const [services, setServices] = useState<McpServiceReferenceDTO[]>();
+  const [desktop, setDesktop] = useState<Awaited<ReturnType<typeof chooseDesktop>>>();
+  const [controller] = useState(() => new AbortController());
+  useEffect(() => () => controller.abort(), [controller]);
   const [privateFields, setPrivateFields] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [locked, setLocked] = useState(false);
@@ -140,7 +146,7 @@ function RegistrationForm({ input, dialogs, commands, close }: {
           secrets.set(name, value('secret:' + id));
         }
       } else {
-        const service = choices?.find(item => serviceKey(item) === value('service'));
+        const service = desktop?.service ?? choices?.find(item => serviceKey(item) === value('service'));
         if (!service) throw new Error(t('workbench.mcp.noPluginService'));
         definition.service = service;
         if (transport === 'stdio') {
@@ -151,7 +157,7 @@ function RegistrationForm({ input, dialogs, commands, close }: {
         }
       }
       const saved = await changeRegistration(route, input.entry, dialogs, server ? 'edit' : 'register', {
-        definition, server_id: server?.server_id ?? (value('id') || undefined), registration_id: server?.registration_id,
+        definition, service_route: definition.enabled ? desktop?.route : undefined, server_id: server?.server_id ?? (value('id') || undefined), registration_id: server?.registration_id,
         persistent: server?.persistent ?? data.has('persistent'),
       }, secrets);
       if (!saved) return;
@@ -171,7 +177,7 @@ function RegistrationForm({ input, dialogs, commands, close }: {
     <p>{input.owner}</p>
     <fieldset disabled={busy || locked}>
       <label>{t('workbench.mcp.chooseSource')}
-        <select value={transport} onChange={event => { setTransport(event.target.value); setPrivateFields([]); setServices(undefined); setError(''); }}>
+        <select value={transport} onChange={event => { setDesktop(undefined); setTransport(event.target.value); setPrivateFields([]); setServices(undefined); setError(''); }}>
           <option value="streamable_http">{t('workbench.mcp.httpService')}</option>
           <option value="stdio">{t('workbench.mcp.commandService')}</option>
           <option value="plugin">{t('workbench.mcp.installedPlugin')}</option>
@@ -191,8 +197,17 @@ function RegistrationForm({ input, dialogs, commands, close }: {
         </div>)}
         <button type="button" onClick={() => setPrivateFields([...privateFields, crypto.randomUUID()])}>{t('workbench.mcp.addPrivateHeader')}</button>
       </> : <>
-        {choices?.length ? <label>{t('workbench.mcp.choosePluginService')}
-          <select name="service" required defaultValue={initial?.service ? serviceKey(initial.service) : ''}>
+        {transport === 'plugin' && route.gateway_id === input.entry && <button type="button" onClick={async () => {
+          setError('');
+          if (desktop) { setDesktop(undefined); return; }
+          setBusy(true);
+          try { setDesktop(await chooseDesktop(quick, input.entry, controller.signal)); }
+          catch (cause) { if (!(cause instanceof CancellationError)) setError(errorMessage(cause)); }
+          finally { setBusy(false); }
+        }}>{desktop ? t('workbench.managementTarget.local') : t('workbench.mcp.gatewayConnectionLabel')}</button>}
+        {desktop ? <p>{desktop.service.gateway_id} · {desktop.route.gateway_connection_id} · {serviceKey(desktop.service)}</p>
+          : choices?.length ? <label>{t('workbench.mcp.choosePluginService')}
+          <select name="service" required defaultValue={initial?.service?.gateway_id === route.gateway_id ? serviceKey(initial.service) : ''}>
             <option disabled value="">{t('workbench.mcp.choosePluginService')}</option>
             {choices.map(service => <option key={serviceKey(service)}>{serviceKey(service)}</option>)}
           </select></label> : choices && <p>{t('workbench.mcp.noPluginService')}</p>}
@@ -214,7 +229,7 @@ function RegistrationForm({ input, dialogs, commands, close }: {
     </fieldset>
     {error && <p role="alert">{error}</p>}
     <div className="mcp-actions">
-      <button className="primary" type="submit" disabled={busy || locked || (transport !== 'streamable_http' && !choices?.length)}>{t('workbench.mcp.review')}</button>
+      <button className="primary" type="submit" disabled={busy || locked || (transport !== 'streamable_http' && !desktop && !choices?.length)}>{t('workbench.mcp.review')}</button>
       <button type="button" disabled={busy} onClick={() => void close()}>{t('workbench.mcp.cancel')}</button>
     </div>
   </form>;

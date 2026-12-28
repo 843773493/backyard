@@ -1,12 +1,13 @@
 import { observeConnectionDirectory, onConnectionInvalidated, readConnectionDirectory } from "./api/gateway/connectionDirectory";
 import { sharedObservation } from "./api/stream/sharedObservation";
-import { gatewayWorkspaceKey, workspaceOwnerFromKey, type GatewayRequestTarget, type GatewayWorkspaceRequestTarget } from "./api/workspaceIdentity";
-import { consumeRealtimeSubscription } from './api/stream/realtime';
+import { gatewayRequestKey, gatewayWorkspaceKey, workspaceOwnerFromKey, type GatewayRequestTarget, type GatewayWorkspaceRequestTarget } from "./api/workspaceIdentity";
+import { consumeRealtimeSubscription, sharedRealtimeSnapshot } from './api/stream/realtime';
 import { defineRealtimeEvent } from "../../../shared/realtime.js";
 import type { GatewayDiagnosticLog } from './types/backend';
 import type { GatewayMaintenancePauseResult, GatewayMaintenanceStatus, GatewayMaintenanceUnit } from './types/maintenance';
-import { validateGatewayDiagnosticHistoryDTO, validateGatewayDiagnosticLogDTO, validateGatewayInstanceResourcesDTO, validateGatewayManagementDirectoryDTO, validateGatewayWorkspaceListDTO } from '../../../shared/sseRuntimeValidators.js';
+import { validateGatewayDiagnosticHistoryDTO, validateGatewayDiagnosticLogDTO, validateGatewayInstanceResourcesDTO, validateGatewayManagementDirectoryDTO, validateGatewayUserDataStatusDTO, validateGatewayWorkspaceListDTO } from '../../../shared/sseRuntimeValidators.js';
 import { formatNumber, t } from "../../shared/core/i18n/index.js";
+import type { GatewayUserDataStatusDTO } from "@backyard/protocol/json/gateway/v2/public";
 import type { GatewayDiagnosticHistoryDTO, GatewayDiagnosticLogHistoryRequest, GatewayDiagnosticLogLocateRequest, GatewayDiagnosticLogLocationDTO, GatewayDiagnosticLogQueryRequest, GatewayDiagnosticLogQueryResultDTO, GatewayDiagnosticLogWindowDTO, GatewayManagementDirectoryDTO, UpdateRemoteGatewayRequest, UpdateReverseGatewayAccessRequest, RemoteGatewayTestRequest, RemoteGatewayTestResultDTO, SshConnectionOptionDTO } from "@backyard/protocol/json/gateway/v2/public";
 import type {
   AddManagedGatewayWorkspaceRequest,
@@ -72,6 +73,26 @@ export async function listGatewayManagementTargets(port: number, signal?: AbortS
   )));
 }
 
+const observeUserData = sharedRealtimeSnapshot<GatewayUserDataStatusDTO>();
+
+/** 被配置端的目录只供来源选择使用，不能覆盖入口 Gateway 的连接镜像。 */
+export function watchGatewayUserDataStatus(port: number, target: GatewayRequestTarget, signal: AbortSignal,
+  receive: (value: GatewayUserDataStatusDTO) => void, disconnected?: () => void): Promise<void> {
+  const route = target.gateway_connection_id;
+  const query = route ? "?" + new URLSearchParams({ gateway_connection_id: route }) : "";
+  return observeUserData(port, target, JSON.stringify([port, gatewayRequestKey(target)]), signal, receive, {
+    path: `/api/gateway/config/user-data/events${query}`,
+    headers: { "X-Backyard-Target-Gateway-Id": target.gateway_id },
+  }, accept => ({
+    snapshot: defineRealtimeEvent(value => {
+      if (!validateGatewayUserDataStatusDTO(value)) throw new Error(t("gateway.connections.invalidDirectory"));
+      const status = value as GatewayUserDataStatusDTO;
+      if (status.directory?.local_gateway_id !== target.gateway_id) throw new Error(t("settings.userData.ownerMismatch", target.gateway_id));
+      return status;
+    }, accept),
+  }), disconnected);
+}
+
 type DirectoryObserver = { snapshot: (value: GatewayManagementDirectoryDTO) => void; interrupted?: () => void };
 const observeManagementDirectory = sharedObservation<DirectoryObserver,
   { latest?: GatewayManagementDirectoryDTO }>(() => ({}), (state, listener) => {
@@ -85,7 +106,7 @@ export function watchGatewayManagementTargets(port: number, onSnapshot: (data: G
       notify(listener => listener.snapshot(next));
     }, sourceSignal);
     const release = onGatewayTokenInvalidated(port, reason => {
-      if (reason === "refresh") return;
+      if (reason === "refresh") return directory.refresh();
       state.latest = undefined;
       directory.invalidate();
     });
@@ -672,9 +693,12 @@ export async function reconnectGatewayWorkspace(
   );
 }
 
-export async function reconnectRemoteGatewayConnection(port: number, gatewayConnectionId: string): Promise<GatewayWorkspaceList> {
+export async function reconnectRemoteGatewayConnection(
+  port: number, gatewayConnectionId: string, rePairRevision?: string,
+): Promise<GatewayWorkspaceList> {
+  const query = rePairRevision === undefined ? "" : `?re_pair_revision=${encodeURIComponent(rePairRevision)}`;
   return unwrapApiData(await requestJson<APIResponse<GatewayWorkspaceList>>(
-    port, `/api/gateway/remote-gateways/${encodeURIComponent(gatewayConnectionId)}/reconnect`,
+    port, `/api/gateway/remote-gateways/${encodeURIComponent(gatewayConnectionId)}/reconnect${query}`,
     { method: "POST", timeoutMs: LIFECYCLE_REQUEST_TIMEOUT_MS },
   ));
 }

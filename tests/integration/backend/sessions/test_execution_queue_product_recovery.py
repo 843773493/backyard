@@ -25,6 +25,7 @@ from tests.support.communication.cases import (
     communication_case as communication_case,  # noqa: PLC0414 — 显式注册共享 pytest fixture
 )
 from tests.support.e2e_control.harness import control_request
+from tests.support.processes.workspace import server_pid
 
 
 async def _send(case: CommunicationCase, session: str, text: str) -> dict[str, object]:
@@ -52,7 +53,7 @@ def _state(database: Path) -> dict[str, list[dict[str, object]]]:
             "queue_identity": "SELECT checkpoint_ns,job_id,execution_id,admission_commit_id,input_json,"
                               "input_hash,created_at,composer_operation_id,composer_message_id,composer_received_commit_id"
                               " FROM execution_queue ORDER BY COALESCE(composer_received_commit_id,admission_commit_id)",
-            "roots": "SELECT item_id,item_sequence,turn_id,execution_id,content_hash FROM item_catalog "
+            "roots": "SELECT item_id,item_sequence,turn_id,execution_id,jsonl_offset,jsonl_length FROM item_catalog "
                      "WHERE semantic_kind='user_input' ORDER BY item_sequence",
             "queue": "SELECT job_id,phase,claim_owner,claim_generation FROM execution_queue"
                      " ORDER BY COALESCE(composer_received_commit_id,admission_commit_id)",
@@ -112,7 +113,7 @@ async def test_real_agent_recovers_original_fifo_after_queue_process_loss(
         barrier_armed = True
         control.release(head_call, "model.response_ready")
         crash = await asyncio.to_thread(control.acknowledged_match, barrier)
-        assert crash["pid"] == case.backend.process.pid
+        assert crash["pid"] == server_pid(case.backend)
         at_crash = _state(database)
         assert [tuple(row[key] for key in keys) for row in at_crash["queue_identity"]] == original_inputs
         assert at_crash["queue_identity"][0] == before["queue_identity"][0]
@@ -139,10 +140,11 @@ async def test_real_agent_recovers_original_fifo_after_queue_process_loss(
         assert [row["phase"] for row in recovered["queue"]] == ["terminal", "started", "queued"]
         assert [row["claim_generation"] for row in recovered["queue"]] == [1, 2, 0]
         assert recovered["queue"][1]["claim_owner"] != at_crash["queue"][1]["claim_owner"]
+        recovered_pid = server_pid(case.backend)
         recovered_start, = [event for event in control.events
                             if event["operation_id"] == middle_job
                             and event["phase"] == "execution.queue.started"
-                            and event["pid"] == case.backend.process.pid]
+                            and event["pid"] == recovered_pid]
         assert recovered_start["details"]["claim_generation"] == 2
         assert recovered_start["details"]["execution_id"] == crash["details"]["execution_id"]
         assert not (case.replay.artifacts / (tail_call + ".json")).exists()
@@ -222,6 +224,31 @@ async def test_real_agent_recovers_original_fifo_after_queue_process_loss(
             control_request(json.loads(control.environment["BACKYARD_E2E_TEST_CONTROL"]), {
                 "action": "release_match", "barrier_id": barrier,
             })
+
+
+@pytest.mark.asyncio
+async def test_delayed_resume_cannot_reopen_a_later_pause(communication_case: CommunicationCase) -> None:
+    client = communication_case.client
+    created = (await client.post("/api/v1/sessions", json={})).raise_for_status().json()["data"]
+    query = {key: created[key] for key in ("session_id", "thread_id")}
+    route = "/api/v1/jobs/control"
+
+    async def pause():
+        return (await client.post(route, params=query, json={
+            "action": "pause", "operation_id": uuid4().hex,
+        })).raise_for_status().json()["data"]
+
+    first = await pause()
+    resume = {"action": "resume", "expected_execution_id": None, "expected_pause_id": first["pause_id"]}
+    (await client.post(route, params=query, json=resume)).raise_for_status()
+    second = await pause()
+    assert first["execution_id"] is second["execution_id"] is None
+    assert first["pause_id"] != second["pause_id"]
+    assert (await client.post(route, params=query, json=resume)).status_code == 409
+    assert (await client.post(route, params=query, json={"action": "resume", "expected_execution_id": None})).status_code == 422
+    assert (await client.get(route, params=query)).raise_for_status().json()["data"] == second
+    current = await client.post(route, params=query, json={**resume, "expected_pause_id": second["pause_id"]})
+    assert current.raise_for_status().json()["data"]["state"] == "idle"
 
 
 @pytest.mark.asyncio
@@ -410,10 +437,10 @@ async def test_paused_execution_survives_process_loss_and_continues_before_pendi
         ]
         assert not (case.replay.artifacts / (continued_call + ".json")).exists()
         stale = await case.client.post("/api/v1/jobs/control", params=query,
-                                      json={"action": "resume", "expected_execution_id": "stale"})
+                                      json={"action": "resume", "expected_execution_id": "stale", "expected_pause_id": state["pause_id"]})
         assert stale.status_code == 409, stale.text
         resumed = await case.client.post("/api/v1/jobs/control", params=query,
-                                        json={"action": "resume", "expected_execution_id": original})
+                                        json={"action": "resume", "expected_execution_id": original, "expected_pause_id": paused.json()["data"]["pause_id"]})
         assert resumed.status_code == 200, resumed.text
         assert not resumed.json()["data"]["advancement_paused"]
         await asyncio.to_thread(control.acknowledged, continued_call, "model.response_ready", 60)

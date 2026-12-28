@@ -26,7 +26,7 @@ import type { ConfigDefinitionSyncRequest, ConfigSourceDocumentDTO } from '@back
 import { managementGateway, type ManagementTarget } from '../../workspace/managementTarget.js';
 import { workspaceContext } from '../../workspace/workspaceContext.js';
 import { configSourceFiles, configSourceEditorUri } from './sourceEditor.js';
-import { ConfigurationSourceOwner, settingsSourceScope, sourceDocumentPath, type SourceDocument } from './sourceOwner.js';
+import { ConfigurationSourceOwner, settingsSourceScope, sourceDocumentPath, sourceEditorChoice, workspaceSourceInfo, type SourceDocument } from './sourceOwner.js';
 import { ITargetSettingsContext, type TargetSettingsLocation } from '../scope.js';
 import { inspectActiveConfigOptions } from '../../../../web/src/api/configSources.js';
 import { comparePluginVersionsNewestFirst } from '../../extensions/packages/pluginInventory.js';
@@ -108,8 +108,8 @@ Promise<{ location: TargetSettingsLocation; document: SourceDocument } | undefin
     if (!sourceKey) {
       const listed = await owner.list(controller.signal);
       controller.signal.throwIfAborted();
-      const sources = listed.sources.filter(source => source.source_key).map(source => ({ label: source.source_key!,
-        description: t('settings.editor.layerPresencePriority', source.layer, source.presence, source.precedence), detail: source.uri ?? undefined,
+      const sources = listed.sources.filter(source => source.source_key).map(source => ({
+        ...sourceEditorChoice(owner.target, source),
         layer: source.layer, precedence: source.precedence, scope: settingsSourceScope(owner.target, source) }));
       // 默认入口优先共享后端来源；父链只有工作区来源时，明确进入工作区范围。
       const candidates = sources.filter(source => source.layer !== 'inline' && source.layer !== 'runtime_override')
@@ -117,22 +117,24 @@ Promise<{ location: TargetSettingsLocation; document: SourceDocument } | undefin
       const preferred = explicit?.source_scope === 'default' ? candidates.find(source => source.scope === 'backend') ?? candidates[0]
         : candidates.find(source => source.scope === explicit?.source_scope);
       const selected = explicit?.source_scope ? preferred : await quick.pick(sources,
-        { title: t('settings.editor.chooseFormalSource'), prompt: `${frozen.gateway_id} · ${scope.label}`, placeHolder: t('settings.editor.sourceAccessBoundary') }, cancellation.token);
+        { title: t('settings.editor.chooseFormalSource'), prompt: `${frozen.gateway_id} · ${scope.label}`,
+          matchOnDescription: true, matchOnDetail: true, placeHolder: t('settings.editor.sourceAccessBoundary') }, cancellation.token);
       controller.signal.throwIfAborted();
       if (explicit?.source_scope && !selected) throw new Error(t('settings.editor.selectedSourceIdentityMissing', explicit.source_scope));
       if (!selected) return;
-      sourceKey = selected.label;
+      sourceKey = selected.sourceKey;
     }
     // 精确身份和来源 JSONC 使用同一读取入口，合法的只读父来源不依赖 active 目录是否列出它。
     const document = await owner.read(sourceKey, undefined, controller.signal);
     controller.signal.throwIfAborted();
     const uri = 'source_baseline' in document ? document.source_baseline[sourceKey]?.uri : undefined;
     return { location: { ...owner.target, version: 2, source_key: sourceKey,
-      name: document.layer === 'inline' ? t('workbench.settings.builtInSource')
+      name: (scope.workspaceId ? workspaceSourceInfo(document.layer)?.label : undefined)
+        ?? (document.layer === 'inline' ? t('workbench.settings.builtInSource')
         : document.layer === 'user_local' ? t('workbench.settings.localSource')
         : document.layer === 'runtime_override' ? t('workbench.settings.runtimeSource')
         : settingsSourceScope(owner.target, { layer: document.layer, uri }) === 'backend' && explicit?.source_scope
-          ? t('workbench.settings.backendSettings') : scope.label }, document };
+          ? t('workbench.settings.backendSettings') : scope.label) }, document };
   } finally { release(); releaseContext(); cancelled.dispose(); cancellation.dispose(); controller.abort(); }
 }
 
@@ -203,11 +205,11 @@ export class SourceSettings extends Disposable {
   prepareDefinitionCopy(providerId: string, modelId: string | undefined, name: string, signal: AbortSignal) {
     return configSourceFiles(this.files).prepareDefinitionCopy(this.resource, this.model.textEditorModel!.getValue(), providerId, modelId, name, signal);
   }
-  preflightDraft(signal?: AbortSignal, modelRef?: { provider_id: string; model_id?: string }) {
-    return configSourceFiles(this.files).preflight(this.resource, this.model.textEditorModel!.getValue(), signal, modelRef);
+  preflightDraft(signal?: AbortSignal, options?: { modelRef?: { provider_id: string; model_id?: string }; jsonc?: string }) {
+    return configSourceFiles(this.files).preflight(this.resource, options?.jsonc ?? this.model.textEditorModel!.getValue(), signal, options?.modelRef);
   }
-  previewDefinitionSync(kind: string, definitions: ConfigDefinitionSyncRequest['definitions'], signal: AbortSignal) {
-    return configSourceFiles(this.files).previewDefinitionSync(this.resource, this.model.textEditorModel!.getValue(), kind, definitions, signal);
+  previewDefinitionSync(definitions: ConfigDefinitionSyncRequest['definitions'], signal: AbortSignal) {
+    return configSourceFiles(this.files).previewDefinitionSync(this.resource, this.model.textEditorModel!.getValue(), definitions, signal);
   }
   async inspectOptions(signal: AbortSignal, selector: { provider_id: string; model_id?: string }) {
     if (!this.location.workspace_id) throw new Error(t('configuration.entities.workspaceRequired'));
@@ -218,7 +220,7 @@ export class SourceSettings extends Disposable {
     // 已保存但尚未发布的定义不能通过 active 入口检查；直接预检原来源。
     if (this.model.isDirty() || !Object.hasOwn(providers, selector.provider_id)
       || selector.model_id !== undefined && !Object.hasOwn(models, selector.model_id)) {
-      return this.preflightDraft(signal, selector);
+      return this.preflightDraft(signal, { modelRef: selector });
     }
     const version = this.model.textEditorModel!.getVersionId();
     const result = await inspectActiveConfigOptions({ ...this.location, workspace_id: this.location.workspace_id }, selector, signal);
@@ -234,7 +236,7 @@ export class SourceSettings extends Disposable {
       });
     // 来源已保存但尚未生效时仍检查真实来源草稿，不能用 active 冒充其选项。
     return !this.model.isDirty() && result.active_revision === document.active_revision && result.active_digest === document.active_digest && baselineMatches
-      ? result : this.preflightDraft(signal, selector);
+      ? result : this.preflightDraft(signal, { modelRef: selector });
   }
   /** 用真实 JSON 路径定位来源字段，不能把展示用的点分键当作 JSON 属性。 */
   settingSelection(key: string, edit: boolean) {
@@ -390,8 +392,8 @@ export class SourceSettings extends Disposable {
     };
     for (const [name, candidate] of Object.entries(object(root.properties))) {
       if (['$schema', 'config_version'].includes(name)) continue;
-      // Provider 和模型方案各有专用表单，原始内容通过来源 JSONC 查看。
-      if (this.location.workspace_id && name === 'llm') continue;
+      // 专用表单按业务约束整体编辑，避免在搜索结果中拆开来源与连接。
+      if (this.location.workspace_id ? name === 'llm' : name === 'user_data') continue;
       const settings: ISetting[] = []; visit(object(candidate), [name], settings, schema);
       if (settings.length) this.groups.push({ id: name,
         title: settingsGroupLabel(name),

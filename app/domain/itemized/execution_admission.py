@@ -7,11 +7,15 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Literal, TypeAlias
 
-from app.domain.itemized.hashing import sha256_jcs
+from app.domain.itemized.hashing import freeze_item_value, sha256_jcs
 
 ExecutionOrigin = Literal["turn", "internal"]
 TaskTrigger = Literal["goal", "persistent_task", "seed", "delegation", "communication", "follow_up"]
 DISPATCH_REJECTED = "dispatch_rejected"
+EXECUTION_LOST_MESSAGE = (
+    "本次执行中断，无法安全续接。最近的进度可能未保存，模型请求可能已产生费用。"
+    "继续前请先核对已完成的操作。"
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -118,7 +122,7 @@ def internal_execution_request_preimage(
             raise TypeError("派生输入 reference 必须是结构化引用")
         # 冷恢复与写入沿同一类型检查，不从当前任务或文件补造历史输入。
         DerivedExecutionReference(**reference)
-    preimage = {
+    return {
         "session_id": session_id,
         "thread_id": thread_id,
         "execution_id": execution_id,
@@ -126,8 +130,6 @@ def internal_execution_request_preimage(
         "admission_idempotency_key": admission_idempotency_key,
         "input": dict(request_input),
     }
-    sha256_jcs(preimage)
-    return preimage
 
 
 def turn_admission_payload_hash(
@@ -181,7 +183,7 @@ class ExecutionAdmission:
                 raise ValueError(f"ExecutionAdmission.{name} 必须是非空字符串")
         if self.execution_origin == "turn":
             if not isinstance(self.turn_id, str) or not self.turn_id.strip():
-                raise ValueError("user_turn execution admission 必须绑定真实 turn_id")
+                raise ValueError("Turn execution admission 必须绑定真实 turn_id")
         elif self.execution_origin == "internal":
             if self.turn_id is not None:
                 raise ValueError("internal execution admission 的 turn_id 必须为 None")
@@ -206,6 +208,38 @@ class ExecutionAdmissionCursor:
             raise ValueError("准入游标必须引用真实 storage commit")
         if self.commit_kind == "acceptance" and self.admission.execution_origin != "turn":
             raise ValueError("准入游标 commit kind 与 execution origin 不一致")
+
+
+@dataclass(frozen=True, slots=True)
+class TurnExecutionInterrupt:
+    """原 Turn 的受理结果；展示与提示均按这次冻结的身份恢复。"""
+
+    admission: ExecutionAdmission
+    interrupt_request_id: str
+    reason: Literal["user_requested", "collaboration_requested"]
+    reminder: str
+    response_metadata: Mapping[str, object]
+
+    def __post_init__(self) -> None:
+        if self.admission.execution_origin != "turn":
+            raise ValueError("Turn 中断必须绑定真实 Turn")
+        if not isinstance(self.interrupt_request_id, str) or not self.interrupt_request_id.strip():
+            raise ValueError("Turn 中断缺少请求身份")
+        if not isinstance(self.reminder, str) or not self.reminder.strip():
+            raise ValueError("Turn 中断缺少冻结提示")
+        if self.response_metadata.get("checkpoint_event_id") != self.interrupt_request_id:
+            raise ValueError("Turn 中断与提示身份不一致")
+        if self.reason not in {"user_requested", "collaboration_requested"} or (
+            (self.reason == "collaboration_requested") != isinstance(self.response_metadata.get("collaboration"), Mapping)
+        ):
+            raise ValueError("Turn 中断原因与来源不一致")
+        object.__setattr__(self, "response_metadata", freeze_item_value(self.response_metadata))
+
+    @property
+    def payload(self) -> dict[str, object]:
+        source = self.response_metadata.get("collaboration")
+        return {"interrupt_request_id": self.interrupt_request_id, "reason": self.reason,
+                **({"source": source} if source is not None else {})}
 
 
 @dataclass(frozen=True, slots=True)
@@ -236,6 +270,7 @@ __all__ = [
     "InternalExecutionIntent",
     "InternalExecutionInterrupt",
     "TurnExecutionIdentity",
+    "TurnExecutionInterrupt",
     "internal_execution_request_preimage",
     "turn_admission_payload_hash",
 ]

@@ -75,6 +75,37 @@ async def prepared(browser_owner: BrowserOwnerFixture) -> tuple[str, ResourceSna
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["idle", "dispatching", "unverified", "legacy", "composite"])
+async def test_cold_recovery_only_releases_verified_idle_browser_tool_leases(
+    browser_owner: BrowserOwnerFixture, stage: str,
+) -> None:
+    rid, _ = await prepared(browser_owner)
+    owner = browser_owner.owner
+    assert owner is not None
+    # 普通持有者与操作名即使拼出相同前缀，也不能冒充 owner 生成的工具租约。
+    if stage == "composite":
+        lease_id = browser_owner.leases.acquire_operation(
+            resource_id=rid, holder_id="browser", operation_id="action",
+            holder_session_id=SESSION_A, holder_thread_id=THREAD_A,
+        ).lease_id
+    else:
+        lease_id = owner._acquire(
+            owner._store.get(rid), ThreadRef(SESSION_A, THREAD_A), "browser", "action",
+            existing_resource_tool=stage != "legacy",
+        )
+    if stage == "dispatching":
+        browser_owner.leases.record_operation_dispatch_intent(lease_id)
+    elif stage == "unverified":
+        browser_owner.transport.records[rid]["reconciliation_status"] = "unknown"
+
+    restarted = browser_owner.restart()
+    current = await restarted.get_resource(rid)
+    cold = ExternalResourceLeaseLedger(state_path=browser_owner.leases._state_path)
+    assert cold.get_lease(lease_id).status == ("released" if stage == "idle" else "reconcile_required")
+    assert (current["reconciliation_status"] == "verified") == (stage == "idle")
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(("field", "value"), [
     ("browser_id", "browser_other"), ("workspace_id", "other-workspace"),
     ("transport_owner_revision", 1), ("transport_owner_revision", 3),

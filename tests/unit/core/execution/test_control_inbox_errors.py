@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
@@ -13,7 +14,7 @@ import pytest
 from app.core.turn_execution_scope import AgentControlInbox
 
 
-@pytest.fixture(params=["open", "fsync", "replace"])
+@pytest.fixture(params=["fdopen", "fsync", "replace"])
 def control_write_failure(
     request: pytest.FixtureRequest,
     monkeypatch: pytest.MonkeyPatch,
@@ -26,10 +27,7 @@ def control_write_failure(
             raise failure
 
         with monkeypatch.context() as patch:
-            if request.param == "fsync":
-                patch.setattr("app.core.turn_execution_scope.os.fsync", reject)
-            else:
-                patch.setattr(Path, str(request.param), reject)
+            patch.setattr(Path if request.param == "replace" else os, str(request.param), reject)
             yield failure
 
     return fail_write
@@ -69,8 +67,10 @@ async def test_state_rejection_preserves_cause_and_file_without_publishing_locat
     assert str(path) in "\n".join(cause.__notes__)
     if fault != "shape":
         assert invalid_location in str(cause)
-    assert any(record.exc_info and record.exc_info[1] is cause for record in caplog.records)
-    assert str(path) in caplog.text
+    diagnostic, = [record for record in caplog.records if "stage=turn-control-load" in record.getMessage()]
+    assert diagnostic.exc_info is None
+    assert str(path) in diagnostic.getMessage()
+    assert str(cause) in diagnostic.getMessage()
     assert path.read_bytes() == body
 
 

@@ -352,6 +352,42 @@ def test_main_and_child_rollout_stores_are_physically_isolated(
     )
 
 
+def test_child_commit_damage_does_not_block_reopening_or_writing_its_sibling(storage):
+    local = storage.storage
+    main = local.main_thread_id(SESSION_ID)
+    _publish_child_thread(local._path_resolver.resolve_session_node(SESSION_ID), thread_id=CHILD_THREAD_ID)
+
+    def accept(saver, thread, key):
+        return saver.accept_turn(
+            SESSION_ID, thread_id=thread, accepted_ingress_id=f"ingress-{key}",
+            acceptance_idempotency_key=f"accept-{key}", job_id=f"job-{key}",
+            admission_idempotency_key=f"admit-{key}", payload=f"{thread}/{key}",
+            root_item_id=f"root-{key}",
+        )
+
+    with RolloutCheckpointSaver(local.sessions_dir) as saver:
+        for thread in (main, CHILD_THREAD_ID):
+            accept(saver, thread, "first")
+    path = local.jsonl_path(SESSION_ID, thread_id=CHILD_THREAD_ID)
+    with path.open("ab") as stream:
+        stream.write(b"uncommitted")
+    original = path.read_bytes()
+    with sqlite3.connect(local.index_path(SESSION_ID, thread_id=CHILD_THREAD_ID)) as connection:
+        connection.execute("DELETE FROM storage_commits")
+    with RolloutCheckpointSaver(local.sessions_dir) as reopened:
+        current = reopened._storage.storage
+        with pytest.raises(RuntimeError, match="storage commit"):
+            current.read_available_items(SESSION_ID, CHILD_THREAD_ID, item_ids=["root-first"])
+        with pytest.raises(RuntimeError, match="storage commit"):
+            accept(reopened, CHILD_THREAD_ID, "second")
+        current.initialize(SESSION_ID, thread_id=main)
+        accept(reopened, main, "second")
+        result = current.read_available_items(SESSION_ID, main, item_ids=["root-first", "root-second"])
+        assert not result.gaps
+        assert [item.payload for item in result.items] == [f"{main}/first", f"{main}/second"]
+    assert path.read_bytes() == original
+
+
 def test_acceptance_owner_roundtrips_same_local_ids_in_sibling_threads(
     tmp_path: Path,
     session_bundle_factory,

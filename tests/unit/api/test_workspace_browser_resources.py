@@ -57,7 +57,8 @@ def test_async_network_failure_keeps_service_unavailable_and_unknown_after_resta
     assert native in caplog.text
     bundle.restart()
     observed = resource_api_client.get(f"/api/v1/resources/{rid}").json()["data"]
-    assert observed["reconciliation_status"] == "unknown" and observed["available_actions"] == ["stop"]
+    assert observed["reconciliation_status"] == "unknown"
+    assert observed["available_actions"] == (["stop", "terminal-appearance"] if kind == "terminal" else ["stop"])
     assert observed["error"] == failed.json()["detail"]
     pending, = bundle.leases.leases_for_resource(rid)
     assert pending.status == "reconcile_required"
@@ -167,6 +168,9 @@ def test_runtime_working_directory_rejects_native_root_without_changing_owner(
     resource = created.json()["data"]
     bundle = terminal_owner_bundle if kind == "terminal" else browser_owner_bundle
     resource_id = resource["resource_id"]
+    # 终端创建回执只含摘要，详情还带输出。拒绝前后应比较同一读取入口。
+    initial = resource_api_client.get(f"/api/v1/resources/{resource_id}")
+    assert initial.status_code == 200, initial.text
     original = dict(bundle.transport.records[resource_id])
     owner_file = bundle.root / ".bkyd" / f"{kind}-resources.json"
     lease_file = bundle.root / ".bkyd" / "resources.sqlite"
@@ -194,7 +198,7 @@ def test_runtime_working_directory_rejects_native_root_without_changing_owner(
     assert bundle.leases.leases_for_resource(resource_id) == []
     recovered = resource_api_client.get(f"/api/v1/resources/{resource_id}")
     assert recovered.status_code == 200, recovered.text
-    assert recovered.json()["data"] == resource
+    assert recovered.json()["data"] == initial.json()["data"]
 
 
 

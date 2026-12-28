@@ -18,6 +18,7 @@ import { ITelemetryService } from '../../upstream/src/vs/platform/telemetry/comm
 import { IThemeService } from '../../upstream/src/vs/platform/theme/common/themeService.js';
 import { IStorageService } from '../../upstream/src/vs/platform/storage/common/storage.js';
 import { IEditorService } from '../../upstream/src/vs/workbench/services/editor/common/editorService.js';
+import { ILifecycleService } from '../../upstream/src/vs/workbench/services/lifecycle/common/lifecycle.js';
 import { ICommandService } from '../../upstream/src/vs/platform/commands/common/commands.js';
 import { IContextKeyService } from '../../upstream/src/vs/platform/contextkey/common/contextkey.js';
 import { Dimension } from '../../upstream/src/vs/base/browser/dom.js';
@@ -131,9 +132,12 @@ export class ThreadPane extends AbstractEditorWithViewState<ThreadPaneViewState>
     @ICommandService private readonly commands: ICommandService,
     @IQuickInputService private readonly quickInput: IQuickInputService,
     @ILayoutService layout: ILayoutService,
+    @ILifecycleService lifecycle: ILifecycleService,
   ) {
     super(ThreadPane.ID, group, 'threadViewState', telemetry, instantiation, storage, configuration, themes, editors, groups);
     this.threadDropdown = this._register(new SearchDropdown(layout));
+    // 窗口确认关闭后，先保存阅读状态并释放 Thread 观察，避免把连接目录销毁误报为撤权。
+    this._register(lifecycle.onWillShutdown(() => this.clearInput()));
   }
 
   protected override createEditor(parent: HTMLElement): void {

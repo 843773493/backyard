@@ -46,7 +46,7 @@ def test_root_diff_and_cold_projection_share_source_protocol(production_context,
     )
     assert (block["source_tracking_at_seal"], block["root_placement"]) == ("tracked", "root_eligible")
     manager.observe("instruction:R01", "基础规则第二版", revision="instructions:2").require_tracked()
-    second = prepare("protocol-diff", target_format=target_format)
+    second = prepare("protocol-diff", target_format=target_format, exact_replay=True)
     update = parse_root_section(second["messages"][-1].content, tag="context_sources")["sources"][0]
     assert (update["source_identity"], update["operation"], update["representation"]) == (
         block["source_identity"], "update", "unified_diff",
@@ -59,7 +59,7 @@ def test_root_diff_and_cold_projection_share_source_protocol(production_context,
     assert frames[:len(first["snapshot"].seal_binding.prefix.state.frames)] == first["snapshot"].seal_binding.prefix.state.frames
     assert frames[-1].source_protocol == 4
     assert frames[-1].item_refs[0].source_revision == "instructions:2"
-    assert prepare("protocol-diff", target_format=target_format)["messages"] == second["messages"]
+    assert prepare("protocol-diff", target_format=target_format, exact_replay=True)["messages"] == second["messages"]
     with RolloutCheckpointSaver(saver._storage.storage.sessions_dir) as cold:
         snapshot = cold.get_context_assembly(session, thread, assembly_id=second["assembly_id"])
         projected = cold.project_context_plan_for_dispatch(session, thread, snapshot.as_sealed_plan(), target_format=target_format)

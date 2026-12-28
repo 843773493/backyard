@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -15,7 +14,6 @@ from app.schemas.internal_v2.mcp import (
     McpPrivateHeaderRefDTO,
     McpPrivateHeaderValue,
 )
-from app.services.infrastructure.gateway_client_common import GatewayTransportConnection
 from app.services.infrastructure.gateway_secrets.client import GatewaySecretsClient
 
 if TYPE_CHECKING:
@@ -45,9 +43,7 @@ def _use(reference: McpPrivateHeaderRefDTO) -> SecretUse:
 class McpPrivateInputStore:
     def __init__(self, *, workspace_root: Path, config_service: ConfigService) -> None:
         self._workspace_root = workspace_root
-        self._client = GatewaySecretsClient(GatewayTransportConnection(
-            config_service=config_service, gateway_url=os.environ.get("BACKYARD_GATEWAY_URL"),
-        ))
+        self._client = GatewaySecretsClient(config_service.gateway_requests)
 
     async def write(self, *, gateway_id: str, server_id: str, header_name: str, endpoint: str,
                     value: SecretStr) -> McpPrivateHeaderRefDTO:

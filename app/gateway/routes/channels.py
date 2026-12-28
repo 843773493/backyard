@@ -66,26 +66,29 @@ async def _relay(
     target: ChannelGatewayTarget,
     auth: GatewayAuthContext,
 ) -> httpx.Response | None:
-    with management_gateway_route(
-        request,
-        gateway_id=target.gateway_id,
-        gateway_connection_id=target.gateway_connection_id,
-        auth=auth,
-    ) as route:
-        if route is None:
-            return None
-        body = await request.json()
-        nested = body.get("target") if isinstance(body, dict) else None
-        if not isinstance(nested, dict):
-            raise HTTPException(422, "通道请求缺少目标 Gateway")
-        nested.pop("gateway_connection_id", None)
-        response = await request.app.state.http_client.post(
-            route.base_url + request.url.path,
-            json=body,
-            headers=route.headers,
-        )
-        check_management_route(request, route)
-        return response
+    try:
+        with management_gateway_route(
+            request,
+            gateway_id=target.gateway_id,
+            gateway_connection_id=target.gateway_connection_id,
+            auth=auth,
+        ) as route:
+            if route is None:
+                return None
+            body = await request.json()
+            nested = body.get("target") if isinstance(body, dict) else None
+            if not isinstance(nested, dict):
+                raise HTTPException(422, "通道请求缺少目标 Gateway")
+            nested.pop("gateway_connection_id", None)
+            response = await request.app.state.http_client.post(
+                route.base_url + request.url.path,
+                json=body,
+                headers=route.headers,
+            )
+            check_management_route(request, route)
+            return response
+    except LookupError as error:
+        raise _channel_error(error) from error
 
 
 _ChannelResponse = TypeVar("_ChannelResponse", ChannelSnapshotDTO, ChannelRegistrationReceiptDTO)

@@ -114,7 +114,7 @@ def install_response(monkeypatch, client, events, *, wait=False, status=200, hea
             "X-Request-ID": REQUEST_ID, "Content-Type": "text/event-stream",
         })
 
-    monkeypatch.setattr(client._http_client, "_transport", httpx.MockTransport(send))
+    monkeypatch.setattr(client.requests.client, "_transport", httpx.MockTransport(send))
     return stream, requests
 
 
@@ -268,6 +268,22 @@ async def test_expired_request_is_not_sent(client, monkeypatch, events, request_
     assert requests == []
 
 
+async def test_credential_lookup_cannot_extend_search_deadline(client, monkeypatch, events, request_body):
+    _, requests = install_response(monkeypatch, client, events)
+    expires = time.time() + 1
+
+    def token():
+        monkeypatch.setattr(time, "time", lambda: expires + 1)
+        return "private-token"
+
+    monkeypatch.setattr(client.requests, "local_token", token)
+    with pytest.raises(TimeoutError, match="不发起请求"):
+        _ = [event async for event in client.resource_search.search(
+            request_body.model_copy(update={"deadline_at": expires}), request_id=REQUEST_ID,
+        )]
+    assert requests == []
+
+
 async def test_discovery_reads_only_control_plane_and_preserves_cursor(client, monkeypatch):
     requests = []
     data = {"gateway_id": OWNER["gateway_id"], "query": "project", "resolved_at": datetime.now(UTC).isoformat(),
@@ -277,7 +293,7 @@ async def test_discovery_reads_only_control_plane_and_preserves_cursor(client, m
         requests.append(request)
         return httpx.Response(200, json={"request_id": REQUEST_ID, "data": data}, headers={"X-Request-ID": REQUEST_ID})
 
-    monkeypatch.setattr(client._http_client, "_transport", httpx.MockTransport(send))
+    monkeypatch.setattr(client.requests.client, "_transport", httpx.MockTransport(send))
     result = await client.resource_search.discover_workspaces(query="project", cursor="prior", include_folders=True, request_id=REQUEST_ID)
     request, = requests
     assert request.url.path == "/api/gateway/search/workspaces"
@@ -290,7 +306,7 @@ async def test_gateway_rejection_preserves_registered_reason(client, monkeypatch
         return httpx.Response(400, json={"request_id": REQUEST_ID, "detail": {"code": "owner_mismatch", "message": "目标不属于冻结范围"}},
                               headers={"X-Request-ID": REQUEST_ID})
 
-    monkeypatch.setattr(client._http_client, "_transport", httpx.MockTransport(send))
+    monkeypatch.setattr(client.requests.client, "_transport", httpx.MockTransport(send))
     with pytest.raises(WorkspaceSessionContextAccessError, match="status=400.*code=owner_mismatch; 目标不属于冻结范围"):
         _ = [event async for event in client.resource_search.search(request_body, request_id=REQUEST_ID)]
 
@@ -329,7 +345,7 @@ async def test_context_json_relay_shares_event_validation_and_preserves_grant(cl
         received.append(json.loads(request.content))
         return httpx.Response(200, json={"request_id": REQUEST_ID, "data": {"events": payload}}, headers={"X-Request-ID": REQUEST_ID})
 
-    monkeypatch.setattr(client._http_client, "_transport", httpx.MockTransport(send))
+    monkeypatch.setattr(client.requests.client, "_transport", httpx.MockTransport(send))
     gateway_token, request_token = set_current_gateway_id(OWNER["gateway_id"]), set_current_request_id(REQUEST_ID)
     try:
         if event_count < len(events):
@@ -416,7 +432,7 @@ async def test_explicit_scope_order_is_preserved_independently_of_page_arrival(
             return httpx.Response(200, json={"request_id": REQUEST_ID, "data": {"events": payload}},
                                   headers={"X-Request-ID": REQUEST_ID})
 
-        monkeypatch.setattr(client._http_client, "_transport", httpx.MockTransport(send))
+        monkeypatch.setattr(client.requests.client, "_transport", httpx.MockTransport(send))
         query = GatewayContextSearchRequest.model_validate({
             "source_gateway_id": OWNER["gateway_id"], "resource_search": request,
             "resource_target": {"gateway_id": OWNER["gateway_id"], "scope": "gateway",

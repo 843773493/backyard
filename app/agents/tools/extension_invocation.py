@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import Callable, Sequence
-from contextlib import AbstractContextManager, ExitStack
+from contextlib import AbstractContextManager, AsyncExitStack
 from typing import Any
 
 from backyard_plugin_sdk.lifecycle import run_cleanup_shielded
@@ -21,7 +21,10 @@ from app.agents.tool_identity import (
     EXTENSION_TOOL_INVOKER_NAME,
     WORKSPACE_TOOL_REGISTRATION_METADATA,
 )
-from app.agents.tool_invocation_context import ToolInvocationContext
+from app.agents.tool_invocation_context import (
+    ToolInvocationContext,
+    tool_execution_boundary,
+)
 from app.core.failures import failure_detail
 from app.schemas.internal_v2.mcp import McpInvocationReceipt
 from app.services.infrastructure.mcp.extension_catalog import (
@@ -222,7 +225,7 @@ def create_extension_tool_invoker_tool(
         resolved_tool_name = parameters["tool_name"]
         arguments = parameters.get("arguments")
 
-        with ExitStack() as access:
+        async with AsyncExitStack() as access:
             # 旧 tool call 只按封存 ref 解析；live 目录后续增删改
             # 不参与解析，缺失 target 显式 paired failure，不回退 live 目录。
             try:
@@ -240,6 +243,9 @@ def create_extension_tool_invoker_tool(
                         operation_id=operation_id, session_id=thread.session_id, thread_id=thread.thread_id,
                         model_call_id=invocation_context.require_model_call_id(),
                     )
+                if sealed_target.origin == "mcp":
+                    # 获取实际连接占用也属于本次调用，提交并复核暂停后才领取。
+                    await access.enter_async_context(tool_execution_boundary(None))
                 if target_resolver is not None:
                     execution = access.enter_context(target_resolver(sealed_target, use))
                     target_tool = execution.tool
@@ -254,6 +260,8 @@ def create_extension_tool_invoker_tool(
                 _assert_sealed_target_matches_registration(sealed_target, target_tool)
             except (ExtensionCatalogBindingError, ResourceActivationStoreError) as error:
                 raise ToolException(str(error)) from error
+            if sealed_target.origin == "custom":
+                await access.enter_async_context(tool_execution_boundary(target_tool))
             if is_tool_execution_enabled is not None and not is_tool_execution_enabled(
                 target_tool
             ):

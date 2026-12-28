@@ -9,7 +9,11 @@ from typing import cast
 
 from backyard_plugin_sdk.failures import failure_message
 
-from app.core.failures import failure_detail
+from app.core.failures import (
+    failure_detail,
+    mark_public_failure,
+    public_failure_message,
+)
 from app.core.resource_uri import file_uri_root, parse_resource_uri
 from app.services.infrastructure.resource_platform.sources.observed_source import (
     ObservedSourceDescriptor,
@@ -31,13 +35,13 @@ def _inputs(
         raise TypeError("agents 必须是对象")
     for agent_id, agent in agents.items():
         if not isinstance(agent, Mapping) or not isinstance(
-            agent.get("instructions"), dict
+            agent.get("instructions"), Mapping
         ):
             raise TypeError(f"Agent instructions 必须是对象: agent_id={agent_id}")
         instructions = cast(dict[str, object], agent["instructions"])
         yield str(agent_id), "R01", instructions, "system_prompt", "system_prompt_file"
         identity = instructions.get("runtime_identity")
-        if isinstance(identity, dict):
+        if isinstance(identity, Mapping):
             yield (
                 str(agent_id),
                 "R02",
@@ -136,8 +140,11 @@ class InstructionFileInputs:
                     # 唯一校验入口已将正文分离，只登记其原规则说明。
                     raise mark_source_rejection(error)
             except Exception as error:
-                # 只记录 readiness 并原样抛出；不伪造空正文或退回 inline。
-                self._failures[uri] = error
+                # 热重载状态和文件诊断共用已核定的说明，未登记异常的原文只进诊断日志。
+                self._failures[uri] = mark_public_failure(
+                    error, failure_message(error) if is_source_rejection(error)
+                    else f"提示词文件读取失败: uri={uri}, error={type(error).__name__}",
+                )
                 raise
             self._failures.pop(uri, None)
             values[text_key] = contents[uri]
@@ -171,10 +178,10 @@ class InstructionFileInputs:
             uri = _file_uri(values.get(file_key))
             if agent == agent_id and uri is not None and uri in self._failures:
                 error = self._failures[uri]
-                reason = f"; reason={error}" if is_source_rejection(error) else ""
                 detail = failure_detail(
                     error, stage="instruction-source-readiness",
-                    label=f"instruction-source-unavailable: uri={uri}{reason}",
+                    label=f"instruction-source-unavailable: uri={uri}",
+                    include_reason=is_source_rejection(error),
                 )
                 raise RuntimeError(detail) from error
 
@@ -189,7 +196,7 @@ class InstructionFileInputs:
                     _text(values, text_key).encode("utf-8")
                 ).hexdigest(),
                 "available": uri not in self._failures,
-                "last_error": failure_message(self._failures[uri])
+                "last_error": public_failure_message(self._failures[uri])
                 if uri in self._failures
                 else None,
             }

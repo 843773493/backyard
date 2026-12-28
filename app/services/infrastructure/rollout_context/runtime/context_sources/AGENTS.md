@@ -25,6 +25,6 @@
 
 - `agents_md_context.py` 只将冻结 AGENTS.md 指令链交给 CSM；文件登记和实时发布归 `app/agents/agents_md_publication.py`，纯原文与有序拼接归 `business/resource_derivations/agents.py`。不构造 Agent 实例、不重新读取工作区文件。
 - `activation_context.py` 消费组合根装配的来源描述和已冻结资源正文，沿现有 CSM 恢复基准、登记、观察和封存。业务来源自行定义正文与可见范围。
-- 同一贡献发布多个冻结来源时，每个已跟踪来源保有独立资源 ID。新封存使用 Registry 提供的当前资格，已撤回来源生成空修订，普通内容更新继续消费原激活快照。
+- 同一贡献发布多个冻结来源时，每个已跟踪来源保有独立资源 ID。新封存使用 Registry 提供的当前资格，本 Thread 已跟踪的撤回来源生成空修订，普通内容更新继续消费原激活快照。Fork 只沿目标本地冻结切点保留获准复制且有实际接收回执的团队历史。目标未绑定时追加一次停用说明，已停用来源再次 Fork 时原样保留历史与说明。当前资格只认目标绑定，派发和重试仍复核有效来源。
 - `search_tools` 沿普通工具历史保留结果。当前调用由工具目录 owner 提供冻结定义；历史搜索回执不进入来源恢复或激活保留。
 - `runtime_state.py`只编码显式状态发布intent；原canonical item保留每次发布事实，CSM按同一source/revision合并未封存变化，applied只由seal推进。冷恢复及rebuild从原owner冻结正文，不回读任务定义。

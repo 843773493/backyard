@@ -12,6 +12,7 @@ import psutil
 import pytest
 
 from app.gateway.runtime.process_logs import ProcessLogStore
+from tests.support.api_waiters import wait_for_workspace_ready
 from tests.support.mcp.http_endpoint import (
     http_schema_endpoint_factory as http_schema_endpoint_factory,  # noqa: PLC0414 - 唯一真实 HTTP MCP 装具
 )
@@ -111,6 +112,7 @@ async def test_stdio_plugin_preserves_results_and_survives_backend_restart(
             "X-Backyard-Gateway-Id": active["gateway_id"],
             "X-Backyard-Workspace-Id": active["workspace_id"],
         })
+        await wait_for_workspace_ready(case.client, case.workspace_id)
         cold_plugin = await _plugin(case, state="ready")
         assert cold_plugin["instance"]["instance_id"] != instance["instance_id"]
         locations.append(runtime_locations(cold_plugin))

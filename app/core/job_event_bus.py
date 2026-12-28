@@ -50,8 +50,6 @@ from app.schemas.event import (
     SessionInterruptedPayload,
     StatusChangeEvent,
     StatusChangePayload,
-    TextDeltaEvent,
-    TextDeltaPayload,
     TextEndEvent,
     TextEndPayload,
     TextStartEvent,
@@ -156,9 +154,8 @@ class EventType:
     LLM_REQUEST = "llm_request"
     MODEL_FAILED = "model_failed"
 
-    # 流式文本输出
+    # Trace 只接收文本块边界，历史 text_delta 仍由事件 schema 解码。
     TEXT_START = "text_start"
-    TEXT_DELTA = "text_delta"
     TEXT_END = "text_end"
 
     # 工具调用
@@ -219,7 +216,6 @@ EVENT_FACTORY_REGISTRY: dict[str, EventFactorySpec] = {
     EventType.LLM_REQUEST: EventFactorySpec(EventType.LLM_REQUEST, LLMRequestEvent, LLMRequestPayload),
     EventType.MODEL_FAILED: EventFactorySpec(EventType.MODEL_FAILED, ModelFailedEvent, ModelFailedPayload),
     EventType.TEXT_START: EventFactorySpec(EventType.TEXT_START, TextStartEvent, TextStartPayload),
-    EventType.TEXT_DELTA: EventFactorySpec(EventType.TEXT_DELTA, TextDeltaEvent, TextDeltaPayload),
     EventType.TEXT_END: EventFactorySpec(EventType.TEXT_END, TextEndEvent, TextEndPayload),
     EventType.AGENT_START: EventFactorySpec(EventType.AGENT_START, AgentStartEvent, AgentStartPayload),
     EventType.AGENT_STEP: EventFactorySpec(EventType.AGENT_STEP, AgentStepEvent, AgentStepPayload),

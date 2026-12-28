@@ -70,7 +70,7 @@ class PublishedPluginDTO(_message.Message):
     def __init__(self, package_id: _Optional[str] = ..., plugin_id: _Optional[str] = ..., package_version: _Optional[str] = ..., package_digest: _Optional[str] = ..., name: _Optional[str] = ..., scope: _Optional[str] = ...) -> None: ...
 
 class GatewaySkillSourcesDTO(_message.Message):
-    __slots__ = ("gateway_id", "workspace_id", "revision", "entries", "available", "error_code", "plugins")
+    __slots__ = ("gateway_id", "workspace_id", "revision", "entries", "available", "error_code", "plugins", "user_gateway_id", "user_binding_cursor")
     GATEWAY_ID_FIELD_NUMBER: _ClassVar[int]
     WORKSPACE_ID_FIELD_NUMBER: _ClassVar[int]
     REVISION_FIELD_NUMBER: _ClassVar[int]
@@ -78,6 +78,8 @@ class GatewaySkillSourcesDTO(_message.Message):
     AVAILABLE_FIELD_NUMBER: _ClassVar[int]
     ERROR_CODE_FIELD_NUMBER: _ClassVar[int]
     PLUGINS_FIELD_NUMBER: _ClassVar[int]
+    USER_GATEWAY_ID_FIELD_NUMBER: _ClassVar[int]
+    USER_BINDING_CURSOR_FIELD_NUMBER: _ClassVar[int]
     gateway_id: str
     workspace_id: str
     revision: str
@@ -85,7 +87,67 @@ class GatewaySkillSourcesDTO(_message.Message):
     available: bool
     error_code: str
     plugins: _containers.RepeatedCompositeFieldContainer[PublishedPluginDTO]
-    def __init__(self, gateway_id: _Optional[str] = ..., workspace_id: _Optional[str] = ..., revision: _Optional[str] = ..., entries: _Optional[_Iterable[_Union[GatewaySkillSourceEntryDTO, _Mapping]]] = ..., available: _Optional[bool] = ..., error_code: _Optional[str] = ..., plugins: _Optional[_Iterable[_Union[PublishedPluginDTO, _Mapping]]] = ...) -> None: ...
+    user_gateway_id: str
+    user_binding_cursor: str
+    def __init__(self, gateway_id: _Optional[str] = ..., workspace_id: _Optional[str] = ..., revision: _Optional[str] = ..., entries: _Optional[_Iterable[_Union[GatewaySkillSourceEntryDTO, _Mapping]]] = ..., available: _Optional[bool] = ..., error_code: _Optional[str] = ..., plugins: _Optional[_Iterable[_Union[PublishedPluginDTO, _Mapping]]] = ..., user_gateway_id: _Optional[str] = ..., user_binding_cursor: _Optional[str] = ...) -> None: ...
+
+class GatewayUserSkillsDTO(_message.Message):
+    __slots__ = ("gateway_id", "revision", "entries", "available", "error_code")
+    GATEWAY_ID_FIELD_NUMBER: _ClassVar[int]
+    REVISION_FIELD_NUMBER: _ClassVar[int]
+    ENTRIES_FIELD_NUMBER: _ClassVar[int]
+    AVAILABLE_FIELD_NUMBER: _ClassVar[int]
+    ERROR_CODE_FIELD_NUMBER: _ClassVar[int]
+    gateway_id: str
+    revision: str
+    entries: _containers.RepeatedCompositeFieldContainer[GatewaySkillSourceEntryDTO]
+    available: bool
+    error_code: str
+    def __init__(self, gateway_id: _Optional[str] = ..., revision: _Optional[str] = ..., entries: _Optional[_Iterable[_Union[GatewaySkillSourceEntryDTO, _Mapping]]] = ..., available: _Optional[bool] = ..., error_code: _Optional[str] = ...) -> None: ...
+
+class GatewaySkillPublicationRequest(_message.Message):
+    __slots__ = ("after_cursor", "wait_ms", "binding_only")
+    AFTER_CURSOR_FIELD_NUMBER: _ClassVar[int]
+    WAIT_MS_FIELD_NUMBER: _ClassVar[int]
+    BINDING_ONLY_FIELD_NUMBER: _ClassVar[int]
+    after_cursor: str
+    wait_ms: int
+    binding_only: bool
+    def __init__(self, after_cursor: _Optional[str] = ..., wait_ms: _Optional[int] = ..., binding_only: _Optional[bool] = ...) -> None: ...
+
+class GatewayUserSkillPublicationDTO(_message.Message):
+    __slots__ = ("gateway_id", "cursor", "revision", "available", "changed", "gap")
+    GATEWAY_ID_FIELD_NUMBER: _ClassVar[int]
+    CURSOR_FIELD_NUMBER: _ClassVar[int]
+    REVISION_FIELD_NUMBER: _ClassVar[int]
+    AVAILABLE_FIELD_NUMBER: _ClassVar[int]
+    CHANGED_FIELD_NUMBER: _ClassVar[int]
+    GAP_FIELD_NUMBER: _ClassVar[int]
+    gateway_id: str
+    cursor: str
+    revision: str
+    available: bool
+    changed: bool
+    gap: bool
+    def __init__(self, gateway_id: _Optional[str] = ..., cursor: _Optional[str] = ..., revision: _Optional[str] = ..., available: _Optional[bool] = ..., changed: _Optional[bool] = ..., gap: _Optional[bool] = ...) -> None: ...
+
+class GatewaySkillPublicationDTO(_message.Message):
+    __slots__ = ("gateway_id", "workspace_id", "cursor", "revision", "available", "changed", "gap")
+    GATEWAY_ID_FIELD_NUMBER: _ClassVar[int]
+    WORKSPACE_ID_FIELD_NUMBER: _ClassVar[int]
+    CURSOR_FIELD_NUMBER: _ClassVar[int]
+    REVISION_FIELD_NUMBER: _ClassVar[int]
+    AVAILABLE_FIELD_NUMBER: _ClassVar[int]
+    CHANGED_FIELD_NUMBER: _ClassVar[int]
+    GAP_FIELD_NUMBER: _ClassVar[int]
+    gateway_id: str
+    workspace_id: str
+    cursor: str
+    revision: str
+    available: bool
+    changed: bool
+    gap: bool
+    def __init__(self, gateway_id: _Optional[str] = ..., workspace_id: _Optional[str] = ..., cursor: _Optional[str] = ..., revision: _Optional[str] = ..., available: _Optional[bool] = ..., changed: _Optional[bool] = ..., gap: _Optional[bool] = ...) -> None: ...
 
 class GatewaySkillSourceMetadataDTO(_message.Message):
     __slots__ = ("name", "display_uri", "available", "error_code", "layer", "priority", "plugin")

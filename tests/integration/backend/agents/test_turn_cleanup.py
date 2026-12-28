@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import threading
 from collections.abc import Iterable
+from uuid import uuid4
 
 import pytest
 
@@ -22,6 +24,62 @@ from tests.integration.backend.sessions.test_runtime_source_pipeline import (
     source_case as source_case,  # noqa: PLC0414 - 复用完整应用生命周期与模型协议资产
 )
 from tests.support.api_helpers import create_session
+
+
+async def test_interrupt_before_scope_registration_does_not_cancel_successor(
+    source_case: RuntimeSourceCase, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    case = source_case
+    streams = case.container.message_stream_store
+    registry = case.container.agent_execution_service.execution_scope_registry
+    session = await create_session(case.client, "首次派发前打断")
+    thread = await case.container.session_service.resolve_main_thread(session)
+    query = {"session_id": session, "thread_id": thread}
+    route = "/api/v1/jobs/control"
+    command = {"action": "interrupt", "operation_id": uuid4().hex}
+    opened, release = asyncio.Event(), asyncio.Event()
+    original_open = streams.open
+
+    async def hold_first_stream(**kwargs):
+        writer = await original_open(**kwargs)
+        if kwargs["session_id"] == session and not opened.is_set():
+            opened.set()
+            await asyncio.wait_for(release.wait(), 20)
+        return writer
+
+    with monkeypatch.context() as patch:
+        patch.setattr(streams, "open", hold_first_stream)
+        first = await _send(case, session, "在首次调用前打断")
+        await asyncio.wait_for(opened.wait(), 15)
+        delivery = asyncio.create_task(case.client.post(route, params=query, json=command))
+        try:
+            async with asyncio.timeout(10):
+                while case.container.job_service.resident_interrupt_id(first["job_id"]) is None:
+                    await asyncio.sleep(0.01)
+            assert registry.execution_scope(session, thread, first["execution_id"]) is None
+            assert case.call_count(session, thread) == 0
+        finally:
+            release.set()
+            response = await delivery
+    receipt = response.raise_for_status().json()["data"]["interrupt_receipt"]
+    assert receipt == {"operation_id": command["operation_id"], "execution_id": first["execution_id"]}
+    await _job(case, first["job_id"], "cancelled")
+    assert case.call_count(session, thread) == 0
+
+    call, = await case.plan(session, [{"content": "后继执行不受迟到打断影响"}])
+    case.control.arm(call, "model.response_ready")
+    try:
+        following = await _send(case, session, "明确继续")
+        await asyncio.to_thread(case.control.acknowledged, call, "model.response_ready", 20)
+        retried = (await case.client.post(route, params=query, json=command)).raise_for_status().json()["data"]
+        assert retried["interrupt_receipt"] == receipt
+        assert retried["execution_id"] == following["execution_id"] != first["execution_id"]
+        assert case.container.job_service.resident_interrupt_id(following["job_id"]) is None
+    finally:
+        case.control.release(call, "model.response_ready")
+    await _job(case, following["job_id"])
+    assert case.call_count(session, thread) == 1
+    assert json.dumps(case.request(call)["messages"], ensure_ascii=False).count("用户在文本生成过程中于") == 1
 
 
 @pytest.mark.parametrize("fail_first_write", [False, True], ids=["slow-write", "failed-write"])

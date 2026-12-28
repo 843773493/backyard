@@ -112,3 +112,34 @@ def test_backfill_restores_lifecycles_without_overwriting_later_metadata() -> No
         assert entities[0]["completed_seq"] == 2
         assert entities[1]["completed_seq"] == 11
         assert entities[1]["completed_at"] == "terminal"
+
+
+def test_model_and_tool_events_only_copy_the_touched_entity() -> None:
+    for collection, key, events in (
+        ("model_calls", "model_call_id", ("model.started", "model.usage", "model.completed", "model.failed")),
+        ("blocks", "block_id", ("block.started", "block.completed")),
+        ("tool_executions", "tool_execution_id", ("tool.started", "tool.completed")),
+        ("activities", "activity_id", ("activity.started", "activity.updated", "activity.completed", "activity.failed")),
+    ):
+        initial = {
+            collection: [{key: "old", "status": "completed"}, {key: "active", "status": "running"}],
+            "tool_calls": [{"tool_call_id": "history", "arguments": {"items": [1]}}],
+        }
+        original = deepcopy(initial)
+        for event_type in events:
+            changed = apply_event(initial, {
+                "type": event_type, "event_seq": 42, "payload": {key: "active", "usage": {"input_tokens": 1}},
+            })
+            assert initial == original
+            assert changed[collection][1]["last_event_seq"] == 42
+            assert changed[collection][0] is initial[collection][0]
+            assert changed["tool_calls"] is initial["tool_calls"]
+
+
+def test_lifecycle_envelope_identity_does_not_mutate_previous_snapshot() -> None:
+    initial = {"model_calls": [{"model_call_id": "call"}]}
+    after = apply_event(initial, {
+        "type": "model.completed", "model_call_id": "call", "event_seq": 2, "payload": {},
+    })
+    assert after["model_calls"][0]["completed_seq"] == 2
+    assert initial == {"model_calls": [{"model_call_id": "call"}]}

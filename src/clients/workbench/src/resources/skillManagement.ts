@@ -7,7 +7,7 @@ import { t } from '../../../shared/core/i18n/index.js';
 import actionTitles from '../../../shared/core/i18n/actionTitles.en.json';
 import type { SkillSourcesRefreshDTO } from '@backyard/protocol/json/workspace/v2/skill_sources';
 import { gatewayWorkspaceKey, gatewayWorkspaceOwner, requireGatewayWorkspaceRequestTarget, type GatewayWorkspaceRequestTarget, type WorkspaceOwner } from '../../../web/src/api/workspaceIdentity.js';
-import { ConfigurationSourceOwner } from '../settings/sources/sourceOwner.js';
+import { ConfigurationSourceOwner, sourceEditorChoice } from '../settings/sources/sourceOwner.js';
 import { openConfigurationSourceCommand } from '../settings/sources/commands.js';
 import type { TargetSettingsLocation } from '../settings/scope.js';
 import { createManagementTargetLifecycle } from '../workspace/managementTarget.js';
@@ -52,13 +52,8 @@ function openSources(workspace: boolean): SkillAction['run'] {
       lifecycle.check();
       const sources = listed.sources.filter(source => source.source_key);
       if (!sources.length) throw new Error(t('workbench.skills.noConfigSources'));
-      const selected = await quick.pick(sources.map(source => ({
-        label: source.source_key!,
-        description: t('settings.editor.layerPresencePriority', source.layer, source.presence, source.precedence),
-        detail: source.uri ?? undefined,
-        sourceKey: source.source_key!,
-      })), { title: t('settings.editor.chooseFormalSource'), prompt: `${target.gateway_id} · ${target.name}`,
-        placeHolder: t('settings.editor.sourceAccessBoundary') });
+      const selected = await quick.pick(sources.map(source => sourceEditorChoice(owner.target, source)), { title: t('settings.editor.chooseFormalSource'), prompt: `${target.gateway_id} · ${target.name}`,
+        matchOnDescription: true, matchOnDetail: true, placeHolder: t('settings.editor.sourceAccessBoundary') });
       lifecycle.check();
       if (!selected) return;
       const location: TargetSettingsLocation = { version: 2, ...owner.target, source_key: selected.sourceKey, name: target.name };

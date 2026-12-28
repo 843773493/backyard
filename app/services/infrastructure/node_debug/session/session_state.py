@@ -42,7 +42,7 @@ class NodeDebugSessionState:
             name=channel_name("resource.observe", "node-debug"), overflow_policy="gap", max_queue_size=1,
         ))
         self._loop: asyncio.AbstractEventLoop | None = None
-        self._loaded: set[NodeDebugOwner] = set()
+        self._loaded: dict[NodeDebugOwner, object] = {}
         self._runtimes = runtimes
         self._store = store
         self._pending_actions: dict[NodeDebugOwner, list[NodeDebugActionRecordDTO]] = {}
@@ -70,11 +70,15 @@ class NodeDebugSessionState:
         if owner in self._loaded:
             return
         manifest = self._store.read_manifest(*owner) if self._store is not None else None
-        self._loaded.add(owner)
+        self._loaded[owner] = object()
         if manifest is not None:
             self.set_pending_actions(
                 owner, manifest.actions,
             )
+
+    def action_revision(self, owner: NodeDebugOwner) -> object | None:
+        """未加载过的 Thread 不额外登记。首次加载和每次发布均使旧观察失效。"""
+        return self._loaded.get(owner)
 
     def pending_actions(self, owner: NodeDebugOwner) -> list[NodeDebugActionRecordDTO]:
         pending_actions = self._pending_actions.get(owner)
@@ -145,10 +149,11 @@ class NodeDebugSessionState:
         return actions
 
     def write_session_manifest(self, session_id: str, thread_id: str) -> None:
+        owner = normalize_node_debug_owner(session_id, thread_id)
         self.notify(session_id, thread_id)
         if self._store is None:
+            self._loaded[owner] = object()
             return
-        owner = normalize_node_debug_owner(session_id, thread_id)
         runtime = self._runtimes.get(owner)
         self._store.write_manifest(
             NodeDebugSessionManifestDTO(
@@ -161,6 +166,7 @@ class NodeDebugSessionState:
                 updated_at=datetime.now(UTC),
             )
         )
+        self._loaded[owner] = object()
 
 
 __all__ = ["NodeDebugSessionState"]

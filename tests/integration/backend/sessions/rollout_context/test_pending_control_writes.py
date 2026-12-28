@@ -47,14 +47,15 @@ async def test_control_slots_survive_interrupt_resume_and_cold_read(
 
         await write([("__interrupt__", (Interrupt(value={"question": "确认?"}, id="approval-id"),))])
         await write([("__resume__", [{"decisions": [{"type": "approve"}]}])])
-        await write([("__resume__", [{"decisions": [{"type": "reject"}]}])])
-        await write([("counter", 1)])
-        await write([("counter", 1)])
+        replacement = [("__resume__", [{"decisions": [{"type": "reject"}]}]), ("counter", 1)]
+        await write(replacement)
+        await write(replacement)
+        # 新槽与后续冲突槽必须同批回滚，冷读中也不能带出第一项。
         with pytest.raises(RuntimeError, match="pending_writes 重试内容不一致"):
-            await write([("counter", 2)])
+            await write([("other", 1), ("counter", 2)])
         with saver._storage.storage.read_connection(SESSION_ID, thread) as connection:
             rows = dict(connection.execute("SELECT channel,write_index FROM pending_writes WHERE checkpoint_id='control-cp'"))
-        assert rows == {"__interrupt__": WRITES_IDX_MAP["__interrupt__"], "__resume__": WRITES_IDX_MAP["__resume__"], "counter": 0}
+        assert rows == {"__interrupt__": WRITES_IDX_MAP["__interrupt__"], "__resume__": WRITES_IDX_MAP["__resume__"], "counter": 1}
         original = saver.get_tuple(config)
         assert original is not None
         with RolloutCheckpointSaver(sessions) as cold:

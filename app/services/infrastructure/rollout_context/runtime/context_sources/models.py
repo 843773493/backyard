@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+from types import MappingProxyType
 from typing import Literal
 
 from app.domain.itemized.epoch.root_compilation import (
@@ -12,6 +13,7 @@ from app.domain.itemized.epoch.root_compilation import (
     RootPlacement,
     SourcePolicyKey,
 )
+from app.domain.itemized.plans.contributions import ContextContribution
 from app.schemas.gateway.skill_sources import PluginSkillSourceDTO
 
 SkillLoadMode = Literal["snapshot", "tracked", "untrack"]
@@ -65,8 +67,10 @@ class ContextSourceDescriptor:
     policy_key: SourcePolicyKey | None = None
     # owner 提供完整状态，新 epoch 仅保留当前有效版本。
     replaces_retained_history: bool = False
-    # 撤回校验需要识别每个封存块实际携带的条目。
-    full_updates: bool = False
+    # 只有来源 owner 能确认失效。普通空文件仍是一次正文更新。
+    inactive_revision: str | None = None
+    # 成员有独立身份的来源由 owner 表达当前集合的变化。
+    render_update: Callable[[str, str], str] | None = None
 
     def __post_init__(self) -> None:
         for field_name in (
@@ -135,7 +139,7 @@ class ContextSourceDelta:
     # 没有控制行的冻结来源以调用身份区分重复的版本更新。
     update_key: str | None = None
     # Fork 的 wire 差分可基于继承版本，目标控制态仍按 previous_revision 提交。
-    inherited_base_revision: str | None = None
+    inherited_base: tuple[str, str] | None = None
 
 
 SkillLoadStatus = Literal["loaded", "already_active", "not_tracked", "rebound"]
@@ -152,6 +156,10 @@ def next_skill_selection_sequence(
         raise RuntimeError("skill-selection-conflict: 同名来源具有重复选择次序")
     selected = current[0] if current else fallback_source_id
     return maximum if selected == source_id else maximum + 1
+
+
+def full_source_id(source_id: str, revision: str) -> str:
+    return f"source-full:{source_id}:{revision}"
 
 
 def source_delta_id(delta: ContextSourceDelta) -> str:
@@ -316,7 +324,20 @@ class SkillCatalogActivationSnapshot:
             sources[binding.display_uri] = binding
         if any(uri != binding.display_uri for uri, binding in sources.items()):
             raise ValueError("SkillCatalogActivationSnapshot 来源 URI 与 binding 不一致")
-        object.__setattr__(self, "sources", sources)
+        object.__setattr__(self, "entries", MappingProxyType(dict(self.entries)))
+        object.__setattr__(self, "sources", MappingProxyType(sources))
+
+
+@dataclass(frozen=True, slots=True)
+class HistoricalSourceFrame:
+    """切点内已验证的来源内容与原采用位置，只在恢复请求时使用。"""
+
+    contribution: ContextContribution
+    after_item_id: str | None
+    content: str
+    operation: Literal["activate", "update", "replace"]
+
+
 @dataclass(frozen=True, slots=True)
 class ContextSourceSnapshot:
     """模型调用边界冻结的完整正文；确认时不能读取更新后的 desired。"""
@@ -328,6 +349,7 @@ class ContextSourceSnapshot:
     tracked: bool
     expected_control_revision: int | None = None
     selection_sequence: int = 0
+    history: tuple[HistoricalSourceFrame, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.descriptor, ContextSourceDescriptor):

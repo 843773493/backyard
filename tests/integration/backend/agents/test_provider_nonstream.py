@@ -32,7 +32,6 @@ from app.core.turn_execution_scope import (
     set_current_turn_execution_scope,
 )
 from app.core.workspace_identity import load_or_create_workspace_id
-from app.domain.itemized.hash.request_hash import context_request_hash
 from app.domain.itemized.identity.model_source import MODEL_SOURCE_EXTENSION
 from app.domain.itemized.serialization import normalize_wire_request
 from app.gateway.secrets.vault import SecretVault
@@ -283,10 +282,7 @@ async def test_configured_nonstream_uses_real_http_and_preserves_complete_messag
     assert request["model"] == "test-model" and request.get("stream", False) is False
     assert "stream_options" not in request and "top_p" not in request
     assert request["temperature"] == 0
-    # 当前 Anthropic adapter 将扩展保留在 extra_body，OpenAI adapter 在 HTTP 层展开。
-    extensions = request["extra_body"] if protocol == "anthropic_messages" else request
-    assert isinstance(extensions, dict)
-    assert "vendor_nullable" in extensions and extensions["vendor_nullable"] is None
+    assert "extra_body" not in request and request["vendor_nullable"] is None
     if protocol != "anthropic_messages":
         params = responses_wire_params(model) if protocol == "responses" else chat_wire_params(model, stream=False)
         if protocol == "responses":
@@ -505,8 +501,18 @@ async def nonstream_job_backend(
 
 
 @pytest.mark.parametrize("nonstream_job_backend", ["chat_completions", "responses", "anthropic_messages"], indirect=True)
-async def test_product_job_nonstream_tool_loop_and_model_source_match_sealed_wire(nonstream_job_backend) -> None:
+async def test_product_job_nonstream_tool_loop_and_model_source_match_sealed_wire(nonstream_job_backend, monkeypatch) -> None:
     client, workspace, requests, context, protocol, gateway_id = nonstream_job_backend
+    # 普通请求只在本次封存与交付期间持有正文，接收端独立记录实际 HTTP。
+    frozen = []
+    seal = RolloutCheckpointSaver.seal_context_for_provider
+
+    def observe(saver, *args, **kwargs):
+        result = seal(saver, *args, **kwargs)
+        frozen.append((result["assembly_id"], dict(result["wire_request"])))
+        return result
+
+    monkeypatch.setattr(RolloutCheckpointSaver, "seal_context_for_provider", observe)
     session = await create_session(client, "非流式正式执行与来源回放")
     selection_path = None
     if protocol == "chat_completions":
@@ -547,8 +553,7 @@ async def test_product_job_nonstream_tool_loop_and_model_source_match_sealed_wir
     assert all("stream_options" not in request for request in requests)
     for request in requests:
         assert request["temperature"] == 0 and "top_p" not in request
-        extensions = request["extra_body"] if protocol == "anthropic_messages" else request
-        assert "vendor_nullable" in extensions and extensions["vendor_nullable"] is None
+        assert "extra_body" not in request and request["vendor_nullable"] is None
     private = {"responses": "opaque-reasoning", "anthropic_messages": "opaque-signature"}.get(protocol)
     if private is not None:
         assert private in json.dumps(requests[1]) and private in json.dumps(requests[2])
@@ -568,14 +573,10 @@ async def test_product_job_nonstream_tool_loop_and_model_source_match_sealed_wir
                and source["authentication"] == "env:NONSTREAM_JOB_KEY" for source in sources)
     with RolloutCheckpointSaver(workspace / ".bkyd/sessions") as cold:
         assemblies = read_retained_request_snapshots(cold._storage, session, thread)
-        assert len(assemblies) == len(requests)
-        for assembly, request in zip(assemblies, requests, strict=True):
-            assert assembly.request_hash_preimage == normalize_wire_request(request)
-            assert assembly.request_hash == context_request_hash(
-                assembly.as_sealed_plan(), assembly.provider_version, projector_id=assembly.projector_id,
-                projector_version=assembly.projector_version, target_format=assembly.target_format,
-                wire_request=assembly.request_hash_preimage,
-            )
+        for assembly, (assembly_id, wire), request in zip(assemblies, frozen, requests, strict=True):
+            assert assembly.assembly_id == assembly_id
+            assert assembly.request_hash_preimage is assembly.request_hash is None
+            assert wire == normalize_wire_request(request)
     (context.artifacts_dir / "nonstream-job-wire.json").write_text(json.dumps({
         "jobs": jobs, "requests": requests, "assemblies": [assembly.to_dict() for assembly in assemblies],
         "model_sources": sources,

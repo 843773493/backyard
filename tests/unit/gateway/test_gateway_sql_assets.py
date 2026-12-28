@@ -46,7 +46,8 @@ def test_gateway_upgrade_from_each_existing_version_and_reopen(tmp_path, version
         assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
     assert snapshot["config"] == [("control-marker", 9, "{}", "frozen")]
     assert snapshot["versions"][:version] == [tuple(row) for row in original_versions]
-    assert [row[0] for row in snapshot["versions"]] == list(range(1, 21))
+    assert [row[0] for row in snapshot["versions"]] == list(range(1, len(_GATEWAY_MIGRATIONS) + 1))
+    assert any(row[1] == "user_data_writes" for row in snapshot["schema"])
     with GatewayStateStore(path=path) as reopened, closing(reopened.connection()) as connection:
         assert _snapshot(connection) == snapshot
     with closing(sqlite3.connect(path)) as connection:

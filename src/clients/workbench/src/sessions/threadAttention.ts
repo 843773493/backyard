@@ -11,13 +11,18 @@ import { ThreadCatalog } from './threadCatalog.js';
 
 // 未读保留为本工作台的阅读态；新回复事实来自工作区活动游标。
 const unreadThreads = new Map<string, ReadonlySet<string>>();
-const sessionReplies = new Map<string, { key: string; title?: string }>();
+export type ThreadNotification = {
+  key: string;
+  route: string;
+  title?: string;
+} & ({ kind: 'reply' } | { kind: 'question'; eventId: string });
+const sessionReplies = new Map<string, ThreadNotification>();
 const questions = new Map<string, { sessionKey: string; count: number }>();
 const running = new Map<string, string>();
 const background = new Map<string, { route: string; sessionKey: string; jobId: string }>();
 const changed = new Emitter<void>();
 const activityChanged = new Emitter<void>();
-const sessionBecameUnread = new Emitter<{ key: string; title?: string }>();
+const notification = new Emitter<ThreadNotification>();
 const catalogs = new Map<string, ThreadCatalog>();
 let activity: { unread: ReadonlySet<string>; attention: ReadonlySet<string>; running: ReadonlySet<string> } = {
   unread: new Set(), attention: new Set(), running: new Set(),
@@ -38,7 +43,7 @@ function publishActivity() {
   activity = { running: runningSessions, unread: unreadSessions, attention };
   changed.fire();
   activityChanged.fire();
-  for (const reply of notifications) sessionBecameUnread.fire(reply);
+  for (const reply of notifications) notification.fire(reply);
 }
 
 function setQuestions(key: string, sessionKey: string, count: number) {
@@ -70,14 +75,20 @@ function scopeFor(owner: ThreadOwner) {
 
 export const threadAttention = {
   onDidChange: changed.event,
-  onDidSessionBecomeUnread: sessionBecameUnread.event,
+  onDidNotify: notification.event,
   subscribe(listener: () => void): () => void {
     const registration = activityChanged.event(listener);
     return () => registration.dispose();
   },
   activity: () => activity,
   unreadThreads: (owner: ThreadOwner) => unreadThreads.get(scopeFor(owner)),
-  acceptActivity(route: string, workspace: string, key: string, event: Pick<SessionActivity, 'session_id' | 'status' | 'job_id'> & { thread_id: string }, watching?: ThreadOwner, title?: string): void {
+  acceptActivity(route: string, workspace: string, key: string, event: Pick<SessionActivity, 'session_id' | 'status' | 'job_id'> & { thread_id: string; event_id?: string }, watching?: ThreadOwner, title?: string): void {
+    // 留言独立于执行生命周期。数量和蓝点仍由 Thread 留言摘要维护。
+    if (event.status === 'question_created') {
+      if (!event.event_id) throw new Error('工作区留言活动缺少事件身份');
+      notification.fire({ kind: 'question', key, route, title, eventId: event.event_id });
+      return;
+    }
     const sessionKey = sessionScopeKey(workspace, event.session_id);
     const current = background.get(key);
     if (event.status === 'running' && event.job_id) {
@@ -97,7 +108,7 @@ export const threadAttention = {
       // 团队中间回复只标记对应 Thread，最后收尾的回复才负责会话提醒。
       if (watchingSession) sessionReplies.delete(sessionKey);
       else if (!Array.from(background.values()).some(job => job.sessionKey === sessionKey)) {
-        sessionReplies.set(sessionKey, { key, title });
+        sessionReplies.set(sessionKey, { kind: 'reply', key, route, title });
       }
     } else if (!current) {
       return;

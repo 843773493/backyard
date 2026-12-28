@@ -11,7 +11,6 @@ import json
 import sqlite3
 from collections.abc import Mapping, Sequence
 
-from app.core.hashing import sha256_hex as _hash_bytes
 from app.domain.itemized.enums import SemanticKind
 from app.domain.itemized.identity.item_projection import ItemProjectionManifest
 from app.domain.itemized.identity.tool_call_identity import provider_tool_call_id
@@ -24,9 +23,6 @@ from app.services.infrastructure.rollout_context.storage.catalog.message_revisio
 )
 from app.services.infrastructure.rollout_context.storage.catalog.projections import (
     pack_projection_text,
-)
-from app.services.infrastructure.rollout_context.storage.serialization import (
-    canonical_json_text as _json,
 )
 from app.services.infrastructure.rollout_context.storage.transaction import (
     strict_non_negative_int,
@@ -88,7 +84,7 @@ class RolloutMessageProjectionMixin:
         }:
             return None
         catalog = connection.execute(
-            "SELECT content_hash, jsonl_offset, jsonl_length, turn_id, execution_id "
+            "SELECT item_sequence, jsonl_offset, jsonl_length, turn_id, execution_id "
             "FROM item_catalog WHERE item_id = ?",
             (item.item_id,),
         ).fetchone()
@@ -97,8 +93,8 @@ class RolloutMessageProjectionMixin:
                 "canonical item 已提交但缺少 item_catalog，不能建立 message projection: "
                 f"{item.item_id}"
             )
-        catalog_hash = strict_text(
-            catalog[0], field=f"item_catalog.content_hash: {item.item_id}"
+        catalog_sequence = strict_non_negative_int(
+            catalog[0], field=f"item_catalog.item_sequence: {item.item_id}"
         )
         catalog_offset = strict_non_negative_int(
             catalog[1], field=f"item_catalog.jsonl_offset: {item.item_id}"
@@ -117,7 +113,7 @@ class RolloutMessageProjectionMixin:
             catalog[4], field=f"item_catalog.execution_id: {item.item_id}"
         )
         if (
-            catalog_hash != item.content_hash
+            catalog_sequence != item.item_sequence
             or catalog_turn_id != item.turn_id
         ):
             raise RuntimeError(
@@ -139,7 +135,6 @@ class RolloutMessageProjectionMixin:
         raw_data = message.get("data")
         if not isinstance(raw_data, Mapping):
             raise TypeError(f"message projection data 必须是 object: {item.item_id}")
-        content_bytes = _json(raw_data.get("content")).encode("utf-8")
         message_id = strict_text(
             raw_data.get("id"), field=f"message projection.id: {item.item_id}"
         )
@@ -170,7 +165,7 @@ class RolloutMessageProjectionMixin:
             )
         existing = connection.execute(
             "SELECT message_sequence, turn_id, execution_id, role, jsonl_offset, "
-            "jsonl_length, content_hash, message_id FROM messages "
+            "jsonl_length, message_id FROM messages "
             "WHERE jsonl_offset=? AND jsonl_length=?",
             (catalog_offset, catalog_length),
         ).fetchone()
@@ -194,20 +189,16 @@ class RolloutMessageProjectionMixin:
             existing_length = strict_non_negative_int(
                 existing[5], field=f"messages.jsonl_length: {message_id}"
             )
-            existing_hash = strict_text(
-                existing[6], field=f"messages.content_hash: {message_id}"
-            )
             if (
-                existing[7] != message_id
+                existing[6] != message_id
                 or existing_turn_id != item.turn_id
                 or existing_execution_id != catalog_execution_id
                 or existing_role != expected_role
                 or existing_offset != catalog_offset
                 or existing_length != catalog_length
-                or existing_hash != _hash_bytes(content_bytes)
             ):
                 raise ValueError(
-                    "message projection identity/content 与 canonical item 冲突: "
+                    "message projection identity 与 canonical item 冲突: "
                     f"message_id={message_id}, item_id={item.item_id}"
                 )
             return existing_sequence, message_id, expected_role
@@ -220,9 +211,9 @@ class RolloutMessageProjectionMixin:
             raise ValueError(f"canonical message 新版本缺少精确 replaces 来源: {message_id}")
         connection.execute(
             "INSERT INTO messages(message_sequence, message_id, turn_id, execution_id, "
-            "role, jsonl_offset, jsonl_length, content_length, content_hash, "
+            "role, jsonl_offset, jsonl_length, "
             "visibility, commit_id, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 message_sequence,
                 message_id,
@@ -231,8 +222,6 @@ class RolloutMessageProjectionMixin:
                 expected_role,
                 catalog_offset,
                 catalog_length,
-                len(content_bytes),
-                _hash_bytes(content_bytes),
                 "internal" if item.semantic_kind in {SemanticKind.RUNTIME_NOTICE, SemanticKind.TASK_INPUT} else "visible",
                 commit_id,
                 timestamp,
@@ -299,18 +288,15 @@ class RolloutMessageProjectionMixin:
                 or not name
             ):
                 continue
-            args_blob = _json(call.get("args", {})).encode("utf-8")
             connection.execute(
                 "INSERT INTO tool_calls(tool_call_id, assistant_message_sequence, "
-                "call_index, tool_name, status, argument_length, argument_hash, "
-                "summary_text, projection_version) VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, 1)",
+                "call_index, tool_name, status, summary_text, projection_version) "
+                "VALUES (?, ?, ?, ?, 'pending', ?, 1)",
                 (
                     call_id,
                     sequence,
                     call_index,
                     name,
-                    len(args_blob),
-                    _hash_bytes(args_blob),
                     f"{name} (pending)",
                 ),
             )
@@ -328,7 +314,6 @@ class RolloutMessageProjectionMixin:
                 return
             call_id = data.get("tool_call_id")
             if isinstance(call_id, str) and call_id:
-                result_blob = _json(data.get("content")).encode("utf-8")
                 status = (
                     data.get("status") if isinstance(data.get("status"), str) else "success"
                 )
@@ -339,11 +324,12 @@ class RolloutMessageProjectionMixin:
                 checkpoint_result = identity is not None and identity.projection_message_id is not None
                 raw_call_id = provider_tool_call_id(identity, call_id)
                 scoped_call_id = f"{model_call_id}:tool-call:{raw_call_id}" if model_call_id is not None else raw_call_id
+                # 先按调用主键定位声明，再逐条核验执行归属。反向连接会遍历本轮全部旧消息。
                 paired_candidates = connection.execute(
                     "SELECT call.tool_call_id, call.assistant_message_sequence, item.projection_manifest_json, call.status "
-                    "FROM tool_calls AS call JOIN messages AS message "
+                    "FROM tool_calls AS call CROSS JOIN messages AS message "
                     "ON message.message_sequence = call.assistant_message_sequence "
-                    "JOIN item_catalog AS item ON item.jsonl_offset = message.jsonl_offset "
+                    "CROSS JOIN item_catalog AS item ON item.jsonl_offset = message.jsonl_offset "
                     "AND item.jsonl_length = message.jsonl_length "
                     "WHERE call.tool_call_id IN (?, ?) "
                     "AND message.execution_id = ? AND message.turn_id IS ?",
@@ -362,13 +348,10 @@ class RolloutMessageProjectionMixin:
                     # 同 scope 的真实 terminal 先闭合 pending 配对；同类
                     # carrier 到达后更新引用，已闭合引用不再被另一 sink 改回。
                     connection.execute(
-                        "UPDATE tool_calls SET result_message_sequence = ?, result_length = ?, "
-                        "result_hash = ?, status = ?, completed_at = ? "
+                        "UPDATE tool_calls SET result_message_sequence = ?, status = ?, completed_at = ? "
                         "WHERE tool_call_id = ? AND assistant_message_sequence = ?",
                         (
                             sequence,
-                            len(result_blob),
-                            _hash_bytes(result_blob),
                             status,
                             timestamp,
                             pending_call_id,

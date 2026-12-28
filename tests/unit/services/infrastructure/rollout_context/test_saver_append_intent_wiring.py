@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from pathlib import Path
 
 import pytest
@@ -21,6 +23,7 @@ from app.domain.itemized.mutation_intents import (
     MutationIntentOwner,
 )
 from app.domain.itemized.records import CanonicalItemRecord
+from app.prompting import internal_message_factory
 from app.services.infrastructure.rollout_context.checkpoint.mutation.mutation_intents import (
     MutationIntentConsumptionRejected,
     MutationIntentDuplicateConsumption,
@@ -28,6 +31,9 @@ from app.services.infrastructure.rollout_context.checkpoint.mutation.mutation_in
 )
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
+)
+from app.services.infrastructure.rollout_context.execution.item_commits import (
+    TranscriptCommit,
 )
 
 SESSION_ID = "ses_019be3a6514379e7a28a7ad83396e698"
@@ -95,6 +101,16 @@ def _tool_result_item(item_id: str) -> CanonicalItemRecord:
     )
 
 
+def test_append_commit_does_not_wait_for_request_assembly(saver: RolloutCheckpointSaver) -> None:
+    thread = saver._storage.storage.main_thread_id(SESSION_ID)
+    items = _tool_call_item("item-call-1"), _tool_result_item("item-result-1")
+    with ThreadPoolExecutor(max_workers=1) as pool, saver._lock:
+        write = pool.submit(copy_context().run, saver.append_items, SESSION_ID, items, thread_id=thread)
+        assert len(write.result(timeout=5)) == 1
+    with pytest.raises(MutationIntentDuplicateConsumption):
+        saver.append_items(SESSION_ID, items, thread_id=thread)
+
+
 def test_append_items_consumes_intents_and_commits_batch(
     saver: RolloutCheckpointSaver,
 ) -> None:
@@ -106,6 +122,63 @@ def test_append_items_consumes_intents_and_commits_batch(
     assert isinstance(commit_ids[0], int)
     stored = saver.read_canonical_items(SESSION_ID, saver._storage.storage.main_thread_id(SESSION_ID))
     assert [item.item_id for item in stored] == ["item-ingress-1", "item-call-1", "item-result-1"]
+
+
+def test_large_image_delivery_retains_only_the_tool_anchor(saver: RolloutCheckpointSaver) -> None:
+    thread = saver._storage.storage.main_thread_id(SESSION_ID)
+    raw = _tool_result_item("item-image").to_dict()
+    raw["payload"] = {
+        **raw["payload"], "name": "read_file",
+        "content": [{"type": "image", "base64": "YWJj" * 262144, "mime_type": "image/png"}],
+    }
+    items = _tool_call_item("item-call-1", name="read_file"), CanonicalItemRecord.from_dict(raw)
+    candidates = TranscriptCommit.anchor_candidates(items)
+    expected = {
+        "item_id": "item-image", "tool_call_id": "model-call-1:tool-call:call-1",
+        "is_result": True, "carrier_type": "image",
+    }
+    assert candidates["item-image"] == ("tool.items_committed", expected)
+    transcript = TranscriptCommit()
+    with pytest.raises(RuntimeError, match="缺少原提交水位"):
+        saver.transcript_item_anchors(SESSION_ID, thread, candidates, checkpoint_ns="", transcript=transcript)
+    saver.append_items(SESSION_ID, items, thread_id=thread, transcript=transcript)
+    anchors = saver.transcript_item_anchors(SESSION_ID, thread, candidates, checkpoint_ns="", transcript=transcript)
+    assert anchors["tool.items_committed"]["items"][-1] == expected
+
+
+@pytest.mark.parametrize("selected", [True, False])
+def test_transcript_commit_matches_its_view_without_reopening_history(
+    saver: RolloutCheckpointSaver, selected: bool, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    thread = saver._storage.storage.main_thread_id(SESSION_ID)
+    items = _tool_call_item("item-call-1"), _tool_result_item("item-result-1")
+    transcript = TranscriptCommit()
+    saver.append_items(SESSION_ID, items, thread_id=thread, context_selected=selected, transcript=transcript)
+    assert transcript.version == saver.transcript_history_version(SESSION_ID, thread)
+    candidates = TranscriptCommit.anchor_candidates(items)
+    expected = saver.transcript_item_anchors(SESSION_ID, thread, candidates, checkpoint_ns="")
+    if selected:
+        assert [item["item_id"] for item in expected["tool.items_committed"]["items"]] == [
+            "item-call-1", "item-result-1",
+        ]
+    else:
+        assert not expected
+    monkeypatch.setattr(saver._context_reader, "open_snapshot", lambda *_: pytest.fail("重复打开历史"))
+    assert saver.transcript_item_anchors(SESSION_ID, thread, candidates, checkpoint_ns="", transcript=transcript) == expected
+
+
+async def test_failed_execution_notice_does_not_invalidate_selection(saver: RolloutCheckpointSaver) -> None:
+    admission = require_current_execution_admission()
+    async with saver.execution_connections(SESSION_ID, admission.thread_id):
+        selection = saver.active_writes().selection
+        selection.origin = ("original", 1)
+        with pytest.raises(RuntimeError, match="source item identity/content 冲突"):
+            saver.register_execution_source(
+                admission, source_id="conflicting-source", message_id="ingress-1",
+                message=internal_message_factory.build(kind="checkpoint_reminder", control="不得覆盖用户输入"),
+            )
+        assert saver.active_writes().selection is selection
+        assert selection.origin == ("original", 1)
 
 
 def test_consume_mutation_intent_rejects_owner_without_active_batch(

@@ -10,11 +10,15 @@ from datetime import UTC, datetime
 from app.abstractions.execution_queue import ExecutionQueueProtocol
 from app.abstractions.state_conflict import ClientStateConflictError
 from app.abstractions.turn_terminal_status import TurnTerminalStatusWriter
-from app.agents.checkpoint_recovery import CheckpointRecoveryRejectedError
+from app.agents.checkpoint_recovery import (
+    CheckpointRecoveryRejectedError,
+    UndispatchedApproval,
+)
 from app.core.failures import public_error
 from app.core.identifier import create_prefixed_id
 from app.core.shielded_cleanup import run_sync_shielded
 from app.core.workspace_identity import validate_workspace_id
+from app.domain.itemized.execution_admission import EXECUTION_LOST_MESSAGE
 from app.schemas.event import (
     SessionInterruptedEvent,
     SessionInterruptedPayload,
@@ -27,6 +31,7 @@ from app.schemas.internal_v2.runtime import (
     RuntimeLifecycleState,
 )
 from app.services.business.job.service import JobService, JobState
+from app.services.business.runtime_reminder import submit_runtime_reminder
 from app.services.infrastructure.message_stream_store import MessageStreamStore
 from app.services.infrastructure.session_trace.store import TraceEventStore
 from app.services.orchestration.background_work.registry import BackgroundTaskRegistry
@@ -172,18 +177,32 @@ class WorkspaceRuntimeLifecycleService:
                     queue_record=claim.record, queue_claim=claim,
                 )
                 paused = self._job_service.advancement_paused(admission.session_id, admission.thread_id)
-                interrupt_id = await self._message_stream_store.requested_interrupt_id(admission)
                 if admission.turn_id is None:
-                    internal_interrupt = self._terminal_status_writer.internal_execution_interrupt(admission)
-                    interrupt_id = None if internal_interrupt is None else internal_interrupt.interrupt_request_id
-                interrupted = interrupt_id is not None
+                    interrupted = await run_sync_shielded(writer.internal_execution_interrupt, admission) is not None
+                else:
+                    request_interrupt = await run_sync_shielded(writer.turn_execution_interrupt, admission)
+                    if request_interrupt is not None:
+                        await run_sync_shielded(
+                            submit_runtime_reminder, checkpointer=writer, session_id=admission.session_id,
+                            thread_id=admission.thread_id, execution_id=admission.execution_id,
+                            reminder=request_interrupt.reminder, response_metadata=request_interrupt.response_metadata,
+                            checkpoint_source="user_interrupt", event_identity=request_interrupt.interrupt_request_id,
+                        )
+                        await self._message_stream_store.project_interrupt(
+                            request_interrupt, started_at=claim.record.turn_started_at,
+                        )
+                        # 首条流可能直到本次恢复才创建，仍需在同轮镜像失联终态。
+                        if admission.session_id not in stream_sessions:
+                            stream_sessions.append(admission.session_id)
+                    # 旧版只留展示请求时，同样不能重放在途执行或声称已确认停止。
+                    interrupted = request_interrupt is not None or await self._message_stream_store.has_unconfirmed_interrupt(admission)
                 if interrupted and paused:
                     pause = await self._execution_queue_service.pause_state(admission.session_id, admission.thread_id)
                     if pause is not None and pause.execution_id == admission.execution_id:
                         # 已接受打断时保留排队输入的暂停门，撤销对原执行的继续资格。
                         await self._execution_queue_service.pause(admission.session_id, admission.thread_id, execution_id=None)
                 if interrupted or paused or not await self._execution_queue_service.before_dispatch(claim.record):
-                    loss_message = "工作区后端重启，无法安全续接原 AgentLoop 执行"
+                    loss_message = EXECUTION_LOST_MESSAGE
                     failure = None
                     try:
                         if not interrupted and not paused:
@@ -191,10 +210,13 @@ class WorkspaceRuntimeLifecycleService:
                     except CheckpointRecoveryRejectedError as error:
                         failure = public_error(error, code="execution_lost", stage="agent_execution")
                         loss_message = failure["message"]
-                        self._startup_reconciliation_errors.append({
-                            "session_id": job.session_id, "thread_id": job.thread_id, "job_id": job.job_id,
-                            "error_type": type(error).__name__, "message": loss_message,
-                        })
+                        if isinstance(error, UndispatchedApproval):
+                            failure["details"]["undispatched_approval"] = error.evidence
+                        else:
+                            self._startup_reconciliation_errors.append({
+                                "session_id": job.session_id, "thread_id": job.thread_id, "job_id": job.job_id,
+                                "error_type": type(error).__name__, "message": loss_message,
+                            })
                     if job.resume_checkpoint_id is None:
                         if self._terminal_status_writer is None:
                             raise RuntimeError("无法安全恢复的执行缺少 canonical terminal owner")
@@ -203,8 +225,7 @@ class WorkspaceRuntimeLifecycleService:
                         )
                         if not self._terminal_status_writer.mark_job_terminal_status(
                             session_id=admission.session_id, thread_id=admission.thread_id,
-                            job_id=job.job_id, status="cancelled" if interrupted else "execution_lost", failure=failure,
-                            interrupt_request_id=interrupt_id,
+                            job_id=job.job_id, status="execution_lost", failure=failure,
                         ):
                             raise RuntimeError("原持久执行缺少 terminal admission")
                         now = datetime.now(UTC)
@@ -212,8 +233,8 @@ class WorkspaceRuntimeLifecycleService:
                             event_id=create_prefixed_id("evt"), job_id=job.job_id, agent_id="runtime_reconciler", timestamp=now,
                             payload=SessionInterruptedPayload(
                                 session_id=admission.session_id, phase="process_exit", interrupted_at=now,
-                                code="user_interrupt" if interrupted else "execution_lost",
-                                message="重启后结算原打断" if interrupted else loss_message, resumable=False,
+                                code="execution_lost",
+                                message="重启前收到打断，无法确认原执行是否停止" if interrupted else loss_message, resumable=False,
                             ),
                         ))
                         reconciled += 1

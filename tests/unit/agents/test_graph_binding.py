@@ -370,7 +370,7 @@ def test_resolve_fails_on_capability_hash_drift(
 def test_deep_agent_graph_binding_is_descriptor_stable() -> None:
     binding = DEEP_AGENT_GRAPH_BINDING
     assert binding.graph_id == DEEP_AGENT_GRAPH_ID == "deep-agent"
-    assert binding.graph_revision == 19
+    assert binding.graph_revision == 20
     assert "PatchToolCallsMiddleware" not in DEEP_AGENT_MIDDLEWARE_STACK
     assert (
         binding.graph_schema_hash
@@ -398,7 +398,7 @@ def test_deep_agent_graph_binding_is_registered_in_process_registry() -> None:
     )
 
 
-@pytest.mark.parametrize("revision", [4, 10, 11, 12, 13, 14, 16, 17])
+@pytest.mark.parametrize("revision", [4, 10, 11, 12, 13, 14, 16, 17, 18, 19])
 def test_previous_graph_revisions_are_unavailable(revision: int) -> None:
     previous = dataclasses.replace(DEEP_AGENT_GRAPH_BINDING, graph_revision=revision)
     with pytest.raises(GraphBindingUnavailableError, match="graph_revision"):

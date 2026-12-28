@@ -6,15 +6,15 @@
     "asset_id": "finish-and-usage",
     "protocol": "openai_chat_sse",
     "provider": "openai_compatible",
-    "model": "big-pickle"
+    "model": "fixture-chat"
   },
   "interactions": [
     {
       "request": {
         "method": "POST",
-        "url": "https://opencode.ai/zen/v1/chat/completions",
+        "url": "https://provider.invalid/v1/chat/completions",
         "match": {
-          "model": "big-pickle",
+          "model": "fixture-chat",
           "stream": true
         }
       },
@@ -31,7 +31,7 @@
               "id": "chatcmpl-usage",
               "object": "chat.completion.chunk",
               "created": 1,
-              "model": "big-pickle",
+              "model": "fixture-chat",
               "choices": [
                 {
                   "index": 0,
@@ -51,7 +51,7 @@
               "id": "chatcmpl-usage",
               "object": "chat.completion.chunk",
               "created": 1,
-              "model": "big-pickle",
+              "model": "fixture-chat",
               "choices": [],
               "usage": {
                 "prompt_tokens": 10,
@@ -67,7 +67,7 @@
               "id": "chatcmpl-usage",
               "object": "chat.completion.chunk",
               "created": 1,
-              "model": "big-pickle",
+              "model": "fixture-chat",
               "choices": [
                 {
                   "index": 0,

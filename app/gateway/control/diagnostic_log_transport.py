@@ -87,17 +87,7 @@ async def read_diagnostic_log_target(
         if len(result.model_dump_json().encode()) > max_bytes:
             raise RuntimeLogQueryError("delivery_limit", "response_size_limit", "运行日志页超过本次字节配额，请缩小页大小后继续原分支", retryable=True)
         return result
-    if gateway_connection_id is None:
-        connections = [connection for connection in registry.remote_gateway_connections() if connection.remote_gateway_id == gateway_id]
-        if not connections:
-            raise LookupError("运行日志目标 Gateway 未登记")
-        if len(connections) != 1:
-            raise LookupError("运行日志目标 Gateway 的管理连接不能唯一确定，请先明确连接关系")
-        connection = connections[0]
-    else:
-        connection = registry.remote_gateway_connection(gateway_connection_id)
-        if connection.remote_gateway_id != gateway_id:
-            raise LookupError("明确的 Gateway 连接不属于日志目标 Gateway")
+    connection = registry.connection_for_gateway(gateway_id, connection_id=gateway_connection_id)
     for workspace_id in workspace_ids:
         target = registry.resolve((gateway_id, workspace_id))
         if target.connection_kind != "remote_gateway":
@@ -108,7 +98,9 @@ async def read_diagnostic_log_target(
     remaining = bounded_seconds(15.0, deadline, utc_now=time())
     if remaining <= 0:
         raise httpx.ReadTimeout("远端运行日志查询总期限已到，未分发请求")
-    reference = registry.acquire_remote_gateway_reference(connection.connection_id)
+    reference = registry.acquire_remote_gateway_reference(
+        connection.connection_id, expected_registration_id=connection.registration_id,
+    )
     response: httpx.Response | None = None
 
     async def close() -> None:
@@ -130,6 +122,7 @@ async def read_diagnostic_log_target(
                 if len(body) + len(chunk) > max_bytes:
                     raise RuntimeLogQueryError("delivery_limit", "response_size_limit", "远端运行日志响应超过本次字节配额，请缩小页大小", retryable=True)
                 body.extend(chunk)
+            registry.require_remote_gateway_reference(reference)
             if response.headers.get("X-Request-ID") != request_id:
                 raise RuntimeLogQueryError("invalid_response", "request_id_mismatch", "运行日志管理响应丢失本次 request_id")
             if response.status_code != 200:

@@ -27,8 +27,10 @@ from __future__ import annotations
 
 import json
 import stat
+import threading
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
 from contextlib import (
+    AbstractContextManager,
     AsyncExitStack,
     asynccontextmanager,
     closing,
@@ -65,6 +67,7 @@ from app.core.session_subtree_delete import (
     SessionSubtreeDeleteService,
     SubtreeDeleteResult,
 )
+from app.core.shielded_cleanup import run_sync_shielded
 from app.domain.session_catalog import SessionKind, SharedForkPrefix, SharedForkSegment
 
 __all__ = [
@@ -129,6 +132,52 @@ SessionCatalogNodeProjection: TypeAlias = (
 )
 
 
+class _ThreadResolution(threading.local):
+    """同一同步操作可切换写入方的 Context，定位结果不随 Context 复制到其它线程。"""
+
+    nodes: dict[tuple[str, str], Path] | None = None
+
+
+class _ExecutionControlReader:
+    """执行期间只保留一个空闲定位连接，不保留路径查询结果或读事务。"""
+
+    def __init__(self, session_id: str) -> None:
+        self.session_id = session_id
+        self._lock = threading.Lock()
+        self._closed = False
+        self._idle: tuple[Path, int, int, SessionControlStore] | None = None
+
+    @contextmanager
+    def borrow(self, path: Path) -> Iterator[SessionControlStore]:
+        info = path.stat()
+        identity = path, info.st_dev, info.st_ino
+        with self._lock:
+            idle, self._idle = self._idle, None
+        if idle is not None and idle[:3] != identity:
+            idle[3].close()
+            idle = None
+        reader = idle[3] if idle else SessionControlStore(path, read_only=True)
+        try:
+            if idle:
+                reader.require_supported_schema()
+            yield reader
+        except BaseException:
+            reader.close()
+            raise
+        with self._lock:
+            if info.st_ino and not self._closed and self._idle is None:
+                self._idle = (*identity, reader)
+                return
+        reader.close()
+
+    def close(self) -> None:
+        with self._lock:
+            self._closed = True
+            idle, self._idle = self._idle, None
+        if idle:
+            idle[3].close()
+
+
 class SessionCatalogPathResolver:
     """以 SessionCatalogStore（SQLite catalog）为数据源的会话路径解析器。
 
@@ -170,8 +219,9 @@ class SessionCatalogPathResolver:
         self._topology_gate = NavigationTopologyGate(self.sessions_root)
         self._session_gate = SessionLifecycleGate(self.sessions_root)
         self._consistency_verified = False
-        self._resolved_thread_nodes: ContextVar[dict[tuple[str, str], Path] | None] = ContextVar(
-            "resolved_thread_nodes", default=None,
+        self._thread_resolution = _ThreadResolution()
+        self._execution_reader: ContextVar[_ExecutionControlReader | None] = ContextVar(
+            "catalog_execution_reader", default=None,
         )
 
     # ------------------------------------------------------------------
@@ -590,17 +640,27 @@ class SessionCatalogPathResolver:
             )
         return thread_path
 
-    @contextmanager
-    def thread_resolution_scope(self) -> Iterator[None]:
-        """同次同步操作共用已验证 locator；不得跨 await，退出后下次重新校验。"""
-        if self._resolved_thread_nodes.get() is not None:
-            yield
-            return
-        token = self._resolved_thread_nodes.set({})
+    @asynccontextmanager
+    async def execution_reader(self, session_id: str) -> AsyncIterator[None]:
+        reader = _ExecutionControlReader(session_id)
+        token = self._execution_reader.set(reader)
         try:
             yield
         finally:
-            self._resolved_thread_nodes.reset(token)
+            self._execution_reader.reset(token)
+            await run_sync_shielded(reader.close)
+
+    @contextmanager
+    def thread_resolution_scope(self) -> Iterator[None]:
+        """同次同步操作共用已验证 locator；不得跨 await，退出后下次重新校验。"""
+        if self._thread_resolution.nodes is not None:
+            yield
+            return
+        self._thread_resolution.nodes = {}
+        try:
+            yield
+        finally:
+            self._thread_resolution.nodes = None
 
     def resolve_thread_node(
         self, session_id: str, thread_id: str, *, control: SessionControlStore | None = None,
@@ -615,6 +675,9 @@ class SessionCatalogPathResolver:
     def resolve_readable_thread_node(self, session_id: str, thread_id: str) -> Path:
         validate_thread_id(thread_id)
         with self._open_published_threads(session_id, [thread_id], require_present=True) as (_, paths):
+            # 仅向同次普通定位提供已核验路径。可读性检查本身仍每次执行。
+            if (nodes := self._thread_resolution.nodes) is not None:
+                nodes[session_id, thread_id] = paths[thread_id]
             return paths[thread_id]
 
     def thread_selection(self, session_id: str, thread_id: str) -> ThreadSelection:
@@ -634,15 +697,29 @@ class SessionCatalogPathResolver:
                 raise RuntimeError("Fork 完成证明与当前 SessionThread 不一致")
             return completion.shared_prefix
 
+    def _control_reader(self, session_id: str, path: Path) -> AbstractContextManager[SessionControlStore]:
+        execution = self._execution_reader.get()
+        if execution is not None and execution.session_id == session_id:
+            return execution.borrow(path)
+        return closing(SessionControlStore(path, read_only=True))
+
+    def read_session_control(self, session_id: str) -> AbstractContextManager[SessionControlStore]:
+        """每次重新定位控制库，执行期间只复用空闲的只读连接。"""
+        return self._control_reader(session_id, self.resolve_session_control_path(session_id))
+
+    def require_thread_archive_open(self, session_id: str, thread_id: str) -> None:
+        """每次准入重新读取归档和删除状态，执行期只复用空闲连接。"""
+        with self.read_session_control(session_id) as control:
+            control.require_thread_archive_open(session_id, thread_id)
+
     def retained_shared_fork_segments(self, session_id: str, thread_id: str) -> tuple[SharedForkSegment, ...]:
         """Rollout 在持有原写入锁时读取冻结和已发布引用的保留范围。"""
-        control_path = self.resolve_session_node(session_id) / CONTROL_DATABASE_NAME
-        with closing(SessionControlStore(control_path, read_only=True)) as control:
+        with self.read_session_control(session_id) as control:
             return control.retained_shared_fork_segments(thread_id)
 
     def resolve_thread_nodes(self, session_id: str, thread_ids: Sequence[str]) -> dict[str, Path]:
         """同批定位只打开一次父控制库；逐线程仍校验发布事实、冻结 locator 和目录。"""
-        nodes = self._resolved_thread_nodes.get()
+        nodes = self._thread_resolution.nodes
         resolved: dict[str, Path] = {}
         for thread_id in thread_ids:
             validate_thread_id(thread_id)
@@ -681,7 +758,8 @@ class SessionCatalogPathResolver:
             )
         if control is not None and control.database_path != control_path:
             raise RuntimeError(f"Thread 定位收到其它 Session 的控制连接: session_id={session_id}")
-        with (closing(SessionControlStore(control_path, read_only=True)) if control is None else nullcontext(control)) as reader:
+        access = nullcontext(control) if control is not None else self._control_reader(session_id, control_path)
+        with access as reader:
             paths = {}
             for thread_id in thread_ids:
                 if require_present:

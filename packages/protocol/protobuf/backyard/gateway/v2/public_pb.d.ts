@@ -2931,6 +2931,11 @@ export declare type GatewayRemoteConnectionSummaryDTO = Message<"backyard.gatewa
    * @generated from field: repeated string actions = 20;
    */
   actions: string[];
+
+  /**
+   * @generated from field: string registration_id = 21;
+   */
+  registrationId: string;
 };
 
 /**
@@ -3723,6 +3728,11 @@ export declare type GatewayManagementTargetDTO = Message<"backyard.gateway.v2.Ga
    * @generated from field: repeated string actions = 22;
    */
   actions: string[];
+
+  /**
+   * @generated from field: optional string registration_id = 23;
+   */
+  registrationId?: string | undefined;
 };
 
 /**
@@ -3766,6 +3776,341 @@ export declare type GatewayManagementDirectoryDTO = Message<"backyard.gateway.v2
  * Use `create(GatewayManagementDirectoryDTOSchema)` to create a new message.
  */
 export declare const GatewayManagementDirectoryDTOSchema: GenMessage<GatewayManagementDirectoryDTO>;
+
+/**
+ * @generated from message backyard.gateway.v2.GatewayUserDataSourceDTO
+ */
+export declare type GatewayUserDataSourceDTO = Message<"backyard.gateway.v2.GatewayUserDataSourceDTO"> & {
+  /**
+   * @generated from field: optional string gateway_id = 1;
+   */
+  gatewayId?: string | undefined;
+
+  /**
+   * @generated from field: optional string connection_id = 2;
+   */
+  connectionId?: string | undefined;
+};
+
+/**
+ * Describes the message backyard.gateway.v2.GatewayUserDataSourceDTO.
+ * Use `create(GatewayUserDataSourceDTOSchema)` to create a new message.
+ */
+export declare const GatewayUserDataSourceDTOSchema: GenMessage<GatewayUserDataSourceDTO>;
+
+/**
+ * @generated from message backyard.gateway.v2.GatewayUserDataResourceDTO
+ */
+export declare type GatewayUserDataResourceDTO = Message<"backyard.gateway.v2.GatewayUserDataResourceDTO"> & {
+  /**
+   * @generated from field: bool enabled = 1;
+   */
+  enabled: boolean;
+
+  /**
+   * @generated from field: string state = 2;
+   */
+  state: string;
+
+  /**
+   * @generated from field: bool readable = 3;
+   */
+  readable: boolean;
+
+  /**
+   * @generated from field: bool writable = 4;
+   */
+  writable: boolean;
+
+  /**
+   * @generated from field: optional string reason = 5;
+   */
+  reason?: string | undefined;
+};
+
+/**
+ * Describes the message backyard.gateway.v2.GatewayUserDataResourceDTO.
+ * Use `create(GatewayUserDataResourceDTOSchema)` to create a new message.
+ */
+export declare const GatewayUserDataResourceDTOSchema: GenMessage<GatewayUserDataResourceDTO>;
+
+/**
+ * @generated from message backyard.gateway.v2.GatewayUserDataStatusDTO
+ */
+export declare type GatewayUserDataStatusDTO = Message<"backyard.gateway.v2.GatewayUserDataStatusDTO"> & {
+  /**
+   * @generated from field: backyard.gateway.v2.GatewayManagementDirectoryDTO directory = 1;
+   */
+  directory?: GatewayManagementDirectoryDTO | undefined;
+
+  /**
+   * @generated from field: backyard.gateway.v2.GatewayUserDataSourceDTO source = 2;
+   */
+  source?: GatewayUserDataSourceDTO | undefined;
+
+  /**
+   * @generated from field: backyard.gateway.v2.GatewayUserDataResourceDTO memory = 3;
+   */
+  memory?: GatewayUserDataResourceDTO | undefined;
+
+  /**
+   * @generated from field: backyard.gateway.v2.GatewayUserDataResourceDTO skills = 4;
+   */
+  skills?: GatewayUserDataResourceDTO | undefined;
+
+  /**
+   * @generated from field: backyard.gateway.v2.GatewayUserDataResourceDTO instructions = 5;
+   */
+  instructions?: GatewayUserDataResourceDTO | undefined;
+};
+
+/**
+ * Describes the message backyard.gateway.v2.GatewayUserDataStatusDTO.
+ * Use `create(GatewayUserDataStatusDTOSchema)` to create a new message.
+ */
+export declare const GatewayUserDataStatusDTOSchema: GenMessage<GatewayUserDataStatusDTO>;
+
+/**
+ * @generated from message backyard.gateway.v2.GatewayUserDataImportItemDTO
+ */
+export declare type GatewayUserDataImportItemDTO = Message<"backyard.gateway.v2.GatewayUserDataImportItemDTO"> & {
+  /**
+   * @generated from field: string operation_id = 1;
+   */
+  operationId: string;
+
+  /**
+   * @generated from field: string kind = 2;
+   */
+  kind: string;
+
+  /**
+   * @generated from field: string name = 3;
+   */
+  name: string;
+
+  /**
+   * @generated from field: optional string source_text = 4;
+   */
+  sourceText?: string | undefined;
+
+  /**
+   * @generated from field: optional string target_text = 5;
+   */
+  targetText?: string | undefined;
+
+  /**
+   * @generated from field: optional string preview_token = 6;
+   */
+  previewToken?: string | undefined;
+
+  /**
+   * @generated from field: string state = 7;
+   */
+  state: string;
+
+  /**
+   * @generated from field: optional string reason = 8;
+   */
+  reason?: string | undefined;
+};
+
+/**
+ * Describes the message backyard.gateway.v2.GatewayUserDataImportItemDTO.
+ * Use `create(GatewayUserDataImportItemDTOSchema)` to create a new message.
+ */
+export declare const GatewayUserDataImportItemDTOSchema: GenMessage<GatewayUserDataImportItemDTO>;
+
+/**
+ * @generated from message backyard.gateway.v2.GatewayUserDataImportPreviewDTO
+ */
+export declare type GatewayUserDataImportPreviewDTO = Message<"backyard.gateway.v2.GatewayUserDataImportPreviewDTO"> & {
+  /**
+   * @generated from field: string gateway_id = 1;
+   */
+  gatewayId: string;
+
+  /**
+   * @generated from field: string target_gateway_id = 2;
+   */
+  targetGatewayId: string;
+
+  /**
+   * @generated from field: string connection_id = 3;
+   */
+  connectionId: string;
+
+  /**
+   * @generated from field: repeated backyard.gateway.v2.GatewayUserDataImportItemDTO items = 4;
+   */
+  items: GatewayUserDataImportItemDTO[];
+};
+
+/**
+ * Describes the message backyard.gateway.v2.GatewayUserDataImportPreviewDTO.
+ * Use `create(GatewayUserDataImportPreviewDTOSchema)` to create a new message.
+ */
+export declare const GatewayUserDataImportPreviewDTOSchema: GenMessage<GatewayUserDataImportPreviewDTO>;
+
+/**
+ * @generated from message backyard.gateway.v2.GatewayUserDataImportConfirmRequest
+ */
+export declare type GatewayUserDataImportConfirmRequest = Message<"backyard.gateway.v2.GatewayUserDataImportConfirmRequest"> & {
+  /**
+   * @generated from field: string operation_id = 1;
+   */
+  operationId: string;
+
+  /**
+   * @generated from field: string preview_token = 2;
+   */
+  previewToken: string;
+
+  /**
+   * @generated from field: bool replace = 3;
+   */
+  replace: boolean;
+};
+
+/**
+ * Describes the message backyard.gateway.v2.GatewayUserDataImportConfirmRequest.
+ * Use `create(GatewayUserDataImportConfirmRequestSchema)` to create a new message.
+ */
+export declare const GatewayUserDataImportConfirmRequestSchema: GenMessage<GatewayUserDataImportConfirmRequest>;
+
+/**
+ * @generated from message backyard.gateway.v2.GatewayUserDataImportResultDTO
+ */
+export declare type GatewayUserDataImportResultDTO = Message<"backyard.gateway.v2.GatewayUserDataImportResultDTO"> & {
+  /**
+   * @generated from field: string operation_id = 1;
+   */
+  operationId: string;
+
+  /**
+   * @generated from field: string state = 2;
+   */
+  state: string;
+
+  /**
+   * @generated from field: optional string reason = 3;
+   */
+  reason?: string | undefined;
+
+  /**
+   * @generated from field: optional string target_id = 4;
+   */
+  targetId?: string | undefined;
+};
+
+/**
+ * Describes the message backyard.gateway.v2.GatewayUserDataImportResultDTO.
+ * Use `create(GatewayUserDataImportResultDTOSchema)` to create a new message.
+ */
+export declare const GatewayUserDataImportResultDTOSchema: GenMessage<GatewayUserDataImportResultDTO>;
+
+/**
+ * @generated from message backyard.gateway.v2.GatewayUserDataFileDTO
+ */
+export declare type GatewayUserDataFileDTO = Message<"backyard.gateway.v2.GatewayUserDataFileDTO"> & {
+  /**
+   * @generated from field: string name = 1;
+   */
+  name: string;
+
+  /**
+   * @generated from field: optional string text = 2;
+   */
+  text?: string | undefined;
+
+  /**
+   * @generated from field: string revision = 3;
+   */
+  revision: string;
+
+  /**
+   * @generated from field: bool writable = 4;
+   */
+  writable: boolean;
+
+  /**
+   * @generated from field: optional string reason = 5;
+   */
+  reason?: string | undefined;
+};
+
+/**
+ * Describes the message backyard.gateway.v2.GatewayUserDataFileDTO.
+ * Use `create(GatewayUserDataFileDTOSchema)` to create a new message.
+ */
+export declare const GatewayUserDataFileDTOSchema: GenMessage<GatewayUserDataFileDTO>;
+
+/**
+ * @generated from message backyard.gateway.v2.GatewayUserDataFilesDTO
+ */
+export declare type GatewayUserDataFilesDTO = Message<"backyard.gateway.v2.GatewayUserDataFilesDTO"> & {
+  /**
+   * @generated from field: string gateway_id = 1;
+   */
+  gatewayId: string;
+
+  /**
+   * @generated from field: string target_gateway_id = 2;
+   */
+  targetGatewayId: string;
+
+  /**
+   * @generated from field: string kind = 3;
+   */
+  kind: string;
+
+  /**
+   * @generated from field: repeated backyard.gateway.v2.GatewayUserDataFileDTO files = 4;
+   */
+  files: GatewayUserDataFileDTO[];
+};
+
+/**
+ * Describes the message backyard.gateway.v2.GatewayUserDataFilesDTO.
+ * Use `create(GatewayUserDataFilesDTOSchema)` to create a new message.
+ */
+export declare const GatewayUserDataFilesDTOSchema: GenMessage<GatewayUserDataFilesDTO>;
+
+/**
+ * @generated from message backyard.gateway.v2.GatewayUserDataFileSaveRequest
+ */
+export declare type GatewayUserDataFileSaveRequest = Message<"backyard.gateway.v2.GatewayUserDataFileSaveRequest"> & {
+  /**
+   * @generated from field: string kind = 1;
+   */
+  kind: string;
+
+  /**
+   * @generated from field: string name = 2;
+   */
+  name: string;
+
+  /**
+   * @generated from field: string text = 3;
+   */
+  text: string;
+
+  /**
+   * @generated from field: string revision = 4;
+   */
+  revision: string;
+
+  /**
+   * @generated from field: string operation_id = 5;
+   */
+  operationId: string;
+};
+
+/**
+ * Describes the message backyard.gateway.v2.GatewayUserDataFileSaveRequest.
+ * Use `create(GatewayUserDataFileSaveRequestSchema)` to create a new message.
+ */
+export declare const GatewayUserDataFileSaveRequestSchema: GenMessage<GatewayUserDataFileSaveRequest>;
 
 /**
  * @generated from message backyard.gateway.v2.GatewayWorkspaceDTO

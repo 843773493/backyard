@@ -3,8 +3,7 @@
 from __future__ import annotations
 
 import base64
-import os
-from collections.abc import AsyncIterator
+from contextlib import aclosing
 from pathlib import Path
 from typing import Any
 
@@ -19,9 +18,6 @@ from langchain_core.messages import (
 )
 
 from app.runtime.provider_model import build_model_from_provider
-from app.schemas.internal_v2.model_reference import ModelReferenceDTO
-from app.services.infrastructure.config_service import ConfigService
-from configs.installer import install_user_configuration
 
 CONVERSATION_ROUNDS = 3
 
@@ -100,26 +96,27 @@ async def _run_three_rounds(
     messages: list[BaseMessage] = [SystemMessage(content=_cacheable_system_prompt())]
     statistics: list[tuple[int, int]] = []
     responses: list[AIMessage] = []
-    for round_number in range(1, CONVERSATION_ROUNDS + 1):
-        prompt = _round_prompt(round_number)
-        if round_number == 1 and image_data_url is not None:
-            messages.append(
-                HumanMessage(
-                    content=[
-                        {"type": "text", "text": prompt},
-                        {
-                            "type": "image_url",
-                            "image_url": {"url": image_data_url},
-                        },
-                    ]
+    async with aclosing(model):
+        for round_number in range(1, CONVERSATION_ROUNDS + 1):
+            prompt = _round_prompt(round_number)
+            if round_number == 1 and image_data_url is not None:
+                messages.append(
+                    HumanMessage(
+                        content=[
+                            {"type": "text", "text": prompt},
+                            {
+                                "type": "image_url",
+                                "image_url": {"url": image_data_url},
+                            },
+                        ]
+                    )
                 )
-            )
-        else:
-            messages.append(HumanMessage(content=prompt))
-        response, input_tokens, cache_read = await _invoke(model, messages)
-        statistics.append((input_tokens, cache_read))
-        responses.append(response)
-        messages.append(response)
+            else:
+                messages.append(HumanMessage(content=prompt))
+            response, input_tokens, cache_read = await _invoke(model, messages)
+            statistics.append((input_tokens, cache_read))
+            responses.append(response)
+            messages.append(response)
     return statistics, responses
 
 
@@ -140,31 +137,14 @@ def _assert_cache_hit(label: str, statistics: list[tuple[int, int]]) -> None:
     )
 
 
-@pytest.fixture
-async def config_service(tmp_path: Path) -> AsyncIterator[ConfigService]:
-    workspace = tmp_path / "workspace"
-    workspace.mkdir()
-    config_root = tmp_path / "home" / "config"
-    install_user_configuration(config_root=config_root, workspace_root=workspace, profile="development")
-    service = ConfigService(config_dir=config_root, config_path=config_root / "workspace.jsonc",
-                            workspace_root=workspace)
-    try:
-        yield service
-    finally:
-        await service.close()
-
-
-@pytest.mark.skipif(
-    os.environ.get("BACKYARD_RUN_LIVE_MODEL_TESTS") != "1"
-    or os.environ.get("CCTQ_API_KEY") is None,
-    reason="需要 BACKYARD_RUN_LIVE_MODEL_TESTS=1 和 CCTQ_API_KEY",
-)
+@pytest.mark.upstream("model", live_only=True)
 @pytest.mark.asyncio
-async def test_luna_responses_multiturn_prompt_cache_hit_rate(
-    config_service: ConfigService,
-) -> None:
-    provider = await config_service.resolve_llm_model(ModelReferenceDTO(provider_id="backup_3", model_id="default"))
+async def test_luna_responses_multiturn_prompt_cache_hit_rate(live_newapi_config) -> None:
+    provider, _ = await live_newapi_config("backup-3")
+    assert provider["model"] == "gpt-6-luna"
     assert provider["api_mode"]["protocol"] == "responses"
+    # 仅该专项启用显式缓存键，普通会话仍沿测试模板的配置。
+    provider["api_mode"]["request_features"] = {"prompt_cache_key": True}
     statistics, responses = await _run_three_rounds(
         provider,
         image_data_url=_test_image_data_url(),
@@ -186,19 +166,13 @@ async def test_luna_responses_multiturn_prompt_cache_hit_rate(
     assert all(item.get("encrypted_content") for item in reasoning_items)
 
 
-@pytest.mark.skipif(
-    os.environ.get("BACKYARD_RUN_LIVE_MODEL_TESTS") != "1"
-    or os.environ.get("OPENCODE_ZEN_API_KEY") is None,
-    reason="需要 BACKYARD_RUN_LIVE_MODEL_TESTS=1 和 OPENCODE_ZEN_API_KEY",
-)
+@pytest.mark.upstream("model", live_only=True)
 @pytest.mark.asyncio
-async def test_big_pickle_chat_completions_multiturn_prompt_cache_hit_rate(
-    config_service: ConfigService,
-) -> None:
-    provider = await config_service.resolve_llm_model(ModelReferenceDTO(provider_id="primary", model_id="default"))
-    assert provider["model"] == "big-pickle"
+async def test_deepseek_chat_completions_multiturn_prompt_cache_hit_rate(live_newapi_config) -> None:
+    provider, _ = await live_newapi_config("default")
+    assert provider["model"] == "deepseek-flash"
     assert provider["api_mode"]["protocol"] == "chat_completions"
     assert "prompt_cache_key" not in provider["api_mode"].get("request_features", {})
     statistics, _ = await _run_three_rounds(provider)
-    _assert_cache_hit("big-pickle Chat Completions", statistics)
+    _assert_cache_hit("DeepSeek Chat Completions", statistics)
     assert statistics[2][1] > statistics[1][1], statistics

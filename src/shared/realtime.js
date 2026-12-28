@@ -283,20 +283,34 @@ class RealtimeChannel {
     this.handshakes--;
     this.drain();
   }
+  enqueue(id) {
+    const pending = this.pending.get(id);
+    if (!pending) return;
+    this.queue.add(id);
+    if (pending.path === "/api/gateway/management/gateways/events" || pending.path === "/api/gateway/workspaces/events")
+      this.priority.add(id);
+    this.drain();
+  }
   drain() {
     if (this.closed || !this.authenticated) return;
     while (this.priority.size || this.queue.size) {
       const id = (this.priority.size ? this.priority : this.queue).values().next().value;
       if (this.handshakes >= MAX_HANDSHAKES || this.closed) break;
       const pending = this.pending.get(id);
-      try { pending.onSend?.(); }
-      catch (error) {
+      this.priority.delete(id);
+      this.queue.delete(id);
+      try {
+        const admission = pending.onSend?.(pending.lifetime.signal);
+        if (admission) {
+          // 等待原连接时沿用本轮响应头期限，不占握手名额。恢复后重新排队复核。
+          admission.then(() => this.enqueue(id), error => this.rejectSubscription(id, error));
+          continue;
+        }
+      } catch (error) {
         this.rejectSubscription(id, error);
         continue;
       }
       if (!this.pending.has(id)) continue;
-      this.priority.delete(id);
-      this.queue.delete(id);
       pending.handshaking = true;
       this.handshakes++;
       const { request } = pending;
@@ -317,7 +331,7 @@ class RealtimeChannel {
           signal?.reason ?? new DOMException("实时订阅已取消", "AbortError"),
         );
         if (!readerCancelled) pending.controller.close();
-        if (!this.queue.has(identity)) this.send({
+        if (pending.handshaking || !pending.events) this.send({
           type: "unsubscribe",
           subscription_id: identity,
           headers: {},
@@ -366,22 +380,17 @@ class RealtimeChannel {
             `请求超时: ${request.path}；等待实时响应头超过 ${headerTimeoutMs}ms`,
             { subscriptionId: identity, path: request.path },
           );
-          reject(error);
-          controller.error(error);
-          if (!this.queue.has(identity)) this.send({
+          if (pending.handshaking) this.send({
             type: "unsubscribe",
             subscription_id: identity,
             headers: {},
           });
-          this.release(identity);
+          this.rejectSubscription(identity, error);
         }, headerTimeoutMs),
       };
       this.pending.set(identity, pending);
       signal?.addEventListener("abort", abort, { once: true });
-      this.queue.add(identity);
-      if (request.path === "/api/gateway/management/gateways/events" || request.path === "/api/gateway/workspaces/events")
-        this.priority.add(identity);
-      this.drain();
+      this.enqueue(identity);
     });
   }
   release(identity) {

@@ -54,7 +54,8 @@ async def test_child_publication_settles_original_io_before_releasing_owner(
         "get_initial_execution_intent", "mark_thread_creation_published",
     )}
     original_node = service._store.get_node
-    catalog_reads = record_reads = 0
+    catalog_reads = 0
+    next_failure_read: str | None = None
     blockers: list[sqlite3.Connection] = []
     failure = RuntimeError("测试原CAS条件冲突")
 
@@ -84,7 +85,9 @@ async def test_child_publication_settles_original_io_before_releasing_owner(
         return original_node(*args, **kwargs)
 
     def publish(*args, **kwargs):
+        nonlocal next_failure_read
         if stage in {"failure_record", "abort"}:
+            next_failure_read = "recover"
             raise failure
         if stage == "publish_before":
             pause(sql=True)
@@ -92,15 +95,18 @@ async def test_child_publication_settles_original_io_before_releasing_owner(
         if stage == "publish_after":
             pause()
         if stage == "recover":
+            next_failure_read = "recover"
             raise failure
         return result
 
     def get_record(*args, **kwargs):
-        nonlocal record_reads
-        record_reads += 1
-        if stage == "recover" or (stage == "failure_record" and record_reads == 2):
+        nonlocal next_failure_read
+        # 发布前的首次提交判定不属于故障恢复。CAS 抛错后先在 gate 内复核，再于 gate 外读取清理依据。
+        if stage == next_failure_read:
             pause()
-        return originals["get_thread_creation_record"](*args, **kwargs)
+        result = originals["get_thread_creation_record"](*args, **kwargs)
+        next_failure_read = "failure_record" if next_failure_read == "recover" else None
+        return result
 
     def abort(*args, **kwargs):
         if stage == "abort":
@@ -133,8 +139,7 @@ async def test_child_publication_settles_original_io_before_releasing_owner(
         async def queue_worker(operation, *args, **kwargs):
             selected = (
                 (stage in {"catalog", "publish_before", "publish_after"} and operation.__name__ == "publish")
-                or (stage == "recover" and operation == get_record)
-                or (stage == "failure_record" and operation == get_record and record_reads == 1)
+                or (operation == get_record and stage == next_failure_read)
                 or (stage == "abort" and operation == abort)
                 or (stage == "intent" and operation == intent)
                 or (stage == "terminal" and operation == terminal)

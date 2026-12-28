@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from pathlib import Path
 
 import httpx
@@ -13,6 +14,7 @@ from app.testing.model_stream import (
     ModelStreamHTTPTransport,
     ModelStreamMatchError,
     StreamScenario,
+    assets,
     get_protocol_codec,
     load_cassette,
     load_cassette_from_object,
@@ -61,7 +63,7 @@ class _FakeLiveTransport(httpx.AsyncBaseTransport):
         return None
 
 
-def _request_json(model: str = "big-pickle") -> dict[str, object]:
+def _request_json(model: str = "fixture-chat") -> dict[str, object]:
     return {
         "model": model,
         "stream": True,
@@ -209,7 +211,7 @@ async def test_request_reusable_creates_independent_streams(tmp_path: Path) -> N
         responses = await asyncio.gather(
             *(
                 client.post(
-                    "https://opencode.ai/zen/v1/chat/completions",
+                    "https://provider.invalid/v1/chat/completions",
                     json=_request_json(),
                 )
                 for _ in range(24)
@@ -222,7 +224,7 @@ async def test_request_reusable_creates_independent_streams(tmp_path: Path) -> N
                 "id": "chatcmpl-basic-text",
                 "object": "chat.completion.chunk",
                 "created": 1,
-                "model": "big-pickle",
+                "model": "fixture-chat",
                 "choices": [
                     {
                         "index": 0,
@@ -258,7 +260,7 @@ async def test_unmatched_request_does_not_leak_sensitive_data(tmp_path: Path) ->
     async with httpx.AsyncClient(transport=transport) as client:
         with pytest.raises(ModelStreamMatchError) as error:
             await client.post(
-                "https://opencode.ai/zen/v1/chat/completions?api_key=secret-key",
+                "https://provider.invalid/v1/chat/completions?api_key=secret-key",
                 headers={
                     "Authorization": "Bearer secret-key",
                     "X-Request-ID": "replay-diagnostic-1",
@@ -294,6 +296,56 @@ async def test_call_identity_isolated_and_repeated_call_replays_same_frame(tmp_p
     assert "第二步".encode() in await second_a.aread()
     assert await repeated_a.aread() == await first_a.aread()
     assert transport.hit_counts == {0: 2, 1: 1, 2: 1}
+
+
+@pytest.mark.asyncio
+async def test_call_identity_reuses_validated_file_until_contents_change(tmp_path: Path, monkeypatch) -> None:
+    path = tmp_path / "calls.json"
+    data = json.dumps(_sequence_cassette().raw, ensure_ascii=False)
+    path.write_text(data, encoding="utf-8")
+    validated = []
+    validate = assets._validate_sequence_steps
+
+    def count_validation(interactions, source):
+        validated.append(source)
+        validate(interactions, source)
+
+    monkeypatch.setattr(assets, "_validate_sequence_steps", count_validation)
+    scenario = StreamScenario("sequence-test", path, load_cassette(path), None, {})
+    transport = ModelStreamHTTPTransport(
+        scenario=scenario, mode="replay", replay_policy="call_identity", artifact_root=tmp_path,
+    )
+    identity = _call_identity(1, 0)
+    url = "https://provider.example/v1/chat/completions"
+    async with httpx.AsyncClient(transport=transport) as client:
+        with replay_model_call(identity):
+            for index in range(2):
+                body = {"model": "test-model", "stream": True, "messages": [{"role": "user", "content": str(index)}]}
+                assert "第一步" in (await client.post(url, json=body)).text
+                receipt = json.loads((tmp_path / f"{identity.model_call_id}.json").read_bytes())
+                assert receipt["identity"] == identity.to_dict() and receipt["request"] == body
+            with pytest.raises(ModelStreamMatchError, match="未唯一匹配"):
+                await client.post(url, json={**body, "model": "wrong"})
+            assert len(validated) == 1
+            # 同长度、同修改时间的原地更换和控制端原子发布都必须在下一次请求生效。
+            stamp = path.stat()
+            path.write_text(data.replace("第一步", "新响应"), encoding="utf-8")
+            os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+            assert "新响应" in (await client.post(url, json=body)).text
+            assert "新响应" in (await client.post(url, json=body)).text
+            assert len(validated) == 2
+            staged = path.with_suffix(".writing")
+            staged.write_text(data.replace("第一步", "再更换"), encoding="utf-8")
+            staged.replace(path)
+            assert "再更换" in (await client.post(url, json=body)).text
+            assert len(validated) == 3
+            path.write_text("{", encoding="utf-8")
+            with pytest.raises(ModelStreamAssetError, match="合法 JSON"):
+                await client.post(url, json=body)
+            path.unlink()
+            with pytest.raises(FileNotFoundError, match="asset 不存在"):
+                await client.post(url, json=body)
+    assert transport.hit_counts == {0: 5}
 
 
 @pytest.mark.asyncio
@@ -334,7 +386,7 @@ async def test_record_forwards_original_bytes_and_writes_complete_cassette(
     request_body = _request_json()
     async with httpx.AsyncClient(transport=transport) as client:
         response = await client.post(
-            "https://opencode.ai/zen/v1/chat/completions?api_key=secret-key&region=west",
+            "https://provider.invalid/v1/chat/completions?api_key=secret-key&region=west",
             json=request_body,
         )
 
@@ -371,7 +423,7 @@ async def test_record_forwards_original_bytes_and_writes_complete_cassette(
     )
     async with httpx.AsyncClient(transport=replay_transport) as replay_client:
         replay_response = await replay_client.post(
-            "https://opencode.ai/zen/v1/chat/completions?api_key=another-secret&region=west",
+            "https://provider.invalid/v1/chat/completions?api_key=another-secret&region=west",
             json=request_body,
         )
     assert await replay_response.aread() == wire_body
@@ -398,9 +450,9 @@ async def test_record_responses_preserves_event_names_and_original_bytes(
 
     async with httpx.AsyncClient(transport=transport) as client:
         response = await client.post(
-            "https://www.cctq.ai/v1/responses",
+            "https://provider.invalid/v1/responses",
             json={
-                "model": "gpt-5.6-luna",
+                "model": "fixture-responses",
                 "stream": True,
                 "input": [{"type": "message", "role": "user", "content": "测试"}],
             },
@@ -423,7 +475,7 @@ async def test_record_responses_preserves_event_names_and_original_bytes(
         "response.completed",
     ]
     assert recorded.interactions[0].request.match == {
-        "model": "gpt-5.6-luna",
+        "model": "fixture-responses",
         "stream": True,
         "input_types": ["message"],
     }
@@ -450,7 +502,7 @@ async def test_record_marks_incomplete_stream_without_promoting_cassette(
     async with httpx.AsyncClient(transport=transport) as client:
         with pytest.raises(RuntimeError, match="upstream disconnected"):
             await client.post(
-                "https://opencode.ai/zen/v1/chat/completions",
+                "https://provider.invalid/v1/chat/completions",
                 json=_request_json(),
             )
 
@@ -481,11 +533,13 @@ async def test_record_rejects_unterminated_event_frame_as_incomplete(
         live_transport=live_transport,
     )
     async with httpx.AsyncClient(transport=transport) as client:
-        with pytest.raises(ModelStreamAssetError, match="未完成的 SSE frame"):
-            await client.post(
-                "https://opencode.ai/zen/v1/chat/completions",
-                json=_request_json(),
-            )
+        response = await client.post(
+            "https://provider.invalid/v1/chat/completions",
+            json=_request_json(),
+        )
+        assert response.content == live_transport._stream._chunks[0]
+        assert len(live_transport.requests) == 1
+    assert json.loads(transport.incomplete_artifacts[0].read_text())["reason"] == 'ModelStreamAssetError'
 
     assert tuple(
         path for path in tmp_path.glob("basic-text-*.json")
@@ -509,7 +563,7 @@ async def test_record_cancellation_writes_incomplete_diagnostic(tmp_path: Path) 
     )
     async with httpx.AsyncClient(transport=transport) as client, client.stream(
         "POST",
-        "https://opencode.ai/zen/v1/chat/completions",
+        "https://provider.invalid/v1/chat/completions",
         json=_request_json(),
     ) as response:
         first_chunk = await response.aiter_bytes().__anext__()
@@ -534,10 +588,12 @@ async def test_record_rejects_invalid_utf8_event_frame(tmp_path: Path) -> None:
         live_transport=live_transport,
     )
     async with httpx.AsyncClient(transport=transport) as client:
-        with pytest.raises(UnicodeDecodeError):
-            await client.post(
-                "https://opencode.ai/zen/v1/chat/completions",
-                json=_request_json(),
-            )
+        response = await client.post(
+            "https://provider.invalid/v1/chat/completions",
+            json=_request_json(),
+        )
+        assert response.content == live_transport._stream._chunks[0]
+        assert len(live_transport.requests) == 1
+    assert json.loads(transport.incomplete_artifacts[0].read_text())["reason"] == 'UnicodeDecodeError'
 
     assert len(tuple(tmp_path.glob("basic-text-*.incomplete.json"))) == 1

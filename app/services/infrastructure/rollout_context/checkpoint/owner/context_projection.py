@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from contextlib import ExitStack
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from langchain_core.messages import BaseMessage
 
@@ -14,15 +14,20 @@ from app.agents.provider_capabilities import (
     ProviderInputRequirements,
 )
 from app.agents.providers.wire_finalize import ResponsesWireProfile
+from app.core.failures import mark_public_failure
 from app.domain.context_compaction import (
     ContextBudget,
+    ContextCapacityError,
     InputTokenEstimate,
     ModelCapacity,
 )
 from app.domain.itemized.assembly_snapshot import ContextAssemblySnapshot
 from app.domain.itemized.dispatch_ref import SealedContextDispatchRef
+from app.domain.itemized.epoch.seal_binding import ContextSealBinding
 from app.domain.itemized.hashing import (
     contribution_content_hash,
+    contribution_content_hash_and_length,
+    freeze_item_value,
     payload_content_length,
     sha256_jcs,
 )
@@ -42,6 +47,15 @@ from app.services.infrastructure.rollout_context.assembly.reader import (
 )
 from app.services.infrastructure.rollout_context.assembly.validation import (
     required_text,
+)
+from app.services.infrastructure.rollout_context.execution.terminal_helpers import (
+    interrupted_tool_receipt,
+)
+from app.services.infrastructure.rollout_context.provider.target_projection import (
+    ProjectionPrefix,
+)
+from app.services.infrastructure.rollout_context.runtime.composer import (
+    ContextPlanComposer,
 )
 from app.services.infrastructure.rollout_context.runtime.detail_store import (
     DetailRecord,
@@ -66,27 +80,76 @@ from app.services.mapping.itemized.resource_activation import (
 
 @dataclass(frozen=True, slots=True)
 class ContextProjectionInput:
-    """本次封存或权威读取生成的 assembly、plan 与 activation。"""
+    """正式投影消费原快照，预算预览只需本次选集和前缀绑定。"""
 
-    assembly: ContextAssemblySnapshot
+    source: ContextAssemblySnapshot | ContextSealBinding
     plan: ContextRequestPlan
     resource_activation: ResourceActivationSnapshotRef | None
+    omitted: tuple[tuple[str, ...], ...] = ()
+
+    def projection_start(self, prefix: ProjectionPrefix | None) -> int:
+        if prefix is None:
+            return 0
+        if prefix.selection_count > len(self.plan.refs):
+            raise ValueError("目标选集短于投影前驱")
+        # overlay 增量须与原 base 一起投影，不能把孤立 delta 当成独立计划。
+        if any(ref.base_delta_role == "delta" for ref in self.plan.refs[prefix.selection_count:]):
+            return 0
+        return prefix.selection_count
+
+    def select_preview(self, start: int) -> ContextProjectionInput:
+        """预览只为尚未投影的部分分配临时选集。正式采用仍绑定完整计划。"""
+        if isinstance(self.source, ContextAssemblySnapshot):
+            return self
+        plan = self.plan
+        selected = ContextPlanComposer.select_plan(
+            plan=plan, assembly_id=self.source.prefix.assembly_id, session_id=plan.session_id, thread_id=plan.thread_id,
+            preview_start=start, omitted_ref_identities=self.omitted,
+        )
+        return replace(self, plan=selected)
+
+    @property
+    def assembly(self) -> ContextAssemblySnapshot:
+        if not isinstance(self.source, ContextAssemblySnapshot):
+            raise TypeError("预算预览没有正式封存记录")
+        return self.source
+
+    @property
+    def seal_binding(self) -> ContextSealBinding | None:
+        return self.source.seal_binding if isinstance(self.source, ContextAssemblySnapshot) else self.source
+
+
+def native_with_evidence(
+    native: dict[str, object], snapshot: ContextAssemblySnapshot,
+    resource_refs: tuple[SessionContextResourceDTO, ...],
+) -> dict[str, object]:
+    """选集含正式 detail 身份，只在采用或读取快照时附加，复用已编码正文。"""
+    return {
+        **native,
+        "assembly_id": snapshot.assembly_id,
+        "session_id": snapshot.session_id,
+        "plan_hash": snapshot.plan_hash,
+        "selection": [entry.to_dict() for entry in snapshot.selection],
+        "resource_refs": [ref.model_dump(mode="json") for ref in resource_refs],
+    }
 
 
 @dataclass(frozen=True, slots=True)
 class ContextProjectionResult:
     """同一封存材料生成的请求、诊断和安全资源摘要；不新增历史成员。"""
 
-    assembly: ContextAssemblySnapshot
+    assembly: ContextAssemblySnapshot | None
     messages: list[BaseMessage]
     tools: list[dict[str, object]]
     losses: tuple[str, ...]
     native: dict[str, object] | None
     resource_refs: tuple[SessionContextResourceDTO, ...]
     plan: ContextRequestPlan
+    has_attachment_projection: bool = False
 
     def evidence(self, projection: str) -> ProjectionEvidence:
-        # authority 已核验 assembly 的摘要；证据直接消费同一份封存身份。
+        if self.assembly is None:
+            raise ValueError("预算预览不能生成正式派发证据")
         return build_projection_evidence(
             self.assembly, projection=projection,
             losses=self.losses, resource_refs=self.resource_refs,
@@ -101,6 +164,16 @@ class ProviderContextRequest:
     wire_request: dict[str, object]
     input_requirements: ProviderInputRequirements
     input_estimate: InputTokenEstimate | None = None
+    projected_prefix: ProjectionPrefix | None = None
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "wire_request", freeze_item_value(self.wire_request))
+
+    def require_capacity(self, capacity: ModelCapacity | None) -> None:
+        if capacity is not None and capacity.capacity_known:
+            budget = self.budget(capacity)
+            if budget.exceeds_capacity:
+                raise mark_public_failure(ContextCapacityError(budget))
 
     def budget(self, capacity: ModelCapacity) -> ContextBudget:
         """计数只消费本次最终正文；调用方提供与模型实例同快照的容量。"""
@@ -110,10 +183,14 @@ class ProviderContextRequest:
         reservation = output_token_reservation(
             self.wire_request, protocol="responses" if "input" in self.wire_request else "chat_completions",
         )
-        capacity = ModelCapacity(
-            max_input_tokens=capacity.max_input_tokens, context_window=capacity.context_window,
-            output_reservation_tokens=reservation if reservation is not None else capacity.output_reservation_tokens,
-        )
+        # 派生摘要另有端点规划预留。普通请求只按最终发送的输出参数扣减窗口。
+        if reservation is None and self.projection.plan.selection_policy == "derived_request":
+            reservation = capacity.output_reservation_tokens
+        if reservation != capacity.output_reservation_tokens:
+            capacity = ModelCapacity(
+                max_input_tokens=capacity.max_input_tokens, context_window=capacity.context_window,
+                output_reservation_tokens=reservation,
+            )
         return ContextBudget(capacity=capacity, estimate=self.input_estimate or estimate_wire_input(self.wire_request))
 
 
@@ -263,6 +340,7 @@ class ContextProjectionOwnerMixin:
         request_content: Mapping[str, object],
         *, resource_refs: tuple[SessionContextResourceDTO, ...],
         wire_profile: ResponsesWireProfile | None = None,
+        projected_prefix: ProjectionPrefix | None = None,
         omitted_required: set[ProviderCapability] | None = None,
     ) -> tuple[list[BaseMessage] | None, dict[str, object]]:
         """只消费本次读取的材料，不自行重读或重新选择 context。"""
@@ -272,19 +350,15 @@ class ContextProjectionOwnerMixin:
 
         messages, native = project_native_context(
             context.plan, items, request_content,
-            seal_binding=context.assembly.seal_binding,
+            seal_binding=context.seal_binding, projected_prefix=projected_prefix,
             attachment_projector=lambda payload: self._storage.attachment_projection.project_attachment_payload(session_id, thread_id, payload),
             target_source=wire_profile.model_source if wire_profile is not None else None,
             target_capabilities=wire_profile.replay_capabilities() if wire_profile is not None else frozenset(),
             omitted_required=omitted_required,
         )
-        # wire projector 只编码请求；同次已验证的 owner/hash 不再由它重算。
-        native.update(
-            assembly_id=context.assembly.assembly_id,
-            session_id=context.assembly.session_id,
-            plan_hash=context.assembly.plan_hash,
-            resource_refs=[ref.model_dump(mode="json") for ref in resource_refs],
-        )
+        # 仅正式投影公开封存证据，预览只消费 native request 和损失。
+        if isinstance(context.source, ContextAssemblySnapshot):
+            native = native_with_evidence(native, context.source, resource_refs)
         return messages, native
 
     def read_context_assembly_history(
@@ -369,6 +443,7 @@ class ContextProjectionOwnerMixin:
         }
         with ExitStack() as reads:
             fork_call_ids: list[str] = []
+            historical_receipts = {}
             for ref_id, ref in refs.items():
                 selection_entry = selected_request_entries[ref_id]
                 body_key = selection_entry.contribution_id or ref_id
@@ -383,7 +458,7 @@ class ContextProjectionOwnerMixin:
                     )
                 detail_ref.require_owner(plan.session_id, plan.thread_id, plan.assembly_id)
                 prepared = prepared_by_ref.get(detail_ref)
-                # 同一次正文恢复只打开一个只读事务；全部为 prepared 值时不访问磁盘。
+                # 同一次正文恢复和合并来源核验只打开一个只读事务。
                 # caller 提供的 snapshot 仅借用，自己的连接在成功或异常退出时统一释放。
                 if prepared is None and snapshot is None:
                     snapshot = reads.enter_context(self._storage.storage.open_read_snapshot(
@@ -451,20 +526,41 @@ class ContextProjectionOwnerMixin:
                 if contribution is not None and contribution.contribution_kind == "model_message":
                     if contribution.source_binding is None or contribution.source_binding.summary_result_ref != DetailRef.from_dict(body["result_ref"]):
                         raise ValueError("summary-source-mismatch: 合并结果与 typed source binding 不一致")
-                    self.validate_summary_result_source(session_id, thread_id, body, checkpoint_ns=checkpoint_ns)
-                if contribution is not None and contribution.contribution_kind == "fork_tool_receipt":
-                    if (not isinstance(body, Mapping) or set(body) != {"call_item_id"}
-                            or not isinstance(body["call_item_id"], str)):
-                        raise ValueError("source-mismatch: 分支工具回执缺少声明身份")
-                    fork_call_ids.append(body["call_item_id"])
-            if fork_call_ids:
+                    if snapshot is None:
+                        snapshot = reads.enter_context(self._storage.storage.open_read_snapshot(
+                            session_id, thread_id, checkpoint_ns,
+                        ))
+                    self.validate_summary_result_source(snapshot, body)
+                if contribution is not None and contribution.is_tool_receipt:
+                    call_id = contribution.tool_receipt_call_id(body)
+                    if contribution.contribution_kind == "fork_tool_receipt":
+                        fork_call_ids.append(call_id)
+                    elif call_id in historical_receipts:
+                        raise ValueError("source-mismatch: 历史工具回执缺少唯一声明身份")
+                    else:
+                        historical_receipts[call_id] = body
+            if fork_call_ids or historical_receipts:
                 if snapshot is None:
                     snapshot = reads.enter_context(self._storage.storage.open_read_snapshot(
                         session_id, thread_id, checkpoint_ns,
                     ))
-                if (len(set(fork_call_ids)) != len(fork_call_ids)
-                        or self._context_reader.frozen_missing_tool_calls(snapshot, fork_call_ids) != set(fork_call_ids)):
+                if fork_call_ids and (len(set(fork_call_ids)) != len(fork_call_ids)
+                                      or self._context_reader.frozen_missing_tool_calls(snapshot, fork_call_ids) != set(fork_call_ids)):
                     raise ValueError("source-mismatch: 分支工具回执没有唯一冻结依据")
+                damaged = {}
+                for call, receipt in historical_receipts.items():
+                    proof = {key: value for key, value in receipt.items() if key not in {"operation_id", "wait_result"}}
+                    if "terminal_commit_id" in proof:
+                        commit = int(proof["terminal_commit_id"])
+                        if interrupted_tool_receipt(snapshot.connection, call, through_commit=commit) != proof:
+                            raise ValueError("source-mismatch: 中断工具回执缺少原终态提交")
+                    else:
+                        damaged[call] = proof
+                if damaged and damaged != self._storage.checkpoints.validate_selected_tool_boundary(
+                    snapshot, item_ids=tuple(damaged),
+                    history_gaps={receipt["result_item_id"] for receipt in damaged.values()},
+                ):
+                    raise ValueError("source-mismatch: 历史工具回执没有唯一结算依据")
         for contribution in plan.contributions:
             if not contribution.request_only:
                 continue
@@ -547,7 +643,7 @@ class ContextProjectionOwnerMixin:
                 )["detail"]
             connection = read_snapshot.connection
             candidates = connection.execute(
-                "SELECT DISTINCT assembly.assembly_id FROM context_assembly_selections selected "
+                "SELECT DISTINCT assembly.assembly_id FROM context_assembly_explicit_selections selected "
                 "JOIN context_assemblies assembly ON assembly.assembly_id=selected.assembly_id "
                 "WHERE selected.ref_type='request_only' AND selected.included=1 "
                 "AND ((? IS NOT NULL AND selected.contribution_id=?) "
@@ -608,24 +704,16 @@ class ContextProjectionOwnerMixin:
         content_key = (
             contribution.contribution_id if contribution is not None else ref.ref_id
         )
-        body = (
-            contribution.body
-            if contribution is not None and contribution.body is not None
-            else self._plan_request_content.get(
-                (
-                    session_id,
-                    thread_id,
-                    checkpoint_ns,
-                    plan.plan_id,
-                    content_key,
-                ),
-                self._request_only_content.get(
-                    (session_id, thread_id, checkpoint_ns, content_key)
-                ),
-            )
-        )
-        if request_only_content is not None:
-            body = request_only_content.get(content_key, body)
+        # 请求里已有冻结正文时，不再读取 contribution 的防御性副本或查询草稿缓存。
+        if request_only_content is not None and content_key in request_only_content:
+            body = request_only_content[content_key]
+        else:
+            body = contribution.body if contribution is not None else None
+            if body is None:
+                body = self._plan_request_content.get(
+                    (session_id, thread_id, checkpoint_ns, plan.plan_id, content_key),
+                    self._request_only_content.get((session_id, thread_id, checkpoint_ns, content_key)),
+                )
         if body is None:
             body = self._recover_request_source(
                 session_id,
@@ -637,25 +725,18 @@ class ContextProjectionOwnerMixin:
         # 在创建 detail manifest 之前完成 source identity 校验。否则一个
         # 错误正文会先被写入并参与 seal，错误只会在后续 dispatch projection
         # 才暴露，留下一个看似 sealed 但不可重放的 assembly。
-        body_length = payload_content_length(
-            ref.payload_kind or "structured_content",
-            body,
-        )
-        if body_length != ref.content_length:
-            raise ValueError(
-                f"source-mismatch: request-only content_length: {ref.ref_id}"
-            )
-        if contribution is not None:
-            if contribution.source_revision != ref.source_revision:
-                raise ValueError(
-                    f"source-mismatch: request-only contribution source_revision: {ref.ref_id}"
-                )
-            body_hash = contribution_content_hash(
-                contribution.contribution_kind,
-                body,
-            )
+        if contribution is not None and ref.payload_kind != "text":
+            body_hash, body_length = contribution_content_hash_and_length(contribution.contribution_kind, body)
         else:
-            body_hash = sha256_jcs(body)
+            body_length = payload_content_length(ref.payload_kind or "structured_content", body)
+            body_hash = (
+                contribution_content_hash(contribution.contribution_kind, body)
+                if contribution is not None else sha256_jcs(body)
+            )
+        if body_length != ref.content_length:
+            raise ValueError(f"source-mismatch: request-only content_length: {ref.ref_id}")
+        if contribution is not None and contribution.source_revision != ref.source_revision:
+            raise ValueError(f"source-mismatch: request-only contribution source_revision: {ref.ref_id}")
         if ref.content_hash is not None and body_hash != ref.content_hash:
             raise ValueError(
                 f"source-mismatch: request-only content_hash: {ref.ref_id}"
@@ -689,12 +770,11 @@ class ContextProjectionOwnerMixin:
                 "plan-order-integrity: 只能为 unsealed plan 分配 detail binding"
             )
         prepared_details: list[PreparedDetail] = []
-        pending: list[tuple[ContextRef, object]] = []
+        detail_by_ref: dict[tuple[str, ...], DetailRef] = {}
         contribution_resolver = ContributionResolver(plan.contributions)
-        for ref in plan.refs:
-            if ref.ref_type != "request_only":
-                continue
-            if selection_ref_identity(ref) in omitted_ref_identities:
+        for ordinal, ref in enumerate(plan.source_refs):
+            identity = selection_ref_identity(ref)
+            if identity in omitted_ref_identities:
                 # omitted entry 只保留 source identity，由 assembly composer
                 # 创建 tagged selection；不能为了未发送的 source 生成 detail。
                 continue
@@ -707,14 +787,12 @@ class ContextProjectionOwnerMixin:
                 contribution=contribution_resolver.resolve(ref),
                 request_only_content=request_only_content,
             )
-            pending.append((ref, body))
-        detail_by_ref: dict[tuple[str, ...], DetailRef] = {}
-        for ref, body in pending:
             prepared = self._detail_store.prepare(
                 session_id=session_id,
                 thread_id=thread_id,
                 assembly_id=assembly_id,
                 detail_kind="request_source",
+                source_ordinal=ordinal,
                 retention_class="request_replay",
                 visibility=ref.visibility,
                 detail=body,
@@ -724,9 +802,8 @@ class ContextProjectionOwnerMixin:
                 checkpoint_ns=checkpoint_ns,
                 source_revision=ref.source_revision,
             )
-            record = prepared.record
             prepared_details.append(prepared)
-            detail_by_ref[selection_ref_identity(ref)] = record.detail_ref
+            detail_by_ref[identity] = prepared.record.detail_ref
         return plan, tuple(prepared_details), detail_by_ref
 
 

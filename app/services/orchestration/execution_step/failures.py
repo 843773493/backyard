@@ -78,16 +78,19 @@ async def handle_step_cancelled(
     )
     if not (interrupt is not None and interrupt.reminder_persisted):
         try:
-            await asyncio.to_thread(
-                submit_execution_interruption_reminder,
-                checkpointer=checkpointer,
-                session_id=session_id,
-                thread_id=thread_id,
-                active_tool_name=state.tool_name,
-                checkpoint_source=("interrupt" if user_interrupt else failure_code),
-                event_identity=turn_id or execution_id or job_id,
-                execution_id=execution_id,
-            )
+            if interrupt is not None and interrupt.persist_reminder is not None:
+                await interrupt.persist_reminder()
+            else:
+                await asyncio.to_thread(
+                    submit_execution_interruption_reminder,
+                    checkpointer=checkpointer,
+                    session_id=session_id,
+                    thread_id=thread_id,
+                    active_tool_name=state.tool_name,
+                    checkpoint_source=("interrupt" if user_interrupt else failure_code),
+                    event_identity=turn_id or execution_id or job_id,
+                    execution_id=execution_id,
+                )
             logger.info(
                 "[agent_execution_service] cancellation runtime reminder submitted: "
                 "turn_id=%s code=%s",

@@ -120,9 +120,9 @@ def prepare_channel_provider_package(context: TestRunContext) -> Path:
 
 
 def _tool_interaction(name: str, arguments: dict[str, object], call_id: str) -> dict[str, object]:
-    asset = build_cassette(asset_id="channel-tool-" + call_id, model="big-pickle",
-        url="https://opencode.ai/zen/v1/chat/completions",
-        frames=chat_completion_frames(response_id="chatcmpl-" + call_id, model="big-pickle",
+    asset = build_cassette(asset_id="channel-tool-" + call_id, model="fixture-chat",
+        url="https://provider.invalid/v1/chat/completions",
+        frames=chat_completion_frames(response_id="chatcmpl-" + call_id, model="fixture-chat",
             deltas=({"role": "assistant", "tool_calls": [{"index": 0, "id": call_id,
                 "type": "function", "function": {"name": name, "arguments": json.dumps(arguments, ensure_ascii=False)}}]},),
             finish_reason="tool_calls"))
@@ -130,9 +130,9 @@ def _tool_interaction(name: str, arguments: dict[str, object], call_id: str) -> 
 
 
 def _send_interactions(text: str) -> list[dict[str, object]]:
-    final = build_cassette(asset_id="channel-final-local-only", model="big-pickle",
-        url="https://opencode.ai/zen/v1/chat/completions",
-        frames=chat_completion_frames(response_id="chatcmpl-channel-final", model="big-pickle",
+    final = build_cassette(asset_id="channel-final-local-only", model="fixture-chat",
+        url="https://provider.invalid/v1/chat/completions",
+        frames=chat_completion_frames(response_id="chatcmpl-channel-final", model="fixture-chat",
             deltas=({"role": "assistant", "content": "WORKBENCH_FINAL_ONLY"},), finish_reason="stop"))
     return [_tool_interaction("invoke_extension_tool", {"tool_name": "send_channel_message",
                 "arguments": {"text": text}}, "call-channel-send"),
@@ -199,6 +199,7 @@ async def _set_channel_plugin_enabled(
     plugin_id: str = _PLUGIN_ID,
     package_version: str = _PACKAGE_VERSION,
     enabled: bool,
+    reauthorize_account_id: str | None = None,
 ) -> None:
     path = "/api/gateway/config/sources/gateway_mutable_override"
     response = await client.get(path)
@@ -218,6 +219,23 @@ async def _set_channel_plugin_enabled(
         "plugin_id": plugin_id,
         "enabled": enabled,
     }
+    if reauthorize_account_id is not None:
+        # 测试账号显式向新包版本授权，绑定和新引用在同一次来源 CAS 中提交。
+        values = plugins["configuration"]["values"][package_id][plugin_id]
+        credentials = values["channels"]["accounts"]["entries"][reauthorize_account_id]["credentials"]
+        account = reauthorize_account_id.replace("~", "~0").replace("/", "~1")
+        issued = await client.post("/api/gateway/service-plugins/private-inputs", json={
+            "gateway_id": gateway_id, "package_id": package_id, "plugin_id": plugin_id,
+            "package_version": package_version, "source_key": "gateway_mutable_override",
+            "parameter_pointer": f"/channels/accounts/entries/{account}/credentials/app_secret",
+            "value": "fixture-renewed-secret",
+        })
+        issued.raise_for_status()
+        reference = issued.json()["data"]
+        assert reference["package_version"] == package_version
+        assert reference["version"] != credentials["app_secret"]["version"]
+        assert "fixture-renewed-secret" not in issued.text
+        credentials["app_secret"] = reference
     runtime["entries"] = [
         candidate if (
             item.get("package_id"), item.get("plugin_id")
@@ -243,8 +261,7 @@ async def _set_channel_plugin_enabled(
             f"{'enable' if enabled else 'disable'}-{time.monotonic_ns()}"
         ),
     })
-    if response.is_error:
-        raise AssertionError(f"通道测试插件配置失败: {response.status_code} {response.text}")
+    response.raise_for_status()
     result = response.json()["data"]
     if result["edit"]["state"] != "active":
         raise AssertionError(f"通道测试插件启用未直接提交: {result}")

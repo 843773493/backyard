@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import threading
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, AbstractContextManager
@@ -10,6 +9,7 @@ from pathlib import Path
 from types import TracebackType
 from typing import TYPE_CHECKING, Self
 
+from cachetools import LRUCache
 from langgraph.checkpoint.base import (
     BaseCheckpointSaver,
 )
@@ -19,10 +19,6 @@ from app.abstractions.session_context import SessionContextAssemblySummary
 from app.core.execution_admission_context import require_current_execution_admission
 from app.core.history_loading import HistoryLoadingConfig
 from app.domain.itemized.assembly_snapshot import ContextAssemblySnapshot
-from app.domain.itemized.identity.tool_call_identity import (
-    provider_tool_call_id,
-    scoped_tool_call_id,
-)
 from app.domain.itemized.mutation_intents import (
     MutationIntentOwner,
 )
@@ -114,8 +110,15 @@ from app.services.infrastructure.rollout_context.checkpoint.runtime.async_api im
 from app.services.infrastructure.rollout_context.checkpoint.runtime.langgraph_api import (
     RolloutLangGraphCheckpointMixin,
 )
+from app.services.infrastructure.rollout_context.checkpoint.write_queue import (
+    ExecutionWriteMixin,
+)
 from app.services.infrastructure.rollout_context.checkpoint.writer import (
     RolloutAppendWriter,
+)
+from app.services.infrastructure.rollout_context.execution.item_commits import (
+    PrecedingWrites,
+    TranscriptCommit,
 )
 from app.services.infrastructure.rollout_context.execution.thread_notices import (
     ThreadNoticeStore,
@@ -143,7 +146,10 @@ from app.services.infrastructure.rollout_history.message_search import (
 )
 
 if TYPE_CHECKING:
-    from app.services.infrastructure.agent_memory.store import MemoryView
+    from app.services.infrastructure.agent_memory.view import CombinedMemoryView
+    from app.services.infrastructure.resource_platform.sources.user_data_observation import (
+        UserInstructions,
+    )
     from app.services.infrastructure.rollout_history.reader import RolloutHistoryReader
 
 
@@ -153,6 +159,7 @@ from app.services.infrastructure.rollout_context.checkpoint.owner.derived_execut
 
 
 class RolloutCheckpointSaver(
+    ExecutionWriteMixin,
     DerivedExecutionOwnerMixin,
     InternalExecutionControlOwnerMixin,
     RuntimeExecutionOwnerMixin,
@@ -184,13 +191,16 @@ class RolloutCheckpointSaver(
         detail_store: ContextPlanDetailStore | None = None,
         attachment_store: AttachmentBlobStore | None = None,
         frozen_context_sources: tuple[FrozenResourceContextFamily, ...] = (),
-        read_memory_view: Callable[[], MemoryView] | None = None,
+        read_memory_view: Callable[[], CombinedMemoryView] | None = None,
+        read_user_instructions: Callable[[], UserInstructions | None] | None = None,
     ) -> None:
         super().__init__(serde=serde)
         self._serde = serde or JsonPlusSerializer()
         self._attachment_store = attachment_store
         self.frozen_context_sources = frozen_context_sources
         self.read_memory_view = read_memory_view
+        self.read_user_instructions = read_user_instructions
+        self.read_wait_result: Callable[[str, str, str, object], str | None] | None = None
         self._storage = storage or RolloutContextStore(
             sessions_dir,
             serde=self._serde,
@@ -218,9 +228,7 @@ class RolloutCheckpointSaver(
         self._resource_activation_store = ResourceActivationStore(
             self._storage, ActivationLineageBodyStore(self._storage, self._detail_store),
         )
-        self._context_plan_composers: dict[
-            tuple[str, str, str], ContextPlanComposer
-        ] = {}
+        self._context_plan_composer = ContextPlanComposer()
         # 这是当前进程的 context view 变化记录，不是第二份持久化事实。
         # storage manifest/source_overlays 仍是恢复后的权威状态；每次对外暴露
         # reconciliation 前都会用已提交 manifest 校准内存记录。
@@ -248,7 +256,12 @@ class RolloutCheckpointSaver(
         ] = {}
         # 正在经 intent 端口消费的 append 批；由 append_items 持锁注册/清理。
         self._append_intent_batches: dict[MutationIntentOwner, _AppendIntentBatch] = {}
+        # 正文批次和幂等回执不访问请求草稿。两者只在原 Thread 的存储事务边界互斥。
+        self._append_lock = threading.Lock()
         self._lock = threading.RLock()
+        # 每个工作区共享同一预算，领取后原子移出，同一前缀不会同时交给两个写入窗口。
+        self._prefix_lock = threading.Lock()
+        self._committed_prefixes = LRUCache(maxsize=64 * 1024**2, getsizeof=lambda prefix: prefix.size)
         fork_source = CheckpointForkSource(
             checkpoint=self, storage=self._storage, context_reader=self._context_reader,
             attachment_store=attachment_store,
@@ -270,6 +283,8 @@ class RolloutCheckpointSaver(
         thread_id: str,
         checkpoint_ns: str = "",
         context_selected: bool = True,
+        transcript: TranscriptCommit | None = None,
+        preceding_writes: PrecedingWrites | None = None,
     ) -> tuple[int, ...]:
         """由 Saver owner 以 AppendCanonicalItemIntent 追加 canonical items。
 
@@ -306,7 +321,7 @@ class RolloutCheckpointSaver(
             _append_intent_for(owner, item, execution_id=admission.execution_id)
             for item in typed_items
         )
-        with self._lock:
+        with self._append_lock:
             facade = self._mutation_intent_facade(owner)
             # 首个 intent 会提交整批，必须先排除后续重复项，避免已落盘后才拒绝。
             facade.validate_batch(intents)
@@ -317,6 +332,7 @@ class RolloutCheckpointSaver(
                 records=typed_items,
                 item_ids=frozenset(item.item_id for item in typed_items),
                 context_selected=context_selected,
+                transcript=transcript, preceding_writes=preceding_writes,
             )
             self._append_intent_batches[owner] = batch
             try:
@@ -388,55 +404,30 @@ class RolloutCheckpointSaver(
         return self._history_reader.transcript_version(session_id, thread_id)
 
     def transcript_item_anchors(
-        self, session_id: str, thread_id: str, items: Sequence[CanonicalItemRecord],
-        *, checkpoint_ns: str,
+        self, session_id: str, thread_id: str, candidates: Mapping[str, tuple[str, dict[str, object]]],
+        *, checkpoint_ns: str, transcript: TranscriptCommit | None = None,
     ) -> dict[str, dict[str, object]]:
         """只为已提交且被实际来源 view 选中的 Item 发布定位。"""
-        candidates: dict[str, tuple[str, dict[str, object]]] = {}
-        block_ids: dict[object, int] = {}
-        calls_with_tools = {identity.model_call_id for item in items
-                            if item.semantic_kind == "tool_call" and item.status == "completed"
-                            and (identity := item.projection_identity) is not None}
-        for item in items:
-            if item.status != "completed":
-                continue
-            identity = item.projection_identity
-            if (call_id := item.tool_call_id) is not None:
-                if identity is not None and identity.model_call_id is not None:
-                    call_id = scoped_tool_call_id(identity.model_call_id, provider_tool_call_id(identity, call_id))
-                candidates[item.item_id] = ("tool.items_committed", {
-                    "item_id": item.item_id, "tool_call_id": call_id,
-                    "is_result": item.semantic_kind == "tool_result",
-                    **({"carrier_type": "image"} if item.has_read_file_image else {}),
-                })
-            elif (item.turn_id is not None and identity is not None and identity.block_id is not None
-                  and (item.semantic_kind == "reasoning" or item.semantic_kind == "assistant_output"
-                       and identity.model_call_id in calls_with_tools)):
-                # 同批工具声明确认这是过程输出。其它可能成为最终回复的正文等 Turn 终态交接。
-                block_ids[identity.block_id] = block_ids.get(identity.block_id, 0) + 1
-                candidates[item.item_id] = ("block.items_committed", {
-                    "item_id": item.item_id, "block_id": identity.block_id,
-                    "model_call_id": identity.model_call_id, "block_index": identity.block_index,
-                })
         if not candidates:
             return {}
-        with self._context_reader.open_snapshot(session_id, thread_id, checkpoint_ns) as snapshot:
-            view_id = self._context_reader.active_view_id(snapshot)
-            selected = snapshot.connection.execute(
-                "SELECT DISTINCT requested.value FROM json_each(?) requested "
-                "CROSS JOIN context_membership_item_ids item ON item.item_id=requested.value "
-                "CROSS JOIN context_view_item_blocks ref USING(block_id) "
-                "WHERE ref.view_id=? AND item.visible=1 AND item.context_selected=1",
-                (json.dumps(tuple(candidates)), view_id),
-            )
-            anchors: dict[str, list[dict[str, object]]] = {}
-            for (item_id,) in selected:
-                event, item = candidates[item_id]
-                if event == "block.items_committed" and block_ids[item["block_id"]] != 1:
-                    continue
-                anchors.setdefault(event, []).append(item)
-            return {event: {"view_id": view_id, "view_revision": snapshot.manifest.history_view_revision,
-                            "items": records} for event, records in anchors.items()}
+        if transcript is None:
+            # 未知工具终态及冷恢复由独立的提交入口核验，按原快照读取展示定位。
+            with self._context_reader.open_snapshot(session_id, thread_id, checkpoint_ns) as snapshot:
+                view_id = self._context_reader.active_view_id(snapshot)
+                revision = snapshot.manifest.history_view_revision
+                selected = TranscriptCommit.selected_items(snapshot.connection, view_id, tuple(candidates))
+        else:
+            if transcript.version is None:
+                raise RuntimeError("展示锚点缺少原提交水位")
+            view_id, revision = transcript.view_id, transcript.version.history_view_revision
+            selected = transcript.selected
+        anchors: dict[str, list[dict[str, object]]] = {}
+        for item_id, (event, item) in candidates.items():
+            if item_id not in selected:
+                continue
+            anchors.setdefault(event, []).append(item)
+        return {event: {"view_id": view_id, "view_revision": revision, "items": records}
+                for event, records in anchors.items()}
 
     def transcript_context_notices(
         self, session_id: str, thread_id: str, *, execution_id: str,

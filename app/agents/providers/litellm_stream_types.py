@@ -8,7 +8,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from langchain_core.messages import AIMessageChunk
+from langchain_core.messages import AIMessageChunk, ToolCall
 from langchain_core.messages.ai import InputTokenDetails, UsageMetadata
 
 from app.core.identifier import create_prefixed_id
@@ -102,97 +102,20 @@ def _message_chunk_token(message: AIMessageChunk) -> str:
     return ""
 
 
-@dataclass(slots=True)
-class _StreamedResponsePayloadBuilder:
-    """边消费消息块边保留日志响应需要的最小字段。"""
-
-    _reasoning_parts: list[str] = field(default_factory=list)
-    _text_parts: list[str] = field(default_factory=list)
-    _tool_calls: dict[int, dict[str, str]] = field(default_factory=dict)
-    _tool_argument_parts: dict[int, list[str]] = field(default_factory=dict)
-
-    def add(self, message: AIMessageChunk) -> None:
-        content = getattr(message, "content", "")
-        blocks = content if isinstance(content, list) else [content]
-        for block in blocks:
-            if isinstance(block, str):
-                if block:
-                    self._text_parts.append(block)
-                continue
-            if not isinstance(block, Mapping):
-                continue
-            block_type = block.get("type")
-            if block_type == "reasoning_content":
-                reasoning = block.get("reasoning_content")
-                if isinstance(reasoning, str) and reasoning:
-                    self._reasoning_parts.append(reasoning)
-            elif block_type in {"text", "output_text"}:
-                text = block.get("text")
-                if isinstance(text, str) and text:
-                    self._text_parts.append(text)
-
-        for fallback_index, raw_tool_call in enumerate(
-            getattr(message, "tool_call_chunks", []) or []
-        ):
-            if not isinstance(raw_tool_call, Mapping):
-                continue
-            provider_index = raw_tool_call.get("index")
-            tool_call_index = (
-                provider_index if isinstance(provider_index, int) else fallback_index
-            )
-            call_metadata = self._tool_calls.setdefault(tool_call_index, {})
-            argument_parts = self._tool_argument_parts.setdefault(tool_call_index, [])
-            for key in ("id", "name"):
-                value = raw_tool_call.get(key)
-                if isinstance(value, str) and value:
-                    call_metadata[key] = value
-            arguments = raw_tool_call.get("args")
-            if isinstance(arguments, str) and arguments:
-                argument_parts.append(arguments)
-
-    def build(self) -> dict[str, object]:
-        message_payload: dict[str, object] = {
-            "role": "assistant",
-            "content": "".join(self._text_parts) or None,
-        }
-        reasoning = "".join(self._reasoning_parts)
-        if reasoning:
-            message_payload["reasoning_content"] = reasoning
-        if self._tool_calls:
-            message_payload["tool_calls"] = [
-                {
-                    "id": call.get("id"),
-                    "type": "function",
-                    "function": {
-                        "name": call.get("name"),
-                        "arguments": "".join(self._tool_argument_parts[call_index]),
-                    },
-                }
-                for call_index, call in sorted(self._tool_calls.items())
-            ]
-        return {
-            "choices": [
-                {
-                    "index": 0,
-                    "message": message_payload,
-                }
-            ]
-        }
-
-
 def _close_sync_stream(raw_stream: Any) -> None:
     close = getattr(raw_stream, "close", None)
     if close is not None:
         close()
 
 
-def _openai_tool_call(tool_call: dict[str, Any]) -> dict[str, Any]:
+def _openai_tool_call(tool_call: ToolCall) -> dict[str, Any]:
     return {
         "type": "function",
         "id": tool_call["id"],
         "function": {
             "name": tool_call["name"],
-            "arguments": json.dumps(tool_call.get("args") or {}, ensure_ascii=False),
+            # 仅排序已解析对象，保证热投影和冷读顺序一致，保留既有 Chat 分隔符。
+            "arguments": json.dumps(tool_call["args"], ensure_ascii=False, sort_keys=True),
         },
     }
 
@@ -205,7 +128,12 @@ class _ResponsesToolCall:
     call_id: str
     name: str
     arguments: str = ""
-    completed: bool = False
+    parsed: dict[str, object] | None = None
+    item_confirmed: bool = False
+
+    @property
+    def completed(self) -> bool:
+        return self.item_confirmed or self.parsed is not None
 
     def append(self, delta: str) -> str:
         if self.completed:
@@ -228,7 +156,7 @@ class _ResponsesToolCall:
             raise TypeError(f"Responses function_call 完成参数必须是 JSON 对象: call_id={self.call_id}")
         suffix = arguments[len(self.arguments):]
         self.arguments = arguments
-        self.completed = True
+        self.parsed = parsed
         return suffix
 
 
@@ -238,6 +166,7 @@ class _StreamPartState:
 
     _REASONING_ALIAS_TYPES = frozenset({"reasoning_content", "thinking"})
 
+    response_metadata: dict[str, object] = field(default_factory=dict)
     next_index: int = 0
     active_kind: str | None = None
     active_part_id: str | None = None

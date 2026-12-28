@@ -30,14 +30,21 @@ const backendStatus = (snapshot: InstallationUpdateSnapshot): string =>
   snapshot.backend_status ? t(`installationUpdate.view.backend.${snapshot.backend_status}`) : '—';
 
 const css = `
-.bkyd-update { box-sizing:border-box; width:min(100%,560px); margin:auto; padding:24px; border:1px solid var(--vscode-panel-border,#777); border-radius:8px; background:var(--vscode-editor-background,Canvas); color:var(--vscode-editor-foreground,CanvasText); font:14px/1.5 system-ui,sans-serif; box-shadow:0 8px 28px #0003 }
+.bkyd-update { box-sizing:border-box; display:flex; flex-direction:column; width:min(560px,90vw,100vw - 32px); max-height:min(90vh,100vh - 32px); margin:auto; overflow-wrap:anywhere; color-scheme:var(--bkyd-color-scheme,inherit); scrollbar-color:var(--vscode-scrollbarSlider-background) transparent; border:1px solid var(--vscode-panel-border,#777); border-radius:8px; background:var(--vscode-editor-background,Canvas); color:var(--vscode-editor-foreground,CanvasText); font:14px/1.5 system-ui,sans-serif; box-shadow:0 8px 28px #0003 }
 .bkyd-update * { box-sizing:border-box }
-.bkyd-update h1 { margin:0 0 12px; font-size:22px; line-height:1.3 }
+.bkyd-update h1 { flex:none; margin:0; padding:24px 24px 0; font-size:22px; line-height:1.3 }
+.bkyd-update-body { overflow:auto; padding:0 24px; user-select:text }
 .bkyd-update dl { display:grid; grid-template-columns:max-content 1fr; gap:6px 16px; margin:16px 0 }
 .bkyd-update dt { color:var(--vscode-descriptionForeground,CanvasText) }
 .bkyd-update dd { margin:0; overflow-wrap:anywhere }
-.bkyd-update .error { padding:10px; background:var(--vscode-inputValidation-errorBackground,#7f1d1d); color:var(--vscode-inputValidation-errorForeground,#fff); border:1px solid var(--vscode-inputValidation-errorBorder,#a44); border-radius:4px; white-space:pre-wrap; overflow-wrap:anywhere }
-.bkyd-update .actions { display:flex; flex-wrap:wrap; gap:8px; margin-top:16px }
+.bkyd-update .error { padding:10px; background:var(--vscode-inputValidation-errorBackground,#7f1d1d); color:var(--vscode-inputValidation-errorForeground,var(--vscode-editor-foreground,#fff)); border:1px solid var(--vscode-inputValidation-errorBorder,#a44); border-radius:4px; white-space:pre-wrap; overflow-wrap:anywhere }
+.bkyd-update .actions { display:flex; flex-wrap:wrap; gap:8px }
+.bkyd-update > .actions { flex:none; padding:16px 24px 24px }
+.bkyd-update form .actions { margin-top:16px }
+@media (max-height:360px) {
+  .bkyd-update { display:block; overflow:auto }
+  .bkyd-update-body { overflow:visible }
+}
 .bkyd-update button { min-height:32px; padding:5px 12px; border:1px solid var(--vscode-button-border,transparent); border-radius:4px; background:var(--vscode-button-background,#2463a6); color:var(--vscode-button-foreground,#fff); cursor:pointer }
 .bkyd-update button:disabled { opacity:.5; cursor:default }
 .bkyd-update button:focus-visible { outline:2px solid var(--vscode-focusBorder,#007fd4); outline-offset:2px }
@@ -45,16 +52,17 @@ const css = `
 .bkyd-update input:focus-visible { outline:2px solid var(--vscode-focusBorder,#007fd4); outline-offset:2px }
 .bkyd-update progress { width:100%; height:10px }
 `;
-let style: HTMLStyleElement | undefined;
-function installStyle(): void {
-  if (style?.isConnected) return;
-  style = document.createElement('style');
+function installStyle(document: Document): void {
+  if (document.getElementById('bkyd-update-style')) return;
+  const style = document.createElement('style');
+  style.id = 'bkyd-update-style';
   style.textContent = css;
   document.head.append(style);
 }
 
 export function mountInstallationUpdate(target: HTMLElement, host: InstallationUpdateHost, options: { trial?: boolean; close?: () => void; stream?: boolean; desktop?: boolean } = {}): { ready: Promise<void>; refresh(): Promise<void>; update(snapshot: InstallationUpdateSnapshot): void; showError(error: unknown): void; setStreamConnected(connected: boolean): void; dispose(): void } {
-  installStyle();
+  const document = target.ownerDocument;
+  installStyle(document);
   const root = document.createElement('section');
   root.className = 'bkyd-update';
   root.setAttribute('aria-label', t('installationUpdate.view.viewTitle'));
@@ -87,9 +95,12 @@ export function mountInstallationUpdate(target: HTMLElement, host: InstallationU
     actions.append(element);
   }
   const actions = document.createElement('div'); actions.className = 'actions';
+  const body = document.createElement('div');
+  body.className = 'bkyd-update-body';
+  appendText(root, 'h1', t('installationUpdate.view.viewTitle'));
+  root.append(body, actions);
   function render(snapshot: InstallationUpdateSnapshot, message?: string): void {
-    root.replaceChildren();
-    appendText(root, 'h1', t('installationUpdate.view.viewTitle'));
+    body.replaceChildren();
     const details = document.createElement('dl');
     const row = (label: string, value: string | null | undefined) => { appendText(details, 'dt', label); appendText(details, 'dd', value || '—'); };
     row(t('installationUpdate.view.currentProgram'), snapshot.current_version);
@@ -101,17 +112,17 @@ export function mountInstallationUpdate(target: HTMLElement, host: InstallationU
     }
     row(t('installationUpdate.view.updateStatus'), updateStatus(snapshot));
     row(t('installationUpdate.view.backendStatus'), backendStatus(snapshot));
-    root.append(details);
+    body.append(details);
     const total = snapshot.total_bytes ?? snapshot.planned_bytes;
     const transferred = snapshot.transferred_bytes ?? snapshot.received_bytes;
     if (total && total > 0) {
       const progress = document.createElement('progress');
       progress.max = total; progress.value = Math.min(transferred ?? 0, total);
-      progress.setAttribute('aria-label', '下载进度'); root.append(progress);
-      appendText(root, 'p', `${Math.round((transferred ?? 0) / 1048576)} / ${Math.round(total / 1048576)} MiB`);
+      progress.setAttribute('aria-label', '下载进度'); body.append(progress);
+      appendText(body, 'p', `${Math.round((transferred ?? 0) / 1048576)} / ${Math.round(total / 1048576)} MiB`);
     }
-    if (snapshot.error || message || notice) appendText(root, 'p', message || notice || snapshot.error || '', 'error');
-    if (snapshot.rollback_blocked_reason) appendText(root, 'p', t('installationUpdate.view.rollbackBlocked', snapshot.rollback_blocked_reason), 'error');
+    if (snapshot.error || message || notice) appendText(body, 'p', message || notice || snapshot.error || '', 'error');
+    if (snapshot.rollback_blocked_reason) appendText(body, 'p', t('installationUpdate.view.rollbackBlocked', snapshot.rollback_blocked_reason), 'error');
     if (editingSource) {
       const form = document.createElement('form');
       const label = document.createElement('label');
@@ -130,7 +141,7 @@ export function mountInstallationUpdate(target: HTMLElement, host: InstallationU
       cancel.addEventListener('click', () => { editingSource = false; render(snapshot); }); controls.append(cancel);
       form.append(controls);
       form.addEventListener('submit', event => { event.preventDefault(); void submit('source', sourceDraft); });
-      root.append(form);
+      body.append(form);
     }
     actions.replaceChildren();
     const active = ['running', 'checking', 'downloading', 'preparing', 'cancelling', 'restarting'].includes(snapshot.status);
@@ -143,11 +154,15 @@ export function mountInstallationUpdate(target: HTMLElement, host: InstallationU
         // 取消由同一个正在下载的操作受理，不等待其 IPC 完成。
         void host.act('cancel', snapshot).then(() => refresh(), showError);
       });
-      if (options.desktop) button(t('installationUpdate.view.editSource'), () => { sourceDraft = snapshot.source_url ?? ''; editingSource = true; render(snapshot); }, busy || active);
+      if (options.desktop) button(t('installationUpdate.view.editSource'), () => {
+        sourceDraft = snapshot.source_url ?? '';
+        editingSource = true;
+        render(snapshot);
+        body.querySelector('input')?.focus();
+      }, busy || active);
       if (snapshot.backend_status === 'failed') button(t('installationUpdate.view.retry'), () => { void submit('retry'); }, busy || active);
       if (snapshot.previous_version) button(t('installationUpdate.view.rollback'), () => { void submit('rollback'); }, busy || active || !!snapshot.rollback_blocked_reason);
     }
-    root.append(actions);
   }
   function accept(snapshot: InstallationUpdateSnapshot): void {
     const marker = JSON.stringify([snapshot.operation, snapshot.status, snapshot.stage,

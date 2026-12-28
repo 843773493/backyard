@@ -1,6 +1,9 @@
 @import '../../../web/src/styles/session/sessionStatusIcon.css';
 
-.backyard-outline-row { display:flex; gap:6px; align-items:center; min-width:0; height:100%; padding-inline:4px; }
+.monaco-tl-twistie.backyard-outline-leaf { display:none !important; }
+.backyard-outline-row { display:flex; gap:6px; align-items:center; min-width:0; height:100%; padding-inline:8px 4px; }
+.backyard-outline-hover { box-sizing:border-box; max-width:min(400px, 90vw); padding:4px 8px; white-space:normal; overflow-wrap:anywhere; }
+.backyard-outline-hover > :first-child { color:var(--vscode-descriptionForeground); margin-bottom:4px; }
 .backyard-outline-row > :first-child:not(:last-child) { font-variant-numeric:tabular-nums; color:var(--vscode-descriptionForeground); }
 .backyard-outline-row > :last-child { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .backyard-outline-row.reading { box-shadow:inset 2px 0 var(--vscode-focusBorder); font-weight:600; }

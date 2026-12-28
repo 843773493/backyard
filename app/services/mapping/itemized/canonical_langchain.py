@@ -222,10 +222,10 @@ def project_compaction_summary(item: CanonicalItemRecord) -> HumanMessage:
     """按已保存的结构标记恢复摘要；旧封存正文保持原字节，不从标签猜版本。"""
     metadata = {**_internal_prompt_projection_metadata(item), "compaction_summary": True}
     if internal_prompt_metadata(metadata) is not None:
-        validate_internal_message(item.payload["summary"], metadata)
+        validate_internal_message(item.summary_text, metadata)
         if metadata["structured_prompt_kind"] != "compaction_summary":
             raise ValueError("compaction summary 的结构标记与语义类型不一致")
-    return HumanMessage(content=item.payload["summary"], id=_message_id(item), response_metadata=metadata)
+    return HumanMessage(content=item.summary_text, id=_message_id(item), response_metadata=metadata)
 
 
 def project_derived_summary_message(text: str, *, message_id: str) -> HumanMessage:

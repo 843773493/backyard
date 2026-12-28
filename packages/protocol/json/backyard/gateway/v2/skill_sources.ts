@@ -53,6 +53,42 @@ export interface GatewaySkillSourcesDTO {
   available: boolean;
   error_code?: string | undefined;
   plugins: PublishedPluginDTO[];
+  user_gateway_id?: string | undefined;
+  user_binding_cursor?: string | undefined;
+}
+
+/** 仅发布本 Gateway 自有用户文件，不要求消费端工作区在此登记。 */
+export interface GatewayUserSkillsDTO {
+  gateway_id: string;
+  revision: string;
+  entries: GatewaySkillSourceEntryDTO[];
+  available: boolean;
+  error_code?: string | undefined;
+}
+
+export interface GatewaySkillPublicationRequest {
+  after_cursor?: string | undefined;
+  wait_ms: number;
+  binding_only: boolean;
+}
+
+export interface GatewayUserSkillPublicationDTO {
+  gateway_id: string;
+  cursor: string;
+  revision: string;
+  available: boolean;
+  changed: boolean;
+  gap: boolean;
+}
+
+export interface GatewaySkillPublicationDTO {
+  gateway_id: string;
+  workspace_id: string;
+  cursor: string;
+  revision: string;
+  available: boolean;
+  changed: boolean;
+  gap: boolean;
 }
 
 /** 发现只使用已发布的身份与可用性，不传输 Skill 正文或原生获取地址。 */
@@ -306,6 +342,8 @@ function createBaseGatewaySkillSourcesDTO(): GatewaySkillSourcesDTO {
     available: false,
     error_code: undefined,
     plugins: [],
+    user_gateway_id: undefined,
+    user_binding_cursor: undefined,
   };
 }
 
@@ -323,6 +361,10 @@ export const GatewaySkillSourcesDTO: MessageFns<GatewaySkillSourcesDTO> = {
       plugins: globalThis.Array.isArray(object?.plugins)
         ? object.plugins.map((e: any) => PublishedPluginDTO.fromJSON(e))
         : [],
+      user_gateway_id: isSet(object.user_gateway_id) ? globalThis.String(object.user_gateway_id) : undefined,
+      user_binding_cursor: isSet(object.user_binding_cursor)
+        ? globalThis.String(object.user_binding_cursor)
+        : undefined,
     };
   },
 
@@ -349,6 +391,12 @@ export const GatewaySkillSourcesDTO: MessageFns<GatewaySkillSourcesDTO> = {
     if (message.plugins?.length) {
       obj.plugins = message.plugins.map((e) => PublishedPluginDTO.toJSON(e));
     }
+    if (message.user_gateway_id !== undefined) {
+      obj.user_gateway_id = message.user_gateway_id;
+    }
+    if (message.user_binding_cursor !== undefined) {
+      obj.user_binding_cursor = message.user_binding_cursor;
+    }
     return obj;
   },
 
@@ -364,6 +412,215 @@ export const GatewaySkillSourcesDTO: MessageFns<GatewaySkillSourcesDTO> = {
     message.available = object.available ?? false;
     message.error_code = object.error_code ?? undefined;
     message.plugins = object.plugins?.map((e) => PublishedPluginDTO.fromPartial(e)) || [];
+    message.user_gateway_id = object.user_gateway_id ?? undefined;
+    message.user_binding_cursor = object.user_binding_cursor ?? undefined;
+    return message;
+  },
+};
+
+function createBaseGatewayUserSkillsDTO(): GatewayUserSkillsDTO {
+  return { gateway_id: "", revision: "", entries: [], available: false, error_code: undefined };
+}
+
+export const GatewayUserSkillsDTO: MessageFns<GatewayUserSkillsDTO> = {
+  fromJSON(object: any): GatewayUserSkillsDTO {
+    return {
+      gateway_id: isSet(object.gateway_id) ? globalThis.String(object.gateway_id) : "",
+      revision: isSet(object.revision) ? globalThis.String(object.revision) : "",
+      entries: globalThis.Array.isArray(object?.entries)
+        ? object.entries.map((e: any) => GatewaySkillSourceEntryDTO.fromJSON(e))
+        : [],
+      available: isSet(object.available) ? globalThis.Boolean(object.available) : false,
+      error_code: isSet(object.error_code) ? globalThis.String(object.error_code) : undefined,
+    };
+  },
+
+  toJSON(message: GatewayUserSkillsDTO): unknown {
+    const obj: any = {};
+    if (message.gateway_id !== "") {
+      obj.gateway_id = message.gateway_id;
+    }
+    if (message.revision !== "") {
+      obj.revision = message.revision;
+    }
+    if (message.entries?.length) {
+      obj.entries = message.entries.map((e) => GatewaySkillSourceEntryDTO.toJSON(e));
+    }
+    if (message.available !== false) {
+      obj.available = message.available;
+    }
+    if (message.error_code !== undefined) {
+      obj.error_code = message.error_code;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<GatewayUserSkillsDTO>, I>>(base?: I): GatewayUserSkillsDTO {
+    return GatewayUserSkillsDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<GatewayUserSkillsDTO>, I>>(object: I): GatewayUserSkillsDTO {
+    const message = createBaseGatewayUserSkillsDTO();
+    message.gateway_id = object.gateway_id ?? "";
+    message.revision = object.revision ?? "";
+    message.entries = object.entries?.map((e) => GatewaySkillSourceEntryDTO.fromPartial(e)) || [];
+    message.available = object.available ?? false;
+    message.error_code = object.error_code ?? undefined;
+    return message;
+  },
+};
+
+function createBaseGatewaySkillPublicationRequest(): GatewaySkillPublicationRequest {
+  return { after_cursor: undefined, wait_ms: 0, binding_only: false };
+}
+
+export const GatewaySkillPublicationRequest: MessageFns<GatewaySkillPublicationRequest> = {
+  fromJSON(object: any): GatewaySkillPublicationRequest {
+    return {
+      after_cursor: isSet(object.after_cursor) ? globalThis.String(object.after_cursor) : undefined,
+      wait_ms: isSet(object.wait_ms) ? globalThis.Number(object.wait_ms) : 0,
+      binding_only: isSet(object.binding_only) ? globalThis.Boolean(object.binding_only) : false,
+    };
+  },
+
+  toJSON(message: GatewaySkillPublicationRequest): unknown {
+    const obj: any = {};
+    if (message.after_cursor !== undefined) {
+      obj.after_cursor = message.after_cursor;
+    }
+    if (message.wait_ms !== 0) {
+      obj.wait_ms = Math.round(message.wait_ms);
+    }
+    if (message.binding_only !== false) {
+      obj.binding_only = message.binding_only;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<GatewaySkillPublicationRequest>, I>>(base?: I): GatewaySkillPublicationRequest {
+    return GatewaySkillPublicationRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<GatewaySkillPublicationRequest>, I>>(
+    object: I,
+  ): GatewaySkillPublicationRequest {
+    const message = createBaseGatewaySkillPublicationRequest();
+    message.after_cursor = object.after_cursor ?? undefined;
+    message.wait_ms = object.wait_ms ?? 0;
+    message.binding_only = object.binding_only ?? false;
+    return message;
+  },
+};
+
+function createBaseGatewayUserSkillPublicationDTO(): GatewayUserSkillPublicationDTO {
+  return { gateway_id: "", cursor: "", revision: "", available: false, changed: false, gap: false };
+}
+
+export const GatewayUserSkillPublicationDTO: MessageFns<GatewayUserSkillPublicationDTO> = {
+  fromJSON(object: any): GatewayUserSkillPublicationDTO {
+    return {
+      gateway_id: isSet(object.gateway_id) ? globalThis.String(object.gateway_id) : "",
+      cursor: isSet(object.cursor) ? globalThis.String(object.cursor) : "",
+      revision: isSet(object.revision) ? globalThis.String(object.revision) : "",
+      available: isSet(object.available) ? globalThis.Boolean(object.available) : false,
+      changed: isSet(object.changed) ? globalThis.Boolean(object.changed) : false,
+      gap: isSet(object.gap) ? globalThis.Boolean(object.gap) : false,
+    };
+  },
+
+  toJSON(message: GatewayUserSkillPublicationDTO): unknown {
+    const obj: any = {};
+    if (message.gateway_id !== "") {
+      obj.gateway_id = message.gateway_id;
+    }
+    if (message.cursor !== "") {
+      obj.cursor = message.cursor;
+    }
+    if (message.revision !== "") {
+      obj.revision = message.revision;
+    }
+    if (message.available !== false) {
+      obj.available = message.available;
+    }
+    if (message.changed !== false) {
+      obj.changed = message.changed;
+    }
+    if (message.gap !== false) {
+      obj.gap = message.gap;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<GatewayUserSkillPublicationDTO>, I>>(base?: I): GatewayUserSkillPublicationDTO {
+    return GatewayUserSkillPublicationDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<GatewayUserSkillPublicationDTO>, I>>(
+    object: I,
+  ): GatewayUserSkillPublicationDTO {
+    const message = createBaseGatewayUserSkillPublicationDTO();
+    message.gateway_id = object.gateway_id ?? "";
+    message.cursor = object.cursor ?? "";
+    message.revision = object.revision ?? "";
+    message.available = object.available ?? false;
+    message.changed = object.changed ?? false;
+    message.gap = object.gap ?? false;
+    return message;
+  },
+};
+
+function createBaseGatewaySkillPublicationDTO(): GatewaySkillPublicationDTO {
+  return { gateway_id: "", workspace_id: "", cursor: "", revision: "", available: false, changed: false, gap: false };
+}
+
+export const GatewaySkillPublicationDTO: MessageFns<GatewaySkillPublicationDTO> = {
+  fromJSON(object: any): GatewaySkillPublicationDTO {
+    return {
+      gateway_id: isSet(object.gateway_id) ? globalThis.String(object.gateway_id) : "",
+      workspace_id: isSet(object.workspace_id) ? globalThis.String(object.workspace_id) : "",
+      cursor: isSet(object.cursor) ? globalThis.String(object.cursor) : "",
+      revision: isSet(object.revision) ? globalThis.String(object.revision) : "",
+      available: isSet(object.available) ? globalThis.Boolean(object.available) : false,
+      changed: isSet(object.changed) ? globalThis.Boolean(object.changed) : false,
+      gap: isSet(object.gap) ? globalThis.Boolean(object.gap) : false,
+    };
+  },
+
+  toJSON(message: GatewaySkillPublicationDTO): unknown {
+    const obj: any = {};
+    if (message.gateway_id !== "") {
+      obj.gateway_id = message.gateway_id;
+    }
+    if (message.workspace_id !== "") {
+      obj.workspace_id = message.workspace_id;
+    }
+    if (message.cursor !== "") {
+      obj.cursor = message.cursor;
+    }
+    if (message.revision !== "") {
+      obj.revision = message.revision;
+    }
+    if (message.available !== false) {
+      obj.available = message.available;
+    }
+    if (message.changed !== false) {
+      obj.changed = message.changed;
+    }
+    if (message.gap !== false) {
+      obj.gap = message.gap;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<GatewaySkillPublicationDTO>, I>>(base?: I): GatewaySkillPublicationDTO {
+    return GatewaySkillPublicationDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<GatewaySkillPublicationDTO>, I>>(object: I): GatewaySkillPublicationDTO {
+    const message = createBaseGatewaySkillPublicationDTO();
+    message.gateway_id = object.gateway_id ?? "";
+    message.workspace_id = object.workspace_id ?? "";
+    message.cursor = object.cursor ?? "";
+    message.revision = object.revision ?? "";
+    message.available = object.available ?? false;
+    message.changed = object.changed ?? false;
+    message.gap = object.gap ?? false;
     return message;
   },
 };

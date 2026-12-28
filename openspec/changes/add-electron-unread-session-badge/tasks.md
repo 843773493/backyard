@@ -14,6 +14,14 @@
   - 2026-12-26 用户确认已在 hyf_win 人工检查任务栏徽标并认可本项验收。真实工作台计数变化与归零的自动化证据见 2.4。
 - [x] 2.4 真实 Workbench、Gateway、Backend 和两个独立 Chromium 上下文的 `run-e1730a52a1be`。在正文流仍受控暂停时切走，停留在其他 Thread 到执行结算会收到蓝点、任务栏 `1`；结算前切回则保持无蓝点和不增加计数。点回原 Thread 后任务栏恢复 `0`。`browser-view-sessions-result.json` 保留两轮模型调用与执行身份。
 - [ ] 2.5 在 hyf_win 验证后台通知与前台静默并采集原生截图。
+  - 2026-12-28 16:17 UTC，hyf_win 安装版为 Insiders 1.0.30，交互会话 1 仍同时运行 Explorer 与 LogonUI。已在确认无活动测试进程后移除本轮隔离目录，未干预用户桌面。见 `out/tests/temp/2026/12/27/continuation-merge/artifacts/{desktop1255,cleanup1255}.log`。安装版真实回复、回焦、设置跳转和实听仍待验证。
+  - 2026-12-28 13:29 UTC，`hyf_win` 会话 1 仍有 LogonUI。此次真实 Chromium 与后端验收在隔离目录执行，未解锁或替换用户桌面。安装版通知点击回焦、设置跳转及实听仍未验。见 `out/tests/temp/2026/12/27/continuation-merge/artifacts/{sha1073,cleanup1074}.log`。
+  - 2026-12-28 03:06–03:08 UTC，`hyf_win` 独立 Electron 45.1.0 窗口加载真实通知模块和 preload。可见且聚焦时接纳 0 条，隐藏后接纳 1 条，WinRT 核实系统默认提示音与静音各一次。系统横幅截图见 `out/tests/temp/2026/12/27/continuation-merge/artifacts/toast502/{toast507,toast505}.png`。只在本机识别本次测试标题后截取通知区域。系统抬头为 Electron，`status506.log` 证实它与已安装 Backyard Insiders 使用各自的快捷方式和激活器。`clear508.log` 和 `checked508.log` 确认临时资源已撤销。未实听，未在安装版核对真实回复结算、点击回焦和设置跳转。
+  - 2026-12-28 01:50–01:58 UTC，`hyf_win` 会话 1 已解锁，安装版 Insiders 1.0.24（`f4ea4320f`）清单校验一致，权限 Enabled。独立 Electron 45.1.0 测试窗口使用根目录真实 preload 和主进程通知模块，核实已安装的开始菜单身份并从本机测试页发送 IPC。`continuation-merge/artifacts/toast437.log` 与 `toast439.log` 均为前台 0、隐藏后 1，WinRT 历史分别确认默认音频与静音。`toast441.log` 后台静音再验成功。三次未采到匹配的原生横幅，尚缺实际弹出截图、听感、设置跳转及完整安装版结算联验。`cleanup442.log` 核实临时实例、任务和目录已清理，用户原实例保留。
+  - 2026-12-27 22:57 UTC 再次只读核实，交互会话仍锁定，安装清单校验通过，仍为 Insiders 1.0.18。见 `out/tests/temp/2026/12/27/continuation-merge/artifacts/desktop311.log`。未操作用户桌面。
+  - 2026-12-27 20:51 UTC 只读复核，交互会话 1 仍锁屏（SessionFlags=0，LogonUI=1），安装版仍为 Insiders 1.0.18，通知权限 Enabled。未操作用户桌面。见 `out/tests/temp/2026/12/27/continuation-merge/artifacts/desktop227.log`。
+  - 2026-12-26 21:05 UTC 经 SSH 复核，交互会话 1 仍锁定（SessionFlags=0，LogonUI=1）。已安装 Insiders 1.0.18 的清单摘要匹配，系统通知权限为 Enabled。未解锁、重启或替换用户实例。见 `out/tests/temp/2026/12/26/shared-infrastructure/artifacts/desktop432.log`。
+  - 2026-12-26 18:00 UTC 核对安装记录、发行清单摘要及运行路径，当前为 Insiders 1.0.18（`88de6c685f`），使用旧的 `Notification({ silent })`。开始菜单、启动参数和激活器匹配，WinRT 返回 `Enabled`。当前交互会话仍有 LogonUI。见 `out/tests/temp/2026/12/26/shared-infrastructure/artifacts/{desktop264,notify266,notify267}.log`。新版横幅、声音、前台静默和设置跳转须在包含 `02db36333` 改动的安装版验收。
   - 2026-12-26 15:53 UTC 只读检查仍显示同一交互会话 1 内同时运行 Explorer 与 LogonUI。记录见 `out/tests/temp/2026/12/26/shared-infrastructure/artifacts/desktop190.log`，未解锁、重启或干预当前实例。
   - 2026-12-26 14:08 UTC 只读复核仍为锁屏，交互会话 1 的 `SessionFlags=0`、`LogonUI=1`。本机仍缺跨平台开发目标配置。见 `out/tests/temp/2026/12/26/shared-infrastructure/artifacts/{status123,lock124}.log`。未操作用户桌面或用便携版设置测试代替本项。
   - 先核实当前原生实例、桌面会话与系统通知设置。沿同一工作台分别在回复收尾前切到后台和保持前台，核对真实收尾、窗口焦点、系统投递与通知浮层。区分系统抑制、应用未投递及仅入通知中心。核对默认横幅和系统提示音，关闭声音后仍有横幅，关闭通知后仅保留未读标记。验证设置页能打开 Windows 通知设置。

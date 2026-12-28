@@ -10,8 +10,8 @@ from langgraph.checkpoint.base import empty_checkpoint
 from app.core.hashing import sha256_hex
 from app.core.identifier import create_uuid_hex
 from app.core.sqlite_state import utc_now_text as _now
-from app.services.infrastructure.rollout_context.checkpoint.durable.writes import (
-    _pending_write_row,
+from app.services.infrastructure.rollout_context.checkpoint.durable.message_writes import (
+    validate_pending_write,
 )
 from app.services.infrastructure.rollout_context.fork.lineage.materialization_journal import (
     read_installation_journal,
@@ -56,7 +56,7 @@ def _require_fork_delta_dependencies(
             "value_length,value_hash,status,created_at FROM pending_writes WHERE checkpoint_id=? "
             f"AND channel IN ({names})", (ancestor, *remaining),
         ):
-            _pending_write_row(tuple(row))
+            validate_pending_write(tuple(row))
         remaining -= require_checkpoint_state_values(connection, checkpoint_id=ancestor, channels=remaining)
 
 
@@ -230,7 +230,7 @@ class ForkMaterializationMixin:
         )
         if seed_checkpoint_id is None:
             self._storage._insert_checkpoint_channels(
-                connection, checkpoint_id, checkpoint, message_view, copy_recorded_at,
+                connection, control, checkpoint, message_view, copy_recorded_at,
                 session_id=target_session_id, thread_id=target_thread_id,
                 checkpoint_ns=checkpoint_ns, parent_checkpoint_id=None,
                 new_versions=checkpoint["channel_versions"],

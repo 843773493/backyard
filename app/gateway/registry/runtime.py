@@ -51,16 +51,16 @@ class RegistryRuntimeMixin:
     def backend_owners(self) -> tuple[ManagedBackendOwner, ...]:
         return tuple(self._backend_owners.values())
 
-    def require_usage_writer(self, workspace_id: str, generation: str) -> None:
+    def require_backend_writer(self, workspace_id: str, generation: str) -> int:
         target = self.resolve((self.gateway_id, workspace_id))
         if target.connection_kind != "local" or not target.managed:
-            raise PermissionError("仅本机托管工作区可以同步用量")
+            raise PermissionError("仅本机托管工作区可以交付此操作")
         for owner in self.backend_owners():
             contract = owner.starting_contract or owner.contract
             if (contract.generation == generation and workspace_id in contract.workspace_ids
                     and owner.process is not None and owner.process.is_alive()):
-                return
-        raise PermissionError("工作区计量写入者与当前 Backend 代次不符")
+                return owner.process.pid
+        raise PermissionError("工作区写入者与当前 Backend 代次不符")
 
     def usage_presence(self) -> tuple[set[str], set[str]]:
         registered = {workspace_id for gateway_id, workspace_id in self._targets if gateway_id == self.gateway_id}

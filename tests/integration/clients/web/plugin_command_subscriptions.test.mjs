@@ -69,7 +69,10 @@ async function fixture(owners, callback) {
         directory = (status, generation = 1) => controller.enqueue(new TextEncoder().encode(JSON.stringify({
           type: 'event', event: 'snapshot', id: null, data: {
             instance_id: 'entry', sequence: ++sequence, revision: 1, local_gateway_id: gatewayA,
-            items: [{ gateway_id: gatewayB, gateway_connection_id: 'connection-B', name: 'B',
+            // 后端按完整 DTO 发送，本地登记为空，远端重拨仅改变运行代次。
+            items: [{ gateway_id: gatewayA, gateway_connection_id: null, registration_id: null, name: '本地',
+              connection_kind: 'local', generation: 0, attempt: 0, status: 'connected', actions: [] },
+            { gateway_id: gatewayB, gateway_connection_id: 'connection-B', registration_id: 'a'.repeat(32), name: 'B',
               connection_kind: 'remote_gateway', generation, attempt: 0, status, actions: [] }],
           },
         }) + '\n'));

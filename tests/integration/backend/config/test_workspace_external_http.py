@@ -213,7 +213,7 @@ async def test_internal_gateway_context_ignores_external_proxy(
     monkeypatch.setenv("no_proxy", "")
     client = GatewaySessionContextClient(gateway_url=upstream.url, local_token_supplier=lambda: "test-token")
     try:
-        response = await client._http_client.get(upstream.url + "/internal", timeout=2)
+        response = await client.requests.client.get(upstream.url + "/internal", timeout=2)
         assert response.text == "workspace web content"
     finally:
         await client.aclose()

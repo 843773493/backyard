@@ -2,6 +2,7 @@
 
 import json
 import logging
+from dataclasses import replace
 from time import time
 from typing import NoReturn
 
@@ -13,13 +14,16 @@ from app.core.search_deadline import SEARCH_MAX_SECONDS, bounded_seconds
 from app.core.shielded_cleanup import run_sync_shielded
 from app.gateway.control.catalog_search import GatewaySessionCatalogSearchService
 from app.gateway.control.diagnostic_log_transport import read_diagnostic_log_target
+from app.gateway.federation import RemoteGatewayConnection
 from app.gateway.registry import GatewayWorkspaceRegistry
+from app.gateway.registry.remote import RemoteGatewayUnavailable
 from app.gateway.registry.routes import (
     WorkspaceQueryRoute,
     WorkspaceQueryRouteInvalidated,
 )
 from app.gateway.runtime.log_query import RuntimeLogQueryError
 from app.gateway.search.scheduler import SearchBranchError, SearchJob, SearchPage
+from app.gateway.search.scope import SearchScopeError
 from app.schemas.gateway.diagnostics import GatewayDiagnosticLogQueryRequest
 from app.schemas.internal_v2.common import APIResponse
 from app.schemas.internal_v2.search import (
@@ -45,13 +49,69 @@ class SearchTransport:
         self.catalog_mirror = catalog_mirror
         self.gateway_connection_id = gateway_connection_id
 
+    def _connection(self, job: SearchJob) -> RemoteGatewayConnection | None:
+        diagnostic = job.key.diagnostics
+        if diagnostic is not None:
+            selected = diagnostic.gateway_connection_id
+            if self.gateway_connection_id is not None and selected not in (None, self.gateway_connection_id):
+                raise SearchScopeError("route_scope_mismatch", "日志来源与请求选择了不同的 Gateway 连接")
+            if diagnostic.gateway_id == self.gateway_id:
+                if selected is not None:
+                    raise SearchScopeError("route_scope_mismatch", "本机日志不能选择远端连接")
+                return None
+            return self.registry.connection_for_gateway(
+                diagnostic.gateway_id, connection_id=selected or self.gateway_connection_id,
+            )
+        assert job.key.owner is not None
+        target = self.registry.resolve((job.key.owner.gateway_id, job.key.owner.workspace_id))
+        if target.connection_kind != "remote_gateway":
+            return None
+        return self.registry.remote_connection_for_target(target, connection_id=self.gateway_connection_id)
+
+    def bind(self, job: SearchJob, *, explicit: bool) -> SearchJob:
+        """首次显式选择整批核验。全部范围和续查只结算不可用的原分支。"""
+        if job.scope_branch is not None and job.scope_branch.state != "registered":
+            return job
+        try:
+            connection = self._connection(job)
+        except LookupError as error:
+            if explicit:
+                raise SearchScopeError("owner_unavailable", str(error), status_code=404) from error
+            return job
+        return replace(job, registration_id=connection.registration_id) if connection else job
+
+    async def wait_for_route(self, job: SearchJob, deadline: float) -> None:
+        assert job.registration_id is not None
+        try:
+            connection = self._connection(job)
+            if connection is None:
+                raise LookupError("原 Gateway 连接已移除")
+            await self.registry.wait_for_connection_read(
+                connection.connection_id, registration_id=job.registration_id, deadline=deadline,
+            )
+        except RemoteGatewayUnavailable as error:
+            if not job.allow_catalog_mirror or self.gateway_connection_id is not None:
+                raise SearchBranchError("target_unavailable", str(error), retryable=True) from error
+        except LookupError as error:
+            raise SearchBranchError("route_invalidated", str(error), retryable=True) from error
+
+    def check_registration(self, job: SearchJob) -> None:
+        try:
+            current = self._connection(job)
+        except LookupError as error:
+            raise SearchBranchError("owner_unavailable", str(error), retryable=True) from error
+        if (current.registration_id if current else None) != job.registration_id or (current and not current.enabled):
+            raise SearchBranchError("route_invalidated", "原 Gateway 连接登记已更换", retryable=True)
+
     async def query(self, job: SearchJob) -> SearchPage:
+        self.check_registration(job)
         if job.key.diagnostics is not None:
             assert isinstance(job.request, GatewayDiagnosticLogQueryRequest)
             try:
                 return SearchPage(await read_diagnostic_log_target(self.registry, job.request,
                     gateway_id=job.key.diagnostics.gateway_id, request_id=self.request_id,
-                    gateway_connection_id=job.key.diagnostics.gateway_connection_id, max_bytes=job.max_bytes))
+                    gateway_connection_id=job.key.diagnostics.gateway_connection_id or self.gateway_connection_id,
+                    max_bytes=job.max_bytes))
             except RuntimeLogQueryError as error:
                 raise SearchBranchError(error.code, str(error), retryable=error.retryable, requery=error.requery, error_owner="runtime_log",
                                         reason=error.reason, http_status=error.http_status) from error
@@ -64,9 +124,6 @@ class SearchTransport:
             except httpx.RequestError as error:
                 raise self._network_error(error) from error
         assert job.key.owner is not None
-        key = (job.key.owner.gateway_id, job.key.owner.workspace_id)
-        if not self.registry.has_target(key):
-            raise SearchBranchError("owner_unavailable", "搜索目标已移除", retryable=True)
         try:
             return SearchPage(await self._query_owner(job))
         except SearchBranchError as error:

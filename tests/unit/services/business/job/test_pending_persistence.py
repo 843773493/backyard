@@ -821,17 +821,17 @@ async def test_restore_retries_hard_error_without_reloading_fifo(
     service = _service(sessions_dir, session_lifecycle_guard, pending_input_owner)
     started: list[str] = []
     _prevent_background_execution(service, monkeypatch, started)
-    original_save = service._pending_requests.refresh_version
+    original_snapshot = service._existing_dispatch_snapshot
     original_load = service._load_pending_records
     original_start = service._start_job_task
-    save_calls = 0
+    snapshot_calls = 0
 
-    async def fail_save_once(target_session_id):
-        nonlocal save_calls
-        save_calls += 1
-        if failure == "dispatch_projection" and save_calls == 1:
-            raise OSError("injected pending save failure")
-        await original_save(target_session_id)
+    async def dispatch_snapshot(job):
+        nonlocal snapshot_calls
+        snapshot_calls += 1
+        if failure == "dispatch_projection" and snapshot_calls == 1:
+            raise OSError("injected pending snapshot failure")
+        return await original_snapshot(job)
 
     async def fail_load_once(*args, **kwargs):
         monkeypatch.setattr(service, "_load_pending_records", original_load)
@@ -841,7 +841,7 @@ async def test_restore_retries_hard_error_without_reloading_fifo(
         monkeypatch.setattr(service, "_start_job_task", original_start)
         raise OSError("injected pending task failure")
 
-    monkeypatch.setattr(service._pending_requests, "refresh_version", fail_save_once)
+    monkeypatch.setattr(service, "_existing_dispatch_snapshot", dispatch_snapshot)
     if failure == "load_projection":
         monkeypatch.setattr(service, "_load_pending_records", fail_load_once)
     if failure == "task_start":
@@ -858,15 +858,15 @@ async def test_restore_retries_hard_error_without_reloading_fifo(
     assert all(service._jobs[key] is job for key, job in original_jobs.items())
     assert service._jobs[records[0].job_id].execution_binding == records[0].execution_binding
     assert [item.input.message_id for item in (await store.load(session_id)).records] == [records[1].message_id]
-    save_count = save_calls
+    snapshot_count = snapshot_calls
     assert (await service.list_pending(session_id)).active_job_id == records[0].job_id
     assert started == [records[0].job_id]
-    assert save_calls == save_count
+    assert snapshot_calls == snapshot_count
     assert service._jobs[records[0].job_id].queue_record.claim_generation == 1
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failure", ["save", "task_start"])
+@pytest.mark.parametrize("failure", ["dispatch_projection", "task_start"])
 async def test_loaded_dispatch_retries_original_active_slot_once(
     failure, tmp_path, monkeypatch, session_bundle_factory,
     request_factory, store_factory, pending_input_owner, session_lifecycle_guard,
@@ -890,19 +890,19 @@ async def test_loaded_dispatch_retries_original_active_slot_once(
     assert pending_input_owner._checkpointer.mark_job_terminal_status(
         session_id=session_id, thread_id=first_job.thread_id, job_id=first_job.job_id, status="cancelled")
     transition_job_status(first_job, JobStatus.cancelled)
-    original_save = service._pending_requests.refresh_version
+    original_snapshot = service._existing_dispatch_snapshot
     original_start = service._start_job_task
 
-    async def fail_save_once(target_session_id):
-        monkeypatch.setattr(service._pending_requests, "refresh_version", original_save)
-        raise OSError("injected pending save failure")
+    async def fail_snapshot_once(job):
+        monkeypatch.setattr(service, "_existing_dispatch_snapshot", original_snapshot)
+        raise OSError("injected pending snapshot failure")
 
     def fail_start_once(job):
         monkeypatch.setattr(service, "_start_job_task", original_start)
         raise OSError("injected pending task failure")
 
-    if failure == "save":
-        monkeypatch.setattr(service._pending_requests, "refresh_version", fail_save_once)
+    if failure == "dispatch_projection":
+        monkeypatch.setattr(service, "_existing_dispatch_snapshot", fail_snapshot_once)
     else:
         monkeypatch.setattr(service, "_start_job_task", fail_start_once)
     with pytest.raises(OSError, match="injected pending"):

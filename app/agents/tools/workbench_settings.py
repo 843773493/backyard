@@ -7,8 +7,6 @@ from typing import TYPE_CHECKING, Literal
 from langchain_core.tools import BaseTool, StructuredTool, ToolException
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt
 
-from app.agents.policy import parse_custom_tool_spec
-from app.agents.policy.tool_capability import metadata_for_custom_tool
 from app.services.infrastructure.client_actions import request_client_action
 
 if TYPE_CHECKING:
@@ -22,7 +20,7 @@ class WorkbenchSettings(BaseModel):
     query: str | None = Field(default=None, max_length=128)
     digest: str | None = Field(default=None, pattern=r"^sha256:[a-f0-9]{64}$")
     plugin_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
-    setting: Literal["theme", "font_size", "word_wrap", "notifications", "sound"] | None = None
+    setting: Literal["theme", "font_size", "word_wrap", "notifications", "question_notifications", "sound"] | None = None
     value: StrictBool | StrictInt | str | None = Field(default=None)
 
 
@@ -50,7 +48,7 @@ def create_workbench_settings_tool(context: CustomToolFactoryContext) -> BaseToo
                     valid = type(value) is int and 6 <= value <= 100
                 case "word_wrap":
                     valid = value in ("on", "off", "bounded", "wordWrapColumn")
-                case "notifications" | "sound":
+                case "notifications" | "question_notifications" | "sound":
                     valid = isinstance(value, bool)
                 case _:
                     valid = False
@@ -60,18 +58,14 @@ def create_workbench_settings_tool(context: CustomToolFactoryContext) -> BaseToo
             raise ToolException("仅 set 接受 setting 和 value")
         if context.settings_session is None or not context.invocation_context.thread_binding:
             raise ToolException("需要从工作台当前对话发起")
-        service = context.settings_session.service
-        with service.use_snapshot(service.get_active_snapshot()):
-            policy = service.get_tool_policy_resolver(context.agent_id)
-            metadata = metadata_for_custom_tool(parse_custom_tool_spec({"tool_id": "workbench_settings"}))
-            if ("workbench_settings" not in service.resolve_agent_tool_policy(context.agent_id).enabled_extension_names
-                    or not policy.resolve(metadata).execution_enabled):
+        with context.settings_session.permissions() as allowed:
+            if not allowed("workbench_settings"):
                 raise ToolException("当前 Agent 已无权操作客户端设置")
         return await request_client_action("workbench_settings", payload)
 
     return StructuredTool.from_function(
         coroutine=invoke, name="workbench_settings", args_schema=WorkbenchSettings, handle_tool_error=True,
-        description="发起窗口的主题、编辑器字号与换行、通知与声音。检查、准备客户端更新或查询进度，不能重启。"
+        description="发起窗口的主题、编辑器字号与换行、新回复通知 notifications、Agent 留言通知 question_notifications 和共用声音 sound。检查、准备客户端更新或查询进度，不能重启。"
                     "查找插件和 Skill、按摘要安装发行包、单独启用工作区声明式 Skill。"
-                    "Workbench theme, editor, notifications, updates, plugin and Skill installation. 变更与联网需本人在原窗口确认。",
+                    "Workbench theme, editor, notifications, updates, plugin and Skill installation. 按原授权执行并读回机器结果。系统许可、登录或额外授权由本人另行办理，结果未知时不得重复提交。",
     )

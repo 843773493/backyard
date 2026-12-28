@@ -250,6 +250,7 @@ class WorkspaceLifespan:
             ("communication.unregister", partial(container.job_event_bus.unregister_durable_listener, container.session_communication_service.observations.on_event)),
             ("communication.stop", container.session_communication_service.stop),
             ("plugin_hooks.close", container.plugin_hooks.close),
+            ("llm_requests.flush", partial(run_sync_shielded, container.llm_request_log_reader.pending.flush, close=True)),
             ("config.close", container.config_service.close),
             ("background_tasks.stop", container.background_task_registry.stop),
             ("runtime.shutdown", container.agent_execution_service.shutdown),
@@ -288,6 +289,7 @@ class WorkspaceLifespan:
     async def start(self) -> None:
         if self._owner is not None:
             raise RuntimeError("WorkspaceLifespan不能重复启动")
+        self.container.workspace_session_context_transport.requests.bind_workspace_loop()
         self._ready = asyncio.get_running_loop().create_future()
         self._activated = asyncio.Event()
         self._business_ready = asyncio.get_running_loop().create_future()
@@ -595,7 +597,7 @@ class WorkspaceLifespan:
             if released:
                 logger.info("已按目录基线释放 %s 个无修改附件工作副本", len(released))
             with _workspace_startup_stage(container, "agent_execution_service.start"):
-                await container.agent_execution_service.start()
+                await container.agent_execution_service.start(managed_gateway=managed_gateway)
             with _workspace_startup_stage(container, "background_mailbox.reconcile"):
                 await container.background_mailbox.reconcile(container.checkpointer)
             with _workspace_startup_stage(container, "background_task_registry.start"):

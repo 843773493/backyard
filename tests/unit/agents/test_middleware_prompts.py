@@ -7,10 +7,15 @@ import pytest
 from deepagents.backends.state import StateBackend
 from deepagents.middleware.filesystem import FilesystemMiddleware
 from langchain.agents.middleware import TodoListMiddleware
-from langchain.agents.middleware.types import AgentMiddleware
+from langchain.agents.middleware.types import AgentMiddleware, ModelRequest
 from langchain_core.language_models.fake_chat_models import FakeListChatModel
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
-from app.agents.instruction_producers import runtime_instruction_producers
+from app.agents.instruction_producers import (
+    InstructionProducerSpec,
+    register_instruction_producer,
+    runtime_instruction_producers,
+)
 from app.agents.middleware_assembly import (
     build_deep_agent_middleware,
     build_deep_agent_tool_middleware,
@@ -33,7 +38,9 @@ from app.agents.skill_context import (
 from app.agents.structured_prompt_validation_middleware import (
     StructuredPromptValidationMiddleware,
 )
+from app.agents.structured_tool_call_middleware import StructuredToolCallMiddleware
 from app.agents.summarization.tool_middleware import CompactionToolsMiddleware
+from app.agents.tool_confirmation_middleware import ToolConfirmationMiddleware
 from app.agents.tool_invocation_context import (
     ToolInvocationContext,
     ToolInvocationContextMiddleware,
@@ -78,18 +85,22 @@ def _build_middleware(
     tmp_path: Path,
     *,
     denylist: set[str] | None = None,
+    interrupt_on: dict[str, bool] | None = None,
     resolved_skill_catalog: PublishedSkillCatalog | None = None,
     context_source_manager: ContextSourceManager | None = None,
 ) -> list[AgentMiddleware]:
     invocation_context = ToolInvocationContext()
-    return build_deep_agent_middleware(
+    manager = context_source_manager or ContextSourceManager()
+    instructions: list[InstructionProducerSpec] = []
+    middleware = build_deep_agent_middleware(
+        instruction_producers=instructions,
         model=FakeListChatModel(responses=["ok"]),
         backend=StateBackend(),
         resolved_skills=resolved_skill_catalog,
-        context_source_manager=context_source_manager or ContextSourceManager(),
+        context_source_manager=manager,
         compaction_runtime=None, compaction_owner=MutationIntentOwner("session-prompts", "thread-prompts"), agent_id="default",
         resolved_tool_denylist=set(denylist or set()),
-        interrupt_on=None,
+        interrupt_on=interrupt_on,
         runtime_middleware=[],
         model_routing_middleware=None,
         tool_invocation_context_middleware=ToolInvocationContextMiddleware(
@@ -100,6 +111,9 @@ def _build_middleware(
             backend=StateBackend(), workspace_root=tmp_path, resource_navigation=MagicMock(), text_mutations=MagicMock(), artifact_reader=MagicMock(), permissions=None,
         ),
     )
+    for spec in instructions:
+        register_instruction_producer(manager, spec)
+    return middleware
 
 
 def _find_middleware(
@@ -107,6 +121,118 @@ def _find_middleware(
     middleware_type: type[AgentMiddleware],
 ) -> AgentMiddleware:
     return next(item for item in middleware if isinstance(item, middleware_type))
+
+
+@pytest.fixture
+def parallel_todos() -> AIMessage:
+    return AIMessage(content="", tool_calls=[
+        {"name": "write_todos", "args": {"todos": []}, "id": "first"},
+        {"name": "write_todos", "args": {"todos": []}, "id": "second"},
+        {"name": "read_file", "args": {}, "id": "read"},
+    ])
+
+
+def test_todo_validation_shares_structured_result(tmp_path, parallel_todos):
+    stack = _build_middleware(tmp_path)
+    todo = _find_middleware(stack, TodoListMiddleware)
+    assert type(todo).after_model is AgentMiddleware.after_model
+    assert type(todo).aafter_model is AgentMiddleware.aafter_model
+    validate = _find_middleware(stack, StructuredToolCallMiddleware).after_model
+    state = {"messages": [parallel_todos], "_invalid_tool_call_retry_count": 1}
+    update = validate(state, None)
+    assert update["_invalid_tool_call_retry_count"] == 0
+    assert [m.tool_call_id for m in update["messages"]] == ["first", "second"]
+    assert all(m.status == "error" and m.name == "write_todos" and "parallel" in m.content for m in update["messages"])
+
+    parallel_todos.invalid_tool_calls = [
+        {"id": "bad", "name": "read_file", "args": "{", "error": "invalid"}
+    ]
+    update = validate(state, None)
+    assert update["_invalid_tool_call_retry_count"] == 2
+    assert [m.tool_call_id for m in update["messages"]] == ["first", "second"]
+    assert update["_invalid_tool_call_feedback"] == {"bad": {"name": "read_file", "error": "invalid"}}
+    assert "jump_to" not in update
+    previous = ToolMessage(content="已结算", tool_call_id="first")
+    result = validate({"messages": [parallel_todos, previous]}, None)
+    assert [m.tool_call_id for m in result["messages"]] == ["second"]
+    disabled = _build_middleware(tmp_path, denylist={"write_todos"})
+    assert _find_middleware(disabled, StructuredToolCallMiddleware).after_model(
+        {"messages": [parallel_todos, previous]}, None,
+    ) is None
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+async def test_todo_errors_follow_review_without_duplicate_receipts(
+    tmp_path, parallel_todos, monkeypatch, asynchronous,
+):
+    stack = _build_middleware(tmp_path, interrupt_on={"write_todos": True})
+    state = {"messages": [parallel_todos]}
+    assert _find_middleware(stack, StructuredToolCallMiddleware).after_model(state, None) is None
+    review = _find_middleware(stack, ToolConfirmationMiddleware)
+    completed = []
+
+    async def complete(state, message, *, reason):
+        completed.append((message.tool_call_id, reason))
+
+    def decide(request):
+        assert len(request["action_requests"]) == 2
+        return {"decisions": [{"type": "reject", "message": "拒绝第一项"}, {"type": "approve"}]}
+
+    monkeypatch.setattr("app.agents.tool_confirmation_middleware.interrupt", decide)
+    monkeypatch.setattr("app.agents.tool_confirmation_middleware.complete_unexecuted_tool", complete)
+    result = await review.aafter_model(state, None) if asynchronous else review.after_model(state, None)
+    assert [m.tool_call_id for m in result["messages"]] == ["first", "second"]
+    assert "拒绝第一项" in result["messages"][0].content
+    assert "parallel" in result["messages"][1].content
+    assert completed == ([("first", "user_approval"), ("second", "invalid_tool_call")] if asynchronous else [])
+
+
+def test_approval_only_includes_unsettled_calls_from_current_batch(tmp_path, parallel_todos, monkeypatch):
+    stack = _build_middleware(tmp_path, interrupt_on={"write_todos": True})
+    review = _find_middleware(stack, ToolConfirmationMiddleware)
+    reviewed = []
+
+    def approve(request):
+        reviewed.extend(request["action_requests"])
+        return {"decisions": [{"type": "approve"}]}
+
+    monkeypatch.setattr("app.agents.tool_confirmation_middleware.interrupt", approve)
+    state = {"messages": [
+        ToolMessage(content="上批使用相同 ID", tool_call_id="second"),
+        parallel_todos, ToolMessage(content="参数无效", tool_call_id="first", status="error"),
+    ]}
+    result = review.after_model(state, None)
+    assert len(reviewed) == 1
+    assert [message.tool_call_id for message in result["messages"]] == ["second"]
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+async def test_filesystem_checks_the_original_sequence_before_copying(tmp_path, monkeypatch, asynchronous):
+    filesystem = _find_middleware(_build_middleware(tmp_path), FilesystemMiddleware)
+    original = filesystem._check_eviction_needed
+    inspected = []
+
+    def check(messages):
+        inspected.append(messages)
+        return original(messages)
+
+    monkeypatch.setattr(filesystem, "_check_eviction_needed", check)
+    user = HumanMessage(id="input", content="旧输入")
+    tool = ToolMessage(id="tail", content="结果", tool_call_id="read")
+    request = ModelRequest(model=FakeListChatModel(responses=["ok"]), messages=[user, tool])
+
+    async def process():
+        if asynchronous:
+            return await filesystem._aevict_and_truncate_messages(request)
+        return filesystem._evict_and_truncate_messages(request)
+
+    assert await process() is None
+    assert len(inspected) == 1 and inspected[0] is request.messages
+    user.additional_kwargs["lc_evicted_to"] = "/input"
+    processed, command = await process()
+    assert command is None
+    assert processed[0].content != user.content and "/input" in processed[0].content
+    assert processed[1] == tool
 
 
 def test_middleware_uses_project_prompts_without_upstream_demo_agents(tmp_path):
@@ -122,9 +248,14 @@ def test_middleware_uses_project_prompts_without_upstream_demo_agents(tmp_path):
     todo = _find_middleware(middleware, TodoListMiddleware)
     assert todo.system_prompt == ""
     assert todo.tools[0].description == TODO_TOOL_DESCRIPTION
+    # LangChain 按方法身份决定是否给每次模型、工具调用注册拦截器。
+    assert type(todo).wrap_model_call is AgentMiddleware.wrap_model_call
+    assert type(todo).awrap_model_call is AgentMiddleware.awrap_model_call
 
     filesystem = _find_middleware(middleware, FilesystemMiddleware)
     assert filesystem._custom_system_prompt == ""
+    assert type(filesystem).wrap_tool_call is AgentMiddleware.wrap_tool_call
+    assert type(filesystem).awrap_tool_call is AgentMiddleware.awrap_tool_call
     assert {tool.name: tool.description for tool in filesystem.tools} == FILESYSTEM_TOOL_DESCRIPTIONS
     assert "execute" not in {tool.name for tool in filesystem.tools}
     read_file = next(tool for tool in filesystem.tools if tool.name == "read_file")

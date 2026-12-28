@@ -6,10 +6,13 @@ import sqlite3
 from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 
-from langgraph.checkpoint.base import ChannelVersions, Checkpoint, CheckpointMetadata
+from langgraph.checkpoint.base import ChannelVersions, CheckpointMetadata
 
 from app.domain.itemized.compaction import ApplyCompactionCandidateIntent
 from app.domain.itemized.mutation_intents import RebuildContextEpochIntent
+from app.services.infrastructure.rollout_context.checkpoint.durable.persistence import (
+    PrepareCheckpoint,
+)
 from app.services.infrastructure.rollout_context.store import RolloutContextStore
 
 
@@ -34,11 +37,8 @@ class RolloutAppendWriter:
         *,
         thread_id: str,
         checkpoint_ns: str,
-        checkpoint: Checkpoint,
+        prepare: PrepareCheckpoint,
         metadata: CheckpointMetadata,
-        parent_checkpoint_id: str | None,
-        current_messages: list[object] | None,
-        messages_state: str = "view",
         new_versions: ChannelVersions,
         branch_id: str | None = None,
         consume_epoch_intent: Callable[[RebuildContextEpochIntent, sqlite3.Connection], None] | None = None,
@@ -48,11 +48,8 @@ class RolloutAppendWriter:
         self._storage.checkpoints.append_checkpoint(
             thread_id=thread_id,
             checkpoint_ns=checkpoint_ns,
-            checkpoint=checkpoint,
+            prepare=prepare,
             metadata=metadata,
-            parent_checkpoint_id=parent_checkpoint_id,
-            current_messages=current_messages,
-            messages_state=messages_state,
             branch_id=branch_id,
             consume_epoch_intent=consume_epoch_intent,
             compaction_intent=compaction_intent, writer_connection=writer_connection,
@@ -69,6 +66,7 @@ class RolloutAppendWriter:
         writes: Iterable[tuple[str, object]],
         task_id: str,
         task_path: str,
+        writer_connection: sqlite3.Connection | None = None,
     ) -> None:
         self._storage.checkpoints.append_writes(
             session_id=session_id,
@@ -77,7 +75,7 @@ class RolloutAppendWriter:
             checkpoint_id=checkpoint_id,
             writes=writes,
             task_id=task_id,
-            task_path=task_path,
+            task_path=task_path, writer_connection=writer_connection,
         )
     def mark_turn_terminal_status(
         self,

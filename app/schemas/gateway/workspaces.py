@@ -57,6 +57,7 @@ class GatewayServiceStatusDTO(BaseModel):
 
 class GatewayRemoteConnectionSummaryDTO(GatewayConnectionStateDTO):
     gateway_connection_id: str
+    registration_id: str = Field(pattern=r"^[0-9a-f]{32}$")
     gateway_id: str
     name: str
     host: str

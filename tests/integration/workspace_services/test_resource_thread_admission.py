@@ -7,6 +7,7 @@ import json
 import threading
 from collections.abc import Awaitable
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import ContextVar
 from pathlib import Path
 
 import pytest
@@ -103,7 +104,9 @@ async def test_real_thread_admission_and_delete(
                         failed = await asyncio.wait_for(asyncio.shield(pending), 1)
                         assert failed.status_code == 503, failed.text
                         assert failed.headers["X-Request-ID"] == "thread-admission-under-test"
-                        assert "TimeoutError" in failed.text and str(root) not in failed.text
+                        detail = failed.json()["detail"]
+                        assert detail["code"] == "resource_admission_timeout" and detail["stage"] == "create"
+                        assert detail["outcome"] == "not_created" and str(root) not in failed.text
                         assert len(deadlines) == 1 and deadlines[0].expired()
                         assert held.acquired and dispatched == []
                         assert owner._store.path.read_bytes() == before and ledger_path.read_bytes() == ledger
@@ -231,10 +234,11 @@ async def test_real_admission_io_settles_before_cancellation_releases_gates(
                 method = "create_terminal" if kind == "terminal" else "create_browser"
                 create = getattr(owner._transport, method)
                 get_node = resolver.get_node
-                main_thread = resolver.main_thread_id
+                check_work = sessions.assert_new_work
                 thread_node = resolver.resolve_thread_node
                 is_dir = Path.is_dir
                 reads = 0
+                catalog_requested = threading.Event()
 
                 def pause() -> None:
                     if not native.calls:
@@ -244,6 +248,11 @@ async def test_real_admission_io_settles_before_cancellation_releases_gates(
                     nonlocal reads
                     if session_id == sid:
                         reads += 1
+                        if stage == "catalog-lock" and reads == 1:
+                            # 只在本次准入已持 Session 锁时制造争用，避免阻塞请求前的无关维护。
+                            assert threading.get_ident() != loop_thread
+                            catalog_requested.set()
+                            assert native.entered.wait(2)
                         if (stage in {"write-active", "read-active"} and reads == 1) or (stage == "session-read" and reads == 2):
                             pause()
                     return get_node(session_id)
@@ -253,13 +262,14 @@ async def test_real_admission_io_settles_before_cancellation_releases_gates(
                         pause()
                     return is_dir(path)
 
-                def main(session_id: str) -> str:
-                    if stage == "main" and session_id == sid:
+                def check_admission(session_id: str, thread_id: str | None = None) -> None:
+                    if stage in {"main", "pool"} and session_id == sid and thread_id is not None:
+                        assert thread_id == tid
                         pause()
-                    return main_thread(session_id)
+                    check_work(session_id, thread_id)
 
                 def thread(session_id: str, thread_id: str) -> Path:
-                    if stage in {"thread", "pool"} and session_id == sid:
+                    if stage == "thread" and session_id == sid:
                         pause()
                     return thread_node(session_id, thread_id)
 
@@ -282,30 +292,45 @@ async def test_real_admission_io_settles_before_cancellation_releases_gates(
                         gate_entered.set()
 
                 def hold_catalog() -> None:
+                    assert catalog_requested.wait(5)
                     with store._connection_lock:
                         native.block()
 
                 worker = owner_module.run_sync_shielded if stage == "pool" else None
                 queued = asyncio.Event()
+                run_in_executor = loop.run_in_executor
+                admission_io = ContextVar("admission_io", default=False)
+
+                def submit(pool, operation, *args):
+                    if pool is None and admission_io.get():
+                        future = run_in_executor(executor, operation, *args)
+                        queued.set()
+                        return future
+                    return run_in_executor(pool, operation, *args)
 
                 async def queue(operation, *args, **kwargs):
-                    tasks.append(loop.run_in_executor(None, pool_step.block))
-                    await wait_for_native_step(pool_step)
-                    queued.set()
                     assert worker is not None
-                    return await worker(operation, *args, **kwargs)
+                    if asyncio.current_task() is not pending:
+                        return await worker(operation, *args, **kwargs)
+                    token = admission_io.set(True)
+                    try:
+                        return await worker(operation, *args, **kwargs)
+                    finally:
+                        admission_io.reset(token)
 
                 with monkeypatch.context() as patch:
                     patch.setattr(resolver, "get_node", catalog_read)
-                    patch.setattr(resolver, "main_thread_id", main)
+                    patch.setattr(sessions, "assert_new_work", check_admission)
                     patch.setattr(resolver, "resolve_thread_node", thread)
                     patch.setattr(Path, "is_dir", directory)
                     patch.setattr(owner._transport, method, creating)
                     if stage == "catalog-lock":
-                        tasks.append(loop.run_in_executor(None, hold_catalog))
-                        await wait_for_native_step(native)
+                        tasks.append(loop.run_in_executor(executor, hold_catalog))
                     if stage == "pool":
-                        patch.setattr(loop, "_default_executor", executor)
+                        # 只阻塞本次准入的同步读取，等真实提交后再取消。后台维护仍走默认池。
+                        tasks.append(run_in_executor(executor, pool_step.block))
+                        await wait_for_native_step(pool_step)
+                        patch.setattr(loop, "run_in_executor", submit)
                         patch.setattr(owner_module, "run_sync_shielded", queue)
                     pending = asyncio.create_task(request())
                     tasks.append(pending)
@@ -313,19 +338,15 @@ async def test_real_admission_io_settles_before_cancellation_releases_gates(
                         if stage == "pool":
                             await asyncio.wait_for(queued.wait(), 2)
                             assert not native.calls
-                        elif stage != "catalog-lock":
-                            await wait_for_native_step(native)
                         else:
-                            async with asyncio.timeout(2):
-                                while reads == 0:
-                                    await asyncio.sleep(0.001)
+                            await wait_for_native_step(native)
                         tasks.append(asyncio.create_task(contend()))
                         if stage in {"session-read", "main", "read-active", "catalog-lock"}:
                             pending.cancel("产品Thread同步准入取消")
                         else:
                             budget.reschedule(loop.time())
                         await yield_event_loop_turns()
-                        assert not pending.done() and not gate_entered.is_set()
+                        assert not pending.done() and not gate_entered.is_set(), (stage, pending, native.calls)
                         assert dispatched == [] and read_bodies == []
                         # 原catalog锁/线程池可阻塞读取；辅助服务HTTP和事件循环仍须可调度。
                         external = await asyncio.wait_for(owner._transport.list_resources(), 2)

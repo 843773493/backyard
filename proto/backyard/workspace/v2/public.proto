@@ -467,18 +467,29 @@ message ConfigDefinitionCopyDTO {
   repeated ConfigDefinitionCopyEditDTO edits = 3;
 }
 
+message ConfigDefinitionSourcesDTO {
+  string gateway_id = 1;
+  string workspace_id = 2;
+  repeated backyard.common.v1.ConfigNodeInspectionDTO nodes = 3;
+  map<string, string> layer_by_key = 4;
+}
+
 message ConfigDefinitionSyncExportDTO {
   string gateway_id = 1;
   string workspace_id = 2;
   string source_key = 3;
   map<string, string> labels = 4;
   google.protobuf.Struct definitions = 5;
+  string source_revision = 6;
+  repeated string omitted_paths = 7;
 }
 
 message ConfigDefinitionSyncRequest {
   ConfigSourceEditRequest intent = 1;
+  // 首选类别及该类的条目。其它类别按类别名分组，一起在同一份草稿上预检。
   string kind = 2;
   map<string, google.protobuf.Struct> definitions = 3;
+  map<string, google.protobuf.Struct> related_definitions = 4;
 }
 
 message ConfigDefinitionSyncPreviewDTO {
@@ -486,6 +497,12 @@ message ConfigDefinitionSyncPreviewDTO {
   repeated string additions = 2;
   repeated string updates = 3;
   repeated string credentials_missing = 4;
+  repeated string unchanged = 5;
+  repeated string changed_paths = 6;
+  string candidate_digest = 7;
+  repeated string shadowed_paths = 8;
+  repeated string restart_paths = 9;
+  repeated string effective_paths = 10;
 }
 
 message ConfigActiveOptionsInspectionDTO {
@@ -660,6 +677,7 @@ message TeamTaskSummaryDTO {
   optional string execution_id = 11;
   optional string execution_state = 12;
   optional bool cancellable = 13;
+  optional string pause_id = 14;
 }
 
 message TeamBoardSummaryDTO {
@@ -980,6 +998,7 @@ message JobControlRequest {
   optional string step_id = 4;
   optional string message = 5;
   optional google.protobuf.Struct params = 6;
+  optional string expected_pause_id = 7;
 }
 
 message JobControlResponseDTO {
@@ -988,12 +1007,14 @@ message JobControlResponseDTO {
   string control_state = 3;
   string session_id = 4;
   string thread_id = 5;
+  optional string pause_id = 6;
 }
 
 message ThreadExecutionControlRequest {
   string action = 1;
   optional string expected_execution_id = 2;
   optional string operation_id = 3;
+  optional string expected_pause_id = 4;
 }
 
 message ThreadInterruptReceiptDTO {
@@ -1014,6 +1035,7 @@ message ThreadExecutionControlDTO {
   optional string turn_id = 12;
   optional string composer_operation_id = 13;
   optional ThreadInterruptReceiptDTO interrupt_receipt = 14;
+  optional string pause_id = 15;
 }
 
 message JobDTO {
@@ -1155,6 +1177,22 @@ message McpServiceReferenceDTO {
   string service_id = 6;
 }
 
+// 受管 MCP 请求的 params._meta。原调用、取消与执行释放沿同一连接传递。
+message McpInvocation {
+  int32 contract_version = 1;
+  string source_gateway_id = 2;
+  string workspace_id = 3;
+  string session_id = 4;
+  string thread_id = 5;
+  string execution_id = 6;
+  string model_call_id = 7;
+  string operation_id = 8;
+  string request_id = 9;
+  string target_gateway_id = 10;
+  string instance_id = 11;
+  string service_id = 12;
+}
+
 message McpServerDTO {
   string server_id = 1;
   string transport = 2;
@@ -1190,6 +1228,14 @@ message McpServerDefinitionDTO {
   map<string, string> plain_headers = 12;
 }
 
+// 只在本次登记或连接操作使用，不能写入稳定的服务引用。
+message McpServiceRouteDTO {
+  string gateway_connection_id = 1;
+  string registration_id = 2;
+  string instance_id = 3;
+  optional string reverse_channel_id = 4;
+}
+
 message McpRegistrationRequestDTO {
   McpWorkspaceTargetDTO target = 1;
   string operation_id = 2;
@@ -1199,6 +1245,7 @@ message McpRegistrationRequestDTO {
   optional bool persistent = 6;
   optional McpServerDefinitionDTO definition = 7;
   optional string preview_id = 8;
+  optional McpServiceRouteDTO service_route = 9;
 }
 
 message McpRegistrationDTO {
@@ -1245,6 +1292,7 @@ message McpConnectionRequestDTO {
   string operation_id = 1;
   string server_id = 2;
   string action = 3;
+  optional McpServiceRouteDTO service_route = 4;
 }
 
 // 仅通过受保护且 no-store 的授权管理 API 向用户提供，不进入模型与 SSE。
@@ -3873,7 +3921,15 @@ message TurnDetailCursorDTO {
   string include_hash = 6;
 }
 
+// 缺口只标记已授权历史中的缺失位置，不是消息或可用于重放的 Item。
+message TurnHistoryGapDTO {
+  string item_id = 1;
+  optional int64 logical_item_ordinal = 2;
+  string reason = 3;
+}
+
 message TurnDetailDTO {
+  repeated TurnHistoryGapDTO history_gaps = 39;
   string turn_id = 1;
   string job_id = 2;
   string session_id = 3;
@@ -3968,10 +4024,12 @@ message TurnMessageSearchRequest {
 // 零基 Unicode 码点半开区间，独立于展示片段。
 message TurnMessageReferenceDTO {
   string item_id = 1;
-  string content_hash = 2;
+  reserved 2;
+  reserved "content_hash";
   int64 start_codepoint = 3;
   int64 end_codepoint = 4;
   optional string category = 5;
+  int64 item_sequence = 6;
 }
 
 message TurnMessageMatchDTO {
@@ -4084,6 +4142,7 @@ message TurnHistoryPageDTO {
 }
 
 message InternalExecutionHistoryDTO {
+  repeated TurnHistoryGapDTO history_gaps = 15;
   string execution_id = 1;
   string job_id = 2;
   // 对应 executions.outcome 的独立 internal execution 历史结果，不是 Job 或 Turn 状态。
@@ -4242,6 +4301,7 @@ message TurnInputSummaryDTO {
 }
 
 message TurnSummaryDTO {
+  repeated TurnHistoryGapDTO history_gaps = 42;
   string turn_id = 1;
   string job_id = 2;
   string session_id = 3;
@@ -4697,6 +4757,7 @@ message TaskHistoryScopeDTO {
 
 message TaskHistoryTargetDTO {
   string gateway_id = 1;
+  // 取材和项目记忆必须指定工作区，个人记忆必须省略。
   string workspace_id = 2;
   optional string connection_id = 3;
 }
@@ -4723,6 +4784,8 @@ message TaskActionDTO {
   reserved "queue_dispatch_policy";
   optional string memory_audience = 7;
   optional TaskHistoryTargetDTO memory_target = 8;
+  // 由默认个人来源解析的目标在首次交接前仍需与当前选择一致。
+  optional bool memory_default = 9;
 }
 
 message TaskPoliciesDTO {
@@ -4823,7 +4886,7 @@ message TaskInputConsumptionDTO {
   string execution_id = 1;
   string model_call_id = 2;
   string assembly_id = 3;
-  string request_hash = 4;
+  optional string request_hash = 4;
 }
 
 message TaskInputReceiptDTO {
@@ -4953,7 +5016,9 @@ message ContextContentReferenceDTO {
   optional string assembly_id = 5;
   optional string contribution_id = 6;
   optional string execution_id = 7;
-  optional string content_hash = 8;
+  reserved 8;
+  reserved "content_hash";
+  optional int64 item_sequence = 9;
 }
 
 message ThreadItemInspectionRequest {
@@ -4972,7 +5037,8 @@ message ThreadItemLocationDTO {
   optional string model_call_id = 5;
   optional string message_id = 6;
   string semantic_kind = 7;
-  string content_hash = 8;
+  reserved 8;
+  reserved "content_hash";
   int64 byte_length = 9;
   optional string turn_scope = 10;
 }

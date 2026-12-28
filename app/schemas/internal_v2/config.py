@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any, Literal, Optional
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -72,15 +72,15 @@ class ConfigUpdateRequest(BaseModel):
     expected_active_revision: int | None = Field(..., ge=0)
     expected_active_digest: str | None = Field(..., min_length=1)
     idempotency_key: str = Field(..., min_length=1, max_length=200)
-    default_model: Optional[str] = None
-    default_orchestration: Optional[str] = None
-    max_concurrent_agents: Optional[int] = None
-    allow_shell_tools: Optional[bool] = None
-    ignored_paths: Optional[list[str]] = None
-    auto_summarize: Optional[bool] = None
+    default_model: str | None = None
+    default_orchestration: str | None = None
+    max_concurrent_agents: int | None = None
+    allow_shell_tools: bool | None = None
+    ignored_paths: list[str] | None = None
+    auto_summarize: bool | None = None
 
     @model_validator(mode="after")
-    def validate_cas_pairs(self) -> "ConfigUpdateRequest":
+    def validate_cas_pairs(self) -> ConfigUpdateRequest:
         if (self.base_layer_revision is None) != (self.base_layer_digest is None):
             raise ValueError(
                 "base_layer_revision 和 base_layer_digest 必须同时提供或同时为空"
@@ -204,12 +204,23 @@ class ConfigSourceFanoutDTO(BaseModel):
     workspaces: list[ConfigSourceFanoutWorkspaceDTO]
 
 
-class ConfigSourceDocumentDTO(BaseModel):
+class ConfigSourceValues(BaseModel):
+    """工作区设置只读投影，不含文件正文、编辑基线或表单元数据。"""
+
     gateway_id: str
     workspace_id: str
     source_key: str
-    layer: ConfigSourceLayer
     writable: bool
+    active_digest: str | None
+    effective: dict[str, object]
+    source_effective: dict[str, object]
+    source_inherited: dict[str, object]
+    active_origins: list[ConfigSourceOriginDTO]
+    status: ConfigReloadStatusDTO
+
+
+class ConfigSourceDocumentDTO(ConfigSourceValues):
+    layer: ConfigSourceLayer
     jsonc: str
     file_presence: Literal["present", "absent"]
     file_digest: str | None
@@ -217,18 +228,12 @@ class ConfigSourceDocumentDTO(BaseModel):
     layer_digest: str | None
     source_generation: int | None
     active_revision: int | None
-    active_digest: str | None
     json_schema: dict[str, object]
-    effective: dict[str, object]
-    source_effective: dict[str, object]
-    source_inherited: dict[str, object]
     source_inherited_origins: list[ConfigSourceOriginDTO]
     layers: list[ConfigSourceLayerViewDTO]
     nodes: list[ConfigNodeInspectionDTO]
     origins: list[ConfigSourceOriginDTO]
     source_baseline: dict[str, ConfigSourceBaselineDTO]
-    active_origins: list[ConfigSourceOriginDTO]
-    status: ConfigReloadStatusDTO
     edit: ConfigSourceEditDTO | None
     fanout: ConfigSourceFanoutDTO | None = None
     voice_models: list[ConfiguredModelDTO] = Field(default_factory=list)
@@ -308,12 +313,21 @@ class ConfigDefinitionCopyDTO(BaseModel):
 ConfigDefinitionKind = Literal["providers", "model_plans", "agents"]
 
 
+class ConfigDefinitionSourcesDTO(BaseModel):
+    gateway_id: str
+    workspace_id: str
+    nodes: list[ConfigNodeInspectionDTO]
+    layer_by_key: dict[str, ConfigSourceLayer]
+
+
 class ConfigDefinitionSyncExportDTO(BaseModel):
     gateway_id: str
     workspace_id: str
     source_key: str
     labels: dict[str, str]
     definitions: dict[str, object]
+    source_revision: str
+    omitted_paths: list[str]
 
 
 class ConfigDefinitionSyncRequest(BaseModel):
@@ -321,14 +335,30 @@ class ConfigDefinitionSyncRequest(BaseModel):
 
     intent: ConfigSourceEditRequest
     kind: ConfigDefinitionKind
-    definitions: dict[str, dict[str, object]]
+    definitions: dict[str, dict[str, object]] = Field(min_length=1)
+    related_definitions: dict[ConfigDefinitionKind, dict[str, dict[str, object]]] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def distinct_categories(self) -> ConfigDefinitionSyncRequest:
+        if self.kind in self.related_definitions or any(not items for items in self.related_definitions.values()):
+            raise ValueError("导入类别不能重复或为空")
+        return self
 
 
-class ConfigDefinitionSyncPreviewDTO(BaseModel):
+class ConfigDefinitionDraft(BaseModel):
     jsonc: str
     additions: list[str]
     updates: list[str]
     credentials_missing: list[str]
+    unchanged: list[str]
+    changed_paths: list[str]
+
+
+class ConfigDefinitionSyncPreviewDTO(ConfigDefinitionDraft):
+    candidate_digest: str
+    shadowed_paths: list[str]
+    restart_paths: list[str]
+    effective_paths: list[str]
 
 
 class ConfigRestartCandidateDTO(BaseModel):

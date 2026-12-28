@@ -35,6 +35,7 @@ from app.core.job_context import (
 from app.core.path_utils import get_session_catalog_components
 from app.core.session_control_store.contracts import ThreadSelection
 from app.domain.background_work import BackgroundTaskDescriptor
+from app.domain.itemized.derived_execution import BoundedDerivedText, DerivedTextField
 from app.domain.itemized.hashing import sha256_jcs
 from app.runtime.derived_tools import build_derived_tools
 from app.runtime.network_proxy import ProxyRoutes
@@ -77,6 +78,7 @@ from app.services.orchestration.background_work.registry import BackgroundTaskRe
 from app.services.orchestration.resource_activation import ResourceActivationCoordinator
 from app.services.orchestration.thread_residency import ThreadResidencyTracker
 from app.testing.model_stream import chat_completion_frames
+from app.testing.model_stream.transport import ModelStreamHTTPTransport
 from configs.network import DirectProxy
 from tests.integration.backend.sessions.rollout_context.test_context_production_prefix import (
     production_context as production_context,  # noqa: PLC0414
@@ -112,6 +114,51 @@ def derived_history(production_context, derived_trace):
         workspace_id=catalog.resolver.workspace_id, path_resolver=catalog.resolver, creation_service=None)
     return SessionTurnHistoryService(checkpointer=saver, session_service=sessions, job_service=None,
         trace_event_store=derived_trace, history_loading=HistoryLoadingConfig)
+
+
+def test_active_derived_inputs_only_pin_their_frozen_request(production_context):
+    saver, session, thread, _connection, _manager, prepare = production_context
+    first = prepare("pinned")["snapshot"]
+    now = datetime.now(UTC)
+    refs = [
+        saver.freeze_derived_input(
+            session, thread, task_id=key, plan_id=key, instruction="归纳原始输入",
+            allowed_tool_ids=(), deadline=now + timedelta(minutes=5), max_model_calls=1,
+            submission_hash=sha256_jcs({"task": key}), model_plan={},
+        )
+        for key in ("one", "two")
+    ]
+    second = prepare("unused")["snapshot"]
+    bounded = saver.freeze_derived_input(
+        session, thread, task_id="title", plan_id="title", instruction="只根据以下文字命名",
+        allowed_tool_ids=(), deadline=now + timedelta(minutes=5), max_model_calls=1,
+        submission_hash=sha256_jcs({"task": "title"}), model_plan={},
+        bounded_text=BoundedDerivedText(fields=(DerivedTextField(name="first", item_id="message", text="标题"),)),
+    )
+    latest = prepare("latest")["snapshot"]
+    assert saver._storage.executions.mark_turn_terminal_status(
+        session_id=session, thread_id=thread, turn_id=first.turn_id, status="cancelled",
+    )
+    with type(saver)(saver._storage.storage.sessions_dir) as cold:
+        payload = DetailPayload.for_owner(cold._detail_store, refs[0])
+        original = payload.read()
+        payload.replace(None)
+        with pytest.raises(DetailUnavailableError, match="正文缺失|路径访问失败"):
+            cold.retire_settled_request_replays(session, thread, now=now)
+        payload.replace(original)
+        assert cold.get_context_assembly(session, thread, assembly_id=second.assembly_id) == second
+        assert cold.retire_settled_request_replays(session, thread, now=now) == 1
+        assert cold.read_derived_input(session, thread, bounded).source_assembly_id is None
+        with pytest.raises(KeyError, match="context-request-expired"):
+            cold.get_context_assembly(session, thread, assembly_id=second.assembly_id)
+        cold.release_derived_input(session, thread, plan_id="one")
+        assert cold.retire_settled_request_replays(session, thread, now=now) == 0
+        assert cold.read_derived_input(session, thread, refs[1]).source_assembly_id == first.assembly_id
+        assert cold.get_context_assembly(session, thread, assembly_id=first.assembly_id) == first
+        cold.release_derived_input(session, thread, plan_id="two")
+        assert cold.retire_settled_request_replays(session, thread, now=now) == 1
+        assert read_retained_request_snapshots(cold._storage, session, thread) == (latest,)
+        assert cold.read_derived_input(session, thread, refs[0]).task_id == "one"
 
 
 @pytest.mark.asyncio
@@ -167,19 +214,32 @@ async def test_input_release_preserves_cold_receipt_and_unaccepted_discard_allow
     assert saver.read_derived_input(session, thread, retried).submission_hash == arguments["submission_hash"]
 
 
+@pytest.fixture
+def dispatched_requests(monkeypatch):
+    requests = []
+    dispatch = ModelStreamHTTPTransport.handle_async_request
+
+    async def capture(transport, incoming, **kwargs):
+        requests.append(json.loads(incoming.content))
+        return await dispatch(transport, incoming, **kwargs)
+
+    monkeypatch.setattr(ModelStreamHTTPTransport, "handle_async_request", capture)
+    return requests
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("sealed", [True, False], ids=["sealed-source", "initial-config"])
 @pytest.mark.parametrize("summary_model", [("basic-text", "chat_completions", "openai", "/chat/completions")], indirect=True)
 async def test_parameterized_handler_publishes_complete_result_and_reconcile_never_resends(
-    production_context, summary_model, sealed, derived_trace, derived_history,
+    production_context, summary_model, sealed, derived_trace, derived_history, dispatched_requests,
 ):
     saver, session, thread, connection, _manager, prepare = production_context
     parent = prepare("parent-derived-api") if sealed else None
     original_parent = None if parent is None else connection.execute(
         "SELECT * FROM executions WHERE execution_id=?", (parent["execution_id"],)).fetchone()
     deadline = datetime.now(UTC) + timedelta(seconds=30)
-    recipe = {"provider_id": "summary", "model_id": "summary", "model": "big-pickle",
-              "endpoint": "https://opencode.ai/zen/v1", "api_key": "${DERIVED_TEST_KEY}", "custom_llm_provider": "openai",
+    recipe = {"provider_id": "summary", "model_id": "summary", "model": "fixture-chat",
+              "endpoint": "https://provider.invalid/v1", "api_key": "${DERIVED_TEST_KEY}", "custom_llm_provider": "openai",
               "api_mode": {"protocol": "chat_completions", "model_info": {}, "supports_reasoning": {}}}
     model_plan = {"config_revision": "config-first", "model_plan_id": "summary", "model_plan_name": "摘要",
                   "models": [recipe]}
@@ -235,8 +295,10 @@ async def test_parameterized_handler_publishes_complete_result_and_reconcile_nev
         assert content["content_ref"] == reference
         assert [part["content"] for part in content["contents"]] == ["基础回放"]
         assert content["location"]["model_call_id"] == public_result["dispatch_ref"]["model_call_id"]
-        assert (content["location"]["item_id"], content["location"]["execution_id"], content["location"]["content_hash"]) == (
-            reference["item_id"], reference["execution_id"], reference["content_hash"],
+        assert "content_hash" not in content["location"]
+        assert reference["item_sequence"] == result["output_refs"][0]["item_sequence"]
+        assert (content["location"]["item_id"], content["location"]["execution_id"]) == (
+            reference["item_id"], reference["execution_id"],
         )
         history = RolloutHistoryReader(saver._context_reader)
         page = history.load(session, thread, TurnHistoryLoadRequest())
@@ -257,6 +319,8 @@ async def test_parameterized_handler_publishes_complete_result_and_reconcile_nev
         if parent is not None:
             assert connection.execute("SELECT * FROM executions WHERE execution_id=?", (parent["execution_id"],)).fetchone() == original_parent
         snapshot = saver.get_context_assembly(session, thread, assembly_id=result["dispatch_ref"]["assembly_id"])
+        assert snapshot.request_hash_preimage is None and public_result["dispatch_ref"]["request_hash"] is None
+        assert public_result["dispatch_ref"]["reference_hash"] == result["dispatch_ref"]["reference_hash"]
         events = derived_trace.read_events(session)
         admission = saver.execution_admission(session, thread_id=thread, execution_id=result["execution_id"])
         assert [event.type for event in events] == ["job_created", "agent_start", "llm_request", "job_completed"]
@@ -269,7 +333,7 @@ async def test_parameterized_handler_publishes_complete_result_and_reconcile_nev
             "summary_selection": "no_applicable_ready",
         }
         assert events[2].payload.model == recipe["model"]
-        assert ("基础规则第一版" if sealed else "初始冻结规则") in str(snapshot.request_hash_preimage["messages"][0]["content"])
+        assert ("基础规则第一版" if sealed else "初始冻结规则") in str(dispatched_requests[-1]["messages"][0]["content"])
         assert summary_model[1].transport.hit_counts == {0: 1}
         recovered = await handler.reconcile(current)
         assert recovered.completed and recovered.messages == ()
@@ -296,7 +360,7 @@ async def test_parameterized_handler_publishes_complete_result_and_reconcile_nev
                 saver.get_context_assembly(session, thread, assembly_id=snapshot.assembly_id)
             assert read_retained_request_snapshots(saver._storage, session, thread) == (parent["snapshot"],)
             assert saver._storage.assemblies.latest_context_activation_identity(session, thread, checkpoint_ns="") == (
-                parent["snapshot"].assembly_id, parent["snapshot"].plan_hash, parent["snapshot"].request_hash,
+                parent["snapshot"].assembly_id, parent["snapshot"].model_call_id,
             )
             assert (await handler.reconcile(current)).result == result
             assert summary_model[1].transport.hit_counts == {0: 4}
@@ -306,9 +370,9 @@ async def test_parameterized_handler_publishes_complete_result_and_reconcile_nev
                 admission_idempotency_key="post-retirement", payload="继续刚才的对话", payload_kind="text",
             )
             next_call = prepare("normal-after-derived-retirement", accepted_turn=follow_up)
-            previous_messages = parent["snapshot"].request_hash_preimage["messages"]
-            assert next_call["snapshot"].request_hash_preimage["messages"][:len(previous_messages)] == previous_messages
-            assert [message["content"] for message in next_call["snapshot"].request_hash_preimage["messages"]
+            previous_messages = parent["wire_request"]["messages"]
+            assert next_call["wire_request"]["messages"][:len(previous_messages)] == previous_messages
+            assert [message["content"] for message in next_call["wire_request"]["messages"]
                     if message["role"] == "user"] == ["独立草稿", "继续刚才的对话"]
     finally:
         await registry.stop()
@@ -324,7 +388,7 @@ async def test_parameterized_handler_publishes_complete_result_and_reconcile_nev
 ])
 @pytest.mark.parametrize("summary_model", [("basic-text", "chat_completions", "openai", "/chat/completions")], indirect=True)
 async def test_public_submission_runs_original_file_tools_and_preserves_source(
-    production_context, summary_model, monkeypatch, source_kind, parallel, derived_trace,
+    production_context, summary_model, monkeypatch, source_kind, parallel, derived_trace, dispatched_requests,
     session_bundle_factory,
 ):
     saver, session, thread, connection, _manager, prepare = production_context
@@ -395,7 +459,7 @@ async def test_public_submission_runs_original_file_tools_and_preserves_source(
     base = scenario.cassette.interactions[0]
     model_name = base.request.match["model"]
     recipe = {"provider_id": "summary", "model_id": "summary", "model": model_name,
-        "endpoint": "https://opencode.ai/zen/v1", "api_key": "${DERIVED_TEST_KEY}", "custom_llm_provider": "openai",
+        "endpoint": "https://provider.invalid/v1", "api_key": "${DERIVED_TEST_KEY}", "custom_llm_provider": "openai",
         "api_mode": {"protocol": "chat_completions", "model_info": {}, "supports_reasoning": {}}}
     model_plan = {"model_plan_id": "summary", "model_plan_name": "摘要", "models": [recipe],
                   "config_revision": config.get_snapshot().revision,
@@ -472,7 +536,8 @@ async def test_public_submission_runs_original_file_tools_and_preserves_source(
         assert {uri.rsplit("/", 1)[-1] for uri, _ in read_calls} == {"one.txt", "two.txt"}
         result = handler.completed_result(frozen)
         snapshot = saver.get_context_assembly(session, thread, assembly_id=result["dispatch_ref"]["assembly_id"])
-        messages = snapshot.request_hash_preimage["messages"]
+        assert snapshot.request_hash_preimage is None
+        messages = dispatched_requests[-1]["messages"]
         assert [message["tool_call_id"] for message in messages if message["role"] == "tool"] == ["read-one", "read-two"]
         assert "第一份文件的实际内容" in str(messages) and "第二份文件的实际内容" in str(messages)
         assert "实际内容" not in receipt.model_dump_json() and "两份文件读取完成" not in receipt.model_dump_json()

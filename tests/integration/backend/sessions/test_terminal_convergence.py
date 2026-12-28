@@ -692,10 +692,10 @@ def test_terminal_idempotency_conflict_preserves_committed_prefix(
     with sqlite3.connect(case.index) as connection:
         assert _terminal_rows(connection, case) == committed_row
         assert connection.execute(
-            "SELECT content_hash FROM item_catalog "
+            "SELECT payload_length FROM item_catalog "
             "WHERE item_catalog.item_id = ?",
             (output.item_id,),
-        ).fetchone() == (output.content_hash,)
+        ).fetchone() == (output.payload_length,)
 
 
 @pytest.mark.parametrize("visible", [True, False])

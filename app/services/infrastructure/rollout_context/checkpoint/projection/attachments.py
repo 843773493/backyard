@@ -23,17 +23,24 @@ class RolloutAttachmentProjection:
 
     def project_message_attachments(self, session_id: str, thread_id: str, message: dict[str, object]) -> dict[str, object]:
         """投影附件 owner 冻结的引用和可用性，不改 canonical bytes/hash。"""
-        if self._attachment_ref_projector is None:
-            return message
         data = message.get("data")
         if not isinstance(data, Mapping):
             return message
-        projected = dict(data)
+        updates = self.message_updates(session_id, thread_id, data)
+        return {**message, "data": {**data, **updates}} if updates else message
+
+    def message_updates(self, session_id: str, thread_id: str, data: Mapping[str, object]) -> dict[str, object]:
+        """历史字典和本次 LangChain 消息共用映射。仅返回需要替换的字段。"""
+        if self._attachment_ref_projector is None:
+            return {}
+        updates = {}
         mappings: dict[str, dict[str, str]] = {}
         for field in ("content", "response_metadata"):
             if field in data:
-                projected[field] = self.project_attachment_payload(session_id, thread_id, data[field], mappings=mappings)
-        return {**message, "data": projected}
+                value = self.project_attachment_payload(session_id, thread_id, data[field], mappings=mappings)
+                if value is not data[field]:
+                    updates[field] = value
+        return updates
 
     def project_attachment_payload(
         self, session_id: str, thread_id: str, payload: object, *,
@@ -58,6 +65,8 @@ class RolloutAttachmentProjection:
             return cache[file_id]
 
         if isinstance(payload, Mapping):
+            if not ("attachments" in payload or "content" in payload or "attachment_blocks" in payload):
+                return payload
             projected = dict(payload)
             if "attachments" in payload:
                 attachments = payload["attachments"]
@@ -80,11 +89,10 @@ class RolloutAttachmentProjection:
             return projected
         if not isinstance(payload, list):
             return payload
-        blocks = []
-        for block in payload:
+        blocks = None
+        for index, block in enumerate(payload):
             metadata = block.get("metadata") if isinstance(block, Mapping) else None
             if not isinstance(metadata, Mapping) or metadata.get("origin") != "generated" or metadata.get("kind") not in {"attachment_manifest", "attachment_preview"}:
-                blocks.append(block)
                 continue
             file_id = metadata.get("file_id")
             if not isinstance(file_id, str):
@@ -122,5 +130,7 @@ class RolloutAttachmentProjection:
                 if element.attrib != original_attributes:
                     attributes = " ".join(f'{key}="{escape(value, quote=True)}"' for key, value in element.attrib.items())
                     projected_block["text"] = f"<attachment {attributes}>"
-            blocks.append(projected_block)
-        return blocks
+            if blocks is None:
+                blocks = list(payload)
+            blocks[index] = projected_block
+        return payload if blocks is None else blocks

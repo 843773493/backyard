@@ -7,6 +7,8 @@
 ```text
 python/
 ├── run_context.py         测试运行上下文及登记资源的生命周期
+├── upstream.py            本次命令的上游选择、用例声明与凭据隔离
+├── upstream_assets.py     同一场景的脱敏资产、发布与收据结算
 ├── web_workbench.py       正式页面测试的会话级 Workbench 构建及各模块消费收据
 ├── integration_gate.py    集成/E2E 跨 worktree 并发名额和测试文件锁
 ├── artifacts.py           pytest 节点收据、失败现场及成功运行的临时目录回收
@@ -25,6 +27,7 @@ python/
 out/tests/<test-id>/
 ├── workspace/                         固定工作区位置
 ├── backyard-home/                      Gateway fixture 的共享控制面
+├── upstream/                           本机录制清单与按内容复用的资产，独立于 runs 轮转
 ├── runtime/<run-id>/node-<node-id>/    pytest 节点隔离的运行时与全局配置
 └── runs/<run-id>/
     ├── artifacts/                      模块／session 共享及独立脚本产物

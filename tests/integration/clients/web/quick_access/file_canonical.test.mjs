@@ -10,6 +10,7 @@ const workbench = resolve('src/clients/workbench'), upstream = './src/clients/wo
 const bundle = join(run.artifactsDir, 'file-canonical.fixture.mjs');
 await build({ stdin: { contents: `
 export { canonicalWorkspaceFileResources, canonicalRestoredWorkspaceFiles, workspaceFileUri } from './src/clients/workbench/src/workspace/workspaceFiles.js';
+export { installSessionApiFetchMock, unwrapSessionApiFetch } from './src/clients/web/src/api/session/sessionApiFetchMock.js';
 export { gateway } from './src/clients/workbench/src/workspace/agentApi.js';
 export { URI } from '${upstream}base/common/uri.js';
 export { VSBuffer, bufferToStream, streamToBuffer } from '${upstream}base/common/buffer.js';
@@ -44,11 +45,12 @@ async function fixture(callback, project = path => path.replace(qualified, root)
   const route = spyOn(m.gateway, 'resolveWorkspace').mockImplementation(async () => {
     throw new Error('已知 owner 的文件规范化不应额外预读路由');
   });
-  const request = spyOn(m.gateway, 'request').mockImplementation(async (path, options, workspaceKey) => {
-    expect(path).toBe('/api/v1/workspace/files/references'); expect(options.method).toBe('POST');
-    const paths = JSON.parse(options.body).paths;
-    metadata.push({ owner: JSON.parse(workspaceKey), paths });
-    return { uris: paths.map(project) };
+  m.installSessionApiFetchMock(({ path, init, method }) => {
+    expect(path).toBe('/api/v1/workspace/files/references'); expect(method).toBe('POST');
+    const paths = JSON.parse(init.body).paths;
+    const headers = new Headers(init.headers);
+    metadata.push({ owner: [headers.get('X-Backyard-Target-Gateway-Id'), headers.get('X-Backyard-Workspace-Id')], paths });
+    return Response.json({ request_id: 'metadata', data: { uris: paths.map(project) } });
   });
   const write = async (resource, contents) => {
     await files.createFolder(m.dirname(resource)); await files.writeFile(resource, m.VSBuffer.fromString(contents));
@@ -66,7 +68,7 @@ async function fixture(callback, project = path => path.replace(qualified, root)
   try {
     await callback({ files, identity, metadata, route, write, group, restore, get backups() { return backups; },
       restart() { backups.dispose(); backups = new m.WorkingCopyBackupService(backupRoot, files, new m.NullLogService()); } });
-  } finally { route.mockRestore(); request.mockRestore(); backups.dispose(); identity.dispose(); files.dispose(); providers.forEach(provider => provider.dispose()); }
+  } finally { route.mockRestore(); m.unwrapSessionApiFetch(); backups.dispose(); identity.dispose(); files.dispose(); providers.forEach(provider => provider.dispose()); }
 }
 
 test('文件规范准入按完整 owner 每批至多100条，投影收敛且不合并逻辑链接入口', async () => {
@@ -144,9 +146,10 @@ test('新键持久写入、源读取或真实目标核实失败均保留旧备�
     await f.backups.backup(source, body('keep-dirty'));
     if (phase !== 'target') await f.write(target, 'disk');
     const group = f.group(source.resource);
+    if (phase === 'owner') m.installSessionApiFetchMock(() => { throw new Error('明确的owner归一失败'); });
     const fault = phase === 'write' ? spyOn(f.files, 'writeFile').mockRejectedValue(new Error('明确的新键写入失败'))
       : phase === 'source' ? spyOn(f.backups, 'resolve').mockResolvedValue(undefined)
-      : phase === 'owner' ? spyOn(m.gateway, 'request').mockRejectedValue(new Error('明确的owner归一失败')) : undefined;
+      : undefined;
     try {
       await expect(f.restore(group)).rejects.toThrow();
       expect(group.replacements).toEqual([]); expect(f.backups.hasBackupSync(source)).toBe(true);

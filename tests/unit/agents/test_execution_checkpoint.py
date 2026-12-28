@@ -768,7 +768,8 @@ async def test_final_before_persist_convergence_replays_without_typed_provenance
         final_message = replayed_messages[-1]
         assert isinstance(final_message, AIMessage)
         assert final_message.id == final_message_id
-        response_metadata = producer_response_metadata(final_message.response_metadata)
+        # 从序列化副本构造冲突输入，已接纳的扩展事实不可原地篡改。
+        response_metadata = producer_response_metadata(final_message.model_dump(mode="json")["response_metadata"])
         if tamper == "model_call_id":
             response_metadata["model_call_id"] = "model-conflicting"
         elif tamper == "provenance_relations":

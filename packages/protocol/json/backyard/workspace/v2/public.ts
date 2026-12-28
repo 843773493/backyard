@@ -504,12 +504,26 @@ export interface ConfigDefinitionCopyDTO {
   edits: ConfigDefinitionCopyEditDTO[];
 }
 
+export interface ConfigDefinitionSourcesDTO {
+  gateway_id: string;
+  workspace_id: string;
+  nodes: ConfigNodeInspectionDTO[];
+  layer_by_key: { [key: string]: string };
+}
+
+export interface ConfigDefinitionSourcesDTO_LayerByKeyEntry {
+  key: string;
+  value: string;
+}
+
 export interface ConfigDefinitionSyncExportDTO {
   gateway_id: string;
   workspace_id: string;
   source_key: string;
   labels: { [key: string]: string };
   definitions: { [key: string]: any } | undefined;
+  source_revision: string;
+  omitted_paths: string[];
 }
 
 export interface ConfigDefinitionSyncExportDTO_LabelsEntry {
@@ -518,12 +532,21 @@ export interface ConfigDefinitionSyncExportDTO_LabelsEntry {
 }
 
 export interface ConfigDefinitionSyncRequest {
-  intent: ConfigSourceEditRequest | undefined;
+  intent:
+    | ConfigSourceEditRequest
+    | undefined;
+  /** 首选类别及该类的条目。其它类别按类别名分组，一起在同一份草稿上预检。 */
   kind: string;
   definitions: { [key: string]: { [key: string]: any } | undefined };
+  related_definitions: { [key: string]: { [key: string]: any } | undefined };
 }
 
 export interface ConfigDefinitionSyncRequest_DefinitionsEntry {
+  key: string;
+  value: { [key: string]: any } | undefined;
+}
+
+export interface ConfigDefinitionSyncRequest_RelatedDefinitionsEntry {
   key: string;
   value: { [key: string]: any } | undefined;
 }
@@ -533,6 +556,12 @@ export interface ConfigDefinitionSyncPreviewDTO {
   additions: string[];
   updates: string[];
   credentials_missing: string[];
+  unchanged: string[];
+  changed_paths: string[];
+  candidate_digest: string;
+  shadowed_paths: string[];
+  restart_paths: string[];
+  effective_paths: string[];
 }
 
 export interface ConfigActiveOptionsInspectionDTO {
@@ -710,6 +739,7 @@ export interface TeamTaskSummaryDTO {
   execution_id?: string | undefined;
   execution_state?: string | undefined;
   cancellable?: boolean | undefined;
+  pause_id?: string | undefined;
 }
 
 export interface TeamBoardSummaryDTO {
@@ -1026,6 +1056,7 @@ export interface JobControlRequest {
   step_id?: string | undefined;
   message?: string | undefined;
   params?: { [key: string]: any } | undefined;
+  expected_pause_id?: string | undefined;
 }
 
 export interface JobControlResponseDTO {
@@ -1034,12 +1065,14 @@ export interface JobControlResponseDTO {
   control_state: string;
   session_id: string;
   thread_id: string;
+  pause_id?: string | undefined;
 }
 
 export interface ThreadExecutionControlRequest {
   action: string;
   expected_execution_id?: string | undefined;
   operation_id?: string | undefined;
+  expected_pause_id?: string | undefined;
 }
 
 export interface ThreadInterruptReceiptDTO {
@@ -1058,6 +1091,7 @@ export interface ThreadExecutionControlDTO {
   turn_id?: string | undefined;
   composer_operation_id?: string | undefined;
   interrupt_receipt?: ThreadInterruptReceiptDTO | undefined;
+  pause_id?: string | undefined;
 }
 
 export interface JobDTO {
@@ -1202,6 +1236,22 @@ export interface McpServiceReferenceDTO {
   service_id: string;
 }
 
+/** 受管 MCP 请求的 params._meta。原调用、取消与执行释放沿同一连接传递。 */
+export interface McpInvocation {
+  contract_version: number;
+  source_gateway_id: string;
+  workspace_id: string;
+  session_id: string;
+  thread_id: string;
+  execution_id: string;
+  model_call_id: string;
+  operation_id: string;
+  request_id: string;
+  target_gateway_id: string;
+  instance_id: string;
+  service_id: string;
+}
+
 export interface McpServerDTO {
   server_id: string;
   transport: string;
@@ -1251,6 +1301,14 @@ export interface McpServerDefinitionDTO_PlainHeadersEntry {
   value: string;
 }
 
+/** 只在本次登记或连接操作使用，不能写入稳定的服务引用。 */
+export interface McpServiceRouteDTO {
+  gateway_connection_id: string;
+  registration_id: string;
+  instance_id: string;
+  reverse_channel_id?: string | undefined;
+}
+
 export interface McpRegistrationRequestDTO {
   target: McpWorkspaceTargetDTO | undefined;
   operation_id: string;
@@ -1260,6 +1318,7 @@ export interface McpRegistrationRequestDTO {
   persistent?: boolean | undefined;
   definition?: McpServerDefinitionDTO | undefined;
   preview_id?: string | undefined;
+  service_route?: McpServiceRouteDTO | undefined;
 }
 
 export interface McpRegistrationDTO {
@@ -1306,6 +1365,7 @@ export interface McpConnectionRequestDTO {
   operation_id: string;
   server_id: string;
   action: string;
+  service_route?: McpServiceRouteDTO | undefined;
 }
 
 /** 仅通过受保护且 no-store 的授权管理 API 向用户提供，不进入模型与 SSE。 */
@@ -3955,7 +4015,15 @@ export interface TurnDetailCursorDTO {
   include_hash: string;
 }
 
+/** 缺口只标记已授权历史中的缺失位置，不是消息或可用于重放的 Item。 */
+export interface TurnHistoryGapDTO {
+  item_id: string;
+  logical_item_ordinal?: number | undefined;
+  reason: string;
+}
+
 export interface TurnDetailDTO {
+  history_gaps: TurnHistoryGapDTO[];
   turn_id: string;
   job_id: string;
   session_id: string;
@@ -4054,10 +4122,10 @@ export interface TurnMessageSearchRequest {
 /** 零基 Unicode 码点半开区间，独立于展示片段。 */
 export interface TurnMessageReferenceDTO {
   item_id: string;
-  content_hash: string;
   start_codepoint: number;
   end_codepoint: number;
   category?: string | undefined;
+  item_sequence: number;
 }
 
 export interface TurnMessageMatchDTO {
@@ -4174,6 +4242,7 @@ export interface TurnHistoryPageDTO {
 }
 
 export interface InternalExecutionHistoryDTO {
+  history_gaps: TurnHistoryGapDTO[];
   execution_id: string;
   job_id: string;
   /** 对应 executions.outcome 的独立 internal execution 历史结果，不是 Job 或 Turn 状态。 */
@@ -4345,6 +4414,7 @@ export interface TurnInputSummaryDTO {
 }
 
 export interface TurnSummaryDTO {
+  history_gaps: TurnHistoryGapDTO[];
   turn_id: string;
   job_id: string;
   session_id: string;
@@ -4787,6 +4857,7 @@ export interface TaskHistoryScopeDTO {
 
 export interface TaskHistoryTargetDTO {
   gateway_id: string;
+  /** 取材和项目记忆必须指定工作区，个人记忆必须省略。 */
   workspace_id: string;
   connection_id?: string | undefined;
 }
@@ -4812,7 +4883,11 @@ export interface TaskActionDTO {
   /** 运行来源的投递方式。邮箱只接收事件内容。 */
   delivery_mode?: string | undefined;
   memory_audience?: string | undefined;
-  memory_target?: TaskHistoryTargetDTO | undefined;
+  memory_target?:
+    | TaskHistoryTargetDTO
+    | undefined;
+  /** 由默认个人来源解析的目标在首次交接前仍需与当前选择一致。 */
+  memory_default?: boolean | undefined;
 }
 
 export interface TaskPoliciesDTO {
@@ -4918,7 +4993,7 @@ export interface TaskInputConsumptionDTO {
   execution_id: string;
   model_call_id: string;
   assembly_id: string;
-  request_hash: string;
+  request_hash?: string | undefined;
 }
 
 export interface TaskInputReceiptDTO {
@@ -5050,7 +5125,7 @@ export interface ContextContentReferenceDTO {
   assembly_id?: string | undefined;
   contribution_id?: string | undefined;
   execution_id?: string | undefined;
-  content_hash?: string | undefined;
+  item_sequence?: number | undefined;
 }
 
 export interface ThreadItemInspectionRequest {
@@ -5071,7 +5146,6 @@ export interface ThreadItemLocationDTO {
   model_call_id?: string | undefined;
   message_id?: string | undefined;
   semantic_kind: string;
-  content_hash: string;
   byte_length: number;
   turn_scope?: string | undefined;
 }
@@ -8741,8 +8815,127 @@ export const ConfigDefinitionCopyDTO: MessageFns<ConfigDefinitionCopyDTO> = {
   },
 };
 
+function createBaseConfigDefinitionSourcesDTO(): ConfigDefinitionSourcesDTO {
+  return { gateway_id: "", workspace_id: "", nodes: [], layer_by_key: {} };
+}
+
+export const ConfigDefinitionSourcesDTO: MessageFns<ConfigDefinitionSourcesDTO> = {
+  fromJSON(object: any): ConfigDefinitionSourcesDTO {
+    return {
+      gateway_id: isSet(object.gateway_id) ? globalThis.String(object.gateway_id) : "",
+      workspace_id: isSet(object.workspace_id) ? globalThis.String(object.workspace_id) : "",
+      nodes: globalThis.Array.isArray(object?.nodes)
+        ? object.nodes.map((e: any) => ConfigNodeInspectionDTO.fromJSON(e))
+        : [],
+      layer_by_key: isObject(object.layer_by_key)
+        ? (globalThis.Object.entries(object.layer_by_key) as [string, any][]).reduce(
+          (acc: { [key: string]: string }, [key, value]: [string, any]) => {
+            globalThis.Object.defineProperty(acc, key, {
+              value: globalThis.String(value),
+              enumerable: true,
+              configurable: true,
+              writable: true,
+            });
+            return acc;
+          },
+          {},
+        )
+        : {},
+    };
+  },
+
+  toJSON(message: ConfigDefinitionSourcesDTO): unknown {
+    const obj: any = {};
+    if (message.gateway_id !== "") {
+      obj.gateway_id = message.gateway_id;
+    }
+    if (message.workspace_id !== "") {
+      obj.workspace_id = message.workspace_id;
+    }
+    if (message.nodes?.length) {
+      obj.nodes = message.nodes.map((e) => ConfigNodeInspectionDTO.toJSON(e));
+    }
+    if (message.layer_by_key) {
+      const entries = globalThis.Object.entries(message.layer_by_key) as [string, string][];
+      if (entries.length > 0) {
+        obj.layer_by_key = {};
+        entries.forEach(([k, v]) => {
+          obj.layer_by_key[k] = v;
+        });
+      }
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ConfigDefinitionSourcesDTO>, I>>(base?: I): ConfigDefinitionSourcesDTO {
+    return ConfigDefinitionSourcesDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ConfigDefinitionSourcesDTO>, I>>(object: I): ConfigDefinitionSourcesDTO {
+    const message = createBaseConfigDefinitionSourcesDTO();
+    message.gateway_id = object.gateway_id ?? "";
+    message.workspace_id = object.workspace_id ?? "";
+    message.nodes = object.nodes?.map((e) => ConfigNodeInspectionDTO.fromPartial(e)) || [];
+    message.layer_by_key = (globalThis.Object.entries(object.layer_by_key ?? {}) as [string, string][]).reduce(
+      (acc: { [key: string]: string }, [key, value]: [string, string]) => {
+        if (value !== undefined) {
+          acc[key] = globalThis.String(value);
+        }
+        return acc;
+      },
+      {},
+    );
+    return message;
+  },
+};
+
+function createBaseConfigDefinitionSourcesDTO_LayerByKeyEntry(): ConfigDefinitionSourcesDTO_LayerByKeyEntry {
+  return { key: "", value: "" };
+}
+
+export const ConfigDefinitionSourcesDTO_LayerByKeyEntry: MessageFns<ConfigDefinitionSourcesDTO_LayerByKeyEntry> = {
+  fromJSON(object: any): ConfigDefinitionSourcesDTO_LayerByKeyEntry {
+    return {
+      key: isSet(object.key) ? globalThis.String(object.key) : "",
+      value: isSet(object.value) ? globalThis.String(object.value) : "",
+    };
+  },
+
+  toJSON(message: ConfigDefinitionSourcesDTO_LayerByKeyEntry): unknown {
+    const obj: any = {};
+    if (message.key !== "") {
+      obj.key = message.key;
+    }
+    if (message.value !== "") {
+      obj.value = message.value;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ConfigDefinitionSourcesDTO_LayerByKeyEntry>, I>>(
+    base?: I,
+  ): ConfigDefinitionSourcesDTO_LayerByKeyEntry {
+    return ConfigDefinitionSourcesDTO_LayerByKeyEntry.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ConfigDefinitionSourcesDTO_LayerByKeyEntry>, I>>(
+    object: I,
+  ): ConfigDefinitionSourcesDTO_LayerByKeyEntry {
+    const message = createBaseConfigDefinitionSourcesDTO_LayerByKeyEntry();
+    message.key = object.key ?? "";
+    message.value = object.value ?? "";
+    return message;
+  },
+};
+
 function createBaseConfigDefinitionSyncExportDTO(): ConfigDefinitionSyncExportDTO {
-  return { gateway_id: "", workspace_id: "", source_key: "", labels: {}, definitions: undefined };
+  return {
+    gateway_id: "",
+    workspace_id: "",
+    source_key: "",
+    labels: {},
+    definitions: undefined,
+    source_revision: "",
+    omitted_paths: [],
+  };
 }
 
 export const ConfigDefinitionSyncExportDTO: MessageFns<ConfigDefinitionSyncExportDTO> = {
@@ -8766,6 +8959,10 @@ export const ConfigDefinitionSyncExportDTO: MessageFns<ConfigDefinitionSyncExpor
         )
         : {},
       definitions: isObject(object.definitions) ? object.definitions : undefined,
+      source_revision: isSet(object.source_revision) ? globalThis.String(object.source_revision) : "",
+      omitted_paths: globalThis.Array.isArray(object?.omitted_paths)
+        ? object.omitted_paths.map((e: any) => globalThis.String(e))
+        : [],
     };
   },
 
@@ -8792,6 +8989,12 @@ export const ConfigDefinitionSyncExportDTO: MessageFns<ConfigDefinitionSyncExpor
     if (message.definitions !== undefined) {
       obj.definitions = message.definitions;
     }
+    if (message.source_revision !== "") {
+      obj.source_revision = message.source_revision;
+    }
+    if (message.omitted_paths?.length) {
+      obj.omitted_paths = message.omitted_paths;
+    }
     return obj;
   },
 
@@ -8815,6 +9018,8 @@ export const ConfigDefinitionSyncExportDTO: MessageFns<ConfigDefinitionSyncExpor
       {},
     );
     message.definitions = object.definitions ?? undefined;
+    message.source_revision = object.source_revision ?? "";
+    message.omitted_paths = object.omitted_paths?.map((e) => e) || [];
     return message;
   },
 };
@@ -8858,7 +9063,7 @@ export const ConfigDefinitionSyncExportDTO_LabelsEntry: MessageFns<ConfigDefinit
 };
 
 function createBaseConfigDefinitionSyncRequest(): ConfigDefinitionSyncRequest {
-  return { intent: undefined, kind: "", definitions: {} };
+  return { intent: undefined, kind: "", definitions: {}, related_definitions: {} };
 }
 
 export const ConfigDefinitionSyncRequest: MessageFns<ConfigDefinitionSyncRequest> = {
@@ -8868,6 +9073,20 @@ export const ConfigDefinitionSyncRequest: MessageFns<ConfigDefinitionSyncRequest
       kind: isSet(object.kind) ? globalThis.String(object.kind) : "",
       definitions: isObject(object.definitions)
         ? (globalThis.Object.entries(object.definitions) as [string, any][]).reduce(
+          (acc: { [key: string]: { [key: string]: any } | undefined }, [key, value]: [string, any]) => {
+            globalThis.Object.defineProperty(acc, key, {
+              value: value as { [key: string]: any } | undefined,
+              enumerable: true,
+              configurable: true,
+              writable: true,
+            });
+            return acc;
+          },
+          {},
+        )
+        : {},
+      related_definitions: isObject(object.related_definitions)
+        ? (globalThis.Object.entries(object.related_definitions) as [string, any][]).reduce(
           (acc: { [key: string]: { [key: string]: any } | undefined }, [key, value]: [string, any]) => {
             globalThis.Object.defineProperty(acc, key, {
               value: value as { [key: string]: any } | undefined,
@@ -8900,6 +9119,18 @@ export const ConfigDefinitionSyncRequest: MessageFns<ConfigDefinitionSyncRequest
         });
       }
     }
+    if (message.related_definitions) {
+      const entries = globalThis.Object.entries(message.related_definitions) as [
+        string,
+        { [key: string]: any } | undefined,
+      ][];
+      if (entries.length > 0) {
+        obj.related_definitions = {};
+        entries.forEach(([k, v]) => {
+          obj.related_definitions[k] = v;
+        });
+      }
+    }
     return obj;
   },
 
@@ -8925,6 +9156,20 @@ export const ConfigDefinitionSyncRequest: MessageFns<ConfigDefinitionSyncRequest
         },
         {},
       );
+    message.related_definitions =
+      (globalThis.Object.entries(object.related_definitions ?? {}) as [string, { [key: string]: any } | undefined][])
+        .reduce(
+          (
+            acc: { [key: string]: { [key: string]: any } | undefined },
+            [key, value]: [string, { [key: string]: any } | undefined],
+          ) => {
+            if (value !== undefined) {
+              acc[key] = value;
+            }
+            return acc;
+          },
+          {},
+        );
     return message;
   },
 };
@@ -8967,8 +9212,59 @@ export const ConfigDefinitionSyncRequest_DefinitionsEntry: MessageFns<ConfigDefi
   },
 };
 
+function createBaseConfigDefinitionSyncRequest_RelatedDefinitionsEntry(): ConfigDefinitionSyncRequest_RelatedDefinitionsEntry {
+  return { key: "", value: undefined };
+}
+
+export const ConfigDefinitionSyncRequest_RelatedDefinitionsEntry: MessageFns<
+  ConfigDefinitionSyncRequest_RelatedDefinitionsEntry
+> = {
+  fromJSON(object: any): ConfigDefinitionSyncRequest_RelatedDefinitionsEntry {
+    return {
+      key: isSet(object.key) ? globalThis.String(object.key) : "",
+      value: isObject(object.value) ? object.value : undefined,
+    };
+  },
+
+  toJSON(message: ConfigDefinitionSyncRequest_RelatedDefinitionsEntry): unknown {
+    const obj: any = {};
+    if (message.key !== "") {
+      obj.key = message.key;
+    }
+    if (message.value !== undefined) {
+      obj.value = message.value;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ConfigDefinitionSyncRequest_RelatedDefinitionsEntry>, I>>(
+    base?: I,
+  ): ConfigDefinitionSyncRequest_RelatedDefinitionsEntry {
+    return ConfigDefinitionSyncRequest_RelatedDefinitionsEntry.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ConfigDefinitionSyncRequest_RelatedDefinitionsEntry>, I>>(
+    object: I,
+  ): ConfigDefinitionSyncRequest_RelatedDefinitionsEntry {
+    const message = createBaseConfigDefinitionSyncRequest_RelatedDefinitionsEntry();
+    message.key = object.key ?? "";
+    message.value = object.value ?? undefined;
+    return message;
+  },
+};
+
 function createBaseConfigDefinitionSyncPreviewDTO(): ConfigDefinitionSyncPreviewDTO {
-  return { jsonc: "", additions: [], updates: [], credentials_missing: [] };
+  return {
+    jsonc: "",
+    additions: [],
+    updates: [],
+    credentials_missing: [],
+    unchanged: [],
+    changed_paths: [],
+    candidate_digest: "",
+    shadowed_paths: [],
+    restart_paths: [],
+    effective_paths: [],
+  };
 }
 
 export const ConfigDefinitionSyncPreviewDTO: MessageFns<ConfigDefinitionSyncPreviewDTO> = {
@@ -8983,6 +9279,22 @@ export const ConfigDefinitionSyncPreviewDTO: MessageFns<ConfigDefinitionSyncPrev
         : [],
       credentials_missing: globalThis.Array.isArray(object?.credentials_missing)
         ? object.credentials_missing.map((e: any) => globalThis.String(e))
+        : [],
+      unchanged: globalThis.Array.isArray(object?.unchanged)
+        ? object.unchanged.map((e: any) => globalThis.String(e))
+        : [],
+      changed_paths: globalThis.Array.isArray(object?.changed_paths)
+        ? object.changed_paths.map((e: any) => globalThis.String(e))
+        : [],
+      candidate_digest: isSet(object.candidate_digest) ? globalThis.String(object.candidate_digest) : "",
+      shadowed_paths: globalThis.Array.isArray(object?.shadowed_paths)
+        ? object.shadowed_paths.map((e: any) => globalThis.String(e))
+        : [],
+      restart_paths: globalThis.Array.isArray(object?.restart_paths)
+        ? object.restart_paths.map((e: any) => globalThis.String(e))
+        : [],
+      effective_paths: globalThis.Array.isArray(object?.effective_paths)
+        ? object.effective_paths.map((e: any) => globalThis.String(e))
         : [],
     };
   },
@@ -9001,6 +9313,24 @@ export const ConfigDefinitionSyncPreviewDTO: MessageFns<ConfigDefinitionSyncPrev
     if (message.credentials_missing?.length) {
       obj.credentials_missing = message.credentials_missing;
     }
+    if (message.unchanged?.length) {
+      obj.unchanged = message.unchanged;
+    }
+    if (message.changed_paths?.length) {
+      obj.changed_paths = message.changed_paths;
+    }
+    if (message.candidate_digest !== "") {
+      obj.candidate_digest = message.candidate_digest;
+    }
+    if (message.shadowed_paths?.length) {
+      obj.shadowed_paths = message.shadowed_paths;
+    }
+    if (message.restart_paths?.length) {
+      obj.restart_paths = message.restart_paths;
+    }
+    if (message.effective_paths?.length) {
+      obj.effective_paths = message.effective_paths;
+    }
     return obj;
   },
 
@@ -9015,6 +9345,12 @@ export const ConfigDefinitionSyncPreviewDTO: MessageFns<ConfigDefinitionSyncPrev
     message.additions = object.additions?.map((e) => e) || [];
     message.updates = object.updates?.map((e) => e) || [];
     message.credentials_missing = object.credentials_missing?.map((e) => e) || [];
+    message.unchanged = object.unchanged?.map((e) => e) || [];
+    message.changed_paths = object.changed_paths?.map((e) => e) || [];
+    message.candidate_digest = object.candidate_digest ?? "";
+    message.shadowed_paths = object.shadowed_paths?.map((e) => e) || [];
+    message.restart_paths = object.restart_paths?.map((e) => e) || [];
+    message.effective_paths = object.effective_paths?.map((e) => e) || [];
     return message;
   },
 };
@@ -10139,6 +10475,7 @@ function createBaseTeamTaskSummaryDTO(): TeamTaskSummaryDTO {
     execution_id: undefined,
     execution_state: undefined,
     cancellable: undefined,
+    pause_id: undefined,
   };
 }
 
@@ -10158,6 +10495,7 @@ export const TeamTaskSummaryDTO: MessageFns<TeamTaskSummaryDTO> = {
       execution_id: isSet(object.execution_id) ? globalThis.String(object.execution_id) : undefined,
       execution_state: isSet(object.execution_state) ? globalThis.String(object.execution_state) : undefined,
       cancellable: isSet(object.cancellable) ? globalThis.Boolean(object.cancellable) : undefined,
+      pause_id: isSet(object.pause_id) ? globalThis.String(object.pause_id) : undefined,
     };
   },
 
@@ -10202,6 +10540,9 @@ export const TeamTaskSummaryDTO: MessageFns<TeamTaskSummaryDTO> = {
     if (message.cancellable !== undefined) {
       obj.cancellable = message.cancellable;
     }
+    if (message.pause_id !== undefined) {
+      obj.pause_id = message.pause_id;
+    }
     return obj;
   },
 
@@ -10223,6 +10564,7 @@ export const TeamTaskSummaryDTO: MessageFns<TeamTaskSummaryDTO> = {
     message.execution_id = object.execution_id ?? undefined;
     message.execution_state = object.execution_state ?? undefined;
     message.cancellable = object.cancellable ?? undefined;
+    message.pause_id = object.pause_id ?? undefined;
     return message;
   },
 };
@@ -12337,6 +12679,7 @@ function createBaseJobControlRequest(): JobControlRequest {
     step_id: undefined,
     message: undefined,
     params: undefined,
+    expected_pause_id: undefined,
   };
 }
 
@@ -12349,6 +12692,7 @@ export const JobControlRequest: MessageFns<JobControlRequest> = {
       step_id: isSet(object.step_id) ? globalThis.String(object.step_id) : undefined,
       message: isSet(object.message) ? globalThis.String(object.message) : undefined,
       params: isObject(object.params) ? object.params : undefined,
+      expected_pause_id: isSet(object.expected_pause_id) ? globalThis.String(object.expected_pause_id) : undefined,
     };
   },
 
@@ -12372,6 +12716,9 @@ export const JobControlRequest: MessageFns<JobControlRequest> = {
     if (message.params !== undefined) {
       obj.params = message.params;
     }
+    if (message.expected_pause_id !== undefined) {
+      obj.expected_pause_id = message.expected_pause_id;
+    }
     return obj;
   },
 
@@ -12386,12 +12733,13 @@ export const JobControlRequest: MessageFns<JobControlRequest> = {
     message.step_id = object.step_id ?? undefined;
     message.message = object.message ?? undefined;
     message.params = object.params ?? undefined;
+    message.expected_pause_id = object.expected_pause_id ?? undefined;
     return message;
   },
 };
 
 function createBaseJobControlResponseDTO(): JobControlResponseDTO {
-  return { job_id: "", status: "", control_state: "", session_id: "", thread_id: "" };
+  return { job_id: "", status: "", control_state: "", session_id: "", thread_id: "", pause_id: undefined };
 }
 
 export const JobControlResponseDTO: MessageFns<JobControlResponseDTO> = {
@@ -12402,6 +12750,7 @@ export const JobControlResponseDTO: MessageFns<JobControlResponseDTO> = {
       control_state: isSet(object.control_state) ? globalThis.String(object.control_state) : "",
       session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : "",
       thread_id: isSet(object.thread_id) ? globalThis.String(object.thread_id) : "",
+      pause_id: isSet(object.pause_id) ? globalThis.String(object.pause_id) : undefined,
     };
   },
 
@@ -12422,6 +12771,9 @@ export const JobControlResponseDTO: MessageFns<JobControlResponseDTO> = {
     if (message.thread_id !== "") {
       obj.thread_id = message.thread_id;
     }
+    if (message.pause_id !== undefined) {
+      obj.pause_id = message.pause_id;
+    }
     return obj;
   },
 
@@ -12435,12 +12787,13 @@ export const JobControlResponseDTO: MessageFns<JobControlResponseDTO> = {
     message.control_state = object.control_state ?? "";
     message.session_id = object.session_id ?? "";
     message.thread_id = object.thread_id ?? "";
+    message.pause_id = object.pause_id ?? undefined;
     return message;
   },
 };
 
 function createBaseThreadExecutionControlRequest(): ThreadExecutionControlRequest {
-  return { action: "", expected_execution_id: undefined, operation_id: undefined };
+  return { action: "", expected_execution_id: undefined, operation_id: undefined, expected_pause_id: undefined };
 }
 
 export const ThreadExecutionControlRequest: MessageFns<ThreadExecutionControlRequest> = {
@@ -12451,6 +12804,7 @@ export const ThreadExecutionControlRequest: MessageFns<ThreadExecutionControlReq
         ? globalThis.String(object.expected_execution_id)
         : undefined,
       operation_id: isSet(object.operation_id) ? globalThis.String(object.operation_id) : undefined,
+      expected_pause_id: isSet(object.expected_pause_id) ? globalThis.String(object.expected_pause_id) : undefined,
     };
   },
 
@@ -12465,6 +12819,9 @@ export const ThreadExecutionControlRequest: MessageFns<ThreadExecutionControlReq
     if (message.operation_id !== undefined) {
       obj.operation_id = message.operation_id;
     }
+    if (message.expected_pause_id !== undefined) {
+      obj.expected_pause_id = message.expected_pause_id;
+    }
     return obj;
   },
 
@@ -12478,6 +12835,7 @@ export const ThreadExecutionControlRequest: MessageFns<ThreadExecutionControlReq
     message.action = object.action ?? "";
     message.expected_execution_id = object.expected_execution_id ?? undefined;
     message.operation_id = object.operation_id ?? undefined;
+    message.expected_pause_id = object.expected_pause_id ?? undefined;
     return message;
   },
 };
@@ -12528,6 +12886,7 @@ function createBaseThreadExecutionControlDTO(): ThreadExecutionControlDTO {
     turn_id: undefined,
     composer_operation_id: undefined,
     interrupt_receipt: undefined,
+    pause_id: undefined,
   };
 }
 
@@ -12548,6 +12907,7 @@ export const ThreadExecutionControlDTO: MessageFns<ThreadExecutionControlDTO> = 
       interrupt_receipt: isSet(object.interrupt_receipt)
         ? ThreadInterruptReceiptDTO.fromJSON(object.interrupt_receipt)
         : undefined,
+      pause_id: isSet(object.pause_id) ? globalThis.String(object.pause_id) : undefined,
     };
   },
 
@@ -12583,6 +12943,9 @@ export const ThreadExecutionControlDTO: MessageFns<ThreadExecutionControlDTO> = 
     if (message.interrupt_receipt !== undefined) {
       obj.interrupt_receipt = ThreadInterruptReceiptDTO.toJSON(message.interrupt_receipt);
     }
+    if (message.pause_id !== undefined) {
+      obj.pause_id = message.pause_id;
+    }
     return obj;
   },
 
@@ -12603,6 +12966,7 @@ export const ThreadExecutionControlDTO: MessageFns<ThreadExecutionControlDTO> = 
     message.interrupt_receipt = (object.interrupt_receipt !== undefined && object.interrupt_receipt !== null)
       ? ThreadInterruptReceiptDTO.fromPartial(object.interrupt_receipt)
       : undefined;
+    message.pause_id = object.pause_id ?? undefined;
     return message;
   },
 };
@@ -13494,6 +13858,103 @@ export const McpServiceReferenceDTO: MessageFns<McpServiceReferenceDTO> = {
   },
 };
 
+function createBaseMcpInvocation(): McpInvocation {
+  return {
+    contract_version: 0,
+    source_gateway_id: "",
+    workspace_id: "",
+    session_id: "",
+    thread_id: "",
+    execution_id: "",
+    model_call_id: "",
+    operation_id: "",
+    request_id: "",
+    target_gateway_id: "",
+    instance_id: "",
+    service_id: "",
+  };
+}
+
+export const McpInvocation: MessageFns<McpInvocation> = {
+  fromJSON(object: any): McpInvocation {
+    return {
+      contract_version: isSet(object.contract_version) ? globalThis.Number(object.contract_version) : 0,
+      source_gateway_id: isSet(object.source_gateway_id) ? globalThis.String(object.source_gateway_id) : "",
+      workspace_id: isSet(object.workspace_id) ? globalThis.String(object.workspace_id) : "",
+      session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : "",
+      thread_id: isSet(object.thread_id) ? globalThis.String(object.thread_id) : "",
+      execution_id: isSet(object.execution_id) ? globalThis.String(object.execution_id) : "",
+      model_call_id: isSet(object.model_call_id) ? globalThis.String(object.model_call_id) : "",
+      operation_id: isSet(object.operation_id) ? globalThis.String(object.operation_id) : "",
+      request_id: isSet(object.request_id) ? globalThis.String(object.request_id) : "",
+      target_gateway_id: isSet(object.target_gateway_id) ? globalThis.String(object.target_gateway_id) : "",
+      instance_id: isSet(object.instance_id) ? globalThis.String(object.instance_id) : "",
+      service_id: isSet(object.service_id) ? globalThis.String(object.service_id) : "",
+    };
+  },
+
+  toJSON(message: McpInvocation): unknown {
+    const obj: any = {};
+    if (message.contract_version !== 0) {
+      obj.contract_version = Math.round(message.contract_version);
+    }
+    if (message.source_gateway_id !== "") {
+      obj.source_gateway_id = message.source_gateway_id;
+    }
+    if (message.workspace_id !== "") {
+      obj.workspace_id = message.workspace_id;
+    }
+    if (message.session_id !== "") {
+      obj.session_id = message.session_id;
+    }
+    if (message.thread_id !== "") {
+      obj.thread_id = message.thread_id;
+    }
+    if (message.execution_id !== "") {
+      obj.execution_id = message.execution_id;
+    }
+    if (message.model_call_id !== "") {
+      obj.model_call_id = message.model_call_id;
+    }
+    if (message.operation_id !== "") {
+      obj.operation_id = message.operation_id;
+    }
+    if (message.request_id !== "") {
+      obj.request_id = message.request_id;
+    }
+    if (message.target_gateway_id !== "") {
+      obj.target_gateway_id = message.target_gateway_id;
+    }
+    if (message.instance_id !== "") {
+      obj.instance_id = message.instance_id;
+    }
+    if (message.service_id !== "") {
+      obj.service_id = message.service_id;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<McpInvocation>, I>>(base?: I): McpInvocation {
+    return McpInvocation.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<McpInvocation>, I>>(object: I): McpInvocation {
+    const message = createBaseMcpInvocation();
+    message.contract_version = object.contract_version ?? 0;
+    message.source_gateway_id = object.source_gateway_id ?? "";
+    message.workspace_id = object.workspace_id ?? "";
+    message.session_id = object.session_id ?? "";
+    message.thread_id = object.thread_id ?? "";
+    message.execution_id = object.execution_id ?? "";
+    message.model_call_id = object.model_call_id ?? "";
+    message.operation_id = object.operation_id ?? "";
+    message.request_id = object.request_id ?? "";
+    message.target_gateway_id = object.target_gateway_id ?? "";
+    message.instance_id = object.instance_id ?? "";
+    message.service_id = object.service_id ?? "";
+    return message;
+  },
+};
+
 function createBaseMcpServerDTO(): McpServerDTO {
   return {
     server_id: "",
@@ -13905,6 +14366,50 @@ export const McpServerDefinitionDTO_PlainHeadersEntry: MessageFns<McpServerDefin
   },
 };
 
+function createBaseMcpServiceRouteDTO(): McpServiceRouteDTO {
+  return { gateway_connection_id: "", registration_id: "", instance_id: "", reverse_channel_id: undefined };
+}
+
+export const McpServiceRouteDTO: MessageFns<McpServiceRouteDTO> = {
+  fromJSON(object: any): McpServiceRouteDTO {
+    return {
+      gateway_connection_id: isSet(object.gateway_connection_id) ? globalThis.String(object.gateway_connection_id) : "",
+      registration_id: isSet(object.registration_id) ? globalThis.String(object.registration_id) : "",
+      instance_id: isSet(object.instance_id) ? globalThis.String(object.instance_id) : "",
+      reverse_channel_id: isSet(object.reverse_channel_id) ? globalThis.String(object.reverse_channel_id) : undefined,
+    };
+  },
+
+  toJSON(message: McpServiceRouteDTO): unknown {
+    const obj: any = {};
+    if (message.gateway_connection_id !== "") {
+      obj.gateway_connection_id = message.gateway_connection_id;
+    }
+    if (message.registration_id !== "") {
+      obj.registration_id = message.registration_id;
+    }
+    if (message.instance_id !== "") {
+      obj.instance_id = message.instance_id;
+    }
+    if (message.reverse_channel_id !== undefined) {
+      obj.reverse_channel_id = message.reverse_channel_id;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<McpServiceRouteDTO>, I>>(base?: I): McpServiceRouteDTO {
+    return McpServiceRouteDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<McpServiceRouteDTO>, I>>(object: I): McpServiceRouteDTO {
+    const message = createBaseMcpServiceRouteDTO();
+    message.gateway_connection_id = object.gateway_connection_id ?? "";
+    message.registration_id = object.registration_id ?? "";
+    message.instance_id = object.instance_id ?? "";
+    message.reverse_channel_id = object.reverse_channel_id ?? undefined;
+    return message;
+  },
+};
+
 function createBaseMcpRegistrationRequestDTO(): McpRegistrationRequestDTO {
   return {
     target: undefined,
@@ -13915,6 +14420,7 @@ function createBaseMcpRegistrationRequestDTO(): McpRegistrationRequestDTO {
     persistent: undefined,
     definition: undefined,
     preview_id: undefined,
+    service_route: undefined,
   };
 }
 
@@ -13929,6 +14435,7 @@ export const McpRegistrationRequestDTO: MessageFns<McpRegistrationRequestDTO> = 
       persistent: isSet(object.persistent) ? globalThis.Boolean(object.persistent) : undefined,
       definition: isSet(object.definition) ? McpServerDefinitionDTO.fromJSON(object.definition) : undefined,
       preview_id: isSet(object.preview_id) ? globalThis.String(object.preview_id) : undefined,
+      service_route: isSet(object.service_route) ? McpServiceRouteDTO.fromJSON(object.service_route) : undefined,
     };
   },
 
@@ -13958,6 +14465,9 @@ export const McpRegistrationRequestDTO: MessageFns<McpRegistrationRequestDTO> = 
     if (message.preview_id !== undefined) {
       obj.preview_id = message.preview_id;
     }
+    if (message.service_route !== undefined) {
+      obj.service_route = McpServiceRouteDTO.toJSON(message.service_route);
+    }
     return obj;
   },
 
@@ -13978,6 +14488,9 @@ export const McpRegistrationRequestDTO: MessageFns<McpRegistrationRequestDTO> = 
       ? McpServerDefinitionDTO.fromPartial(object.definition)
       : undefined;
     message.preview_id = object.preview_id ?? undefined;
+    message.service_route = (object.service_route !== undefined && object.service_route !== null)
+      ? McpServiceRouteDTO.fromPartial(object.service_route)
+      : undefined;
     return message;
   },
 };
@@ -14230,7 +14743,7 @@ export const McpConnectionOperationDTO: MessageFns<McpConnectionOperationDTO> = 
 };
 
 function createBaseMcpConnectionRequestDTO(): McpConnectionRequestDTO {
-  return { operation_id: "", server_id: "", action: "" };
+  return { operation_id: "", server_id: "", action: "", service_route: undefined };
 }
 
 export const McpConnectionRequestDTO: MessageFns<McpConnectionRequestDTO> = {
@@ -14239,6 +14752,7 @@ export const McpConnectionRequestDTO: MessageFns<McpConnectionRequestDTO> = {
       operation_id: isSet(object.operation_id) ? globalThis.String(object.operation_id) : "",
       server_id: isSet(object.server_id) ? globalThis.String(object.server_id) : "",
       action: isSet(object.action) ? globalThis.String(object.action) : "",
+      service_route: isSet(object.service_route) ? McpServiceRouteDTO.fromJSON(object.service_route) : undefined,
     };
   },
 
@@ -14253,6 +14767,9 @@ export const McpConnectionRequestDTO: MessageFns<McpConnectionRequestDTO> = {
     if (message.action !== "") {
       obj.action = message.action;
     }
+    if (message.service_route !== undefined) {
+      obj.service_route = McpServiceRouteDTO.toJSON(message.service_route);
+    }
     return obj;
   },
 
@@ -14264,6 +14781,9 @@ export const McpConnectionRequestDTO: MessageFns<McpConnectionRequestDTO> = {
     message.operation_id = object.operation_id ?? "";
     message.server_id = object.server_id ?? "";
     message.action = object.action ?? "";
+    message.service_route = (object.service_route !== undefined && object.service_route !== null)
+      ? McpServiceRouteDTO.fromPartial(object.service_route)
+      : undefined;
     return message;
   },
 };
@@ -31027,8 +31547,50 @@ export const TurnDetailCursorDTO: MessageFns<TurnDetailCursorDTO> = {
   },
 };
 
+function createBaseTurnHistoryGapDTO(): TurnHistoryGapDTO {
+  return { item_id: "", logical_item_ordinal: undefined, reason: "" };
+}
+
+export const TurnHistoryGapDTO: MessageFns<TurnHistoryGapDTO> = {
+  fromJSON(object: any): TurnHistoryGapDTO {
+    return {
+      item_id: isSet(object.item_id) ? globalThis.String(object.item_id) : "",
+      logical_item_ordinal: isSet(object.logical_item_ordinal)
+        ? globalThis.Number(object.logical_item_ordinal)
+        : undefined,
+      reason: isSet(object.reason) ? globalThis.String(object.reason) : "",
+    };
+  },
+
+  toJSON(message: TurnHistoryGapDTO): unknown {
+    const obj: any = {};
+    if (message.item_id !== "") {
+      obj.item_id = message.item_id;
+    }
+    if (message.logical_item_ordinal !== undefined) {
+      obj.logical_item_ordinal = Math.round(message.logical_item_ordinal);
+    }
+    if (message.reason !== "") {
+      obj.reason = message.reason;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<TurnHistoryGapDTO>, I>>(base?: I): TurnHistoryGapDTO {
+    return TurnHistoryGapDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<TurnHistoryGapDTO>, I>>(object: I): TurnHistoryGapDTO {
+    const message = createBaseTurnHistoryGapDTO();
+    message.item_id = object.item_id ?? "";
+    message.logical_item_ordinal = object.logical_item_ordinal ?? undefined;
+    message.reason = object.reason ?? "";
+    return message;
+  },
+};
+
 function createBaseTurnDetailDTO(): TurnDetailDTO {
   return {
+    history_gaps: [],
     turn_id: "",
     job_id: "",
     session_id: "",
@@ -31071,6 +31633,9 @@ function createBaseTurnDetailDTO(): TurnDetailDTO {
 export const TurnDetailDTO: MessageFns<TurnDetailDTO> = {
   fromJSON(object: any): TurnDetailDTO {
     return {
+      history_gaps: globalThis.Array.isArray(object?.history_gaps)
+        ? object.history_gaps.map((e: any) => TurnHistoryGapDTO.fromJSON(e))
+        : [],
       turn_id: isSet(object.turn_id) ? globalThis.String(object.turn_id) : "",
       job_id: isSet(object.job_id) ? globalThis.String(object.job_id) : "",
       session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : "",
@@ -31105,9 +31670,7 @@ export const TurnDetailDTO: MessageFns<TurnDetailDTO> = {
         ? object.response_items.map((e: any) => TurnResponseItemDTO.fromJSON(e))
         : [],
       final_response: isSet(object.final_response) ? globalThis.String(object.final_response) : undefined,
-      items: globalThis.Array.isArray(object?.items)
-        ? object.items.map((e: any) => TraceEventDTO.fromJSON(e))
-        : [],
+      items: globalThis.Array.isArray(object?.items) ? object.items.map((e: any) => TraceEventDTO.fromJSON(e)) : [],
       detail_truncated: isSet(object.detail_truncated) ? globalThis.Boolean(object.detail_truncated) : undefined,
       detail_next_cursor: isSet(object.detail_next_cursor) ? globalThis.String(object.detail_next_cursor) : undefined,
       activity_stats: isSet(object.activity_stats) ? TurnActivityStatsDTO.fromJSON(object.activity_stats) : undefined,
@@ -31138,6 +31701,9 @@ export const TurnDetailDTO: MessageFns<TurnDetailDTO> = {
 
   toJSON(message: TurnDetailDTO): unknown {
     const obj: any = {};
+    if (message.history_gaps?.length) {
+      obj.history_gaps = message.history_gaps.map((e) => TurnHistoryGapDTO.toJSON(e));
+    }
     if (message.turn_id !== "") {
       obj.turn_id = message.turn_id;
     }
@@ -31254,6 +31820,7 @@ export const TurnDetailDTO: MessageFns<TurnDetailDTO> = {
   },
   fromPartial<I extends Exact<DeepPartial<TurnDetailDTO>, I>>(object: I): TurnDetailDTO {
     const message = createBaseTurnDetailDTO();
+    message.history_gaps = object.history_gaps?.map((e) => TurnHistoryGapDTO.fromPartial(e)) || [];
     message.turn_id = object.turn_id ?? "";
     message.job_id = object.job_id ?? "";
     message.session_id = object.session_id ?? "";
@@ -31548,17 +32115,17 @@ export const TurnMessageSearchRequest: MessageFns<TurnMessageSearchRequest> = {
 };
 
 function createBaseTurnMessageReferenceDTO(): TurnMessageReferenceDTO {
-  return { item_id: "", content_hash: "", start_codepoint: 0, end_codepoint: 0, category: undefined };
+  return { item_id: "", start_codepoint: 0, end_codepoint: 0, category: undefined, item_sequence: 0 };
 }
 
 export const TurnMessageReferenceDTO: MessageFns<TurnMessageReferenceDTO> = {
   fromJSON(object: any): TurnMessageReferenceDTO {
     return {
       item_id: isSet(object.item_id) ? globalThis.String(object.item_id) : "",
-      content_hash: isSet(object.content_hash) ? globalThis.String(object.content_hash) : "",
       start_codepoint: isSet(object.start_codepoint) ? globalThis.Number(object.start_codepoint) : 0,
       end_codepoint: isSet(object.end_codepoint) ? globalThis.Number(object.end_codepoint) : 0,
       category: isSet(object.category) ? globalThis.String(object.category) : undefined,
+      item_sequence: isSet(object.item_sequence) ? globalThis.Number(object.item_sequence) : 0,
     };
   },
 
@@ -31566,9 +32133,6 @@ export const TurnMessageReferenceDTO: MessageFns<TurnMessageReferenceDTO> = {
     const obj: any = {};
     if (message.item_id !== "") {
       obj.item_id = message.item_id;
-    }
-    if (message.content_hash !== "") {
-      obj.content_hash = message.content_hash;
     }
     if (message.start_codepoint !== 0) {
       obj.start_codepoint = Math.round(message.start_codepoint);
@@ -31579,6 +32143,9 @@ export const TurnMessageReferenceDTO: MessageFns<TurnMessageReferenceDTO> = {
     if (message.category !== undefined) {
       obj.category = message.category;
     }
+    if (message.item_sequence !== 0) {
+      obj.item_sequence = Math.round(message.item_sequence);
+    }
     return obj;
   },
 
@@ -31588,10 +32155,10 @@ export const TurnMessageReferenceDTO: MessageFns<TurnMessageReferenceDTO> = {
   fromPartial<I extends Exact<DeepPartial<TurnMessageReferenceDTO>, I>>(object: I): TurnMessageReferenceDTO {
     const message = createBaseTurnMessageReferenceDTO();
     message.item_id = object.item_id ?? "";
-    message.content_hash = object.content_hash ?? "";
     message.start_codepoint = object.start_codepoint ?? 0;
     message.end_codepoint = object.end_codepoint ?? 0;
     message.category = object.category ?? undefined;
+    message.item_sequence = object.item_sequence ?? 0;
     return message;
   },
 };
@@ -32316,6 +32883,7 @@ export const TurnHistoryPageDTO: MessageFns<TurnHistoryPageDTO> = {
 
 function createBaseInternalExecutionHistoryDTO(): InternalExecutionHistoryDTO {
   return {
+    history_gaps: [],
     execution_id: "",
     job_id: "",
     status: "",
@@ -32332,6 +32900,9 @@ function createBaseInternalExecutionHistoryDTO(): InternalExecutionHistoryDTO {
 export const InternalExecutionHistoryDTO: MessageFns<InternalExecutionHistoryDTO> = {
   fromJSON(object: any): InternalExecutionHistoryDTO {
     return {
+      history_gaps: globalThis.Array.isArray(object?.history_gaps)
+        ? object.history_gaps.map((e: any) => TurnHistoryGapDTO.fromJSON(e))
+        : [],
       execution_id: isSet(object.execution_id) ? globalThis.String(object.execution_id) : "",
       job_id: isSet(object.job_id) ? globalThis.String(object.job_id) : "",
       status: isSet(object.status) ? globalThis.String(object.status) : "",
@@ -32349,6 +32920,9 @@ export const InternalExecutionHistoryDTO: MessageFns<InternalExecutionHistoryDTO
 
   toJSON(message: InternalExecutionHistoryDTO): unknown {
     const obj: any = {};
+    if (message.history_gaps?.length) {
+      obj.history_gaps = message.history_gaps.map((e) => TurnHistoryGapDTO.toJSON(e));
+    }
     if (message.execution_id !== "") {
       obj.execution_id = message.execution_id;
     }
@@ -32387,6 +32961,7 @@ export const InternalExecutionHistoryDTO: MessageFns<InternalExecutionHistoryDTO
   },
   fromPartial<I extends Exact<DeepPartial<InternalExecutionHistoryDTO>, I>>(object: I): InternalExecutionHistoryDTO {
     const message = createBaseInternalExecutionHistoryDTO();
+    message.history_gaps = object.history_gaps?.map((e) => TurnHistoryGapDTO.fromPartial(e)) || [];
     message.execution_id = object.execution_id ?? "";
     message.job_id = object.job_id ?? "";
     message.status = object.status ?? "";
@@ -33187,6 +33762,7 @@ export const TurnInputSummaryDTO: MessageFns<TurnInputSummaryDTO> = {
 
 function createBaseTurnSummaryDTO(): TurnSummaryDTO {
   return {
+    history_gaps: [],
     turn_id: "",
     job_id: "",
     session_id: "",
@@ -33232,6 +33808,9 @@ function createBaseTurnSummaryDTO(): TurnSummaryDTO {
 export const TurnSummaryDTO: MessageFns<TurnSummaryDTO> = {
   fromJSON(object: any): TurnSummaryDTO {
     return {
+      history_gaps: globalThis.Array.isArray(object?.history_gaps)
+        ? object.history_gaps.map((e: any) => TurnHistoryGapDTO.fromJSON(e))
+        : [],
       turn_id: isSet(object.turn_id) ? globalThis.String(object.turn_id) : "",
       job_id: isSet(object.job_id) ? globalThis.String(object.job_id) : "",
       session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : "",
@@ -33302,6 +33881,9 @@ export const TurnSummaryDTO: MessageFns<TurnSummaryDTO> = {
 
   toJSON(message: TurnSummaryDTO): unknown {
     const obj: any = {};
+    if (message.history_gaps?.length) {
+      obj.history_gaps = message.history_gaps.map((e) => TurnHistoryGapDTO.toJSON(e));
+    }
     if (message.turn_id !== "") {
       obj.turn_id = message.turn_id;
     }
@@ -33427,6 +34009,7 @@ export const TurnSummaryDTO: MessageFns<TurnSummaryDTO> = {
   },
   fromPartial<I extends Exact<DeepPartial<TurnSummaryDTO>, I>>(object: I): TurnSummaryDTO {
     const message = createBaseTurnSummaryDTO();
+    message.history_gaps = object.history_gaps?.map((e) => TurnHistoryGapDTO.fromPartial(e)) || [];
     message.turn_id = object.turn_id ?? "";
     message.job_id = object.job_id ?? "";
     message.session_id = object.session_id ?? "";
@@ -36131,6 +36714,7 @@ function createBaseTaskActionDTO(): TaskActionDTO {
     delivery_mode: undefined,
     memory_audience: undefined,
     memory_target: undefined,
+    memory_default: undefined,
   };
 }
 
@@ -36143,6 +36727,7 @@ export const TaskActionDTO: MessageFns<TaskActionDTO> = {
       delivery_mode: isSet(object.delivery_mode) ? globalThis.String(object.delivery_mode) : undefined,
       memory_audience: isSet(object.memory_audience) ? globalThis.String(object.memory_audience) : undefined,
       memory_target: isSet(object.memory_target) ? TaskHistoryTargetDTO.fromJSON(object.memory_target) : undefined,
+      memory_default: isSet(object.memory_default) ? globalThis.Boolean(object.memory_default) : undefined,
     };
   },
 
@@ -36166,6 +36751,9 @@ export const TaskActionDTO: MessageFns<TaskActionDTO> = {
     if (message.memory_target !== undefined) {
       obj.memory_target = TaskHistoryTargetDTO.toJSON(message.memory_target);
     }
+    if (message.memory_default !== undefined) {
+      obj.memory_default = message.memory_default;
+    }
     return obj;
   },
 
@@ -36182,6 +36770,7 @@ export const TaskActionDTO: MessageFns<TaskActionDTO> = {
     message.memory_target = (object.memory_target !== undefined && object.memory_target !== null)
       ? TaskHistoryTargetDTO.fromPartial(object.memory_target)
       : undefined;
+    message.memory_default = object.memory_default ?? undefined;
     return message;
   },
 };
@@ -36795,7 +37384,7 @@ export const TaskThreadTargetDTO: MessageFns<TaskThreadTargetDTO> = {
 };
 
 function createBaseTaskInputConsumptionDTO(): TaskInputConsumptionDTO {
-  return { execution_id: "", model_call_id: "", assembly_id: "", request_hash: "" };
+  return { execution_id: "", model_call_id: "", assembly_id: "", request_hash: undefined };
 }
 
 export const TaskInputConsumptionDTO: MessageFns<TaskInputConsumptionDTO> = {
@@ -36804,7 +37393,7 @@ export const TaskInputConsumptionDTO: MessageFns<TaskInputConsumptionDTO> = {
       execution_id: isSet(object.execution_id) ? globalThis.String(object.execution_id) : "",
       model_call_id: isSet(object.model_call_id) ? globalThis.String(object.model_call_id) : "",
       assembly_id: isSet(object.assembly_id) ? globalThis.String(object.assembly_id) : "",
-      request_hash: isSet(object.request_hash) ? globalThis.String(object.request_hash) : "",
+      request_hash: isSet(object.request_hash) ? globalThis.String(object.request_hash) : undefined,
     };
   },
 
@@ -36819,7 +37408,7 @@ export const TaskInputConsumptionDTO: MessageFns<TaskInputConsumptionDTO> = {
     if (message.assembly_id !== "") {
       obj.assembly_id = message.assembly_id;
     }
-    if (message.request_hash !== "") {
+    if (message.request_hash !== undefined) {
       obj.request_hash = message.request_hash;
     }
     return obj;
@@ -36833,7 +37422,7 @@ export const TaskInputConsumptionDTO: MessageFns<TaskInputConsumptionDTO> = {
     message.execution_id = object.execution_id ?? "";
     message.model_call_id = object.model_call_id ?? "";
     message.assembly_id = object.assembly_id ?? "";
-    message.request_hash = object.request_hash ?? "";
+    message.request_hash = object.request_hash ?? undefined;
     return message;
   },
 };
@@ -37626,7 +38215,7 @@ function createBaseContextContentReferenceDTO(): ContextContentReferenceDTO {
     assembly_id: undefined,
     contribution_id: undefined,
     execution_id: undefined,
-    content_hash: undefined,
+    item_sequence: undefined,
   };
 }
 
@@ -37640,7 +38229,7 @@ export const ContextContentReferenceDTO: MessageFns<ContextContentReferenceDTO> 
       assembly_id: isSet(object.assembly_id) ? globalThis.String(object.assembly_id) : undefined,
       contribution_id: isSet(object.contribution_id) ? globalThis.String(object.contribution_id) : undefined,
       execution_id: isSet(object.execution_id) ? globalThis.String(object.execution_id) : undefined,
-      content_hash: isSet(object.content_hash) ? globalThis.String(object.content_hash) : undefined,
+      item_sequence: isSet(object.item_sequence) ? globalThis.Number(object.item_sequence) : undefined,
     };
   },
 
@@ -37667,8 +38256,8 @@ export const ContextContentReferenceDTO: MessageFns<ContextContentReferenceDTO> 
     if (message.execution_id !== undefined) {
       obj.execution_id = message.execution_id;
     }
-    if (message.content_hash !== undefined) {
-      obj.content_hash = message.content_hash;
+    if (message.item_sequence !== undefined) {
+      obj.item_sequence = Math.round(message.item_sequence);
     }
     return obj;
   },
@@ -37685,7 +38274,7 @@ export const ContextContentReferenceDTO: MessageFns<ContextContentReferenceDTO> 
     message.assembly_id = object.assembly_id ?? undefined;
     message.contribution_id = object.contribution_id ?? undefined;
     message.execution_id = object.execution_id ?? undefined;
-    message.content_hash = object.content_hash ?? undefined;
+    message.item_sequence = object.item_sequence ?? undefined;
     return message;
   },
 };
@@ -37745,7 +38334,6 @@ function createBaseThreadItemLocationDTO(): ThreadItemLocationDTO {
     model_call_id: undefined,
     message_id: undefined,
     semantic_kind: "",
-    content_hash: "",
     byte_length: 0,
     turn_scope: undefined,
   };
@@ -37761,7 +38349,6 @@ export const ThreadItemLocationDTO: MessageFns<ThreadItemLocationDTO> = {
       model_call_id: isSet(object.model_call_id) ? globalThis.String(object.model_call_id) : undefined,
       message_id: isSet(object.message_id) ? globalThis.String(object.message_id) : undefined,
       semantic_kind: isSet(object.semantic_kind) ? globalThis.String(object.semantic_kind) : "",
-      content_hash: isSet(object.content_hash) ? globalThis.String(object.content_hash) : "",
       byte_length: isSet(object.byte_length) ? globalThis.Number(object.byte_length) : 0,
       turn_scope: isSet(object.turn_scope) ? globalThis.String(object.turn_scope) : undefined,
     };
@@ -37790,9 +38377,6 @@ export const ThreadItemLocationDTO: MessageFns<ThreadItemLocationDTO> = {
     if (message.semantic_kind !== "") {
       obj.semantic_kind = message.semantic_kind;
     }
-    if (message.content_hash !== "") {
-      obj.content_hash = message.content_hash;
-    }
     if (message.byte_length !== 0) {
       obj.byte_length = Math.round(message.byte_length);
     }
@@ -37814,7 +38398,6 @@ export const ThreadItemLocationDTO: MessageFns<ThreadItemLocationDTO> = {
     message.model_call_id = object.model_call_id ?? undefined;
     message.message_id = object.message_id ?? undefined;
     message.semantic_kind = object.semantic_kind ?? "";
-    message.content_hash = object.content_hash ?? "";
     message.byte_length = object.byte_length ?? 0;
     message.turn_scope = object.turn_scope ?? undefined;
     return message;

@@ -3,11 +3,17 @@
 from __future__ import annotations
 
 import json
+import shutil
+import stat
+import sys
+import zipfile
 from copy import deepcopy
+from pathlib import Path
 
 import commentjson
 import httpx
 import psutil
+import pytest
 
 from app.schemas.gateway.service_plugin import PluginSlotStatusDTO
 from tests.support.plugin_package import (
@@ -18,7 +24,10 @@ from tests.support.plugin_package import (
 from tests.support.service_plugin_probe import NODE_PLUGIN
 
 
-def test_development_directory_update_requires_immutable_publication_and_explicit_binding(plugin_control_gateway) -> None:
+@pytest.mark.parametrize("initial_source", ["directory", "zip"] if sys.platform == "linux" else ["directory"])
+def test_development_directory_update_requires_immutable_publication_and_explicit_binding(
+    plugin_control_gateway, request: pytest.FixtureRequest, initial_source: str,
+) -> None:
     client, context, _ = plugin_control_gateway
     evidence: list[dict[str, object]] = []
     gateway_id = client.get("/api/gateway/health").raise_for_status().json()["data"]["gateway_id"]
@@ -26,8 +35,7 @@ def test_development_directory_update_requires_immutable_publication_and_explici
     source = context.artifacts_dir / "development-source"
     entry = source / "arbitrary/engine/main.mjs"
     entry.parent.mkdir(parents=True)
-    entry.write_text("import { marker } from './value.mjs';\n" + NODE_PLUGIN.replace(
-        "version:identity.package_version,", "marker,version:identity.package_version,"), encoding="utf-8")
+    marker = "import { marker } from './value.mjs';\n"
     value = entry.with_name("value.mjs")
     value.write_text("export const marker = 'original';\n", encoding="utf-8")
     manifest = {"manifest_version": 1, "package_id": "development.probe", "version": "1.0.0",
@@ -39,6 +47,22 @@ def test_development_directory_update_requires_immutable_publication_and_explici
     peer = deepcopy(manifest["plugins"][0])
     peer["id"] = "unselected"
     manifest["plugins"].append(peer)
+    if sys.platform == "linux":
+        # 让实际插件从安装副本直接调用程序。两种输入均不提供执行位。
+        program = source / "bin/probe"
+        program.parent.mkdir()
+        shutil.copyfile("/bin/echo", program)
+        program.chmod(0o644)
+        manifest["executables"] = ["bin/probe"]
+        marker = (
+            "import { execFileSync } from 'node:child_process';\n"
+            "import { fileURLToPath } from 'node:url';\n"
+            "import { marker as input } from './value.mjs';\n"
+            "const marker = execFileSync(fileURLToPath(new URL('../../bin/probe', import.meta.url)), "
+            "[input], {encoding:'utf8', timeout:3000}).trim();\n"
+        )
+    entry.write_text(marker + NODE_PLUGIN.replace(
+        "version:identity.package_version,", "marker,version:identity.package_version,"), encoding="utf-8")
     manifest_path = source / "plugin.jsonc"
     manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
 
@@ -79,14 +103,32 @@ def test_development_directory_update_requires_immutable_publication_and_explici
         return client.get(f"/api/gateway/service-plugins/development.probe/node/instances/"
             f"{slot.instance.instance_id}/services/echo/value", params={"package_version": slot.binding.package_version})
 
+    def snapshot(root: Path) -> dict[Path, tuple[int, bytes]]:
+        return {path.relative_to(root): (stat.S_IMODE(path.stat().st_mode), path.read_bytes())
+                for path in root.rglob("*") if path.is_file()}
+
     try:
-        original = install_plugin(post, gateway_id=gateway_id, path=str(source), development_directory=True)
-        assert original.artifact.source_kind == "development_directory"
+        package = source
+        if initial_source == "zip":
+            package = context.artifacts_dir / "development-source.zip"
+            with zipfile.ZipFile(package, "w") as archive:
+                for path in source.rglob("*"):
+                    if path.is_file():
+                        archive.write(path, path.relative_to(source))
+        original = install_plugin(post, gateway_id=gateway_id, path=str(package), development_directory=package == source)
+        assert original.artifact.source_kind == ("development_directory" if package == source else "local_zip")
         assert post("/api/gateway/service-plugins/status", target).json()["data"]["configured_bindings"] == []
+        root = context.backyard_home_for_node(request.node.nodeid) / "plugins/packages/development.probe/1.0.0"
+        before_start = snapshot(root)
+        if sys.platform == "linux":
+            assert before_start[Path("bin/probe")] == (0o500, program.read_bytes())
+            assert not before_start[value.relative_to(source)][0] & 0o111
+            assert stat.S_IMODE(program.stat().st_mode) == 0o644
         bind("1.0.0")
         first = status()
         assert first.state == "ready" and first.instance is not None
         assert call(first).raise_for_status().json()["marker"] == "original"
+        assert snapshot(root) == before_start
 
         value.write_text("export const marker = 'edited';\n", encoding="utf-8")
         assert status().instance == first.instance

@@ -10,6 +10,7 @@ from app.domain.itemized.compaction import (
     FrozenCompactionRange,
     FrozenSummaryResult,
     compaction_selection_ids,
+    render_summary,
 )
 from app.domain.itemized.enums import (
     CanonicalItemStatus,
@@ -32,16 +33,10 @@ from app.services.infrastructure.rollout_context.checkpoint.codec.metadata impor
 from app.services.infrastructure.rollout_context.checkpoint.message_commit.prepare import (
     MessageBatch,
 )
-from app.services.infrastructure.rollout_context.storage.catalog.integrity import (
-    encode_item_projection,
-)
 from app.services.infrastructure.rollout_context.storage.catalog.view_items.store import (
     dispatched_reminder_anchors,
 )
 from app.services.infrastructure.rollout_context.storage.primitives import MessageCodec
-from app.services.infrastructure.rollout_context.storage.serialization import (
-    canonical_json_text,
-)
 
 
 def prepare_candidate_compaction(
@@ -98,6 +93,7 @@ def build_candidate_summary_item(
     checkpoint_id: str, execution_id: str, turn_id: str | None, timestamp: str,
 ) -> CanonicalItemRecord:
     """预算模拟与实际采用共用唯一纯摘要构造，不写存储或改变 selection。"""
+    marker = "__BACKYARD_SUMMARY_OUTPUT__"
     prepared = internal_message_factory.build(
         kind="compaction_summary",
         control=(
@@ -105,16 +101,25 @@ def build_candidate_summary_item(
             "Its status and plans reflect only the end of that range. Later retained messages may update "
             "or correct it; interpret them under their original roles and authority. "
             "Use read_compaction_history(line_offset=1, limit=200) to read the original historical material."
-        ), sections=(PromptSection("summary", result.text),),
+        ), sections=(PromptSection("summary", marker),),
     )
+    prefix, suffix = prepared.content.split(marker)
+    body = {
+        "codec": "concat_html_text_v1", "prefix": prefix, "suffix": suffix,
+        "execution_id": result.dispatch_ref.execution_id,
+        "model_call_id": result.dispatch_ref.sealed_model_call_id,
+        "output_refs": [ref.to_dict() for ref in result.output_refs],
+    }
     owners = {ref.ref_id: (ref.session_id, ref.thread_id) for ref in (*frozen.refs, *result.output_refs)}
     if frozen.predecessor is not None:
         owners[frozen.predecessor.summary_item_id] = (frozen.session_id, frozen.thread_id)
-    targets = dict.fromkeys((*covered_item_ids, *(ref.ref_id for ref in result.output_refs)))
+    output_ids = {ref.ref_id for ref in result.output_refs}
+    targets = (*covered_item_ids, *(ref.ref_id for ref in result.output_refs))
     relations = tuple(
         ItemProvenanceRelation(
             relation="derived_from", target_kind="canonical_item", target_id=item_id,
             target_session_id=owners[item_id][0], target_thread_id=owners[item_id][1],
+            target_model_call_id=body["model_call_id"] if item_id in output_ids else None,
         )
         for item_id in targets
     )
@@ -124,7 +129,8 @@ def build_candidate_summary_item(
         semantic_kind=SemanticKind.COMPACTION_SUMMARY, payload_kind=PayloadKind.SUMMARY,
         status=CanonicalItemStatus.COMPLETED,
         producer_ref={"producer_kind": "runtime", "producer_id": checkpoint_id, "invocation_id": execution_id},
-        payload={"summary_id": summary_id, "view_revision": checkpoint_id, "summary": prepared.content},
+        payload={"summary_id": summary_id, "view_revision": checkpoint_id, "summary": body},
+        resolved_summary=render_summary(body, result.text),
         created_at=timestamp, wire_role="user", extensions=message_annotations(prepared.metadata),
         projection_identity=ItemProjectionIdentity(projection_message_id=summary_id),
         provenance_relations=relations, turn_id=turn_id,
@@ -137,28 +143,16 @@ def _register_summary(
     item: CanonicalItemRecord, execution_id: str,
 ) -> int:
     summary_id = item.projection_identity.projection_message_id
-    existing = connection.execute(
-        "SELECT message.message_sequence FROM messages message JOIN item_catalog item "
-        "ON item.jsonl_offset=message.jsonl_offset AND item.jsonl_length=message.jsonl_length "
-        "WHERE item.item_id=? AND message.message_id=?", (item.item_id, summary_id),
-    ).fetchone()
-    if existing is not None:
-        sequence = existing[0]
-        stored = connection.execute(
-            "SELECT content_hash, semantic_kind, turn_id, turn_scope, execution_id, producer_ref_json, projection_manifest_json "
-            "FROM item_catalog WHERE item_id=?", (item.item_id,),
-        ).fetchone()
-        if stored != (item.content_hash, SemanticKind.COMPACTION_SUMMARY, item.turn_id, item.turn_scope,
-                      execution_id, canonical_json_text(item.producer_ref), encode_item_projection(item)):
-            raise ValueError("compaction summary identity 已用于不同正文、执行归属或 checkpoint")
-    else:
-        sequence = batch.last_message_sequence + 1
-        batch.prepared.append((
-            sequence, summary_id, item.turn_id, "user", codec.project_message((item,)),
-            "internal", (item,), execution_id,
-        ))
-        batch.next_item_sequence += 1
-        batch.last_message_sequence = sequence
-        if item.turn_id is None:
-            batch.display_only_item_ids.append(item.item_id)
+    # 采用回执和摘要在同一事务写入，已采用的候选由 prepare_application 拒绝。
+    if connection.execute("SELECT 1 FROM item_catalog WHERE item_id=?", (item.item_id,)).fetchone():
+        raise ValueError(f"compaction summary identity 已被占用: {item.item_id}")
+    sequence = batch.last_message_sequence + 1
+    batch.prepared.append((
+        sequence, summary_id, item.turn_id, "user", codec.project_message((item,)),
+        "internal", (item,), execution_id,
+    ))
+    batch.next_item_sequence += 1
+    batch.last_message_sequence = sequence
+    if item.turn_id is None:
+        batch.display_only_item_ids.append(item.item_id)
     return sequence

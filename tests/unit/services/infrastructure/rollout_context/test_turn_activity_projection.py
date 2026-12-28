@@ -281,7 +281,7 @@ def test_internal_tool_failure_survives_summary_and_detail_without_execution_tim
             ))
 
 
-def test_parallel_tool_history_keeps_committed_outcomes(tmp_path, session_bundle_factory):
+def test_parallel_tool_history_keeps_committed_outcomes(tmp_path, session_bundle_factory, monkeypatch):
     """并行调用和交错回执沿正式 writer 入库，轻轮廓不得把已确认成功显示为未知。"""
     session_id = "ses_019b7a50d46c7e7f86c9148c7069cf97"
     sessions = tmp_path / ".bkyd" / "sessions"
@@ -298,9 +298,27 @@ def test_parallel_tool_history_keeps_committed_outcomes(tmp_path, session_bundle
     assert all(part.status == "completed" for part in tools)
     assert [part.result for part in tools if part.kind == "tool_result"] == ['{"result": "README ok"}', '{"matches": 3}']
     binding = {"source_view_id": page.source_view_id, "source_view_revision": page.source_view_revision}
-    outline = saver.load_history(session_id, thread_id, TurnHistoryLoadRequest(
-        turn_ids=[turn.turn_id], include=["activity_outline"], **binding,
-    ))
+    tool_ids = {part.id for part in tools}
+    storage = saver._storage.storage
+    read_catalog = storage._read_catalog_items
+
+    def guard_tool_bodies(*args, **kwargs):
+        assert kwargs["item_ids"] is not None and tool_ids.isdisjoint(kwargs["item_ids"])
+        return read_catalog(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(storage, "_read_catalog_items", guard_tool_bodies)
+        summary = saver.load_history(session_id, thread_id, TurnHistoryLoadRequest())
+        assert [part.tool_call_id for part in summary.items[0].tool_summary] == [
+            part.tool_call_id for part in tools
+        ]
+        selected = saver.load_history(session_id, thread_id, TurnHistoryLoadRequest(
+            turn_ids=[turn.turn_id], item_ids=[part.id for part in tools], include=["tool_summary"], **binding,
+        ))
+        assert [part.id for part in selected.items[0].response_items] == [part.id for part in tools]
+        outline = saver.load_history(session_id, thread_id, TurnHistoryLoadRequest(
+            turn_ids=[turn.turn_id], include=["activity_outline"], **binding,
+        ))
     projected = [part for part in outline.items[0].response_items if part.kind in {"tool_call", "tool_result"}]
     assert [(part.id, part.tool_call_id, part.status) for part in projected] == [
         (part.id, part.tool_call_id, part.status) for part in tools
@@ -734,13 +752,13 @@ def test_internal_content_large_history_bounds_metadata_before_reading_bodies(
     case, admission, raw, final, _independent = internal_content_carrier_case
     storage, reader = case.saver._storage.storage, case.saver._context_reader
     body_reads = []
-    original_read = storage.read_items
+    original_read = storage.read_available_items
 
     def bounded_read(*args, **kwargs):
         body_reads.append(tuple(kwargs["item_ids"]))
         return original_read(*args, **kwargs)
 
-    monkeypatch.setattr(storage, "read_items", bounded_read)
+    monkeypatch.setattr(storage, "read_available_items", bounded_read)
     with reader.open_snapshot(admission.session_id, admission.thread_id) as snapshot:
         chain = reader.resolve_chain(snapshot)
         bound = reader.read_history_snapshot_bounds(snapshot, chain).upper_logical_item_ordinal
@@ -846,6 +864,7 @@ def test_internal_content_invalid_part_scope_fails_before_body_read(
         pytest.fail("损坏的 part scope 应在 canonical 正文读取前明确拒绝")
 
     monkeypatch.setattr(storage, "read_items", reject_body_read)
+    monkeypatch.setattr(storage, "read_available_items", reject_body_read)
     with reader.open_snapshot(admission.session_id, admission.thread_id) as snapshot:
         chain = reader.resolve_chain(snapshot)
         bound = reader.read_history_snapshot_bounds(snapshot, chain).upper_logical_item_ordinal
@@ -868,13 +887,13 @@ def test_internal_content_survivor_is_selected_before_keyset_and_body_reads(
     jsonl_path = storage.jsonl_path(admission.session_id, thread_id=admission.thread_id)
     before = jsonl_path.read_bytes()
     requested = []
-    original_read = storage.read_items
+    original_read = storage.read_available_items
 
     def bounded_read(*args, **kwargs):
         requested.append(tuple(kwargs["item_ids"]))
         return original_read(*args, **kwargs)
 
-    monkeypatch.setattr(storage, "read_items", bounded_read)
+    monkeypatch.setattr(storage, "read_available_items", bounded_read)
     with reader.open_snapshot(admission.session_id, admission.thread_id) as snapshot:
         chain = reader.resolve_chain(snapshot)
         bound = reader.read_history_snapshot_bounds(snapshot, chain).upper_logical_item_ordinal
@@ -916,9 +935,9 @@ def test_internal_content_survivor_is_selected_before_keyset_and_body_reads(
         # 前一物理 checkpoint 虽被隐藏，elapsed 仍沿它起算，不能跳到前一 survivor。
         assert preceding.entries[0].elapsed_ms == 2000
         assert tail.entries[0].elapsed_ms == 0
-    assert all(len(ids) == 1 for ids in requested)
+    assert requested and all(len(ids) == 1 for ids in requested)
     assert jsonl_path.read_bytes() == before
-    assert [item.to_dict() for item in original_read(admission.session_id, admission.thread_id)] == [item.to_dict() for item in raw]
+    assert [item.to_dict() for item in storage.read_items(admission.session_id, admission.thread_id)] == [item.to_dict() for item in raw]
 
 
 @pytest.mark.parametrize("membership_change", ["visible=0", "source_kind='canonical'"])
@@ -1072,6 +1091,8 @@ def test_activity_outline_pages_and_item_body_share_frozen_binding(membership_pr
     def guarded_read(*args, **kwargs):
         body_reads.extend(kwargs.get("item_ids") or [])
         raise AssertionError("轮廓不应打开 canonical 正文")
+    original_available = storage.read_available_items
+    monkeypatch.setattr(storage, "read_available_items", guarded_read)
     monkeypatch.setattr(storage, "read_items", guarded_read)
     page = saver.load_history(admission.session_id, admission.thread_id,
         TurnHistoryLoadRequest(turn_ids=[admission.turn_id], include=["activity_outline", "assistant_text"], **binding))
@@ -1093,6 +1114,7 @@ def test_activity_outline_pages_and_item_body_share_frozen_binding(membership_pr
     assert set(seen) == {item.item_id for item in (*initial, *items)}
     assert len(seen) == len(set(seen))
     assert not body_reads
+    monkeypatch.setattr(storage, "read_available_items", original_available)
     monkeypatch.setattr(storage, "read_items", original_read)
     point = saver.load_history(admission.session_id, admission.thread_id,
         TurnHistoryLoadRequest(turn_ids=[admission.turn_id], item_ids=[initial[0].item_id], include=["reasoning_detail"], **binding))
@@ -1119,12 +1141,22 @@ def test_internal_partial_pages_keep_true_segment_and_structured_group_start(int
         ids = kwargs.get("item_ids") or ()
         assert not set(ids).intersection({part.item_id for part in (*independent, final)}), "首屏摘要不读取思考正文"
         return original_read(*args, **kwargs)
+    original_available = storage.read_available_items
+    protected = {item.item_id for item in raw if item.semantic_kind in {"reasoning", "tool_call", "tool_result"}}
+
+    def reject_protected_bodies(*args, **kwargs):
+        kwargs["item_ids"] = tuple(kwargs["item_ids"])
+        assert protected.isdisjoint(kwargs["item_ids"])
+        return original_available(*args, **kwargs)
+
+    monkeypatch.setattr(storage, "read_available_items", reject_protected_bodies)
     monkeypatch.setattr(storage, "read_items", reject_activity_bodies)
     summary_page = saver.load_history(admission.session_id, admission.thread_id, TurnHistoryLoadRequest())
     summary_parts = summary_page.internal_executions[0].response_items
     assert any(part.kind == "reasoning" for part in summary_parts), "纯思考执行也有可展开的活动轮廓"
     assert all(part.projection == "summary" and not part.text for part in summary_parts if part.kind == "reasoning")
     monkeypatch.setattr(storage, "read_items", original_read)
+    monkeypatch.setattr(storage, "read_available_items", original_available)
     initial = saver.load_history(admission.session_id, admission.thread_id, TurnHistoryLoadRequest(include=["metadata"]))
     outline = saver.load_history(admission.session_id, admission.thread_id,
         TurnHistoryLoadRequest(execution_id=admission.execution_id,

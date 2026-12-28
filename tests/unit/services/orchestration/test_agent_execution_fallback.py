@@ -12,10 +12,15 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langgraph.checkpoint.base import CheckpointTuple, empty_checkpoint
 from langgraph.types import StateSnapshot
 
 from app.abstractions.tool_selection import ToolSelectionSnapshot
-from app.abstractions.turn_terminal_status import ToolResultCompletion
+from app.abstractions.turn_terminal_status import (
+    ToolResultCompletion,
+    ToolResultRecovery,
+)
+from app.agents.checkpoint_recovery import CheckpointRecoveryRejectedError
 from app.agents.execution_checkpoint import AcceptedExecutionInput
 from app.agents.graph_binding import DEEP_AGENT_GRAPH_BINDING
 from app.agents.policy import ToolPolicyResolver
@@ -293,7 +298,7 @@ def agent_execution_dependencies(
     config_service.get_bundled_skill_groups.return_value = ()
     config_service.use_snapshot.side_effect = lambda _snapshot: nullcontext()
     config_service.prepare_llm_credentials = AsyncMock(return_value={})
-    config_service.use_llm_credentials.side_effect = lambda _credentials: nullcontext()
+    config_service.use_llm_credentials.side_effect = lambda _credentials, *, environment: nullcontext()
     config_service.resolve_agent_id.return_value = "test_agent"
     config_service.validate_agent_id.side_effect = lambda agent_id: (
         "test_agent" if agent_id is None else agent_id
@@ -363,6 +368,11 @@ def agent_execution_dependencies(
             "update_model_call_outcome",
             "execution_for_turn",
             "execution_admission_for_job",
+            "preparation_connections",
+            "execution_connections",
+            "flush_writes",
+            "active_writes",
+            "aget_tuple",
             "execution_queue_record",
             "execution_model_plan_binding",
             "execution_admission",
@@ -379,6 +389,8 @@ def agent_execution_dependencies(
         ]
     )
     saver.transcript_item_anchors.return_value = {}
+    saver.flush_writes = AsyncMock()
+    saver.active_writes.return_value = None
     saver.accepted_user_message.side_effect = accepted_inputs.read_user_message
     saver.execution_admission_for_job.side_effect = accepted_inputs.read_admission
     def read_execution_admission(session_id, *, thread_id, execution_id, checkpoint_ns=""):
@@ -388,6 +400,7 @@ def agent_execution_dependencies(
         admission, = [candidate for candidate in admissions if candidate.execution_id == execution_id]
         return admission
     saver.execution_queue_record.return_value.input.model_plan_id = "default"
+    saver.execution_queue_record.return_value.input.reasoning_effort = None
     saver.execution_queue_record.return_value.claim_generation = 1
     saver.execution_model_plan_binding.side_effect = lambda _admission, *, checkpoint_ns, binding=None: (
         binding if binding is not None else config_service.freeze_model_plan_binding("test_agent", "default")
@@ -458,8 +471,8 @@ def agent_execution_dependencies(
 
     def commit_tool_result(
         *, session_id: str, thread_id: str, job_id: str,
-        completion: ToolResultCompletion, recovery: bool = False, checkpoint_ns: str = "",
-    ) -> CanonicalItemRecord:
+        completion: ToolResultCompletion, recovery: ToolResultRecovery | None = None, checkpoint_ns: str = "",
+    ) -> CanonicalItemRecord | None:
         if checkpoint_ns:
             raise ValueError(f"测试工具终态不接受 checkpoint namespace: {checkpoint_ns!r}")
         if recovery and completion.tool_outcome != "unknown":
@@ -677,12 +690,14 @@ def _build_agent_execution_service(dependencies):
 @pytest.mark.asyncio
 async def test_run_step_pins_snapshot_through_async_tool_stage(
     agent_execution_dependencies,
+    monkeypatch: pytest.MonkeyPatch,
 ):
     service = _build_agent_execution_service(agent_execution_dependencies)
     base = agent_execution_dependencies["config_service"].get_snapshot.return_value
     payload = base.to_dict()
     payload["context"]["source_messages"]["grouping"] = "separate"
     snapshot = build_config_snapshot(payload, source_paths=base.source_paths, graph=base.graph)
+    monkeypatch.setattr(type(snapshot), "to_dict", lambda _: pytest.fail("执行和资源激活不得重新解析整份配置"))
     active_snapshot: ContextVar[object | None] = ContextVar(
         "test_config_snapshot", default=None
     )
@@ -1775,6 +1790,23 @@ async def test_execution_builds_single_agent_runtime_without_model_override(
 
 
 @pytest.mark.asyncio
+async def test_resume_rejects_moved_checkpoint_before_running_tools(agent_execution_dependencies):
+    deps = agent_execution_dependencies
+    saver = deps["dependency_provider"].get_checkpointer.return_value
+    saver.aget_tuple = AsyncMock(return_value=CheckpointTuple(config={}, checkpoint=empty_checkpoint(), metadata={}))
+    with pytest.raises(CheckpointRecoveryRejectedError, match="已不是当前执行头"):
+        await _run_accepted_step(
+            _build_agent_execution_service(deps), deps,
+            session_id="test", thread_id="thr_test", agent_id="test_agent", message="仅恢复原工具",
+            job_id="job_test", execution_binding=_user_execution_binding("job_test"),
+            message_id="msg_test", message_created_at="2026-07-14T00:00:00+00:00",
+            resume_checkpoint_id="stale-checkpoint",
+        )
+    assert "checkpoint_id" not in saver.aget_tuple.await_args.args[0]["configurable"]
+    saver.execution_connections.assert_not_called()
+
+
+@pytest.mark.asyncio
 async def test_agent_runtime_build_exception_propagates(agent_execution_dependencies):
     """Agent runtime 构建阶段异常会传播给调用方。"""
     deps = agent_execution_dependencies
@@ -1919,7 +1951,7 @@ async def test_agent_loop_retry_keeps_model_attempt_boundaries(
         call.args[0]
         for call in agent_execution_dependencies[
             "message_stream_store"
-        ].open.return_value.commit.await_args_list
+        ].open.return_value.emit.await_args_list
     ]
     assert committed_types.count("model.started") == 2
     assert committed_types.count("model.completed") == 2
@@ -1931,7 +1963,7 @@ async def test_agent_loop_retry_keeps_model_attempt_boundaries(
         call.args[1]["outcome"]
         for call in agent_execution_dependencies[
             "message_stream_store"
-        ].open.return_value.commit.await_args_list
+        ].open.return_value.emit.await_args_list
         if call.args[0] == "model.completed"
     ]
     assert completed_outcomes == ["validation_failed", "accepted"]
@@ -2206,6 +2238,28 @@ async def test_job_timeout_cancel_closes_stream_as_timed_out(
 
 
 @pytest.mark.asyncio
+async def test_interrupt_accepted_before_scope_registration_prevents_first_dispatch(agent_execution_dependencies):
+    service = _build_agent_execution_service(agent_execution_dependencies)
+    token = current_job_interrupt.set(JobInterrupt("intr_before_scope", reminder_persisted=True))
+    try:
+        with (
+            patch("app.services.orchestration.agent_execution_service.assemble_agent") as assemble,
+            patch("app.services.orchestration.execution_step.retry.process_agent_event_stream") as dispatch,
+            pytest.raises(asyncio.CancelledError),
+        ):
+            await _run_accepted_step(service, agent_execution_dependencies,
+                session_id="ses_early_interrupt", message="打断", agent_id="test_agent",
+                job_id="job_early_interrupt", execution_binding=_user_execution_binding("job_early_interrupt"),
+                message_id="msg_early_interrupt", message_created_at="2026-07-20T00:00:00+00:00", thread_id="thr_test",
+            )
+        assemble.assert_not_called()
+        dispatch.assert_not_called()
+        agent_execution_dependencies["message_stream_store"].open.return_value.close_from_execution.assert_not_awaited()
+    finally:
+        current_job_interrupt.reset(token)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("error", [asyncio.CancelledError(), RuntimeError("工具停止后抛出异常")])
 async def test_cancelled_after_user_interrupt_leaves_terminal_to_job(
     agent_execution_dependencies, error,
@@ -2458,6 +2512,46 @@ async def test_mcp_catalog_change_updates_resident_registry_without_rebuilding_r
 
 
 @pytest.mark.asyncio
+async def test_environment_key_rotation_during_build_cannot_mislabel_resident_model(
+    agent_execution_dependencies, workspace_config_service, monkeypatch,
+):
+    config = agent_execution_dependencies["config_service"]
+    plan = config.freeze_model_plan_binding("test_agent", "default")
+    plan["models"][0]["api_key"] = "${TEST_RUNTIME_KEY}"
+    config.use_llm_credentials.side_effect = workspace_config_service.use_llm_credentials
+    service = _build_agent_execution_service(agent_execution_dependencies)
+    monkeypatch.setenv("TEST_RUNTIME_KEY", "first")
+
+    def build(*, model_plan, **_kwargs):
+        # 生成驻留键之后、编译线程实际展开凭据之前发生轮换。
+        monkeypatch.setenv("TEST_RUNTIME_KEY", "second")
+        return workspace_config_service.expand_llm_model(model_plan["models"][0])["api_key"]
+
+    async def acquire(job_id):
+        return await service._acquire_step_agent(
+            admission=ExecutionAdmission(
+                session_id="ses_environment", thread_id="thr_test", execution_id=f"exec_{job_id}",
+                job_id=job_id, admission_idempotency_key=f"adm_{job_id}", execution_origin="turn", turn_id=f"turn_{job_id}",
+            ),
+            agent_id="test_agent", execution_overrides={}, model_visibility_overrides={}, model_plan=plan,
+        )
+
+    try:
+        with patch("app.services.orchestration.agent_execution_service.assemble_agent", side_effect=build) as builder:
+            async with await acquire("first") as first:
+                assert first.runtime.agent == "first"
+            async with await acquire("second") as second:
+                assert second.generation > first.generation and second.runtime.agent == "second"
+                current = second.runtime
+            async with await acquire("same") as same:
+                assert same.runtime is current
+            assert builder.call_count == 2
+            assert plan["models"][0]["api_key"] == "${TEST_RUNTIME_KEY}"
+    finally:
+        await service.shutdown()
+
+
+@pytest.mark.asyncio
 async def test_named_secret_rotation_rebuilds_resident_model_on_next_turn(agent_execution_dependencies):
     dependencies = agent_execution_dependencies
     config = dependencies["config_service"]
@@ -2479,7 +2573,7 @@ async def test_named_secret_rotation_rebuilds_resident_model_on_next_turn(agent_
     config.prepare_llm_credentials = AsyncMock(side_effect=resolve_credentials)
 
     @contextmanager
-    def use_credentials(values):
+    def use_credentials(values, *, environment):
         token = prepared.set(values)
         try:
             yield

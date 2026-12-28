@@ -12,9 +12,12 @@ from tests.support.workspaces import (
 )
 
 
-def prepare_communication_workspace(context: TestRunContext, model_port: int, gateway_port: int) -> Path:
+def prepare_communication_workspace(
+    context: TestRunContext, model_port: int, gateway_port: int, *, fresh_identity: bool = False,
+) -> Path:
     workspace = prepare_default_test_workspace(
         workspace_root=context.workspace_root,
+        fresh_identity=fresh_identity,
         template_root=context.project_root / "tests/fixtures/workspaces/default_test_workspace",
     )
     config_path = install_test_workspace_config(

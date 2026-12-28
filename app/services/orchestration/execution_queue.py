@@ -33,6 +33,7 @@ from app.domain.itemized.execution_queue import (
 )
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.domain.itemized.records import RuntimeNoticePayload, task_input_notice
+from app.domain.session_stop import ThreadInterruptBinding
 from app.schemas.internal_v2.attachment import AttachmentRef
 from app.schemas.internal_v2.message import MessageDTO
 from app.schemas.internal_v2.pending_request import (
@@ -235,9 +236,9 @@ class ExecutionQueueService:
         return await run_sync_shielded(self._owner.execution_queue_pause, session_id, thread_id)
 
     async def bind_thread_interrupt(self, session_id: str, thread_id: str, *,
-                                    operation_id: str, execution_id: str | None) -> str | None:
+                                    operation_id: str, binding: ThreadInterruptBinding) -> ThreadInterruptBinding:
         return await run_sync_shielded(
-            self._owner.bind_thread_interrupt, session_id, thread_id, operation_id=operation_id, execution_id=execution_id,
+            self._owner.bind_thread_interrupt, session_id, thread_id, operation_id=operation_id, binding=binding,
         )
 
     async def pause(

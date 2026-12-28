@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field, fields, replace
 
 from app.domain.itemized.enums import (
     ReplacementPolicy,
@@ -11,14 +11,17 @@ from app.domain.itemized.enums import (
     SelectionRole,
 )
 from app.domain.itemized.errors import ItemSchemaError
+from app.domain.itemized.hash.hash_projection import FrozenRefEvidence
 from app.domain.itemized.hash.plan_hash import context_plan_hash
 from app.domain.itemized.hashing import (
     copy_json_value,
 )
 from app.domain.itemized.identity.refs import (
+    CONTEXT_MANIFEST_VERSION,
     ContextRef,
     ToolSetIdentityRef,
     ToolSetRef,
+    isolate_tools,
     ref_identity,
     selection_ref_identity,
 )
@@ -27,7 +30,13 @@ from app.domain.itemized.plans.contributions import (
     ContributionResolver,
     validate_included_overlay_chain,
 )
-from app.domain.itemized.selection import ContextSelectionEntry
+from app.domain.itemized.selection import (
+    AdoptedSelection,
+    ContextSelectionEntry,
+    LocalRefIndex,
+    PlanRefs,
+    explicit_entries,
+)
 from app.domain.itemized.serialization import ordered_selection
 from app.domain.itemized.validation import _non_empty_string
 
@@ -37,37 +46,60 @@ class ContextRequestPlan:
     session_id: str
     thread_id: str
     plan_id: str
-    refs: tuple[ContextRef, ...]
+    refs: PlanRefs
     contributions: tuple[ContextContribution, ...] = ()
     tool_snapshot: tuple[Mapping[str, object], ...] = ()
     history_view_revision: int = 0
     source_overlay_epoch: int = 0
     compiler_version: str = "itemized-context-v1"
-    format_version: int = 2
+    format_version: int = CONTEXT_MANIFEST_VERSION
     active_view_id: str | None = None
     selection_policy: str = "active_view"
     plan_state: str = "unsealed"
     assembly_id: str | None = None
     tool_set_refs: tuple[ToolSetRef, ...] = ()
-    selection: tuple[ContextSelectionEntry, ...] = ()
+    selection: tuple[ContextSelectionEntry, ...] | AdoptedSelection = ()
     plan_creation_idempotency_key: str | None = None
+    v2_evidence: tuple[FrozenRefEvidence, ...] | None = None
+
+    local_index: LocalRefIndex | None = field(default=None, repr=False, compare=False)
+
+    @property
+    def source_refs(self) -> tuple[ContextRef, ...]:
+        if self.local_index is not None:
+            return tuple(ref for _, ref in self.local_index.sources)
+        return tuple(ref for ref in self.refs if ref.ref_type == "request_only")
 
     def __getattribute__(self, name: str) -> object:
         value = object.__getattribute__(self, name)
         return copy_json_value(value) if name == "tool_snapshot" else value
 
+    def __eq__(self, other: object) -> bool:
+        if type(self) is not type(other):
+            return NotImplemented
+        # 比较全部计划字段，但不调用对外的可变工具快照 getter。
+        return self is other or all(
+            object.__getattribute__(self, item.name) == object.__getattribute__(other, item.name)
+            for item in fields(self) if item.compare
+        )
+
     def __post_init__(self) -> None:
         for name in ("refs", "contributions", "tool_set_refs", "selection"):
+            if name == "refs" and self.local_index is not None and self.refs is self.local_index.refs:
+                continue
+            if name == "selection" and isinstance(self.selection, AdoptedSelection):
+                self.selection.require_binding(self.assembly_id, self.refs)
+                continue
             object.__setattr__(self, name, tuple(getattr(self, name)))
         tools = object.__getattribute__(self, "tool_snapshot")
         if any(not isinstance(tool, Mapping) for tool in tools):
             raise ItemSchemaError("ContextRequestPlan.tool_snapshot 元素必须是 object")
-        object.__setattr__(self, "tool_snapshot", copy_json_value(tuple(tools)))
+        object.__setattr__(self, "tool_snapshot", isolate_tools(tuple(tools)))
         _non_empty_string(self.session_id, "ContextRequestPlan.session_id")
         _non_empty_string(self.thread_id, "ContextRequestPlan.thread_id")
         _non_empty_string(self.plan_id, "plan_id")
-        if type(self.format_version) is not int or self.format_version != 2:
-            raise ItemSchemaError("ContextRequestPlan.format_version 必须为 2")
+        if type(self.format_version) is not int or self.format_version != CONTEXT_MANIFEST_VERSION:
+            raise ItemSchemaError(f"ContextRequestPlan.format_version 必须为 {CONTEXT_MANIFEST_VERSION}")
         for name, value in (
             ("history_view_revision", self.history_view_revision),
             ("source_overlay_epoch", self.source_overlay_epoch),
@@ -97,7 +129,16 @@ class ContextRequestPlan:
                 self.plan_creation_idempotency_key,
                 "ContextRequestPlan.plan_creation_idempotency_key",
             )
-        for ref in self.refs:
+        if self.local_index is not None:
+            if self.local_index.refs is not self.refs:
+                # 试算、改序或替换了引用，不能继承原顺序的校验结论。
+                object.__setattr__(self, "local_index", None)
+            else:
+                self.local_index.require_owner(self.session_id, self.thread_id)
+        checked = self.source_refs if self.local_index is not None and (
+            not self.selection or isinstance(self.selection, AdoptedSelection)
+        ) else self.refs
+        for ref in checked:
             if not isinstance(ref, ContextRef):
                 raise ItemSchemaError("ContextRequestPlan.refs 元素非法")
             # 派生来源保留 fork 历史的原 owner；读取授权由 rollout 的冻结 scope 核验。
@@ -112,7 +153,7 @@ class ContextRequestPlan:
         # 复用thread-qualified identity建selection查找表并完成唯一性校验。
         # sibling thread 的同名ref不能互相覆盖。
         ref_registry: dict[tuple[str, ...], ContextRef] = {}
-        for ref in self.refs:
+        for ref in checked:
             identity = ref_identity(ref)
             if identity in ref_registry:
                 raise ItemSchemaError(
@@ -171,6 +212,7 @@ class ContextRequestPlan:
                 raise ItemSchemaError(
                     "sealed plan contribution_ordinal 必须从 0 连续递增"
                 )
+        explicit = explicit_entries(self.selection)
         tool_registry: dict[str, ToolSetRef] = {}
         for ref in self.tool_set_refs:
             if not isinstance(ref, ToolSetRef):
@@ -188,14 +230,18 @@ class ContextRequestPlan:
             tool_registry[ref.ref_id] = ref
             if not any(
                 not entry.included and entry.ref == ref.identity_ref()
-                for entry in self.selection
+                for entry in explicit
             ):
                 ref.validate_manifest()
-        ordered_selection(self.selection)
-        if any(entry.assembly_id != self.assembly_id for entry in self.selection):
+        if isinstance(self.selection, AdoptedSelection):
+            if len({selection_ref_identity(e.ref) for e in explicit}) != len(explicit):
+                raise ItemSchemaError("selection 不得重复引用同一个 ref")
+        else:
+            ordered_selection(self.selection)
+        if any(entry.assembly_id != self.assembly_id for entry in explicit):
             raise ItemSchemaError("selection entry 必须绑定当前 plan assembly")
         contribution_resolver = ContributionResolver(self.contributions if self.selection else ())
-        for entry in self.selection:
+        for entry in explicit:
             if not isinstance(entry, ContextSelectionEntry):
                 raise ItemSchemaError("ContextRequestPlan.selection 元素非法")
             ref = entry.ref
@@ -221,9 +267,10 @@ class ContextRequestPlan:
                         "plan-order-integrity: tool_set selection 不得绑定 contribution/detail"
                     )
                 continue
-            if identity not in ref_registry:
+            registered_ref = ref_registry.get(identity)
+            if registered_ref is None:
                 raise ItemSchemaError("selection ContextRef 不在 plan registry")
-            if ref_registry[identity] != ref:
+            if registered_ref is not ref and registered_ref != ref:
                 raise ItemSchemaError(
                     "plan-order-integrity: selection ContextRef manifest 不一致"
                 )
@@ -286,7 +333,7 @@ class ContextRequestPlan:
                         "plan-order-integrity: selection contribution_ordinal 不一致"
                     )
 
-        validate_included_overlay_chain(self.selection, self.contributions)
+        validate_included_overlay_chain(explicit, self.contributions)
 
     def seal_for_assembly(
         self,
@@ -335,23 +382,7 @@ class ContextRequestPlan:
                     "与 ref provenance 不一致"
                 )
         bound_tool_refs = tuple(
-            ToolSetRef(
-                session_id=tool_ref.session_id,
-                thread_id=tool_ref.thread_id,
-                ref_id=tool_ref.ref_id,
-                plan_id=tool_ref.plan_id,
-                source_revision=tool_ref.source_revision,
-                tool_set_schema=tool_ref.tool_set_schema,
-                tool_set_schema_version=tool_ref.tool_set_schema_version,
-                tool_policy_version=tool_ref.tool_policy_version,
-                content_length=tool_ref.content_length,
-                content_hash=tool_ref.content_hash,
-                protection=tool_ref.protection,
-                availability=tool_ref.availability,
-                tool_policy=tool_ref.tool_policy,
-                tools=tool_ref.tools,
-                assembly_id=assembly_id,
-            )
+            tool_ref.bind_assembly(assembly_id)
             for tool_ref in self.tool_set_refs
         )
         selected_contribution_ids = {
@@ -413,6 +444,10 @@ class ContextRequestPlan:
             plan_creation_idempotency_key=self.plan_creation_idempotency_key,
         )
 
+    def with_same_tool_snapshot(self, **changes: object) -> ContextRequestPlan:
+        """结构变更沿用本次工具快照，不经公开 getter 回拷整份定义。"""
+        return replace(self, tool_snapshot=object.__getattribute__(self, "tool_snapshot"), **changes)
+
     def plan_hash(self) -> str:
         return context_plan_hash(self)
 
@@ -440,6 +475,8 @@ class ContextRequestPlan:
             "compiler_version": self.compiler_version,
             "plan_creation_idempotency_key": self.plan_creation_idempotency_key,
         }
+        if self.v2_evidence is not None:
+            result["v2_evidence"] = [list(row) for row in self.v2_evidence]
         if include_plan_hash:
             result["plan_hash"] = self.plan_hash()
         return result

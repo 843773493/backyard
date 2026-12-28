@@ -10,7 +10,7 @@ const baseURL = process.env.BACKYARD_BROWSER_BASE_URL;
 const cdpPort = process.env.BACKYARD_BROWSER_CDP_PORT;
 const artifact = name => join(process.env.BACKYARD_BROWSER_ARTIFACT_ROOT, name);
 const run = TestRunContext.fromTestFile('tests/integration/clients/web/test_assisted_settings.py');
-const evidence = { phase: 'launch', sessions: [], approvals: [], planned: [], errors: [] };
+const evidence = { phase: 'launch', sessions: [], operations: [], approvalPosts: 0, planned: [], errors: [] };
 let page, failure;
 try {
   const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,
@@ -58,7 +58,11 @@ try {
   };
 
   const source = async () => (await api('/api/v1/config/sources/workspace_root_mutable_override', undefined, headers)).data;
-  const second = process.env.BACKYARD_BROWSER_SECOND_PROVIDER === '1';
+  const second = process.env.BACKYARD_BROWSER_SCENARIO === 'new-provider';
+  const explicit = process.env.BACKYARD_BROWSER_SCENARIO === 'explicit-approval';
+  page.on('request', request => {
+    if (request.method() === 'POST' && new URL(request.url()).pathname.endsWith('/approvals')) evidence.approvalPosts++;
+  });
   const plan = second ? 'daily' : 'naming';
   const location = { version: 2, gateway_id: owner.gateway_id,
     workspace_id: owner.workspace_id, source_key: 'workspace_root_mutable_override', name: '设置验收' };
@@ -85,23 +89,18 @@ try {
     if (second) expect(receipt.request().headers()['x-backyard-client-channel']).toMatch(/^[a-f0-9]{64}$/);
     return { thread, planned, job: (await receipt.json()).data.job_id };
   };
-  let key;
-  for (const step of second ? ['provider', 'create-key', 'credential', 'approve'] : ['reject', 'approve']) {
+  const steps = second ? ['provider', 'credential', 'apply'] : explicit ? ['reject', 'approve'] : ['apply'];
+  for (const step of steps) {
     const creating = step === 'provider';
-    const createKey = step === 'create-key';
-    const binding = createKey || step === 'credential';
-    if (binding) {
-      await chooseTheme(...(createKey ? ['Dark Modern', 'vs-dark'] : ['Light Modern', 'vs']));
-      await page.setViewportSize({ width: createKey ? 1280 : 840, height: 860 });
-    }
-    const decision = step === 'reject' ? 'reject' : 'approve';
+    const binding = step === 'credential';
+    const activate = step === 'apply' || step === 'approve';
     evidence.phase = step;
     // 受控回放使用正式身份工厂的下一次预览 ID，审批和配置服务仍绑定真实调用。
     const previewId = await testControl({ action: 'next_uuid', namespace: 'settings_preview' });
     const tool = (id, name, args) => ({ label: id, calls: [{ id, name: 'invoke_extension_tool',
       arguments: { tool_name: name, arguments: args } }] });
     const preview = 'preview-' + step;
-    const reply = decision === 'reject' ? '已取消设置变更。' : '设置提交已结算。';
+    const reply = binding ? '请本人在服务商设置中选择凭据。' : step === 'reject' ? '已取消设置变更。' : '设置提交已结算。';
     const change = binding ? { model_action: { action: 'credential', provider_id: 'secondary' } } : creating ? {
       providers: { secondary: { name: '第二服务', connection: { endpoint: url.replace('/chat/completions', ''),
         custom_llm_provider: 'openai', protocol: 'chat_completions' } } },
@@ -111,103 +110,103 @@ try {
     const { thread, planned, job } = await send(binding ? '请为第二服务绑定凭据。' : creating ? '建立第二服务和日常方案，等我绑定密钥。'
       : '只为当前工作区开启后台自动命名，选择方案 ' + plan, [
       tool(preview, 'preview_settings', change),
-      tool('apply-' + decision, 'apply_settings', { preview_id: previewId }),
-      { label: 'result-' + decision, text: reply },
+      tool('apply-' + step, 'apply_settings', { preview_id: previewId }),
+      ...(activate ? [tool('read-after-apply', 'read_settings', { domain: 'task', identity: 'automatic' })] : []),
+      { label: 'result-' + step, text: reply },
     ]);
-    evidence.approvals.push({ decision, previewId, preview, apply: planned[1] });
-    const trigger = thread.locator('.composer [data-status-section="approval"]');
-    await expect(trigger).toBeVisible({ timeout: 60000 });
-    await trigger.press('Enter');
-    const form = thread.locator('.composer-tool-approvals');
-    const fields = form.locator('.settings-approval dd');
-    await expect(fields).toHaveCount(6, { timeout: 30000 });
-    await expect(fields.nth(0)).toContainText(owner.workspace_id);
-    if (binding) {
-      await expect(fields.nth(0)).toContainText(new URL(url).origin);
-      await expect(fields.nth(1)).toContainText('secondary');
-      await expect(fields.nth(2)).toContainText('选择或新建凭据');
-      await expect(fields.nth(4)).toContainText('Gateway 密钥库');
-    } else {
-      await expect(fields.nth(2)).toContainText(creating ? 'secondary' : 'automatic');
+    if (activate) evidence.readbackRequest = planned.at(-1);
+    evidence.operations.push({ step, previewId, preview, apply: planned[1], result: planned[2] });
+    if (explicit) {
+      const decision = step;
+      const trigger = thread.locator('.composer [data-status-section="approval"]');
+      await expect(trigger).toBeVisible({ timeout: 60000 });
+      await trigger.press('Enter');
+      const form = thread.locator('.composer-tool-approvals');
+      const fields = form.locator('.settings-approval dd');
+      await expect(fields).toHaveCount(6, { timeout: 30000 });
+      await expect(fields.nth(0)).toContainText(owner.workspace_id);
+      await expect(fields.nth(2)).toContainText('automatic');
       await expect(fields.nth(3)).toContainText(plan);
-      await expect(fields.nth(4)).toContainText(creating ? '未绑定凭据' : '最新用户消息');
+      await expect(fields.nth(4)).toContainText('最新用户消息');
       await expect(fields.nth(4)).toContainText(new URL(url).origin);
-    }
-    const select = form.getByLabel('操作决定');
-    expect(await select.locator('option').evaluateAll(options => options.map(option => option.value))).toEqual(['', 'approve', 'reject']);
-    expect((await source()).jsonc).toBe(original.jsonc);
-    if (decision === 'approve' && !second) {
-      for (const [theme, scheme, width] of [['Dark Modern', 'vs-dark', 1280], ['Light Modern', 'vs', 840]]) {
-        await chooseTheme(theme, scheme);
-        await page.setViewportSize({ width, height: 860 });
-        if (!(await form.isVisible())) await trigger.click();
-        await expect(fields.first()).toBeVisible();
-        await checkContrast(scheme);
-        expect(await form.evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
-      }
-    }
-    await select.press('ArrowDown');
-    if (decision === 'reject') await page.keyboard.press('ArrowDown');
-    await expect(select).toHaveValue(decision);
-    await page.keyboard.press('Tab');
-    if (decision === 'reject') {
-      await expect(form.getByRole('textbox')).toBeFocused();
-      await page.keyboard.press('Tab');
-    }
-    await expect(form.getByRole('button', { name: '提交审批决定', exact: true })).toBeFocused();
-    const submitted = page.waitForResponse(response => response.url().endsWith('/jobs/' + job + '/approvals')
-        && response.request().method() === 'POST');
-    await page.keyboard.press('Enter');
-    const response = await submitted;
-    expect(response.status()).toBe(200);
-    expect(response.request().postDataJSON().responses[0].decisions[0].type).toBe(decision);
-    if (binding) {
-      const quick = page.locator('.quick-input-widget');
-      if (createKey) {
-        await quick.locator('.monaco-list-row').filter({ hasText: '新建凭据' }).click();
-        const name = quick.locator('input').first();
-        await expect(name).toBeFocused();
-        await name.fill('命名验收密钥');
-        await name.press('Enter');
-        const password = quick.locator('input[type="password"]');
-        await expect(password).toBeFocused();
-        const created = page.waitForResponse(response => response.request().method() === 'POST'
-          && new URL(response.url()).pathname === '/api/gateway/secrets');
-        await password.fill('test-secret-secondary-naming');
-        await password.press('Enter');
-        key = (await (await created).json()).data.item;
-        expect(key.bindings).toContainEqual(expect.objectContaining({ purpose: 'model', provider_id: 'secondary',
-          target: url.replace('/chat/completions', '') }));
-      } else {
-        await quick.locator('.monaco-list-row').filter({ hasText: '命名验收密钥' }).click();
-      }
-      const dialog = page.locator('.monaco-dialog-box');
-      await expect(dialog).toContainText('secret:' + key.id);
-      await expect(dialog).toContainText(owner.workspace_id);
-      await expect(dialog).toContainText('secondary');
+      const select = form.getByLabel('操作决定');
+      expect(await select.locator('option').evaluateAll(options => options.map(option => option.value))).toEqual(['', 'approve', 'reject']);
       expect((await source()).jsonc).toBe(original.jsonc);
-      await checkContrast('credential-' + step, '.monaco-dialog-box');
-      const finish = page.waitForResponse(r => r.url().endsWith('/client-actions/reply') && r.request().postDataJSON().phase === 'finish');
-      if (createKey) await page.keyboard.press('Escape');
-      else await dialog.locator('.dialog-buttons .monaco-button:not(.secondary)').press('Enter');
-      const result = (await finish).request().postDataJSON().result;
-      expect(result).toEqual(createKey ? { state: 'unverified' } : { state: 'selected', reference: 'secret:' + key.id });
-      await page.setViewportSize({ width: 1280, height: 860 });
+      if (decision === 'approve') {
+        for (const [theme, scheme, width] of [['Dark Modern', 'vs-dark', 1280], ['Light Modern', 'vs', 840]]) {
+          await chooseTheme(theme, scheme);
+          await page.setViewportSize({ width, height: 860 });
+          if (!(await form.isVisible())) await trigger.click();
+          await expect(fields.first()).toBeVisible();
+          await checkContrast(scheme);
+          expect(await form.evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
+        }
+      }
+      await select.press('ArrowDown');
+      if (decision === 'reject') await page.keyboard.press('ArrowDown');
+      await expect(select).toHaveValue(decision);
+      await page.keyboard.press('Tab');
+      if (decision === 'reject') {
+        await expect(form.getByRole('textbox')).toBeFocused();
+        await page.keyboard.press('Tab');
+      }
+      await expect(form.getByRole('button', { name: '提交审批决定', exact: true })).toBeFocused();
+      const submitted = page.waitForResponse(response => response.url().endsWith('/jobs/' + job + '/approvals')
+          && response.request().method() === 'POST');
+      await page.keyboard.press('Enter');
+      const response = await submitted;
+      expect(response.status()).toBe(200);
+      expect(response.request().postDataJSON().responses[0].decisions[0].type).toBe(decision);
     }
     await expect(thread.getByText(reply, { exact: true })).toBeVisible({ timeout: 30000 });
-    if (decision === 'reject' || createKey) expect((await source()).jsonc).toBe(original.jsonc);
-    if (creating || binding) original = await source();
-    if (binding && !createKey) {
+    if (step === 'reject' || binding) expect((await source()).jsonc).toBe(original.jsonc);
+    if (creating) original = await source();
+    if (binding) {
+      const quick = page.locator('.quick-input-widget');
+      await expect(quick).not.toBeVisible();
+      await expect(page.locator('.monaco-dialog-box')).not.toBeVisible();
+      evidence.phase = 'manual-credential';
+      await command('backyard.settings.modelsProviders', location, 'secondary');
+      const form = page.locator('.configuration-entities[data-definition-kind="providers"]');
+      const connection = form.locator('.configuration-provider-connection');
+      await expect(connection).toBeVisible();
+      if (!(await connection.evaluate(node => node.open))) await connection.locator(':scope > summary').click();
+      const setKey = form.getByRole('button', { name: '设置 API 密钥', exact: true }).first();
+      await setKey.click();
+      await quick.locator('.monaco-list-row').filter({ hasText: '新建凭据' }).click();
+      const name = quick.locator('input').first();
+      await expect(name).toBeFocused();
+      await name.fill('命名验收密钥');
+      await name.press('Enter');
+      const password = quick.locator('input[type="password"]');
+      await expect(password).toBeFocused();
+      const created = page.waitForResponse(response => response.request().method() === 'POST'
+        && new URL(response.url()).pathname === '/api/gateway/secrets');
+      await password.fill('test-secret-secondary-naming');
+      await password.press('Enter');
+      const key = (await (await created).json()).data.item;
+      expect(key.bindings).toContainEqual(expect.objectContaining({ purpose: 'model', provider_id: 'secondary',
+        target: url.replace('/chat/completions', '') }));
+      expect((await source()).jsonc).toBe(original.jsonc);
+      const write = page.waitForResponse(response => response.request().method() === 'PUT'
+        && new URL(response.url()).pathname === '/api/v1/config/sources/' + location.source_key);
+      await form.getByRole('button', { name: '保存来源', exact: true }).click();
+      const saved = await write;
+      expect(saved.status()).toBe(200);
+      expect((await saved.json()).data.edit.source_saved).toBe(true);
+      original = await source();
       expect(original.jsonc).toContain('secret:' + key.id);
       expect(original.jsonc).not.toContain('test-secret-secondary-naming');
-      const exported = await api('/api/v1/config/sources/' + location.source_key + '/definition-sync?kind=providers&item=secondary',
-        undefined, headers);
-      expect(exported.data.definitions.secondary.models.small.model).toBe('secondary-naming');
+      const endpoint = '/api/v1/config/sources/' + location.source_key + '/definition-sync';
+      const catalog = await api(endpoint, undefined, headers);
+      const exported = await api(endpoint + '?item=providers/secondary&source_revision=' + catalog.data.source_revision, undefined, headers);
+      expect(exported.data.definitions.providers.secondary.models.small.model).toBe('secondary-naming');
       expect(JSON.stringify(exported.data)).not.toContain(key.id);
       expect(JSON.stringify(exported.data)).not.toContain('test-secret-secondary-naming');
       expect(original.effective.llm.model_plans.daily.primary).toMatchObject({ provider_id: 'secondary', model_id: 'small' });
     }
   }
+  expect(evidence.approvalPosts).toBe(explicit ? 2 : 0);
   evidence.phase = 'effective';
   const saved = await source();
   const expected = structuredClone(original.effective);
@@ -218,7 +217,8 @@ try {
   evidence.revision = saved.active_revision;
   const title = '隔离目录检查';
   const { thread } = await send('请检查隔离目录', [
-    { label: 'automatic-name', text: title, model: second ? 'secondary-naming' : model }, { label: 'normal-chat', text: '目录检查完毕。' },
+    { label: 'automatic-name', origin: 'internal', text: title, model: second ? 'secondary-naming' : model },
+    { label: 'normal-chat', origin: 'turn', text: '目录检查完毕。' },
   ]);
   await expect(thread.getByText('目录检查完毕。', { exact: true })).toBeVisible({ timeout: 30000 });
   await expect(page.locator('.native-session-navigation').getByText(title, { exact: true })).toBeVisible();

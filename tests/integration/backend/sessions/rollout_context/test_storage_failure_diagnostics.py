@@ -8,9 +8,9 @@ from pathlib import Path
 
 import pytest
 
+from app.api import session_turns
 from app.core.filesystem import native_io_path
 from app.core.path_utils import workspace_context
-from app.domain.itemized.serialization import normalize_wire_request
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
@@ -32,6 +32,7 @@ from tests.support.diagnostic_failures import (
     diagnostic_sink as diagnostic_sink,  # noqa: PLC0414 — 日志写入实际产生 ENOTDIR。
 )
 from tests.support.rollout.request_snapshots import read_retained_request_snapshots
+from tests.support.sealed_request_audit import assert_ordinary_dispatch
 
 
 @pytest.mark.parametrize("source_case", [{"managed_gateway": True}], indirect=True)
@@ -66,10 +67,10 @@ async def test_public_history_keeps_original_failure_and_recovers(
         path = index if fault == "index_inspection" else lock
         failure = PermissionError(errno.EACCES, f"原生存储拒绝 {path}", str(path))
         diagnostic_sink.primary = failure if logging_unavailable else None
-        original_inspect, original_open = Path.is_symlink, Path.open
+        original_inspect, original_open = Path.lstat, Path.open
         observations = 0
 
-        def inspect(target: Path) -> bool:
+        def inspect(target: Path):
             nonlocal observations
             if target in (index, native_io_path(index)):
                 observations += 1
@@ -82,13 +83,24 @@ async def test_public_history_keeps_original_failure_and_recovers(
                 raise failure
             return original_open(target, *args, **kwargs)
 
+        # 日志只持有安全文本，异常身份及 cause 在真实 HTTP 投影入口核实。
+        projected = []
+        detail = session_turns.failure_detail
+
+        def capture(error, **kwargs):
+            projected.append(error)
+            return detail(error, **kwargs)
+
         for entry in ("bootstrap", "history"):
             before = await _history_request(case.client, session, thread, entry)
             assert before.status_code == 200, before.text
             observations = 0
+            projected.clear()
+            caplog.clear()
             with monkeypatch.context() as patch:
+                patch.setattr(session_turns, "failure_detail", capture)
                 if fault == "index_inspection":
-                    patch.setattr(Path, "is_symlink", inspect)
+                    patch.setattr(Path, "lstat", inspect)
                 else:
                     patch.setattr(Path, "open", open_lock)
                 failed = await _history_request(case.client, session, thread, entry)
@@ -99,18 +111,15 @@ async def test_public_history_keeps_original_failure_and_recovers(
             assert str(diagnostic_sink.destination) not in failed.text
             if fault == "index_inspection":
                 assert observations == 2
-            native_logs = [record for record in caplog.records if record.exc_info and record.exc_info[1] is failure]
-            assert native_logs and str(path) in caplog.text
-            projected = [record.exc_info[1] for record in caplog.records
-                         if record.exc_info and record.exc_info[1] is not None
-                         and record.exc_info[1].__cause__ is failure]
-            assert projected
-            for error in projected:
-                assert isinstance(error, PermissionError) and error.errno == errno.EACCES
-                assert error.filename is None and str(path) not in str(error)
-                assert ("diagnostic_sink_error=" in str(error)) is logging_unavailable
-                if logging_unavailable:
-                    assert f"diagnostic_sink_error={sink_type}" in str(error)
+            native, = [record for record in caplog.records if getattr(record, "storage_path", None) == str(path)]
+            assert native.exc_info is None and str(failure) in native.getMessage()
+            error, = projected
+            assert error.__cause__ is failure
+            assert isinstance(error, PermissionError) and error.errno == errno.EACCES
+            assert error.filename is None and str(path) not in str(error)
+            assert ("diagnostic_sink_error=" in str(error)) is logging_unavailable
+            if logging_unavailable:
+                assert f"diagnostic_sink_error={sink_type}" in str(error)
 
             def probe_writer() -> None:
                 with storage._lock(thread, "", session_id=session):
@@ -125,7 +134,8 @@ async def test_public_history_keeps_original_failure_and_recovers(
             assert restored.json()["data"] == before.json()["data"]
             assert canonical.read_bytes() == original_bytes
 
-        assert len(diagnostic_sink.errors) == (2 if logging_unavailable else 0)
+        # 两次请求各记录一次原生存储错误与一次公开历史错误。
+        assert len(diagnostic_sink.errors) == (4 if logging_unavailable else 0)
         assert all(type(error) is type(expected_sink.value) and error.errno == expected_sink.value.errno
                    for error in diagnostic_sink.errors)
         if logging_unavailable:
@@ -143,8 +153,7 @@ async def test_public_history_keeps_original_failure_and_recovers(
         for assembly in assemblies:
             assert (assembly.session_id, assembly.thread_id) == (session, thread)
             assert isinstance(assembly.model_call_id, str)
-            assert assembly.request_hash_preimage == normalize_wire_request(case.request(assembly.model_call_id))
-            assembly.validate_hashes()
+            assert_ordinary_dispatch(case.container.checkpointer, assembly, case.request(assembly.model_call_id))
         case.write_actual(f"storage-{fault}-{logging_unavailable}", {
             "session_id": session, "thread_id": thread,
             "job_id": job_id, "successor_id": successor_id,

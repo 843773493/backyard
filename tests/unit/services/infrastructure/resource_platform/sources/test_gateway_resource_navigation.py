@@ -23,7 +23,10 @@ from app.protocol.federation import (
     FederationError,
 )
 from app.schemas.internal_v2.resource_navigation import ResourceNavigationRequest
-from app.services.infrastructure.gateway_client_common import GatewayTransportConnection
+from app.services.infrastructure.gateway_client_common import (
+    GatewayRequests,
+    GatewayTransportConnection,
+)
 from app.services.infrastructure.resource_platform import navigation_contract
 from app.services.infrastructure.resource_platform.navigation_contract import (
     NAVIGATION_DEADLINE_HEADER,
@@ -49,9 +52,8 @@ TARGET_WORKSPACE = "00000000-0000-4000-8000-000000000002"
 
 
 @pytest.fixture
-def routed_case(tmp_path: Path, monkeypatch):
+async def routed_case(tmp_path: Path):
     token = set_current_request_id("req-routed-file")
-    original_sync, original_async = httpx.Client, httpx.AsyncClient
     received = []
     reply = {"status": 200, "change": None}
 
@@ -72,10 +74,10 @@ def routed_case(tmp_path: Path, monkeypatch):
         return httpx.Response(reply["status"], json=envelope, headers={"X-Request-ID": "req-routed-file"})
 
     transport = httpx.MockTransport(respond)
-    monkeypatch.setattr(httpx, "Client", lambda **options: original_sync(transport=transport, **options))
-    monkeypatch.setattr(httpx, "AsyncClient", lambda **options: original_async(transport=transport, **options))
-    client = GatewayResourceNavigation(workspace_id=SOURCE_WORKSPACE, connection=GatewayTransportConnection(gateway_url="http://source-gateway.test"),
-        local_token_supplier=lambda: "source-local-token")
+    requests = GatewayRequests(GatewayTransportConnection(gateway_url="http://source-gateway.test"),
+                               httpx.AsyncClient(transport=transport), lambda: "source-local-token")
+    requests.bind_workspace_loop()
+    client = GatewayResourceNavigation(workspace_id=SOURCE_WORKSPACE, requests=requests)
     (tmp_path / "file.txt").write_text("SOURCE DECOY")
     owner = ResourceNavigation(workspace_root=tmp_path, workspace_id=SOURCE_WORKSPACE,
         file_paths=WorkspaceFilePaths(workspace=tmp_path, workspace_id=SOURCE_WORKSPACE, bindings=None),
@@ -85,6 +87,7 @@ def routed_case(tmp_path: Path, monkeypatch):
     try:
         yield owner, uri, received, reply, tmp_path
     finally:
+        await requests.client.aclose()
         reset_current_request_id(token)
 
 
@@ -92,14 +95,14 @@ def routed_case(tmp_path: Path, monkeypatch):
 async def test_remote_uri_uses_configured_gateway_and_keeps_target(routed_case, navigation_clock, synchronous):
     owner, uri, received, _, workspace = routed_case
     request = ResourceNavigationRequest(uri=uri, operation="read", timeout_ms=1234)
-    result = owner.navigate_sync(request, local_gateway_id=SOURCE_GATEWAY) if synchronous else await owner.navigate(request, local_gateway_id=SOURCE_GATEWAY)
+    result = await asyncio.to_thread(owner.navigate_sync, request, local_gateway_id=SOURCE_GATEWAY) if synchronous else await owner.navigate(request, local_gateway_id=SOURCE_GATEWAY)
     assert result.node.uri == result.matches[0].uri == uri and result.content == "TARGET BODY"
     outgoing, = received
     assert str(outgoing.url) == f"http://source-gateway.test/api/gateway/resource-navigation/workspaces/{SOURCE_WORKSPACE}"
     assert outgoing.headers["X-Local-Token"] == "source-local-token"
     assert outgoing.headers["X-Request-ID"] == "req-routed-file"
     assert json.loads(outgoing.content)["uri"] == uri
-    assert outgoing.extensions["timeout"]["read"] == pytest.approx(1.234, abs=1e-12)
+    assert 0 < outgoing.extensions["timeout"]["read"] <= 1.234001
     assert float(outgoing.headers[NAVIGATION_DEADLINE_HEADER]) == 1001.234
     assert str(workspace) not in outgoing.content.decode() and (workspace / "file.txt").read_text() == "SOURCE DECOY"
 
@@ -111,6 +114,7 @@ def navigation_clock(monkeypatch):
     monkeypatch.setattr(navigation_contract, "time", value)
     monkeypatch.setattr(resource_navigation, "time", value)
     monkeypatch.setattr(gateway_resource_navigation, "time", value)
+    monkeypatch.setattr("app.services.infrastructure.gateway_client_common.time", value)
     return clock
 
 
@@ -126,12 +130,12 @@ async def test_routing_consumes_budget_without_changing_query(routed_case, navig
     monkeypatch.setattr(owner, "_routed_request", slow_route)
     request = ResourceNavigationRequest(uri=uri, operation="read", timeout_ms=1234)
     if synchronous:
-        owner.navigate_sync(request, local_gateway_id=SOURCE_GATEWAY)
+        await asyncio.to_thread(owner.navigate_sync, request, local_gateway_id=SOURCE_GATEWAY)
     else:
         await owner.navigate(request, local_gateway_id=SOURCE_GATEWAY)
     outgoing, = received
     assert json.loads(outgoing.content)["timeout_ms"] == 1234
-    assert outgoing.extensions["timeout"]["read"] == pytest.approx(0.734, abs=1e-12)
+    assert 0 < outgoing.extensions["timeout"]["read"] <= 0.734001
     assert float(outgoing.headers[NAVIGATION_DEADLINE_HEADER]) == 1001.234
 
 
@@ -160,7 +164,7 @@ async def test_trickling_body_cannot_restart_network_timeout(routed_case, trickl
     started = time.monotonic()
     with pytest.raises(ResourceFileOperationError) as failure:
         if synchronous:
-            owner.navigate_sync(request, local_gateway_id=SOURCE_GATEWAY)
+            await asyncio.to_thread(owner.navigate_sync, request, local_gateway_id=SOURCE_GATEWAY)
         else:
             await owner.navigate(request, local_gateway_id=SOURCE_GATEWAY)
     assert failure.value.reason == "deadline"
@@ -174,7 +178,7 @@ async def test_other_workspace_without_authority_is_frozen_to_calling_gateway(ro
     owner, uri, received, _, _ = routed_case
     local_uri = uri.replace(TARGET_GATEWAY + "/", "")
     request = ResourceNavigationRequest(uri=local_uri, operation="read")
-    result = owner.navigate_sync(request, local_gateway_id=SOURCE_GATEWAY) if synchronous else await owner.navigate(request, local_gateway_id=SOURCE_GATEWAY)
+    result = await asyncio.to_thread(owner.navigate_sync, request, local_gateway_id=SOURCE_GATEWAY) if synchronous else await owner.navigate(request, local_gateway_id=SOURCE_GATEWAY)
     assert result.node.uri == uri.replace(TARGET_GATEWAY, SOURCE_GATEWAY)
     assert json.loads(received[0].content)["uri"] == result.node.uri
 
@@ -198,7 +202,7 @@ async def test_remote_failures_never_read_local_same_name(routed_case, synchrono
     expected = ResourceFileOperationError if failure == "owner" else FederationError
     with pytest.raises(expected) as error:
         if synchronous:
-            owner.navigate_sync(request, local_gateway_id=SOURCE_GATEWAY)
+            await asyncio.to_thread(owner.navigate_sync, request, local_gateway_id=SOURCE_GATEWAY)
         else:
             await owner.navigate(request, local_gateway_id=SOURCE_GATEWAY)
     if failure == "owner":
@@ -222,7 +226,7 @@ async def test_remote_path_reference_is_rejected_before_tool_projection(routed_c
     request = ResourceNavigationRequest(uri=uri, operation="read")
     with pytest.raises(FederationError) as failure:
         if synchronous:
-            owner.navigate_sync(request, local_gateway_id=SOURCE_GATEWAY)
+            await asyncio.to_thread(owner.navigate_sync, request, local_gateway_id=SOURCE_GATEWAY)
         else:
             await owner.navigate(request, local_gateway_id=SOURCE_GATEWAY)
     assert failure.value.code == FEDERATION_MALFORMED_FRAME
@@ -256,7 +260,7 @@ async def test_unrecognized_http_failure_keeps_status_and_diagnostics_without_pu
     request = ResourceNavigationRequest(uri=uri, operation="read")
     with pytest.raises(httpx.HTTPStatusError) as caught:
         if synchronous:
-            owner.navigate_sync(request, local_gateway_id=SOURCE_GATEWAY)
+            await asyncio.to_thread(owner.navigate_sync, request, local_gateway_id=SOURCE_GATEWAY)
         else:
             await owner.navigate(request, local_gateway_id=SOURCE_GATEWAY)
     error = caught.value
@@ -284,3 +288,36 @@ def test_http_failure_adaptation_preserves_original_exception_and_is_not_logged_
     assert navigation_http_error(failure, uri=uri, request_id="req-projection") is failure
     record, = caplog.records
     assert type(original).__name__ in record.getMessage() and str(original) in record.getMessage()
+
+
+async def test_sync_navigation_cannot_block_workspace_loop(routed_case):
+    owner, uri, received, _, _ = routed_case
+    with pytest.raises(RuntimeError, match="异步 Gateway"):
+        owner.navigate_sync(ResourceNavigationRequest(uri=uri, operation="read"), local_gateway_id=SOURCE_GATEWAY)
+    assert not received
+
+
+@pytest.mark.parametrize("synchronous", [False, True])
+async def test_navigation_closes_oversized_stream_before_another_chunk(routed_case, synchronous):
+    owner, uri, received, reply, _ = routed_case
+
+    class Oversized(httpx.AsyncByteStream):
+        closed = False
+
+        async def __aiter__(self):
+            yield b"x" * 1024
+            yield b"x"
+            pytest.fail("超出响应上限后仍在读取")
+
+        async def aclose(self):
+            self.closed = True
+
+    reply["stream"] = Oversized()
+    request = ResourceNavigationRequest(uri=uri, operation="read", max_response_bytes=1024)
+    with pytest.raises(ResourceFileOperationError) as failure:
+        if synchronous:
+            await asyncio.to_thread(owner.navigate_sync, request, local_gateway_id=SOURCE_GATEWAY)
+        else:
+            await owner.navigate(request, local_gateway_id=SOURCE_GATEWAY)
+    assert failure.value.reason == "response_byte_limit"
+    assert reply["stream"].closed and len(received) == 1

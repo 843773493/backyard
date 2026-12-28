@@ -686,6 +686,7 @@ message GatewayRemoteConnectionSummaryDTO {
   int64 attempt = 18;
   optional int64 retry_after_ms = 19;
   repeated string actions = 20;
+  string registration_id = 21;
 }
 
 message GatewayResourceDTO {
@@ -872,6 +873,7 @@ message GatewayManagementTargetDTO {
   int64 attempt = 20;
   optional int64 retry_after_ms = 21;
   repeated string actions = 22;
+  optional string registration_id = 23;
 }
 
 message GatewayManagementDirectoryDTO {
@@ -880,6 +882,81 @@ message GatewayManagementDirectoryDTO {
   int64 revision = 3;
   string instance_id = 4;
   int64 sequence = 5;
+}
+
+message GatewayUserDataSourceDTO {
+  optional string gateway_id = 1;
+  optional string connection_id = 2;
+}
+
+message GatewayUserDataResourceDTO {
+  bool enabled = 1;
+  string state = 2;
+  bool readable = 3;
+  bool writable = 4;
+  optional string reason = 5;
+}
+
+message GatewayUserDataStatusDTO {
+  GatewayManagementDirectoryDTO directory = 1;
+  GatewayUserDataSourceDTO source = 2;
+  GatewayUserDataResourceDTO memory = 3;
+  GatewayUserDataResourceDTO skills = 4;
+  GatewayUserDataResourceDTO instructions = 5;
+}
+
+message GatewayUserDataImportItemDTO {
+  string operation_id = 1;
+  string kind = 2;
+  string name = 3;
+  optional string source_text = 4;
+  optional string target_text = 5;
+  optional string preview_token = 6;
+  string state = 7;
+  optional string reason = 8;
+}
+
+message GatewayUserDataImportPreviewDTO {
+  string gateway_id = 1;
+  string target_gateway_id = 2;
+  string connection_id = 3;
+  repeated GatewayUserDataImportItemDTO items = 4;
+}
+
+message GatewayUserDataImportConfirmRequest {
+  string operation_id = 1;
+  string preview_token = 2;
+  bool replace = 3;
+}
+
+message GatewayUserDataImportResultDTO {
+  string operation_id = 1;
+  string state = 2;
+  optional string reason = 3;
+  optional string target_id = 4;
+}
+
+message GatewayUserDataFileDTO {
+  string name = 1;
+  optional string text = 2;
+  string revision = 3;
+  bool writable = 4;
+  optional string reason = 5;
+}
+
+message GatewayUserDataFilesDTO {
+  string gateway_id = 1;
+  string target_gateway_id = 2;
+  string kind = 3;
+  repeated GatewayUserDataFileDTO files = 4;
+}
+
+message GatewayUserDataFileSaveRequest {
+  string kind = 1;
+  string name = 2;
+  string text = 3;
+  string revision = 4;
+  string operation_id = 5;
 }
 
 message GatewayWorkspaceDTO {

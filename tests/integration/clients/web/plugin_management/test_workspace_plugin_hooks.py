@@ -22,45 +22,7 @@ from tests.harness.python.web_workbench import (
 )
 from tests.support.paths import chromium_temporary_environment
 from tests.support.plugin_package import install_plugin, native_plugin_target
-
-PLUGIN = """
-import asyncio, os
-from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
-import uvicorn
-from backyard.gateway.v2.service_plugin_pb2 import PluginHookEvent, PluginHookReply
-from google.protobuf.json_format import MessageToDict, ParseDict
-from backyard_plugin_sdk.commands import plugin_command_router
-from backyard_plugin_sdk.logging import configure_application_logging
-
-configure_application_logging(service="hook-probe")
-app = FastAPI()
-events = []
-
-async def shutdown():
-    server.should_exit = True
-
-@app.middleware("http")
-async def authenticate(request, call_next):
-    if request.headers.get("X-Local-Token") != os.environ["BACKYARD_RUNTIME_CONTROL_TOKEN"]:
-        return JSONResponse({}, status_code=403)
-    return await call_next(request)
-
-app.include_router(plugin_command_router({}, shutdown=shutdown))
-
-@app.post("/services/checks/api/hooks/v1")
-async def observe(request: Request):
-    event = ParseDict(await request.json(), PluginHookEvent())
-    events.append(MessageToDict(event, preserving_proto_field_name=True))
-    return MessageToDict(PluginHookReply(decision="continue"))
-
-@app.get("/services/checks/observed")
-async def observed():
-    return events
-
-server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=int(os.environ["BACKYARD_PLUGIN_PORT"]), log_config=None))
-asyncio.run(server.serve())
-"""
+from tests.support.workspace_plugin_probe import HOOK_PLUGIN
 
 
 @pytest.fixture(autouse=True)
@@ -86,7 +48,7 @@ def test_hook_workspace_authorization_and_revocation(workspace_plugin_case, requ
                 "contributes": {"services": [{"service_id": "checks", "service_type": "hook", "protocol": "http"}],
                                 "hooks": [hook]}}],
         }))
-        package.writestr("entry.py", PLUGIN)
+        package.writestr("entry.py", HOOK_PLUGIN)
 
     def install(path: Path) -> str:
         receipt = install_plugin(lambda route, body: client.post(route, json=body), gateway_id=gateway, path=str(path),
@@ -175,7 +137,7 @@ def test_hook_workspace_authorization_and_revocation(workspace_plugin_case, requ
     replacement = context.artifacts_dir / "hooks-repacked.zip"
     with zipfile.ZipFile(archive) as original, zipfile.ZipFile(replacement, "w") as repacked:
         repacked.writestr("plugin.jsonc", original.read("plugin.jsonc"))
-        repacked.writestr("entry.py", "# 同版本的第二份制品\n" + PLUGIN)
+        repacked.writestr("entry.py", "# 同版本的第二份制品\n" + HOOK_PLUGIN)
     replacement_digest = install(replacement)
     assert replacement_digest != digest
     set_binding(first, True)
@@ -262,7 +224,7 @@ def test_plugin_catalog_recommendations(workspace_plugin_case, request, unused_t
             "package_id": identity["package_id"], "version": identity["package_version"], "name": "Catalog",
             "target": native_plugin_target("python"), "plugins": plugins,
         }))
-        package.writestr("entry.py", PLUGIN)
+        package.writestr("entry.py", HOOK_PLUGIN)
     receipt = install_plugin(lambda path, body: client.post(path, json=body), gateway_id=gateway, path=str(archive))
     measure("installed")
     root = roots[0]

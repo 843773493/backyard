@@ -1,15 +1,15 @@
 from __future__ import annotations
 
-from pathlib import Path
-
 import pytest
 
 from app.agents.policy import ToolMetadata
 from app.services.infrastructure.config_service import ConfigService
 
 
-def _service(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ConfigService:
+@pytest.fixture
+def service(workspace_config_service: ConfigService, workspace_config_snapshots):
     config = {
+        **workspace_config_snapshots.base.to_dict(),
         "default_agent": "coder",
         "agents": {
             "coder": {
@@ -41,20 +41,13 @@ def _service(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ConfigService:
         },
         "development": {"test_tools": False},
     }
-    service = ConfigService(
-        config_dir=Path.cwd() / "configs",
-        config_path=tmp_path / "workspace.jsonc",
-    )
-    monkeypatch.setattr(service, "_get_effective_config", lambda: config)
-    return service
+    with workspace_config_service.use_snapshot(workspace_config_snapshots.build(config)):
+        yield workspace_config_service
 
 
 def test_omitted_agent_id_resolves_to_configured_default_without_default_entry(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
+    service: ConfigService,
 ) -> None:
-    service = _service(tmp_path, monkeypatch)
-
     assert service.get_agent_tool_config() == {
         "allowlist": [],
         "denylist": ["write_file"],
@@ -66,12 +59,9 @@ def test_omitted_agent_id_resolves_to_configured_default_without_default_entry(
 
 @pytest.mark.parametrize("agent_id", ["default", "missing"])
 def test_explicit_unknown_agent_id_fails_tool_config_and_policy_lookup(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
+    service: ConfigService,
     agent_id: str,
 ) -> None:
-    service = _service(tmp_path, monkeypatch)
-
     with pytest.raises(ValueError, match=f"agent {agent_id} 不存在"):
         service.get_agent_tool_config(agent_id)
     with pytest.raises(ValueError, match=f"agent {agent_id} 不存在"):
@@ -79,11 +69,8 @@ def test_explicit_unknown_agent_id_fails_tool_config_and_policy_lookup(
 
 
 def test_tool_policy_resolver_keeps_global_and_agent_rules(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
+    service: ConfigService,
 ) -> None:
-    service = _service(tmp_path, monkeypatch)
-
     resolver = service.get_tool_policy_resolver()
     assert "write_file" in service.resolve_agent_tool_policy().disabled_names
     global_policy = resolver.resolve(

@@ -77,6 +77,54 @@ def chatgpt_default_instructions() -> str:
     return get_chatgpt_default_instructions()
 
 
+def native_stream_adapter(payload: Mapping[str, Any], *, chat: bool) -> tuple[str, str] | None:
+    """沿 LiteLLM 的元数据入口核实实际协议。查询模型身份不能触发认证或读取用户凭据。"""
+    _import_litellm()
+    from litellm.litellm_core_utils.get_llm_provider_logic import (
+        resolve_model_and_provider_for_metadata,
+    )
+    from litellm.llms.chatgpt.responses.transformation import ChatGPTResponsesAPIConfig
+    from litellm.llms.openai.chat.gpt_reasoning_transformation import OpenAIGPT5Config
+    from litellm.llms.openai.chat.gpt_transformation import (
+        OpenAIGPTConfig,
+        OpenAIUnknownModelConfig,
+    )
+    from litellm.llms.openai.responses.transformation import OpenAIResponsesAPIConfig
+    from litellm.responses.bridge_check import responses_api_bridge_check
+    from litellm.responses.main import native_responses_dispatch
+    from litellm.types.utils import LlmProviders
+    from litellm.utils import ProviderConfigManager, declares_system_first
+
+    requested = payload["model"]
+    provider = payload["custom_llm_provider"]
+    base = payload.get("api_base")
+    if chat:
+        model, route = resolve_model_and_provider_for_metadata(requested, provider, base)
+        if route != provider:
+            return None
+        # 工具与推理参数可令 SDK 将 Chat 改走 Responses，不能在该分支截短消息。
+        info, model = responses_api_bridge_check(
+            model, provider, tools=payload.get("tools"), reasoning_effort=payload.get("reasoning_effort"),
+            api_base=base,
+        )
+        if info.get("mode") == "responses":
+            return None
+        config = ProviderConfigManager.get_provider_chat_config(model, LlmProviders(provider))
+        if type(config) not in (OpenAIGPTConfig, OpenAIGPT5Config, OpenAIUnknownModelConfig):
+            return None
+    else:
+        dispatch = native_responses_dispatch(requested, provider, None, base)
+        if dispatch is None:
+            return None
+        model, config = dispatch.model, dispatch.provider_config
+        if type(config) is not (ChatGPTResponsesAPIConfig if provider == "chatgpt" else OpenAIResponsesAPIConfig):
+            return None
+    if (declares_system_first(model, provider, None)
+            or config.should_fake_stream(model=model, stream=True, custom_llm_provider=provider)):
+        return None
+    return model, type(config).__name__
+
+
 def model_request_url(connection: Mapping[str, Any]) -> str:
     """显式模型测试使用实际 SDK 的地址规则，不创建客户端或发起网络调用。"""
     _import_litellm()
@@ -142,6 +190,17 @@ def anthropic_request_body(
     if stream:
         body["stream"] = True
     return body
+
+
+def openrouter_chat_defaults(model: str) -> dict[str, Any]:
+    """只解析 SDK 的路由名称和正文默认值，不二次转换消息、工具或显式参数。"""
+    sdk = _import_litellm()
+    resolved, _, _, _ = sdk.get_llm_provider(model=model, custom_llm_provider="openrouter")
+    defaults = sdk.OpenrouterConfig().transform_request(
+        model=resolved, messages=[], optional_params={}, litellm_params={}, headers={},
+    )
+    defaults.pop("messages")
+    return defaults
 
 
 def mapped_chat_parameters(
@@ -281,20 +340,46 @@ class ModelMetadataRuntime:
     async def _download(self) -> dict[str, object] | None:
         _import_litellm()
         from litellm.litellm_core_utils.get_model_cost_map import (
-            ModelCostMapReloadUnavailable,
-            refetch_model_cost_map,
+            RETRYABLE_FETCH_STATUS_CODES,
+            ModelCostMap,
+            RustRejected,
+            fetch_policy,
+            model_cost_inputs,
         )
+        from litellm.litellm_core_utils.offline_mode import is_offline_mode
+        from litellm.utils import calculate_retry_after
 
+        if is_offline_mode():
+            return None
         assert self._routes is not None
         verify = httpx.create_ssl_context(trust_env=True)
+        # SDK 的 refetch 自行联网并发布全局目录；请求和取消必须由工作区客户端持有。
         async with asyncio.timeout(self._refresh_timeout), httpx.AsyncClient(
             verify=verify, trust_env=False, mounts=self._routes.async_mounts(verify=verify),
         ) as client:
-            result = await refetch_model_cost_map(url=self._source_url, client=client)
-        if isinstance(result, ModelCostMapReloadUnavailable):
+            retries = fetch_policy(None, None).max_attempts - 1
+            remaining = retries
+            while True:
+                try:
+                    response = await client.get(self._source_url)
+                    response.raise_for_status()
+                    break
+                except (httpx.TransportError, httpx.HTTPStatusError) as error:
+                    failed = error.response if isinstance(error, httpx.HTTPStatusError) else None
+                    if not remaining or (failed is not None and failed.status_code not in RETRYABLE_FETCH_STATUS_CODES):
+                        raise
+                    await asyncio.sleep(calculate_retry_after(remaining, retries, failed.headers if failed else None))
+                    remaining -= 1
+
+        # 独立目录沿用 SDK 的完整性阈值、条目校验和别名展开，不改变全局注册或来源。
+        catalog = ModelCostMap.from_bundled(
+            min_model_count=model_cost_inputs.min_model_count, max_shrink_ratio=model_cost_inputs.max_shrink_ratio,
+        )
+        result = catalog.install(response.content)
+        if isinstance(result, RustRejected):
             logger.warning("模型目录后台刷新失败，保留旧目录: %s", result.reason)
             return None
-        return result.model_cost_map
+        return result.rows
 
     async def _run_download(self) -> dict[str, object] | None:
         with self._lock:

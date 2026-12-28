@@ -3,6 +3,7 @@
 import asyncio
 from collections.abc import Iterator
 from pathlib import Path
+from unittest.mock import Mock
 
 import httpx
 import pytest
@@ -61,6 +62,10 @@ async def test_management_directory_serializes_zero_workspace_connections(
     assert manual["source_owner"] == "manual" and manual["remote_gateway_port"] == 9002
     assert config["source_owner"] == "config" and config["remote_gateway_port"] == 9003
     assert manual["gateway_connection_id"] == "rgw_manual"
+    assert local["registration_id"] is None
+    assert manual["registration_id"] == management_registry.connection_registration_id("rgw_manual")
+    assert config["registration_id"] == management_registry.connection_registration_id("rgw_config")
+    assert config["registration_id"] != manual["registration_id"]
     assert config["connection_error"] == "stage=restore, error=RuntimeError"
     assert management_registry.targets() == ()
     # 管理页编辑原连接需要路径；只暴露引用，不返回私钥正文或联邦凭据。
@@ -148,3 +153,56 @@ async def test_retry_countdown_only_advances_directory_on_state_transition(
     assert before["sequence"] + 1 == changed["sequence"] == later["sequence"]
     assert changed["items"][1]["retry_after_ms"] == 4000
     assert later["items"][1]["retry_after_ms"] == 3000
+
+
+@pytest.mark.parametrize("outcome", ["online", "replaced", "blocked", "offline"])
+async def test_readers_wait_without_lease_or_reconnect_and_recheck_original_registration(
+    management_registry: GatewayWorkspaceRegistry, outcome: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    registry = management_registry
+    key = "rgw_manual"
+    original = registry.remote_gateway_connection(key)
+    owner = Mock()
+    monkeypatch.setattr(registry, "connection_owner", owner)
+    loop = asyncio.get_running_loop()
+    observers = set(registry._directory_observers)
+
+    def publish(status):
+        registry.publish_connection_state(key, GatewayConnectionStateDTO(
+            generation=registry.connection_generation(key), attempt=1, status=status,
+            failure_scope=None if status == "connected" else "gateway", actions=["reconnect"],
+        ))
+
+    def wait(seconds):
+        return registry.wait_for_connection_read(
+            key, registration_id=original.registration_id, deadline=loop.time() + seconds,
+        )
+
+    publish("reconnecting")
+    reader, cancelled = (asyncio.create_task(wait(3)) for _ in range(2))
+    try:
+        await asyncio.sleep(0)
+        assert not reader.done() and not cancelled.done()
+        cancelled.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await cancelled
+        with pytest.raises(TimeoutError):
+            await wait(0.01)
+        assert not reader.done()
+        registry.assert_connection_requests_drained(key)
+        if outcome == "replaced":
+            registry.remove_remote_gateway(key)
+            registry.upsert_remote_gateway(original)
+            assert registry.connection_registration_id(key) != original.registration_id
+        publish("connected" if outcome in ("online", "replaced") else outcome)
+        if outcome == "online":
+            await reader
+        else:
+            with pytest.raises(LookupError):
+                await reader
+        owner.reconnect.assert_not_called()
+    finally:
+        reader.cancel()
+        cancelled.cancel()
+        await asyncio.gather(reader, cancelled, return_exceptions=True)
+    assert registry._directory_observers == observers

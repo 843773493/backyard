@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import json
+from io import BytesIO
 
 import pytest
+from PIL import Image
 
-from app.core.resource_uri import resource_display_uri
+from app.core.resource_uri import parse_attachment_uri, resource_display_uri
 from app.schemas.internal_v2.message import MessageDTO
 from app.schemas.internal_v2.turn import TurnHistoryLoadRequest
 from app.services.business.job.service import JobService
@@ -20,6 +22,55 @@ from tests.integration.backend.sessions.test_runtime_source_pipeline import (
 from tests.support.api_helpers import create_session, with_message_run_operation_id
 from tests.support.attachment_uploads import upload
 from tests.support.sealed_request_audit import audit_sealed_requests
+
+
+@pytest.mark.parametrize("source_case", [{"managed_gateway": True, "automatic_naming": "suggestion"}], indirect=True)
+async def test_history_keeps_user_text_when_the_uploaded_image_is_unavailable(source_case: RuntimeSourceCase) -> None:
+    case = source_case
+    session = await create_session(case.client, "历史图片不可用")
+    call, = await case.plan(session, [{"content": "收到图片"}])
+    image = BytesIO()
+    Image.new("RGB", (4, 4), "blue").save(image, format="PNG")
+    text = "这部分用户正文可独立读取"
+    response = await case.client.post(f"/api/v1/sessions/{session}/messages", json=with_message_run_operation_id({
+        "message": {"content": text, "attachments": [upload(image.getvalue(), mime="image/png").model_dump(mode="json")]},
+        "run": {"mode": "single_agent", "agent_id": "default"},
+    }))
+    assert response.status_code == 200, response.text
+    accepted = response.json()["data"]
+    await _job(case, accepted["job_id"])
+    await case.container.job_service.drain_finalizations()
+    assert '"type": "image_url"' in json.dumps(case.request(call)["messages"])
+    thread = accepted["thread_id"]
+    root = case.container.session_service.path_resolver.resolve_thread_node(session, thread)
+    canonical = root / "rollout/rollout.jsonl"
+    original = canonical.read_bytes()
+
+    async def read():
+        history = await case.client.post(f"/api/v1/sessions/{session}/threads/{thread}/history", json={"direction": "tail"})
+        assert history.status_code == 200, history.text
+        assert "data:image" not in history.text
+        turn, = history.json()["data"]["items"]
+        assert turn["final_response"] == "收到图片"
+        message, = turn["user_messages"]
+        assert message["content"] == text and message["message_id"] == accepted["message_id"]
+        attachment, = message["attachments"]
+        return attachment
+
+    reference = await read()
+    assert reference["availability"] == "available"
+    catalog = case.container.attachment_blob_store._catalog
+    attachment_id = parse_attachment_uri(reference["file_id"], require_file=True).attachment_id
+    previous = catalog.get_directory(attachment_id).availability
+    try:
+        with catalog.write_transaction() as connection:
+            connection.execute("UPDATE attachment_directories SET availability='tombstoned' WHERE attachment_id=?", (attachment_id,))
+        assert await read() == {**reference, "availability": "unavailable"}
+    finally:
+        with catalog.write_transaction() as connection:
+            connection.execute("UPDATE attachment_directories SET availability=? WHERE attachment_id=?", (previous, attachment_id))
+    assert await read() == reference
+    assert canonical.read_bytes() == original and len(case.requests()) == 1
 
 
 @pytest.mark.parametrize("source_case", [{"managed_gateway": True}], indirect=True)

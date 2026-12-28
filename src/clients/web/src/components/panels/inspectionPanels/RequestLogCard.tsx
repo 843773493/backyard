@@ -212,14 +212,18 @@ function UpstreamAttemptCard({
       {open ? (
         <div className="request-log-upstream-payloads">
           {attempt.apiBase ? <div className="panel-meta">endpoint: {attempt.apiBase}</div> : null}
-          <section>
-            <strong>{t("inspection.request.upstreamRequest")}</strong>
-            <pre>{prettyJson(attempt.request)}</pre>
-          </section>
-          <section>
-            <strong>{t("inspection.request.upstreamResponse")}</strong>
-            <pre>{prettyJson(attempt.response)}</pre>
-          </section>
+          {attempt.request !== null ? (
+            <section>
+              <strong>{t("inspection.request.upstreamRequest")}</strong>
+              <pre>{prettyJson(attempt.request)}</pre>
+            </section>
+          ) : null}
+          {attempt.response !== null ? (
+            <section>
+              <strong>{t("inspection.request.upstreamResponse")}</strong>
+              <pre>{prettyJson(attempt.response)}</pre>
+            </section>
+          ) : null}
           {attempt.error ? (
             <section className="bkyd-error-notice">
               <strong>{t("inspection.request.upstreamError")}</strong>

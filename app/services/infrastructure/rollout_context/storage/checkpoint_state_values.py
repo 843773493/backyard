@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 import struct
+from collections.abc import Mapping
 from collections.abc import Set as AbstractSet
 from typing import TYPE_CHECKING
 
@@ -38,20 +39,33 @@ def collect_unreferenced_checkpoint_state_values(
     ).rowcount
 
 
+class MissingCheckpointState(RuntimeError):
+    """引用仍在，但被引用的非消息正文已丢失。"""
+
+
 def read_state_value(
     connection: sqlite3.Connection, value_id: object, *, channel: str,
     version: str, checkpoint_ns: str, session_id: str, thread_id: str,
 ) -> tuple[str, bytes]:
-    if type(value_id) is not int or value_id <= 0:
-        raise RuntimeError(f"checkpoint channel 版本引用非法: {channel}/{version}/{value_id}")
     row = connection.execute(
         "SELECT session_id,thread_id,checkpoint_ns,channel_name,channel_version,"
         "serializer_name,value_blob,value_length,value_hash FROM checkpoint_state_values WHERE value_id=?",
         (value_id,),
     ).fetchone()
-    if row is None or row[:5] != (session_id, thread_id, checkpoint_ns, channel, version):
+    require_historical_scope(connection, session_id, thread_id)
+    return _checked_value(row, value_id, session_id, thread_id, checkpoint_ns, channel, version)
+
+
+def _checked_value(
+    row: tuple | None, value_id: object, session_id: str, thread_id: str,
+    checkpoint_ns: str, channel: str, version: str,
+) -> tuple[str, bytes]:
+    if type(value_id) is not int or value_id <= 0:
+        raise RuntimeError(f"checkpoint channel 版本引用非法: {channel}/{version}/{value_id}")
+    if row is None or row[0] is None:
+        raise MissingCheckpointState(f"checkpoint channel 版本正文缺失: {channel}/{version}/{value_id}")
+    if row[:5] != (session_id, thread_id, checkpoint_ns, channel, version):
         raise RuntimeError(f"checkpoint channel 版本引用不匹配: {channel}/{version}/{value_id}")
-    require_historical_scope(connection, row[0], row[1])
     serializer, blob, length, digest = row[5:]
     if (not isinstance(serializer, str) or not serializer or not isinstance(blob, bytes)
             or type(length) is not int or length != len(blob) or sha256_hex(blob) != digest):
@@ -128,45 +142,64 @@ def _builtin_equal(left: object, right: object) -> bool | None:
     return None if unknown else True
 
 
+def inherit_state_values(
+    storage: RolloutStorage, connection: sqlite3.Connection, *, parent_checkpoint_id: str,
+    checkpoint_ns: str, versions: Mapping[str, str], values: Mapping[str, object],
+) -> dict[str, tuple[int, str, str]]:
+    """只读父检查点上同名同版本的候选，逐行核对并释放正文，只保留绑定。"""
+    rows = connection.execute(
+        "SELECT b.channel_name,b.channel_version,b.value_id,b.value_session_id,b.value_thread_id,"
+        "v.session_id,v.thread_id,v.checkpoint_ns,v.channel_name,v.channel_version,"
+        "v.serializer_name,v.value_blob,v.value_length,v.value_hash "
+        "FROM checkpoints c CROSS JOIN json_each(?) requested "
+        "CROSS JOIN checkpoint_channel_bindings b ON b.checkpoint_sequence=c.control_sequence "
+        "AND b.channel_name=requested.key AND b.channel_version=requested.value "
+        "LEFT JOIN checkpoint_state_values v ON v.value_id=b.value_id "
+        "WHERE c.checkpoint_id=? AND c.checkpoint_ns=? AND b.value_state='present'",
+        (canonical_json_text(versions), parent_checkpoint_id, checkpoint_ns),
+    )
+    checked = set()
+    inherited = {}
+    for row in rows:
+        channel, version, value_id, session, thread = row[:5]
+        if (session, thread) not in checked:
+            require_historical_scope(connection, session, thread)
+            checked.add((session, thread))
+        frozen = _checked_value(row[5:], value_id, session, thread, checkpoint_ns, channel, version)
+        equal = _builtin_equal(values[channel], storage.decode_value(frozen))
+        # 扩展类型的 __eq__ 不能作为持久化证据，按原 serializer 比较字节。
+        if equal is None:
+            equal = storage._encode(values[channel])[:2] == frozen
+        if not equal:
+            raise ValueError(f"checkpoint channel 同版本异内容: {session}/{thread}/{checkpoint_ns}/{channel}/{version}")
+        inherited[channel] = value_id, session, thread
+    return inherited
+
+
 def persist_state_value(
     storage: RolloutStorage, connection: sqlite3.Connection, *, session_id: str,
     thread_id: str, checkpoint_ns: str, channel: str, version: str,
-    candidate: object, parent_checkpoint_id: str | None, is_new_version: bool,
+    candidate: object,
 ) -> tuple[int, str, str]:
-    """沿用明确父引用时不重复 dumps；新候选始终核对冻结正文，拒绝版本碰撞。"""
-    inherited = None
-    if not is_new_version and parent_checkpoint_id is not None:
-        inherited = connection.execute(
-            "SELECT channel.value_id,channel.value_session_id,channel.value_thread_id FROM checkpoint_channels channel JOIN checkpoints checkpoint "
-            "ON checkpoint.checkpoint_id=channel.checkpoint_id WHERE channel.checkpoint_id=? "
-            "AND checkpoint.checkpoint_ns=? AND channel.channel_name=? "
-            "AND channel.channel_version=? AND channel.value_state='present'",
-            (parent_checkpoint_id, checkpoint_ns, channel, version),
-        ).fetchone()
-    existing = inherited or connection.execute(
+    """未继承的候选始终核对冻结正文，拒绝版本碰撞。"""
+    existing = connection.execute(
         "SELECT value_id,session_id,thread_id FROM checkpoint_state_values WHERE session_id=? AND thread_id=? "
         "AND checkpoint_ns=? AND channel_name=? AND channel_version=?",
         (session_id, thread_id, checkpoint_ns, channel, version),
     ).fetchone()
-    frozen = None
+    serializer, blob, length, digest = storage._encode(candidate)
     if existing is not None:
         frozen = read_state_value(connection, existing[0], channel=channel, version=version, checkpoint_ns=checkpoint_ns,
                                   session_id=existing[1], thread_id=existing[2])
-        if inherited is not None:
-            equal = _builtin_equal(candidate, storage.decode_value(frozen))
-            if equal is True:
-                return existing
-            if equal is False:
-                raise ValueError(f"checkpoint channel 同版本异内容: {session_id}/{thread_id}/{checkpoint_ns}/{channel}/{version}")
-    # TODO：带自定义 serializer 的扩展类型需另核合同；目前保留字节校验，不能信任其 __eq__。
-    serializer, blob, length, digest = storage._encode(candidate)
-    if existing is not None:
         if frozen != (serializer, blob):
             raise ValueError(f"checkpoint channel 同版本异内容: {session_id}/{thread_id}/{checkpoint_ns}/{channel}/{version}")
         return existing
+    # 正文丢失时，SQLite 自动分配的 rowid 仍可能被旧 checkpoint 引用。
     result = connection.execute(
-        "INSERT INTO checkpoint_state_values(session_id,thread_id,checkpoint_ns,channel_name,channel_version,"
-        "serializer_name,value_blob,value_length,value_hash) VALUES (?,?,?,?,?,?,?,?,?)",
+        "INSERT INTO checkpoint_state_values(value_id,session_id,thread_id,checkpoint_ns,channel_name,channel_version,"
+        "serializer_name,value_blob,value_length,value_hash) VALUES ("
+        "max(coalesce((SELECT max(value_id) FROM checkpoint_state_values),0),"
+        "coalesce((SELECT max(value_id) FROM checkpoint_channel_bindings WHERE value_id IS NOT NULL),0))+1,?,?,?,?,?,?,?,?,?)",
         (session_id, thread_id, checkpoint_ns, channel, version, serializer, blob, length, digest),
     )
     return result.lastrowid, session_id, thread_id

@@ -91,8 +91,8 @@ function inspect(file, source) {
           report(node, '插件请求须在发送前声明目标');
         }
       }
-      if (requests.has(operation) && /^['"`]\/api\/v1\//.test(node.arguments[1]?.getText(tree) ?? '')) {
-        const init = node.arguments[2];
+      if (requests.has(operation) && /^['"`]\/api\/v1\//.test(initializer(node.arguments[1])?.getText(tree) ?? '')) {
+        const init = initializer(node.arguments[2]);
         if (!init || (ts.isObjectLiteralExpression(init) && !init.properties.some(property =>
           ts.isSpreadAssignment(property) || ['headers', 'target'].includes(property.name?.text)))) report(node, '工作区请求缺少目标');
       }
@@ -126,9 +126,11 @@ test('直接调用、底层导入别名、重导出与缺目标均有精确位�
     'consumeRealtimeSubscription(0, () => ({path: "/api/gateway/service-plugins/status/events", body}), { events })',
     'requestJson(port, "/api/v1/workspace", { signal })',
     'import { requestJson as read } from "./http"; read(0, "/api/v1/x")',
+    'const endpoint = "/api/v1/history"; const init = { method: "POST", operation: "read" }; requestJson(0, endpoint, init)',
   ]) expect(inspect('feature.ts', sample)[0]).toMatch(/^feature.ts:1 /);
   expect(inspect('feature.ts', 'gateway.request("/api/gateway/service-plugins/install", { target, body })')).toEqual([]);
   expect(inspect('feature.ts', 'requestJson(0, "/api/v1/example", { headers: workspaceHeader(target) })')).toEqual([]);
+  expect(inspect('feature.ts', 'const init = { method: "POST", operation: "read", headers: workspaceHeader(target) }; requestJson(0, "/api/v1/history", init)')).toEqual([]);
   expect(inspect(attach + '/browser/main.js', 'new WebSocket(url)')).toEqual([]);
   expect(inspect(attach + '/browser/other.js', 'new WebSocket(url)')).toHaveLength(1);
 });

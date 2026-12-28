@@ -5,9 +5,11 @@ import json
 import sqlite3
 from collections.abc import AsyncIterator
 from contextlib import closing
+from pathlib import Path
 from uuid import uuid4
 from xml.etree import ElementTree
 
+import commentjson
 import pytest
 from backyard_plugin_sdk.request_context import (
     reset_current_request_id,
@@ -24,6 +26,7 @@ from app.schemas.internal_v2.history_evidence import (
 )
 from app.services.infrastructure.agent_memory.store import (
     AgentMemoryStore,
+    MemoryWriteConflict,
 )
 from app.services.infrastructure.gateway_session_context_client import (
     GatewaySessionContextClient,
@@ -35,6 +38,7 @@ from tests.integration.backend.sessions.test_persistent_tasks import (
     _run,
 )
 from tests.integration.backend.sessions.test_runtime_source_pipeline import _wire_text
+from tests.integration.gateway.test_gateway_config_source_network import _edit_request
 from tests.support.api_helpers import create_session, with_message_run_operation_id
 from tests.support.communication.cases import (
     FederatedCommunicationCase,
@@ -44,8 +48,9 @@ from tests.support.communication.cases import (
 from tests.support.communication.cases import (
     communication_triad as communication_triad,  # noqa: PLC0414 - 复用真实联邦装具
 )
+from tests.support.communication.federation import CommunicationNode
 from tests.support.e2e_control.harness import control_request
-from tests.support.processes.gateway import LOCAL_TOKEN_HEADERS
+from tests.support.processes.gateway import LOCAL_TOKEN_HEADERS, close_gateway_process
 from tests.support.session_navigation.http_operations import submit_navigation_operation
 
 
@@ -292,7 +297,7 @@ async def test_history_evidence_uses_the_selected_route(
 
 
 @pytest.mark.asyncio
-async def test_approved_memory_write_and_receipt_use_target_home(communication_triad: FederatedCommunicationCase) -> None:
+async def test_memory_write_and_receipt_use_target_home_without_approval(communication_triad: FederatedCommunicationCase) -> None:
     case = communication_triad
     entrance, target = case.nodes["a"], case.nodes["c"]
     assert entrance.gateway_home is not None and target.gateway_home is not None
@@ -305,11 +310,14 @@ async def test_approved_memory_write_and_receipt_use_target_home(communication_t
                 if (item["gateway_id"], item["workspace_id"]) == (target.gateway_id, target.workspace_id)]
     [connection] = [route["gateway_connection_id"] for route in remote["remote_gateways"]
                     if route["gateway_connection_id"] != "rgw_c3_c"]
-    owner = {"gateway_id": target.gateway_id, "workspace_id": target.workspace_id, "connection_id": connection}
-    headers = {"X-Backyard-Target-Gateway-Id": target.gateway_id, "X-Backyard-Workspace-Id": target.workspace_id,
+    owner = {"gateway_id": target.gateway_id, "connection_id": connection}
+    headers = {"X-Backyard-Target-Gateway-Id": target.gateway_id, "X-Backyard-Memory-Workspace-Id": entrance.workspace_id,
                "X-Backyard-Gateway-Connection-Id": connection}
     body = {"action": "create", "audience": "home", "text": "目标 Home 中的工作约定"}
-    created = await entrance.client.post("/api/v1/sessions", json={"title": "跨端记忆审批", "agent_id": "memory"})
+    endpoint = "/api/gateway/agent-memory"
+    await asyncio.to_thread(target.restart_backend, "kill")
+    assert (await entrance.client.post(endpoint + "/read", json={}, headers=headers)).raise_for_status().json()["data"]["entries"] == []
+    created = await entrance.client.post("/api/v1/sessions", json={"title": "跨端记忆写入", "agent_id": "memory"})
     assert created.is_success, created.text
     session = created.json()["data"]["session_id"]
     write, read, local, _ = await case.plan(entrance, session, [
@@ -322,50 +330,38 @@ async def test_approved_memory_write_and_receipt_use_target_home(communication_t
         "message": {"content": "把约定记在指定工作区所属的 Home"}, "run": {"mode": "single_agent", "agent_id": "memory"},
     }))
     job = accepted.raise_for_status().json()["data"]["job_id"]
-    approval_path = f"/api/v1/jobs/{job}/approvals"
-    async with asyncio.timeout(45):
-        while not (approvals := (await entrance.client.get(approval_path)).raise_for_status().json()["data"]):
-            await asyncio.sleep(0.05)
-    [approval] = approvals
-    [action] = approval["actions"]
-    serialized = json.dumps(action, ensure_ascii=False)
-    assert all(value in serialized for value in (*owner.values(), body["audience"], body["text"]))
-    endpoint = "/api/v1/agent-memory"
-    assert (await entrance.client.post(endpoint + "/read", json={}, headers=headers)).raise_for_status().json()["data"]["entries"] == []
-    confirmed = await entrance.client.post(approval_path, json={
-        "command_id": "approve-cross-home-memory", "checkpoint_id": approval["checkpoint_id"],
-        "responses": [{"approval_id": approval["approval_id"], "decisions": [
-            {"tool_call_id": action["tool_call_id"], "type": "approve"},
-        ]}],
-    })
-    confirmed.raise_for_status()
     await _completed(entrance.client, job)
     committed = json.loads(case.tool_result(session, write + ":tool-call:create-memory")["content"])
-    assert committed["text"] == body["text"]
+    assert committed["status"] == "committed" and committed["target"] == owner and "text" not in committed
     seen = json.loads(case.tool_result(session, read + ":tool-call:read-memory")["content"])
-    assert seen["entries"] == [{"memory_id": committed["memory_id"], "text": body["text"]}]
+    assert seen["entries"] == [{"memory_id": committed["memory_id"], "version": committed["version"],
+                                "text": body["text"], "target": owner}]
     assert json.loads(case.tool_result(session, local + ":tool-call:read-local-memory")["content"])["entries"] == []
 
-    with closing(sqlite3.connect(entrance.gateway_home / "state/agent-memory.sqlite")) as database:
+    with closing(sqlite3.connect(entrance.workspace / ".bkyd/agent-memory.sqlite")) as database:
         [(identity,)] = database.execute("SELECT operation_id FROM memory_write_routes")
+    assert identity == committed["operation_id"]
+    receipt = {key: committed[key] for key in ("status", "memory_id", "version")}
     original = endpoint + "/writes/" + identity
     responses = await asyncio.gather(*(entrance.client.post(original, headers=headers, json=body) for _ in range(2)))
-    assert [response.raise_for_status().json()["data"] for response in responses] == [committed, committed]
+    assert [response.raise_for_status().json()["data"] for response in responses] == [receipt, receipt]
     conflict = await entrance.client.post(original, headers=headers, json={**body, "text": "冲突正文"})
     assert conflict.status_code == 409, conflict.text
     bad_headers = {**headers, "X-Backyard-Gateway-Connection-Id": "rgw_c3_b"}
     rejected = await entrance.client.post(original, headers=bad_headers, json=body)
     assert rejected.status_code == 404, rejected.text
-    local_headers = {"X-Backyard-Target-Gateway-Id": target.gateway_id, "X-Backyard-Workspace-Id": target.workspace_id}
+    local_headers = {"X-Backyard-Target-Gateway-Id": target.gateway_id}
     forged = await target.client.get(original, headers={**local_headers, "X-Backyard-Memory-Actor": entrance.gateway_id})
     assert forged.raise_for_status().json()["data"] == {"status": "unknown"}
-    assert (await entrance.client.get(original, headers=headers)).raise_for_status().json()["data"] == committed
-    await asyncio.to_thread(target.restart_backend)
-    assert (await entrance.client.get(original, headers=headers)).raise_for_status().json()["data"] == committed
+    assert (await entrance.client.get(original, headers=headers)).raise_for_status().json()["data"] == receipt
+    await asyncio.to_thread(target.restart_backend, "start")
+    assert (await entrance.client.get(original, headers=headers)).raise_for_status().json()["data"] == receipt
 
+    version = receipt["version"]
     for operation in ({"action": "update", "text": "修正后的工作约定"}, {"action": "delete"}):
         changed = await entrance.client.post(endpoint + "/writes/" + uuid4().hex, headers=headers,
-                                             json={**operation, "memory_id": committed["memory_id"]})
+                                             json={**operation, "memory_id": committed["memory_id"], "expected_version": version})
+        version = changed.raise_for_status().json()["data"]["version"]
         assert changed.raise_for_status().json()["data"]["memory_id"] == committed["memory_id"]
         reread = await entrance.client.post(endpoint + "/read", json={"memory_id": committed["memory_id"]}, headers=headers)
         if operation["action"] == "update":
@@ -373,6 +369,11 @@ async def test_approved_memory_write_and_receipt_use_target_home(communication_t
         else:
             assert reread.status_code == 404, reread.text
 
+    # 目标 Workspace 的提交屏障验证断开和对账。上面的个人库在此 Backend 停止时已经完成写入。
+    endpoint = "/api/v1/agent-memory"
+    owner = {**owner, "workspace_id": target.workspace_id}
+    headers = {**headers, "X-Backyard-Workspace-Id": target.workspace_id}
+    body = {**body, "audience": "workspace"}
     interruption = "target-stopped-after-memory-commit"
     control = case.replay.control
     control.arm_match(interruption, "memory.write.committed_before_receipt", {"workspace_id": target.workspace_id})
@@ -384,19 +385,6 @@ async def test_approved_memory_write_and_receipt_use_target_home(communication_t
         "message": {"content": "再保存一条测试约定"}, "run": {"mode": "single_agent", "agent_id": "memory"},
     }))
     fault_job = submitted.raise_for_status().json()["data"]["job_id"]
-    path = f"/api/v1/jobs/{fault_job}/approvals"
-    async with asyncio.timeout(45):
-        while not (approvals := (await entrance.client.get(path)).raise_for_status().json()["data"]):
-            await asyncio.sleep(0.05)
-    [approval] = approvals
-    [action] = approval["actions"]
-    approved = await entrance.client.post(path, json={
-        "command_id": "approve-memory-before-target-stops", "checkpoint_id": approval["checkpoint_id"],
-        "responses": [{"approval_id": approval["approval_id"], "decisions": [
-            {"tool_call_id": action["tool_call_id"], "type": "approve"},
-        ]}],
-    })
-    approved.raise_for_status()
     stopped = await asyncio.to_thread(control.acknowledged_match, interruption)
     await asyncio.to_thread(target.restart_backend, "kill")
     control_request(json.loads(control.environment["BACKYARD_E2E_TEST_CONTROL"]), {
@@ -417,15 +405,17 @@ async def test_approved_memory_write_and_receipt_use_target_home(communication_t
     }))
     await _completed(entrance.client, checked.raise_for_status().json()["data"]["job_id"])
     recovered = json.loads(case.tool_result(session, lookup + ":tool-call:reconcile-memory")["content"])
-    assert recovered["status"] == "committed" and recovered["text"] == body["text"]
+    assert recovered["status"] == "committed" and recovered["target"] == owner and "text" not in recovered
     view = (await entrance.client.post(endpoint + "/read", headers=headers, json={})).raise_for_status().json()["data"]
-    assert view["entries"] == [{"memory_id": recovered["memory_id"], "text": body["text"]}]
+    assert view["entries"] == [{"memory_id": recovered["memory_id"], "version": recovered["version"], "text": body["text"]}]
+    original = endpoint + "/writes/" + recovered["operation_id"]
+    receipt = {key: recovered[key] for key in ("status", "memory_id", "version")}
 
     removed = await entrance.client.delete(f"/api/gateway/remote-gateways/{connection}")
     removed.raise_for_status()
     alternate_headers = {**headers, "X-Backyard-Gateway-Connection-Id": "rgw_c3_c"}
     assert (await entrance.client.get(original, headers=headers)).status_code == 404
-    assert (await entrance.client.get(original, headers=alternate_headers)).raise_for_status().json()["data"] == committed
+    assert (await entrance.client.get(original, headers=alternate_headers)).raise_for_status().json()["data"] == receipt
     lookup, _ = await case.plan(entrance, session, [
         _tool("invoke_extension_tool", {"tool_name": "read_memory", "arguments": {
             "write_operation_id": unknown["operation_id"],
@@ -515,14 +505,16 @@ async def test_persistent_history_resumes_accepted_batch_and_excludes_revoked_so
     control.arm_match(memory_barrier, "task.action.accepted_before_record", {"task_id": memory_task["task_id"]})
     memory_run = await _check(entrance, memory_task, "history-memory-output")
     await asyncio.to_thread(control.acknowledged_match, memory_barrier)
-    with closing(AgentMemoryStore(entrance.gateway_home)) as memories:
+    with closing(AgentMemoryStore.workspace(entrance.workspace, entrance.workspace_id)) as memories:
         revision = memories.history_publication_revision(memory_run["run_id"])
-        view = memories.read_view(entrance.workspace_id)
+        view = memories.read_view()
         assert revision and {entry.text for entry in view.entries} == {"本地工作约定", "远端工作约定"}
-        assert not memories.read_view(remote.workspace_id).entries
-        assert memories.extraction_receipt(MemorySource(
-            remote.gateway_id, remote.workspace_id, remote_session, remote_thread,
-        )).revision == 0
+        remote_source = MemorySource(remote.gateway_id, remote.workspace_id, remote_session, remote_thread)
+        with closing(AgentMemoryStore.workspace(remote.workspace, remote.workspace_id)) as other:
+            assert not other.read_view().entries
+            assert other.extraction_receipt(remote_source).revision == 0
+        with pytest.raises(MemoryWriteConflict, match="工作区库归属不一致"):
+            memories.extraction_receipt(remote_source)
     await asyncio.to_thread(entrance.restart_backend, "kill")
     control_request(json.loads(control.environment["BACKYARD_E2E_TEST_CONTROL"]), {
         "action": "release_match", "barrier_id": memory_barrier,
@@ -530,8 +522,8 @@ async def test_persistent_history_resumes_accepted_batch_and_excludes_revoked_so
     await asyncio.to_thread(entrance.restart_backend, "start")
     memory_result = await _run(entrance, memory_task, memory_run)
     assert memory_result["delivery"]["source_revision"] == revision
-    with closing(AgentMemoryStore(entrance.gateway_home)) as memories:
-        assert memories.read_view(entrance.workspace_id) == view
+    with closing(AgentMemoryStore.workspace(entrance.workspace, entrance.workspace_id)) as memories:
+        assert memories.read_view() == view
 
     disabled = await entrance.client.patch("/api/v1/tools/selection", json={
         "agent_id": "default", "changes": [
@@ -582,9 +574,9 @@ async def test_persistent_history_resumes_accepted_batch_and_excludes_revoked_so
     assert unavailable.status_code == 404, unavailable.text
 
     await asyncio.to_thread(entrance.restart_backend, "start")
-    with closing(AgentMemoryStore(entrance.gateway_home)) as memories:
+    with closing(AgentMemoryStore.workspace(entrance.workspace, entrance.workspace_id)) as memories:
         async with asyncio.timeout(20):
-            while {entry.text for entry in memories.read_view(entrance.workspace_id).entries} != {"本地工作约定"}:
+            while {entry.text for entry in memories.read_view().entries} != {"本地工作约定"}:
                 await asyncio.sleep(0.05)
         assert memories.history_publication_revision(memory_run["run_id"]) == revision
     accepted = await asyncio.to_thread(control.acknowledged_match, delivery_barrier)
@@ -597,9 +589,9 @@ async def test_persistent_history_resumes_accepted_batch_and_excludes_revoked_so
     settled = await _run(entrance, task, run)
     assert settled["delivery"]["state"] == "saved"
     assert settled["delivery"]["item_id"] == accepted["details"]["item_id"]
-    with closing(AgentMemoryStore(entrance.gateway_home)) as memories:
+    with closing(AgentMemoryStore.workspace(entrance.workspace, entrance.workspace_id)) as memories:
         assert not memories.history_publication_revision(run["run_id"])
-        assert {entry.text for entry in memories.read_view(entrance.workspace_id).entries} == {"本地工作约定"}
+        assert {entry.text for entry in memories.read_view().entries} == {"本地工作约定"}
     history = settled["decision"]["result"]["history"]
     assert not history["complete"]
     by_source = {entry["thread_uri"]: entry for entry in history["sources"]}
@@ -675,8 +667,8 @@ async def test_persistent_history_resumes_accepted_batch_and_excludes_revoked_so
     local_result, = [entry for entry in history_after_delete["sources"] if entry["thread_uri"] == local_uri]
     assert local_result["accepted_pages"] == 1 and local_result["summary"] is None
     assert "status=404" in local_result["gap"]
-    with closing(AgentMemoryStore(entrance.gateway_home)) as memories:
-        assert not memories.read_view(entrance.workspace_id).entries
+    with closing(AgentMemoryStore.workspace(entrance.workspace, entrance.workspace_id)) as memories:
+        assert not memories.read_view().entries
 
     # 模型读取一页后停用来源。迟到的模型失败不能覆盖原来源失效事实。
     connection_id = await _add_history_connection(entrance, remote, "rgw_c3_c")
@@ -706,6 +698,18 @@ async def test_persistent_history_resumes_accepted_batch_and_excludes_revoked_so
     [source] = receipt["sources"]
     assert source["thread_uri"] == remote_uri and source["accepted_pages"] == 0 and source["summary"] is None
     assert "status=404" in source["gap"]
+
+
+async def _retire_after_history_reads(entrance: CommunicationNode, connection_id: str) -> None:
+    """撤回可先于同批次的其余复核完成。只在登记方确认尚未停用时重试。"""
+    async with asyncio.timeout(10):
+        while True:
+            removed = await entrance.client.delete(f"/api/gateway/remote-gateways/{connection_id}")
+            if removed.status_code == 409 and removed.json().get("detail") == "连接仍有活动请求，请结束相关操作后停用或编辑":
+                await asyncio.sleep(0.05)
+                continue
+            assert removed.status_code == 200, removed.text
+            return
 
 
 @pytest.mark.asyncio
@@ -754,30 +758,69 @@ async def test_published_history_follows_connection_retirement(communication_tri
     }}
     configuration["action"] = {"type_id": "builtin.history_memory", "version": "1", "target_uri": output_uri,
                                "memory_audience": "home"}
+    # 定时定义只授权当时的默认个人库。分别在启动和已取材待发布时切源。
+    destination = case.nodes["b"]
+    selection = {"gateway_id": destination.gateway_id, "connection_id": "rgw_c3_b"}
+
+    async def select_personal(source):
+        path = "/api/gateway/config/sources/gateway_mutable_override"
+        current = (await entrance.client.get(path)).raise_for_status().json()["data"]
+        document = commentjson.loads(current["jsonc"])
+        document["settings"]["gateway"]["user_data"] = {"shared_source": source}
+        changed = await entrance.client.put(path, json=_edit_request(current, json.dumps(document), uuid4().hex))
+        assert changed.raise_for_status().json()["data"]["edit"]["state"] == "active"
+
+    await select_personal(selection)
+    scheduled = {**configuration, "trigger": {
+        "type_id": "builtin.cron", "version": "1", "expression": "0 9 * * 1", "timezone": "Asia/Shanghai",
+    }}
+    prepared = await _create(entrance, scheduled, "before-switch")
+    deferred = await _create(entrance, scheduled, "after-switch")
+    assert prepared["configuration"]["action"]["memory_target"] == selection
+    control = case.replay.control
+    barrier = "before-memory-source-switch"
+    control.arm_match(barrier, "task.check.decided_before_delivery", {"task_id": prepared["task_id"]})
+    pending = await _check(entrance, prepared, "before-switch")
+    await asyncio.to_thread(control.acknowledged_match, barrier)
+    try:
+        await select_personal({"gateway_id": None, "connection_id": None})
+    finally:
+        control_request(json.loads(control.environment["BACKYARD_E2E_TEST_CONTROL"]), {
+            "action": "release_match", "barrier_id": barrier,
+        })
+    later = await _check(entrance, deferred, "after-switch")
+    for definition, run, evaluated in ((prepared, pending, True), (deferred, later, False)):
+        rejected = await _run(entrance, definition, run, "failed")
+        assert (rejected["decision"] is not None) == evaluated and rejected["delivery"] is None
+        assert "重新确认发布目标" in rejected["error"]
+    for node in (entrance, destination):
+        view = await node.client.post("/api/gateway/agent-memory/read", headers={"X-Backyard-Target-Gateway-Id": node.gateway_id}, json={})
+        assert view.raise_for_status().json()["data"]["entries"] == []
+    # 同一个判断 Thread 仍可接受下一项任务。
+    await case.plan(entrance, judge, responses)
     task = await _create(entrance, configuration, "history-before-unbind")
     started = await _check(entrance, task, "history-before-unbind")
     settled = await _run(entrance, task, started)
     revision = settled["delivery"]["source_revision"]
 
-    with closing(AgentMemoryStore(entrance.gateway_home)) as memories:
-        assert {entry.text for entry in memories.read_view(entrance.workspace_id).entries} == {"将删除的来源", "解绑后撤回的来源"}
+    with closing(AgentMemoryStore.personal(entrance.gateway_home, entrance.gateway_id)) as memories:
+        assert {entry.text for entry in memories.read_view().entries} == {"将删除的来源", "解绑后撤回的来源"}
         deleted = await submit_navigation_operation(remote.client, "delete_session", target_node_id=source_paths[0][0], wait_for_settlement=True)
         assert deleted["state"] == "committed" and deleted["settlement"] == "settled"
         async with asyncio.timeout(20):
-            while {entry.text for entry in memories.read_view(entrance.workspace_id).entries} != {"解绑后撤回的来源"}:
+            while {entry.text for entry in memories.read_view().entries} != {"解绑后撤回的来源"}:
                 await asyncio.sleep(0.05)
 
-        removed = await entrance.client.delete(f"/api/gateway/remote-gateways/{connection_id}")
-        removed.raise_for_status()
+        await _retire_after_history_reads(entrance, connection_id)
         source_path = source_paths[-1][1]
         body = {"mode": "time_range", **window}
         assert (await entrance.client.post(source_path, headers=route_headers, json=body)).status_code == 404
         retained_route = {**route_headers, "X-Backyard-Gateway-Connection-Id": "rgw_c3_c"}
         assert (await entrance.client.post(source_path, headers=retained_route, json=body)).status_code == 200
         async with asyncio.timeout(20):
-            while memories.read_view(entrance.workspace_id).entries:
+            while memories.read_view().entries:
                 await asyncio.sleep(0.05)
-        assert memories.history_publication_revision(started["run_id"]) == revision
+        assert memories.forwarded_publication_revision(f"{entrance.gateway_id}/{entrance.workspace_id}", started["run_id"]) == revision
 
     # 在真实 SQLite 写入点注入发布错误。工作台可查结果和原因，任务不能报告已保存或自动重放。
     database = entrance.gateway_home / "state/agent-memory.sqlite"
@@ -787,20 +830,47 @@ async def test_published_history_follows_connection_retirement(communication_tri
     try:
         configuration["condition"]["model"]["history"]["targets"][0]["connection_id"] = "rgw_c3_c"
         await case.plan(entrance, judge, [responses[-1]])
-        failed_task = await _create(entrance, configuration, "history-publication-fault")
-        failed_run = await _check(entrance, failed_task, "history-publication-fault")
-        failed = await _run(entrance, failed_task, failed_run, "failed")
-        assert failed["delivery"] is None and "长期记忆动作结果未确认" in failed["error"]
-        [kept] = failed["decision"]["result"]["history"]["sources"]
+        fault_task = await _create(entrance, configuration, "history-publication-fault")
+        fault_run = await _check(entrance, fault_task, "history-publication-fault")
+        action_id = fault_run["run_id"]
+        details = f"/api/v1/persistent-tasks/{fault_task['task_id']}/runs/{action_id}"
+        # 跨库后，发起者看到的仅是 HTTP 500，不能据此断定原写入没有提交。
+        async with asyncio.timeout(30):
+            while True:
+                pending = (await entrance.client.get(details)).raise_for_status().json()["data"]["run"]
+                if pending["error"]:
+                    break
+                await asyncio.sleep(0.1)
+        assert pending["phase"] == "delivering" and pending["delivery"] is None
+        assert "status=500" in pending["error"] or "尚未确认" in pending["error"]
+        [kept] = pending["decision"]["result"]["history"]["sources"]
         assert kept["summary"] == "解绑后撤回的来源"
     finally:
         with closing(sqlite3.connect(database)) as connection, connection:
             connection.execute("DROP TRIGGER test_reject_history_publish")
-    await asyncio.to_thread(entrance.restart_backend)
-    assert await _run(entrance, failed_task, failed_run, "failed") == failed
-    with closing(AgentMemoryStore(entrance.gateway_home)) as memories:
-        assert memories.history_publication_revision(failed_run["run_id"]) is None
-        assert not memories.read_view(entrance.workspace_id).entries
+    await asyncio.to_thread(entrance.restart_backend, "kill")
+    assert entrance.gateway is not None
+    log = Path(entrance.gateway.stderr_file.name)
+    receipt_path = f"/api/gateway/agent-memory/publications/{action_id} HTTP/"
+    before = log.stat().st_size
+
+    def checked_receipt() -> bool:
+        with log.open("rb") as stream:
+            stream.seek(before)
+            return any(f"GET {receipt_path}".encode() in line for line in stream)
+
+    await asyncio.to_thread(entrance.restart_backend, "start")
+    async with asyncio.timeout(30):
+        while True:
+            recovered = (await entrance.client.get(details)).raise_for_status().json()["data"]["run"]
+            assert recovered["phase"] == "delivering" and recovered["delivery"] is None
+            if "尚未确认" in (recovered["error"] or "") and await asyncio.to_thread(checked_receipt):
+                break
+            await asyncio.sleep(0.1)
+    assert log.read_text(encoding="utf-8").count(f"POST {receipt_path}") == 1
+    with closing(AgentMemoryStore.personal(entrance.gateway_home, entrance.gateway_id)) as memories:
+        assert memories.forwarded_publication_revision(f"{entrance.gateway_id}/{entrance.workspace_id}", action_id) is None
+        assert not memories.read_view().entries
 
 
 @pytest.mark.asyncio
@@ -815,7 +885,7 @@ async def test_cross_home_history_withdrawal_survives_target_outage_and_source_r
     connection_id = (await _add_history_connection(entrance, source, "rgw_c3_b")
                      if invalidation == "retire_connection" else "rgw_c3_b")
     source_route = {"gateway_id": source.gateway_id, "workspace_id": source.workspace_id, "connection_id": connection_id}
-    target_route = {"gateway_id": target.gateway_id, "workspace_id": target.workspace_id, "connection_id": "rgw_c3_c"}
+    target_route = {"gateway_id": target.gateway_id, "connection_id": "rgw_c3_c"}
     window = {"start": "2000-01-01T00:00:00Z", "end": "2100-01-01T00:00:00Z"}
     titles = ("将撤回的来源摘要", "继续有效的来源摘要")
     sources, responses = [], []
@@ -856,13 +926,14 @@ async def test_cross_home_history_withdrawal_survives_target_outage_and_source_r
     settled = await _run(entrance, task, started)
     revision = settled["delivery"]["source_revision"]
     assert all(case.request(call) for call in checks)
-    local = {"X-Backyard-Target-Gateway-Id": target.gateway_id, "X-Backyard-Workspace-Id": target.workspace_id}
-    with closing(AgentMemoryStore(entrance.gateway_home)) as origin, closing(AgentMemoryStore(target.gateway_home)) as store:
-        assert not origin.read_view(entrance.workspace_id).entries
-        assert {entry.text for entry in store.read_view(target.workspace_id).entries} == set(titles)
-        assert store.history_publication_revision(started["run_id"]) == revision
-        created = await target.client.post("/api/v1/agent-memory/writes/" + uuid4().hex, headers=local,
-                                          json={"action": "create", "text": "用户独立记忆"})
+    local = {"X-Backyard-Target-Gateway-Id": target.gateway_id}
+    with (closing(AgentMemoryStore.workspace(entrance.workspace, entrance.workspace_id)) as origin,
+          closing(AgentMemoryStore.personal(target.gateway_home, target.gateway_id)) as store):
+        assert not origin.read_view().entries
+        assert {entry.text for entry in store.read_view().entries} == set(titles)
+        assert store.forwarded_publication_revision(f"{entrance.gateway_id}/{entrance.workspace_id}", started["run_id"]) == revision
+        created = await target.client.post("/api/gateway/agent-memory/writes/" + uuid4().hex, headers=local,
+                                          json={"action": "create", "audience": "home", "text": "用户独立记忆"})
         created.raise_for_status()
 
         target_session = await create_session(target.client, "发布后首次查看")
@@ -876,7 +947,16 @@ async def test_cross_home_history_withdrawal_survives_target_outage_and_source_r
 
         before = await provider_wire("第一次核对")
         assert all(title in before for title in titles)
-        await asyncio.to_thread(target.restart_backend, "kill")
+        # 个人库在目标 Gateway。单独停 Workspace 不能制造接收端离线。
+        assert target.gateway and target.gateway_start
+        await asyncio.to_thread(close_gateway_process, target.gateway, force=True)
+        async with asyncio.timeout(35):
+            while True:
+                directory = (await entrance.client.get("/api/gateway/management/gateways")).raise_for_status().json()["data"]
+                original, = [item for item in directory["items"] if item["gateway_connection_id"] == target_route["connection_id"]]
+                if original["status"] != "connected" and original["failure_scope"] != "rpc":
+                    break
+                await asyncio.sleep(0.1)
         source_session, source_thread, source_turn = sources[0]
         if invalidation == "delete":
             deleted = await submit_navigation_operation(
@@ -892,7 +972,7 @@ async def test_cross_home_history_withdrawal_survives_target_outage_and_source_r
             )
             await _completed(source.client, replay.raise_for_status().json()["data"]["job_id"])
         else:
-            (await entrance.client.delete(f"/api/gateway/remote-gateways/{connection_id}")).raise_for_status()
+            await _retire_after_history_reads(entrance, connection_id)
         route = (source.gateway_id, source.workspace_id, connection_id)
         async with asyncio.timeout(35):
             while not any(entry.invalidated for entry in origin.forwarded_history_sources(
@@ -900,11 +980,11 @@ async def test_cross_home_history_withdrawal_survives_target_outage_and_source_r
             )):
                 await asyncio.sleep(0.1)
         await asyncio.to_thread(entrance.restart_backend)
-        await asyncio.to_thread(target.restart_backend, "start")
+        target.gateway = await asyncio.to_thread(target.gateway_start)
         async with asyncio.timeout(35):
-            while {entry.text for entry in store.read_view(target.workspace_id).entries} != {titles[1], "用户独立记忆"}:
+            while {entry.text for entry in store.read_view().entries} != {titles[1], "用户独立记忆"}:
                 await asyncio.sleep(0.1)
-        assert store.history_publication_revision(started["run_id"]) == revision
+        assert store.forwarded_publication_revision(f"{entrance.gateway_id}/{entrance.workspace_id}", started["run_id"]) == revision
         assert await _run(entrance, task, started) == settled
         after = await provider_wire("再次核对")
         assert titles[0] not in after and titles[1] in after and "用户独立记忆" in after

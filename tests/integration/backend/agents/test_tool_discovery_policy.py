@@ -8,8 +8,6 @@ import json
 import secrets
 
 from app.core.path_utils import get_session_path_resolver
-from app.domain.itemized.hash.request_hash import context_request_hash
-from app.domain.itemized.serialization import normalize_wire_request
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
@@ -34,6 +32,7 @@ from tests.support.mcp.product_control import (
     product_workspace as product_workspace,  # noqa: PLC0414 - 本文件正式工作区
 )
 from tests.support.rollout.request_snapshots import read_retained_request_snapshots
+from tests.support.sealed_request_audit import assert_ordinary_dispatch
 
 
 async def observe_operation(client, operation_id, status):
@@ -126,8 +125,7 @@ async def test_large_definition_is_read_through_file_tool_before_real_invocation
                 epochs: set[int] = set()
                 for assembly, record in zip(assemblies, records, strict=True):
                     assert (assembly.session_id, assembly.thread_id) == (session, thread)
-                    assert assembly.request_hash_preimage == normalize_wire_request(record)
-                    assembly.validate_hashes()
+                    assert_ordinary_dispatch(saver, assembly, record)
                     assert assembly.seal_binding is not None
                     epochs.add(assembly.seal_binding.prefix.state.epoch.ordinal)
                 assert len(epochs) == 1
@@ -170,12 +168,7 @@ async def test_initially_disabled_tool_is_known_but_never_reaches_server(
             assemblies = read_retained_request_snapshots(saver._storage, session, thread)
             assert len(assemblies) == len(records) == 3
             for assembly, record in zip(assemblies, records, strict=True):
-                wire = normalize_wire_request(record)
-                assert assembly.request_hash_preimage == wire
-                assert assembly.request_hash == context_request_hash(
-                    assembly.as_sealed_plan(), assembly.provider_version, projector_id=assembly.projector_id,
-                    projector_version=assembly.projector_version, target_format=assembly.target_format, wire_request=wire,
-                )
+                assert_ordinary_dispatch(saver, assembly, record)
 
 
 async def test_previously_verified_oauth_catalog_remains_discoverable_without_execution(
@@ -239,12 +232,7 @@ async def test_previously_verified_oauth_catalog_remains_discoverable_without_ex
             assemblies = read_retained_request_snapshots(saver._storage, session, thread)
             assert len(assemblies) == len(records) == 4
             for assembly, record in zip(assemblies, records, strict=True):
-                wire = normalize_wire_request(record)
-                assert assembly.request_hash_preimage == wire
-                assert assembly.request_hash == context_request_hash(
-                    assembly.as_sealed_plan(), assembly.provider_version, projector_id=assembly.projector_id,
-                    projector_version=assembly.projector_version, target_format=assembly.target_format, wire_request=wire,
-                )
+                assert_ordinary_dispatch(saver, assembly, record)
         assert (await client.post("/api/v1/mcp/connection-operations/known-reauthorize/cancel")).status_code == 200
 
 
@@ -286,7 +274,7 @@ async def test_upstream_authorization_uses_published_remote_manager_without_reco
             results = [message for message in records[-1]["messages"] if message["role"] == "tool"]
             assert [message["tool_call_id"] for message in results] == [f"debug-e2e-call-{index}" for index in range(5)]
             found = json.loads(results[0]["content"])["results"]
-            assert "重连不能证明上游应用已授权" in found[0]["description"]
+            assert "重连不代表上游应用授权" in found[0]["description"]
             assert [item["tool_id"] for item in found[1:3]] == ["mcp__schema__upstream_query", "mcp__schema__upstream_manage"]
             assert found[3]["error"]["code"] == "tool-not-found" and "input_schema" not in found[3]
             for index, expected in ((1, "authorization_required"), (3, "waiting_user")):
@@ -323,8 +311,7 @@ async def test_upstream_authorization_uses_published_remote_manager_without_reco
                 assemblies = read_retained_request_snapshots(saver._storage, session, thread)
                 assert len(assemblies) == len(records) == 6
                 for assembly, record in zip(assemblies, records, strict=True):
-                    assert assembly.request_hash_preimage == normalize_wire_request(record)
-                    assembly.validate_hashes()
+                    assert_ordinary_dispatch(saver, assembly, record)
 
 
 async def test_invalid_extension_arguments_keep_diagnostics_out_of_canonical_results(
@@ -387,7 +374,11 @@ async def test_invalid_extension_arguments_keep_diagnostics_out_of_canonical_res
                 assert len(assemblies) == len(records) == 5
                 for assembly, record in zip(assemblies, records, strict=True):
                     assert (assembly.session_id, assembly.thread_id) == (session, thread)
-                    assert assembly.request_hash_preimage == normalize_wire_request(record)
-                    assembly.validate_hashes()
+                    assert_ordinary_dispatch(saver, assembly, record)
             diagnostics = "\n".join(path.read_text() for path in (case.mount.workspace_root / ".bkyd/logs").rglob("*.log"))
-            assert "extension-tool-arguments" in diagnostics and "input.json" in diagnostics
+            # 诊断保留参数位置、规则和异常类别，不记录用户传入的原始值。
+            failures = [line for line in diagnostics.splitlines() if "stage=extension-tool-arguments" in line]
+            assert len(failures) == len(native_paths)
+            assert all("error=ValidationError" in line and "['count']" in line
+                       and "integer" in line and "(type)" in line for line in failures)
+            assert "input.json" not in diagnostics

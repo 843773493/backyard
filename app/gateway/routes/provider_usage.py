@@ -52,7 +52,7 @@ async def sync_usage(
     request_id: Annotated[str, Depends(get_request_id)],
 ):
     try:
-        registry.require_usage_writer(workspace_id, backend_generation)
+        registry.require_backend_writer(workspace_id, backend_generation)
     except (PermissionError, LookupError) as error:
         raise HTTPException(403, "工作区计量写入者未获授权") from error
     try:

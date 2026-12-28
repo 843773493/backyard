@@ -98,7 +98,6 @@ from app.domain.itemized.execution_admission import (
     turn_admission_payload_hash,
 )
 from app.domain.itemized.execution_queue import ExecutionQueueInput
-from app.domain.itemized.hash.request_hash import context_request_hash_preimage
 from app.domain.itemized.hashing import (
     canonical_json_bytes,
     sha256_jcs,
@@ -110,7 +109,6 @@ from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.domain.itemized.plans.contributions import ContextContribution
 from app.domain.itemized.records import CanonicalItemRecord, user_input_payload
 from app.domain.itemized.resource_activation import ResourceActivationPolicySnapshot
-from app.domain.itemized.serialization import normalize_wire_request
 from app.domain.session_catalog import ForkSourceCaptureRecord
 from app.prompting.factory import PromptSection, internal_message_factory
 from app.schemas.gateway.federation_targets import ForkGrantTarget
@@ -162,6 +160,7 @@ from app.services.infrastructure.rollout_context.activation.common import (
     ResourceActivationStoreError,
 )
 from app.services.infrastructure.rollout_context.assembly.content_store import (
+    ASSEMBLY_HEADER_FIELDS,
     load_snapshot,
     pack_snapshot_manifest,
     read_snapshot_manifest,
@@ -257,6 +256,7 @@ from tests.support.rollout.view_mutations import mutate_view_members
 from tests.support.rollout.workspace import (
     prepare_rollout_workspace,
 )
+from tests.support.sealed_request_audit import assert_ordinary_dispatch
 from tests.support.session_navigation.catalog_intents import (
     create_catalog_intent,
     submit_catalog_intent,
@@ -1578,7 +1578,7 @@ async def test_fork_attachment_retention_uses_real_owner_and_cold_target_tool(
                   PromptSection("generated_session_result", "附件内部正文")),
         display_content="结果文件已就绪。",
     ) if input_kind == "internal" else None
-    message = await messages.create(source.session_id, MessageCreateRequest(
+    message = await messages.prepare_user_input(source.session_id, MessageCreateRequest(
         content=prepared.content if prepared is not None else "附件源问题",
         metadata=prepared.metadata if prepared is not None else {},
         attachments=[AttachmentRef(
@@ -1674,7 +1674,7 @@ async def test_fork_attachment_retention_uses_real_owner_and_cold_target_tool(
             assert cold_store.read(result.session.session_id, ref.file_id, owner_thread_id=result.thread_id).data == body
             target_messages = MessageService(main_thread_resolver=context.sessions.path_resolver.main_thread_id,
                 checkpointer=cold, attachment_store=cold_store, workspace_root=context.workspace)
-            target_message = await target_messages.create(result.session.session_id,
+            target_message = await target_messages.prepare_user_input(result.session.session_id,
                 MessageCreateRequest(content="读取继承附件"), thread_id=result.thread_id)
             target_identity = production_fork_container.job_service.reserve_user_execution_identity()
             target_messages.accept_user_message(target_message, execution_identity=target_identity, queue_input=ExecutionQueueInput(
@@ -1867,7 +1867,7 @@ async def test_default_fork_publishes_idle_child_without_interrupting_running_ma
         assert record.child_thread_id == child
         assert record.fork_completion is not None and record.fork_completion.shared_prefix is not None
         schedule = production_fork_container.rollout_checkpoint_runtime._history_schedule
-        assert all(item.thread_id != child for item in schedule.due(datetime.now(UTC)))
+        assert all(item.thread_id != child for item in schedule.claim_due(datetime.now(UTC)))
         assert control.get_thread_graph_binding(main_thread).as_tuple() == earlier.selector_fields()
         assert control.get_thread_graph_binding(child).as_tuple() == DEEP_AGENT_GRAPH_BINDING.selector_fields()
         later = replace(DEEP_AGENT_GRAPH_BINDING, graph_revision=DEEP_AGENT_GRAPH_BINDING.graph_revision + 1)
@@ -2060,38 +2060,24 @@ async def test_fork_uses_typed_source_observation_not_extension_controls(
             "value": adversarial_controls,
         }
     }
-    register_context_contribution = saver.register_context_contribution
+    register_batch = saver.register_context_contributions
     injected_contributions: list[ContextContribution] = []
 
-    def register_with_opaque_extension(
-        session_id: str,
-        thread_id: str,
-        contribution: ContextContribution,
-        *,
-        checkpoint_ns: str = "",
-        request_content: object | None = None,
-        expected_source_revision: str | None = None,
-    ) -> None:
-        binding = contribution.source_binding
-        if (
-            contribution.contribution_kind == "prompt"
-            and binding is not None
-            and binding.source_ref == source_id
-        ):
-            contribution = replace(contribution, extensions=extensions)
-            injected_contributions.append(contribution)
-        register_context_contribution(
-            session_id,
-            thread_id,
-            contribution,
-            checkpoint_ns=checkpoint_ns,
-            request_content=request_content,
-            expected_source_revision=expected_source_revision,
-        )
+    def register_with_opaque_extension(session_id, thread_id, entries, *, checkpoint_ns=""):
+        modified = []
+        for contribution in entries:
+            binding = contribution.source_binding
+            if (
+                contribution.contribution_kind == "prompt"
+                and binding is not None
+                and binding.source_ref == source_id
+            ):
+                contribution = replace(contribution, extensions=extensions)
+                injected_contributions.append(contribution)
+            modified.append(contribution)
+        register_batch(session_id, thread_id, tuple(modified), checkpoint_ns=checkpoint_ns)
 
-    monkeypatch.setattr(
-        saver, "register_context_contribution", register_with_opaque_extension
-    )
+    monkeypatch.setattr(saver, "register_context_contributions", register_with_opaque_extension)
 
     prepared = fork_provider_prepare(
         fork_context,
@@ -2403,6 +2389,27 @@ async def test_fork_uses_typed_source_observation_not_extension_controls(
     assert (await fork_context.sessions.list(limit=100)).total == published_before_failure
 
 
+def _assert_retired_fork_predecessor(
+    connection: sqlite3.Connection, session_id: str, thread_id: str, original: bytes, source_node: Path,
+) -> None:
+    """这两组前驱只有普通消息与来源；保留封存身份、应用位置和前驱，释放请求级正文。"""
+    source = read_snapshot_manifest(original)
+    assembly_id = source["assembly_id"]
+    restored = read_committed_assembly_manifest(connection, session_id, thread_id, assembly_id=assembly_id)
+    assert restored == {
+        **{key: source[key] for key in (*ASSEMBLY_HEADER_FIELDS, "format_version", "sealed", "_lineage")},
+        "refs": [], "selection": [], "contributions": [], "_definition_frames": [],
+    }
+    cuts = (
+        "SELECT plan_ordinal,source_revision,source_cut_position_kind,source_cut_item_id "
+        "FROM context_assembly_selections WHERE assembly_id=? AND source_cut_position_kind IS NOT NULL "
+        "ORDER BY plan_ordinal"
+    )
+    with sqlite3.connect(source_node / "rollout/index.sqlite") as previous:
+        expected = previous.execute(cuts, (assembly_id,)).fetchall()
+    assert expected and connection.execute(cuts, (assembly_id,)).fetchall() == expected
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["last_completed_turn_fork", "view_prefix_fork", "full_rollout_copy"])
 @pytest.mark.parametrize("local_override", [False, True])
@@ -2475,17 +2482,14 @@ async def test_fork_first_provider_recompiles_typed_root_without_rewriting_impor
             "SELECT assembly_id,snapshot_json FROM context_assemblies WHERE session_id=? AND thread_id=? ORDER BY rowid",
             (source.session_id, source_thread),
         ).fetchall()
-    assert imported_bytes
-    for assembly_id, raw in imported_bytes:
-        original = dict(source_bytes)[assembly_id]
-        if mode == "full_rollout_copy" or assembly_id == second["assembly_id"]:
-            assert raw == original
-        else:
-            header = read_snapshot_manifest(original)
-            header.pop("_replay")
-            assert "assembly_id" not in read_snapshot_manifest(raw)
-            with sqlite3.connect(target_database) as connection:
-                assert read_committed_assembly_manifest(connection, target.session_id, target_thread, assembly_id=assembly_id) == header
+        assert [row[0] for row in imported_bytes] == [row[0] for row in source_bytes]
+        for (assembly_id, raw), (_, original) in zip(imported_bytes, source_bytes, strict=True):
+            if mode == "full_rollout_copy" or assembly_id == second["assembly_id"]:
+                assert raw == original
+            else:
+                _assert_retired_fork_predecessor(
+                    connection, target.session_id, target_thread, original, _main_thread_node(fork_context, source.session_id),
+                )
     cold = RolloutCheckpointSaver(fork_context.sessions.path_resolver.sessions_root)
     # prefix 只承诺生产所选回答的请求正文；其它精确前任保留原 header 供冷校验。
     readable_bytes = imported_bytes if mode == "full_rollout_copy" else [
@@ -2502,10 +2506,10 @@ async def test_fork_first_provider_recompiles_typed_root_without_rewriting_impor
         assert historical.session_id == source.session_id and historical.thread_id == source_thread
         assert cold.load_sealed_resource_activation(
             target.session_id, thread_id=target_thread, assembly_id=assembly_id,
-            plan_hash=historical.plan_hash, request_hash=historical.request_hash,
+            model_call_id=historical.model_call_id,
         ) == saver.load_sealed_resource_activation(
             source.session_id, thread_id=source_thread, assembly_id=assembly_id,
-            plan_hash=historical.plan_hash, request_hash=historical.request_hash,
+            model_call_id=historical.model_call_id,
         )
         assert cold._storage.assemblies.get_context_plan_registration(
             target.session_id, thread_id=target_thread,
@@ -2870,7 +2874,7 @@ async def test_successor_fork_keeps_original_a_and_b_history_after_both_sources_
         checkpoint_history = checkpoint_before_copy.checkpoint["channel_values"]["messages"]
         activation = saver.load_sealed_resource_activation(
             session_id, thread_id=thread_id, assembly_id=snapshot.assembly_id,
-            plan_hash=snapshot.plan_hash, request_hash=snapshot.request_hash,
+            model_call_id=snapshot.model_call_id,
         )
         assert len(activation.bindings) == 1
         assert saver.read_resource_activation_payload(
@@ -2925,9 +2929,17 @@ async def test_successor_fork_keeps_original_a_and_b_history_after_both_sources_
     target_thread = result.thread_id
     target_database = _main_thread_node(fork_context, current.session_id) / "rollout/index.sqlite"
     with sqlite3.connect(target_database) as connection:
-        assert connection.execute(
+        imported_bytes = connection.execute(
             "SELECT assembly_id,snapshot_json FROM context_assemblies ORDER BY rowid",
-        ).fetchall() == original_bytes
+        ).fetchall()
+        assert [row[0] for row in imported_bytes] == [entry[0].assembly_id for entry in expected_history]
+        if mode == "full_rollout_copy":
+            assert imported_bytes == original_bytes
+        else:
+            assert imported_bytes[1] == original_bytes[1]
+            _assert_retired_fork_predecessor(
+                connection, current.session_id, target_thread, original_bytes[0][1], original_nodes[-1][1],
+            )
     for session_id, node in original_nodes:
         await fork_context.sessions.path_resolver.delete_subtree(
             idempotency_key=f"successor-delete-{session_id}", root_node_id=session_id,
@@ -2940,6 +2952,24 @@ async def test_successor_fork_keeps_original_a_and_b_history_after_both_sources_
     assert catalog.get_model_cache_affinity_id(current.session_id, workspace_id=current.workspace_id) == original_nodes[0][0]
     cold = RolloutCheckpointSaver(fork_context.sessions.path_resolver.sessions_root)
     for snapshot, registration, activation, details, resource_payload in expected_history:
+        if mode != "full_rollout_copy" and snapshot.session_id == original_nodes[0][0]:
+            with pytest.raises(KeyError, match="context-request-expired"):
+                cold.get_context_assembly(current.session_id, target_thread, assembly_id=snapshot.assembly_id)
+            with pytest.raises(KeyError, match="context-request-expired"):
+                cold._storage.assemblies.get_context_plan_registration(
+                    current.session_id, thread_id=target_thread, plan_id=snapshot.plan_id,
+                )
+            with pytest.raises(ResourceActivationStoreError, match="resource-activation-lineage-unavailable"):
+                cold.load_sealed_resource_activation(
+                    current.session_id, thread_id=target_thread, assembly_id=snapshot.assembly_id,
+                    model_call_id=snapshot.model_call_id,
+                )
+            for detail_ref, _ in details:
+                with pytest.raises(KeyError, match="detail-unavailable"):
+                    cold.read_context_plan_detail(
+                        current.session_id, target_thread, detail_ref=detail_ref, include_sensitive=True,
+                    )
+            continue
         assert cold._storage.assemblies.get_context_assembly(
             current.session_id, target_thread, assembly_id=snapshot.assembly_id,
         ) == snapshot
@@ -2948,7 +2978,7 @@ async def test_successor_fork_keeps_original_a_and_b_history_after_both_sources_
         ) == registration
         loaded_activation = cold.load_sealed_resource_activation(
             current.session_id, thread_id=target_thread, assembly_id=snapshot.assembly_id,
-            plan_hash=snapshot.plan_hash, request_hash=snapshot.request_hash,
+            model_call_id=snapshot.model_call_id,
         )
         assert loaded_activation == activation
         assert cold.read_resource_activation_payload(
@@ -2983,13 +3013,13 @@ async def test_successor_fork_keeps_original_a_and_b_history_after_both_sources_
             if isinstance(message, (HumanMessage, AIMessage)) and message.content in expected_contents] == expected_contents
     assert cold.load_sealed_resource_activation(
         current.session_id, thread_id=target_thread, assembly_id=snapshot.assembly_id,
-        plan_hash=snapshot.plan_hash, request_hash=snapshot.request_hash,
+        model_call_id=snapshot.model_call_id,
     ).bindings == ()
     with sqlite3.connect(target_database) as connection:
         assert connection.execute(
             "SELECT assembly_id,snapshot_json FROM context_assemblies WHERE session_id<>? ORDER BY rowid",
             (current.session_id,),
-        ).fetchall() == original_bytes
+        ).fetchall() == imported_bytes
 
 
 @pytest.mark.asyncio
@@ -3418,7 +3448,7 @@ async def test_empty_rollout_forks_without_execution(
     publish_thread = SessionControlStore.publish_thread_creation_record
 
     def assert_registered(session_id: str, thread_id: str) -> None:
-        assert {(item.session_id, item.thread_id) for item in schedule.due(datetime.now(UTC))} == {
+        assert {(item.session_id, item.thread_id) for item in schedule.claim_due(datetime.now(UTC))} == {
             (session_id, thread_id),
         }
         published_targets.append((session_id, thread_id))
@@ -4389,10 +4419,10 @@ async def test_compaction_fork_keeps_only_required_body_backing(
             )
     assert cold.load_sealed_resource_activation(
         target.session_id, thread_id=target_thread, assembly_id=historical.assembly_id,
-        plan_hash=historical.plan_hash, request_hash=historical.request_hash,
+        model_call_id=historical.model_call_id,
     ) == saver.load_sealed_resource_activation(
         source.session_id, thread_id=source_thread, assembly_id=historical.assembly_id,
-        plan_hash=historical.plan_hash, request_hash=historical.request_hash,
+        model_call_id=historical.model_call_id,
     )
     next_input = cold.accept_turn(
         target.session_id, thread_id=target_thread, accepted_ingress_id="compaction-target-user",
@@ -4410,9 +4440,11 @@ async def test_compaction_fork_keeps_only_required_body_backing(
 
     with cold._storage.storage.read_connection(target.session_id, target_thread) as connection:
         original_ranges = connection.execute(
-            "SELECT item_id,source_revision,source_session_id,source_thread_id,content_hash,line_start,line_count FROM compaction_history_ranges ORDER BY line_start",
+            "SELECT item_id,item_sequence,source_session_id,source_thread_id,line_start,line_count FROM compaction_history_ranges ORDER BY line_start",
         ).fetchall()
-        assert original_ranges
+        assert [row[:4] for row in original_ranges] == [
+            (ref.ref_id, ref.item_sequence, ref.session_id, ref.thread_id) for ref in frozen_candidate.refs
+        ]
         assert connection.execute("SELECT candidate_id FROM context_compaction_candidates").fetchall() == []
     target_owner = MutationIntentOwner(target.session_id, target_thread)
     target_context = replace(fork_context, saver=cold)
@@ -4468,7 +4500,7 @@ async def test_compaction_fork_keeps_only_required_body_backing(
         assert targets & {source_summary.item_id, *local_summary_ids} == {preceding_summary_id}
         with cold._storage.storage.read_connection(target.session_id, target_thread) as connection:
             ranges = connection.execute(
-                "SELECT item_id,source_revision,source_session_id,source_thread_id,content_hash,line_start,line_count FROM compaction_history_ranges ORDER BY line_start",
+                "SELECT item_id,item_sequence,source_session_id,source_thread_id,line_start,line_count FROM compaction_history_ranges ORDER BY line_start",
             ).fetchall()
             assert ranges[:len(original_ranges)] == original_ranges
             indexed = {row[0] for row in ranges}
@@ -4496,7 +4528,7 @@ async def test_compaction_fork_keeps_only_required_body_backing(
                 cold.execute_pruning(target_thread, plan)
             with cold._storage.storage.read_connection(target.session_id, target_thread) as connection:
                 assert connection.execute(
-                    "SELECT item_id,source_revision,source_session_id,source_thread_id,content_hash,line_start,line_count FROM compaction_history_ranges ORDER BY line_start",
+                    "SELECT item_id,item_sequence,source_session_id,source_thread_id,line_start,line_count FROM compaction_history_ranges ORDER BY line_start",
                 ).fetchall() == ranges
             next_input = cold.accept_turn(
                 target.session_id, thread_id=target_thread, accepted_ingress_id="compaction-target-successor-user",
@@ -8190,11 +8222,12 @@ async def test_fork_preserves_real_retry_internal_and_closed_tool_lineage(
                 execution_id=row[0], job_id=row[3], admission_idempotency_key=row[4],
                 accepted_ingress_id=row[7], payload_hash=payload_hash,
             )
-        preimage = context.saver._storage.executions.internal_execution_admission_preimage(
-            connection, session_id=source.session_id, thread_id=source_owner.thread_id,
-            checkpoint_ns="", execution_id=internal[0], job_id=internal[3],
-            admission_key=internal[4], admission_hash=internal[5],
+        frozen = context.saver._storage.executions.read_internal_admission(
+            connection, execution_id=internal[0], current_owner=(child.session_id, target_owner.thread_id),
         )
+        preimage = frozen.preimage
+        assert preimage["job_id"] == internal[3]
+        assert preimage["admission_idempotency_key"] == internal[4]
         assert preimage["session_id"] == source.session_id
         assert preimage["thread_id"] == source_owner.thread_id
         assert preimage["execution_id"] == "execution-internal-notice"
@@ -8245,7 +8278,8 @@ async def test_fork_preserves_real_retry_internal_and_closed_tool_lineage(
     assert messages[-1].content == [{"type": "text", "text": "检查完成"}, {"type": "text", "text": "结果已确认"}]
     source_user = next(item for item in source_items if item.semantic_kind == SemanticKind.USER_INPUT)
     target_user = next(item for item in target_items if item.semantic_kind == SemanticKind.USER_INPUT)
-    assert target_user.payload == source_user.payload and target_user.content_hash == source_user.content_hash
+    assert target_user == source_user
+    assert "content_hash" not in target_user.to_dict()
     source_file_id = source_user.payload["attachments"][0]["file_id"]
     target_reference = production_fork_container.attachment_blob_store.project_attachment(child.session_id, target_owner.thread_id, source_file_id)
     target_file_id = target_reference["file_id"]
@@ -9053,15 +9087,15 @@ async def test_fork_preserves_internal_admission_audit_and_target_reader_rejects
     source_jsonl = (source_root / "rollout.jsonl").read_bytes()
     with sqlite3.connect(source_root / "index.sqlite") as connection:
         connection.execute(
-            "UPDATE executions SET admission_payload_hash = (SELECT content_hash FROM item_catalog "
-            "WHERE item_id = 'item-retry-user') WHERE execution_id = 'execution-internal-notice'"
+            "UPDATE executions SET admission_payload_hash=? WHERE execution_id='execution-internal-notice'",
+            (sha256_jcs({"input": "与冻结内部请求不一致"}),),
         )
         connection.commit()
         historical_execution = connection.execute(
             "SELECT * FROM executions WHERE execution_id = 'execution-internal-notice'",
         ).fetchone()
         source_notice = connection.execute(
-            "SELECT item_id,content_hash,jsonl_offset,jsonl_length FROM item_catalog "
+            "SELECT item_id,item_sequence,jsonl_offset,jsonl_length FROM item_catalog "
             "WHERE execution_id = 'execution-internal-notice' AND semantic_kind = 'runtime_notice'",
         ).fetchone()
     assert historical_execution is not None and source_notice is not None
@@ -9076,7 +9110,7 @@ async def test_fork_preserves_internal_admission_audit_and_target_reader_rejects
             "SELECT * FROM executions WHERE execution_id = 'execution-internal-notice'",
         ).fetchone() == historical_execution
         target_notice = connection.execute(
-            "SELECT item_id,content_hash,jsonl_offset,jsonl_length FROM item_catalog "
+            "SELECT item_id,item_sequence,jsonl_offset,jsonl_length FROM item_catalog "
             "WHERE execution_id = 'execution-internal-notice' AND semantic_kind = 'runtime_notice'",
         ).fetchone()
         assert connection.execute(
@@ -9777,12 +9811,7 @@ async def test_production_lifespan_recovers_detached_fork_after_source_deletion(
         assert transport["identity"] == {
             "session_id": record.session_id, "thread_id": target_thread, "model_call_id": snapshot.model_call_id,
         }
-        assert normalize_wire_request(transport["request"]) == snapshot.request_hash_preimage
-        assert sha256_jcs(context_request_hash_preimage(
-            snapshot.as_sealed_plan(), snapshot.provider_version,
-            projector_id=snapshot.projector_id, projector_version=snapshot.projector_version,
-            target_format=snapshot.target_format, wire_request=snapshot.request_hash_preimage,
-        )) == snapshot.request_hash
+        assert_ordinary_dispatch(recovered.saver, snapshot, transport["request"])
         wire = transport["request"]["messages"]
         assert [message["tool_call_id"] for message in wire if message["role"] == "tool"] == source_calls
         assert [call["id"] for message in wire for call in message.get("tool_calls", [])] == source_calls
@@ -9820,7 +9849,7 @@ async def test_fork_empty_activation_rejects_corruption_before_publication(
     )
     activation = saver.load_sealed_resource_activation(
         source.session_id, thread_id=source_thread, assembly_id=prepared["assembly_id"],
-        plan_hash=prepared["snapshot"].plan_hash, request_hash=prepared["snapshot"].request_hash,
+        model_call_id=prepared["snapshot"].model_call_id,
     )
     assert activation.bindings == ()
     source_user = next(message for message in prepared["messages"]
@@ -9845,7 +9874,7 @@ async def test_fork_empty_activation_rejects_corruption_before_publication(
     healthy = await fork_context.forks.fork(request)
     assert saver.load_sealed_resource_activation(
         healthy.session.session_id, thread_id=healthy.thread_id, assembly_id=prepared["assembly_id"],
-        plan_hash=prepared["snapshot"].plan_hash, request_hash=prepared["snapshot"].request_hash,
+        model_call_id=prepared["snapshot"].model_call_id,
     ) == activation
     source_root = _main_thread_node(fork_context, source.session_id)
     source_jsonl = (source_root / "rollout/rollout.jsonl").read_bytes()
@@ -9982,10 +10011,18 @@ async def test_fork_preserves_failed_call_retry_reusing_one_assembly(
         "shared-assembly-first", attempt=1, outcome="failed",
     )
     first_call = prepared["snapshot"].model_call_id
+    failed_retry = "shared-assembly-failed-retry"
+    saver.register_model_call(
+        source.session_id, thread_id=thread_id, execution_id=execution_id, model_call_id=failed_retry,
+        attempt=2, provider="fork-provider", retry_of_model_call_id=first_call, assembly_id=prepared["assembly_id"],
+    )
+    saver.update_model_call_outcome(
+        source.session_id, thread_id=thread_id, model_call_id=failed_retry, outcome="failed", dispatch_state="failed",
+    )
     retry_call = "shared-assembly-retry-call"
     saver.register_model_call(
         source.session_id, thread_id=thread_id, execution_id=execution_id, model_call_id=retry_call,
-        attempt=2, provider="fork-provider", retry_of_model_call_id=first_call, assembly_id=prepared["assembly_id"],
+        attempt=3, provider="fork-provider", retry_of_model_call_id=failed_retry, assembly_id=prepared["assembly_id"],
     )
     saver.update_model_call_outcome(
         source.session_id, thread_id=thread_id, model_call_id=retry_call, outcome="completed", dispatch_state="completed",
@@ -10005,7 +10042,8 @@ async def test_fork_preserves_failed_call_retry_reusing_one_assembly(
         )
     expected_calls = [
         (first_call, prepared["assembly_id"], None, execution_id, "failed", "failed"),
-        (retry_call, prepared["assembly_id"], first_call, execution_id, "completed", "completed"),
+        (failed_retry, prepared["assembly_id"], first_call, execution_id, "failed", "failed"),
+        (retry_call, prepared["assembly_id"], failed_retry, execution_id, "completed", "completed"),
     ]
     with saver._storage.storage.read_connection(source.session_id, thread_id, "") as connection:
         assert connection.execute(
@@ -10113,7 +10151,7 @@ async def test_fork_of_imported_internal_lineage_uses_local_committed_proof(
             (retry_id,),
         ).fetchall()
         final_assemblies = connection.execute(
-            "SELECT assembly_id,plan_hash,request_hash FROM context_assemblies WHERE execution_id=?",
+            "SELECT assembly_id,model_call_id FROM context_assemblies WHERE execution_id=?",
             (retry_id,),
         ).fetchall()
     if first_request.anchor_item_id is not None:
@@ -10128,12 +10166,16 @@ async def test_fork_of_imported_internal_lineage_uses_local_committed_proof(
     assert len(model_call.bindings) == 1
     binding = model_call.bindings[0]
     assert binding.detail_ref is not None
-    original = context.saver.read_resource_activation_snapshot(
-        source.session_id, thread_id=source_thread, activation_snapshot_id=binding.detail_ref.assembly_id,
+    initial = context.saver.execution_admission(
+        source.session_id, thread_id=source_thread, execution_id="execution-retry-initial",
     )
-    assert original.execution_id == "execution-retry-initial"
+    original = context.saver.frozen_resource_activation_for_admission(initial)
+    assert original is not None and original.execution_id == initial.execution_id
     assert original.turn_id == execution.turn_id and original.bindings == execution.bindings
-    assert binding.detail_ref.assembly_id not in {execution.activation_snapshot_id, model_call.activation_snapshot_id}
+    assert len({original.activation_snapshot_id, execution.activation_snapshot_id, model_call.activation_snapshot_id}) == 3
+    assert context.saver.read_resource_activation_payload(
+        original, original.bindings[0], storage_owner=(source.session_id, source_thread),
+    ) == payload
     assert len(final_assemblies) == 1
     final_assembly = final_assemblies[0]
 
@@ -10184,7 +10226,7 @@ async def test_fork_of_imported_internal_lineage_uses_local_committed_proof(
     with RolloutCheckpointSaver(context.sessions.path_resolver.sessions_root) as cold:
         activation = cold.load_sealed_resource_activation(
             second.session_id, thread_id=second_thread, assembly_id=final_assembly[0],
-            plan_hash=final_assembly[1], request_hash=final_assembly[2],
+            model_call_id=final_assembly[1],
         )
         assert activation == model_call
         sealed = cold.get_context_assembly(

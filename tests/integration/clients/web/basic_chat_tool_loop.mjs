@@ -377,11 +377,11 @@ async function verifyInterruptFailure(page, owner, main, child, receipt) {
     expect(request.headers()["x-backyard-workspace-id"]).toBe(owner.workspaceId);
     expect(request.headers()["x-backyard-target-gateway-id"]).toBe(owner.gatewayId);
     const payload = request.postDataJSON();
-    expect(payload).toEqual({ action: "interrupt", expected_execution_id: expect.any(String) });
+    expect(payload).toEqual({ action: "interrupt", operation_id: expect.stringMatching(/^[0-9a-f]{32}$/) });
     rejectedAt = Date.now();
     const target = new URL(request.url());
     interceptions.push({ path, sessionId: target.searchParams.get("session_id"), threadId: target.searchParams.get("thread_id"),
-      executionId: payload.expected_execution_id,
+      operationId: payload.operation_id,
       gatewayId: request.headers()["x-backyard-target-gateway-id"],
       workspaceId: request.headers()["x-backyard-workspace-id"] });
     await route.fulfill({ status: 409, contentType: "application/json", body: JSON.stringify({ detail }) });
@@ -406,7 +406,7 @@ async function verifyInterruptFailure(page, owner, main, child, receipt) {
     expect(snapshot.data.session_id).toBe(owner.sessionId);
     expect(snapshot.data.thread_id).toBe(owner.threadId);
     expect(snapshot.data.job_id).toBe(receipt.job_id);
-    expect(snapshot.data.execution_id).toBe(interceptions[0].executionId);
+    expect(snapshot.data.execution_id).toBeTruthy();
     expect(snapshot.data.state).toBe("running");
     const notices = main.locator("button[data-status-section=system]");
     await expect(notices).toBeVisible();

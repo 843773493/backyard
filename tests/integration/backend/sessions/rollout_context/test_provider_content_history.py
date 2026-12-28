@@ -111,7 +111,7 @@ async def test_equal_reasoning_blocks_survive_product_execution_and_cold_history
         "独立的相同推理", "独立的相同推理",
     ]
     assert [block["text"] for block in content if block["type"] == "text"] == list(text_parts)
-    frozen = case.sql(session_id, thread_id, "SELECT item_id,content_hash FROM item_catalog ORDER BY item_sequence")
+    frozen = case.sql(session_id, thread_id, "SELECT item_id,item_sequence,payload_length FROM item_catalog ORDER BY item_sequence")
     next_call, = await case.plan(session_id, [{"content": "继续处理。"}])
     successor = await _send(case, session_id, "继续并保留上一轮完整内容。")
     assert isinstance(successor["job_id"], str)
@@ -122,7 +122,7 @@ async def test_equal_reasoning_blocks_survive_product_execution_and_cold_history
     historical, = [message for message in request_messages if isinstance(message, dict) and message["role"] == "assistant"]
     assert historical["reasoning_content"] == "独立的相同推理\n独立的相同推理"
     assert historical["content"] == [{"type": "text", "text": text} for text in text_parts]
-    assert case.sql(session_id, thread_id, "SELECT item_id,content_hash FROM item_catalog ORDER BY item_sequence")[:len(frozen)] == frozen
+    assert case.sql(session_id, thread_id, "SELECT item_id,item_sequence,payload_length FROM item_catalog ORDER BY item_sequence")[:len(frozen)] == frozen
     assert len(case.requests()) == 2
     case.write_actual("independent-equal-content", {"content": assistant.content, "request": request, "canonical_prefix": frozen})
 
@@ -178,7 +178,7 @@ async def test_native_thinking_identity_survives_product_execution_and_cold_hist
     await _job(case, continued["job_id"])
     assert (rollout / "rollout.jsonl").read_bytes().startswith(frozen)
     wire = [json.loads(path.read_text()) for path in sorted(case.model.artifacts.glob("*.json"))]
-    _verify_frozen_history(rollout / "index.sqlite", wire)
+    _verify_frozen_history(case.workspace, rollout / "index.sqlite", wire)
     assert len(case.requests()) == 2
     case.write_actual("native-thinking-identity", {
         "original": original, "restored": assistant.content, "safe_history": response.json(),
@@ -297,7 +297,7 @@ async def test_equal_blocks_survive_fork_source_deletion_and_backend_hard_restar
         (session, thread, next_call),
     ]
     wire = [json.loads(path.read_text()) for path in sorted(case.model.artifacts.glob("*.json"))]
-    _verify_frozen_history(leaf_rollout / "index.sqlite", wire)
+    _verify_frozen_history(case.workspace, leaf_rollout / "index.sqlite", wire)
     assert len(case.requests()) == 3
     case.write_actual("independent-content-fork-restart", {
         "original": original, "restored": restored, "forked": forked, "request": request,

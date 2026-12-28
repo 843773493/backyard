@@ -8,6 +8,7 @@ import httpx
 import pytest
 
 from tests.support.api_helpers import with_message_run_operation_id
+from tests.support.trace import trace_events
 
 
 async def _wait_for_job_terminal(
@@ -56,24 +57,9 @@ async def _run_interrupt_then_second_message(
         assert message_response.status_code == 200
         first_job_id = message_response.json()["data"]["job_id"]
 
-        deadline = asyncio.get_running_loop().time() + timeout_seconds
-        async for line in stream_response.aiter_lines():
-            if asyncio.get_running_loop().time() >= deadline:
-                break
-
-            line = line.strip()
-            if not line or line.startswith((":", "event:")):
-                continue
-
-            if line.startswith("data:"):
-                raw = line.removeprefix("data:").strip()
-                if not raw:
-                    continue
-                try:
-                    event = json.loads(raw)
-                except json.JSONDecodeError:
-                    continue
-                event_type = event.get("type")
+        async with asyncio.timeout(timeout_seconds):
+            async for event in trace_events(stream_response):
+                event_type = event["type"]
                 event_types.add(event_type)
 
                 if not interrupted and event_type == target_event_type:
@@ -119,6 +105,7 @@ async def _load_agent_state_records(
 
 
 @pytest.mark.asyncio
+@pytest.mark.upstream("model", live_only=True)
 async def test_interrupt_text_phase_then_send_second_message(client: httpx.AsyncClient):
     """在 text 生成阶段打断，然后发送第二条简单消息，验证 history 与 trace 符合预期。"""
     create_session_response = await client.post(
@@ -132,11 +119,11 @@ async def test_interrupt_text_phase_then_send_second_message(client: httpx.Async
         client,
         session_id,
         first_message_content="请用中文详细介绍如何学习 Python 编程，从基础语法到实践项目，至少 800 字，不要调用任何工具。",
-        target_event_type="text_delta",
+        target_event_type="text_start",
         second_message_content="简单回复一句话：继续测试",
     )
 
-    assert "text_delta" in event_types, f"未收到 text_delta 事件: {event_types}"
+    assert "text_start" in event_types, f"未收到 text_start 事件: {event_types}"
     assert "session_interrupted" in event_types, f"未收到 session_interrupted 事件: {event_types}"
     assert "job_cancelled" in event_types, f"未收到 job_cancelled 事件: {event_types}"
 
@@ -191,6 +178,7 @@ async def test_interrupt_text_phase_then_send_second_message(client: httpx.Async
 
 
 @pytest.mark.asyncio
+@pytest.mark.upstream("model", live_only=True)
 async def test_interrupt_tool_phase_then_send_second_message(client: httpx.AsyncClient):
     """在 tool 调用阶段打断，然后发送第二条简单消息，验证 history 与 trace 符合预期。"""
     create_session_response = await client.post(

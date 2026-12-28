@@ -11,7 +11,6 @@ from langchain_core.messages import (
     message_to_dict,
 )
 
-from app.domain.itemized.hashing import content_hash
 from app.domain.itemized.identity.item_projection import (
     ItemProjectionIdentity,
     ProjectionPartRef,
@@ -318,19 +317,18 @@ def stream_tool_projection_item(request, stream_projection_item):
     return replace(
         stream_projection_item,
         semantic_kind="tool_call", payload_kind="tool_call", payload=payload,
-        content_hash=content_hash("tool_call", payload),
     )
 
 
 @pytest.mark.parametrize("with_invalid", [False, True])
-def test_stream_tool_projection_preserves_exact_payload_hash_and_lifecycle(
+def test_stream_tool_projection_preserves_exact_payload_and_lifecycle(
     projection_codec, stream_tool_projection_item, with_invalid,
 ):
     item = stream_tool_projection_item
     if with_invalid:
         payload = {**item.payload, "invalid_tool_calls": [{"id": "bad-call", "name": "read_file",
             "args": "{", "error": "invalid JSON", "type": "invalid_tool_call"}]}
-        item = replace(item, payload=payload, content_hash=content_hash(item.payload_kind, payload))
+        item = replace(item, payload=payload)
     projected = projection_codec.project_message((item,))
     assert projected["data"]["tool_calls"][0]["id"] == "provider-call-1"
     binding = projected["data"]["response_metadata"][CANONICAL_GROUP_FIELD][0][TOOL_BINDING_FIELD]
@@ -343,7 +341,7 @@ def test_stream_tool_projection_preserves_exact_payload_hash_and_lifecycle(
         execution_id="execution-1", timestamp=item.created_at,
     )
     assert restored[0].payload == item.payload
-    assert restored[0].content_hash == item.content_hash
+    assert "content_hash" not in restored[0].to_dict()
     assert restored[0].projection_manifest() == item.projection_manifest()
     assert projection_codec.project_message(restored) == projected
 
@@ -384,12 +382,12 @@ def stream_tool_result_projection_item(request, stream_projection_item):
         stream_projection_item,
         item_id="item-result-explicit-scoped-call",
         semantic_kind="tool_result", payload_kind="tool_result", payload=payload,
-        content_hash=content_hash("tool_result", payload), wire_role="tool",
+        wire_role="tool",
         projection_identity=ItemProjectionIdentity(model_call_id="model-call-1"),
     )
 
 
-def test_stream_tool_result_projection_preserves_exact_payload_hash_and_lifecycle(
+def test_stream_tool_result_projection_preserves_exact_payload_and_lifecycle(
     projection_codec, stream_tool_result_projection_item,
 ):
     item = stream_tool_result_projection_item
@@ -405,7 +403,7 @@ def test_stream_tool_result_projection_preserves_exact_payload_hash_and_lifecycl
         execution_id="execution-1", timestamp=item.created_at,
     )
     assert restored[0].payload == item.payload
-    assert restored[0].content_hash == item.content_hash
+    assert "content_hash" not in restored[0].to_dict()
     assert restored[0].projection_manifest() == item.projection_manifest()
     assert projection_codec.project_message(restored) == projected
 

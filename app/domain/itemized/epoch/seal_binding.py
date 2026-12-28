@@ -10,12 +10,7 @@ from app.domain.itemized.epoch.prefix_epoch import (
     PrefixEpochState,
     RuntimeNoticeAcceptanceRef,
     SealedPrefixAssembly,
-    append_items,
-    initial_epoch_state,
     seal_assembly,
-    stable_prefix_bytes,
-    stable_prefix_digest,
-    verify_stable_prefix,
 )
 from app.domain.itemized.epoch.root_compilation import CompiledRootItem
 from app.domain.itemized.epoch.tool_set import ToolSetSnapshot
@@ -154,17 +149,7 @@ class ContextSealBinding:
             raise ItemSchemaError("v5 封存不接受旧通知消费引用")
         if prefix.consumed_transition is not None and prefix.consumed_transition.notice_acceptance != self.notice_acceptance:
             raise ItemSchemaError("sealed transition 与 acceptance 引用不一致")
-        # 对恢复帧重新执行同一领域校验，避免序列化绕过追加顺序和来源冲突。
-        append_items(
-            initial_epoch_state(
-                provider_profile=prefix.state.provider_profile,
-                tool_compatibility_key=prefix.state.tool_compatibility_key,
-            ),
-            prefix.state.frames,
-            desired_provider_profile=prefix.state.provider_profile,
-            desired_tool_compatibility_key=prefix.state.tool_compatibility_key,
-        )
-        digest = stable_prefix_digest(stable_prefix_bytes(prefix.state.frames))
+        digest = prefix.verified_digest()
         if (prefix.prefix_hash, prefix.prefix_byte_length) != (
             digest.prefix_hash, digest.prefix_byte_length
         ):
@@ -183,7 +168,6 @@ class ContextSealBinding:
         if prefix.parent is not None:
             if prefix.parent.assembly_id != self.previous_assembly_id:
                 raise ItemSchemaError("prefix parent 与 seal predecessor 不一致")
-            verify_stable_prefix(prefix.parent, prefix.state.frames)
         elif prefix.state.epoch.ordinal > 1 and self.previous_assembly_id is None:
             raise ItemSchemaError("rebuild epoch 缺少真正的 previous assembly")
         if prefix.consumed_transition is not None and (
@@ -201,7 +185,7 @@ class ContextSealBinding:
             or self.root.tool_compatibility_key != self.prefix.state.tool_compatibility_key
         ):
             raise ItemSchemaError("ContextSealBinding.root 与 sealed epoch 不一致")
-        system_frames = tuple(frame for frame in prefix.state.frames if frame.role == "system")
+        system_frames = prefix.state.system_frames
         if self.root is None:
             if system_frames:
                 raise ItemSchemaError("未编译 root 的 epoch 不得封存 system frame")

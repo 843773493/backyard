@@ -19,7 +19,7 @@ from app.protocol.federation import (
     FederationError,
 )
 
-FrameType = Literal["hello", "welcome", "ping", "pong", "request", "response"]
+FrameType = Literal["hello", "welcome", "ping", "pong", "request", "response", "desktop"]
 
 FRAME_HELLO = "hello"
 FRAME_WELCOME = "welcome"
@@ -27,6 +27,7 @@ FRAME_PING = "ping"
 FRAME_PONG = "pong"
 FRAME_REQUEST = "request"
 FRAME_RESPONSE = "response"
+FRAME_DESKTOP = "desktop"
 
 # 方法名是跨 Gateway 的稳定合同；新增方法必须显式登记。
 METHOD_DISCOVERY = "federation.discovery"
@@ -79,6 +80,7 @@ class FederationFrame:
             FRAME_PONG,
             FRAME_REQUEST,
             FRAME_RESPONSE,
+            FRAME_DESKTOP,
         ):
             raise FederationError(
                 FEDERATION_MALFORMED_FRAME, f"未知 frame_type: {frame_type!r}"
@@ -160,6 +162,7 @@ def require_correlation_id(payload: dict[str, object]) -> str:
 
 
 __all__ = [
+    "FRAME_DESKTOP",
     "FRAME_HELLO",
     "FRAME_PING",
     "FRAME_PONG",

@@ -57,6 +57,9 @@ from app.services.infrastructure.resource_platform.sources.workspace_file_resour
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
+from app.services.infrastructure.rollout_context.runtime.composer import (
+    ContextPlanComposer,
+)
 from app.services.infrastructure.rollout_context.runtime.context_sources.context_source_control_state import (
     ContextSourceOwnerKey,
 )
@@ -72,9 +75,6 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.delta i
 from app.services.infrastructure.rollout_context.runtime.context_sources.source_observation import (
     SourceObservation,
     build_source_lifecycle_decision,
-)
-from app.services.infrastructure.rollout_context.runtime.ledger import (
-    RuntimeContextLedger,
 )
 from app.services.infrastructure.workspace_file_watch_service import (
     WorkspaceFileWatchService,
@@ -421,10 +421,12 @@ class TestAdversarialControlKeys:
 
 
 class TestMissingTypedFieldsFailClosed:
-    def test_ledger_rejects_contribution_without_registry_ordinal(self) -> None:
-        ledger = RuntimeContextLedger()
-        with pytest.raises(ValueError, match="typed source_ordinal"):
-            ledger.add_contribution(_contribution("no-ordinal", source_ordinal=None))
+    def test_plan_rejects_contribution_without_registry_ordinal(self, empty_tool_set: ToolSetSnapshot) -> None:
+        with pytest.raises(ItemSchemaError, match="typed source_ordinal"):
+            ContextPlanComposer().compose(
+                session_id=MAIN_SESSION_ID, thread_id="thread-no-ordinal", plan_id="plan-no-ordinal",
+                refs=(), contributions=(_contribution("no-ordinal", source_ordinal=None),), tool_set=empty_tool_set,
+            )
 
     def test_restore_rejects_registry_row_with_invalid_ordinal(
         self,
@@ -663,6 +665,35 @@ class TestRegistryStabilityAcrossRestart:
         assert len(rows) == 1
         assert rows[0].source_ordinal == first
         assert rows[0].source_revision == "rev-metadata-only-replaceable"
+
+    def test_batch_registration_preserves_order_and_rolls_back_on_late_conflict(
+        self, saver: RolloutCheckpointSaver, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        storage = saver._storage.storage
+        thread = storage.main_thread_id(MAIN_SESSION_ID)
+        first, second = _contribution("first"), _contribution("second")
+        _register(saver, MAIN_SESSION_ID, first)
+        writes = []
+        original = storage.write_connection
+
+        def record_write(*args, **kwargs):
+            writes.append(args)
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(storage, "write_connection", record_write)
+        with pytest.raises(ValueError, match="identity.*冲突"):
+            saver._storage.assemblies.register_context_contributions(
+                MAIN_SESSION_ID, thread, ((second, None), (replace(first, source_revision="conflict"), None)),
+            )
+        assert len(writes) == 1
+        assert [row.contribution_id for row in _rows(saver, MAIN_SESSION_ID)] == ["first"]
+        saver._storage.assemblies.register_context_contributions(
+            MAIN_SESSION_ID, thread, ((second, None), (first, None), (_contribution("third"), None)),
+        )
+        assert len(writes) == 2
+        assert [(row.contribution_id, row.source_ordinal) for row in _rows(saver, MAIN_SESSION_ID)] == [
+            ("first", 0), ("second", 1), ("third", 2),
+        ]
 
     def test_reregistration_of_same_source_is_idempotent(
         self,
@@ -1108,7 +1139,7 @@ class TestSealedTypedFieldConsumption:
             assert (
                 manager.observe(
                     observations[0].source_id,
-                    reactor.content_for(observations[0]),
+                    observations[0].content,
                     revision=observations[0].revision,
                 ).status == "accepted"
             )
@@ -1258,12 +1289,12 @@ class TestContributionRevisionCAS:
         assert row.source_ordinal == ordinal
         assert row.content_hash == second.content_hash
         assert saver._request_only_content == request_only_content_before_conflict
-        current = saver._composer_for(MAIN_SESSION_ID, thread_id).ledger.contributions["cas-slot"]
-        assert current.source_revision == "rev-b" and current.body is None
 
         draft = saver.compose_committed_context_plan(
             MAIN_SESSION_ID, thread_id, plan_id="plan-late-revision-cas", tool_set=empty_tool_set,
         )
+        current, = draft.contributions
+        assert current.source_revision == "rev-b" and current.body is None
         registered = saver.create_context_plan(
             MAIN_SESSION_ID,
             replace(draft, plan_creation_idempotency_key="late-revision-cas:create"),
@@ -1382,7 +1413,6 @@ def test_real_sealed_assembly_rejects_registry_cas_without_mutating_owner_state(
     before_jsonl = saver._storage.storage.jsonl_path(MAIN_SESSION_ID, thread_id=thread_id).read_bytes()
     with saver._storage.storage._connect(thread_id, "", session_id=MAIN_SESSION_ID) as connection:
         before_sql = tuple(connection.iterdump())
-    before_ledger = saver._composer_for(MAIN_SESSION_ID, thread_id).ledger.contributions.copy()
     before_body = saver._request_only_content.copy()
     with pytest.raises(ValueError, match="已封存"):
         saver.register_context_contribution(
@@ -1392,7 +1422,6 @@ def test_real_sealed_assembly_rejects_registry_cas_without_mutating_owner_state(
     with saver._storage.storage._connect(thread_id, "", session_id=MAIN_SESSION_ID) as connection:
         assert tuple(connection.iterdump()) == before_sql
     assert saver._storage.storage.jsonl_path(MAIN_SESSION_ID, thread_id=thread_id).read_bytes() == before_jsonl
-    assert saver._composer_for(MAIN_SESSION_ID, thread_id).ledger.contributions == before_ledger
     assert saver._request_only_content == before_body
     row = next(row for row in _rows(saver, MAIN_SESSION_ID) if row.contribution_id == original.contribution_id)
     assert row.source_revision == original.source_revision and row.source_ordinal == ordinal

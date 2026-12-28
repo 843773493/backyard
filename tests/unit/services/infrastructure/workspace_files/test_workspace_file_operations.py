@@ -91,6 +91,49 @@ async def terminal(case, receipt):
     raise AssertionError("文件操作未在有界时间收口")
 
 
+async def test_transfer_read_is_scoped_to_actor_and_actual_commit(file_case, monkeypatch):
+    receiver = file_case.owner.upload_receiver
+    actor = "federation:source"
+    command = await intent(file_case)
+    upload = WorkspaceUploadStart(intent=command, client_id=uuid4().hex,
+                                  files=[{"path": "a.txt", "size": 0, "hashes": []}])
+    accepted = await receiver.begin("target", "workspace", upload, actor)
+    operation = accepted.operation_id
+    captured, release = Event(), Event()
+    get = receiver.get
+
+    def hold_first(*args):
+        record = get(*args)
+        if not captured.is_set():
+            captured.set()
+            assert release.wait(5)
+        return record
+
+    reads = Mock(side_effect=hold_first)
+    monkeypatch.setattr(receiver, "get", reads)
+    first = asyncio.create_task(receiver.observe_transfer(operation, actor))
+    try:
+        assert await asyncio.to_thread(captured.wait, 2)
+        joined = asyncio.create_task(get_file_transfer_details(operation, file_case.service, actor, "detail"))
+        await asyncio.sleep(0)
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        assert reads.call_count == 1 and not joined.done()
+        with pytest.raises(KeyError):
+            await receiver.observe_transfer(operation, "federation:other")
+        assert (await receiver.observe_transfer(operation, "local")).actor == actor
+        paused = receiver.request_pause(get(operation, actor))
+        assert paused.state == "paused"
+        assert (await receiver.observe_transfer(operation, actor)).receipt == paused
+        assert reads.call_count == 4
+    finally:
+        release.set()
+    assert (await joined).data["receipt"]["state"] == "receiving"
+    assert (await receiver.observe_transfer(operation, actor)).receipt == paused
+    assert reads.call_count == 5
+
+
 async def test_transfer_observers_share_sql_reads_and_idle_wait(file_case):
     case = file_case
     reads = []

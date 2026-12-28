@@ -9,6 +9,7 @@ from app.domain.itemized.enums import ControlOutcome
 from app.schemas.internal_v2.turn import (
     InternalExecutionHistoryDTO,
     ToolExecutionSummaryDTO,
+    TurnHistoryGapDTO,
     TurnResponseItemDTO,
 )
 from app.services.mapping.itemized.history_turns.projection import (
@@ -32,6 +33,7 @@ class _InternalExecutionHistoryProjection:
     source: InternalExecutionHistoryEntry
     outcome: str
     response_items: list[TurnResponseItemDTO] = field(default_factory=list)
+    history_gaps: list[TurnHistoryGapDTO] = field(default_factory=list)
 
 
 def build_internal_execution_history(
@@ -64,6 +66,11 @@ def build_internal_execution_history(
                 f"{entry.execution_id}"
             )
 
+        if entry.gap is not None:
+            projection.history_gaps.append(TurnHistoryGapDTO(
+                item_id=entry.gap.item_id, reason=entry.gap.reason, logical_item_ordinal=entry.logical_item_ordinal,
+            ))
+            continue
         item = entry.item
         execution = ToolExecutionSummaryDTO.model_validate(entry.tool_execution.to_dict()) if entry.tool_execution is not None else None
         if entry.activity is not None:
@@ -101,6 +108,7 @@ def build_internal_execution_history(
             terminal_commit_id=projection.source.terminal_commit_id,
             created_at=projection.source.created_at,
             updated_at=projection.source.updated_at,
+            history_gaps=projection.history_gaps,
             response_items=sorted(
                 projection.response_items,
                 key=response_item_order,

@@ -17,7 +17,12 @@ from pathlib import Path
 
 import pytest
 
+from app.agents.instruction_producers import (
+    register_instruction_producer,
+    runtime_instruction_producers,
+)
 from app.core.path_utils import get_session_path_resolver
+from app.prompting import internal_message_factory
 from app.services.infrastructure.rollout_context.checkpoint.durable.context_source_control import (
     ContextSourceControlStorageMixin,
 )
@@ -45,11 +50,15 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.context
 from app.services.infrastructure.rollout_context.runtime.context_sources.delta import (
     source_content_hash,
 )
+from app.services.infrastructure.rollout_context.runtime.context_sources.runtime_state import (
+    runtime_context_decision,
+)
 from app.services.infrastructure.rollout_context.storage.schema import (
     ROLLOUT_SCHEMA_VERSION,
 )
 from app.services.infrastructure.rollout_context.store import RolloutContextStore
 from tests.support.catalog_session_bundle import seed_catalog_session_bundle
+from tests.support.rollout.context_registry import commit_source_control
 from tests.unit.services.infrastructure.rollout_context.conftest import SourceSealCase
 
 SESSION_ID = "ses_019c3dbcb2f6749b85bed7b51dfe889d"
@@ -192,6 +201,51 @@ def test_storage_and_saver_mixins_are_wired_into_unique_owners(
     assert isinstance(control_state_port, RolloutCheckpointSaver)
 
 
+def test_instruction_registration_batch_commits_before_publication(
+    control_state_port: RolloutCheckpointSaver, owner: ContextSourceOwnerKey, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    specs = runtime_instruction_producers(
+        agent_id="default", content="指令", config_revision="v1",
+        provider_candidates=[("provider", "model")], runtime_identity_description="身份",
+    )
+    ids = frozenset(spec.source_id for spec in specs)
+    events = []
+
+    def publish(event):
+        # 另一连接必须已能读取全部来源，首个事件也不能只看见半批状态。
+        assert {s.source_id for s in control_state_port.load_context_source_control_states(owner)} == ids
+        events.append(event.source_id)
+
+    manager = ContextSourceManager(owner=owner, control_state_port=control_state_port, lifecycle_event_sink=publish)
+    reads = []
+    read = ContextSourceControlStorageMixin._read_control_rows
+
+    def record_read(connection, session_id, thread_id, source_ids, source_kind=None):
+        if source_ids == ids:
+            reads.append(source_ids)
+        return read(connection, session_id, thread_id, source_ids, source_kind)
+
+    monkeypatch.setattr(ContextSourceControlStorageMixin, "_read_control_rows", staticmethod(record_read))
+    with pytest.raises(ValueError, match="source-identity-conflict"), manager.registration_batch(ids) as draft:
+        for spec in specs:
+            register_instruction_producer(draft, spec, rebuild=None)
+        register_instruction_producer(draft, replace(specs[-1], content="同版本冲突"), rebuild=None)
+    assert control_state_port.load_context_source_control_states(owner) == ()
+    assert not manager.descriptors() and manager.prepare_pending() is None and not events
+
+    with manager.registration_batch(ids) as draft:
+        for spec in specs:
+            register_instruction_producer(draft, spec, rebuild=None)
+            assert not manager.descriptors() and not events
+    assert reads == [ids, ids]
+    assert events == [spec.source_id for spec in specs]
+    assert [entry.source_id for entry in manager.descriptors()] == events
+    stored = control_state_port.load_context_source_control_states(owner)
+    assert {s.source_id: (s.state_revision, s.latest_revision) for s in stored} == {
+        spec.source_id: (2, spec.revision) for spec in specs
+    }
+
+
 def test_control_state_round_trip_persists_through_owner(
     control_state_port: RolloutCheckpointSaver,
     owner: ContextSourceOwnerKey,
@@ -210,6 +264,43 @@ def test_control_state_round_trip_persists_through_owner(
     assert stored.latest_visible_committed_revision == stored.latest_revision
     assert stored.state_revision == 2
     assert stored.updated_at is not None
+
+
+def test_runtime_state_and_body_share_one_snapshot_before_registration(
+    source_seal_case: SourceSealCase, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    saver, owner = source_seal_case.saver, source_seal_case.owner
+    storage = saver._storage.storage
+    open_snapshot = storage._maintenance_owner._open_read_snapshot
+
+    def restore():
+        manager = source_seal_case.manager()
+        snapshots = []
+        register = manager.register
+
+        def capture(*args, **kwargs):
+            snapshot = open_snapshot(*args, **kwargs)
+            snapshots.append(snapshot)
+            return snapshot
+
+        def publish(*args, **kwargs):
+            assert len(snapshots) == 1 and snapshots[0].closed
+            return register(*args, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(storage._maintenance_owner, "_open_read_snapshot", capture)
+            patch.setattr(manager, "register", publish)
+            saver.install_runtime_context_sources(owner.session_id, owner.thread_id, manager, rebuild=None)
+        state, = manager.read_sources().sources
+        return state.content
+
+    for sequence in (1, 2):
+        message = internal_message_factory.build(kind="checkpoint_reminder", control=f"真实运行态版本 {sequence}")
+        saver.consume_mutation_intent(runtime_context_decision(
+            owner.session_id, owner.thread_id, message, source_id="state:test",
+            item_id=f"item-rstate_{sequence}", context_mode="state",
+        ))
+        assert restore() == message.content
 
 
 def test_restart_recovery_does_not_reinject_tracked_source(
@@ -237,18 +328,19 @@ def test_restart_recovery_does_not_reinject_tracked_source(
 
 
 @pytest.mark.parametrize("damage", ["missing", "symlink"])
-@pytest.mark.parametrize("read_kind", ["control", "rebuild"])
-def test_source_state_read_checks_thread_locator_once_and_rechecks_next_read(
+@pytest.mark.parametrize("operation", ["control", "rebuild", "register"])
+def test_source_state_checks_thread_locator_once_per_operation(
     rollout_storage: RolloutContextStore,
     control_state_port: RolloutCheckpointSaver,
     owner: ContextSourceOwnerKey,
     seal_sources,
     monkeypatch: pytest.MonkeyPatch,
     damage: str,
-    read_kind: str,
+    operation: str,
 ) -> None:
-    """真实 owner 读取只定位一次；下一次读取仍拒绝失效的物理节点。"""
+    """每次读写只定位一次，下一次仍拒绝失效的物理节点。"""
     _track_skill(_new_manager(owner, control_state_port), seal_sources)
+    (stored,) = control_state_port.load_context_source_control_states(owner)
     resolver = rollout_storage.storage._path_resolver
     thread_node = resolver.resolve_thread_node(owner.session_id, owner.thread_id)
     from app.core import session_catalog_resolver
@@ -262,10 +354,19 @@ def test_source_state_read_checks_thread_locator_once_and_rechecks_next_read(
 
     # 观察真正读取 locator 的控制库，缓存命中的方法调用不等于重复磁盘检查。
     monkeypatch.setattr(session_catalog_resolver, "SessionControlStore", open_thread_catalog)
-    read = (control_state_port.load_context_source_control_states if read_kind == "control"
-            else control_state_port.load_context_source_rebuild_state)
-    states = read(owner)
-    if read_kind == "control":
+    def perform():
+        if operation == "register":
+            return commit_source_control(control_state_port,
+                ContextSourceControlMutation("register", stored)
+            ).state
+        if operation == "control":
+            return control_state_port.load_context_source_control_states(owner)
+        return control_state_port.load_context_source_rebuild_state(owner)
+
+    states = perform()
+    if operation == "register":
+        assert states == stored
+    elif operation == "control":
         assert len(states) == 1
         assert states[0].latest_visible_committed_revision == states[0].latest_revision
     else:
@@ -278,14 +379,14 @@ def test_source_state_read_checks_thread_locator_once_and_rechecks_next_read(
         if damage == "symlink":
             thread_node.symlink_to(moved, target_is_directory=True)
         with pytest.raises(RuntimeError, match="冻结 locator 缺失或不是普通目录"):
-            read(owner)
+            perform()
     finally:
         if thread_node.is_symlink():
             thread_node.unlink()
         moved.rename(thread_node)
 
     # 成功与失败都不能把路径校验结果留给下一次存储操作。
-    assert read(owner) == states
+    assert perform() == states
     assert len(resolutions) == 3 and resolutions == [resolutions[0]] * 3
 
 
@@ -410,7 +511,7 @@ def test_unregistered_session_has_no_restorable_control_state(
     assert manager.metadata() == ({"name": "debugging", "description": "调试工作流"},)
     # 写入仍必须显式失败：没有 durable owner 时不允许伪造持久化成功。
     with pytest.raises(RuntimeError, match="不是 canonical Session 身份"):
-        rollout_storage.checkpoints.apply_context_source_control_mutation(
+        commit_source_control(rollout_storage.checkpoints,
             ContextSourceControlMutation("register", ContextSourceControlState(
                 owner=owner,
                 source_id="skill:debugging",
@@ -512,8 +613,8 @@ def test_write_is_idempotent_and_does_not_advance_state_revision(
         latest_revision="sha256:latest",
     )
 
-    first = rollout_storage.checkpoints.apply_context_source_control_mutation(ContextSourceControlMutation("register", state)).state
-    second = rollout_storage.checkpoints.apply_context_source_control_mutation(ContextSourceControlMutation("register", state)).state
+    first = commit_source_control(rollout_storage.checkpoints, ContextSourceControlMutation("register", state)).state
+    second = commit_source_control(rollout_storage.checkpoints, ContextSourceControlMutation("register", state)).state
 
     assert first.state_revision == 1
     assert second == first
@@ -533,7 +634,7 @@ def test_control_mutation_cannot_publish_an_applied_revision(
         latest_revision="revision-1", latest_visible_committed_revision=None,
     )
     if existing:
-        state = control_state_port.apply_context_source_control_mutation(
+        state = commit_source_control(control_state_port,
             ContextSourceControlMutation("register", state),
         ).state
     before = control_state_port.load_context_source_control_states(owner)
@@ -542,7 +643,7 @@ def test_control_mutation_cannot_publish_an_applied_revision(
         tracking_status="tracked" if operation == "track" else "untracked",
     )
     with pytest.raises(RuntimeError, match="applied 只能由 assembly seal 推进"):
-        control_state_port.apply_context_source_control_mutation(
+        commit_source_control(control_state_port,
             ContextSourceControlMutation(operation, forged),
         )
     assert control_state_port.load_context_source_control_states(owner) == before
@@ -552,7 +653,7 @@ def test_control_mutations_keep_observation_and_tracking_separate(
     control_state_port: RolloutCheckpointSaver,
     owner: ContextSourceOwnerKey,
 ) -> None:
-    state = control_state_port.apply_context_source_control_mutation(
+    state = commit_source_control(control_state_port,
         ContextSourceControlMutation("register", ContextSourceControlState(
             owner=owner, source_id="instruction:agent", source_kind="agent_instructions",
             name="Agent 说明", binding_revision="catalog-1", tracking_status="tracked",
@@ -567,14 +668,14 @@ def test_control_mutations_keep_observation_and_tracking_separate(
     )
     for operation, requested in changes:
         with pytest.raises(RuntimeError, match="context-source-control-state-conflict"):
-            control_state_port.apply_context_source_control_mutation(
+            commit_source_control(control_state_port,
                 ContextSourceControlMutation(operation, requested),
             )
         assert control_state_port.load_context_source_control_states(owner) == (state,)
-    observed = control_state_port.apply_context_source_control_mutation(
+    observed = commit_source_control(control_state_port,
         ContextSourceControlMutation("observe", replace(state, latest_revision="revision-2")),
     ).state
-    untracked = control_state_port.apply_context_source_control_mutation(
+    untracked = commit_source_control(control_state_port,
         ContextSourceControlMutation("untrack", replace(observed, tracking_status="untracked")),
     ).state
     assert untracked.latest_revision == "revision-2"
@@ -597,7 +698,7 @@ def test_concurrent_control_mutations_share_one_cas_baseline(
 
     def register() -> ContextSourceControlState:
         barrier.wait()
-        return control_state_port.apply_context_source_control_mutation(
+        return commit_source_control(control_state_port,
             ContextSourceControlMutation("register", state),
         ).state
 
@@ -610,7 +711,7 @@ def test_concurrent_control_mutations_share_one_cas_baseline(
     def observe(revision: str) -> ContextSourceControlState | RuntimeError:
         barrier.wait()
         try:
-            return control_state_port.apply_context_source_control_mutation(
+            return commit_source_control(control_state_port,
                 ContextSourceControlMutation("observe", replace(first, latest_revision=revision)),
             ).state
         except RuntimeError as error:
@@ -629,7 +730,7 @@ def test_concurrent_control_mutations_share_one_cas_baseline(
 
 @pytest.mark.parametrize("target_changes", [False, True])
 def test_rebind_receipt_replay_requires_both_exact_cas_versions(control_state_port, owner, target_changes):
-    old = control_state_port.apply_context_source_control_mutation(ContextSourceControlMutation(
+    old = commit_source_control(control_state_port, ContextSourceControlMutation(
         "register", ContextSourceControlState(
             owner=owner, source_id="skill:old", source_kind="skill", name="demo",
             binding_revision="old-catalog", tracking_status="tracked",
@@ -642,18 +743,18 @@ def test_rebind_receipt_replay_requires_both_exact_cas_versions(control_state_po
         latest_revision="new-revision", latest_visible_committed_revision=None,
     )
     if not target_changes:
-        target = control_state_port.apply_context_source_control_mutation(ContextSourceControlMutation(
+        target = commit_source_control(control_state_port, ContextSourceControlMutation(
             "register", replace(target, tracking_status="untracked"),
         )).state
     mutation = ContextSourceControlMutation("activate_skill", target, replace(old, tracking_status="untracked"))
-    receipt = control_state_port.apply_context_source_control_mutation(mutation)
+    receipt = commit_source_control(control_state_port, mutation)
     assert receipt.replaced_state is not None
     assert mutation.replaced_state is not None
     assert receipt.replaced_state == replace(
         old, tracking_status="untracked", state_revision=old.state_revision + 1,
         updated_at=receipt.replaced_state.updated_at,
     )
-    assert control_state_port.apply_context_source_control_mutation(mutation) == receipt
+    assert commit_source_control(control_state_port, mutation) == receipt
     before = control_state_port.load_context_source_control_states(owner)
     for bad in (
         replace(mutation, state=replace(target, state_revision=100)),
@@ -662,7 +763,7 @@ def test_rebind_receipt_replay_requires_both_exact_cas_versions(control_state_po
         replace(mutation, state=replace(target, latest_visible_committed_revision="forged")),
     ):
         with pytest.raises(RuntimeError, match="context-source-control-state-conflict"):
-            control_state_port.apply_context_source_control_mutation(bad)
+            commit_source_control(control_state_port, bad)
         assert control_state_port.load_context_source_control_states(owner) == before
 
 
@@ -680,10 +781,10 @@ def test_write_rejects_stale_state_revision(
         latest_visible_committed_revision=None,
         latest_revision="sha256:latest",
     )
-    stored = rollout_storage.checkpoints.apply_context_source_control_mutation(ContextSourceControlMutation("register", state)).state
+    stored = commit_source_control(rollout_storage.checkpoints, ContextSourceControlMutation("register", state)).state
 
     with pytest.raises(RuntimeError, match="context-source-control-state-conflict"):
-        rollout_storage.checkpoints.apply_context_source_control_mutation(
+        commit_source_control(rollout_storage.checkpoints,
             ContextSourceControlMutation("untrack", ContextSourceControlState(
                 owner=owner,
                 source_id="skill:debugging",
@@ -710,7 +811,7 @@ def test_write_does_not_reconcile_uncommitted_jsonl_tail(
     size_before = jsonl_path.stat().st_size
     assert size_before > 0
 
-    rollout_storage.checkpoints.apply_context_source_control_mutation(
+    commit_source_control(rollout_storage.checkpoints,
         ContextSourceControlMutation("register", ContextSourceControlState(
             owner=owner,
             source_id="skill:debugging",
@@ -759,7 +860,7 @@ def test_write_does_not_take_rollout_file_lock(
     holder.start()
     try:
         assert holder_ready.wait(timeout=10)
-        stored = rollout_storage.checkpoints.apply_context_source_control_mutation(
+        stored = commit_source_control(rollout_storage.checkpoints,
             ContextSourceControlMutation("register", ContextSourceControlState(
                 owner=owner,
                 source_id="skill:debugging",
@@ -799,7 +900,7 @@ def test_previous_schema_without_checkpoint_source_assembly_is_rejected(
         rollout_storage.checkpoints.read_context_source_rebuild_rows(owner.session_id, owner.thread_id, checkpoint_ns="")
     assert expected in str(rebuild_error.value)
     with pytest.raises(RuntimeError, match="schema-incompatible") as write_error:
-        rollout_storage.checkpoints.apply_context_source_control_mutation(ContextSourceControlMutation("register", ContextSourceControlState(
+        commit_source_control(rollout_storage.checkpoints, ContextSourceControlMutation("register", ContextSourceControlState(
             owner=owner, source_id="skill:debugging", source_kind="skill", name="debugging",
             binding_revision=None, tracking_status="tracked",
             latest_visible_committed_revision=None, latest_revision="sha256:latest",
@@ -839,7 +940,7 @@ def test_current_rollout_without_control_table_is_rejected_without_repair(
     with pytest.raises(sqlite3.OperationalError, match="no such table: context_source_control_states"):
         control_state_port.load_context_source_rebuild_state(owner)
     with pytest.raises(sqlite3.OperationalError, match="no such table: context_source_control_states"):
-        rollout_storage.checkpoints.apply_context_source_control_mutation(
+        commit_source_control(rollout_storage.checkpoints,
             ContextSourceControlMutation("register", ContextSourceControlState(
                 owner=owner,
                 source_id="skill:debugging",

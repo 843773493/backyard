@@ -24,6 +24,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 from app.agents.providers.provider_http_client import build_provider_openai_client
+from app.agents.providers.wire_finalize import chat_wire_params, finalize_chat_wire
 from app.runtime.model_stream import ModelStreamTransportController
 from app.runtime.network_proxy import ProxyRoutes
 from app.runtime.provider_model import build_model_from_provider
@@ -46,12 +47,12 @@ from tests.support.workspaces import (
 
 
 @pytest.fixture
-def opencode_requests():
+def chat_requests():
     return []
 
 
 @pytest.fixture
-def proxy_endpoint(request: pytest.FixtureRequest, opencode_requests):
+def proxy_endpoint(request: pytest.FixtureRequest, chat_requests):
     requests = []
     stream_payloads = {}
     for suffix, scenario_id in (("/chat/completions", "basic-text"), ("/responses", "responses-basic-text"), ("/messages", "anthropic-reasoning-stream")):
@@ -64,8 +65,8 @@ def proxy_endpoint(request: pytest.FixtureRequest, opencode_requests):
         def do_POST(self):
             requests.append((self.path, self.headers.get("Proxy-Authorization")))
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-            if body.get("model") == "backyard-opencode-proxy-test":
-                opencode_requests.append((self.headers.get("x-opencode-session"), body))
+            if self.path.endswith("/chat/completions"):
+                chat_requests.append((self.headers.get("x-opencode-session"), body))
             streaming = body.get("stream", False)
             if streaming:
                 payload = next(value for suffix, value in stream_payloads.items() if self.path.endswith(suffix))
@@ -484,11 +485,44 @@ async def test_authenticated_model_requests_use_instance_proxy_without_model_tes
         await model.aclose()
 
 
+@pytest.mark.parametrize("adapter,configured,expected,streaming,extra", [
+    ("openrouter", "openrouter/free", "openrouter/free", True, {}),
+    ("openrouter", "openrouter/vendor/model", "vendor/model", False, {}),
+    ("openrouter", "vendor/model", "vendor/model", True, {"usage": {"include": False}}),
+    ("openai", "openrouter/free", "openrouter/free", False, {}),
+])
+async def test_chat_sealed_wire_matches_sdk_http_body(
+    proxy_endpoint, chat_requests, adapter: str, configured: str, expected: str, streaming: bool, extra: dict,
+):
+    endpoint, _ = proxy_endpoint
+    model = build_model_from_provider(provider={
+        "provider_id": "test", "model_id": "test", "model": configured,
+        "endpoint": endpoint + "/v1", "api_key": "test-key", "custom_llm_provider": adapter,
+        "api_mode": {"protocol": "chat_completions", "streaming": streaming},
+        "proxy_routes": ProxyRoutes(()),
+    }, request_overrides={"extra_body": extra} if extra else {}, invocation_purpose="tool_test")
+    try:
+        sealed = finalize_chat_wire(
+            messages=[{"role": "user", "content": "hi"}], tools=None,
+            params=chat_wire_params(model, stream=streaming), custom_llm_provider=adapter,
+        )
+        if streaming:
+            assert "".join([chunk.text async for chunk in model.astream("hi")]) == "基础回放"
+        else:
+            assert model.invoke("hi").text == "ok"
+        (_, received), = chat_requests
+        assert received["model"] == expected
+        assert received.get("usage") == extra.get("usage", {"include": True} if adapter == "openrouter" else None)
+        assert sealed == received
+    finally:
+        await model.aclose()
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("asynchronous", [False, True])
 @pytest.mark.parametrize("streaming", [False, True])
 async def test_opencode_go_uses_selected_proxy_and_sends_probe_session(
-    proxy_endpoint, opencode_requests, monkeypatch: pytest.MonkeyPatch, asynchronous: bool, streaming: bool,
+    proxy_endpoint, chat_requests, monkeypatch: pytest.MonkeyPatch, asynchronous: bool, streaming: bool,
 ):
     endpoint, incoming = proxy_endpoint
     for key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
@@ -514,7 +548,7 @@ async def test_opencode_go_uses_selected_proxy_and_sends_probe_session(
                 response = await model.ainvoke("hi") if asynchronous else model.invoke("hi")
                 assert response.text == "ok"
         assert incoming == [("http://upstream.invalid/v1/chat/completions", None)] * 2
-        (first, first_body), (second, second_body) = opencode_requests
+        (first, first_body), (second, second_body) = chat_requests
         assert first and second and first != second
         assert "shared-static-id" not in {first, second}
         assert all("litellm_session_id" not in body and "x-opencode-session" not in body for body in (first_body, second_body))

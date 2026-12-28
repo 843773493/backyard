@@ -405,7 +405,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: var(--bkyd-font-size-small);
-  color: var(--bkyd-text-muted);
+  color: var(--bkyd-chat-input-foreground);
 }
 
 .send-button {

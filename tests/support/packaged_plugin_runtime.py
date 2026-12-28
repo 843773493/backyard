@@ -52,7 +52,6 @@ def distribution_model_stream(request: pytest.FixtureRequest) -> Path:
     config_path = prepare_e2e_model_stream_config(
         Path.cwd() / "configs/tests/model_stream/model_stream_web_basic_chat_tool_loop.jsonc",
         runtime_root=runtime, artifacts_dir=context.artifacts_dir,
-        mode="replay",
     ).resolve()
     config = json.loads(config_path.read_text(encoding="utf-8"))
     config["model_stream"]["transport"]["fixture_root"] = str(assets)

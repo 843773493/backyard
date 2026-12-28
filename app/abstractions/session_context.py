@@ -76,6 +76,10 @@ class WorkspaceSessionContextAccessError(RuntimeError):
         self.status_code = status_code
 
 
+class HistorySourceInvalidatedError(WorkspaceSessionContextAccessError):
+    """历史来源或读取资格已经原 owner 确认失效。"""
+
+
 class ForkTargetAgentUnavailableError(ClientStateConflictError):
     """目标 owner 在写入创建意图前拒绝了 Agent 选择。"""
 

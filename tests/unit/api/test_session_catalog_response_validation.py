@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Iterator
-from contextlib import nullcontext
 from dataclasses import dataclass
 from unittest.mock import Mock
 
@@ -97,6 +97,23 @@ def _request(client: TestClient, route: str) -> Response:
     return client.get(BASE + "/" + path, params=params)
 
 
+def _assert_validation_error(
+    response: Response, caplog: pytest.LogCaptureFixture, reason: str,
+) -> None:
+    assert response.status_code == 500, response.text
+    assert response.json() == {
+        "code": 500,
+        "message": f"请求处理失败: stage=http_request, error=ValidationError, reason={reason}",
+        "data": None,
+        "request_id": REQUEST_ID,
+    }
+    assert response.headers["X-Request-ID"] == REQUEST_ID
+    assert "catalog-secret" not in response.text and "catalog-secret" not in caplog.text
+    diagnostics = [record for record in caplog.records if record.levelno >= logging.ERROR]
+    assert len(diagnostics) == 1 and diagnostics[0].exc_info is None
+    assert f"ValidationError: {reason}" in diagnostics[0].getMessage()
+
+
 @pytest.mark.parametrize(("route", "method"), [
     ("operations:enqueue", "submit_operation_batch"),
     ("operations", "operation_status"),
@@ -107,7 +124,7 @@ def _request(client: TestClient, route: str) -> Response:
     ("search", "search"),
 ])
 @pytest.mark.parametrize("native", NATIVE_PATHS, ids=["posix", "drive", "unc"])
-def test_internal_validation_keeps_original_error_in_diagnostics(
+def test_internal_validation_reports_field_without_input(
     catalog_case: CatalogCase,
     route: str,
     method: str,
@@ -121,17 +138,7 @@ def test_internal_validation_keeps_original_error_in_diagnostics(
     failure = caught.value
     getattr(catalog_case.service, method).side_effect = failure
     response = _request(catalog_case.client, route)
-    assert response.status_code == 500, response.text
-    assert response.json() == {
-        "code": 500,
-        "message": "请求处理失败: stage=http_request, error=ValidationError",
-        "data": None,
-        "request_id": REQUEST_ID,
-    }
-    assert response.headers["X-Request-ID"] == REQUEST_ID
-    assert "catalog-secret" not in response.text
-    diagnostics = [r for r in caplog.records if r.exc_info and r.exc_info[1] is failure]
-    assert len(diagnostics) == 1 and "catalog-secret" in caplog.text
+    _assert_validation_error(response, caplog, "['revision']: Input should be a valid string (string_type)")
     if method == "decode_navigation_events_cursor":
         catalog_case.service.navigation_events.assert_not_called()
 
@@ -169,31 +176,20 @@ def test_real_read_service_response_retries_after_source_metadata_repair(
     scope = CatalogReadRange({native: native}, [], {}, frozenset(), frozenset())
     resolver.catalog_store.read_catalog_children.return_value = scope
     resolver.project_catalog_range.return_value = []
-    sessions = Mock(spec=SessionService, path_resolver=resolver, workspace_id="workspace-validation", compute_catalog_view_revision="config-test")
-    sessions.catalog_projection.side_effect = lambda: nullcontext("config-test")
+    sessions = Mock(spec=SessionService, path_resolver=resolver)
     service = SessionCatalogReadService(session_service=sessions)
     catalog_case.application.dependency_overrides[get_session_catalog_service] = lambda: service
     search_service = _search_service(service)
     catalog_case.application.dependency_overrides[get_workspace_search_service] = lambda: search_service
     response = _request(catalog_case.client, route)
-    assert response.status_code == 500, response.text
-    assert response.json() == {
-        "code": 500,
-        "message": "请求处理失败: stage=http_request, error=ValidationError",
-        "data": None,
-        "request_id": REQUEST_ID,
-    }
-    assert response.headers["X-Request-ID"] == REQUEST_ID
-    assert "catalog-secret" not in response.text and "catalog-secret" in caplog.text
-    diagnostics = [r for r in caplog.records if r.exc_info and isinstance(r.exc_info[1], ValidationError)]
-    assert len(diagnostics) == 1
+    _assert_validation_error(response, caplog, "['catalog_revision']: Input should be a valid integer (int_type)")
     # 修复同一来源，下一次读取须重建正确快照；不靠清缓存或重造服务掩盖问题。
     resolver.catalog_snapshot.return_value = (1, [])
     resolver.catalog_store.read_catalog_children.return_value = CatalogReadRange(1, [], {}, frozenset(), frozenset())
     repaired = _request(catalog_case.client, route)
     assert repaired.status_code == 200, repaired.text
     expected: dict[str, object] = {
-        "revision": compute_catalog_view_revision(1, "config-test"),
+        "revision": compute_catalog_view_revision(1, service.version().projection_revision),
         "catalog_revision": 1,
         "items": [], "cursor": None, "total": 0,
     }

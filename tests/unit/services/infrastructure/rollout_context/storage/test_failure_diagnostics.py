@@ -96,15 +96,15 @@ def test_native_error_without_errno_keeps_public_stage_and_cause(
     index_path: Path, monkeypatch: pytest.MonkeyPatch, storage_diagnostic_log: list[OSError],
 ) -> None:
     failure = OSError(f"无 errno 的原生失败 {index_path}")
-    original = Path.is_symlink
+    original = Path.lstat
 
-    def inspect(path: Path) -> bool:
+    def inspect(path: Path):
         if path == native_io_path(index_path):
             raise failure
         return original(path)
 
     with monkeypatch.context() as patch:
-        patch.setattr(Path, "is_symlink", inspect)
+        patch.setattr(Path, "lstat", inspect)
         with pytest.raises(OSError) as caught:
             _RolloutSQLiteConnection.open(index_path, read_only=True, frozen_source=False)
     public = caught.value

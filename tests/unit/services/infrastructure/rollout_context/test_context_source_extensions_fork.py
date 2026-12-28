@@ -152,6 +152,8 @@ async def test_extensions_preserve_typed_controls_through_seal_fork_and_cold_rea
             active.append(call)
             try:
                 call["raw"] = original_read(*args, **kwargs)
+                if call["snapshot"] is not None:
+                    assert call["scopes"] == [call["snapshot"].connection]
                 return call["raw"]
             finally:
                 active.pop()
@@ -205,5 +207,6 @@ async def test_extensions_preserve_typed_controls_through_seal_fork_and_cold_rea
             {"snapshot": True, "resolves": 0, "connections": 0, "scopes": 0},
             {"snapshot": True, "resolves": 0, "connections": 0, "scopes": 1},
         ]
-        assert calls[0]["scopes"] == [borrowed.connection]
+        with pytest.raises(RuntimeError, match="snapshot 已关闭"):
+            _ = borrowed.connection
     assert jsonl.read_bytes() == before

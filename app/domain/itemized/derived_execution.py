@@ -16,7 +16,10 @@ from app.domain.itemized.hashing import copy_json_value, validate_hash_token
 from app.domain.itemized.identity.detail_ref import DetailRef
 from app.domain.itemized.identity.refs import ContextRef
 from app.domain.itemized.plans.contributions import ContextContribution
-from app.domain.itemized.serde.registry import parse_context_ref, parse_contribution
+from app.domain.itemized.serde.registry import (
+    parse_contribution,
+    parse_frozen_context_ref,
+)
 from app.domain.itemized.validation import _non_empty_string
 
 
@@ -202,7 +205,7 @@ class FrozenDerivedInput:
                       if key not in {"format_version", "refs", "allowed_tool_ids", "deadline", "initial_sources", "summary_result_ref", "initial_tool_set", "bounded_text"}},
                    bounded_text=BoundedDerivedText.model_validate(value["bounded_text"]) if "bounded_text" in value else None,
                    initial_tool_set=None if value["initial_tool_set"] is None else ToolSetSnapshot(**value["initial_tool_set"]),
-                   refs=tuple(parse_context_ref(ref) for ref in value["refs"]),
+                   refs=tuple(parse_frozen_context_ref(ref) for ref in value["refs"]),
                    initial_sources=tuple(parse_contribution(source, sealed=False) for source in value["initial_sources"]),
                    summary_result_ref=None if value["summary_result_ref"] is None else DetailRef.from_dict(value["summary_result_ref"]),
                    allowed_tool_ids=tuple(value["allowed_tool_ids"]), deadline=datetime.fromisoformat(value["deadline"]))

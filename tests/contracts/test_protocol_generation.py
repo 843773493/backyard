@@ -1,5 +1,6 @@
 from backyard.gateway.v2 import public_pb2 as gateway_pb2
 from backyard.workspace.v2 import (
+    derived_execution_pb2,
     job_pb2,
     public_pb2,
 )
@@ -100,7 +101,7 @@ def test_resource_navigation_wire_keeps_bounded_request_and_lightweight_nodes() 
     assert type(read).FromString(read.SerializeToString()).HasField("content")
 
 
-def test_information_wire_reserves_removed_physical_location_fields() -> None:
+def test_public_wire_reserves_retired_field_names_and_numbers() -> None:
     for message_type, field_name, number in (
         (public_pb2.SessionInformationSnapshotDTO, "storage_path", 7),
         (public_pb2.LLMRequestLogRecordDTO, "file_path", 5),
@@ -109,6 +110,10 @@ def test_information_wire_reserves_removed_physical_location_fields() -> None:
         (public_pb2.SessionInformationWorkspaceDTO, "root_path", 3),
         (public_pb2.WorkspaceDTO, "root_path", 2),
         (public_pb2.WorkspaceContextDTO, "root_path", 2),
+        (derived_execution_pb2.DerivedItemReferenceDTO, "content_hash", 4),
+        (public_pb2.TurnMessageReferenceDTO, "content_hash", 2),
+        (public_pb2.ContextContentReferenceDTO, "content_hash", 8),
+        (public_pb2.ThreadItemLocationDTO, "content_hash", 8),
     ):
         descriptor = message_type.DESCRIPTOR
         assert field_name not in descriptor.fields_by_name
@@ -116,6 +121,18 @@ def test_information_wire_reserves_removed_physical_location_fields() -> None:
         descriptor.CopyToProto(shape)
         assert field_name in shape.reserved_name
         assert any(span.start <= number < span.end for span in shape.reserved_range)
+
+
+def test_item_reference_wire_preserves_sequence_and_optional_context_presence() -> None:
+    assert not public_pb2.ContextContentReferenceDTO(kind="item").HasField("item_sequence")
+    for message_type, tag in (
+        (derived_execution_pb2.DerivedItemReferenceDTO, 5),
+        (public_pb2.TurnMessageReferenceDTO, 6),
+        (public_pb2.ContextContentReferenceDTO, 9),
+    ):
+        assert message_type.DESCRIPTOR.fields_by_name["item_sequence"].number == tag
+        value = message_type(item_id="item", item_sequence=2**32 + 1)
+        assert message_type.FromString(value.SerializeToString()).item_sequence == 2**32 + 1
 
 
 def test_communication_wire_uses_one_destination_for_existing_resource_and_fork_targets() -> None:

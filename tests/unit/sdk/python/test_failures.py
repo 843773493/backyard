@@ -11,6 +11,7 @@ from backyard_plugin_sdk.failures import (
     failure_message,
     format_failure_diagnostic,
     public_error,
+    redact_failure_text,
     validation_issues,
 )
 from pydantic import TypeAdapter, ValidationError
@@ -32,6 +33,12 @@ def test_validation_keeps_path_code_and_reason_without_input(validation_error: V
     assert "valid integer" in issue["message"]
     assert "private-input" not in json.dumps(result)
     assert "private-input" not in format_failure_diagnostic(validation_error)
+
+
+def test_redaction_without_field_separators() -> None:
+    assert redact_failure_text("run-123.abc") == "run-123.abc"
+    assert redact_failure_text("run-123.abc", secrets=("123",)) == "run-[redacted].abc"
+    assert redact_failure_text("bEaReR\u2003private") == "Bearer [redacted]"
 
 
 def test_unknown_empty_and_credentials_are_safe_before_clipping() -> None:

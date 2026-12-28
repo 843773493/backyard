@@ -9,7 +9,6 @@ import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
-from app.services.infrastructure.rollout_context.runtime.context_sources.delta import source_content_hash
 from app.api.deps import get_session_skill_untrack_service
 from app.api.sessions import router, untrack_session_skill
 from app.core.trace_middleware import TraceMiddleware
@@ -35,6 +34,9 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.context
     ContextSourceManager,
     SkillCatalogActivationSnapshot,
     SkillCatalogBinding,
+)
+from app.services.infrastructure.rollout_context.runtime.context_sources.delta import (
+    source_content_hash,
 )
 from app.services.infrastructure.session_trace.store import TraceEventStore
 from tests.unit.core.catalog_workspace_helper import build_catalog_workspace
@@ -78,7 +80,10 @@ def test_untrack_api_rejects_internal_path_response_with_request_identity(uri: s
         )
     assert response.status_code == 500, response.text
     assert response.json()["request_id"] == response.headers["X-Request-ID"] == "req-untrack-invalid-output"
-    assert uri not in response.text and "display_uri" not in response.text
+    message = response.json()["message"]
+    assert "error=ValidationError" in message and "['display_uri']" in message
+    assert response.json()["data"] is None
+    assert uri not in response.text and "SKILL.md" not in response.text and "input_value" not in response.text
 
 
 @pytest.fixture()

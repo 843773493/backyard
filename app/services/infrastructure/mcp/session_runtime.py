@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
@@ -13,12 +14,19 @@ from uuid import uuid4
 import anyio
 import httpx
 from backyard_plugin_sdk.lifecycle import LifetimeScope, run_cleanup_shielded
+from backyard_plugin_sdk.mcp import mcp_request_invocation
 from langchain_core.tools import BaseTool
 
 from app.core.gateway_credentials import get_gateway_local_token
 from app.core.workspace_identity import read_workspace_id
-from app.protocol.gateway_http import TARGET_GATEWAY_ID_HEADER
+from app.protocol.gateway_http import (
+    EXECUTION_BOUND_MCP_SERVICE,
+    GATEWAY_REGISTRATION_ID_HEADER,
+    REVERSE_DESKTOP_CHANNEL_HEADER,
+    TARGET_GATEWAY_ID_HEADER,
+)
 from app.schemas.gateway.service_plugin import PluginBinding
+from app.schemas.internal_v2.mcp import McpServiceRouteDTO
 from app.services.infrastructure.gateway_client_common import GatewayTransportConnection
 from app.services.infrastructure.mcp.config import McpServerConfig
 from app.services.infrastructure.mcp.invocation import CancellableMcpClientSession
@@ -101,15 +109,35 @@ class _GatewayMcpResponseStream(httpx.AsyncByteStream):
         await self._response.aclose()
 
 
+class _PluginReplyStream(httpx.AsyncByteStream):
+    """SDK 会吞掉 SSE 正文中断，未收到 event ID 时既不恢复也不结束原请求。"""
+
+    def __init__(self, stream: httpx.AsyncByteStream, invalidate: Callable[[httpx.HTTPError], None]) -> None:
+        self._stream = stream
+        self._invalidate = invalidate
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        try:
+            async for chunk in self._stream:
+                yield chunk
+        except httpx.HTTPError as error:
+            self._invalidate(error)
+            raise
+
+    async def aclose(self) -> None:
+        await self._stream.aclose()
+
+
 class _McpServerSession:
     def __init__(self, session: ClientSession, source: PluginToolSource | None = None,
-                 config_service: ConfigService | None = None) -> None:
+                 config_service: ConfigService | None = None, workspace_id: str | None = None) -> None:
         self._session = session
         self._source = source
         self._config_service = config_service
+        self._workspace_id = workspace_id
 
     async def list_tools(self) -> list[BaseTool]:
-        tools = await list_mcp_tools(self._session, source=self._source)
+        tools = await list_mcp_tools(self._session, source=self._source, workspace_id=self._workspace_id)
         source = self._source
         if source is not None and self._config_service is not None:
             binding = PluginBinding(package_id=source.package_id, plugin_id=source.plugin_id,
@@ -170,11 +198,14 @@ async def production_mcp_session_factory(
     workspace_root: Path | None = None,
     oauth_provider: McpOAuthProvider | None = None,
     config_service: ConfigService | None = None,
+    service_route: McpServiceRouteDTO | None = None,
 ) -> AsyncIterator[McpServerSessionPort]:
     auth = oauth_provider
     route_identity: dict[str, str] = {}
     route_invalidated = asyncio.Event()
-    route_error: McpPluginInstanceChanged | None = None
+    route_error: McpPluginInstanceChanged | httpx.HTTPError | None = None
+    unavailable_reason: str | None = None
+    caller_workspace_id = None
     if server.oauth is not None and auth is None:
         if workspace_root is None:
             raise ValueError("MCP OAuth session 必须显式指定所属工作区")
@@ -187,37 +218,84 @@ async def production_mcp_session_factory(
         caller_workspace_id = read_workspace_id(workspace_root)
         if service_ref.workspace_id is not None and service_ref.workspace_id != caller_workspace_id:
             raise ValueError("MCP 插件实例不属于当前工作区")
-        url = GatewayTransportConnection(
-            gateway_url=os.environ.get("BACKYARD_GATEWAY_URL"),
-            config_service=config_service
-        ).resolve_gateway_url()
-        url += (
-            f"/api/gateway/service-plugins/{service_ref.package_id}/{service_ref.plugin_id}"
-            f"/services/{service_ref.service_id}/?package_version={service_ref.package_version}"
-        )
-        if service_ref.workspace_id is not None:
-            url += f"&workspace_id={service_ref.workspace_id}"
-        proxy_url = url
-        session_url = url
         headers = {
-            "X-Local-Token": get_gateway_local_token(),
             "X-Backyard-Workspace-Id": caller_workspace_id,
             "X-Backyard-Gateway-Id": service_ref.gateway_id,
             TARGET_GATEWAY_ID_HEADER: service_ref.gateway_id,
         }
+        bound = (service_ref.package_id, service_ref.plugin_id, service_ref.service_id) == EXECUTION_BOUND_MCP_SERVICE
+        if bound:
+            if service_ref.workspace_id is not None:
+                raise ValueError("受管 MCP 需要 Gateway 级服务")
+            source_gateway = os.environ.get("BACKYARD_GATEWAY_ID")
+            if not source_gateway:
+                raise McpServiceUnavailable("外接 Backend 无法确认同机桌面服务，请在执行主机上使用 Gateway 托管工作区")
+            if service_ref.gateway_id != source_gateway:
+                if service_route is None:
+                    raise McpServiceUnavailable("请重新选择已授权的目标 Gateway 连接和桌面服务")
+                headers.update({
+                    "X-Backyard-Gateway-Id": source_gateway,
+                    "X-Backyard-Gateway-Connection-Id": service_route.gateway_connection_id,
+                    GATEWAY_REGISTRATION_ID_HEADER: service_route.registration_id,
+                    "X-Backyard-Plugin-Instance-Id": service_route.instance_id,
+                })
+                if service_route.reverse_channel_id:
+                    headers[REVERSE_DESKTOP_CHANNEL_HEADER] = service_route.reverse_channel_id
+            headers["X-Backyard-Backend-Generation"] = os.environ["BACKYARD_BACKEND_GENERATION"]
+
+        url = GatewayTransportConnection(
+            gateway_url=os.environ.get("BACKYARD_GATEWAY_URL"),
+            config_service=config_service
+        ).resolve_gateway_url()
+        params = {"package_version": service_ref.package_version}
+        if service_ref.workspace_id is not None:
+            params["workspace_id"] = service_ref.workspace_id
+        session_url = str(httpx.URL(
+            f"{url}/api/gateway/service-plugins/{service_ref.package_id}/{service_ref.plugin_id}"
+            f"/services/{service_ref.service_id}/", params=params,
+        ))
+        headers["X-Local-Token"] = get_gateway_local_token()
+
         async def pin_instance(request: httpx.Request) -> None:
             instance_id = route_identity.get("instance_id")
             if instance_id is not None:
                 request.headers["X-Backyard-Plugin-Instance-Id"] = instance_id
+                if bound:
+                    request.headers["X-Backyard-Plugin-Package-Digest"] = route_identity["package_digest"]
+            if bound and request.method == "POST":
+                invocation = mcp_request_invocation(json.loads(await request.aread()))
+                if invocation is not None:
+                    request.headers["X-Request-ID"] = invocation.request_id
+
+        def reply_failed(error: httpx.HTTPError) -> None:
+            nonlocal route_error, unavailable_reason
+            unavailable_reason = "目标桌面服务回执传输中断，请核实实际执行结果后重新连接"
+            route_error = error
+            route_invalidated.set()
 
         async def capture_instance(response: httpx.Response) -> None:
-            nonlocal route_error
+            nonlocal route_error, unavailable_reason
             detail = None
             if not response.is_success:
+                if bound and not route_identity and response.request.method == "POST":
+                    if response.status_code == 409 and "X-Backyard-Plugin-Instance-Id" not in response.headers:
+                        unavailable_reason = "目标 Gateway 的桌面插件绑定不可用，请核对启用状态与版本"
+                    elif response.status_code in {502, 504}:
+                        unavailable_reason = f"无法连接目标桌面服务（HTTP {response.status_code}）"
+                    elif response.status_code == 503 and response.headers.get("X-Backyard-Plugin-Gateway-Id") == service_ref.gateway_id:
+                        await response.aread()
+                        unavailable_reason = {
+                            "desktop_unavailable": "目标电脑缺少受支持的交互桌面或会话总线",
+                            "driver_unavailable": "目标电脑的桌面驱动未就绪，请检查插件运行状态",
+                        }.get(response.json()["detail"]["code"])
                 if route_identity and response.status_code in {401, 403, 404, 409}:
                     detail = f"Gateway MCP 原插件连接已失效: HTTP {response.status_code}"
+                    if bound:
+                        unavailable_reason = detail
             elif response.headers.get("X-Backyard-Plugin-Gateway-Id") != service_ref.gateway_id:
                 detail = "Gateway MCP 插件响应来自不同目标"
+            elif service_route is not None and response.headers.get("X-Backyard-Plugin-Instance-Id") != service_route.instance_id:
+                detail = "Gateway MCP 插件响应与已选实例不符"
             else:
                 for key, header in (("instance_id", "X-Backyard-Plugin-Instance-Id"),
                                     ("package_digest", "X-Backyard-Plugin-Package-Digest")):
@@ -232,6 +310,9 @@ async def production_mcp_session_factory(
                 route_error = McpPluginInstanceChanged(detail)
                 route_invalidated.set()
                 raise route_error
+            if bound and response.is_success and response.request.method == "POST":
+                assert isinstance(response.stream, httpx.AsyncByteStream)
+                response.stream = _PluginReplyStream(response.stream, reply_failed)
 
         client = httpx.AsyncClient(
             trust_env=False,
@@ -312,7 +393,7 @@ async def production_mcp_session_factory(
                             source = PluginToolSource.from_metadata({
                                 **server.service.model_dump(), **route_identity, "contract_version": 1,
                             })
-                        yield _McpServerSession(session, source, config_service)
+                        yield _McpServerSession(session, source, config_service, caller_workspace_id)
                 finally:
                     group.cancel_scope.cancel()
         except* (httpx.HTTPError, McpPluginInstanceChanged) as error:
@@ -320,11 +401,17 @@ async def production_mcp_session_factory(
             # 混合异常的其余原因仍直接抛出，不把真实清理失败归为通信失败。
             transport_failure = error
     if transport_failure is not None:
+        if unavailable_reason is not None:
+            raise McpServiceUnavailable(unavailable_reason) from transport_failure
         raise _McpTransportClosed("MCP 通信失败，本地 HTTP 连接已关闭") from transport_failure
 
 
 class _McpTransportClosed(RuntimeError):
     """原通信异常仍在 cause 中；此标记仅确认 SDK 与 HTTP client 已释放。"""
+
+
+class McpServiceUnavailable(_McpTransportClosed):
+    """受管服务已确认不可用，不能继续提供执行资格。"""
 
 
 class McpPluginInstanceChanged(RuntimeError):
@@ -345,8 +432,10 @@ class McpServerRuntime:
         on_started: Callable[[McpServerRuntime], Awaitable[None]],
         on_preparing: Callable[[McpServerRuntime], Awaitable[None]],
         on_closed: Callable[[McpServerRuntime, bool], Awaitable[None]],
+        service_route: McpServiceRouteDTO | None = None,
     ) -> None:
         self.server = server
+        self.service_route = service_route
         self.generation = generation
         self.connection_ref = connection_ref
         self.scope = scope
@@ -385,6 +474,10 @@ class McpServerRuntime:
     @property
     def authorization_required(self) -> bool:
         return self._failure is not None and is_authorization_required(self._failure)
+
+    @property
+    def unavailable_reason(self) -> str | None:
+        return str(self._failure) if isinstance(self._failure, McpServiceUnavailable) else None
 
     @property
     def session(self) -> McpServerSessionPort:

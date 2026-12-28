@@ -68,6 +68,8 @@ Linux 源码开发完整启动由 worktree 专属的 transient user-systemd unit
 
 Gateway-to-Gateway 凭据与浏览器本地凭据分离，只存放在 `${BACKYARD_HOME}/state/gateway/` 控制面目录，不进入工作区 `.bkyd/`、前端 DTO 或日志。
 
+[连接管理器](../../app/gateway/federation/channel_owner.py)按登记合并恢复请求。[联邦发现](../../app/gateway/remote_gateway.py)收到 401 时，即使本地凭据尚未过期，也只沿原 SSH 授权核验一次。目标有有效签发记录时返回已有凭据，原授权已撤销或无法证明时停止自动恢复。用户可在「连接管理」核对目标后选择「重新配对」，沿保存的 SSH 参数和原 Gateway 身份重新授权。403 和网络故障不触发签发，业务请求不随配对重放。详见[联邦恢复合同](../../openspec/changes/unify-gateway-connection-recovery/specs/remote-gateway-federation/spec.md)。
+
 ## 页面实时订阅
 
 同一页面到同一入口 Gateway 的常驻业务事件统一使用 `/api/gateway/realtime` WebSocket。会话、Thread、工作区和远端目标只增加逻辑订阅，不各自占用一条 HTTP SSE 连接。共享范围是当前页面与入口 URL，不跨浏览器标签页；Vite 热更新连接也不属于业务连接。
@@ -190,7 +192,8 @@ npm 与独立发行版的 Node 来源均为 `bundled`，通过 manifest 中的�
 
 ### 随运行时交付的插件
 
-- Developer Tools、Alpine Lake 和团队协作登记在 `bundled_plugins`，发行模式使用预装配的 ZIP，源码开发使用预装配目录。Launcher 初始化时按清单交给配置安装器发布到 Home，插件启用和主题选择由各自配置决定。[发行归档](../../packaging/runtime/bundled-plugins.mjs) · [开发装配](../../scripts/launch/development/bundled-plugins.mjs) · [安装入口](../../configs/installer.py)
+- Developer Tools、Cua Driver、Alpine Lake 和团队协作登记在 `bundled_plugins`，发行模式使用预装配的 ZIP，源码开发使用预装配目录。Launcher 初始化时按清单交给配置安装器发布到 Home，插件启用和主题选择由各自配置决定。[发行归档](../../packaging/runtime/bundled-plugins.mjs) · [开发装配](../../scripts/launch/development/bundled-plugins.mjs) · [安装入口](../../configs/installer.py)
+- [Cua Driver](../../plugins/cua-driver/plugin.jsonc) 是默认关闭的 Gateway 插件。开发目录与发行 ZIP 都由[包内装配](../../plugins/cua-driver/assemble.mjs)按[目标锁](../../plugins/cua-driver/upstream.lock.json)准备官方 CLI、辅助程序、许可及 Skill。安装到 Home 不增加工作区绑定，前台控制默认关闭。
 - 团队协作 `backyard.team` 随应用更新。Workspace 从当前发行选定且经安装 owner 核验的本地制品装配，团队贡献随 Workspace 代次释放。Gateway 读取原配置和运行状态供 Workbench 展示。团队停用经 Workspace 配置提交后，由原队列和会话账本结算，已领取执行与历史仍归原 owner。[装配入口](../../plugins/team/entrypoint.py) · [Workspace 生命周期](../../app/workspace_lifecycle.py)
 - MCP stdio 的 ZIP 随后台运行时交付，通过插件安装入口安装。Gateway Channels 由 Windows 和 POSIX 共用装配器写入 `optional_plugins`，随附 ZIP 不自动发布到 Home。用户从目标 Gateway 插件页按摘要显式安装后再启用。独立打包使用 `bun run plugin:pack:gateway-channels`，须传入 `--out`、`--target-json`、`--bun` 和 `--node`。[发行归档](../../packaging/runtime/bundled-plugins.mjs) · [通道插件打包](../../scripts/plugins/pack-gateway-channels.mjs)
 - Node 插件装配时由 Bun 按锁准备依赖，禁用安装脚本，Developer Tools 使用应用运行时按目标 OS 和架构交付的原生进程监督器创建 PTY。Python 插件由 uv 准备包内依赖。Gateway 安装验证完整制品，运行使用目标 Node 或 Python。[插件源码指引](../../plugins/AGENTS.md) · [Gateway 包安装指引](../../app/gateway/plugins/AGENTS.md)

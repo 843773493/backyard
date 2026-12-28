@@ -99,7 +99,7 @@ const renderChatPanelItem: ItemContent<
   ChatPanelVirtuosoContext
 > = (_index, item, context) => {
   const state = currentChatPanelRenderState(context);
-  if (item.kind === "execution_response" || item.kind === "execution_header") {
+  if (item.kind === "execution_response" || item.kind === "execution_header" || item.kind === "execution_gap") {
     const execution = state.internalExecutions.find(execution => execution.execution_id === item.executionId);
     if (!execution) throw new Error("内部展示段缺少原 execution");
     return <ChatItemOwnerContext.Provider value={state.sessionId && state.threadId ? {sessionId:state.sessionId,threadId:state.threadId}:null}>

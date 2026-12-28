@@ -328,9 +328,9 @@ async def get_session_goal_operation(
 @router.post("/fork-transfer", response_model=APIResponse[SessionForkTransferResultDTO], summary="执行精确 fork 来源导出或目标创建")
 async def transfer_session_fork(
     payload: SessionForkTransferRequest,
-    _: str = Depends(verify_local_token),
-    request_id: str = Depends(get_request_id),
-    fork_service: SessionContextForkService = Depends(get_session_context_fork_service),
+    _: Annotated[str, Depends(verify_local_token)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    fork_service: Annotated[SessionContextForkService, Depends(get_session_context_fork_service)],
 ):
     try:
         result = await fork_service.transfer(payload)
@@ -355,9 +355,9 @@ async def transfer_session_fork(
 @router.post("", response_model=APIResponse[SessionCreatedDTO], summary="创建会话")
 async def create_session(
     payload: SessionCreateRequest,
-    _: str = Depends(verify_local_token),
-    request_id: str = Depends(get_request_id),
-    session_service: SessionService = Depends(get_session_service),
+    _: Annotated[str, Depends(verify_local_token)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    session_service: Annotated[SessionService, Depends(get_session_service)],
 ):
     try:
         result = await session_service.create(payload)
@@ -378,9 +378,10 @@ async def create_session(
 async def list_sessions(
     limit: int = Query(default=20, ge=1, le=200),
     cursor: str | None = None,
-    _: str = Depends(verify_local_token),
-    request_id: str = Depends(get_request_id),
-    session_service: SessionService = Depends(get_session_service),
+    *,
+    _: Annotated[str, Depends(verify_local_token)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    session_service: Annotated[SessionService, Depends(get_session_service)],
 ):
     try:
         result = await session_service.list(limit=limit, cursor=cursor)
@@ -398,9 +399,9 @@ async def list_sessions(
 )
 async def get_session(
     session_id: CanonicalSessionId,
-    _: str = Depends(verify_local_token),
-    request_id: str = Depends(get_request_id),
-    session_service: SessionService = Depends(get_session_service),
+    _: Annotated[str, Depends(verify_local_token)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    session_service: Annotated[SessionService, Depends(get_session_service)],
 ):
     try:
         async with session_service.session_read_admission(session_id):
@@ -762,7 +763,7 @@ async def control_session_team_task(
         thread_id = await session_service.resolve_main_thread(session_id)
         result = await team_service.control_task(
             session_id=session_id, thread_id=thread_id, team_id=team_id, task_id=task_id,
-            action=action, expected_execution_id=payload.expected_execution_id,
+            action=action, expected_execution_id=payload.expected_execution_id, expected_pause_id=payload.expected_pause_id,
         )
     except (KeyError, NotFoundError) as error:
         raise not_found_http_error(error) from error
@@ -807,11 +808,9 @@ async def untrack_session_skill(
     session_id: CanonicalSessionId,
     thread_id: str,
     payload: SessionSkillUntrackRequest,
-    _: str = Depends(verify_local_token),
-    request_id: str = Depends(get_request_id),
-    skill_untrack_service: SessionSkillUntrackService = Depends(
-        get_session_skill_untrack_service
-    ),
+    _: Annotated[str, Depends(verify_local_token)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    skill_untrack_service: Annotated[SessionSkillUntrackService, Depends(get_session_skill_untrack_service)],
 ):
     try:
         result = await skill_untrack_service.untrack(
@@ -838,11 +837,9 @@ async def untrack_session_skill(
 )
 async def get_session_information(
     session_id: CanonicalSessionId,
-    _: str = Depends(verify_local_token),
-    request_id: str = Depends(get_request_id),
-    information_service: SessionInformationService = Depends(
-        get_session_information_service
-    ),
+    _: Annotated[str, Depends(verify_local_token)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    information_service: Annotated[SessionInformationService, Depends(get_session_information_service)],
 ):
     try:
         result = await information_service.get_information(session_id)
@@ -900,8 +897,8 @@ async def get_fork_origin(
     session_id: CanonicalSessionId,
     thread_id: CanonicalThreadId,
     fork_service: Annotated[SessionContextForkService, Depends(get_session_context_fork_service)],
-    _: str = Depends(verify_local_token),
-    request_id: str = Depends(get_request_id),
+    _: Annotated[str, Depends(verify_local_token)],
+    request_id: Annotated[str, Depends(get_request_id)],
 ):
     try:
         result = await fork_service.fork_origin(session_id, thread_id)
@@ -917,8 +914,8 @@ async def retry_fork_tasks(
     session_id: CanonicalSessionId,
     thread_id: CanonicalThreadId,
     fork_service: Annotated[SessionContextForkService, Depends(get_session_context_fork_service)],
-    _: str = Depends(verify_local_token),
-    request_id: str = Depends(get_request_id),
+    _: Annotated[str, Depends(verify_local_token)],
+    request_id: Annotated[str, Depends(get_request_id)],
 ):
     try:
         result = await fork_service.retry_fork_tasks(session_id, thread_id)
@@ -937,9 +934,9 @@ async def retry_fork_tasks(
 async def fork_session_context(
     session_id: CanonicalSessionId,
     payload: SessionForkRequest,
-    _: str = Depends(verify_local_token),
-    request_id: str = Depends(get_request_id),
-    fork_service: SessionContextForkService = Depends(get_session_context_fork_service),
+    _: Annotated[str, Depends(verify_local_token)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    fork_service: Annotated[SessionContextForkService, Depends(get_session_context_fork_service)],
 ):
     try:
         _, source_session_id, _ = parse_session_thread_uri(payload.source_uri)
@@ -973,9 +970,10 @@ async def list_session_traces(
     thread_id: CanonicalThreadId | None = None,
     cursor: str | None = Query(default=None),
     limit: int = Query(default=100, ge=1, le=200),
-    _: str = Depends(verify_local_token),
-    request_id: str = Depends(get_request_id),
-    session_service: SessionService = Depends(get_session_service),
+    *,
+    _: Annotated[str, Depends(verify_local_token)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    session_service: Annotated[SessionService, Depends(get_session_service)],
 ):
     try:
         result = await session_service.list_trace_events(
@@ -1205,11 +1203,9 @@ async def control_session_resource(
     kind: SessionResourceKind,
     resource_id: str,
     payload: SessionResourceControlRequest,
-    _: str = Depends(verify_local_token),
-    request_id: str = Depends(get_request_id),
-    session_resource_service: SessionResourceService = Depends(
-        get_session_resource_service
-    ),
+    _: Annotated[str, Depends(verify_local_token)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    session_resource_service: Annotated[SessionResourceService, Depends(get_session_resource_service)],
 ):
     try:
         result = await session_resource_service.control(
@@ -1238,9 +1234,10 @@ async def stream_session_traces(
     thread_id: CanonicalThreadId | None = None,
     after_event_id: str | None = Query(default=None),
     last_event_id: str | None = Header(default=None, alias="Last-Event-ID"),
-    _: str = Depends(verify_local_token),
-    session_service: SessionService = Depends(get_session_service),
-    config_service: ConfigService = Depends(get_config_service),
+    *,
+    _: Annotated[str, Depends(verify_local_token)],
+    session_service: Annotated[SessionService, Depends(get_session_service)],
+    config_service: Annotated[ConfigService, Depends(get_config_service)],
 ):
     if after_event_id and last_event_id and after_event_id != last_event_id:
         raise HTTPException(
@@ -1330,9 +1327,9 @@ def _trace_cursor_gone_http_error(exc: TraceCursorGoneError) -> HTTPException:
 )
 async def get_session_file_tree_settings(
     session_id: CanonicalSessionId,
-    _: str = Depends(verify_local_token),
-    request_id: str = Depends(get_request_id),
-    shortcut_store: FileTreeShortcutStore = Depends(get_file_tree_shortcut_store),
+    _: Annotated[str, Depends(verify_local_token)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    shortcut_store: Annotated[FileTreeShortcutStore, Depends(get_file_tree_shortcut_store)],
 ):
     try:
         result = shortcut_store.read_session_shortcuts(session_id)
@@ -1349,9 +1346,9 @@ async def get_session_file_tree_settings(
 async def add_session_file_tree_shortcut(
     session_id: CanonicalSessionId,
     payload: FileTreeShortcutRequest,
-    _: str = Depends(verify_local_token),
-    request_id: str = Depends(get_request_id),
-    shortcut_store: FileTreeShortcutStore = Depends(get_file_tree_shortcut_store),
+    _: Annotated[str, Depends(verify_local_token)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    shortcut_store: Annotated[FileTreeShortcutStore, Depends(get_file_tree_shortcut_store)],
 ):
     try:
         result = await asyncio.to_thread(shortcut_store.add_session_shortcut,
@@ -1374,9 +1371,10 @@ async def add_session_file_tree_shortcut(
 async def remove_session_file_tree_shortcut(
     session_id: CanonicalSessionId,
     path: str = Query(min_length=1, max_length=4096),
-    _: str = Depends(verify_local_token),
-    request_id: str = Depends(get_request_id),
-    shortcut_store: FileTreeShortcutStore = Depends(get_file_tree_shortcut_store),
+    *,
+    _: Annotated[str, Depends(verify_local_token)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    shortcut_store: Annotated[FileTreeShortcutStore, Depends(get_file_tree_shortcut_store)],
 ):
     try:
         result = await asyncio.to_thread(shortcut_store.remove_session_shortcut,session_id, path=path)

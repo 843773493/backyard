@@ -11,6 +11,7 @@ from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import ModuleType
+from unittest.mock import Mock
 
 import httpx
 import pytest
@@ -24,21 +25,17 @@ from app.runtime.network_proxy import ProxyRoutes
 def sdk(monkeypatch: pytest.MonkeyPatch) -> Iterator[ModuleType]:
     monkeypatch.setenv("LITELLM_LOCAL_MODEL_COST_MAP", "true")
     module = litellm_runtime.load_litellm()
-    from litellm import utils
+    from litellm.litellm_core_utils.get_model_cost_map import model_cost_inputs
 
-    original = module.model_cost
-    # 模型定义只读共享，测试另建顶层映射和 provider 名称集合隔离 SDK 写入。
-    monkeypatch.setattr(module, "model_cost", dict(original))
-    monkeypatch.setattr(module, "open_ai_chat_completion_models", set(module.open_ai_chat_completion_models))
-    monkeypatch.setattr(utils, "_runtime_registered_model_cost", {})
-    monkeypatch.setattr(module, "model_cost_map_url", "https://metadata.example/catalog.json")
+    original = model_cost_inputs.snapshot()
+    monkeypatch.setattr(module, "model_cost", dict(module.model_cost))
     monkeypatch.setenv("LITELLM_MODEL_COST_MAP_URL", "https://metadata.example/catalog.json")
     monkeypatch.delenv("LITELLM_LOCAL_MODEL_COST_MAP")
+    monkeypatch.delenv("LITELLM_OFFLINE_MODE", raising=False)
     try:
         yield module
     finally:
-        module.model_cost = original
-        utils._invalidate_model_cost_lowercase_map()
+        model_cost_inputs.restore(original)
 
 
 def test_model_request_url_selects_responses_contract_from_explicit_endpoint(
@@ -97,7 +94,10 @@ def test_late_refresh_is_adopted_only_on_next_use_and_keeps_registrations(
     gpt_4o_entry = dict(catalog["gpt-4o"])
     catalog["gpt-4o"] = gpt_4o_entry
     gpt_4o_entry["input_cost_per_token"] = original_cost + 0.0001
-    sdk.register_model({"metadata-custom-test": {"litellm_provider": "openai", "mode": "chat", "supports_vision": True}})
+    sdk.register_model(
+        {"metadata-custom-test": {"litellm_provider": "openai", "mode": "chat", "supports_vision": True}},
+        add_to_provider_model_sets=False,
+    )
     old_catalog = runtime.catalog()
     old_snapshot = copy.deepcopy(old_catalog)
     sdk_catalog = sdk.model_cost
@@ -216,6 +216,19 @@ def test_explicit_local_mode_never_starts_refresh(
     assert not (tmp_path / "cache").exists()
 
 
+def test_sdk_offline_mode_never_creates_a_transport(
+    sdk: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("LITELLM_OFFLINE_MODE", "true")
+    mounts = Mock(side_effect=AssertionError("离线模式不能联网"))
+    monkeypatch.setattr(ProxyRoutes, "async_mounts", mounts)
+    runtime = ModelMetadataRuntime(routes=ProxyRoutes(()), cache_root=tmp_path / "cache")
+    runtime.refresh()
+    assert runtime._finished.wait(5)
+    mounts.assert_not_called()
+    assert not (tmp_path / "cache").exists()
+
+
 @pytest.mark.parametrize("previous", [None, "false", "true"])
 def test_import_restores_original_environment(previous: str | None, monkeypatch: pytest.MonkeyPatch) -> None:
     if previous is None:
@@ -268,29 +281,63 @@ def test_local_catalog_and_refresh_do_not_wait_for_background_sdk_import(
             runtime.close()
 
 
-def test_invalid_remote_catalog_cannot_replace_successful_cache(
-    sdk: ModuleType, pending_refresh: tuple[ModelMetadataRuntime, threading.Event, dict[str, object]],
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("failure", [
+    httpx.Response(200, json={"not-a-catalog": {}}),
+    httpx.Response(200, content=b"{invalid"),
+    httpx.Response(403),
+    httpx.Response(503, headers={"Retry-After": "1"}),
+], ids=["shrunk", "invalid-json", "forbidden", "retryable"])
+def test_routed_download_is_owner_local_and_failure_preserves_successful_cache(
+    sdk: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+    failure: httpx.Response,
 ) -> None:
-    runtime, release, _catalog = pending_refresh
+    from litellm.litellm_core_utils.get_model_cost_map import (
+        GetModelCostMap,
+        fetch_policy,
+        get_model_cost_map_provenance,
+    )
+
+    proxy = httpx.Proxy("http://workspace-proxy.example")
+    catalog = GetModelCostMap.load_local_model_cost_map()
+    catalog["metadata-refresh-test"] = {"litellm_provider": "openai", "mode": "chat", "supports_vision": True}
+    requests = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        requests.append((request.method, str(request.url)))
+        return httpx.Response(200, json=catalog) if len(requests) == 1 else failure
+
+    def transport(**kwargs):
+        assert kwargs["proxy"] is proxy and kwargs["trust_env"] is False
+        return httpx.MockTransport(respond)
+
+    monkeypatch.setattr(httpx, "AsyncHTTPTransport", transport)
+    if failure.status_code == 503:
+        monkeypatch.setattr("litellm.utils.calculate_retry_after", lambda *_args: 0)
+    runtime = ModelMetadataRuntime(routes=ProxyRoutes((("https://", proxy),)), cache_root=tmp_path / "cache")
+    previous = sdk.model_cost
+    provenance = get_model_cost_map_provenance()
     runtime.refresh()
-    release.set()
     assert runtime._finished.wait(5)
-    runtime.refresh()
+    assert requests == [("GET", "https://metadata.example/catalog.json")]
+    adopted = runtime.catalog()
+    assert adopted["metadata-refresh-test"] == catalog["metadata-refresh-test"]
     assert runtime._cache_path is not None
     cached_bytes = runtime._cache_path.read_bytes()
-    previous = sdk.model_cost
-    client_type = httpx.AsyncClient
-    monkeypatch.setattr(litellm_runtime.httpx, "AsyncClient", lambda **_kwargs: client_type(
-        transport=httpx.MockTransport(lambda _request: httpx.Response(200, json={"not-a-catalog": {}})),
-    ))
-    # 让本轮使用真正的官方下载和校验，替换的只有外部 HTTP 边界。
-    monkeypatch.setattr(runtime, "_download", ModelMetadataRuntime._download.__get__(runtime))
+    assert json.loads(cached_bytes)["catalog"] == adopted
+    assert sdk.model_cost is previous
+    assert "metadata-refresh-test" not in previous
+    assert get_model_cost_map_provenance() == provenance
+
     runtime._next_refresh = time.monotonic() - 1
     runtime.refresh()
     assert runtime._finished.wait(5)
     runtime.refresh()
+    attempts = fetch_policy(None, None).max_attempts if failure.status_code == 503 else 1
+    assert requests == [("GET", "https://metadata.example/catalog.json")] * (1 + attempts)
+    assert "模型目录后台刷新失败" in caplog.text
+    assert runtime.catalog() is adopted
     assert sdk.model_cost is previous
+    assert get_model_cost_map_provenance() == provenance
     assert runtime._cache_path.read_bytes() == cached_bytes
 
 
@@ -372,7 +419,10 @@ def test_workspace_route_generation_cancels_old_download_and_releases_all_client
     current = litellm_runtime._owner_runtimes["workspace-a"][1]
     assert current is not old
     asyncio.run(litellm_runtime.release_model_metadata("workspace-a"))
-    assert old._finished.is_set() and current._finished.is_set()
+    for runtime in (old, current):
+        assert runtime._finished.is_set()
+        assert runtime._cache_path is not None and not runtime._cache_path.exists()
+    assert len(clients) == 2
     assert all(instance.is_closed for instance in clients)
     assert len(cancelled) == 2
     assert "workspace-a" not in litellm_runtime._owner_runtimes

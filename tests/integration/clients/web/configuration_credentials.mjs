@@ -129,14 +129,14 @@ try {
   await form.getByLabel('连接编辑结束后自动获取一次模型', { exact: true }).uncheck();
   await form.getByRole('button', { name: '设置 API 密钥', exact: true }).first().click();
   await choice(editor, '模型凭据二').click();
-  await expect(choice(editor, '绑定到此目标')).toContainText('https://opencode.ai/zen/v1');
+  await expect(choice(editor, '绑定到此目标')).toContainText('https://provider.invalid/v1');
   const bound = await loseReceipt(editor, 'PUT', () => choice(editor, '绑定到此目标').click());
   const binding = bound.items.find(entry => entry.id === item.id);
   await expect(form.locator('[data-credential-scope="provider"]')).not.toContainText('模型凭据二');
   await form.getByRole('button', { name: '设置 API 密钥', exact: true }).first().click();
   await choice(editor, '模型凭据二').click();
   await expect(form.locator('[data-credential-scope="provider"]')).toContainText('模型凭据二');
-  assert.deepEqual(binding.bindings.map(entry => [entry.provider_id, entry.target]), [['mcp-plugin-replay', 'https://opencode.ai/zen/v1']]);
+  assert.deepEqual(binding.bindings.map(entry => [entry.provider_id, entry.target]), [['mcp-plugin-replay', 'https://provider.invalid/v1']]);
   await owner.locator('.settings-management-actions').getByRole('button', { name: '刷新' }).click();
   await expect(vault(owner)).toContainText('版本 4');
   await expect(vault(owner)).toContainText('mcp-plugin-replay');

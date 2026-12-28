@@ -14,7 +14,12 @@ from app.core.session_catalog_store import (
     preview_schema_version as preview_catalog_version,
 )
 from app.core.update_units import UpdateRegistry, UpdateUnit
-from app.services.infrastructure.provider_usage.store import SCHEMA_VERSION as USAGE_SCHEMA_VERSION, preview_schema_version as preview_usage
+from app.core.workspace_identity import read_workspace_id
+from app.services.infrastructure.agent_memory.store import (
+    MEMORY_SCHEMA_VERSION,
+    WORKSPACE_DATABASE,
+    preview_memory_database,
+)
 from app.services.infrastructure.attachment_blob_catalog.directory_schema import (
     DIRECTORY_SCHEMA_VERSION,
 )
@@ -35,6 +40,12 @@ from app.services.infrastructure.external_resource_leases.database import (
 )
 from app.services.infrastructure.message_stream_index import (
     ACTIVITY_INDEX_SCHEMA_VERSION,
+)
+from app.services.infrastructure.provider_usage.store import (
+    SCHEMA_VERSION as USAGE_SCHEMA_VERSION,
+)
+from app.services.infrastructure.provider_usage.store import (
+    preview_schema_version as preview_usage,
 )
 from app.services.infrastructure.rollout_context.operations.history_schedule import (
     HISTORY_PRUNE_SCHEMA_VERSION,
@@ -77,6 +88,12 @@ def build_workspace_update_registry(
 ) -> UpdateRegistry:
     """登记配置屏障、工作区状态库与会话目录库；依赖表达既有启动顺序。"""
     registry = UpdateRegistry()
+    registry.register(UpdateUnit(
+        owner_id="workspace_memory", tier="schema", resource="workspace", target=str(MEMORY_SCHEMA_VERSION),
+        preview=_settled(lambda: preview_memory_database(
+            workspace_root / WORKSPACE_DATABASE, "workspace", lambda: read_workspace_id(workspace_root),
+        ), MEMORY_SCHEMA_VERSION),
+    ))
     registry.register(UpdateUnit(
         owner_id="workspace_provider_usage", tier="schema", resource="workspace", target=str(USAGE_SCHEMA_VERSION),
         preview=_settled(lambda: preview_usage(workspace_root), USAGE_SCHEMA_VERSION),

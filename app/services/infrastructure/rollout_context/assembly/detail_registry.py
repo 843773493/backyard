@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 
 from app.domain.itemized.assembly_snapshot import ContextAssemblySnapshot
 from app.domain.itemized.identity.detail_ref import DetailRef
-from app.domain.itemized.selection import ContextSelectionEntry
+from app.domain.itemized.selection import ContextSelectionEntry, explicit_entries
 from app.services.infrastructure.resource_platform.virtual_resources.resolver import (
     check_resource_target,
 )
@@ -26,6 +26,7 @@ from app.services.infrastructure.rollout_context.assembly.detail_identity import
 from app.services.infrastructure.rollout_context.assembly.detail_retention import (
     DetailRetentionMixin,
 )
+from app.services.infrastructure.rollout_context.assembly.validation import exact_row
 from app.services.infrastructure.rollout_context.runtime.detail_manifest import (
     RESOURCE_BODY_OWNER,
     DetailRecord,
@@ -47,12 +48,23 @@ _COLUMNS = (
     "detail_ref", "session_id", "thread_id", "checkpoint_ns", "assembly_id", "detail_id",
     "detail_kind", "retention_class", "visibility", "relative_path", "content_hash",
     "source_revision", "content_length", "protection",
-    "availability", "required", "sensitive", "status", "created_at", "expires_at",
+    "availability", "required", "sensitive", "status", "expires_at",
 )
 
 if TYPE_CHECKING:
     from app.services.infrastructure.rollout_context.storage.service import (
         RolloutStorage,
+    )
+
+
+def _detail_values(key: str, detail: DetailRecord) -> tuple[object, ...]:
+    """登记和提交复核使用同一组冻结字段，首次登记时间只由写入方生成。"""
+    return (
+        key, detail.session_id, detail.thread_id, detail.checkpoint_ns, detail.assembly_id, detail.detail_id,
+        detail.detail_kind, detail.retention_class, detail.visibility,
+        detail.relative_path, detail.content_hash, detail.source_revision,
+        detail.length, detail.protection, detail.availability, int(detail.required), int(detail.sensitive),
+        detail.status, detail.expires_at,
     )
 
 
@@ -67,30 +79,37 @@ def _detail_record(row: tuple[object, ...]) -> DetailRecord:
 def validate_assembly_details(
     connection: sqlite3.Connection, snapshot: ContextAssemblySnapshot,
     checkpoint_ns: str, header_detail_key: str | None,
+    prepared: Mapping[DetailRef, DetailRecord] | None,
 ) -> None:
     """seal preflight 与恢复共用同一份详情完整性合同，不在提交后补查。"""
     selected: dict[str, ContextSelectionEntry | None] = {
         detail_ref_key(entry.detail_ref): entry
-        for entry in snapshot.selection
+        for entry in explicit_entries(snapshot.selection)
         if entry.included and entry.detail_ref is not None
     }
+    header = detail_ref_from_key(header_detail_key) if header_detail_key is not None else None
     if header_detail_key is not None:
-        detail_ref_from_key(header_detail_key).require_owner(
-            snapshot.session_id, snapshot.thread_id, snapshot.assembly_id
-        )
         selected.setdefault(header_detail_key, None)
     rows = connection.execute(
         f"SELECT {','.join(_COLUMNS)} FROM context_plan_details "
         "WHERE session_id = ? AND thread_id = ? AND assembly_id = ?",
         (snapshot.session_id, snapshot.thread_id, snapshot.assembly_id),
     ).fetchall()
-    records = {row[0]: _detail_record(tuple(row)) for row in rows}
-    if set(records) != set(selected):
+    if {row[0] for row in rows} != selected.keys():
         raise RuntimeError("detail-unavailable: sealed assembly detail manifest 集合不一致")
-    for key, record in records.items():
-        ref = record.detail_ref
-        ref.require_owner(snapshot.session_id, snapshot.thread_id, snapshot.assembly_id)
+    for row in rows:
+        key = row[0]
         entry = selected[key]
+        ref = entry.detail_ref if entry is not None else header
+        assert ref is not None
+        ref.require_owner(snapshot.session_id, snapshot.thread_id, snapshot.assembly_id)
+        record = prepared.get(ref) if prepared else None
+        if record is None:
+            record = _detail_record(tuple(row))
+        else:
+            # 事务参与者可能改写登记结果。核对实际行后才复用已验证的冻结对象。
+            exact_row(tuple(row), _detail_values(key, record),
+                      field="source-mismatch: sealed assembly detail source manifest 不一致")
         # optional header 是审计附件，不是进入请求的正文。fork/GC 可以保留
         # 它的 unavailable manifest；included source 和 required header 仍必须可读。
         needs_body = entry is not None or record.required
@@ -137,7 +156,7 @@ class DetailRegistryMixin(DetailRetentionMixin):
                 "selected.visibility,selected.protection,selected.availability,selected.content_hash "
                 "FROM context_assemblies assembly "
                 "JOIN context_assembly_contributions source ON source.assembly_id=assembly.assembly_id "
-                "JOIN context_assembly_selections selected ON selected.assembly_id=source.assembly_id "
+                "JOIN context_assembly_explicit_selections selected ON selected.assembly_id=source.assembly_id "
                 "AND selected.contribution_id=source.contribution_id "
                 "WHERE assembly.assembly_id=? AND source.contribution_id=? "
                 "AND selected.ref_type='request_only' AND selected.included=1",
@@ -219,47 +238,38 @@ class DetailRegistryMixin(DetailRetentionMixin):
         self, connection: sqlite3.Connection, prepared: PreparedDetail, *,
         session_id: str, thread_id: str, checkpoint_ns: str,
     ) -> None:
-        """唯一 manifest writer；不初始化、不另开 connection、不提交事务。"""
+        """调用方的 write_connection 已核对格式，批内逐条核验归属和不可变内容。"""
         if not connection.in_transaction:
             raise RuntimeError("detail manifest 登记需要调用方的活动事务")
-        self._storage._require_current_rollout_format(connection)
         detail = prepared.record
         ref = detail.detail_ref
         ref.require_owner(session_id, thread_id)
         if detail.checkpoint_ns != checkpoint_ns:
             raise ValueError("source-mismatch: detail manifest namespace 不一致")
         key = detail_ref_key(ref)
-        values = (
-            key, ref.session_id, ref.thread_id, detail.checkpoint_ns, ref.assembly_id, ref.detail_id,
-            detail.detail_kind, detail.retention_class, detail.visibility,
-            detail.relative_path, detail.content_hash, detail.source_revision,
-            detail.length, detail.protection,
-            detail.availability, int(detail.required), int(detail.sensitive),
-            detail.status, datetime.now(UTC).isoformat(), detail.expires_at,
+        # 首次登记不需要回读正文。只有同一逻辑身份重试时才核对首次写入的内容。
+        result = connection.execute(
+            f"INSERT INTO context_plan_details ({','.join(_COLUMNS)}, created_at, payload) "
+            f"VALUES ({','.join('?' for _ in _COLUMNS)}, ?, ?) ON CONFLICT(detail_ref) DO NOTHING",
+            (*_detail_values(key, detail), datetime.now(UTC).isoformat(), prepared.raw),
         )
+        if result.rowcount == 1:
+            return
         shared_body = ref.assembly_id == RESOURCE_BODY_OWNER
         payload_column = "typeof(payload)" if shared_body else "payload"
         existing = connection.execute(
             f"SELECT {','.join(_COLUMNS)}, {payload_column} FROM context_plan_details WHERE detail_ref = ?",
             (key,),
         ).fetchone()
-        if existing is not None:
-            record = _detail_record(tuple(existing[:-1]))
-            if shared_body:
-                # 共享正文的 envelope 有首次写入时间；后来的 Turn 只比较不可变正文事实。
-                if replace(record, content_hash=detail.content_hash) != detail or existing[-1] != "blob":
-                    raise ValueError("source-mismatch: 共享资源正文 manifest 冲突")
-                return
-            # created_at 属于首次 registry 提交；其余 manifest 均不可覆盖。
-            if tuple(existing[:18]) != values[:18] or tuple(existing[19:-1]) != values[19:] or existing[-1] != prepared.raw:
-                raise ValueError("source-mismatch: detail_ref 已存在但 manifest 冲突")
-            return
-        result = connection.execute(
-            f"INSERT INTO context_plan_details ({','.join(_COLUMNS)}, payload) "
-            f"VALUES ({','.join('?' for _ in _COLUMNS)}, ?)", (*values, prepared.raw),
-        )
-        if result.rowcount != 1:
+        if existing is None:
             raise RuntimeError("context detail manifest 未写入")
+        record = _detail_record(tuple(existing[:-1]))
+        if shared_body:
+            # 共享正文的 envelope 有首次写入时间；后来的 Turn 只比较不可变正文事实。
+            if replace(record, content_hash=detail.content_hash) != detail or existing[-1] != "blob":
+                raise ValueError("source-mismatch: 共享资源正文 manifest 冲突")
+        elif record != detail or existing[-1] != prepared.raw:
+            raise ValueError("source-mismatch: detail_ref 已存在但 manifest 冲突")
 
     def get_context_plan_detail(
         self,

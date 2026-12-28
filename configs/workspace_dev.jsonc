@@ -63,8 +63,8 @@
           "default": {
             "name": "通用方案",
             "primary": {
-              "provider_id": "primary",
-              "model_id": "default"
+              "provider_id": "backup_3",
+              "model_id": "deepseek-flash"
             },
             "fallbacks": [
               {
@@ -82,10 +82,6 @@
               {
                 "provider_id": "backup_4",
                 "model_id": "default"
-              },
-              {
-                "provider_id": "backup_3",
-                "model_id": "deepseek-flash"
               },
               {
                 "provider_id": "DeepSeek-V4.1-Flash",
@@ -108,16 +104,6 @@
                 "config_ref": "#/profiles/model.openai.gpt-live-1.2"
               }
             }
-          },
-          "primary": {
-            "name": "OpenCode Zen",
-            "models": {
-              "default": {
-                "model": "big-pickle",
-                "config_ref": "context:provider/primary"
-              }
-            },
-            "config_ref": "#/profiles/provider.primary"
           },
           "backup_1": {
             "name": "Kilo Gateway",
@@ -315,26 +301,6 @@
         "model_options": {
           "mode": "realtime",
           "supported_endpoints": ["/v1/live/sessions"]
-        }
-      }
-    },
-    "provider.primary": {
-      "extends": "context:workspace",
-      "settings": {
-        "model_options": {
-          "endpoint": "https://opencode.ai/zen/v1",
-          "custom_llm_provider": "openai",
-          "api_mode": {
-            "protocol": "chat_completions",
-            "model_info": {
-              "supports_function_calling": true,
-              "supports_reasoning": true
-            },
-            "supports_reasoning": {
-              "reasoning_content": true
-            }
-          },
-          "api_key": "${OPENCODE_ZEN_API_KEY}"
         }
       }
     },

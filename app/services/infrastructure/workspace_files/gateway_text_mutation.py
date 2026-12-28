@@ -1,10 +1,8 @@
 """通过既有联邦 relay 传输文本修改请求；不选路重试、不代执行文件。"""
 from __future__ import annotations
 
-from collections.abc import Callable
-
-import httpx
-from backyard_plugin_sdk.request_context import require_current_request_id
+import asyncio
+import time
 
 from app.core.execution_identity import require_current_gateway_id
 from app.core.resource_uri import parse_resource_uri
@@ -24,18 +22,24 @@ from app.schemas.internal_v2.text_mutation import (
     TextMutationRequest,
     TextMutationTransferDTO,
 )
-from app.services.infrastructure.gateway_client_common import GatewayTransportConnection
+from app.services.infrastructure.gateway_client_common import (
+    GatewayCall,
+    GatewayRequests,
+)
 from app.services.infrastructure.workspace_files.text_transfer import (
     qualify_text_transfer,
 )
 
 
 class GatewayTextMutation:
-    def __init__(self, *, workspace_id: str, connection: GatewayTransportConnection,
-                 local_token_supplier: Callable[[], str]) -> None:
-        self._workspace_id, self._connection, self._token = workspace_id, connection, local_token_supplier
+    def __init__(self, *, workspace_id: str, requests: GatewayRequests) -> None:
+        self._workspace_id, self._requests = workspace_id, requests
 
     def execute(self, request: TextMutationRequest) -> TextMutationTransferDTO:
+        deadline = time.monotonic() + request.timeout_ms / 1000
+        return self._requests.from_worker(lambda: self._send(request, deadline), deadline=deadline)
+
+    async def _send(self, request: TextMutationRequest, deadline: float) -> TextMutationTransferDTO:
         command = request.command
         resource = parse_resource_uri(command.target)
         if resource.gateway_authority is None:
@@ -44,16 +48,13 @@ class GatewayTextMutation:
         relay = TextMutationRelayRequest(source_gateway_id=require_current_gateway_id("文本修改来源"),
             source_workspace_id=self._workspace_id, mutation_target=target, mutation=request)
         payload = CommunicationGatewayRequest(operation="file_write", mutation_target=target, body=relay.model_dump(mode="json", exclude_none=True))
-        content = payload.model_dump_json(exclude_none=True).encode("utf-8")
-        if len(content) > MAX_MUTATION_REQUEST_BYTES:
-            raise ValueError("文本修改请求超过传输预算")
-        request_id = require_current_request_id("文本修改传输")
-        with httpx.Client(trust_env=False, follow_redirects=False) as client:
-            response = client.post(self._connection.resolve_gateway_url() + "/api/gateway/federation/relay",
-                content=content, headers={"Content-Type": "application/json", "X-Local-Token": self._token(), "X-Request-ID": request_id},
-                timeout=min(request.timeout_ms / 1000, self._connection.resolve_timeout_seconds()))
-        if len(response.content) > request.max_response_bytes:
-            raise ValueError("文本修改回执超过传输预算，目标效果尚未确认")
+        loop = asyncio.get_running_loop()
+        end = loop.time() + (deadline - time.monotonic())
+        response, request_id = await self._requests.request(
+            GatewayCall.WRITE, "/api/gateway/federation/relay",
+            json_body=payload.model_dump(mode="json", exclude_none=True), deadline=end,
+            max_request_bytes=MAX_MUTATION_REQUEST_BYTES, max_response_bytes=request.max_response_bytes,
+        )
         data = response.json()
         if not isinstance(data, dict):
             raise FederationError(FEDERATION_MALFORMED_FRAME, "文本修改回执不是对象")
@@ -67,4 +68,7 @@ class GatewayTextMutation:
         envelope = APIResponse[TextMutationTransferDTO].model_validate(data)
         if envelope.code != 0 or envelope.data is None:
             raise FederationError(FEDERATION_MALFORMED_FRAME, "文本修改响应缺少目标回执")
-        return qualify_text_transfer(envelope.data, command, target.gateway_id)
+        result = qualify_text_transfer(envelope.data, command, target.gateway_id)
+        if loop.time() >= end:
+            raise TimeoutError("文本修改回执超过总期限，需在原目标核实")
+        return result

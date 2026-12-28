@@ -25,7 +25,10 @@ from app.schemas.internal_v2.text_mutation import (
     PatchText,
     TextMutationRequest,
 )
-from app.services.infrastructure.gateway_client_common import GatewayTransportConnection
+from app.services.infrastructure.gateway_client_common import (
+    GatewayRequests,
+    GatewayTransportConnection,
+)
 from app.services.infrastructure.workspace_files.gateway_text_mutation import (
     GatewayTextMutation,
 )
@@ -38,7 +41,7 @@ SOURCE = "gateway_0123456789abcdef0123456789abcdef"
 TARGET = "gateway_123456789abcdef0123456789abcdef0"
 
 
-def test_create_edit_and_patch_use_ordinary_dot_directory(transfer_case):
+async def test_create_edit_and_patch_use_ordinary_dot_directory(transfer_case):
     case = transfer_case
     private = case.source / ".bkyd/private-original.txt"
     private.write_text("before\n", encoding="utf-8")
@@ -69,19 +72,11 @@ class TransferCase:
 
 
 @pytest.fixture
-def transfer_case(tmp_path, monkeypatch, text_mutations_factory):
+async def transfer_case(tmp_path, text_mutations_factory):
     source, target = tmp_path / "source", tmp_path / "target"
     source.mkdir()
     target.mkdir()
     source_id, target_id = load_or_create_workspace_id(source), load_or_create_workspace_id(target)
-    gateway = GatewayTextMutation(workspace_id=source_id, connection=GatewayTransportConnection(gateway_url="http://gateway.test"),
-                                  local_token_supplier=lambda: "local-secret")
-    case = TransferCase(source, target, WorkspaceTextMutationOwner(
-        paths=WorkspaceFilePaths(workspace=source, workspace_id=source_id, bindings=None), gateway=gateway),
-        text_mutations_factory(target), [], resource_display_uri(scope="workspace", scope_id=target_id, kind="files",
-            tail_segments=("root",), gateway_authority=TARGET))
-    client = httpx.Client
-
     def respond(request):
         case.requests.append(request)
         payload = json.loads(request.content)
@@ -111,18 +106,25 @@ def transfer_case(tmp_path, monkeypatch, text_mutations_factory):
         return httpx.Response(200, headers={"X-Request-ID": "req-text-owner"},
                               json=[] if case.malformed_response else {"code": 0, "data": result, "request_id": "req-text-owner"})
 
-    monkeypatch.setattr("app.services.infrastructure.workspace_files.gateway_text_mutation.httpx.Client",
-                        lambda **kwargs: client(transport=httpx.MockTransport(respond), **kwargs))
+    requests = GatewayRequests(GatewayTransportConnection(gateway_url="http://gateway.test"),
+                               httpx.AsyncClient(transport=httpx.MockTransport(respond)), lambda: "local-secret")
+    requests.bind_workspace_loop()
+    gateway = GatewayTextMutation(workspace_id=source_id, requests=requests)
+    case = TransferCase(source, target, WorkspaceTextMutationOwner(
+        paths=WorkspaceFilePaths(workspace=source, workspace_id=source_id, bindings=None), gateway=gateway),
+        text_mutations_factory(target), [], resource_display_uri(scope="workspace", scope_id=target_id, kind="files",
+            tail_segments=("root",), gateway_authority=TARGET))
     gateway_token, request_token = set_current_gateway_id(SOURCE), set_current_request_id("req-text-owner")
     try:
         yield case
     finally:
+        await requests.client.aclose()
         reset_current_gateway_id(gateway_token)
         reset_current_request_id(request_token)
 
 
 @pytest.mark.parametrize("operation", ["create", "edit", "patch"])
-def test_remote_commands_publish_at_target_and_return_target_receipt(transfer_case, operation):
+async def test_remote_commands_publish_at_target_and_return_target_receipt(transfer_case, operation):
     case = transfer_case
     (case.source / "file.txt").write_bytes(b"SOURCE DECOY")
     raw = b"\xef\xbb\xbfTARGET old\r\n"
@@ -140,11 +142,11 @@ def test_remote_commands_publish_at_target_and_return_target_receipt(transfer_ca
             explanation="远端原字节版本")
         expected = raw.replace(b"old", b"new")
     authorized = []
-    receipt = case.owner.execute(command, authorize=authorized.append)
+    receipt = await case.owner.execute_async(command, authorize=lambda uri, path: authorized.append((uri, path)))
     assert receipt["effect"] == "completed" and receipt["status"] == "success", receipt
     assert (case.target / "file.txt").read_bytes() == expected
     assert (case.source / "file.txt").read_bytes() == b"SOURCE DECOY"
-    assert authorized == [case.target_uri + "/file.txt"]
+    assert authorized == [(case.target_uri + "/file.txt", None)]
     assert receipt["files"][0]["content_hash"] == "sha256:" + sha256_hex(expected)
     assert receipt["files"][0]["path"] == case.target_uri + "/file.txt"
     assert not (case.source / ".bkyd/cache/text_mutations").exists()
@@ -153,13 +155,13 @@ def test_remote_commands_publish_at_target_and_return_target_receipt(transfer_ca
 
 
 @pytest.mark.parametrize("failure", ["lost_response", "wrong_owner", "malformed_response", "target", "path", "missing_file"])
-def test_after_dispatch_failure_is_unknown_without_invented_diff_or_replay(transfer_case, failure):
+async def test_after_dispatch_failure_is_unknown_without_invented_diff_or_replay(transfer_case, failure):
     case = transfer_case
     case.lose_response, case.wrong_owner = failure == "lost_response", failure == "wrong_owner"
     case.malformed_response = failure == "malformed_response"
     case.invalid_address = failure if failure in {"target", "path", "missing_file"} else None
     (case.source / "file.txt").write_bytes(b"SOURCE DECOY")
-    receipt = case.owner.execute(CreateText(target=case.target_uri + "/file.txt", content="target published"))
+    receipt = await case.owner.execute_async(CreateText(target=case.target_uri + "/file.txt", content="target published"))
     assert receipt["status"] == "error" and receipt["effect"] == "unknown" and receipt["retryable"] is False
     assert len(case.requests) == 1
     assert (case.target / "file.txt").read_bytes() == b"target published"
@@ -169,16 +171,16 @@ def test_after_dispatch_failure_is_unknown_without_invented_diff_or_replay(trans
     assert str(case.target) not in json.dumps(receipt)
 
 
-def test_source_permission_denial_precedes_transport_and_target_publication(transfer_case):
+async def test_source_permission_denial_precedes_transport_and_target_publication(transfer_case):
     case = transfer_case
-    def deny(_uri):
+    def deny(_uri, _path):
         raise PermissionError("工具规则拒绝")
     with pytest.raises(PermissionError, match="工具规则拒绝"):
-        case.owner.execute(CreateText(target=case.target_uri + "/file.txt", content="denied"), authorize=deny)
+        await case.owner.execute_async(CreateText(target=case.target_uri + "/file.txt", content="denied"), authorize=deny)
     assert case.requests == [] and not (case.target / "file.txt").exists()
 
 
-def test_target_receipt_budget_does_not_include_file_contents(transfer_case):
+async def test_target_receipt_budget_does_not_include_file_contents(transfer_case):
     case = transfer_case
     token = set_current_gateway_id(TARGET)
     try:

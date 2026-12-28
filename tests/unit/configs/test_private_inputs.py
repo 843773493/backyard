@@ -162,7 +162,7 @@ def test_changed_private_input_is_rechecked_before_write(legacy):
 
 
 @pytest.mark.parametrize("candidate_state", ["pending_restart", "conflict"])
-def test_workspace_snapshots_reopen_with_exact_migrated_source(legacy, monkeypatch, capsys, candidate_state):
+def test_workspace_snapshots_reopen_with_exact_migrated_source(legacy, monkeypatch, capsys, candidate_state, insiders_inline):
     import hashlib
 
     from app.core.config_sources import config_revision
@@ -195,7 +195,8 @@ def test_workspace_snapshots_reopen_with_exact_migrated_source(legacy, monkeypat
     file.write_text(json.dumps(doc))
     key = "workspace_root_mutable_override"
     with WorkspaceStateStore(workspace_root=root) as store:
-        service = ConfigService(config_path=user, workspace_root=root, workspace_state_store=store)
+        service = ConfigService(config_path=user, workspace_root=root, workspace_state_store=store,
+                                inline_config_path=insiders_inline)
         snapshot = service._build_candidate_snapshot(import_sources=False)
         baseline, generation, revisions, digests = service._source_baseline(snapshot)
         payload, effective = snapshot.to_dict(), thaw(snapshot.effective_values)
@@ -240,4 +241,5 @@ def test_workspace_snapshots_reopen_with_exact_migrated_source(legacy, monkeypat
             result = service._build_persisted_snapshot(record, loaded_source=kind)
             service._verify_snapshot_sources(result)
             assert header(result.to_dict())["gateway_id"] == gateway_id
+            assert result.to_dict()["tooling"]["restrictions"]["confirmation_required"] == []
             assert record.source_baseline[key]["layer_digest"] == store.get_source_layer(key).layer_digest

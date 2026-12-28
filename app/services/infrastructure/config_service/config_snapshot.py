@@ -1,11 +1,12 @@
-"""ConfigSnapshotMixin：ConfigService 的 snapshot 构建、读取与 pending-restart 契约方法族（纯搬迁）。"""
+"""工作区配置快照的构建、发布态读取与待重启候选管理。"""
 
 from __future__ import annotations
 
 import hashlib
 import json
 from collections.abc import Callable, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
+from dataclasses import replace
 from itertools import chain
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
@@ -13,6 +14,8 @@ from typing import TYPE_CHECKING, Any, cast
 from app.core.config_sources import (
     ConfigSource,
     StableConfigFile,
+    parse_stable_config_file,
+    read_stable_config_file,
     verify_stable_config_file,
 )
 from app.schemas.gateway.plugin_installation import PluginCleanupVersion
@@ -28,6 +31,10 @@ from app.services.infrastructure.config import (
     ConfigReloadStatus,
     ConfigSnapshot,
     build_config_snapshot,
+)
+from app.services.infrastructure.config.source_uri import (
+    installed_inline_change,
+    installed_upgrade_inline_uri,
 )
 from app.services.infrastructure.config.state import (
     ConfigActiveSnapshotRecord,
@@ -46,6 +53,8 @@ from app.services.infrastructure.resource_platform.sources.skill_source_config i
     validate_skill_sources,
 )
 from configs import WORKSPACE_CONFIG_VERSION
+from configs.inheritance import ConfigGraph
+from configs.inheritance.values import thaw
 from configs.plugin_parameters import bound_plugin_configuration
 from configs.runtime import require_current_workspace_config, validate_config_payload
 
@@ -62,6 +71,51 @@ class ConfigSnapshotMixin:
         _snapshot_store: ConfigSnapshotStore
         _instruction_inputs: InstructionFileInputs
 
+    _installed_defaults: tuple[ConfigActiveSnapshotRecord, ConfigSnapshot, StableConfigFile] | None = None
+
+    def prepare_installed_defaults(self) -> None:
+        """仅由挂载入口调用。容器按新默认装配，资源准备完成后才允许提交。"""
+        service = cast("ConfigService", self)
+        previous = self.get_active_snapshot()
+        if self._loaded_source != "active":
+            return
+        uri = installed_upgrade_inline_uri(previous.source_details, logical_name=service._inline_logical_name)
+        if uri is None:
+            return
+        store = service._workspace_state_store
+        active = store.get_active_config_snapshot(self._CONFIG_DOMAIN)
+        if active is None or active.effective_digest != previous.revision or active.source_baseline != service._source_baseline(previous)[0]:
+            raise ConfigConflictError("Workspace 内置配置升级时 active 已变化，请重新打开工作区")
+        if store.get_config_apply_claim(config_domain=self._CONFIG_DOMAIN) is not None:
+            raise ConfigConflictError("Workspace 内置配置升级遇到在途应用，请先在设置中核对原配置操作")
+        source = next(item for item in previous.source_details if item.layer == "inline")
+        inline = read_stable_config_file(service._inline_config_path)
+        document = parse_stable_config_file(inline)
+        if not source.uri or not source.layer_digest or document is None:
+            raise ConfigConflictError("Workspace 发行内置配置或冻结来源缺失，请核对安装包和配置来源")
+        # 只替换原图中已继承的发行输入。其它层来自已验证的冻结文档，不读取尚未应用的磁盘编辑。
+        documents = dict(previous.graph.source_documents)
+        del documents[source.uri]
+        documents[uri] = document
+        runtime = active.source_baseline.get(self._RUNTIME_OVERRIDE_CONFIG_KEY)
+        graph = self._build_source_graph(
+            source_documents=documents, frozen_inline_uri=uri,
+            runtime_override=runtime["document"]["settings"]["workspace"]["ui"] if runtime else {},
+        )
+        settings = thaw(graph.resolve_scope().settings)
+        service.resolve_configured_models(graph, settings["workspace"])
+        service._resolve_source_declarations(graph, validate=True)
+        config = {**settings["workspace"], "network": settings["network"], "config_version": WORKSPACE_CONFIG_VERSION}
+        details = tuple(replace(item, uri=uri, layer_digest=inline.digest) if item is source else item
+                        for item in previous.source_details)
+        candidate = self._candidate_snapshot_from_graph(
+            config, tuple(graph.source_locations.values()), details, self._resolve_schema_path(), graph,
+            validate_schema=True, import_sources=False,
+        )
+        service._validate_agent_tool_policies(candidate.to_dict())
+        self._installed_defaults = active, previous, inline
+        self._snapshot_store.initialize(candidate)
+
     def _build_candidate_snapshot(
         self,
         *,
@@ -72,8 +126,18 @@ class ConfigSnapshotMixin:
     ) -> ConfigSnapshot:
         layers: dict[str, dict[str, object]] = {}
         config, source_paths, source_details, schema_path, graph = self._read_effective_config(
-            source_override=source_override, import_sources=import_sources, source_payloads=layers, frozen_files=frozen_files,
+            source_override=source_override, mode="import" if import_sources else "candidate",
+            source_payloads=layers, frozen_files=frozen_files,
         )
+        return self._candidate_snapshot_from_graph(
+            config, source_paths, source_details, schema_path, graph,
+            validate_schema=validate_schema, import_sources=import_sources,
+        )
+
+    def _candidate_snapshot_from_graph(
+        self, config: dict[str, Any], source_paths: tuple[Path, ...], source_details: tuple[ConfigSource, ...],
+        schema_path: Path, graph: ConfigGraph, *, validate_schema: bool, import_sources: bool,
+    ) -> ConfigSnapshot:
         try:
             require_current_workspace_config(config)
             schema = self._load_schema(schema_path)
@@ -81,26 +145,27 @@ class ConfigSnapshotMixin:
                 validate_config_payload(config, schema=schema)
                 models = self._llm_resolution.list_models(graph, expand_credentials=False)
             workspace_plugin_bindings_for_root(config, workspace_root=cast("ConfigService", self)._workspace_root)
-            config = bound_plugin_configuration(config)
+            original = config
+            config = bound_plugin_configuration(original)
             resources = cast(dict[str, object], config["resources"])
             skill_sources = cast(dict[str, object], resources["skill_sources"])
             validate_skill_sources(skill_sources.get("sources", []))
             # 文件解析可能需要候选中的 Gateway 连接参数；只在本次读取的 Context
             # 固定原始候选，不发布它，也不递归触发一次尚未完成的配置构建。
-            with self.use_snapshot(build_config_snapshot(
-                config, source_paths=source_paths, source_details=source_details, schema_path=schema_path, graph=graph,
-            )):
-                instruction_paths = (self._instruction_inputs.load if import_sources else self._instruction_inputs.preview)(config, schema=schema)
-            if validate_schema:
-                validate_config_payload(config, schema=schema)
+            origins = self._graph_origins(graph)
             snapshot = build_config_snapshot(
-                config,
-                graph=graph,
-                source_paths=tuple(dict.fromkeys((*source_paths, *instruction_paths))),
-                source_details=source_details,
-                schema_path=schema_path,
-                origins=self._graph_origins(graph),
+                config, source_paths=source_paths, source_details=source_details, schema_path=schema_path, graph=graph,
+                origins=origins,
             )
+            with self.use_snapshot(snapshot):
+                instruction_paths = (self._instruction_inputs.load if import_sources else self._instruction_inputs.preview)(config, schema=schema)
+            if validate_schema and (instruction_paths or config is not original):
+                validate_config_payload(config, schema=schema)
+            if instruction_paths:
+                snapshot = build_config_snapshot(
+                    config, graph=graph, source_paths=tuple(dict.fromkeys((*source_paths, *instruction_paths))),
+                    source_details=source_details, schema_path=schema_path, origins=origins,
+                )
             if validate_schema:
                 self._validate_agent_definition_references(snapshot, models=models)
             return snapshot
@@ -137,6 +202,10 @@ class ConfigSnapshotMixin:
         pinned = self._pinned_snapshot.get()
         if pinned is not None:
             return pinned
+        return self.get_active_snapshot()
+
+    def get_active_snapshot(self) -> ConfigSnapshot:
+        """读取已发布配置；与其它 owner 联合捕获时由调用方持原 publication_lock。"""
         if not self._snapshot_store.has_snapshot():
             candidate_ref = (
                 self._startup_mount.config_candidate_ref if self._startup_mount is not None else None
@@ -194,6 +263,7 @@ class ConfigSnapshotMixin:
             )
         if pending.fencing_token != fencing_token:
             raise ConfigConflictError("Workspace pending candidate 的 fencing token 不匹配")
+        self._require_current_restart_defaults(pending)
         snapshot = self._build_persisted_snapshot(pending, loaded_source="pending")
         self._validate_pending_workspace_host(pending.payload)
         if pending.source_edit is not None:
@@ -273,7 +343,7 @@ class ConfigSnapshotMixin:
             for file in snapshot.graph.dependencies.values():
                 verify_stable_config_file(file)
             return
-        _, _, details, _, current = self._read_effective_config(import_sources=False, operation_only=True)
+        _, _, details, _, current = self._read_effective_config(mode="inspect")
         expected = {source.source_key: source.layer_digest for source in snapshot.source_details}
         actual = {source.source_key: source.layer_digest for source in details}
         if actual != expected:
@@ -393,10 +463,20 @@ class ConfigSnapshotMixin:
             ),
         }
 
+    def _restart_defaults_changed(self, pending: ConfigPendingCandidateRecord) -> bool:
+        details, _ = self._persisted_source_details(pending.source_baseline)
+        return installed_inline_change(details, logical_name=self._inline_logical_name) is not None
+
+    def _require_current_restart_defaults(self, pending: ConfigPendingCandidateRecord) -> None:
+        if self._restart_defaults_changed(pending):
+            raise ConfigConflictError("Workspace 发行来源已变化，请在设置中对原来源重新预检后保存")
+
     def prepare_managed_restart(self) -> ConfigRestartCandidateDTO | None:
-        return self._pending_restart.prepare_managed_restart(
-            preflight=lambda pending: self._validate_pending_workspace_host(pending.payload),
-        )
+        def preflight(pending: ConfigPendingCandidateRecord) -> None:
+            self._require_current_restart_defaults(pending)
+            self._validate_pending_workspace_host(pending.payload)
+
+        return self._pending_restart.prepare_managed_restart(preflight=preflight)
 
     def start_managed_restart(self, candidate: ConfigRestartCandidateDTO) -> ConfigStartupContractDTO:
         return self._pending_restart.start_managed_restart(candidate, revalidate=self._validate_pending_restart_source)
@@ -411,6 +491,7 @@ class ConfigSnapshotMixin:
         self._restart_commit_listener = listener
 
     def _validate_pending_restart_source(self, pending: ConfigPendingCandidateRecord) -> None:
+        self._require_current_restart_defaults(pending)
         snapshot = self._build_persisted_snapshot(pending, loaded_source="pending")
         self._validate_pending_workspace_host(pending.payload)
         if pending.source_edit is not None:
@@ -468,6 +549,7 @@ class ConfigSnapshotMixin:
         candidate = None
         if store is not None:
             pending = store.load_pending_config_candidate(candidate_ref=candidate_ref, allow_recovery=True)
+            self._require_current_restart_defaults(pending)
             candidate = service._build_persisted_snapshot(pending, loaded_source="pending")
 
         def after_promotion(payload: dict[str, object]) -> None:
@@ -482,18 +564,20 @@ class ConfigSnapshotMixin:
                 service._record_shared_source_application(
                     sources=self._persisted_source_details(active.source_baseline)[0], result="applied")
             finally:
+                # 已完成发布。远端退役不占发布锁，仍由原 apply claim 排除其它 writer。
+                publication.close()
                 service._remove_released_plugin_private_inputs(payload)
 
-        with service.publication_lock:
+        with ExitStack() as publication:
+            publication.enter_context(service.publication_lock)
             if candidate is not None:
                 service._verify_snapshot_sources(candidate)
                 service._validate_workspace_session_defaults(candidate)
-            status = self._pending_restart.resolve_pending_restart(
+            return self._pending_restart.resolve_pending_restart(
                 candidate_ref=candidate_ref,
                 health_proof=health_proof,
                 after_promotion=after_promotion,
             )
-        return status
 
     def discard_pending_restart(
         self,
@@ -528,9 +612,11 @@ class ConfigSnapshotMixin:
     def get_snapshot(self) -> ConfigSnapshot:
         return self._require_snapshot()
 
-    def get_active_snapshot(self) -> ConfigSnapshot:
-        """读取已发布配置；与其它 owner 联合捕获时由调用方持原 publication_lock。"""
-        return self._snapshot_store.current()
+    def _workspace_plugin_bindings(self) -> list[PluginBinding]:
+        """执行只读本次快照的绑定，待发布候选仅用于核对插件引用。"""
+        return workspace_plugin_bindings_for_root(
+            self._require_snapshot().read_only, workspace_root=cast("ConfigService", self)._workspace_root,
+        )
 
     def get_workspace_plugin_binding_snapshot(self) -> tuple[list[PluginBinding], list[PluginBinding]]:
         """返回 active 绑定与仍未结清候选引用，不把 pending 当作启用事实。"""
@@ -556,9 +642,7 @@ class ConfigSnapshotMixin:
     def _workspace_plugin_reference_sources(self) -> tuple[list[PluginBinding], list[tuple[str, PluginBinding]]]:
         service = cast("ConfigService", self)
         with self._snapshot_store.publication_lock:
-            active = workspace_plugin_bindings_for_root(
-                self._require_snapshot().read_only, workspace_root=service._workspace_root,
-            )
+            active = self._workspace_plugin_bindings()
             store = service._workspace_state_store
             pending = [
                 (candidate_id, binding)
@@ -579,7 +663,8 @@ class ConfigSnapshotMixin:
 
     def get_reload_status(self) -> ConfigReloadStatus:
         with self._snapshot_store.publication_lock:
-            return self._reload_status.get_reload_status()
+            status, _ = self._reload_status.read_with_active_digest()
+            return status
 
     def get_source_details(self) -> tuple[ConfigSource, ...]:
         return self._require_snapshot().source_details
@@ -610,7 +695,7 @@ class ConfigSnapshotMixin:
                     source_details,
                 )
 
-        _, _, sources, schema, _ = self._read_effective_config(import_sources=False, operation_only=True)
+        _, _, sources, schema, _ = self._read_effective_config(mode="inspect")
         return "uninitialized", schema, sources
 
     def get_runtime_override_keys(self) -> tuple[str, ...]:

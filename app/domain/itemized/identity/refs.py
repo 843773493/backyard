@@ -1,10 +1,9 @@
-"""v2 ContextRef 与 ToolSetRef 的领域定义。"""
+"""ContextRef 与 ToolSetRef 的领域定义。"""
 
 from __future__ import annotations
 
-import hashlib
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, field, fields, replace
 
 from app.domain.itemized.enums import (
     BaseDeltaRole,
@@ -14,7 +13,7 @@ from app.domain.itemized.enums import (
 )
 from app.domain.itemized.errors import ItemSchemaError
 from app.domain.itemized.hashing import (
-    canonical_json_bytes,
+    _FrozenObject,
     canonical_json_bytes_and_hash,
     copy_json_value,
     payload_content_length,
@@ -34,6 +33,8 @@ from app.domain.itemized.schema import (
     validate_item_compatibility,
 )
 from app.domain.itemized.validation import _non_empty_string
+
+CONTEXT_MANIFEST_VERSION = 3
 
 
 def ref_identity(ref: object) -> tuple[str, str, str]:
@@ -55,6 +56,16 @@ def ref_identity(ref: object) -> tuple[str, str, str]:
 def require_manifest_token(ref: object) -> str:
     """内部 ref 只绑定精确正文 content_hash。"""
     return validate_hash_token(getattr(ref, "content_hash", None), "context ref content_hash")
+
+
+def source_fields(ref_type: str, revision: str | None, digest: str | None) -> dict[str, object]:
+    """普通 Item 只绑定不可变身份。其他来源的显式 null 保留原有 omission 语义。"""
+    result = {}
+    if ref_type != "canonical_item" or revision is not None:
+        result["source_revision"] = revision
+    if ref_type != "canonical_item" or digest is not None:
+        result["content_hash"] = digest
+    return result
 
 
 def unique_ref_identities(refs: object) -> tuple[object, ...]:
@@ -218,8 +229,6 @@ class ContextRef:
             or self.content_length < 0
         ):
             raise ItemSchemaError("ContextRef.content_length 必须是非负整数")
-        if self.content_hash is not None:
-            _non_empty_string(self.content_hash, "ContextRef.content_hash")
         if self.semantic_kind is not None:
             _non_empty_string(self.semantic_kind, "ContextRef.semantic_kind")
             if self.semantic_kind not in SEMANTIC_KINDS:
@@ -236,15 +245,19 @@ class ContextRef:
             _non_empty_string(self.status, "ContextRef.status")
             if self.status not in ITEM_STATUSES:
                 raise ItemSchemaError(f"未知 ContextRef.status: {self.status}")
-        if self.availability == 'available' or self.content_hash is not None:
+        if self.content_hash is not None or (self.ref_type == "request_only" and self.availability == "available"):
             require_manifest_token(self)
         if self.ref_type == "canonical_item":
+            if self.content_hash is not None and self.semantic_kind != "runtime_notice":
+                raise ItemSchemaError("普通 canonical ContextRef 不得携带 content_hash")
             if self.availability == "available":
-                for name in ("semantic_kind", "payload_kind", "status", "source_revision"):
+                for name in ("semantic_kind", "payload_kind", "status"):
                     _non_empty_string(getattr(self, name), f"ContextRef.{name}")
                 if self.content_length is None:
                     raise ItemSchemaError("canonical ContextRef 必须带 content_length")
-            elif self.source_revision is not None:
+                if self.item_sequence is None:
+                    raise ItemSchemaError("canonical ContextRef 必须带 item_sequence")
+            if self.source_revision is not None:
                 _non_empty_string(self.source_revision, "ContextRef.source_revision")
             if all(value is not None for value in (self.semantic_kind, self.payload_kind, self.status)):
                 validate_item_compatibility(self.semantic_kind, self.payload_kind, self.status)
@@ -336,7 +349,6 @@ class ContextRef:
     ) -> ContextRef:
         if not isinstance(item, CanonicalItemRecord):
             raise TypeError("canonical ContextRef 只接受 CanonicalItemRecord")
-        source_revision = item.source_manifest.source_revision if item.source_manifest is not None else f"canonical:{item.item_id}:{item.content_hash}"
         visibility_value = item.source_manifest.visibility if item.source_manifest is not None else "internal"
         protection_value = item.source_manifest.protection if item.source_manifest is not None else "public"
         return cls(
@@ -348,8 +360,8 @@ class ContextRef:
             payload_kind=item.payload_kind,
             status=item.status,
             item_sequence=item.item_sequence,
-            source_revision=source_revision,
-            content_length=payload_content_length(item.payload_kind, item.payload),
+            source_revision=item.source_revision,
+            content_length=item.payload_length,
             content_hash=item.content_hash,
             visibility=_non_empty_string(
                 visibility_value,
@@ -440,9 +452,6 @@ class ContextRef:
         )
 
     def to_dict(self) -> dict[str, object]:
-        # ContextRef 是 sealed assembly 的 tagged manifest。即使 optional
-        # omission 没有正文，也必须保留可空字段的显式 null；否则同一份
-        # snapshot 在恢复时无法区分“字段缺失”与“已知但不可用”。
         result: dict[str, object] = {
             "ref_type": self.ref_type,
             "ref_id": self.ref_id,
@@ -453,7 +462,7 @@ class ContextRef:
             "payload_kind": self.payload_kind,
             "status": self.status,
             "item_sequence": self.item_sequence,
-            "source_revision": self.source_revision,
+            **source_fields(self.ref_type, self.source_revision, self.content_hash),
             "content_length": self.content_length,
             "source_ref": (
                 self.source_ref.to_dict() if isinstance(self.source_ref, DetailRef)
@@ -467,7 +476,6 @@ class ContextRef:
             "visibility": self.visibility,
             "protection": self.protection,
             "availability": self.availability,
-            "content_hash": self.content_hash,
         }
         return result
 
@@ -534,6 +542,49 @@ class ToolSetIdentityRef:
         }
 
 
+def isolate_tools(tools: tuple[Mapping[str, object], ...]) -> tuple[Mapping[str, object], ...]:
+    """生产者冻结的定义可共享；普通输入仍保留原 list/tuple 形态并脱离调用方。"""
+    if type(tools) is tuple and all(type(tool) is _FrozenObject for tool in tools):
+        return tools
+    return copy_json_value(tools)
+
+
+def _tool_manifest_preimage(
+    tools: tuple[Mapping[str, object], ...], policy: Mapping[str, object],
+    policy_version: str, schema: str, schema_version: str,
+) -> dict[str, object]:
+    return {
+        "tool_set_schema": schema,
+        "tool_set_schema_version": schema_version,
+        "tools": list(tools),
+        "tool_policy": policy,
+        "tool_policy_version": policy_version,
+    }
+
+
+@dataclass(frozen=True, slots=True)
+class _ToolManifest:
+    """与 plan/assembly 无关的发布内容和凭证。只从隔离后的输入计算一次。"""
+
+    tools: tuple[Mapping[str, object], ...]
+    policy: Mapping[str, object]
+    policy_version: str
+    schema: str = "openai.tools"
+    schema_version: str = "v1"
+    content_length: int = field(init=False)
+    content_hash: str = field(init=False)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "tools", isolate_tools(self.tools))
+        if type(self.policy) is not _FrozenObject:
+            object.__setattr__(self, "policy", copy_json_value(self.policy))
+        encoded, digest = canonical_json_bytes_and_hash(_tool_manifest_preimage(
+            self.tools, self.policy, self.policy_version, self.schema, self.schema_version,
+        ))
+        object.__setattr__(self, "content_length", len(encoded))
+        object.__setattr__(self, "content_hash", digest)
+
+
 @dataclass(frozen=True, slots=True)
 class ToolSetRef(ToolSetIdentityRef):
     """完整 ToolSet manifest；只有该类型可以提供 Provider 工具正文。"""
@@ -545,6 +596,31 @@ class ToolSetRef(ToolSetIdentityRef):
     def __getattribute__(self, name: str) -> object:
         value = object.__getattribute__(self, name)
         return copy_json_value(value) if name in {"tool_policy", "tools"} else value
+
+    def __eq__(self, other: object) -> bool:
+        if type(other) is not type(self):
+            return NotImplemented
+        # 同次绑定常复用整份定义。独立输入仍比较实际正文，不信任自报的摘要。
+        return self is other or (
+            ToolSetIdentityRef.__eq__(self, other)
+            and object.__getattribute__(self, "tools") == object.__getattribute__(other, "tools")
+            and object.__getattribute__(self, "tool_policy") == object.__getattribute__(other, "tool_policy")
+        )
+
+    @classmethod
+    def _bind_manifest(
+        cls, manifest: _ToolManifest, *, snapshot_id: str, session_id: str, thread_id: str,
+        plan_id: str, source_revision: str, assembly_id: str | None = None,
+    ) -> ToolSetRef:
+        ref = cls(
+            ref_id=snapshot_id, session_id=session_id, thread_id=thread_id,
+            plan_id=plan_id, source_revision=source_revision, assembly_id=assembly_id,
+            tool_set_schema=manifest.schema, tool_set_schema_version=manifest.schema_version,
+            tool_policy_version=manifest.policy_version, tool_policy=manifest.policy, tools=manifest.tools,
+            content_length=manifest.content_length, content_hash=manifest.content_hash,
+        )
+        object.__setattr__(ref, "_manifest_verified", True)
+        return ref
 
     @classmethod
     def from_tool_snapshot(
@@ -592,43 +668,26 @@ class ToolSetRef(ToolSetIdentityRef):
         # 新 manifest 在唯一构造边界冻结真实工具顺序；正文仍按 identity
         # 规范排序，读取已存快照时不能凭当前 tools 补造此请求事实。
         policy.setdefault("wire_tool_order", [_tool_identity(tool) for tool in normalized_tools])
-        manifest = {
-            "tool_set_schema": tool_set_schema,
-            "tool_set_schema_version": tool_set_schema_version,
-            "tools": [dict(tool) for tool in ordered_tools],
-            "tool_policy": policy,
-            "tool_policy_version": tool_policy_version,
-        }
-        encoded = canonical_json_bytes(manifest)
-        return cls(
-            ref_id=snapshot_id,
-            session_id=session_id,
-            thread_id=thread_id,
-            plan_id=plan_id,
-            source_revision=source_revision,
-            tool_set_schema=tool_set_schema,
-            tool_set_schema_version=tool_set_schema_version,
-            tool_policy_version=tool_policy_version,
-            content_length=len(encoded),
-            content_hash="sha256:jcs:v1:" + hashlib.sha256(encoded).hexdigest(),
-            protection=DetailProtection.PUBLIC,
-            availability=DetailAvailability.AVAILABLE,
-            tool_policy=policy,
-            tools=ordered_tools,
-            assembly_id=assembly_id,
+        return cls._bind_manifest(
+            _ToolManifest(ordered_tools, policy, tool_policy_version, tool_set_schema, tool_set_schema_version),
+            snapshot_id=snapshot_id, session_id=session_id, thread_id=thread_id,
+            plan_id=plan_id, source_revision=source_revision, assembly_id=assembly_id,
         )
 
     def __post_init__(self) -> None:
         # 构造内只检查本次冻结的值；公开 getter 的隔离副本留给外部读取。
-        policy = copy_json_value(object.__getattribute__(self, "tool_policy"))
-        tools = copy_json_value(object.__getattribute__(self, "tools"))
-        object.__setattr__(self, "tool_policy", policy)
-        object.__setattr__(self, "tools", tools)
+        policy = object.__getattribute__(self, "tool_policy")
+        tools = object.__getattribute__(self, "tools")
+        if type(policy) is not _FrozenObject:
+            policy = copy_json_value(policy)
+            object.__setattr__(self, "tool_policy", policy)
         ToolSetIdentityRef.__post_init__(self)
         if not isinstance(policy, Mapping):
             raise ItemSchemaError("ToolSetRef.tool_policy 必须是 object")
         if not isinstance(tools, tuple):
             raise ItemSchemaError("ToolSetRef.tools 必须是 tuple")
+        tools = isolate_tools(tools)
+        object.__setattr__(self, "tools", tools)
         tool_ids: list[str] = []
         for tool in tools:
             if not isinstance(tool, Mapping):
@@ -649,15 +708,26 @@ class ToolSetRef(ToolSetIdentityRef):
         ):
             raise ItemSchemaError("ToolSetRef.wire_tool_order 必须完整且唯一")
 
+    def snapshot_tools(self) -> tuple[Mapping[str, object], ...]:
+        """给计划和封存快照传递只读定义。外部输入仍独立复制。"""
+        return isolate_tools(object.__getattribute__(self, "tools"))
+
+    def bind_assembly(self, assembly_id: str) -> ToolSetRef:
+        """仅绑定 assembly；它不属于 manifest，沿用当前冻结正文的校验结论。"""
+        bound = replace(
+            self, assembly_id=assembly_id,
+            tool_policy=object.__getattribute__(self, "tool_policy"),
+            tools=object.__getattribute__(self, "tools"),
+        )
+        object.__setattr__(bound, "_manifest_verified", self._manifest_verified)
+        return bound
+
     def _manifest_preimage(self) -> dict[str, object]:
         """内部只读视图；冻结 JSON 直接参与编码，不为校验复制整份 schema。"""
-        return {
-            "tool_set_schema": self.tool_set_schema,
-            "tool_set_schema_version": self.tool_set_schema_version,
-            "tools": list(object.__getattribute__(self, "tools")),
-            "tool_policy": object.__getattribute__(self, "tool_policy"),
-            "tool_policy_version": self.tool_policy_version,
-        }
+        return _tool_manifest_preimage(
+            object.__getattribute__(self, "tools"), object.__getattribute__(self, "tool_policy"),
+            self.tool_policy_version, self.tool_set_schema, self.tool_set_schema_version,
+        )
 
     def manifest_preimage(self) -> dict[str, object]:
         """对外返回独立 JSON 容器，调用方编辑不得改写冻结 manifest。"""
@@ -669,20 +739,23 @@ class ToolSetRef(ToolSetIdentityRef):
         # 同一对象只需验正文一次；重新解码和 dataclasses.replace 都会重新验证。
         if self._manifest_verified:
             return
-        encoded = canonical_json_bytes(self._manifest_preimage())
+        encoded, digest = canonical_json_bytes_and_hash(self._manifest_preimage())
         if len(encoded) != self.content_length:
             raise ItemSchemaError("ToolSetRef manifest content_length 不匹配")
-        digest = "sha256:jcs:v1:" + hashlib.sha256(encoded).hexdigest()
         if self.content_hash is not None and self.content_hash != digest:
             raise ItemSchemaError("ToolSetRef manifest content_hash 不匹配")
         object.__setattr__(self, "_manifest_verified", True)
 
-    def to_dict(self) -> dict[str, object]:
-        return {
-            **ToolSetIdentityRef.to_dict(self),
-            "tool_policy": dict(self.tool_policy),
-            "tools": [dict(tool) for tool in self.tools],
-        }
+    def matches_manifest(self, value: Mapping[str, object]) -> bool:
+        """只在引用内部比对已解码的清单，不向调用方暴露冻结容器。"""
+        return dict(value) == {**ToolSetIdentityRef.to_dict(self), **self._manifest_preimage()}
+
+    def to_dict(self, *, share_frozen: bool = False) -> dict[str, object]:
+        # 普通采用只编码一次。独立构造的可变定义和对外 JSON 继续隔离。
+        if (share_frozen and type(object.__getattribute__(self, "tool_policy")) is _FrozenObject
+                and all(type(tool) is _FrozenObject for tool in object.__getattribute__(self, "tools"))):
+            return {**ToolSetIdentityRef.to_dict(self), **self._manifest_preimage()}
+        return {**ToolSetIdentityRef.to_dict(self), **self.manifest_preimage()}
 
 
 __all__ = [

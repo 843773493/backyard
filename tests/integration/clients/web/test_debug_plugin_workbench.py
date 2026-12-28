@@ -100,7 +100,7 @@ def _model_interactions(
         else:
             delta = {"role": "assistant", "content": "DEBUG_SHARED_RUN_OK"}
         asset = build_cassette(asset_id=f"{prefix}-{index}", model="debug-ui-model",
-            url="https://opencode.ai/zen/v1/chat/completions",
+            url="https://provider.invalid/v1/chat/completions",
             frames=chat_completion_frames(response_id=f"chatcmpl-{prefix}-{index}", model="debug-ui-model",
                 deltas=(delta,), finish_reason="tool_calls" if index < len(calls) else "stop"))
         encoded = cast(list[dict[str, object]], asset.raw["interactions"])
@@ -133,7 +133,7 @@ def test_workbench_debug_ui_and_agent_share_plugin_run(
     }}
     source["profiles"]["provider.debug-ui"] = {
         "extends": "context:workspace",
-        "settings": {"model_options": {"endpoint": "https://opencode.ai/zen/v1", "api_key": "",
+        "settings": {"model_options": {"endpoint": "https://provider.invalid/v1", "api_key": "",
             "custom_llm_provider": "openai",
             "api_mode": {"protocol": "chat_completions", "model_info": {"supports_function_calling": True, "supports_reasoning": False},
                 "supports_reasoning": {"reasoning_content": False}}}},

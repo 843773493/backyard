@@ -30,6 +30,8 @@ from app.gateway.runtime_proof import (
 )
 from app.schemas.internal_v2.common import APIResponse
 from app.services.infrastructure.config.policy import gateway_config_policy
+from app.services.infrastructure.config.source_document import parse_source_text
+from app.services.infrastructure.config.source_uri import installed_upgrade_inline_uri
 from app.services.infrastructure.config.state import ConfigConflictError
 from configs.inheritance.resolver import ConfigNodeValidationError
 
@@ -257,7 +259,7 @@ def test_load_gateway_config_accepts_ssh_config_host_without_private_key_path(tm
 
 
 def test_gateway_shutdown_preserves_old_generation_for_pending_handoff(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     state = GatewayStateStore(path=tmp_path / "gateway.sqlite")
     try:
@@ -299,6 +301,12 @@ def test_gateway_shutdown_preserves_old_generation_for_pending_handoff(
             )
         )
 
+        monkeypatch.delenv("BACKYARD_LAUNCHER_CONTROL", raising=False)
+        assert not _should_preserve_gateway_generation_for_handoff(
+            gateway_state=state, gateway_config_reload=reload_service,
+            startup_candidate_ref=None, generation_id="gateway-old",
+        )
+        monkeypatch.setenv("BACKYARD_LAUNCHER_CONTROL", '{"pid": 1234}')
         assert _should_preserve_gateway_generation_for_handoff(
             gateway_state=state,
             gateway_config_reload=reload_service,
@@ -1055,6 +1063,70 @@ async def test_gateway_pending_startup_loads_exact_candidate_and_promotes(
         assert old_generation.listener_state == "draining"
     finally:
         state.close()
+
+
+@pytest.mark.parametrize("overridden", [False, True], ids=["hot-default", "explicit-old-default"])
+async def test_gateway_upgrade_prepares_only_frozen_inputs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, overridden: bool,
+) -> None:
+    path, schema = _write_gateway_config(tmp_path, [])
+    inline = tmp_path / "gateway_inline.jsonc"
+    manifest = tmp_path / "runtime-manifest.json"
+    monkeypatch.setenv("BACKYARD_RUNTIME_MANIFEST", str(manifest))
+    monkeypatch.setenv("BACKYARD_DISTRIBUTION", "standalone")
+
+    def release(version: str) -> None:
+        manifest.write_text(json.dumps({"distribution": "standalone", "version": version}), encoding="utf-8")
+
+    release("1.0.23")
+    current = Path("configs/gateway_inline.jsonc").read_bytes()
+    old = parse_source_text(current.decode())
+    old["settings"]["gateway"]["logging"]["runtime"]["level"] = "debug"
+    inline.write_text(json.dumps(old), encoding="utf-8")
+    if overridden:
+        _replace_gateway_settings(path, {"logging": {"runtime": {"level": "debug"}}})
+    with closing(GatewayStateStore(path=tmp_path / "gateway.sqlite")) as state:
+        initial = load_gateway_config(config_path=path, schema_path=schema, inline_config_path=inline,
+                                      state_store=state, gateway_id="gateway-test")
+        service = GatewayConfigReloadService(
+            state_store=state, config=initial, config_path=path, schema_path=schema,
+            local_config_path=tmp_path / "gateway_local.jsonc", gateway_id="gateway-test",
+        )
+        service.initialize_active_snapshot()
+        active = state.get_active_config_snapshot("gateway")
+        release("1.0.22")
+        assert installed_upgrade_inline_uri(initial.source_details, logical_name="gateway_inline") is None
+        inline.write_bytes(current)
+        await service.start()
+        try:
+            assert state.get_active_config_snapshot("gateway") == active
+            assert state.get_pending_config_candidate(config_domain="gateway") is None
+            assert not service.list_events()
+        finally:
+            await service.stop()
+        release("1.0.24")
+        path.write_text("{invalid", encoding="utf-8")
+        uri = installed_upgrade_inline_uri(initial.source_details, logical_name="gateway_inline")
+        assert uri is not None
+        intent = await service.prepare_installed_upgrade_restart(inline_uri=uri)
+        assert path.read_text() == "{invalid"
+        after = state.get_active_config_snapshot("gateway")
+        if overridden:
+            assert intent is None
+            assert after.active_revision == active.active_revision
+            assert after.source_baseline["inline:0"]["uri"] == uri
+            assert service.config.revision == initial.revision
+            assert not service.list_events()
+        else:
+            assert intent is not None
+            assert after == active
+            pending = service.load_pending_candidate(candidate_ref=intent.candidate_ref, gateway_id="gateway-test")
+            assert pending.payload["logging"]["runtime"]["level"] != "debug"
+            assert pending.source_baseline["gateway_mutable_override"] == active.source_baseline["gateway_mutable_override"]
+            release("1.0.25")
+            with pytest.raises(ConfigConflictError, match="重新预检"):
+                service.begin_pending_restart(candidate_ref=intent.candidate_ref)
+            assert state.get_config_apply_claim(config_domain="gateway") is None
 
 
 @pytest.mark.asyncio

@@ -8,6 +8,7 @@ import shlex
 import sqlite3
 import subprocess
 import sys
+from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
 
@@ -15,10 +16,14 @@ import pytest
 
 from app.core.filesystem import native_io_path
 from app.core.resource_uri import file_uri_child, parse_resource_uri
-from app.domain.itemized.assembly_snapshot import ContextAssemblySnapshot
-from app.domain.itemized.serialization import normalize_wire_request
-from app.services.infrastructure.rollout_context.assembly.content_store import (
-    load_snapshot,
+from app.services.infrastructure.attachment_blob_catalog.store import (
+    AttachmentBlobStore,
+)
+from app.services.infrastructure.rollout_context.checkpoint.saver import (
+    RolloutCheckpointSaver,
+)
+from app.services.infrastructure.rollout_context.storage.catalog.history_scope import (
+    current_scope,
 )
 from tests.harness.python.run_context import TestRunContext
 from tests.integration.backend.sessions.rollout_context.test_execution_history_storage import (
@@ -36,6 +41,11 @@ from tests.support.communication.cases import (
 )
 from tests.support.communication.workspace import prepare_communication_workspace
 from tests.support.fork_deadline import ForkDeadlineRegistry
+from tests.support.sealed_request_audit import (
+    assert_captured_inputs,
+    expected_replay_profile,
+    sealed_request_inputs,
+)
 
 
 def _sqlite_sidecar_boundary_workspace(context: TestRunContext, model_port: int, gateway_port: int) -> Path:
@@ -157,12 +167,27 @@ async def test_upload_shell_read_fork_and_restart_share_original_directory(
     assert native_io_path(case.main_thread_node(session) / "rollout/rollout.jsonl").read_bytes() == source_canonical
     assert native_io_path(case.main_thread_node(target) / "rollout/rollout.jsonl").read_bytes().startswith(source_canonical)
     verified = set()
-    for owner_session in (session, target):
-        with sqlite3.connect(native_io_path(case.main_thread_node(owner_session) / "rollout/index.sqlite")) as connection:
-            for call_id, raw in connection.execute("SELECT model_call_id,snapshot_json FROM context_assemblies"):
-                snapshot = ContextAssemblySnapshot.from_dict(load_snapshot(connection, raw))
-                snapshot.validate_hashes()
-                assert normalize_wire_request(case.request(call_id)) == snapshot.request_hash_preimage
+    profile = expected_replay_profile(case.workspace, gateway_id=case.gateway_id, workspace_id=case.backend.workspace_id)
+    with (
+        closing(AttachmentBlobStore(case.workspace)) as store,
+        RolloutCheckpointSaver(case.workspace / ".bkyd/sessions", attachment_store=store) as saver,
+    ):
+        for owner_session in (session, target):
+            index = case.main_thread_node(owner_session) / "rollout/index.sqlite"
+            with closing(sqlite3.connect(native_io_path(index))) as connection:
+                owner = current_scope(connection)
+                assemblies = connection.execute("SELECT model_call_id,assembly_id FROM context_assemblies").fetchall()
+            assert owner[0] == owner_session
+            for call_id, assembly_id in assemblies:
+                # 副本通过自己的目录读选集，继承的模型调用仍保留来源身份。
+                snapshot = saver.get_context_assembly(*owner, assembly_id=assembly_id)
+                identity = case.planned_calls[call_id]
+                assert (snapshot.session_id, snapshot.thread_id, snapshot.model_call_id) == (
+                    identity["session_id"], identity["thread_id"], call_id,
+                )
+                assert snapshot.request_hash is None and not snapshot.has_wire_request
+                assert snapshot.provider_version == profile.identity()
+                assert_captured_inputs(snapshot, sealed_request_inputs(saver, *owner, snapshot), case.request(call_id))
                 verified.add(call_id)
     assert verified == set(case.planned_calls)
     case.record("attachment-product-flow", {

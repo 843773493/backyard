@@ -1,14 +1,12 @@
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
-import os
 from collections.abc import AsyncIterator
 
 from backyard.terminal.v1.terminal_pb2 import TerminalReadCursor, TerminalReadRequest
 from google.protobuf.json_format import MessageToDict
-from httpx import AsyncClient, HTTPStatusError, RequestError, Timeout, TimeoutException
+from httpx import HTTPStatusError, RequestError, TimeoutException
 
 from app.abstractions.terminal.resources import (
     TERMINAL_COMPLETION_GENERATION_CONFLICT,
@@ -30,17 +28,14 @@ from app.protocol.codecs.terminal import (
     terminal_session_to_proto,
 )
 from app.protocol.realtime import REALTIME_ERROR_EVENT
-from app.runtime.http_tls import auxiliary_service_tls_context
 from app.schemas.gateway.service_plugin import PluginBinding, PluginServiceReference
 from app.services.infrastructure.config.workspace_plugins import (
     workspace_plugin_bindings,
 )
 from app.services.infrastructure.config_service import ConfigService
-from app.services.infrastructure.gateway_client_common import GatewayTransportConnection
+from app.services.infrastructure.gateway_client_common import GatewayCall
 from app.services.infrastructure.gateway_plugin_transport import (
-    plugin_headers,
-    plugin_http_path,
-    plugin_query,
+    PluginTransport,
     plugin_reply_service,
 )
 
@@ -57,22 +52,20 @@ class TerminalPluginClient:
         if binding is not None and (binding.package_id, binding.plugin_id) != ("backyard.developer-tools", "terminal"):
             raise ValueError("Terminal 客户端只能消费 backyard.developer-tools/terminal 插件绑定")
         self._config_service = config_service
-        self._connection = GatewayTransportConnection(
-            gateway_url=gateway_url or os.environ.get("BACKYARD_GATEWAY_URL"), config_service=config_service,
+        self._transport = PluginTransport(
+            requests=config_service.gateway_requests if gateway_url is None and config_service is not None else None,
+            gateway_url=gateway_url, timeout=DEFAULT_TERMINAL_REQUEST_TIMEOUT_SECONDS,
         )
         self._explicit_binding = binding
         self._binding: PluginBinding | None = None
         self._revision: str | None = None
-        self._http_client: AsyncClient | None = None
 
     @property
     def request_timeout_seconds(self) -> float:
         return DEFAULT_TERMINAL_REQUEST_TIMEOUT_SECONDS
 
     async def aclose(self) -> None:
-        if self._http_client is not None:
-            await self._http_client.aclose()
-            self._http_client = None
+        await self._transport.aclose()
 
     def _current_binding(self) -> PluginBinding:
         if self._explicit_binding is not None:
@@ -82,7 +75,7 @@ class TerminalPluginClient:
                 raise ValueError("Terminal 必须使用原工作区配置中的明确插件绑定")
             snapshot = self._config_service.get_snapshot()
             if self._revision != snapshot.revision:
-                bindings = workspace_plugin_bindings(snapshot.to_dict(), workspace_id=self._workspace_id)
+                bindings = workspace_plugin_bindings(snapshot.read_only, workspace_id=self._workspace_id)
                 self._binding = next((item for item in bindings if item.package_id == "backyard.developer-tools"
                     and item.plugin_id == "terminal"), None)
                 self._revision = snapshot.revision
@@ -116,19 +109,19 @@ class TerminalPluginClient:
             **({"command": shell_argv[0], "args": list(shell_argv[1:])} if shell_argv is not None else {}),
             **({"independent": independent} if independent is not None else {}),
         }
-        response = await self._json_request("POST", "/api/terminals", payload)
+        response = await self._json_request(GatewayCall.WRITE, "/api/terminals", payload)
         return self._require_normalized_terminal_record(response)
 
     async def get_resource(self, resource_id: str) -> dict[str, object]:
-        response = await self._json_request("GET", f"/api/terminals/{resource_id}")
+        response = await self._json_request(GatewayCall.READ, f"/api/terminals/{resource_id}")
         return self._require_normalized_terminal_record(response)
 
     async def list_resources(self, *, resource_ids: frozenset[str] | None = None) -> list[dict[str, object]]:
         if resource_ids == frozenset():
             return []
         path = "/api/terminals"
-        response = (await self._json_request("GET", path) if resource_ids is None else
-                    await self._json_request("GET", path, query=[("resource_id", value) for value in sorted(resource_ids)]))
+        response = (await self._json_request(GatewayCall.READ, path) if resource_ids is None else
+                    await self._json_request(GatewayCall.READ, path, query=[("resource_id", value) for value in sorted(resource_ids)]))
         data = response.get("data")
         if not isinstance(data, list):
             raise self._protocol_error("list.data", response)
@@ -141,17 +134,9 @@ class TerminalPluginClient:
 
     async def changes(self) -> AsyncIterator[ResourceChanges]:
         binding = self._current_binding()
-        path = plugin_http_path(binding, "/api/terminals/events")
-        if self._http_client is None:
-            self._http_client = AsyncClient(timeout=DEFAULT_TERMINAL_REQUEST_TIMEOUT_SECONDS,
-                trust_env=False, follow_redirects=False, verify=auxiliary_service_tls_context())
-        headers = plugin_headers(binding, streaming=True)
         stage = "打开订阅"
         try:
-            async with self._http_client.stream("GET", self._connection.resolve_gateway_url() + path,
-                params=plugin_query(binding),
-                headers=headers, timeout=Timeout(45, connect=DEFAULT_TERMINAL_REQUEST_TIMEOUT_SECONDS),
-            ) as response:
+            async with self._transport.observe(binding, "/api/terminals/events") as response:
                 if response.is_error:
                     await response.aread()
                 response.raise_for_status()
@@ -168,7 +153,7 @@ class TerminalPluginClient:
                         detail = event.get("data")
                         if not isinstance(detail, dict) or not isinstance(detail.get("status"), int):
                             raise self._protocol_error("changes.error", event)
-                        raise TerminalRequestError(method="GET", path=path, status=detail["status"],
+                        raise TerminalRequestError(method="GET", path=response.request.url.path, status=detail["status"],
                             response_body=str(detail.get("message")))
                     if event.get("type") != "event" or event.get("event") != "terminals_changed":
                         raise self._protocol_error("changes.event", event)
@@ -179,7 +164,7 @@ class TerminalPluginClient:
                         raise self._protocol_error("changes.resource_ids", data)
                     yield None if resource_ids is None else frozenset(resource_ids)
         except HTTPStatusError as error:
-            raise TerminalRequestError(method="GET", path=path, status=error.response.status_code,
+            raise TerminalRequestError(method="GET", path=error.request.url.path, status=error.response.status_code,
                 response_body=error.response.content.decode("utf-8", errors="replace")) from error
         except TimeoutException as error:
             raise TimeoutError(f"终端状态事件流超时（{stage}，{type(error).__name__}）") from error
@@ -193,7 +178,9 @@ class TerminalPluginClient:
     ) -> dict[str, object]:
         request = TerminalReadRequest(cursor=cursor, observe_completion=observe_completion)
         response = await self._json_request(
-            "POST", f"/api/terminals/{terminal_id}/read", MessageToDict(request, preserving_proto_field_name=True),
+            # 确认完成会在终端 owner 持久化已读状态。
+            GatewayCall.WRITE if observe_completion else GatewayCall.QUERY,
+            f"/api/terminals/{terminal_id}/read", MessageToDict(request, preserving_proto_field_name=True),
         )
         return self._require_terminal_envelope(response)
 
@@ -201,7 +188,7 @@ class TerminalPluginClient:
         self, terminal_id: str, *, source_execution_id: str | None,
     ) -> dict[str, object]:
         response = await self._json_request(
-            "POST", f"/api/terminals/{terminal_id}/background",
+            GatewayCall.WRITE, f"/api/terminals/{terminal_id}/background",
             {"source_execution_id": source_execution_id},
         )
         return self._require_normalized_terminal_record(response)
@@ -210,7 +197,7 @@ class TerminalPluginClient:
         self, terminal_id: str, *, completion_event_id: str, command_start_sequence: int,
     ) -> dict[str, object]:
         response = await self._json_request(
-            "POST", f"/api/terminals/{terminal_id}/claim-completion-notification",
+            GatewayCall.WRITE, f"/api/terminals/{terminal_id}/claim-completion-notification",
             {"completion_event_id": completion_event_id, "command_start_sequence": command_start_sequence},
         )
         return self._require_terminal_envelope(response)
@@ -224,7 +211,7 @@ class TerminalPluginClient:
         dispatched: bool,
     ) -> dict[str, object]:
         response = await self._json_request(
-            "POST",
+            GatewayCall.WRITE,
             f"/api/terminals/{terminal_id}/finish-completion-notification",
             {"completion_event_id": completion_event_id, "command_start_sequence": command_start_sequence,
              "dispatched": dispatched},
@@ -240,7 +227,7 @@ class TerminalPluginClient:
         command: str | None = None,
     ) -> dict[str, object]:
         response = await self._json_request(
-            "POST",
+            GatewayCall.WRITE,
             f"/api/terminals/{terminal_id}/write",
             {
                 "data": data,
@@ -257,18 +244,18 @@ class TerminalPluginClient:
         reason: str | None = None,
     ) -> dict[str, object]:
         response = await self._json_request(
-            "POST",
+            GatewayCall.WRITE_WITHOUT_BODY if reason is None else GatewayCall.WRITE,
             f"/api/terminals/{resource_id}/kill",
             None if reason is None else {"reason": reason},
         )
         return self._require_terminal_envelope(response)
 
     async def delete_resource(self, resource_id: str) -> dict[str, object]:
-        response = await self._json_request("DELETE", f"/api/terminals/{resource_id}")
+        response = await self._json_request(GatewayCall.DELETE, f"/api/terminals/{resource_id}")
         return self._require_terminal_envelope(response)
 
     async def cancel_creation(self, resource_id: str, *, owner_revision: int) -> dict[str, object]:
-        response = await self._json_request("POST", f"/api/terminals/{resource_id}/cancel-creation",
+        response = await self._json_request(GatewayCall.WRITE, f"/api/terminals/{resource_id}/cancel-creation",
                                             {"owner_revision": owner_revision})
         data = response.get("data")
         if not isinstance(data, dict):
@@ -280,7 +267,7 @@ class TerminalPluginClient:
         retained_associations: list[str | None] | None = None,
     ) -> None:
         await self._json_request(
-            "POST", f"/api/terminals/{resource_id}/owner-revision",
+            GatewayCall.WRITE, f"/api/terminals/{resource_id}/owner-revision",
             {"owner_revision": owner_revision, "for_stop": for_stop, "retained_associations": retained_associations},
         )
 
@@ -289,7 +276,7 @@ class TerminalPluginClient:
     ) -> dict[str, object]:
         service: list[PluginServiceReference] = []
         result = await self._json_request(
-            "POST", f"/api/terminals/{resource_id}/transport-grant",
+            GatewayCall.WRITE, f"/api/terminals/{resource_id}/transport-grant",
             {"owner_revision": owner_revision, "association": association}, service=service,
         )
         data = result.get("data")
@@ -340,29 +327,17 @@ class TerminalPluginClient:
 
     async def _json_request(
         self,
-        method: str,
+        call: GatewayCall,
         path: str,
         payload: dict[str, object] | None = None,
         *, service: list[PluginServiceReference] | None = None,
         query: list[tuple[str, str]] | None = None,
     ) -> dict[str, object]:
+        method = call.method
         binding = self._current_binding()
-        url = self._connection.resolve_gateway_url() + plugin_http_path(binding, path)
-        body = None if payload is None else json.dumps(payload).encode("utf-8")
         try:
-            # 单次传输共用总预算，取消时关闭 socket，不遗留线程池请求。
-            if self._http_client is None:
-                self._http_client = AsyncClient(timeout=self.request_timeout_seconds,
-                    trust_env=False, follow_redirects=False, verify=auxiliary_service_tls_context())
-            headers = plugin_headers(binding)
-            async with asyncio.timeout(self.request_timeout_seconds):
-                response = await self._http_client.request(
-                    method, url, content=body,
-                    params=[*plugin_query(binding), *(query or [])],
-                    headers=headers,
-                )
-                response.raise_for_status()
-                response_body = response.content
+            response = await self._transport.request(binding, call, path, payload, query=query or ())
+            response_body = response.content
         except HTTPStatusError as exc:
             detail = exc.response.content.decode("utf-8", errors="replace")
             logger.exception(

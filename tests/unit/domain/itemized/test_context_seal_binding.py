@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from app.domain.itemized.assembly_snapshot import ContextAssemblySnapshot
+from app.domain.itemized.dispatch_ref import SealedContextDispatchRef
 from app.domain.itemized.epoch.prefix_epoch import (
     AppendedItemRef,
     EpochReason,
@@ -97,6 +98,27 @@ def binding(tool_set: ToolSetSnapshot) -> ContextSealBinding:
         selection_revision=tool_set.selection_revision, previous_assembly_id=None,
         source_revisions=(AppliedSourceRevision("instruction:R01", root.sources[0].revision, "decision:1"),),
     )
+
+
+def test_unchanged_root_reuses_digest_and_tracking_without_persisting_derived_fields(binding, monkeypatch):
+    from app.domain.itemized.epoch import root_compilation
+
+    expected = sha256_jcs(binding.root.frame_manifest())
+    with monkeypatch.context() as patch:
+        def unexpected_read(*args, **kwargs):
+            pytest.fail("续跑不应重新解析或摘要同一份 root")
+
+        patch.setattr(root_compilation, "sha256_jcs", unexpected_read)
+        patch.setattr(root_compilation, "parse_source_blocks", unexpected_read)
+        reused = replace(binding)
+        assert reused.root.frame_hash() == expected
+        assert reused.root.source_tracking == ("tracked",)
+        encoded = context_seal_binding_to_dict(reused)
+    assert "_frame_hash" not in encoded["root"] and "source_tracking" not in encoded["root"]
+    restored = context_seal_binding_from_dict(encoded)
+    assert restored.root.source_tracking == reused.root.source_tracking
+    assert restored.root.frame_hash() == expected
+    assert replace(restored.root, provider_profile="other").frame_hash() != expected
 
 
 def test_sealed_binding_preserves_root_and_prefix_after_json_restart(binding):
@@ -200,11 +222,16 @@ def test_new_seal_distinguishes_source_tracking_from_canonical(binding):
         desired_tool_compatibility_key=state.tool_compatibility_key,
     )
     updated = replace(binding, prefix=seal_assembly(state, assembly_id="new-version"), previous_assembly_id=binding.prefix.assembly_id)
+    assert state.source_frames == (state.frames[0], state.frames[2])
+    assert updated.prefix.state.source_frames is state.source_frames
+    assert replace(state, frames=(state.frames[1],)).source_frames == ()
     raw = json.loads(json.dumps(context_seal_binding_to_dict(updated)))
     assert raw["format_version"] == 5
     assert [frame["item_refs"][0]["source_tracking_at_seal"] for frame in raw["prefix"]["state"]["frames"]] == ["tracked", None, "untracked"]
     assert b'"tracking_state"' not in canonical_json_bytes(raw)
-    assert context_seal_binding_from_dict(raw) == updated
+    restored = context_seal_binding_from_dict(raw)
+    assert restored == updated
+    assert restored.prefix.state.source_frames == state.source_frames
 
 
 @pytest.mark.parametrize("version", [None, 1, 6, True, "2", 2.0])
@@ -289,6 +316,86 @@ def test_tool_snapshot_is_copied_and_owner_independent(tool_set):
     assert tool_set.tools[0]["function"]["description"] == "读文件"
 
 
+def test_published_tools_share_only_frozen_definitions_across_plans_and_seals(tool_set, snapshot):
+    first = tool_set.bind(session_id="session", thread_id="thread", plan_id="first")
+    second = tool_set.bind(session_id="other", thread_id="child", plan_id="second")
+    bound = first.bind_assembly("assembly")
+    assert (second.session_id, second.thread_id, second.plan_id, second.assembly_id) == (
+        "other", "child", "second", None,
+    )
+    shared = first.snapshot_tools()
+    assert shared is second.snapshot_tools() is bound.snapshot_tools()
+    with pytest.raises(TypeError):
+        shared[0]["function"]["parameters"]["required"].append("改写")
+    assert first.content_hash == sha256_jcs(first.manifest_preimage())
+    assert first.content_length == len(canonical_json_bytes(first.manifest_preimage()))
+    # 即便外部替换的正文等长，也不能沿用已验证的摘要。
+    modified = bound.tools
+    modified[0]["function"]["description"] = "改文件"
+    with pytest.raises(ItemSchemaError, match="manifest content_hash"):
+        replace(bound, tools=modified).bind_assembly("another").validate_manifest()
+    raw = snapshot.to_dict()
+    for tools in (
+        raw["tool_snapshot"], raw["tool_set_refs"][0]["tools"],
+        raw["selection"][0]["ref"]["tools"],
+    ):
+        tools[0]["function"]["description"] = "改文件"
+    with pytest.raises(ItemSchemaError, match="manifest content_hash"):
+        ContextAssemblySnapshot.from_dict(raw)
+
+
+def test_foreign_snapshot_tools_require_same_jcs_even_when_python_values_compare_equal(snapshot):
+    ref = snapshot.tool_set_refs[0]
+    tools = ref.tools
+    tools[0]["function"]["strict"] = True
+    changed = ToolSetRef.from_tool_snapshot(
+        snapshot_id=ref.ref_id, session_id=ref.session_id,
+        thread_id=ref.thread_id, plan_id=ref.plan_id,
+        source_revision=ref.source_revision, tools=tools, tool_policy=ref.tool_policy,
+        assembly_id=ref.assembly_id,
+    )
+    entry = replace(
+        snapshot.selection[0], ref=changed, content_hash=changed.content_hash,
+        content_length=changed.content_length,
+    )
+    tools[0]["function"]["strict"] = 1
+    assert tools == changed.tools
+    with pytest.raises(ItemSchemaError, match="tool_snapshot.*ToolSet"):
+        replace(snapshot, tool_snapshot=tools, tool_set_refs=(changed,), selection=(entry,), seal_binding=None)
+
+
+def test_warm_seals_only_hash_new_frames_and_isolate_sibling_branches(binding, monkeypatch):
+    parent = binding.prefix.state
+    read = []
+    frame_bytes = ProviderProfileItemFrame.frame_bytes
+
+    def record(frame):
+        read.append(frame.ordinal)
+        return frame_bytes(frame)
+
+    monkeypatch.setattr(ProviderProfileItemFrame, "frame_bytes", record)
+    for branch in ("甲", "乙"):
+        state = parent
+        for ordinal in (2, 3):
+            frame = ProviderProfileItemFrame(
+                ordinal, state.provider_profile, "user", "text", branch,
+                (AppendedItemRef("canonical_item", f"{branch}-{ordinal}"),),
+            )
+            state = append_items(
+                state, (frame,), desired_provider_profile=state.provider_profile,
+                desired_tool_compatibility_key=state.tool_compatibility_key,
+            )
+        read.clear()
+        sealed = seal_assembly(state, assembly_id=branch)
+        replace(binding, prefix=sealed, previous_assembly_id=binding.prefix.assembly_id)
+        assert read == [2, 3]
+        assert sealed.prefix_hash == state.prefix_hash
+        assert seal_assembly(deepcopy(sealed.state), assembly_id="again").prefix_hash == sealed.prefix_hash
+        read.clear()
+        assert replace(sealed).verified_digest().prefix_hash == sealed.prefix_hash
+        assert read == [1, 2, 3]
+
+
 def test_same_epoch_reuses_root_and_extends_parent_bytes(binding):
     state = append_items(
         binding.prefix.state,
@@ -299,6 +406,7 @@ def test_same_epoch_reuses_root_and_extends_parent_bytes(binding):
         desired_provider_profile=binding.prefix.state.provider_profile,
         desired_tool_compatibility_key=binding.prefix.state.tool_compatibility_key,
     )
+    assert state.source_frames is binding.prefix.state.source_frames
     next_binding = replace(
         binding, prefix=seal_assembly(state, assembly_id="assembly-2"),
         previous_assembly_id="assembly", source_revisions=(),
@@ -307,6 +415,22 @@ def test_same_epoch_reuses_root_and_extends_parent_bytes(binding):
     assert restored.prefix.parent.assembly_id == "assembly"
     assert restored.root == binding.root
     assert restored.prefix.prefix_byte_length > binding.prefix.prefix_byte_length
+
+    prefix = next_binding.prefix
+    changed = replace(state.frames[-1], content="篡改")
+    branch = replace(state, frames=(*state.frames[:-1], changed))
+    assert seal_assembly(branch, assembly_id="branch").prefix_hash != prefix.prefix_hash
+    assert seal_assembly(state, assembly_id="assembly-2") == prefix
+    damaged = replace(prefix.state, frames=branch.frames)
+    with pytest.raises(ItemSchemaError, match="摘要"):
+        replace(next_binding, prefix=replace(prefix, state=damaged))
+    parent = replace(prefix.parent, prefix_hash=prefix.prefix_hash)
+    with pytest.raises(ItemSchemaError, match="父前缀 hash"):
+        replace(next_binding, prefix=replace(prefix, parent=parent))
+    raw = context_seal_binding_to_dict(next_binding)
+    raw["prefix"]["parent"]["prefix_hash"] = prefix.prefix_hash
+    with pytest.raises(ItemSchemaError, match="父前缀 hash"):
+        context_seal_binding_from_dict(raw)
 
 
 @pytest.mark.parametrize("reason", [EpochReason.COMPACTION, EpochReason.REWIND])
@@ -350,6 +474,71 @@ def snapshot(binding, tool_set):
         sealed=True, tool_set_refs=plan.tool_set_refs, selection=plan.selection,
         target_format="chat_completions", seal_binding=binding,
     )
+
+
+def test_ordinary_dispatch_reuses_verified_tools_and_checks_independent_payload(snapshot, tool_set, monkeypatch):
+    ref = tool_set.bind(session_id="session", thread_id="thread", plan_id="plan").bind_assembly("assembly")
+    ordinary = replace(
+        snapshot, plan_hash=None, request_hash=None, model_call_id="model-call",
+        tool_set_refs=(ref,), selection=(replace(snapshot.selection[0], ref=ref),),
+        tool_snapshot=ref.snapshot_tools(),
+    )
+    plan = ordinary.as_sealed_plan()
+
+    def unexpected(*args):
+        pytest.fail("同一派发不应经可变 getter 复制工具，也不应重新展开清单")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("app.domain.itemized.identity.refs.copy_json_value", unexpected)
+        patch.setattr("app.domain.itemized.plans.request.copy_json_value", unexpected)
+        patch.setattr(ToolSetRef, "_manifest_preimage", unexpected)
+        tool_set.compatibility_key(ref)
+        assert ref == ref.bind_assembly("assembly")
+        assert plan == ordinary.as_sealed_plan()
+        assert ordinary.matches_sealed_plan(plan)
+        changed = plan.with_same_tool_snapshot(history_view_revision=1)
+        assert plan != changed
+        assert not ordinary.matches_sealed_plan(changed)
+        assert not ordinary.matches_sealed_plan(plan.with_same_tool_snapshot(plan_creation_idempotency_key="other"))
+        dispatch = SealedContextDispatchRef.from_snapshot(
+            ordinary, checkpoint_ns="", attempt_key=ordinary.plan_id,
+            callback_model_call_id="bcded901-dd04-497f-9427-c78d5c79fb36",
+        )
+        rebound = ordinary.with_history_view("active", 1)
+        dispatch.validate_snapshot(rebound)
+        assert rebound.selection is ordinary.selection
+        assert rebound.selected_contributions is ordinary.selected_contributions
+        assert rebound.with_history_view("active", 1) is rebound
+        assert ordinary.history_view_revision == 0
+        for invalid in (-1, True, 1.0):
+            with pytest.raises(ItemSchemaError, match="history_view_revision"):
+                ordinary.with_history_view("active", invalid)
+        with pytest.raises(ItemSchemaError, match="active_view_id"):
+            ordinary.with_history_view("", 0)
+        with pytest.raises(ItemSchemaError, match="精确封存"):
+            snapshot.with_history_view("active", 1)
+
+    # 持久化只读共享已冻结的子树，公开 JSON 仍可单独编辑。
+    with monkeypatch.context() as patch:
+        patch.setattr("app.domain.itemized.identity.refs.copy_json_value", unexpected)
+        persisted = ordinary.adoption_manifest(frozenset(), frame_index=None)["selection"][0]
+    exported = ordinary.selection[0].to_dict()
+    assert persisted == exported
+    assert persisted["ref"]["tools"][0] is ref.snapshot_tools()[0]
+    with pytest.raises(TypeError):
+        persisted["ref"]["tools"][0]["function"]["description"] = "修改快照"
+    exported["ref"]["tools"][0]["function"]["description"] = "修改副本"
+    assert persisted != exported
+
+    raw = dispatch.to_dict()
+    assert SealedContextDispatchRef.from_dict(raw) == dispatch
+    raw["tool_set_refs"][0]["tools"][0]["function"]["description"] = "改文件"
+    with pytest.raises(ItemSchemaError, match="manifest content_hash"):
+        SealedContextDispatchRef.from_dict(raw)
+    raw = dispatch.to_dict()
+    raw["tool_set_refs"][0]["source_revision"] = sha256_jcs("另一个来源")
+    with pytest.raises(ValueError, match="reference hash"):
+        SealedContextDispatchRef.from_dict(raw)
 
 
 def test_snapshot_serializes_the_same_applied_binding(snapshot, binding):

@@ -12,7 +12,10 @@ from app.domain.itemized.enums import (
     ControlOutcome,
     TurnStatus,
 )
-from app.domain.itemized.execution_admission import ExecutionAdmission
+from app.domain.itemized.execution_admission import (
+    EXECUTION_LOST_MESSAGE,
+    ExecutionAdmission,
+)
 from app.services.infrastructure.rollout_context.execution.terminal_helpers import (
     has_execution_preparation,
 )
@@ -152,7 +155,7 @@ class RolloutTurnLifecycleMixin:
                 if current_outcome == ControlOutcome.EXECUTION_LOST.value and status == "execution_lost":
                     return True
             if failure is None and status == "execution_lost":
-                failure = {"code": "execution_lost", "message": "工作区后端重启，无法安全续接原 AgentLoop 执行"}
+                failure = {"code": "execution_lost", "message": EXECUTION_LOST_MESSAGE}
             outcome = outcomes[status]
             turn_status = (
                 TurnStatus.UNKNOWN.value if status == "execution_lost" else outcome

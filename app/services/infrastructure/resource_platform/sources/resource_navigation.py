@@ -220,6 +220,43 @@ class ResourceNavigation:
         except ForbiddenError as error:
             raise ResourceUriResolveError("capability_denied", "原生文件目标越出固定目录能力") from error
 
+    def workspace_text_uri(self, value: str) -> str | None:
+        """提前解析不得绑定外部目录、物化附件或访问远端。"""
+        if self._file_paths is None:
+            return None
+        if is_resource_uri_input(value):
+            uri = value
+        else:
+            native = Path(value)
+            if native.is_absolute() and not native.is_relative_to(self._file_paths.workspace):
+                return None
+            try:
+                _, uri = self._file_paths.resolve(value, allow_empty=False, allow_external=False)
+            except ForbiddenError:
+                return None
+        parsed = parse_resource_uri(uri)
+        if (parsed.gateway_authority is not None or parsed.scope != "workspace"
+                or parsed.scope_id != self._workspace_id or parsed.kind != "files"
+                or Path(parsed.tail_segments[-1]).suffix.lower() in _MEDIA_EXTENSIONS):
+            return None
+        return uri
+
+    def workspace_read_version(
+        self, request: ResourceNavigationRequest, gateway_id: str, *, inline_limit: int,
+    ) -> tuple[int, ...] | None:
+        """同一固定根的普通文本才有可复核的本地版本；命中时重开核权，不重读正文。"""
+        if self.workspace_text_uri(request.uri) is None:
+            return None
+        parsed = self._parse_target(request, gateway_id)
+        root, children = self._root(parsed)
+        path = self._contained(root, children, parsed)
+        if not stat.S_ISREG(path.stat().st_mode):
+            return None
+        metadata = self._opened_stat(path)
+        if metadata.st_size > min(inline_limit, request.max_bytes, request.max_response_bytes):
+            return None
+        return self._version(metadata)
+
     def _parse_target(self, request: ResourceNavigationRequest, gateway_id: str) -> ParsedResourceUri:
         parsed = parse_resource_uri(request.uri, local_gateway_id=gateway_id)
         if self._gateway_id is not None and gateway_id != self._gateway_id:
@@ -331,18 +368,14 @@ class ResourceNavigation:
         subtrees = self._excluded_resources(parsed, options.excluded_subtree_uris, gateway_id, root, path, deadline)
         if _entry_identity(root.joinpath(*children), path) in subtrees:
             raise ResourceUriResolveError("scope_mismatch", "独立查询子树必须严格位于当前查询根以内")
-        node = self._node(parsed, path, include_stat=request.operation == "describe")
-        if parsed.kind == "files" and self._file_paths is not None:
-            node = node.model_copy(update={"canonical_uri": self._file_paths.canonical_uri(parsed, root)})
+        canonical_uri = (self._file_paths.canonical_uri(parsed, root)
+                         if parsed.kind == "files" and self._file_paths is not None else None)
+        node = self._node(parsed, path, include_stat=request.operation == "describe", canonical_uri=canonical_uri)
         if request.operation not in node.operations:
             if request.operation == "read" and node.resource_shape == "directory":
                 raise ResourceUriResolveError("capability_denied", "目标是目录，不能按文件读取；请先列出目录，再选择具体文件。")
             raise ResourceUriResolveError("capability_denied", "资源不允许所请求的导航操作")
         if request.operation == "describe":
-            if parsed.kind == "files" and node.resource_shape == "file":
-                # 原 FileService 会据 stat 复用 Webview 字节；先核当前读取权限，不读取正文。
-                with file_access(node.canonical_uri, "文件描述"), native_io_path(path).open("rb"):
-                    pass
             return self._response(ResourceNavigationResultDTO(node=node), request, deadline)
         if request.operation == "read":
             if parsed.kind == "attachments":
@@ -502,8 +535,20 @@ class ResourceNavigation:
             raise ResourceFileOperationError("execution_failed", "目录已改变，旧 cursor 的位置不存在", reason="stale_cursor")
 
     @staticmethod
+    def _opened_stat(path: Path) -> os.stat_result:
+        # 核权前路径可能被替换。预读和 Webview 只能复用实际打开的文件版本。
+        with native_io_path(path).open("rb") as stream:
+            metadata = os.fstat(stream.fileno())
+        if not stat.S_ISREG(metadata.st_mode):
+            raise ResourceUriResolveError("capability_denied", "只能读取普通文件")
+        return metadata
+
+    @staticmethod
     def _stat(path: Path | os.DirEntry[str]) -> tuple[int, ...]:
-        metadata = path.stat()
+        return ResourceNavigation._version(path.stat())
+
+    @staticmethod
+    def _version(metadata: os.stat_result) -> tuple[int, ...]:
         return metadata.st_dev, metadata.st_ino, metadata.st_mode, metadata.st_size, metadata.st_mtime_ns, metadata.st_ctime_ns
 
     def _read(
@@ -518,11 +563,13 @@ class ResourceNavigation:
         return self._read_content(data, node, request, deadline, media_type=media_type, mime_type=mime_type)
 
     def _read_bytes(self, path: Path, maximum: int, deadline: float, *, before: tuple[int, ...] | None = None) -> bytes:
-        observed = before if before is not None else self._stat(path)
         with path.open("rb") as stream:
+            observed = self._version(os.fstat(stream.fileno()))
             data = stream.read(maximum + 1)
         check_navigation_deadline(deadline)
-        if self._stat(path) != observed:
+        # Windows 的路径 stat 可能以创建时间代替变更时间，同长度改写后恢复 mtime 仍须识别。
+        current = self._opened_stat(path) if os.name == "nt" else path.stat()
+        if self._version(current) != observed or (before is not None and self._stat(path) != before):
             raise ResourceFileOperationError("execution_failed", "文件在读取期间改变，请重新读取", reason="file_changed")
         return data
 
@@ -774,14 +821,21 @@ class ResourceNavigation:
         return path
 
     @staticmethod
-    def _node(parsed: ParsedResourceUri, path: Path, *, include_stat: bool = False) -> ResourceNavigationNodeDTO:
+    def _node(
+        parsed: ParsedResourceUri, path: Path, *, include_stat: bool = False, canonical_uri: str | None = None,
+    ) -> ResourceNavigationNodeDTO:
         metadata = path.stat()
         mode = metadata.st_mode
         if not (stat.S_ISDIR(mode) or stat.S_ISREG(mode)):
             raise ResourceUriResolveError("capability_denied", "资源只公布普通文件与目录")
         node = resource_navigation_node(parsed, resource_shape="directory" if stat.S_ISDIR(mode) else "file")
         result = ResourceNavigationNodeDTO.model_validate(node)
+        if canonical_uri is not None:
+            result = result.model_copy(update={"canonical_uri": canonical_uri})
         if include_stat:
+            if parsed.kind == "files" and stat.S_ISREG(mode):
+                with file_access(result.canonical_uri, "文件描述"):
+                    metadata = ResourceNavigation._opened_stat(path)
             return result.model_copy(update={"stat": ResourceNavigationStatDTO(size=metadata.st_size,
                 modified_at_ms=metadata.st_mtime_ns / 1_000_000,
                 changed_at_ms=metadata.st_ctime_ns / 1_000_000)})

@@ -266,13 +266,13 @@ async def test_empty_catalog_keeps_explicit_lineage_and_custom_typed_members(cat
     from app.agents import model_tool_schema
 
     checked: list[dict[str, object]] = []
-    validate_schema = model_tool_schema.model_tool_schema_validator
+    validate_schema = model_tool_schema._checked_schema
 
-    def validate_once(schema: dict[str, object]):
+    def validate_once(schema: dict[str, object], *, generated: bool = False):
         checked.append(schema)
-        return validate_schema(schema)
+        return validate_schema(schema, generated=generated)
 
-    monkeypatch.setattr(model_tool_schema, "model_tool_schema_validator", validate_once)
+    monkeypatch.setattr(model_tool_schema, "_checked_schema", validate_once)
     await owner.start()
     try:
         registry = ResourceRegistry()
@@ -459,7 +459,7 @@ async def test_owner_freeze_seal_and_restart_use_exact_guidance_and_members(
     _owner, factory, registry, _scope = catalog_runtime
     saver, session, _connection, _accepted = registry_db
     thread = saver._storage.storage.main_thread_id(session)
-    first, before = prepare_tool_context("owner-guidance-first")
+    first, before = prepare_tool_context("owner-guidance-first", exact_replay=True)
     parent = next(binding for binding in before.bindings if binding.resource_id == MCP_TOOL_CATALOG_RESOURCE_ID)
     assert parent.display_uri is None
     original_body = saver.read_resource_activation_payload(
@@ -481,7 +481,7 @@ async def test_owner_freeze_seal_and_restart_use_exact_guidance_and_members(
     factory.session.minimum = 5
     factory.changed()
     await drain_pending_relists(_owner)
-    second, after = prepare_tool_context("owner-guidance-schema-only")
+    second, after = prepare_tool_context("owner-guidance-schema-only", exact_replay=True)
     changed = next(binding for binding in after.bindings if binding.resource_id == MCP_TOOL_CATALOG_RESOURCE_ID)
     assert parent.revision == changed.revision
     assert parent.content_hash == changed.content_hash
@@ -499,7 +499,7 @@ async def test_owner_freeze_seal_and_restart_use_exact_guidance_and_members(
         (ref.source_revision, ref.content_hash, ref.tools) for ref in original.tool_set_refs
     ]
     assert later.plan_hash == original.plan_hash
-    assert later.request_hash == original.request_hash
+    assert later.request_hash is not None and later.request_hash == original.request_hash
     assert later.seal_binding.prefix.state.epoch == original.seal_binding.prefix.state.epoch
     assert later.seal_binding.prefix.state.epoch.reason.value != "toolset_changed"
     assert after.activation_provenance_hash != before.activation_provenance_hash
@@ -510,13 +510,13 @@ async def test_owner_freeze_seal_and_restart_use_exact_guidance_and_members(
 
     with monkeypatch.context() as patch:
         patch.setattr(registry, "capture", forbid_live_capture)
-        retry, restored_activation = prepare_tool_context("owner-guidance-first")
+        retry, restored_activation = prepare_tool_context("owner-guidance-first", exact_replay=True)
     assert retry["messages"] == first["messages"]
     assert restored_activation == before
     with RolloutCheckpointSaver(saver._storage.storage.sessions_dir) as restarted:
         restored = restarted.load_sealed_resource_activation(
             session, thread_id=thread, assembly_id=second["assembly_id"],
-            plan_hash=later.plan_hash, request_hash=later.request_hash,
+            model_call_id=later.model_call_id,
         )
         ref = next(binding for binding in restored.bindings if binding.resource_id == MCP_TOOL_CATALOG_RESOURCE_ID)
         assert ref.display_uri is None
@@ -532,7 +532,7 @@ async def test_connection_identity_survives_cold_seal_without_changing_wire_hash
     owner, _factory, _registry, _scope = catalog_runtime
     saver, session, _connection, _accepted = registry_db
     thread = saver._storage.storage.main_thread_id(session)
-    first, frozen = prepare_tool_context("execution-identity-first")
+    first, frozen = prepare_tool_context("execution-identity-first", exact_replay=True)
     assembly = saver.get_context_assembly(session, thread, assembly_id=first["assembly_id"])
     parent, = (binding for binding in frozen.bindings if binding.resource_id == MCP_TOOL_CATALOG_RESOURCE_ID)
     sealed_member, = parent.members
@@ -541,7 +541,7 @@ async def test_connection_identity_survives_cold_seal_without_changing_wire_hash
     with RolloutCheckpointSaver(saver._storage.storage.sessions_dir) as cold:
         restored = cold.load_sealed_resource_activation(
             session, thread_id=thread, assembly_id=assembly.assembly_id,
-            plan_hash=assembly.plan_hash, request_hash=assembly.request_hash,
+            model_call_id=assembly.model_call_id,
         )
         restored_parent, = (binding for binding in restored.bindings if binding.resource_id == MCP_TOOL_CATALOG_RESOURCE_ID)
         assert restored_parent.members == (sealed_member,)
@@ -553,12 +553,12 @@ async def test_connection_identity_survives_cold_seal_without_changing_wire_hash
         assert sealed_target.connection_ref == sealed_member.revision
         with pytest.raises(ExtensionTargetResolutionError, match="原连接"):
             owner._resolve_execution_handle(sealed_target)
-    second, fresh = prepare_tool_context("execution-identity-fresh")
+    second, fresh = prepare_tool_context("execution-identity-fresh", exact_replay=True)
     fresh_parent, = (binding for binding in fresh.bindings if binding.resource_id == MCP_TOOL_CATALOG_RESOURCE_ID)
     assert fresh_parent.members[0].revision != sealed_member.revision
     later = saver.get_context_assembly(session, thread, assembly_id=second["assembly_id"])
     assert first["messages"] == second["messages"] and first["tools"] == second["tools"]
-    assert later.request_hash == assembly.request_hash
+    assert later.request_hash is not None and later.request_hash == assembly.request_hash
     assert later.plan_hash == assembly.plan_hash
     assert later.seal_binding.prefix.state.epoch == assembly.seal_binding.prefix.state.epoch
     assert fresh.activation_provenance_hash != frozen.activation_provenance_hash
@@ -656,7 +656,7 @@ async def test_selection_publication_injects_full_definition_at_allowed_boundary
     _owner, factory, registry, _scope = catalog_runtime
     saver, session, _connection, _accepted = registry_db
     thread = saver._storage.storage.main_thread_id(session)
-    options = {"boundary": boundary, "checkpoint_ns": f"model:visibility-{boundary}"}
+    options = {"boundary": boundary, "checkpoint_ns": f"model:visibility-{boundary}", "exact_replay": True}
     first, frozen = prepare_tool_context("visibility-initial", **options)
     parent, = (binding for binding in frozen.bindings if binding.resource_id == MCP_TOOL_CATALOG_RESOURCE_ID)
     original = saver.read_resource_activation_payload(frozen, parent, checkpoint_ns=options["checkpoint_ns"], storage_owner=(session, thread))
@@ -677,6 +677,7 @@ async def test_selection_publication_injects_full_definition_at_allowed_boundary
     prior = saver.get_context_assembly(session, thread, assembly_id=first["assembly_id"])
     assert second["tools"] == first["tools"]
     assert snapshot.seal_binding.prefix.state.epoch == prior.seal_binding.prefix.state.epoch
+    assert snapshot.request_hash is not None and prior.request_hash is not None
     assert (snapshot.request_hash != prior.request_hash) == (boundary == "model_call")
     third, _ = prepare_tool_context("visibility-stable", **options)
     assert third["messages"] == second["messages"], "同一完整定义不能在稳定后继重复投递"

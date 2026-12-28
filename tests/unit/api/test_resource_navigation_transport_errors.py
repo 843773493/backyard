@@ -15,9 +15,9 @@ from app.api import resources
 from app.api.deps import get_resource_navigation, verify_local_token
 from app.core import failures
 from app.core.trace_middleware import TraceMiddleware
-from app.services.infrastructure.gateway_client_common import GatewayTransportConnection
-from app.services.infrastructure.resource_platform.sources import (
-    gateway_resource_navigation,
+from app.services.infrastructure.gateway_client_common import (
+    GatewayRequests,
+    GatewayTransportConnection,
 )
 from app.services.infrastructure.resource_platform.sources.gateway_resource_navigation import (
     GatewayResourceNavigation,
@@ -44,12 +44,12 @@ class NavigationFailure:
 
 
 @pytest.fixture
-def navigation_api(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[TestClient, NavigationFailure]]:
+def navigation_api(tmp_path: Path) -> Iterator[tuple[TestClient, NavigationFailure]]:
     from app.main import app as workspace_app
 
     failure = NavigationFailure()
 
-    async def send(outgoing: httpx.Request, *, deadline: float) -> httpx.Response:
+    async def send(outgoing: httpx.Request) -> httpx.Response:
         failure.requests.append(outgoing)
         response = httpx.Response(failure.status, request=outgoing,
                                   json={"detail": failure.detail, "request_id": REQUEST_ID},
@@ -59,10 +59,11 @@ def navigation_api(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[
             response.raise_for_status()
         return response
 
-    monkeypatch.setattr(gateway_resource_navigation, "send_navigation_request", send)
     transport = GatewayResourceNavigation(
-        workspace_id=WORKSPACE, connection=GatewayTransportConnection(gateway_url="http://gateway.test"),
-        local_token_supplier=lambda: "navigation-local-test-token",
+        workspace_id=WORKSPACE, requests=GatewayRequests(
+            GatewayTransportConnection(gateway_url="http://gateway.test"),
+            httpx.AsyncClient(transport=httpx.MockTransport(send)), lambda: "navigation-local-test-token",
+        ),
     )
     owner = ResourceNavigation(workspace_root=tmp_path, workspace_id=WORKSPACE,
                                file_paths=WorkspaceFilePaths(workspace=tmp_path, workspace_id=WORKSPACE, bindings=None),

@@ -11,7 +11,6 @@ import pytest
 from app.core.job_event_bus import EventType
 from app.domain.itemized.execution_admission import TurnExecutionIdentity
 from app.schemas.internal_v2.common import JobStatus
-from app.services.business.job.lifecycle import transition_job_status
 from app.services.business.job.service import JobState
 from tests.support.diagnostic_failures import DiagnosticFailure
 from tests.support.diagnostic_failures import (
@@ -79,23 +78,22 @@ async def test_job_io_failure_has_public_reason_and_original_diagnostic(
     )
     service._jobs[job.job_id] = job
     if boundary == "task_callback":
-        # _start_job_task 是调度边界的低层方法；建立与真实 FIFO 出队相同的运行态和活动槽。
-        service._thread_current_job[(session_id, job.thread_id)] = job.job_id
-        transition_job_status(job, JobStatus.running)
+        # 只替换任务体，仍由原调度入口领取队列身份并注册完成回调。
         async def fail_before_body(*_args: object) -> None:
             raise native_error
+
         monkeypatch.setattr(service, "_run_job_background", fail_before_body)
-        service._start_job_task(job)
+    enqueue_job(service, job, "after_execution")
+    assert await service._dispatch_next_queued_execution(session_id, thread_id=job.thread_id)
+    if boundary == "task_callback":
         with pytest.raises(type(native_error)) as raised:
-            await job.task
+            await asyncio.wait_for(job.task, 2)
         assert raised.value is native_error
         await service.drain_finalizations()
     else:
-        enqueue_job(service, job, "after_execution")
-        assert await service._dispatch_next_queued_execution(session_id, thread_id=job.thread_id)
         await asyncio.wait_for(job.task, 2)
     expected = (
-        f"执行数据库失败: error={type(native_error).__name__}, sqlite_errorcode={getattr(native_error, 'sqlite_errorcode', None)}, reason={native_error}"
+        f"执行数据库失败: error=OperationalError, sqlite_errorcode={sqlite3.SQLITE_CANTOPEN}"
         if isinstance(native_error, sqlite3.Error)
         else f"执行系统 I/O 失败: error={type(native_error).__name__}, errno={native_error.errno}"
     )
@@ -108,10 +106,12 @@ async def test_job_io_failure_has_public_reason_and_original_diagnostic(
         assert len(diagnostic_sink.errors) == 1 and diagnostic_sink.errors[0].errno == errno.ENOTDIR
         assert any(str(diagnostic_sink.errors[0]) in note for note in native_error.__notes__)
     assert job.status == JobStatus.failed
+    assert job.queue_claim is None
+    assert not service.thread_has_execution_slot(session_id, job.thread_id)
     assert (await service.get(job.job_id)).error_message == expected
     failed, = [event["payload"] for event in bus.events if event["event_type"] == EventType.JOB_FAILED]
     assert failed == {"session_id": session_id, "error": expected}
-    assert ("private" in expected) == (isinstance(native_error, sqlite3.Error) or native_error.filename is not None)
+    assert ("private" in expected) == (isinstance(native_error, OSError) and native_error.filename is not None)
     diagnostics = [record for record in caplog.records if record.name == "app.core.failures"]
     assert len(diagnostics) == 1 and diagnostics[0].exc_info is None
     assert str(native_error) in diagnostics[0].getMessage()

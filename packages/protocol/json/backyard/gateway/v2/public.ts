@@ -679,6 +679,7 @@ export interface GatewayRemoteConnectionSummaryDTO {
   attempt: number;
   retry_after_ms?: number | undefined;
   actions: string[];
+  registration_id: string;
 }
 
 export interface GatewayResourceDTO {
@@ -860,6 +861,7 @@ export interface GatewayManagementTargetDTO {
   attempt: number;
   retry_after_ms?: number | undefined;
   actions: string[];
+  registration_id?: string | undefined;
 }
 
 export interface GatewayManagementDirectoryDTO {
@@ -868,6 +870,81 @@ export interface GatewayManagementDirectoryDTO {
   revision: number;
   instance_id: string;
   sequence: number;
+}
+
+export interface GatewayUserDataSourceDTO {
+  gateway_id?: string | undefined;
+  connection_id?: string | undefined;
+}
+
+export interface GatewayUserDataResourceDTO {
+  enabled: boolean;
+  state: string;
+  readable: boolean;
+  writable: boolean;
+  reason?: string | undefined;
+}
+
+export interface GatewayUserDataStatusDTO {
+  directory: GatewayManagementDirectoryDTO | undefined;
+  source: GatewayUserDataSourceDTO | undefined;
+  memory: GatewayUserDataResourceDTO | undefined;
+  skills: GatewayUserDataResourceDTO | undefined;
+  instructions: GatewayUserDataResourceDTO | undefined;
+}
+
+export interface GatewayUserDataImportItemDTO {
+  operation_id: string;
+  kind: string;
+  name: string;
+  source_text?: string | undefined;
+  target_text?: string | undefined;
+  preview_token?: string | undefined;
+  state: string;
+  reason?: string | undefined;
+}
+
+export interface GatewayUserDataImportPreviewDTO {
+  gateway_id: string;
+  target_gateway_id: string;
+  connection_id: string;
+  items: GatewayUserDataImportItemDTO[];
+}
+
+export interface GatewayUserDataImportConfirmRequest {
+  operation_id: string;
+  preview_token: string;
+  replace: boolean;
+}
+
+export interface GatewayUserDataImportResultDTO {
+  operation_id: string;
+  state: string;
+  reason?: string | undefined;
+  target_id?: string | undefined;
+}
+
+export interface GatewayUserDataFileDTO {
+  name: string;
+  text?: string | undefined;
+  revision: string;
+  writable: boolean;
+  reason?: string | undefined;
+}
+
+export interface GatewayUserDataFilesDTO {
+  gateway_id: string;
+  target_gateway_id: string;
+  kind: string;
+  files: GatewayUserDataFileDTO[];
+}
+
+export interface GatewayUserDataFileSaveRequest {
+  kind: string;
+  name: string;
+  text: string;
+  revision: string;
+  operation_id: string;
 }
 
 export interface GatewayWorkspaceDTO {
@@ -5523,6 +5600,7 @@ function createBaseGatewayRemoteConnectionSummaryDTO(): GatewayRemoteConnectionS
     attempt: 0,
     retry_after_ms: undefined,
     actions: [],
+    registration_id: "",
   };
 }
 
@@ -5552,6 +5630,7 @@ export const GatewayRemoteConnectionSummaryDTO: MessageFns<GatewayRemoteConnecti
       attempt: isSet(object.attempt) ? globalThis.Number(object.attempt) : 0,
       retry_after_ms: isSet(object.retry_after_ms) ? globalThis.Number(object.retry_after_ms) : undefined,
       actions: globalThis.Array.isArray(object?.actions) ? object.actions.map((e: any) => globalThis.String(e)) : [],
+      registration_id: isSet(object.registration_id) ? globalThis.String(object.registration_id) : "",
     };
   },
 
@@ -5614,6 +5693,9 @@ export const GatewayRemoteConnectionSummaryDTO: MessageFns<GatewayRemoteConnecti
     if (message.actions?.length) {
       obj.actions = message.actions;
     }
+    if (message.registration_id !== "") {
+      obj.registration_id = message.registration_id;
+    }
     return obj;
   },
 
@@ -5645,6 +5727,7 @@ export const GatewayRemoteConnectionSummaryDTO: MessageFns<GatewayRemoteConnecti
     message.attempt = object.attempt ?? 0;
     message.retry_after_ms = object.retry_after_ms ?? undefined;
     message.actions = object.actions?.map((e) => e) || [];
+    message.registration_id = object.registration_id ?? "";
     return message;
   },
 };
@@ -6703,6 +6786,7 @@ function createBaseGatewayManagementTargetDTO(): GatewayManagementTargetDTO {
     attempt: 0,
     retry_after_ms: undefined,
     actions: [],
+    registration_id: undefined,
   };
 }
 
@@ -6743,6 +6827,7 @@ export const GatewayManagementTargetDTO: MessageFns<GatewayManagementTargetDTO> 
       actions: globalThis.Array.isArray(object?.actions)
         ? object.actions.map((e: any) => globalThis.String(e))
         : [],
+      registration_id: isSet(object.registration_id) ? globalThis.String(object.registration_id) : undefined,
     };
   },
 
@@ -6814,6 +6899,9 @@ export const GatewayManagementTargetDTO: MessageFns<GatewayManagementTargetDTO> 
     if (message.actions?.length) {
       obj.actions = message.actions;
     }
+    if (message.registration_id !== undefined) {
+      obj.registration_id = message.registration_id;
+    }
     return obj;
   },
 
@@ -6844,6 +6932,7 @@ export const GatewayManagementTargetDTO: MessageFns<GatewayManagementTargetDTO> 
     message.attempt = object.attempt ?? 0;
     message.retry_after_ms = object.retry_after_ms ?? undefined;
     message.actions = object.actions?.map((e) => e) || [];
+    message.registration_id = object.registration_id ?? undefined;
     return message;
   },
 };
@@ -6897,6 +6986,504 @@ export const GatewayManagementDirectoryDTO: MessageFns<GatewayManagementDirector
     message.revision = object.revision ?? 0;
     message.instance_id = object.instance_id ?? "";
     message.sequence = object.sequence ?? 0;
+    return message;
+  },
+};
+
+function createBaseGatewayUserDataSourceDTO(): GatewayUserDataSourceDTO {
+  return { gateway_id: undefined, connection_id: undefined };
+}
+
+export const GatewayUserDataSourceDTO: MessageFns<GatewayUserDataSourceDTO> = {
+  fromJSON(object: any): GatewayUserDataSourceDTO {
+    return {
+      gateway_id: isSet(object.gateway_id) ? globalThis.String(object.gateway_id) : undefined,
+      connection_id: isSet(object.connection_id) ? globalThis.String(object.connection_id) : undefined,
+    };
+  },
+
+  toJSON(message: GatewayUserDataSourceDTO): unknown {
+    const obj: any = {};
+    if (message.gateway_id !== undefined) {
+      obj.gateway_id = message.gateway_id;
+    }
+    if (message.connection_id !== undefined) {
+      obj.connection_id = message.connection_id;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<GatewayUserDataSourceDTO>, I>>(base?: I): GatewayUserDataSourceDTO {
+    return GatewayUserDataSourceDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<GatewayUserDataSourceDTO>, I>>(object: I): GatewayUserDataSourceDTO {
+    const message = createBaseGatewayUserDataSourceDTO();
+    message.gateway_id = object.gateway_id ?? undefined;
+    message.connection_id = object.connection_id ?? undefined;
+    return message;
+  },
+};
+
+function createBaseGatewayUserDataResourceDTO(): GatewayUserDataResourceDTO {
+  return { enabled: false, state: "", readable: false, writable: false, reason: undefined };
+}
+
+export const GatewayUserDataResourceDTO: MessageFns<GatewayUserDataResourceDTO> = {
+  fromJSON(object: any): GatewayUserDataResourceDTO {
+    return {
+      enabled: isSet(object.enabled) ? globalThis.Boolean(object.enabled) : false,
+      state: isSet(object.state) ? globalThis.String(object.state) : "",
+      readable: isSet(object.readable) ? globalThis.Boolean(object.readable) : false,
+      writable: isSet(object.writable) ? globalThis.Boolean(object.writable) : false,
+      reason: isSet(object.reason) ? globalThis.String(object.reason) : undefined,
+    };
+  },
+
+  toJSON(message: GatewayUserDataResourceDTO): unknown {
+    const obj: any = {};
+    if (message.enabled !== false) {
+      obj.enabled = message.enabled;
+    }
+    if (message.state !== "") {
+      obj.state = message.state;
+    }
+    if (message.readable !== false) {
+      obj.readable = message.readable;
+    }
+    if (message.writable !== false) {
+      obj.writable = message.writable;
+    }
+    if (message.reason !== undefined) {
+      obj.reason = message.reason;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<GatewayUserDataResourceDTO>, I>>(base?: I): GatewayUserDataResourceDTO {
+    return GatewayUserDataResourceDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<GatewayUserDataResourceDTO>, I>>(object: I): GatewayUserDataResourceDTO {
+    const message = createBaseGatewayUserDataResourceDTO();
+    message.enabled = object.enabled ?? false;
+    message.state = object.state ?? "";
+    message.readable = object.readable ?? false;
+    message.writable = object.writable ?? false;
+    message.reason = object.reason ?? undefined;
+    return message;
+  },
+};
+
+function createBaseGatewayUserDataStatusDTO(): GatewayUserDataStatusDTO {
+  return { directory: undefined, source: undefined, memory: undefined, skills: undefined, instructions: undefined };
+}
+
+export const GatewayUserDataStatusDTO: MessageFns<GatewayUserDataStatusDTO> = {
+  fromJSON(object: any): GatewayUserDataStatusDTO {
+    return {
+      directory: isSet(object.directory) ? GatewayManagementDirectoryDTO.fromJSON(object.directory) : undefined,
+      source: isSet(object.source) ? GatewayUserDataSourceDTO.fromJSON(object.source) : undefined,
+      memory: isSet(object.memory) ? GatewayUserDataResourceDTO.fromJSON(object.memory) : undefined,
+      skills: isSet(object.skills) ? GatewayUserDataResourceDTO.fromJSON(object.skills) : undefined,
+      instructions: isSet(object.instructions) ? GatewayUserDataResourceDTO.fromJSON(object.instructions) : undefined,
+    };
+  },
+
+  toJSON(message: GatewayUserDataStatusDTO): unknown {
+    const obj: any = {};
+    if (message.directory !== undefined) {
+      obj.directory = GatewayManagementDirectoryDTO.toJSON(message.directory);
+    }
+    if (message.source !== undefined) {
+      obj.source = GatewayUserDataSourceDTO.toJSON(message.source);
+    }
+    if (message.memory !== undefined) {
+      obj.memory = GatewayUserDataResourceDTO.toJSON(message.memory);
+    }
+    if (message.skills !== undefined) {
+      obj.skills = GatewayUserDataResourceDTO.toJSON(message.skills);
+    }
+    if (message.instructions !== undefined) {
+      obj.instructions = GatewayUserDataResourceDTO.toJSON(message.instructions);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<GatewayUserDataStatusDTO>, I>>(base?: I): GatewayUserDataStatusDTO {
+    return GatewayUserDataStatusDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<GatewayUserDataStatusDTO>, I>>(object: I): GatewayUserDataStatusDTO {
+    const message = createBaseGatewayUserDataStatusDTO();
+    message.directory = (object.directory !== undefined && object.directory !== null)
+      ? GatewayManagementDirectoryDTO.fromPartial(object.directory)
+      : undefined;
+    message.source = (object.source !== undefined && object.source !== null)
+      ? GatewayUserDataSourceDTO.fromPartial(object.source)
+      : undefined;
+    message.memory = (object.memory !== undefined && object.memory !== null)
+      ? GatewayUserDataResourceDTO.fromPartial(object.memory)
+      : undefined;
+    message.skills = (object.skills !== undefined && object.skills !== null)
+      ? GatewayUserDataResourceDTO.fromPartial(object.skills)
+      : undefined;
+    message.instructions = (object.instructions !== undefined && object.instructions !== null)
+      ? GatewayUserDataResourceDTO.fromPartial(object.instructions)
+      : undefined;
+    return message;
+  },
+};
+
+function createBaseGatewayUserDataImportItemDTO(): GatewayUserDataImportItemDTO {
+  return {
+    operation_id: "",
+    kind: "",
+    name: "",
+    source_text: undefined,
+    target_text: undefined,
+    preview_token: undefined,
+    state: "",
+    reason: undefined,
+  };
+}
+
+export const GatewayUserDataImportItemDTO: MessageFns<GatewayUserDataImportItemDTO> = {
+  fromJSON(object: any): GatewayUserDataImportItemDTO {
+    return {
+      operation_id: isSet(object.operation_id) ? globalThis.String(object.operation_id) : "",
+      kind: isSet(object.kind) ? globalThis.String(object.kind) : "",
+      name: isSet(object.name) ? globalThis.String(object.name) : "",
+      source_text: isSet(object.source_text) ? globalThis.String(object.source_text) : undefined,
+      target_text: isSet(object.target_text) ? globalThis.String(object.target_text) : undefined,
+      preview_token: isSet(object.preview_token) ? globalThis.String(object.preview_token) : undefined,
+      state: isSet(object.state) ? globalThis.String(object.state) : "",
+      reason: isSet(object.reason) ? globalThis.String(object.reason) : undefined,
+    };
+  },
+
+  toJSON(message: GatewayUserDataImportItemDTO): unknown {
+    const obj: any = {};
+    if (message.operation_id !== "") {
+      obj.operation_id = message.operation_id;
+    }
+    if (message.kind !== "") {
+      obj.kind = message.kind;
+    }
+    if (message.name !== "") {
+      obj.name = message.name;
+    }
+    if (message.source_text !== undefined) {
+      obj.source_text = message.source_text;
+    }
+    if (message.target_text !== undefined) {
+      obj.target_text = message.target_text;
+    }
+    if (message.preview_token !== undefined) {
+      obj.preview_token = message.preview_token;
+    }
+    if (message.state !== "") {
+      obj.state = message.state;
+    }
+    if (message.reason !== undefined) {
+      obj.reason = message.reason;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<GatewayUserDataImportItemDTO>, I>>(base?: I): GatewayUserDataImportItemDTO {
+    return GatewayUserDataImportItemDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<GatewayUserDataImportItemDTO>, I>>(object: I): GatewayUserDataImportItemDTO {
+    const message = createBaseGatewayUserDataImportItemDTO();
+    message.operation_id = object.operation_id ?? "";
+    message.kind = object.kind ?? "";
+    message.name = object.name ?? "";
+    message.source_text = object.source_text ?? undefined;
+    message.target_text = object.target_text ?? undefined;
+    message.preview_token = object.preview_token ?? undefined;
+    message.state = object.state ?? "";
+    message.reason = object.reason ?? undefined;
+    return message;
+  },
+};
+
+function createBaseGatewayUserDataImportPreviewDTO(): GatewayUserDataImportPreviewDTO {
+  return { gateway_id: "", target_gateway_id: "", connection_id: "", items: [] };
+}
+
+export const GatewayUserDataImportPreviewDTO: MessageFns<GatewayUserDataImportPreviewDTO> = {
+  fromJSON(object: any): GatewayUserDataImportPreviewDTO {
+    return {
+      gateway_id: isSet(object.gateway_id) ? globalThis.String(object.gateway_id) : "",
+      target_gateway_id: isSet(object.target_gateway_id) ? globalThis.String(object.target_gateway_id) : "",
+      connection_id: isSet(object.connection_id) ? globalThis.String(object.connection_id) : "",
+      items: globalThis.Array.isArray(object?.items)
+        ? object.items.map((e: any) => GatewayUserDataImportItemDTO.fromJSON(e))
+        : [],
+    };
+  },
+
+  toJSON(message: GatewayUserDataImportPreviewDTO): unknown {
+    const obj: any = {};
+    if (message.gateway_id !== "") {
+      obj.gateway_id = message.gateway_id;
+    }
+    if (message.target_gateway_id !== "") {
+      obj.target_gateway_id = message.target_gateway_id;
+    }
+    if (message.connection_id !== "") {
+      obj.connection_id = message.connection_id;
+    }
+    if (message.items?.length) {
+      obj.items = message.items.map((e) => GatewayUserDataImportItemDTO.toJSON(e));
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<GatewayUserDataImportPreviewDTO>, I>>(base?: I): GatewayUserDataImportPreviewDTO {
+    return GatewayUserDataImportPreviewDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<GatewayUserDataImportPreviewDTO>, I>>(
+    object: I,
+  ): GatewayUserDataImportPreviewDTO {
+    const message = createBaseGatewayUserDataImportPreviewDTO();
+    message.gateway_id = object.gateway_id ?? "";
+    message.target_gateway_id = object.target_gateway_id ?? "";
+    message.connection_id = object.connection_id ?? "";
+    message.items = object.items?.map((e) => GatewayUserDataImportItemDTO.fromPartial(e)) || [];
+    return message;
+  },
+};
+
+function createBaseGatewayUserDataImportConfirmRequest(): GatewayUserDataImportConfirmRequest {
+  return { operation_id: "", preview_token: "", replace: false };
+}
+
+export const GatewayUserDataImportConfirmRequest: MessageFns<GatewayUserDataImportConfirmRequest> = {
+  fromJSON(object: any): GatewayUserDataImportConfirmRequest {
+    return {
+      operation_id: isSet(object.operation_id) ? globalThis.String(object.operation_id) : "",
+      preview_token: isSet(object.preview_token) ? globalThis.String(object.preview_token) : "",
+      replace: isSet(object.replace) ? globalThis.Boolean(object.replace) : false,
+    };
+  },
+
+  toJSON(message: GatewayUserDataImportConfirmRequest): unknown {
+    const obj: any = {};
+    if (message.operation_id !== "") {
+      obj.operation_id = message.operation_id;
+    }
+    if (message.preview_token !== "") {
+      obj.preview_token = message.preview_token;
+    }
+    if (message.replace !== false) {
+      obj.replace = message.replace;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<GatewayUserDataImportConfirmRequest>, I>>(
+    base?: I,
+  ): GatewayUserDataImportConfirmRequest {
+    return GatewayUserDataImportConfirmRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<GatewayUserDataImportConfirmRequest>, I>>(
+    object: I,
+  ): GatewayUserDataImportConfirmRequest {
+    const message = createBaseGatewayUserDataImportConfirmRequest();
+    message.operation_id = object.operation_id ?? "";
+    message.preview_token = object.preview_token ?? "";
+    message.replace = object.replace ?? false;
+    return message;
+  },
+};
+
+function createBaseGatewayUserDataImportResultDTO(): GatewayUserDataImportResultDTO {
+  return { operation_id: "", state: "", reason: undefined, target_id: undefined };
+}
+
+export const GatewayUserDataImportResultDTO: MessageFns<GatewayUserDataImportResultDTO> = {
+  fromJSON(object: any): GatewayUserDataImportResultDTO {
+    return {
+      operation_id: isSet(object.operation_id) ? globalThis.String(object.operation_id) : "",
+      state: isSet(object.state) ? globalThis.String(object.state) : "",
+      reason: isSet(object.reason) ? globalThis.String(object.reason) : undefined,
+      target_id: isSet(object.target_id) ? globalThis.String(object.target_id) : undefined,
+    };
+  },
+
+  toJSON(message: GatewayUserDataImportResultDTO): unknown {
+    const obj: any = {};
+    if (message.operation_id !== "") {
+      obj.operation_id = message.operation_id;
+    }
+    if (message.state !== "") {
+      obj.state = message.state;
+    }
+    if (message.reason !== undefined) {
+      obj.reason = message.reason;
+    }
+    if (message.target_id !== undefined) {
+      obj.target_id = message.target_id;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<GatewayUserDataImportResultDTO>, I>>(base?: I): GatewayUserDataImportResultDTO {
+    return GatewayUserDataImportResultDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<GatewayUserDataImportResultDTO>, I>>(
+    object: I,
+  ): GatewayUserDataImportResultDTO {
+    const message = createBaseGatewayUserDataImportResultDTO();
+    message.operation_id = object.operation_id ?? "";
+    message.state = object.state ?? "";
+    message.reason = object.reason ?? undefined;
+    message.target_id = object.target_id ?? undefined;
+    return message;
+  },
+};
+
+function createBaseGatewayUserDataFileDTO(): GatewayUserDataFileDTO {
+  return { name: "", text: undefined, revision: "", writable: false, reason: undefined };
+}
+
+export const GatewayUserDataFileDTO: MessageFns<GatewayUserDataFileDTO> = {
+  fromJSON(object: any): GatewayUserDataFileDTO {
+    return {
+      name: isSet(object.name) ? globalThis.String(object.name) : "",
+      text: isSet(object.text) ? globalThis.String(object.text) : undefined,
+      revision: isSet(object.revision) ? globalThis.String(object.revision) : "",
+      writable: isSet(object.writable) ? globalThis.Boolean(object.writable) : false,
+      reason: isSet(object.reason) ? globalThis.String(object.reason) : undefined,
+    };
+  },
+
+  toJSON(message: GatewayUserDataFileDTO): unknown {
+    const obj: any = {};
+    if (message.name !== "") {
+      obj.name = message.name;
+    }
+    if (message.text !== undefined) {
+      obj.text = message.text;
+    }
+    if (message.revision !== "") {
+      obj.revision = message.revision;
+    }
+    if (message.writable !== false) {
+      obj.writable = message.writable;
+    }
+    if (message.reason !== undefined) {
+      obj.reason = message.reason;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<GatewayUserDataFileDTO>, I>>(base?: I): GatewayUserDataFileDTO {
+    return GatewayUserDataFileDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<GatewayUserDataFileDTO>, I>>(object: I): GatewayUserDataFileDTO {
+    const message = createBaseGatewayUserDataFileDTO();
+    message.name = object.name ?? "";
+    message.text = object.text ?? undefined;
+    message.revision = object.revision ?? "";
+    message.writable = object.writable ?? false;
+    message.reason = object.reason ?? undefined;
+    return message;
+  },
+};
+
+function createBaseGatewayUserDataFilesDTO(): GatewayUserDataFilesDTO {
+  return { gateway_id: "", target_gateway_id: "", kind: "", files: [] };
+}
+
+export const GatewayUserDataFilesDTO: MessageFns<GatewayUserDataFilesDTO> = {
+  fromJSON(object: any): GatewayUserDataFilesDTO {
+    return {
+      gateway_id: isSet(object.gateway_id) ? globalThis.String(object.gateway_id) : "",
+      target_gateway_id: isSet(object.target_gateway_id) ? globalThis.String(object.target_gateway_id) : "",
+      kind: isSet(object.kind) ? globalThis.String(object.kind) : "",
+      files: globalThis.Array.isArray(object?.files)
+        ? object.files.map((e: any) => GatewayUserDataFileDTO.fromJSON(e))
+        : [],
+    };
+  },
+
+  toJSON(message: GatewayUserDataFilesDTO): unknown {
+    const obj: any = {};
+    if (message.gateway_id !== "") {
+      obj.gateway_id = message.gateway_id;
+    }
+    if (message.target_gateway_id !== "") {
+      obj.target_gateway_id = message.target_gateway_id;
+    }
+    if (message.kind !== "") {
+      obj.kind = message.kind;
+    }
+    if (message.files?.length) {
+      obj.files = message.files.map((e) => GatewayUserDataFileDTO.toJSON(e));
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<GatewayUserDataFilesDTO>, I>>(base?: I): GatewayUserDataFilesDTO {
+    return GatewayUserDataFilesDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<GatewayUserDataFilesDTO>, I>>(object: I): GatewayUserDataFilesDTO {
+    const message = createBaseGatewayUserDataFilesDTO();
+    message.gateway_id = object.gateway_id ?? "";
+    message.target_gateway_id = object.target_gateway_id ?? "";
+    message.kind = object.kind ?? "";
+    message.files = object.files?.map((e) => GatewayUserDataFileDTO.fromPartial(e)) || [];
+    return message;
+  },
+};
+
+function createBaseGatewayUserDataFileSaveRequest(): GatewayUserDataFileSaveRequest {
+  return { kind: "", name: "", text: "", revision: "", operation_id: "" };
+}
+
+export const GatewayUserDataFileSaveRequest: MessageFns<GatewayUserDataFileSaveRequest> = {
+  fromJSON(object: any): GatewayUserDataFileSaveRequest {
+    return {
+      kind: isSet(object.kind) ? globalThis.String(object.kind) : "",
+      name: isSet(object.name) ? globalThis.String(object.name) : "",
+      text: isSet(object.text) ? globalThis.String(object.text) : "",
+      revision: isSet(object.revision) ? globalThis.String(object.revision) : "",
+      operation_id: isSet(object.operation_id) ? globalThis.String(object.operation_id) : "",
+    };
+  },
+
+  toJSON(message: GatewayUserDataFileSaveRequest): unknown {
+    const obj: any = {};
+    if (message.kind !== "") {
+      obj.kind = message.kind;
+    }
+    if (message.name !== "") {
+      obj.name = message.name;
+    }
+    if (message.text !== "") {
+      obj.text = message.text;
+    }
+    if (message.revision !== "") {
+      obj.revision = message.revision;
+    }
+    if (message.operation_id !== "") {
+      obj.operation_id = message.operation_id;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<GatewayUserDataFileSaveRequest>, I>>(base?: I): GatewayUserDataFileSaveRequest {
+    return GatewayUserDataFileSaveRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<GatewayUserDataFileSaveRequest>, I>>(
+    object: I,
+  ): GatewayUserDataFileSaveRequest {
+    const message = createBaseGatewayUserDataFileSaveRequest();
+    message.kind = object.kind ?? "";
+    message.name = object.name ?? "";
+    message.text = object.text ?? "";
+    message.revision = object.revision ?? "";
+    message.operation_id = object.operation_id ?? "";
     return message;
   },
 };

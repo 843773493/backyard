@@ -60,7 +60,7 @@ def derived_case():
         state.frozen = SimpleNamespace(**{key: kwargs[key] for key in (
             "task_id", "plan_id", "instruction", "allowed_tool_ids", "deadline", "max_model_calls", "submission_hash", "model_plan", "gateway_id", "initial_tool_set",
         )}, checkpoint_ns="", source_view_id="view-first", refs=(SimpleNamespace(
-            session_id=session, thread_id=thread, ref_id=state.source, content_hash="hash-first"),))
+            session_id=session, thread_id=thread, ref_id=state.source, item_sequence=1),))
         return DetailRef(session, thread, "derived-input", "input")
 
     def release(*args, **kwargs):

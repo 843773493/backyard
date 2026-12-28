@@ -27,7 +27,7 @@ from app.services.mapping.itemized.history import compaction_history_fields
 
 _STRING_TOKEN = re.compile(rb'"(?:[^"\\]|\\.)*"')
 _GENERATED_FIELDS = frozenset({"role", "kind", "carrier_type", "encrypted_hash", "type"})
-# 小记录已有 canonical 位置和正文 hash，保留行数即可；大记录仍按原字节切片。
+# 小记录按 canonical 坐标整行读取，保留行数即可；大记录仍按原字节切片。
 INLINE_HISTORY_ITEM_BYTES = 32 * 1024
 
 
@@ -68,7 +68,7 @@ def history_line_locators(
             encoded = canonical_json_text(value).encode("utf-8")
             start = raw.find(encoded)
             if start >= 0:
-                result.append((prefix, start, len(encoded), hashlib.sha256(encoded).digest(), 0, None))
+                result.append((prefix, start, len(encoded), hashlib.sha256(encoded).digest() if len(raw) > INLINE_HISTORY_ITEM_BYTES else None, 0, None))
             else:
                 result.append((prefix, None, None, None, 0, encoded.decode("utf-8")))
             continue
@@ -84,29 +84,29 @@ def history_line_locators(
             encoded = canonical_json_text(value[start:start + 1024]).encode("utf-8")[1:-1]
             if raw[offset:offset + len(encoded)] != encoded:
                 raise ValueError("compaction-history-source-mismatch: 原件字符串编码与安全片段不一致")
-            result.append((prefix, offset, len(encoded), hashlib.sha256(encoded).digest(), 1, None))
+            result.append((prefix, offset, len(encoded), hashlib.sha256(encoded).digest() if len(raw) > INLINE_HISTORY_ITEM_BYTES else None, 1, None))
             offset += len(encoded)
     return result
 
 
 def read_history_page(
     connection: sqlite3.Connection, stream: BinaryIO, *, checkpoint_ns: str,
-    item_id: str, revision: str, content_hash: str, source_session_id: str, source_thread_id: str,
+    item_id: str, item_sequence: int | None, source_session_id: str, source_thread_id: str,
     line_start: int, line_count: int, first: int, end: int, max_bytes: int,
     source_catalog: sqlite3.Connection | None = None,
 ) -> list[str]:
     """页读只读取本页 locator 命中的字节；原件完整性在采用时已验证。"""
     catalog = source_catalog if source_catalog is not None else connection
     row = catalog.execute(
-        "SELECT item.content_hash,item.source_revision,item.jsonl_offset,item.jsonl_length,item.item_sequence,item.payload_length,"
+        "SELECT item.item_sequence,item.source_revision,item.jsonl_offset,item.jsonl_length,item.payload_length,"
         + CATALOG_READ_COLUMNS + CATALOG_READ_JOINS + "WHERE item.item_id=?", (item_id,),
     ).fetchone()
-    if row is None:
+    if row is None or item_sequence is None:
         raise ValueError(f"detail-unavailable: 压缩原文范围已不可读，line_start={line_start}")
-    if row[:2] != (content_hash, revision):
-        raise ValueError("source-mismatch: 原文 locator 与冻结版本不一致")
+    if row[0] != item_sequence:
+        raise ValueError("source-mismatch: 原文 locator 与冻结 Item 序号不一致")
     offset, length = row[2:4]
-    validate_catalog_read_boundary(catalog, row[6:], item_id=item_id, offset=offset, length=length,
+    validate_catalog_read_boundary(catalog, row[5:], item_id=item_id, offset=offset, length=length,
                                    validated_commits=set(), validated_scopes=set())
     require_historical_scope(catalog, source_session_id, source_thread_id,
                              current_owner=(row[-3], row[-2]))
@@ -114,8 +114,7 @@ def read_history_page(
         stream.seek(offset)
         raw = stream.read(length)
         item = read_catalog_body(
-            raw, sequence=row[4], item_id=item_id, catalog_hash=content_hash, payload_length=row[5],
-            source_revision=revision,
+            raw, sequence=item_sequence, item_id=item_id, payload_length=row[4], source_revision=row[1],
         )
         locators = history_line_locators(raw, compaction_history_fields(item),
                                         header=f"[{item.semantic_kind} {item.item_id}]")

@@ -23,6 +23,9 @@ from tests.integration.backend.sessions.rollout_context.test_context_production_
     production_context as production_context,  # noqa: PLC0414
 )
 from tests.integration.backend.sessions.rollout_context.test_derived_summary_request import (
+    dispatched_wires as dispatched_wires,  # noqa: PLC0414
+)
+from tests.integration.backend.sessions.rollout_context.test_derived_summary_request import (
     summary_model as summary_model,  # noqa: PLC0414
 )
 from tests.support.rollout.context_registry import (
@@ -51,8 +54,8 @@ def distinct_response_assets(summary_model, monkeypatch):
     coordinator_type = type(controller.transport._coordinator)
     select = coordinator_type.select
 
-    def select_distinct(coordinator, request):
-        interaction = select(coordinator, request)
+    def select_distinct(coordinator, request, semantic=None):
+        interaction = select(coordinator, request, semantic)
         index = coordinator.hit_count(interaction.index)
         return replace(interaction, response=replace(interaction.response, frames=responses_frames(
             response_id=f"resp_slice_{index}", model=response["model"],
@@ -63,7 +66,7 @@ def distinct_response_assets(summary_model, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_large_plain_item_is_fully_sliced_and_merged_without_changing_its_original(generation_case, distinct_response_assets):
+async def test_large_plain_item_is_fully_sliced_and_merged_without_changing_its_original(generation_case, distinct_response_assets, dispatched_wires):
     saver, session, thread, connection, model, controller, activation, _freeze = generation_case
     text = "".join(f"位置{index:04d}: 中段与末尾都必须保留。\n" for index in range(400))
     accepted = saver.accept_turn(
@@ -95,7 +98,7 @@ async def test_large_plain_item_is_fully_sliced_and_merged_without_changing_its_
                 assert part.ref == candidate.refs[0] and part.text_length == len(text)
                 parts.append(part)
                 fragments.append(frame.content["message"]["data"]["content"])
-                wire = snapshot.request_hash_preimage
+                wire = dispatched_wires[assembly_id]
                 wire_messages = wire.get("messages", wire.get("input"))
                 sent_text = [message["content"] if isinstance(message.get("content"), str) else
                              "".join(block.get("text", "") for block in message.get("content", ()))

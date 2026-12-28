@@ -210,7 +210,7 @@ def test_workspace_metadata_downloads_use_own_proxy_and_do_not_block_local_reads
         assert "metadata-owner-" + str(index) in catalog
         assert "metadata-owner-" + str(1 - index) not in catalog
         assert model_metadata("openai", "metadata-proxy-test", owner_key="workspace-" + str(index)) == {
-            "supports_vision": index == 0, "max_input_tokens": 1000 + index,
+            "mode": "chat", "supports_vision": index == 0, "max_input_tokens": 1000 + index,
         }
     assert "metadata-proxy-test" not in litellm_runtime.load_litellm().model_cost
     assert "metadata-proxy-test" not in litellm_runtime.local_model_catalog()

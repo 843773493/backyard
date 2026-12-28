@@ -6,13 +6,24 @@ import asyncio
 import re
 from collections import OrderedDict
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Literal
+from functools import partial
+from typing import TYPE_CHECKING, NamedTuple
 from urllib.parse import urlparse
 from uuid import uuid4
 
 from backyard_plugin_sdk.lifecycle import run_cleanup_shielded
 
+from app.abstractions.tool_selection import ToolSelectionReader
+from app.core.shielded_cleanup import run_sync_shielded
 from app.domain.itemized.hashing import sha256_jcs
+from app.protocol.gateway_http import (
+    EXECUTION_BOUND_MCP_SERVICE,
+    GATEWAY_REGISTRATION_ID_HEADER,
+)
+from app.schemas.gateway.service_plugin import (
+    PluginRuntimeStatusDTO,
+    ReverseDesktopBindingDTO,
+)
 from app.schemas.internal_v2.config import ConfigSourceEditRequest
 from app.schemas.internal_v2.mcp import (
     McpConnectionRequestDTO,
@@ -27,6 +38,7 @@ from app.services.infrastructure.config.source_document import (
     set_source_value,
 )
 from app.services.infrastructure.config.state import ConfigConflictError
+from app.services.infrastructure.gateway_client_common import GatewayCall
 from app.services.infrastructure.mcp.config import McpServerConfig
 
 if TYPE_CHECKING:
@@ -35,7 +47,13 @@ if TYPE_CHECKING:
 
 
 _SOURCE = "workspace_root_mutable_override"
-_Actor = Literal["agent", "user"]
+
+
+class AgentRegistrationOrigin(NamedTuple):
+    agent_id: str
+    session_id: str
+    thread_id: str
+    execution_id: str
 
 
 @dataclass(frozen=True)
@@ -43,6 +61,7 @@ class _Plan:
     receipt: McpRegistrationDTO
     server: McpServerConfig | None
     edit: ConfigSourceEditRequest | None
+    candidate_digest: str | None
     connect: bool
     stop_ref: str | None
 
@@ -92,8 +111,13 @@ def _source_definition(definition: McpServerDefinitionDTO, target: McpWorkspaceT
     else:
         if definition.url or definition.redirect_uri or definition.headers or definition.plain_headers:
             raise ValueError("插件服务不允许附加外部地址或 Header")
-        if not service or service.gateway_id != target.gateway_id or service.workspace_id not in (None, target.workspace_id):
+        if not service or service.workspace_id not in (None, target.workspace_id):
             raise PermissionError("MCP 服务必须绑定目标 Gateway 和工作区的插件")
+        if service.gateway_id != target.gateway_id and (
+            definition.transport != "plugin" or service.workspace_id is not None
+            or (service.package_id, service.plugin_id, service.service_id) != EXECUTION_BOUND_MCP_SERVICE
+        ):
+            raise PermissionError("只有受管的 Gateway 级电脑操作服务允许跨端登记")
         raw.update(transport="plugin", service=service.model_dump(mode="json", exclude_none=True))
         if definition.transport == "stdio":
             raw["stdio"] = definition.model_dump(include={"command", "args", "cwd", "env"}, exclude_none=True)
@@ -101,9 +125,10 @@ def _source_definition(definition: McpServerDefinitionDTO, target: McpWorkspaceT
 
 
 class McpRegistrations:
-    def __init__(self, owner: McpCatalogOwner, connections: McpConnectionService) -> None:
+    def __init__(self, owner: McpCatalogOwner, connections: McpConnectionService, selection: ToolSelectionReader) -> None:
         self._owner = owner
         self._connections = connections
+        self._selection = selection
         self._lock = asyncio.Lock()
         self._instance = uuid4().hex
         self._receipts: OrderedDict[str, tuple[McpWorkspaceTargetDTO, str, McpRegistrationDTO]] = OrderedDict()
@@ -114,50 +139,59 @@ class McpRegistrations:
             raise LookupError("未能核实此 MCP 注册操作，请检查原目标及配置来源回执，勿自动重试")
         return stored[2]
 
-    async def preview(self, body: McpRegistrationRequestDTO, target: McpWorkspaceTargetDTO, *, actor: _Actor = "user") -> McpRegistrationDTO:
+    async def preview(
+        self, body: McpRegistrationRequestDTO, target: McpWorkspaceTargetDTO, *, agent: AgentRegistrationOrigin | None = None,
+    ) -> McpRegistrationDTO:
         if body.preview_id is not None:
             raise ValueError("预检不接受旧预览身份")
-        return (await self._plan(body, target, actor)).receipt
+        return (await self._plan(body, target, agent)).receipt
 
-    async def submit(self, body: McpRegistrationRequestDTO, target: McpWorkspaceTargetDTO, *, actor: _Actor = "user") -> McpRegistrationDTO:
+    async def submit(
+        self, body: McpRegistrationRequestDTO, target: McpWorkspaceTargetDTO, *, agent: AgentRegistrationOrigin | None = None,
+    ) -> McpRegistrationDTO:
         if not body.preview_id or body.target != target:
             raise PermissionError("MCP 注册需要原目标的预检结果")
-        digest = sha256_jcs([actor, body.model_dump(mode="json")])
+        digest = sha256_jcs([agent or "user", body.model_dump(mode="json")])
         async with self._lock:
             stored = self._receipts.get(body.operation_id)
             if stored is not None:
                 if stored[1] != digest:
                     raise ConfigConflictError("MCP 操作身份已绑定另一项请求")
                 return stored[2]
-            plan = await self._plan(body, target, actor)
+            plan = await self._plan(body, target, agent)
             receipt = plan.receipt
             if receipt.preview_id != body.preview_id:
-                raise ConfigConflictError("MCP 服务、目标或配置基线已改变，请重新预览")
-            # 预检及确认完成后，提交和回执必须一起结算，即使请求端已经离线。
+                raise ConfigConflictError("MCP 发起执行、服务、目标或配置基线已改变，请重新预览")
+            # 预检及身份复核完成后，提交和回执必须一起结算，即使请求端已经离线。
             async def commit() -> None:
                 server_id = receipt.server_id
                 if body.action == "stop":
                     def admit_stop() -> None:
+                        self._authorize(agent)
                         if self._stop_ref(self._check_registration(body)) != plan.stop_ref:
                             raise ConfigConflictError("托管命令已换代，请重新预览")
 
                     await self._owner.disconnect_server(server_id, admit=admit_stop)
                 elif plan.edit is not None:
+                    # 来源预检跨异步边界，交给 writer 前复核最新权限，并锁定预览候选。
+                    self._authorize(agent)
                     with self._owner.writing_registration(plan.server):
                         saved = await self._owner.registration_config.save_source_edit(
                             source_key=_SOURCE, gateway_id=plan.edit.gateway_id, request=plan.edit,
+                            expected_candidate_digest=plan.candidate_digest,
                         )
                     if not saved.edit or saved.edit.state != "active":
                         state = saved.edit.state if saved.edit else "unknown"
                         raise ConfigConflictError(f"MCP 来源尚未生效，操作 {body.operation_id} 状态为 {state}")
                 else:
-                    await self._owner.publish_temporary(server_id, plan.server)
+                    await self._owner.publish_temporary(server_id, plan.server, admit=partial(self._authorize, agent))
                 self._receipts[body.operation_id] = target, digest, receipt
                 if len(self._receipts) > 512:
                     self._receipts.popitem(last=False)
                 if plan.connect:
                     await self._connections.submit(McpConnectionRequestDTO(
                         operation_id="mcp_connect:" + digest[-64:], server_id=server_id, action="connect",
+                        service_route=body.service_route,
                     ))
 
             await run_cleanup_shielded(commit, propagate_cancel=True)
@@ -177,9 +211,20 @@ class McpRegistrations:
             raise ConfigConflictError("只能停止此工作区正在运行的托管命令")
         return row.connection_ref
 
-    async def _plan(self, body: McpRegistrationRequestDTO, target: McpWorkspaceTargetDTO, actor: _Actor) -> _Plan:
+    def _authorize(self, agent: AgentRegistrationOrigin | None) -> None:
+        if agent is not None:
+            config = self._owner.registration_config
+            with config.use_snapshot(config.get_active_snapshot()):
+                if not config.get_tool_policy_resolver(agent.agent_id).allows_custom_tool(
+                    "connections.manage", enabled=config.resolve_agent_tool_policy(agent.agent_id).enabled_extension_names,
+                    selection=self._selection.snapshot(agent.agent_id),
+                ):
+                    raise PermissionError("当前 Agent 已无权管理 MCP 注册")
+
+    async def _plan(self, body: McpRegistrationRequestDTO, target: McpWorkspaceTargetDTO, agent: AgentRegistrationOrigin | None) -> _Plan:
         if body.target != target or target.workspace_id != self._connections.workspace_id or not target.gateway_id:
             raise PermissionError("MCP 注册目标与实际工作区不相符")
+        self._authorize(agent)
         action = body.action
         existing = set(self._owner.server_ids())
         current = None
@@ -191,9 +236,9 @@ class McpRegistrations:
             server_id = body.server_id or _suggest(definition, existing)
             if server_id in existing:
                 raise ConfigConflictError(f"Server ID 已存在: {server_id}")
-            persistent = body.persistent if body.persistent is not None else actor == "user"
+            persistent = body.persistent if body.persistent is not None else agent is None
             registration_id = sha256_jcs([self._instance, body.operation_id, server_id])[-32:]
-            created_by = actor
+            created_by = "agent" if agent else "user"
         else:
             current = self._check_registration(body)
             metadata = current.registration
@@ -226,6 +271,37 @@ class McpRegistrations:
             definition = definition.model_copy(update={"plain_headers": restored})
         name = definition.display_name or server_id
         raw = _source_definition(definition, target)
+        service, route = definition.service, body.service_route
+        if service and service.gateway_id != target.gateway_id and definition.enabled and action != "remove":
+            if route is None:
+                raise PermissionError("跨端 MCP 登记需要明确本次 Gateway 连接与目标插件实例")
+            target_service = {"gateway_id": service.gateway_id, "gateway_connection_id": route.gateway_connection_id}
+            if route.reverse_channel_id:
+                target_service["reverse_channel_id"] = route.reverse_channel_id
+            response, request_id = await self._owner.registration_config.gateway_requests.request(
+                GatewayCall.QUERY, "/api/gateway/service-plugins/" + ("reverse-desktop" if route.reverse_channel_id else "status"),
+                json_body=target_service,
+                target_headers={GATEWAY_REGISTRATION_ID_HEADER: route.registration_id},
+            )
+            if response.status_code != 200:
+                raise ConfigConflictError(f"目标 Gateway 插件状态不可用: HTTP {response.status_code}, request_id={request_id}")
+            envelope = response.json()
+            if route.reverse_channel_id:
+                desktop = ReverseDesktopBindingDTO.model_validate(envelope["data"])
+                matches = (desktop.channel.model_dump() == target_service and desktop.registration_id == route.registration_id
+                           and desktop.instance_id == route.instance_id and desktop.package_version == service.package_version)
+            else:
+                status = PluginRuntimeStatusDTO.model_validate(envelope["data"])
+                matches = any(
+                    slot.gateway_id == service.gateway_id and slot.instance_scope == "gateway" and slot.state == "ready"
+                    and slot.instance is not None and slot.instance.instance_id == route.instance_id
+                    and slot.binding.package_id == service.package_id and slot.binding.plugin_id == service.plugin_id
+                    and slot.binding.package_version == service.package_version for slot in status.plugins
+                )
+            if envelope["request_id"] != request_id or not matches:
+                raise ConfigConflictError("目标 Gateway 的原插件实例已不可用，请重新选择")
+        elif route is not None:
+            raise ValueError("本机、停用或移除的 MCP 服务不能指定跨端连接")
         raw["registration"] = {"registration_id": registration_id, "created_by": created_by, "display_name": name}
         server = None
         if action not in ("remove", "stop"):
@@ -234,10 +310,10 @@ class McpRegistrations:
                 assert server.registration is not None
                 server = replace(server, registration=replace(server.registration, persistent=False))
         edit = None
-        baseline = None
+        candidate_digest = None
         if persistent and action != "stop":
             config = self._owner.registration_config
-            document = config.get_source_document(source_key=_SOURCE, gateway_id=target.gateway_id)
+            document = await run_sync_shielded(config.get_source_document, source_key=_SOURCE, gateway_id=target.gateway_id)
             if server_id in document.source_inherited.get("mcp", {}).get("servers", {}):
                 raise ConfigConflictError("此 ID 已由上层来源定义，请在原来源管理继承及覆盖")
             path = ("settings", "workspace", "mcp", "servers", server_id)
@@ -249,13 +325,14 @@ class McpRegistrations:
                 expected_active_digest=document.active_digest, idempotency_key="mcp-registration:" + body.operation_id,
             )
             candidate = await config.preflight_source_snapshot(source_key=_SOURCE, gateway_id=target.gateway_id, request=edit)
-            baseline = [edit.model_dump(exclude={"jsonc"}), candidate.revision]
+            candidate_digest = candidate.revision
+        baseline = [edit.model_dump(exclude={"jsonc"}), candidate_digest] if edit else None
         preview_id = sha256_jcs([
-            self._instance, actor, body.model_dump(mode="json", exclude={"preview_id"}), server_id, baseline, stop_ref,
+            self._instance, agent or "user", body.model_dump(mode="json", exclude={"preview_id"}), server_id, baseline, stop_ref,
             current.definition.model_dump(mode="json") if current and current.definition else None,
         ])
         receipt = McpRegistrationDTO(
             server_id=server_id, registration_id=registration_id, preview_id=preview_id,
             persistent=persistent, display_name=name, action=action,
         )
-        return _Plan(receipt, server, edit, bool(server and server.enabled and server != current), stop_ref)
+        return _Plan(receipt, server, edit, candidate_digest, bool(server and server.enabled and server != current), stop_ref)

@@ -30,6 +30,8 @@ from tests.support.developer_tools import (
 )
 from tests.support.model_stream.config import ModelStreamReplay, model_stream_replay
 from tests.support.paths import chromium_temporary_environment
+from tests.support.plugin_package import install_plugin, write_guide_plugin
+from tests.support.ports import integration_ports_for_file
 from tests.support.processes.gateway import (
     LOCAL_TOKEN_HEADERS,
     close_gateway_process,
@@ -65,6 +67,7 @@ def create_remote_uri_backend_app() -> ObservedHttp:
 @pytest.fixture(autouse=True)
 def remote_uri_environment(
     request: pytest.FixtureRequest,
+    scenario: str,
     resource_web_assets: Path,
     integration_workspace_config_path: str,
     monkeypatch: pytest.MonkeyPatch,
@@ -79,6 +82,9 @@ def remote_uri_environment(
     config["settings"]["workspace"]["llm"]["model_plans"]["default"]["fallbacks"] = []
     configuration_path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
+    if scenario == "thread-recovery":
+        tunnel = integration_ports_for_file(context.test_file).port("primary-tunnel")
+        monkeypatch.setenv("BACKYARD_TEST_TARGET_TUNNEL_PORTS", json.dumps({"thread-primary": tunnel}))
     with model_stream_replay(
         context.artifacts_dir,
         runtime_root=context.runtime_root_for_node(request.node.nodeid),
@@ -99,7 +105,24 @@ async def _prepare_history_runtime(client: httpx.Client, gateway_id: str, worksp
                                             package_version=package_version, plugin_ids=("terminal", "browser"))
 
 
-@pytest.mark.parametrize("scenario", ("connection-capacity", "resources", "shared-working-copy"))
+def _enable_setup_skill(client: httpx.Client, gateway_id: str, archive: Path) -> None:
+    write_guide_plugin(archive)
+    install_plugin(lambda path, body: client.post(path, json=body), gateway_id=gateway_id, path=str(archive))
+    source = "/api/gateway/config/sources/gateway_mutable_override"
+    current = client.get(source).raise_for_status().json()["data"]
+    config = commentjson.loads(current["jsonc"])
+    entries = config["settings"]["gateway"].setdefault("plugins", {}).setdefault("runtime", {}).setdefault("entries", [])
+    entries.append({"package_id": "guide.example", "plugin_id": "gateway", "package_version": "1.0.0", "enabled": True})
+    saved = client.put(source, json={
+        "gateway_id": gateway_id, "source_key": current["source_key"], "jsonc": json.dumps(config),
+        "base_file_digest": current["file_digest"], "base_layer_revision": current["layer_revision"],
+        "base_layer_digest": current["layer_digest"], "expected_active_revision": current["active_revision"],
+        "expected_active_digest": current["active_digest"], "idempotency_key": "remote-thread-guide",
+    }).raise_for_status().json()["data"]
+    assert saved["edit"]["state"] == "active", saved
+
+
+@pytest.mark.parametrize("scenario", ("connection-capacity", "resources", "shared-working-copy", "thread-recovery"))
 def test_remote_gateway_uri_keeps_owner_across_open_copy_restore_and_route_reuse(
     request: pytest.FixtureRequest,
     remote_uri_environment: ModelStreamReplay,
@@ -119,6 +142,8 @@ def test_remote_gateway_uri_keeps_owner_across_open_copy_restore_and_route_reuse
         (workspace / "AGENTS.md").write_text(f"# 相同名称\nREMOTE-AGENTS-{marker} 😀\n", encoding="utf-8")
     seed_developer_tools_package(prepared_developer_tools_package, network.gateway_homes[1])
     asyncio.run(_prepare_history_runtime(client_b, gateway_b, network.workspace_id, prepared_developer_tools_package.name))
+    if scenario == "thread-recovery":
+        _enable_setup_skill(client_b, gateway_b, context.artifacts_dir / "guide.zip")
 
     def register_remote(port: int, *, name="URI 远端 B", username="uri-integration") -> dict:
         response = client_a.post("/api/gateway/remote-gateways", json={
@@ -156,6 +181,8 @@ def test_remote_gateway_uri_keeps_owner_across_open_copy_restore_and_route_reuse
         "workspaceId": network.workspace_id, "interaction": _interaction(network.workspace_roots[1]),
         "resultPath": str(result_path), "screenshotPath": str(screenshot_path), "scenario": scenario,
         "connections": [primary, alternate],
+        "tunnel": {"port": integration_ports_for_file(context.test_file).port("primary-tunnel"),
+                   "target": original_port} if scenario == "thread-recovery" else None,
     }
     host_actions = []
     with ExitStack() as cleanup, chromium_temporary_environment(
@@ -183,7 +210,12 @@ def test_remote_gateway_uri_keeps_owner_across_open_copy_restore_and_route_reuse
             if not line.startswith("BACKYARD_REMOTE_ACTION "):
                 continue
             action = line.removeprefix("BACKYARD_REMOTE_ACTION ").strip()
-            if action == "stop":
+            if action == "register-primary":
+                assert scenario == "thread-recovery"
+                linked = register_remote(original_port, name="Thread 选中路径", username="thread-primary")
+                selected, = (item for item in linked["remote_gateways"] if item["gateway_connection_id"] != connection_id)
+                receipt = {"action": action, "selected": selected}
+            elif action == "stop":
                 network.stop_gateway(1)
                 receipt = {"action": action, "port": original_port, "stopped": True}
             elif action == "reuse":
@@ -244,6 +276,8 @@ def test_remote_gateway_uri_keeps_owner_across_open_copy_restore_and_route_reuse
     assert result["phase"] == "complete" and result["pageErrors"] == []
     if scenario == "connection-capacity":
         assert result["connectionCapacity"]
+    elif scenario == "thread-recovery":
+        assert result["threadRecovery"]["complete"]
     elif scenario == "shared-working-copy":
         assert result["sharedWorkingCopy"]
         assert result["newWindowWorkingCopyRoute"]["connectionId"] == connection_id
@@ -255,6 +289,15 @@ def test_remote_gateway_uri_keeps_owner_across_open_copy_restore_and_route_reuse
     # 浏览器请求与真实下游 socket 逐一对应，不能只凭编辑器标题判断归属。
     observations = {role: [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
                     for role, path in network.observation_paths.items()}
+    if scenario == "thread-recovery":
+        recovery = result["threadRecovery"]
+        rejected = recovery["refresh"]["requestId"]
+        assert any(item["response_request_id"] == rejected and item["status"] == 401 for item in observations["gateway-a"])
+        assert not any(item["request_id"] == rejected for role in ("gateway-b", "backend-a", "backend-b")
+                       for item in observations[role])
+        for receipt in result["remoteBodyReceipts"]:
+            assert receipt["connectionId"] == recovery["selected"] and receipt["entry"] == gateway_a, receipt
+            assert receipt["registrationId"] == recovery["registration"], receipt
     if scenario == "shared-working-copy":
         for request_id in result["newWindowWorkingCopyRoute"]["requestIds"]:
             assert any(item["request_id"] == request_id and item["response_request_id"] == request_id
@@ -292,7 +335,7 @@ def test_remote_gateway_uri_keeps_owner_across_open_copy_restore_and_route_reuse
     with remote_uri_environment.control._condition:
         calls = {key: count for key, count in remote_uri_environment.control._counters.items()
                  if key.startswith("model_call/")}
-    assert sum(calls.values()) == (1 if scenario == "resources" else 0), calls
+    assert sum(calls.values()) == {"resources": 1, "thread-recovery": 2}.get(scenario, 0), calls
     for marker, workspace in zip(("A", "B"), network.workspace_roots, strict=True):
         expected = "EXTERNAL DISK CHANGE\n" if scenario == "shared-working-copy" and marker == "B" else f"REMOTE-TEXT-{marker} 😀\n"
         assert (workspace / "same-uri.txt").read_text(encoding="utf-8") == expected

@@ -126,7 +126,7 @@ describe("ChatTurn memo 比较", () => {
       <ChatTurn {...chatTurnProps(current)} onForkConversation={onForkConversation} />
     </ChatItemMenuContext.Provider>;
     const forkFromResponse = () => {
-      const source = { closest: () => null, getRootNode: () => ({}), ownerDocument: { getSelection: () => null } };
+      const source = { isConnected: true, closest: () => null, getRootNode: () => ({}), ownerDocument: { getSelection: () => null } };
       renderer!.root.findByProps({ "aria-label": "模型回复" }).props.onKeyDown({
         key: "ContextMenu", target: source, currentTarget: source, preventDefault() {}, stopPropagation() {},
       });
@@ -182,6 +182,7 @@ describe("ChatTurn memo 比较", () => {
     reconstructed.turnId = "job_1";
     reconstructed.turnRevision = 4;
     reconstructed.turnItemsView = "full";
+    reconstructed.activityOutline = first.activityOutline;
     reconstructed.messageStream = { ...first.messageStream };
     act(() => {
       renderer!.update(<MemoProbe value={chatTurnProps(reconstructed)} />);

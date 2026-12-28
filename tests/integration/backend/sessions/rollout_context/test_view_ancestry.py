@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 
 import pytest
+from langchain_core.messages import AIMessage
 
 from app.core.sqlite_state import utc_now_text
 from app.services.infrastructure.rollout_context.storage.catalog.turn_coordinates import (
@@ -14,6 +15,9 @@ from app.services.infrastructure.rollout_context.storage.catalog.turn_coordinate
 )
 from app.services.infrastructure.rollout_context.storage.catalog.view_ancestry import (
     is_view_ancestor,
+)
+from app.services.infrastructure.rollout_context.storage.catalog.view_membership import (
+    ViewCatalog,
 )
 from tests.harness.python.run_context import TestRunContext
 from tests.integration.backend.sessions.rollout_context.test_context_epoch_transition import (
@@ -131,6 +135,29 @@ def test_turn_coordinates_share_frozen_views_and_split_on_write(epoch_case):
         assert connection.execute(
             "SELECT COUNT(DISTINCT turn_set_sequence) FROM context_views WHERE view_id IN (?,?)", (first, second),
         ).fetchone() == (1,)
+
+
+def test_shared_turn_catalog_keeps_completeness_local_to_each_view(epoch_case):
+    case = epoch_case
+    storage = case.saver._storage.storage
+    connection = case.connection
+    parent = case.active_view()
+    branch, = connection.execute("SELECT branch_id FROM context_views WHERE view_id=?", (parent,)).fetchone()
+    selected = storage._view_message_sequences_from_connection(connection, parent)
+    case.checkpoint("later", messages=[case.user, AIMessage(id="sibling", content="另一分支")])
+    # 相同的用户消息对冻结父视图是完整的，独立选集则缺少后来写入的消息。
+    catalog = ViewCatalog()
+    with connection:
+        inherited = storage._create_view(
+            connection, branch, parent, (), utc_now_text(), view_kind="checkpoint", catalog=catalog,
+        )
+        independent = storage._create_view(
+            connection, branch, None, selected, utc_now_text(), view_kind="checkpoint_messages", catalog=catalog,
+        )
+        assert dict(connection.execute(
+            "SELECT view_id,logical_turn_count FROM context_views WHERE view_id IN (?,?,?)",
+            (parent, inherited, independent),
+        )) == {parent: 1, inherited: 1, independent: 0}
 
 
 def test_view_skips_bound_long_parent_chain_queries(epoch_case):

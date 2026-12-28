@@ -381,8 +381,8 @@ async def test_event_unavailable_keeps_durable_truth_and_records_error(
     assert "resource_id=terminal_1, state=released" in detail
     assert "stage=resource-state-notify, error=RuntimeError" in detail
     assert private not in detail and "event unavailable" not in detail and "ledger-log-secret" not in detail
-    assert any(record.exc_info and record.exc_info[1] is original_error for record in caplog.records)
-    assert str(original_error) in caplog.text
+    diagnostic, = [record for record in caplog.records if str(original_error) in record.message]
+    assert diagnostic.exc_info is None and "fail_publish" in diagnostic.message
     if sink_fails:
         assert "diagnostic_sink_error=OSError" in detail
         assert any(str(sink_error) in note for note in original_error.__notes__)
@@ -396,9 +396,7 @@ async def test_event_unavailable_keeps_durable_truth_and_records_error(
     else:
         assert [event.resource_id for event in attempted] == ["terminal_1"]
         assert not deliveries
-    assert any(
-        "resource.state 事件发布失败" in record.message for record in caplog.records
-    )
+    assert "resource.state 事件发布失败" in diagnostic.message
 
 
 @pytest.mark.asyncio
@@ -671,9 +669,9 @@ def test_load_rejects_changed_identity_without_replacing_occupancy(
         ExternalResourceLeaseLedger(state_path=path)
     assert path.read_bytes() == damaged
     assert str(path) not in str(caught.value)
-    assert caught.value.__cause__ is not None
-    assert any(record.exc_info and record.exc_info[1] is caught.value.__cause__ for record in caplog.records)
-    assert str(path) in caplog.text
+    assert isinstance(caught.value.__cause__, TypeError)
+    diagnostic, = [record for record in caplog.records if str(path) in record.message]
+    assert diagnostic.exc_info is None and str(caught.value.__cause__) in diagnostic.message
     path.write_bytes(original)
     repaired = ExternalResourceLeaseLedger(state_path=path)
     active = repaired.get_lease("active")

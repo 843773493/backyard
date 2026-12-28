@@ -34,13 +34,15 @@ message DerivedItemReferenceDTO {
   string session_id = 1;
   string thread_id = 2;
   string item_id = 3;
-  string content_hash = 4;
+  reserved 4;
+  reserved "content_hash";
+  int64 item_sequence = 5;
 }
 
 message DerivedDispatchReferenceDTO {
   string assembly_id = 1;
   string model_call_id = 2;
-  string request_hash = 3;
+  optional string request_hash = 3;
   string reference_hash = 4;
 }
 

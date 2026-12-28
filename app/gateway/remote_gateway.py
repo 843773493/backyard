@@ -7,6 +7,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 from uuid import uuid4
 
+import httpx
+
 from app.core.path_utils import get_gateway_root
 from app.core.shielded_cleanup import run_sync_shielded
 from app.gateway.config import (
@@ -15,7 +17,6 @@ from app.gateway.config import (
     resolve_gateway_path,
 )
 from app.gateway.credentials import (
-    FederationCredential,
     FederationCredentialStore,
     load_or_create_gateway_id,
 )
@@ -23,6 +24,7 @@ from app.gateway.federation import (
     FEDERATION_PROTOCOL_VERSION,
     RemoteGatewayConnection,
     RemoteIdentityError,
+    RemotePairingRequired,
     build_remote_gateway_connection_id,
     discover_remote_gateway,
     obtain_pairing_credential_over_ssh,
@@ -575,12 +577,15 @@ async def reconnect_remote_gateway(
     health_request_timeout_seconds: float = 2,
     health_poll_interval_seconds: float = 0.5,
     expected_revision: str | None = None,
+    re_pair_revision: str | None = None,
 ) -> tuple[WorkspaceTarget, ...]:
     connection = registry.remote_gateway_connection(connection_id)
     if not connection.enabled and expected_revision is None:
         raise PermissionError("远端连接已停用，请先启用")
     if registry.connection_owner is not None and expected_revision is None:
-        return await registry.connection_owner.reconnect(connection_id)
+        return await registry.connection_owner.reconnect(connection_id, re_pair_revision=re_pair_revision)
+    if re_pair_revision is not None:
+        raise ValueError("只有运行中的连接管理器可以重新配对")
     return await restore_remote_gateway(
         registry=registry, connection_id=connection_id, log_dir=log_dir, expected_revision=expected_revision,
         health_request_timeout_seconds=health_request_timeout_seconds,
@@ -588,60 +593,72 @@ async def reconnect_remote_gateway(
     )
 
 
-async def _renew(connection: RemoteGatewayConnection, original: FederationCredential) -> FederationCredential:
-    try:
-        credential = await run_sync_shielded(
-            obtain_pairing_credential_over_ssh, connection_id=connection.connection_id,
-            local_gateway_id=original.peer_gateway_id, host=connection.host, port=connection.port,
-            remote_gateway_port=connection.remote_gateway_port, username=connection.username,
-            private_key_path=Path(connection.private_key_path) if connection.private_key_path else None,
-            ssh_config_host=connection.ssh_config_host, remote_pair_command=connection.remote_pair_command,
-            expected_gateway_id=connection.remote_gateway_id,
-        )
-    except Exception as error:
-        raise PermissionError("无法确认原 SSH 授权续期结果，请检查对端配对记录") from error
-    if (credential.connection_id != original.connection_id or credential.peer_gateway_id != original.peer_gateway_id
-            or credential.expired):
-        raise PermissionError("续期结果与原配对身份不符或已过期")
-    return credential
-
-
 async def restore_remote_gateway(
     *, registry: GatewayWorkspaceRegistry, connection_id: str, log_dir: Path,
     health_request_timeout_seconds: float, health_poll_interval_seconds: float,
-    expected_revision: str | None = None,
+    expected_revision: str | None = None, re_pair_revision: str | None = None,
 ) -> tuple[WorkspaceTarget, ...]:
-    """复用原凭据和健康隧道；仅发布本次登记已核实的完整投影。"""
+    """先核实原凭据，只有已确认的显式重新配对才可建立新授权。"""
     generation = registry.connection_generation(connection_id)
     connection = registry.remote_gateway_connection(connection_id)
     if not connection.enabled and expected_revision is None:
         raise PermissionError("远端连接已停用，请先启用")
     store = FederationCredentialStore(storage_path=get_gateway_root() / "credentials" / "federation.json")
     original = next((item for item in store.list_all() if item.connection_id == connection_id), None)
-    if original is None or original.peer_gateway_id != load_or_create_gateway_id(get_gateway_root() / "identity.json"):
-        raise PermissionError("远端连接缺少属于当前入口的配对凭据，请检查授权")
-    credential = original
+    local_id = load_or_create_gateway_id(get_gateway_root() / "identity.json")
+    if original is not None and original.peer_gateway_id != local_id:
+        raise RemoteIdentityError("原配对凭据不属于当前入口 Gateway")
+    if original is None and re_pair_revision is None:
+        raise RemotePairingRequired("远端连接缺少配对凭据，请重新配对")
+
+    def check_registration() -> None:
+        if registry.connection_generation(connection_id) != generation:
+            raise ValueError("连接在重连期间已变化，请按最新连接重新读取")
+        if expected_revision is not None:
+            registry.assert_remote_connection_revision(connection_id, expected_revision)
+        if re_pair_revision is not None and registry.remote_connection_revision(connection_id) != re_pair_revision:
+            raise ValueError("连接参数已变化，请核对后重新配对")
+
     existing = registry.reusable_tunnel(connection_id)
     runtime = existing or await start_remote_gateway_tunnel(
         connection=connection, log_dir=log_dir, health_request_timeout_seconds=health_request_timeout_seconds,
         health_poll_interval_seconds=health_poll_interval_seconds,
     )
     try:
-        if original.expired:
-            # 网络故障不触发重签。只有原记录过期，才允许目标在锁内核实旧授权并续期。
-            with registry.reserve_pairing(connection_id):
-                credential = await _renew(connection, original)
-        manifest, remote_workspaces = await discover_remote_gateway(
-            gateway_url=runtime.service_urls["workspace_api"], credential=credential,
-            expected_remote_gateway_id=connection.remote_gateway_id,
-        )
+        credential = original
+        refresh = re_pair_revision is not None or original is None or original.expired
+        while True:
+            if refresh:
+                check_registration()
+                with registry.reserve_pairing(connection_id):
+                    credential = await run_sync_shielded(
+                        obtain_pairing_credential_over_ssh, connection_id=connection_id,
+                        local_gateway_id=local_id, host=connection.host, port=connection.port,
+                        remote_gateway_port=connection.remote_gateway_port, username=connection.username,
+                        private_key_path=Path(connection.private_key_path) if connection.private_key_path else None,
+                        ssh_config_host=connection.ssh_config_host, remote_pair_command=connection.remote_pair_command,
+                        expected_gateway_id=connection.remote_gateway_id, re_pair=re_pair_revision is not None,
+                    )
+            assert credential is not None
+            try:
+                manifest, remote_workspaces = await discover_remote_gateway(
+                    gateway_url=runtime.service_urls["workspace_api"], credential=credential,
+                    expected_remote_gateway_id=connection.remote_gateway_id,
+                )
+                break
+            except httpx.HTTPStatusError as error:
+                if error.response.status_code == 403:
+                    raise PermissionError("目标 Gateway 拒绝访问，请检查对端授权（403）") from error
+                if error.response.status_code != 401:
+                    raise
+                if refresh:
+                    raise RemotePairingRequired("目标 Gateway 仍拒绝配对凭据（401），请核对目标后重新配对") from error
+                # 只对联邦发现做一次原授权核验，绝不重发业务请求。
+                refresh = True
         if manifest["protocol_version"] != connection.protocol_version or manifest["gateway_id"] != connection.remote_gateway_id:
             raise RemoteIdentityError("远程 Gateway 身份或协议版本与登记不一致")
-        if registry.connection_generation(connection_id) != generation:
-            raise ValueError("连接在重连期间已变化，请按最新连接重新读取")
-        if expected_revision is not None:
-            registry.assert_remote_connection_revision(connection_id, expected_revision)
-        if original not in store.list_all():
+        check_registration()
+        if credential is original and original not in store.list_all():
             raise PermissionError("重连期间原配对凭据已变化，请重新核验")
         runtime.assert_healthy()
         if credential is not original:

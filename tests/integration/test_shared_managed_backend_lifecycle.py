@@ -9,7 +9,7 @@ import re
 import signal
 import sqlite3
 from collections.abc import AsyncIterator
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 from dataclasses import dataclass, field
 from pathlib import Path
 from uuid import uuid4
@@ -22,6 +22,7 @@ from fastapi import FastAPI, HTTPException
 
 from app.core.gateway_credentials import get_gateway_local_token
 from app.core.trace_middleware import TraceMiddleware
+from app.domain.agent_memory import HistoryMemory, MemorySource
 from app.gateway.credentials import (
     FederationCredential,
     FederationCredentialStore,
@@ -34,6 +35,11 @@ from app.gateway.routes.workspaces_managed import router as managed_workspaces_r
 from app.gateway.runtime.controller import GatewayWorkspaceRuntimeController
 from app.gateway.runtime.port_forwarding import PortForwardManager
 from app.gateway.runtime.workspace import WorkspaceRuntime
+from app.schemas.internal_v2.agent_memory import MemoryRoute
+from app.services.infrastructure.agent_memory.store import (
+    AgentMemoryStore,
+    history_contribution_id,
+)
 from app.services.infrastructure.session_trace.store import TraceEventStore
 from app.testing.model_stream import build_cassette, chat_completion_frames
 from tests.harness.python.run_context import TestRunContext
@@ -185,6 +191,10 @@ async def shared_backend_case(request: pytest.FixtureRequest) -> AsyncIterator[S
 
 
 async def _join_group(case: SharedBackendCase):
+    # Gateway 先监听再恢复 Backend。代次须取自真正启动完成的主挂载。
+    async with asyncio.timeout(60):
+        while (await case.client.get("/api/v1/health")).status_code == 503:
+            await asyncio.sleep(0.25)
     initial = await case.data("GET", "/api/gateway/workspaces")
     primary = next(item for item in initial["items"] if item["system_default"])
     added = await case.data("POST", "/api/gateway/workspaces/local", json={
@@ -204,13 +214,83 @@ async def test_memory_audience_uses_target_mount_on_shared_backend(shared_backen
     origin, target = ({"X-Backyard-Target-Gateway-Id": joined["gateway_id"], "X-Backyard-Workspace-Id": workspace}
                       for workspace in (primary, secondary))
     endpoint = "/api/v1/agent-memory"
-    for audience in ("workspace", "home"):
-        await case.data("POST", f"{endpoint}/writes/{uuid4().hex}", headers=target,
+    personal = "/api/gateway/agent-memory"
+    home = {"X-Backyard-Target-Gateway-Id": joined["gateway_id"]}
+    operation = "/writes/" + uuid4().hex
+    for prefix, headers, audience in ((endpoint, target, "workspace"), (personal, home, "home")):
+        await case.data("POST", prefix + operation, headers=headers,
                         json={"action": "create", "text": audience, "audience": audience})
-    resolved_origin = await case.data("POST", endpoint + "/read", headers=origin, json={})
-    resolved_target = await case.data("POST", endpoint + "/read", headers=target, json={})
-    assert {entry["text"] for entry in resolved_origin["entries"]} == {"home"}
-    assert {entry["text"] for entry in resolved_target["entries"]} == {"workspace", "home"}
+    assert (case.backyard_home / "state/agent-memory.sqlite").is_file()
+    assert all((root / ".bkyd/agent-memory.sqlite").is_file() for root in case.roots)
+    assert await case.data("GET", endpoint + operation, headers=origin) == {"status": "unknown"}
+    assert not (await case.data("POST", endpoint + "/read", headers=origin, json={}))["entries"]
+    assert [row["text"] for row in (await case.data("POST", endpoint + "/read", headers=target, json={}))["entries"]] == ["workspace"]
+    assert [row["text"] for row in (await case.data("POST", personal + "/read", headers=home, json={}))["entries"]] == ["home"]
+
+    writers = [{**home, "X-Backyard-Memory-Workspace-Id": workspace,
+                "X-Backyard-Backend-Generation": joined["backend_generation"]} for workspace in (primary, secondary)]
+    write = personal + "/writes/" + uuid4().hex
+    body = {"action": "create", "audience": "home", "text": "第一工作区提交"}
+    receipt = await case.data("POST", write, headers=writers[0], json=body)
+    assert await case.data("GET", write, headers=writers[0]) == receipt
+    forged = {**writers[1], "X-Backyard-Memory-Actor": f"{joined['gateway_id']}/{primary}"}
+    assert await case.data("GET", write, headers=forged) == {"status": "unknown"}
+    assert (await case.client.post(write, headers=writers[1], json=body)).status_code == 409
+    assert (await case.client.get(write, headers={**writers[0], "Origin": "http://localhost"})).status_code == 403
+    publication = personal + "/publications/" + uuid4().hex
+    await case.data("POST", publication, headers=writers[0], json={
+        "audience": "home", "entries": [{"contribution_id": "one", "text": "独立贡献"}],
+    })
+    assert (await case.client.post(publication + "/withdraw", headers=writers[1], json={"contribution_id": "one"})).status_code == 409
+    assert (await case.data("GET", publication, headers=writers[1]))["revision"] is None
+    stopped = await case.data("POST", f"/api/gateway/workspaces/{secondary}/runtime/stop")
+    assert stopped["affected_workspace_ids"] == [secondary]
+    assert await case.data("GET", write, headers=writers[0]) == receipt
+    await case.data("POST", f"/api/gateway/workspaces/{secondary}/runtime/start")
+    assert [row["text"] for row in (await case.data("POST", endpoint + "/read", headers=target, json={}))["entries"]] == ["workspace"]
+
+
+@pytest.mark.asyncio
+async def test_memory_withdrawal_stays_with_removed_workspace(shared_backend_case: SharedBackendCase) -> None:
+    case = shared_backend_case
+    primary, secondary, joined = await _join_group(case)
+    gateway = joined["gateway_id"]
+    action = uuid4().hex
+    source = MemorySource(gateway, primary, "ses_" + uuid4().hex, "thr_" + uuid4().hex)
+    entry = HistoryMemory(source, None, "frozen-boundary", "已失效的约定")
+    contribution = history_contribution_id(action, source)
+    path = f"/api/gateway/agent-memory/publications/{action}/withdraw"
+
+    def writer(member):
+        return {"X-Backyard-Target-Gateway-Id": gateway, "X-Backyard-Memory-Workspace-Id": member["workspace_id"],
+                "X-Backyard-Backend-Generation": member["backend_generation"]}
+
+    # 经原 owner 登记交接，目标已收，发起库仍未登记结果。
+    with closing(AgentMemoryStore.workspace(case.roots[1], secondary)) as sender:
+        default = await case.data("GET", "/api/gateway/agent-memory/default", headers=writer(joined))
+        route = MemoryRoute.model_validate(default["route"])
+        assert sender.begin_delivery(action, "input", route, origin_workspace_id=secondary, sources=(entry,))
+        assert sender.begin_forwarded_withdrawal(action, source)
+        await case.data("POST", path, headers=writer(joined), json={"contribution_id": contribution})
+        await case.data("DELETE", f"/api/gateway/workspaces/{secondary}")
+
+        async def register(root):
+            listing = await case.data("POST", "/api/gateway/workspaces/local", json={"root_path": str(root), "name": "Secondary"})
+            return next(member for member in listing["items"] if member["name"] == "Secondary")
+
+        replacement = case.context.workspace_root / "replacement"
+        replacement.mkdir()
+        other = await register(replacement)
+        assert other["workspace_id"] != secondary
+        assert await case.data("GET", f"{path}/{contribution}", headers=writer(other)) == {"status": "unknown"}
+        assert sender.forwarded_history_routes(secondary)
+        await case.data("DELETE", f"/api/gateway/workspaces/{other['workspace_id']}")
+        restored = await register(case.roots[1])
+        assert restored["workspace_id"] == secondary
+        assert await case.data("GET", f"{path}/{contribution}", headers=writer(restored)) == {"status": "committed"}
+        async with asyncio.timeout(20):
+            while sender.forwarded_history_routes(secondary):
+                await asyncio.sleep(0.05)
 
 
 @pytest.fixture

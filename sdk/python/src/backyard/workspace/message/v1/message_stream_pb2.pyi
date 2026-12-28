@@ -713,7 +713,7 @@ class RecoveryState(_message.Message):
     def __init__(self, status: _Optional[str] = ..., code: _Optional[str] = ..., message: _Optional[str] = ..., resumable: _Optional[bool] = ...) -> None: ...
 
 class StreamSnapshot(_message.Message):
-    __slots__ = ("snapshot_seq", "stream_status", "agent_loop_status", "current_model_call_id", "current_attempt", "blocks", "tool_executions", "interrupt_request_id", "interrupt_status", "failure", "resumable", "tool_calls", "model_calls", "activities", "resource_refs", "active_state", "interrupt_state", "recovery", "workspace_id", "terminal_commit_id", "terminal_outcome", "execution_id", "started_at")
+    __slots__ = ("snapshot_seq", "stream_status", "agent_loop_status", "current_model_call_id", "current_attempt", "blocks", "tool_executions", "interrupt_request_id", "interrupt_status", "failure", "resumable", "tool_calls", "model_calls", "activities", "resource_refs", "active_state", "interrupt_state", "recovery", "workspace_id", "terminal_commit_id", "terminal_outcome", "execution_id", "started_at", "stream_epoch")
     SNAPSHOT_SEQ_FIELD_NUMBER: _ClassVar[int]
     STREAM_STATUS_FIELD_NUMBER: _ClassVar[int]
     AGENT_LOOP_STATUS_FIELD_NUMBER: _ClassVar[int]
@@ -737,6 +737,7 @@ class StreamSnapshot(_message.Message):
     TERMINAL_OUTCOME_FIELD_NUMBER: _ClassVar[int]
     EXECUTION_ID_FIELD_NUMBER: _ClassVar[int]
     STARTED_AT_FIELD_NUMBER: _ClassVar[int]
+    STREAM_EPOCH_FIELD_NUMBER: _ClassVar[int]
     snapshot_seq: int
     stream_status: StreamStatus
     agent_loop_status: str
@@ -760,7 +761,8 @@ class StreamSnapshot(_message.Message):
     terminal_outcome: str
     execution_id: str
     started_at: str
-    def __init__(self, snapshot_seq: _Optional[int] = ..., stream_status: _Optional[_Union[StreamStatus, str]] = ..., agent_loop_status: _Optional[str] = ..., current_model_call_id: _Optional[str] = ..., current_attempt: _Optional[int] = ..., blocks: _Optional[_Iterable[_Union[MessageBlockSnapshot, _Mapping]]] = ..., tool_executions: _Optional[_Iterable[_Union[ToolExecutionSnapshot, _Mapping]]] = ..., interrupt_request_id: _Optional[str] = ..., interrupt_status: _Optional[str] = ..., failure: _Optional[_Union[StreamFailure, _Mapping]] = ..., resumable: _Optional[bool] = ..., tool_calls: _Optional[_Iterable[_Union[ToolCall, _Mapping]]] = ..., model_calls: _Optional[_Iterable[_Union[ModelCallSnapshot, _Mapping]]] = ..., activities: _Optional[_Iterable[_Union[Activity, _Mapping]]] = ..., resource_refs: _Optional[_Iterable[_Union[ResourceRef, _Mapping]]] = ..., active_state: _Optional[_Union[ActiveState, _Mapping]] = ..., interrupt_state: _Optional[_Union[InterruptState, _Mapping]] = ..., recovery: _Optional[_Union[RecoveryState, _Mapping]] = ..., workspace_id: _Optional[str] = ..., terminal_commit_id: _Optional[int] = ..., terminal_outcome: _Optional[str] = ..., execution_id: _Optional[str] = ..., started_at: _Optional[str] = ...) -> None: ...
+    stream_epoch: str
+    def __init__(self, snapshot_seq: _Optional[int] = ..., stream_status: _Optional[_Union[StreamStatus, str]] = ..., agent_loop_status: _Optional[str] = ..., current_model_call_id: _Optional[str] = ..., current_attempt: _Optional[int] = ..., blocks: _Optional[_Iterable[_Union[MessageBlockSnapshot, _Mapping]]] = ..., tool_executions: _Optional[_Iterable[_Union[ToolExecutionSnapshot, _Mapping]]] = ..., interrupt_request_id: _Optional[str] = ..., interrupt_status: _Optional[str] = ..., failure: _Optional[_Union[StreamFailure, _Mapping]] = ..., resumable: _Optional[bool] = ..., tool_calls: _Optional[_Iterable[_Union[ToolCall, _Mapping]]] = ..., model_calls: _Optional[_Iterable[_Union[ModelCallSnapshot, _Mapping]]] = ..., activities: _Optional[_Iterable[_Union[Activity, _Mapping]]] = ..., resource_refs: _Optional[_Iterable[_Union[ResourceRef, _Mapping]]] = ..., active_state: _Optional[_Union[ActiveState, _Mapping]] = ..., interrupt_state: _Optional[_Union[InterruptState, _Mapping]] = ..., recovery: _Optional[_Union[RecoveryState, _Mapping]] = ..., workspace_id: _Optional[str] = ..., terminal_commit_id: _Optional[int] = ..., terminal_outcome: _Optional[str] = ..., execution_id: _Optional[str] = ..., started_at: _Optional[str] = ..., stream_epoch: _Optional[str] = ...) -> None: ...
 
 class MessageStreamEvent(_message.Message):
     __slots__ = ("event_id", "session_id", "turn_id", "turn_stream_id", "event_seq", "emitted_at", "type", "model_call_id", "block_id", "tool_execution_id", "job_id", "workspace_id", "tool_call_id", "tool_invocation_id", "tool_attempt_id", "thread_id", "execution_id", "stream_opened", "model_started", "model_completed", "model_retrying", "model_failed", "block_started", "block_delta", "block_completed", "tool_call", "tool_call_delta", "tool_call_completed", "tool_started", "tool_completed", "interrupt_requested", "interrupt_rejected", "stream_completed", "stream_interrupted", "stream_failed", "stream_snapshot", "activity", "model_usage", "tool_items_committed", "block_items_committed")

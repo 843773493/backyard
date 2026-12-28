@@ -66,6 +66,7 @@ class StepDTO(TimestampedDTO):
 class JobControlRequest(BaseModel):
     scope: ControlScope = ControlScope.job
     action: ControlAction
+    expected_pause_id: str | None = Field(default=None, min_length=1)
     agent_id: str | None = None
     step_id: str | None = None
     message: str | None = None
@@ -88,3 +89,4 @@ class JobControlResponseDTO(BaseModel):
     thread_id: str = Field(min_length=1)
     status: JobStatus
     control_state: str
+    pause_id: str | None = None

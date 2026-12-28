@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from itertools import chain
+from copy import deepcopy
+from itertools import chain, islice
+from sys import getsizeof
 
 from langchain_core.messages import (
     AnyMessage,
@@ -71,6 +73,69 @@ def replay_message_values(
     return _messages_delta_reducer(base, batches)
 
 
+class MessageWindow(Sequence[BaseMessage]):
+    """固定可见边界，共享只追加的消息数组。条件边的试读不发布新成员。"""
+
+    __slots__ = ("_ids", "_rows", "_stop", "_tail")
+
+    def __init__(self, rows: list[BaseMessage], ids: set[str | None] | None = None, tail: Sequence[BaseMessage] = ()) -> None:
+        self._rows = rows
+        self._stop = len(rows)
+        self._ids = {message.id for message in rows} if ids is None else ids
+        self._tail = tail
+
+    def __len__(self):
+        return self._stop + len(self._tail)
+
+    def __iter__(self):
+        return chain(islice(self._rows, self._stop), self._tail)
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, (list, MessageWindow)):
+            return NotImplemented
+        return len(self) == len(other) and all(a is b or a == b for a, b in zip(self, other, strict=True))
+
+    def __getitem__(self, index):
+        position = range(len(self))[index]
+        if isinstance(position, range):
+            return [self[i] for i in position]
+        return self._rows[position] if position < self._stop else self._tail[position - self._stop]
+
+    def retained_sizes(self) -> tuple[int, int]:
+        # 消息和 ID 字符串已按正文计量。列表和索引随追加共享，尾部容器与可见边界独占。
+        return getsizeof(self._ids) + getsizeof(self._rows), getsizeof(self) + getsizeof(self._tail) + getsizeof(self._stop)
+
+    def __deepcopy__(self, memo):
+        # 公共快照和持久基准仍交付原生列表，不带后续成员或索引。
+        return deepcopy(list(self), memo)
+
+    def preview(self, writes: Sequence[object], *, freeze_ids: bool = False) -> MessageWindow | None:
+        if self._tail or self._stop != len(self._rows) or None in self._ids or "" in self._ids or len(self._ids) != self._stop:
+            return None
+        added = set()
+        for write in writes:
+            for message in write if isinstance(write, list) else [write]:
+                if not isinstance(message, BaseMessage) or isinstance(message, (RemoveMessage, BaseMessageChunk)):
+                    return None
+                key = message.id
+                if not isinstance(key, str) or not key or key in self._ids or key in added:
+                    return None
+                added.add(key)
+        # 已证实不触及前缀，仍交官方 reducer 处理当前写入。
+        tail = _messages_delta_reducer([], list(writes))
+        if freeze_ids:
+            # 图节点仍持有其可变输出，不能让它随后改写已进入索引的 ID。Saver 已独立冻结写入。
+            tail = [message.model_copy() for message in tail]
+        return MessageWindow(self._rows, self._ids, tail)
+
+    def publish(self) -> MessageWindow:
+        if len(self._rows) != self._stop:
+            raise RuntimeError("图消息追加前驱已变化")
+        self._rows.extend(self._tail)
+        self._ids.update(message.id for message in self._tail)
+        return MessageWindow(self._rows, self._ids)
+
+
 class MessagesDeltaChannel(DeltaChannel[list[AnyMessage]]):
     """使用官方基准、计数和重放协议，保留产品既有消息输入语义。"""
 
@@ -81,6 +146,13 @@ class MessagesDeltaChannel(DeltaChannel[list[AnyMessage]]):
         if reducer is not _messages_delta_reducer:
             raise ValueError("messages Delta 必须使用官方消息 reducer")
         super().__init__(reducer, typ, snapshot_frequency=snapshot_frequency)
+        self._preview = False
+
+    def copy(self):
+        # LangGraph local_read(fresh=True) 复制通道后叠加当前节点的写入。
+        channel = self.from_checkpoint(self.value) if isinstance(self.value, MessageWindow) else super().copy()
+        channel._preview = True
+        return channel
 
     def update(self, values: Sequence[object]) -> bool:
         if not values:
@@ -103,7 +175,17 @@ class MessagesDeltaChannel(DeltaChannel[list[AnyMessage]]):
             changed = super().update(values)
             self.value = [] if self.value is None else _messages(self.value, require_ids=False)
             return changed
-        self.value = replay_message_values(self.get() if self.is_available() else [], values, require_ids=False)
+        base = self.get() if self.is_available() else []
+        if isinstance(base, MessageWindow):
+            window = base
+        else:
+            # 旧批次或显式覆盖后的第一次追加重新建立身份索引，普通步骤只冻结增量。
+            window = MessageWindow([message.model_copy() for message in _messages(base, require_ids=False)])
+        preview = window.preview(values, freeze_ids=True)
+        if preview is None:
+            self.value = replay_message_values(list(base), values, require_ids=False)
+        else:
+            self.value = preview if self._preview else preview.publish()
         return True
 
     def replay_writes(self, writes: Sequence[PendingWrite]) -> None:
@@ -137,6 +219,6 @@ def message_snapshot_metadata(metadata: Mapping[str, object]) -> dict[str, objec
     }}
 
 
-def message_snapshot(messages: list[AnyMessage]) -> _DeltaSnapshot:
+def message_snapshot(messages: list[AnyMessage] | MessageWindow) -> _DeltaSnapshot:
     """隔离框架基准封装，手动写入方仍只处理完整消息列表。"""
     return _DeltaSnapshot(messages)

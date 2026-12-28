@@ -1,4 +1,4 @@
-"""模型构建失败在列表与首选模型入口共享公开事实，原异常留在诊断中。"""
+"""模型构建失败在列表与首选模型入口共享公开事实，诊断不展开校验输入。"""
 
 from __future__ import annotations
 
@@ -81,7 +81,7 @@ def test_provider_native_failure_does_not_become_a_public_runtime_error(
     original_args = error.args
     blocked = tmp_path / "provider-log-blocker"
     blocked.write_bytes(b"keep log obstruction")
-    diagnostics: list[BaseException] = []
+    diagnostics: list[str] = []
 
     class FailingLog(logging.Handler):
         def emit(self, record: logging.LogRecord) -> None:
@@ -115,16 +115,20 @@ def test_provider_native_failure_does_not_become_a_public_runtime_error(
         assert error.args == original_args
         if broken_log:
             assert len(diagnostics) == 1
-            assert type(error).__name__ in diagnostics[0] and location in diagnostics[0]
+            diagnostic = diagnostics[0]
             assert "diagnostic_sink_error=NotADirectoryError" in message
             assert any(str(blocked) in note for note in error.__notes__)
         else:
             # 安全诊断沿日志正文发布，不再把原异常对象塞回 exc_info。
-            assert any(
-                type(error).__name__ in record.getMessage() and location in record.getMessage()
-                for record in caplog.records
-            )
+            diagnostic, = [record.getMessage() for record in caplog.records if record.name == failures.logger.name]
             assert "configuration-failure" in caplog.text
+        assert type(error).__name__ in diagnostic
+        if isinstance(error, ValidationError):
+            # 字典键来自校验输入，并非操作系统确认的文件位置。
+            assert location not in diagnostic and "<path>" in diagnostic and "int_parsing" in diagnostic
+            assert "input_value" not in diagnostic
+        else:
+            assert location in diagnostic
     finally:
         failures.logger.removeHandler(handler)
         handler.close()

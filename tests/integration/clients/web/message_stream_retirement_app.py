@@ -1,4 +1,4 @@
-"""控制真实消息流维护的触发时刻和文件清理屏障。"""
+"""控制真实消息流维护的触发时刻和过期交接屏障。"""
 
 import asyncio
 from dataclasses import asdict
@@ -10,14 +10,15 @@ from fastapi import Depends, Header
 
 import app.workspace_lifecycle as lifecycle
 from app.api.deps import verify_local_token, workspace_container_scope
+from app.services.infrastructure.message_stream_index import MessageStreamIndex
 from app.services.infrastructure.message_stream_store import MessageStreamStore
 from tests.support.e2e_control.backend_app import app
 
 _start_maintenance = lifecycle.start_maintenance
-_remove_process_files = MessageStreamStore._remove_process_files
+_finish_cleanup = MessageStreamIndex.finish_cleanup
 _registered: dict[str, MaintenanceTask] = {}
-_deletion_entered = Event()
-_allow_deletion = Event()
+_cleanup_entered = Event()
+_allow_cleanup = Event()
 _target: str | None = None
 
 
@@ -29,16 +30,22 @@ def _observe_registration(tasks, *, identity, **kwargs):
     return _start_maintenance((item for item in tasks if item is not task), identity=identity, **kwargs)
 
 
-def _pause_one_deletion(store, session_id, stream_id):
+def _pause_one_cleanup(index, stream_id):
     if stream_id == _target:
-        _deletion_entered.set()
-        if not _allow_deletion.wait(30):
-            raise TimeoutError("浏览器未释放文件清理屏障")
-    return _remove_process_files(store, session_id, stream_id)
+        assert index.stream(stream_id).required_files == 0
+        _cleanup_entered.set()
+        if not _allow_cleanup.wait(30):
+            raise TimeoutError("浏览器未释放过期交接屏障")
+    return _finish_cleanup(index, stream_id)
+
+
+def _reject_file_cleanup(*_args):
+    raise AssertionError("内存流回收不应启动文件删除")
 
 
 lifecycle.start_maintenance = _observe_registration
-MessageStreamStore._remove_process_files = _pause_one_deletion
+MessageStreamIndex.finish_cleanup = _pause_one_cleanup
+MessageStreamStore._remove_process_files = _reject_file_cleanup
 
 
 @app.post(
@@ -51,15 +58,15 @@ async def run_retirement(
 ):
     global _target
     _target = turn_stream_id
-    _deletion_entered.clear()
-    _allow_deletion.clear()
+    _cleanup_entered.clear()
+    _allow_cleanup.clear()
     try:
         # 若原维护回调跳过了占用项，触发下一批复检。
         batches = []
         for _ in range(5):
             batch = asdict(await _registered[workspace_id].run())
             batches.append(batch)
-            if _deletion_entered.is_set():
+            if _cleanup_entered.is_set():
                 return {**batch, "batches": batches}
             await asyncio.sleep(0.1)
         raise RuntimeError(f"后续回收周期均未进入目标流清理: {batches}")
@@ -69,10 +76,10 @@ async def run_retirement(
 
 @app.get("/api/internal/test-message-stream-retirement", include_in_schema=False)
 async def retirement_status(_: Annotated[str, Depends(verify_local_token)]):
-    return {"deleting": _deletion_entered.is_set()}
+    return {"retiring": _cleanup_entered.is_set()}
 
 
 @app.put("/api/internal/test-message-stream-retirement", include_in_schema=False)
 async def release_retirement(_: Annotated[str, Depends(verify_local_token)]):
-    _allow_deletion.set()
+    _allow_cleanup.set()
     return {"released": True}

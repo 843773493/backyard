@@ -21,7 +21,7 @@ import { IEditorGroupsService } from '../../../upstream/src/vs/workbench/service
 import type { ISettingsEditorOptions } from '../../../upstream/src/vs/workbench/services/preferences/common/preferences.js';
 import type { ITextEditorOptions } from '../../../upstream/src/vs/platform/editor/common/editor.js';
 import type { TargetSettingsLocation } from '../scope.js';
-import { ConfigurationSourceOwner, sourceStatus } from './sourceOwner.js';
+import { ConfigurationSourceOwner, sourceEditorChoice, sourceStatus, workspaceSourceInfo } from './sourceOwner.js';
 import { configSourceFiles, configSourceScheme } from './sourceEditor.js';
 import { t } from '../../../../shared/core/i18n/index.js';
 import actionTitles from '../../../../shared/core/i18n/actionTitles.en.json';
@@ -122,14 +122,13 @@ registerAction2(class extends Action2 {
         gateway_connection_id: selected.gatewayConnectionId ?? target.gateway_connection_id, workspace_id: workspace.workspace_id });
       const listed = await owner.list(controller.signal);
       check();
-      const source = await quickInput.pick(listed.sources.filter(item => item.source_key).map(item => ({
-        label: item.source_key!, description: t('settings.editor.layerPresencePriority', item.layer, item.presence, item.precedence),
-        detail: item.uri ?? undefined, source_key: item.source_key!,
-      })), { title: t('settings.editor.chooseDefaultAgentSource'), prompt: t('settings.editor.defaultAgentOwner', workspace.name,
-        target.gateway_id, workspace.workspace_id), placeHolder: t('settings.editor.defaultAgentAccess') }, cancellation.token);
+      const sources = listed.sources.filter(item => item.source_key).map(item => sourceEditorChoice(owner.target, item));
+      const source = await quickInput.pick(sources, { title: t('settings.editor.chooseDefaultAgentSource'), prompt: t('settings.editor.defaultAgentOwner', workspace.name,
+        target.gateway_id, workspace.workspace_id), matchOnDescription: true, matchOnDetail: true,
+        placeHolder: t('settings.editor.defaultAgentAccess') }, cancellation.token);
       check();
       if (!source) return;
-      const location: TargetSettingsLocation = { ...owner.target, version: 2, source_key: source.source_key, name: workspace.name };
+      const location: TargetSettingsLocation = { ...owner.target, version: 2, source_key: source.sourceKey, name: workspace.name };
       await commandService.executeCommand('backyard.settings.agents', location);
     } finally { release(); releaseContext(); cancellation.dispose(); controller.abort(); }
   }
@@ -202,7 +201,15 @@ for (const operation of ['sourceStatus', 'rebaseSource'] as const) registerActio
       ...sourceStatus(document).split('\n').filter(Boolean).map(label => ({ label })),
       { label: t('workbench.settings.sourceBaseline'), detail: t('workbench.settings.revisionDigest', document.file_digest ?? t('workbench.settings.missingValue'), document.layer_revision ?? t('workbench.settings.missingValue'), document.layer_digest ?? t('workbench.settings.missingValue'), document.active_revision ?? t('workbench.settings.missingValue'), document.active_digest ?? t('workbench.settings.missingValue')) },
       { label: t('workbench.settings.appliedDeferred'), detail: t('workbench.settings.appliedDeferredValues', document.status?.applied_paths.join(t('workbench.settings.listSeparator')) || t('workbench.settings.missingValue'), document.status?.deferred_paths.join(t('workbench.settings.listSeparator')) || t('workbench.settings.missingValue')) },
-      ...document.layers.map(layer => ({ label: t('workbench.settings.sourceLayer', layer.source_key), description: t('workbench.settings.layerDescription', sourceLayerLabels[layer.layer as ConfigSourceLayer] ?? layer.layer, layer.precedence, t(layer.writable ? 'workbench.settings.writable' : 'workbench.settings.readOnly')), detail: JSON.stringify(layer.payload) })),
+      ...document.layers.map(layer => {
+        const info = 'workspace_id' in document ? workspaceSourceInfo(layer.layer) : undefined;
+        return {
+          label: t('workbench.settings.sourceLayer', layer.source_key),
+          description: t('workbench.settings.layerDescription', info?.label ?? sourceLayerLabels[layer.layer as ConfigSourceLayer] ?? layer.layer,
+            layer.precedence, t(layer.writable ? 'workbench.settings.writable' : 'workbench.settings.readOnly')),
+          detail: JSON.stringify(layer.payload),
+        };
+      }),
       ...document.origins.map(origin => ({ label: origin.path, description: origin.source_key, detail: t('workbench.settings.sourceOrigin', origin.shadowed_sources.join(t('workbench.settings.listSeparator')) || t('workbench.settings.missingValue')) })),
     ], { title: t('workbench.settings.statusTitle'), prompt: `${'workspace_id' in document ? `${document.gateway_id} · ${document.workspace_id}` : t('workbench.settings.gatewayScope', document.gateway_id)} · ${document.source_key}` });
   }

@@ -5,6 +5,7 @@ import { parse } from 'jsonc-parser';
 import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
 import { webSelectors } from '../../../clients/selectors/web-selectors.mjs';
+import { selectThread } from '../../../integration/clients/web/persistent_tasks/workbench.mjs';
 
 const fixture = JSON.parse(process.env.BACKYARD_LIVE_FIXTURE);
 const shellOnly = fixture.scenario === 'shell-environment';
@@ -47,17 +48,26 @@ try {
   assert.equal(result.initialization[1].data.active_workspace.workspace_id, fixture.workspaceId);
   assert.equal(result.initialization[2].data.workspace_id, fixture.workspaceId);
   const terminalSession = (await api('/api/v1/sessions', 'POST', { title: '真实PTY代理验收', agent_id: 'default' })).data;
-  const terminalMain = (await api(`/api/v1/sessions/${terminalSession.session_id}/main-thread`)).data;
-  await command('_workbench.open', `backyard://${fixture.gatewayId}/workspace/${fixture.workspaceId}/resources/session/${terminalSession.session_id}/threads/${terminalMain.thread_id}`);
+  const openThread = session => selectThread(page, {
+    gatewayId: fixture.gatewayId, workspaceId: fixture.workspaceId, sessionId: session.session_id, threadId: session.thread_id,
+  }, 0);
+  await openThread(terminalSession);
   await expect(page.locator(`section.backyard-thread[data-session-id="${terminalSession.session_id}"]`).getByTestId('composer-input')).toBeVisible({ timeout: 30000 });
   result.phase = 'real-pty-inherited-proxy';
   await command('backyard.terminal.focus');
   const terminalPanel = page.locator(`.native-workspace-panel[data-panel-kind="terminal"][data-workspace-id="${fixture.workspaceId}"]`).getByTestId('terminal-panel');
   await expect(terminalPanel).toBeVisible();
-  const created = page.waitForResponse(response => response.request().method() === 'POST' && new URL(response.url()).pathname === '/api/v1/resources/terminals');
-  await page.getByRole('button', { name: '新建终端', exact: true }).and(page.locator('.codicon-add')).click();
-  const terminal = await receipt(await created);
-  assert.equal(terminal.workspace_id, fixture.workspaceId);
+  const createTerminal = async () => {
+    const toolbar = page.locator('.part.panel > .title');
+    const [created] = await Promise.all([
+      page.waitForResponse(response => response.request().method() === 'POST' && new URL(response.url()).pathname === '/api/v1/resources/terminals'),
+      toolbar.getByRole('button', { name: '新建交互终端', exact: true }).and(toolbar.locator(':not([aria-haspopup])')).click(),
+    ]);
+    const terminal = await receipt(created);
+    assert.equal(terminal.workspace_id, fixture.workspaceId);
+    return terminal;
+  };
+  const terminal = await createTerminal();
   const frame = terminalPanel.frameLocator('.terminal-panel-frame');
   // Workbench 隐藏 iframe 内工具栏；真实 attach 状态与后续 PTY 输出共同证明可用。
   await expect(frame.locator('#attach-toggle')).toHaveClass(/\bis-attached\b/, { timeout: 30000 });
@@ -120,14 +130,10 @@ try {
   result.discovery = { ...discovery,
     startedAt: discoveryStartedAt, completedAt: Date.now() };
   assert(discovery.complete && !discovery.error, `真实模型目录未完整返回：${JSON.stringify(discovery.error)}`);
-  const preferred = discovery.models.find(model => model.model === fixture.model);
-  const supported = discovery.models.filter(model => model.metadata?.supports_function_calling === true)
-    .sort((left, right) => Number(!/nano|mini|flash|free/i.test(left.model)) - Number(!/nano|mini|flash|free/i.test(right.model)) || left.model.localeCompare(right.model));
-  const chosen = preferred ?? supported[0];
-  assert(chosen, '实际目录没有预设模型或明确声明支持工具的候选；保留目录事实');
+  const chosen = discovery.models.find(model => model.model === fixture.model);
+  assert(chosen, '实际目录未返回本次授权的模型');
   const upstreamModel = chosen.model;
-  result.selection = { requested: fixture.model, selected: upstreamModel, preferredReturned: Boolean(preferred),
-    reason: preferred ? '实际目录包含既有测试模型' : '从真实目录选择明确支持工具的候选，流式能力由后续真实测试证明' };
+  result.selection = { requested: fixture.model, selected: upstreamModel };
   const candidates = panel.locator('.configuration-upstream-candidates');
   await candidates.getByRole('combobox').selectOption('all');
   await candidates.getByLabel('搜索上游模型', { exact: true }).fill(upstreamModel);
@@ -180,7 +186,8 @@ try {
       const sourceUrl = '/api/v1/config/sources/workspace_root_mutable_override';
       const source = (await api(sourceUrl)).data;
       const document = parse(source.jsonc);
-      document.settings.workspace.agents.default.model = { primary: modelRef, fallbacks: [] };
+      document.settings.workspace.llm.model_plans.default.primary = modelRef;
+      document.settings.workspace.llm.model_plans.default.fallbacks = [];
       const bound = await api(sourceUrl, 'PUT', {
         gateway_id: fixture.gatewayId, workspace_id: fixture.workspaceId,
         source_key: 'workspace_root_mutable_override', jsonc: JSON.stringify(document, null, 2),
@@ -197,10 +204,10 @@ try {
     const inspection = await api(`/api/v1/config/llm/inspection?provider_id=${providerId}&model_id=${modelId}`);
     assert.equal(inspection.data.model_options.options.api_mode.streaming, streaming);
     const session = (await api('/api/v1/sessions', 'POST', { title: `真实代理${streaming ? '流式' : '非流式'}`, agent_id: 'default' })).data;
-    await api(`/api/v1/sessions/${session.session_id}`, 'PATCH', { model: modelRef });
-    const main = (await api(`/api/v1/sessions/${session.session_id}/main-thread`)).data;
-    await command('_workbench.open', `backyard://${fixture.gatewayId}/workspace/${fixture.workspaceId}/resources/session/${session.session_id}/threads/${main.thread_id}`);
-    const thread = page.locator(`section.backyard-thread[data-workspace-id="${fixture.workspaceId}"][data-session-id="${session.session_id}"][data-thread-id="${main.thread_id}"]`);
+    const main = session.initial_thread_selection;
+    assert.equal(main.model_plan_id, 'default');
+    assert.equal(main.thread_id, session.thread_id);
+    const thread = await openThread(session);
     const composer = thread.locator(webSelectors.composer);
     await expect(composer).toBeVisible({ timeout: 30000 });
     const sent = page.waitForResponse(response => response.request().method() === 'POST'
@@ -259,14 +266,11 @@ try {
     expected_active_digest: loadedSource.active_digest, idempotency_key: crypto.randomUUID() });
   assert(savedWorkspace.data.edit.source_saved && savedWorkspace.data.edit.state === 'active');
   // 临时终端仍须关联真实 Thread；模型设置编辑器不提供该创建上下文。
-  await command('_workbench.open', `backyard://${fixture.gatewayId}/workspace/${fixture.workspaceId}/resources/session/${terminalSession.session_id}/threads/${terminalMain.thread_id}`);
+  await openThread(terminalSession);
   await expect(page.locator(`section.backyard-thread[data-session-id="${terminalSession.session_id}"]`).getByTestId('composer-input')).toBeVisible();
   await command('backyard.terminal.focus');
   const oldEnvironmentDigest = await terminalDigest(frame, 'OLD');
-  const newTerminalResponse = page.waitForResponse(response => response.request().method() === 'POST'
-    && new URL(response.url()).pathname === '/api/v1/resources/terminals');
-  await page.getByRole('button', { name: '新建终端', exact: true }).and(page.locator('.codicon-add')).click();
-  const secondTerminal = await receipt(await newTerminalResponse);
+  const secondTerminal = await createTerminal();
   assert.notEqual(secondTerminal.resource_id, terminal.resource_id);
   await expect(frame.locator('#attach-toggle')).toHaveClass(/\bis-attached\b/);
   const newEnvironmentDigest = await terminalDigest(frame, 'NEW');

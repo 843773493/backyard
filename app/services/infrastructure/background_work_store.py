@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Iterator
-from contextlib import asynccontextmanager, contextmanager
+from collections.abc import AsyncIterator
+from contextlib import AbstractContextManager, asynccontextmanager, closing
 from pathlib import Path
 
 from app.core.path_utils import get_session_path_resolver
@@ -43,16 +43,10 @@ class BackgroundWorkStore:
     def resolve_thread(self, session_id: str, thread_id: str) -> None:
         self._resolver.resolve_thread_node(session_id, thread_id)
 
-    @contextmanager
-    def control(self, session_id: str, *, read_only: bool = False) -> Iterator[SessionControlStore]:
-        store = SessionControlStore(
-            self._resolver.resolve_session_node(session_id) / CONTROL_DATABASE_NAME,
-            read_only=read_only,
-        )
-        try:
-            yield store
-        finally:
-            store.close()
+    def control(self, session_id: str, *, read_only: bool = False) -> AbstractContextManager[SessionControlStore]:
+        if read_only:
+            return self._resolver.read_session_control(session_id)
+        return closing(SessionControlStore(self._resolver.resolve_session_control_path(session_id)))
 
     @asynccontextmanager
     async def admission(self, session_id: str) -> AsyncIterator[None]:

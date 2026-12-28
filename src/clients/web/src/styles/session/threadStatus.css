@@ -85,10 +85,27 @@
   .chat-pending-direction-button .chat-pending-compact-label { display: none; }
   .chat-pending-direction-button .chat-pending-policy-icon { display: inline-block; }
 }
-.composer-question { min-width: 0; padding: 8px 0; overflow-wrap: anywhere; }
+.composer-question { min-width: 0; padding: 4px 0; overflow-wrap: anywhere; }
+.composer-question:focus-visible { outline: 1px solid var(--bkyd-focus-border); outline-offset: -1px; }
 .composer-question + .composer-question { border-top: 1px solid var(--bkyd-panel-border); }
-.composer-question-heading { display: flex; align-items: center; justify-content: space-between; color: var(--bkyd-text-muted); font-size: var(--bkyd-font-size-small); }
-.composer-question-actions { display: flex; }
+.composer-question-heading, .composer-question-meta { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.composer-question-meta { flex: 1; justify-content: space-between; }
+.composer-question-meta strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; user-select: text; }
+.composer-question-meta time { flex: none; white-space: nowrap; font-size: var(--bkyd-font-size-small); color: var(--bkyd-text-muted); font-variant-numeric: tabular-nums; }
+.composer-question-actions { display: flex; flex: none; }
+@container composer-status (max-width: 200px) {
+  .composer-question-heading { flex-wrap: wrap; gap: 0; }
+  .composer-question-meta { flex-basis: 100%; }
+  .composer-question-actions { margin-inline-start: auto; }
+}
+@media (hover: hover) and (pointer: fine) and (not (any-pointer: coarse)) {
+  /* 时间和按钮共用末列，按较宽的一项定宽，悬停时标题不移动。 */
+  .composer-question-heading { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; }
+  .composer-question-meta { display: grid; grid-template-columns: subgrid; grid-area: 1 / 1 / 2 / -1; }
+  .composer-question-meta time, .composer-question-actions { grid-area: 1 / 2; justify-self: end; }
+  .composer-question:is(:hover, :focus-within) .composer-question-meta time,
+  .composer-question:not(:hover, :focus-within) .composer-question-actions { opacity: 0; pointer-events: none; }
+}
 .composer-question > .chat-markdown { user-select: text; -webkit-user-select: text; }
 .thread-status .chat-pending-drag-handle { cursor: grab; touch-action: none; }
 

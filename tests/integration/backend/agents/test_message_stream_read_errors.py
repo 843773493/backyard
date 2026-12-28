@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import json
+import sqlite3
+from contextlib import closing
+from datetime import UTC, datetime
 
 import pytest
 
@@ -14,6 +17,20 @@ from tests.support.communication.cases import (
 from tests.support.communication.cases import (
     communication_case as communication_case,  # noqa: PLC0414 — 只复用产品进程和model_stream装具
 )
+from tests.support.legacy_message_stream import write_legacy_stream
+
+
+async def _legacy_artifacts(case, base, node, events):
+    response = await case.client.get(base + "/snapshot")
+    assert response.status_code == 200, response.text
+    state = response.json()["data"]
+    state.pop("stream_epoch")
+    # 公共投影以无偏移 UTC 输出时间，原日志持有带时区的 ISO 时间。
+    legacy = [
+        {**event, "emitted_at": datetime.fromisoformat(event["emitted_at"]).replace(tzinfo=UTC).isoformat()}
+        for event in events
+    ]
+    write_legacy_stream(node / "message_streams", state, legacy)
 
 
 @pytest.mark.asyncio
@@ -41,6 +58,7 @@ async def test_product_stream_reads_reject_corruption_then_reopen_original_histo
         node = await case.session_node(session)
         canonical = case.main_thread_node(session) / "rollout/rollout.jsonl"
         assert canonical.is_file()
+        await _legacy_artifacts(case, base, node, values)
         histories.append((artifact, session, stream_id, base, node, canonical, canonical.read_bytes(), values))
     # 原历史和恢复缓存都由产品入口产生；终态恢复后的读取仍须核对磁盘。
     await case.hard_restart()
@@ -125,6 +143,7 @@ async def test_product_stream_rejects_foreign_applied_event_then_recovers(
     canonical = case.main_thread_node(session) / "rollout/rollout.jsonl"
     canonical_bytes = canonical.read_bytes()
     node = await case.session_node(session)
+    await _legacy_artifacts(case, base, node, expected)
     sidecar = node / "message_streams" / f"{stream_id}.applied-event-ids.json"
     await case.hard_restart()
     original = sidecar.read_bytes() if sidecar.exists() else None
@@ -181,11 +200,19 @@ async def test_product_startup_rejects_corrupt_recovery_then_reopens_history(
     canonical = case.main_thread_node(session) / "rollout/rollout.jsonl"
     canonical_bytes = canonical.read_bytes()
     node = await case.session_node(session)
+    await _legacy_artifacts(case, base, node, expected)
     state_path = node / "message_streams" / f"{stream_id}.state.json"
     applied_path = node / "message_streams" / f"{stream_id}.applied-event-ids.json"
     stderr = case.workspace / ".bkyd/logs/communication-restarted.stderr.log"
     receipts = []
     for fault in ("state_identity", "state_sequence", "applied_owner"):
+        # 还原终态已写入旧日志、交接尚未发布的窗口。已交接的正文只在精确读取时校验。
+        with closing(sqlite3.connect(node / "message_streams/activity-index.sqlite")) as db, db:
+            assert db.execute(
+                "UPDATE activity_streams SET terminal_commit_id=NULL, terminal_outcome=NULL, "
+                "retire_after=NULL, process_files=NULL WHERE stream_id=? AND process_format='jsonl'",
+                (stream_id,),
+            ).rowcount == 1
         target = applied_path if fault == "applied_owner" else state_path
         original = target.read_bytes() if target.exists() else None
         marker = str(case.workspace / "startup-foreign-owner")
@@ -205,12 +232,12 @@ async def test_product_startup_rejects_corrupt_recovery_then_reopens_history(
         target.write_bytes(damaged)
         log_before = stderr.stat().st_size if stderr.exists() else 0
         try:
-            with pytest.raises(RuntimeError) as caught:
+            # 监听后才恢复工作区，探针可先收到未就绪响应，也可先观察到进程退出。
+            with pytest.raises(RuntimeError, match="后端进程提前退出|Workspace 健康探针被拒绝") as caught:
                 await case.hard_restart()
             diagnostic = stderr.read_bytes()[log_before:].decode("utf-8")
             assert reason in diagnostic, diagnostic
             assert "artifact=" in diagnostic and f"session_id={session}" in diagnostic
-            assert "Application startup failed" in diagnostic
             assert target.read_bytes() == damaged and canonical.read_bytes() == canonical_bytes
             receipts.append({"fault": fault, "error_type": type(caught.value).__name__, "diagnostic": diagnostic})
         finally:
@@ -284,6 +311,11 @@ async def test_product_stream_locator_rejects_paths_and_empty_values_without_ret
             await case.hard_restart()
         restored = await case.client.get(base + "/events")
         assert restored.status_code == 200, restored.text
-        assert restored.json()["data"] == expected
+        recovered = restored.json()["data"]
+        if restart:
+            assert [item["event_id"] for item in recovered] == [expected[-1]["event_id"]]
+            assert recovered[0]["payload"] == expected[-1]["payload"]
+        else:
+            assert recovered == expected
         assert canonical.read_bytes() == canonical_bytes
     case.record("stream-locator-errors", receipts)

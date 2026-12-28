@@ -69,3 +69,25 @@ def replay_model_call(identity: ModelCallIdentity) -> Iterator[None]:
         yield
     finally:
         _REPLAY_CALL.reset(token)
+
+
+def scoped_model_call(purpose: str) -> ModelCallIdentity:
+    """自动录放只接受用途相同的实际 dispatch，派生请求不能借用主对话的凭据。"""
+    from app.agents.sealed_assembly_dispatch import (
+        current_composer_prediction_call,
+        read_sealed_assembly_dispatch,
+    )
+
+    prediction = current_composer_prediction_call()
+    if prediction is not None:
+        if purpose != "composer_prediction":
+            raise ModelStreamMatchError("当前场景未声明 composer_prediction")
+        return ModelCallIdentity(*prediction)
+    if purpose != "agent":
+        raise ModelStreamMatchError("缺少当前场景声明的预测 dispatch")
+    identity = current_model_call_identity()
+    if _REPLAY_CALL.get() is None:
+        dispatch = read_sealed_assembly_dispatch(invocation_purpose="agent")
+        if dispatch is None or dispatch.reference.turn_id is None:
+            raise ModelStreamMatchError("当前场景未声明派生用途")
+    return identity

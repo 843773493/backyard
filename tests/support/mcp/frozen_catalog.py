@@ -63,7 +63,7 @@ def prepare_tool_context(catalog_runtime, registry_db, frozen_provider_activatio
     def prepare(
         key, *, context_owner=None, boundary: ResourceActivationBoundary = "model_call",
         checkpoint_ns: str = "", request_messages=(),
-        context_source_manager=None,
+        context_source_manager=None, exact_replay: bool = False,
     ):
         target = saver if context_owner is None else context_owner
         source_manager = context_source_manager
@@ -87,7 +87,7 @@ def prepare_tool_context(catalog_runtime, registry_db, frozen_provider_activatio
                 plan_creation_idempotency_key=key, seal_idempotency_key="seal:" + key,
                 request_messages=request_messages, context_source_manager=source_manager,
                 tool_set_supplier=producer.snapshot,
-                checkpoint_ns=checkpoint_ns,
+                checkpoint_ns=checkpoint_ns, exact_replay=exact_replay,
                 **frozen_provider_wire("fixture-model", "chat_completions"), **activation,
             )
         return result, activation["activation_snapshot"]

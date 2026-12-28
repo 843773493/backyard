@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 
-from app.domain.itemized.serialization import normalize_wire_request
 from app.services.infrastructure.resource_platform.virtual_resources.session_context import (
     workspace_session_inventory_identity,
     workspace_session_inventory_uri,
@@ -23,6 +22,7 @@ from tests.integration.backend.sessions.test_runtime_source_pipeline import (
 from tests.support.api_helpers import create_session
 from tests.support.api_waiters import wait_for_job_done
 from tests.support.rollout.request_snapshots import read_retained_request_snapshots
+from tests.support.sealed_request_audit import assert_ordinary_dispatch
 
 
 async def test_context_tools_publish_closed_schema_and_pair_argument_errors(
@@ -107,5 +107,4 @@ async def test_context_tools_publish_closed_schema_and_pair_argument_errors(
         assert len(assemblies) == len(requests) == len(operations) + 1
         for assembly, request in zip(assemblies, requests, strict=True):
             assert (assembly.session_id, assembly.thread_id) == (session, thread)
-            assert assembly.request_hash_preimage == normalize_wire_request(request)
-            assembly.validate_hashes()
+            assert_ordinary_dispatch(cold, assembly, request)

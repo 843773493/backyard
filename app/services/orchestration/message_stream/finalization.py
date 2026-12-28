@@ -130,7 +130,7 @@ class MessageStreamFinalizationMixin:
         if reason is not None:
             payload["reason"] = reason
         if self.writer is not None:
-            await self.writer.commit(
+            await self.writer.emit(
                 "model.completed",
                 payload,
                 model_call_id=self.current_model_call_id,
@@ -155,7 +155,7 @@ class MessageStreamFinalizationMixin:
         if self.current_model_call_id is None:
             return
         if self.writer is not None:
-            await self.writer.commit(
+            await self.writer.emit(
                 "model.retrying",
                 {
                     "model_call_id": self.current_model_call_id,
@@ -199,7 +199,7 @@ class MessageStreamFinalizationMixin:
             partial=outcome in {"user_interrupt", "interrupted"},
         )
         if self.writer is not None:
-            await self.writer.commit(
+            await self.writer.emit(
                 "model.failed",
                 {
                     "model_call_id": self.current_model_call_id,
@@ -224,17 +224,19 @@ class MessageStreamFinalizationMixin:
             )
         self._model_completed = True
 
-    async def finalize_model_call_replaced_by_steering(self, model_call_id: str) -> None:
+    async def finalize_replaced_model_call(self, model_call_id: str, *, reason: str) -> None:
         """把已收到的正文和未完成工具参数封存为 partial 历史，再结算原调用。"""
         async with self._stream_state_lock:
             if model_call_id != self.current_model_call_id or self._model_completed:
-                raise RuntimeError("引导收尾缺少匹配的活动模型调用")
+                raise RuntimeError("请求替换缺少匹配的活动模型调用")
             if any(self._tool_call_model_call_ids[execution.tool_call_id] == model_call_id
                    for execution in self._active_tool_executions.values()):
                 raise RuntimeError("已准入工具批次须完整收尾")
-            await self._close_unexecuted_tool_calls(completion_reason="steer", model_call_id=model_call_id)
-            await self._settle_incomplete_model_call(code="steer", message="用户引导已替换原模型请求",
-                                   outcome="interrupted", retryable=False, completion_reason="steer")
+            message = {"steer": "用户引导已替换原模型请求", "source_changed": "上下文来源已变化，正在重新准备请求"}[reason]
+            await self._close_unexecuted_tool_calls(completion_reason=reason, model_call_id=model_call_id)
+            await self._settle_incomplete_model_call(
+                code=reason, message=message, outcome="interrupted", retryable=False, completion_reason=reason,
+            )
 
     async def finalize_interruption_facts(self) -> None:
         async with self._stream_state_lock:
@@ -287,7 +289,7 @@ class MessageStreamFinalizationMixin:
                 False,
             )
             if self.writer is not None:
-                await self.writer.commit(
+                await self.writer.emit(
                     "tool_call.completed",
                     {
                         "tool_call_id": tool_call_id,

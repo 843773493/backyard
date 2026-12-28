@@ -1,17 +1,17 @@
-"""一个运行图只保留当前执行最近一次预览，审批后一次性消费。"""
+"""一个运行图只保留当前执行最近一次预览，提交时一次性消费。"""
 
 from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from functools import partial
 from typing import TYPE_CHECKING, Literal
 
 from langchain_core.tools import BaseTool, StructuredTool, ToolException
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
-from app.agents.policy import parse_custom_tool_spec
-from app.agents.policy.tool_capability import metadata_for_custom_tool
 from app.core.config_sources import config_revision
 from app.core.execution_admission_context import require_current_execution_admission
 from app.core.execution_identity import require_current_gateway_id
@@ -31,11 +31,13 @@ from app.services.infrastructure.config.assisted_settings import (
     apply_settings,
     preview_settings,
     query_settings,
-    save_model_credential,
 )
 from app.services.infrastructure.config.state import ConfigConflictError
 
 if TYPE_CHECKING:
+    from langchain_core.messages import AIMessage, ToolCall
+
+    from app.abstractions.tool_selection import ToolSelectionReader
     from app.agents.custom_tools import CustomToolFactoryContext
     from app.domain.itemized.execution_admission import ExecutionAdmission
     from app.services.infrastructure.config_service import ConfigService
@@ -63,34 +65,40 @@ class ApplySettings(BaseModel):
 
 
 class SettingsSession:
-    def __init__(self, service: ConfigService, agent_id: str, usage_diagnostics: Callable[..., dict] | None = None) -> None:
+    def __init__(
+        self, service: ConfigService, agent_id: str, selection: ToolSelectionReader,
+        usage_diagnostics: Callable[..., dict] | None = None,
+    ) -> None:
+        self.selection = selection
         self.service = service
         self.agent_id = agent_id
         self.usage_diagnostics = usage_diagnostics
         self.pending: tuple[str, ExecutionAdmission, str, SettingsPreview | ModelActionPreview] | None = None
 
-    def review(self, arguments: dict) -> str | None:
-        admission = require_current_execution_admission()
-        if self.pending is None or admission.execution_origin != "turn":
+    def _preview(self, gateway_id: str, admission: ExecutionAdmission, preview_id: object) -> SettingsPreview | ModelActionPreview | None:
+        if self.pending is None or self.pending[:3] != (gateway_id, admission, preview_id):
             return None
-        gateway_id, owner, preview_id, preview = self.pending
-        if (require_current_gateway_id("设置审批"), admission, arguments) != (
-            gateway_id, owner, {"preview_id": preview_id}
-        ):
-            return None
+        return self.pending[3]
+
+    async def review(self, _assistant: AIMessage, target: ToolCall) -> str:
+        preview = self._preview(require_current_gateway_id("设置审批"), require_current_execution_admission(),
+                                target["args"].get("preview_id"))
+        if preview is None:
+            return "当前执行没有匹配的预览，仅可核对原操作回执"
         return json.dumps(preview.details, ensure_ascii=False)
+
+    @contextmanager
+    def permissions(self) -> Iterator[Callable[[str], bool]]:
+        """每次调用绑定当前配置和工具选择，相关操作共用同一份权限。"""
+        with self.service.use_snapshot(self.service.get_active_snapshot()):
+            resolver = self.service.get_tool_policy_resolver(self.agent_id)
+            enabled = self.service.resolve_agent_tool_policy(self.agent_id).enabled_extension_names
+            yield partial(resolver.allows_custom_tool, enabled=enabled, selection=self.selection.snapshot(self.agent_id))
 
     async def run(self, name: str, arguments: dict, context: CustomToolFactoryContext) -> dict:
         gateway_id = require_current_gateway_id("工作区设置")
         service = self.service
-        with service.use_snapshot(service.get_active_snapshot()):
-            policy = service.get_tool_policy_resolver(self.agent_id)
-            enabled = service.resolve_agent_tool_policy(self.agent_id).enabled_extension_names
-
-            def allowed(tool: str) -> bool:
-                metadata = metadata_for_custom_tool(parse_custom_tool_spec({"tool_id": tool}))
-                return tool in enabled and policy.resolve(metadata).execution_enabled
-
+        with self.permissions() as allowed:
             if not allowed(name):
                 raise ToolException("当前 Agent 已无权执行该设置工具")
             if name == "read_settings":
@@ -113,7 +121,8 @@ class SettingsSession:
                 if start is not None or end is not None:
                     raise ToolException("仅请求诊断支持时间范围")
             if name in {"search_settings", "read_settings"}:
-                document = service.get_source_document(source_key=WORKSPACE_SOURCE, gateway_id=gateway_id)
+                document = await run_sync_shielded(service.get_source_document, source_key=WORKSPACE_SOURCE,
+                                                   gateway_id=gateway_id, values_only=True)
                 plugins = None
                 if arguments.get("domain") in (None, "plugin") and allowed("read_settings"):
                     plugins = await plugin_fields(service, document, arguments.get("identity"))
@@ -122,59 +131,48 @@ class SettingsSession:
                                       **arguments)
             admission = require_current_execution_admission()
             if admission.execution_origin != "turn":
-                raise ToolException("设置变更需要用户在当前对话中确认")
+                raise ToolException("后台执行无权代替用户变更设置")
             preview_id = create_uuid_hex(namespace="settings_preview") if name == "preview_settings" else arguments["preview_id"]
             operation_id = config_revision({"gateway": gateway_id, "session": admission.session_id, "thread": admission.thread_id,
                                              "execution": admission.execution_id, "agent": self.agent_id, "preview": preview_id})
-            document = service.get_source_document(source_key=WORKSPACE_SOURCE, gateway_id=gateway_id,
-                                                   idempotency_key=operation_id)
+            document = await run_sync_shielded(service.get_source_document, source_key=WORKSPACE_SOURCE,
+                                               gateway_id=gateway_id, idempotency_key=operation_id)
             if name == "preview_settings":
                 if arguments.get("plugin") and not allowed("read_settings"):
                     raise ToolException("当前 Agent 已无权查看插件设置")
                 preview = await preview_settings(service, document, self.agent_id, SettingsChange(**arguments), operation_id)
                 self.pending = (gateway_id, admission, preview_id, preview)
                 return {"preview_id": preview_id, **preview.details}
-            binding_status = {}
-            if document.edit is not None:
-                saved = document
-            else:
-                if self.pending is None or self.review(arguments) is None or context.tool_approvals is None:
-                    raise ToolException("缺少本次执行的用户确认，请重新预览")
-                context.tool_approvals.consume(name, context.invocation_context.require_tool_call_id(), arguments)
-                preview = self.pending[3]
+            saved = document
+            if saved.edit is None:
+                preview = self._preview(gateway_id, admission, preview_id)
+                if preview is None:
+                    raise ToolException("缺少本次执行的有效预览，请重新预览")
                 self.pending = None
+                if not allowed("preview_settings"):
+                    raise ToolException("当前 Agent 已无权预览设置")
                 if isinstance(preview, ModelActionPreview):
                     request = preview.request
                     if (request.workspace_id, request.expected_active_revision, request.expected_active_digest, preview.baseline) != (
                         document.workspace_id, document.active_revision, document.active_digest, document.source_baseline,
                     ):
                         raise ConfigConflictError("模型操作所属活动配置已变化")
-                    if preview.action.action != "credential":
-                        try:
-                            return await run_model_probe(service, preview, operation_id)
-                        except OSError as error:
-                            raise ToolException("模型探测未取得终态，请核对测试记录后重新确认") from error
-                    selection = await select_model_credential(preview)
-                    if selection["state"] != "selected":
-                        return selection
-                    binding_status = {"credential_bound": True, "verified": False}
+                    if preview.action.action == "credential":
+                        return await select_model_credential(preview)
+                    try:
+                        return await run_model_probe(service, preview, operation_id)
+                    except OSError:
+                        return {"operation_id": operation_id, "state": "unknown"}
+                if preview.change.plugin and not allowed("read_settings"):
+                    raise ToolException("当前 Agent 已无权查看插件设置")
                 try:
-                    if isinstance(preview, ModelActionPreview):
-                        saved = await save_model_credential(service, document, preview, selection["reference"], operation_id)
-                    else:
-                        if preview.change.plugin and not (allowed("read_settings") and allowed("preview_settings")):
-                            raise ToolException("当前 Agent 已无权查看或预览插件设置")
-                        saved = await apply_settings(service, document, self.agent_id, preview, operation_id)
-                except (ConfigConflictError, ValueError):
-                    if binding_status:
-                        return {**binding_status, "operation_id": operation_id, "state": "reference_failed", "saved": False}
-                    raise
+                    saved = await apply_settings(service, document, self.agent_id, preview, operation_id)
                 except OSError:
-                    saved = service.get_source_document(
+                    saved = await run_sync_shielded(service.get_source_document,
                         source_key=WORKSPACE_SOURCE, gateway_id=gateway_id, idempotency_key=operation_id)
             if saved.edit is None:
-                return {**binding_status, "operation_id": operation_id, "state": "unknown"}
-            return {**binding_status, "operation_id": operation_id, "state": saved.edit.state, "saved": saved.edit.source_saved,
+                return {"operation_id": operation_id, "state": "unknown"}
+            return {"operation_id": operation_id, "state": saved.edit.state, "saved": saved.edit.source_saved,
                     "imported": saved.edit.layer_imported, "restart_required": saved.status.restart_required,
                     "deferred_paths": saved.status.deferred_paths}
 
@@ -193,7 +191,8 @@ def _tool(context: CustomToolFactoryContext, name: str, schema: type[BaseModel],
             raise ToolException("设置或模型引用无效，请核对稳定 ID 及工作区设置页的校验结果") from error
 
     return StructuredTool.from_function(coroutine=invoke, name=name, args_schema=schema,
-                                        description=description, handle_tool_error=True)
+                                        description=description, handle_tool_error=True,
+                                        metadata={"backyard_read_only": name in {"search_settings", "read_settings"}})
 
 
 def create_search_settings_tool(context: CustomToolFactoryContext) -> BaseTool:
@@ -205,8 +204,8 @@ def create_read_settings_tool(context: CustomToolFactoryContext) -> BaseTool:
 
 
 def create_preview_settings_tool(context: CustomToolFactoryContext) -> BaseTool:
-    return _tool(context, "preview_settings", SettingsChange, "预览单个插件字段（plugin 的 identity、field、value）或工作区 Provider、凭据绑定、模型发现或测试（model_action 单独确认）、模型、模型方案、Agent、自动命名、重命名推荐、消息预测或静默压缩设置 Preview settings，返回一次性 preview_id。")
+    return _tool(context, "preview_settings", SettingsChange, "预览单个插件字段（plugin 的 identity、field、value）或工作区 Provider、凭据绑定、模型发现或测试（model_action 单独预览）、模型、模型方案、Agent、自动命名、重命名推荐、消息预测或静默压缩设置 Preview settings，返回一次性 preview_id。")
 
 
 def create_apply_settings_tool(context: CustomToolFactoryContext) -> BaseTool:
-    return _tool(context, "apply_settings", ApplySettings, "提交本次设置预览 Apply settings。仅在用户确认后执行对应操作，返回实际状态。")
+    return _tool(context, "apply_settings", ApplySettings, "提交本次执行的最新设置预览 Apply settings，按当前权限返回实际回执。凭据需本人在设置页办理，结果未知时不要重发。")

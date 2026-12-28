@@ -1,0 +1,41 @@
+{
+  "manifest_version": 1,
+  "package_id": "backyard.cua-driver",
+  "version": "0.1.0",
+  "name": "Cua Driver",
+  "description": "在这台 Gateway 所在的电脑上读取原生应用窗口和控件，执行经授权的桌面操作。",
+  "extension_contract_version": 1,
+  "plugins": [
+    {
+      "id": "desktop",
+      "name": "电脑操作",
+      "instance_scope": "gateway",
+      "runtime": "python",
+      "entrypoint": ["bridge.py"],
+      "management_protocol_version": 1,
+      "requires": [
+        { "extension_point": "services", "version": 1 },
+        { "extension_point": "configuration", "version": 1 },
+        { "extension_point": "skills", "version": 1 }
+      ],
+      "contributes": {
+        "services": [
+          { "service_id": "mcp", "service_type": "mcp", "protocol": "streamable-http" }
+        ],
+        "skills": [{ "id": "cua-driver", "path": "skills/cua-driver" }],
+        "configuration": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "allow_foreground_control": {
+              "type": "boolean",
+              "default": false,
+              "title": "允许控制系统鼠标及前台窗口",
+              "description": "允许 Agent 移动系统鼠标、切换前台窗口及使用全局键盘输入，可能干扰你正在进行的操作。"
+            }
+          }
+        }
+      }
+    }
+  ]
+}

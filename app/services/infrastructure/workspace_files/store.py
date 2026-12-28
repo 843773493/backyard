@@ -126,6 +126,7 @@ TransferRecord = FileOperationRecord | AttachmentTransferRecord
 
 class WorkspaceFileStore:
     def __init__(self, workspace: Path, workspace_id: str) -> None:
+        self.transfer_generation = object()
         self.on_transfer_change: Callable[[str], None] | None = None
         self.on_operation_change: Callable[[tuple[str, str]], None] | None = None
         self.path = workspace / ".bkyd/navigation/workspace-files.sqlite"
@@ -267,23 +268,12 @@ class WorkspaceFileStore:
             raise RuntimeError(f"文件 operation 执行 token 损坏: operation_id={operation_id}, state={row['state']}, token={token!r}")
         return FileOperationRecord(operation_id, actor, payload, str(row["state"]), token, steps, receipt)
 
-    def transfer_actor(self, operation_id: str) -> str:
+    def get_transfer(self, operation_id: str, actor: str, *, local_observer: bool = False) -> TransferRecord:
         validate_operation_id(operation_id)
         with self._lock:
             row = self._db.execute(
-                "SELECT actor FROM operations WHERE operation_id=? AND json_type(payload,'$.transfer') IS NOT NULL",
-                (operation_id,),
-            ).fetchone()
-        if row is None:
-            raise KeyError(operation_id)
-        return str(row[0])
-
-    def get_transfer(self, operation_id: str, actor: str) -> TransferRecord:
-        validate_operation_id(operation_id)
-        with self._lock:
-            row = self._db.execute(
-                "SELECT * FROM operations WHERE operation_id=? AND actor=? "
-                "AND json_type(payload,'$.transfer') IS NOT NULL", (operation_id, actor),
+                "SELECT * FROM operations WHERE operation_id=? AND (actor=? OR ?) "
+                "AND json_type(payload,'$.transfer') IS NOT NULL", (operation_id, actor, local_observer and actor == "local"),
             ).fetchone()
             if row is None:
                 raise KeyError(operation_id)
@@ -460,6 +450,8 @@ class WorkspaceFileStore:
                 "server_source": transfer.get("server_source")}
 
     def _notify_transfer(self, operation_id: str) -> None:
+        # SQL 已提交，事件仍可能在合并窗口内。新请求不能加入提交前尚未返回的读取。
+        self.transfer_generation = object()
         if self.on_transfer_change is not None:
             self.on_transfer_change(operation_id)
 
@@ -486,8 +478,9 @@ class WorkspaceFileStore:
             "entry_count": len(files) + len(directories),
             "total": sum(item["size"] for item in files),
             "confirmed": sum(item["confirmed"] for item in files),
+            "confirmed_by_file": [item["confirmed"] for item in files],
         }
-        view.update(files=[], empty_directories=[], original_paths=[], retry_path=None)
+        view.update(files=[], empty_directories=[], original_paths=[])
         if "items" in view["receipt"]:
             view["receipt"]["items"] = []
         if detail := view["receipt"].get("error_detail"):

@@ -82,9 +82,16 @@ export default function GatewayConnectionsPanel({ apiPort, gatewayId, workspaces
     }
     if (!scope.signal.aborted) { if (failure) setError(failure); setBusy(false); }
   };
-  const reconnect = () => void run(async signal => {
-    await mutateWorkspaceDirectory(() => reconnectRemoteGatewayConnection(apiPort, connectionId!), signal);
-  });
+  const rePair = target?.actions.includes('re_pair');
+  const reconnect = async () => {
+    if (!target || !connectionId) return;
+    const revision = rePair ? target.configuration_revision : undefined;
+    if (rePair && (!revision || !await confirm({
+      title: t('gateway.connections.rePair'), message: t('gateway.connections.rePairDetail', target.name, target.gateway_id),
+      confirmText: t('gateway.connections.rePair'),
+    }))) return;
+    await run(signal => mutateWorkspaceDirectory(() => reconnectRemoteGatewayConnection(apiPort, connectionId, revision), signal));
+  };
   const decideReverseAccess = (allowed: boolean) => {
     const accessRevision = target?.reverse_access_revision;
     if (!connectionId || !accessRevision) return;
@@ -175,7 +182,9 @@ export default function GatewayConnectionsPanel({ apiPort, gatewayId, workspaces
               <div><dt>{t('gateway.connections.workspaces')}</dt><dd>{members.length ? <ul>{members.map(item => <li key={item.workspace_id}>{item.name}</li>)}</ul> : t('gateway.connections.noWorkspaces')}</dd></div>
               <div><dt>{t('gateway.reverseAccess.label')}</dt><dd>{t(`gateway.reverseAccess.status.${target.reverse_access_status ?? 'unconfirmed'}`)}</dd></div>
             </dl>
-            <div className="gateway-connection-form-actions"><button type="button" disabled={busy || !target.actions.includes('reconnect')} onClick={reconnect}>{t('gateway.control.reconnect')}</button>
+            <div className="gateway-connection-form-actions">
+              <button type="button" disabled={busy || (rePair ? !target.configuration_revision : !target.actions.includes('reconnect'))}
+                onClick={() => void reconnect()}>{t(rePair ? 'gateway.connections.rePair' : 'gateway.control.reconnect')}</button>
               {target.source_owner === 'manual' ? <button type="button" disabled={busy} onClick={() => { setSelected(connectionId); setEditing(true); }}>{t('gateway.connections.edit')}</button>
                 : <button type="button" onClick={() => void onOpenConfiguration().catch(cause => setError(errorMessage(cause)))}>{t('gateway.connections.openConfiguration')}</button>}
               {target.reverse_access_revision && target.reverse_access_status !== 'allowed' && target.enabled !== false

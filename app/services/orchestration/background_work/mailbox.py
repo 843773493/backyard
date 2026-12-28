@@ -204,13 +204,14 @@ class BackgroundMailbox:
             )
         if not consumption_ids:
             return
-        # 一个 canonical append 可能包含多个工具结果；共享一次连接初始化，
-        # 但保留每个消费记录各自的 durable ack 事务。
+        # 内置和扩展工具都能登记消费。按原身份查控制库，普通结果无需竞争写锁。
+        with self._store.control(session_id, read_only=True) as reader:
+            pending = [key for key in consumption_ids if reader.background_consumption_pending(key)]
+        if not pending:
+            return
         with self._store.control(session_id) as control:
-            for consumption_id in consumption_ids:
-                control.acknowledge_background_consumption(
-                    consumption_id, if_present=True
-                )
+            for consumption_id in pending:
+                control.acknowledge_background_consumption(consumption_id)
 
     async def reconcile(self, reader: BackgroundToolResultReader) -> int:
         """补齐 canonical 已提交、ack 未提交的重启窗口；未提交结果保持原 batch。"""

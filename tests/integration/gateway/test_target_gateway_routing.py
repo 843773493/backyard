@@ -11,6 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import replace
 from typing import cast
+from uuid import uuid4
 
 import commentjson
 import httpx
@@ -19,11 +20,79 @@ import pytest
 from app.gateway.control.gateway_registry.snapshot import read_workspace_registry
 from app.gateway.credentials import FederationCredentialStore
 from app.gateway.federation_pairing import issue_federation_token
-from app.protocol.gateway_http import TARGET_GATEWAY_ID_HEADER
+from app.protocol.gateway_http import (
+    ENTRY_GATEWAY_ID_HEADER,
+    GATEWAY_REGISTRATION_ID_HEADER,
+    TARGET_GATEWAY_ID_HEADER,
+)
 from tests.support.target_gateway_network import (
     TargetGatewayNetwork,
     read_http_observations,
 )
+
+
+def test_real_gateways_verify_original_registration_after_restart(target_gateway_network: TargetGatewayNetwork) -> None:
+    network = target_gateway_network
+    local = network.clients[0]
+    entry, peer = network.gateway_ids
+    topology = json.loads((network.context.artifacts_dir / "topology.json").read_text(encoding="utf-8"))
+    endpoint = "/api/gateway/remote-gateways"
+    pairing = {
+        "name": "原登记", "host": "127.0.0.1", "port": 22, "username": "registration",
+        "private_key_path": topology["private_key"], "remote_gateway_port": topology["ports"][3],
+    }
+
+    def register() -> dict[str, str]:
+        items = local.post(endpoint, json=pairing).raise_for_status().json()["data"]["items"]
+        remote, = [item for item in items if item["gateway_id"] == peer]
+        connection, = remote["remote_gateways"]
+        return connection
+
+    original = register()
+    key, registration = original["gateway_connection_id"], original["registration_id"]
+    path = f"{endpoint}/{key}"
+    bindings = []
+    for audience, prefix in (("home", "/api/gateway"), ("workspace", "/api/v1")):
+        target = {"gateway_id": peer}
+        headers = {ENTRY_GATEWAY_ID_HEADER: entry, TARGET_GATEWAY_ID_HEADER: peer,
+                   "X-Backyard-Gateway-Connection-Id": key, GATEWAY_REGISTRATION_ID_HEADER: registration}
+        if audience == "workspace":
+            target["workspace_id"] = network.workspace_id
+            headers["X-Backyard-Workspace-Id"] = network.workspace_id
+        resolved = local.post("/api/gateway/internal/agent-memory/route", json=target).raise_for_status().json()["data"]
+        assert resolved == {"entry_gateway_id": entry, "registration_id": registration, "target": {**target, "connection_id": key}}
+        operation = f"{prefix}/agent-memory/writes/{uuid4().hex}"
+        body = {"action": "create", "audience": audience, "text": "原登记的写入"}
+        receipt = local.post(operation, headers=headers, json=body).raise_for_status().json()["data"]
+        assert receipt["status"] == "committed"
+        bindings.append((operation, headers, body, receipt))
+
+    items = local.get("/api/gateway/management/gateways").raise_for_status().json()["data"]["items"]
+    current, = [item for item in items if item["gateway_connection_id"] == key]
+    assert current["registration_id"] == registration
+    local.patch(path, json={"name": "重命名", "expected_revision": current["configuration_revision"]}).raise_for_status()
+    local = network.restart_gateway(0, None, {})
+    local.post(path + "/reconnect").raise_for_status()
+    for operation, headers, _, receipt in bindings:
+        assert local.get(operation, headers=headers).raise_for_status().json()["data"] == receipt
+
+    local.delete(path).raise_for_status()
+    new = register()
+    assert new["gateway_connection_id"] == key and new["registration_id"] != registration
+    local = network.restart_gateway(0, None, {})
+    local.post(path + "/reconnect").raise_for_status()
+    for operation, headers, body, _ in bindings:
+        for method, url, payload in (
+            ("GET", operation, None), ("POST", operation, body),
+            ("POST", operation.replace("/writes/", "/publications/") + "/withdraw", {"contribution_id": "old"}),
+        ):
+            request_id = uuid4().hex
+            denied = local.request(method, url, headers={**headers, "X-Request-ID": request_id}, json=payload)
+            assert denied.status_code == 404 and "登记已失效" in denied.text
+            for role in ("gateway-b", "backend-b", "backend-a"):
+                assert read_http_observations(network.observation_paths[role], request_id) == []
+        fresh = {**headers, GATEWAY_REGISTRATION_ID_HEADER: new["registration_id"]}
+        assert local.post(operation.split("/writes/")[0] + "/read", headers=fresh, json={}).is_success
 
 
 def test_real_gateways_keep_same_uuid_owners_and_target_carrier_distinct(

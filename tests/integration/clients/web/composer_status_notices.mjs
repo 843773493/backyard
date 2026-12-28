@@ -96,6 +96,10 @@ for (const [name, page] of [['a', a], ['b', b]]) {
       traffic.frames++;
       traffic.bytes += bytes;
       const frame = JSON.parse(payload);
+      if (transcripts.has(frame.subscription_id) && process.env.BACKYARD_STREAM_RECOVERY === '1'
+        && ['block.delta', 'stream.snapshot', 'transcript.snapshot_reference'].includes(frame.event)) {
+        transcript[name].push({ event: frame.event });
+      }
       if (transcripts.has(frame.subscription_id) && ['stream.opened', 'stream.completed', 'transcript.history_version'].includes(frame.event)) {
         transcript[name].push({ event: frame.event, data: frame.data });
       }
@@ -752,7 +756,7 @@ try {
     const evidence = result.retirement = { warm: [], expired: [], oldStream: oldStream.turn_stream_id };
     const successorReply = '清理旧过程期间，新请求已经正常执行。';
     try {
-      await expect.poll(async () => (await (await control()).json()).deleting, { timeout: 8_000 }).toBe(true);
+      await expect.poll(async () => (await (await control()).json()).retiring, { timeout: 8_000 }).toBe(true);
       for (const path of ['/events', '/snapshot', '']) {
         const receipt = await lookup(path);
         expect(receipt.status).toBe(410);
@@ -807,7 +811,7 @@ try {
       await expect.poll(() => successorFrame()?.data.turn_stream_id).toBeTruthy();
       evidence.successorStream = successorFrame().data.turn_stream_id;
       expect(evidence.successorStream).not.toBe(oldStream.turn_stream_id);
-      expect((await (await control()).json()).deleting).toBe(true);
+      expect((await (await control()).json()).retiring).toBe(true);
     } finally {
       await control('PUT');
       evidence.batch = await sweep;

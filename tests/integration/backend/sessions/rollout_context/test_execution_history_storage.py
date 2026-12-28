@@ -20,17 +20,21 @@ import commentjson
 import httpx
 import pytest
 
+from app.agents.providers.chat_history_projection import finalize_chat_messages
+from app.agents.providers.wire_finalize import ChatWireProfile
 from app.core.mounted_workspaces import MountedWorkspace
 from app.core.path_utils import get_session_path_resolver
+from app.core.text_diff import apply_source_unified_diff
 from app.core.workspace_identity import load_or_create_workspace_id
-from app.domain.itemized.assembly_snapshot import ContextAssemblySnapshot
+from app.domain.itemized.epoch.source_protocol import parse_source_blocks
+from app.domain.itemized.hashing import sha256_jcs
 from app.domain.itemized.plans.request import ContextRequestPlan
 from app.domain.itemized.serialization import normalize_wire_request
+from app.services.business.resource_derivations.agents import WORKSPACE_AGENTS_SOURCE_ID
 from app.services.infrastructure.rollout_context.activation.common import (
     ResourceActivationStoreError,
 )
 from app.services.infrastructure.rollout_context.assembly.content_store import (
-    load_snapshot,
     read_snapshot_manifest,
 )
 from app.services.infrastructure.rollout_context.assembly.detail_identity import (
@@ -144,7 +148,7 @@ def history_target(
 def _interaction(delta: dict[str, object], *, prompt_tokens: int = 32) -> dict[str, object]:
     return build_cassette(
         asset_id="history-storage", model="e2e-stub-model",
-        url="https://opencode.ai/zen/v1/chat/completions",
+        url="https://provider.invalid/v1/chat/completions",
         frames=chat_completion_frames(
             response_id="chatcmpl-history-storage", model="e2e-stub-model",
             deltas=({"role": "assistant", **delta},),
@@ -187,9 +191,9 @@ def _storage_metrics(index: Path) -> dict[str, object]:
 
 
 def _verify_frozen_history(
-    index: Path, wire: list[dict[str, object]], *, model_call_id: str | None = None,
+    workspace: Path, index: Path, wire: list[dict[str, object]], *, model_call_id: str | None = None,
 ) -> None:
-    """响应预设不能替工具成功、配对和历史请求hash作证。"""
+    """普通采用冷建消息与工具，精确重放同时核对完整请求和 hash。"""
     for record in wire:
         messages = record["request"]["messages"]
         for ordinal, message in enumerate(messages):
@@ -206,7 +210,10 @@ def _verify_frozen_history(
                     assert "历史摘要已安排，task_id=" in result["content"]
     owners = {(record["identity"]["session_id"], record["identity"]["thread_id"]) for record in wire}
     calls = {record["identity"]["model_call_id"]: record for record in wire}
-    with sqlite3.connect(index.as_uri() + "?mode=ro", uri=True) as connection:
+    with (
+        closing(sqlite3.connect(index.as_uri() + "?mode=ro", uri=True)) as connection,
+        RolloutCheckpointSaver(workspace / ".bkyd/sessions") as saver,
+    ):
         storage_owner = current_scope(connection)
         rows = connection.execute(
             "SELECT session_id,thread_id,model_call_id,snapshot_json,replay_retired_at,request_hash,assembly_id "
@@ -225,10 +232,21 @@ def _verify_frozen_history(
                 assert "_replay" not in manifest and manifest["request_hash"] == request_hash
                 assert (manifest["session_id"], manifest["thread_id"]) == (session, thread)
                 continue
-            snapshot = ContextAssemblySnapshot.from_dict(load_snapshot(connection, raw))
+            snapshot = saver.get_context_assembly(*storage_owner, assembly_id=assembly_id)
             assert (snapshot.session_id, snapshot.thread_id) == (session, thread)
-            assert normalize_wire_request(record["request"]) == snapshot.request_hash_preimage
-            snapshot.validate_hashes()
+            if request_hash is not None:
+                assert normalize_wire_request(record["request"]) == snapshot.request_hash_preimage
+                snapshot.validate_hashes()
+                continue
+            assert snapshot.plan_hash is None and not snapshot.has_wire_request
+            # 两个测试工作区均使用同一 Chat 回放能力，原生私有推理不在允许回放的字段内。
+            profile = ChatWireProfile(provider_id="primary", custom_llm_provider="openai",
+                                      model="e2e-stub-model", reasoning_content_replay=True)
+            projected = saver.project_context_plan_for_dispatch(
+                *storage_owner, snapshot.as_sealed_plan(), target_format="chat_completions", wire_profile=profile,
+            )
+            assert record["request"]["messages"] == finalize_chat_messages(projected.messages, profile=profile)
+            assert record["request"].get("tools", []) == projected.tools
 
 
 async def _submit(
@@ -252,8 +270,11 @@ def _verify_collected_content(index: Path) -> dict[str, int]:
     """只观察产品fork提交后的本地闭包，不替产品执行清理。"""
     with sqlite3.connect(index.as_uri() + "?mode=ro", uri=True) as connection:
         retained = 0
-        for (raw,) in connection.execute("SELECT snapshot_json FROM context_assemblies WHERE replay_retired_at IS NULL"):
-            assert "_replay" in read_snapshot_manifest(raw)
+        for raw, request_hash in connection.execute(
+            "SELECT snapshot_json,request_hash FROM context_assemblies WHERE replay_retired_at IS NULL"
+        ):
+            payload = read_snapshot_manifest(raw)
+            assert ("_adopted" in payload, "_replay" in payload) == (request_hash is None, request_hash is not None)
             retained += 1
         assert set(connection.execute("SELECT value_id FROM checkpoint_state_values")) == set(connection.execute(
             "SELECT DISTINCT value_id FROM checkpoint_channels WHERE value_id IS NOT NULL"))
@@ -289,7 +310,7 @@ async def _compact(
         _interaction({"content": summary}),
     ])
     tool_call = calls[0] + ":tool-call:" + tool_id
-    phase = "test.tool_result.committed"
+    phase = "test.tool_result.accepted"
     control.arm(tool_call, phase)
     try:
         data = await _submit(client, session, prompt)
@@ -425,6 +446,86 @@ async def test_warm_prefix_fork_end_to_end_latency(
 
 
 @pytest.mark.asyncio
+async def test_successive_retirements_keep_only_the_current_selection(history_target: HistoryTarget) -> None:
+    target = history_target
+    assert target.backend is not None
+    sessions = target.workspace / ".bkyd/sessions"
+    control = target.replay.control
+    async with httpx.AsyncClient(
+        base_url=f"http://127.0.0.1:{target.gateway_port}", timeout=60,
+        headers={**LOCAL_TOKEN_HEADERS, "X-Workspace-ID": target.backend.workspace_id},
+    ) as client, RolloutCheckpointSaver(sessions) as saver:
+        session = await create_session(client, "逐次退役与选集共享")
+        main = await client.get(f"/api/v1/sessions/{session}/main-thread")
+        thread = main.raise_for_status().json()["data"]["thread_id"]
+        ids = []
+        for turn in ("A", "B", "C"):
+            call, = control.plan_model_calls(session, thread, [_interaction({"content": "回复 " + turn})])
+            phase = "model.response_ready"
+            control.arm(call, phase)
+            try:
+                sent = await _submit(client, session, "输入 " + turn)
+                await asyncio.to_thread(control.acknowledged, call, phase, 25)
+                # 下一轮已取得前驱，但执行仍未结清，不能提前释放前驱选集和来源。
+                assert saver.retire_settled_request_replays(session, thread, now=datetime.now(UTC)) == 0
+                if ids:
+                    saver.get_context_assembly(session, thread, assembly_id=ids[-1])
+            finally:
+                control.release(call, phase)
+            await wait_for_job_done(client, sent["job_id"])
+            with saver._storage.storage.read_connection(session, thread) as connection:
+                assembly_id, = connection.execute(
+                    "SELECT assembly_id FROM model_calls WHERE model_call_id=?", (call,),
+                ).fetchone()
+            current = saver.get_context_assembly(session, thread, assembly_id=assembly_id)
+            ids.append(assembly_id)
+            if turn == "B":
+                candidate = saver._storage.compactions.freeze(
+                    session, thread, candidate_id="keep-b", task_id="summary-b",
+                    item_ids=[entry.ref.ref_id for entry in current.selection
+                              if entry.included and entry.ref.ref_type == "canonical_item"],
+                    model_config_hash=sha256_jcs({"provider": "history-test"}),
+                )
+                assert candidate.source_assembly_id == assembly_id
+            if turn == "C":
+                # A 是首项，C 是当前根，B 可通过 C 的不可变页定位。B 退役后同样可反查。
+                roots = [entry.ref.ref_id for entry in current.selection
+                         if entry.ref.ref_type == "canonical_item" and entry.ref.semantic_kind == "user_input"]
+                assert len(roots) == 3
+                with saver._storage.storage.read_connection(session, thread) as connection:
+                    assert [r[0] for r in connection.execute(
+                        "SELECT ref_id FROM context_assembly_explicit_selections WHERE assembly_id=? "
+                        "AND ref_id IN (?,?,?) ORDER BY plan_ordinal", (assembly_id, *roots),
+                    )] == [roots[0], roots[2]]
+                # C 已完成，唯一仍保护 B 的是未结算的压缩候选。
+                with RolloutCheckpointSaver(sessions) as cold:
+                    assert cold.retire_settled_request_replays(session, thread, now=datetime.now(UTC)) == 0
+                    assert cold._storage.compactions.read(session, thread, "keep-b") == candidate
+                    cold.get_context_assembly(session, thread, assembly_id=ids[1])
+                    cold._storage.compactions.discard(session, thread, "keep-b", reason="user-cancelled")
+            assert saver.retire_settled_request_replays(session, thread, now=datetime.now(UTC)) == int(turn != "A")
+            with RolloutCheckpointSaver(sessions) as cold:
+                for expired in ids[:-1]:
+                    with pytest.raises(KeyError, match="context-request-expired"):
+                        cold.get_context_assembly(session, thread, assembly_id=expired)
+                restored = cold.get_context_assembly(session, thread, assembly_id=assembly_id)
+                assert tuple(restored.selection) == tuple(current.selection)
+                assert restored.seal_binding == current.seal_binding
+                if turn == "C":
+                    for call_id in (None, call):
+                        evidence = cold.runtime_input_consumption(
+                            session, thread, item_id=roots[1], source_id="user", model_call_id=call_id,
+                        )
+                        assert evidence is not None and evidence.assembly_id == assembly_id
+                with cold._storage.storage.read_connection(session, thread) as connection:
+                    assert not connection.execute(
+                        "SELECT 1 FROM context_assembly_ranges JOIN context_assemblies USING(seal_sequence) "
+                        "WHERE replay_retired_at IS NOT NULL"
+                    ).fetchall()
+        assert saver.retire_settled_request_replays(session, thread, now=datetime.now(UTC)) == 0
+
+
+@pytest.mark.asyncio
 async def test_request_retention_reclaims_payload_and_edits_old_turn_after_restart(
     history_target: HistoryTarget, request: pytest.FixtureRequest, fork_deadlines: ForkDeadlineRegistry,
 ) -> None:
@@ -466,7 +567,11 @@ async def test_request_retention_reclaims_payload_and_edits_old_turn_after_resta
                 assert match.status_code == 200, match.text
                 first_log_file = match.json()["data"]["reference"]["file_name"]
                 log = await client.get(f"{log_route}/{first_log_file}")
-                assert log.status_code == 200 and "第一轮请求" in str(log.json()["data"]["upstream"]), log.text
+                assert log.status_code == 200, log.text
+                logged = log.json()["data"]
+                assert "第一轮请求" in str(logged["request"]["messages"])
+                assert logged["upstream"]["attempts"][-1]["model_call_id"] == calls[-1]
+                assert "第一轮请求" not in str(logged["upstream"])
             if value == "第二轮":
                 control = target.replay.control
                 _, interrupted_call = control.plan_model_calls(session, thread, [
@@ -644,7 +749,7 @@ async def test_request_retention_reclaims_payload_and_edits_old_turn_after_resta
             assert kept.assembly_id == assemblies[-1][0]
             saver.load_sealed_resource_activation(
                 session, thread_id=thread, assembly_id=kept.assembly_id,
-                plan_hash=kept.plan_hash, request_hash=kept.request_hash,
+                model_call_id=kept.model_call_id,
             )
             for assembly_id, _ in assemblies[:-1]:
                 with pytest.raises(KeyError, match="context-request-expired"):
@@ -668,8 +773,12 @@ async def test_request_retention_reclaims_payload_and_edits_old_turn_after_resta
                     "WHERE payload_retired=1",
                 ).fetchone() is None
         after = _storage_metrics(index)
-        for name, column in (("context_assemblies", "snapshot_json"), ("context_plans", "draft_manifest")):
-            assert after["tables"][name]["column_bytes"][column] < before["tables"][name]["column_bytes"][column]
+        assert (after["tables"]["context_assemblies"]["column_bytes"]["snapshot_json"]
+                < before["tables"]["context_assemblies"]["column_bytes"]["snapshot_json"])
+        # 普通采用直接绑定计划，回收前后都不存在完整草稿。
+        assert before["tables"]["context_plans"]["column_bytes"]["draft_manifest"] == 0
+        assert after["tables"]["context_plans"]["column_bytes"]["draft_manifest"] == 0
+        assert after["tables"]["context_plans"]["rows"] == 1 < before["tables"]["context_plans"]["rows"]
         assert after["logical_selections"] < before["logical_selections"]
         with closing(sqlite3.connect(index)) as connection:
             notices_after = context_notice_metadata(connection, view, turn_ids=turn_ids, execution_ids=[])
@@ -751,8 +860,16 @@ async def test_request_retention_reclaims_payload_and_edits_old_turn_after_resta
         assert any(message["content"] == "修改第二轮" for message in messages)
         assert any(message["content"] == [{"type": "text", "text": "第一轮回答"}] for message in messages)
         assert not any("第三轮" in str(message["content"]) for message in messages)
-        assert any("retention-current-workspace-instructions" in str(message["content"]) for message in messages)
-        assert not any("retention-old-workspace-instructions" in str(message["content"]) for message in messages)
+        # 重放保留切点当时的来源基准。旧请求虽已退役，当前变更仍只追加一次补丁。
+        base, update = [
+            block for message in messages
+            if isinstance(message["content"], str) and message["content"].startswith("<context_sources")
+            for block in parse_source_blocks(message["content"], expected_version=4)
+            if block.source_identity == WORKSPACE_AGENTS_SOURCE_ID
+        ]
+        assert (base.operation, base.representation, base.body) == ("activate", "full", "retention-old-workspace-instructions")
+        assert (update.operation, update.representation) == ("update", "unified_diff")
+        assert apply_source_unified_diff(base.body, update.body) == agents_file.read_text(encoding="utf-8")
         with closing(sqlite3.connect(index)) as connection:
             assert connection.execute(
                 "SELECT assembly.replay_retired_at FROM context_epoch_transitions transition "
@@ -821,12 +938,13 @@ async def test_registered_summary_survives_product_compaction_and_restart(histor
             return content
 
         prior_wire = _wire(target, {session})
-        _verify_frozen_history(index, prior_wire)
+        _verify_frozen_history(target.workspace, index, prior_wire)
         continuation, = [record for record in prior_wire
                          if record["identity"]["model_call_id"] == continuation_call]
         before = summary_content(continuation)
         with closing(sqlite3.connect(index)) as connection:
             checkpoint_count, = connection.execute("SELECT count(*) FROM checkpoints").fetchone()
+            runtime_count, = connection.execute("SELECT count(*) FROM checkpoint_runtime").fetchone()
             compaction_checkpoint, = connection.execute(
                 "SELECT checkpoint_id FROM checkpoints JOIN checkpoint_runtime USING(checkpoint_id) "
                 "WHERE checkpoint_kind='compaction'",
@@ -840,10 +958,16 @@ async def test_registered_summary_survives_product_compaction_and_restart(histor
             base_url=f"http://127.0.0.1:{target.backend_port}", timeout=30,
             headers={"X-Backyard-Workspace-Id": target.mount.workspace_id},
         ) as observer:
-            (await observer.post("/__test__/history-storage-maintenance")).raise_for_status()
+            maintenance = (await observer.post("/__test__/history-storage-maintenance")).raise_for_status().json()
+            assert maintenance["removed"] > 0
         with closing(sqlite3.connect(index)) as connection:
             remaining, = connection.execute("SELECT count(*) FROM checkpoints").fetchone()
-            assert remaining < checkpoint_count
+            assert connection.execute("SELECT count(*) FROM checkpoint_runtime").fetchone()[0] < runtime_count
+            assert remaining < checkpoint_count, connection.execute(
+                "SELECT c.checkpoint_kind,c.commit_id=p.commit_id,c.view_id=p.view_id,"
+                "c.rewind_base_control_sequence IS NOT NULL,count(*) FROM checkpoints c JOIN checkpoints p "
+                "ON c.parent_checkpoint_id=p.checkpoint_id GROUP BY 1,2,3,4",
+            ).fetchall()
             assert connection.execute(
                 "SELECT channel.context_view_id FROM checkpoints checkpoint "
                 "JOIN checkpoint_channels channel USING(checkpoint_id) "
@@ -896,7 +1020,7 @@ async def test_registered_summary_survives_product_compaction_and_restart(histor
         assert continued["request"]["messages"][:len(prefix)] == prefix
         assert all("未提交的模型响应" not in str(message["content"]) for message in continued["request"]["messages"])
         assert summary_content(continued) == before
-        _verify_frozen_history(index, [continued], model_call_id=call)
+        _verify_frozen_history(target.workspace, index, [continued], model_call_id=call)
         current = (await client.get(logs)).raise_for_status().json()["data"]["items"]
         records = [(await client.get(f"{logs}/{item['file_name']}")).raise_for_status().json()["data"] for item in current]
         assert sorted(record["request"]["purpose"] for record in records) == ["agent", "compaction"]
@@ -968,7 +1092,7 @@ async def test_same_workload_tools_restart_and_storage_measurements(
         # 每次真实调用的封存输入都有独立产物；协议编码统一由model_stream提供。
         wire = _wire(target, {session})
         assert len(wire) == 12
-        _verify_frozen_history(index, wire)
+        _verify_frozen_history(target.workspace, index, wire)
         # 从当前真实历史点击第二轮；旧revision不能跨后续执行继续使用。
         assert deep_turn is not None
         loaded = await client.post(f"/api/v1/sessions/{session}/history", json={"direction": "head", "turns": 10})
@@ -1014,7 +1138,7 @@ async def test_same_workload_tools_restart_and_storage_measurements(
             assert connection.execute("SELECT count(*) FROM context_assemblies WHERE snapshot_selection_policy='derived_request'").fetchone() == (1,)
         summary_wire = _wire(target, {session})
         assert len(summary_wire) == 15
-        _verify_frozen_history(index, summary_wire)
+        _verify_frozen_history(target.workspace, index, summary_wire)
         assert any(summary in str(record["request"]["messages"]) for record in summary_wire)
         measurements["stages"].append({"phase": "summary", "elapsed_ns": perf_counter_ns() - started,
                                         "operations": (await observer.get("/__test__/history-storage-metrics")).json(),
@@ -1031,7 +1155,7 @@ async def test_same_workload_tools_restart_and_storage_measurements(
         assert len(summary_wire) == 16
         continued, = [record for record in summary_wire if record["identity"]["model_call_id"] == summary_restart_call]
         assert summary in str(continued["request"]["messages"])
-        _verify_frozen_history(index, summary_wire)
+        _verify_frozen_history(target.workspace, index, summary_wire)
         measurements["stages"].append({"phase": "summary_restart_continue", "after_restart": True,
                                         "operations": (await observer.get("/__test__/history-storage-metrics")).json(),
                                         "storage": _storage_metrics(index)})
@@ -1060,7 +1184,7 @@ async def test_same_workload_tools_restart_and_storage_measurements(
         ]
         wire = _wire(target, {session, child_session, leaf_session})
         assert len(wire) == 20
-        _verify_frozen_history(leaf_index, wire)
+        _verify_frozen_history(target.workspace, leaf_index, wire)
         measurements["stages"].append({"phase": "source_deleted_restart_rewind", "elapsed_ns": perf_counter_ns() - started,
                                         "operations": (await observer.get("/__test__/history-storage-metrics")).json(),
                                         "storage": _storage_metrics(leaf_index)})

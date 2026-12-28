@@ -48,6 +48,42 @@ message GatewaySkillSourcesDTO {
   bool available = 5;
   optional string error_code = 6;
   repeated PublishedPluginDTO plugins = 7;
+  optional string user_gateway_id = 8;
+  optional string user_binding_cursor = 9;
+}
+
+// 仅发布本 Gateway 自有用户文件，不要求消费端工作区在此登记。
+message GatewayUserSkillsDTO {
+  string gateway_id = 1;
+  string revision = 2;
+  repeated GatewaySkillSourceEntryDTO entries = 3;
+  bool available = 4;
+  optional string error_code = 5;
+}
+
+message GatewaySkillPublicationRequest {
+  optional string after_cursor = 1;
+  uint32 wait_ms = 2;
+  bool binding_only = 3;
+}
+
+message GatewayUserSkillPublicationDTO {
+  string gateway_id = 1;
+  string cursor = 2;
+  string revision = 3;
+  bool available = 4;
+  bool changed = 5;
+  bool gap = 6;
+}
+
+message GatewaySkillPublicationDTO {
+  string gateway_id = 1;
+  string workspace_id = 2;
+  string cursor = 3;
+  string revision = 4;
+  bool available = 5;
+  bool changed = 6;
+  bool gap = 7;
 }
 
 // 发现只使用已发布的身份与可用性，不传输 Skill 正文或原生获取地址。

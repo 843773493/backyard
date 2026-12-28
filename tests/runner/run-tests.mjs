@@ -24,6 +24,9 @@ function validateSuite(suite) {
   if (suite.enabled && (!Array.isArray(suite.command) || suite.command.length === 0)) {
     throw new Error(`已启用测试 suite ${suite.id} 缺少 command`);
   }
+  if (suite.command?.some((arg) => /^--(?:upstream|live-tool-tests|live-voice-tests|model-stream-mode)(?:=|$)/.test(arg))) {
+    throw new Error(`测试 suite ${suite.id} 禁止预设上游模式，须由本次命令选择 --upstream`);
+  }
   if (suite.timeoutMs !== undefined && (!Number.isInteger(suite.timeoutMs) || suite.timeoutMs <= 0)) {
     throw new Error(`测试 suite ${suite.id} 的 timeoutMs 必须是正整数`);
   }
@@ -77,6 +80,7 @@ function killWindowsProcessTree(pid, force) {
   const command = ["taskkill", "/T", ...(force ? ["/F"] : []), "/PID", String(pid)];
   const result = Bun.spawnSync(command, {
     cwd: projectRoot,
+    env: { ...process.env },
     stdout: "pipe",
     stderr: "pipe",
   });
@@ -126,11 +130,17 @@ function parseArguments(args) {
   let listCount = 0;
   let suiteCount = 0;
   let suiteId = null;
+  let upstream;
   const collection = {};
   const options = { "--perf": "mode", "--perf-tool": "tool", "--perf-interval-ms": "sample_interval_ms", "--perf-limit-bytes": "sample_limit_bytes" };
   for (const argument of args) {
     const [flag, value] = argument.split("=", 2);
-    if (flag in options) {
+    if (flag === "--upstream") {
+      if (upstream !== undefined || !/^--upstream=(replay|record|live)$/.test(argument)) {
+        throw new Error("--upstream=replay|record|live 只能指定一次");
+      }
+      upstream = value;
+    } else if (flag in options) {
       const key = options[flag];
       if (value === undefined || key in collection) throw new Error(`${flag} 需要唯一的值`);
       collection[key] = ["mode", "tool"].includes(key) ? value : Number(value);
@@ -154,17 +164,19 @@ function parseArguments(args) {
   if (suiteCount === 0) throw new Error("必须使用 --suite=<id> 选择测试套件；使用 --list 查看列表");
   if (!suiteId.trim()) throw new Error("--suite 的值不能为空");
   if (suiteId === "all") throw new Error("不支持 --suite=all；必须选择单个测试套件");
-  return { mode: "suite", suiteId, collection };
+  return { mode: "suite", suiteId, collection, upstream };
 }
 
 function unmetPrerequisites(suite) {
   return (suite.requiredEnvironment ?? []).filter((name) => {
+    // 旧 MCP 套件曾把模型密钥列为整组前提。其它环境前提仍由矩阵检查。
+    if (name === "CCTQ_API_KEY" && suite.command.includes("pytest")) return false;
     const value = process.env[name];
     return !value || value === "0";
   });
 }
 
-async function runSuite(suite, overrides) {
+async function runSuite(suite, overrides, upstream) {
   if (!suite.enabled) {
     process.stdout.write(`${JSON.stringify({ suite: suite.id, status: "skipped", reason: suite.todo })}\n`);
     return 0;
@@ -177,11 +189,27 @@ async function runSuite(suite, overrides) {
     return 2;
   }
   const collection = collectionOptions(suite, overrides);
-  // 编译同样受外部内存和超时保护；失败时不启动任何消费者测试。
+  const isPytest = suite.command.includes("pytest");
+  if (!isPytest && upstream && upstream !== "replay") {
+    throw new Error(`测试 suite ${suite.id} 不支持真实上游`);
+  }
+  if (isPytest && upstream) suite.command.push(`--upstream=${upstream}`);
+  if (suite.command[0] === "bun") suite.command.splice(1, 0, "--no-env-file");
+  // Bun 外层命令可能已经读过根 .env。编译器、报告器和采样器不继承模型账号。
+  const credentials = {};
+  for (const name of Object.keys(process.env)) {
+    if (/_(API_KEY|AUTH_TOKEN|ACCESS_TOKEN)$/.test(name) ||
+        ["CODEX_HOME", "CHATGPT_TOKEN_DIR", "CHATGPT_AUTH_FILE", "BACKYARD_HOME"].includes(name)) {
+      if (isPytest && (upstream === "record" || upstream === "live")) credentials[name] = process.env[name];
+      delete process.env[name];
+    }
+  }
+  // Bun 默认 spawn 环境可能保留启动时的凭据。给所有子进程显式传入清理后的副本。
+  const environment = { ...process.env };
   const prepared = Bun.spawnSync(buildSuiteCommand({ command: [
     process.env.NODE_BIN ?? "node", path.join(projectRoot, "sdk/node/build.mjs"),
   ] }, suite.dataLimitKb ?? defaultDataLimitKb, 60_000), {
-    cwd: projectRoot, stdout: "inherit", stderr: "inherit", timeout: 60_000,
+    cwd: projectRoot, env: environment, stdout: "inherit", stderr: "inherit", timeout: 60_000,
   });
   if (prepared.exitCode !== 0 || prepared.signalCode) {
     throw new Error(`测试 SDK 构建失败: exit=${prepared.exitCode} signal=${prepared.signalCode ?? "none"}`);
@@ -193,7 +221,8 @@ async function runSuite(suite, overrides) {
   const child = Bun.spawn(command, {
     cwd: projectRoot,
     env: {
-      ...process.env,
+      ...environment,
+      ...credentials,
       BACKYARD_TEST_SUITE: suite.id,
       BACKYARD_TEST_RUN_ID: process.env.BACKYARD_TEST_RUN_ID ?? `${Date.now()}-${process.pid}`,
       ...run.env,
@@ -246,7 +275,7 @@ async function runSuite(suite, overrides) {
           "--interval-ms", String(collection.sample_interval_ms), "--limit-bytes", String(collection.sample_limit_bytes),
           "--max-seconds", String((timeoutMs + timeoutGraceMs) / 1000),
         ] }, 1024 * 1024, timeoutMs + timeoutGraceMs), {
-          cwd: projectRoot, stdout: "inherit", stderr: "inherit", detached: true,
+          cwd: projectRoot, env: environment, stdout: "inherit", stderr: "inherit", detached: true,
         });
       } catch (error) {
         samplingError = error;
@@ -279,7 +308,7 @@ async function runSuite(suite, overrides) {
     infrastructure_status: infrastructureFailed ? "failed" : "passed", timeout_ms: timeoutMs,
     data_limit_kb: suite.dataLimitKb ?? defaultDataLimitKb, supervised_command: command });
   const summary = Bun.spawnSync(["uv", "run", "--no-sync", "python", "-m", "tests.harness.performance.report", "summarize", run.directory],
-    { cwd: projectRoot, stdout: "inherit", stderr: "inherit", timeout: 30000 });
+    { cwd: projectRoot, env: environment, stdout: "inherit", stderr: "inherit", timeout: 30000 });
   process.stdout.write(`性能产物: ${run.directory}\n`);
   if (interrupted) return 130;
   if (timedOut) {
@@ -304,4 +333,4 @@ if (selection.mode === "list") {
 
 const suite = matrix.suites.find((item) => item.id === selection.suiteId);
 if (!suite) throw new Error(`测试矩阵中不存在 suite: ${selection.suiteId}`);
-process.exit(await runSuite(suite, selection.collection));
+process.exit(await runSuite(suite, selection.collection, selection.upstream));

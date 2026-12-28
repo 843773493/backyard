@@ -46,7 +46,7 @@ def gc_case(shared_assemblies):
         store_block(connection, [(item_id, 1_000_000, 1, "canonical", 1, 1_000_000)])
         persist_state_value(saver._storage.storage, connection, session_id=session, thread_id=thread,
                             checkpoint_ns="", channel="unused-channel", version="unused-version",
-                            candidate={"unreferenced": "复杂状态。" * 100}, parent_checkpoint_id=None, is_new_version=True)
+                            candidate={"unreferenced": "复杂状态。" * 100})
     return saver, session, thread, connection, first, second
 
 

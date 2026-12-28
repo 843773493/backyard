@@ -23,6 +23,24 @@
       }
     },
     {
+      "semantic_kind": "task_input",
+      "item_fields": {
+        "turn_id": "turn-task",
+        "turn_scope": "turn_root",
+        "wire_role": "user",
+        "producer_ref": {"producer_kind": "runtime", "producer_id": "task-1"}
+      },
+      "allowed_payloads": ["structured_content"],
+      "allowed_statuses": ["completed"],
+      "examples": {
+        "structured_content": {
+          "trigger": "persistent_task",
+          "source_id": "task-1",
+          "input": "检查工作区"
+        }
+      }
+    },
+    {
       "semantic_kind": "assistant_output",
       "allowed_payloads": [
         "text",

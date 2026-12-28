@@ -3,18 +3,25 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
+import os
 import sqlite3
 import subprocess
 import sys
+from collections import Counter
 from contextlib import closing, nullcontext
 from dataclasses import asdict, replace
+from datetime import UTC, datetime
+from itertools import pairwise
 from pathlib import Path
 from threading import Event, get_ident
+from time import perf_counter, sleep
 from types import SimpleNamespace
 from typing import Annotated, cast
 from uuid import UUID, uuid4
 
+import orjson
 import pytest
 from langchain.agents import create_agent
 from langchain.agents.middleware import ModelRequest
@@ -25,6 +32,7 @@ from langchain.agents.structured_output import (
 )
 from langchain_core.callbacks import AsyncCallbackHandler
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langchain_core.prompt_values import ChatPromptValue
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import InjectedToolCallId, tool
 from langgraph.runtime import ExecutionInfo, Runtime
@@ -36,6 +44,8 @@ from app.agents.model_capability_routing import (
     ProviderModelCandidate,
     current_selected_provider,
 )
+from app.agents.policy import ToolMetadata, ToolPolicyResolver
+from app.agents.providers import provider_http_client
 from app.agents.providers.litellm_chat import BackyardLiteLLMChatModel
 from app.agents.providers.openai_responses import BackyardOpenAIResponsesModel
 from app.agents.providers.wire_finalize import (
@@ -53,6 +63,7 @@ from app.agents.tool_invocation_context import (
     ToolInvocationContext,
     ToolInvocationContextMiddleware,
 )
+from app.agents.tool_set_producer import RegisteredToolSetProducer
 from app.core.checkpoint_config import build_checkpoint_config
 from app.core.execution_admission_context import (
     current_execution_admission,
@@ -62,13 +73,18 @@ from app.core.identifier import create_uuid_hex
 from app.core.path_utils import get_session_catalog_components
 from app.core.session_control_store import SessionControlStore
 from app.core.session_thread_context import session_thread_owner_scope
+from app.domain.itemized import hashing
+from app.domain.itemized.assembly_snapshot import ContextAssemblySnapshot
 from app.domain.itemized.epoch.prefix_epoch import (
     EpochReason,
     ProviderProfileChangeRequiresRebuildError,
+    ProviderProfileItemFrame,
     stable_prefix_bytes,
 )
 from app.domain.itemized.epoch.source_protocol import parse_source_blocks
 from app.domain.itemized.epoch.tool_set import ToolSetSnapshot
+from app.domain.itemized.execution_admission import TurnExecutionIdentity
+from app.domain.itemized.execution_queue import ComposerQueueInput, ExecutionQueueInput
 from app.domain.itemized.hash.request_hash import context_request_hash
 from app.domain.itemized.hashing import (
     canonical_json_bytes,
@@ -82,8 +98,15 @@ from app.domain.itemized.resource_activation import ResourceActivationPolicySnap
 from app.domain.itemized.serialization import normalize_wire_request
 from app.runtime.network_proxy import ProxyRoutes
 from app.schemas.internal_v2.tool_test import ToolTestStartRequest
+from app.services.business.resource_derivations.agents import (
+    WORKSPACE_AGENTS_RESOURCE_ID,
+    WORKSPACE_AGENTS_SOURCE_ID,
+)
 from app.services.business.session_service import SessionService
 from app.services.infrastructure.config_service import ConfigService
+from app.services.infrastructure.resource_platform.derivation.types import (
+    ResourceSnapshot,
+)
 from app.services.infrastructure.resource_platform.registry.semantic_registry import (
     ResourceRegistry,
 )
@@ -104,6 +127,9 @@ from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
 from app.services.infrastructure.rollout_context.checkpoint.seal import preparation
+from app.services.infrastructure.rollout_context.provider.native_request import (
+    project_native_context,
+)
 from app.services.infrastructure.rollout_context.runtime.context_sources.context_source_control_state import (
     ContextSourceOwnerKey,
 )
@@ -113,6 +139,10 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.context
 )
 from app.services.infrastructure.rollout_context.runtime.stream_accumulator import (
     CanonicalBlockAccumulator,
+)
+from app.services.infrastructure.rollout_context.storage.catalog import (
+    item_reader,
+    item_recovery,
 )
 from app.services.infrastructure.session_trace.store import TraceEventStore
 from app.services.infrastructure.tool_selection_store import ToolSelectionStore
@@ -125,6 +155,7 @@ from app.tool_testing.registry import ToolTestRegistry
 from app.tool_testing.service import ToolTestService
 from app.tool_testing.store import ToolTestStore
 from configs.runtime import read_jsonc_object
+from tests.harness.performance.report import distribution
 from tests.integration.backend.sessions.itemized_dispatch_helpers import (
     EMPTY_TOOL_SET,
     chat_reply_frames,
@@ -165,7 +196,7 @@ def inspect_file(path: str) -> str:
 def dispatch_bridge(dispatch_saver, registered_tool_set_producer_factory):
     saver, _session_id, _turn_id, _sessions = dispatch_saver
 
-    def create(*, session_id, instruction, checkpointer, tools=()):
+    def create(*, session_id, instruction, checkpointer, tools=(), exact_replay=False):
         thread = saver._storage.storage.main_thread_id(session_id)
         manager = ContextSourceManager(
             owner=ContextSourceOwnerKey(session_id, thread), control_state_port=saver
@@ -188,7 +219,7 @@ def dispatch_bridge(dispatch_saver, registered_tool_set_producer_factory):
         return ModelCallExecution(
             context_read_admission=nullcontext,
             context_control_admission=lambda _operation, _payload, _ref: nullcontext(),
-            checkpointer=checkpointer,
+            checkpointer=checkpointer, exact_replay=exact_replay,
             session_id=session_id,
             thread_id=thread,
             context_source_manager=manager,
@@ -251,7 +282,7 @@ async def test_media_tool_loop_preserves_actual_http_body_hash_and_cold_state(
                        proxy_routes=ProxyRoutes(()))
     agent = create_dispatch_agent(
         model, tools=[media_inspection_tool], checkpointer=saver,
-        execution=dispatch_bridge(session_id=session, instruction="读取媒体", checkpointer=saver,
+        execution=dispatch_bridge(exact_replay=True, session_id=session, instruction="读取媒体", checkpointer=saver,
                                   tools=(media_inspection_tool,)),
     )
     with dispatch_execution_scope(saver, session, turn) as thread:
@@ -483,11 +514,32 @@ async def test_concurrent_native_dispatch_does_not_share_context(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("mode", ["sync", "async"])
+@pytest.mark.parametrize("mode", ["sync", "async", "active"])
 async def test_native_http_tool_loop_replays_canonical_call_and_result(
-    dispatch_saver, native_http_server, dispatch_bridge, emitting_identity_inspection, mode,
+    dispatch_saver, native_http_server, dispatch_bridge, emitting_identity_inspection, mode, monkeypatch,
 ) -> None:
     saver, session_id, turn_id, sessions = dispatch_saver
+    project = saver.project_frozen_context_request
+    prepared_items = []
+    committed_items = []
+
+    def observe_projection(context, items, *args, **kwargs):
+        result = project(context, items, *args, **kwargs)
+        target = prepared_items if kwargs.get("prepared_request") is None else committed_items
+        target.append(items)
+        return result
+
+    monkeypatch.setattr(saver, "project_frozen_context_request", observe_projection)
+    convert = BackyardOpenAIResponsesModel._convert_input
+    prompts = []
+
+    def observe_input(self, model_input):
+        prompt = convert(self, model_input)
+        assert isinstance(model_input, ChatPromptValue) and prompt is model_input
+        prompts.append(len(prompt.messages))
+        return prompt
+
+    monkeypatch.setattr(BackyardOpenAIResponsesModel, "_convert_input", observe_input)
     state, endpoint = native_http_server
     state.call_tool = True
     context, inspection_tool, observations = emitting_identity_inspection
@@ -505,6 +557,7 @@ async def test_native_http_tool_loop_replays_canonical_call_and_result(
         custom_llm_provider="openai",
         streaming=True,
         max_retries=0,
+        proxy_routes=ProxyRoutes(()),
     )
     agent = create_dispatch_agent(
         model,
@@ -521,16 +574,25 @@ async def test_native_http_tool_loop_replays_canonical_call_and_result(
         config = cast(RunnableConfig, build_checkpoint_config(saver._storage.storage.main_thread_id(session_id)))
         if mode == "sync":
             result = await asyncio.to_thread(agent.invoke, {"messages": []}, config)
+        elif mode == "active":
+            async with saver.execution_connections(session_id, saver._storage.storage.main_thread_id(session_id)):
+                result = await agent.ainvoke({"messages": []}, config)
+                assert saver.active_writes().selection.previous is not None
         else:
             result = await agent.ainvoke({"messages": []}, config)
     assert "native-http-result" in json.dumps(result["messages"][-1].content)
     assert len(state.requests) == 2
+    assert len(prepared_items) == 2 and all(prepared_items)
+    assert len(prompts) == 2 and 0 < prompts[0] < prompts[1]
+    assert not committed_items
     with RolloutCheckpointSaver(sessions) as restarted:
         snapshots = read_retained_request_snapshots(
             restarted._storage,
             session_id, restarted._storage.storage.main_thread_id(session_id)
         )
         assert len(snapshots) == 2
+        for snapshot in snapshots:
+            assert snapshot.request_hash is snapshot.plan_hash is snapshot.request_hash_preimage is None
         projections = [
             restarted.project_context_plan_to_native(
                 session_id,
@@ -563,7 +625,8 @@ async def test_native_http_tool_loop_replays_canonical_call_and_result(
         ]
         assert reasoning_carrier.payload["value"] == assistant.content[0]
         assert reasoning_carrier.projection_identity.model_call_id == snapshots[0].model_call_id
-        assert f"{reasoning_carrier.item_id}:reasoning/extension" in projections[1]["losses"]
+        assert projections[1]["losses"] == [f"{reasoning_carrier.item_id}:missing_model_source"]
+        assert "encrypted-native-reasoning" not in json.dumps(state.requests[1]["body"])
         index = restarted._storage.storage._path_resolver.resolve_thread_node(
             session_id, restarted._storage.storage.main_thread_id(session_id),
         ) / "rollout/index.sqlite"
@@ -591,6 +654,662 @@ async def test_native_http_tool_loop_replays_canonical_call_and_result(
     assert json.loads(call["arguments"]) == {"path": "README.md"}
     assert output["output"] == "inspected:README.md"
     assert second_input.index(call) < second_input.index(output)
+
+
+@pytest.mark.asyncio
+async def test_fast_model_receives_one_hundred_warm_intervals(
+    dispatch_saver, native_http_server, dispatch_bridge, emitting_identity_inspection, monkeypatch,
+):
+    """同一接收端计时。首个间隔单列，写入和回放慢样本一律保留。"""
+    saver, session, turn, _ = dispatch_saver
+    state, endpoint = native_http_server
+    state.call_tool = True
+    state.tool_rounds = 101
+    context, inspection, observed = emitting_identity_inspection
+    inspection.metadata = {"backyard_read_only": True}
+    inspect = inspection.func
+    tools, finished, writes, sends = [], [], [], []
+    model_calls = []
+
+    def timed_tool(path: str) -> str:
+        start = perf_counter()
+        result = inspect(path)
+        sleep(max(0, start + .020 - perf_counter()))
+        tools.append((start, perf_counter()))
+        return result
+
+    def pace(ordinal, frame):
+        if frame.event == "response.created":
+            sleep(max(0, state.received_at[ordinal - 1] + .200 - perf_counter()))
+        if frame.event == "response.completed":
+            finished.append(perf_counter())
+
+    state.after_frame = pace
+    monkeypatch.setattr(inspection, "func", timed_tool)
+    model = BackyardOpenAIResponsesModel(
+        model="openai/gpt-4.1", api_key=state.api_key, api_base=endpoint, custom_llm_provider="openai",
+        streaming=True, max_retries=0, proxy_routes=ProxyRoutes(()),
+    )
+    bridge = dispatch_bridge(session_id=session, instruction="逐次检查文件", checkpointer=saver, tools=(inspection,))
+    agent = create_dispatch_agent(
+        model, tools=[inspection], checkpointer=saver, middleware=[ToolInvocationContextMiddleware(context)],
+        execution=bridge,
+    )
+    try:
+        with dispatch_execution_scope(saver, session, turn) as thread:
+            async with saver.execution_connections(session, thread):
+                queue = saver.active_writes()
+                submit, dispatch = queue.submit, queue.wait_provider_dispatch
+
+                async def record_write(*args, **kwargs):
+                    start = perf_counter()
+                    position = await submit(*args, **kwargs)
+                    writes.append((position, queue._committed, queue._bytes, start, perf_counter()))
+                    return position
+
+                async def record_dispatch():
+                    binding = read_sealed_assembly_dispatch(invocation_purpose="agent")
+                    assert binding is not None
+                    model_calls.append(binding.reference.sealed_model_call_id)
+                    start = perf_counter()
+                    prior = queue._committed
+                    await dispatch()
+                    sends.append((queue._dispatch_floor, prior, queue._committed, start, perf_counter()))
+
+                monkeypatch.setattr(queue, "submit", record_write)
+                monkeypatch.setattr(queue, "wait_provider_dispatch", record_dispatch)
+                config = build_checkpoint_config(thread)
+                await agent.ainvoke({"messages": []}, {**config, "recursion_limit": 800})
+                terminal = perf_counter()
+            drained = perf_counter()
+            assert queue.position == queue._committed and queue._bytes == 0
+    finally:
+        await model.aclose()
+    received = state.received_at
+    assert len(received) == len(state.requests) == len(finished) == len(sends) == 102
+    assert len(model_calls) == len(set(model_calls)) == len(received)
+    assert len(tools) == len(observed) == 101
+    assert all(end - start >= .020 for start, end in tools)
+    assert all(end - start >= .200 for start, end in zip(received, finished, strict=True))
+    assert all(floor <= committed for floor, _, committed, _, _ in sends)
+    previous = []
+    for index, request in enumerate(state.requests):
+        items = request["body"]["input"]
+        assert items[:len(previous)] == previous
+        if index:
+            call, output = items[len(previous):]
+            expected = "call-native" if index == 1 else f"call-native-{index}"
+            assert call["type"] == "function_call" and call["name"] == "inspect_file"
+            assert json.loads(call["arguments"]) == {"path": "README.md"}
+            assert call["call_id"] == output["call_id"] == expected == observed[index - 1][0]
+            assert output["type"] == "function_call_output" and output["output"] == "inspected:README.md"
+        previous = items
+    first, *warm = [1000 * (b - a) for a, b in pairwise(received)]
+    interval_limit_ms = 333
+    fixed_work_ms = 200 + 20
+    report = {
+        "intervalLimitMs": interval_limit_ms, "fixedWorkMs": fixed_work_ms,
+        "modelCallIds": model_calls, "sessionId": session, "threadId": thread,
+        "turnId": turn, "protocol": "responses",
+        "blockedOnPriorGroup": sum(prior < floor for floor, prior, *_ in sends),
+        "dispatchWaitMs": distribution([1000 * (end - start) for *_, start, end in sends[2:]]),
+        "firstHalfOverBudget": sum(value > interval_limit_ms for value in warm[:50]),
+        "lastHalfOverBudget": sum(value > interval_limit_ms for value in warm[50:]),
+        "received": received, "replayFinished": finished, "tools": tools, "firstMs": first, "warmMs": warm,
+        "dispatchFloorPriorCommittedStartEnd": sends, "positionCommittedBytesStartEnd": writes,
+        "overBudget": sum(value > interval_limit_ms for value in warm),
+        "peakWrites": max(position - committed for position, committed, *_ in writes),
+        "peakBytes": max(row[2] for row in writes),
+        "terminalMs": 1000 * (terminal - finished[-1]), "drainMs": 1000 * (drained - terminal),
+        "interval": distribution(warm), "residual": distribution([value - fixed_work_ms for value in warm]),
+        "firstHalf": distribution(warm[:50]), "lastHalf": distribution(warm[50:]),
+    }
+    (state.artifacts / "fast-model.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+    assert report["interval"]["p95_ms"] <= interval_limit_ms, report["interval"]
+    assert report["residual"]["p95_ms"] <= interval_limit_ms - fixed_work_ms, report["residual"]
+
+
+@pytest.fixture
+def dispatch_hash_counts(monkeypatch, native_http_server):
+    state, _ = native_http_server
+    counts = Counter(item_hashes=0, item_hash_bytes=0, plan_hashes=0, request_hashes=0, tool_snapshot_copies=0)
+    digest = hashing.canonical_json_bytes_and_hash
+
+    def measure_jcs(value):
+        encoded, result = digest(value)
+        if isinstance(value, dict):
+            # 在实际 JCS 摘要入口按合同区分正文、整份封存和仅含引用的派发身份。
+            if set(value) == {"payload_kind", "payload"}:
+                kind = "item" if state.request_ready.is_set() else "before_first_http"
+                counts[f"{kind}_hashes"] += 1
+                counts[f"{kind}_hash_bytes"] += len(encoded)
+            elif value.get("schema") == "context-plan-hash:v2":
+                counts["plan_hashes"] += 1
+            elif {"plan_hash", "wire_request", "selection"} <= value.keys():
+                counts["request_hashes"] += 1
+        return encoded, result
+
+    monkeypatch.setattr(hashing, "canonical_json_bytes_and_hash", measure_jcs)
+    return counts
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change_source,hold_writer", [
+    (False, "queue"), (True, "queue"), (False, "transaction"), (False, None),
+])
+async def test_third_http_waits_only_for_first_closed_tool_group(
+    dispatch_saver, native_http_server, dispatch_bridge, emitting_identity_inspection, monkeypatch,
+    dispatch_hash_counts, change_source, hold_writer,
+):
+    saver, session, turn, sessions = dispatch_saver
+    state, endpoint = native_http_server
+    state.call_tool = True
+    state.tool_rounds = 2
+    context, inspection, observed = emitting_identity_inspection
+    inspection.metadata = {"backyard_read_only": True}
+    model = BackyardOpenAIResponsesModel(
+        model="openai/gpt-4.1", api_key=state.api_key, api_base=endpoint, custom_llm_provider="openai",
+        streaming=True, max_retries=0, proxy_routes=ProxyRoutes(()),
+    )
+    bridge = dispatch_bridge(session_id=session, instruction="连续读取 A\n", checkpointer=saver, tools=(inspection,))
+    manager = bridge._context_source_manager
+    source = "instruction:native-contract"
+    committed = []
+    held, release = Event(), Event()
+    release_second = Event()
+    waiting_for_first = asyncio.Event()
+    first_end = 0
+    if hold_writer:
+        inspect = inspection.func
+
+        def inspect_during_commit(path: str) -> str:
+            # 先让写入方真正停在指定位置。否则快速回放可能在批次定时器触发前就结束。
+            assert held.wait(5)
+            result = inspect(path)
+            if change_source:
+                revision = len(observed) + 1
+                manager.observe(source, f"连续读取 {'ABC'[revision - 1]}\n", revision=f"native-contract:{revision}")
+            return result
+
+        monkeypatch.setattr(inspection, "func", inspect_during_commit)
+    if change_source:
+        confirm = manager.confirm_adoption
+
+        def confirm_and_read(batch, binding):
+            confirm(batch, binding)
+            committed.append((batch.deltas[0].revision, manager.read_sources().sources[0].applied_revision))
+
+        monkeypatch.setattr(manager, "confirm_adoption", confirm_and_read)
+
+    agent = create_dispatch_agent(
+        model, tools=[inspection], checkpointer=saver,
+        middleware=[ToolInvocationContextMiddleware(context)], execution=bridge,
+    )
+    cold_reads = []
+    read_sealed = saver.find_sealed_context_for_provider_creation
+
+    def count_cold_reads(*args, **kwargs):
+        cold_reads.append(kwargs["plan_creation_idempotency_key"])
+        return read_sealed(*args, **kwargs)
+
+    monkeypatch.setattr(saver, "find_sealed_context_for_provider_creation", count_cold_reads)
+    reached_end, closing_wait = asyncio.Event(), asyncio.Event()
+    counts = dispatch_hash_counts
+    counts.update(warm_waits=0, prefix_reads=0, display_hashes=0, display_hash_bytes=0, display_encode_bytes=0)
+    snapshot_attribute = ContextAssemblySnapshot.__getattribute__
+
+    def count_snapshot_reads(snapshot, name):
+        # 公开 getter 会生成可编辑副本，普通工具续跑不应为派发重新展开工具清单。
+        if name == "tool_snapshot":
+            counts["tool_snapshot_copies"] += 1
+        return snapshot_attribute(snapshot, name)
+
+    prefix = set()
+    read_body = item_reader.read_catalog_body
+    frame_hash = ProviderProfileItemFrame.frame_hash
+    # 直接观察正文单独编码与散列的实际字节，排除包含这些内容的完整原文行和协议帧。
+    display_bodies = {canonical_json_bytes(value) for value in (
+        {"path": "README.md"}, "inspected:README.md", "native-http-result",
+    )}
+    encode = orjson.dumps
+    digest = hashlib.sha256
+    checkpoint = saver._writer.append_checkpoint
+
+    def count_reads(raw, **kwargs):
+        item_id = kwargs["item_id"]
+        if not state.request_ready.is_set():
+            prefix.add(item_id)
+        elif item_id in prefix:
+            counts["prefix_reads"] += 1
+        return read_body(raw, **kwargs)
+
+    def count_frame(frame):
+        counts["frame_hashes"] += 1
+        counts["frame_hash_bytes"] += len(frame.frame_bytes())
+        return frame_hash(frame)
+
+    def count_encoding(*args, **kwargs):
+        raw = encode(*args, **kwargs)
+        if raw in display_bodies:
+            # Responses 线协议要求将每个工具调用的参数单独编码成字符串。
+            kind = "wire" if sys._getframe(2).f_code is project_native_context.__code__ else "display"
+            counts[f"{kind}_encode_bytes"] += len(raw)
+        return raw
+
+    def count_display(raw=b"", **kwargs):
+        if isinstance(raw, bytes) and raw in display_bodies:
+            counts["display_hashes"] += 1
+            counts["display_hash_bytes"] += len(raw)
+        return digest(raw, **kwargs)
+
+    def count_checkpoint(**kwargs):
+        checkpoint(**kwargs)
+        counts["checkpoints"] += 1
+
+    monkeypatch.setattr(ProviderProfileItemFrame, "frame_hash", count_frame)
+    monkeypatch.setattr(orjson, "dumps", count_encoding)
+    monkeypatch.setattr(hashlib, "sha256", count_display)
+    monkeypatch.setattr(saver._writer, "append_checkpoint", count_checkpoint)
+
+    async def run(thread):
+        async with saver.execution_connections(session, thread):
+            queue = saver.active_writes()
+            storage = saver._storage.storage
+            commit = storage._commit_connection if hold_writer == "transaction" else queue._commit
+            start_scheduled = queue._start_scheduled
+
+            def observe_drain():
+                nonlocal first_end
+                # 每次提交都会替换唤醒事件。观察原写入器催排的实际水位，不能绑定第一代事件。
+                start_scheduled()
+                if queue._closed:
+                    closing_wait.set()
+                elif state.request_ready.is_set() and queue._dispatch_floor > queue._committed:
+                    counts["warm_waits"] += 1
+                    first_end = queue._dispatch_floor
+                    waiting_for_first.set()
+
+            def slow_commit(batch):
+                # 初次准入及来源根已经落盘，阻塞之后整条写入链。
+                if state.request_ready.is_set():
+                    if hold_writer == "transaction":
+                        assert batch.in_transaction
+                    held.set()
+                    gate = release_second if first_end and queue._committed >= first_end else release
+                    if not gate.wait(25):
+                        raise TimeoutError("等待解除写入阻塞超时")
+                return commit(batch)
+
+            if hold_writer == "transaction":
+                monkeypatch.setattr(storage, "_commit_connection", slow_commit)
+            elif hold_writer == "queue":
+                monkeypatch.setattr(queue, "_commit", slow_commit)
+            monkeypatch.setattr(queue, "_start_scheduled", observe_drain)
+            with monkeypatch.context() as reads:
+                # 两个入口分别覆盖消息定位和批量选集，从 JSONL 取到实际字节后计数。
+                reads.setattr(item_reader, "read_catalog_body", count_reads)
+                reads.setattr(item_recovery, "read_catalog_body", count_reads)
+                reads.setattr(ContextAssemblySnapshot, "__getattribute__", count_snapshot_reads)
+                await agent.ainvoke({"messages": []}, cast(RunnableConfig, build_checkpoint_config(thread)))
+            if hold_writer:
+                # 已释放第一组。第二组仍未提交，前台已凭活动前缀发送第三次请求。
+                with storage.open_read_snapshot(session, thread, active_prefix=True) as snapshot:
+                    assert [
+                        item.semantic_kind
+                        for item in storage.read_items(session, thread, snapshot=snapshot)
+                        if item.semantic_kind in {"tool_call", "tool_result"}
+                    ] == ["tool_call", "tool_result"]
+            counts["backlog"] = queue.position - queue._committed
+            counts["backlog_bytes"] = queue._bytes
+            reached_end.set()
+        assert queue.position == queue._committed and queue._bytes == 0
+
+    with dispatch_execution_scope(saver, session, turn) as thread:
+        task = asyncio.create_task(run(thread))
+        ready = asyncio.create_task((closing_wait if hold_writer else reached_end).wait())
+        try:
+            if hold_writer:
+                stalled = asyncio.create_task(waiting_for_first.wait())
+                try:
+                    await asyncio.wait((task, stalled, ready), timeout=15, return_when=asyncio.FIRST_COMPLETED)
+                    if task.done():
+                        await task
+                    assert held.is_set() and stalled.done() and not ready.done()
+                    assert len(state.requests) == 2 and len(observed) == 2
+                    release.set()
+                finally:
+                    stalled.cancel()
+                    await asyncio.gather(stalled, return_exceptions=True)
+            await asyncio.wait((task, ready), timeout=15, return_when=asyncio.FIRST_COMPLETED)
+            if task.done():
+                await task
+            if not ready.done() and not task.done():
+                (state.artifacts / "continuation-timeout.json").write_text(json.dumps({
+                    **counts, "requests": len(state.requests), "held": held.is_set(),
+                    "graph_finished": reached_end.is_set(), "closing_wait": closing_wait.is_set(),
+                }, indent=2), encoding="utf-8")
+                pytest.fail("等待工具续跑超时，解除阻塞前的进度见 continuation-timeout.json")
+            assert reached_end.is_set(), (len(state.requests), counts)
+            if hold_writer:
+                assert held.is_set() and closing_wait.is_set() and not task.done(), len(state.requests)
+                assert counts["backlog"] > 0 and counts["backlog_bytes"] > 0
+            assert len(state.requests) == 3
+            assert len(cold_reads) == 1
+            for index, received in enumerate(state.requests):
+                outputs = [entry for entry in received["body"]["input"] if entry.get("type") == "function_call_output"]
+                assert [item["call_id"] for item in outputs] == ["call-native", "call-native-2"][:index]
+                assert all(item["output"] == "inspected:README.md" for item in outputs)
+                if change_source:
+                    body = json.dumps(received["body"], ensure_ascii=False)
+                    assert body.count("+连续读取 B") == int(index >= 1)
+                    assert body.count("+连续读取 C") == int(index == 2)
+            if change_source:
+                assert committed == [("native-contract:1", "native-contract:1")]
+                assert not manager.prepare_sources().deltas
+                stored, = saver.load_context_source_control_states(ContextSourceOwnerKey(session, thread))
+                assert stored.latest_visible_committed_revision == "native-contract:1"
+        finally:
+            start = perf_counter()
+            release.set()
+            release_second.set()
+            ready.cancel()
+            await asyncio.gather(ready, return_exceptions=True)
+            await task
+            counts["drain_us"] = round((perf_counter() - start) * 1_000_000)
+    assert [call for call, _ in observed] == ["call-native", "call-native-2"]
+    with RolloutCheckpointSaver(sessions) as cold:
+        snapshots = read_retained_request_snapshots(cold._storage, session, thread)
+        assert len(snapshots) == 3 and all(
+            snapshot.plan_hash is snapshot.request_hash is snapshot.request_hash_preimage is None
+            for snapshot in snapshots
+        )
+        if change_source:
+            assert committed[1:] == [("native-contract:2", "native-contract:3"), ("native-contract:3", "native-contract:3")]
+            stored, = cold.load_context_source_control_states(ContextSourceOwnerKey(session, thread))
+            assert stored.latest_visible_committed_revision == stored.latest_revision == "native-contract:3"
+        restored = await cold.aget_tuple(build_checkpoint_config(thread))
+        messages = await acheckpoint_messages(cold, restored)
+        assert [m.tool_call_id for m in messages if isinstance(m, ToolMessage)] == ["call-native", "call-native-2"]
+    (state.artifacts / "continuation-counts.json").write_text(json.dumps(counts, indent=2), encoding="utf-8")
+    assert {"item-http-user", "item-http-answer"} <= prefix
+    assert counts["checkpoints"] > 0
+    assert counts["prefix_reads"] == 0, counts
+    if hold_writer:
+        assert counts["warm_waits"] > 0
+    assert counts["item_hashes"] == counts["item_hash_bytes"] == 0, counts
+    assert counts["wire_encode_bytes"] > 0 and counts["before_first_http_hashes"] > 0, counts
+    assert counts["display_hashes"] == counts["display_hash_bytes"] == counts["display_encode_bytes"] == 0, counts
+    assert counts["plan_hashes"] == counts["request_hashes"] == 0, counts
+    assert counts["tool_snapshot_copies"] == 0, counts
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("target_format", ["responses", "chat_completions"])
+async def test_observed_source_does_not_change_repeated_preparation(native_toolset_dispatch_case, target_format):
+    case = native_toolset_dispatch_case
+    source = "instruction:native-contract"
+    first = await case.dispatch("observe-a")
+    case.manager.observe(source, "仅观察 B\n", revision="native-contract:2")
+    before = _sealed_contract_rows(case)
+    assert await case.dispatch("observe-a") == first
+    assert _sealed_contract_rows(case) == before
+    assert case.state.requests[0]["body"] == case.state.requests[1]["body"]
+    assert case.manager.prepare_sources().deltas[0].previous_revision == "native-contract:1"
+    case.manager.observe(source, "正式采用 C\n", revision="native-contract:3")
+    selected = await case.dispatch("observe-c")
+    assert selected.seal_binding.previous_assembly_id == first.assembly_id
+    assert not case.manager.prepare_sources().deltas
+    assert len(case.state.requests) == 3
+    wire = case.state.requests[-1]["body"]["input" if target_format == "responses" else "messages"]
+    body = json.dumps(wire, ensure_ascii=False)
+    assert "仅观察 B" not in body
+    assert body.count("-ToolSet sealed owner 合同") == body.count("+正式采用 C") == 1
+
+
+@pytest.mark.asyncio
+async def test_steering_replaces_source_before_adoption(
+    dispatch_saver, session_bundle_factory, native_http_server, dispatch_bridge, monkeypatch,
+):
+    saver, _, _, sessions = dispatch_saver
+    session = f"ses_{create_uuid_hex()}"
+    session_bundle_factory(sessions, session)
+    thread = saver._storage.storage.main_thread_id(session)
+    identity = TurnExecutionIdentity("steering-job", "steering-turn", "steering-admission")
+    now = datetime.now(UTC).isoformat()
+    saver.accept_turn(
+        session, thread_id=thread, accepted_ingress_id="steering-root", acceptance_idempotency_key="root-accept",
+        job_id=identity.job_id, turn_id=identity.turn_id, admission_idempotency_key=identity.admission_idempotency_key,
+        payload="读取说明", root_item_id="item-steering-root", queue_input=ExecutionQueueInput(
+            identity, "steering-root", "default", "default", "after_execution", None, None, now,
+        ),
+    )
+    claimed = saver.claim_execution_queue(
+        session, thread, job_id=identity.job_id, claim_owner="steering-test", previous_generation=0,
+    )
+    saver.start_execution_queue(
+        session, thread, job_id=identity.job_id, claim_owner="steering-test", claim_generation=claimed.claim_generation,
+    )
+    _, root = saver.accepted_user_message(session, thread_id=thread, job_id=identity.job_id, message_id="steering-root")
+
+    def steer(key):
+        receipt = saver.enqueue_composer_input(
+            session, thread, operation_id=f"operation-{key}", message_id=f"message-{key}",
+            submission_hash=sha256_jcs(key), delivery="start_or_steer_turn",
+            frozen=ComposerQueueInput("default", "default", None, None, now, f"引导 {key}", "text", {}),
+        )
+        assert receipt.disposition == "pending_steering"
+
+    source = "instruction:native-contract"
+
+    @tool("inspect_file")
+    def inspect(path: str) -> str:
+        """读取文件，同时收到第一次引导。"""
+        manager.observe(source, "连续读取 B\n", revision="native-contract:2")
+        steer("B")
+        return f"inspected:{path}"
+
+    state, endpoint = native_http_server
+    state.call_tool = True
+    model = BackyardOpenAIResponsesModel(
+        model="openai/gpt-4.1", api_key=state.api_key, api_base=endpoint, custom_llm_provider="openai",
+        streaming=True, max_retries=0, proxy_routes=ProxyRoutes(()),
+    )
+    bridge = dispatch_bridge(session_id=session, instruction="连续读取 A\n", checkpointer=saver, tools=(inspect,))
+    manager = bridge._context_source_manager
+    agent = create_dispatch_agent(model, tools=[inspect], checkpointer=saver, execution=bridge)
+    freeze = saver.freeze_context_for_provider
+    seal = saver.seal_context_for_provider
+    attempts = []
+
+    def prepare_twice(*args, **kwargs):
+        prepared = freeze(*args, **kwargs)
+        if prepared.boundary_inputs:
+            duplicate = freeze(*args, **kwargs)
+            assert duplicate.plan.refs == prepared.plan.refs
+            assert duplicate.source_batch == prepared.source_batch
+            assert duplicate.request.wire_request == prepared.request.wire_request
+        return prepared
+
+    def replace_guidance(prepared, **kwargs):
+        if prepared.boundary_inputs:
+            delta, = prepared.source_batch.deltas
+            attempts.append((prepared.creation_key, delta.previous_revision, delta.revision))
+            if len(attempts) == 1:
+                withdrawn = saver.withdraw_composer_inputs(session, thread, ("message-B",))
+                assert withdrawn.outcomes == {"message-B": "withdrawn"}
+                steer("C")
+                manager.observe(source, "连续读取 C\n", revision="native-contract:3")
+        return seal(prepared, **kwargs)
+
+    monkeypatch.setattr(saver, "freeze_context_for_provider", prepare_twice)
+    monkeypatch.setattr(saver, "seal_context_for_provider", replace_guidance)
+    with dispatch_execution_scope(saver, session, identity.turn_id):
+        await agent.ainvoke({"messages": [root]}, cast(RunnableConfig, build_checkpoint_config(thread)))
+    assert len(attempts) == 2
+    assert attempts == [(attempts[0][0], "native-contract:1", f"native-contract:{index}") for index in (2, 3)]
+    assert len(state.requests) == 2
+    body = json.dumps(state.requests[-1]["body"], ensure_ascii=False)
+    assert "连续读取 B" not in body and "引导 B" not in body
+    assert body.count("-连续读取 A") == body.count("+连续读取 C") == body.count("引导 C") == 1
+    assert saver.composer_queue_receipt(session, thread, "operation-C").disposition == "applied"
+    stored, = saver.load_context_source_control_states(ContextSourceOwnerKey(session, thread))
+    assert stored.latest_visible_committed_revision == "native-contract:3"
+
+
+_AGENTS_POLICY = ResourceActivationPolicySnapshot(default_boundary="model_call", boundaries={})
+
+
+def _agents_version(letter):
+    payload = {"content": f"连续读取 {letter}\n"}
+    return ResourceSnapshot(
+        resource_id=WORKSPACE_AGENTS_RESOURCE_ID, resource_kind="workspace_agents", facet="chain",
+        display_uri=None, revision=sha256_jcs(payload), payload=payload,
+        source_lineage=(), generation="ABC".index(letter) + 1,
+    )
+
+
+async def _run_agents_graph(sessions, session, turn, endpoint, api_key, cut=None):
+    """独立进程在指定模型调用登记后停写，冷开启用同一来源 owner 的当前 C。"""
+    registry = ResourceRegistry()
+    versions = iter("BC")
+    registry.publish(_agents_version("A" if cut else "C"))
+
+    @tool("inspect_file")
+    def inspect(path: str) -> str:
+        """读取指定文件。"""
+        registry.publish(_agents_version(next(versions)))
+        return f"inspected:{path}"
+
+    inspect.metadata = {"backyard_read_only": True}
+    producer = RegisteredToolSetProducer(
+        agent_id="dispatch-test", selection_reader=ToolSelectionStore(backyard_root=sessions.parent),
+        policy_resolver=ToolPolicyResolver(policy_defaults={}, policy_rules={}, restrictions={}),
+        tools=(inspect,), metadata={inspect.name: ToolMetadata(
+            tool_id=inspect.name, origin="builtin", kind="default", group_id="filesystem",
+        )},
+    )
+    model = BackyardOpenAIResponsesModel(
+        model="openai/gpt-4.1", api_key=api_key, api_base=endpoint, custom_llm_provider="openai",
+        streaming=True, max_retries=0, proxy_routes=ProxyRoutes(()),
+    )
+    with RolloutCheckpointSaver(sessions) as saver, dispatch_execution_scope(
+        saver, session, turn, activation_policy=_AGENTS_POLICY, registry=registry,
+    ) as thread:
+        owner = ContextSourceOwnerKey(session, thread)
+        manager = ContextSourceManager(owner=owner, control_state_port=saver)
+        bridge = ModelCallExecution(
+            context_read_admission=nullcontext,
+            context_control_admission=lambda _operation, _payload, _ref: nullcontext(),
+            checkpointer=saver, session_id=session, thread_id=thread,
+            context_source_manager=manager, tool_set_producer=producer,
+            resource_activation=ResourceActivationCoordinator(
+                registry=registry, saver=saver,
+                body_store=ResourceActivationBodyStore(saver._storage, saver._detail_store),
+            ),
+        )
+        agent = create_dispatch_agent(model, tools=[inspect], checkpointer=saver, execution=bridge)
+        invoke = bridge._ainvoke
+        seal = saver.seal_context_for_provider
+        # 每次派发各登记一次模型调用，冷开从已提交范围的下一次开始。
+        attempt = len(read_retained_request_snapshots(saver._storage, session, thread))
+        held, release = Event(), Event()
+
+        def pause_writer():
+            held.set()
+            if not release.wait(25):
+                raise TimeoutError("等待 C 被实际采用超时")
+
+        def seal_after_cut(prepared, **kwargs):
+            # A 必须整组提交后 C 才能派发。停在下一份来源采用之前，不能卡在 A 的工具结果之前。
+            if cut in ("A", "B") and attempt == "ABC".index(cut) + 1:
+                saver.active_writes().submit_sync(pause_writer, retained=())
+            return seal(prepared, **kwargs)
+
+        async def dispatch(prepared, messages, tools):
+            nonlocal attempt
+            step = StepModelCallAdapter(
+                checkpointer=saver, session_id=session, thread_id=thread,
+                job_id="native-http-job", checkpoint_ns="",
+            )
+            call = prepared["callback_model_call_id"]
+            attempt += 1
+            await step.register(call, attempt, model.model)
+            response = await invoke(prepared, messages, tools)
+            await step.update_outcome(call, "completed")
+            if cut == "C" and attempt == 3:
+                await saver.active_writes().submit(pause_writer, retained=())
+            return response
+
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(bridge, "_ainvoke", dispatch)
+            if cut:
+                patch.setattr(saver, "seal_context_for_provider", seal_after_cut)
+            async with saver.execution_connections(session, thread):
+                try:
+                    await agent.ainvoke({"messages": []}, cast(RunnableConfig, build_checkpoint_config(thread)))
+                    if cut:
+                        assert await asyncio.to_thread(held.wait, 5)
+                        assert manager.read_sources().sources[0].applied_revision == _agents_version("C").revision
+                        os._exit(71)
+                finally:
+                    release.set()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cut", list("ABC"))
+async def test_agents_crash_recovers_only_committed_source(
+    native_dispatch_workspace, session_bundle_factory, native_http_server, cut,
+):
+    sessions = native_dispatch_workspace / ".bkyd/sessions"
+    session = f"ses_{create_uuid_hex()}"
+    session_bundle_factory(sessions, session)
+    with RolloutCheckpointSaver(sessions) as saver:
+        turn = seed_dispatch_history(saver, session, activation_policy=_AGENTS_POLICY)
+        thread = saver._storage.storage.main_thread_id(session)
+    state, endpoint = native_http_server
+    state.call_tool = True
+    state.tool_rounds = 2
+    child = """import asyncio, sys
+from pathlib import Path
+from tests.support.session_catalog_owner import fixture_catalog_scope
+from tests.integration.backend.sessions.test_itemized_dispatch_contract import _run_agents_graph
+with fixture_catalog_scope():
+    asyncio.run(_run_agents_graph(Path(sys.argv[1]), *sys.argv[2:]))
+"""
+    result = await asyncio.to_thread(
+        subprocess.run, [sys.executable, "-c", child, str(sessions), session, turn, endpoint, state.api_key, cut],
+        capture_output=True, text=True, check=False, timeout=55,
+    )
+    assert result.returncode == 71, result.stderr
+    assert len(state.requests) == 3
+    with RolloutCheckpointSaver(sessions) as cold:
+        stored, = cold.load_context_source_control_states(ContextSourceOwnerKey(session, thread))
+        assert stored.latest_visible_committed_revision == _agents_version(cut).revision
+    state.call_tool = False
+    await _run_agents_graph(sessions, session, turn, endpoint, state.api_key)
+    assert len(state.requests) == 4
+    expected = "AC" if cut == "A" else "ABC"
+    for received, sequence in zip(state.requests, ("A", "AB", "ABC", expected), strict=True):
+        blocks = [
+            block.body for message in received["body"]["input"] for part in message.get("content", ())
+            if part.get("text", "").startswith("<context_sources ")
+            for block in parse_source_blocks(part["text"]) if block.source_identity == WORKSPACE_AGENTS_SOURCE_ID
+        ]
+        assert blocks == ["连续读取 A\n", *(
+            f"--- before\n+++ after\n@@ -1 +1 @@\n-连续读取 {before}\n+连续读取 {after}\n"
+            for before, after in pairwise(sequence)
+        )]
+    with RolloutCheckpointSaver(sessions) as cold:
+        stored, = cold.load_context_source_control_states(ContextSourceOwnerKey(session, thread))
+        assert stored.latest_visible_committed_revision == _agents_version("C").revision
+        reader = cold._context_reader
+        with reader.open_snapshot(session, thread) as snapshot:
+            notices = reader.read_context_notices(
+                snapshot, reader.resolve_chain(snapshot), turn_ids=[turn], execution_ids=[],
+            )
+        assert [row.source_revision for row in notices if row.source_id == WORKSPACE_AGENTS_SOURCE_ID] == [
+            _agents_version(letter).revision for letter in expected
+        ]
 
 
 @pytest.mark.asyncio
@@ -692,6 +1411,7 @@ async def test_new_seals_bind_effective_parameters_and_profile_over_real_http(
     thread = saver._storage.storage.main_thread_id(session_id)
     checkpoint_id = saver.get_tuple(build_checkpoint_config(thread)).checkpoint["id"]
     bridge = dispatch_bridge(
+        exact_replay=True,
         session_id=session_id, instruction="相同的已登记说明", checkpointer=saver,
         tools=[inspect_file],
     )
@@ -769,7 +1489,7 @@ async def test_new_seals_bind_effective_parameters_and_profile_over_real_http(
 @pytest.mark.parametrize("missing_assembly", [False, True])
 async def test_cold_dispatch_retry_reads_committed_owner_namespace_before_real_provider_http(
     dispatch_saver, native_http_server, dispatch_bridge, monkeypatch,
-    checkpoint_ns, owner_namespace, missing_assembly,
+    checkpoint_ns, owner_namespace, missing_assembly, dispatch_hash_counts,
 ) -> None:
     """真实 sealed retry 经 authority reader 冷恢复；失败时不得发送第二个 HTTP。"""
     saver, session_id, turn_id, sessions = dispatch_saver
@@ -777,6 +1497,7 @@ async def test_cold_dispatch_retry_reads_committed_owner_namespace_before_real_p
     thread = saver._storage.storage.main_thread_id(session_id)
     checkpoint_id = saver.get_tuple(build_checkpoint_config(thread)).checkpoint["id"]
     bridge = dispatch_bridge(
+        exact_replay=True,
         session_id=session_id, instruction="namespace owner contract", checkpointer=saver,
     )
     model = BackyardLiteLLMChatModel(
@@ -808,12 +1529,27 @@ async def test_cold_dispatch_retry_reads_committed_owner_namespace_before_real_p
             assembly_id=assembly_id, checkpoint_ns=checkpoint_ns, registration=registration,
         )
 
-    # 首次 seal 的 request-local snapshot 完成真实 HTTP dispatch；随后同一 attempt 的
-    # cold retry 必须通过 authority reader 重新验证持久事实。
-    with dispatch_execution_scope(saver, session_id, turn_id):
+    physical_send = provider_http_client._physical_send
+    before_send = []
+
+    def verify_committed_request(outgoing):
+        assert not state.requests
+        with RolloutCheckpointSaver(sessions) as cold:
+            frozen, = read_retained_request_snapshots(cold._storage, session_id, thread)
+            frozen.validate_hashes()
+            wire = cold.read_sealed_context_wire(session_id, thread, frozen.as_sealed_plan())
+            assert wire == normalize_wire_request(json.loads(outgoing.content))
+            before_send.append(frozen.assembly_id)
+        return physical_send(outgoing)
+
+    # 首次真实 HTTP 发送前独立重开。冷重试另验原 owner 和缺失原件的拒绝。
+    with monkeypatch.context() as first_send, dispatch_execution_scope(saver, session_id, turn_id):
+        first_send.setattr(provider_http_client, "_physical_send", verify_committed_request)
         await bridge.aexecute(request)
     assert len(state.requests) == 1
 
+    # 显式要求精确重放时，普通续跑的同一观察点应看到两份真实摘要。
+    assert dispatch_hash_counts["plan_hashes"] > 0 and dispatch_hash_counts["request_hashes"] > 0
     with monkeypatch.context() as cold_read_patch:
         cold_read_patch.setattr(
             saver._storage.assemblies,
@@ -829,6 +1565,7 @@ async def test_cold_dispatch_retry_reads_committed_owner_namespace_before_real_p
                 await bridge.aexecute(request)
 
     (snapshot,) = read_retained_request_snapshots(saver._storage, session_id, thread)
+    assert before_send == [snapshot.assembly_id]
     assert seen_owners
     assert set(seen_owners) == {(session_id, thread, owner_namespace, snapshot.assembly_id)}
     with RolloutCheckpointSaver(sessions) as restarted:
@@ -862,7 +1599,7 @@ async def test_cross_protocol_fallback_keeps_frozen_context_through_tool_loop_an
     ])
     agent = create_dispatch_agent(
         primary, tools=[inspect_file], checkpointer=saver, middleware=[routing],
-        execution=dispatch_bridge(session_id=session_id, instruction="fallback 必须保留的原始说明",
+        execution=dispatch_bridge(exact_replay=True, session_id=session_id, instruction="fallback 必须保留的原始说明",
                                   checkpointer=saver, tools=(inspect_file,)),
     )
     thread = saver._storage.storage.main_thread_id(session_id)
@@ -922,6 +1659,7 @@ async def test_profile_capability_is_bound_and_same_epoch_change_rejected_over_r
     thread = saver._storage.storage.main_thread_id(session_id)
     checkpoint_id = saver.get_tuple(build_checkpoint_config(thread)).checkpoint["id"]
     bridge = dispatch_bridge(
+        exact_replay=True,
         session_id=session_id, instruction="相同的已登记说明", checkpointer=saver,
         tools=[inspect_file],
     )
@@ -1177,7 +1915,7 @@ def test_foreign_session_plan_is_rejected_without_io(
         ),
     ],
 )
-async def test_chat_rejects_unknown_overlay_before_assembly_and_provider_http(
+async def test_chat_preserves_structured_overlay_as_literal_source_json(
     dispatch_saver, native_http_server, dispatch_bridge, session_bundle_factory,
     base_content, delta_content,
 ) -> None:
@@ -1208,64 +1946,23 @@ async def test_chat_rejects_unknown_overlay_before_assembly_and_provider_http(
     bridge = dispatch_bridge(
         session_id=session_id, instruction="HTTP required instruction", checkpointer=saver,
     )
-    manager = bridge._context_source_manager
-    pending = manager.prepare_pending()
-    control_before = saver.load_context_source_control_states(manager._owner)
-    canonical_before = saver._storage.storage.jsonl_path(session_id).read_bytes()
-    with saver._storage.storage._connect(thread, "", read_only=True, session_id=session_id) as connection:
-        overlay_before = connection.execute(
-            "SELECT * FROM source_overlays WHERE overlay_id = 'unsupported-chat-overlay'"
-        ).fetchall()
-        sources_before = connection.execute(
-            "SELECT * FROM context_contributions "
-            "WHERE contribution_id LIKE 'overlay:unsupported-chat-overlay:%' ORDER BY contribution_id"
-        ).fetchall()
-        available_before = connection.execute(
-            "SELECT COUNT(*) FROM context_plan_details WHERE availability = 'available'"
-        ).fetchone()
-        details_before = connection.execute(
-            "SELECT * FROM context_plan_details ORDER BY assembly_id, detail_id"
-        ).fetchall()
     model = BackyardLiteLLMChatModel(
         model="openai/gpt-4.1", api_key=state.api_key, api_base=endpoint,
         custom_llm_provider="openai", streaming=True, max_retries=0,
         proxy_routes=ProxyRoutes(()),
     )
     agent = create_dispatch_agent(model, execution=bridge, checkpointer=saver)
-    with dispatch_execution_scope(saver, session_id, turn_id), pytest.raises(
-        ValueError, match="source-mismatch: Chat source frame 包含无法编码",
-    ):
+    with dispatch_execution_scope(saver, session_id, turn_id):
         await agent.ainvoke({"messages": []}, cast(RunnableConfig, build_checkpoint_config(thread)))
-    assert state.requests == []
-    assert read_retained_request_snapshots(saver._storage, session_id, thread) == ()
-    assert manager.prepare_pending() == pending
-    assert saver.load_context_source_control_states(manager._owner) == control_before
-    assert saver._storage.storage.jsonl_path(session_id).read_bytes() == canonical_before
-    with saver._storage.storage._connect(thread, "", read_only=True, session_id=session_id) as connection:
-        assert connection.execute(
-            "SELECT * FROM source_overlays WHERE overlay_id = 'unsupported-chat-overlay'"
-        ).fetchall() == overlay_before
-        assert connection.execute(
-            "SELECT * FROM context_contributions "
-            "WHERE contribution_id LIKE 'overlay:unsupported-chat-overlay:%' ORDER BY contribution_id"
-        ).fetchall() == sources_before
-        assert connection.execute(
-            "SELECT COUNT(*) FROM context_plan_details WHERE availability = 'available'"
-        ).fetchone() == available_before
-        for table in ("context_assemblies", "context_assembly_selections", "context_assembly_contributions"):
-            assert connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone() == (0,)
-        assert connection.execute(
-            "SELECT COUNT(*) FROM context_plans WHERE plan_state = 'sealed'"
-        ).fetchone() == (0,)
-        assert connection.execute(
-            "SELECT COUNT(*) FROM storage_commits WHERE commit_kind = 'assembly_sealed'"
-        ).fetchone() == (0,)
-        assert connection.execute(
-            "SELECT error_code FROM context_plan_seal_failures"
-        ).fetchall() == [("source-mismatch",)]
-        assert connection.execute(
-            "SELECT * FROM context_plan_details ORDER BY assembly_id, detail_id"
-        ).fetchall() == details_before
+    # v4 将来源正文编码为 JSON，形似消息块的字典必须原样交付，禁止提升为 Chat 原生块。
+    (received,) = state.requests
+    (snapshot,) = read_retained_request_snapshots(saver._storage, session_id, thread)
+    frame = snapshot.seal_binding.prefix.state.frames[-1]
+    assert frame.source_protocol == 4
+    assert received["body"]["messages"][-1] == {"role": "user", "content": frame.content}
+    assert [block.body for block in parse_source_blocks(frame.content)] == (
+        [base_content] if delta_content is None else [base_content, delta_content]
+    )
 
 
 @pytest.mark.asyncio
@@ -1645,6 +2342,7 @@ async def test_structured_output_graph_seals_registered_tools_once_over_http(
         else AutoStrategy(StructuredAnswer)
     )
     bridge = dispatch_bridge(
+        exact_replay=True,
         session_id=session_id, instruction="按已注册输出 schema 回答", checkpointer=saver,
         tools=[inspect_file],
     )
@@ -1704,6 +2402,7 @@ async def test_schema_named_credentials_and_timestamp_survive_real_provider_http
         profile={"structured_output": True},
     )
     bridge = dispatch_bridge(
+        exact_replay=True,
         session_id=session_id, instruction="只返回声明的 JSON 输出",
         checkpointer=saver, tools=[inspect_file],
     )
@@ -1775,6 +2474,7 @@ def _build_toolset_dispatch_case(
         proxy_routes=ProxyRoutes(()),
     )
     bridge = dispatch_bridge(
+        exact_replay=True,
         session_id=session, instruction="ToolSet sealed owner 合同",
         checkpointer=saver, tools=tools,
     )
@@ -1918,6 +2618,12 @@ async def test_dispatch_scope_keeps_copies_admission_and_wire_isolated(
         # 输入和每次返回的嵌套容器都不能修改 scope 私有封存正文。
         snapshot.request_hash_preimage["tools"].clear()
         first = read_sealed_assembly_dispatch(invocation_purpose="agent")
+        assert first._snapshot is not snapshot
+        assert first._snapshot.selection is snapshot.selection
+        assert first._snapshot.seal_binding is snapshot.seal_binding
+        assert object.__getattribute__(first._snapshot, "request_hash_preimage") is not object.__getattribute__(
+            snapshot, "request_hash_preimage",
+        )
         assert canonical_json_bytes(first.snapshot.request_hash_preimage) == frozen_wire
         first.snapshot.request_hash_preimage["tools"].clear()
         first.provider_params["tools"].clear()
@@ -2238,6 +2944,15 @@ async def test_sealed_retry_callback_reference_reaches_real_step_adapter(
         for index, call_id in enumerate(callback_ids)
     ]
     assert read_retained_request_snapshots(case.saver._storage, case.session, case.thread) == (snapshot,)
+    with RolloutCheckpointSaver(case.sessions) as restarted:
+        binding = restarted.read_assembly_activation_binding(
+            case.session, thread_id=case.thread, assembly_id=snapshot.assembly_id,
+        )
+        assert binding["model_call_id"] == callback_ids[0]
+        with pytest.raises(RuntimeError, match="原模型调用与封存身份不一致"):
+            restarted.load_sealed_resource_activation(
+                case.session, thread_id=case.thread, assembly_id=snapshot.assembly_id, model_call_id=callback_ids[-1],
+            )
 
 
 @pytest.mark.asyncio
@@ -2312,6 +3027,35 @@ def preparation_session_service(toolset_dispatch_case):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("target_format", ["chat_completions"])
+async def test_tool_continuation_shares_display_reads_but_blocks_lifecycle_writes(
+    toolset_dispatch_case, preparation_session_service, target_format,
+):
+    case, service = toolset_dispatch_case, preparation_session_service
+    entered = asyncio.Event()
+
+    async def exclusive():
+        entered.set()
+        async with service.session_write_admission(case.session):
+            return True
+
+    async with asyncio.timeout(5):
+        async with service.session_context_control_admission(
+            case.session, case.thread, operation_id="current-tool-step",
+            payload={"kind": "tool_continuation"}, recovery_ref="current-tool-step",
+        ):
+            async with service.session_read_admission(case.session):
+                pass
+            control_path = service.path_resolver.resolve_session_node(case.session) / "session-control.sqlite"
+            with closing(SessionControlStore(control_path, read_only=True)) as control:
+                assert not any(lease.operation_kind == "context_control" for lease in control.list_non_terminal_leases())
+            queued = asyncio.create_task(exclusive())
+            await entered.wait()
+            assert not queued.done()
+        assert await queued
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("target_format", ["chat_completions"])
 @pytest.mark.parametrize(("stage", "dispatch_saver"), [
     ("read", None),
     ("boundary", ResourceActivationPolicySnapshot(default_boundary="model_call", boundaries={})),
@@ -2343,6 +3087,8 @@ async def test_real_preparation_worker_keeps_loop_and_admission_until_settled(
     admit = case.bridge._context_control_admission
 
     def record_admission(operation, payload, ref):
+        if payload["kind"] == "model_call_boundary":
+            assert operation == f"provider-boundary:{ref}"
         operations.append(operation)
         return admit(operation, payload, ref)
 
@@ -2404,6 +3150,10 @@ async def test_real_preparation_worker_keeps_loop_and_admission_until_settled(
         if queued is not None:
             await asyncio.wait_for(queued, 20)
     assert settled.is_set()
+    if stage in {"boundary", "activation_boundary"}:
+        assert operations[0].startswith("provider-boundary:provider-create:")
+        if len(operations) > 1:
+            assert operations[0] == f"provider-boundary:{operations[1]}"
     if stage == "seal_boundary":
         assert boundary_calls == 1
     assert all(admission == observed_admissions[0] for admission in observed_admissions)
@@ -3126,8 +3876,8 @@ async def test_real_prepare_observes_completed_unknown_canonical_terminal_notifi
     projected_message_lists = []
     original_projection = case.bridge._project_prepared
 
-    def record_projection(request, prepared):
-        actual = original_projection(request, prepared)
+    def record_projection(prepared):
+        actual = original_projection(prepared)
         projected_message_lists.append(list(actual[1]))
         projected_tool_results.extend(
             message for message in actual[1] if isinstance(message, ToolMessage)

@@ -1,4 +1,4 @@
-"""活动执行只持有当前模型工具批次的原封存目录。"""
+"""活动执行借用 Turn 冻结定义，按当前模型工具批次交接原封存目录。"""
 
 from __future__ import annotations
 
@@ -8,24 +8,38 @@ from contextvars import ContextVar
 from app.domain.itemized.identity.item_projection import ItemProjectionIdentity
 from app.domain.itemized.identity.tool_call_identity import provider_tool_call_id
 from app.domain.itemized.records import CanonicalItemRecord
+from app.domain.itemized.resource_activation import ResourceProvenanceRef
 from app.services.infrastructure.mcp.extension_catalog import (
     ExtensionCatalogBindingError,
     ExtensionCatalogUnavailableError,
 )
 from app.services.infrastructure.mcp.frozen_catalog import FrozenExtensionDispatch
+from app.services.infrastructure.mcp.tool_definitions import DEFINITION_FACET
 from app.services.infrastructure.rollout_context.activation.common import (
     ResourceActivationStoreError,
 )
 
 
 class ExtensionDispatchBatch:
-    """工具开始边界交接目录，规范结果全部提交后释放引用。"""
+    """工具开始边界交接目录，规范结果全部提交后释放该批次的分派引用。"""
 
     def __init__(self, session_id: str, thread_id: str) -> None:
         self._owner = (session_id, thread_id)
         self._model_call_id: str | None = None
         self._pending: set[str] = set()
         self._result: FrozenExtensionDispatch | str | None = None
+        self._turn_definitions: dict[str, tuple[ResourceProvenanceRef, object]] = {}
+
+    def retain_definition(self, binding: ResourceProvenanceRef, payload: object) -> None:
+        # 只借用原 Turn 冻结时已写入的定义。目标读取仍逐项核验 revision、schema 与 Skill 来源。
+        if binding.resource_kind == "mcp_tool_catalog" and binding.facet == DEFINITION_FACET:
+            self._turn_definitions[binding.resource_id] = binding, payload
+
+    def definition_payload(self, binding: ResourceProvenanceRef) -> object | None:
+        entry = self._turn_definitions.get(binding.resource_id)
+        if entry is not None and entry[0] is binding and binding.content_hash == binding.revision:
+            return entry[1]
+        return None
 
     def retain(self, frozen: FrozenExtensionDispatch, pending: set[str]) -> None:
         dispatch = frozen.dispatch

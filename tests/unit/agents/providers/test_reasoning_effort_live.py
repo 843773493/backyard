@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 from typing import Any
 
 import pytest
@@ -15,47 +14,9 @@ from langchain_core.messages import (
 
 from app.agents.providers.wire_finalize import chat_wire_params, responses_wire_params
 from app.runtime.litellm_runtime import validate_reasoning_effort_supported
-from app.runtime.network_proxy import DirectProxy, ProxyRoutes
 from app.runtime.provider_model import build_model_from_provider
 
-pytestmark = pytest.mark.skipif(
-    os.environ.get("BACKYARD_RUN_LIVE_MODEL_TESTS") != "1"
-    or os.environ.get("CCTQ_API_KEY") is None,
-    reason="需要 BACKYARD_RUN_LIVE_MODEL_TESTS=1 和 CCTQ_API_KEY",
-)
-
-ENDPOINT = "https://newapi.hyf2333.top/v1"
-
-
-def _provider(protocol: str, model: str) -> dict[str, Any]:
-    if protocol == "responses":
-        api_mode: dict[str, Any] = {
-            "protocol": protocol,
-            "model_info": {
-                "supports_function_calling": True,
-                "supports_reasoning": True,
-            },
-            "supports_reasoning": {
-                "reasoning_items": {"summary": True, "encrypted_content": True},
-            },
-            "replay_policy": {"encrypted_content": "same_source"},
-            "streaming": False,
-        }
-    else:
-        api_mode = {
-            "protocol": protocol,
-            "model_info": {
-                "supports_function_calling": True,
-                "supports_reasoning": True,
-            },
-            "supports_reasoning": {"reasoning_content": True},
-        }
-    return {
-        "provider_id": "newapi-live", "model_id": model, "model": model,
-        "endpoint": ENDPOINT, "api_key": os.environ["CCTQ_API_KEY"],
-        "custom_llm_provider": "openai", "api_mode": api_mode,
-        "proxy_routes": ProxyRoutes.from_configuration(DirectProxy()),
-    }
+pytestmark = pytest.mark.upstream("model", live_only=True)
 
 
 async def _invoke(model: Any, prompt: str) -> AIMessage:
@@ -77,9 +38,10 @@ def _text(message: AIMessage) -> str:
 
 
 @pytest.mark.asyncio
-async def test_live_deepseek_chat_reasoning_effort_reaches_upstream_and_returns_reasoning() -> None:
+async def test_live_deepseek_chat_reasoning_effort_reaches_upstream_and_returns_reasoning(live_newapi_config) -> None:
+    provider, _ = await live_newapi_config("default")
     model = build_model_from_provider(
-        _provider("chat_completions", "deepseek-v4.1-flash-1017"),
+        provider,
         {"reasoning_effort": "high"}, invocation_purpose="tool_test",
     )
     try:
@@ -97,9 +59,13 @@ async def test_live_deepseek_chat_reasoning_effort_reaches_upstream_and_returns_
 
 
 @pytest.mark.asyncio
-async def test_live_luna_responses_reasoning_effort_and_undeclared_level_rejection() -> None:
+async def test_live_luna_responses_reasoning_effort_and_undeclared_level_rejection(live_newapi_config) -> None:
+    provider, _ = await live_newapi_config("backup-3")
+    # 本专项单独检查非流式 high 的映射，避免模板的 max 与被测参数同时下发。
+    provider["api_mode"]["streaming"] = False
+    provider.pop("request_options", None)
     model = build_model_from_provider(
-        _provider("responses", "gpt-6-luna"),
+        provider,
         {"reasoning_effort": "high"}, invocation_purpose="tool_test",
     )
     try:

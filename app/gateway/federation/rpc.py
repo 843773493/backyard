@@ -49,6 +49,12 @@ from app.gateway.federation.channel import (
     FederationRequestHandler,
     require_thread_collaboration,
 )
+from app.gateway.federation.desktop import (
+    DESKTOP_STREAM,
+    DesktopHandler,
+    Frame,
+    WriteFrame,
+)
 from app.gateway.federation.grants import (
     DISCOVERY_GRANT_LIFETIME_SECONDS,
     GRANT_CLOCK_SKEW_SECONDS,
@@ -119,6 +125,7 @@ from app.schemas.gateway.federation_targets import (
     ResourceNavigationGrantTarget,
     TextMutationGrantTarget,
 )
+from app.schemas.gateway.service_plugin import ReverseDesktopChannelDTO
 from app.services.business.communication.wait import MAX_WAIT_TIMEOUT_SECONDS
 
 logger = logging.getLogger(__name__)
@@ -156,12 +163,27 @@ class FederationRpcService:
     credential_store: FederationCredentialStore
     spoke_directory: FederationSpokeDirectoryPort | None = None
     gateway_skill_sources: GatewaySkillSourcePort | None = None
-    reverse_access: Callable[[str, str, str, bool], AbstractAsyncContextManager[None]] | None = None
+    reverse_access: Callable[[str, str, str, bool], AbstractAsyncContextManager[Callable[[], None]]] | None = None
+    desktop_handler: DesktopHandler | None = None
     _channels: dict[tuple[str, str], FederationChannelSession] = field(default_factory=dict)
     _local_channels: dict[str, FederationChannelSession] = field(default_factory=dict)
     _hub_channels: dict[tuple[str, str], FederationChannelSession] = field(default_factory=dict)
 
     # --- channel 生命周期 -------------------------------------------------
+
+    def desktop_sources(self) -> list[ReverseDesktopChannelDTO]:
+        return [ReverseDesktopChannelDTO(gateway_id=gateway_id, gateway_connection_id=connection_id,
+                                         reverse_channel_id=session.channel_instance_id)
+                for (gateway_id, connection_id), session in self._hub_channels.items()
+                if not session.closed and DESKTOP_STREAM in session.handshake.capabilities]
+
+    def desktop_channel(self, target: ReverseDesktopChannelDTO) -> FederationChannelSession:
+        session = self._hub_channels.get((target.gateway_id, target.gateway_connection_id))
+        if (not session or session.channel_instance_id != target.reverse_channel_id
+                or DESKTOP_STREAM not in session.handshake.capabilities):
+            raise LookupError("原反向桌面通道已更换或不可用，请重新选择")
+        self._check_channel(session)
+        return session
 
     @property
     def local_role(self) -> Literal["hub", "spoke"]:
@@ -1127,6 +1149,32 @@ class FederationRpcService:
 class _FederationRequestDispatcher(FederationRequestHandler):
     def __init__(self, service: FederationRpcService) -> None:
         self._service = service
+
+    async def serve_desktop(self, session: FederationChannelSession, request: Frame, write: WriteFrame) -> None:
+        service = self._service
+        service._check_channel(session)
+        if session.local_role != "hub" or not service.desktop_handler or not service.reverse_access:
+            raise FederationError(FEDERATION_CAPABILITY_DENIED, "本机未开放反向桌面服务")
+        origin = service._channel_bound_origin(session)
+        peer = session.handshake.peer
+        deadline = optional_float(request, "deadline_at")
+        if (request.get("gateway_id") != service.gateway_id or deadline is None
+                or remaining_deadline(deadline) > GRANT_CLOCK_SKEW_SECONDS + TRANSPORT_REPLAY_MARGIN_SECONDS):
+            raise FederationError(FEDERATION_MALFORMED_FRAME, "反向桌面目标或期限非法")
+        request_token = set_current_request_id(require_str(request, "request_id"))
+        gateway_token = set_current_gateway_id(service.gateway_id)
+        try:
+            async with service.reverse_access(peer.connection_id, origin, peer.signing_key_fingerprint, True) as allowed:
+                def check() -> None:
+                    allowed()
+                    service._check_channel(session)
+
+                service._record_origin_first_use(request=request, session=session, grant_kind="desktop")
+                check()
+                await service.desktop_handler(peer, request, write, check)
+        finally:
+            reset_current_gateway_id(gateway_token)
+            reset_current_request_id(request_token)
 
     async def handle(
         self,

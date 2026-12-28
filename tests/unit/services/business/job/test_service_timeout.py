@@ -884,14 +884,14 @@ async def test_pause_preserves_remaining_finalization_grace(
                 break
             await asyncio.sleep(0.001)
         assert job.current_step == "model_finalizing"
-        await service.control(job.job_id, JobControlRequest(action=ControlAction.pause))
+        paused = await service.control(job.job_id, JobControlRequest(action=ControlAction.pause))
         boundary_executor.finish_first.set()
         await boundary_executor.first_finished.wait()
         assert job.execution_pause.state == "paused"
         await asyncio.sleep(0.15)
         assert not original_task.done()
         assert not boundary_executor.continued.is_set()
-        await service.control(job.job_id, JobControlRequest(action=ControlAction.resume))
+        await service.control(job.job_id, JobControlRequest(action=ControlAction.resume, expected_pause_id=paused.pause_id))
         boundary_executor.finish_job.set()
         await original_task
         assert job.status == JobStatus.completed

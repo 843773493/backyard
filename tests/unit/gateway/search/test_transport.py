@@ -27,7 +27,9 @@ from app.gateway.registry import (
 from app.gateway.registry.owners import workspace_owner
 from app.gateway.routes.search import router
 from app.gateway.runtime.workspace import WorkspaceRuntime
+from app.gateway.search.transport import SearchTransport
 from app.protocol.gateway_http import TARGET_GATEWAY_ID_HEADER
+from app.schemas.gateway.management_targets import GatewayConnectionStateDTO
 from app.schemas.internal_v2.common import APIResponse
 from app.schemas.internal_v2.search import WorkspaceSearchResultDTO
 from app.schemas.internal_v2.session_navigation import (
@@ -204,9 +206,8 @@ async def test_only_explicit_a_b_receive_same_request_and_original_owner_cursor(
     assert all(search_http.registry.route_reference_counts((owner["gateway_id"], owner["workspace_id"])) == (0, 0) for owner in OWNERS)
 
 
-async def test_remote_search_keeps_target_owner_separate_from_sender_with_same_workspace_uuid(
-    search_http: SearchHTTP,
-) -> None:
+@pytest.fixture
+def remote_search(search_http: SearchHTTP):
     remote_gateway_id = "gateway_" + "c" * 32
     registry = search_http.registry
     connection = RemoteGatewayConnection(
@@ -222,13 +223,23 @@ async def test_remote_search_keeps_target_owner_separate_from_sender_with_same_w
         remote_service_names=("workspace_api",),
     )
     registry.apply_remote_projection_snapshot(
-        connection=connection, projections=(projection,),
+        connection=connection,
+        projections=tuple(replace(projection, workspace_id=item["workspace_id"]) for item in OWNERS),
         runtime=WorkspaceRuntime(service_urls={"workspace_api": "http://remote.test"}),
     )
     credential = FederationCredentialStore(storage_path=get_gateway_root() / "credentials/federation.json").issue(
         connection_id="remote-query", peer_gateway_id=GATEWAY,
     )
     owner = {**OWNERS[0], "gateway_id": remote_gateway_id}
+    return connection, projection, credential, owner
+
+
+async def test_remote_search_keeps_target_owner_separate_from_sender_with_same_workspace_uuid(
+    search_http: SearchHTTP, remote_search,
+) -> None:
+    _, projection, credential, owner = remote_search
+    registry = search_http.registry
+    remote_gateway_id = owner["gateway_id"]
     result = events(await search_http.search([owner]))
     outgoing, = search_http.requests
     assert outgoing.url.host == "remote.test"
@@ -243,6 +254,98 @@ async def test_remote_search_keeps_target_owner_separate_from_sender_with_same_w
     assert page.branch.branch.owner.model_dump() == owner
     assert registry.route_reference_counts(projection.key) == (0, 0)
     assert registry.route_reference_counts((GATEWAY, owner["workspace_id"])) == (0, 0)
+
+
+async def test_completed_search_page_cannot_cross_registration_replacement(
+    search_http: SearchHTTP, remote_search, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    connection, projection, _, owner = remote_search
+    query = SearchTransport.query
+
+    async def replace_after_read(transport, job):
+        page = await query(transport, job)
+        search_http.registry.remove_remote_gateway(connection.connection_id)
+        search_http.registry.apply_remote_projection_snapshot(
+            connection=connection, projections=(projection,),
+            runtime=WorkspaceRuntime(service_urls={"workspace_api": "http://replacement.test"}),
+        )
+        return page
+
+    monkeypatch.setattr(SearchTransport, "query", replace_after_read)
+    result = events(await search_http.search([owner]))
+    assert [request.url.host for request in search_http.requests] == ["remote.test"]
+    assert not any(event.type == "page" for event in result)
+    terminal, = result[-1].summary.branches
+    assert terminal.code == "route_invalidated" and terminal.cursor is None and terminal.returned_results == 0
+
+
+@pytest.mark.parametrize("outcome", ["ready", "replace", "cancel", "blocked"])
+async def test_recovering_remote_branches_leave_room_for_local_and_keep_original_route(
+    search_http: SearchHTTP, remote_search, monkeypatch: pytest.MonkeyPatch, outcome: str,
+) -> None:
+    connection, projection, _, owner = remote_search
+    registry = search_http.registry
+    key = connection.connection_id
+    monkeypatch.setattr(registry, "connection_owner", object())
+    observers = set(registry._directory_observers)
+
+    def publish(status):
+        registry.publish_connection_state(key, GatewayConnectionStateDTO(
+            generation=registry.connection_generation(key), attempt=1, status=status,
+            failure_scope=None if status == "connected" else "gateway", actions=["reconnect"],
+        ))
+
+    publish("reconnecting")
+    remote = [{**item, "gateway_id": owner["gateway_id"]} for item in OWNERS]
+    pending = asyncio.create_task(search_http.search([*remote, OWNERS[0]]))
+    try:
+        async with asyncio.timeout(3):
+            while not search_http.requests:
+                await asyncio.sleep(0)
+        local, = search_http.requests
+        assert local.url.host == "owner-0.test" and not pending.done()
+        registry.assert_connection_requests_drained(key)
+        assert all(registry.route_reference_counts((item["gateway_id"], item["workspace_id"])) == (0, 0) for item in remote)
+        if outcome == "cancel":
+            pending.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await pending
+        else:
+            if outcome == "replace":
+                registry.remove_remote_gateway(key)
+                registry.apply_remote_projection_snapshot(
+                    connection=connection,
+                    projections=tuple(replace(projection, workspace_id=item["workspace_id"]) for item in OWNERS),
+                    runtime=WorkspaceRuntime(service_urls={"workspace_api": "http://replacement.test"}),
+                )
+            publish("blocked" if outcome == "blocked" else "connected")
+            result = events(await asyncio.wait_for(pending, 3))
+            assert next(item for item in result if item.type == "page").branch.branch.owner.model_dump() == OWNERS[0]
+            assert len(result[-1].summary.branches) == 4
+            expected = {"ready": "result_limit", "replace": "route_invalidated", "blocked": "target_unavailable"}
+            assert [item.code for item in result[-1].summary.branches] == [expected[outcome]] * 3 + ["result_limit"]
+    finally:
+        pending.cancel()
+        await asyncio.gather(pending, return_exceptions=True)
+    assert [request.url.host for request in search_http.requests[1:]] == (["remote.test"] * 3 if outcome == "ready" else [])
+    assert registry._directory_observers == observers
+    registry.assert_connection_requests_drained(key)
+
+
+async def test_conflicting_diagnostic_connection_rejects_entire_search_before_dispatch(search_http, remote_search):
+    connection, _, _, owner = remote_search
+    response = await search_http.client.post("/api/gateway/search/agent", json={
+        "scope": {"mode": "origin", "origin": owner},
+        "queries": [
+            {"category": "catalog", "query": "needle"},
+            {"category": "runtime_log", "operation": "content", "query": "needle", "match_mode": "literal", "diagnostic_targets": [
+                {"gateway_id": owner["gateway_id"], "gateway_connection_id": "other", "scope": {"source": "gateway"}},
+            ]},
+        ],
+    }, headers={"X-Backyard-Gateway-Connection-Id": connection.connection_id})
+    assert response.status_code == 400, response.text
+    assert response.json()["detail"]["code"] == "route_scope_mismatch"
+    assert not search_http.requests
 
 
 async def test_unknown_owner_rejected_before_any_dispatch(search_http: SearchHTTP) -> None:

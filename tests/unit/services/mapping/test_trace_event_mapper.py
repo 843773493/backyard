@@ -90,7 +90,7 @@ def test_mapper_preserves_model_failure_details() -> None:
     trace_event["type"] = "model_failed"
     trace_event["payload"] = {
         "provider_id": "primary",
-        "model": "big-pickle",
+        "model": "fixture-chat",
         "error_type": "RateLimitError",
         "error": "Rate limit exceeded",
     }
@@ -104,7 +104,7 @@ def test_mapper_preserves_model_failure_details() -> None:
     assert mapped.title == "模型调用失败"
     assert mapped.status == "failed"
     assert mapped.content == (
-        "primary/big-pickle：RateLimitError: Rate limit exceeded"
+        "primary/fixture-chat：RateLimitError: Rate limit exceeded"
     )
 
 

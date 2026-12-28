@@ -10,6 +10,7 @@ import shutil
 import sqlite3
 from collections import Counter
 from contextlib import closing
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from threading import Event
@@ -29,6 +30,10 @@ from app.services.business.resource_derivations.agents import WORKSPACE_AGENTS_S
 from app.services.infrastructure.rollout_context.activation.body import (
     ResourceActivationBodyStore,
 )
+from app.services.infrastructure.rollout_context.assembly.detail_identity import (
+    detail_ref_from_key,
+    detail_ref_key,
+)
 from app.services.infrastructure.rollout_context.checkpoint import fork_source
 from app.services.infrastructure.rollout_context.checkpoint.fork_owner import (
     CheckpointForkOwner,
@@ -37,6 +42,9 @@ from app.services.infrastructure.rollout_context.fork import (
     prefix_artifact,
     snapshot_copy,
     source_snapshot,
+)
+from app.services.infrastructure.rollout_context.runtime.detail_manifest import (
+    detail_relative_path,
 )
 from app.services.infrastructure.rollout_context.storage.catalog.view_items.block_pages import (
     publish_block_pages,
@@ -437,10 +445,12 @@ async def test_prefix_fork_does_not_read_unrelated_tail_or_clone_source_database
         assert after["resource_body_reads"] == before["resource_body_reads"]
     case.write_actual("prefix-fork-source-dispatch-io", dispatches)
 
-    # 选点仍可读时，策略退役的请求正文允许新建 epoch。
+    # 精确请求和整份激活已退役，切点的已采用版本仍须能作为差分基准。
     saver = case.container.checkpointer
     first_assembly = read_retained_request_snapshots(saver._storage, session, thread)[0]
     assert saver.retire_settled_request_replays(session, thread, now=datetime.now(UTC)) >= 1
+    saver.retire_settled_resource_activations(session, thread)
+    saver.gc_context_plan_details(session, thread, expired_before=datetime.max.replace(tzinfo=UTC))
     with pytest.raises(KeyError, match="context-request-expired"):
         saver.get_context_assembly(session, thread, assembly_id=first_assembly.assembly_id)
     retired_key = "old-reply-prefix-after-request-retirement"
@@ -457,11 +467,13 @@ async def test_prefix_fork_does_not_read_unrelated_tail_or_clone_source_database
     continuation = await _send(case, retired_session, "retired-prefix-next-turn")
     await _job(case, continuation["job_id"])
     retired_wire = case.requests()[-1]["messages"]
-    active, = [block for message in retired_wire
+    baseline, update = [block for message in retired_wire
                if isinstance(message["content"], str) and message["content"].startswith("<context_sources")
                for block in parse_source_blocks(message["content"], expected_version=4)
                if block.source_identity == WORKSPACE_AGENTS_SOURCE_ID]
-    assert (active.representation, active.body) == ("full", agents_after)
+    assert (baseline.representation, baseline.body) == ("full", agents_before)
+    assert update.representation == "unified_diff"
+    assert apply_source_unified_diff(baseline.body, update.body) == agents_after
     retired_wire_text = json.dumps(retired_wire, ensure_ascii=False)
     assert "kept-prefix-answer" in retired_wire_text and "excluded-tail-answer" not in retired_wire_text
     case.write_actual("prefix-fork-retired-dispatch", {
@@ -653,7 +665,8 @@ def _add_unrelated_history(rollout: Path, view_id: str, anchor: str, count: int)
             ((first_control + i, *((f"noise-{i}",) * 6)) for i in range(count)),
         )
         sample = connection.execute(
-            "SELECT detail_ref FROM context_plan_details WHERE availability='available' LIMIT 1",
+            "SELECT detail_ref FROM context_plan_details WHERE availability='available' "
+            "AND detail_kind='resource_activation_lineage' LIMIT 1",
         ).fetchone()
         assert sample is not None
         detail_ref, = sample
@@ -662,12 +675,11 @@ def _add_unrelated_history(rollout: Path, view_id: str, anchor: str, count: int)
         expressions = tuple("?" if column in {"detail_ref", "detail_id", "relative_path"} else column for column in columns)
         for i in range(count):
             name = f"noise-detail-{i}"
-            ref = json.loads(detail_ref)
-            ref["detail_id"] = name
+            ref = replace(detail_ref_from_key(detail_ref), detail_id=name)
             connection.execute(
                 f"INSERT INTO context_plan_details({','.join(columns)}) SELECT {','.join(expressions)} "
                 "FROM context_plan_details WHERE detail_ref=?",
-                (json.dumps(ref), name, f"rollout/context-plan-details/{ref['assembly_id']}/{name}", detail_ref),
+                (detail_ref_key(ref), name, detail_relative_path(ref).as_posix(), detail_ref),
             )
 
 
@@ -732,6 +744,17 @@ async def test_prefix_capture_serializes_source_changes_and_reuses_original_poin
             assert not owner.control_store.list_child_thread_rows()
         assert catalog.get_fork_source_capture(creation_key=creation_key) is None
 
+        saver = case.container.checkpointer
+
+        def retire():
+            return saver.retire_settled_request_replays(session, thread, now=datetime.now(UTC))
+
+        # 捕获前先释放第一轮的完整请求。切点仍指向第一轮的模型输出。
+        first_request, second_request = read_retained_request_snapshots(saver._storage, session, thread)
+        assert await deadline.wait(asyncio.to_thread(retire), "捕获前清理") == 1
+        with pytest.raises(KeyError, match="context-request-expired"):
+            saver.get_context_assembly(session, thread, assembly_id=first_request.assembly_id)
+
         # 创建 intent 后、捕获前，通过产品入口推进 revision 或切换来源分支。
         if change == "append":
             changed = await deadline.wait(_send(case, session, "consistent-before-capture-question"), "捕获前追加")
@@ -768,15 +791,27 @@ async def test_prefix_capture_serializes_source_changes_and_reuses_original_poin
         unrelated = await deadline.wait(asyncio.shield(unrelated_creation), "冻结期间建立独立会话")
         assert unrelated != session and not fork.done() and not queued_writer.done()
 
-        source_root = case.container.checkpointer._storage.storage.root(session, thread_id=thread)
+        source_root = saver._storage.storage.root(session, thread_id=thread)
         lock_path = (source_root.parent / ".rollout.write.lock").resolve()
         writer_attempted, writer_acquired = asyncio.Event(), asyncio.Event()
+        acquire = _RolloutFileLock.acquire
+
+        def observe_acquire(lock, **options):
+            cleaning = lock._path == lock_path and lock._exclusive
+            if cleaning:
+                loop.call_soon_threadsafe(writer_attempted.set)
+            acquire(lock, **options)
+            if cleaning:
+                loop.call_soon_threadsafe(writer_acquired.set)
 
         async def append_after_capture():
-            # 直接验证共享 guard 与真实独占锁竞争。消息请求还可能在上游准入等待。
-            writer_attempted.set()
-            async with _RolloutFileLock(lock_path, exclusive=True):
-                writer_acquired.set()
+            # 清理在读预检后申请独占锁，必须等正在捕获的共享读锁释放。
+            with monkeypatch.context() as patch:
+                patch.setattr(_RolloutFileLock, "acquire", observe_acquire)
+                assert await asyncio.to_thread(retire) == 1
+            with pytest.raises(KeyError, match="context-request-expired"):
+                saver.get_context_assembly(session, thread, assembly_id=second_request.assembly_id)
+            assert await asyncio.to_thread(retire) == 0
             return await _send(case, session, "consistent-after-capture-question")
 
         writer = asyncio.create_task(append_after_capture())
@@ -792,6 +827,7 @@ async def test_prefix_capture_serializes_source_changes_and_reuses_original_poin
         await deadline.wait(asyncio.shield(queued_writer), "来源 Session writer 完成")
         deadline.complete()
         after = await writer
+        assert writer_acquired.is_set()
         await _job(case, after["job_id"])
     finally:
         case.control.release(creation_key, prepared_phase)

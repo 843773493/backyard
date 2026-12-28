@@ -28,11 +28,11 @@ def test_execution_output_reference_uses_existing_content_protocol() -> None:
     request = ThreadItemInspectionRequest.model_validate({"operation": "content", "content_ref": {
         "kind": "execution_output", "session_id": "ses_019b99f62ca97699a68eacac2b7dda6e",
         "thread_id": "thr_019b99f62ca97699a68eacac2b7dda6f",
-        "execution_id": "derived-execution", "item_id": "output-item", "content_hash": "sha256:actual",
+        "execution_id": "derived-execution", "item_id": "output-item", "item_sequence": 9,
     }})
     wire = ParseDict(request.model_dump(mode="json", exclude_none=True), public_pb2.ThreadItemInspectionRequest())
     assert wire.content_ref.execution_id == "derived-execution"
-    assert wire.content_ref.content_hash == "sha256:actual"
+    assert wire.content_ref.item_sequence == 9
     with pytest.raises(ValidationError, match="仅用于读取结果正文或格式"):
         ThreadItemInspectionRequest.model_validate({**request.model_dump(), "operation": "trace"})
 

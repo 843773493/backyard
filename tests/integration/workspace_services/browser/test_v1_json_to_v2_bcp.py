@@ -30,7 +30,7 @@ def browser_checkpoint(integration_workspace_root_path: str, tmp_path: Path, mon
     install_user_configuration(config_root=home / "config", profile="default", project_root=Path.cwd(), workspace_root=root)
     gateway_id = load_or_create_gateway_id(gateway / "identity.json")
     (gateway / "workspaces.json").write_text(json.dumps({
-        "schema_version": 14, "gateway_id": gateway_id, "targets": [{
+        "schema_version": 14, "gateway_id": gateway_id, "remote_gateway_connections": [], "targets": [{
             "connection_kind": "local", "root_path": str(root), "workspace_id": workspace_id, "gateway_id": gateway_id,
         }],
     }), encoding="utf-8")

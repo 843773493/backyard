@@ -200,7 +200,7 @@ export async function resourceOpenTargetContract(mode) {
   const uri = kind === 'file' ? root + '/same.png'
     : `backyard://workspace/${owner.workspaceId}/resources/session/${sessionId}${['thread', 'item'].includes(kind) ? '/threads/' + threadId : ''}${kind === 'item' ? '/items/internal-item' : ''}`;
   const location = { item_id: 'internal-item', semantic_kind: 'reasoning', execution_id: 'internal-execution',
-    ...(mode === 'item-with-turn' ? { turn_id: 'ordinary-turn' } : {}), content_hash: 'hash', byte_length: 20 };
+    ...(mode === 'item-with-turn' ? { turn_id: 'ordinary-turn' } : {}), byte_length: 20 };
   const requests = [], opened = [], errors = [], inputs = [];
   let addedGroups = 0;
   workspaceContext.publish({ ...previous, gatewayId: owner.gatewayId });

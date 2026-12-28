@@ -38,7 +38,7 @@ from tests.support.rollout.request_snapshots import read_retained_request_snapsh
 from tests.support.sealed_request_audit import audit_sealed_requests
 
 
-@pytest.mark.parametrize("source_case", [{"managed_gateway": True}], indirect=True)
+@pytest.mark.parametrize("source_case", [{"managed_gateway": True, "request_log_records": 2}], indirect=True)
 async def test_committed_lineage_corruption_rejects_public_read_and_cold_restore(
     source_case: RuntimeSourceCase,
 ) -> None:
@@ -56,7 +56,7 @@ async def test_committed_lineage_corruption_rejects_public_read_and_cold_restore
     original, = read_retained_request_snapshots(saver._storage, session, thread)
     activation = saver.load_sealed_resource_activation(
         session, thread_id=thread, assembly_id=original.assembly_id,
-        plan_hash=original.plan_hash, request_hash=original.request_hash,
+        model_call_id=original.model_call_id,
     )
     assert any(row.resource_kind == "workspace_agents" for row in activation.bindings)
     assert original_source.strip() in json.dumps(case.request(first_call), ensure_ascii=False)
@@ -72,7 +72,7 @@ async def test_committed_lineage_corruption_rejects_public_read_and_cold_restore
     latest, = [row for row in assemblies if row.model_call_id == second_call]
     latest_activation = saver.load_sealed_resource_activation(
         session, thread_id=thread, assembly_id=latest.assembly_id,
-        plan_hash=latest.plan_hash, request_hash=latest.request_hash,
+        model_call_id=latest.model_call_id,
     )
     old_agents = [row for row in activation.bindings if row.resource_kind == "workspace_agents"]
     new_agents = [row for row in latest_activation.bindings if row.resource_kind == "workspace_agents"]
@@ -128,7 +128,7 @@ async def test_committed_lineage_corruption_rejects_public_read_and_cold_restore
                 with pytest.raises(ResourceActivationStoreError) as caught:
                     cold.load_sealed_resource_activation(
                         session, thread_id=thread, assembly_id=original.assembly_id,
-                        plan_hash=original.plan_hash, request_hash=original.request_hash,
+                        model_call_id=original.model_call_id,
                     )
                 assert caught.value.code == expected_code
             rejected = await case.client.post("/api/v1/context/read", json=query)

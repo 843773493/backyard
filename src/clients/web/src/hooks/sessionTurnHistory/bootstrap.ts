@@ -191,7 +191,7 @@ export function useTurnBootstrap({
         turnTimelinesByThreadScope: writeTurnTimelineCache(
           previous.turnTimelinesByThreadScope,
           sessionCacheKey,
-          beginTurnBootstrap(timeline, targetGeneration),
+          beginTurnBootstrap(timeline, targetGeneration, threadId),
         ),
         status: timeline.orderedTurnIds.length > 0 || timeline.internalExecutions.length > 0
           ? "已显示 Turn 缓存，正在校准最新状态"

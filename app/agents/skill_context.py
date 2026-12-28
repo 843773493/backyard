@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping
+from types import EllipsisType
 from typing import Annotated, Any, NotRequired
 
-from langchain.agents.middleware import AgentMiddleware
+from langchain.agents.middleware import AgentMiddleware, ModelRequest, ModelResponse
 from langchain.agents.middleware.types import (
     AgentState,
     PrivateStateAttr,
@@ -19,16 +20,19 @@ from app.agents.instruction_producers import (
 )
 from app.agents.middleware_prompts import SKILLS_SYSTEM_PROMPT
 from app.agents.skill_catalog import PublishedSkillCatalog
+from app.core.shielded_cleanup import run_sync_shielded
 from app.domain.itemized.hashing import sha256_jcs
 from app.domain.skill_frontmatter import (
     parse_skill_frontmatter,
 )
 from app.services.infrastructure.resource_platform.registry.context_source_reactor import (
     ContextSourceReactor,
-    PublishedSourceObservationRef,
 )
 from app.services.infrastructure.resource_platform.sources.workspace_file_resources import (
     WorkspaceFileResourceRegistry,
+)
+from app.services.infrastructure.rollout_context.runtime.context_sources.context_source_control_state import (
+    ContextSourceRebuildState,
 )
 from app.services.infrastructure.rollout_context.runtime.context_sources.context_source_manager import (
     ContextSourceDescriptor,
@@ -220,6 +224,7 @@ class WorkspaceSkillsMiddleware(AgentMiddleware[Any, Any, Any]):
         )
         _register_skill_catalog_prompt(
             self._context_source_manager, content=content, catalog_revision=self._catalog.catalog_revision,
+            rebuild=self._context_source_manager.refresh_context_rebuild_state(),
         )
 
     def _sync_source_bindings(self) -> tuple[ContextSourceDescriptor, ...]:
@@ -254,16 +259,14 @@ class WorkspaceSkillsMiddleware(AgentMiddleware[Any, Any, Any]):
                 descriptor_by_source_id = {
                     descriptor.source_id: descriptor for descriptor in descriptors
                 }
-            typed_observation: PublishedSourceObservationRef = observation
-            raw_content = reactor.content_for(typed_observation)
             manager.observe(
-                typed_observation.source_id,
+                observation.source_id,
                 self._source_body(
-                    typed_observation.source_id,
-                    raw_content,
+                    observation.source_id,
+                    observation.content,
                     descriptor_by_source_id=descriptor_by_source_id,
                 ),
-                revision=typed_observation.revision,
+                revision=observation.revision,
             ).require_tracked()
 
     def _activation_body(self, raw_content: str) -> str:
@@ -296,43 +299,56 @@ class WorkspaceSkillsMiddleware(AgentMiddleware[Any, Any, Any]):
                 return descriptor
         return None
 
-    def before_model(self, state: Any, runtime: Any) -> dict[str, Any] | None:
-        del state, runtime
-        if self._context_source_manager is None:
-            return None
+    def wrap_model_call(
+        self, request: ModelRequest, handler: Callable[[ModelRequest], ModelResponse],
+    ) -> ModelResponse:
+        # 只同步来源，不产生 Graph 状态。请求的采用仍由 Saver 在原边界完成。
+        self._observe_pending_sources(self._sync_source_bindings())
+        return handler(request)
+
+    async def awrap_model_call(
+        self, request: ModelRequest, handler: Callable[[ModelRequest], Awaitable[ModelResponse]],
+    ) -> ModelResponse:
         descriptors = self._sync_source_bindings()
-        if self._context_source_reactor is not None:
-            self._observe_pending_sources(descriptors)
-        # rebuild 由唯一 Saver preparation 在受控事务内恢复；此处只观察 desired。
-        return None
+        reactor = self._context_source_reactor
+        if reactor is not None and self._context_source_manager is not None:
+            reactor.ingest_notifications()
+            # 订阅对账只操作内存，真正有变化时 observe 可能写控制状态。
+            if self._context_source_manager.pending_observation_count():
+                await run_sync_shielded(self._observe_pending_sources, descriptors)
+        return await handler(request)
 
 
 _SKILL_CATALOG_SOURCE_ID = "instruction:skill-catalog"
 
 
-def _register_skill_catalog_prompt(manager: ContextSourceManager, *, content: str, catalog_revision: str) -> None:
+def _register_skill_catalog_prompt(
+    manager: ContextSourceManager, *, content: str, catalog_revision: str, rebuild: ContextSourceRebuildState | None,
+) -> None:
     # 冻结目录仍绑定精确的 Skill 正文；只有模型看见的目录文字决定提示版本。
     register_instruction_producer(manager, InstructionProducerSpec(
         producer_id="R05", source_id=_SKILL_CATALOG_SOURCE_ID, source_kind="skill_catalog_metadata",
         name="Skill catalog", root_placement="root_eligible", policy_key="skill_catalog", content=content,
         revision=sha256_jcs({"content": content}),
         update_binding=InstructionUpdateBinding("skill_catalog", catalog_revision, "resource_activation"),
-    ))
+    ), rebuild=rebuild)
 
 
 def install_frozen_skill_catalog(
     manager: ContextSourceManager, snapshot: SkillCatalogActivationSnapshot, *,
     include_instructions: bool, pending_catalog: SkillCatalogActivationSnapshot | None,
+    rebuild: ContextSourceRebuildState | None | EllipsisType = ...,
 ) -> None:
     """显式选择取原调用目录；新目录仅负责本次metadata与tracked观察。"""
+    rebuild = manager.refresh_context_rebuild_state(rebuild)
     manager.install_skill_activation_snapshot(snapshot)
-    manager.register_skill_catalog(snapshot)
+    manager.register_skill_catalog(snapshot, rebuild=rebuild)
     manager.restore_frozen_skill_selections(pending_catalog)
-    manager.observe_frozen_tracked_skills()
+    manager.observe_frozen_tracked_skills(rebuild=rebuild)
     # 回退或换代后仍由原 owner 重绑已登记来源，当前 ToolSet 决定该提示是否进入请求。
     if not manager.has_source(_SKILL_CATALOG_SOURCE_ID) and (not include_instructions or not snapshot.entries):
         return
     lines = _format_skills_list((binding.name, binding.description) for binding in snapshot.entries.values())
     _register_skill_catalog_prompt(
-        manager, content=SKILLS_SYSTEM_PROMPT.format(skills_list=lines), catalog_revision=snapshot.catalog_revision,
+        manager, rebuild=rebuild, content=SKILLS_SYSTEM_PROMPT.format(skills_list=lines), catalog_revision=snapshot.catalog_revision,
     )

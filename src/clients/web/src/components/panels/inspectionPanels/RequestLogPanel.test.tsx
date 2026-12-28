@@ -8,9 +8,35 @@ import {
   buildRequestLogKeyFlowFromOrderedLogs,
 } from "../../../state/requestLogDisplay";
 import { requestLogRecordFixture } from "../../../state/requestLogDisplay/requestLogRecordFixture";
+import { RequestLogBody } from "./RequestLogCard";
 import RequestLogPanel from "./RequestLogPanel";
 
 describe("RequestLogPanel", () => {
+  test("上游调用只展示已记录的字段，保留旧请求和失败详情", () => {
+    const log = requestLogRecordFixture({
+      request: { messages: [{ content: "本地消息" }] },
+      upstream: { attempts: [
+        { response: { usage: { total_tokens: 32 } } },
+        { error: { code: "timeout" } },
+        { request: { input: "旧请求" }, response: { output: "旧响应" } },
+      ] },
+    });
+    const renderer = create(<RequestLogBody log={log} />);
+    try {
+      const upstream = renderer.root.findByProps({ className: "request-log-upstream" });
+      act(() => upstream.findByType("button").props.onClick());
+      const attempts = renderer.root.findAllByProps({ className: "request-log-upstream-attempt" });
+      act(() => attempts.forEach(card => card.findByType("button").props.onClick()));
+      expect(attempts.map(card => card.findAllByType("strong").map(label => label.children[0]))).toEqual([
+        ["响应记录"], ["上游错误"], ["请求记录", "响应记录"],
+      ]);
+      expect(attempts.map(card => card.findAllByType("pre").map(pre => JSON.parse(String(pre.children[0])))))
+        .toEqual([[{ usage: { total_tokens: 32 } }], [{ code: "timeout" }], [{ input: "旧请求" }, { output: "旧响应" }]]);
+    } finally {
+      act(() => renderer.unmount());
+    }
+  });
+
   test("有序日志的关键流转复用顺序且保留时间语义", () => {
     const older = requestLogRecordFixture({
       timestamp: 1,

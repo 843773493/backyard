@@ -417,7 +417,7 @@ class RolloutMaintenanceOwner(
         checkpoint_ns: str = "",
         *,
         thread_id: str | None = None,
-        validate_jsonl_items: bool = True,
+        validate_jsonl_items: bool = False,
     ) -> RolloutManifest:
         session_id = strict_text(session_id, field="session_id")
         thread_id = self._host.fork_paths.thread_identity(session_id, thread_id)

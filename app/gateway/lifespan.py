@@ -49,11 +49,12 @@ from app.gateway.config import (
     GatewayConfigReloadService,
     load_gateway_config,
 )
-from app.gateway.config.reload_lifecycle import installed_upgrade_inline_uri
 from app.gateway.control.catalog_search import GatewaySessionCatalogSearchService
 from app.gateway.control.gateway_state import GatewayStateStore
+from app.gateway.control.gateway_state.user_data_writes import UserDataWrites
 from app.gateway.control.navigation import WorkspaceNavigationStore
 from app.gateway.control.resource_catalog import GatewayResourceCatalogService
+from app.gateway.control.user_data import GatewayUserDataManagement
 from app.gateway.credentials import (
     FederationCredentialStore,
     load_or_create_gateway_id,
@@ -65,7 +66,10 @@ from app.gateway.federation.channel_owner import (
 from app.gateway.federation.identity import load_or_create_signing_key
 from app.gateway.federation.policy import FederationPolicyStore
 from app.gateway.federation.rpc import FederationRpcService
-from app.gateway.federation.skill_sources import GatewaySkillSourcePort
+from app.gateway.federation.skill_sources import (
+    GatewaySkillSourcePort,
+    GatewayUserSkillLink,
+)
 from app.gateway.federation.store import (
     FederationControlStore,
     federation_control_database,
@@ -99,6 +103,8 @@ from app.gateway.runtime.process_lifecycle import wait_process_exit
 from app.gateway.runtime.process_logs import ProcessLogStore
 from app.gateway.runtime.service_plugins.runtime import plugin_runtime_lifespan
 from app.gateway.runtime.skill_sources import GatewaySkillSourceOwner
+from app.gateway.runtime.user_data_observation import start_personal_observations
+from app.gateway.runtime.user_files import GatewayUserFiles
 from app.gateway.runtime.workspace_uploads import WorkspaceUploadProcesses
 from app.gateway.runtime_proof import (
     GatewayRuntimeConfigConsumers,
@@ -120,8 +126,13 @@ from app.gateway.server.maintenance_coordinator import (
     MaintenanceCoordinator,
     MaintenanceUnit,
 )
+from app.gateway.server.reverse_desktop import serve_reverse_desktop
+from app.gateway.user_data import GatewayUserData, validate_user_data_source
 from app.schemas.gateway.channels import ChannelNetworkProxy
 from app.schemas.gateway.workspaces import GatewayWorkspaceListDTO
+from app.services.business.agent_memory_receiver import MemoryReceiver
+from app.services.infrastructure.agent_memory.store import AgentMemoryStore
+from app.services.infrastructure.config.source_uri import installed_upgrade_inline_uri
 from app.services.infrastructure.config.state import build_secret_binding_summary
 
 logger = logging.getLogger(__name__)
@@ -207,6 +218,9 @@ async def _lifespan_owned(
     gateway_id = load_or_create_gateway_id(_gateway_root() / "identity.json")
     app.state.gateway_state = gateway_state
     app.state.gateway_id = gateway_id
+    personal_store = AgentMemoryStore.personal(get_backyard_home(), gateway_id)
+    lifetime_scope.register(personal_store.close, label="personal-memory")
+    app.state.personal_memory = MemoryReceiver(personal_store)
     runtime_instance_id = runtime_logging_state().runtime_instance_id
     history = DiagnosticHistory(get_backyard_home(), gateway_id, runtime_instance_id)
     app.state.diagnostic_history = history
@@ -222,12 +236,16 @@ async def _lifespan_owned(
             startup=True,
             gateway_id=gateway_id,
         )
-        upgrade_inline_uri = None if startup_handoff else installed_upgrade_inline_uri(gateway_config)
+        upgrade_inline_uri = None if startup_handoff else installed_upgrade_inline_uri(
+            gateway_config.source_details, logical_name="gateway_inline",
+        )
         if upgrade_inline_uri is not None:
-            upgrade = await GatewayConfigReloadService(
+            upgrader = GatewayConfigReloadService(
                 state_store=gateway_state, config=gateway_config, gateway_id=gateway_id,
                 config_path=get_user_gateway_config_path(), local_config_path=get_user_gateway_local_config_path(),
-            ).prepare_installed_upgrade_restart(inline_uri=upgrade_inline_uri)
+            )
+            upgrade = await upgrader.prepare_installed_upgrade_restart(inline_uri=upgrade_inline_uri)
+            gateway_config = upgrader.config
             if upgrade is not None:
                 startup_candidate_ref = upgrade.candidate_ref
                 startup_generation = upgrade.target_generation
@@ -303,6 +321,12 @@ async def _lifespan_owned(
 
     lifetime_scope.register(close_registry, label="registry")
     app.state.registry = registry
+    user_data = GatewayUserData(registry, gateway_config.user_data)
+    app.state.user_data = user_data
+    app.state.user_data_management = GatewayUserDataManagement(
+        gateway_id, user_data, personal_store, GatewayUserFiles(get_backyard_home(), gateway_id), UserDataWrites(gateway_state),
+    )
+    lifetime_scope.register(user_data.close, label="user-data")
     registry.diagnostic_events = history.events
     lifetime_scope.register(history.events.scope.close, label="diagnostic-event-watchers")
     upload_processes = WorkspaceUploadProcesses(_gateway_root() / "file-receivers")
@@ -310,6 +334,7 @@ async def _lifespan_owned(
     app.state.workspace_upload_processes = upload_processes
 
     async def apply_committed_config(config: GatewayConfig) -> None:
+        user_data.apply(config.user_data)
         settings = RuntimeObservationSettings.from_gateway_config(config.payload)
         await instance_resources.pause()
         await runtime_observation.apply(settings, config.revision)
@@ -332,6 +357,7 @@ async def _lifespan_owned(
         ),
         gateway_id=gateway_id,
         on_committed_config=apply_committed_config,
+        validate_user_data_source=lambda source: validate_user_data_source(registry, source),
         on_source_config=apply_source_config,
     )
     from app.services.infrastructure.config.plugin_private_inputs import (
@@ -483,6 +509,8 @@ async def _lifespan_owned(
             registry, app.state.workspace_navigation_store, http_client, gateway_id=gateway_id,
             catalog_mirror=catalog_search,
         )
+        skill_port = GatewaySkillSourcePort(owner=skill_source_owner, registry=registry)
+        app.state.skill_source_port = skill_port
         app.state.federation_rpc_service = FederationRpcService(
             gateway_id=gateway_id,
             policy_store=federation_policy,
@@ -495,8 +523,9 @@ async def _lifespan_owned(
             ),
             credential_store=app.state.federation_credential_store,
             spoke_directory=FederationSpokeDirectory(provider=lambda: registered_spokes(registry)),
-            gateway_skill_sources=GatewaySkillSourcePort(owner=skill_source_owner, registry=registry),
+            gateway_skill_sources=skill_port,
             reverse_access=registry.authorize_reverse_access,
+            desktop_handler=partial(serve_reverse_desktop, app),
         )
         app.state.federation_channel_owner = FederationChannelOwner(
             registry=registry, credentials=app.state.federation_credential_store,
@@ -553,6 +582,9 @@ async def _lifespan_owned(
             ),
         )
         lifetime_scope.register(app.state.streaming_http_client.aclose, label="streaming-http-client")
+        app.state.personal_observations = await start_personal_observations(
+            gateway_id, get_backyard_home(), personal_store, user_data, listener_scope.child("personal-observations"),
+        )
         channel_state = ChannelStateOwner(gateway_state)
         channel_configuration = ChannelAccountConfigurationOwner(
             reload=gateway_config_reload,
@@ -613,6 +645,8 @@ async def _lifespan_owned(
         # 交接会使用通道贡献入口，结清后才关闭通道观察。
         listener_scope.register(workspace_plugin_bindings.close, label="workspace-plugin-bindings")
         listener_scope.register(app.state.federation_channel_owner.stop, label="federation-channels")
+        skill_port.user_skills = GatewayUserSkillLink(skill_source_owner, app.state.federation_rpc_service, user_data)
+        listener_scope.register(skill_port.user_skills.close, label="user-skills")
         listener_scope.register(catalog_search.stop, label="catalog-search")
         # 配置应用会验收目录消费者，须在目录关闭之前排空。
         listener_scope.register(gateway_config_reload.stop, label="config-reload")

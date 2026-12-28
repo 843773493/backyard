@@ -47,7 +47,7 @@ export function sharedObservation<T, S>(initial: () => S, replay: (state: S, lis
       // 在撤权回调中同步摘除旧源，避免同一调用栈重新订阅时拿到旧快照。
       if (scope) {
         const revoke = () => finish(new Error("实时观察目标或授权已变化"));
-        const releaseRoute = onConnectionInvalidated(scope.port, scope.target, revoke);
+        const releaseRoute = onConnectionInvalidated(scope.port, scope.target, revoke, { read: true });
         if (controller.signal.aborted) return done;
         const releaseToken = onGatewayTokenInvalidated(scope.port, reason => { if (reason !== "refresh") revoke(); });
         controller.signal.addEventListener("abort", () => { releaseRoute(); releaseToken(); }, { once: true });

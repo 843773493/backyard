@@ -6,17 +6,21 @@ import json
 import sqlite3
 from dataclasses import replace
 from datetime import UTC, datetime
+from typing import TYPE_CHECKING, NamedTuple
 from zlib import compress, decompress
 
 from app.domain.itemized.assembly_snapshot import ContextAssemblySnapshot
+from app.domain.itemized.hash.hash_projection import original_preimage
 from app.domain.itemized.hashing import (
     canonical_json_bytes,
     canonical_json_bytes_and_hash,
 )
 from app.domain.itemized.plans.request import ContextRequestPlan
+from app.domain.itemized.records import CanonicalItemRecord
 from app.domain.itemized.serde.plan import unsealed_context_plan_from_dict
 from app.services.infrastructure.rollout_context.assembly.content_store import (
     load_snapshot,
+    restore_adopted_frames,
 )
 from app.services.infrastructure.rollout_context.assembly.plans.manifest import (
     _creation_hash_manifest,
@@ -34,9 +38,33 @@ from app.services.infrastructure.rollout_context.storage.serialization import (
     canonical_json_text as json_text,
 )
 
-_ValidatedPredecessors = dict[
-    tuple[str, str, str], tuple[tuple[object, ...], tuple[object, ...]],
-]
+if TYPE_CHECKING:
+    from app.services.infrastructure.rollout_context.storage.service import (
+        RolloutStorage,
+    )
+
+
+class _ValidatedPredecessor(NamedTuple):
+    plan: tuple[object, ...]
+    assembly: tuple[object, ...]
+    registration: ContextPlanRegistration
+    revision: int | None = None
+    items: dict[str, CanonicalItemRecord] | None = None
+
+
+_ValidatedPredecessors = dict[tuple[str, str, str], _ValidatedPredecessor]
+
+
+def restored_items(
+    connection: sqlite3.Connection, validated: _ValidatedPredecessors, predecessor: ContextAssemblySnapshot,
+) -> dict[str, CanonicalItemRecord] | None:
+    """仅在本次准备、同一前驱与相同目录版本内复用冷恢复已验证的本地正文。"""
+    prior = validated.get((predecessor.session_id, predecessor.thread_id, predecessor.plan_id))
+    if (prior is None or prior.registration.sealed_snapshot is not predecessor or not prior.items
+            or connection.execute("SELECT selection_revision FROM database_meta WHERE singleton_id=1").fetchone()
+            != (prior.revision,)):
+        return None
+    return prior.items
 
 
 def require_transaction(connection: sqlite3.Connection) -> None:
@@ -74,6 +102,8 @@ def read_registration(
     plan_id: str,
     *,
     validated_predecessors: _ValidatedPredecessors | None = None,
+    expected_creation_hash: str | None = None,
+    storage: RolloutStorage | None = None, checkpoint_ns: str = "",
 ) -> ContextPlanRegistration:
     require_historical_scope(connection, session_id, thread_id)
     row = connection.execute(
@@ -87,15 +117,58 @@ def read_registration(
         require_plan_not_retired(connection, session_id, thread_id, plan_id)
         raise KeyError(f"context plan 不存在: {plan_id}")
     if (row[4] == "unsealed" and row[10] is not None) or (
-        row[4] == "sealed" and (not isinstance(row[10], str) or not row[10].strip())
+        row[4] == "sealed" and row[0] is not None and (not isinstance(row[10], str) or not row[10].strip())
     ):
         raise ValueError("source-mismatch: plan seal input binding 不一致")
+    key = (session_id, thread_id, plan_id)
+    assembly = None
+    if row[4] == "sealed":
+        assembly = connection.execute(
+            "SELECT snapshot_json, detail_ref, status, assembly_id, session_id, thread_id, "
+            "plan_id, plan_hash, request_hash, turn_id, execution_id, history_view_revision, "
+            "source_overlay_epoch, model_call_id, outcome, created_at, sealed_at, terminal_at "
+            "FROM context_assemblies "
+            "WHERE session_id = ? AND thread_id = ? AND plan_id = ? AND assembly_id = ?",
+            (session_id, thread_id, plan_id, row[5]),
+        ).fetchone()
+        if assembly is None or assembly[2] not in {"sealed", "terminal"}:
+            raise ValueError("source-mismatch: sealed plan 缺少同一 assembly")
+        # 写事务重新读取两行及历史归属。仅同一次准备中原文和标量完全相同，
+        # 才复用已验的冻结值。派发、选集、来源及详情仍由 reader 在当前事务核对。
+        if validated_predecessors is not None and expected_creation_hash is None:
+            prior = validated_predecessors.get(key)
+            if prior is not None and prior[:2] == (row, assembly):
+                return prior.registration
+    if row[0] is None:
+        if assembly is None or assembly[7:9] != (None, None) or expected_creation_hash is not None:
+            raise ValueError("plan-idempotency-conflict: 普通采用不能作为精确草稿或重放")
+        if storage is None:
+            raise ValueError("assembly-idempotency-conflict: 普通采用不可复用为注册草稿")
+        value = load_snapshot(connection, assembly[0])
+        items = restore_adopted_frames(connection, value, storage, checkpoint_ns)
+        snapshot = ContextAssemblySnapshot.from_dict(value)
+        if (snapshot.session_id, snapshot.thread_id, snapshot.plan_id, snapshot.assembly_id, snapshot.request_hash) != (
+            session_id, thread_id, plan_id, row[5], None,
+        ):
+            raise ValueError("source-mismatch: 普通请求与登记身份不一致")
+        registration = ContextPlanRegistration(
+            session_id, thread_id, snapshot.as_sealed_plan().with_same_tool_snapshot(plan_creation_idempotency_key=row[8]),
+            None, None, None, row[3], row[4], row[5], row[6], None, sealed_snapshot=snapshot,
+        )
+        if validated_predecessors is not None:
+            revision, = connection.execute("SELECT selection_revision FROM database_meta WHERE singleton_id=1").fetchone()
+            validated_predecessors[key] = _ValidatedPredecessor(row, assembly, registration, revision, items)
+        return registration
     draft_json = decompress(row[0])
     value = json.loads(draft_json)
     manifest_bytes, manifest_hash = canonical_json_bytes_and_hash(value)
-    if draft_json != manifest_bytes or row[1] != manifest_hash:
+    if draft_json != manifest_bytes or ("v2_evidence" not in value and row[1] != manifest_hash):
         raise ValueError("source-mismatch: plan draft manifest hash 不一致")
     plan = unsealed_context_plan_from_dict(value)
+    if plan.v2_evidence is not None:
+        _, manifest_hash = canonical_json_bytes_and_hash(original_preimage(value, plan.v2_evidence))
+        if row[1] != manifest_hash:
+            raise ValueError("source-mismatch: plan draft manifest hash 不一致")
     if any(item.body is not None for item in plan.contributions):
         raise ValueError("source-mismatch: plan registry 不得包含 inline body")
     if (plan.session_id, plan.thread_id, plan.plan_id, plan.plan_creation_idempotency_key) != (
@@ -135,40 +208,32 @@ def read_registration(
         thread_id,
         plan_id,
         row[8],
-    ) or row[2] != _creation_hash_manifest(initial_manifest):
+    ) or row[2] != _creation_hash_manifest(original_preimage(initial_manifest, initial.v2_evidence)):
         raise ValueError("source-mismatch: plan creation preimage 不一致")
     if row[3] == 0 and not same_json and initial_manifest != plan.to_dict(include_plan_hash=False):
         raise ValueError(
             "source-mismatch: 未修订 draft 与初始 creation manifest 不一致"
         )
+    if expected_creation_hash is not None:
+        # 原签名已按旧证据复核，同键重试按当前的业务输入比对。
+        current_hash = row[2]
+        if initial.v2_evidence is not None:
+            initial_manifest.pop("v2_evidence")
+            current_hash = _creation_hash_manifest(initial_manifest)
+        if current_hash != expected_creation_hash:
+            raise ValueError("plan-idempotency-conflict: 同一创建键的初始输入不一致")
     snapshot = None
-    if row[4] == "sealed":
-        assembly = connection.execute(
-            "SELECT snapshot_json, detail_ref, status, assembly_id, session_id, thread_id, "
-            "plan_id, plan_hash, request_hash, turn_id, execution_id, history_view_revision, "
-            "source_overlay_epoch, model_call_id, outcome, created_at, sealed_at, terminal_at "
-            "FROM context_assemblies "
-            "WHERE session_id = ? AND thread_id = ? AND plan_id = ? AND assembly_id = ?",
-            (session_id, thread_id, plan_id, row[5]),
-        ).fetchone()
-        if assembly is None or assembly[2] not in {"sealed", "terminal"}:
-            raise ValueError("source-mismatch: sealed plan 缺少同一 assembly")
+    if assembly is not None:
         snapshot_value = load_snapshot(connection, assembly[0])
         snapshot = ContextAssemblySnapshot.from_dict(snapshot_value)
-        key = (session_id, thread_id, plan_id)
-        persisted_rows = (tuple(row), tuple(assembly))
-        # 仅在本次 prepare 复用完全相同的 SQL 原文与 scalar，不缓存 typed 对象。
-        # 初读和 writer 分属不同事务；行有变化时必须重新核验 plan/request 与 seal。
-        if validated_predecessors is None or validated_predecessors.get(key) != persisted_rows:
-            validate_sealed_plan(plan, snapshot)
-            seal_hash = persisted_runtime_seal_hash(
-                canonical_json_bytes(snapshot_value).decode("utf-8"), assembly[1], row[10],
-            )
-            if row[7] != seal_hash:
-                raise ValueError("source-mismatch: sealed plan preimage 与 assembly 不一致")
-            if validated_predecessors is not None:
-                validated_predecessors[key] = persisted_rows
-    return ContextPlanRegistration(
+        validate_sealed_plan(plan, snapshot)
+        seal_hash = persisted_runtime_seal_hash(
+            canonical_json_bytes(original_preimage(snapshot_value, snapshot.v2_evidence)).decode("utf-8"),
+            assembly[1], row[10],
+        )
+        if row[7] != seal_hash:
+            raise ValueError("source-mismatch: sealed plan preimage 与 assembly 不一致")
+    registration = ContextPlanRegistration(
         session_id=session_id,
         thread_id=thread_id,
         draft=plan,
@@ -182,6 +247,9 @@ def read_registration(
         seal_input_hash=row[10],
         sealed_snapshot=snapshot,
     )
+    if validated_predecessors is not None and assembly is not None:
+        validated_predecessors[key] = _ValidatedPredecessor(row, assembly, registration)
+    return registration
 
 
 def create_registration(
@@ -198,12 +266,9 @@ def create_registration(
         "AND retired_plan_creation_key=?", (*creation, *creation),
     ).fetchone()
     if existing is not None:
-        registration = read_registration(
-            connection, plan.session_id, plan.thread_id, existing[0],
+        return read_registration(
+            connection, plan.session_id, plan.thread_id, existing[0], expected_creation_hash=input_hash,
         )
-        if registration.creation_hash != input_hash:
-            raise ValueError("plan-idempotency-conflict: 同一创建键的初始输入不一致")
-        return registration
     identity = (plan.session_id, plan.thread_id, plan.plan_id)
     if connection.execute(
         "SELECT 1 FROM context_plans WHERE session_id = ? AND thread_id = ? AND plan_id = ?",
@@ -232,7 +297,7 @@ def create_registration(
             timestamp,
         ),
     )
-    draft = replace(plan, contributions=tuple(
+    draft = replace(plan, v2_evidence=None, contributions=tuple(
         replace(item, body=None) for item in plan.contributions
     ), tool_snapshot=())
     return ContextPlanRegistration(
@@ -266,10 +331,10 @@ def revise_registration(
         raise ValueError("plan-idempotency-conflict: 修订不能改变 creation key")
     if existing.revision != expected_revision:
         raise ValueError("plan-revision-conflict: draft 已被其它写入修订")
-    if existing.draft.to_dict() == manifest:
+    if draft_manifest(existing.draft) == manifest:
         return existing
     timestamp = datetime.now(UTC).isoformat()
-    draft = replace(plan, contributions=tuple(
+    draft = replace(plan, v2_evidence=None, contributions=tuple(
         replace(item, body=None) for item in plan.contributions
     ), tool_snapshot=())
     manifest_bytes, manifest_hash = canonical_json_bytes_and_hash(manifest)

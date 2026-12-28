@@ -43,6 +43,15 @@ class SessionStopPolicy(BaseModel):
         return self
 
 
+class ThreadInterruptBinding(BaseModel):
+    """同一控制操作的目标与清理决定由 Thread 队列原子绑定。"""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    execution_id: str | None
+    policy: SessionStopPolicy
+
+
 # 删除数据前的必要排空不能被配置关闭；仅普通 interrupt/stop 的动作可调整。
 DELETE_SESSION_POLICY = SessionStopPolicy(
     scope="session", jobs="delete", pending_messages="discard", debug="stop",

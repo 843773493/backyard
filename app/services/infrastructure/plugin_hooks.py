@@ -13,7 +13,6 @@ from backyard_plugin_sdk.lifecycle import LifetimeScope
 from pydantic import ConfigDict
 
 from app.core.filesystem import atomic_write_private
-from app.runtime.http_tls import auxiliary_service_tls_context
 from app.schemas.gateway.plugin_hooks import (
     HookEvent,
     PluginHookAuthorization,
@@ -24,11 +23,12 @@ from app.schemas.gateway.service_plugin import PluginBinding
 from app.services.infrastructure.config.workspace_plugins import (
     workspace_plugin_bindings,
 )
+from app.services.infrastructure.gateway_client_common import GatewayCall
 from app.services.infrastructure.gateway_plugin_transport import (
     plugin_headers,
     plugin_http_path,
-    plugin_query,
     plugin_reply_service,
+    plugin_request_id,
 )
 
 if TYPE_CHECKING:
@@ -73,7 +73,7 @@ class WorkspacePluginHooks:
 
     def _binding(self, grant: PluginHookAuthorization) -> PluginBinding | None:
         snapshot = self._config.get_active_snapshot()
-        return next((item for item in workspace_plugin_bindings(snapshot.to_dict(), workspace_id=self._workspace_id)
+        return next((item for item in workspace_plugin_bindings(snapshot.read_only, workspace_id=self._workspace_id)
                      if item.enabled and (item.package_id, item.plugin_id, item.package_version) == grant.key[:3]), None)
 
     async def update(self, grant: PluginHookAuthorization) -> PluginHookAuthorizations:
@@ -129,21 +129,14 @@ class WorkspacePluginHooks:
             "status": status, "tool_id": tool_id, "source": source,
         }
         path = plugin_http_path(binding, "/api/hooks/v1", service_id=hook.service_id)
-        async with (
-            httpx.AsyncClient(base_url=self._config.get_gateway_connection_url(), trust_env=False,
-                              verify=auxiliary_service_tls_context()) as client,
-            client.stream("POST", path, params=plugin_query(binding),
-                          headers={**plugin_headers(binding), "X-Backyard-Plugin-Package-Digest": grant.package_digest},
-                          json={k: v for k, v in data.items() if v is not None}) as response,
-        ):
-            response.raise_for_status()
-            plugin_reply_service(binding, response.headers, service_id=hook.service_id)
-            raw = bytearray()
-            async for chunk in response.aiter_bytes():
-                if len(raw) + len(chunk) > 4096:
-                    raise ValueError("Hook 响应过大")
-                raw.extend(chunk)
-        return PluginHookReply.model_validate_json(raw)
+        response, _ = await self._config.gateway_requests.request(
+            GatewayCall.WRITE, path, json_body={k: v for k, v in data.items() if v is not None},
+            target_headers={**plugin_headers(binding), "X-Backyard-Plugin-Package-Digest": grant.package_digest},
+            request_id=plugin_request_id(), max_response_bytes=4096,
+        )
+        response.raise_for_status()
+        plugin_reply_service(binding, response.headers, service_id=hook.service_id)
+        return PluginHookReply.model_validate_json(response.content)
 
     async def check_tool(self, session_id: str, thread_id: str, operation_id: str, tool_id: str) -> str | None:
         checks = tuple(self._matches("tool.before", tool_id))

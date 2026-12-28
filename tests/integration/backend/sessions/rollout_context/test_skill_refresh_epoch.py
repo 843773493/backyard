@@ -34,7 +34,7 @@ async def test_explicit_snapshot_after_pending_transition_is_sealed_once(
     pending = case.manager.prepare_pending()
     assert pending is not None
     assert any(source.descriptor.source_id == "skill:one-shot" and not source.tracked for source in pending.sources)
-    prepared = case.prepare("explicit-snapshot-during-" + boundary)
+    prepared = case.prepare("explicit-snapshot-during-" + boundary, exact_replay=True)
     sealed = case.snapshot(prepared)
     (ref, block), = ((ref, block) for frame in sealed.seal_binding.prefix.state.frames
                     if frame.role == "user" and frame.source_protocol is not None
@@ -48,7 +48,7 @@ async def test_explicit_snapshot_after_pending_transition_is_sealed_once(
         "untracked", binding.activation_revision, binding.activation_revision,
     )
     assert binding.display_uri not in case.publisher.reads
-    assert case.prepare("explicit-snapshot-during-" + boundary)["assembly_id"] == sealed.assembly_id
+    assert case.prepare("explicit-snapshot-during-" + boundary, exact_replay=True)["assembly_id"] == sealed.assembly_id
 
 
 @pytest.mark.parametrize("boundary", ["rewind", "compaction"])

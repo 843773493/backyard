@@ -58,13 +58,28 @@
     - 修复明确属于当前范围的问题，保留其他人的独有改动。
     - 完成条件是请求结果及重要适用验证通过，不要求仓库所有检查全部为绿；明确列出未通过和未验证范围。
 
+### 测试上游选择
+
+矩阵和直接 pytest 缺省使用 `--upstream=replay`。通过本次命令明确选择一次 `--upstream=record` 或 `--upstream=live` 才能访问声明的真实依赖，可能产生费用。环境变量、默认参数、标记和套件名称不能授权。仅列举或收集不发起调用。
+
+- 固定离线测试继续用手写响应或本地回环。需要录放的场景用 `@pytest.mark.upstream("model")` 或 `@pytest.mark.upstream("voice")` 声明，由对应装具按实际请求核验。共享模块后端的用例须保持相同的真实依赖和模型方案。模型流单个模板绑定一个 SSE 目标，预测用途单独声明。
+- 图片和视频、MCP 发现、Provider 工具循环、压缩和冷历史通过 `fixed_provider` 按本次 Session、Thread 和模型调用身份规划手写响应，并核对实际消费。业务执行使用真实工作区。只有显式 `--upstream=live` 能验证上游识别或决策能力。这些固定场景拒绝 `record`，不将动态工具结果或私有推理响应存入录制缓存。
+- `record` 在业务、装具清理及每项依赖都通过后发布到 `out/tests/<测试文件路径>/upstream/`。默认回放缺失、损坏或与当次输入不符时明确失败。录制与运行证据分别回收，不会自动晋升到仓库 fixture。手动导出长期真实模型历史需显式调用 `scripts/generate_real_model_rollout_fixture.py --upstream=live`，先确认目标工作区及模型范围。
+- `live` 只验证当次上游，不覆盖本机录制。只验证供应商行为的场景声明 `live_only=True`，如真实 Prompt Cache 命中、OAuth、参数接受度、代理出口和媒体播放。默认跳过，明确要求录制时拒绝。回放中的历史用量不计入本次外发。真实 token 用量、上游明确返回的金额与按本地价目表估算的成本分别核对，缺少账单金额时保持未知。
+
+[pytest 入口](../../tests/harness/python/upstream.py)关闭 LiteLLM 开发模式自动发现 `.env` 的行为，子进程沿用同一约束。隔离 Home 的显式环境文件仍由原入口加载。真实模型测试只向所选方案提供所需密钥，OAuth 专项还需独立的账号凭据。测试断言不得打印凭据或展开包含凭据的对象。
+
+运行 `bun run test:matrix -- --suite=unit-upstream-replay` 与 `bun run test:matrix -- --suite=integration-upstream-replay` 检查受控出口。两组测试均不需要外部模型凭据。
+
 ### 语音工作台验收
 
 日常回归使用[双客户端听写](../../tests/integration/clients/web/test_composer_voice.py)和[通话委派](../../tests/integration/backend/sessions/test_voice_calls.py)。前者使用 Chromium 虚拟麦克风和本地转写服务，后者控制会话建立与双向 WebSocket 事件。两者的编程模型均走回放。
 
-真实上游测试见 [test_live_voice.py](../../tests/e2e/clients/web/test_live_voice.py)。按下文进程保护方式执行 `uv run --no-sync python -m pytest -q tests/e2e/clients/web/test_live_voice.py --live-voice-tests`。只验证单项时追加 `-k transcription` 或 `-k call`，避免重复计费。Linux 需要 Chromium、strace、含 flite 和 asr 的 FFmpeg 及 PocketSphinx 英文模型。首次运行可构建工作台，复用资产时用 `BACKYARD_SOURCE_WEB_ASSETS` 指向同版构建目录。
+[语音工作台流程](../../tests/e2e/clients/web/test_live_voice.py)按下文进程保护方式执行 `uv run --no-sync python -m pytest -q tests/e2e/clients/web/test_live_voice.py`。默认回放本机已通过的录制，缺失或不匹配时失败。追加 `--upstream=record` 真实调用并在整条场景通过后发布，`--upstream=live` 仅做现场验收。追加 `-k transcription` 或 `-k call` 单独选择听写或通话，避免重复计费。Linux 需要 Chromium 和带 flite 的 FFmpeg，真实出口取证另需 strace，真实通话播放核验另需 FFmpeg asr 和 PocketSphinx 英文模型。复用工作台资产时用 `BACKYARD_SOURCE_WEB_ASSETS` 指向同版构建目录。
 
-[隔离装具](../../tests/support/voice_live_upstream.py)从仓库根 `.env` 读取 `OPENAI_API_KEY` 和标准代理变量，仅在测试 Home 临时注入。合成短句经真实听写或通话上游，编程模型仍走回放。分别核对服务端代理连接、浏览器播放轨道和原 Thread 的实际工具结果。证据只记录阶段、耗时、请求标识和核验结论，不保留原音、未提交转写、密钥或 SDP。浏览器音频结果不代表原生 Electron 设备验收。
+[隔离装具](../../tests/support/voice_live_upstream.py)仅在已获授权的真实步骤从仓库根 `.env` 读取 `OPENAI_API_KEY` 和代理变量并临时注入测试 Home。编程模型固定使用手写回放。录放听写使用固定合成音频，只复用经核实的合成短句，不保存草稿。通话只保留本次实际接收的合成委派片段和时序，不保存音频、真实 SDP、凭据或未委派片段。离线通话复核 Thread、工具结果、同通话播报请求及挂断。真实模式另核验服务端代理和浏览器播放轨道，浏览器结果不代表原生 Electron 设备验收。
+
+需要联合录放语音和工具模型的用例声明 `@pytest.mark.upstream("voice", "model")`，向 `live_voice_upstream.scenario` 传入模型协议模板 `model_source`、当前合成输入规则 `inputs` 和可选的合成种子 `seed`。返回值为受测后端的环境增量和本次选用的种子。两种依赖共用一份清单，模型流、委派确认、挂断、业务断言及装具清理均通过后才一起发布。[跨进程验收](../../tests/integration/harness/test_upstream_recording.py)使用受控出口，不核验外部服务、真实播放或桌面动作。
 
 ## 测试进程保护
 

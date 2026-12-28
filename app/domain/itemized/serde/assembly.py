@@ -1,4 +1,4 @@
-"""v2 sealed assembly snapshot deserialization owner."""
+"""sealed assembly snapshot deserialization owner."""
 
 from __future__ import annotations
 
@@ -8,7 +8,11 @@ from typing import TYPE_CHECKING
 
 from app.domain.itemized.errors import FormatDispatchError, ItemSchemaError
 from app.domain.itemized.identity.detail_ref import DetailRef
-from app.domain.itemized.identity.refs import ToolSetIdentityRef, ToolSetRef
+from app.domain.itemized.identity.refs import (
+    CONTEXT_MANIFEST_VERSION,
+    ToolSetIdentityRef,
+    ToolSetRef,
+)
 from app.domain.itemized.selection import ContextSelectionEntry
 from app.domain.itemized.serde.epoch import context_seal_binding_from_dict
 from app.domain.itemized.serde.registry import (
@@ -20,6 +24,8 @@ from app.domain.itemized.serde.registry import (
     parse_context_ref,
     parse_contribution,
     parse_tool_set_ref,
+    parse_v2_evidence,
+    required_source_fields,
 )
 
 if TYPE_CHECKING:
@@ -30,8 +36,8 @@ def context_assembly_snapshot_from_dict(
     cls: type[ContextAssemblySnapshot], value: Mapping[str, object]
 ) -> ContextAssemblySnapshot:
     """从 SQLite snapshot_json 恢复不可变 assembly 视图。"""
-    if type(value.get("format_version")) is not int or value["format_version"] != 2:
-        raise FormatDispatchError("ContextAssemblySnapshot 只支持 v2 format_version")
+    if type(value.get("format_version")) is not int or value["format_version"] != CONTEXT_MANIFEST_VERSION:
+        raise FormatDispatchError(f"ContextAssemblySnapshot 只支持 v{CONTEXT_MANIFEST_VERSION} format_version")
     required = {
         "assembly_id",
         "session_id",
@@ -109,8 +115,8 @@ def context_assembly_snapshot_from_dict(
         turn_id=_optional_string(value, "turn_id", "turn_id"),
         execution_id=_required_string(value["execution_id"], "execution_id"),
         plan_id=_required_string(value["plan_id"], "plan_id"),
-        plan_hash=_required_string(value["plan_hash"], "plan_hash"),
-        request_hash=_required_string(value["request_hash"], "request_hash"),
+        plan_hash=_optional_string(value, "plan_hash", "plan_hash"),
+        request_hash=_optional_string(value, "request_hash", "request_hash"),
         history_view_revision=_required_non_negative_int(
             value["history_view_revision"], "history_view_revision"
         ),
@@ -118,6 +124,7 @@ def context_assembly_snapshot_from_dict(
             value["source_overlay_epoch"], "source_overlay_epoch"
         ),
         refs=refs,
+        v2_evidence=parse_v2_evidence(value, refs, parsed_selection),
         contributions=contributions,
         tool_snapshot=tuple(dict(tool) for tool in raw_tools),
         compiler_version=_required_string(
@@ -166,8 +173,8 @@ def parse_context_selection_entry(
         raise ItemSchemaError("ContextSelectionEntry 结构非法")
     if set(raw_entry) & {"ref_kind", "request_only"}:
         raise FormatDispatchError("ContextSelectionEntry 禁止 ref_kind/request_only alias")
-    if type(raw_entry.get("format_version")) is not int or raw_entry["format_version"] != 2:
-        raise ItemSchemaError("ContextSelectionEntry.format_version 必须为 2")
+    if type(raw_entry.get("format_version")) is not int or raw_entry["format_version"] != CONTEXT_MANIFEST_VERSION:
+        raise ItemSchemaError(f"ContextSelectionEntry.format_version 必须为 {CONTEXT_MANIFEST_VERSION}")
     missing_selection_fields = sorted(
         {
             "assembly_id",
@@ -180,9 +187,8 @@ def parse_context_selection_entry(
             "visibility",
             "protection",
             "availability",
-            "source_revision",
+            *required_source_fields(raw_entry, raw_entry["ref"].get("ref_type")),
             "content_length",
-            "content_hash",
             "base_delta_role",
             "source_overlay_epoch",
             "overlay_from_revision",
@@ -227,7 +233,7 @@ def parse_context_selection_entry(
     if (
         isinstance(selection_ref, ToolSetRef)
         and raw_entry["included"]
-        and dict(raw_ref) != selection_ref.to_dict()
+        and not selection_ref.matches_manifest(raw_ref)
     ):
         raise ItemSchemaError("selection ToolSetRef manifest 与 registry 不一致")
     return ContextSelectionEntry(

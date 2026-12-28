@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 from contextlib import asynccontextmanager, nullcontext
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from threading import Event
@@ -29,6 +30,7 @@ from app.domain.itemized.hashing import sha256_jcs
 from app.domain.itemized.identity.detail_ref import DetailRef
 from app.domain.itemized.identity.refs import ContextRef
 from app.domain.itemized.mutation_intents import MutationIntentOwner
+from app.domain.itemized.selection import ContextSelectionEntry
 from app.runtime.context_compaction import AgentSummarizationCompactor
 from app.runtime.provider_model import compaction_endpoint
 from app.services.infrastructure.compaction_policy import (
@@ -251,7 +253,7 @@ async def test_observation_batching_changes_only_approximation_rounding(compacti
 
         def increment(_session, _thread, *, after_sequence, available=available):
             page = tuple(item for item in available if item.item_sequence > after_sequence)
-            return (page[-1].item_sequence if page else after_sequence), page
+            return (page[-1].item_sequence if page else after_sequence), page, False
 
         candidates.observation_increment = increment
         scope = LifetimeScope("batch-observation")
@@ -318,7 +320,7 @@ async def test_observation_notifications_coalesce_into_running_worker(
             entered.set()
             assert release.wait(5)
         page = tuple(item for item in records if item.item_sequence > after_sequence)
-        return (page[-1].item_sequence if page else after_sequence), page
+        return (page[-1].item_sequence if page else after_sequence), page, False
 
     candidates.observation_increment = increment
     lifetime = LifetimeScope("coalesced-observation")
@@ -361,7 +363,7 @@ async def test_observation_notifications_coalesce_into_running_worker(
         assert stable.task is worker
         assert stable.observed_sequence == 2
         assert not stable.dirty
-        assert calls.count(0) == 1
+        assert calls == [0, 2]
         compactor.request.assert_not_awaited()
     finally:
         release.set()
@@ -408,7 +410,7 @@ async def test_observation_worker_cannot_write_after_scope_transition(compaction
     def increment(_session, _thread, *, after_sequence):
         entered.set()
         assert release.wait(5)
-        return (1, items) if after_sequence == 0 else (after_sequence, ())
+        return (1, items, False) if after_sequence == 0 else (after_sequence, (), False)
 
     candidates.observation_increment = increment
     compactor.observe_committed(owner)
@@ -456,8 +458,6 @@ def _frozen_candidate(owner: MutationIntentOwner, task_id: str) -> FrozenCompact
         semantic_kind="user_input",
         payload_kind="text",
         status="completed",
-        content_hash=sha256_jcs("history"),
-        source_revision="revision-1",
         session_id=owner.session_id,
         thread_id=owner.thread_id,
         item_sequence=1,
@@ -483,8 +483,6 @@ def _adopted_snapshot(owner: MutationIntentOwner, candidate_id: str) -> ContextA
         semantic_kind="compaction_summary",
         payload_kind="summary",
         status="completed",
-        content_hash=sha256_jcs("summary"),
-        source_revision="revision-summary",
         session_id=owner.session_id,
         thread_id=owner.thread_id,
         item_sequence=2,
@@ -502,6 +500,9 @@ def _adopted_snapshot(owner: MutationIntentOwner, candidate_id: str) -> ContextA
         history_view_revision=1,
         source_overlay_epoch=1,
         refs=(summary_ref,),
+        selection=(ContextSelectionEntry(
+            "assembly-adopted", 0, summary_ref, "canonical_history", content_length=summary_ref.content_length,
+        ),),
         contributions=(),
         tool_snapshot=(),
         compiler_version="compiler-v1",
@@ -747,6 +748,12 @@ def test_adoption_settles_only_first_successful_dispatch_with_known_cache(observ
     compactor.note_adoption(owner, candidate)
     compactor.note_adoption(owner, candidate)
 
+    omitted = replace(sealed.selection[0], included=False, omission_reason="selection_omitted",
+                      loss=("selection_omitted",))
+    compactor.observe_foreground(owner, True, endpoint=foreground, snapshot=replace(sealed, selection=(omitted,)))
+    compactor.observe_foreground(owner, False, usage={"input_tokens": 950})
+    assert compactor._observation_writer.submit.call_count == 0
+
     compactor.observe_foreground(owner, True, endpoint=foreground, snapshot=sealed)
     compactor.observe_foreground(owner, False, usage=None)
     assert compactor._observation_writer.submit.call_count == 0
@@ -863,3 +870,78 @@ def test_adoption_settles_deduplicated_tail_evidence(
         frozenset({"history-item"}),
         frozenset({"history-item"}),
     ]
+
+
+@pytest.mark.parametrize("switch_selection", [False, True])
+async def test_active_observation_waits_only_for_its_seal_and_releases_window(
+    compaction_runtime_case, monkeypatch, switch_selection,
+):
+    import gc
+    from weakref import ref
+
+    from backyard_plugin_sdk.lifecycle import LifetimeScope
+    from langchain_core.messages import AIMessage
+
+    from app.agents.providers.wire_finalize import ChatWireProfile
+    from app.services.infrastructure.rollout_context.checkpoint.active_selection import (
+        ActiveSelection,
+    )
+    from app.services.infrastructure.rollout_context.checkpoint.message_codec import (
+        LangChainMessageCodec,
+    )
+    from app.services.infrastructure.rollout_context.checkpoint.write_queue import (
+        ExecutionWriteMixin,
+        current_execution_writes,
+    )
+
+    owner, compactor, _registry, _candidates = compaction_runtime_case
+    policy = CompactionPolicy()
+    monkeypatch.setattr(compactor, "policy", lambda: (policy, True))
+    calls = []
+
+    async def request(*args, **kwargs):
+        calls.append(current_execution_writes())
+
+    monkeypatch.setattr(compactor, "request", request)
+    saver = ExecutionWriteMixin()
+    saver._storage = SimpleNamespace(storage=SimpleNamespace(execution_connections=lambda *_: nullcontext()))
+    lifetime = LifetimeScope("active-observation")
+    compactor.bind_observation(owner, lifetime)
+    compactor.effective_policy(owner, "generation", policy)
+    release = Event()
+    try:
+        async with saver.execution_connections(owner.session_id, owner.thread_id):
+            writes = saver.active_writes()
+            window = ref(writes)
+            writes.selection.previous = SimpleNamespace(assembly_id="active")
+            writes.selection.item_sequence = 0
+            await writes.submit(lambda: release.wait(10), retained=())
+            try:
+                compactor.seed_observation(
+                    owner, ContextBudget(capacity=ModelCapacity(max_input_tokens=1000),
+                        estimate=InputTokenEstimate(known_tokens=700, source="sealed")), 0, "generation",
+                    agent_id="default", model_plan={},
+                    wire_profile=ChatWireProfile(provider_id="test", model="test", custom_llm_provider="openai"),
+                )
+                records = LangChainMessageCodec().items_for_message(
+                    AIMessage(content="x" * 1000, id="reply"), item_sequence=1, message_id="reply",
+                    turn_id="turn", execution_id="execution", timestamp="2026-11-24T00:00:00Z",
+                )
+                writes.selection.append(records)
+                stable = compactor._preparation_scopes[owner].stable
+                async with asyncio.timeout(3):
+                    while stable.observed_sequence == 0:
+                        await asyncio.sleep(0)
+                assert stable.budget.input_fraction > 0.90 and not calls
+                if switch_selection:
+                    writes.selection = ActiveSelection()
+            finally:
+                release.set()
+            await stable.task
+            assert calls == ([] if switch_selection else [None])
+        del writes
+        await asyncio.sleep(0)
+        gc.collect()
+        assert window() is None
+    finally:
+        await lifetime.close()

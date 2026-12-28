@@ -164,6 +164,74 @@ async def test_workspace_mount_watches_only_registered_source_parents(tmp_path: 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("parent_starting", [False, True])
+async def test_late_skill_directory_registers_one_watch_batch_and_rechecks_each_file_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, parent_starting: bool,
+) -> None:
+    workspace = tmp_path / "workspace"
+    root = workspace / ".bkyd" / "skills"
+    for name in ("first", "second", "third"):
+        (root / name).mkdir(parents=True)
+        (root / name / "SKILL.md").write_text("登记时的正文", encoding="utf-8")
+    watcher = WorkspaceFileWatchService(workspace_root=workspace)
+    registry = WorkspaceFileResourceRegistry(workspace_root=workspace, watch_service=watcher)
+    batches = []
+    reads = []
+    notify = registry._watch_paths_changed
+    read = registry._read_via_reconciler
+    wait = watcher.wait_until_ready
+    parent_ready = asyncio.Event()
+    registered = asyncio.Event()
+    children_ready = asyncio.Event()
+
+    async def ready(roots, **kwargs):
+        await wait(roots, **kwargs)
+        if parent_starting and roots == (workspace,):
+            parent_ready.set()
+            await registered.wait()
+        elif root in roots:
+            children_ready.set()
+
+    def record_batch():
+        batches.append(len(reads))
+        notify()
+
+    def record_read(uri):
+        reads.append(uri)
+        return read(uri)
+
+    monkeypatch.setattr(registry, "_watch_paths_changed", record_batch)
+    monkeypatch.setattr(registry, "_read_via_reconciler", record_read)
+    monkeypatch.setattr(watcher, "wait_until_ready", ready)
+    await registry.start()
+    try:
+        if parent_starting:
+            _register_file(
+                registry, uri="backyard://workspace/test/resources/files/root/AGENTS.md",
+                path=workspace / "AGENTS.md", owner_id="agents", optional=True,
+            )
+            await asyncio.wait_for(parent_ready.wait(), 5)
+            reads.clear()
+            batches.clear()
+        directory = registry.register_skill_directory(root=root, scope="workspace", scope_id="test")
+        uris = [entry.uri for entry in directory.entries]
+        assert len(uris) == 3
+        # 初次登记后、让出事件循环建立监听前发生的变更必须由 ready 后的对账捕获。
+        directory.entries[0].path.write_text("监听建立前的正文", encoding="utf-8")
+        registered.set()
+        async with asyncio.timeout(5):
+            await children_ready.wait()
+            while registry.snapshot(uris[0]).content != "监听建立前的正文":
+                registry.check_running()
+                await asyncio.sleep(0.01)
+        assert batches == [3]
+        assert [uri for uri in reads if uri in uris] == uris * 2
+    finally:
+        await registry.stop()
+        await watcher.shutdown()
+
+
+@pytest.mark.asyncio
 async def test_fixed_skill_directory_discovers_only_direct_entries_and_publishes_deletion(tmp_path: Path) -> None:
     workspace = tmp_path / "workspace"
     workspace.mkdir()

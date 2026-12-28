@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 from pathlib import Path
 from typing import cast
@@ -31,6 +32,45 @@ from tests.support.channel_gateway import (
     _wait_for_channel_plugin,
 )
 from tests.support.plugin_package import install_plugin_async
+from tests.support.target_gateway_network import (
+    TargetGatewayNetwork,
+    read_http_observations,
+)
+
+
+def test_channel_snapshot_rejects_deleted_connection(
+    target_gateway_network: TargetGatewayNetwork,
+) -> None:
+    network = target_gateway_network
+    entrance, _ = network.clients
+    _, remote_id = network.gateway_ids
+    topology = json.loads((network.context.artifacts_dir / "topology.json").read_text(encoding="utf-8"))
+    connections: set[str] = set()
+    for username in ("channels-first", "channels-second"):
+        registered = entrance.post("/api/gateway/remote-gateways", json={
+            "name": username, "host": "127.0.0.1", "port": 22, "username": username,
+            "private_key_path": topology["private_key"], "remote_gateway_port": topology["ports"][3],
+        }).raise_for_status().json()["data"]
+        peer, = [item for item in registered["items"] if item["gateway_id"] == remote_id]
+        connections = {item["gateway_connection_id"] for item in peer["remote_gateways"]}
+    removed, remaining = sorted(connections)
+    entrance.delete(f"/api/gateway/remote-gateways/{removed}").raise_for_status()
+
+    def snapshot(connection_id: str, request_id: str) -> httpx.Response:
+        return entrance.post(
+            "/api/gateway/channels/snapshot",
+            json={"target": {"gateway_id": remote_id, "gateway_connection_id": connection_id}},
+            headers={"X-Request-ID": request_id},
+        )
+
+    request_id = "channels-deleted-connection"
+    rejected = snapshot(removed, request_id)
+    assert rejected.status_code == 409, rejected.text
+    assert rejected.headers["X-Request-ID"] == rejected.json()["request_id"] == request_id
+    assert "未知远程 Gateway 连接" in rejected.json()["detail"]
+    assert not read_http_observations(network.observation_paths["gateway-b"], request_id)
+    accepted = snapshot(remaining, "channels-remaining-connection").raise_for_status()
+    assert accepted.json()["data"]["gateway_id"] == remote_id
 
 
 @pytest.mark.asyncio

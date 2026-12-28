@@ -15,11 +15,13 @@ from tests.support.workspaces import (
 def prepare_source_workspace(
     context: TestRunContext, port: int, *, delegated_report: bool = False,
     workspace_template: str = "default_test_workspace",
+    fresh_identity: bool = False,
     model_protocol: str = "chat_completions",
     fallback_protocol: str | None = None,
 ) -> Path:
     workspace = prepare_default_test_workspace(
         workspace_root=context.workspace_root,
+        fresh_identity=fresh_identity,
         template_root=Path.cwd() / "tests/fixtures/workspaces" / workspace_template,
     )
     config_path = install_test_workspace_config(
@@ -42,7 +44,8 @@ def prepare_source_workspace(
                 "supports_function_calling": True, "supports_reasoning": True,
             }, **({"supports_reasoning": {"reasoning_content": True}} if protocol == "chat_completions" else {})},
         }
-        provider["models"]["default"]["model"] = "e2e-stub-model"
+        for model in provider["models"].values():
+            model["model"] = "e2e-stub-model"
     workspace_settings["llm"]["model_plans"]["default"].update(
         primary={"provider_id": "primary", "model_id": "default"},
         fallbacks=[{"provider_id": "backup_1", "model_id": "default"}] if fallback_protocol else [],

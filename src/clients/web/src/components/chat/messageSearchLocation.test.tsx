@@ -19,7 +19,7 @@ test("码点位置在多行、emoji 和重复词原文中定位指定一次命�
 test("原文只显示在所属轮次，完整文本保持不变且可关闭", () => {
   const message: TurnMessageLocationDTO = {
     turn_id: "turn-found", role: "user", content: "😀词\n前缀😀词\n尾",
-    reference: { item_id: "item-found", content_hash: "opaque", start_codepoint: 5, end_codepoint: 7 },
+    reference: { item_id: "item-found", item_sequence: 7, start_codepoint: 5, end_codepoint: 7 },
   };
   let closed = 0;
   let renderer!: ReturnType<typeof create>;
@@ -40,7 +40,7 @@ test("原文只显示在所属轮次，完整文本保持不变且可关闭", ()
 test("工具命中只展开具备原 canonical 结果身份的详情，不跳到同名调用", () => {
   const message: TurnMessageLocationDTO = {
     turn_id: "turn-tool", role: "tool", tool_call_id: "model-a:tool-call:shared", tool_name: "read_file", content: "前😀词\n尾",
-    reference: { category: "tool_result", item_id: "result-a", content_hash: "version-a", start_codepoint: 1, end_codepoint: 3 },
+    reference: { category: "tool_result", item_id: "result-a", item_sequence: 5, start_codepoint: 1, end_codepoint: 3 },
   };
   const item: Extract<TimelineItem, { kind: "aggregated_tool" }> = {
     kind: "aggregated_tool", id: "tool-a", toolName: "read_file", toolCallId: "shared", inputText: "", resultText: "",

@@ -93,7 +93,7 @@ async def test_read_cursor_rechecks_transit_and_keeps_original_snapshot(
     ])
     first_call = first + ":tool-call:policy-page-0"
     control = case.replay.control
-    tool_phase, send_phase = "test.tool_result.committed", "observation.source.before_request"
+    tool_phase, send_phase = "test.tool_result.accepted", "observation.source.before_request"
     control.arm(first_call, tool_phase)
     second_operation = None
     assert hub.gateway_home is not None

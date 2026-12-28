@@ -7,7 +7,6 @@ import errno
 import json
 import logging
 import shutil
-import subprocess
 from io import BytesIO
 from xml.etree import ElementTree
 
@@ -15,7 +14,6 @@ import pytest
 from PIL import Image
 
 from app.core.path_utils import workspace_context
-from app.domain.itemized.serialization import normalize_wire_request
 from app.schemas.internal_v2.message import AttachmentRef, ComposerInputAccepted
 from app.services.business.job.service import JobService
 from app.services.infrastructure import attachment_content_service
@@ -36,6 +34,7 @@ from tests.support.diagnostic_failures import (
     diagnostic_sink as diagnostic_sink,  # noqa: PLC0414 - 原预览异常触发真实 ENOTDIR。
 )
 from tests.support.rollout.request_snapshots import read_retained_request_snapshots
+from tests.support.sealed_request_audit import assert_ordinary_dispatch
 
 
 @pytest.mark.parametrize("media", ["image", "video"])
@@ -51,7 +50,7 @@ async def test_failed_preview_keeps_uri_through_execution_and_cold_history(
     jobs = container.job_service
     assert isinstance(jobs, JobService)
     session_id = await create_session(case.client, "附件预览故障")
-    private = "/private/preview/cache/input.png" if media == "image" else r"C:\private\preview\ffmpeg.exe"
+    private = "/private/preview/cache/input.png" if media == "image" else "private-preview-missing.mp4"
     failures: list[Exception] = []
     content_type = "image/png" if media == "image" else "video/mp4"
     if media == "image":
@@ -70,15 +69,16 @@ async def test_failed_preview_keeps_uri_through_execution_and_cold_history(
         if ffmpeg is None:
             pytest.skip("视频程序故障场景需要已安装 ffmpeg")
         body = b"controlled video preview failure"
-        original_run = subprocess.run
+        original_spawn = attachment_content_service.spawn_owned_process
 
-        def fail_preview_program(command, *args, **kwargs):
-            # 只替换视频程序的外部响应；其余子进程及附件读写保持真实。
+        def fail_preview_program(supervisor, command, **kwargs):
+            # 保留真实受管进程与 stderr，只让抽帧命令读不存在的私有输入。
             if command[0] == ffmpeg and "-frames:v" in command:
-                return subprocess.CompletedProcess(command, 1, "", f"预览程序拒绝 {private}")
-            return original_run(command, *args, **kwargs)
+                command = list(command)
+                command[command.index("-i") + 1] = private
+            return original_spawn(supervisor, command, **kwargs)
 
-        monkeypatch.setattr(attachment_content_service.subprocess, "run", fail_preview_program)
+        monkeypatch.setattr(attachment_content_service, "spawn_owned_process", fail_preview_program)
     if failed_log:
         # 先执行原预览读取或 ffmpeg 响应处理，只观察其原异常实例。
         service = attachment_content_service.AttachmentContentService
@@ -158,8 +158,7 @@ async def test_failed_preview_keeps_uri_through_execution_and_cold_history(
     assembly = saver._storage.assemblies.get_context_assembly(
         session_id, accepted.thread_id, assembly_id=assembly_id,
     )
-    assembly.validate_hashes()
-    assert assembly.request_hash_preimage == normalize_wire_request(call["request"])
+    assert_ordinary_dispatch(saver, assembly, call["request"])
     assert uri in json.dumps(call["request"]) and detail in json.dumps(call["request"], ensure_ascii=False)
     originals = saver.read_canonical_items(session_id, accepted.thread_id)
     # 冷 Saver 只从已提交历史取正文与 assembly，不重新读取预览或当前配置。
@@ -201,8 +200,7 @@ async def test_failed_preview_keeps_uri_through_execution_and_cold_history(
         assert {entry.model_call_id for entry in assemblies} == {first_call, second_call}
         for entry in assemblies:
             assert entry.model_call_id is not None
-            assert entry.request_hash_preimage == normalize_wire_request(case.request(entry.model_call_id))
-            entry.validate_hashes()
+            assert_ordinary_dispatch(saver, entry, case.request(entry.model_call_id))
         assert next(entry for entry in assemblies if entry.model_call_id == first_call) == assembly
         successor_request = json.dumps(case.request(second_call), ensure_ascii=False)
         assert uri in successor_request and detail in successor_request

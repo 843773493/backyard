@@ -1,6 +1,6 @@
 """v2 checkpoint message materialization and view-chain validation owner。
 
-本模块只从已经提交的 v2 item/catalog/view 读取并校验，不推断 v1 物理
+本模块只从已经提交的 item/catalog/view 读取并校验，不推断 v1 物理
 邻接，也不把 LangChain message 作为持久化事实。
 """
 
@@ -8,8 +8,15 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Callable, Sequence
+from dataclasses import replace
 from typing import BinaryIO, NamedTuple
 
+from app.domain.itemized.compaction import (
+    render_summary,
+    summary_output_refs,
+    summary_output_text,
+)
+from app.domain.itemized.identity.refs import ContextRef
 from app.domain.itemized.records import CanonicalItemRecord
 from app.domain.session_catalog import SharedForkSegment
 from app.services.infrastructure.rollout_context.storage.catalog.context_notices import (
@@ -19,7 +26,6 @@ from app.services.infrastructure.rollout_context.storage.catalog.history_scope i
     require_historical_scope,
 )
 from app.services.infrastructure.rollout_context.storage.catalog.integrity import (
-    encode_item_projection,
     read_catalog_body,
     validate_catalog_projection,
 )
@@ -40,7 +46,6 @@ class ItemInspectionMetadata(NamedTuple):
     model_call_id: str | None
     message_id: str | None
     semantic_kind: str
-    content_hash: str
     byte_length: int
     turn_scope: str | None
     request_log_thread_id: str | None
@@ -91,6 +96,48 @@ def validate_catalog_read_boundary(
         validated_scopes.add(item_owner)
 
 
+def resolve_summary(
+    connection: sqlite3.Connection, stream: BinaryIO, item: CanonicalItemRecord,
+    *, length: int, max_item_bytes: int | None = None,
+) -> CanonicalItemRecord:
+    """从同一提交快照读取最终调用的完整输出。候选可已退役，不再读取任务状态。"""
+    refs = summary_output_refs(item)
+    if not refs:
+        return item
+    body = item.payload["summary"]
+    rows = connection.execute(
+        "SELECT output.item_id,output.jsonl_offset,output.jsonl_length,owner.session_id,owner.thread_id "
+        "FROM item_catalog output JOIN executions owner ON owner.execution_id=output.execution_id "
+        "JOIN model_calls call ON call.execution_id=owner.execution_id AND call.session_id=owner.session_id "
+        "AND call.thread_id=owner.thread_id "
+        "JOIN executions adopter ON adopter.session_id=owner.session_id AND adopter.thread_id=owner.thread_id "
+        "JOIN item_catalog summary ON summary.item_sequence=? AND summary.execution_id=adopter.execution_id "
+        "WHERE adopter.execution_id=? AND output.execution_id=? AND call.model_call_id=? AND owner.turn_id IS NULL "
+        "AND owner.execution_origin='internal' AND owner.outcome='completed' "
+        "AND owner.last_model_call_id=call.model_call_id AND call.outcome='completed' "
+        "AND output.semantic_kind='assistant_output' AND output.status='completed' "
+        "AND json_extract(output.projection_manifest_json,'$.projection_identity.model_call_id')=call.model_call_id "
+        "ORDER BY output.item_sequence",
+        (item.item_sequence, item.producer_ref["invocation_id"], body["execution_id"], body["model_call_id"]),
+    ).fetchall()
+    if len(rows) != len(refs):
+        raise ValueError(f"source-mismatch: 正式摘要的派生输出不完整: {item.item_id}")
+    if max_item_bytes is not None and length + sum(row[2] for row in rows) > max_item_bytes:
+        raise ValueError(f"摘要及派生输出超过内容读取上限: {item.item_id}")
+    parts = []
+    for ref, (item_id, offset, size, session, thread) in zip(refs, rows, strict=True):
+        if (item_id, session, thread) != (ref.ref_id, ref.session_id, ref.thread_id):
+            raise ValueError(f"source-mismatch: 摘要输出顺序或 owner 不一致: {item.item_id}")
+        output = RolloutCanonicalReadMixin._read_item_at(
+            connection, stream, sequence=ref.item_sequence, offset=offset, length=size, expected_output=ref,
+        )
+        parts.append(summary_output_text(output))
+    text = render_summary(body, "".join(parts))
+    if max_item_bytes is not None and len(text.encode("utf-8")) > max_item_bytes:
+        raise ValueError(f"摘要展开正文超过内容读取上限: {item.item_id}")
+    return replace(item, resolved_summary=text)
+
+
 class RolloutCanonicalReadMixin:
     @staticmethod
     def _read_item_at(
@@ -103,37 +150,33 @@ class RolloutCanonicalReadMixin:
         validated_commits: set[int] | None = None,
         validated_scopes: set[tuple[str, str]] | None = None,
         capture_bytes: Callable[[bytes], object] | None = None,
-        encode_manifest: Callable[[CanonicalItemRecord], str] = encode_item_projection,
-        relation_query: str = (
-            "SELECT relation_ordinal,relation,target_ref FROM canonical_item_relation_targets "
-            "WHERE item_sequence=? ORDER BY relation_ordinal"
-        ),
+        expected_output: ContextRef | None = None,
     ) -> CanonicalItemRecord:
         """从 catalog 指向的 JSONL line 读取并校验唯一 canonical item。
 
         ``messages`` 只是 LangGraph 的投影定位表。任何 history/checkpoint
-        恢复都必须先通过它定位 item，再从 JSONL/catalog 校验 identity、hash
+        恢复都必须先通过它定位 item，再从 JSONL/catalog 校验身份、长度
         和不可变 envelope；envelope 不允许包含 message projection。
         """
         if sequence is not None:
-            sequence = strict_non_negative_int(sequence, field="v2 item sequence")
-        offset = strict_non_negative_int(offset, field="v2 item offset")
-        length = strict_non_negative_int(length, field="v2 item length")
+            sequence = strict_non_negative_int(sequence, field="item sequence")
+        offset = strict_non_negative_int(offset, field="item offset")
+        length = strict_non_negative_int(length, field="item length")
         if length == 0:
             raise RuntimeError(
-                f"v2 item locator 非法: sequence={sequence}, offset={offset}, length={length}"
+                f"item locator 非法: sequence={sequence}, offset={offset}, length={length}"
             )
         stream.seek(offset)
         raw = stream.read(length)
         if len(raw) != length:
-            raise RuntimeError(f"v2 item locator 超出 JSONL: sequence={sequence}")
+            raise RuntimeError(f"item locator 超出 JSONL: sequence={sequence}")
         # 消息 locator 只有字节坐标；同次 catalog 查询解析 sequence，避免先定位再回查。
         predicate, parameters = (
             ("item.item_sequence=?", (sequence,)) if sequence is not None
             else ("item.jsonl_offset=? AND item.jsonl_length=? LIMIT 2", (offset, length))
         )
         rows = connection.execute(
-            "SELECT item.item_id,item.content_hash,item.jsonl_offset,item.jsonl_length,"
+            "SELECT item.item_id,item.jsonl_offset,item.jsonl_length,"
             "item.projection_manifest_json,item.tool_call_id,item.payload_length,item.source_revision,"
             + CATALOG_READ_COLUMNS + ",item.item_sequence" + CATALOG_READ_JOINS + "WHERE " + predicate,
             parameters,
@@ -141,16 +184,16 @@ class RolloutCanonicalReadMixin:
         if sequence is None and len(rows) != 1:
             raise RuntimeError("message locator 必须恰好指向一个 canonical item")
         if not rows:
-            raise RuntimeError(f"v2 item 缺少 item_catalog: sequence={sequence}")
+            raise RuntimeError(f"item 缺少 item_catalog: sequence={sequence}")
         catalog = rows[0]
         if sequence is None:
             sequence = strict_non_negative_int(catalog[-1], field="item_catalog.item_sequence")
         item_id = strict_text(catalog[0], field="item_catalog.item_id")
         catalog_offset = strict_non_negative_int(
-            catalog[2], field=f"item_catalog.jsonl_offset: {item_id}"
+            catalog[1], field=f"item_catalog.jsonl_offset: {item_id}"
         )
         catalog_length = strict_non_negative_int(
-            catalog[3], field=f"item_catalog.jsonl_length: {item_id}"
+            catalog[2], field=f"item_catalog.jsonl_length: {item_id}"
         )
         if catalog_length == 0:
             raise RuntimeError(
@@ -158,31 +201,37 @@ class RolloutCanonicalReadMixin:
             )
         if catalog_offset != offset or catalog_length != length:
             raise RuntimeError(
-                f"v2 item catalog 与 JSONL locator/hash 不一致: {item_id}"
+                f"item catalog 与 JSONL locator 不一致: {item_id}"
             )
         validate_catalog_read_boundary(
-            connection, catalog[8:-1], item_id=item_id, offset=offset, length=length,
+            connection, catalog[7:-1], item_id=item_id, offset=offset, length=length,
             validated_commits=set() if validated_commits is None else validated_commits,
             validated_scopes=set() if validated_scopes is None else validated_scopes,
         )
         item = read_catalog_body(
             raw, sequence=sequence, item_id=item_id,
-            catalog_hash=strict_text(catalog[1], field="item_catalog.content_hash"),
-            payload_length=strict_non_negative_int(catalog[6], field="item_catalog.payload_length"),
-            source_revision=strict_text(catalog[7], field="item_catalog.source_revision"),
+            payload_length=strict_non_negative_int(catalog[5], field="item_catalog.payload_length"),
+            source_revision=strict_optional_text(catalog[6], field="item_catalog.source_revision"),
         )
         relations = connection.execute(
-            relation_query, (item.item_sequence,),
+            "SELECT relation_ordinal,relation,target_ref FROM canonical_item_relation_targets "
+            "WHERE item_sequence=? ORDER BY relation_ordinal", (item.item_sequence,),
         ).fetchall()
         validate_catalog_projection(
             item, connection=connection,
-            projection_manifest_json=strict_text(catalog[4], field="item_catalog.projection_manifest_json"),
-            tool_call_id=strict_optional_text(catalog[5], field="item_catalog.tool_call_id"),
+            projection_manifest_json=strict_text(catalog[3], field="item_catalog.projection_manifest_json"),
+            tool_call_id=strict_optional_text(catalog[4], field="item_catalog.tool_call_id"),
             relation_rows=relations,
-            encode_manifest=encode_manifest,
         )
         if capture_bytes is not None:
             capture_bytes(raw)
+        if expected_output is not None:
+            if ContextRef.canonical_item(
+                item, session_id=expected_output.session_id, thread_id=expected_output.thread_id,
+            ) != expected_output:
+                raise ValueError(f"source-mismatch: 正式摘要输出与冻结引用不一致: {item.item_id}")
+        elif item.semantic_kind == "compaction_summary":
+            return resolve_summary(connection, stream, item, length=length)
         return item
 
     def _read_canonical_item_from_catalog(
@@ -196,7 +245,7 @@ class RolloutCanonicalReadMixin:
     ) -> CanonicalItemRecord:
         """在同一写事务中恢复一个已提交 catalog item，供 projection 补齐。"""
         row = connection.execute(
-            "SELECT item_sequence, content_hash, jsonl_offset, jsonl_length "
+            "SELECT item_sequence, jsonl_offset, jsonl_length "
             "FROM item_catalog WHERE item_id = ?",
             (item_id,),
         ).fetchone()
@@ -205,8 +254,8 @@ class RolloutCanonicalReadMixin:
         sequence = strict_non_negative_int(
             row[0], field="item_catalog.item_sequence"
         )
-        offset = strict_non_negative_int(row[2], field="item_catalog.jsonl_offset")
-        length = strict_non_negative_int(row[3], field="item_catalog.jsonl_length")
+        offset = strict_non_negative_int(row[1], field="item_catalog.jsonl_offset")
+        length = strict_non_negative_int(row[2], field="item_catalog.jsonl_length")
         if length == 0:
             raise RuntimeError(f"canonical item JSONL locator 长度非法: {item_id}")
         jsonl_path = self.jsonl_path(
@@ -235,7 +284,7 @@ def inspect_item_metadata(connection: sqlite3.Connection, view_id: str, *, item_
         "WHERE message.message_id=:message_id ORDER BY source.item_sequence DESC LIMIT 1)) AS item_id),"
         "notice_call AS (SELECT call.model_call_id,call.execution_id FROM candidate "
         "JOIN item_catalog item ON item.item_id=candidate.item_id AND item.semantic_kind IN ('runtime_notice','task_input') "
-        "JOIN context_assembly_selections selection ON selection.ref_type='canonical_item' AND selection.ref_id=item.item_id "
+        "JOIN context_assembly_explicit_selections selection ON selection.ref_type='canonical_item' AND selection.ref_id=item.item_id "
         "JOIN model_calls call ON call.assembly_id=selection.assembly_id "
         "JOIN executions owner ON owner.execution_id=call.execution_id "
         "WHERE selection.included=1 AND call.dispatch_state IN ('dispatched','completed','failed') "
@@ -247,7 +296,7 @@ def inspect_item_metadata(connection: sqlite3.Connection, view_id: str, *, item_
         "THEN execution.first_model_call_id END),"
         "COALESCE(json_extract(item.projection_manifest_json,'$.projection_identity.projection_message_id'),"
         "(SELECT message_id FROM messages WHERE jsonl_offset=item.jsonl_offset AND jsonl_length=item.jsonl_length LIMIT 1)),"
-        "item.semantic_kind,item.content_hash,item.jsonl_length,item.turn_scope,"
+        "item.semantic_kind,item.jsonl_length,item.turn_scope,"
         "CASE WHEN execution.session_id=(SELECT session_id FROM database_meta WHERE singleton_id=1) "
         "THEN execution.thread_id END "
         "FROM candidate CROSS JOIN scope JOIN item_catalog item ON item.item_id=candidate.item_id "

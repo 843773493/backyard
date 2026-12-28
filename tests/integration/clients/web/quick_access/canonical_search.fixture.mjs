@@ -31,7 +31,7 @@ export async function canonicalSearchContract({ category, mismatch = false, omit
     kind: 'child', title: 'needle Thread', session_title: 'needle Session', created_at: '2026-11-12T00:00:00Z' });
   const matches = [2, 8].map(start => ({ turn_id: 'turn', message_id: 'message', role: category === '工具结果' ? 'tool' : 'user', preview: 'needle 命中',
     preview_start_codepoint: 0, tool_name: category === '工具结果' ? 'tool' : null, tool_call_id: category === '工具结果' ? 'call' : null,
-    reference: { item_id: 'item', content_hash: 'a'.repeat(64), start_codepoint: start, end_codepoint: start + 2, category: names[category] } }));
+    reference: { item_id: 'item', item_sequence: 1, start_codepoint: start, end_codepoint: start + 2, category: names[category] } }));
   const reference = start => ({ session_id: mismatch ? 'other-session' : 'session', content_version: 'b'.repeat(64), start_codepoint: start, end_codepoint: start + 2 });
   const domain = index => category === '文件' ? { files: { node: { uri: roots[index], resource_shape: 'directory', operations: ['search'] },
     entries: [{ uri: roots[index] + '/needle-alias.ts', canonical_uri: uris[index], resource_shape: 'file', operations: ['read'] }], matches: [], contexts: [], view: 'live', truncated: false } }

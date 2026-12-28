@@ -145,6 +145,24 @@ class ContextContribution:
     _body_snapshot: object = field(default=None, init=False, repr=False, compare=False)
     _extensions_snapshot: object = field(default=None, init=False, repr=False, compare=False)
 
+    @property
+    def is_tool_receipt(self) -> bool:
+        return self.contribution_kind in {"fork_tool_receipt", "history_tool_receipt"}
+
+    def tool_receipt_call_id(self, body: object) -> str:
+        """草稿和精确冷读按同一证据类型验证工具回执。"""
+        required = {"call_item_id"}
+        if self.contribution_kind == "history_tool_receipt":
+            interrupted = isinstance(body, Mapping) and body.get("outcome") in {"interrupted", "not_executed"}
+            required.update(("terminal_commit_id" if interrupted else "result_item_id", "outcome"))
+            if isinstance(body, Mapping) and "wait_result" in body and body.get("outcome") in {"interrupted", "success"}:
+                required.update(("operation_id", "wait_result"))
+        if (not self.is_tool_receipt or not isinstance(body, Mapping) or set(body) != required
+                or any(not isinstance(value, str) or not value for value in body.values())
+                or body.get("outcome") not in {None, "success", "failure", "cancelled", "unknown", "interrupted", "not_executed"}):
+            raise ItemSchemaError("工具回执必须引用冻结的工具声明与对应结果证据")
+        return body["call_item_id"]
+
     def __getattribute__(self, name: str) -> object:
         if name in {"body", "extensions"}:
             carrier_name = "_body_snapshot" if name == "body" else "_extensions_snapshot"
@@ -167,6 +185,7 @@ class ContextContribution:
             "csm_protocol_update",
             "model_message",
             "fork_tool_receipt",
+            "history_tool_receipt",
         }:
             raise ItemSchemaError(
                 f"contribution-kind-unsupported: 不支持的 ContextContribution.contribution_kind: {self.contribution_kind}"
@@ -216,11 +235,8 @@ class ContextContribution:
         elif role != BaseDeltaRole.NONE:
             raise ItemSchemaError("非 overlay contribution 不得绑定 overlay SourceBinding")
         if self.body is not None:
-            if self.contribution_kind == "fork_tool_receipt" and (
-                not isinstance(self.body, Mapping) or set(self.body) != {"call_item_id"}
-                or not isinstance(self.body["call_item_id"], str) or not self.body["call_item_id"]
-            ):
-                raise ItemSchemaError("fork_tool_receipt 必须引用冻结的工具声明")
+            if self.is_tool_receipt:
+                self.tool_receipt_call_id(self.body)
             if self.contribution_kind == "model_message":
                 if not isinstance(self.body, Mapping) or set(self.body) != {
                     "message", "result_ref", "output_refs", "dispatch_ref", "coverage",

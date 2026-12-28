@@ -37,6 +37,7 @@ COMPACT_CONVERSATION_TOOL = StructuredTool(
 )
 READ_COMPACTION_HISTORY_TOOL = StructuredTool(
     name="read_compaction_history",
+    metadata={"backyard_read_only": True},
     description=("读取当前精确 Thread 已实际采用摘要对应的历史原文。line_offset从1开始，limit是行数，"
                  "默认200；返回带行号的有界原文，不接受路径、Session或Thread参数。"),
     args_schema=ReadCompactionHistoryInput,

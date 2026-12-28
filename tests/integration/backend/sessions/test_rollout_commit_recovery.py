@@ -24,7 +24,6 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.context
 from app.services.infrastructure.rollout_context.runtime.context_sources.context_source_manager import (
     ContextSourceManager,
 )
-from app.services.infrastructure.rollout_context.storage.catalog import integrity
 from tests.harness.python.run_context import TestRunContext
 
 
@@ -203,11 +202,11 @@ def test_valid_commit_chain_reclaims_only_uncommitted_tail(
 @pytest.mark.parametrize(("corruption", "match"), [
     (
         "UPDATE storage_commits SET commit_kind = 'invalid-kind' WHERE commit_kind = 'acceptance'",
-        "v2 storage commit kind 非法",
+        "storage commit kind 非法",
     ),
     (
         "UPDATE storage_commits SET commit_mode = 'invalid-mode' WHERE commit_kind = 'acceptance'",
-        "v2 storage commit mode 非法",
+        "storage commit mode 非法",
     ),
     (
         "UPDATE storage_commits SET outcome = 'invalid-outcome' WHERE commit_kind = 'terminal_convergence'",
@@ -249,67 +248,41 @@ def test_warm_owner_revalidates_commit_catalog_and_metadata_before_reclaiming_ta
     assert rollout.jsonl.read_bytes() == before
 
 
-def test_warm_initialization_only_reencodes_new_bodies_and_rejects_changed_bytes(
-    committed_rollout: CommittedRollout, monkeypatch: pytest.MonkeyPatch,
+def test_audit_rechecks_structural_damage_before_truncating_tail(
+    committed_rollout: CommittedRollout,
 ) -> None:
     rollout = committed_rollout
-    saver = RolloutCheckpointSaver(rollout.sessions)
-    storage = saver._storage.storage
+    storage = RolloutCheckpointSaver(rollout.sessions)._storage.storage
     thread_id = storage.main_thread_id(rollout.session_id)
-    storage.initialize(rollout.session_id, thread_id=thread_id)
-    validations: list[str] = []
-    canonical_line = integrity.canonical_json_line
-
-    def observe(envelope):
-        validations.append(envelope["item_id"])
-        return canonical_line(envelope)
-
-    monkeypatch.setattr(integrity, "canonical_json_line", observe)
-    storage.initialize(rollout.session_id, thread_id=thread_id)
-    storage.initialize(rollout.session_id, thread_id=thread_id)
-    assert validations == []
-    accepted = saver.accept_turn(
-        rollout.session_id, thread_id=thread_id,
-        accepted_ingress_id="warm-body", acceptance_idempotency_key="warm-body",
-        job_id="warm-body-job", admission_idempotency_key="warm-body-admission",
-        payload="新增输入" * 16384, payload_kind=PayloadKind.TEXT,
-    )
-    # 接受入口为消息投影读取一次新正文；以下单独统计 initialize 的历史复验。
-    assert validations == [accepted["root_input_item_id"]]
-    validations.clear()
-    storage.initialize(rollout.session_id, thread_id=thread_id)
-    storage.initialize(rollout.session_id, thread_id=thread_id)
-    assert validations == [accepted["root_input_item_id"]]
+    storage.initialize(rollout.session_id, thread_id=thread_id, validate_jsonl_items=True)
     original = rollout.jsonl.read_bytes()
-    damaged = original.replace("用户输入".encode(), "篡改输入".encode(), 1)
+    damaged = original.replace(b'"status":"completed"', b'"status":"malformed"', 1)
     assert damaged != original and len(damaged) == len(original)
     damaged += b"uncommitted-tail"
     rollout.jsonl.write_bytes(damaged)
     for _ in range(2):
         with pytest.raises(RuntimeError, match="schema/content 非法"):
-            storage.initialize(rollout.session_id, thread_id=thread_id)
+            storage.initialize(rollout.session_id, thread_id=thread_id, validate_jsonl_items=True)
         assert rollout.jsonl.read_bytes() == damaged
-    assert len(validations) == 3
 
 
 @pytest.mark.parametrize(("corruption", "match"), [
-    ("UPDATE item_catalog SET source_revision_override='unrelated'", "source_revision"),
+    ("UPDATE item_catalog SET source_revision='unrelated'", "source_revision"),
     ("UPDATE item_catalog SET payload_length=payload_length+1", "payload_length"),
-    ("UPDATE item_catalog SET content_hash='unrelated'", "content_hash"),
 ])
-def test_warm_body_receipts_never_hide_later_catalog_damage(
+def test_reopen_detects_later_catalog_damage(
     committed_rollout: CommittedRollout, corruption: str, match: str,
 ) -> None:
     rollout = committed_rollout
     storage = RolloutCheckpointSaver(rollout.sessions)._storage.storage
-    storage.initialize(rollout.session_id)
+    storage.initialize(rollout.session_id, validate_jsonl_items=True)
     with sqlite3.connect(rollout.index) as connection:
         connection.execute(corruption)
     with rollout.jsonl.open("ab") as stream:
         stream.write(b"uncommitted-tail")
     before = rollout.jsonl.read_bytes()
     with pytest.raises(RuntimeError, match=match):
-        storage.initialize(rollout.session_id)
+        storage.initialize(rollout.session_id, validate_jsonl_items=True)
     assert rollout.jsonl.read_bytes() == before
 
 
@@ -323,23 +296,23 @@ def test_invalid_catalog_preserves_committed_body_and_tail(
     with sqlite3.connect(rollout.index) as connection:
         connection.execute("UPDATE item_catalog SET jsonl_length = jsonl_length - 1")
     restarted = RolloutCheckpointSaver(rollout.sessions)
-    with pytest.raises(RuntimeError, match="JCS line|无法解码|locator|不一致"):
-        restarted._storage.storage.initialize(rollout.session_id)
+    with pytest.raises(RuntimeError, match="JSONL 行边界无效"):
+        restarted._storage.storage.initialize(rollout.session_id, validate_jsonl_items=True)
     assert rollout.jsonl.read_bytes() == before
 
 
 @pytest.mark.parametrize(
     ("corruption", "match"),
     [
-        ("UPDATE item_catalog SET source_revision_override = ''", "source_revision"),
-        ("UPDATE item_catalog SET source_revision_override = 'unrelated'", "source_revision"),
+        ("UPDATE item_catalog SET source_revision = ''", "source_revision"),
+        ("UPDATE item_catalog SET source_revision = 'unrelated'", "source_revision"),
         (
             "UPDATE item_catalog SET payload_length = payload_length + 1",
             "payload_length",
         ),
     ],
 )
-def test_startup_rejects_catalog_manifest_corruption_without_repair(
+def test_full_audit_rejects_catalog_manifest_corruption_without_repair(
     committed_rollout: CommittedRollout,
     corruption: str,
     match: str,
@@ -355,7 +328,7 @@ def test_startup_rejects_catalog_manifest_corruption_without_repair(
         stream.write(b"uncommitted-tail")
     before = rollout.jsonl.read_bytes()
     with pytest.raises(RuntimeError, match=match):
-        RolloutCheckpointSaver(rollout.sessions)._storage.storage.initialize(rollout.session_id)
+        RolloutCheckpointSaver(rollout.sessions)._storage.storage.initialize(rollout.session_id, validate_jsonl_items=True)
     assert rollout.jsonl.read_bytes() == before
     with sqlite3.connect(rollout.index) as connection:
         assert (
@@ -376,7 +349,7 @@ def test_startup_does_not_rebuild_optional_item_projections(
         item_id = connection.execute("SELECT item_id FROM item_catalog").fetchone()[0]
         connection.execute("DELETE FROM item_projections")
     storage = RolloutCheckpointSaver(rollout.sessions)._storage
-    storage.storage.initialize(rollout.session_id)
+    storage.storage.initialize(rollout.session_id, validate_jsonl_items=True)
     # 合同允许只保留最小 catalog；启动不创建第二套事实，也不自动重建可选索引。
     assert rollout.jsonl.read_bytes() == rollout.committed
     assert storage.storage.read_item_projections(rollout.session_id, storage.storage.main_thread_id(rollout.session_id)) == []
@@ -457,7 +430,7 @@ def test_removed_physical_compaction_journal_is_rejected_without_recovery(
     assert rollout.jsonl.read_bytes() == before
 
 
-def test_nullable_source_revision_uses_stable_canonical_revision(
+def test_ordinary_item_has_no_synthetic_source_revision(
     committed_rollout: CommittedRollout,
 ) -> None:
     rollout = committed_rollout
@@ -489,7 +462,7 @@ def test_nullable_source_revision_uses_stable_canonical_revision(
             "SELECT source_revision FROM item_catalog WHERE item_id = ?",
             (items[0].item_id,),
         ).fetchone()[0]
-    assert revision == f"canonical:{items[0].item_id}:{items[0].content_hash}"
+    assert revision is items[0].source_revision is None
 
 
 def test_startup_rejects_unpublished_migration_without_resetting_target(

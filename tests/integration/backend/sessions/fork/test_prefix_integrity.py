@@ -7,17 +7,17 @@ import json
 import sqlite3
 import traceback
 from contextlib import closing
+from functools import partial
+from threading import Event
 
+import httpx
 import pytest
 
+from app.agents import agent_factory
+from app.agents.model_call_execution import ModelCallExecution
+from app.agents.providers.chat_history_projection import finalize_chat_messages
 from app.agents.tools.testing import LARGE_TEST_OUTPUT, LARGE_TEST_TARGET_VALUE
-from app.domain.itemized.hashing import canonical_json_bytes
 from app.domain.itemized.identity.tool_call_identity import provider_tool_call_id
-from app.domain.itemized.serialization import normalize_wire_request
-from app.protocol.codecs.message_stream import (
-    message_stream_to_json,
-    message_stream_to_proto,
-)
 from app.services.infrastructure.rollout_context.assembly.content_store import (
     _manifest_end,
 )
@@ -62,6 +62,21 @@ _HEAD_MEMBERS_SQL = (
     "WHERE namespace.checkpoint_ns='' AND member.visible=1 AND member.context_selected=1 "
     "ORDER BY member.context_ordinal"
 )
+
+
+async def _committed_tool_snapshot(
+    client: httpx.AsyncClient, session: str, thread: str, turn: str, operation: str, *, is_result: bool,
+) -> dict:
+    """按原调用的真实提交定位等待，首次观察时早期事件可能已越过短重播窗口。"""
+    url = f"/api/v1/sessions/{session}/turns/{turn}/message-stream/snapshot"
+    anchor = "result_anchor" if is_result else "arguments_anchor"
+    async with asyncio.timeout(15):
+        while True:
+            snapshot = (await client.get(url, params={"thread_id": thread})).raise_for_status().json()["data"]
+            assert (snapshot["session_id"], snapshot["thread_id"], snapshot["turn_id"]) == (session, thread, turn)
+            if any(call["tool_call_id"] == operation and call.get(anchor) for call in snapshot["tool_calls"]):
+                return snapshot
+            await asyncio.sleep(0.05)
 
 
 def _wire_tool_exchange(
@@ -266,10 +281,10 @@ async def test_public_prefix_continues_at_exact_tool_items(
         # 两种载体可同时记录同一调用，冻结索引必须清除每份载体的后到结果。
         assert set(frozen.execute(
             "SELECT assistant_message_sequence,tool_call_id,fork_missing_result_item_id,"
-            "result_message_sequence,result_hash,completed_at FROM tool_calls "
+            "result_message_sequence,status,completed_at FROM tool_calls "
             "WHERE fork_missing_result_item_id IS NOT NULL",
         )) == {
-            (omission.assistant_sequence, omission.stored_call_id, omission.call_item_id, None, None, None)
+            (omission.assistant_sequence, omission.stored_call_id, omission.call_item_id, None, "pending", None)
             for omission in omissions
         }
         visible = {row[0] for row in frozen.execute(
@@ -403,7 +418,8 @@ async def test_public_prefix_continues_at_exact_tool_items(
                     session, child_thread, "SELECT assembly_id,request_hash FROM context_assemblies ORDER BY rowid",
                 )
                 assert after[:len(previous_seals)] == previous_seals
-                assert len({digest for _, digest in after[len(previous_seals):]}) == 2
+                first, second = after[len(previous_seals):]
+                assert first[0] != second[0] and first[1] is second[1] is None
             for attempt, call in enumerate(planned):
                 request = case.request(call)
                 entries, calls, replies = _wire_tool_exchange(request)
@@ -428,7 +444,7 @@ async def test_public_prefix_continues_at_exact_tool_items(
     {"managed_gateway": True, "model_protocol": "responses"},
 ], ids=["chat-completions", "responses"], indirect=True)
 async def test_running_tool_forks_continue_before_source_settles(
-    source_case: RuntimeSourceCase, deadlines: ForkDeadlineRegistry,
+    source_case: RuntimeSourceCase, deadlines: ForkDeadlineRegistry, frozen_provider_wire, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     case = source_case
     session = await create_session(case.client, "运行中工具分支")
@@ -440,29 +456,50 @@ async def test_running_tool_forks_continue_before_source_settles(
         {"content": "原线程已完成"},
     ])
     first_op, second_op = (f"{model}:tool-call:{call['id']}" for call in (first, second))
+    saver = case.container.checkpointer
+    append = saver.append_items
+    writing = {op: Event() for op in (first_op, second_op)}
+    release = {op: Event() for op in writing}
+
+    def hold_result(session_id, items, **kwargs):
+        # 在取写锁前拦住原写入者，避免把锁竞争当作等待指定位置。
+        if (session_id, kwargs["thread_id"]) == (session, thread):
+            for item in items:
+                if item.semantic_kind == "tool_result":
+                    writing[item.tool_call_id].set()
+                    assert release[item.tool_call_id].wait(35)
+        return append(session_id, items, **kwargs)
+
+    monkeypatch.setattr(saver, "append_items", hold_result)
     before = "canonical.tool_result.before_commit"
     second_before_invoke = "agent.tool.before_invoke"
-    committed = "test.tool_result.committed"
+    # sink 返回时队列已经接纳，真正可分支的锚点由 tool.items_committed 发布。
+    queued = "test.tool_result.accepted"
     case.control.arm(first_op, before)
     case.control.arm(second_op, second_before_invoke)
-    case.control.arm(first_op, committed)
+    case.control.arm(first_op, queued)
+    case.control.arm(second_op, queued)
     copies = []
     try:
         accepted = await _send(case, session, "并发读两次")
         # 第二个工具在实际执行入口等待，避免它先结束并堵住串行结果消费者。
         await asyncio.to_thread(case.control.acknowledged, second_op, second_before_invoke, 35)
         await asyncio.to_thread(case.control.acknowledged, first_op, before, 35)
+        snapshot = await _committed_tool_snapshot(
+            case.client, session, thread, accepted["turn_id"], first_op, is_result=False,
+        )
         storage = case.container.checkpointer._storage.storage
         parameter = next(item for item in storage.read_items(session, thread) if item.semantic_kind == "tool_call"
                          and normalized_tool_call_ids(item) == {first["id"]})
-        writer = await case.container.message_stream_store.open_existing(
-            session_id=session, thread_id=thread, turn_id=accepted["turn_id"], turn_stream_id=None,
-        )
-        snapshot = message_stream_to_json(message_stream_to_proto(await writer.snapshot()))["payload"]
-        first_call = next(call for call in snapshot["tool_calls"] if call["tool_call_id"] == first_op)
-        assert "result_anchor" not in first_call
-        argument = first_call["arguments_anchor"]
+        arguments = {call["tool_call_id"]: call["arguments_anchor"] for call in snapshot["tool_calls"]}
+        assert all("result_anchor" not in call for call in snapshot["tool_calls"])
+        argument = arguments[first_op]
         assert argument["item_id"] == parameter.item_id
+        # 一次提交已越过第一项，分支仍须精确停在第一项，不能带入同批第二项。
+        assert case.sql(session, thread,
+            "SELECT item_id FROM item_catalog WHERE semantic_kind='tool_call' AND commit_id="
+            "(SELECT commit_id FROM item_catalog WHERE item_id=?) ORDER BY item_sequence", (parameter.item_id,),
+        ) == [(parameter.item_id,), (arguments[second_op]["item_id"],)]
         parameter_branch = await _fork_exact_tool(
             case, deadlines, session, thread, argument["view_id"], argument["item_id"], "running-tool-parameter",
         )
@@ -476,12 +513,26 @@ async def test_running_tool_forks_continue_before_source_settles(
         case.write_actual("running-tool-parameter", request)
 
         case.control.release(first_op, before)
-        await asyncio.to_thread(case.control.acknowledged, first_op, committed, 20)
-        case.control.release(first_op, committed)
+        await asyncio.to_thread(case.control.acknowledged, first_op, queued, 20)
+        case.control.release(first_op, queued)
+        case.control.release(second_op, second_before_invoke)
+        await asyncio.to_thread(case.control.acknowledged, second_op, queued, 20)
+        assert await asyncio.to_thread(writing[first_op].wait, 5)
+        pending = (await case.client.get(
+            f"/api/v1/sessions/{session}/turns/{accepted['turn_id']}/message-stream/snapshot",
+            params={"thread_id": thread},
+        )).raise_for_status().json()["data"]["tool_calls"]
+        assert {call["tool_call_id"] for call in pending} == {first_op, second_op}
+        assert all("result_anchor" not in call for call in pending)
+        assert not case.sql(session, thread, "SELECT 1 FROM item_catalog WHERE semantic_kind='tool_result'")
+        release[first_op].set()
+        assert await asyncio.to_thread(writing[second_op].wait, 5)
+        snapshot = await _committed_tool_snapshot(
+            case.client, session, thread, accepted["turn_id"], first_op, is_result=True,
+        )
         members = dict(case.sql(session, thread, _HEAD_MEMBERS_SQL))
         result = next(item for item in storage.read_items(session, thread)
                       if item.semantic_kind == "tool_result" and item.item_id in members)
-        snapshot = message_stream_to_json(message_stream_to_proto(await writer.snapshot()))["payload"]
         first_call, second_call = (next(call for call in snapshot["tool_calls"] if call["tool_call_id"] == key)
                                    for key in (first_op, second_op))
         assert "result_anchor" not in second_call
@@ -490,6 +541,7 @@ async def test_running_tool_forks_continue_before_source_settles(
         result_branch = await _fork_exact_tool(
             case, deadlines, session, thread, result_anchor["view_id"], result_anchor["item_id"], "running-tool-result",
         )
+        release[second_op].set()
         result_root = storage.root(session, thread_id=result_branch)
         assert not result_root.exists()
         preview = await case.client.get(f"/api/v1/sessions/{session}/fork-source-point", params={
@@ -510,10 +562,10 @@ async def test_running_tool_forks_continue_before_source_settles(
         assert not result_root.exists()
         copy = response.json()["data"]
         copies.append(("view_prefix_fork", copy["session"]["session_id"], copy["thread_id"]))
-        call, = await case.plan(session, [{"content": "结果分支已回复"}], thread_id=result_branch)
+        result_call, = await case.plan(session, [{"content": "结果分支已回复"}], thread_id=result_branch)
         branch_job = await _send_thread(case, session, result_branch, "继续")
         await _job(case, branch_job["job_id"])
-        request = case.request(call)
+        request = case.request(result_call)
         entries, calls, replies = _wire_tool_exchange(request)
         assert calls == [first["id"], second["id"]]
         assert [call_id for _, call_id, _ in replies] == calls
@@ -524,8 +576,11 @@ async def test_running_tool_forks_continue_before_source_settles(
         assert not any(event["operation_id"] == followup for event in case.control.events)
         case.write_actual("running-tool-result", request)
     finally:
+        for gate in release.values():
+            gate.set()
         case.control.release(first_op, before)
-        case.control.release(first_op, committed)
+        case.control.release(first_op, queued)
+        case.control.release(second_op, queued)
         case.control.release(second_op, second_before_invoke)
     await _job(case, accepted["job_id"])
     source_members = dict(case.sql(session, thread, _HEAD_MEMBERS_SQL))
@@ -535,17 +590,28 @@ async def test_running_tool_forks_continue_before_source_settles(
     for child in (parameter_branch, result_branch):
         assert later_results.isdisjoint(dict(case.sql(session, child, _HEAD_MEMBERS_SQL)))
 
-    saver = case.container.checkpointer
     (assembly_id,), = case.sql(
         session, result_branch,
         """SELECT assembly_id FROM context_assemblies
         WHERE turn_id = ? AND status IN ('sealed', 'terminal') AND replay_retired_at IS NULL""",
         (branch_job["turn_id"],),
     )
-    original_assembly = saver.get_context_assembly(session, result_branch, assembly_id=assembly_id)
-    original_assembly.validate_hashes()
-    original_wire = canonical_json_bytes(normalize_wire_request(request))
-    assert canonical_json_bytes(original_assembly.request_hash_preimage) == original_wire
+    def check_request(owner_session, owner_thread):
+        snapshot = saver.get_context_assembly(owner_session, owner_thread, assembly_id=assembly_id)
+        assert (snapshot.session_id, snapshot.thread_id, snapshot.model_call_id) == (session, result_branch, result_call)
+        assert snapshot.plan_hash is snapshot.request_hash is snapshot.request_hash_preimage is None
+        projection = saver.project_context_plan_for_dispatch(
+            owner_session, owner_thread, snapshot.as_sealed_plan(), target_format=snapshot.target_format,
+        )
+        if snapshot.target_format == "responses":
+            assert projection.native["request"]["input"] == request["input"]
+        else:
+            profile = frozen_provider_wire(request["model"], snapshot.target_format)["wire_profile"]
+            assert finalize_chat_messages(projection.messages, profile=profile) == request["messages"]
+        assert projection.tools == request["tools"]
+        return snapshot
+
+    original_assembly = check_request(session, result_branch)
     for mode in ("full_rollout_copy", "last_completed_turn_fork"):
         source_point = await case.client.get(f"/api/v1/sessions/{session}/fork-source-point", params={
             "thread_id": result_branch, "mode": mode,
@@ -577,10 +643,8 @@ async def test_running_tool_forks_continue_before_source_settles(
         assert "原线程已完成" not in history.text
         assert ("结果分支已回复" in history.text) == (mode != "view_prefix_fork")
         if mode != "view_prefix_fork":
-            copied_assembly = saver.get_context_assembly(target, target_thread, assembly_id=assembly_id)
-            copied_assembly.validate_hashes()
+            copied_assembly = check_request(target, target_thread)
             assert copied_assembly.to_dict() == original_assembly.to_dict()
-            assert canonical_json_bytes(copied_assembly.request_hash_preimage) == original_wire
         call, = await case.plan(target, [{"content": "独立副本继续回复"}], thread_id=target_thread)
         accepted = await _send_thread(case, target, target_thread, "来源删除后继续")
         await _job(case, accepted["job_id"])
@@ -750,9 +814,11 @@ async def test_public_prefix_retry_rejects_corrupted_frozen_facts(
 
 @pytest.mark.parametrize("source_case", [_GATEWAY_TOOLS], indirect=True)
 async def test_prefix_rejects_damaged_request_after_successful_fork(
-    source_case: RuntimeSourceCase, deadlines: ForkDeadlineRegistry,
+    source_case: RuntimeSourceCase, deadlines: ForkDeadlineRegistry, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     case = source_case
+    # 普通采用不存请求正文。通过真实精确重放入口产生待破坏的封存。
+    monkeypatch.setattr(agent_factory, "ModelCallExecution", partial(ModelCallExecution, exact_replay=True))
     session, thread, _ = await _completed_parent(case)
     anchor = _first_response_item(case, session, thread)
     point = await case.client.get(f"/api/v1/sessions/{session}/fork-source-point", params={

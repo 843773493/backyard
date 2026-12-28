@@ -15,7 +15,10 @@ from app.schemas.gateway.diagnostics import (
     GatewayDiagnosticLogDTO,
     GatewayInstanceResourcesDTO,
 )
-from app.schemas.gateway.management_targets import GatewayManagementDirectoryDTO
+from app.schemas.gateway.management_targets import (
+    GatewayManagementDirectoryDTO,
+    GatewayUserDataStatusDTO,
+)
 from app.schemas.gateway.plugin_commands import (
     PluginCommandSnapshotDTO,
 )
@@ -90,6 +93,7 @@ SSE_EVENT_MODELS: dict[str, type[BaseModel]] = {
         GatewayDiagnosticLogDTO,
         GatewayInstanceResourcesDTO,
         GatewayManagementDirectoryDTO,
+        GatewayUserDataStatusDTO,
         GatewayWorkspaceListDTO,
         ThreadExecutionControlDTO,
         SessionDirectoryChangeDTO,

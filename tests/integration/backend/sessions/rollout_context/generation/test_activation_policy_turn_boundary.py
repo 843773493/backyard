@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import json
 
+import pytest
+
 from app.core.path_utils import get_session_path_resolver
 from app.domain.itemized.hashing import canonical_json_bytes
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
@@ -25,6 +27,7 @@ from tests.support.rollout.request_snapshots import read_retained_request_snapsh
 from tests.support.sealed_request_audit import audit_sealed_requests
 
 
+@pytest.mark.parametrize("source_case", [{"request_log_records": 3}], indirect=True)
 async def test_hot_policy_keeps_running_turn_frozen_and_applies_to_next_turn(
     source_case: RuntimeSourceCase,
 ) -> None:
@@ -62,7 +65,7 @@ async def test_hot_policy_keeps_running_turn_frozen_and_applies_to_next_turn(
         # 真实文件来源交给原配置owner解析、校验、发布；不写activation或执行状态。
         path = case.workspace / ".bkyd/workspace.jsonc"
         payload = read_jsonc_object(path)
-        context_config = payload.setdefault("context", {})
+        context_config = payload["settings"]["workspace"].setdefault("context", {})
         assert isinstance(context_config, dict)
         activation_config = context_config.setdefault("resource_activation", {})
         assert isinstance(activation_config, dict)
@@ -132,7 +135,7 @@ async def test_hot_policy_keeps_running_turn_frozen_and_applies_to_next_turn(
             assert all(row.effective_boundary == ("turn" if index < 2 else "model_call") for row in bindings)
             if index == 1:
                 assert activation == first_activation
-            assert versions[2].strip() not in json.dumps(snapshot.request_hash_preimage, ensure_ascii=False)
+            assert versions[2].strip() not in json.dumps(captures[call]["request"], ensure_ascii=False)
             frozen.append(activation.to_dict())
         assert by_call[first_call].turn_id == by_call[followup_call].turn_id != by_call[next_call].turn_id
     case.write_actual("activation-policy-turn-boundary", {

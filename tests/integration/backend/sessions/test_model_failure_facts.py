@@ -47,7 +47,8 @@ async def test_provider_rejection_keeps_native_diagnostics_out_of_history_and_tr
     assert case.call_count(session_id, thread_id) == 1
     events = case.container.trace_event_store.read_events(session_id)
     failure, = [event.payload.model_dump(mode="json") for event in events if event.type == "model_failed"]
-    assert failure["provider_id"] == "primary" and failure["model"] == "e2e-stub-model"
+    assert failure["provider_id"] == "primary" and failure["model"] == "default"
+    assert case.request(call)["model"] == "e2e-stub-model"
     assert "stage=model-provider" in failure["error"] and failure["error_type"] in failure["error"]
     items = case.container.checkpointer._storage.storage.read_items(session_id, thread_id)
     calls = case.sql(session_id, thread_id, "SELECT model_call_id,outcome FROM model_calls")
@@ -84,10 +85,10 @@ async def test_provider_rejection_keeps_native_diagnostics_out_of_history_and_tr
     assert "provider-request.sqlite" not in serialized and "provider-request.sqlite" not in repr(checkpoints)
     diagnostic, = [record for record in caplog.records if record.name == "app.core.failures"
                    and "stage=model-provider" in record.getMessage()]
-    assert diagnostic.exc_info is not None
-    raw_error = diagnostic.exc_info[1]
-    assert raw_error is not None and type(raw_error).__name__ == failure["error_type"]
-    assert str(raw_error) in caplog.text and all(location in str(raw_error) for location in locations)
+    assert diagnostic.exc_info is None and failure["error_type"] in diagnostic.getMessage()
+    assert all(location not in diagnostic.getMessage() for location in locations)
+    assert any(record.name.startswith("app.agents.providers.") and record.exc_info is None
+               and all(location in record.getMessage() for location in locations) for record in caplog.records)
     assert len(case.requests()) == 1
 
     # 修复后从原产品入口继续执行，旧失败记录及其归属不应被改写。

@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from contextlib import aclosing
 
 from backyard_plugin_sdk.lifecycle import run_cleanup_shielded
 from langchain_core.messages import HumanMessage
@@ -29,6 +30,7 @@ from app.agents.extension_dispatch_batch import (
 from app.agents.graph_binding import DEEP_AGENT_GRAPH_BINDING
 from app.agents.policy import parse_custom_tool_specs
 from app.agents.policy.tool_capability import metadata_for_custom_tool
+from app.agents.tool_identity import EXTENSION_TOOL_INVOKER_NAME
 from app.core.checkpoint_config import build_checkpoint_config
 from app.core.execution_admission_context import (
     reset_current_execution_admission,
@@ -78,7 +80,10 @@ from app.domain.itemized.execution_admission import (
 )
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.domain.itemized.records import CanonicalItemRecord
-from app.domain.itemized.resource_activation import ResourceActivationSnapshotRef
+from app.domain.itemized.resource_activation import (
+    ResourceActivationSnapshotRef,
+    ResourceProvenanceRef,
+)
 from app.domain.model_plan import ExecutionModelPlanBinding
 from app.runtime.agent_runtime import AGENT_GRAPH_RECURSION_LIMIT
 from app.schemas.event import ModelTokenUsagePayload
@@ -92,9 +97,16 @@ from app.services.infrastructure.mcp.extension_catalog import (
     ExtensionCatalogUnavailableError,
 )
 from app.services.infrastructure.message_stream_store import (
+    DisplayQueue,
     MessageStreamWriter,
 )
 from app.services.infrastructure.provider_usage.capture import usage_purpose
+from app.services.infrastructure.rollout_context.checkpoint.write_queue import (
+    retained_bytes,
+)
+from app.services.infrastructure.rollout_context.execution.item_commits import (
+    TranscriptCommit,
+)
 from app.services.orchestration.event_stream.contracts import AgentEventStreamResult
 from app.services.orchestration.event_stream.model_events import (
     last_model_token_usage,
@@ -300,7 +312,7 @@ class StepRunner:
         # 中间件通过 runtime.configurable 取不到这些键时，会回退到 contextvars
         # （见 LLMLoggingMiddleware._get_job_id 的优先级链）。
         config = {
-            **build_checkpoint_config(thread_id, checkpoint_id=resume_checkpoint_id),
+            **build_checkpoint_config(thread_id),
             "recursion_limit": AGENT_GRAPH_RECURSION_LIMIT,
         }
         rollout_checkpoint_ns = str(config["configurable"].get("checkpoint_ns", ""))
@@ -320,29 +332,70 @@ class StepRunner:
             else None
         )
 
-        def publish_history_changed() -> None:
+        def publish_history_changed(transcript: TranscriptCommit | None = None) -> None:
             self.ports.message_stream_store.publish_history_changed(
                 session_id, thread_id, internal_execution_id=internal_history_id,
+                version=transcript.version if transcript is not None else None,
             )
 
-        async def publish_item_anchors(items: Sequence[CanonicalItemRecord]) -> None:
-            if message_stream_writer is None:
+        observations = DisplayQueue()
+
+        async def schedule_item_anchors(
+            items: Sequence[CanonicalItemRecord], transcript: TranscriptCommit | None,
+        ) -> None:
+            writer = message_stream_writer
+            if writer is None:
                 return
-            anchors = await run_sync_shielded(
-                checkpointer.transcript_item_anchors, session_id, thread_id, items,
-                checkpoint_ns=rollout_checkpoint_ns,
+            candidates = TranscriptCommit.anchor_candidates(items)
+            if not candidates:
+                return
+            writes = checkpointer.active_writes()
+            position = writes.position if writes is not None else None
+
+            async def publish() -> None:
+                if writes is not None and position is not None:
+                    await writes.wait_committed(position)
+                if transcript is None:
+                    anchors = await run_sync_shielded(
+                        checkpointer.transcript_item_anchors, session_id, thread_id, candidates,
+                        checkpoint_ns=rollout_checkpoint_ns,
+                    )
+                else:
+                    anchors = checkpointer.transcript_item_anchors(
+                        session_id, thread_id, candidates, checkpoint_ns=rollout_checkpoint_ns, transcript=transcript,
+                    )
+                for event, payload in anchors.items():
+                    await writer.emit(event, payload)
+
+            await observations.submit(publish, retained_bytes(candidates))
+
+        async def publish_display(event_type: str, payload: dict[str, object]) -> None:
+            if event_type == EventType.AGENT_START:
+                await event_publisher.publish(event_type, payload)
+                return
+            if message_stream_writer is None:
+                await observations.submit(lambda: event_publisher.publish(event_type, payload), retained_bytes(payload))
+            else:
+                await message_stream_writer.observe(lambda: event_publisher.publish(event_type, payload), payload)
+
+        async def trace_block(event_type: str, payload: Mapping[str, object]) -> None:
+            await observations.submit(
+                lambda: message_stream_trace_observer.observe(event_type, payload), retained_bytes(payload),
             )
-            for event, payload in anchors.items():
-                await message_stream_writer.commit(event, payload)
+
+        def observe_committed(session: str, thread: str, items: Sequence[CanonicalItemRecord]) -> None:
+            if message_stream_writer is not None:
+                message_stream_writer.confirm_tool_results(items)
+            self.ports.committed_item_observer(session, thread, items)
 
         canonical_sink = CanonicalItemSink(
             checkpointer,
             session_id=session_id,
             thread_id=thread_id,
             checkpoint_ns=rollout_checkpoint_ns,
-            committed_item_observer=self.ports.committed_item_observer,
+            committed_item_observer=observe_committed,
             on_history_changed=publish_history_changed,
-            on_items_committed=publish_item_anchors,
+            on_items_accepted=schedule_item_anchors,
         )
         model_call_adapter = StepModelCallAdapter(
             checkpointer=checkpointer,
@@ -455,56 +508,61 @@ class StepRunner:
 
         settled.clear()
         try:
-            # 输入读取与 checkpoint 消费共用一个受保护 worker；取消等待原写入结算。
-            input_checkpoint_task = asyncio.create_task(asyncio.to_thread(
-                checkpoint_accepted_execution_input,
-                checkpointer=checkpointer, session_id=session_id, thread_id=thread_id,
-                job_id=job_id, message_id=message_id, execution_binding=execution_binding,
-                checkpoint_ns=rollout_checkpoint_ns, write_checkpoint=resume_checkpoint_id is None,
-            ))
-            accepted_input = await asyncio.shield(input_checkpoint_task)
-            admission = accepted_input.admission
-            next_input_messages = [accepted_input.message]
-            validate_admission(admission)
-            queue_record = await asyncio.to_thread(checkpointer.execution_queue_record, session_id, thread_id, job_id)
-            if turn_id is not None:
-                stream_open_task = asyncio.create_task(self.ports.message_stream_store.open(
-                    session_id=session_id,
-                    thread_id=admission.thread_id,
-                    turn_id=turn_id,
-                    job_id=job_id,
-                    execution_id=admission.execution_id,
-                    started_at=queue_record.turn_started_at,
+            # 只复用本次准备的空闲连接，进入通道请求或启动常驻任务前归还。
+            async with checkpointer.preparation_connections(session_id, thread_id):
+                # 输入读取与 checkpoint 消费共用一个受保护 worker；取消等待原写入结算。
+                input_checkpoint_task = asyncio.create_task(asyncio.to_thread(
+                    checkpoint_accepted_execution_input,
+                    checkpointer=checkpointer, session_id=session_id, thread_id=thread_id,
+                    job_id=job_id, message_id=message_id, execution_binding=execution_binding,
+                    checkpoint_ns=rollout_checkpoint_ns, write_checkpoint=resume_checkpoint_id is None,
                 ))
-                message_stream_writer = await asyncio.shield(stream_open_task)
-            if internal_history_id is not None:
-                publish_history_changed()
-            graph_binding = DEEP_AGENT_GRAPH_BINDING
-            recovery_shape = None
-            if resume_checkpoint_id is not None:
-                graph_binding, recovery_shape = checkpoint_graph_recovery(
-                    await checkpointer.aget_tuple(config), admission,
-                )
-            plan_binding = None
-            if (queue_record.claim_generation > 1 or resume_checkpoint_id is not None
-                    or (admission.turn_id is not None and queue_record.cursor.commit_kind == "execution_admission")):
-                plan_binding = await asyncio.to_thread(
-                    checkpointer.execution_model_plan_binding, admission, checkpoint_ns=rollout_checkpoint_ns,
-                )
-            # 领取后、发出首个模型请求前也可能退出。恢复时先沿用已冻结配置。
-            if plan_binding is None and resume_checkpoint_id is None:
-                with self.ports.config_service.use_snapshot(config_snapshot):
-                    binding = self.ports.config_service.freeze_model_plan_binding(
-                        resolved_agent_id, queue_record.input.model_plan_id,
+                accepted_input = await asyncio.shield(input_checkpoint_task)
+                admission = accepted_input.admission
+                next_input_messages = [accepted_input.message]
+                validate_admission(admission)
+                queue_record = await asyncio.to_thread(checkpointer.execution_queue_record, session_id, thread_id, job_id)
+                if turn_id is not None:
+                    stream_open_task = asyncio.create_task(self.ports.message_stream_store.open(
+                        session_id=session_id,
+                        thread_id=admission.thread_id,
+                        turn_id=turn_id,
+                        job_id=job_id,
+                        execution_id=admission.execution_id,
+                        started_at=queue_record.turn_started_at,
+                    ))
+                    message_stream_writer = await asyncio.shield(stream_open_task)
+                if internal_history_id is not None:
+                    publish_history_changed()
+                graph_binding = DEEP_AGENT_GRAPH_BINDING
+                recovery_shape = None
+                if resume_checkpoint_id is not None:
+                    # 固定 ID 用于核验原调度点。显式传给执行入口会触发 LangGraph
+                    # 的时间旅行，重跑已完成的节点并丢弃其已提交的 pending writes。
+                    latest = await checkpointer.aget_tuple(config)
+                    if latest is None or latest.checkpoint["id"] != resume_checkpoint_id:
+                        raise CheckpointRecoveryRejectedError("原 pending tools checkpoint 已不是当前执行头")
+                    graph_binding, recovery_shape = checkpoint_graph_recovery(latest, admission)
+                plan_binding = None
+                if (queue_record.claim_generation > 1 or resume_checkpoint_id is not None
+                        or (admission.turn_id is not None and queue_record.cursor.commit_kind == "execution_admission")):
+                    plan_binding = await asyncio.to_thread(
+                        checkpointer.execution_model_plan_binding, admission, checkpoint_ns=rollout_checkpoint_ns,
                     )
-                # 冻结入队时选择的 Thread 档位，恢复执行直接读取已合并的绑定。
-                binding = apply_queued_reasoning_effort(binding, queue_record.input.reasoning_effort)
-                plan_binding = await run_sync_shielded(
-                    checkpointer.execution_model_plan_binding, admission, checkpoint_ns=rollout_checkpoint_ns,
-                    binding=binding,
-                )
-            if plan_binding is None or plan_binding["model_plan_id"] != queue_record.input.model_plan_id:
-                raise CheckpointRecoveryRejectedError("原执行缺少一致的冻结模型方案，拒绝改投当前配置")
+                # 领取后、发出首个模型请求前也可能退出。恢复时先沿用已冻结配置。
+                if plan_binding is None and resume_checkpoint_id is None:
+                    with self.ports.config_service.use_snapshot(config_snapshot):
+                        binding = self.ports.config_service.freeze_model_plan_binding(
+                            resolved_agent_id, queue_record.input.model_plan_id,
+                        )
+                    # 冻结入队时选择的 Thread 档位，恢复执行直接读取已合并的绑定。
+                    binding = apply_queued_reasoning_effort(binding, queue_record.input.reasoning_effort)
+                    plan_binding = await run_sync_shielded(
+                        checkpointer.execution_model_plan_binding, admission, checkpoint_ns=rollout_checkpoint_ns,
+                        binding=binding,
+                    )
+                if plan_binding is None or plan_binding["model_plan_id"] != queue_record.input.model_plan_id:
+                    raise CheckpointRecoveryRejectedError("原执行缺少一致的冻结模型方案，拒绝改投当前配置")
             model_plan_token = set_current_model_plan_binding(plan_binding)
             with self.ports.config_service.use_snapshot(config_snapshot):
                 tool_config = self.ports.config_service.get_agent_tool_config(resolved_agent_id)
@@ -545,12 +603,16 @@ class StepRunner:
                 clear_active_tools=True,
             )
 
+            if message_stream_writer is not None:
+                await message_stream_writer.begin_delivery(
+                    wait_registration=model_call_adapter.wait_registration, budget=observations.budget,
+                )
             message_stream_trace_observer = MessageStreamTraceObserver(
                 event_publisher.publish
             )
             message_stream_runtime = MessageStreamRuntime(
                 message_stream_writer,
-                normalized_block_observer=message_stream_trace_observer.observe,
+                normalized_block_observer=message_stream_trace_observer.observe if message_stream_writer else trace_block,
                 canonical_item_sink=canonical_sink.append,
                 tool_result_sink=canonical_sink.complete_tool_result,
                 canonical_turn_id=turn_id,
@@ -563,6 +625,10 @@ class StepRunner:
                 else admission.execution_id,
                 admission=admission,
             )
+            # 受理早于 scope 注册时，沿原 Job 的已提交身份关闭首次派发。
+            interrupt = current_job_interrupt.get()
+            if interrupt is not None and interrupt.request_id is not None:
+                raise asyncio.CancelledError("user_requested")
             turn_scope_token = set_current_turn_execution_scope(turn_scope)
             control_inbox = await AgentControlInbox.open(
                 turn_scope.turn_stream_id, session_id=session_id,
@@ -572,7 +638,7 @@ class StepRunner:
             control_loop_stop_event = asyncio.Event()
             control_loop_task = asyncio.create_task(
                 AgentLoopControlCoordinator(
-                    scope=turn_scope, inbox=control_inbox, writer=message_stream_writer,
+                    scope=turn_scope, inbox=control_inbox,
                     command_handlers={"approval.result": self.ports.tool_approvals.process},
                 ).run(control_loop_stop_event)
             )
@@ -612,27 +678,34 @@ class StepRunner:
 
             extension_batch = ExtensionDispatchBatch(session_id, thread_id)
 
-            async def extension_skill_names_for_tool_call(call: ToolCallbackBinding, tool_id: str) -> tuple[str, ...]:
+            async def prepare_extension_dispatch(model_call_id: str, tool_call_id: str):
                 try:
-                    frozen = await extension_batch.prepare(
-                        model_call_id=call.model_call_id, tool_call_id=call.tool_call_id,
-                        pending_calls=lambda: message_stream_runtime.unsettled_tool_calls_for_model(call.model_call_id),
+                    return await extension_batch.prepare(
+                        model_call_id=model_call_id, tool_call_id=tool_call_id,
+                        pending_calls=lambda: message_stream_runtime.unsettled_tool_calls_for_model(model_call_id),
                         restore=lambda: run_sync_shielded(
                             checkpointer.resolve_extension_dispatch_for_tool_call,
-                            session_id, thread_id=thread_id, tool_call_id=call.tool_call_id,
-                            model_call_id=call.model_call_id, checkpoint_ns=rollout_checkpoint_ns,
+                            session_id, thread_id=thread_id, tool_call_id=tool_call_id,
+                            model_call_id=model_call_id, checkpoint_ns=rollout_checkpoint_ns,
                         ),
                     )
                 except ExtensionCatalogUnavailableError:
-                    # 批次失败由原工具入口提交配对结果。此处保留开始事件。
-                    return ()
+                    # 批次失败由原工具入口提交配对结果。
+                    return None
 
-                return await run_sync_shielded(
-                    frozen.skill_names, tool_id,
-                    lambda snapshot, binding: checkpointer.read_resource_activation_payload(
-                        snapshot, binding, storage_owner=(session_id, thread_id), checkpoint_ns=rollout_checkpoint_ns,
-                    ),
+            def read_definition(snapshot: ResourceActivationSnapshotRef, binding: ResourceProvenanceRef) -> object:
+                payload = extension_batch.definition_payload(binding)
+                if payload is not None:
+                    return payload
+                return checkpointer.read_resource_activation_payload(
+                    snapshot, binding, storage_owner=(session_id, thread_id), checkpoint_ns=rollout_checkpoint_ns,
                 )
+
+            async def extension_skill_names_for_tool_call(call: ToolCallbackBinding, tool_id: str) -> tuple[str, ...]:
+                frozen = await prepare_extension_dispatch(call.model_call_id, call.tool_call_id)
+                if frozen is None:
+                    return ()
+                return await run_sync_shielded(frozen.skill_names, tool_id, read_definition)
 
             # 获取 lease 留在 admission/stream 的取消闭包中；建图在飞时不得释放 Job 槽。
             runtime_acquire_task = asyncio.create_task(
@@ -659,17 +732,19 @@ class StepRunner:
                 "task_trigger": queue_record.task_trigger,
             })
             # root 冻结属于实际 active slot；取消时与已启动准入/建图一起排空。
-            activation_freeze_task = asyncio.create_task(
-                runtime_lease.runtime.resource_activation.freeze_execution(
-                    admission=admission,
-                    policy=resource_activation_policy_from_config(config_snapshot.to_dict()),
-                    checkpoint_ns=rollout_checkpoint_ns,
-                    require_sources_ready=lambda: self.ports.config_service.require_instruction_sources_available(
-                        resolved_agent_id,
-                    ),
+            async with checkpointer.preparation_connections(session_id, thread_id):
+                activation_freeze_task = asyncio.create_task(
+                    runtime_lease.runtime.resource_activation.freeze_execution(
+                        admission=admission,
+                        policy=resource_activation_policy_from_config(config_snapshot.read_only),
+                        checkpoint_ns=rollout_checkpoint_ns,
+                        retain_payload=extension_batch.retain_definition,
+                        require_sources_ready=lambda: self.ports.config_service.require_instruction_sources_available(
+                            resolved_agent_id,
+                        ),
+                    )
                 )
-            )
-            frozen_activation = await asyncio.shield(activation_freeze_task)
+                frozen_activation = await asyncio.shield(activation_freeze_task)
             activation_token = set_current_execution_resource_activation(
                 frozen_activation, admission=admission,
             )
@@ -684,6 +759,10 @@ class StepRunner:
                 except RuntimeError as error:
                     raise CheckpointRecoveryRejectedError(f"原 TurnStream 无法证明相同工具调用: {error}") from error
                 model_call_adapter.restore_pending_model_call(pending.model_call, pending.assembly_id)
+                # 恢复时没有模型回调交接目录。工具可先于开始事件执行，须在恢复调度前持有原批次。
+                for call in pending.assistant.tool_calls:
+                    if call["name"] == EXTENSION_TOOL_INVOKER_NAME and call["id"]:
+                        await prepare_extension_dispatch(pending.model_call.model_call_id, call["id"])
 
             if isinstance(execution_binding, InternalExecutionIntent) and execution_binding.input_reference_json is not None:
                 next_input_messages = []
@@ -691,6 +770,8 @@ class StepRunner:
                 nonlocal assistant_finalize_task
                 final_message_id = stream_result.final_message_id if has_final_output else None
                 settled.clear()
+                # 终态读取原图的最后一个检查点，不能越过尚未结清的工具结果。
+                await checkpointer.flush_writes()
                 if has_final_output:
                     assistant_finalize_task = asyncio.create_task(asyncio.to_thread(
                         finalize_assistant_checkpoint,
@@ -703,34 +784,35 @@ class StepRunner:
 
             config["metadata"] = {GRAPH_EXECUTION_METADATA: graph_execution_metadata(admission, graph_binding)}
             batch_token = current_extension_dispatch_batch.set(extension_batch)
-            with usage_purpose("agent", "delegation" if queue_record.task_trigger == "delegation" else "agent"):
-                retry_result = await run_agent_with_retries(
-                    agent=agent,
-                    checkpointer=checkpointer,
-                    admission=admission,
-                    session_id=session_id,
-                    thread_id=thread_id,
-                    resolved_agent_id=resolved_agent_id,
-                    job_id=job_id,
-                    turn_id=turn_id,
-                    config=config,
-                    next_input_messages=next_input_messages,
-                    extension_skill_names_resolver=extension_skill_names_for_tool_call,
-                    publish=event_publisher.publish,
-                    workspace_root=self.ports.workspace_root,
-                    model_timeout_seconds=self.ports.model_timeout_seconds,
-                    message_stream_runtime=message_stream_runtime,
-                    turn_scope=turn_scope,
-                    progress_reporter=progress_reporter,
-                    requested_custom_tool_names=requested_custom_tool_names,
-                    completion_obligation=completion_obligation,
-                    finalize=finalize_result,
-                    resume_from_checkpoint=resume_checkpoint_id is not None,
-                    approval_waiter=lambda snapshot: self.ports.tool_approvals.wait(
-                        snapshot, job_id=job_id, session_id=session_id,
-                        thread_id=thread_id, inbox=control_inbox,
-                    ),
-                )
+            async with checkpointer.execution_connections(session_id, thread_id), aclosing(observations):
+                with usage_purpose("agent", "delegation" if queue_record.task_trigger == "delegation" else "agent"):
+                    retry_result = await run_agent_with_retries(
+                        agent=agent,
+                        checkpointer=checkpointer,
+                        admission=admission,
+                        session_id=session_id,
+                        thread_id=thread_id,
+                        resolved_agent_id=resolved_agent_id,
+                        job_id=job_id,
+                        turn_id=turn_id,
+                        config=config,
+                        next_input_messages=next_input_messages,
+                        extension_skill_names_resolver=extension_skill_names_for_tool_call,
+                        publish=publish_display,
+                        workspace_root=self.ports.workspace_root,
+                        model_timeout_seconds=self.ports.model_timeout_seconds,
+                        message_stream_runtime=message_stream_runtime,
+                        turn_scope=turn_scope,
+                        progress_reporter=progress_reporter,
+                        requested_custom_tool_names=requested_custom_tool_names,
+                        completion_obligation=completion_obligation,
+                        finalize=finalize_result,
+                        resume_from_checkpoint=resume_checkpoint_id is not None,
+                        approval_waiter=lambda snapshot: self.ports.tool_approvals.wait(
+                            snapshot, job_id=job_id, session_id=session_id,
+                            thread_id=thread_id, inbox=control_inbox,
+                        ),
+                    )
             final_text = retry_result.final_text
             has_final_output = retry_result.has_final_output
             turn_token_usage_parts = list(retry_result.token_usage_parts)
@@ -750,6 +832,7 @@ class StepRunner:
             # 是整轮消息流的最终原子边界，提交前必须再次收口 runtime 中仍在
             # 写入的 block，不能让迟到的最终文本留下 running entity。
             await message_stream_runtime.finish_model()
+            await observations.aclose()
             if message_stream_writer is not None:
                 await message_stream_writer.close_from_execution(checkpointer, admission)
 
@@ -837,6 +920,9 @@ class StepRunner:
                 reset_active_tool_name(active_tool_name_token)
 
             async def release_resources() -> None:
+                await observations.aclose()
+                if message_stream_writer is not None:
+                    await message_stream_writer.finish_delivery()
                 if control_loop_stop_event is not None:
                     control_loop_stop_event.set()
                 if control_loop_task is not None:

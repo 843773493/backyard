@@ -1,6 +1,6 @@
 import type { InternalExecutionHistory, TurnResponseItem } from "../../types/backend";
 import { compareInternalResponseItems, mergeCanonicalItem } from "../timeline/responseItems";
-import type { ActivityOutline } from "./turnBodyRetention";
+import { mergeHistoryGaps, readableHistoryParts, type ActivityOutline } from "./turnBodyRetention";
 
 export type InternalExecutionRecord = Omit<InternalExecutionHistory, "response_items"> & {
   sourceViewId?: string; sourceViewRevision?: number;
@@ -40,12 +40,14 @@ export function mergeInternalExecutions(previous: readonly InternalExecutionReco
     }
     const orderedResponseItems = [...responseItems.values()];
     orderedResponseItems.sort(compareInternalResponseItems);
+    const history_gaps = mergeHistoryGaps(sameBinding ? previous?.history_gaps : undefined, execution);
     internalExecutions.set(execution.execution_id, {
       ...execution,
       sourceViewId: binding?.source_view_id ?? previous?.sourceViewId,
       sourceViewRevision: binding?.source_view_revision ?? previous?.sourceViewRevision,
       ...(previous?.activityOutline && previous.sourceViewId === binding?.source_view_id && previous.sourceViewRevision === binding?.source_view_revision ? {activityOutline: previous.activityOutline} : {}),
-      response_items: orderedResponseItems,
+      history_gaps,
+      response_items: readableHistoryParts(orderedResponseItems, history_gaps),
     });
   }
   return [...internalExecutions.values()];

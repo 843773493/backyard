@@ -8,7 +8,6 @@ from collections.abc import Mapping
 import pytest
 from langchain_core.messages import ToolMessage
 
-from app.domain.itemized.serialization import normalize_wire_request
 from app.schemas.internal_v2.session_context import (
     SessionContextReadRequest,
     SessionContextSearchRequest,
@@ -28,6 +27,7 @@ from tests.integration.backend.sessions.test_runtime_source_pipeline import (
     source_case as source_case,  # noqa: PLC0414 - 沿当前测试文件隔离工作区、端口和产物。
 )
 from tests.support.rollout.request_snapshots import read_retained_request_snapshots
+from tests.support.sealed_request_audit import assert_ordinary_dispatch
 
 
 def _parallel_calls(calls: list[tuple[str, str, dict[str, object]]]) -> dict[str, object]:
@@ -145,19 +145,21 @@ async def test_identity_errors_and_corrections_share_canonical_and_model_request
         for index, message in enumerate(final_tools)
     ]
     assert "private" not in json.dumps([item.payload for item in results], ensure_ascii=False)
-    failures = [record.exc_info[1] for record in caplog.records
-                if record.name == "app.core.failures" and record.exc_info and isinstance(record.exc_info[1], ValueError)]
+    failures = [record for record in caplog.records if record.name == "app.core.failures"
+                and "被拒绝的 ResourceIdentity" in record.getMessage()]
     assert len(failures) == len(invalid_calls)
-    assert sorted(error.__notes__[0] for error in failures) == sorted(
-        f"被拒绝的 ResourceIdentity resource_identity: {arguments['resource_identity']!r}" for _, _, arguments in invalid_calls
+    assert all(record.exc_info is None for record in failures)
+    assert sorted(line for record in failures for line in record.getMessage().splitlines()
+                  if line.startswith("说明: 被拒绝的 ResourceIdentity")) == sorted(
+        f"说明: 被拒绝的 ResourceIdentity resource_identity: {arguments['resource_identity']!r}"
+        for _, _, arguments in invalid_calls
     )
     assemblies = read_retained_request_snapshots(case.container.checkpointer._storage, session_id, thread_id)
     assert {assembly.model_call_id for assembly in assemblies} == set(calls)
     for assembly in assemblies:
         assert (assembly.session_id, assembly.thread_id) == (session_id, thread_id)
         assert isinstance(assembly.model_call_id, str)
-        assert assembly.request_hash_preimage == normalize_wire_request(case.request(assembly.model_call_id))
-        assembly.validate_hashes()
+        assert_ordinary_dispatch(case.container.checkpointer, assembly, case.request(assembly.model_call_id))
     case.write_actual("resource-identity-errors", {
         "job": job, "observed_queries": observed, "calls": calls,
         "tool_results": [item.payload for item in results],

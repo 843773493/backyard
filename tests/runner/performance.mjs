@@ -23,7 +23,7 @@ export function collectionOptions(suite, overrides = {}) {
 
 async function fingerprint(root) {
   const git = (...args) => {
-    const result = Bun.spawnSync(["git", ...args], { cwd: root, stdout: "pipe", stderr: "pipe" });
+    const result = Bun.spawnSync(["git", ...args], { cwd: root, env: { ...process.env }, stdout: "pipe", stderr: "pipe" });
     if (result.exitCode !== 0) throw new Error(`Git 指纹失败: ${new TextDecoder().decode(result.stderr)}`);
     return result.stdout;
   };

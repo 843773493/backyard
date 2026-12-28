@@ -6,14 +6,18 @@ from contextlib import contextmanager
 from contextvars import ContextVar, Token
 from dataclasses import dataclass
 from threading import Lock
-from typing import Protocol
+from typing import Literal, Protocol
 
 from backyard_plugin_sdk.tool_ui import ToolUi
-from langchain_core.callbacks import BaseCallbackHandler
+from langchain_core.callbacks import AsyncCallbackHandler, BaseCallbackHandler
 from langchain_core.messages import AIMessageChunk, ToolMessage
+
+ToolNonExecutionReason = Literal["user_approval", "policy_denied", "plugin_denied", "invalid_tool_call"]
 
 
 class ModelDeltaSink(Protocol):
+    async def reject_invalid_tool_call(self, model_call_id: str, tool_call_id: str, error: str) -> None: ...
+
     def register_tool_start(
         self, model_call_id: str, tool_call_id: str, callback_run_id: str, ui: ToolUi | None = None,
     ) -> None: ...
@@ -22,7 +26,9 @@ class ModelDeltaSink(Protocol):
 
     def observe_tool_completion(self, callback_run_id: str) -> None: ...
 
-    async def complete_tool_approval(self, message: ToolMessage, *, model_call_id: str) -> None: ...
+    async def complete_tool_without_execution(
+        self, message: ToolMessage, *, model_call_id: str, reason: ToolNonExecutionReason,
+    ) -> None: ...
 
     async def prepare_tool_execution(self, model_call_id: str) -> None: ...
 
@@ -153,6 +159,8 @@ class AgentToolExecutionCallbackHandler(BaseCallbackHandler):
     """在通知入队前冻结工具边界；不等待消费者或执行持久化。"""
 
     run_inline = True
+    # 仅消费工具回调，避免默认 chat 回调将整批消息再次展开为字符串。
+    ignore_chat_model = True
     raise_error = True
 
     def __init__(self, sink: ModelDeltaSink | None = None) -> None:
@@ -181,18 +189,21 @@ class AgentToolExecutionCallbackHandler(BaseCallbackHandler):
         self.on_tool_end(**kwargs)
 
 
-class AgentRunLifecycleCallbackHandler(BaseCallbackHandler):
+class AgentRunLifecycleCallbackHandler(AsyncCallbackHandler):
     """转交真实 LangChain run 身份，并等待 sink 确认工具可以开始。"""
 
     # 必须与 astream_events callback 并行；inline 等待会挡住开始事件入队。
     run_inline = False
+    # chat start 单独派发。不要为逐 token、模型结束和每个图节点在线程池运行空回调。
+    ignore_llm = True
+    ignore_chain = True
     raise_error = True
 
     def __init__(self, sink: ModelDeltaSink | None = None) -> None:
         super().__init__()
         self._sink = sink
 
-    def on_chat_model_start(self, *_args: object, **kwargs: object) -> None:
+    async def on_chat_model_start(self, *_args: object, **kwargs: object) -> None:
         run_id = kwargs.get("run_id")
         if run_id is None:
             raise RuntimeError("LangChain model start 回调缺少 run_id")

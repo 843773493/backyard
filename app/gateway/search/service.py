@@ -44,8 +44,10 @@ class GatewaySearchService:
             if len(owners) != 1 or owners[0].gateway_id == self.gateway_id:
                 raise SearchScopeError("route_scope_mismatch", "明确 Gateway 连接要求选择一个远端工作区")
         jobs = plan_search(request, scope)
-        encoder = SearchResponseEncoder(jobs, scope, request_id, encode=encode, max_bytes=max_bytes)
         transport = SearchTransport(self.registry, self.client, gateway_id=self.gateway_id,
                                     request_id=request_id, catalog_mirror=self.catalog_mirror, gateway_connection_id=gateway_connection_id)
+        jobs = [transport.bind(job, explicit=request.scope.mode in {"selected", "origin"}) for job in jobs]
+        encoder = SearchResponseEncoder(jobs, scope, request_id, encode=encode, max_bytes=max_bytes)
         return SearchExecution(search_events(jobs, scope, request_id=request_id, query=transport.query,
-                                            budget=budget, publish=encoder.publish), encoder)
+                                            budget=budget, publish=encoder.publish, wait_for_route=transport.wait_for_route,
+                                            check_delivery=transport.check_registration), encoder)

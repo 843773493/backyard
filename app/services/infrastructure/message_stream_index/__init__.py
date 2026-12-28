@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import json
+import os
 import sqlite3
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from app.core.config_migration_guard import require_settled_config_migration
 from app.core.filesystem import atomic_write, native_io_path
@@ -20,13 +22,14 @@ from app.schemas.internal_v2.thread_notices import (
 
 _MIGRATION_FILES: Annotated[
     tuple[str, ...], "backyard.version:message-stream-activity.sqlite", "backyard.contract-files:migrations/*.sql",
-] = ("migrations/001_activity_index.sql", "migrations/v1_sqlite_to_v2_sqlite.sql")
+] = ("migrations/001_activity_index.sql", "migrations/v1_sqlite_to_v2_sqlite.sql", "migrations/v2_sqlite_to_v3_sqlite.sql")
 _MIGRATIONS = tuple(load_sql(__package__, file) for file in _MIGRATION_FILES)
 ACTIVITY_INDEX_SCHEMA_VERSION = len(_MIGRATIONS)
 _ActivityRows = dict[str, tuple[int, str, str, str | None]]
+RegisterToolStart = Callable[[Mapping[str, Any], int], None]
 _STREAM_COLUMNS = (
     "stream_id, thread_id, turn_id, execution_id, job_id, terminal_commit_id, terminal_outcome, "
-    "retire_after, process_files, retirement_state"
+    "retire_after, process_files, retirement_state, process_format, started_at"
 )
 
 
@@ -42,6 +45,16 @@ class StreamRecord:
     retire_after: int | None
     process_files: int | None
     retirement_state: int
+    process_format: Literal["jsonl", "memory"]
+    started_at: str | None
+
+    @property
+    def required_files(self) -> int:
+        if self.process_format == "memory":
+            return 0
+        if self.process_format != "jsonl":
+            raise RuntimeError(f"未知消息流过程格式: {self.stream_id} {self.process_format}")
+        return 1 if self.process_files is None else self.process_files
 
     @property
     def expired(self) -> bool:
@@ -81,25 +94,33 @@ class MessageStreamIndex:
     def preview(self) -> int | None:
         if self.available():
             require_settled_config_migration(self.path)
+            required = self.published_version
             previous = SQLiteStateDatabase.preview_upgrade(self.path, _MIGRATIONS)
-            if self.published and previous is not None:
+            if previous is not None and previous < required:
                 raise RuntimeError(f"消息流索引已登记结算，不能打开较旧结构: {self.path}")
             return previous
         return None
 
     @property
-    def published(self) -> bool:
-        return self._required.exists()
+    def published_version(self) -> int:
+        # 沿用 v2 已发布的标记路径。数据库先提交，标记写入中断时下次只补发布。
+        try:
+            value = self._required.read_text(encoding="utf-8").strip()
+        except FileNotFoundError:
+            return 0
+        if value not in {"2", "3"}:
+            raise RuntimeError(f"未知消息流索引发布版本，保留原件: {self.path}")
+        return int(value)
 
     def prepare(self) -> None:
         self.available()
-        required = self.published
+        required = self.published_version
         with SQLiteStateDatabase(
-            path=self.path, schema_version=ACTIVITY_INDEX_SCHEMA_VERSION, migrations=_MIGRATIONS, require_current=required,
+            path=self.path, schema_version=ACTIVITY_INDEX_SCHEMA_VERSION, migrations=_MIGRATIONS,
+            minimum_version=required,
         ):
-            pass
-        if not required:
-            atomic_write(self._required, "2\n")
+            if required != ACTIVITY_INDEX_SCHEMA_VERSION:
+                atomic_write(self._required, f"{ACTIVITY_INDEX_SCHEMA_VERSION}\n")
 
     @contextmanager
     def _connection(self, *, write: bool = False) -> Iterator[sqlite3.Connection]:
@@ -117,6 +138,40 @@ class MessageStreamIndex:
             (thread_id, turn_id, stream_id),
         )
         connection.execute("UPDATE activity_streams SET is_current=1 WHERE stream_id=? AND is_current=0", (stream_id,))
+
+    def register(self, state: Mapping[str, Any]) -> None:
+        """在同一事务中登记新流归属与当前执行，恢复旧流不能借此免除文件义务。"""
+        stream, thread, turn = (state[key] for key in ("turn_stream_id", "thread_id", "turn_id"))
+        with self._connection(write=True) as connection:
+            connection.execute(
+                "INSERT INTO activity_streams (stream_id, thread_id, turn_id, execution_id, job_id, "
+                "started_at, process_format) VALUES (?, ?, ?, ?, ?, ?, 'memory')",
+                (stream, thread, turn, state.get("execution_id"), state.get("job_id"), state.get("started_at")),
+            )
+            self._set_current(connection, stream, thread, turn)
+
+    def recovery_facts(self, stream_id: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT interrupt_fact, terminal_fact FROM activity_streams WHERE stream_id=? AND retirement_state=0",
+                (stream_id,),
+            ).fetchone()
+            if row is None:
+                raise RuntimeError(f"消息流缺少有效登记: stream_id={stream_id}")
+            connection.row_factory = sqlite3.Row
+            running = connection.execute(
+                "SELECT tool_execution_id, model_call_id, tool_call_id, tool_invocation_id, tool_attempt_id, "
+                "tool_name, started_at, started_seq FROM stream_pending_tools WHERE stream_id=? ORDER BY started_seq",
+                (stream_id,),
+            )
+            return [dict(tool, status="running") for tool in running], [json.loads(value) for value in row if value is not None]
+
+    def receipt(self, stream_id: str, event_id: str) -> tuple[bytes, str, int] | None:
+        with self._connection() as connection:
+            return connection.execute(
+                "SELECT digest, emitted_at, original_seq FROM stream_receipts WHERE stream_id=? AND event_id=?",
+                (stream_id, event_id),
+            ).fetchone()
 
     def recover(self, state: Mapping[str, Any], *, current: bool | None = None) -> None:
         stream, thread, turn = (state[key] for key in ("turn_stream_id", "thread_id", "turn_id"))
@@ -176,7 +231,7 @@ class MessageStreamIndex:
 
     def settle(
         self, stream_id: str, execution_id: str, job_id: str, commit_id: int, outcome: str,
-        settled_at: int, process_files: int,
+        settled_at: int, process_files: int | None,
     ) -> None:
         with self._connection(write=True) as connection:
             result = connection.execute(
@@ -208,8 +263,10 @@ class MessageStreamIndex:
 
     def publish_expiry(self, stream: StreamRecord) -> None:
         with self._connection(write=True) as connection:
+            connection.execute("DELETE FROM stream_receipts WHERE stream_id=?", (stream.stream_id,))
+            connection.execute("DELETE FROM stream_pending_tools WHERE stream_id=?", (stream.stream_id,))
             updated = connection.execute(
-                "UPDATE activity_streams SET retirement_state=1 WHERE stream_id=? "
+                "UPDATE activity_streams SET retirement_state=1, interrupt_fact=NULL, terminal_fact=NULL WHERE stream_id=? "
                 "AND retirement_state=0 AND terminal_commit_id=?",
                 (stream.stream_id, stream.terminal_commit_id),
             )
@@ -222,12 +279,12 @@ class MessageStreamIndex:
                 "UPDATE activity_streams SET retirement_state=2 WHERE stream_id=? AND retirement_state=1", (stream_id,),
             )
 
-    def begin_thread_cleanup(self, thread_id: str) -> set[str]:
+    def begin_thread_cleanup(self, thread_id: str) -> dict[str, StreamRecord]:
         """目录已提交删除，先关闭过程读取，保留身份供中断后继续清理。"""
         with self._connection(write=True) as connection:
-            return {row[0] for row in connection.execute(
+            return {row[0]: StreamRecord(*row) for row in connection.execute(
                 "UPDATE activity_streams SET is_current=0, retirement_state=max(retirement_state, 1) "
-                "WHERE thread_id=? RETURNING stream_id", (thread_id,),
+                f"WHERE thread_id=? RETURNING {_STREAM_COLUMNS}", (thread_id,),
             )}
 
     def finish_thread_cleanup(self, thread_id: str) -> None:
@@ -251,11 +308,84 @@ class MessageStreamIndex:
             ((stream, identity, *row) for identity, row in rows.items() if previous.get(identity) != row),
         )
 
-    def update(self, state: Mapping[str, Any], next_state: Mapping[str, Any], activity_id: str | None) -> None:
-        previous, rows = _failed_activity_rows(state, activity_id), _failed_activity_rows(next_state, activity_id)
-        if previous != rows:
-            with self._connection(write=True) as connection:
-                self._apply(connection, state["turn_stream_id"], previous, rows)
+    @staticmethod
+    def _insert_attempt(
+        connection: sqlite3.Connection, stream: str, payload: Mapping[str, Any], sequence: int,
+    ) -> None:
+        connection.execute(
+            "INSERT INTO stream_pending_tools VALUES (?,?,?,?,?,?,?,?,?)",
+            (stream, payload["tool_execution_id"], payload.get("model_call_id"), payload.get("tool_call_id"),
+             payload.get("tool_invocation_id"), payload.get("tool_attempt_id"), payload.get("tool_name"),
+             payload.get("started_at"), sequence),
+        )
+
+    @contextmanager
+    def tool_starts(self, stream: str) -> Iterator[RegisterToolStart]:
+        """交付者串行登记工具。各次提交独立，避免每次关闭最后一个连接都触发 WAL 回写。"""
+        path = native_io_path(self.path)
+        identity = path.stat()
+        with closing(sqlite3.connect(sqlite_file_uri(self.path) + "?mode=rw", uri=True, check_same_thread=False)) as connection:
+            connection.execute("PRAGMA foreign_keys = ON")
+
+            def register(payload: Mapping[str, Any], sequence: int) -> None:
+                if not os.path.samestat(identity, path.stat()):
+                    raise RuntimeError(f"工具登记期间消息流活动索引已替换: {self.path}")
+                with connection:
+                    connection.execute("BEGIN IMMEDIATE")
+                    self._insert_attempt(connection, stream, payload, sequence)
+
+            yield register
+
+    def confirm_attempts(self, stream: str, attempts: list[tuple[str, str, int]]) -> None:
+        """按已提交结果的原 attempt 结清，不能按调用 ID 一并删除后续重试。"""
+        with self._connection(write=True) as connection:
+            connection.executemany(
+                "DELETE FROM stream_pending_tools WHERE stream_id=? AND tool_execution_id=? "
+                "AND tool_invocation_id=? AND started_seq=?",
+                ((stream, *attempt) for attempt in attempts),
+            )
+
+    def record_facts(
+        self, state: Mapping[str, Any], next_state: Mapping[str, Any], event: Mapping[str, Any],
+        digest: bytes | None, *, terminal: bool, queued: bool = False,
+    ) -> None:
+        stream = state["turn_stream_id"]
+        payload = event["payload"]
+        previous, rows = {}, {}
+        if terminal or event["type"].startswith("activity."):
+            activity_id = payload.get("activity_id")
+            previous, rows = _failed_activity_rows(state, activity_id), _failed_activity_rows(next_state, activity_id)
+        tool = not queued and event["type"] in {"tool.started", "tool.completed"}
+        # 拒绝只回执本次操作，不改写先前已受理的打断。
+        interrupt = event["type"] == "interrupt.requested"
+        if previous == rows and not tool and not interrupt and not terminal and digest is None:
+            return
+        with self._connection(write=True) as connection:
+            if digest is not None:
+                connection.execute(
+                    "INSERT INTO stream_receipts VALUES (?,?,?,?,?)",
+                    (stream, event["event_id"], digest, event["emitted_at"], event["event_seq"]),
+                )
+            if tool and event["type"] == "tool.started":
+                self._insert_attempt(connection, stream, payload, event["event_seq"])
+            elif tool:
+                connection.execute("DELETE FROM stream_pending_tools WHERE stream_id=? AND tool_execution_id=?",
+                                   (stream, payload["tool_execution_id"]))
+            if terminal:
+                connection.execute("DELETE FROM stream_pending_tools WHERE stream_id=?", (stream,))
+            if terminal or interrupt:
+                column = "terminal_fact" if terminal else "interrupt_fact"
+                fact = {key: event[key] for key in (
+                    "type", "event_id", "event_seq", "emitted_at", "payload", "job_id", "execution_id", "workspace_id",
+                ) if key in event}
+                result = connection.execute(
+                    f"UPDATE activity_streams SET {column}=? WHERE stream_id=? AND retirement_state=0",
+                    (json.dumps(fact, ensure_ascii=False, separators=(",", ":")), stream),
+                )
+                if not result.rowcount:
+                    raise RuntimeError(f"消息流控制提交缺少有效登记: stream_id={stream}")
+            if previous != rows:
+                self._apply(connection, stream, previous, rows)
 
     def first_page(self, thread_id: str, turn_id: str, execution_id: str | None) -> ThreadActivityNoticePage:
         with self._connection() as connection:

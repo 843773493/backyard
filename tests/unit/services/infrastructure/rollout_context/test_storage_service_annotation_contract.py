@@ -1,6 +1,6 @@
 """RolloutContextStore 注解可解析性回归合同。
 
-背景：storage/service.py 的 `_append_v2_records_transaction` 曾引用未导入的
+背景：storage/service.py 的 `_append_records_transaction` 曾引用未导入的
 `CanonicalItemRecord`。由于模块带 `from __future__ import annotations`，注解只在
 运行期惰性求值，正常调用不报错，但任何 `typing.get_type_hints` 解析入口
 （FastAPI/Pydantic/文档生成/序列化框架的常见反射点）都会抛 `NameError`。

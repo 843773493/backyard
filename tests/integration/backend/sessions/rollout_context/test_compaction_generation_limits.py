@@ -12,12 +12,6 @@ from app.agents.model_capability_routing import (
     ProviderModelCandidate,
     RejectedModelResponse,
 )
-from app.agents.providers.wire_finalize import (
-    chat_wire_params,
-    chat_wire_profile,
-    responses_wire_params,
-    responses_wire_profile,
-)
 from app.agents.summarization.generation import CompactionGenerator, SummaryCallBudget
 from app.agents.summarization.state import (
     CompactionReductionError,
@@ -26,7 +20,9 @@ from app.agents.summarization.state import (
 from app.domain.itemized.compaction import ReadyCompactionCandidate
 from app.domain.itemized.epoch.tool_set import ToolSetSnapshot
 from app.domain.itemized.hashing import sha256_jcs
+from app.schemas.internal_v2.agent_memory import MemoryTarget
 from app.services.infrastructure.agent_memory.store import MemoryView, PublishedMemory
+from app.services.infrastructure.agent_memory.view import combine_memory_views
 from app.services.infrastructure.compaction_policy import (
     CompactionPolicyOwner,
     EndpointIdentity,
@@ -45,6 +41,9 @@ from tests.integration.backend.sessions.rollout_context.test_context_production_
     production_context as production_context,  # noqa: PLC0414
 )
 from tests.integration.backend.sessions.rollout_context.test_derived_summary_request import (
+    dispatched_wires as dispatched_wires,  # noqa: PLC0414
+)
+from tests.integration.backend.sessions.rollout_context.test_derived_summary_request import (
     summary_model as summary_model,  # noqa: PLC0414
 )
 from tests.support.rollout.context_registry import (
@@ -61,11 +60,11 @@ pytestmark = [
 @pytest.mark.parametrize("explicit,hard_limit,expected", [
     (65536, 65536, 16384), (65536, 8192, 8192), (None, 65536, None), (None, None, None),
 ])
-async def test_summary_uses_frozen_output_tier_in_seal_and_keeps_normal_model(generation_case, tmp_path, explicit, hard_limit, expected):
+async def test_summary_uses_frozen_output_tier_in_seal_and_keeps_normal_model(generation_case, tmp_path, explicit, hard_limit, expected, dispatched_wires):
     saver, _session, _thread, _connection, model, controller, activation, freeze = generation_case
     endpoint = EndpointIdentity.from_api_base(
         provider_id="summary", model_id="summary", protocol="chat_completions",
-        api_base="https://opencode.ai/zen/v1", capability_generation="test-output-capacity-v1",
+        api_base="https://provider.invalid/v1", capability_generation="test-output-capacity-v1",
         prompt_contract_version="context-compaction-v1",
     )
     model.compaction_endpoint = endpoint.model_dump(exclude_none=True)
@@ -83,10 +82,7 @@ async def test_summary_uses_frozen_output_tier_in_seal_and_keeps_normal_model(ge
         observe_output=observations.append, observe_dispatch=dispatches.append,
     ).generate(frozen, budget=SummaryCallBudget(time.time() + 30))
     actual_model, = dispatches
-    request = saver.read_context_for_dispatch(
-        result.dispatch_ref, wire_profile=chat_wire_profile(actual_model),
-        wire_params=chat_wire_params(actual_model, kwargs={}, stream=True),
-    )["snapshot"].request_hash_preimage
+    request = dispatched_wires[result.dispatch_ref.assembly_id]
     assert request.get("max_tokens") == expected
     assert actual_model.model_kwargs.get("max_tokens") == expected
     assert model.model_kwargs.get("max_tokens") == explicit
@@ -102,7 +98,7 @@ async def test_observation_failures_do_not_discard_real_summary_result(generatio
     saver, session, thread, _connection, model, controller, activation, freeze = generation_case
     endpoint = EndpointIdentity.from_api_base(
         provider_id="summary", model_id="summary", protocol="chat_completions",
-        api_base="https://opencode.ai/zen/v1", capability_generation="observation-failure-v1",
+        api_base="https://provider.invalid/v1", capability_generation="observation-failure-v1",
         prompt_contract_version="context-compaction-v1",
     )
     model.compaction_endpoint = endpoint.model_dump(exclude_none=True)
@@ -141,7 +137,7 @@ async def test_truncated_summary_with_usable_text_cannot_be_published(
         provider_id="summary",
         model_id="summary",
         protocol="chat_completions",
-        api_base="https://opencode.ai/zen/v1",
+        api_base="https://provider.invalid/v1",
         capability_generation="truncated-output-v1",
         prompt_contract_version="context-compaction-v1",
     )
@@ -195,7 +191,7 @@ async def test_business_rejected_complete_output_is_not_a_success_sample(
         provider_id="summary",
         model_id="summary",
         protocol="chat_completions",
-        api_base="https://opencode.ai/zen/v1",
+        api_base="https://provider.invalid/v1",
         capability_generation="rejected-complete-output-v1",
         prompt_contract_version="context-compaction-v1",
     )
@@ -270,7 +266,7 @@ async def test_business_rejected_complete_output_is_not_a_success_sample(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("initial_sources", [False, True], ids=["sealed-sources", "initial-sources"])
 async def test_summary_keeps_source_update_after_excluded_canonical_tail(
-    generation_case, production_context, initial_sources,
+    generation_case, production_context, initial_sources, dispatched_wires,
 ):
     saver, session, thread, connection, model, controller, activation, freeze = generation_case
     previous = freeze(count=1, payload_size=400)
@@ -280,10 +276,11 @@ async def test_summary_keeps_source_update_after_excluded_canonical_tail(
         job_id="excluded-job", admission_idempotency_key="excluded-admit", payload="UNSELECTED_LATEST_INPUT", payload_kind="text",
     )
     manager.observe("instruction:R01", "SOURCE_UPDATED_AFTER_TAIL", revision="instructions:2")
-    memory = PublishedMemory("memory-summary-regression", "PUBLISHED_MEMORY_NOT_CONVERSATION_EVIDENCE")
-    saver.read_memory_view = lambda: MemoryView("summary-regression", (memory,))
+    memory = PublishedMemory("memory-summary-regression", "PUBLISHED_MEMORY_NOT_CONVERSATION_EVIDENCE", 1)
+    target = MemoryTarget(gateway_id="gateway_" + "a" * 32, workspace_id="01a298b2-bc0a-7d70-9c72-1e6f378cd2cc")
+    saver.read_memory_view = lambda: combine_memory_views(MemoryView("summary-regression", (memory,)), target, None, None)
     parent = prepare("source-update-after-tail")
-    assert memory.text in str(parent["snapshot"].request_hash_preimage)
+    assert memory.text in str(parent["wire_request"])
     candidate = saver._storage.compactions.freeze(
         session, thread, candidate_id="updated-source-candidate", task_id="updated-source-task",
         item_ids=tuple(ref.ref_id for ref in previous.refs), model_config_hash=previous.model_config_hash,
@@ -301,11 +298,7 @@ async def test_summary_keeps_source_update_after_excluded_canonical_tail(
         saver=saver, candidates=(ProviderModelCandidate("summary", "summary", model, frozenset({"text_input"})),),
         activation=activation, initial_sources=live_sources, initial_tool_set=live_tools,
     ).generate(candidate, budget=SummaryCallBudget(time.time() + 30))
-    wire = saver.read_context_for_dispatch(
-        result.dispatch_ref,
-        wire_profile=responses_wire_profile(model) if result.dispatch_ref.target_format == "responses" else chat_wire_profile(model),
-        wire_params=responses_wire_params(model, kwargs={}) if result.dispatch_ref.target_format == "responses" else chat_wire_params(model, stop=None, kwargs={}, stream=True),
-    )["snapshot"].request_hash_preimage
+    wire = dispatched_wires[result.dispatch_ref.assembly_id]
     assert "SOURCE_UPDATED_AFTER_TAIL" in str(wire)
     assert "UNSELECTED_LATEST_INPUT" not in str(wire)
     assert memory.text not in str(wire)

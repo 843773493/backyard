@@ -30,7 +30,7 @@ export async function inspectThreadItem(
 ): Promise<ThreadItemInspectionDTO> {
   return unwrapApiData(await requestJson<APIResponse<ThreadItemInspectionDTO>>(
     apiPort, `/api/v1/sessions/${encodeURIComponent(sessionId)}/threads/${encodeURIComponent(threadId)}/items/inspect`,
-    { method: "POST", body: JSON.stringify(request), headers: workspaceHeader(workspaceId), signal },
+    { method: "POST", operation: "read", body: JSON.stringify(request), headers: workspaceHeader(workspaceId), signal },
   ));
 }
 
@@ -41,7 +41,7 @@ export async function searchThreadHistoryMessages(
   try {
     return unwrapApiData(await requestJson<APIResponse<TurnMessageSearchResultsDTO>>(
       apiPort, `/api/v1/sessions/${encodeURIComponent(sessionId)}/threads/${encodeURIComponent(threadId)}/history/search`,
-      { method: "POST", body: JSON.stringify(request), headers: workspaceHeader(workspaceId),
+      { method: "POST", operation: "read", body: JSON.stringify(request), headers: workspaceHeader(workspaceId),
         signal, timeoutMs: SESSION_TURN_HISTORY_TIMEOUT_MS },
     ));
   } catch (error) { mapTurnCursorError(error); }
@@ -153,7 +153,7 @@ export async function getSessionTurnBootstrap(
   const path = `/api/v1/sessions/${encodeURIComponent(sessionId)}/bootstrap${threadId === undefined ? "" : `?thread_id=${encodeURIComponent(threadId)}`}`;
   try {
     return unwrapApiData(await requestJson<APIResponse<SessionTurnBootstrap>>(port, path, {
-      headers: workspaceHeader(workspaceId),
+      operation: "read", headers: workspaceHeader(workspaceId),
       timeoutMs: SESSION_TURN_HISTORY_TIMEOUT_MS,
       signal,
     }));
@@ -176,7 +176,7 @@ export async function loadSessionHistory(
     : `${owner}/threads/${encodeURIComponent(threadId)}/history`;
   const body = JSON.stringify(request);
   const read = async (requestSignal?: AbortSignal) => unwrapApiData(await requestJson<APIResponse<TurnHistoryPage>>(port, path, {
-    method: "POST", headers: workspaceHeader(workspaceId), body,
+    method: "POST", operation: "read", headers: workspaceHeader(workspaceId), body,
     timeoutMs: SESSION_TURN_HISTORY_TIMEOUT_MS, signal: requestSignal,
   }));
   try {

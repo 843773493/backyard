@@ -594,7 +594,7 @@ async def test_delegate_rejects_agent_whose_model_plan_is_unavailable_before_sid
 ) -> None:
     """显式切换 Agent 前先按执行期同一段判定预检；不可用即拒绝派发、不回退父方案。"""
     validate_model_plan.side_effect = ValueError(
-        "Agent reviewer 的模型方案 review 当前不可用: 环境变量 OPENCODE_ZEN_API_KEY 未设置"
+        "Agent reviewer 的模型方案 review 当前不可用: 环境变量 TEST_REPLAY_API_KEY 未设置"
     )
     with pytest.raises(ValueError, match="当前不可用"):
         await _delegate_from_parent_session(session_subagent_service, parent_session, agent_id="reviewer")

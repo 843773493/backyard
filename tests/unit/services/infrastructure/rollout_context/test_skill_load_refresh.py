@@ -40,6 +40,29 @@ def skill_manager(source_seal_case):
     return manager
 
 
+def test_frozen_catalog_shares_only_current_rebuild_read(source_seal_case, skill_manager, monkeypatch):
+    catalog = _catalog("v1\n")
+    skill_manager.load_skill("demo", "tracked", activation_snapshot=catalog)
+    saver = source_seal_case.saver
+    load = saver.load_context_source_rebuild_state
+    reads = []
+
+    def counted(owner, **kwargs):
+        reads.append(owner)
+        return load(owner, **kwargs)
+
+    monkeypatch.setattr(saver, "load_context_source_rebuild_state", counted)
+    rebuild = load(source_seal_case.owner)
+    assert rebuild is None
+    install_frozen_skill_catalog(
+        skill_manager, catalog, include_instructions=True, pending_catalog=catalog, rebuild=rebuild,
+    )
+    assert reads == []
+    for count in (1, 2):
+        install_frozen_skill_catalog(skill_manager, catalog, include_instructions=True, pending_catalog=catalog)
+        assert reads == [source_seal_case.owner] * count
+
+
 @pytest.mark.parametrize("first,second", [("tracked", "snapshot"), ("snapshot", "tracked")])
 def test_same_visible_revision_changes_mode_without_new_frame(source_seal_case, skill_manager, first, second):
     manager = skill_manager
@@ -102,19 +125,19 @@ def test_failed_snapshot_keeps_control_pending_and_published_state(source_seal_c
     controls = source_seal_case.saver.load_context_source_control_states(source_seal_case.owner)
     pending = manager.prepare_sources()
     published = dict(manager._published_source_revisions)
-    persist = source_seal_case.saver.apply_context_source_control_mutation
+    persist = source_seal_case.saver.context_source_control_batch
 
-    def refuse(_mutation):
+    def refuse(_owner, _source_ids):
         raise RuntimeError("injected activation failure")
 
-    monkeypatch.setattr(source_seal_case.saver, "apply_context_source_control_mutation", refuse)
+    monkeypatch.setattr(source_seal_case.saver, "context_source_control_batch", refuse)
     with pytest.raises(RuntimeError, match="injected activation failure"):
         manager.load_skill("demo", "snapshot", activation_snapshot=_catalog("explicit-v2\n"))
     assert source_seal_case.saver.load_context_source_control_states(source_seal_case.owner) == controls
     assert manager.prepare_sources() == pending
     assert manager.pending_observation_count() == 1
     assert manager._published_source_revisions == published
-    monkeypatch.setattr(source_seal_case.saver, "apply_context_source_control_mutation", persist)
+    monkeypatch.setattr(source_seal_case.saver, "context_source_control_batch", persist)
     receipt = manager.load_skill("demo", "snapshot", activation_snapshot=_catalog("explicit-v2\n"))
     assert receipt.tracked is False
     source_seal_case.seal(manager)

@@ -60,6 +60,7 @@ async def test_python_search_without_browser_has_exact_scope_and_restart_continu
             assert all(owner["gateway_id"] == gateway_id for owner in owners.values())
             sessions = {}
             folders = {}
+            minimum_revisions = {}
             for route in (workspace_a, workspace_b):
                 ui.headers["X-Backyard-Workspace-Id"] = route
                 sessions[route] = [await create_session(ui, f"Headless Search {index}") for index in range(3)]
@@ -73,9 +74,12 @@ async def test_python_search_without_browser_has_exact_scope_and_restart_continu
                     moved = await submit_navigation_operation(ui, "move_node", target_node_id=session_id,
                                                               parent_node_id=nested["created_node_id"])
                     assert moved["state"] == "committed"
+                    minimum_revisions[route] = moved["committed_catalog_revision"]
 
             async def read_tree(route: str, path: str, params: dict, *, status: int = 200) -> dict:
                 request_id = f"req_headless_tree_{len(trees)}"
+                # 写后立即读取必须带已提交版本，普通镜像可能尚未观察到移动。
+                params = {**params, "minimum_catalog_revision": minimum_revisions[route]}
                 response = await ui.get(f"/api/v1/session-catalog/{path}", params=params,
                     headers={"X-Backyard-Workspace-Id": route, "X-Request-ID": request_id})
                 body = response.json()
@@ -115,12 +119,13 @@ async def test_python_search_without_browser_has_exact_scope_and_restart_continu
                     assert len(found) < 3
                     page = await read_tree(route, "children", {"parent_node_id": nested_id, "limit": 1, "cursor": page["cursor"]})
                 assert found == expected_sessions
+            assert roots[workspace_a]["catalog_revision"] == roots[workspace_b]["catalog_revision"]
             rejected = await read_tree(workspace_b, "roots", {"limit": 1, "cursor": roots[workspace_a]["cursor"]}, status=409)
             assert rejected["detail"]["code"] == "stale_catalog_cursor"
             assert rejected["detail"]["owner"] == "session_catalog" and rejected["detail"]["reason"] == "revision"
             assert set(folders[workspace_a]).isdisjoint(folders[workspace_b])
             assert set(sessions[workspace_a]).isdisjoint(sessions[workspace_b])
-        assert not transport._http_client.cookies
+        assert not transport.requests.client.cookies
         query = {"category": "catalog", "query": "Headless Search", "limit": 1}
 
         async def search(payload: dict, request_id: str) -> list[FederatedSearchEventDTO]:
@@ -150,7 +155,7 @@ async def test_python_search_without_browser_has_exact_scope_and_restart_continu
         assert not (federated_search_network.stopped / ".bkyd/sessions").exists()
 
         # 普通入口与机器入口复用本机凭据，不创建游客或要求用户租约。
-        browser_search = await transport._http_client.post(
+        browser_search = await transport.requests.client.post(
             f"http://127.0.0.1:{federated_search_network.gateway_port}/api/gateway/search",
             json={"scope": {"mode": "all"}, "queries": [query]}, headers=LOCAL_TOKEN_HEADERS,
         )
@@ -186,7 +191,7 @@ async def test_python_search_without_browser_has_exact_scope_and_restart_continu
         assert not (federated_search_network.stopped / ".bkyd/sessions").exists()
         observed.append({"auth_checks": auth_checks, "access_before": access_before, "access_after": access_counts(),
                          "gateway_children_before": sorted(children_before), "gateway_children_after": sorted(children_after)})
-        assert not transport._http_client.cookies
+        assert not transport.requests.client.cookies
         await asyncio.to_thread(close_gateway_process, gateway)
         gateway = None
         gateway = await asyncio.to_thread(federated_search_network.start)

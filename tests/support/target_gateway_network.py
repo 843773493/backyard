@@ -111,8 +111,11 @@ runpy.run_module("app.gateway.federation_pairing", run_name="__main__", alter_sy
 async def _loopback_gateway_tunnel(
     *, connection: RemoteGatewayConnection, **_options: object,
 ) -> WorkspaceRuntime:
+    # 配对 CLI 仍核实真实进程和端口。场景可为一条 SSH 路径单独安排可中断的 TCP 转发。
+    forwards = json.loads(os.environ.get("BACKYARD_TEST_TARGET_TUNNEL_PORTS", "{}"))
+    port = forwards.get(connection.username, connection.remote_gateway_port)
     return WorkspaceRuntime(service_urls={
-        "workspace_api": f"http://127.0.0.1:{connection.remote_gateway_port}",
+        "workspace_api": f"http://127.0.0.1:{port}",
     })
 
 

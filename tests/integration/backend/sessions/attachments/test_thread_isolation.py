@@ -130,7 +130,7 @@ async def test_parallel_threads_keep_fifo_context_and_upload_identity_through_re
             _tool("read_file", {"path": original.file_id}, "read-common-source"),
             {"content": f"{thread} head finished"}, {"content": f"{thread} queue finished"},
         ], thread_id=thread)
-        control.arm(calls[thread][0] + ":tool-call:read-common-source", "test.tool_result.committed")
+        control.arm(calls[thread][0] + ":tool-call:read-common-source", "test.tool_result.accepted")
         control.arm(calls[thread][2], "model.response_ready")
 
     accepted = {}
@@ -141,7 +141,7 @@ async def test_parallel_threads_keep_fifo_context_and_upload_identity_through_re
         # 不放行任一 Thread，两个工具结果仍须均已 durable，证明 sibling 可并行。
         for thread in threads:
             tool_call = calls[thread][0] + ":tool-call:read-common-source"
-            await asyncio.to_thread(control.acknowledged, tool_call, "test.tool_result.committed", 30)
+            await asyncio.to_thread(control.acknowledged, tool_call, "test.tool_result.accepted", 30)
             result = case.tool_result(session, tool_call)
             assert result["tool_outcome"] == "success" and "shared source" in str(result["content"])
             accepted[thread].append(await send(case, session, thread, texts[thread][1]))
@@ -176,7 +176,7 @@ async def test_parallel_threads_keep_fifo_context_and_upload_identity_through_re
         assert associations(case) == before_read  # 工作区读取不额外建立 Thread 保活关联。
 
         child_before = state(roots[threads[1]])
-        control.release(calls[threads[0]][0] + ":tool-call:read-common-source", "test.tool_result.committed")
+        control.release(calls[threads[0]][0] + ":tool-call:read-common-source", "test.tool_result.accepted")
         await _completed(case.client, accepted[threads[0]][0].job_id)
         await asyncio.to_thread(control.acknowledged, calls[threads[0]][2], "model.response_ready", 30)
         accepted[threads[0]][1] = ComposerInputAccepted.model_validate(
@@ -186,7 +186,7 @@ async def test_parallel_threads_keep_fifo_context_and_upload_identity_through_re
         control.release(calls[threads[0]][2], "model.response_ready")
         await _completed(case.client, accepted[threads[0]][1].job_id)
         main_finished = state(roots[threads[0]])
-        control.release(calls[threads[1]][0] + ":tool-call:read-common-source", "test.tool_result.committed")
+        control.release(calls[threads[1]][0] + ":tool-call:read-common-source", "test.tool_result.accepted")
         await _completed(case.client, accepted[threads[1]][0].job_id)
         await asyncio.to_thread(control.acknowledged, calls[threads[1]][2], "model.response_ready", 30)
         accepted[threads[1]][1] = ComposerInputAccepted.model_validate(
@@ -222,5 +222,5 @@ async def test_parallel_threads_keep_fifo_context_and_upload_identity_through_re
         })
     finally:
         for thread in threads:
-            control.release(calls[thread][0] + ":tool-call:read-common-source", "test.tool_result.committed")
+            control.release(calls[thread][0] + ":tool-call:read-common-source", "test.tool_result.accepted")
             control.release(calls[thread][2], "model.response_ready")

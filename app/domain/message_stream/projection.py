@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import copy
-from collections.abc import Mapping, Sequence
-from typing import Any
+from collections.abc import Callable, Mapping, Sequence
+from typing import Any, NamedTuple
 
 from app.domain.message_stream.errors import MessageStreamError
 
@@ -13,6 +13,216 @@ MESSAGE_STREAM_TOOL_TEXT_MAX_CHARS = 64 * 1024
 MESSAGE_STREAM_TEXT_TRUNCATION_MARKER = (
     "\n\n…消息流展示已截断；Turn 完成后可从权威历史详情读取持久化内容…\n\n"
 )
+_TEXT_CHUNK_CHARS = 4096
+# 追加单个非 BMP 字符，最多让原先的 ASCII 末块每字符多占三个字节。
+MESSAGE_STREAM_TEXT_WIDENING_BYTES = 3 * _TEXT_CHUNK_CHARS
+
+
+class _DisplayText(NamedTuple):
+    """长文本只改写末块，超过展示范围后固定开头，滚动保留末尾。"""
+
+    prefix: tuple[str, ...]
+    chunks: tuple[str, ...]
+    length: int
+
+    def __str__(self) -> str:
+        return "".join((*self.prefix, *self.chunks))
+
+
+def _append_text(value: str | _DisplayText, delta: str, limit: int) -> str | _DisplayText:
+    if not delta:
+        return value
+    if isinstance(value, str):
+        if len(value) + len(delta) <= _TEXT_CHUNK_CHARS:
+            return value + delta
+        value = _DisplayText((), (value,) if value else (), len(value))
+    prefix, chunks, length = value
+    total = length + len(delta)
+    if not prefix and total > limit:
+        marker = MESSAGE_STREAM_TEXT_TRUNCATION_MARKER
+        head = (limit - len(marker)) // 2
+        # 复用完整块。混合 Unicode 宽度时，不能因一个字符把整个前缀扩成四字节。
+        parts = []
+        for chunk in (*chunks, delta):
+            if len(chunk) >= head:
+                # 首个增量本身就可能超窗。固定前缀也必须按块借给慢读者。
+                parts.extend(chunk[start:min(head, start + _TEXT_CHUNK_CHARS)]
+                             for start in range(0, head, _TEXT_CHUNK_CHARS))
+                break
+            parts.append(chunk)
+            head -= len(chunk)
+        prefix = (*parts, marker)
+        # 首次越界在下方一次性丢掉旧前缀及被省略的中段。
+        length += sum(map(len, prefix))
+    capacity = limit - sum(map(len, prefix))
+    if len(delta) >= capacity:
+        chunks, length = (), limit - capacity
+        delta = delta[-capacity:]
+    if chunks and len(chunks[-1]) + len(delta) <= _TEXT_CHUNK_CHARS:
+        chunks = (*chunks[:-1], chunks[-1] + delta)
+    else:
+        chunks += tuple(delta[start:start + _TEXT_CHUNK_CHARS] for start in range(0, len(delta), _TEXT_CHUNK_CHARS))
+    excess = length + len(delta) - limit
+    while excess > 0:
+        if excess < len(chunks[0]):
+            chunks = (chunks[0][excess:], *chunks[1:])
+            break
+        excess -= len(chunks[0])
+        chunks = chunks[1:]
+    return _DisplayText(prefix, chunks, min(total, limit))
+
+
+def uncommitted_projection(snapshot: Mapping[str, Any]) -> dict[str, Any]:
+    """已完成历史交接的内容只保留定位。运行中或没有精确定位的实体继续保留。"""
+    calls = snapshot.get("tool_calls", ())
+    result_ids = {call["tool_call_id"] for call in calls if call.get("result_anchor")}
+    return {
+        **snapshot,
+        "blocks": [{key: value for key, value in block.items() if key not in {"text", "items"}}
+                   if block.get("history_anchor") else block for block in snapshot.get("blocks", ())],
+        "tool_calls": [{key: value for key, value in call.items() if key != "arguments"}
+                       if call.get("arguments_anchor") else call for call in calls],
+        "tool_executions": [{key: value for key, value in execution.items() if key not in {"result", "error"}}
+                            if execution["tool_call_id"] in result_ids and execution["status"] != "running"
+                            and execution["tool_name"] != "workspace_file_transfer" else execution
+                            for execution in snapshot.get("tool_executions", ())],
+    }
+
+
+def has_reply(block: Mapping[str, Any]) -> bool:
+    """历史交接只释放正文，不能让非空回复遗漏提醒或让空白块变成回复。"""
+    return (
+        not block.get("redacted")
+        and block.get("projection") not in {"intermediate", "superseded"}
+        and block.get("carrier_type") not in {
+            "redacted_thinking", "reasoning", "reasoning_content", "thinking", "reasoning_items",
+        }
+        and bool(block.get("items") or _has_body(block))
+    )
+
+
+def _has_body(block: Mapping[str, Any]) -> bool:
+    # 截断标记本身不是回复，原文唯一的非空白字符也可能落在被省略的中段。
+    if "_had_reply" in block:
+        return block["_had_reply"]
+    return bool(str(block.get("text") or "").strip())
+
+
+def compact_projection(
+    state: Mapping[str, Any], *, text_limit: int | None, measure: Callable[[Mapping[str, Any]], int],
+) -> dict[str, Any]:
+    """按历史定位交接。仍超限时缩短展示正文，不改写已发布版本或业务输入。"""
+    result = uncommitted_projection(state)
+    for index, block in enumerate(state["blocks"]):
+        if block.get("history_anchor"):
+            result["blocks"][index]["_had_reply"] = bool(block.get("items") or _has_body(block))
+        elif text_limit is not None:
+            text = str(block.get("text") or "")
+            if block.get("items") and measure(block) > 4 * text_limit:
+                result["blocks"][index] = {
+                    **block, "items": [], "_had_reply": True,
+                    "text": _bounded_stream_text(text, text_limit) + MESSAGE_STREAM_TEXT_TRUNCATION_MARKER,
+                }
+            elif len(text) > text_limit:
+                result["blocks"][index] = {
+                    **block, "_had_reply": _has_body(block), "text": _bounded_stream_text(text, text_limit),
+                }
+    if text_limit is None:
+        return result
+    for index, call in enumerate(result["tool_calls"]):
+        if not (arguments := call.get("arguments")):
+            continue
+        raw = arguments.get("raw") if isinstance(arguments, dict) and len(arguments) == 1 else None
+        marker = MESSAGE_STREAM_TEXT_TRUNCATION_MARKER
+        if isinstance(raw, (str, _DisplayText)):
+            text = str(raw)
+            if len(text) <= text_limit:
+                continue
+            head = (text_limit - len(marker)) // 2
+            tail = text_limit - len(marker) - head
+            preview = _DisplayText((text[:head], marker), (text[-tail:],), text_limit)
+        else:
+            # 结构化参数不可按字段截成貌似能执行的对象。
+            if isinstance(arguments, dict) and measure(arguments) <= 4 * text_limit:
+                continue
+            preview = _DisplayText((marker,), (), len(marker))
+        result["tool_calls"][index] = {**call, "arguments": {"raw": preview}, "arguments_complete": False}
+    for index, execution in enumerate(result["tool_executions"]):
+        fields = {key: _bounded_stream_text(value, text_limit) for key in ("result", "error")
+                  if isinstance(value := execution.get(key), str) and len(value) > text_limit}
+        if fields:
+            result["tool_executions"][index] = {**execution, **fields}
+    return result
+
+
+SnapshotTextPositions = dict[str, dict[int, list[str]]]
+SnapshotPart = bytes | tuple[str, int, str]
+
+
+def snapshot_projection(
+    state: dict[str, Any], *, text_positions: SnapshotTextPositions | None = None,
+) -> dict[str, Any]:
+    """普通读取合并展示片段。分段交付只向编码器提供正文位置，允许随时撤销旧正文。"""
+    snapshot = _clone_json_tree(state)
+    for block in snapshot["blocks"]:
+        block.pop("_had_reply", None)
+        if text_positions is None and isinstance(text := block.get("text"), _DisplayText):
+            block["text"] = str(text)
+    if text_positions is not None:
+        # 只拆公开的可选字符串。已按历史定位省略的字段不能通过原投影重新引入。
+        for collection, fields in (("blocks", ("text",)), ("tool_executions", ("result", "error"))):
+            for index, item in enumerate(snapshot[collection]):
+                for field in fields:
+                    if isinstance(item.get(field), (str, _DisplayText)):
+                        text_positions.setdefault(collection, {}).setdefault(index, []).append(field)
+                        del item[field]
+    for call in snapshot["tool_calls"]:
+        arguments = call.get("arguments")
+        if isinstance(arguments, dict) and isinstance(raw := arguments.get("raw"), _DisplayText):
+            arguments["raw"] = str(raw)
+            if raw.prefix:
+                call["arguments_complete"] = False
+    return snapshot
+
+
+def snapshot_text_parts(state: dict[str, Any], parts: tuple[SnapshotPart, ...]) -> tuple[bytes | str, ...]:
+    body: list[bytes | str] = []
+    for part in parts:
+        if isinstance(part, bytes):
+            body.append(part)
+            continue
+        collection, index, field = part
+        text = state[collection][index][field]
+        if isinstance(text, _DisplayText):
+            body.extend(text.prefix)
+            body.extend(text.chunks)
+        else:
+            body.append(text)
+    return tuple(body)
+
+
+def snapshot_tool_previews(
+    state: dict[str, Any], *, budget: int, measure: Callable[[Mapping[str, Any]], int],
+) -> dict[str, Any]:
+    """在复制和协议转换前限制整份快照的工具参数，优先保留最近的调用。"""
+    calls = list(state["tool_calls"])
+    for index in reversed(range(len(calls))):
+        call = calls[index]
+        arguments = call.get("arguments")
+        if not isinstance(arguments, dict) or not arguments:
+            continue
+        size = measure(arguments)
+        if size <= budget:
+            budget -= size
+            continue
+        # 结构化参数不可拆成貌似完整的对象，权威参数及其历史定位保持原样。
+        preview = MESSAGE_STREAM_TEXT_TRUNCATION_MARKER
+        raw = arguments.get("raw") if len(arguments) == 1 else None
+        if isinstance(raw, (str, _DisplayText)) and budget // 4 > len(preview):
+            preview = _bounded_stream_text(str(raw), budget // 4)
+        calls[index] = {**call, "arguments": {"raw": preview}, "arguments_complete": False}
+        budget = max(0, budget - measure(calls[index]["arguments"]))
+    return {**state, "tool_calls": calls}
 
 
 def _bounded_stream_text(value: str, max_chars: int) -> str:
@@ -31,7 +241,7 @@ def _clone_json_tree(value: Any) -> Any:
         return {key: _clone_json_tree(item) for key, item in value.items()}
     if type(value) is list:
         return [_clone_json_tree(item) for item in value]
-    if value is None or isinstance(value, (str, int, float, bool)):
+    if value is None or isinstance(value, (str, int, float, bool, _DisplayText)):
         return value
     return copy.deepcopy(value)
 
@@ -51,6 +261,29 @@ def validate_event_payload(event_type: str, payload: Mapping[str, Any]) -> None:
         )
 
 
+def _event_entity(
+    event_type: str, payload: Mapping[str, Any], event: Mapping[str, Any],
+) -> tuple[str, str, object] | None:
+    """写入前的隔离与写入后的生命周期标记必须定位同一实体。"""
+    if event_type in {"model.started", "model.usage", "model.completed", "model.failed"}:
+        collection = "model_calls"
+    elif event_type in {"block.started", "block.delta", "block.completed"}:
+        collection = "blocks"
+    elif event_type in {"tool_call", "tool_call.delta", "tool_call.completed"}:
+        collection = "tool_calls"
+    elif event_type in {"tool.started", "tool.completed"}:
+        collection = "tool_executions"
+    elif event_type.startswith("activity."):
+        collection = "activities"
+    else:
+        return None
+    key = _LIFECYCLE_ID_KEYS[collection]
+    identity = payload.get(key)
+    if collection != "activities":
+        identity = identity or event.get(key)
+    return collection, key, identity
+
+
 def _copy_entity_state(
     state: dict[str, Any],
     collection: str,
@@ -59,16 +292,18 @@ def _copy_entity_state(
 ) -> dict[str, Any]:
     """只复制本次事件会改写的实体，保留已公布的历史快照。"""
     entities = state.get(collection)
-    if collection in state and not isinstance(entities, list):
+    if collection not in state:
+        return dict(state)
+    if not isinstance(entities, list) or not isinstance(entity_id, str):
         return _clone_json_tree(dict(state))
 
     next_state = dict(state)
-    next_entities = list(entities) if isinstance(entities, list) else []
-    if isinstance(entity_id, str):
-        for index, entity in enumerate(next_entities):
-            if isinstance(entity, dict) and entity.get(identity_key) == entity_id:
-                next_entities[index] = _clone_json_tree(entity)
-                break
+    next_entities = list(entities)
+    for index, entity in enumerate(next_entities):
+        if isinstance(entity, dict) and entity.get(identity_key) == entity_id:
+            # 各实体只改写顶层字段。结构化正文的列表在具体操作处按需复制。
+            next_entities[index] = entity.copy()
+            break
     next_state[collection] = next_entities
     return next_state
 
@@ -90,10 +325,8 @@ def apply_event(
         else None
     )
     source_state = snapshot if isinstance(snapshot, Mapping) else state
-    if event_type == "block.delta":
-        next_state = _copy_entity_state(state, "blocks", "block_id", payload.get("block_id"))
-    elif event_type in {"tool_call", "tool_call.delta", "tool_call.completed"}:
-        next_state = _copy_entity_state(state, "tool_calls", "tool_call_id", payload.get("tool_call_id"))
+    if (target := _event_entity(event_type, payload, event)) is not None:
+        next_state = _copy_entity_state(state, *target)
     elif event_type == "tool.items_committed":
         next_state = dict(state)
         anchors_by_call = _tool_item_anchors(payload)
@@ -147,7 +380,7 @@ def apply_event(
             payload,
             status="completed" if event_type == "model.completed" else "failed",
         )
-        if event_type == "model.failed" and payload.get("completion_reason") == "steer" and payload.get("outcome") == "interrupted":
+        if event_type == "model.failed" and payload.get("completion_reason") in ("steer", "source_changed") and payload.get("outcome") == "interrupted":
             next_state["active_state"] = None
         elif event_type == "model.failed":
             next_state["failure"] = dict(payload)
@@ -392,7 +625,7 @@ def _upsert_tool_call(
     existing_arguments = tool_call.get("arguments")
     if arguments_delta is not None and "arguments" not in incoming:
         raw = existing_arguments.get("raw", "") if isinstance(existing_arguments, dict) else ""
-        incoming["arguments"] = {"raw": raw + arguments_delta}
+        incoming["arguments"] = {"raw": _append_text(raw, arguments_delta, MESSAGE_STREAM_TOOL_TEXT_MAX_CHARS)}
     if isinstance(tool_call.get("tool_name"), str) and tool_call["tool_name"] and not incoming.get("tool_name"):
         incoming.pop("tool_name", None)
     if (
@@ -521,29 +754,15 @@ def _mark_event_lifecycle(
         "activity.completed",
         "activity.failed",
     }
-    if event_type in {"model.started", "model.usage", "model.completed", "model.failed"}:
-        collection = "model_calls"
-    elif event_type in {"block.started", "block.delta", "block.completed"}:
-        collection = "blocks"
-    elif event_type in {"tool_call", "tool_call.delta", "tool_call.completed"}:
-        collection = "tool_calls"
-    elif event_type in {"tool.started", "tool.completed"}:
-        collection = "tool_executions"
-    elif event_type.startswith("activity."):
-        collection = "activities"
-    elif event_type in {"stream.interrupted", "stream.failed"}:
-        for collection in _LIFECYCLE_ID_KEYS:
-            for entity in state.get(collection, []):
-                if isinstance(entity, dict) and "completed_seq" not in entity:
-                    _mark_entity_lifecycle(entity, event, completed=True)
+    target = _event_entity(event_type, payload, event)
+    if target is None:
+        if event_type in {"stream.interrupted", "stream.failed"}:
+            for collection in _LIFECYCLE_ID_KEYS:
+                for entity in state.get(collection, []):
+                    if isinstance(entity, dict) and "completed_seq" not in entity:
+                        _mark_entity_lifecycle(entity, event, completed=True)
         return
-    else:
-        return
-
-    identity_key = _LIFECYCLE_ID_KEYS[collection]
-    entity_id = payload.get(identity_key)
-    if collection != "activities":
-        entity_id = entity_id or event.get(identity_key)
+    collection, identity_key, entity_id = target
     if not isinstance(entity_id, str) or (not entity_id and collection != "blocks"):
         return
     if entity_index is None:
@@ -786,15 +1005,15 @@ def _apply_block_delta(
     operation = str(payload.get("operation") or "append")
     text = payload.get("text")
     if operation == "append" and isinstance(text, str):
-        block["text"] = _bounded_stream_text(
-            str(block.get("text") or "") + text,
-            MESSAGE_STREAM_BLOCK_TEXT_MAX_CHARS,
-        )
+        updated = _append_text(block.get("text") or "", text, MESSAGE_STREAM_BLOCK_TEXT_MAX_CHARS)
+        if "_had_reply" in block or (isinstance(updated, _DisplayText) and updated.prefix):
+            block["_had_reply"] = _has_body(block) or bool(text.strip())
+        block["text"] = updated
     if operation in {"item_upsert", "item_patch"}:
         item = payload.get("item")
         if not isinstance(item, Mapping):
             raise MessageStreamError("结构化 block.delta 缺少 item")
-        items = block.setdefault("items", [])
+        items = block["items"] = list(block.get("items", ()))
         item_id = item.get("id")
         found = False
         if isinstance(item_id, str):

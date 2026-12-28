@@ -5,9 +5,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal, cast
 
+from pydantic import BaseModel, ConfigDict, Field
+
 from app.core.config_sources import ConfigSource
 from app.core.path_utils import get_user_config_root
 from app.gateway.runtime.consumer_protocol import GatewayRuntimeConsumerApplyResult
+from app.schemas.canonical_params import CanonicalGatewayId
 from app.services.infrastructure.resource_platform.observation.source_update_policy import (
     SourceUpdatePolicy,
 )
@@ -15,6 +18,28 @@ from app.services.infrastructure.resource_platform.sources.skill_source_config i
     SkillSourceConfig,
 )
 from configs.inheritance import ConfigGraph
+
+
+class GatewayUserDataSource(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    gateway_id: CanonicalGatewayId | None = None
+    connection_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]+$")
+
+
+class _UserDataCategory(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    enabled: bool = True
+
+
+class GatewayUserDataConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    shared_source: GatewayUserDataSource = GatewayUserDataSource()
+    memory: _UserDataCategory = _UserDataCategory()
+    skills: _UserDataCategory = _UserDataCategory()
+    instructions: _UserDataCategory = _UserDataCategory()
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,6 +85,7 @@ class GatewayConfig:
     graph: ConfigGraph | None = field(default=None, repr=False, compare=False)
     inline_path: Path | None = None
     entry_path: Path | None = None
+    user_data: GatewayUserDataConfig = field(default_factory=GatewayUserDataConfig)
 GatewayConfigRuntimeApplier = Callable[
     [GatewayConfig, GatewayConfig, str, Callable[[], None]],
     Awaitable[GatewayRuntimeConsumerApplyResult],

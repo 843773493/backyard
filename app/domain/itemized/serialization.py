@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 
 from app.domain.itemized.errors import ItemSchemaError
+from app.domain.itemized.hashing import _ensure_json_value, is_frozen_json_container
 from app.domain.itemized.identity.refs import selection_ref_identity
 from app.domain.itemized.validation import _non_empty_string
 
@@ -19,7 +20,9 @@ _VOLATILE_REQUEST_KEYS = frozenset({
 
 def _hash_safe_value(value: object) -> object:
     """构造可规范化 JSON 副本，不以字段名改写正文。"""
-    if isinstance(value, Mapping):
+    if type(value) is str or is_frozen_json_container(value):
+        return value
+    if type(value) is dict or isinstance(value, Mapping):
         if not all(isinstance(key, str) for key in value):
             raise ItemSchemaError("hash preimage object key 必须是字符串")
         return {key: _hash_safe_value(child) for key, child in value.items()}
@@ -43,6 +46,13 @@ def normalize_wire_request(value: object) -> object:
             if key.casefold() not in _VOLATILE_REQUEST_KEYS
         }
     return _hash_safe_value(value)
+
+
+def require_normalized_wire_request(value: object, path: str) -> None:
+    """校验已隔离的 JSON，无需再复制整份请求来比较。"""
+    _ensure_json_value(value, path, allow_tuple=False)
+    if isinstance(value, Mapping) and any(key.casefold() in _VOLATILE_REQUEST_KEYS for key in value):
+        raise ItemSchemaError(f"{path} 必须已规范化，不得包含认证、传输或易变字段")
 
 
 def _contribution_order_key(value: object) -> tuple[int, str]:
@@ -91,4 +101,5 @@ __all__ = [
     "normalize_wire_request",
     "ordered_selection",
     "project_declared_tools",
+    "require_normalized_wire_request",
 ]

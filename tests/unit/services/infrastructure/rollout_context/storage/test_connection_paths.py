@@ -90,18 +90,18 @@ def test_native_inspection_failure_preserves_type_and_recovers(
     index_path: Path, connection_mode: tuple[bool, bool],
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
 ) -> None:
-    original = Path.is_symlink
+    original = Path.lstat
     failure = PermissionError(errno.EACCES, f"原生检查失败 {index_path}", str(index_path))
     before = index_path.read_bytes()
 
-    def is_symlink(path):
+    def inspect(path):
         if path == index_path:
             raise failure
         return original(path)
 
     read_only, frozen = connection_mode
     with monkeypatch.context() as patch:
-        patch.setattr(Path, "is_symlink", is_symlink)
+        patch.setattr(Path, "lstat", inspect)
         with pytest.raises(PermissionError) as caught:
             _RolloutSQLiteConnection.open(index_path, read_only=read_only, frozen_source=frozen)
     assert caught.value.__cause__ is failure

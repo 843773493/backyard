@@ -31,10 +31,7 @@ from app.domain.itemized.identity.refs import ContextRef, selection_ref_identity
 from app.domain.itemized.plans.contributions import ContextContribution
 from app.domain.itemized.plans.request import ContextRequestPlan
 from app.domain.itemized.records import CanonicalItemRecord
-from app.domain.itemized.serde.registry import parse_context_ref
-from app.services.infrastructure.rollout_context.runtime.context_sources.agent_memory import (
-    MEMORY_CONTEXT_SOURCE,
-)
+from app.domain.itemized.serde.registry import parse_frozen_context_ref
 from app.services.mapping.itemized.canonical_langchain import (
     project_summary_source,
     summary_source_groups,
@@ -55,7 +52,8 @@ def request_ref(plan: ContextRequestPlan, source: ContextContribution) -> Contex
 
 
 def inherited_source_selection(
-    snapshot: ContextAssemblySnapshot, source_refs: Sequence[ContextRef], *, replacement_ids: frozenset[str] = frozenset(),
+    snapshot: ContextAssemblySnapshot, source_refs: Sequence[ContextRef], *, eligible: set[str],
+    replacement_ids: frozenset[str] = frozenset(),
     source_positions: Mapping[str, int] | None = None,
 ) -> tuple[list[ProviderProfileItemFrame], set[str], set[str], list[tuple[int, ProviderProfileItemFrame]]]:
     """只复用连续 canonical 前缀。范围内未能连续复用的来源按原锚点投影。"""
@@ -63,7 +61,7 @@ def inherited_source_selection(
     if binding is None:
         raise ValueError("派生来源 assembly 缺少冻结 prefix")
     source_ids = {source.contribution_id for source in snapshot.contributions
-                  if binding.root is not None and source.source_binding is not None and any(
+                  if source.contribution_id in eligible and binding.root is not None and source.source_binding is not None and any(
                       (source.source_binding.source_ref, source.source_revision) == (original.source_identity, original.revision)
                       for original in binding.root.sources)}
     if source_positions is not None:
@@ -92,7 +90,7 @@ def inherited_source_selection(
             inherited_ids.update(ids)
         else:
             included = tuple(ref for ref in frame.item_refs
-                             if ref.source_identity != MEMORY_CONTEXT_SOURCE.source_id
+                             if ref.ref_id in eligible
                              and (source_positions is None or ref.ref_id in source_positions))
             if not included:
                 continue
@@ -137,18 +135,17 @@ def compile_derived_request(
     if text_range is not None and (refs != (text_range.ref,) or input_messages or replacement_message is not None):
         raise ValueError("derived-source-mismatch: 文本分片必须只读唯一原件，不混入其它摘要")
     replacement_refs = (() if replacement_message is None else
-                        tuple(parse_context_ref(ref) for ref in replacement_message.body["coverage"]))
+                        tuple(parse_frozen_context_ref(ref) for ref in replacement_message.body["coverage"]))
     replacement_ids = {ref.ref_id for ref in replacement_refs}
     replacement_start = 0
     if replacement_refs:
         replacement_start = refs.index(replacement_refs[0])
         if refs[replacement_start:replacement_start + len(replacement_refs)] != replacement_refs:
             raise ValueError("derived-source-mismatch: 冻结摘要不是所选范围的完整连续子段")
+    tool_ref = tool_set.bind(session_id=session_id, thread_id=thread_id, plan_id=plan_id)
     state = initial_epoch_state(
         provider_profile=provider_profile,
-        tool_compatibility_key=tool_set.compatibility_key(tool_set.bind(
-            session_id=session_id, thread_id=thread_id, plan_id=plan_id,
-        )),
+        tool_compatibility_key=tool_set.compatibility_key(tool_ref),
     )
     root = None
     frames: list[ProviderProfileItemFrame] = []
@@ -166,9 +163,9 @@ def compile_derived_request(
                            tool_compatibility_key=state.tool_compatibility_key)
         inherited_frames, inherited_ids, source_ids, deferred = inherited_source_selection(
             source_snapshot, refs, replacement_ids=frozenset(replacement_ids | ({text_range.ref.ref_id} if text_range is not None else set())),
-            source_positions=source_positions,
+            eligible={source.contribution_id for source in source_contributions}, source_positions=source_positions,
         )
-        if root is not None and source_positions is not None:
+        if root is not None:
             identities = {(source.source_binding.source_ref, source.source_revision) for source in source_contributions
                           if source.contribution_id in source_ids and source.source_binding is not None
                           and source.contribution_kind == "prompt" and source.root_placement == "root_eligible"}
@@ -224,8 +221,8 @@ def compile_derived_request(
                      *((replacement_message,) if replacement_message is not None else ()), instruction)
     plan = ContextRequestPlan(
         session_id=session_id, thread_id=thread_id, plan_id=plan_id, refs=(),
-        contributions=contributions, tool_snapshot=tool_set.tools,
-        tool_set_refs=(tool_set.bind(session_id=session_id, thread_id=thread_id, plan_id=plan_id),),
+        contributions=contributions, tool_snapshot=tool_ref.snapshot_tools(),
+        tool_set_refs=(tool_ref,),
         selection_policy="derived_request",
     )
     bodies = {source.contribution_id: source.body for source in contributions}
@@ -291,7 +288,7 @@ def compile_derived_request(
     append_message(instruction)
     state = append_items(state, frames, desired_provider_profile=provider_profile,
                          desired_tool_compatibility_key=state.tool_compatibility_key)
-    return replace(plan, refs=tuple(request_refs)), ContextSealPreparation(
+    return plan.with_same_tool_snapshot(refs=tuple(request_refs)), ContextSealPreparation(
         prefix_state=state, root=root, tool_set=tool_set, previous_assembly_id=None,
     ), bodies
 

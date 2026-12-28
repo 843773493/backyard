@@ -213,7 +213,7 @@ def installed_gateway_app():
 
 
 @pytest.mark.parametrize("saved_state", ["builtin_restart", "user_restart", "discarded"])
-def test_installed_upgrade_publishes_saved_window_only_with_builtin_restart_changes(
+def test_installed_upgrade_only_publishes_inherited_defaults(
     request: pytest.FixtureRequest, integration_workspace_root_path: str, saved_state: str,
 ) -> None:
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
@@ -280,22 +280,30 @@ def test_installed_upgrade_publishes_saved_window_only_with_builtin_restart_chan
             ).raise_for_status()
             assert discard.json()["data"]["state"] == "discarded"
 
+    local_path = workspace.parent / "backyard-home/config/gateway_local.jsonc"
+    if saved_state == "user_restart":
+        settings["runtime"]["gateway"]["process"]["health"]["request_timeout_seconds"] = 4
+        local_path.write_text(json.dumps(local, ensure_ascii=False), encoding="utf-8")
+    original = local_path.read_bytes()
     with start("0.0.75") as (case, _):
         after = case.document(LOCAL)
         projection = case.client.get("/api/gateway/config/auxiliary-windows").raise_for_status().json()["data"]
-        if saved_state == "builtin_restart":
-            assert after["active_revision"] > before["active_revision"]
-            assert after["status"]["state"] == "active"
-            assert after["effective"]["runtime"]["gateway"]["process"]["health"]["poll_interval_seconds"] == 0.5
-            assert projection == {"gateway_id": gateway_id, "windows": windows}
-            events = case.client.get("/api/gateway/config/events").raise_for_status().json()["data"]["events"]
-            assert events[-1]["result"] == "applied"
-            assert set(events[-1]["applied_paths"]) == {"/auxiliary_windows", "/" + "/".join((*health_path, "poll_interval_seconds"))}
-        else:
-            assert after["active_revision"] == before["active_revision"]
-            assert after["status"]["state"] == ("discarded" if saved_state == "discarded" else "pending_restart")
-            assert projection == {"gateway_id": gateway_id, "windows": {}}
+        assert after["active_revision"] > before["active_revision"]
+        assert after["status"]["state"] == ("discarded" if saved_state == "discarded" else "pending_restart")
+        if saved_state != "discarded":
+            assert after["status"]["candidate_ref"] == saved["status"]["candidate_ref"]
+        health = after["effective"]["runtime"]["gateway"]["process"]["health"]
+        assert health["poll_interval_seconds"] == 0.5
+        assert health["request_timeout_seconds"] == before["effective"]["runtime"]["gateway"]["process"]["health"]["request_timeout_seconds"]
+        assert projection == {"gateway_id": gateway_id, "windows": {}}
+        events = case.client.get("/api/gateway/config/events").raise_for_status().json()["data"]["events"]
+        assert events[-1]["result"] == "applied"
+        assert events[-1]["applied_paths"] == ["/" + "/".join((*health_path, "poll_interval_seconds"))]
+        assert local_path.read_bytes() == original
 
     if saved_state == "builtin_restart":
         with start("0.0.75") as (case, _):
-            assert case.document(LOCAL)["active_revision"] == after["active_revision"]
+            reopened = case.document(LOCAL)
+            assert reopened["active_revision"] == after["active_revision"]
+            assert reopened["status"]["candidate_ref"] == saved["status"]["candidate_ref"]
+            assert case.client.get("/api/gateway/config/events").raise_for_status().json()["data"]["events"] == events

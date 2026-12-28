@@ -167,7 +167,6 @@
 .composer-actions-left { flex: 1 1 0; }
 .composer-actions-right { flex: 0 0 auto; }
 .send-button[aria-disabled="true"] { opacity: 0.45; cursor: default; }
-.composer-hint.composer-slash-status { color: var(--bkyd-chat-input-foreground); }
 @container composer (width < 600px) {
   .composer-hint:not(.composer-slash-status) { display: none; }
 }

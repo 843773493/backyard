@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import errno
 import hashlib
 import json
 import os
@@ -14,6 +15,7 @@ import sqlite3
 import sys
 import threading
 import time
+import weakref
 from collections.abc import Callable
 from contextlib import ExitStack, closing
 from dataclasses import dataclass, field
@@ -139,6 +141,7 @@ class E2ETestControlHarness:
         self._barriers: dict[tuple[str, str], _Barrier] = {}
         self._phase_matches: dict[str, _PhaseMatch] = {}
         self._counters: dict[str, int] = {}
+        self._planned_origins: dict[str, list[tuple[str, int]]] = {}
         self._residency_seconds = 0.0
         self._wait_ns = 0
         self._wait_utc = datetime.now(UTC)
@@ -146,6 +149,7 @@ class E2ETestControlHarness:
         self._origin = "section8-" + secrets.token_hex(12)
         self._token = secrets.token_hex(24)
         self._stopped = False
+        self._persistent_clients: set[socket.socket] = set()
         self.events: list[dict[str, object]] = []
         self._cassette_path: Path | None = None
         self._process_controls: dict[str, Callable[[str], object]] = {}
@@ -154,10 +158,26 @@ class E2ETestControlHarness:
 
         class Handler(socketserver.StreamRequestHandler):
             def handle(self) -> None:
-                line = self.rfile.readline()
-                if not line:
-                    return
-                request = json.loads(line)
+                try:
+                    while not harness._stopped:
+                        try:
+                            line = self.rfile.readline()
+                        except (ConnectionResetError, ConnectionAbortedError):
+                            # 等待下一条命令时对端退出，Windows 也可能报告 WSAECONNABORTED。
+                            return
+                        if not line:
+                            return
+                        request = json.loads(line)
+                        self._respond(request)
+                        if request.get("action") not in ("identifier", "phase", "clock"):
+                            return
+                        with harness._condition:
+                            harness._persistent_clients.add(self.request)
+                finally:
+                    with harness._condition:
+                        harness._persistent_clients.discard(self.request)
+
+            def _respond(self, request: dict[str, object]) -> None:
                 if request.get("token") != harness._token:
                     raise PermissionError("test control token 无效")
                 try:
@@ -192,13 +212,24 @@ class E2ETestControlHarness:
             self._cleanup = cleanup.pop_all()
 
     def close(self) -> None:
-        with self._cleanup, self._condition:
+        with self._cleanup, self._condition, ExitStack() as clients:
             self._stopped = True
             for barrier in self._barriers.values():
                 barrier.released.set()
             for match in self._phase_matches.values():
                 match.barrier.released.set()
             self._condition.notify_all()
+            for client in self._persistent_clients:
+                clients.callback(self._stop_reader, client)
+
+    @staticmethod
+    def _stop_reader(client: socket.socket) -> None:
+        try:
+            client.shutdown(socket.SHUT_RD)
+        except OSError as error:
+            # 对端强退与停机并发时，已断开的读端无需再次唤醒。
+            if error.errno != errno.ENOTCONN:
+                raise
 
     def _join_thread(self) -> None:
         self._thread.join(timeout=10)
@@ -265,7 +296,10 @@ class E2ETestControlHarness:
     def bind_cassette(self, path: Path) -> None:
         self._cassette_path = path
 
-    def plan_model_calls(self, session_id: str, thread_id: str, interactions: list[dict[str, object]]) -> list[str]:
+    def plan_model_calls(
+        self, session_id: str, thread_id: str, interactions: list[dict[str, object]], *,
+        origins: list[str] | None = None,
+    ) -> list[str]:
         """真实 API identity + factory 的未来 ID；不按请求先后分派响应。"""
         if self._cassette_path is None:
             raise RuntimeError("精确回放 asset 尚未绑定")
@@ -273,6 +307,10 @@ class E2ETestControlHarness:
         with self._condition:
             cassette = json.loads(self._cassette_path.read_text(encoding="utf-8"))
             ordinal = self._counters.get(namespace, 0)
+            if origins is not None and (
+                len(origins) != len(interactions) or any(origin not in ("turn", "internal") for origin in origins)
+            ):
+                raise ValueError("并发模型计划须逐条声明执行来源")
             ids = []
             for offset, interaction in enumerate(interactions):
                 call_id = str(UUID(hex=deterministic_uuid7(namespace, ordinal + offset, self._id_epoch_ms)))
@@ -286,6 +324,9 @@ class E2ETestControlHarness:
             temporary = self._cassette_path.with_suffix(".writing")
             temporary.write_text(json.dumps(cassette, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
             temporary.replace(self._cassette_path)
+            if origins:
+                # 同一 Thread 的后台派生和主回复可以任意先后申请身份，严格保留各自的计划。
+                self._planned_origins[namespace] = [(origin, ordinal + i) for i, origin in enumerate(origins)]
             return ids
 
     def next_uuid(self, namespace: str, offset: int = 0) -> str:
@@ -333,10 +374,10 @@ class E2ETestControlHarness:
         if action == "plan_chat":
             from app.testing.model_stream import build_cassette, chat_completion_frames
 
-            model = cast(str, request.get("model", "big-pickle"))
+            model = cast(str, request.get("model", "fixture-chat"))
             interactions = [build_cassette(
                 asset_id="planned-chat", model=cast(str, response.get("model", model)),
-                url=cast(str, request.get("url", "https://opencode.ai/zen/v1/chat/completions")),
+                url=cast(str, request.get("url", "https://provider.invalid/v1/chat/completions")),
                 status=cast(int, response.get("status", 200)),
                 frames=chat_completion_frames(
                     response_id=cast(str, response["response_id"]), model=cast(str, response.get("model", model)),
@@ -345,7 +386,10 @@ class E2ETestControlHarness:
                     usage=cast(dict[str, object] | None, response.get("usage")),
                 ),
             ).raw["interactions"][0] for response in cast(list[dict[str, object]], request["responses"])]
-            return self.plan_model_calls(cast(str, request["session_id"]), cast(str, request["thread_id"]), interactions)
+            return self.plan_model_calls(
+                cast(str, request["session_id"]), cast(str, request["thread_id"]), interactions,
+                origins=cast(list[str] | None, request.get("origins")),
+            )
         if action == "plan_model":
             return self.plan_model_calls(cast(str, request["session_id"]), cast(str, request["thread_id"]), cast(list[dict[str, object]], request["interactions"]))
         if action == "next_uuid":
@@ -458,9 +502,19 @@ class E2ETestControlHarness:
             if action == "identifier":
                 namespace = cast(str, request["namespace"])
                 ordinal = self._counters.get(namespace, 0)
+                if planned := self._planned_origins.get(namespace):
+                    origin = request.get("origin")
+                    index = next((i for i, (kind, _) in enumerate(planned) if kind == origin), None)
+                    if index is None:
+                        raise ValueError(f"未登记的并发模型调用来源: {origin}")
+                    _, assigned = planned.pop(index)
+                    if not planned:
+                        del self._planned_origins[namespace]
+                else:
+                    assigned = ordinal
                 self._counters[namespace] = ordinal + 1
                 epoch = request.get("epoch_ms")
-                return deterministic_uuid7(namespace, ordinal, self._id_epoch_ms if epoch is None else cast(int, epoch))
+                return deterministic_uuid7(namespace, assigned, self._id_epoch_ms if epoch is None else cast(int, epoch))
             if action == "clock":
                 return {"residency_seconds": self._residency_seconds, "wait_ns": self._wait_ns, "wait_utc": self._wait_utc.isoformat(), "origin": self._origin}
             if action == "deadline":
@@ -474,11 +528,28 @@ class E2ETestControlHarness:
         raise ValueError(f"未知外置控制操作: {action!r}")
 
 
+class ControlConnection:
+    """同步请求仍逐条往返，连接随创建它的线程或控制端口对象释放。"""
+
+    def __init__(self, address: dict[str, object], timeout: int = 30) -> None:
+        self.pid = os.getpid()
+        self._address = address
+        with ExitStack() as cleanup:
+            self._socket = cleanup.enter_context(socket.create_connection(
+                (cast(str, address["host"]), cast(int, address["port"])), timeout=timeout,
+            ))
+            self._reader = cleanup.enter_context(self._socket.makefile("rb"))
+            self.close = weakref.finalize(self, cleanup.pop_all().close)
+
+    def request(self, payload: dict[str, object]) -> object:
+        self._socket.sendall(json.dumps({**payload, "token": self._address["token"], "pid": self.pid}).encode() + b"\n")
+        result = json.loads(self._reader.readline())
+        if "error" in result:
+            raise RuntimeError(result["error"])
+        return result["value"]
+
+
 def control_request(address: dict[str, object], payload: dict[str, object]) -> object:
-    with socket.create_connection((cast(str, address["host"]), cast(int, address["port"])), timeout=1200 if payload.get("action") in {"phase", "process"} else 30) as connection:
-        connection.sendall(json.dumps({**payload, "token": address["token"], "pid": os.getpid()}).encode() + b"\n")
-        with connection.makefile("rb") as stream:
-            result = json.loads(stream.readline())
-    if "error" in result:
-        raise RuntimeError(result["error"])
-    return result["value"]
+    timeout = 1200 if payload.get("action") in {"phase", "process"} else 30
+    with closing(ControlConnection(address, timeout)) as connection:
+        return connection.request(payload)

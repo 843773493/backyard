@@ -40,6 +40,9 @@ from app.services.infrastructure.rollout_context.activation.common import (
 from app.services.infrastructure.rollout_context.activation.schema import (
     require_resource_activation_schema,
 )
+from app.services.infrastructure.rollout_context.assembly.validation import (
+    sealed_model_call_id,
+)
 from app.services.infrastructure.rollout_context.runtime.detail_manifest import (
     RESOURCE_BODY_OWNER,
     DetailUnavailableError,
@@ -57,6 +60,13 @@ from app.services.infrastructure.rollout_context.storage.transaction import (
     strict_optional_text,
     strict_text,
 )
+
+
+def require_activation_read_schema(snapshot: RolloutReadSnapshot) -> None:
+    """只读事务固定了 DDL 和版本行，逐份正文仍核验实际 binding 和摘要。"""
+    if not snapshot.activation_schema_verified:
+        require_resource_activation_schema(snapshot.connection)
+        snapshot.activation_schema_verified = True
 
 
 def validate_view_activation_owners(
@@ -222,7 +232,7 @@ class ResourceActivationReadMixin:
             session_id, thread_id, checkpoint_ns,
         ) as snapshot:
             connection = snapshot.connection
-            self.require_schema(connection)
+            require_activation_read_schema(snapshot)
             raw = self._read_raw_snapshot(
                 connection,
                 session_id=session_id,
@@ -250,7 +260,7 @@ class ResourceActivationReadMixin:
             session_id, thread_id, checkpoint_ns,
         ) as snapshot:
             connection = snapshot.connection
-            self.require_schema(connection)
+            require_activation_read_schema(snapshot)
             row = connection.execute(
                 "SELECT activation_snapshot_id FROM resource_activation_snapshots "
                 "WHERE session_id = ? AND thread_id = ? "
@@ -279,7 +289,7 @@ class ResourceActivationReadMixin:
             admission.session_id, admission.thread_id, checkpoint_ns,
         ) as snapshot:
             connection = snapshot.connection
-            self.require_schema(connection)
+            require_activation_read_schema(snapshot)
             execution = connection.execute(
                 "SELECT turn_id, execution_origin, job_id, admission_idempotency_key, "
                 "attempt, resumed_from_execution_id, replay_of_execution_id "
@@ -370,17 +380,16 @@ class ResourceActivationReadMixin:
         ) as read_snapshot, self._storage.storage.read_connection(
             session_id, thread_id, checkpoint_ns, snapshot=read_snapshot,
         ) as connection:
-            self._storage.storage._require_current_rollout_format(connection)
-            self.require_schema(connection)
+            require_activation_read_schema(read_snapshot)
             row = connection.execute(
                 f"SELECT {','.join(ASSEMBLY_BINDING_COLUMNS)}, "
-                "execution_id,turn_id,plan_hash,request_hash,replay_retired_at FROM context_assemblies "
+                "execution_id,turn_id,model_call_id,replay_retired_at FROM context_assemblies "
                 "WHERE assembly_id = ?",
                 (assembly_id,),
             ).fetchone()
             if row is None:
                 return None
-            _, owner_session, owner_thread, activation_id, execution_id, turn_id, plan_hash, request_hash, retired_at = row
+            _, owner_session, owner_thread, activation_id, execution_id, turn_id, latest_call_id, retired_at = row
             if activation_id is None and retired_at is None:
                 return None
             historical_owner = (strict_text(owner_session, field="session_id"), strict_text(owner_thread, field="thread_id"))
@@ -391,6 +400,10 @@ class ResourceActivationReadMixin:
                 raise ResourceActivationStoreError(
                     LINEAGE_BODY_UNAVAILABLE_CODE, f"请求已退役，资源激活正文不可用: {assembly_id}",
                 )
+            model_call_id = sealed_model_call_id(
+                connection, assembly_id=assembly_id, session_id=owner_session, thread_id=owner_thread,
+                execution_id=execution_id, latest_call_id=latest_call_id,
+            )
             raw = self._read_raw_snapshot(
                 connection,
                 session_id=historical_owner[0],
@@ -403,6 +416,10 @@ class ResourceActivationReadMixin:
                     storage_owner=(session_id, thread_id), snapshot=read_snapshot,
                 ),
             )
+        if activation.snapshot_kind == "model_call" and activation.model_call_id != model_call_id:
+            raise ResourceActivationStoreError(
+                SNAPSHOT_CONFLICT_CODE, f"assembly 与 activation 模型调用不一致: {assembly_id}"
+            )
         if (*historical_owner, execution_id, turn_id) != (
             activation.owner_session_id, activation.owner_thread_id,
             activation.execution_id, activation.turn_id,
@@ -411,7 +428,7 @@ class ResourceActivationReadMixin:
                 SNAPSHOT_CONFLICT_CODE, f"assembly 与 activation 真实 owner 不一致: {assembly_id}"
             )
         record = dict(zip(ASSEMBLY_BINDING_COLUMNS, row[:4], strict=True))
-        return {**record, "plan_hash": plan_hash, "request_hash": request_hash, "snapshot": activation}
+        return {**record, "model_call_id": model_call_id, "snapshot": activation}
 
     def _read_raw_snapshot(
         self,

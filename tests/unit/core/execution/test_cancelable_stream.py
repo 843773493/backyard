@@ -72,6 +72,48 @@ async def test_cancelable_stream_cancels_pending_read_and_awaits_close(
 
 
 @pytest.mark.asyncio
+async def test_scope_cancellation_wins_when_tail_is_ready(
+    turn_execution_scope: TurnExecutionScope,
+) -> None:
+    closes = 0
+
+    async def source() -> AsyncIterator[str]:
+        nonlocal closes
+        try:
+            yield "tool_calls"
+            await turn_execution_scope.cancel("user_requested")
+            yield "usage"
+        finally:
+            closes += 1
+
+    async with CancelableStream(source(), turn_execution_scope.cancellation_signal) as reader:
+        assert await anext(reader) == "tool_calls"
+        with pytest.raises(ScopeCancelledError, match="user_requested"):
+            await anext(reader)
+        assert closes == 1
+    assert closes == 1
+
+
+@pytest.mark.asyncio
+async def test_stream_preserves_usage_and_late_provider_error(
+    turn_execution_scope: TurnExecutionScope,
+) -> None:
+    failure = RuntimeError("上游尾帧异常")
+
+    async def source() -> AsyncIterator[str]:
+        yield "tool_calls"
+        yield "usage"
+        raise failure
+
+    async with CancelableStream(source(), turn_execution_scope.cancellation_signal) as reader:
+        assert await anext(reader) == "tool_calls"
+        assert await anext(reader) == "usage"
+        with pytest.raises(RuntimeError) as raised:
+            await anext(reader)
+        assert raised.value is failure
+
+
+@pytest.mark.asyncio
 async def test_cancelable_stream_does_not_interrupt_chunk_processing(
     turn_execution_scope: TurnExecutionScope,
 ) -> None:

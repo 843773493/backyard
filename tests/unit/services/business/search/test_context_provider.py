@@ -197,7 +197,7 @@ def test_context_options_cannot_change_target_or_apply_to_other_category(model):
         model.model_validate({**fields, "category": "context", "query": "query", "context": {"sources": []}})
 
 
-async def test_old_and_unified_http_entries_keep_same_revision_conflict(context_http):
+async def test_context_and_unified_search_http_entries_keep_same_revision_conflict(context_http):
     import httpx
 
     owner = {"resource_identity": workspace_session_inventory_identity(BACKEND_WORKSPACE_ID),
@@ -214,6 +214,7 @@ async def test_old_and_unified_http_entries_keep_same_revision_conflict(context_
         assert response.status_code == 409, response.text
         assert response.headers["X-Request-ID"] == response.json()["request_id"] == "req_context_stale"
         detail = response.json()["detail"]
+        assert detail["owner"] == "context_revision", detail
         assert detail["code"] == "snapshot_changed" and detail["expected_revision"] == "stale"
         assert detail["actual_revision"] and detail["actual_revision"] != "stale"
 

@@ -38,6 +38,7 @@ import { ReplyNotificationSettings } from '../../notifications/replyNotification
 import { captureAppearanceReadingState, type AppearanceReadingState } from './appearanceReadingState.js';
 import { auxiliaryWindowSettings } from './auxiliaryWindowSettings.js';
 import { networkSettings } from './networkSettings.js';
+import { UserDataSettings } from './userDataSettings.js';
 import { selectPluginTheme } from '../../extensions/packages/pluginThemes.js';
 import { t } from '../../../../shared/core/i18n/index.js';
 import { getGatewayMaintenanceStatus, retryGatewayMaintenanceUnit, setGatewayMaintenancePaused } from '../../../../web/src/gatewayApi.js';
@@ -47,11 +48,11 @@ import catalogStyles from '../models/compactionPolicyCatalog.css?text';
 import styles from './management.css?text';
 import './management.css';
 
-const pageCategory = { vault: 'vault', connections: 'connections', credentials: 'connections', appearance: 'client', notifications: 'client', updates: 'updates', channels: 'plugins', network: 'network', auxiliaryWindows: 'auxiliaryWindows', maintenance: 'runtime' } as const;
+const pageCategory = { userData: 'userData', vault: 'vault', connections: 'connections', credentials: 'connections', appearance: 'client', notifications: 'client', updates: 'updates', channels: 'plugins', network: 'network', auxiliaryWindows: 'auxiliaryWindows', maintenance: 'runtime' } as const;
 const pageTitle = { vault: 'settings.category.vault', connections: 'gateway.control.connections', credentials: 'gateway.control.connectionsAndCredentials',
   appearance: 'settings.client.appearance', notifications: 'settings.notifications.title', updates: 'settings.updateSource.title',
   channels: 'channels.title', network: 'settings.category.network', auxiliaryWindows: 'workbench.auxiliaryWindows.title',
-  maintenance: 'settings.maintenance.title' } as const;
+  userData: 'settings.category.userData', maintenance: 'settings.maintenance.title' } as const;
 
 export interface ManagementViewState {
   page: keyof typeof pageCategory | null;
@@ -91,6 +92,8 @@ export class SettingsManagementView extends Disposable {
   private readonly body = document.createElement('div');
   constructor(private readonly element: HTMLElement, private readonly visible: (active: boolean) => void,
     private readonly openBackgroundImages: () => void,
+    private readonly importDefinitions: () => Promise<void>,
+    private readonly openCategory: (category: SettingsCategory) => Promise<void>,
     private readonly layout: () => void,
     @IQuickInputService private readonly quick: IQuickInputService,
     @IStorageService private readonly storage: IStorageService,
@@ -157,7 +160,7 @@ export class SettingsManagementView extends Disposable {
     this.page = searching ? undefined : category === 'updates' ? 'updates'
       : category === 'client' ? (request.settingsSection === 'notifications' ? 'notifications'
         : isAppearanceSection(request.settingsSection) ? 'appearance' : undefined)
-      : category === 'network' || category === 'vault' || category === 'auxiliaryWindows' ? (source ? category : undefined)
+      : category === 'network' || category === 'vault' || category === 'auxiliaryWindows' || category === 'userData' ? (source ? category : undefined)
       : request.managementPage ?? (restored ? restored.page ?? undefined : defaultPage);
     this.restoreAppearance = this.page === 'appearance' ? restored?.appearance : undefined;
     if (this.page && pageCategory[this.page] !== category) this.page = undefined;
@@ -170,7 +173,7 @@ export class SettingsManagementView extends Disposable {
     if (!this.paneVisible || this.source !== source) return;
     if (this.saveAction) this.saveStatus.update(source, this.saveAction);
     if (this.page === 'network') this.renderNetwork(source);
-    if (this.page === 'auxiliaryWindows') this.render();
+    if (this.page === 'auxiliaryWindows' || this.page === 'userData') this.render();
   }
   focus(): void {
     const appearance = this.restoreAppearance && this.surface.content.querySelector<HTMLElement>('.appearance-settings');
@@ -190,19 +193,18 @@ export class SettingsManagementView extends Disposable {
     this.saveAction = undefined;
     const action = (id: string, label: string, icon: string, run: () => Promise<unknown> | void) =>
       this.actions.add(new Action(id, label, ThemeIcon.asClassName(ThemeIcon.fromId(icon)), true, () => this.run(run)));
-    if ((this.page === 'network' || this.page === 'auxiliaryWindows') && this.source) {
+    if ((this.page === 'network' || this.page === 'auxiliaryWindows' || this.page === 'userData') && this.source) {
       const source = this.source;
-      const network = this.page === 'network';
-      if (!network && source.location.gateway_id !== this.lifetime.entryGatewayId) {
+      if (this.page === 'auxiliaryWindows' && source.location.gateway_id !== this.lifetime.entryGatewayId) {
         this.saveStatus.update();
         this.toolbar.setActions([]);
         return;
       }
-      this.saveAction = action(network ? 'settings.network.save' : 'settings.auxiliaryWindows.save', t('configuration.entities.save'), 'save', () => source.saveOrQuery());
+      this.saveAction = action(`settings.${this.page}.save`, t('configuration.entities.save'), 'save', () => source.saveOrQuery());
       this.saveStatus.update(source, this.saveAction);
-      const sourceAction = action(network ? 'settings.network.source' : 'settings.auxiliaryWindows.source', t('configuration.entities.openJsonc'), 'json', () =>
+      const sourceAction = action(`settings.${this.page}.source`, t('configuration.entities.openJsonc'), 'json', () =>
         this.commands.executeCommand('backyard.settings.openSource', { location: source.location }));
-      this.toolbar.setActions([this.saveAction], [sourceAction, ...(network ? [
+      this.toolbar.setActions([this.saveAction], [sourceAction, ...(this.page === 'network' ? [
         action('settings.network.secrets', t('settings.secrets.manage'), 'key', () =>
           this.commands.executeCommand('backyard.settings.secrets', source.location)),
       ] : [])]);
@@ -324,6 +326,14 @@ export class SettingsManagementView extends Disposable {
     }
     if (this.page === 'network') {
       this.renderNetwork(this.source!);
+      return;
+    }
+    if (this.page === 'userData') {
+      const source = this.source!;
+      this.surface.render(<UserDataSettings key={JSON.stringify([source.resource.toString(), source.location.gateway_connection_id])}
+        source={source} menus={this.menus} check={() => this.lifetime.check()}
+        importDefinitions={() => this.run(this.importDefinitions)}
+        openCategory={category => this.run(() => this.openCategory(category))} />);
       return;
     }
     if (this.page === 'auxiliaryWindows') {

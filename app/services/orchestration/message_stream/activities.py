@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Protocol
 
-from app.core.failures import failure_detail
+from app.core.failures import failure_detail, redact_failure_locations
 from app.core.model_delta_context import get_current_model_delta_sink
 from app.services.infrastructure.message_stream_store import MessageStreamWriter
 
@@ -191,7 +191,7 @@ class ActivityRuntime:
         side_effect_policy: str = "unknown",
         resource_refs: tuple[str, ...] = (),
         detail: Mapping[str, object] | None = None,
-    ) -> dict[str, object]:
+    ) -> dict[str, object] | None:
         payload: dict[str, object] = {
             "activity_id": activity_id,
             "kind": kind,
@@ -210,7 +210,7 @@ class ActivityRuntime:
         if detail is not None:
             payload["detail"] = dict(detail)
         payload = self._normalize(kind, payload)
-        return await self.writer.commit("activity.started", payload)
+        return await self.writer.emit("activity.started", payload)
 
     async def updated(
         self,
@@ -220,7 +220,7 @@ class ActivityRuntime:
         status: str = "running",
         summary: str | None = None,
         detail: Mapping[str, object] | None = None,
-    ) -> dict[str, object]:
+    ) -> dict[str, object] | None:
         if status not in {"running", "waiting", "stopping"}:
             raise ValueError(f"Activity updated 不接受终态: status={status}")
         payload: dict[str, object] = {
@@ -234,7 +234,7 @@ class ActivityRuntime:
         if detail is not None:
             payload["detail"] = dict(detail)
         payload = self._normalize(kind, payload)
-        return await self.writer.commit("activity.updated", payload)
+        return await self.writer.emit("activity.updated", payload)
 
     async def completed(
         self,
@@ -243,7 +243,7 @@ class ActivityRuntime:
         kind: str,
         outcome: str = "success",
         summary: str | None = None,
-    ) -> dict[str, object]:
+    ) -> dict[str, object] | None:
         if outcome not in {
             "success",
             "user_interrupt",
@@ -259,7 +259,7 @@ class ActivityRuntime:
         }
         if summary is not None:
             payload["summary"] = summary
-        return await self.writer.commit("activity.completed", self._normalize(kind, payload))
+        return await self.writer.emit("activity.completed", self._normalize(kind, payload))
 
     async def failed(
         self,
@@ -269,7 +269,7 @@ class ActivityRuntime:
         outcome: str = "execution_lost",
         summary: str | None = None,
         detail: Mapping[str, object] | None = None,
-    ) -> dict[str, object]:
+    ) -> dict[str, object] | None:
         if outcome not in {
             "provider_error",
             "execution_lost",
@@ -288,7 +288,7 @@ class ActivityRuntime:
             payload["summary"] = summary
         if detail is not None:
             payload["detail"] = dict(detail)
-        return await self.writer.commit("activity.failed", self._normalize(kind, payload))
+        return await self.writer.emit("activity.failed", self._normalize(kind, payload))
 
     def _normalize(self, kind: str, payload: Mapping[str, object]) -> dict[str, object]:
         registered = self.registry.resolve(kind)
@@ -297,9 +297,9 @@ class ActivityRuntime:
         except Exception as error:  # noqa: BLE001 — 投影失败保留原活动事实，并经统一出口交付原因。
             normalized = dict(DefaultActivityHandler().normalize(payload))
             normalized["detail_available"] = False
-            normalized["detail_error"] = failure_detail(
+            normalized["detail_error"] = redact_failure_locations(failure_detail(
                 error, stage="projection", label=f"Activity Handler 投影失败: kind={kind}",
-            )
+            ))
         normalized.setdefault("kind", kind)
         normalized.setdefault("updated_at", self._now())
         return normalized

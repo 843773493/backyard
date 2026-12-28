@@ -62,6 +62,73 @@ def _put(case, parent, name, value, *, version="v1", changed=False):
     return saver.put(parent, checkpoint, {"source": "unit"}, {"state": version} if changed else {})
 
 
+@pytest.mark.parametrize("include_messages", [True, False])
+def test_child_checkpoint_reads_parent_in_its_only_writer(version_case, monkeypatch, include_messages):
+    saver, _serde, admission, user, _index = version_case
+    storage = saver._storage.storage
+    connections = []
+    connect = storage._connect
+
+    def track(*args, **kwargs):
+        connection = connect(*args, **kwargs)
+        connections.append(connection)
+        return connection
+
+    with _execution_scope(admission):
+        root = _put(version_case, build_checkpoint_config(admission.thread_id), "parent", 1, changed=True)
+        checkpoint = _checkpoint("child", [user], state=2)
+        del checkpoint["channel_versions"]["messages"]
+        checkpoint["updated_channels"] = ["state"]
+        if not include_messages:
+            del checkpoint["channel_values"]["messages"]
+        with monkeypatch.context() as patch:
+            patch.setattr(storage, "_connect", track)
+            child = saver.put(root, checkpoint, {"source": "unit"}, {"state": "child"})
+        assert len(connections) == 1
+        with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+            connections[0].execute("SELECT 1")
+        cold = RolloutCheckpointSaver(storage.sessions_dir)
+        parent = cold.get_tuple(root).checkpoint
+        assert parent["channel_versions"] == {"messages": "parent", "state": "v1"}
+        restored = cold.get_tuple(child)
+        assert restored.checkpoint["channel_versions"] == {"messages": "parent", "state": "child"}
+        assert restored.checkpoint["channel_values"] == {**parent["channel_values"], "state": 2}
+
+
+def test_inherited_channels_share_one_read_and_validate_every_body(version_case, monkeypatch):
+    saver, _, admission, user, index = version_case
+    storage = saver._storage.storage
+    connect = storage._connect
+    reads = []
+
+    def trace(sql):
+        if sql.startswith("SELECT") and "checkpoint_state_values" in sql:
+            reads.append(sql)
+
+    def track(*args, **kwargs):
+        connection = connect(*args, **kwargs)
+        connection.set_trace_callback(trace)
+        return connection
+
+    channels = {f"state_{i}": {"data": i} for i in range(12)}
+    with _execution_scope(admission):
+        root = saver.put(build_checkpoint_config(admission.thread_id), _checkpoint("base", [user], **channels),
+                         {}, dict.fromkeys(channels, "base"))
+        child = _checkpoint("child", [user], **channels)
+        child["channel_versions"].update(dict.fromkeys(channels, "base"))
+        with monkeypatch.context() as patch:
+            patch.setattr(storage, "_connect", track)
+            next_head = saver.put(root, child, {}, {})
+        assert len(reads) == 1
+        with sqlite3.connect(index) as connection:
+            connection.execute("UPDATE checkpoint_state_values SET value_hash='broken' WHERE channel_name='state_9'")
+        child["id"] = "rejected"
+        with pytest.raises(RuntimeError, match="BLOB 校验失败: state_9"):
+            saver.put(next_head, child, {}, {})
+        with sqlite3.connect(index) as connection:
+            assert connection.execute("SELECT count(*) FROM checkpoints WHERE checkpoint_id='rejected'").fetchone() == (0,)
+
+
 @pytest.mark.parametrize("rich_value", [False, True])
 def test_unchanged_version_has_one_body_and_one_serialization_after_reopen(version_case, rich_value):
     saver, serde, admission, _user, index = version_case

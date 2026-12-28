@@ -117,6 +117,12 @@ export class ThreadEditorSurface {
     return this.draft;
   }
   update(): void { this.render(); }
+  private onQuestionsRevealed?: () => void;
+  revealQuestions(): void {
+    // 通知可能先于会话加载完成。只在本次打开的编辑器里保留到首份留言摘要。
+    this.onQuestionsRevealed = () => { this.onQuestionsRevealed = undefined; this.render(); };
+    this.render();
+  }
   getLocation(): ThreadLocation | undefined { return this.location; }
   captureLocation(): ThreadLocation | undefined {
     if (this.location && this.location.kind !== 'viewport') return this.location;
@@ -182,10 +188,11 @@ export class ThreadEditorSurface {
     this.active = visible;
     this.render();
   }
-  captureViewState(): IDisposable {
-    const position = this.requireViewport().capture();
+  captureViewState(): IDisposable | undefined {
+    if (!this.viewport) return;
+    const position = this.viewport.capture();
     this.previewPosition = position;
-    const restore = this.requireViewport().capturePresentation();
+    const restore = this.viewport.capturePresentation();
     return toDisposable(() => {
       // 原 Provider 随后才释放旧预览；恢复属于新导航，不能被旧释放动作取消。
       ++this.previewGeneration;
@@ -210,9 +217,6 @@ export class ThreadEditorSurface {
     if (ref.kind === 'context' && ref.process?.kind === 'turn') return ref.process.id;
     return findTranscriptNode(this.surface.content, key)?.element.closest<HTMLElement>('.chat-turn')?.dataset.turnId;
   }
-  readonly bindOutlineHover = (element: HTMLElement, text: string, date: string) =>
-    this.itemMenu.bindHover(element, () => [{ label: date, value: text }], 'side');
-
   async openTurnToSide(turnId: string): Promise<void> {
     const position = transcriptNodePosition(nodeKey({ kind: 'turn', id: turnId }, 'header'));
     await this.editors.openEditor(new ThreadInput(this.input.owner), threadOpenOptions(this.input.owner.gatewayConnectionId,
@@ -281,16 +285,11 @@ export class ThreadEditorSurface {
   private revealTranscriptNode(key: TranscriptNodeKey, preview = false): IDisposable {
     const generation = ++this.previewGeneration;
     const position = transcriptNodePosition(key);
-    const viewport = this.requireViewport();
-    if (preview) { viewport.showConversation(true); viewport.navigate(position, true); }
+    if (preview) { this.viewport?.showConversation(true); this.viewport?.navigate(position, true); }
     else this.revealLocation({ kind: 'viewport', position });
     return toDisposable(() => { if (generation === this.previewGeneration) this.viewport?.cancel(); });
   }
   private readonly onLocateSystemNotice = (key: TranscriptNodeKey) => { this.revealTranscriptNode(key); };
-  private requireViewport(): ThreadViewportController {
-    if (!this.viewport) throw new Error(t('thread.host.viewportNotReady'));
-    return this.viewport;
-  }
   private configurationControl?: 'providers' | 'agents';
   private readonly onDraftReady = (controller: ComposerEditorController | undefined) => {
     this.draft = controller;
@@ -373,7 +372,7 @@ export class ThreadEditorSurface {
       setDefaultStopAction: this.setDefaultStopAction,
       setDefaultEnterAction: this.setDefaultEnterAction,
     }}>
-      <OpenForkSourceContext.Provider value={this.openForkSource}><TranscriptVisibilityContext.Provider value={visible}><ChatHoverContext.Provider value={this.itemMenu.bindHover}><OpenModelRequestContext.Provider value={this.openModelRequest}><ChatItemMenuContext.Provider value={this.showItemMenu}><OpenChatItemContentContext.Provider value={this.openItemContent}><ComposerDiagnosticsContext.Provider value={this.reportComposerDiagnostic}><WorkspaceCodePreviewContext.Provider value={this.renderCodePreview}><ThreadEditorView input={this.input} initialDisclosures={this.initialDisclosures} initialProcessAnchors={this.initialProcessAnchors} initialSession={this.initialSession} initialWorkspaces={this.initialWorkspaces} presentation={this.presentation} editors={this.editors} groupId={this.groupId} commands={this.commands} notifications={this.notifications} mcp={this.mcp} onPickModel={this.onPickModel} active={visible} editorVisible={this.active} onUpdate={this.onUpdate} showFileTreeMenu={this.showFileTreeMenu} onError={this.onError} onChooseThread={this.onChooseThread} navigation={navigation} readViewportPosition={this.readViewportPosition} onViewportReady={this.onViewportReady} onDraftReady={this.onDraftReady} onPositionChange={this.onPositionChange} onCloseNavigation={this.onCloseNavigation} onLocateSystemNotice={this.onLocateSystemNotice} onCloseItemMenu={this.closeItemMenu} /></WorkspaceCodePreviewContext.Provider></ComposerDiagnosticsContext.Provider></OpenChatItemContentContext.Provider></ChatItemMenuContext.Provider></OpenModelRequestContext.Provider></ChatHoverContext.Provider></TranscriptVisibilityContext.Provider></OpenForkSourceContext.Provider>
+      <OpenForkSourceContext.Provider value={this.openForkSource}><TranscriptVisibilityContext.Provider value={visible}><ChatHoverContext.Provider value={this.itemMenu.bindHover}><OpenModelRequestContext.Provider value={this.openModelRequest}><ChatItemMenuContext.Provider value={this.showItemMenu}><OpenChatItemContentContext.Provider value={this.openItemContent}><ComposerDiagnosticsContext.Provider value={this.reportComposerDiagnostic}><WorkspaceCodePreviewContext.Provider value={this.renderCodePreview}><ThreadEditorView input={this.input} onQuestionsRevealed={this.onQuestionsRevealed} initialDisclosures={this.initialDisclosures} initialProcessAnchors={this.initialProcessAnchors} initialSession={this.initialSession} initialWorkspaces={this.initialWorkspaces} presentation={this.presentation} editors={this.editors} groupId={this.groupId} commands={this.commands} notifications={this.notifications} mcp={this.mcp} onPickModel={this.onPickModel} active={visible} editorVisible={this.active} onUpdate={this.onUpdate} showFileTreeMenu={this.showFileTreeMenu} onError={this.onError} onChooseThread={this.onChooseThread} navigation={navigation} readViewportPosition={this.readViewportPosition} onViewportReady={this.onViewportReady} onDraftReady={this.onDraftReady} onPositionChange={this.onPositionChange} onCloseNavigation={this.onCloseNavigation} onLocateSystemNotice={this.onLocateSystemNotice} onCloseItemMenu={this.closeItemMenu} /></WorkspaceCodePreviewContext.Provider></ComposerDiagnosticsContext.Provider></OpenChatItemContentContext.Provider></ChatItemMenuContext.Provider></OpenModelRequestContext.Provider></ChatHoverContext.Provider></TranscriptVisibilityContext.Provider></OpenForkSourceContext.Provider>
     </ComposerUserPreferencesContext.Provider>);
   }
 }

@@ -35,8 +35,9 @@
               "additionalProperties": false,
               "properties": {
                 "policy": {
-                  "enum": ["request_reusable", "call_identity"]
-                }
+                  "enum": ["request_reusable", "call_identity", "semantic"]
+                },
+                "purpose": {"enum": ["agent", "composer_prediction"]}
               }
             },
             "timing": {

@@ -11,6 +11,12 @@
 - **WHEN** MCP目录新增/删除target，下一资源激活边界取得新目录与派生指引，而直接工具和信封schema均不变
 - **THEN** 新assembly保留原ToolSetRef与prefix epoch，以独立user-role source item追加指引delta并封存新的ExtensionCatalogBindingRef；同epoch父wire bytes逐字节相等
 
+#### Scenario: 普通请求没有完整重放副本
+
+- **WHEN** 原请求只在内存冻结，展示和普通 Rollout 提交尚未结束，同一批出现只读查询及需要审批的外部写操作
+- **THEN** 已准入的只读查询可使用该批冻结目录。外部写操作在必要批准及原绑定、目标和参数证据提交前不能执行。允许冷恢复的操作沿原绑定与回执核验，不依赖日志或整份请求 hash。无证据不能按当前同名目标重做
+- **AND** 目录、授权和原连接分别核验。精确操作仍需要的绑定随引用保留，调用批次结束只释放无依赖的内存引用
+
 #### Scenario: 恢复旧扩展调用
 
 - **WHEN** 旧sealed model call的`invoke_extension_tool`调用在MCP重连、目录变更或进程重启后收敛

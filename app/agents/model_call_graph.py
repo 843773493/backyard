@@ -30,7 +30,7 @@ from app.agents.model_call_execution import (
     DerivedModelRequest,
     DerivedModelResult,
     ModelCallExecution,
-    ReplaceModelRequestForSteering,
+    ReplaceModelRequest,
 )
 from app.agents.model_capability_routing import (
     ProviderModelCandidate,
@@ -69,6 +69,7 @@ class IncrementalAgentState(AgentState):
 def create_model_call_agent(
     model, *, execution: ModelCallExecution,
     model_call: Runnable[ModelRequest, Any] | None = None,
+    direct_tool_enabled: Callable[[str], bool] | None = None,
     **options,
 ) -> CompiledStateGraph:
     """保留框架图、输出解析及请求链，只替换 terminal model execution。"""
@@ -78,7 +79,7 @@ def create_model_call_agent(
         if not isinstance(tools_node.runnable, ToolNode):
             raise TypeError("model-call graph 缺少框架 ToolNode")
         graph.builder.nodes["tools"] = replace(
-            tools_node, runnable=adapt_agent_tool_node(tools_node.runnable),
+            tools_node, runnable=adapt_agent_tool_node(tools_node.runnable, direct_tool_enabled=direct_tool_enabled),
         )
     node = graph.builder.nodes["model"]
     runnable = node.runnable
@@ -99,7 +100,9 @@ def create_model_call_agent(
             bind_model=binder, decode_output=terminal["_handle_model_output"],
             name=terminal["name"], structured_tools=tools,
         )
-        model_call = RunnableLambda(execution.execute, afunc=execution.aexecute)
+        invoke, ainvoke = execution.execute, execution.aexecute
+    else:
+        invoke, ainvoke = model_call.invoke, model_call.ainvoke
 
     def request_for(state, runtime):
         return ModelRequest(
@@ -114,9 +117,9 @@ def create_model_call_agent(
         chain = sync["wrap_model_call_handler"]
         with execution.graph_request_scope() as adopted:
             if chain is None:
-                response, extra = model_call.invoke(request), None
+                response, extra = invoke(request), None
             else:
-                result = chain(request, model_call.invoke)
+                result = chain(request, invoke)
                 response, extra = result.model_response, result.commands
             return build_commands(response, extra, adopted())
 
@@ -131,7 +134,7 @@ def create_model_call_agent(
 
     async def execute_model(request):
         async with execution_pause_boundary():
-            return await model_call.ainvoke(request)
+            return await ainvoke(request)
 
     async def amodel_node(state, runtime: Runtime[Any]):
         request = request_for(state, runtime)
@@ -145,7 +148,7 @@ def create_model_call_agent(
                         result = await chain(request, execute_model)
                         response, extra = result.model_response, result.commands
                     return build_commands(response, extra, adopted())
-                except ReplaceModelRequestForSteering:
+                except ReplaceModelRequest:
                     continue
 
     graph.builder.nodes["model"] = replace(

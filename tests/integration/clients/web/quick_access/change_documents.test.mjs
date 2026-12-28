@@ -1,4 +1,4 @@
-import { afterAll, expect, spyOn, test } from 'bun:test';
+import { afterAll, expect, mock, spyOn, test } from 'bun:test';
 import { writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -25,7 +25,7 @@ export { Registry } from '${upstream}platform/registry/common/platform.js';
 export { ITextEditorService } from '${upstream}workbench/services/textfile/common/textEditorService.js';
 export { gateway } from './src/clients/workbench/src/workspace/agentApi.js';
 export { workspaceContext } from './src/clients/workbench/src/workspace/workspaceContext.js';
-export { invalidateGatewayToken } from './src/clients/web/src/api/http.js';
+export { installWorkspaceStartupWait, invalidateGatewayToken } from './src/clients/web/src/api/http.js';
 export { installSessionApiFetchMock, unwrapSessionApiFetch } from './src/clients/web/src/api/session/sessionApiFetchMock.js';
 export { TextModelResolverService } from '${upstream}workbench/services/textmodelResolver/common/textModelResolverService.js';
 export { ITextFileService } from '${upstream}workbench/services/textfile/common/textfiles.js';
@@ -81,12 +81,15 @@ async function fixture(callback) {
   const instantiation = new m.InstantiationService(services, true);
   const resolver = new m.TextModelResolverService(instantiation, files, { getElements: () => ({ past: [], future: [] }) },
     models, { asCanonicalUri: resource => resource });
-  const documents = new m.GitComparisonDocuments(resolver, models, languages);
-  const sources = new m.SourceDocuments(resolver, models, languages);
-  const routes = spyOn(m.gateway, 'resolveWorkspaceTarget').mockImplementation(async target => {
-    if (state.routePaused) await state.routePaused.promise;
-    return { gateway_id: target.gatewayId, workspace_id: target.workspaceId, connection_kind: 'local', status: 'ready' };
+  const documents = new m.GitComparisonDocuments(resolver, models, languages, {
+    getValue(key) { expect(key).toBe('git.similarityThreshold'); return 50; },
   });
+  const sources = new m.SourceDocuments(resolver, models, languages);
+  const routes = mock(async target => {
+    expect(target).toMatchObject({ gateway_id: owner.gatewayId, workspace_id: owner.workspaceId });
+    if (state.routePaused) await state.routePaused.promise;
+  });
+  const release = m.installWorkspaceStartupWait(routes);
   m.installSessionApiFetchMock(async ({ path, url, init }) => {
     const headers = new Headers(init.headers), gatewayId = headers.get('X-Backyard-Target-Gateway-Id'), workspaceId = headers.get('X-Backyard-Workspace-Id');
     const target = `${gatewayId}/${workspaceId}`;
@@ -111,7 +114,7 @@ async function fixture(callback) {
     for (const ref of refs) ref.dispose();
     await Promise.resolve(); await Promise.resolve();
     documents.dispose(); sources.dispose(); resolver.dispose(); instantiation.dispose();
-    routes.mockRestore(); m.unwrapSessionApiFetch();
+    release(); m.unwrapSessionApiFetch();
   }
 }
 
@@ -392,6 +395,7 @@ for (const kind of ['change', 'source']) for (const phase of ['route', 'read']) 
       expect(f.texts.size).toBe(0); expect(f.created).toEqual([]);
       expect(f.calls).toHaveLength(phase === 'read' ? 1 : 0);
       f.state.routePaused = f.state.paused = undefined;
+      if (invalidation === 'credential') m.workspaceContext.publish({ ...previous, gatewayId: owner.gatewayId });
       const current = await f.read(resource);
       expect(current.object.textEditorModel.getValue()).toContain(ownerKey);
       expect(f.created).toHaveLength(1);
@@ -418,15 +422,15 @@ for (const kind of ['change', 'source']) test(`只读恢复${kind}允许首次Ga
   }); } finally { m.workspaceContext.publish(previous); }
 });
 
-test('停止目标不读取，错误工作区响应不创建模型，原原因继续传播', async () => {
+test('工作区准入受阻不读取，错误工作区响应不创建模型，原原因继续传播', async () => {
   await fixture(async f => {
-    f.routes.mockResolvedValueOnce({ gateway_id: owner.gatewayId, workspace_id: owner.workspaceId, status: 'stopped' });
+    f.routes.mockRejectedValueOnce(new Error('工作区当前不可用'));
     await expect(f.read(uri())).rejects.toThrow('工作区当前不可用');
     expect(f.calls).toHaveLength(0);
     f.state.responseWorkspace = otherWorkspace;
     await expect(f.read(uri())).rejects.toThrow('Git 响应与请求的工作区或比较项不匹配');
     expect(f.texts.size).toBe(0);
-    receipt.checks.push('停止目标零读取；错误Session不产生模型／fallback');
+    receipt.checks.push('工作区准入拒绝时零读取，错误工作区不产生模型');
   });
 });
 

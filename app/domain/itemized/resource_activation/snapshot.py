@@ -61,7 +61,7 @@ def resource_activation_provenance_hash(
     )
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, weakref_slot=True)
 class ResourceActivationSnapshotRef:
     """一个真实 execution 或一次 model call 冻结的资源激活结果。
 

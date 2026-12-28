@@ -49,6 +49,9 @@ logger = logging.getLogger(__name__)
 class BrowserResourceOwner(WorkspaceResourceOwner):
     kind = "browser"
     lease_kind = "browser_context"
+    # 仅已有资源的工具操作逐次在发送前持久化 dispatching，核实回执后才恢复 active。
+    # 旧租约、创建和管理操作没有此身份，冷恢复不能据 active 推断它们未派发。
+    guarded_tool_lease_prefix = "browser:action"
     _transport: BrowserTransport
     _runtime_observers = 0
     _runtime_changes_task: asyncio.Task[None] | None = None

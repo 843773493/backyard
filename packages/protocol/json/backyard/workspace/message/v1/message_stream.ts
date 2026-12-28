@@ -767,6 +767,7 @@ export interface StreamSnapshot {
   terminal_outcome?: string | undefined;
   execution_id?: string | undefined;
   started_at?: string | undefined;
+  stream_epoch: string;
 }
 
 export interface MessageStreamEvent {
@@ -3001,6 +3002,7 @@ function createBaseStreamSnapshot(): StreamSnapshot {
     terminal_outcome: undefined,
     execution_id: undefined,
     started_at: undefined,
+    stream_epoch: "",
   };
 }
 
@@ -3046,6 +3048,7 @@ export const StreamSnapshot: MessageFns<StreamSnapshot> = {
       terminal_outcome: isSet(object.terminal_outcome) ? globalThis.String(object.terminal_outcome) : undefined,
       execution_id: isSet(object.execution_id) ? globalThis.String(object.execution_id) : undefined,
       started_at: isSet(object.started_at) ? globalThis.String(object.started_at) : undefined,
+      stream_epoch: isSet(object.stream_epoch) ? globalThis.String(object.stream_epoch) : "",
     };
   },
 
@@ -3120,6 +3123,9 @@ export const StreamSnapshot: MessageFns<StreamSnapshot> = {
     if (message.started_at !== undefined) {
       obj.started_at = message.started_at;
     }
+    if (message.stream_epoch !== "") {
+      obj.stream_epoch = message.stream_epoch;
+    }
     return obj;
   },
 
@@ -3159,6 +3165,7 @@ export const StreamSnapshot: MessageFns<StreamSnapshot> = {
     message.terminal_outcome = object.terminal_outcome ?? undefined;
     message.execution_id = object.execution_id ?? undefined;
     message.started_at = object.started_at ?? undefined;
+    message.stream_epoch = object.stream_epoch ?? "";
     return message;
   },
 };

@@ -11,11 +11,9 @@ from typing import Literal
 from backyard_plugin_sdk.tool_ui import ToolUi
 from langchain_core.tools import BaseTool
 
-from app.agents.model_tool_schema import (
-    export_model_tool_json_schema,
-)
+from app.agents.model_tool_schema import freeze_model_tool_schema
 from app.agents.policy.tool_capability import ToolMetadata
-from app.domain.itemized.hashing import canonical_json_bytes, sha256_jcs
+from app.domain.itemized.hashing import sha256_jcs
 from app.schemas.gateway.skill_sources import PluginSkillSourceDTO
 from app.services.infrastructure.mcp.extension_catalog import (
     ConnectionReadiness,
@@ -178,9 +176,9 @@ class ToolDefinition:
 
 def definition_from_tool(tool: BaseTool, metadata: ToolMetadata) -> ToolDefinition:
     """只导出一次完整参数契约，摘要与冻结正文共用该值。"""
-    schema = export_model_tool_json_schema(tool)
+    schema, encoded = freeze_model_tool_schema(tool)
     return ToolDefinition(
-        metadata, extension_schema_hash(schema), tool.description, canonical_json_bytes(schema),
+        metadata, extension_schema_hash(schema), tool.description, encoded,
         ui=None if (tool.metadata or {}).get("ui") is None else ToolUi.model_validate(tool.metadata["ui"]),
         plugin_tool_source=plugin_tool_source_from_tool(tool),
         product_tool_contract=(

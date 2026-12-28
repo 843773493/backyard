@@ -77,7 +77,8 @@ class SourceLifecycleMixin:
         ) -> None:
             """普通观察与 Skill 激活共用候选提交；失败不发布正文、provenance 或 delta。"""
             candidate = self._source_observation_candidate(state, content, revision)
-            self._persist_control_state(candidate, operation="observe")
+            if state.adopted_control_revision is None:
+                self._persist_control_state(candidate, operation="observe")
             self._sources[state.source_id] = candidate
             self._queue_source(candidate)
             self._publish_lifecycle_event(source_id=state.source_id, source_kind=state.source_kind,
@@ -380,6 +381,18 @@ class SourceLifecycleMixin:
                 and last.deltas == batch.deltas
             ):
                 return last
+            self.adopt_pending(batch, binding, committed=True)
+            return self.confirm_adoption(batch, binding)
+
+        def deferred_observations(self, batch: PendingContextSourceBatch) -> frozenset[str]:
+            """只携带已采用来源之后的本次净变化，未入选的观察不进入队列。"""
+            return frozenset(delta.source_id for delta in batch.deltas
+                             if self._sources[delta.source_id].adopted_control_revision is not None)
+
+        def adopt_pending(
+            self, batch: PendingContextSourceBatch, binding: ContextSealBinding, *, committed: bool = False,
+        ) -> None:
+            """接纳时按前驱推进活动基准，异步路径不读控制库。"""
             applied = {source.source_id: source for source in binding.source_revisions}
             frozen = {source.descriptor.source_id: source for source in batch.sources}
             for delta in batch.deltas:
@@ -397,7 +410,7 @@ class SourceLifecycleMixin:
                         + delta.source_id
                     )
             port, owner = self._control_state_port, self._owner
-            if port is not None and owner is not None:
+            if committed and port is not None and owner is not None:
                 synchronized = set(applied) & set(frozen)
                 # receipt 校验与 CAS 基准同步消费同一批 durable truth，不重复打开读取快照。
                 persisted = {
@@ -429,11 +442,14 @@ class SourceLifecycleMixin:
                         raise RuntimeError(
                             "context-source-control-state-conflict: seal 确认不得吸收其它 writer 的来源绑定或 tracking 变化"
                         )
+                    state.adopted_control_revision = None
                     state.persisted_state_revision = stored.state_revision
                     state.persisted_fields = stored.durable_fields()
                     state.latest_visible_selection_sequence = stored.latest_visible_selection_sequence
             for delta in batch.deltas:
                 state = self._sources[delta.source_id]
+                if not committed and delta.control_revision:
+                    state.adopted_control_revision = delta.control_revision + 1
                 state.latest_visible_committed_revision = delta.revision
                 state.latest_visible_committed_content = frozen[delta.source_id].content
                 state.latest_visible_selection_sequence = delta.selection_sequence
@@ -448,10 +464,6 @@ class SourceLifecycleMixin:
                 else:
                     state.pending_kind = "delta"
                     self._queue_source(state)
-            receipt = CommittedContextSourceBatch(
-                deltas=batch.deltas, assembly_id=binding.prefix.assembly_id,
-            )
-            self._last_model_call_receipt = receipt
             for source in batch.sources:
                 state = self._sources[source.descriptor.source_id]
                 sealed = applied.get(source.descriptor.source_id)
@@ -459,6 +471,15 @@ class SourceLifecycleMixin:
                     state.latest_visible_committed_revision = sealed.revision
                 if state.latest_visible_committed_revision == source.revision:
                     state.latest_visible_committed_content = source.content
+
+        def confirm_adoption(
+            self, batch: PendingContextSourceBatch, binding: ContextSealBinding,
+        ) -> CommittedContextSourceBatch:
+            """仅发布已提交回执，控制行 CAS 在下次 owner 快照中对齐，不回写活动基准。"""
+            receipt = CommittedContextSourceBatch(
+                deltas=batch.deltas, assembly_id=binding.prefix.assembly_id,
+            )
+            self._last_model_call_receipt = receipt
             for delta in batch.deltas:
                 self._publish_lifecycle_event(
                     source_id=delta.source_id,

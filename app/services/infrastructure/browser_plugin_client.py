@@ -1,13 +1,11 @@
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
-import os
 from base64 import urlsafe_b64encode
 from collections.abc import AsyncIterator
 
-from httpx import AsyncClient, HTTPStatusError, RequestError, Timeout, TimeoutException
+from httpx import HTTPStatusError, RequestError, TimeoutException
 
 from app.abstractions.browser_resources import (
     BrowserAction,
@@ -21,28 +19,25 @@ from app.abstractions.workspace_resources import (
 from app.core.failures import mark_public_failure
 from app.core.workspace_identity import validate_workspace_id
 from app.protocol.codecs.browser import browser_page_to_json, browser_page_to_proto
-from app.runtime.http_tls import auxiliary_service_tls_context
 from app.schemas.gateway.service_plugin import PluginBinding
 from app.services.infrastructure.config.workspace_plugins import (
     workspace_plugin_bindings,
 )
 from app.services.infrastructure.config_service import ConfigService
-from app.services.infrastructure.gateway_client_common import GatewayTransportConnection
+from app.services.infrastructure.gateway_client_common import GatewayCall
 from app.services.infrastructure.gateway_plugin_transport import (
-    plugin_headers,
-    plugin_http_path,
-    plugin_query,
+    PluginTransport,
     plugin_reply_service,
 )
 
 DEFAULT_BROWSER_REQUEST_TIMEOUT_SECONDS = 30
 BROWSER_RUN_REQUEST_GRACE_SECONDS = 10
 logger = logging.getLogger(__name__)
-_ACTION_METHODS = {
-    "read": "GET", "navigate": "POST", "click": "POST", "hover": "POST", "type": "POST",
-    "drag": "POST", "dialog": "POST", "screenshot": "POST", "run": "POST",
-    "resource-policy": "PATCH", "freeze": "POST", "wake": "POST", "discard": "POST",
-    "device-profile": "PATCH", "agent-lock": "PATCH", "recording": "POST", "open-html": "POST", "start": "POST", "close": "POST",
+_ACTION_CALLS = {
+    "read": GatewayCall.READ, "navigate": GatewayCall.WRITE, "click": GatewayCall.WRITE, "hover": GatewayCall.WRITE, "type": GatewayCall.WRITE,
+    "drag": GatewayCall.WRITE, "dialog": GatewayCall.WRITE, "screenshot": GatewayCall.WRITE, "run": GatewayCall.WRITE,
+    "resource-policy": GatewayCall.PATCH, "freeze": GatewayCall.WRITE, "wake": GatewayCall.WRITE, "discard": GatewayCall.WRITE,
+    "device-profile": GatewayCall.PATCH, "agent-lock": GatewayCall.PATCH, "recording": GatewayCall.WRITE, "open-html": GatewayCall.WRITE, "start": GatewayCall.WRITE, "close": GatewayCall.WRITE,
 }
 
 
@@ -53,20 +48,18 @@ class BrowserPluginClient:
     ) -> None:
         self._workspace_id = validate_workspace_id(workspace_id)
         self._config_service = config_service
-        self._connection = GatewayTransportConnection(
-            gateway_url=gateway_url or os.environ.get("BACKYARD_GATEWAY_URL"), config_service=config_service,
+        self._transport = PluginTransport(
+            requests=config_service.gateway_requests if gateway_url is None and config_service is not None else None,
+            gateway_url=gateway_url, timeout=DEFAULT_BROWSER_REQUEST_TIMEOUT_SECONDS,
         )
         if binding is not None and (binding.package_id, binding.plugin_id) != ("backyard.developer-tools", "browser"):
             raise ValueError("Browser 客户端只能消费 backyard.developer-tools/browser 插件绑定")
         self._explicit_binding = binding
         self._binding: PluginBinding | None = None
         self._revision: str | None = None
-        self._http_client: AsyncClient | None = None
 
     async def aclose(self) -> None:
-        if self._http_client is not None:
-            await self._http_client.aclose()
-            self._http_client = None
+        await self._transport.aclose()
 
     def _current_binding(self) -> PluginBinding:
         if self._explicit_binding is not None:
@@ -74,7 +67,7 @@ class BrowserPluginClient:
         else:
             snapshot = self._config_service.get_snapshot()
             if self._revision != snapshot.revision:
-                bindings = workspace_plugin_bindings(snapshot.to_dict(), workspace_id=self._workspace_id)
+                bindings = workspace_plugin_bindings(snapshot.read_only, workspace_id=self._workspace_id)
                 self._binding = next((item for item in bindings if item.package_id == "backyard.developer-tools"
                     and item.plugin_id == "browser"), None)
                 self._revision = snapshot.revision
@@ -89,7 +82,7 @@ class BrowserPluginClient:
         device_orientation: str | None = None, persistent: bool = False,
     ) -> dict[str, object]:
         browser_record = await self._request_data(
-            "POST",
+            GatewayCall.WRITE,
             "/api/browsers",
             {
                 "workspace_id": self._workspace_id, "browser_id": browser_id,
@@ -101,12 +94,12 @@ class BrowserPluginClient:
         return self._normalize_browser_record(browser_record)
 
     async def cancel_creation(self, resource_id: str, *, owner_revision: int) -> dict[str, object]:
-        return await self._request_data("POST", f"/api/browsers/{resource_id}/cancel-creation",
+        return await self._request_data(GatewayCall.WRITE, f"/api/browsers/{resource_id}/cancel-creation",
                                         {"owner_revision": owner_revision})
 
     async def get_resource(self, browser_id: str) -> dict[str, object]:
         browser_record = await self._request_data(
-            "GET", f"/api/browsers/{browser_id}"
+            GatewayCall.READ, f"/api/browsers/{browser_id}"
         )
         return self._normalize_browser_record(browser_record)
 
@@ -114,7 +107,7 @@ class BrowserPluginClient:
         if resource_ids == frozenset():
             return []
         query = None if resource_ids is None else [("resource_id", value) for value in sorted(resource_ids)]
-        response = await self._json_request("GET", "/api/browsers", query=query)
+        response = await self._json_request(GatewayCall.READ, "/api/browsers", query=query)
         data = response.get("data")
         if not isinstance(data, list) or any(not isinstance(item, dict) for item in data):
             raise self._protocol_error("list.data", response)
@@ -123,7 +116,7 @@ class BrowserPluginClient:
     async def perform(
         self, browser_id: str, action: BrowserAction, payload: dict[str, object], *, actor: str,
     ) -> dict[str, object]:
-        if action not in _ACTION_METHODS:
+        if action not in _ACTION_CALLS:
             raise ValueError(f"Browser 不支持操作: {action}")
         payload = dict(payload)
         source = payload.pop("_admitted_browser_activity", None) if actor == "agent" else None
@@ -134,7 +127,7 @@ class BrowserPluginClient:
             if payload["command"] == "start":
                 payload["max_bytes"] = self._config_service.get_browser_recording_max_bytes()
         result = await self._request_data(
-            _ACTION_METHODS[action], f"/api/browsers/{browser_id}/{action}",
+            _ACTION_CALLS[action], f"/api/browsers/{browser_id}/{action}",
             None if action == "read" else payload, actor=actor,
             query={key: str(payload[key]) for key in ("tab_id", "runtime_generation") if key in payload}
             if action == "read" and payload else None,
@@ -144,16 +137,7 @@ class BrowserPluginClient:
 
     async def changes(self) -> AsyncIterator[ResourceChanges]:
         binding = self._current_binding()
-        path = plugin_http_path(binding, "/api/browsers/events")
-        if self._http_client is None:
-            self._http_client = AsyncClient(trust_env=False, follow_redirects=False,
-                verify=auxiliary_service_tls_context())
-        async with self._http_client.stream(
-            "GET", self._connection.resolve_gateway_url() + path,
-            params=plugin_query(binding),
-            headers=plugin_headers(binding, streaming=True),
-            timeout=Timeout(45, connect=DEFAULT_BROWSER_REQUEST_TIMEOUT_SECONDS),
-        ) as response:
+        async with self._transport.observe(binding, "/api/browsers/events") as response:
             response.raise_for_status()
             if not response.headers.get("content-type", "").startswith("application/x-ndjson"):
                 raise self._protocol_error("changes.content_type", response.headers.get("content-type"))
@@ -173,13 +157,13 @@ class BrowserPluginClient:
         self, browser_id: str, *, reason: str | None = None
     ) -> dict[str, object]:
         close_receipt = await self._request_data(
-            "POST", f"/api/browsers/{browser_id}/close"
+            GatewayCall.WRITE_WITHOUT_BODY, f"/api/browsers/{browser_id}/close"
         )
         return self._normalize_browser_record_envelope(close_receipt)
 
     async def delete_resource(self, browser_id: str) -> dict[str, object]:
         delete_receipt = await self._request_data(
-            "DELETE", f"/api/browsers/{browser_id}"
+            GatewayCall.DELETE, f"/api/browsers/{browser_id}"
         )
         return self._normalize_browser_record_envelope(delete_receipt)
 
@@ -187,7 +171,7 @@ class BrowserPluginClient:
         self, browser_id: str, owner_revision: int, *, for_stop: bool,
         retained_associations: list[str | None] | None = None,
     ) -> None:
-        data = await self._request_data("POST", f"/api/browsers/{browser_id}/owner-revision",
+        data = await self._request_data(GatewayCall.WRITE, f"/api/browsers/{browser_id}/owner-revision",
                                         {"owner_revision": owner_revision, "for_stop": for_stop,
                                          "retained_associations": retained_associations})
         browser = self._normalize_browser_record(data)
@@ -203,7 +187,7 @@ class BrowserPluginClient:
         path = f"/api/browsers/{browser_id}/transport-grant"
         try:
             return await self._request_data(
-                "POST", path, {"owner_revision": owner_revision, "association": association},
+                GatewayCall.WRITE, path, {"owner_revision": owner_revision, "association": association},
                 include_transport_services=True,
             )
         except BrowserRequestError as error:
@@ -249,11 +233,11 @@ class BrowserPluginClient:
         return {**data, "browser": self._normalize_browser_record(browser)}
 
     async def _request_data(
-        self, method: str, path: str, payload: dict[str, object] | None = None,
+        self, call: GatewayCall, path: str, payload: dict[str, object] | None = None,
         *, actor: str | None = None, include_transport_services: bool = False,
         query: dict[str, str] | list[tuple[str, str]] | None = None, activity_source: object = None,
     ) -> dict[str, object]:
-        response = await self._json_request(method, path, payload, actor=actor, query=query,
+        response = await self._json_request(call, path, payload, actor=actor, query=query,
             activity_source=activity_source, include_transport_services=include_transport_services)
         data = response.get("data")
         if not isinstance(data, dict):
@@ -274,21 +258,17 @@ class BrowserPluginClient:
 
     async def _json_request(
         self,
-        method: str,
+        call: GatewayCall,
         path: str,
         payload: dict[str, object] | None = None,
         *, actor: str | None = None, include_transport_services: bool = False,
         query: dict[str, str] | list[tuple[str, str]] | None = None, activity_source: object = None,
     ) -> dict[str, object]:
+        method = call.method
         binding = self._current_binding()
-        url = self._connection.resolve_gateway_url() + plugin_http_path(binding, path)
-        body = None if payload is None else json.dumps(payload).encode("utf-8")
         timeout_seconds = self._request_timeout_seconds(method, path, payload)
         try:
-            if self._http_client is None:
-                self._http_client = AsyncClient(timeout=timeout_seconds, trust_env=False, follow_redirects=False,
-                    verify=auxiliary_service_tls_context())
-            headers = plugin_headers(binding)
+            headers = {}
             if actor is not None:
                 headers["X-Backyard-Actor"] = actor
             if activity_source is not None:
@@ -296,15 +276,11 @@ class BrowserPluginClient:
                     json.dumps(activity_source, separators=(",", ":")).encode(),
                 ).decode()
             # 传输截止只表示回执未知，不能据此宣称服务端操作已经终止。
-            async with asyncio.timeout(timeout_seconds):
-                response = await self._http_client.request(
-                    method, url, content=body,
-                    params=[*(query.items() if isinstance(query, dict) else query or []),
-                            *plugin_query(binding)],
-                    headers=headers, timeout=timeout_seconds,
-                )
-                response.raise_for_status()
-                response_body = response.content
+            response = await self._transport.request(
+                binding, call, path, payload, query=query.items() if isinstance(query, dict) else query or (),
+                headers=headers, timeout=timeout_seconds,
+            )
+            response_body = response.content
         except (TimeoutError, TimeoutException) as exc:
             requested_timeout_ms = (
                 payload.get("timeoutMs")

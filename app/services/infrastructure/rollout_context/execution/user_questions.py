@@ -26,7 +26,8 @@ class UserQuestionStore:
         self._storage = storage
 
     def create(self, session_id: str, thread_id: str, *, question_id: str, markdown: str,
-               model_call_id: str, turn_id: str | None) -> str:
+               model_call_id: str, turn_id: str | None) -> bool:
+        """仅首次插入返回 True，已删除留言的重放也不产生新增事件。"""
         with self._storage.write_connection(session_id, thread_id) as connection:
             connection.execute("BEGIN IMMEDIATE")
             existing = connection.execute(
@@ -35,13 +36,13 @@ class UserQuestionStore:
             if existing is not None:
                 if existing != (markdown, model_call_id, turn_id):
                     raise ValueError("同一工具操作不能保存不同留言")
-                return question_id
+                return False
             connection.execute(
                 "INSERT INTO user_questions(question_id,markdown,model_call_id,turn_id,created_at) VALUES(?,?,?,?,?)",
                 (question_id, markdown, model_call_id, turn_id, utc_now_text()),
             )
             self._storage._commit_connection(connection)
-        return question_id
+        return True
 
     @staticmethod
     def _summary(connection: sqlite3.Connection, session_id: str, thread_id: str) -> UserQuestionSummaryDTO:

@@ -1,4 +1,4 @@
-"""ConfigReloadMixin：ConfigService 的 reload、shadow 生命周期与候选快照提交方法族（纯搬迁）。"""
+"""管理工作区配置热重载、候选发布与旧代资源释放。"""
 
 from __future__ import annotations
 
@@ -7,12 +7,15 @@ import hashlib
 import sys
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
 from backyard_plugin_sdk.lifecycle import LifetimeScope
 
+from app.core.config_sources import StableConfigFile, verify_stable_config_file
 from app.core.failures import failure_detail, report_failure
+from app.core.shielded_cleanup import run_sync_shielded
 from app.services.infrastructure.config import (
     ConfigFileWatcher,
     ConfigRestartRequiredError,
@@ -22,12 +25,16 @@ from app.services.infrastructure.config.apply_settlement import (
     ConfigApplyOutcomeUnknown,
     ConfigApplySettlement,
 )
-from app.services.infrastructure.config.contracts import ConfigPublication
+from app.services.infrastructure.config.contracts import (
+    ConfigCandidateApplier,
+    ConfigPublication,
+)
 from app.services.infrastructure.config.policy import workspace_config_policy
 from app.services.infrastructure.config.shadow_scope import (
     ConfigShadowLifecycleError,
     ShadowReconcile,
 )
+from app.services.infrastructure.config.source_uri import installed_inline_change
 from app.services.infrastructure.config.state import (
     ConfigActiveSnapshotRecord,
     ConfigConflictError,
@@ -40,10 +47,7 @@ from app.services.infrastructure.config.state import (
     prepare_config_for_persistence,
     redact_config_payload,
 )
-from app.services.infrastructure.config_service.config_service_common import (
-    ConfigCandidateApplier,
-    logger,
-)
+from app.services.infrastructure.config_service.config_service_common import logger
 from configs import WORKSPACE_CONFIG_VERSION
 from configs.inheritance.values import thaw
 from configs.runtime import validate_config_payload
@@ -121,296 +125,20 @@ class ConfigReloadMixin:
         before_build: Callable[[], bool] | None = None,
         source_edit: dict[str, object] | None = None,
     ) -> bool:
-        if source_edit is None and cast("ConfigService", self)._source_edit_waiting_for_explicit_action():
-            return False
-
-        async def apply_through_shadow(
-            previous: ConfigSnapshot,
-            candidate: ConfigSnapshot,
-            publish_snapshot: ConfigPublication,
-        ) -> None:
-            nonlocal source_edit, idempotency_key
-            # 合法 candidate_ref 启动已加载相同 pending 正文时，只刷新原元数据。
-            if (
-                source_edit is None
-                and (saved := cast("ConfigService", self)._saved_source_edit_candidate(candidate)) is not None
-                and saved.state == "candidate_validated"
-            ):
-                source_edit, idempotency_key = saved.source_edit, saved.idempotency_key
-            if self._shadow_lifecycle.readiness == "cold":
-                await self._shadow_lifecycle.bootstrap(previous.to_dict())
-            if candidate.revision == previous.revision:
-                pending = None
-                if source_edit is not None:
-                    pending = self._prepare_candidate(previous, candidate, idempotency_key=idempotency_key, source_edit=source_edit)
-                    if self._workspace_state_store is None:
-                        raise ConfigConflictError("来源编辑必须使用原工作区状态库")
-                async def refresh_sources(_generation, publish_shadow: ConfigPublication) -> None:
-                    with self._snapshot_store.publication_lock:
-                        if self._workspace_state_store is not None:
-                            active = self._workspace_state_store.get_active_config_snapshot(self._CONFIG_DOMAIN)
-                            if active is None:
-                                raise ConfigConflictError("刷新来源缺少原 active 配置")
-                            self._verify_snapshot_sources(candidate)
-                            baseline, generation, revisions, digests = self._source_baseline(candidate)
-                            if pending is not None or active.source_baseline != baseline:
-                                self._workspace_state_store.refresh_unchanged_config_sources(
-                                    config_domain=self._CONFIG_DOMAIN, candidate_id=pending.candidate_id if pending else None,
-                                    effective_digest=candidate.revision, expected_active_revision=active.active_revision,
-                                    source_baseline=baseline, source_generation=generation,
-                                    expected_source_baseline=active.source_baseline,
-                                    layer_revisions=revisions, layer_digests=digests,
-                                    payload=prepare_config_for_persistence(candidate.to_dict(), resolve_environment=False),
-                                )
-                        publish_snapshot()
-                        publish_shadow()
-
-                with cast("ConfigService", self).use_snapshot(candidate):
-                    await self._shadow_lifecycle.apply_candidate(
-                        candidate.to_dict(),
-                        expected_generation=self._shadow_lifecycle.generation,
-                        publish_hook=refresh_sources,
-                    )
-                cast("ConfigService", self)._record_shared_source_application(sources=candidate.source_details, result="unchanged")
-                return
-
-            pending = self._prepare_candidate(previous, candidate, idempotency_key=idempotency_key, source_edit=source_edit)
-            changed_paths = workspace_config_policy().changed_paths(
-                thaw(previous.effective_values), thaw(candidate.effective_values)
-            )
-            attempt_id = new_config_id("attempt")
-            apply_id = new_config_id("apply")
-            active = (
-                self._workspace_state_store.get_active_config_snapshot(self._CONFIG_DOMAIN)
-                if self._workspace_state_store is not None else None
-            )
-            base_active_revision = active.active_revision if active is not None else None
-            claim = None
-            settlement: ConfigApplySettlement | None = None
-            if self._workspace_state_store is not None:
-                settlement = ConfigApplySettlement.begin(
-                    self._workspace_state_store,
-                    config_domain=self._CONFIG_DOMAIN,
-                    candidate_id=pending.candidate_id,
-                    attempt_id=attempt_id,
-                    apply_id=apply_id,
-                    owner="workspace-config-service",
-                    base_active_revision=base_active_revision,
-                    target_generation=new_config_id("workspace_generation"),
-                    pending_revision=pending.pending_revision,
-                    source_baseline=pending.source_baseline,
-                    active_baseline=active.source_baseline if active is not None else {},
-                )
-                settlement.start_renewal()
-                claim = settlement.claim
-            committed = False
-
-            async def prepare_runtime(_config: Mapping[str, object], scope: LifetimeScope) -> ConfigPublication:
-                if candidate_applier is None:
-                    return lambda: None
-
-                def record_side_effect(effect: dict[str, object]) -> None:
-                    if settlement is None:
-                        raise ConfigConflictError("破坏性配置准备必须先取得持久 apply journal／claim")
-                    settlement.record_side_effect(effect)
-
-                async def prepare_connections() -> ConfigPublication:
-                    return await candidate_applier(previous, candidate, scope, record_side_effect)
-
-                activate = await self._prepare_workspace_plugin_candidates(
-                    previous=previous, candidate=candidate, candidate_id=pending.candidate_id,
-                    gateway_id=str(source_edit["gateway_id"]) if source_edit is not None else None,
-                    apply_id=apply_id, attempt_id=attempt_id,
-                    fencing_token=claim.fencing_token if claim is not None else None,
-                    record=record_side_effect, prepare=prepare_connections,
-                )
-                if not callable(activate):
-                    raise TypeError("配置候选准备必须返回同步激活回调")
-                if settlement is not None:
-                    settlement.record_side_effect({
-                        "resource": "workspace-config-applier",
-                        "action": "prepare",
-                        "candidate_id": pending.candidate_id,
-                        "changed_paths": list(changed_paths),
-                    })
-                return activate
-
-            async def publish_candidate(_generation, publish_shadow: ConfigPublication) -> None:
-                nonlocal committed
-                # 网络准备及旧 scope 排空均在锁外；SQLite CAS 到全部内存切换
-                # 之间不让配置读取、目录捕获或调用准入观察到半发布。
-                with self._snapshot_store.publication_lock:
-                    self._verify_snapshot_sources(candidate)
-                    self._validate_workspace_session_defaults(candidate)
-                    pending_layer_revisions = {
-                        str(key): int(detail["layer_revision"])
-                        for key, detail in pending.source_baseline.items()
-                        if isinstance(detail, dict)
-                        and detail.get("layer_revision") is not None
-                    }
-                    pending_layer_digests = {
-                        str(key): (
-                            str(detail.get("layer_digest"))
-                            if detail.get("layer_digest") is not None
-                            else None
-                        )
-                        for key, detail in pending.source_baseline.items()
-                        if isinstance(detail, dict)
-                        and detail.get("layer_revision") is not None
-                    }
-                    def persist_candidate() -> ConfigActiveSnapshotRecord:
-                        receipt = self._persist_active_snapshot(
-                            candidate,
-                            candidate_id=pending.candidate_id,
-                            expected_active_revision=base_active_revision,
-                            expected_pending_revision=pending.pending_revision,
-                            expected_pending_state="applying",
-                            expected_fencing_token=(claim.fencing_token if claim else None),
-                            expected_source_baseline=pending.source_baseline,
-                            expected_source_generation=pending.source_generation,
-                            expected_layer_revisions=pending_layer_revisions,
-                            expected_layer_digests=pending_layer_digests,
-                            apply_id=apply_id,
-                            event=ConfigEventInput(
-                                event_id=f"config:{pending.candidate_id}:active",
-                                config_domain=self._CONFIG_DOMAIN,
-                                candidate_id=pending.candidate_id,
-                                attempt_id=attempt_id,
-                                apply_id=apply_id,
-                                idempotency_key=pending.idempotency_key,
-                                commit_revision=None,
-                                active_revision=None,
-                                pending_revision=pending.pending_revision,
-                                source="workspace-config-service",
-                                result="applied" if changed_paths else "unchanged",
-                                activation_scope=workspace_config_policy().activation_scope_for(
-                                    changed_paths
-                                ),
-                                changed_paths=changed_paths,
-                                applied_paths=changed_paths,
-                            ),
-                        )
-                        if receipt is None:
-                            raise RuntimeError("Workspace 配置 promotion 缺少 active 回执")
-                        return receipt
-
-                    if settlement is not None:
-                        settlement.commit_promotion(persist_candidate)
-                    committed = True
-                    publish_snapshot()
-                    publish_shadow()
-                cast("ConfigService", self)._record_shared_source_application(sources=candidate.source_details, result="applied")
-
-            try:
-                await self._validate_gateway_workspace_plugin_bindings(
-                    previous=previous,
-                    candidate=candidate,
-                    candidate_id=pending.candidate_id,
-                    gateway_id=str(source_edit["gateway_id"]) if source_edit is not None else None,
-                )
-                with cast("ConfigService", self).use_snapshot(candidate):
-                    await self._shadow_lifecycle.apply_candidate(
-                        candidate.to_dict(),
-                        expected_generation=self._shadow_lifecycle.generation,
-                        publish_hook=publish_candidate,
-                        prepare=prepare_runtime,
-                    )
-            except BaseException as error:
-                # 提交后的激活或旧 scope 清理失败不能重写已应用的持久事实。
-                if committed:
-                    if settlement is None:
-                        try:
-                            await self._notify_workspace_plugin_binding_change(
-                                previous=previous, candidate=candidate,
-                                candidate_id=pending.candidate_id,
-                            )
-                        except BaseException as notification_error:  # noqa: BLE001
-                            raise BaseExceptionGroup(
-                                "Workspace 配置已提交，但激活收尾和插件刷新通知均失败",
-                                [error, notification_error],
-                            ) from None
-                        raise
-                    try:
-                        await self._notify_workspace_plugin_binding_change(
-                            previous=previous, candidate=candidate,
-                            candidate_id=pending.candidate_id,
-                        )
-                    except BaseException as notification_error:  # noqa: BLE001
-                        settlement.record_settlement_error(notification_error)
-                    raise
-                elif isinstance(error, ConfigApplyOutcomeUnknown):
-                    # 结果未知时不补偿或重放；保留原 claim 到期后由 recovery owner 对账。
-                    raise
-                if settlement is not None:
-                    # 过期原 owner 仍可结算自己的失败；已换代 owner 不得改写新 attempt。
-                    settlement.assert_claim_identity()
-                journal = (
-                    self._workspace_state_store.get_config_apply_journal(apply_id=claim.apply_id)
-                    if self._workspace_state_store is not None and claim is not None else None
-                )
-                recovery_required = bool(journal and journal.side_effects)
-                state: ConfigLifecycleState
-                result: ConfigResult
-                if isinstance(error, ConfigRestartRequiredError):
-                    state, result = "pending_restart", "restart_required"
-                elif recovery_required:
-                    state, result = "recovery_required", "recovery_required"
-                elif isinstance(error, ConfigConflictError):
-                    state, result = "conflict", "conflict"
-                else:
-                    state, result = "rejected", "apply_failed"
-                error_detail = failure_detail(error, stage=result, label="Workspace 配置应用失败")
-                self._finish_candidate(
-                    pending,
-                    attempt_id=attempt_id,
-                    apply_id=apply_id,
-                    state=state,
-                    result=result,
-                    error=error_detail,
-                    changed_paths=changed_paths,
-                    candidate_ref=new_config_id("candidate_ref") if state == "pending_restart" else None,
-                    target_generation=claim.target_generation if claim else None,
-                    fencing_token=claim.fencing_token if claim else None,
-                )
-                if self._workspace_state_store is not None and claim is not None:
-                    self._workspace_state_store.update_config_apply_journal(
-                        apply_id=claim.apply_id,
-                        expected_state="applying",
-                        state="recovery_required" if recovery_required else "failed",
-                        last_error=error_detail,
-                    )
-                cast("ConfigService", self)._record_shared_source_application(sources=candidate.source_details,
-                    result="restart_required" if state == "pending_restart" else "conflict" if state == "conflict" else "failed",
-                    error=error_detail)
-                raise
-            else:
-                try:
-                    await self._notify_workspace_plugin_binding_change(
-                        previous=previous, candidate=candidate,
-                        candidate_id=pending.candidate_id,
-                    )
-                except BaseException as notification_error:
-                    if settlement is None:
-                        raise
-                    settlement.record_settlement_error(notification_error)
-            finally:
-                try:
-                    if committed and active is not None:
-                        try:
-                            self._remove_released_plugin_private_inputs(active.payload)
-                        except BaseException as cleanup_error:
-                            if settlement is None:
-                                raise
-                            settlement.record_settlement_error(cleanup_error)
-                finally:
-                    if settlement is not None:
-                        await settlement.close(sys.exception())
+        def admit_candidate() -> bool:
+            # 监听可能在设置写盘后、待重启状态落库前入队，须在取得重载锁后复核。
+            if source_edit is None and cast("ConfigService", self)._candidate_waiting_for_explicit_action():
+                return False
+            return before_build is None or before_build()
 
         try:
             changed = await self._snapshot_store.reload(
-                candidate_applier=apply_through_shadow,
+                candidate_applier=partial(
+                    self._apply_through_shadow, candidate_applier=candidate_applier,
+                    source_edit=source_edit, idempotency_key=idempotency_key,
+                ),
                 apply_unchanged=True,
-                before_build=before_build,
+                before_build=admit_candidate,
             )
             if self._watcher is not None:
                 await self._refresh_model_metadata()
@@ -419,6 +147,320 @@ class ConfigReloadMixin:
             if self._watcher is not None:
                 self._update_config_watch_paths(self._watcher)
 
+    async def _apply_through_shadow(
+        self,
+        previous: ConfigSnapshot,
+        candidate: ConfigSnapshot,
+        publish_snapshot: ConfigPublication,
+        *,
+        candidate_applier: ConfigCandidateApplier | None,
+        source_edit: dict[str, object] | None,
+        idempotency_key: str | None,
+        installed: tuple[ConfigActiveSnapshotRecord, StableConfigFile] | None = None,
+    ) -> None:
+        service = cast("ConfigService", self)
+
+        def verify_sources() -> None:
+            if installed is None:
+                self._verify_snapshot_sources(candidate)
+                return
+            active, inline = installed
+            verify_stable_config_file(inline)
+            if (service.get_active_snapshot() is not candidate or self._shadow_lifecycle.readiness != "ready"
+                    or self._shadow_lifecycle.active.config != candidate.to_dict()
+                    or self._workspace_state_store.get_active_config_snapshot(self._CONFIG_DOMAIN) != active):
+                raise ConfigConflictError("Workspace 发行内置配置的装配代次或 active 基线已变化，请重新打开工作区")
+
+        # 合法 candidate_ref 启动已加载相同 pending 正文时，只刷新原元数据。
+        if (
+            installed is None and source_edit is None
+            and (saved := cast("ConfigService", self)._saved_source_edit_candidate(candidate)) is not None
+            and saved.state == "candidate_validated"
+        ):
+            source_edit, idempotency_key = saved.source_edit, saved.idempotency_key
+        if self._shadow_lifecycle.readiness == "cold":
+            await self._shadow_lifecycle.bootstrap(previous.to_dict())
+        if candidate.revision == previous.revision:
+            pending = None
+            if source_edit is not None:
+                pending = self._prepare_candidate(previous, candidate, idempotency_key=idempotency_key, source_edit=source_edit)
+                if self._workspace_state_store is None:
+                    raise ConfigConflictError("来源编辑必须使用原工作区状态库")
+            async def refresh_sources(_generation, publish_shadow: ConfigPublication) -> None:
+                with self._snapshot_store.publication_lock:
+                    if self._workspace_state_store is not None:
+                        active = self._workspace_state_store.get_active_config_snapshot(self._CONFIG_DOMAIN)
+                        if active is None:
+                            raise ConfigConflictError("刷新来源缺少原 active 配置")
+                        verify_sources()
+                        baseline, generation, revisions, digests = self._source_baseline(candidate)
+                        if pending is not None or active.source_baseline != baseline:
+                            self._workspace_state_store.refresh_unchanged_config_sources(
+                                config_domain=self._CONFIG_DOMAIN, candidate_id=pending.candidate_id if pending else None,
+                                effective_digest=candidate.revision, expected_active_revision=active.active_revision,
+                                source_baseline=baseline, source_generation=generation,
+                                expected_source_baseline=active.source_baseline,
+                                inline_refresh=installed is not None,
+                                layer_revisions=revisions, layer_digests=digests,
+                                payload=prepare_config_for_persistence(candidate.to_dict(), resolve_environment=False),
+                            )
+                    publish_snapshot()
+                    publish_shadow()
+
+            if installed is not None:
+                await refresh_sources(None, lambda: None)
+                return
+            with service.use_snapshot(candidate):
+                await self._shadow_lifecycle.apply_candidate(
+                    candidate.to_dict(),
+                    expected_generation=self._shadow_lifecycle.generation,
+                    publish_hook=refresh_sources,
+                )
+            cast("ConfigService", self)._record_shared_source_application(sources=candidate.source_details, result="unchanged")
+            return
+
+        pending = self._prepare_candidate(
+            previous, candidate, idempotency_key=idempotency_key, source_edit=source_edit,
+            inline_refresh=installed is not None,
+        )
+        changed_paths = workspace_config_policy().changed_paths(
+            thaw(previous.effective_values), thaw(candidate.effective_values)
+        )
+        attempt_id = new_config_id("attempt")
+        apply_id = new_config_id("apply")
+        active = (
+            self._workspace_state_store.get_active_config_snapshot(self._CONFIG_DOMAIN)
+            if self._workspace_state_store is not None else None
+        )
+        base_active_revision = active.active_revision if active is not None else None
+        claim = None
+        settlement: ConfigApplySettlement | None = None
+        if self._workspace_state_store is not None:
+            settlement = ConfigApplySettlement.begin(
+                self._workspace_state_store,
+                config_domain=self._CONFIG_DOMAIN,
+                candidate_id=pending.candidate_id,
+                attempt_id=attempt_id,
+                apply_id=apply_id,
+                owner="workspace-config-service",
+                base_active_revision=base_active_revision,
+                target_generation=new_config_id("workspace_generation"),
+                pending_revision=pending.pending_revision,
+                source_baseline=pending.source_baseline,
+                active_baseline=active.source_baseline if active is not None else {},
+            )
+            settlement.start_renewal()
+            claim = settlement.claim
+        committed = False
+
+        async def prepare_runtime(_config: Mapping[str, object], scope: LifetimeScope) -> ConfigPublication:
+            if candidate_applier is None:
+                return lambda: None
+
+            def record_side_effect(effect: dict[str, object]) -> None:
+                if settlement is None:
+                    raise ConfigConflictError("破坏性配置准备必须先取得持久 apply journal／claim")
+                settlement.record_side_effect(effect)
+
+            async def prepare_connections() -> ConfigPublication:
+                return await candidate_applier(previous, candidate, scope, record_side_effect)
+
+            activate = await self._prepare_workspace_plugin_candidates(
+                previous=previous, candidate=candidate, candidate_id=pending.candidate_id,
+                gateway_id=str(source_edit["gateway_id"]) if source_edit is not None else None,
+                apply_id=apply_id, attempt_id=attempt_id,
+                fencing_token=claim.fencing_token if claim is not None else None,
+                record=record_side_effect, prepare=prepare_connections,
+            )
+            if not callable(activate):
+                raise TypeError("配置候选准备必须返回同步激活回调")
+            if settlement is not None:
+                settlement.record_side_effect({
+                    "resource": "workspace-config-applier",
+                    "action": "prepare",
+                    "candidate_id": pending.candidate_id,
+                    "changed_paths": list(changed_paths),
+                })
+            return activate
+
+        async def publish_candidate(_generation, publish_shadow: ConfigPublication) -> None:
+            nonlocal committed
+            # 网络准备及旧 scope 排空均在锁外；SQLite CAS 到全部内存切换
+            # 之间不让配置读取、目录捕获或调用准入观察到半发布。
+            with self._snapshot_store.publication_lock:
+                verify_sources()
+                self._validate_workspace_session_defaults(candidate)
+                pending_layer_revisions = {
+                    str(key): int(detail["layer_revision"])
+                    for key, detail in pending.source_baseline.items()
+                    if isinstance(detail, dict)
+                    and detail.get("layer_revision") is not None
+                }
+                pending_layer_digests = {
+                    str(key): (
+                        str(detail.get("layer_digest"))
+                        if detail.get("layer_digest") is not None
+                        else None
+                    )
+                    for key, detail in pending.source_baseline.items()
+                    if isinstance(detail, dict)
+                    and detail.get("layer_revision") is not None
+                }
+                def persist_candidate() -> ConfigActiveSnapshotRecord:
+                    receipt = self._persist_active_snapshot(
+                        candidate,
+                        candidate_id=pending.candidate_id,
+                        expected_active_revision=base_active_revision,
+                        expected_pending_revision=pending.pending_revision,
+                        expected_pending_state="applying",
+                        expected_fencing_token=(claim.fencing_token if claim else None),
+                        expected_source_baseline=pending.source_baseline,
+                        frozen_active_sources=installed[0].source_baseline if installed else None,
+                        expected_source_generation=pending.source_generation,
+                        expected_layer_revisions=pending_layer_revisions,
+                        expected_layer_digests=pending_layer_digests,
+                        apply_id=apply_id,
+                        event=ConfigEventInput(
+                            event_id=f"config:{pending.candidate_id}:active",
+                            config_domain=self._CONFIG_DOMAIN,
+                            candidate_id=pending.candidate_id,
+                            attempt_id=attempt_id,
+                            apply_id=apply_id,
+                            idempotency_key=pending.idempotency_key,
+                            commit_revision=None,
+                            active_revision=None,
+                            pending_revision=pending.pending_revision,
+                            source="workspace-config-service",
+                            result="applied" if changed_paths else "unchanged",
+                            activation_scope=workspace_config_policy().activation_scope_for(
+                                changed_paths
+                            ),
+                            changed_paths=changed_paths,
+                            applied_paths=changed_paths,
+                        ),
+                    )
+                    if receipt is None:
+                        raise RuntimeError("Workspace 配置 promotion 缺少 active 回执")
+                    return receipt
+
+                if settlement is not None:
+                    settlement.commit_promotion(persist_candidate)
+                committed = True
+                publish_snapshot()
+                publish_shadow()
+            if installed is None:
+                service._record_shared_source_application(sources=candidate.source_details, result="applied")
+
+        try:
+            await self._validate_gateway_workspace_plugin_bindings(
+                previous=previous,
+                candidate=candidate,
+                candidate_id=pending.candidate_id,
+                gateway_id=str(source_edit["gateway_id"]) if source_edit is not None else None,
+            )
+            if installed is not None:
+                # 本次挂载已经按候选完成资源初始化，无需再让热重载重新准备或请求重启。
+                await publish_candidate(None, lambda: None)
+            else:
+                with service.use_snapshot(candidate):
+                    await self._shadow_lifecycle.apply_candidate(
+                        candidate.to_dict(),
+                        expected_generation=self._shadow_lifecycle.generation,
+                        publish_hook=publish_candidate,
+                        prepare=prepare_runtime,
+                    )
+        except BaseException as error:
+            # 提交后的激活或旧 scope 清理失败不能重写已应用的持久事实。
+            if committed:
+                if settlement is None:
+                    try:
+                        await self._notify_workspace_plugin_binding_change(
+                            previous=previous, candidate=candidate,
+                            candidate_id=pending.candidate_id,
+                        )
+                    except BaseException as notification_error:  # noqa: BLE001
+                        raise BaseExceptionGroup(
+                            "Workspace 配置已提交，但激活收尾和插件刷新通知均失败",
+                            [error, notification_error],
+                        ) from None
+                    raise
+                try:
+                    await self._notify_workspace_plugin_binding_change(
+                        previous=previous, candidate=candidate,
+                        candidate_id=pending.candidate_id,
+                    )
+                except BaseException as notification_error:  # noqa: BLE001
+                    settlement.record_settlement_error(notification_error)
+                raise
+            elif isinstance(error, ConfigApplyOutcomeUnknown):
+                # 结果未知时不补偿或重放；保留原 claim 到期后由 recovery owner 对账。
+                raise
+            if settlement is not None:
+                # 过期原 owner 仍可结算自己的失败；已换代 owner 不得改写新 attempt。
+                settlement.assert_claim_identity()
+            journal = (
+                self._workspace_state_store.get_config_apply_journal(apply_id=claim.apply_id)
+                if self._workspace_state_store is not None and claim is not None else None
+            )
+            recovery_required = bool(journal and journal.side_effects)
+            state: ConfigLifecycleState
+            result: ConfigResult
+            if isinstance(error, ConfigRestartRequiredError):
+                state, result = "pending_restart", "restart_required"
+            elif recovery_required:
+                state, result = "recovery_required", "recovery_required"
+            elif isinstance(error, ConfigConflictError):
+                state, result = "conflict", "conflict"
+            else:
+                state, result = "rejected", "apply_failed"
+            error_detail = failure_detail(error, stage=result, label="Workspace 配置应用失败")
+            self._finish_candidate(
+                pending,
+                attempt_id=attempt_id,
+                apply_id=apply_id,
+                state=state,
+                result=result,
+                error=error_detail,
+                changed_paths=changed_paths,
+                candidate_ref=new_config_id("candidate_ref") if state == "pending_restart" else None,
+                target_generation=claim.target_generation if claim else None,
+                fencing_token=claim.fencing_token if claim else None,
+            )
+            if self._workspace_state_store is not None and claim is not None:
+                self._workspace_state_store.update_config_apply_journal(
+                    apply_id=claim.apply_id,
+                    expected_state="applying",
+                    state="recovery_required" if recovery_required else "failed",
+                    last_error=error_detail,
+                )
+            if installed is None:
+                service._record_shared_source_application(sources=candidate.source_details,
+                    result="restart_required" if state == "pending_restart" else "conflict" if state == "conflict" else "failed",
+                    error=error_detail)
+            raise
+        else:
+            try:
+                await self._notify_workspace_plugin_binding_change(
+                    previous=previous, candidate=candidate,
+                    candidate_id=pending.candidate_id,
+                )
+            except BaseException as notification_error:
+                if settlement is None:
+                    raise
+                settlement.record_settlement_error(notification_error)
+        finally:
+            try:
+                if committed and active is not None:
+                    try:
+                        await run_sync_shielded(self._remove_released_plugin_private_inputs, active.payload)
+                    except BaseException as cleanup_error:
+                        if settlement is None:
+                            raise
+                        settlement.record_settlement_error(cleanup_error)
+            finally:
+                if settlement is not None:
+                    await settlement.close(sys.exception())
+
     def _prepare_candidate(
         self,
         previous: ConfigSnapshot,
@@ -426,6 +468,7 @@ class ConfigReloadMixin:
         *,
         idempotency_key: str | None = None,
         source_edit: dict[str, object] | None = None,
+        inline_refresh: bool = False,
     ) -> ConfigPendingCandidateRecord:
         if self._workspace_state_store is None:
             payload = redact_config_payload(snapshot.to_dict())
@@ -456,6 +499,8 @@ class ConfigReloadMixin:
             self._CONFIG_DOMAIN
         )
         candidate_id = f"candidate_{source_generation}_{snapshot.revision}"
+        if inline_refresh:
+            candidate_id = "installed_" + hashlib.sha256(str(idempotency_key).encode()).hexdigest()
         if source_edit is not None:
             candidate_id = "candidate_source_" + hashlib.sha256(str(idempotency_key).encode()).hexdigest()
             existing = self._workspace_state_store.get_pending_config_candidate(
@@ -610,7 +655,7 @@ class ConfigReloadMixin:
             layer_revisions=layer_revisions,
             layer_digests=layer_digests,
             effective_digest=snapshot.revision,
-            secret_bindings=build_snapshot_secret_binding_summary(snapshot.to_dict(), self._source_baseline(snapshot)[0]),
+            secret_bindings=build_snapshot_secret_binding_summary(snapshot.to_dict(), baseline),
             schema_version=WORKSPACE_CONFIG_VERSION,
             promoted_generation="bootstrap",
         )
@@ -626,6 +671,7 @@ class ConfigReloadMixin:
         expected_pending_state: ConfigLifecycleState | None = None,
         expected_fencing_token: str | None = None,
         expected_source_baseline: dict[str, object] | None = None,
+        frozen_active_sources: dict[str, object] | None = None,
         expected_source_generation: int | None = None,
         expected_layer_revisions: dict[str, int] | None = None,
         expected_layer_digests: dict[str, str | None] | None = None,
@@ -649,7 +695,7 @@ class ConfigReloadMixin:
             layer_revisions=layer_revisions,
             layer_digests=layer_digests,
             effective_digest=snapshot.revision,
-            secret_bindings=build_snapshot_secret_binding_summary(snapshot.to_dict(), self._source_baseline(snapshot)[0]),
+            secret_bindings=build_snapshot_secret_binding_summary(snapshot.to_dict(), baseline),
             schema_version=WORKSPACE_CONFIG_VERSION,
             promoted_generation="workspace-runtime",
             promoted_apply_id=apply_id,
@@ -660,6 +706,7 @@ class ConfigReloadMixin:
                 else source_generation
             ),
             expected_source_baseline=expected_source_baseline,
+            frozen_active_sources=frozen_active_sources,
             expected_layer_revisions=(
                 expected_layer_revisions
                 if expected_layer_revisions is not None
@@ -689,6 +736,16 @@ class ConfigReloadMixin:
                 raise RuntimeError("配置资源 reconciler 必须在 bootstrap 前绑定")
             self._shadow_reconcile = shadow_reconcile
         await self._ensure_shadow_started()
+        service = cast("ConfigService", self)
+        if service._installed_defaults is not None:
+            active, previous, inline = service._installed_defaults
+            candidate = service.get_active_snapshot()
+            await self._apply_through_shadow(
+                previous, candidate, lambda: None, candidate_applier=None, source_edit=None,
+                installed=(active, inline),
+                idempotency_key=f"installed-upgrade:{active.active_revision}:{inline.digest}:{candidate.revision}",
+            )
+            service._installed_defaults = None
         await self._refresh_model_metadata()
         self._candidate_applier = candidate_applier
         directories, candidate_paths = self._config_watch_paths()
@@ -802,8 +859,15 @@ class ConfigReloadMixin:
         *,
         candidate_applier: ConfigCandidateApplier | None,
     ) -> None:
+        def check_release() -> bool:
+            service = cast("ConfigService", self)
+            change = installed_inline_change(service.get_active_snapshot().source_details, logical_name=service._inline_logical_name)
+            if change:
+                logger.warning("Workspace 监听保留已提交配置，发行来源不一致，请核对安装版本及配置备份: %s", change)
+            return change is None
+
         try:
-            await self.reload(candidate_applier=candidate_applier)
+            await self.reload(candidate_applier=candidate_applier, before_build=check_release)
         except Exception as error:  # noqa: BLE001 —— reload 已记录完整堆栈并继续监听的显式兜底
             # reload 已写入失败状态并发布 failed 事件；watcher 继续等待后续修复，
             # 同时必须记录完整堆栈，不能把失败静默转换成成功。

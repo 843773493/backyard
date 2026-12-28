@@ -61,6 +61,8 @@ def integration_workspace_config_path(integration_workspace_config_path: str) ->
     """只在本测试复制的配置中声明图片能力，不依赖当前模型目录。"""
     path = Path(integration_workspace_config_path)
     config = commentjson.loads(path.read_text(encoding="utf-8"))
+    # 源会话共五次派发，冷重启后仍需逐条比对派发引用。
+    config["settings"]["workspace"].setdefault("logging", {}).setdefault("llm_requests", {})["retention"] = {"max_records": 5}
     config["profiles"]["provider.primary"]["settings"]["model_options"]["api_mode"]["model_info"]["supports_vision"] = True
     path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return str(path)
@@ -270,8 +272,8 @@ async def test_attachment_request_rebuild_survives_derived_edit_release_and_rest
                                    captures=fork_captures, provider_versions=dict.fromkeys(fork_assemblies, provider_version))
         removal, continuation = plan(target, fork_session, fork_thread, [
             tool("apply_patch", {
-                "target": ref["directory_uri"],
-                "input": "*** Begin Patch\n*** Delete File: derived/result.txt\n*** End Patch",
+                "target": file_uri_child(fork_ref["directory_uri"], "derived"),
+                "input": "*** Begin Patch\n*** Delete File: result.txt\n*** End Patch",
                 "explanation": "显式删除处理结果，恢复附件初始基线",
             }, "remove-derived"),
             {"content": "副本在来源删除后继续，并显式清理处理结果。"},
@@ -284,6 +286,14 @@ async def test_attachment_request_rebuild_survives_derived_edit_release_and_rest
         await wait_for_job_done(client, accepted.json()["data"]["job_id"])
         continued = json.loads((target.replay.artifacts / (continuation + ".json")).read_text(encoding="utf-8"))
         assert (continued["identity"]["session_id"], continued["identity"]["thread_id"]) == (fork_session, fork_thread)
+        # 固定回放的最终答复不能证明删除已执行，先核对工具交付给后继请求的发布事实。
+        result, = [message for message in continued["request"]["messages"]
+                   if message.get("role") == "tool" and message["tool_call_id"] == "remove-derived"]
+        receipt = json.loads(result["content"])
+        assert (receipt["status"], receipt["effect"]) == ("success", "completed"), receipt.get("code")
+        publication, = receipt["files"]
+        assert (publication["operation"], publication["state"], publication["exists"]) == ("delete", "published", False)
+        assert not (root / "derived/result.txt").exists()
         continued_wire = canonical_json_bytes(continued["request"])
         assert frozen_text.strip().encode() in continued_wire and changed_text.strip().encode() not in continued_wire
         assert fork_index.with_name("rollout.jsonl").read_bytes().startswith(fork_canonical)

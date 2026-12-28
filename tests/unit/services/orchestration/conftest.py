@@ -2,20 +2,22 @@
 
 from datetime import UTC, datetime
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 
 @pytest.fixture
 def stream_writer():
-    """保留调用 spy，同时遵守 writer.commit 返回已提交事件的合同。"""
+    """保留调用 spy，同时遵守 writer.emit 返回已分配的身份的合同。"""
     def create(*, turn_stream_id: str = "stream_test") -> SimpleNamespace:
         sequence = 0
 
-        async def commit(event_type, payload, **identity):
+        async def emit(event_type, payload, *, on_committed=None, **identity):
             nonlocal sequence
             sequence += 1
+            if on_committed is not None:
+                await on_committed(event_type, payload)
             return {
                 "type": event_type, "payload": payload, **identity,
                 "session_id": "ses_test", "thread_id": "thr_stream",
@@ -23,7 +25,15 @@ def stream_writer():
                 "event_id": f"event-{sequence}", "emitted_at": datetime.now(UTC).isoformat(),
             }
 
-        return SimpleNamespace(commit=AsyncMock(side_effect=commit), turn_stream_id=turn_stream_id)
+        async def observe(operation, _payload):
+            await operation()
+
+        return SimpleNamespace(
+            emit=AsyncMock(side_effect=emit), turn_stream_id=turn_stream_id,
+            begin_delivery=AsyncMock(), finish_delivery=AsyncMock(),
+            confirm_tool_results=Mock(),
+            observe=observe,
+        )
 
     return create
 

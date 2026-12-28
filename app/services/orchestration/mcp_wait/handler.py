@@ -22,7 +22,6 @@ from app.abstractions.mcp_connection_wait import (
     McpWaitPayload,
 )
 from app.abstractions.tool_selection import ToolSelectionReader
-from app.agents.policy.tool_capability import ToolMetadata
 from app.core.execution_identity import (
     reset_current_gateway_id,
     set_current_gateway_id,
@@ -237,12 +236,10 @@ class McpConnectionWaitHandler:
                 self._config.validate_agent_id(handle.agent_id)
             except ValueError as error:
                 raise _ContinuationBlocked("permission_revoked") from error
-            enabled = self._config.resolve_agent_tool_policy(handle.agent_id).enabled_names
-            policy = self._config.get_tool_policy_resolver(handle.agent_id).resolve(
-                ToolMetadata("connections.manage", "custom", "extension", "extension:connections"),
-                execution_override=self._selection.snapshot(handle.agent_id).execution_overrides.get("connections.manage"),
-            )
-            if "connections.manage" not in enabled or not policy.execution_enabled:
+            if not self._config.get_tool_policy_resolver(handle.agent_id).allows_custom_tool(
+                "connections.manage", enabled=self._config.resolve_agent_tool_policy(handle.agent_id).enabled_extension_names,
+                selection=self._selection.snapshot(handle.agent_id),
+            ):
                 raise _ContinuationBlocked("permission_revoked")
         reason = self._connections.continuation_block_reason(
             payload.operation_id, connection_id=payload.connection_id,

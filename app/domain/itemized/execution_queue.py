@@ -36,6 +36,7 @@ class TurnExecutionState(NamedTuple):
     phase: ExecutionQueuePhase
     outcome: str
     pause_execution_id: str | None
+    pause_id: str | None
 
 
 class MessageSubmissionConflictError(ValueError):

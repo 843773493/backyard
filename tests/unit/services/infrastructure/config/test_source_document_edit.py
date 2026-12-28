@@ -119,6 +119,8 @@ def test_literal_model_key_and_arbitrary_headers_remain_secret(preparsed: bool) 
     public = redact_source_text(original, payload=parse_source_text(original) if preparsed else None)
     assert "literal-key-must-stay-hidden" not in public and "header-must-stay-hidden" not in public
     assert restore_source_text(public, original) == original
+    escaped = public.replace("backyard-redacted:", "\\u0062ackyard-redacted:")
+    assert restore_source_text(escaped, original) == original
     with pytest.raises(ValueError, match="地址已改变"):
         restore_source_text(public.replace("https://model.example/old", "https://model.example/new"), original)
 

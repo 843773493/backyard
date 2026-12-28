@@ -6,16 +6,21 @@ import { ConfigurationTarget, type IConfigurationService } from '../../upstream/
 import { ConfigurationScope, Extensions, type IConfigurationRegistry } from '../../upstream/src/vs/platform/configuration/common/configurationRegistry.js';
 import type { ILogService } from '../../upstream/src/vs/platform/log/common/log.js';
 import { Sequencer } from '../../upstream/src/vs/base/common/async.js';
+import { LRUCache } from '../../upstream/src/vs/base/common/map.js';
 import { formatNumber, t } from '../../../shared/core/i18n/index.js';
-import { threadAttention } from '../sessions/threadAttention.js';
+import { threadAttention, type ThreadNotification } from '../sessions/threadAttention.js';
 
 export const replyNotificationsSetting = 'backyard.notifications.newReply';
+export const questionNotificationsSetting = 'backyard.notifications.newQuestion';
 const defaults = { enabled: true, sound: true };
-type Preferences = typeof defaults;
+type Preferences = typeof defaults & { questions: boolean };
 
 Registry.as<IConfigurationRegistry>(Extensions.Configuration).registerConfiguration({
   id: 'backyard.notifications', title: t('settings.notifications.title'),
   properties: {
+    [questionNotificationsSetting]: {
+      type: 'boolean', scope: ConfigurationScope.MACHINE, default: true, description: t('settings.notifications.questions'),
+    },
     [replyNotificationsSetting]: {
       type: 'object', scope: ConfigurationScope.MACHINE, additionalProperties: false,
       default: defaults, description: t('settings.notifications.description'),
@@ -31,7 +36,9 @@ const writes = new Sequencer();
 
 export function readReplyNotifications(configuration: IConfigurationService): Preferences {
   const value = configuration.inspect<Partial<Preferences>>(replyNotificationsSetting).userLocalValue;
+  const questions = configuration.inspect<boolean>(questionNotificationsSetting).userLocalValue;
   return {
+    questions: typeof questions === 'boolean' ? questions : true,
     enabled: typeof value?.enabled === 'boolean' ? value.enabled : defaults.enabled,
     sound: typeof value?.sound === 'boolean' ? value.sound : defaults.sound,
   };
@@ -39,6 +46,7 @@ export function readReplyNotifications(configuration: IConfigurationService): Pr
 
 export function updateReplyNotifications(configuration: IConfigurationService, key: keyof Preferences, value: boolean): Promise<void> {
   return writes.queue(() => {
+    if (key === 'questions') return configuration.updateValue(questionNotificationsSetting, value, ConfigurationTarget.USER_LOCAL);
     const previous = configuration.inspect<Partial<Preferences>>(replyNotificationsSetting).userLocalValue;
     return configuration.updateValue(replyNotificationsSetting, { ...previous, [key]: value }, ConfigurationTarget.USER_LOCAL);
   });
@@ -46,7 +54,7 @@ export function updateReplyNotifications(configuration: IConfigurationService, k
 
 interface DesktopAttentionBridge {
   setUnreadSessions(count: number, description: string): void;
-  notifyUnreadSession?(title: string, body: string, sound: boolean): void;
+  notifyUnreadSession?(title: string, body: string, sound: boolean, onClick: () => void): void;
   openWindowsNotificationSettings?(): Promise<void>;
 }
 const desktop = (mainWindow as Window & { backyardThreadAttention?: DesktopAttentionBridge }).backyardThreadAttention;
@@ -63,6 +71,7 @@ export async function requestReplyNotificationPermission(): Promise<void> {
 
 export function observeReplyNotifications(
   configuration: IConfigurationService, log: ILogService, titleForThread: (key: string) => string | undefined,
+  openOnClick: (event: ThreadNotification, title: string) => () => void,
 ): DisposableStore {
   const subscriptions = new DisposableStore();
   if (desktop) {
@@ -77,23 +86,37 @@ export function observeReplyNotifications(
     publish();
   }
 
-  subscriptions.add(threadAttention.onDidSessionBecomeUnread(({ key, title: sessionTitle }) => {
-    const { enabled, sound } = readReplyNotifications(configuration);
-    if (!enabled) return;
-    const body = titleForThread(key) ?? sessionTitle;
+  // 活动游标处理单路重连。多条连接可能同时观察同一工作区，按稳定身份合并。
+  const delivered = new LRUCache<string, boolean>(256);
+  const lastQuestion = new LRUCache<string, number>(128);
+  subscriptions.add(threadAttention.onDidNotify(event => {
+    const { enabled, questions, sound } = readReplyNotifications(configuration);
+    const question = event.kind === 'question';
+    if (question ? !questions : !enabled) return;
+    if (!desktop && (replyNotificationAvailability() !== 'granted' || Array.from(getWindows()).some(({ window }) =>
+      window.document.visibilityState === 'visible' && window.document.hasFocus()))) return;
+    const body = titleForThread(event.key) ?? event.title;
     if (!body) return;
-    const title = t('navigation.activity.replyReady');
+    if (question) {
+      const id = JSON.stringify([event.key, event.eventId]);
+      if (delivered.has(id)) return;
+      delivered.set(id, true);
+      const now = performance.now();
+      const last = lastQuestion.get(event.key);
+      if (last !== undefined && now - last < 3000) return;
+      lastQuestion.set(event.key, now);
+    }
+    const title = t(question ? 'navigation.activity.questionCreated' : 'navigation.activity.replyReady');
+    const open = openOnClick(event, body);
     if (desktop) {
-      desktop.notifyUnreadSession?.(title, body, sound);
+      desktop.notifyUnreadSession?.(title, body, sound, open);
       return;
     }
-    if (replyNotificationAvailability() !== 'granted' || Array.from(getWindows()).some(({ window }) =>
-      window.document.visibilityState === 'visible' && window.document.hasFocus())) return;
 
     try {
       const icon = mainWindow.document.querySelector<HTMLLinkElement>('link[rel="icon"]')?.href;
-      const notification = new Notification(title, { body, icon, silent: !sound });
-      notification.onclick = () => { mainWindow.focus(); notification.close(); };
+      const notification = new Notification(title, { body, icon, silent: !sound, tag: event.kind + ':' + event.key });
+      notification.onclick = () => { mainWindow.focus(); notification.close(); open(); };
       notification.onerror = () => log.warn(t('settings.notifications.deliveryFailed'));
     } catch (error) {
       log.warn(t('settings.notifications.deliveryFailed'), error);

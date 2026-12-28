@@ -20,6 +20,7 @@ from app.services.infrastructure.config import ConfigRestartRequiredError
 from app.services.infrastructure.config_service import ConfigService
 from app.services.infrastructure.workspace_state_store import WorkspaceStateStore
 from configs.diagnostics import diagnose_configuration
+from configs.installer import install_workspace_configuration
 from configs.runtime import read_jsonc_object
 
 _ACTIVATION_SCOPES = {
@@ -227,47 +228,43 @@ def test_configuration_diagnostics_redact_pending_payload_and_keep_secret_refere
 
 
 @pytest.fixture
-async def pointer_event_owner(tmp_path: Path, test_config_path: str, request: pytest.FixtureRequest):
-    config = read_jsonc_object(Path(test_config_path))
-    config.pop("$schema", None)
-    config["config_version"] = 2
-    config.setdefault("ui", {})["max_concurrent_agents"] = 4
-    config["mcp"] = {"servers": {"pointer_probe": {
-        "transport": "streamable_http", "enabled": False, "url": "https://example.invalid/mcp",
-        "headers": {"ROOT~": "before"},
-    }}}
-    config_path = tmp_path / "workspace.jsonc"
+async def pointer_event_owner(tmp_path: Path, empty_workspace_scope, request: pytest.FixtureRequest):
+    _, workspace_root = empty_workspace_scope
+    config_path = install_workspace_configuration(workspace_root=workspace_root)
+    config = read_jsonc_object(config_path)
+    config["settings"]["workspace"] = {
+        "ui": {"max_concurrent_agents": 4},
+        "mcp": {"servers": {"pointer_probe": {
+            "transport": "streamable_http", "enabled": False, "url": "https://example.invalid/mcp",
+            "headers": {"ROOT~": "before"},
+        }}},
+    }
     config_path.write_text(json.dumps(config), encoding="utf-8")
-    workspace_root = tmp_path / "workspace"
-    config_dir = Path.cwd() / "configs"
     inline_config_path = None
     reference_kind = getattr(request, "param", None)
     if reference_kind is not None:
         reference = "#/$defs/secret-marker" if reference_kind == "fragment" else (tmp_path / "secret-marker.json").as_uri()
-        schema = read_jsonc_object(config_dir / "workspace_schema.jsonc")
-        schema["allOf"] = [{
+        schema = read_jsonc_object(Path("configs/workspace_schema.jsonc"))
+        # 只让重载后的最终业务配置命中坏引用，初始快照和来源文档仍按原 schema 验证。
+        schema["$defs"]["workspacePayload"]["allOf"] = [{
             "if": {"properties": {"ui": {"properties": {"max_concurrent_agents": {"const": 5}}}}},
             "then": {"$ref": reference},
         }]
         (tmp_path / "workspace_schema.jsonc").write_text(json.dumps(schema), encoding="utf-8")
         inline_config_path = tmp_path / "workspace_inline.jsonc"
-        inline_config_path.write_bytes((config_dir / "workspace_inline.jsonc").read_bytes())
-        config_dir = tmp_path
-    store = WorkspaceStateStore(workspace_root=workspace_root)
-    service = ConfigService(config_dir=config_dir, inline_config_path=inline_config_path, config_path=config_path,
-        workspace_root=workspace_root, workspace_state_store=store)
-    service.validate_workspace_config()
-    application = FastAPI()
-    application.add_middleware(TraceMiddleware)
-    application.include_router(config_router, prefix="/api/v1")
-    application.dependency_overrides[get_config_service] = lambda: service
-    application.dependency_overrides[verify_local_token] = lambda: "pointer-contract"
-    try:
+        inline_config_path.write_bytes(Path("configs/workspace_inline.jsonc").read_bytes())
+    with WorkspaceStateStore(workspace_root=workspace_root) as store:
+        service = ConfigService(inline_config_path=inline_config_path, workspace_root=workspace_root,
+            workspace_state_store=store)
+        service.validate_workspace_config()
+        application = FastAPI()
+        application.add_middleware(TraceMiddleware)
+        application.include_router(config_router, prefix="/api/v1")
+        application.dependency_overrides[get_config_service] = lambda: service
+        application.dependency_overrides[verify_local_token] = lambda: "pointer-contract"
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=application),
             base_url="http://test") as client:
             yield service, store, client, config_path, config, workspace_root
-    finally:
-        store.close()
 
 
 @pytest.mark.parametrize("pending_restart", [False, True])
@@ -275,7 +272,7 @@ async def test_real_config_diff_persists_and_serializes_json_pointers(pointer_ev
     service, store, client, config_path, config, workspace_root = pointer_event_owner
     # 配置值可以是原生路径；事件位置字段必须表达 JSON 键，保留 / 与 ~ 的 Pointer 转义。
     native_value = str(workspace_root / "native-target")
-    config["mcp"]["servers"]["pointer_probe"]["headers"]["ROOT~"] = native_value
+    config["settings"]["workspace"]["mcp"]["servers"]["pointer_probe"]["headers"]["ROOT~"] = native_value
     config_path.write_text(json.dumps(config), encoding="utf-8")
 
     async def require_restart(*_snapshots: object) -> NoReturn:
@@ -295,7 +292,7 @@ async def test_real_config_diff_persists_and_serializes_json_pointers(pointer_ev
     assert event["applied_paths"] == ([] if pending_restart else expected)
     assert event["deferred_paths"] == (expected if pending_restart else [])
     assert event["result"] == ("restart_required" if pending_restart else "applied")
-    assert str(config_path) not in response.text and native_value not in response.text
+    assert str(config_path) not in response.text and "native-target" not in response.text
     # 关闭原连接后重开真正落库记录，排除只验证内存事件的情况。
     store.close()
     with WorkspaceStateStore(workspace_root=workspace_root) as reopened:
@@ -305,83 +302,79 @@ async def test_real_config_diff_persists_and_serializes_json_pointers(pointer_ev
         assert persisted.deferred_paths == tuple(event["deferred_paths"])
 
 
-@pytest.mark.parametrize("damage", ["value", "key", "dynamic"])
-async def test_workspace_reload_status_rejects_without_echoing_config(
-    pointer_event_owner, monkeypatch: pytest.MonkeyPatch, damage: str,
-) -> None:
-    service, store, client, config_path, config, _workspace_root = pointer_event_owner
+async def _assert_rejected_reload(owner, *, marker: str) -> ValueError | TypeError:
+    service, store, client, config_path, config, _ = owner
     snapshot = service.get_snapshot()
     active = store.get_active_config_snapshot("workspace")
+    assert active is not None
     events = service.list_config_events()
-    marker = str(config_path.parent / "secret-marker")
     original = config_path.read_bytes()
-    if damage == "value":
-        config["ui"]["max_concurrent_agents"] = marker
-    elif damage == "key":
-        config[marker] = "unknown"
-    else:
-        config["mcp"]["servers"]["pointer_probe"]["headers"] = {marker: 7}
-    config_path.write_text(json.dumps(config), encoding="utf-8")
-
-    with pytest.raises(ValueError, match="配置验证失败") as failure:
+    rejected = json.dumps(config).encode()
+    config_path.write_bytes(rejected)
+    with pytest.raises((ValueError, TypeError)) as failure:
         await service.reload()
-    assert isinstance(failure.value.__cause__, jsonschema.ValidationError)
-    assert "secret-marker" in str(failure.value.__cause__)
+    error = failure.value
+    assert marker not in str(error) and str(config_path.parent) not in str(error)
     response = await client.get("/api/v1/config/reload-status", headers={"X-Request-ID": "invalid-workspace"})
     assert response.status_code == 200, response.text
     assert response.headers["X-Request-ID"] == response.json()["request_id"] == "invalid-workspace"
     status = response.json()["data"]
     assert status["healthy"] is False
     assert status["reason"] == "invalid_config"
-    assert status["last_error"] == f"ValueError: {failure.value}"
-    assert "secret-marker" not in response.text
-    assert str(config_path.parent) not in response.text
-    public_config = await client.get("/api/v1/config")
-    assert public_config.status_code == 200, public_config.text
-    assert "secret-marker" not in public_config.text
-    assert str(config_path.parent) not in public_config.text
+    assert status["last_error"] == (
+        f"Workspace 配置热重载失败: stage=invalid_config, error={type(error).__name__}, reason={error}"
+    )
+    public = await client.get("/api/v1/config")
+    assert public.status_code == 200, public.text
+    assert public.json()["data"]["metadata"]["reload"]["last_error"] == status["last_error"]
+    for body in (response.text, public.text):
+        assert marker not in body and str(config_path.parent) not in body
     assert service.get_snapshot() is snapshot
     assert store.get_active_config_snapshot("workspace") == active
     assert store.get_pending_config_candidate(config_domain="workspace") is None
     assert service.list_config_events() == events
+    assert config_path.read_bytes() == rejected
 
     config_path.write_bytes(original)
-    await service.reload()
+    assert await service.reload() is False
     recovered = (await client.get("/api/v1/config/reload-status")).json()["data"]
     assert recovered["healthy"] is True
     assert recovered["last_error"] is None
-    assert store.get_active_config_snapshot("workspace") == active
+    # 最终业务校验前可能已导入来源。恢复原文会刷新来源代次，但不得提升生效版本。
+    restored = store.get_active_config_snapshot("workspace")
+    assert restored is not None
+    assert restored.active_revision == active.active_revision
+    assert restored.effective_digest == active.effective_digest
+    assert restored.payload == active.payload
+    assert restored.layer_digests == active.layer_digests
+    return error
+
+
+@pytest.mark.parametrize("damage", ["value", "key", "dynamic"])
+async def test_workspace_reload_status_rejects_without_echoing_config(pointer_event_owner, damage: str) -> None:
+    _, _, _, config_path, config, _ = pointer_event_owner
+    marker = str(config_path.parent / "secret-marker")
+    workspace = config["settings"]["workspace"]
+    if damage == "value":
+        workspace["ui"]["max_concurrent_agents"] = marker
+    elif damage == "key":
+        config[marker] = "unknown"
+    else:
+        workspace["mcp"]["servers"]["pointer_probe"]["headers"] = {marker: 7}
+    error = await _assert_rejected_reload(pointer_event_owner, marker="secret-marker")
+    assert isinstance(error, ValueError)
+    assert isinstance(error.__cause__, jsonschema.ValidationError)
+    assert "secret-marker" in str(error.__cause__)
 
 
 @pytest.mark.parametrize("pointer_event_owner", ["fragment", "file"], indirect=True)
 async def test_workspace_reload_status_never_echoes_unresolved_schema_reference(pointer_event_owner) -> None:
-    service, store, client, config_path, config, _workspace_root = pointer_event_owner
-    active = store.get_active_config_snapshot("workspace")
-    events = service.list_config_events()
-    original = config_path.read_bytes()
-    config["ui"]["max_concurrent_agents"] = 5
-    config_path.write_text(json.dumps(config), encoding="utf-8")
-    with pytest.raises(ValueError, match="stage=schema_reference") as failure:
-        await service.reload()
-    assert failure.value.__cause__ is not None
-    assert "secret-marker" in str(failure.value.__cause__)
-    response = await client.get("/api/v1/config/reload-status")
-    assert response.status_code == 200, response.text
-    status = response.json()["data"]
-    assert status["healthy"] is False
-    assert status["reason"] == "invalid_config"
-    assert status["last_error"] == f"ValueError: {failure.value}"
-    assert "secret-marker" not in response.text
-    assert str(config_path.parent) not in response.text
-    assert store.get_active_config_snapshot("workspace") == active
-    assert store.get_pending_config_candidate(config_domain="workspace") is None
-    assert service.list_config_events() == events
-    config_path.write_bytes(original)
-    await service.reload()
-    recovered = (await client.get("/api/v1/config/reload-status")).json()["data"]
-    assert recovered["healthy"] is True
-    assert recovered["last_error"] is None
-    assert store.get_active_config_snapshot("workspace") == active
+    _, _, _, _, config, _ = pointer_event_owner
+    config["settings"]["workspace"]["ui"]["max_concurrent_agents"] = 5
+    error = await _assert_rejected_reload(pointer_event_owner, marker="secret-marker")
+    assert isinstance(error, ValueError)
+    assert "stage=schema_reference" in str(error)
+    assert "secret-marker" in str(error.__cause__)
 
 
 @pytest.mark.parametrize("damage", [
@@ -392,11 +385,7 @@ async def test_workspace_reload_status_never_echoes_unresolved_schema_reference(
 async def test_workspace_custom_tool_preflight_keeps_native_paths_out_of_status(
     pointer_event_owner, monkeypatch: pytest.MonkeyPatch, damage: str,
 ) -> None:
-    service, store, client, config_path, config, _workspace_root = pointer_event_owner
-    snapshot = service.get_snapshot()
-    active = store.get_active_config_snapshot("workspace")
-    events = service.list_config_events()
-    original = config_path.read_bytes()
+    _, _, _, config_path, config, workspace_root = pointer_event_owner
     marker = str(config_path.parent / "private-preflight-marker")
     spec = {"name": "preflight_probe", "factory": "json:loads"}
     custom = [spec]
@@ -410,9 +399,9 @@ async def test_workspace_custom_tool_preflight_keeps_native_paths_out_of_status(
         cause_type = {
             "factory_runtime": "RuntimeError", "factory_syntax": "SyntaxError", "factory_os": "OSError",
         }[damage]
-        module_path = _workspace_root / "preflight_failure.py"
+        module_path = workspace_root / "preflight_failure.py"
         module_path.write_text(f"raise {cause_type}({marker!r})\n", encoding="utf-8")
-        monkeypatch.syspath_prepend(str(_workspace_root))
+        monkeypatch.syspath_prepend(str(workspace_root))
         spec["factory"] = "preflight_failure:create"
     elif damage == "factory_path":
         spec["factory"] = marker
@@ -425,46 +414,31 @@ async def test_workspace_custom_tool_preflight_keeps_native_paths_out_of_status(
     elif damage == "tool_id":
         custom = [{"tool_id": marker}]
     elif damage == "duplicate":
-        custom.append(dict(spec))
-    config["agents"]["default"]["tools"] = {"custom": marker if damage == "custom_type" else custom}
+        # 使用不同工厂避免先触发 uniqueItems，确保预检识别同名扩展。
+        custom.append({**spec, "factory": "json:dumps"})
+    workspace = config["settings"]["workspace"]
+    workspace["agents"] = {"default": {"tools": {"custom": marker if damage == "custom_type" else custom}}}
     if damage == "agents_type":
-        config["agents"] = marker
+        workspace["agents"] = marker
     elif damage == "agent_key":
-        config["agents"] = {marker: {"tools": {"custom": [{
-            "name": "preflight_probe", "factory": "missing_preflight_probe:factory",
-        }]}}}
-    config_path.write_text(json.dumps(config), encoding="utf-8")
-    rejected = config_path.read_bytes()
-
-    with pytest.raises((TypeError, ValueError)) as failure:
-        await service.reload()
-    assert marker not in str(failure.value) and str(config_path.parent) not in str(failure.value)
-    if damage not in {"custom_type", "agents_type"}:
-        assert failure.value.__cause__ is not None
-    if damage in {"factory_runtime", "factory_syntax", "factory_os"}:
-        assert f"cause_type={cause_type}" in str(failure.value)
-        assert type(failure.value.__cause__).__name__ == cause_type
-        assert marker in str(failure.value.__cause__)
-    if damage == "duplicate":
-        assert "重复扩展工具名: preflight_probe" in str(failure.value.__cause__)
-    response = await client.get("/api/v1/config/reload-status", headers={"X-Request-ID": "preflight-error"})
-    assert response.status_code == 200, response.text
-    assert response.headers["X-Request-ID"] == response.json()["request_id"] == "preflight-error"
-    status = response.json()["data"]
-    assert status["healthy"] is False and status["reason"] == "invalid_config"
-    assert status["last_error"] == f"{type(failure.value).__name__}: {failure.value}"
-    public = await client.get("/api/v1/config")
-    assert public.status_code == 200, public.text
-    for body in (response.text, public.text):
-        assert marker not in body and str(config_path.parent) not in body
-    assert service.get_snapshot() is snapshot
-    assert store.get_active_config_snapshot("workspace") == active
-    assert store.get_pending_config_candidate(config_domain="workspace") is None
-    assert service.list_config_events() == events
-    assert config_path.read_bytes() == rejected
-
-    config_path.write_bytes(original)
-    await service.reload()
-    recovered = (await client.get("/api/v1/config/reload-status")).json()["data"]
-    assert recovered["healthy"] is True and recovered["last_error"] is None
-    assert store.get_active_config_snapshot("workspace") == active
+        workspace["agents"] = {marker: {
+            "name": "Probe", "instructions": {"system_prompt": "测试"}, "tools": {"custom": custom},
+        }}
+    error = await _assert_rejected_reload(pointer_event_owner, marker="private-preflight-marker")
+    if damage == "factory_import":
+        assert isinstance(error.__cause__, ImportError)
+    elif damage == "factory_attribute":
+        assert isinstance(error.__cause__, AttributeError)
+    elif damage == "factory_callable":
+        assert isinstance(error.__cause__, TypeError)
+    elif damage in {"factory_runtime", "factory_syntax", "factory_os"}:
+        assert f"cause_type={cause_type}" in str(error)
+        assert type(error.__cause__).__name__ == cause_type
+        assert marker in str(error.__cause__)
+    elif damage == "duplicate":
+        assert "重复扩展工具名: preflight_probe" in str(error.__cause__)
+    else:
+        assert isinstance(error.__cause__, jsonschema.ValidationError)
+        assert "private-preflight-marker" in str(error.__cause__)
+        if damage == "agent_key":
+            assert error.__cause__.validator == "pattern"

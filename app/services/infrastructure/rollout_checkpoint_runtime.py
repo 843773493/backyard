@@ -36,9 +36,6 @@ from app.services.infrastructure.rollout_context.operations.history_schedule imp
     RolloutHistorySchedule,
     history_schedule_path,
 )
-from app.services.infrastructure.rollout_context.runtime.composer import (
-    ContextPlanComposer,
-)
 from app.services.infrastructure.rollout_context.runtime.context_sources.activation_context import (
     FrozenResourceContextFamily,
 )
@@ -53,7 +50,10 @@ from app.services.infrastructure.rollout_history.reader import RolloutHistoryRea
 from app.services.infrastructure.tool_output_store import ToolOutputStore
 
 if TYPE_CHECKING:
-    from app.services.infrastructure.agent_memory.store import MemoryView
+    from app.services.infrastructure.agent_memory.view import CombinedMemoryView
+    from app.services.infrastructure.resource_platform.sources.user_data_observation import (
+        UserInstructions,
+    )
 
 
 class RolloutCheckpointRuntime:
@@ -72,7 +72,8 @@ class RolloutCheckpointRuntime:
         attachment_store: AttachmentBlobStore | None = None,
         tool_outputs: ToolOutputStore | None = None,
         frozen_context_sources: tuple[FrozenResourceContextFamily, ...] = (),
-        read_memory_view: Callable[[], MemoryView] | None = None,
+        read_memory_view: Callable[[], CombinedMemoryView] | None = None,
+        read_user_instructions: Callable[[], UserInstructions | None] | None = None,
     ) -> None:
         self.sessions_dir = Path(sessions_dir).resolve()
         self._path_resolver = get_session_path_resolver(self.sessions_dir)
@@ -95,7 +96,6 @@ class RolloutCheckpointRuntime:
         self.context_plan_detail_store = ContextPlanDetailStore(
             self.sessions_dir,
         )
-        self.context_plan_composer = ContextPlanComposer()
         self.saver = RolloutCheckpointSaver(
             self.sessions_dir,
             serde=self.serde,
@@ -107,6 +107,7 @@ class RolloutCheckpointRuntime:
             attachment_store=attachment_store,
             frozen_context_sources=frozen_context_sources,
             read_memory_view=read_memory_view,
+            read_user_instructions=read_user_instructions,
         )
 
     async def prune_rollout_history_storage(self, *, background_tasks: BackgroundTaskRegistryProtocol) -> int:
@@ -118,7 +119,7 @@ class RolloutCheckpointRuntime:
         except Exception as error:  # noqa: BLE001 - 补登记故障进入相同维护错误回执。
             failures.append(error)
         removed = 0
-        for item in await run_sync_shielded(self._history_schedule.due, now):
+        for item in await run_sync_shielded(self._history_schedule.claim_due, now):
             try:
                 async with self._lifecycle_gate.shared(item.session_id, wait=False) as guard:
                     if guard.acquired:

@@ -7,20 +7,17 @@ import asyncio
 import sys
 import time
 from pathlib import Path
-from typing import Literal
+from threading import Event
 
 from langchain_core.messages import AIMessageChunk, HumanMessage
 from langgraph.checkpoint.base import empty_checkpoint
 
-from app.agents.providers.litellm_chat import BackyardLiteLLMChatModel
-from app.agents.providers.openai_responses import BackyardOpenAIResponsesModel
 from app.agents.providers.wire_finalize import (
     chat_wire_params,
     chat_wire_profile,
     responses_wire_params,
     responses_wire_profile,
 )
-from app.runtime.network_proxy import ProxyRoutes
 from app.agents.sealed_assembly_dispatch import sealed_assembly_dispatch_scope
 from app.core.checkpoint_config import build_checkpoint_config
 from app.core.execution_admission_context import execution_admission_scope
@@ -38,6 +35,10 @@ from app.core.turn_execution_scope import (
     set_current_turn_execution_scope,
 )
 from app.domain.itemized.epoch.tool_set import ToolSetSnapshot
+from app.domain.itemized.execution_admission import (
+    ExecutionAdmission,
+    ExecutionTerminalResult,
+)
 from app.domain.itemized.hashing import sha256_jcs
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.services.infrastructure.message_stream_store import MessageStreamStore
@@ -50,12 +51,11 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.context
 from app.services.infrastructure.rollout_context.runtime.context_sources.context_source_manager import (
     ContextSourceManager,
 )
+from app.services.orchestration.execution_step.model_call import StepModelCallAdapter
 from app.services.orchestration.message_stream.runtime import MessageStreamRuntime
-from tests.support.catalog_session_bundle import seed_catalog_session_bundle
 from tests.support.model_stream.frozen_provider import create_frozen_provider_activation
+from tests.support.model_stream.replay_provider import replay_provider
 from tests.support.session_catalog_owner import fixture_catalog_scope
-
-ProviderKind = Literal["chat", "responses"]
 
 
 def _observe_phase(phase: str) -> None:
@@ -68,7 +68,7 @@ def _observe_phase(phase: str) -> None:
 
 
 class _ReadyDeltaSink:
-    """在首个 delta 完成持久化后写入跨进程就绪标记。"""
+    """在真实思考片段进入活动投影后只向测试进程传递流身份。"""
 
     def __init__(self, runtime: MessageStreamRuntime, ready_path: Path) -> None:
         self._runtime = runtime
@@ -86,35 +86,21 @@ class _ReadyDeltaSink:
             model_call_id=model_call_id,
         )
         if not self._marked:
-            self._ready_path.parent.mkdir(parents=True, exist_ok=True)
-            self._ready_path.write_text("ready\n", encoding="utf-8")
+            writer = self._runtime.writer
+            assert writer is not None
+            snapshot = await writer.snapshot()
+            if not any(block.get("carrier_type") in {"reasoning", "reasoning_content", "thinking"}
+                       and block.get("text") for block in snapshot["payload"]["blocks"]):
+                return
+            pending = self._ready_path.with_suffix(".tmp")
+            pending.write_text(writer.turn_stream_id, encoding="utf-8")
+            pending.replace(self._ready_path)
             self._marked = True
-            _observe_phase("first_delta_committed")
-
-
-def _model(provider: ProviderKind, endpoint: str):
-    if provider == "chat":
-        return BackyardLiteLLMChatModel(
-            model="openai/big-pickle",
-            api_key="test-key",
-            api_base=endpoint,
-            custom_llm_provider="openai",
-            streaming=True,
-            proxy_routes=ProxyRoutes(()),        )
-    return BackyardOpenAIResponsesModel(
-        model="gpt-5.6-luna",
-        api_key="test-key",
-        api_base=endpoint,
-        custom_llm_provider="openai",
-        responses_store=False,
-        streaming=True,
-        proxy_routes=ProxyRoutes(()),
-    )
+            _observe_phase("first_delta_visible")
 
 
 async def _run_with_catalog_owner(args: argparse.Namespace) -> None:
     sessions_root = Path(args.sessions_root)
-    seed_catalog_session_bundle(sessions_root, args.session_id)
     resolver = get_session_path_resolver(sessions_root)
     if not isinstance(resolver, SessionCatalogPathResolver):
         raise TypeError(
@@ -123,8 +109,25 @@ async def _run_with_catalog_owner(args: argparse.Namespace) -> None:
         )
     resolver.initialize()
     _observe_phase("catalog_ready")
+    if args.recover:
+        class RecoveryBarrierStore(MessageStreamStore):
+            async def mirror_terminal_result(
+                self, turn_stream_id: str, admission: ExecutionAdmission, terminal: ExecutionTerminalResult,
+                *, display_gap: bool = False,
+            ) -> None:
+                assert admission.turn_id == args.turn_id and terminal.outcome == "execution_lost"
+                _observe_phase("terminal_committed_before_display")
+                marker = Path(args.ready_path)
+                pending = marker.with_suffix(".tmp")
+                pending.write_text(str(terminal.commit_id), encoding="utf-8")
+                pending.replace(marker)
+                await asyncio.Event().wait()
+
+        with RolloutCheckpointSaver(sessions_root) as saver:
+            await RecoveryBarrierStore(path_resolver=resolver).reconcile_unfinished_streams(terminal_status_writer=saver)
+        raise AssertionError("恢复未经过执行丢失镜像边界")
     store = MessageStreamStore(path_resolver=resolver)
-    thread_id = store._path_resolver.main_thread_id(args.session_id)
+    thread_id = resolver.main_thread_id(args.session_id)
     saver = RolloutCheckpointSaver(sessions_root)
     job_id = f"job_{args.turn_id}"
     ingress_id = create_uuid_hex()
@@ -163,7 +166,7 @@ async def _run_with_catalog_owner(args: argparse.Namespace) -> None:
     )
     model = None
     try:
-        model = _model(args.provider, args.endpoint)
+        model = replay_provider(args.provider, args.endpoint)
         is_responses = args.provider == "responses"
         profile = responses_wire_profile(model) if is_responses else chat_wire_profile(model)
         wire_params = (
@@ -187,58 +190,73 @@ async def _run_with_catalog_owner(args: argparse.Namespace) -> None:
                 {"source": "loop", "step": 1, "parents": {}},
                 {"messages": "1"},
             )
-            activation_arguments = activation_factory(
-                saver,
-                plan_creation_idempotency_key=plan_key,
+            manager = ContextSourceManager(
+                owner=ContextSourceOwnerKey(args.session_id, thread_id), control_state_port=saver,
             )
-            model_call_id = activation_arguments["model_call_id"]
-            prepared = saver.prepare_context_for_provider(
-                args.session_id,
-                thread_id,
-                turn_id=str(accepted["turn_id"]),
-                execution_id=admission.execution_id,
-                plan_creation_idempotency_key=plan_key,
-                seal_idempotency_key=f"{plan_key}:seal",
-                request_messages=[ingress_message],
-                context_source_manager=ContextSourceManager(
-                    owner=ContextSourceOwnerKey(args.session_id, thread_id),
-                    control_state_port=saver,
-                ),
-                tool_set_supplier=lambda: tool_set,
-                provider_version=profile.identity(),
-                wire_profile=profile,
-                wire_params=wire_params,
-                target_format="responses" if is_responses else "chat_completions",
-                **activation_arguments,
-            )
-            _observe_phase("assembly_sealed")
-            snapshot = prepared["snapshot"]
-            assert saver.get_context_assembly(
-                args.session_id,
-                thread_id,
-                assembly_id=snapshot.assembly_id,
-            ) == snapshot
-            assert snapshot.model_call_id == model_call_id
-            await runtime.start_model(model_call_id, args.provider)
-            _observe_phase("model_started")
 
-            async def consume_prepared_request() -> None:
-                with (
-                    session_thread_owner_scope(owner, langgraph_thread_id=thread_id),
-                    execution_admission_scope(admission, langgraph_thread_id=thread_id),
-                    sealed_assembly_dispatch_scope(
+            def prepare(key: str):
+                return saver.prepare_context_for_provider(
+                    args.session_id, thread_id, turn_id=args.turn_id, execution_id=admission.execution_id,
+                    plan_creation_idempotency_key=key, seal_idempotency_key=f"{key}:seal",
+                    request_messages=[ingress_message], context_source_manager=manager,
+                    tool_set_supplier=lambda: tool_set, provider_version=profile.identity(),
+                    wire_profile=profile, wire_params=wire_params,
+                    target_format="responses" if is_responses else "chat_completions",
+                    **activation_factory(saver, plan_creation_idempotency_key=key),
+                )
+
+            async with saver.execution_connections(args.session_id, thread_id):
+                assert await saver.aget_tuple(build_checkpoint_config(thread_id)) is not None
+                # 先让接收端真正接收一份前驱，再阻塞后继的登记与采用。
+                first = await asyncio.to_thread(prepare, f"{plan_key}:first")
+                step = StepModelCallAdapter(
+                    checkpointer=saver, session_id=args.session_id, thread_id=thread_id,
+                    job_id=job_id, checkpoint_ns="",
+                )
+                first_call = first["dispatch_ref"].callback_model_call_id
+                await step.register(first_call, 1, args.provider)
+                muted = set_current_model_delta_sink(None)
+                try:
+                    with sealed_assembly_dispatch_scope(
+                        first["dispatch_ref"], first["snapshot"], resource_refs=first["resource_refs"],
+                        provider_params=first["provider_params"], wire_request=first["wire_request"],
+                        delivery=first["delivery"],
+                    ):
+                        async for _chunk in model.astream(first["messages"], tools=first["tools"] or None):
+                            pass
+                finally:
+                    reset_current_model_delta_sink(muted)
+                await step.update_outcome(first_call, "completed")
+                await saver.flush_writes()
+                queue = saver.active_writes()
+                assert queue is not None
+                gate = Event()
+                try:
+                    position = await queue.submit(gate.wait, retained=())
+                    prepared = await asyncio.to_thread(prepare, plan_key)
+                    snapshot = prepared["snapshot"]
+                    assert queue.position > position and queue.selection.previous == snapshot
+                    registration_base = queue.position
+                    model_call_id = snapshot.model_call_id
+                    await step.register(model_call_id, 2, args.provider)
+                    assert queue.position > registration_base
+                    _observe_phase("assembly_and_model_call_queued")
+                    await runtime.start_model(model_call_id, args.provider)
+                    _observe_phase("model_started")
+
+                    with sealed_assembly_dispatch_scope(
                         prepared["dispatch_ref"], snapshot,
                         resource_refs=prepared["resource_refs"],
                         provider_params=prepared["provider_params"],
-                    ),
-                ):
-                    async for _chunk in model.astream(
-                        prepared["messages"],
-                        tools=prepared["tools"] or None,
+                        wire_request=prepared["wire_request"],
+                        delivery=prepared["delivery"],
                     ):
-                        pass
-
-            await consume_prepared_request()
+                        async for _chunk in model.astream(
+                            prepared["messages"], tools=prepared["tools"] or None,
+                        ):
+                            pass
+                finally:
+                    gate.set()
     finally:
         reset_current_model_delta_sink(sink_token)
         reset_current_turn_execution_scope(scope_token)
@@ -254,6 +272,7 @@ async def _run(args: argparse.Namespace) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser()
+    parser.add_argument("--recover", action="store_true")
     parser.add_argument("--provider", choices=("chat", "responses"), required=True)
     parser.add_argument("--endpoint", required=True)
     parser.add_argument("--sessions-root", required=True)

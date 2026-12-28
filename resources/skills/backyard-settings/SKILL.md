@@ -3,13 +3,17 @@ name: backyard-settings
 description: 查找当前工作区与插件设置和来源、恢复继承，Search and read workspace and plugin settings.
 ---
 
-这是随产品发行的只读指引。使用 search_tools 检查当前目录，再通过 invoke_extension_tool 调用。工具不可用时说明限制，不能改写文件或绕过审批。禁止在对话中收集密钥。
+这是随产品发行的只读指引。使用 search_tools 检查当前目录，再通过 invoke_extension_tool 调用。工具不可用时说明限制，不能改写文件或绕过权限检查。禁止在对话中收集密钥。
 
 按用户目标用 search_tools 核对可用操作。search_settings 取得稳定 ID，read_settings 用 identity 读取 effective、saved、inherited 和 origins。同名选项请用户选择。清除当前 Agent 的任务覆盖时指定 task 和 clear_override，不传 enabled 或 model_plan_id。
 
+要更改个人记忆、用户级 Skill 或用户级 AGENTS.md 的来源，请引导用户打开「设置 → 用户数据 → 记忆、技能与指令」，核对正在配置的 Gateway 和当前生效来源。三项共用 `settings.gateway.user_data.shared_source`，可以分别停用。切回本机时该字段为 `{"gateway_id": null, "connection_id": null}`。恢复继承会移除当前层覆盖，可能重新选中远端。切换保留两端原件。复制本机数据需要在该页预览并逐项确认，同名冲突默认跳过。结果未确认时核验原回执。工作区设置工具不修改这项 Gateway 配置。
+
+「其他数据」可打开原设置分类。模型与 Provider、模型方案仍按后端默认或具体工作区配置。凭据由正在配置的 Gateway 管理。共享来源离线时也可以进入这些分类。
+
 插件设置使用 domain=plugin。按返回的完整 identity（包名/版本/插件 ID）查询，逐项核对 fields。仅对 writable 为真的字段单独预览 plugin，提供 identity、field 和布尔或数值型 value。插件可配置不代表服务已启动或工具可用。命令、环境和秘密使用各自的专用入口。
 
-同源相关变更可一次预览。对当前 Agent 的单项任务使用 task、enabled 和 model_plan_id。只将最近一次预览的 preview_id 交给 apply_settings，用户在可信界面确认。拒绝后停止，修改或冲突后重新预览。区分保存、生效和实际触发。结果未知时核对原回执，不要重新写入。
+同源相关变更可一次预览。对当前 Agent 的单项任务使用 task、enabled 和 model_plan_id。核对目标与差异，只将最近一次预览的 preview_id 交给 apply_settings。以实际回执为准，勿自行增加确认步骤。需要本人操作时说明入口并继续独立工作。拒绝后停止该操作，修改或冲突后重新预览。区分保存、生效和实际触发。结果未知时核对原回执，不要重新写入。
 
 ```json
 {"tool_name":"search_settings","arguments_schema":{"additionalProperties":false,"properties":{"query":{"default":"","maxLength":128,"title":"Query","type":"string"},"domain":{"anyOf":[{"enum":["provider","model","model_plan","agent","task","plugin"],"type":"string"},{"type":"null"}],"default":null,"title":"Domain"},"offset":{"default":0,"minimum":0,"title":"Offset","type":"integer"},"limit":{"default":10,"maximum":30,"minimum":1,"title":"Limit","type":"integer"}},"title":"SearchSettings","type":"object"}}

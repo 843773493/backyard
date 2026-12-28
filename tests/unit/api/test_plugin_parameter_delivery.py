@@ -57,8 +57,7 @@ def delivery_api(
 
     monkeypatch.setattr(WorkspacePluginSecrets, "resolve", missing)
     service = SimpleNamespace(
-        get_gateway_connection_url=lambda: "http://gateway.test",
-        get_gateway_connection_timeout_seconds=lambda: 3,
+        gateway_requests=SimpleNamespace(),
         publication_lock=RLock(),
         get_snapshot=lambda: runtime,
         get_workspace_plugin_binding_snapshot=lambda: ([

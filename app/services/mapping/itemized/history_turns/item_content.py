@@ -65,7 +65,7 @@ def item_contents(item: CanonicalItemRecord, *, tool_output: str | None = None, 
         return [ThreadItemContentDTO(name="arguments", language="json", encoding="utf-8",
             content=json.dumps(payload, ensure_ascii=False, indent=2))]
     if item.semantic_kind == "compaction_summary" and isinstance(payload, Mapping):
-        payload = payload.get("summary")
+        payload = item.summary_text
     if item.semantic_kind == "tool_result" and isinstance(payload, Mapping):
         payload = tool_output if tool_output is not None else payload.get("content", payload)
     contents: list[ThreadItemContentDTO] = []

@@ -15,7 +15,7 @@ class GatewayConnectionStateDTO(BaseModel):
     generation: int = Field(ge=0)
     attempt: int = Field(ge=0)
     retry_after_ms: int | None = Field(default=None, ge=0)
-    actions: list[Literal["reconnect", "enable", "edit"]]
+    actions: list[Literal["reconnect", "re_pair", "enable", "edit"]]
     connection_error: str | None = None
 
 
@@ -26,6 +26,7 @@ class GatewayManagementTargetDTO(GatewayConnectionStateDTO):
     name: str
     connection_kind: Literal["local", "remote_gateway"]
     gateway_connection_id: str | None = None
+    registration_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
     source_owner: Literal["config", "manual"] | None = None
     remote_gateway_port: int | None = Field(default=None, ge=1, le=65535)
     host: str | None = None
@@ -54,3 +55,24 @@ class GatewayManagementDirectoryDTO(BaseModel):
     local_gateway_id: CanonicalGatewayId
     items: list[GatewayManagementTargetDTO]
     revision: int = Field(default=0, ge=0)
+
+
+class GatewayUserDataSourceDTO(BaseModel, extra="forbid", frozen=True):
+    gateway_id: CanonicalGatewayId | None
+    connection_id: str | None
+
+
+class GatewayUserDataResourceDTO(BaseModel, extra="forbid", frozen=True):
+    enabled: bool
+    state: Literal["disabled", "unavailable", "pending", "ready"]
+    readable: bool
+    writable: bool
+    reason: str | None
+
+
+class GatewayUserDataStatusDTO(BaseModel, extra="forbid", frozen=True):
+    directory: GatewayManagementDirectoryDTO
+    source: GatewayUserDataSourceDTO
+    memory: GatewayUserDataResourceDTO
+    skills: GatewayUserDataResourceDTO
+    instructions: GatewayUserDataResourceDTO

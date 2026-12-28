@@ -38,6 +38,7 @@ from app.services.infrastructure.rollout_context.storage.catalog.history_scope i
 )
 from app.services.infrastructure.rollout_context.storage.primitives import (
     RolloutReadSnapshot,
+    _RolloutSQLiteConnection,
 )
 
 
@@ -72,6 +73,7 @@ class ContextPlanDetailStore:
         retention_days: int = 30,
         checkpoint_ns: str = "",
         source_revision: str | None = None,
+        source_ordinal: int | None = None,
     ) -> PreparedDetail:
         """冻结唯一精确正文与完整 manifest；sensitive 只控制访问，不改变持久化。"""
         validate_portable_path_component(assembly_id)
@@ -99,10 +101,17 @@ class ContextPlanDetailStore:
         expires_at = (created_at + timedelta(days=retention_days)).isoformat()
         canonical_detail_bytes, original_hash = canonical_json_bytes_and_hash(detail)
         shared_body = assembly_id == RESOURCE_BODY_OWNER
-        ref = DetailRef(session_id, thread_id, assembly_id, (
-            resource_body_detail_id(checkpoint_ns, original_hash)
-            if shared_body else "detail-" + create_uuid_hex()
-        ))
+        if source_ordinal is not None:
+            if shared_body or detail_kind != "request_source":
+                raise ValueError("只有请求来源详情可以按来源顺序绑定")
+            _manifest_non_negative_int(source_ordinal, field="source_ordinal")
+            # DetailRef 已限定到本次 assembly。省略成员保留原位，不为每个来源再分配全局身份。
+            detail_id = f"source-{source_ordinal}"
+        elif shared_body:
+            detail_id = resource_body_detail_id(checkpoint_ns, original_hash)
+        else:
+            detail_id = "detail-" + create_uuid_hex()
+        ref = DetailRef(session_id, thread_id, assembly_id, detail_id)
         original_length = len(canonical_detail_bytes)
         # source_revision 的业务语义不随 typed identity 迁移改变。
         effective_revision = (
@@ -135,34 +144,44 @@ class ContextPlanDetailStore:
         record: DetailRecord,
         include_sensitive: bool = False,
         snapshot: RolloutReadSnapshot | None = None,
+        connection: sqlite3.Connection | None = None,
     ) -> dict[str, object]:
         if snapshot is not None and snapshot.checkpoint_ns != record.checkpoint_ns:
             raise ValueError("read snapshot 与 detail namespace 不一致")
         return self._read_detail(
             record, include_sensitive=include_sensitive,
             read_raw=lambda: self._read_payload(
-                record.detail_ref, session_id=session_id, thread_id=thread_id, snapshot=snapshot,
+                record.detail_ref, session_id=session_id, thread_id=thread_id, snapshot=snapshot, connection=connection,
             ),
         )
 
     def _read_payload(
         self, ref: DetailRef, *, session_id: str, thread_id: str,
         snapshot: RolloutReadSnapshot | None = None,
+        connection: sqlite3.Connection | None = None,
     ) -> bytes:
-        if snapshot is None:
-            node = self._resolver.resolve_thread_node(session_id, thread_id)
-            reader = closing(sqlite3.connect(sqlite_file_uri(node / "rollout/index.sqlite") + "?mode=ro", uri=True))
-        else:
+        if snapshot is not None:
+            if connection is not None:
+                raise ValueError("读取不能同时指定 snapshot 和 connection")
             if snapshot.closed:
                 raise RuntimeError("rollout read snapshot 已关闭")
             if (snapshot.session_id, snapshot.thread_id) != (session_id, thread_id):
                 raise ValueError("read snapshot 与 detail 目标 owner 不一致")
             if snapshot.sessions_root != self.sessions_dir:
                 raise ValueError("read snapshot 与 detail 工作区不一致")
-            reader = nullcontext(snapshot.connection)
-        with reader as connection:
-            require_historical_scope(connection, ref.session_id, ref.thread_id, current_owner=(session_id, thread_id))
-            return read_detail_payload(connection, ref)
+            connection = snapshot.connection
+        elif connection is not None and (
+            not isinstance(connection, _RolloutSQLiteConnection) or connection.sessions_root != self.sessions_dir
+        ):
+            raise ValueError("connection 与 detail 工作区不一致")
+        if connection is None:
+            node = self._resolver.resolve_thread_node(session_id, thread_id)
+            reader = closing(sqlite3.connect(sqlite_file_uri(node / "rollout/index.sqlite") + "?mode=ro", uri=True))
+        else:
+            reader = nullcontext(connection)
+        with reader as current:
+            require_historical_scope(current, ref.session_id, ref.thread_id, current_owner=(session_id, thread_id))
+            return read_detail_payload(current, ref)
 
     def read_prepared(
         self, prepared: PreparedDetail, *, include_sensitive: bool = False

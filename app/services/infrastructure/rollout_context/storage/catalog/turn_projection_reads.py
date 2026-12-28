@@ -9,6 +9,8 @@ from typing import TYPE_CHECKING
 
 from app.core.sqlite_state import load_sql
 from app.domain.itemized.execution_steering import ExecutionSteerReceipt
+from app.domain.itemized.identity.item_projection import ItemProjectionIdentity
+from app.domain.itemized.identity.tool_call_identity import matches_tool_call_id
 from app.domain.persistent_task_storage import normalize_task_trigger
 from app.services.infrastructure.rollout_context.execution.terminal_helpers import (
     read_terminal_result,
@@ -17,7 +19,7 @@ from app.services.infrastructure.rollout_context.storage.catalog.history_scope i
     require_historical_scope,
 )
 from app.services.infrastructure.rollout_context.storage.catalog.projections import (
-    CANONICAL_PROJECTION_BODY,
+    item_preview_text,
 )
 from app.services.infrastructure.rollout_context.storage.catalog.tool_result_identity import (
     read_tool_result_summaries,
@@ -85,7 +87,7 @@ class TurnProjectionReadMixin:
         ids = tuple(dict.fromkeys(strict_text(value, field="turn_ids.turn_id") for value in turn_ids))
         if not ids:
             return set()
-        connection = self._snapshot_connection(snapshot)
+        connection = snapshot.connection
         placeholders = ",".join("?" for _ in ids)
         return {
             strict_text(row[0], field="turn_records.turn_id")
@@ -101,6 +103,7 @@ class TurnProjectionReadMixin:
         activity_after: int | None = None,
         activity_around: int | None = None,
         activity_limit: int | None = None, item_ids: tuple[str, ...] | None = None,
+        tool_call_ids: frozenset[str] | None = None,
         outline: bool = False, include: frozenset[str] | None = None,
         queued_turn_ids: frozenset[str] = frozenset(),
         frozen_segment: SharedForkSegment | None = None,
@@ -114,7 +117,7 @@ class TurnProjectionReadMixin:
         if not ids:
             return {}
         placeholders = ",".join("?" for _ in ids)
-        connection = self._snapshot_connection(snapshot)
+        connection = snapshot.connection
         context_cutoff = frozen_segment.context_cutoff if frozen_segment else None
         commit_cutoff = frozen_segment.commit_cutoff if frozen_segment else None
         if connection.execute("SELECT 1 FROM context_views WHERE view_id = ?", (view_id,)).fetchone() is None:
@@ -176,9 +179,9 @@ class TurnProjectionReadMixin:
         # 相同轻索引一次产生整轮统计与本页坐标；分页及正文 include 不重算标题计数。
         activity_stats: dict[str, dict[str, object]] = {}
         activity_bounds: dict[str, tuple[int | None, int | None]] = {}
-        coordinates = []
         page_limit = min(activity_limit if activity_limit is not None else 256, 256)
-        activity_coordinates = () if input_preview else connection.execute(_ACTIVITY_COORDINATES_SQL, {
+        activity_params = {
+            "missing_item_ids": "[]",
             "view_id": view_id, "turn_ids": json.dumps(ids),
             "item_ids": json.dumps(item_ids) if item_ids is not None else None,
             "before_item": activity_before,
@@ -188,8 +191,49 @@ class TurnProjectionReadMixin:
             "context_cutoff": context_cutoff,
             "commit_cutoff": commit_cutoff,
             "include_final": include is None or bool(include & {"final_response", "assistant", "activity_outline"}),
-        })
-        for row in activity_coordinates:
+        }
+        rows = () if input_preview else connection.execute(_ACTIVITY_COORDINATES_SQL, activity_params).fetchall()
+        coordinates = [row for row in rows if row[0] is not None]
+        has_more = len(coordinates) > page_limit
+        coordinates = coordinates[:page_limit]
+        # 页边界沿原坐标前进，包括整页都不可读的情况。只有已授权的本页成员才参与正文核对。
+        # 工具摘要和活动轮廓只取轻索引。仅校验实际请求的正文，不为折叠的工具打开参数或结果。
+        read_reasoning = not outline and (include is None or bool(include & {"thinking", "reasoning_detail"}))
+        read_summary = not outline and (include is None or read_reasoning or "reasoning_summary" in include)
+        body_kinds = set()
+        if include is None or include & {"assistant", "assistant_text", "text", "final_response", "activity_outline"}:
+            body_kinds.add("text")
+        if read_summary:
+            body_kinds.update(("reasoning", "reasoning_summary", "reasoning_encrypted"))
+        # 摘要预览已按响应单项上限裁剪；翻页和定点加载均不展开底层派生输出。
+        read_compaction = False
+        if include is not None and "encrypted_reasoning_meta" in include:
+            body_kinds.add("reasoning_encrypted")
+        if not outline:
+            body_kinds.update(kind for kind in ("tool_call", "tool_result") if include is None or kind in include)
+        body_ids = []
+        for key, kind, *_, call_id, model_id in coordinates:
+            if kind == "compaction_summary":
+                read_compaction = read_summary or (not outline and include is not None and "text" in include)
+                continue
+            if kind not in body_kinds:
+                continue
+            if tool_call_ids and kind in {"tool_call", "tool_result"}:
+                identity = ItemProjectionIdentity(model_call_id=model_id)
+                if not any(matches_tool_call_id(identity, call_id, selected) for selected in tool_call_ids):
+                    continue
+            body_ids.append(key)
+        available = self.read_available_items(
+            snapshot.session_id, snapshot.thread_id, item_ids=body_ids,
+            checkpoint_ns=snapshot.checkpoint_ns, snapshot=snapshot,
+        ) if body_ids else None
+        bodies = {item.item_id: item for item in available.items} if available else {}
+        gaps = {gap.item_id: gap for gap in available.gaps} if available else {}
+        if gaps:
+            # 只在本页发现坏行时，沿同一选集重算统计，保留原分页坐标和未读取页的边界。
+            activity_params["missing_item_ids"] = json.dumps(list(gaps))
+            rows = connection.execute(_ACTIVITY_COORDINATES_SQL, activity_params)
+        for row in rows:
             if row[0] is None:
                 activity_bounds[row[5]] = (row[10], row[11])
                 activity_stats[row[5]] = {
@@ -198,13 +242,9 @@ class TurnProjectionReadMixin:
                     "first_item_sequence": strict_optional_non_negative_int(row[7], field="activity_stats.first_item_sequence"),
                     "last_item_sequence": strict_optional_non_negative_int(row[8], field="activity_stats.last_item_sequence"),
                 }
-            else:
-                coordinates.append((*row[:6], row[9]))
-        has_more = len(coordinates) > page_limit
-        coordinates = coordinates[:page_limit]
-        item_positions = {row[0]: row[2] for row in coordinates}
+        item_positions = {row[0]: row[2] for row in coordinates if row[0] not in gaps}
         tool_item_ids = tuple(dict.fromkeys(
-            row[0] for row in coordinates if row[1] in {"tool_call", "tool_result"}
+            row[0] for row in coordinates if row[1] in {"tool_call", "tool_result"} and row[0] not in gaps
         ))
         # 从本页真实调用身份定点关联，组尾是否在页内不影响其它成员；
         # 配对坐标不得携带当前view已排除的回执。
@@ -212,43 +252,28 @@ class TurnProjectionReadMixin:
             "view_id": view_id, "item_ids": json.dumps(tool_item_ids),
             "context_cutoff": context_cutoff, "commit_cutoff": commit_cutoff,
         }).fetchall() if tool_item_ids else ()
-        # 只读取请求需要的有界正文；工具调用名称始终是轻元数据。
-        content_kinds = {"tool_call"}
-        if include is None or include & {"assistant", "assistant_text", "text", "final_response", "activity_outline"}:
-            content_kinds.add("assistant_output")
-        if not outline and (include is None or include & {"thinking", "reasoning_detail", "reasoning_summary"}):
-            content_kinds.add("compaction_summary")
-        read_reasoning = not outline and (include is None or bool(include & {"thinking", "reasoning_detail"}))
-        read_summary = not outline and (include is None or bool(include & {"thinking", "reasoning_detail", "reasoning_summary"}))
         reasoning_content = "COALESCE(rb.reasoning_text,rb.summary_text,'')" if read_reasoning else (
             "COALESCE(rb.summary_text,'')" if read_summary else "''"
         )
         reasoning_truncated = "CASE WHEN rb.reasoning_text IS NOT NULL THEN rb.reasoning_truncated ELSE rb.summary_truncated END" if read_reasoning else (
             "rb.summary_truncated" if read_summary else "0"
         )
-        # 工具结果的投影正文只含下载确认预览。读本页选中载体的短摘要，
-        # 避免用 tool_calls 指向的另一条等价消息序号过滤掉历史中的回执。
-        content_sql = (
-            "CASE WHEN ic.semantic_kind='reasoning' THEN " + reasoning_content
-            + " WHEN ic.semantic_kind IN (" + ",".join("'" + kind + "'" for kind in sorted(content_kinds)) + ") THEN ip.content"
-            " WHEN ic.semantic_kind='tool_result' AND ic.status='completed' THEN ip.content"
-            " ELSE '' END, "
-        )
         activity_rows = connection.execute(
             "SELECT ic.turn_id, ic.item_sequence, ic.item_id, ic.semantic_kind, "
             "ic.payload_kind, ic.status, ic.created_at, ic.producer_ref_json, "
-            "ic.projection_manifest_json, "
-            + content_sql +
-            "CASE WHEN ic.semantic_kind='reasoning' THEN " + reasoning_truncated + " ELSE ip.content_truncated END, ic.tool_call_id, "
-            "position.value, ic.message_group_id, item_message.message_sequence, rb.kind, ip.phase "
+            f"ic.projection_manifest_json, CASE WHEN ic.semantic_kind='reasoning' THEN {reasoning_content} "
+            "WHEN ? AND ic.semantic_kind='compaction_summary' THEN ip.content "
+            "WHEN ic.semantic_kind='tool_call' OR ic.semantic_kind='tool_result' AND ic.status='completed' THEN ip.content "
+            f"ELSE '' END, CASE WHEN ic.semantic_kind='reasoning' THEN {reasoning_truncated} ELSE ip.content_truncated END, "
+            "ic.tool_call_id, position.value, ic.message_group_id, item_message.message_sequence, rb.kind, ip.phase "
             # 同一快照中的有界坐标已选定可见成员；正文只按 Item 身份补读。
             "FROM json_each(?) position CROSS JOIN item_catalog AS ic ON ic.item_id=position.key "
-            "CROSS JOIN item_projections AS ip ON ip.item_sequence=ic.item_sequence "
+            "LEFT JOIN item_projections ip ON ip.item_sequence=ic.item_sequence "
             "LEFT JOIN messages item_message ON item_message.jsonl_offset=ic.jsonl_offset "
             "AND item_message.jsonl_length=ic.jsonl_length "
             "LEFT JOIN reasoning_blocks rb ON rb.item_id=ic.item_id "
             "ORDER BY ic.turn_id,position.value",
-            (json.dumps(item_positions),),
+            (read_compaction, json.dumps(item_positions)),
         ).fetchall() if item_positions else []
         result: dict[str, dict[str, object]] = {}
         for row in turns:
@@ -518,25 +543,42 @@ class TurnProjectionReadMixin:
                                          current_owner=(snapshot.session_id, snapshot.thread_id))
                 receipt = ExecutionSteerReceipt(*row[4:-1])
             result[turn_id]["user_supplements"][message_id] = (item_id, ordinal, receipt, row[-1])
-        canonical_texts = self.read_projection_texts(
+
+        summary_previews = self.read_projection_texts(
             snapshot.session_id, snapshot.thread_id,
-            ((row[2], row[9]) for row in activity_rows if row[9] == CANONICAL_PROJECTION_BODY),
+            ((row[2], row[9]) for row in activity_rows if row[3] == "compaction_summary"),
             checkpoint_ns=snapshot.checkpoint_ns, snapshot=snapshot,
-        )
-        _merge_activity_items(
-            result, tool_rows,
-            ((*row[:9], canonical_texts[row[2]], *row[10:]) if row[2] in canonical_texts else row for row in activity_rows),
-        )
+        ) if read_compaction else {}
+
+        def verified_rows():
+            for row in activity_rows:
+                if row[2] in summary_previews:
+                    yield (*row[:9], summary_previews[row[2]], *row[10:])
+                    continue
+                item = bodies.get(row[2])
+                if item is None or item.semantic_kind == "reasoning":
+                    yield row
+                    continue
+                # 当前快照可能仍指向修复前的投影，已核验成员直接从原件取得安全预览。
+                text, _, truncated, _, phase = item_preview_text(item)
+                yield (*row[:9], text, truncated, *row[11:-1], phase)
+
+        _merge_activity_items(result, (row for row in tool_rows if row[1] not in gaps), verified_rows())
         tool_results = read_tool_result_summaries(
             connection, view_id, tool_item_ids, context_cutoff=context_cutoff, commit_cutoff=commit_cutoff,
         )
         # 坐标来自相同轻索引，正文补读和任意分页均不重新猜组首或从页首计时。
         for turn_id, projection in result.items():
             selected = {row[0]: row for row in coordinates if row[5] == turn_id}
+            projection["history_gaps"] = {
+                key: (row[2], gaps[key]) for key, row in selected.items() if key in gaps
+            }
+            if item_ids is not None:
+                projection["selected_items"] = bodies
             members = []
             for member in projection["activity_items"]:
                 coordinate = selected[member["item_id"]]
-                if coordinate[6]:
+                if coordinate[9]:
                     if member["status"] != "completed":
                         raise RuntimeError(f"final输出成员不是completed: {member['item_id']}")
                     # final 与过程共用同一选集和续点；只保留本页有界派生文本。

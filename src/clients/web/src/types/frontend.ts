@@ -118,6 +118,8 @@ export interface ConversationView {
   activityOutline?: import("../state/session/turnBodyRetention").ActivityOutline;
   /** 原历史详情受预算限制；轮廓补读仍沿同一个 Item 游标。 */
   historyTruncated?: boolean;
+  historyGaps?: TurnSummary["history_gaps"];
+  rootInputItemId?: string;
   sessionId: string;
   /** pending-request 提供的精确 thread 归属，不从消息 DTO 或展示坐标推导。 */
   threadId?: string;

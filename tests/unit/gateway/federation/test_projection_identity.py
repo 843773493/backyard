@@ -433,7 +433,7 @@ async def test_cold_restore_reuses_the_one_renewed_peer_credential(
         monkeypatch.setattr(remote_gateway, "obtain_pairing_credential_over_ssh", renew)
         monkeypatch.setattr(remote_gateway, "discover_remote_gateway", discover)
         previous = projection_state.load_workspace_registry()
-        with pytest.raises(PermissionError if failure == "lost-response" else asyncio.CancelledError):
+        with pytest.raises(OSError if failure == "lost-response" else asyncio.CancelledError):
             await restore(registry)
         assert projection_state.load_workspace_registry() == previous
         assert local.list_all()[0].expired and len(issued) == 1
@@ -444,3 +444,74 @@ async def test_cold_restore_reuses_the_one_renewed_peer_credential(
         assert local.get(key).token == issued[0].token
         assert cold.remote_gateway_connection(key).remote_config_event_cursor == 2
         assert cold.route_reference_counts((peer.gateway_id, WORKSPACE_ID)) == (0, 0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["rotated", "rejected", "forbidden", "network", "missing", "identity"])
+async def test_live_credential_recovery_requires_matching_authority(
+    tmp_path: Path, remote_peers: tuple[RemotePeer, ...], projection_state: GatewayStateStore,
+    monkeypatch: pytest.MonkeyPatch, failure: str,
+) -> None:
+    peer = remote_peers[0]
+    key = peer.connection_id
+    local = FederationCredentialStore(storage_path=tmp_path / "gateway/credentials/federation.json")
+    remote = FederationCredentialStore(storage_path=tmp_path / "peer/credentials/federation.json")
+    attempts, pairings = [], []
+
+    def pair(*, connection_id, local_gateway_id, expected_gateway_id, re_pair, **_):
+        assert (connection_id, local_gateway_id, expected_gateway_id) == (key, hub, peer.gateway_id)
+        pairings.append(re_pair)
+        receipt = remote.issue(connection_id=remote_key, peer_gateway_id=hub,
+                               issued_via_ssh_pairing=True, renew=not re_pair)
+        return replace(receipt, connection_id=key, issued_via_ssh_pairing=False)
+
+    async def discover(*, credential, expected_remote_gateway_id, **_):
+        assert expected_remote_gateway_id == peer.gateway_id
+        attempts.append(credential)
+        if failure == "network":
+            raise httpx.ConnectError("测试网络中断")
+        if failure == "forbidden" or credential == original or failure == "rejected":
+            status = 403 if failure == "forbidden" else 401
+            httpx.Response(status, request=httpx.Request("GET", peer.url)).raise_for_status()
+        assert remote.verify_inbound(credential.token).peer_gateway_id == hub
+        return {"gateway_id": remote_peers[1].gateway_id if failure == "identity" else peer.gateway_id,
+                "protocol_version": FEDERATION_PROTOCOL_VERSION, "config_event_cursor": 2}, peer.rows
+
+    with closing(GatewayWorkspaceRegistry(
+        storage_path=tmp_path / "registry.json", state_store=projection_state, gateway_id=LOCAL_GATEWAY,
+    )) as registry:
+        await remote_gateway.register_remote_gateway(
+            registry=registry, log_dir=tmp_path / "logs", name=peer.host, host=peer.host, port=22,
+            username="developer", private_key_path=None, ssh_config_host=peer.host,
+            remote_gateway_port=8014, connection_id=key,
+        )
+        original = local.get(key)
+        hub = original.peer_gateway_id
+        remote_key = f"{key}:{hub}"
+        issued = remote.issue(connection_id=remote_key, peer_gateway_id=hub, issued_via_ssh_pairing=True)
+        monkeypatch.setattr(remote_gateway, "obtain_pairing_credential_over_ssh", pair)
+        monkeypatch.setattr(remote_gateway, "discover_remote_gateway", discover)
+        previous = projection_state.load_workspace_registry()
+        options = {"registry": registry, "connection_id": key, "log_dir": tmp_path / "logs",
+                   "health_request_timeout_seconds": 2, "health_poll_interval_seconds": 0.5}
+        if failure == "missing":
+            local.remove(key)
+            with pytest.raises(remote_gateway.RemotePairingRequired):
+                await remote_gateway.restore_remote_gateway(**options)
+            assert not attempts and not pairings
+            await remote_gateway.restore_remote_gateway(**options, re_pair_revision=registry.remote_connection_revision(key))
+            assert pairings == [True] and len(attempts) == 1
+            assert local.get(key).token != issued.token
+        elif failure == "rotated":
+            await remote_gateway.restore_remote_gateway(**options)
+            assert pairings == [False] and len(attempts) == 2
+            assert local.get(key).token == issued.token == remote.get(remote_key).token
+        else:
+            expected = {"forbidden": PermissionError, "network": httpx.ConnectError,
+                        "rejected": remote_gateway.RemotePairingRequired, "identity": remote_gateway.RemoteIdentityError}
+            with pytest.raises(expected[failure]):
+                await remote_gateway.restore_remote_gateway(**options)
+            assert pairings == ([] if failure in ("network", "forbidden") else [False])
+            assert len(attempts) == 1 + len(pairings)
+            assert local.get(key) == original
+            assert projection_state.load_workspace_registry() == previous

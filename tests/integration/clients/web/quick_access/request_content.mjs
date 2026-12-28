@@ -71,7 +71,17 @@ try {
   await expect(quick.locator('.monaco-list-row.focused [data-quick-input-id]')).toHaveAttribute(
     'data-quick-input-id', await candidates.first().getAttribute('data-quick-input-id'));
   await expect(quick.locator('input')).toBeFocused();
-  await page.keyboard.press('Enter');
+  const [located] = await Promise.all([
+    page.waitForResponse(response => new URL(response.url()).pathname === `/api/v1/sessions/${session.session_id}/llm-request-logs/locate`),
+    page.keyboard.press('Enter'),
+  ]);
+  const { request_id, data: { record } } = await located.json();
+  expect(request_id).toBeTruthy();
+  expect(request_id).toBe(located.headers()['x-request-id']);
+  expect(record.job_id).toBe(accepted.job_id);
+  expect(JSON.stringify(record.request)).toContain(query);
+  expect(record.upstream.attempts).toHaveLength(1);
+  expect(record.upstream.attempts[0]).not.toHaveProperty('request');
   const pane = page.locator(`section.backyard-thread[data-session-id="${session.session_id}"][data-thread-id="${main}"]`);
   const mark = pane.getByLabel('请求日志命中原文').locator('mark');
   await expect(mark).toHaveText(query);
@@ -84,6 +94,13 @@ try {
   await expect.poll(visibleMark).toBe(true);
   expect(result.locations).toHaveLength(1);
   result.exactRecordLocated = true;
+  // 展开到实际尝试，避免折叠态下误判未显示的请求面板。
+  const upstream = pane.locator('.request-log-card .request-log-upstream');
+  await upstream.locator(':scope > button').click();
+  await upstream.locator('.request-log-upstream-attempt > button').click();
+  const labels = upstream.locator('.request-log-upstream-payloads strong');
+  await expect(labels).toHaveText(['响应记录']);
+  result.upstream = { request_id, job_id: record.job_id, labels: await labels.allTextContents() };
   const first = result.locations[0].body;
   await command('workbench.action.quickOpen', 'content ' + query); await openSearch();
   await candidates.nth(1).click();

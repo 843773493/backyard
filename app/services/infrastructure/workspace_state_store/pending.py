@@ -22,6 +22,7 @@ from app.services.infrastructure.config.state import (
     dump_json,
     load_json_object,
     validate_state_transition,
+    verify_inline_refresh,
 )
 
 __all__ = ["WorkspaceStateStorePendingMixin"]
@@ -113,6 +114,7 @@ class WorkspaceStateStorePendingMixin:
                            source_generation, secret_bindings_json, source_edit_json
                     FROM config_pending_candidate
                     WHERE config_domain = ?
+                      AND NOT (state = 'active' AND candidate_id GLOB 'installed_*')
                     ORDER BY pending_revision DESC
                     LIMIT 1
                     """,
@@ -398,6 +400,7 @@ class WorkspaceStateStorePendingMixin:
         expected_source_baseline: dict[str, object],
         layer_revisions: dict[str, int], layer_digests: dict[str, str | None],
         payload: dict[str, object],
+        inline_refresh: bool = False,
     ) -> None:
         """有效值不变时原子刷新来源并通知读者，不提升 active revision。"""
         connection = cast("WorkspaceStateStore", self)._database.connection()
@@ -415,12 +418,17 @@ class WorkspaceStateStorePendingMixin:
                 raise ConfigConflictError("无有效变化的来源与当前 active 不一致")
             if connection.execute("SELECT 1 FROM config_apply_claim WHERE config_domain=?", (config_domain,)).fetchone() is not None:
                 raise ConfigConflictError("已有配置 apply claim，禁止刷新来源")
-            for key, revision in layer_revisions.items():
-                row = connection.execute(
-                    "SELECT layer_revision, layer_digest FROM config_source_layers WHERE config_key=?", (key,),
-                ).fetchone()
-                if row is None or tuple(row) != (revision, layer_digests[key]):
-                    raise ConfigConflictError(f"无有效变化的来源基线已改变: key={key}")
+            if inline_refresh:
+                if candidate_id is not None:
+                    raise ConfigConflictError("内置更新不能代为提交用户编辑")
+                verify_inline_refresh(expected_source_baseline, source_baseline)
+            else:
+                for key, revision in layer_revisions.items():
+                    row = connection.execute(
+                        "SELECT layer_revision, layer_digest FROM config_source_layers WHERE config_key=?", (key,),
+                    ).fetchone()
+                    if row is None or tuple(row) != (revision, layer_digests[key]):
+                        raise ConfigConflictError(f"无有效变化的来源基线已改变: key={key}")
             if candidate_id is not None:
                 row = connection.execute(
                     "SELECT candidate_digest, base_active_revision, source_edit_json FROM config_pending_candidate "
@@ -444,6 +452,9 @@ class WorkspaceStateStorePendingMixin:
                 (dump_json(payload), dump_json(build_snapshot_secret_binding_summary(payload, source_baseline)),
                  dump_json(source_baseline), source_generation, dump_json(layer_revisions), dump_json(layer_digests), config_domain),
             )
+            if inline_refresh:
+                connection.commit()
+                return
             cast("WorkspaceStateStore", self)._insert_config_event(connection, ConfigEventInput(
                 event_id=f"config:sources:{config_revision(source_baseline)}", config_domain=config_domain,
                 candidate_id=candidate_id, attempt_id=None, apply_id=None, idempotency_key=None,

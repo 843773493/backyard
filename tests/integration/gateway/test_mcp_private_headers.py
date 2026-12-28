@@ -37,7 +37,7 @@ from tests.support.workspaces import (
 SOURCE = "workspace_root_mutable_override"
 HEADER = "X-Private-Token"
 MODEL = "private-header-replay-model"
-MODEL_ENDPOINT = "https://opencode.ai/zen/v1"
+MODEL_ENDPOINT = "https://provider.invalid/v1"
 
 
 @dataclass(frozen=True)

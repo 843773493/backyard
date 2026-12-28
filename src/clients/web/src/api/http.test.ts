@@ -1,5 +1,12 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
-import { listSessionCatalogChildren } from "./session/sessionCatalog";
+import { listSessionCatalogChildren, refreshSessionCatalog } from "./session/sessionCatalog";
+import { readSessionContext } from "./session/sessionContext";
+import { inspectThreadItem, loadSessionHistory, searchThreadHistoryMessages } from "./session/sessionTurnHistory";
+import { acknowledgeThreadNotices, readThreadNoticeState } from "./threadNotices";
+import { resolveSetupSkill, searchWorkspaceFileNames } from "./composerReferences";
+import { resolveWorkspaceFileReferences } from "./workspaceFilesystem";
+import { inspectSourcePlanModels, preflightConfigSource, saveConfigSource, testLlmModel } from "./configSources";
+import { workspaceRequestKey } from "./workspaceIdentity";
 import { observeConnectionDirectory, readConnectionDirectory } from "./gateway/connectionDirectory";
 import {
   DEFAULT_API_REQUEST_TIMEOUT_MS,
@@ -882,7 +889,7 @@ test("工作区首读只对未转发的明确启动状态补发一次", async ()
   const path = "/api/v1/workspace";
   const startupRejection = new HttpRequestError(503, "Service Unavailable", {
     code: "workspace_starting", ...target, directory_cursor: "gateway:3",
-  }, path, "startup-rejection");
+  }, path, "startup-rejection", JSON.stringify({ source: { component: "gateway", gateway_id: target.gateway_id }, stage: "http_request" }));
   const ready = Promise.withResolvers<void>();
   const observations: Array<{ target: string | undefined; cursor: string | undefined; deadline: number }> = [];
   const dispose = installWorkspaceStartupWait(async (selection, _signal, deadline, rejected) => {
@@ -891,7 +898,7 @@ test("工作区首读只对未转发的明确启动状态补发一次", async ()
   });
   try {
     let requests = 0;
-    const read = withWorkspaceStartup(0, path, "GET", headers, undefined, async () => {
+    const read = withWorkspaceStartup(0, path, true, headers, undefined, async () => {
       if (++requests === 1) throw startupRejection;
       return "ready";
     });
@@ -907,16 +914,16 @@ test("工作区首读只对未转发的明确启动状态补发一次", async ()
     expect(requests).toBe(2);
 
     const unavailable = new HttpRequestError(503, "Service Unavailable", "unavailable", path, "upstream-error");
-    for (const [method, error] of [["POST", startupRejection], ["GET", unavailable]] as const) {
+    for (const [read, error] of [[false, startupRejection], [true, unavailable]] as const) {
       let calls = 0;
-      await expect(withWorkspaceStartup(0, path, method, headers, undefined, async () => {
+      await expect(withWorkspaceStartup(0, path, read, headers, undefined, async () => {
         calls += 1;
         throw error;
       })).rejects.toBe(error);
       expect(calls).toBe(1);
     }
     const counted = observations.length;
-    await expect(withWorkspaceStartup(0, "/api/gateway/diagnostics", "GET", headers, undefined, async () => "ok")).resolves.toBe("ok");
+    await expect(withWorkspaceStartup(0, "/api/gateway/diagnostics", true, headers, undefined, async () => "ok")).resolves.toBe("ok");
     expect(observations.length).toBe(counted);
   } finally { ready.resolve(); dispose(); }
 });
@@ -941,12 +948,194 @@ test.each(["text", "wrong-id", "wrong-request", "stream", "logout"])("写入遇�
   } finally { globalThis.fetch = originalFetch; invalidateGatewayToken(port); }
 });
 
-function routeSnapshot(instance: string, sequence: number, generation = 1, status = "connected") {
+function routeSnapshot(instance: string, sequence: number, generation = 1, status = "connected", registration_id = "original") {
   return { instance_id: instance, sequence, revision: 1, local_gateway_id: "local", items: [
     { gateway_id: "target", gateway_connection_id: "route", name: "A", connection_kind: "remote_gateway",
-      status, generation, attempt: 0, actions: [] },
+      status, generation, registration_id, attempt: 0, actions: [] },
+    { gateway_id: "target", gateway_connection_id: "other", name: "B", connection_kind: "remote_gateway",
+      status: "connected", generation: 1, registration_id: "alternate", attempt: 0, actions: [] },
   ] };
 }
+
+const selected = { gateway_id: "target", workspace_id: "workspace", gateway_connection_id: "route" };
+const selectedKey = workspaceRequestKey(selected);
+
+test("上下文、目录刷新、文件搜索和引用解析共用同一选路等待，恢复后各发一次", async () => {
+  const port = 49242, lifetime = new AbortController();
+  const mirror = observeConnectionDirectory(port, () => {}, lifetime.signal);
+  mirror.publish(routeSnapshot("entry", 1, 1, "reconnecting"));
+  const session = { session_id: "session", resource_identity: "resource", scope: "workspace" as const,
+    uri: "backyard://workspace/workspace/resources/session/session" };
+  const file = "backyard://workspace/workspace/resources/files/root/test.txt";
+  const paths: string[] = [];
+  globalThis.fetch = withFetchPreconnect(async (input, init) => {
+    const path = resolveTestUrl(input, port).pathname;
+    if (path.endsWith("/local-credential")) return tokenResponse();
+    expect(new Headers(init?.headers).get("X-Backyard-Gateway-Connection-Id")).toBe("route");
+    expect(init?.method).toBe("POST");
+    paths.push(path);
+    const data = path.endsWith("/context/read") ? { ...session, view: "assembly", assembly_ref: "ref" }
+      : path.endsWith("/references") ? { uris: [file] }
+      : { items: [], sync: { ...selected, source: "authoritative" }, catalog_revision: 1 };
+    return Response.json({ request_id: "ok", data });
+  });
+  try {
+    const signal = lifetime.signal;
+    const pending = Promise.all([
+      readSessionContext(port, selectedKey, session, "assembly", { signal, assemblyRef: "ref" }),
+      refreshSessionCatalog(port, selected, { signal }),
+      searchWorkspaceFileNames(port, selectedKey, file, "test", signal, 20),
+      resolveWorkspaceFileReferences(port, [file], selectedKey, signal),
+    ]);
+    await Bun.sleep(0);
+    expect(paths).toEqual([]);
+    mirror.publish(routeSnapshot("entry", 2, 2));
+    expect((await pending)[3]).toEqual([file]);
+    expect(paths.sort()).toEqual(["/api/v1/context/read", "/api/v1/session-catalog/refresh",
+      "/api/v1/workspace/files/references", "/api/v1/workspaces/workspace/resources/navigation"]);
+  } finally { lifetime.abort(); invalidateGatewayToken(port); }
+});
+
+test("正文订阅前大纲、聊天与其他只读 POST 等原登记，备用在线也不改投，写入和模型试运行不排队", async () => {
+  const port = 0, lifetime = new AbortController();
+  const mirror = observeConnectionDirectory(port, () => {}, lifetime.signal);
+  const owner = { port, workspaceKey: selectedKey, sessionId: "session", threadId: "thread" };
+  const ids = ["activity:stream:accepted"];
+  const intent = { gateway_id: "target", workspace_id: "workspace", source_key: "source", jsonc: "{}",
+    base_file_digest: null, base_layer_revision: null, base_layer_digest: null,
+    expected_active_revision: null, expected_active_digest: null, idempotency_key: "edit" };
+  const paths: string[] = [];
+  const history: unknown[] = [];
+  globalThis.fetch = withFetchPreconnect(async (input, init) => {
+    const path = resolveTestUrl(input, port).pathname;
+    if (path.endsWith("/local-credential")) return tokenResponse();
+    paths.push(path);
+    const headers = new Headers(init?.headers);
+    expect(init?.method).toBe("POST");
+    expect(headers.get("X-Backyard-Workspace-Id")).toBe("workspace");
+    expect(headers.get("X-Backyard-Target-Gateway-Id")).toBe("target");
+    expect(headers.get("X-Backyard-Gateway-Connection-Id")).toBe("route");
+    expect(headers.get("X-Backyard-Entry-Gateway-Id")).toBe("local");
+    expect(headers.get("X-Backyard-Gateway-Registration-Id")).toBe("original");
+    if (path.endsWith("/history")) history.push(JSON.parse(String(init?.body)));
+    const data = path.endsWith("/status-notices/state")
+      ? { session_id: "session", thread_id: "thread", covered_ids: ids, revision: 1, acknowledged_ids: [], rejected_ids: [] }
+      : path.endsWith("/setup") ? { id: "plugin:setup", name: "Setup" } : [];
+    return Response.json({ request_id: "read", data });
+  });
+  try {
+    const outline = loadSessionHistory(port, "session", { direction: "tail", include: ["input_preview"] }, selectedKey, undefined, "thread");
+    await Promise.resolve();
+    mirror.publish(routeSnapshot("entry", 1, 1, "reconnecting"));
+    const reads = Promise.all([outline, loadSessionHistory(port, "session", { direction: "tail" }, selectedKey, undefined, "thread"),
+      inspectThreadItem(port, selectedKey, "session", "thread", { operation: "content", item_id: "item" }),
+      searchThreadHistoryMessages(port, "session", "thread", { query: "正文", limit: 20 }, selectedKey),
+      readThreadNoticeState(owner, ids), inspectSourcePlanModels(selected, "source", "plan", intent),
+      resolveSetupSkill(port, selectedKey, { package_id: "package", plugin_id: "plugin", package_version: "1",
+        package_digest: "sha256:abcd", contribution_id: "setup" }, lifetime.signal)]);
+    await expect(acknowledgeThreadNotices(owner, ids)).rejects.toThrow();
+    await expect(preflightConfigSource(port, selected, intent)).rejects.toThrow();
+    await expect(saveConfigSource(port, selected, intent)).rejects.toThrow();
+    await expect(testLlmModel(port, selected, { gateway_id: "target", workspace_id: "workspace", mode: "draft",
+      provider_id: "p", model_id: "m", timeout_seconds: 1, edit_version: 1, expected_source_baseline: {} },
+    { signal: lifetime.signal, onStart() {}, onDelta() {} })).rejects.toThrow();
+    expect(paths).toEqual([]);
+    mirror.publish(routeSnapshot("entry", 2, 2));
+    expect((await reads).at(-1)).toEqual({ id: "plugin:setup", name: "Setup" });
+    expect(paths).toHaveLength(7);
+    expect(paths.filter(path => path === "/api/v1/sessions/session/threads/thread/history")).toHaveLength(2);
+    expect(history).toContainEqual({ direction: "tail", include: ["input_preview"] });
+    expect(history).toContainEqual({ direction: "tail" });
+  } finally { lifetime.abort(); invalidateGatewayToken(port); }
+});
+
+test.each(["恢复", "再次失败", "无断线证据", "业务拒绝", "后端错误", "写入"])("派发后只补发一次可核实断线的历史读取：%s", async mode => {
+  const port = 49240, lifetime = new AbortController();
+  const mirror = observeConnectionDirectory(port, () => {}, lifetime.signal);
+  mirror.publish(routeSnapshot("entry", 1));
+  const sends: string[] = [];
+  globalThis.fetch = withFetchPreconnect(async (input, init) => {
+    if (String(input).endsWith("/local-credential")) return tokenResponse();
+    sends.push(String(init?.body));
+    if (sends.length === 2 && mode === "恢复") return Response.json({ request_id: "ok", data: { items: [] } });
+    if (mode !== "无断线证据") {
+      mirror.publish(routeSnapshot("entry", sends.length * 2, sends.length, "reconnecting"));
+      mirror.publish(routeSnapshot("entry", sends.length * 2 + 1, sends.length + 1));
+    }
+    return Response.json({ detail: "failed" }, { status: mode === "业务拒绝" ? 409 : 502, headers: {
+      "X-Request-ID": "failure", "X-Backyard-Error-Context": JSON.stringify({ source: {
+        component: mode === "后端错误" ? "workspace_backend" : "gateway" }, stage: "http_request" }),
+    } });
+  });
+  try {
+    const result = mode === "写入" ? requestJson(port, "/api/v1/actions", { target: selected, method: "POST", body: "{}" })
+      : loadSessionHistory(port, "session", { direction: "tail" }, selectedKey, undefined, "thread");
+    if (mode === "恢复") await expect(result).resolves.toEqual({ items: [] });
+    else await expect(result).rejects.toThrow();
+    expect(sends).toHaveLength(["恢复", "再次失败"].includes(mode) ? 2 : 1);
+    expect(new Set(sends).size).toBe(1);
+  } finally { lifetime.abort(); invalidateGatewayToken(port); }
+});
+
+test.each(["持续失败", "后端拒绝", "普通读取", "写入", "撤销", "换代"])("通知后的快照补读有界且沿用原路由：%s", async mode => {
+  const port = 49244, lifetime = new AbortController(), caller = new AbortController();
+  const mirror = observeConnectionDirectory(port, () => {}, lifetime.signal);
+  mirror.publish(routeSnapshot("entry", 1));
+  let sends = 0;
+  globalThis.fetch = withFetchPreconnect(async input => {
+    if (String(input).endsWith("/local-credential")) return tokenResponse();
+    sends++;
+    if (mode === "撤销") caller.abort();
+    if (mode === "换代") mirror.publish(routeSnapshot("entry", 2, 2, "connected", "replacement"));
+    return Response.json({ detail: "failed" }, { status: 502, headers: {
+      "X-Request-ID": `failure-${sends}`, "X-Backyard-Error-Context": JSON.stringify({
+        source: { component: mode === "后端拒绝" ? "workspace_backend" : "gateway" }, stage: "http_request",
+      }),
+    } });
+  });
+  try {
+    const pending = requestJson(port, "/api/v1/config/sources/test", {
+      target: selected, signal: caller.signal, method: mode === "写入" ? "PUT" : "GET",
+      operation: mode === "普通读取" ? "read" : "refresh",
+    });
+    if (mode === "持续失败") await expect(pending).rejects.toMatchObject({ requestId: "failure-2" });
+    else await expect(pending).rejects.toThrow();
+    expect(sends).toBe(mode === "写入" ? 0 : mode === "持续失败" ? 2 : 1);
+  } finally { lifetime.abort(); invalidateGatewayToken(port); }
+});
+
+test.each(["取消", "同名重建", "撤权", "身份变更", "到期"])("凭据等待中断线，原请求在%s后零迟到发送", async mode => {
+  const port = 49241, lifetime = new AbortController(), caller = new AbortController();
+  const mirror = observeConnectionDirectory(port, () => {}, lifetime.signal);
+  mirror.publish(routeSnapshot("entry", 1));
+  const credential = Promise.withResolvers<Response>();
+  let sends = 0;
+  globalThis.fetch = withFetchPreconnect(async input => {
+    if (String(input).endsWith("/local-credential")) return credential.promise;
+    sends++;
+    return Response.json({ ok: true });
+  });
+  try {
+    const read = (timeoutMs: number, signal?: AbortSignal) => requestJson(port, "/api/v1/example", {
+      target: selected, method: "POST", operation: "read", body: "{}", timeoutMs, signal,
+    });
+    const original = read(mode === "到期" ? 25 : 2000, caller.signal);
+    const survivor = mode === "到期" ? read(2000) : undefined;
+    mirror.publish(routeSnapshot("entry", 2, 1, "reconnecting"));
+    credential.resolve(tokenResponse());
+    await getGatewayToken(port);
+    await Promise.resolve();
+    if (mode === "取消") caller.abort();
+    if (mode === "同名重建") mirror.publish(routeSnapshot("entry", 3, 1, "connected", "new"));
+    if (mode === "撤权") mirror.publish(routeSnapshot("entry", 3, 1, "blocked"));
+    if (mode === "身份变更") invalidateGatewayToken(port);
+    await expect(original).rejects.toThrow();
+    expect(sends).toBe(0);
+    mirror.publish(routeSnapshot("entry", 4, 2));
+    if (survivor) await expect(survivor).resolves.toEqual({ ok: true });
+    expect(sends).toBe(survivor ? 1 : 0);
+  } finally { lifetime.abort(); invalidateGatewayToken(port); }
+});
 
 test("目录只采纳新水位，重启后不被旧 HTTP 结果切回，短暂中断后同水位也能恢复", async () => {
   const port = 49233, lifetime = new AbortController();
@@ -962,6 +1151,39 @@ test("目录只采纳新水位，重启后不被旧 HTTP 结果切回，短暂�
     mirror.publish(routeSnapshot("new", 1));
     expect(snapshots).toEqual(["old5", "new1", "new1"]);
   } finally { lifetime.abort(); }
+});
+
+test.each(["原水位", "断线恢复", "重建"])("凭据刷新后远端读取等待目录重新认证：%s", async mode => {
+  const port = 49243, lifetime = new AbortController();
+  const mirror = observeConnectionDirectory(port, () => {}, lifetime.signal);
+  mirror.publish(routeSnapshot("entry", 1));
+  let sends = 0;
+  globalThis.fetch = withFetchPreconnect(async input => {
+    if (String(input).endsWith("/local-credential")) return tokenResponse();
+    sends++;
+    return Response.json({ ok: true });
+  });
+  try {
+    mirror.refresh();
+    mirror.interrupt();
+    const read = requestJson(port, "/api/v1/resource", { target: selected, timeoutMs: 2000 });
+    await Bun.sleep(0);
+    expect(sends).toBe(0);
+    if (mode === "重建") {
+      mirror.publish(routeSnapshot("entry", 2, 1, "connected", "replacement"));
+      await expect(read).rejects.toThrow("连接已变化");
+      expect(sends).toBe(0);
+      return;
+    }
+    if (mode === "断线恢复") {
+      mirror.publish(routeSnapshot("entry", 2, 1, "reconnecting"));
+      await Bun.sleep(0);
+      expect(sends).toBe(0);
+    }
+    mirror.publish(routeSnapshot("entry", mode === "原水位" ? 1 : 3));
+    await expect(read).resolves.toEqual({ ok: true });
+    expect(sends).toBe(1);
+  } finally { lifetime.abort(); invalidateGatewayToken(port); }
 });
 
 test("凭据刷新期间同 ID 路由换代，原写入不得移交新连接", async () => {

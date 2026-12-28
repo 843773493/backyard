@@ -33,18 +33,24 @@
           },
           "backup-3": {
             "name": "Responses 测试方案",
-            "primary": {"provider_id": "backup_3", "model_id": "default"}
+            "primary": {
+              "provider_id": "backup_3",
+              "model_id": "default"
+            }
           },
           "backup-4": {
             "name": "OAuth 测试方案",
-            "primary": {"provider_id": "backup_4", "model_id": "default"}
+            "primary": {
+              "provider_id": "backup_4",
+              "model_id": "default"
+            }
           }
         },
         "providers": {
           "primary": {
             "models": {
               "default": {
-                "model": "big-pickle",
+                "model": "fixture-chat",
                 "config_ref": "context:provider/primary"
               }
             },
@@ -71,7 +77,7 @@
           "backup_3": {
             "models": {
               "default": {
-                "model": "gpt-6-luna",
+                "model": "fixture-responses",
                 "config_ref": "context:provider/backup_3"
               }
             },
@@ -120,7 +126,9 @@
               },
               {
                 "tool_id": "create_skill",
-                "skills": ["skill-creator"]
+                "skills": [
+                  "skill-creator"
+                ]
               },
               {
                 "tool_id": "read_context"
@@ -179,13 +187,17 @@
               {
                 "name": "select_debug_run",
                 "factory": "app.agents.tools.debugging:create_debugging_tool",
-                "options": { "tool_name": "select_debug_run" },
+                "options": {
+                  "tool_name": "select_debug_run"
+                },
                 "description": "选择或解除附加已有调试运行。"
               },
               {
                 "name": "list_debug_runs",
                 "factory": "app.agents.tools.debugging:create_debugging_tool",
-                "options": { "tool_name": "list_debug_runs" },
+                "options": {
+                  "tool_name": "list_debug_runs"
+                },
                 "description": "发现当前工作区可附加的调试运行。"
               },
               {
@@ -529,8 +541,8 @@
       "extends": "context:workspace",
       "settings": {
         "model_options": {
-          "endpoint": "https://opencode.ai/zen/v1",
-          "api_key": "${OPENCODE_ZEN_API_KEY}",
+          "endpoint": "https://provider.invalid/v1",
+          "api_key": "${TEST_REPLAY_API_KEY}",
           "custom_llm_provider": "openai",
           "api_mode": {
             "protocol": "chat_completions",
@@ -589,8 +601,8 @@
       "extends": "context:workspace",
       "settings": {
         "model_options": {
-          "endpoint": "https://newapi.hyf2333.top/v1",
-          "api_key": "${CCTQ_API_KEY}",
+          "endpoint": "https://provider.invalid/v1",
+          "api_key": "${TEST_REPLAY_API_KEY}",
           "custom_llm_provider": "openai",
           "api_mode": {
             "protocol": "responses",
@@ -607,14 +619,6 @@
             },
             "replay_policy": {
               "encrypted_content": "same_source"
-            }
-          },
-          "request_options": {
-            "parameters": {
-              "reasoning": {
-                "effort": "max",
-                "summary": "auto"
-              }
             }
           }
         }

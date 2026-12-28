@@ -97,6 +97,7 @@ export type {
   TurnDetail,
   TurnDetailBatch,
   TurnDetailBatchRequest,
+  TurnHistoryGap,
   TurnHistoryLoadRequest,
   TurnHistoryPage,
   TurnJobSummary,

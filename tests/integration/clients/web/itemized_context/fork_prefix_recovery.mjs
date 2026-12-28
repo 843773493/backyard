@@ -451,6 +451,7 @@ async function verifySharedForkDeletion(source, earlier, anchorItemId, completed
     }).toPass({ timeout: 10_000 });
     await customFork.click({ delay: 120 });
     await forkDialog.getByRole("combobox", { name: "复制范围" }).selectOption("last_completed_turn_fork");
+    await expect(forkDialog.getByText(/复制的历史可能再次发给模型.*不会继承原线程的团队权限/)).toBeVisible();
     await forkDialog.locator("summary").filter({ hasText: "高级" }).click();
     await expect(forkDialog.getByRole("checkbox", { name: "创建独立副本" })).not.toBeChecked();
     await expect(forkDialog.getByRole("button", { name: "创建分支", exact: true })).toBeEnabled();
@@ -803,11 +804,16 @@ async function verifyPrefixRecovery({ source, workspaceOwner, thread, singleTurn
   ]);
   const rejection = await rejected.json();
   assert.equal(rejected.status(), 400, JSON.stringify(rejection));
-  await expect(page.locator(".notifications-toasts .notification-toast")
-    .filter({ hasText: "空白处上界不属于实际展示的来源 view" })).toBeVisible();
+  const rejectionToast = page.locator(".notifications-toasts .notification-toast")
+    .filter({ hasText: "空白处上界不属于实际展示的来源 view" });
+  await expect(rejectionToast).toBeVisible();
   assert.deepEqual(unexpectedCreates, []);
   page.off("request", recordCreate);
   facts.rejectedUpperBound = { status: rejected.status(), requestId: rejected.headers()["x-request-id"], body: rejection };
+  // 负例的错误通知会常驻右上角，关闭已核对的这一条，避免挡住后续会话资源按钮。
+  await rejectionToast.hover();
+  await rejectionToast.locator(".codicon-notifications-clear").click();
+  await expect(rejectionToast).toBeHidden();
   const viewport = page.viewportSize();
   await page.setViewportSize({ ...viewport, height: 540 });
   await openBlankMenu();
@@ -995,7 +1001,13 @@ async function verifyPrefixRecovery({ source, workspaceOwner, thread, singleTurn
   assert.deepEqual(await history(source), before, "child 续聊不能修改 source 历史");
 
   facts.phase = "tail-session-fork";
-  thread = await selectThread(page, source, 0);
+  // 切回原编辑器时先等本场景展开过的工具行恢复，再测量回答、行间和尾部的空白处。
+  const reopenSource = async () => {
+    const selected = await selectThread(page, source, 0);
+    await expect(activity.locator(".chat-tool-row.is-complete")).toBeVisible();
+    return selected;
+  };
+  thread = await reopenSource();
   const earlierRow = thread.locator(`.chat-virtual-item[data-turn-id="${earlier.turn_id}"]`);
   const nextRow = thread.locator(`.chat-virtual-item[data-turn-id="${before.items[1].turn_id}"]`);
   await earlierRow.scrollIntoViewIfNeeded();
@@ -1035,7 +1047,7 @@ async function verifyPrefixRecovery({ source, workspaceOwner, thread, singleTurn
   const gapHistory = await history({ ...source, sessionId: gapFork.data.session.session_id, threadId: gapFork.data.thread_id });
   assert.deepEqual(gapHistory.items.map(turn => turn.turn_id), [earlier.turn_id]);
   facts.betweenRowsFork = { requestId: gapFork.request_id, preflightRequestId: gapPoint.request_id, rowGap };
-  thread = await selectThread(page, source, 0);
+  thread = await reopenSource();
   const later = before.items[1];
   const tailPart = later.response_items.find(part => part.kind === "final_text" && part.final);
   assert(tailPart?.source.item_id);
@@ -1113,7 +1125,7 @@ async function verifyPrefixRecovery({ source, workspaceOwner, thread, singleTurn
   const samples = facts.forkTiming.warmCreates = [];
   const forkDestination = JSON.stringify([source.gatewayId, source.workspaceId, source.sessionId]);
   for (let index = 0; index < 21; index += 1) {
-    thread = await selectThread(page, source, 0);
+    thread = await reopenSource();
     await openBlankMenu();
     let budget = await beginForkSubmissionDeadline({ target: forkDestination });
     await page.route(url => url.pathname === forkCreatePath, async route => {

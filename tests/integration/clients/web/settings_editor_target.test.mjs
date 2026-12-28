@@ -1,3 +1,4 @@
+import { readUserData } from '../../../../src/clients/workbench/src/settings/management/userDataDraft.js';
 import { definitionObject, definitionValue } from '../../../../src/clients/web/src/components/settings/configurationDefinition.js';
 import { t } from '../../../../src/clients/shared/core/i18n/index.js';
 import { workspaceLabels } from '../../../../src/clients/web/src/components/workspace/workspaceOptions.js';
@@ -106,7 +107,7 @@ const modelEnvironment = { EditorModel, SettingMatchType: {}, Emitter, Event, Di
   IConfigurationService, Extensions: { Configuration: 'configuration' }, Registry };
 const { Settings2EditorModel, DefaultSettings } = evaluate(modelParsed,
   ['AbstractSettingsModel', 'Settings2EditorModel', 'DefaultSettings'], modelEnvironment);
-const { sourceDocumentPath, settingsSourceScope, sourceFanoutStatus } = evaluate(await source('src/settings/sources/sourceOwner.ts', true), ['sourceDocumentPath', 'settingsSourceScope', 'sourceFanoutStatus'], {});
+const { sourceDocumentPath, settingsSourceScope, sourceFanoutStatus, workspaceSourceInfo, sourceEditorChoice } = evaluate(await source('src/settings/sources/sourceOwner.ts', true), ['sourceDocumentPath', 'settingsSourceScope', 'sourceFanoutStatus', 'workspaceSourceInfo', 'sourceEditorChoice'], {});
 const { settingsEditorIdentity, settingsHistoryLocation, parseSettingsLocation, SourceSettings } =
   evaluate(await source('src/settings/sources/editor.ts', true),
     ['object', 'at', 'requestLogBaseLimit', 'fieldMessages', 'settingsEditorIdentity', 'settingsHistoryLocation', 'parseSettingsLocation', 'SourceDefaults', 'SourceSettings'], {
@@ -133,8 +134,12 @@ class HeaderElement {
   set textContent(value) { this.text = value; this.children = []; }
   get textContent() { return this.text + this.children.map(child => child.textContent).join(''); }
 }
+const headerElement = (type, props, ...children) => ({ type, props, children: children.flat(Infinity) });
+const { SourceInheritance } = evaluate(await source('src/settings/sources/sourceTree.tsx', true),
+  ['sourceLayer', 'sourceFile', 'fileBranches', 'branches', 'caption', 'SourceInheritance'],
+  { workspaceSourceInfo, TooltipButton: 'button', React: { createElement: headerElement } }, undefined, { jsx: ts.JsxEmit.React });
 const { SettingsContextHeader } = evaluate(await source('src/settings/header.ts', true), ['SettingsContextHeader'], {
-  errorSummary, TooltipButton: 'button', configurationStyles: '',
+  errorSummary, SourceInheritance, treeStyles: '', configurationStyles: '',
   Disposable, DisposableStore, ITargetSettingsContext, ICommandService: serviceIdentifier(), INotificationService: serviceIdentifier(),
   IContextViewService: serviceIdentifier(), IInstantiationService: serviceIdentifier(), IEditorService: serviceIdentifier(),
   IEditorGroupsService: serviceIdentifier(), IQuickInputService: serviceIdentifier(), ILogService: serviceIdentifier(),
@@ -160,7 +165,7 @@ const { SettingsContextHeader } = evaluate(await source('src/settings/header.ts'
   listManagementTargets: async () => [{ gateway_id: 'gateway-entry', name: '本地', connection_kind: 'local' }],
   managementGateway: () => ({ gateway_id: 'gateway-entry', name: '本地', connection_kind: 'local' }),
   managementWorkspace: () => ({}), selectManagementTarget() {},
-  createElement: (type, props, ...children) => ({ type, props, children }), ChangeEvent: {},
+  createElement: (type, props, ...children) => type === SourceInheritance ? type(props) : headerElement(type, props, ...children), ChangeEvent: {},
   ReactSurface: class { constructor() { settingsHeaderSurfaces.push(this); } render(tree) { this.tree = tree; } dispose() {} },
   document: { createElement: () => new HeaderElement() }, clearNode: element => { element.textContent = ''; },
 });
@@ -278,7 +283,7 @@ function sourceSelectionFixture(layers = [{ source_key: 'workspace_user', layer:
   }
   const capture = evaluate(sources.get('local:src/settings/sources/editor.ts'), ['captureSettingsLocation'], {
     CancellationTokenSource, CancellationError, IQuickInputService: {}, ConfigurationSourceOwner: SourceOwnerBoundary,
-    requireGatewayWorkspaceRequestTarget, settingsSourceScope,
+    requireGatewayWorkspaceRequestTarget, settingsSourceScope, workspaceSourceInfo, sourceEditorChoice,
     managementGateway: () => target,
     workspaceContext: { getSnapshot: () => snapshot, subscribe: listener => {
       const subscription = context.event(listener); return () => subscription.dispose();
@@ -312,7 +317,7 @@ scenario('两种设置入口共用来源选择，目标冻结且不重复读取�
   try {
     const captured = await f.capture();
     expect(captured.location).toEqual({ version: 2, gateway_id: 'gateway-B', gateway_connection_id: 'route-B',
-      workspace_id: 'workspace-B', source_key: 'workspace_user', name: 'B' });
+      workspace_id: 'workspace-B', source_key: 'workspace_user', name: t('workbench.settings.sharedDefaults') });
     expect(captured.document).toBe(f.document);
     expect(f.requests.map(item => item.operation)).toEqual(['list', 'read']);
     expect(f.requests.map(item => item.owner)).toEqual(Array(2).fill({ gateway_id: 'gateway-B', gateway_connection_id: 'route-B', workspace_id: 'workspace-B' }));
@@ -370,7 +375,7 @@ scenario('配置菜单明确指定层时直接打开原 owner 来源，不弹目
   try {
     const captured = await f.capture(undefined, { workspace_id: 'workspace-B', source_scope: 'backend' });
     expect(captured.location).toEqual({ version: 2, gateway_id: 'gateway-B', gateway_connection_id: 'route-B',
-      workspace_id: 'workspace-B', source_key: 'workspace_user', name: t('workbench.settings.backendSettings') });
+      workspace_id: 'workspace-B', source_key: 'workspace_user', name: t('workbench.settings.sharedDefaults') });
     expect(f.picks).toEqual([]);
     expect(f.requests.map(item => item.operation)).toEqual(['list', 'read']);
     await expect(f.capture(undefined, { workspace_id: 'workspace-B', source_scope: 'workspace' })).rejects.toThrow(t('settings.editor.selectedSourceIdentityMissing', 'workspace'));
@@ -383,7 +388,7 @@ scenario('Provider 默认入口按实际父链打开工作区来源；明确指�
   const f = sourceSelectionFixture([{ source_key: 'workspace_root', layer: 'workspace', presence: 'present', precedence: 0 }]);
   try {
     const captured = await f.capture(undefined, { workspace_id: 'workspace-B', source_scope: 'default' });
-    expect(captured.location).toMatchObject({ workspace_id: 'workspace-B', source_key: 'workspace_root', name: 'B' });
+    expect(captured.location).toMatchObject({ workspace_id: 'workspace-B', source_key: 'workspace_root', name: t('workbench.settings.workspaceOnly') });
     expect(f.picks).toEqual([]);
     await expect(f.capture(undefined, { workspace_id: 'workspace-B', source_scope: 'backend' }))
       .rejects.toThrow(t('settings.editor.selectedSourceIdentityMissing', 'backend'));
@@ -1247,6 +1252,32 @@ scenario('来源 schema 只构造当前 Settings2EditorModel，JSONC 表单编�
   } finally { targetSettings.dispose(); }
 });
 
+scenario('用户数据表单只整体继承来源，独立读取开关和同一 JSONC 草稿', async () => {
+  const f = makeSource(location({ workspace_id: undefined, source_key: 'gateway_mutable_override' }));
+  try {
+    const remote = { gateway_id: 'gateway-B', connection_id: 'B-2' };
+    f.document.source_inherited.user_data = { shared_source: remote, memory: { enabled: true },
+      skills: { enabled: false }, instructions: { enabled: true } };
+    const draftValue = () => readUserData(definitionValue(f.source.readDraft(), sourceDocumentPath(f.source.location, ['user_data'])),
+      f.document.source_inherited.user_data, f.document.source_effective.user_data);
+    expect(draftValue().selection).toEqual(remote);
+    f.source.editPath(['user_data', 'shared_source'], { gateway_id: 'gateway-C' });
+    f.source.editPath(['user_data', 'memory', 'enabled'], false);
+    const draft = draftValue();
+    expect(draft.selection).toEqual({ gateway_id: 'gateway-C', connection_id: null });
+    expect(draft.switches).toEqual([
+      { category: 'memory', enabled: false, overridden: true },
+      { category: 'skills', enabled: false, overridden: false },
+      { category: 'instructions', enabled: true, overridden: false },
+    ]);
+    f.source.editPath(['user_data', 'shared_source'], { gateway_id: null });
+    expect(draftValue().selection).toEqual({ gateway_id: null, connection_id: null });
+    f.source.editPath(['user_data', 'shared_source'], undefined);
+    expect(draftValue().selection).toEqual(remote);
+    expect(f.model.saveCalls).toBe(0);
+  } finally { f.source.dispose(); }
+});
+
 scenario('Gateway v6 信封编辑业务与网络字段，保留 extends、profiles、注释和后端平铺投影', async () => {
   const target = location({ workspace_id: undefined, source_key: 'gateway_user' }), f = makeSource(target);
   try {
@@ -1994,7 +2025,6 @@ scenario('凭据按用途隔离，换址须用户确认，绑定和解绑只更�
       }
     },
   });
-  const onSubmit = [];
   await chooseCredential(target, { async pick(items) {
     expect(items.filter(entry => entry.action.startsWith('secret:')).map(entry => entry.action)).toEqual(['secret:' + proxy.id]);
     expect(items.map(entry => entry.action)).not.toContain('environment');
@@ -2004,13 +2034,13 @@ scenario('凭据按用途隔离，换址须用户确认，绑定和解绑只更�
     const ref = await chooseCredential(target, { async pick(items) {
       expect(JSON.stringify(items)).not.toContain(proxy.name);
       if (++step === 1) {
-        expect(items.map(entry => entry.action)).toEqual(['secret:' + item.id, 'create']);
+        expect(items.map(entry => entry.action)).toEqual(['secret:' + item.id, 'create', 'environment', 'none']);
         return items.find(option => option.action === 'secret:' + item.id);
       }
       expect(items[0].detail).toContain(next.target);
       return accept ? items[0] : undefined;
-    } }, lifetime, storage, next, { vaultOnly: true, beforeWrite: async () => { onSubmit.push({ step, writes: writes.length }); } });
-    expect(onSubmit).toEqual(accept ? [{ step: 2, writes: 0 }] : []);
+    } }, lifetime, storage, next);
+    expect(step).toBe(2);
     expect(ref).toBe(accept ? 'secret:' + item.id : undefined);
     expect(writes).toHaveLength(accept ? 1 : 0);
   }

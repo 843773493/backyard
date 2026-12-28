@@ -488,7 +488,7 @@ describe("语义节点导航与虚拟列表", () => {
     expect(h.state().navigation?.phase).toBe("located");
   });
   test("消息搜索等待原文命中挂载，定位后不保存临时原文坐标", async () => {
-    const reference = {item_id: "user-item", content_hash: "hash", start_codepoint: 0, end_codepoint: 2};
+    const reference = {item_id: "user-item", item_sequence: 4, start_codepoint: 0, end_codepoint: 2};
     const h = navigationHarness([turn("one", 1), turn("two", 2), turn("three", 3)], async () => ({
       turn_id: "two", role: "user", content: "你好", reference,
     }));
@@ -507,7 +507,7 @@ describe("语义节点导航与虚拟列表", () => {
     const pending = deferred();
     const part = {id: "part", kind: "text" as const, projection: "detail" as const, source: {message_sequence: 1, item_id: "item"}};
     const location: ThreadItemLocationDTO = {item_id: "item", turn_id: "one", semantic_kind: "assistant_text",
-      content_hash: "hash", byte_length: 0};
+      byte_length: 0};
     const h = navigationHarness([turn("one", 1)], async () => pending.promise);
     const key = responseNode(part), header = nodeKey({kind: "turn", id: "one"}, "header");
     const anchor = {reading_anchor: {node_key: key, content_position: {block: 0, offset_px: 0}, viewport_offset_px: 0}, follow_latest: false};
@@ -571,7 +571,7 @@ describe("语义节点导航与虚拟列表", () => {
   }, 10000);
   test("暖工具 Item 定位不复读，等待正确部位而不是工具标题、结果或占位", async () => {
     const part = {id:"tool-part",kind:"tool_call" as const,projection:"detail" as const,source:{message_sequence:1,item_id:"tool-item",}};
-    const location: ThreadItemLocationDTO = {item_id:"tool-item",semantic_kind:"tool_call",turn_id:"one",execution_id:"exec",content_hash:"hash",byte_length:20};
+    const location: ThreadItemLocationDTO = {item_id:"tool-item",semantic_kind:"tool_call",turn_id:"one",execution_id:"exec",byte_length:20};
     const item = turn("one",1); item.conversation.responseItems = [part];
     const loader = mock<LoadAroundTurn>(async () => location);
     const h = navigationHarness([item],loader);

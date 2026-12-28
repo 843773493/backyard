@@ -111,7 +111,8 @@ class GatewaySourceEditMixin:
             raise RuntimeError("Gateway 来源缺少已解析节点")
         settings = cast(dict[str, object], thaw(source_config.graph.resolve_scope().settings))
         source_payload = {**cast(dict[str, object], settings["gateway"]),
-                          "network": settings["network"], "config_version": GATEWAY_CONFIG_VERSION}
+                          "network": settings["network"], "config_version": GATEWAY_CONFIG_VERSION,
+                          "user_data": source_config.user_data.model_dump()}
         details = {source.source_key: source for source in source_config.source_details}
         if source_key not in details:
             raise ValueError("Gateway 配置来源不在当前入口的父链中")
@@ -138,7 +139,11 @@ class GatewaySourceEditMixin:
                     source_saved=intent.get("stage") == "imported" or file.digest == intent["file_digest"],
                     layer_imported=intent.get("stage") == "imported" or (record is not None and record.layer_digest == intent["file_digest"]),
                 )
-        effective = project_plugin_versions(service.config.payload, "runtime", "workspace_defaults")
+        # 缺省值只供有效视图展示，原来源、冻结摘要及字段归属不变。
+        effective = project_plugin_versions(
+            {**service.config.payload, "user_data": service.config.user_data.model_dump()},
+            "runtime", "workspace_defaults",
+        )
         plugins = effective.get("plugins")
         if isinstance(plugins, dict):
             effective = {**effective, "plugins": {key: value for key, value in plugins.items() if key != "configuration"}}
@@ -254,6 +259,7 @@ class GatewaySourceEditMixin:
     def preflight_source_edit(self, *, source_key: str, request: GatewayConfigSourceEditRequest) -> GatewayConfigSourcePreflightDTO:
         service = cast("GatewayConfigReloadService", self)
         _, candidate = self._preflight_source_edit(source_key, request)
+        service._check_user_data_selection(candidate)
         return GatewayConfigSourcePreflightDTO(
             document=self.get_source_document(source_key=source_key),
             candidate=cast(dict[str, object], redact_source_payload(candidate.payload)), candidate_digest=candidate.revision,
@@ -366,6 +372,7 @@ class GatewaySourceEditMixin:
                     raise ConfigConflictError("已有 Gateway apply claim，禁止接纳另一来源意图")
                 file = self._check_source_edit(source_key, request, accepted)
                 self._verify_source_dependencies(candidate)
+                service._check_user_data_selection(candidate)
                 # 已持有原 reload 准入；包卸载不能插入候选校验与提交之间。
                 if validate_candidate is not None:
                     validate_candidate(candidate)

@@ -9,7 +9,7 @@ CSM 或任何运行时状态。
 
 合同要点:
 - epoch_reason 包含 initial、compaction、rewind、toolset_changed 与
-  runtime_notice_consumed、provider_changed；真实路由选择的 Provider 变化只重投影既有内容。
+  history_gap、provider_changed；真实路由选择的 Provider 变化只重投影既有内容。
 - pending transition 没有 wire bytes 且不是 applied epoch;只有首个
   assembly 成功 seal 才应用 epoch 并消费 transition。
 - 同一 epoch 内只能追加,父 assembly 前缀必须逐字节一致;阈值与 hash
@@ -20,8 +20,8 @@ from __future__ import annotations
 
 import hashlib
 import re
-from collections.abc import Sequence
-from dataclasses import asdict, dataclass, field, replace
+from collections.abc import Callable, Sequence
+from dataclasses import InitVar, asdict, dataclass, field, replace
 from enum import StrEnum
 from typing import Literal
 
@@ -40,14 +40,16 @@ from app.domain.itemized.hashing import (
     sha256_jcs,
     validate_hash_token,
 )
+from app.domain.itemized.history_pages import HistoryPages
 from app.domain.itemized.identity.refs import ToolSetRef
 from app.domain.itemized.validation import _non_empty_string
 
+_PREFIX_HASH_TAG = "sha256:bytes:v1:"
 _SHA256_BYTES_PATTERN = re.compile(r"^sha256:bytes:v1:[0-9a-f]{64}$")
 _WIRE_ROLES = frozenset({"system", "user", "assistant", "tool"})
 SourceTrackingAtSeal = Literal["tracked", "untracked"]
 """来源在本次封存时的追踪事实；canonical 引用用 None 表示不适用。"""
-_APPEND_REF_TYPES = frozenset({"canonical_item", "source_item", "fork_tool_receipt"})
+_APPEND_REF_TYPES = frozenset({"canonical_item", "source_item", "fork_tool_receipt", "history_tool_receipt"})
 
 
 class EpochContractError(ItemSchemaError):
@@ -81,14 +83,16 @@ class SourceIdentityConflictError(ItemSchemaError):
 
 
 class EpochReason(StrEnum):
-    """能开启新 prefix epoch 的闭合原因集合。"""
+    """持久化的 prefix epoch 原因，允许新建的边界见 REBUILD_EPOCH_REASONS。"""
 
     INITIAL = "initial"
     COMPACTION = "compaction"
     REWIND = "rewind"
     TOOLSET_CHANGED = "toolset_changed"
-    RUNTIME_NOTICE_CONSUMED = "runtime_notice_consumed"
     PROVIDER_CHANGED = "provider_changed"
+    HISTORY_GAP = "history_gap"
+    # TODO：1.0.23 Insiders 的已应用历史仍引用这两个原因，退出该历史读取合同后删除。
+    RUNTIME_NOTICE_CONSUMED = "runtime_notice_consumed"
     MEMORY_SOURCE_WITHDRAWN = "memory_source_withdrawn"
 
 
@@ -97,13 +101,12 @@ REBUILD_EPOCH_REASONS: frozenset[EpochReason] = frozenset(
         EpochReason.COMPACTION,
         EpochReason.REWIND,
         EpochReason.TOOLSET_CHANGED,
-        EpochReason.RUNTIME_NOTICE_CONSUMED,
         EpochReason.PROVIDER_CHANGED,
-        EpochReason.MEMORY_SOURCE_WITHDRAWN,
+        EpochReason.HISTORY_GAP,
     }
 )
 PENDING_TRANSITION_REASONS: frozenset[EpochReason] = frozenset(
-    {EpochReason.COMPACTION, EpochReason.REWIND, EpochReason.RUNTIME_NOTICE_CONSUMED}
+    {EpochReason.COMPACTION, EpochReason.REWIND}
 )
 
 
@@ -188,7 +191,7 @@ class RuntimeNoticeAcceptanceRef:
 
 @dataclass(frozen=True, slots=True)
 class PendingPrefixEpochTransition:
-    """source boundary 或 acceptance 求差产生的 pending epoch 迁移。
+    """压缩或回退产生的待应用迁移。
 
     pending transition 没有 wire bytes 且不是 applied epoch;只有首个
     assembly 成功 seal 后才允许消费一次。initial 与 toolset_changed 不走
@@ -204,7 +207,10 @@ class PendingPrefixEpochTransition:
     def __post_init__(self) -> None:
         _non_empty_string(self.transition_id, "PendingPrefixEpochTransition.transition_id")
         _validate_epoch_reason(self.reason, "PendingPrefixEpochTransition.reason")
-        if self.reason not in PENDING_TRANSITION_REASONS:
+        if self.reason == EpochReason.RUNTIME_NOTICE_CONSUMED:
+            if not self.consumed or self.notice_acceptance is None:
+                raise EpochContractError("历史通知迁移必须已消费并引用原 acceptance")
+        elif self.reason not in PENDING_TRANSITION_REASONS:
             raise EpochContractError(
                 "PendingPrefixEpochTransition.reason 必须是持久边界原因,"
                 f"收到 {self.reason.value!r}"
@@ -217,8 +223,6 @@ class PendingPrefixEpochTransition:
             self.notice_acceptance, RuntimeNoticeAcceptanceRef
         ):
             raise ItemSchemaError("pending notice acceptance 必须是 typed ref")
-        if self.reason == EpochReason.RUNTIME_NOTICE_CONSUMED and self.notice_acceptance is None:
-            raise EpochContractError("runtime notice boundary 缺少冻结 acceptance 引用")
 
     def consume(self) -> PendingPrefixEpochTransition:
         """返回已消费副本;重复消费直接失败,不允许二次应用。"""
@@ -239,7 +243,7 @@ class AppendedItemRef:
     canonical 的 None 表示不适用，与来源的 untracked 严格区分。
     """
 
-    ref_type: Literal["canonical_item", "source_item", "fork_tool_receipt"]
+    ref_type: Literal["canonical_item", "source_item", "fork_tool_receipt", "history_tool_receipt"]
     ref_id: str
     source_identity: str | None = None
     source_revision: str | None = None
@@ -287,7 +291,9 @@ class ProviderProfileItemFrame:
         return copy_json_value(value) if name == "content" else value
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "content", copy_json_value(object.__getattribute__(self, "content")))
+        # frame_manifest 经公开 getter 隔离正文，同一份私有值供校验和编码。
+        manifest = self.frame_manifest()
+        object.__setattr__(self, "content", manifest["content"])
         _positive_int(self.ordinal, "ProviderProfileItemFrame.ordinal")
         _non_empty_string(self.provider_profile, "ProviderProfileItemFrame.provider_profile")
         if self.role not in _WIRE_ROLES:
@@ -299,8 +305,8 @@ class ProviderProfileItemFrame:
             raise ItemSchemaError("ProviderProfileItemFrame.item_refs 必须是非空 typed 引用序列")
         if len({(ref.ref_type, ref.ref_id) for ref in self.item_refs}) != len(self.item_refs):
             raise ItemSchemaError("ProviderProfileItemFrame 不得重复引用同一 item")
-        if self.item_refs[0].ref_type == "fork_tool_receipt" and self.role != "tool":
-            raise ItemSchemaError("分支工具回执必须使用 tool role")
+        if self.item_refs[0].ref_type in {"fork_tool_receipt", "history_tool_receipt"} and self.role != "tool":
+            raise ItemSchemaError("工具回执必须使用 tool role")
         if len(self.item_refs) > 1 and (
             self.role != "user" or self.source_protocol is None
             or any(ref.ref_type != "source_item" for ref in self.item_refs)
@@ -311,9 +317,10 @@ class ProviderProfileItemFrame:
             or any(ref.ref_type != "source_item" for ref in self.item_refs)
         ):
             raise ItemSchemaError("ProviderProfileItemFrame.source_protocol 非法")
-        _ensure_json_value(self.content, "ProviderProfileItemFrame.content")
-        # 正文已隔离且 frame 不可变；同一 frame 的 JCS v1 编码只生成一次。
-        object.__setattr__(self, "_canonical_bytes", canonical_json_bytes(self.frame_manifest()))
+        _ensure_json_value(manifest["content"], "ProviderProfileItemFrame.content")
+        # orjson 会按最坏转义长度预留空间。帧跨轮持有，只保留实际编码长度。
+        encoded = canonical_json_bytes(manifest)
+        object.__setattr__(self, "_canonical_bytes", memoryview(encoded).tobytes())
 
     def frame_manifest(self) -> dict[str, object]:
         return {
@@ -323,6 +330,10 @@ class ProviderProfileItemFrame:
             "payload_kind": self.payload_kind,
             "content": self.content,
         }
+
+    def item_ids(self) -> tuple[str, ...]:
+        """普通历史帧只需保留分组，消息从原 Item 重新投影。"""
+        return tuple(object.__getattribute__(self, "content")["item_ids"])
 
     def frame_bytes(self) -> bytes:
         return self._canonical_bytes
@@ -346,6 +357,14 @@ class StablePrefixDigest:
 
 
 @dataclass(frozen=True, slots=True)
+class _HashedPrefix:
+    """仅同一不可变前缀的追加可以续算。每个分支独立更新摘要副本。"""
+
+    count: int
+    copy_hash: Callable[[], hashlib._Hash]
+
+
+@dataclass(frozen=True, slots=True)
 class PrefixEpochState:
     """一个 prefix epoch 的功能性状态快照。
 
@@ -359,15 +378,29 @@ class PrefixEpochState:
     provider_profile: str
     tool_compatibility_key: str
     epoch_applied: bool
-    frames: tuple[ProviderProfileItemFrame, ...] = ()
+    frames: tuple[ProviderProfileItemFrame, ...] | HistoryPages[ProviderProfileItemFrame] = ()
     appended_refs: tuple[AppendedItemRef, ...] = ()
     parent: ParentAssemblyRef | None = None
+    _hashed_parent: _HashedPrefix | None = field(default=None, init=False, repr=False, compare=False)
+    source_frames: tuple[ProviderProfileItemFrame, ...] = field(init=False, repr=False, compare=False)
+    system_frames: tuple[ProviderProfileItemFrame, ...] = field(init=False, repr=False, compare=False)
+    frame_hashes: tuple[str, ...] | HistoryPages[str] = field(init=False, repr=False, compare=False)
+    _base: InitVar[PrefixEpochState | None] = None
 
-    def __post_init__(self) -> None:
-        object.__setattr__(self, "frames", tuple(self.frames))
-        object.__setattr__(self, "appended_refs", tuple(self.appended_refs))
-        if any(not isinstance(frame, ProviderProfileItemFrame) for frame in self.frames):
+    def __post_init__(self, _base: PrefixEpochState | None) -> None:
+        # 追加与 seal 只传新增帧，独立构造或 replace 重新验证完整输入。
+        tail = tuple(self.frames)
+        if any(not isinstance(frame, ProviderProfileItemFrame) for frame in tail):
             raise ItemSchemaError("PrefixEpochState.frames 元素必须是 ProviderProfileItemFrame")
+        object.__setattr__(self, "frames", HistoryPages.extend(_base.frames if _base else (), tail))
+        # 派发引用沿用相同的不可变前缀。独立构造或改写时重新从实际帧生成。
+        hashes = tuple(frame.frame_hash() for frame in tail)
+        object.__setattr__(self, "frame_hashes", HistoryPages.extend(_base.frame_hashes if _base else (), hashes))
+        object.__setattr__(self, "appended_refs", tuple(self.appended_refs))
+        sources = tuple(frame for frame in tail if frame.item_refs[0].ref_type == "source_item")
+        systems = tuple(frame for frame in tail if frame.role == "system")
+        object.__setattr__(self, "source_frames", (_base.source_frames if _base else ()) + sources)
+        object.__setattr__(self, "system_frames", (_base.system_frames if _base else ()) + systems)
         if any(not isinstance(ref, AppendedItemRef) for ref in self.appended_refs):
             raise ItemSchemaError("PrefixEpochState.appended_refs 元素必须是 AppendedItemRef")
         if not isinstance(self.epoch, PrefixEpoch):
@@ -378,12 +411,16 @@ class PrefixEpochState:
         )
         if not isinstance(self.epoch_applied, bool):
             raise ItemSchemaError("PrefixEpochState.epoch_applied 必须是 boolean")
+        if not self.epoch_applied and self.epoch.reason != EpochReason.INITIAL and (
+            self.epoch.reason not in REBUILD_EPOCH_REASONS
+        ):
+            raise EpochContractError("历史 epoch 原因只能读取已应用的前缀")
         if self.parent is not None and not isinstance(self.parent, ParentAssemblyRef):
             raise EpochContractError("PrefixEpochState.parent 必须是 ParentAssemblyRef")
         if self.parent is not None and self.parent.epoch_ordinal != self.epoch.ordinal:
             raise EpochContractError("parent assembly 必须属于当前 prefix epoch")
 
-    def to_dict(self) -> dict[str, object]:
+    def to_dict(self, *, frame_index: dict[str, object] | None = None) -> dict[str, object]:
         """prepare hash 与封存 DTO 共用同一显式状态投影。"""
         return {
             "epoch": {
@@ -394,7 +431,7 @@ class PrefixEpochState:
             "provider_profile": self.provider_profile,
             "tool_compatibility_key": self.tool_compatibility_key,
             "epoch_applied": self.epoch_applied,
-            "frames": tuple(frame.to_dict() for frame in self.frames),
+            "frames": frame_index if frame_index is not None else tuple(frame.to_dict() for frame in self.frames),
             "appended_refs": tuple(asdict(ref) for ref in self.appended_refs),
             "parent": asdict(self.parent) if self.parent is not None else None,
         }
@@ -408,7 +445,7 @@ class PrefixEpochState:
         return stable_prefix_hash(stable_prefix_bytes(self.frames))
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, weakref_slot=True)
 class SealedPrefixAssembly:
     """一次成功 seal 的结果快照。"""
 
@@ -419,13 +456,25 @@ class SealedPrefixAssembly:
     prefix_byte_length: int
     prefix_hash: str
     consumed_transition: PendingPrefixEpochTransition | None = None
+    # 仅本次 seal 写入；冷读或 replace 后必须重新核验父前缀和全部帧。
+    _verified_digest: StablePrefixDigest | None = field(init=False, default=None, repr=False, compare=False)
+
+    _inherited: _HashedPrefix | None = field(init=False, default=None, repr=False, compare=False)
+
+    def extends_frames(self, previous: SealedPrefixAssembly) -> bool:
+        """只有沿原 seal 进度追加，才能复用该批不可变帧的计量。"""
+        return (self._inherited is not None and self._inherited is previous.state._hashed_parent
+                and self.parent is previous.state.parent)
+
+    def verified_digest(self) -> StablePrefixDigest:
+        return self._verified_digest or _frame_digest(self.parent, self.state)[0]
 
 
 def stable_prefix_hash(prefix_bytes: bytes) -> str:
     """固定算法的原始字节前缀 hash:sha256:bytes:v1。"""
     if not isinstance(prefix_bytes, bytes):
         raise ItemSchemaError("prefix_bytes 必须是 bytes")
-    return "sha256:bytes:v1:" + hashlib.sha256(prefix_bytes).hexdigest()
+    return _PREFIX_HASH_TAG + hashlib.sha256(prefix_bytes).hexdigest()
 
 
 def stable_prefix_bytes(frames: Sequence[ProviderProfileItemFrame]) -> bytes:
@@ -452,8 +501,14 @@ def verify_stable_prefix(
     父前缀必须落在 frame 边界上:不覆盖、越界拆 frame 或 hash 不一致都
     直接返回 stable-prefix violation,不以重新组装静默继续。
     """
+    _, inherited_count = _hash_parent(parent, frames)
+    return inherited_count
+
+
+def _hash_parent(parent: ParentAssemblyRef, frames: Sequence[ProviderProfileItemFrame]):
     if not isinstance(parent, ParentAssemblyRef):
         raise ItemSchemaError("parent 必须是 ParentAssemblyRef")
+    hasher = hashlib.sha256()
     offset = 0
     inherited_count = 0
     for frame in frames:
@@ -461,7 +516,9 @@ def verify_stable_prefix(
             break
         if not isinstance(frame, ProviderProfileItemFrame):
             raise ItemSchemaError("stable prefix 只能由 ProviderProfileItemFrame 组成")
-        offset += len(frame.frame_bytes())
+        data = frame.frame_bytes()
+        hasher.update(data)
+        offset += len(data)
         inherited_count += 1
         if offset > parent.prefix_byte_length:
             raise StablePrefixViolationError(
@@ -473,13 +530,31 @@ def verify_stable_prefix(
             f"assembly {parent.assembly_id!r} 的 frames 只覆盖 {offset} 字节,"
             f"不足以继承父前缀长度 {parent.prefix_byte_length}"
         )
-    inherited_bytes = stable_prefix_bytes(frames[:inherited_count])
-    if stable_prefix_hash(inherited_bytes) != parent.prefix_hash:
+    if _PREFIX_HASH_TAG + hasher.hexdigest() != parent.prefix_hash:
         raise StablePrefixViolationError(
             f"assembly {parent.assembly_id!r} 的父前缀 hash 不一致,"
             f"期望 {parent.prefix_hash}"
         )
-    return inherited_count
+    return hasher, inherited_count
+
+
+def _frame_digest(
+    parent: ParentAssemblyRef | None, state: PrefixEpochState, *, inherited: _HashedPrefix | None = None,
+) -> tuple[StablePrefixDigest, _HashedPrefix]:
+    frames = state.frames
+    if inherited is not None and parent is not None:
+        hasher, inherited_count = inherited.copy_hash(), inherited.count
+    else:
+        # 独立构造、冷读和替换都没有本次追加的证明，先核验原父边界和完整帧序列。
+        hasher, inherited_count = _hash_parent(parent, frames) if parent is not None else (hashlib.sha256(), 0)
+        _validate_frame_order(state.provider_profile, 0, frames)
+        _check_source_conflicts((), frames)
+    length = parent.prefix_byte_length if parent is not None else 0
+    for frame in frames[inherited_count:]:
+        data = frame.frame_bytes()
+        hasher.update(data)
+        length += len(data)
+    return StablePrefixDigest(length, _PREFIX_HASH_TAG + hasher.hexdigest()), _HashedPrefix(len(frames), hasher.copy)
 
 
 def toolset_compatibility_key(tool_ref: ToolSetRef, *, policy_hash: str) -> str:
@@ -614,7 +689,7 @@ def open_rebuild_epoch(
     """在合法重建边界开启新 epoch,返回尚未 applied 的 pending 状态。
 
     desired provider profile 与 toolset compatibility key 在此处原子
-    applied;compaction/rewind/runtime_notice_consumed 必须携带匹配且未消费的 pending transition,
+    应用。compaction/rewind 必须携带匹配且未消费的 pending transition,
     toolset_changed/provider_changed 必须是真实变化且不接受 pending transition。
     """
     if not isinstance(state, PrefixEpochState):
@@ -622,8 +697,7 @@ def open_rebuild_epoch(
     _validate_epoch_reason(reason, "epoch_reason")
     if reason not in REBUILD_EPOCH_REASONS:
         raise EpochContractError(
-            f"epoch_reason={reason.value!r} 不是合法重建边界;"
-            "只有登记的来源、ToolSet、notice 与真实 Provider 重投影 边界能开新 epoch"
+            f"epoch_reason={reason.value!r} 不是合法重建边界"
         )
     if reason in PENDING_TRANSITION_REASONS:
         if not isinstance(transition, PendingPrefixEpochTransition):
@@ -642,7 +716,7 @@ def open_rebuild_epoch(
             )
     elif transition is not None:
         raise EpochContractError(
-            "ToolSet/Provider 重投影 是 safe boundary 直接生效,不接受 pending transition"
+            "仅压缩和回退接受 pending transition"
         )
     if reason == EpochReason.TOOLSET_CHANGED and (
         tool_compatibility_key == state.tool_compatibility_key
@@ -659,6 +733,25 @@ def open_rebuild_epoch(
         tool_compatibility_key=tool_compatibility_key,
         epoch_applied=False,
     )
+
+
+def _validate_frame_order(
+    provider_profile: str, max_ordinal: int, new_frames: tuple[ProviderProfileItemFrame, ...],
+) -> None:
+    for frame in new_frames:
+        if not isinstance(frame, ProviderProfileItemFrame):
+            raise ItemSchemaError("只能追加 ProviderProfileItemFrame")
+        if frame.provider_profile != provider_profile:
+            raise EpochContractError(
+                f"frame ordinal={frame.ordinal} 的 provider_profile "
+                f"{frame.provider_profile!r} 与当前 epoch 绑定的 "
+                f"{provider_profile!r} 不一致"
+            )
+        if frame.ordinal <= max_ordinal:
+            raise EpochContractError(
+                f"frame ordinal 必须严格递增: {frame.ordinal} <= {max_ordinal}"
+            )
+        max_ordinal = frame.ordinal
 
 
 def append_items(
@@ -691,29 +784,20 @@ def append_items(
             "desired ToolSetRef/policy hash 与当前 applied binding 不一致,"
             "必须先执行 ToolSet hard rebase,不得在旧 epoch 继续 seal"
         )
-    max_ordinal = max((frame.ordinal for frame in state.frames), default=0)
     new_frames = tuple(frames)
-    for frame in new_frames:
-        if not isinstance(frame, ProviderProfileItemFrame):
-            raise ItemSchemaError("只能追加 ProviderProfileItemFrame")
-        if frame.provider_profile != state.provider_profile:
-            raise EpochContractError(
-                f"frame ordinal={frame.ordinal} 的 provider_profile "
-                f"{frame.provider_profile!r} 与当前 epoch 绑定的 "
-                f"{state.provider_profile!r} 不一致"
-            )
-        if frame.ordinal <= max_ordinal:
-            raise EpochContractError(
-                f"frame ordinal 必须严格递增: {frame.ordinal} <= {max_ordinal}"
-            )
-        max_ordinal = frame.ordinal
-    combined = state.frames + new_frames
-    _check_source_conflicts(state.frames, new_frames)
-    return replace(
+    if state._hashed_parent is not None:
+        max_ordinal = state.frames[-1].ordinal if state.frames else 0
+    else:
+        max_ordinal = max((frame.ordinal for frame in state.frames), default=0)
+    _validate_frame_order(state.provider_profile, max_ordinal, new_frames)
+    _check_source_conflicts(state.source_frames, new_frames)
+    appended = replace(
         state,
-        frames=combined,
+        _base=state, frames=new_frames,
         appended_refs=state.appended_refs + tuple(ref for frame in new_frames for ref in frame.item_refs),
     )
+    object.__setattr__(appended, "_hashed_parent", state._hashed_parent)
+    return appended
 
 
 def seal_assembly(
@@ -754,16 +838,14 @@ def seal_assembly(
                 )
         elif transition is not None:
             raise EpochContractError(
-                "initial/ToolSet/Provider 重投影 epoch 的 seal 不接受 pending transition"
+                "仅压缩和回退的首个 seal 接受 pending transition"
             )
-    if state.parent is not None:
-        verify_stable_prefix(state.parent, state.frames)
-    digest = stable_prefix_digest(stable_prefix_bytes(state.frames))
+    digest, progress = _frame_digest(state.parent, state, inherited=state._hashed_parent)
     consumed_transition = (
         transition.consume() if not state.epoch_applied and transition is not None else None
     )
     sealed_state = replace(
-        state,
+        state, _base=state, frames=(),
         epoch_applied=True,
         parent=ParentAssemblyRef(
             assembly_id=assembly_id,
@@ -773,7 +855,8 @@ def seal_assembly(
         ),
         appended_refs=(),
     )
-    return SealedPrefixAssembly(
+    object.__setattr__(sealed_state, "_hashed_parent", progress)
+    sealed = SealedPrefixAssembly(
         assembly_id=assembly_id,
         state=sealed_state,
         parent=state.parent,
@@ -782,3 +865,6 @@ def seal_assembly(
         prefix_hash=digest.prefix_hash,
         consumed_transition=consumed_transition,
     )
+    object.__setattr__(sealed, "_inherited", state._hashed_parent)
+    object.__setattr__(sealed, "_verified_digest", digest)
+    return sealed

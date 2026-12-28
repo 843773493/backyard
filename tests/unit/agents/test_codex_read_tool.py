@@ -313,9 +313,10 @@ async def test_agent_tools_use_dot_directory_as_ordinary_files(configure_filesys
     assert any(entry["uri"].endswith("/.bkyd") for entry in listing["entries"])
     glob = json.loads(await invoke("glob", pattern="**/.bkyd/**/*.txt", path="."))
     assert [entry["uri"].split("/files/root/")[1] for entry in glob["entries"]] == [relative]
-    for root in (".", ".bkyd"):
+    # 工作区根的正文搜索跳过直属运行目录，显式指向该目录仍能检索。
+    for root, expected in ((".", []), (".bkyd", [relative])):
         grep = json.loads(await invoke("grep", pattern="original marker", path=root, glob="**/example.txt", output_mode="content"))
-        assert [item["uri"].split("/files/root/")[1] for item in grep["matches"]] == [relative]
+        assert [item["uri"].split("/files/root/")[1] for item in grep["matches"]] == expected
     await invoke("edit_file", file_path=relative, old_string="original marker", new_string="changed")
     assert "changed" in await invoke("read_file", path=relative)
     assert (directory / "example.txt").read_text(encoding="utf-8") == "changed"
@@ -658,3 +659,26 @@ def test_all_filesystem_tool_schemas_require_relative_paths(configure_filesystem
         schema_text = str(tool.tool_call_schema.model_json_schema())
         assert {"path", "file_path"} & tool.tool_call_schema.model_json_schema()["properties"].keys()
         assert "Absolute path" not in schema_text
+
+
+async def test_registered_read_file_uses_no_commit_wait(configured_read_tool, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from langchain_core.messages import AIMessage
+    from langgraph.graph import END, START, MessagesState, StateGraph
+
+    from app.agents.tool_node_adapter import AgentToolNode
+
+    root, tool = configured_read_tool
+    (root / "warm.txt").write_text("read without waiting", encoding="utf-8")
+    flush = AsyncMock(side_effect=AssertionError("普通读取不等待写入"))
+    monkeypatch.setattr("app.agents.tool_invocation_context.flush_execution_writes", flush)
+    builder = StateGraph(MessagesState)
+    builder.add_node("tools", AgentToolNode([tool]))
+    builder.add_edge(START, "tools")
+    builder.add_edge("tools", END)
+    state = await builder.compile().ainvoke({"messages": [AIMessage(content="", tool_calls=[
+        {"name": "read_file", "args": {"path": "warm.txt"}, "id": "warm"},
+    ])]})
+    assert "read without waiting" in state["messages"][-1].content
+    flush.assert_not_awaited()

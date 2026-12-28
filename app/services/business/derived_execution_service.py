@@ -23,7 +23,7 @@ from app.abstractions.background_task_registry import BackgroundTaskRegistryProt
 from app.agents.instruction_producers import freeze_initial_derived_sources
 from app.agents.providers.request_budget import estimate_wire_input
 from app.agents.sealed_assembly_dispatch import composer_prediction_dispatch_scope
-from app.agents.upstream_request_trace import suspend_upstream_capture
+from app.agents.upstream_attempts import suspend_upstream_attempts
 from app.core.execution_identity import get_current_gateway_id
 from app.core.identifier import create_uuid_hex
 from app.core.job_context import get_current_agent_id, get_current_model_plan_binding
@@ -289,7 +289,7 @@ class DerivedExecutionService:
                         with (composer_prediction_dispatch_scope(
                             (session_id, thread_id, str(call_id)), _PREDICTION_INSTRUCTION,
                             prefix.history, draft_input, authorize,
-                        ), suspend_upstream_capture(), tracing_context(enabled=False)):
+                        ), suspend_upstream_attempts(), tracing_context(enabled=False)):
                             reply = await model.ainvoke(
                                 [SystemMessage(_PREDICTION_INSTRUCTION), HumanMessage(prefix.history), HumanMessage(draft_input)],
                                 config={"run_id": call_id},
@@ -558,8 +558,8 @@ class DerivedExecutionService:
             rows = self._saver._storage.storage.read_item_projections(
                 handle.session_id, handle.thread_id, checkpoint_ns=frozen.checkpoint_ns, item_ids=ids,
             )
-            if tuple((row["item_id"], row["content_hash"]) for row in rows) != tuple(
-                (ref.item_id, ref.content_hash) for ref in result.output_refs
+            if tuple((row["item_id"], row["item_sequence"]) for row in rows) != tuple(
+                (ref.item_id, ref.item_sequence) for ref in result.output_refs
             ):
                 raise RuntimeError("派生结果与原完成回执不一致")
             text = "".join(str(row["content"]) for row in rows)
@@ -589,16 +589,20 @@ class DerivedExecutionService:
             status=handle.status, created_at=handle.created_at, started_at=handle.started_at, ended_at=handle.ended_at,
             error=bounded_failure_text(note) if handle.status == "failed" and isinstance(note, str) else None,
             source_view_id=frozen.source_view_id, source_last_ref=None if source is None else DerivedItemReferenceDTO(
-                session_id=source.session_id, thread_id=source.thread_id, item_id=source.ref_id, content_hash=source.content_hash),
+                session_id=source.session_id, thread_id=source.thread_id, item_id=source.ref_id, item_sequence=source.item_sequence),
             result=None if result is None else self._result_dto(result))
 
     @staticmethod
     def _result_dto(result: Mapping[str, object]) -> DerivedExecutionResultDTO:
-        dispatch = cast(Mapping[str, str], result["dispatch_ref"])
-        outputs = cast(list[Mapping[str, str]], result["output_refs"])
+        dispatch = cast(Mapping[str, object], result["dispatch_ref"])
+        outputs = cast(list[Mapping[str, object]], result["output_refs"])
         return DerivedExecutionResultDTO(execution_id=cast(str, result["execution_id"]),
-            dispatch_ref=DerivedDispatchReferenceDTO(assembly_id=dispatch["assembly_id"],
-                model_call_id=dispatch["sealed_model_call_id"], request_hash=dispatch["request_hash"], reference_hash=dispatch["reference_hash"]),
-            output_refs=[DerivedItemReferenceDTO(session_id=ref["session_id"], thread_id=ref["thread_id"],
-                item_id=ref["ref_id"], content_hash=ref["content_hash"]) for ref in outputs[:128]],
+            dispatch_ref=DerivedDispatchReferenceDTO.model_validate({
+                "assembly_id": dispatch["assembly_id"], "model_call_id": dispatch["sealed_model_call_id"],
+                "request_hash": dispatch["request_hash"], "reference_hash": dispatch["reference_hash"],
+            }),
+            output_refs=[DerivedItemReferenceDTO.model_validate({
+                "session_id": ref["session_id"], "thread_id": ref["thread_id"],
+                "item_id": ref["ref_id"], "item_sequence": ref["item_sequence"],
+            }) for ref in outputs[:128]],
             output_ref_count=len(outputs), output_refs_truncated=len(outputs) > 128)

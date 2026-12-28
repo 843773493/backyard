@@ -21,8 +21,6 @@ from app.domain.itemized.epoch.prefix_epoch import (
     ParentAssemblyRef,
     verify_stable_prefix,
 )
-from app.domain.itemized.hash.request_hash import context_request_hash
-from app.domain.itemized.serialization import normalize_wire_request
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
@@ -54,6 +52,7 @@ from tests.support.model_stream.developer_tools import (
     scripted_model_replay as scripted_model_replay,  # noqa: PLC0414 - pytest fixture
 )
 from tests.support.rollout.request_snapshots import read_retained_request_snapshots
+from tests.support.sealed_request_audit import assert_ordinary_dispatch
 from tests.support.trace import get_trace_payload
 
 
@@ -152,31 +151,17 @@ async def test_fixed_extension_envelope_seals_binding_and_preserves_toolset_pref
                and not entry["effective_policy"]["model_visible"]
                and entry["provenance"]["activation_snapshot_id"]
                and entry["provenance"]["revision"] for entry in discovered["results"])
-    assert {entry["tool_id"] for entry in discovered["results"]} == {
+    # 断点随 start_debugging 一并提交，脚本没有单独发现或调用 add_breakpoint。
+    debug_target_names = {
         "list_debug_configurations", "list_breakpoints", "create_debug_configuration",
-        "add_breakpoint", "start_debugging", "evaluate_expression", "continue_execution",
+        "start_debugging", "evaluate_expression", "continue_execution",
     }
-    assert not {
-        "list_debug_configurations",
-        "create_debug_configuration",
-        "start_debugging",
-        "add_breakpoint",
-        "evaluate_expression",
-        "continue_execution",
-    } & exposed
+    assert {entry["tool_id"] for entry in discovered["results"]} == debug_target_names
+    assert not (debug_target_names | {"add_breakpoint"}) & exposed
 
     traces = (
         await scripted_client.get(f"/api/v1/sessions/{session_id}/traces")
     ).json()["data"]["items"]
-    debug_target_names = {
-        "list_debug_configurations",
-        "list_breakpoints",
-        "create_debug_configuration",
-        "add_breakpoint",
-        "start_debugging",
-        "evaluate_expression",
-        "continue_execution",
-    }
     starts = [
         get_trace_payload(trace)
         for trace in traces
@@ -238,13 +223,7 @@ async def test_fixed_extension_envelope_seals_binding_and_preserves_toolset_pref
     assert len(assemblies) == len(requests)
     same_epoch: dict[int, list[ContextAssemblySnapshot]] = {}
     for assembly, request in zip(assemblies, requests, strict=True):
-        wire = normalize_wire_request(request)
-        assert assembly.request_hash_preimage == wire
-        assert assembly.request_hash == context_request_hash(
-            assembly.as_sealed_plan(), assembly.provider_version,
-            projector_id=assembly.projector_id, projector_version=assembly.projector_version,
-            target_format=assembly.target_format, wire_request=wire,
-        )
+        assert_ordinary_dispatch(saver, assembly, request)
         binding = assembly.seal_binding
         assert binding is not None
         same_epoch.setdefault(binding.prefix.state.epoch.ordinal, []).append(assembly)

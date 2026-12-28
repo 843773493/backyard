@@ -18,18 +18,24 @@ from langgraph.checkpoint.base import (
     DeltaChannelHistory,
 )
 from langgraph.checkpoint.serde.types import _DeltaSnapshot
+from langgraph.pregel._checkpoint import empty_checkpoint
 
 from app.core.execution_admission_context import current_execution_admission
 from app.core.session_control_primitives import CONTROL_DATABASE_NAME
 from app.core.session_control_store import SessionControlStore
 from app.domain.itemized.enums import ControlOutcome
+from app.domain.itemized.identity.item_projection import ItemProjectionManifest
+from app.domain.itemized.identity.tool_call_identity import provider_tool_call_id
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.domain.itemized.records import CanonicalItemRecord
 from app.services.infrastructure.rollout_context.checkpoint.boundary.tool_protocol_boundary import (
     ToolProtocolBoundary,
+    ToolProtocolBoundaryConflict,
+    history_tool_receipts,
     read_selected_tool_carriers,
 )
 from app.services.infrastructure.rollout_context.execution.terminal_helpers import (
+    has_execution_preparation,
     read_terminal_result,
 )
 from app.services.infrastructure.rollout_context.storage.catalog.history_scope import (
@@ -74,7 +80,7 @@ if TYPE_CHECKING:
     )
 
 
-def _order_ambient_notices(items: tuple[CanonicalItemRecord, ...]) -> tuple[CanonicalItemRecord, ...]:
+def order_ambient_notices(items: tuple[CanonicalItemRecord, ...]) -> tuple[CanonicalItemRecord, ...]:
     """发布可与工具结果落盘交错，模型只能在同批结果结束后采用提醒。"""
     if not any(item.semantic_kind == "runtime_notice" and item.turn_scope == "ambient" for item in items):
         return items
@@ -187,6 +193,7 @@ class RolloutCheckpointQueriesMixin:
         checkpoint_id: str | None,
         *,
         snapshot: RolloutReadSnapshot | None = None,
+        writer_connection: sqlite3.Connection | None = None,
     ) -> RolloutCheckpointIndex | None:
         session_id = strict_text(session_id, field="latest_checkpoint.session_id")
         thread_id = strict_text(thread_id, field="latest_checkpoint.thread_id")
@@ -205,8 +212,11 @@ class RolloutCheckpointQueriesMixin:
 
         try:
             with self._storage.read_connection(
-                session_id, thread_id, checkpoint_ns, snapshot=snapshot,
+                session_id, thread_id, checkpoint_ns, snapshot=snapshot, connection=writer_connection,
             ) as connection:
+                if writer_connection is not None:
+                    # 借用写事务时仍核对原读快照要求的 manifest。
+                    self._storage._manifest_from_connection(connection, checkpoint_ns)
                 row = self._checkpoint_row(
                     connection, checkpoint_ns, checkpoint_id,
                 )
@@ -219,7 +229,7 @@ class RolloutCheckpointQueriesMixin:
     ) -> str:
         if not isinstance(history_view_id, str) or not history_view_id:
             raise ValueError("history-projection-unavailable: history_view_id 必须是非空 selector")
-        connection = self._storage._snapshot_connection(snapshot)
+        connection = snapshot.connection
         history = connection.execute(
             "SELECT v.view_kind, e.control_kind, e.view_id, e.branch_id, v.branch_id, c.checkpoint_ns "
             "FROM context_views AS v JOIN control_events AS e ON e.control_sequence=v.control_sequence "
@@ -256,7 +266,7 @@ class RolloutCheckpointQueriesMixin:
         if "messages" in values:
             result["messages"]["seed"] = values["messages"]
             remaining.discard("messages")
-        connection = self._storage._snapshot_connection(snapshot)
+        connection = snapshot.connection
         for cursor in delta_history_path(
             connection, index.checkpoint_id, checkpoint_ns=snapshot.checkpoint_ns,
             channels=tuple(remaining),
@@ -289,7 +299,7 @@ class RolloutCheckpointQueriesMixin:
         self,
         snapshot: RolloutReadSnapshot,
     ) -> str | None:
-        connection = self._storage._snapshot_connection(snapshot)
+        connection = snapshot.connection
         row = connection.execute(
             "SELECT head_view_id FROM branches WHERE branch_id = ?",
             (snapshot.manifest.active_branch_id,),
@@ -300,6 +310,63 @@ class RolloutCheckpointQueriesMixin:
             else None
         )
 
+    @staticmethod
+    def require_terminal_history_gaps(
+        connection: sqlite3.Connection, item_ids: Sequence[str], turn_id: str,
+    ) -> set[tuple[str, str]]:
+        """只允许新 Turn 隔离已终结的前序普通历史，不能用缺口越过本轮或仍待结算的依赖。"""
+        rows = connection.execute(
+            "SELECT item.turn_id,item.semantic_kind,execution.outcome,execution.execution_id,"
+            "json_extract(item.projection_manifest_json,'$.projection_identity.model_call_id') "
+            "FROM json_each(?) missing JOIN item_catalog item ON item.item_id=missing.value "
+            "JOIN executions execution ON execution.execution_id=item.execution_id AND execution.turn_id=item.turn_id",
+            (json.dumps(tuple(item_ids)),),
+        ).fetchall()
+        if len(rows) != len(item_ids):
+            raise RuntimeError("history-unavailable: 缺口不属于可隔离的已结束历史")
+        for previous, kind, outcome, execution_id, _ in rows:
+            if (previous == turn_id or outcome not in ControlOutcome or kind not in {
+                "reasoning", "assistant_output", "user_input", "tool_call", "tool_result",
+            } or (terminal := read_terminal_result(connection, execution_id=execution_id, turn_id=previous)) is None
+                    or terminal.outcome != outcome):
+                raise RuntimeError("history-unavailable: 缺口不属于可隔离的已结束历史")
+        return {(previous, model) for previous, _, _, _, model in rows if model}
+
+    @staticmethod
+    def _unpaired_history_results(
+        connection: sqlite3.Connection, damaged: set[str], items: Sequence[CanonicalItemRecord],
+    ) -> set[str]:
+        """声明正文不可读时只排除其孤立结果；同名 ID 的其他模型调用仍保留。"""
+        lost = set()
+        for execution, raw_id, manifest in connection.execute(
+            "SELECT execution_id,tool_call_id,projection_manifest_json FROM item_catalog "
+            "WHERE item_id IN (SELECT value FROM json_each(?)) AND semantic_kind='tool_call'",
+            (json.dumps(tuple(damaged)),),
+        ):
+            identity = ItemProjectionManifest.from_dict(json.loads(manifest)).projection_identity
+            if identity is None or not identity.model_call_id or not raw_id:
+                raise RuntimeError("history-unavailable: 损坏的工具声明缺少归属")
+            lost.add((execution, identity.model_call_id, provider_tool_call_id(identity, raw_id)))
+        if not lost:
+            return set()
+
+        members = {item.item_id: item for item in items if item.semantic_kind in {"tool_call", "tool_result"}}
+        results = {}
+        for item_id, execution in connection.execute(
+            "SELECT item_id,execution_id FROM item_catalog WHERE item_id IN (SELECT value FROM json_each(?))",
+            (json.dumps(tuple(members)),),
+        ):
+            item = members[item_id]
+            identity = item.projection_identity
+            if identity is None or not item.tool_call_id:
+                continue
+            key = (execution, identity.model_call_id, provider_tool_call_id(identity, item.tool_call_id))
+            if item.semantic_kind == "tool_call":
+                lost.discard(key)
+            else:
+                results[item_id] = key
+        return {item_id for item_id, key in results.items() if key in lost}
+
     def committed_context_items(
         self,
         snapshot: RolloutReadSnapshot,
@@ -307,7 +374,9 @@ class RolloutCheckpointQueriesMixin:
         predecessor: ContextAssemblySnapshot | None,
         include_pending_notices: bool = True,
         selected_tail: tuple[str, ...] | None = None,
+        restored: dict[str, CanonicalItemRecord] | None = None,
         shared_owners: dict[str, tuple[str, str]] | None = None,
+        history_gaps: set[str] | None = None,
     ) -> tuple[CanonicalItemRecord, ...]:
         """canonical 历史加当前准入来源；已 applied 前缀只精确继承。"""
         view_id = self.active_view_id(snapshot)
@@ -332,10 +401,36 @@ class RolloutCheckpointQueriesMixin:
                 include_pending_notices=include_pending_notices,
             )
             inherited = self._storage.read_shared_fork_items(snapshot.session_id, snapshot.thread_id)
-        by_id = {item.item_id: item for item in self._storage.read_items(
-            snapshot.session_id, snapshot.thread_id, checkpoint_ns=snapshot.checkpoint_ns,
-            item_ids=selected_ids, snapshot=snapshot, require_all=False,
-        )}
+        if selected_tail is None:
+            restored = None
+        requested = selected_ids if not restored else tuple(key for key in selected_ids if key not in restored)
+        admission = current_execution_admission(langgraph_thread_id=snapshot.thread_id)
+        if history_gaps is not None and admission is not None and admission.turn_id is not None:
+            available = self._storage.read_available_items(
+                snapshot.session_id, snapshot.thread_id, checkpoint_ns=snapshot.checkpoint_ns,
+                item_ids=requested, snapshot=snapshot,
+            )
+            # 本地目录无记录的引用仍须由冻结 Fork owner 解析，不能当作损坏正文跳过。
+            damaged = {gap.item_id for gap in available.gaps if gap.reason != "missing_catalog"}
+            if damaged:
+                if selected_tail is not None:
+                    # 上一次封存只选择一份载体。重新按当前授权选集查找同一次调用的其他真实结果。
+                    return self.committed_context_items(
+                        snapshot, predecessor=predecessor, include_pending_notices=include_pending_notices,
+                        shared_owners=shared_owners, history_gaps=history_gaps,
+                    )
+                self.require_terminal_history_gaps(snapshot.connection, tuple(damaged), admission.turn_id)
+                history_gaps.update(damaged)
+                orphaned = self._unpaired_history_results(snapshot.connection, damaged, available.items)
+                selected_ids = tuple(key for key in selected_ids if key not in damaged and key not in orphaned)
+            local = available.items
+        else:
+            local = self._storage.read_items(
+                snapshot.session_id, snapshot.thread_id, checkpoint_ns=snapshot.checkpoint_ns,
+                item_ids=requested, snapshot=snapshot, require_all=False,
+            )
+        by_id = dict(restored or {})
+        by_id.update((item.item_id, item) for item in local)
         missing_ids = tuple(item_id for item_id in selected_ids if item_id not in by_id and item_id not in inherited)
         if missing_ids:
             inherited.update(self._storage.read_shared_fork_items(snapshot.session_id, snapshot.thread_id, missing_ids))
@@ -347,7 +442,7 @@ class RolloutCheckpointQueriesMixin:
             selected = self._context.compactions.merge_shared_context(
                 snapshot.connection, tuple(item for item, _owner in inherited.values()), selected,
             )
-        return _order_ambient_notices(select_item_carriers(selected))
+        return order_ambient_notices(select_item_carriers(selected))
 
     def execution_context_selection(
         self, connection: sqlite3.Connection, *, session_id: str, thread_id: str,
@@ -484,15 +579,25 @@ class RolloutCheckpointQueriesMixin:
         return self._ordered_item_message_sequences(snapshot.connection, tuple(item.item_id for item in items))
 
     def validate_selected_tool_boundary(
-        self, snapshot: RolloutReadSnapshot, *, items: Sequence[CanonicalItemRecord],
-    ) -> None:
+        self, snapshot: RolloutReadSnapshot, *, item_ids: Sequence[str],
+        history_gaps: set[str] | None = None,
+    ) -> dict[str, dict[str, str]]:
         """模型准备按实际选中的成员验证，不展开共享载体的未选工具。"""
         sequences, declarations = read_selected_tool_carriers(
             snapshot.connection,
             "SELECT value AS item_id, key AS context_ordinal FROM json_each(?)",
-            (json.dumps([item.item_id for item in items]),),
+            (json.dumps(item_ids),),
         )
-        ToolProtocolBoundary(snapshot.connection, sequences, selected_declarations=declarations).validate(len(sequences))
+        try:
+            ToolProtocolBoundary(snapshot.connection, sequences, selected_declarations=declarations).validate(len(sequences))
+        except ToolProtocolBoundaryConflict as error:
+            if history_gaps is None or not error.missing_results or error.integrity_failure:
+                raise
+            receipts = history_tool_receipts(snapshot.connection, error.missing_results, history_gaps)
+            if len(receipts) != len(error.missing_results):
+                raise
+            return receipts
+        return {}
 
     @staticmethod
     def _ordered_item_message_sequences(connection: sqlite3.Connection, item_ids: tuple[str, ...]) -> list[int]:
@@ -576,6 +681,17 @@ class RolloutCheckpointQueriesMixin:
             return []
         return indexes
 
+    @staticmethod
+    def has_checkpoint_input(snapshot: RolloutReadSnapshot, checkpoint_id: str, message_id: str) -> bool:
+        """调用方已在本快照核实冻结通道。只核对原消息身份，不能把当前可见视作已消费。"""
+        return snapshot.connection.execute(
+            "SELECT 1 FROM messages m JOIN item_catalog item USING(jsonl_offset,jsonl_length) "
+            "JOIN checkpoint_channels channel ON channel.checkpoint_id=? AND channel.channel_name='messages' "
+            "JOIN context_view_items member ON member.view_id=channel.context_view_id AND member.item_id=item.item_id "
+            "WHERE m.message_id=? AND m.role='user' AND member.visible=1 AND member.context_selected=1 LIMIT 1",
+            (checkpoint_id, message_id),
+        ).fetchone() is not None
+
     def checkpoint_values(
         self,
         session_id: str,
@@ -584,6 +700,7 @@ class RolloutCheckpointQueriesMixin:
         index: RolloutCheckpointIndex,
         *,
         snapshot: RolloutReadSnapshot | None = None,
+        writer_connection: sqlite3.Connection | None = None,
         context_view_id_override: str | None = None,
         include_execution_context: bool = False,
         requested_channels: frozenset[str] | None = None,
@@ -633,12 +750,7 @@ class RolloutCheckpointQueriesMixin:
                 )
                 if channel == "messages":
                     context_view_id = context_view_id_override or view_id
-                    if (
-                        storage_kind != "rollout_view"
-                        or state not in {"view", "delta", "snapshot"}
-                        or view_id is None
-                        or any(value is not None for value in (value_id, value_session_id, value_thread_id))
-                    ):
+                    if view_id is None:
                         raise RuntimeError(
                             f"checkpoint messages view 指针非法: {index.checkpoint_id}"
                         )
@@ -745,9 +857,37 @@ class RolloutCheckpointQueriesMixin:
             return values
 
         with self._storage.read_connection(
-            session_id, thread_id, checkpoint_ns, snapshot=snapshot,
+            session_id, thread_id, checkpoint_ns, snapshot=snapshot, connection=writer_connection,
         ) as connection:
             return read(connection)
+
+    def new_input_checkpoint(
+        self, snapshot: RolloutReadSnapshot, index: RolloutCheckpointIndex,
+    ) -> Checkpoint | None:
+        """只给首次消费用户输入的普通新 Turn 建基准，旧执行的任务、发送和审批状态均不继承。"""
+        admission = current_execution_admission(langgraph_thread_id=snapshot.thread_id)
+        checkpoint = empty_checkpoint()
+        if (admission is None or admission.turn_id is None or admission.session_id != snapshot.session_id
+                or index.checkpoint_version != checkpoint["v"]
+                or has_execution_preparation(snapshot.connection, admission.execution_id)):
+            return None
+        if snapshot.connection.execute(
+            "SELECT 1 FROM checkpoints c JOIN executions e ON e.execution_id=? "
+            "WHERE c.checkpoint_id=? AND c.checkpoint_kind='normal' AND c.status='active' "
+            "AND e.turn_id=? AND e.session_id=? AND e.thread_id=? AND e.execution_origin='turn' "
+            "AND e.first_model_call_id IS NULL AND e.resumed_from_execution_id IS NULL "
+            "AND e.replay_of_execution_id IS NULL AND e.outcome='unknown'",
+            (admission.execution_id, index.checkpoint_id, admission.turn_id, snapshot.session_id, snapshot.thread_id),
+        ).fetchone() is None:
+            return None
+        checkpoint["channel_values"] = self.checkpoint_values(
+            snapshot.session_id, snapshot.thread_id, snapshot.checkpoint_ns, index, snapshot=snapshot,
+            include_execution_context=True, requested_channels=frozenset({"messages"}), message_protocol=True,
+        )
+        versions, _, _ = self.checkpoint_versions(snapshot.connection, index.checkpoint_id)
+        checkpoint["channel_versions"] = {"messages": versions["messages"]}
+        checkpoint["updated_channels"] = ["messages"]
+        return checkpoint
 
     def load_checkpoint(
         self,
@@ -792,7 +932,7 @@ class RolloutCheckpointQueriesMixin:
             include_execution_context=include_execution_context,
             message_protocol=True,
         )
-        versions, updated, _ = self.checkpoint_versions(snapshot, index.checkpoint_id)
+        versions, updated, _ = self.checkpoint_versions(snapshot.connection, index.checkpoint_id)
         checkpoint["channel_versions"] = versions
         checkpoint["updated_channels"] = updated
         checkpoint["versions_seen"] = self._storage.decode_value(
@@ -804,10 +944,9 @@ class RolloutCheckpointQueriesMixin:
         return checkpoint
 
     def checkpoint_versions(
-        self, snapshot: RolloutReadSnapshot, checkpoint_id: str,
+        self, connection: sqlite3.Connection, checkpoint_id: str,
     ) -> tuple[dict[str, str], list[str], str]:
         """读写共用通道版本；完整输入写入不应为此恢复父消息正文。"""
-        connection = self._storage._snapshot_connection(snapshot)
         rows = connection.execute(
             "SELECT channel_name, channel_version, updated_index, value_state FROM checkpoint_channels WHERE checkpoint_id = ? ORDER BY updated_index",
             (checkpoint_id,),

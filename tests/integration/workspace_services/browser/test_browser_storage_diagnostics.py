@@ -16,6 +16,7 @@ from app.abstractions.browser_resources import BrowserRequestError
 from app.core.workspace_identity import load_or_create_workspace_id
 from app.services.infrastructure.browser_plugin_client import BrowserPluginClient
 from app.services.infrastructure.config_service import ConfigService
+from app.services.infrastructure.gateway_client_common import GatewayCall
 from tests.harness.python.developer_tools_gateway import (
     DeveloperToolsGateway,
     developer_tools_gateway_for_workspace,
@@ -92,7 +93,7 @@ async def test_real_screenshot_storage_failure_keeps_operation_and_retry(
         if fail_sink:
             (control / "fail-sink").touch()
         with pytest.raises(BrowserRequestError) as failure:
-            await client._json_request("POST", f"/api/browsers/{browser_id}/screenshot", {})
+            await client._json_request(GatewayCall.WRITE, f"/api/browsers/{browser_id}/screenshot", {})
         assert failure.value.status == 500
         failed = failure.value.payload
         current = await client.get_resource(browser_id)

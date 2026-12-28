@@ -305,8 +305,8 @@ def test_prepare_restores_source_details_in_one_snapshot(
     monkeypatch.setattr(saver._detail_store, "read", observe_body)
     monkeypatch.setattr(saver._detail_store, "read_prepared", observe_prepared)
     monkeypatch.setattr(ContextContribution, "__getattribute__", observe_contribution_attribute)
-    prepare("source-snapshot-first")
-    second = prepare("source-snapshot-second")["snapshot"]
+    prepare("source-snapshot-first", exact_replay=True)
+    second = prepare("source-snapshot-second", exact_replay=True)["snapshot"]
     second.validate_hashes()
     selected = [entry for entry in second.selection if entry.included and entry.ref.ref_type == "request_only"]
     assert len(selected) == source_count
@@ -318,11 +318,11 @@ def test_prepare_restores_source_details_in_one_snapshot(
     try:
         target.replace(b"{}")
         with pytest.raises(DetailUnavailableError, match="typed v3"):
-            prepare("source-snapshot-failed")
+            prepare("source-snapshot-failed", exact_replay=True)
         assert connection.execute("SELECT assembly_id,request_hash FROM context_assemblies ORDER BY rowid").fetchall() == before
     finally:
         target.replace(original)
-    recovered = prepare("source-snapshot-recovered")["snapshot"]
+    recovered = prepare("source-snapshot-recovered", exact_replay=True)["snapshot"]
     recovered.validate_hashes()
     assert canonical_json_bytes(saver.get_context_assembly(session, thread, assembly_id=second.assembly_id).to_dict()) == second_bytes
     measurements = [
@@ -562,8 +562,17 @@ def test_prepare_persists_canonical_snapshot_and_cold_retry_revalidates(
         },),
     )
     original_encode = rfc8785.dumps
-    prepared = prepare("canonical-seal", supplier=lambda: selected, target_format=target_format)
+    constructed = []
+    initialize = ContextAssemblySnapshot.__post_init__
+
+    def observe_snapshot(snapshot):
+        initialize(snapshot)
+        constructed.append((snapshot.assembly_id, snapshot.has_wire_request))
+
+    monkeypatch.setattr(ContextAssemblySnapshot, "__post_init__", observe_snapshot)
+    prepared = prepare("canonical-seal", exact_replay=True, supplier=lambda: selected, target_format=target_format)
     snapshot = prepared["snapshot"]
+    assert constructed == [(snapshot.assembly_id, True)]
     persisted, detail_key = connection.execute(
         "SELECT snapshot_json,detail_ref FROM context_assemblies WHERE assembly_id=?",
         (snapshot.assembly_id,),
@@ -596,7 +605,7 @@ def test_prepare_persists_canonical_snapshot_and_cold_retry_revalidates(
         cold_second = cold.get_context_plan_registration(session, thread_id=thread, plan_id=snapshot.plan_id)
         assert cold_first.sealed_snapshot is not cold_second.sealed_snapshot
         assert cold_first.seal_hash == cold_second.seal_hash == registration.seal_hash
-    retried = prepare("canonical-seal", supplier=lambda: selected, target_format=target_format)
+    retried = prepare("canonical-seal", exact_replay=True, supplier=lambda: selected, target_format=target_format)
     assert retried["snapshot"].to_dict() == snapshot.to_dict()
     with RolloutCheckpointSaver(saver._storage.storage.sessions_dir) as cold:
         first = cold.read_context_for_dispatch(
@@ -616,16 +625,13 @@ def test_prepare_persists_canonical_snapshot_and_cold_retry_revalidates(
     ).fetchone() == (1,)
 
 
-def test_seal_encoding_preserves_envelope_bytes_and_observes_each_snapshot(production_context):
+def test_seal_projection_preserves_envelope_hash_and_observes_each_snapshot(production_context):
     _saver, _session, _thread, _connection, _manager, prepare = production_context
-    snapshot = prepare("seal-envelope-vectors")["snapshot"]
+    snapshot = prepare("seal-envelope-vectors", exact_replay=True)["snapshot"]
     input_hash = sha256_jcs("seal-envelope-input")
     for detail_key in (None, '引号"\\\n𐀀\ue000,"snapshot":'):
-        encoded, digest = manifest.runtime_seal_bytes_and_hash(snapshot, detail_key, input_hash)
-        assert encoded == canonical_json_bytes({
-            "schema": "context-plan-seal:v1", "snapshot": snapshot.to_dict(),
-            "detail_ref": detail_key,
-        })
+        projection, digest = manifest.runtime_seal_projection(snapshot, detail_key, input_hash)
+        assert canonical_json_bytes(projection) == canonical_json_bytes(snapshot.to_dict())
         assert digest == sha256_jcs({
             "schema": "context-plan-runtime-seal:v1", "seal_input_hash": input_hash,
             "sealed_hash": sha256_jcs({
@@ -638,21 +644,21 @@ def test_seal_encoding_preserves_envelope_bytes_and_observes_each_snapshot(produ
         ) == digest
     damaged = ContextAssemblySnapshot.from_dict(snapshot.to_dict())
     object.__setattr__(damaged, "request_hash_preimage", {"changed": "新正文"})
-    changed_bytes, changed_hash = manifest.runtime_seal_bytes_and_hash(damaged, detail_key, input_hash)
-    assert changed_bytes != encoded and changed_hash != digest
+    changed_projection, changed_hash = manifest.runtime_seal_projection(damaged, detail_key, input_hash)
+    assert changed_projection != projection and changed_hash != digest
     with pytest.raises(ItemSchemaError, match="request_hash"):
         damaged.validate_hashes()
     object.__setattr__(damaged, "request_hash_preimage", {"invalid": object()})
     with pytest.raises(ValueError, match="seal_input_hash"):
-        manifest.runtime_seal_bytes_and_hash(damaged, detail_key, "not-a-hash")
+        manifest.runtime_seal_projection(damaged, detail_key, "not-a-hash")
     with pytest.raises(ItemSchemaError, match="value.snapshot.request_hash_preimage.invalid"):
-        manifest.runtime_seal_bytes_and_hash(damaged, detail_key, input_hash)
+        manifest.runtime_seal_projection(damaged, detail_key, input_hash)
 
 
 @pytest.mark.parametrize("damage", ["whitespace", "unknown-field"])
 def test_cold_registry_hash_binds_actual_snapshot_text(production_context, damage):
     saver, session, thread, connection, _manager, prepare = production_context
-    snapshot = prepare("cold-text-integrity")["snapshot"]
+    snapshot = prepare("cold-text-integrity", exact_replay=True)["snapshot"]
     original = connection.execute(
         "SELECT snapshot_json FROM context_assemblies WHERE assembly_id=?", (snapshot.assembly_id,),
     ).fetchone()[0]

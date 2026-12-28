@@ -3,6 +3,8 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping
 
+from app.core.secret_values import SECRET_VALUE_PATTERNS, looks_like_secret_value
+
 REDACTION_PLACEHOLDER = "<redacted: possible secret>"
 REDACTION_NOTICE = (
     "部分值因变量名或内容疑似凭据而被隐藏；请改用类型、长度或空值判断完成调试。"
@@ -72,29 +74,6 @@ _SENSITIVE_NAMES = frozenset(
     }
 )
 
-_SECRET_VALUE_PATTERNS = (
-    re.compile(
-        r"-----BEGIN[A-Z ]*PRIVATE KEY-----[A-Za-z0-9+/=\s]*"
-        r"(?:-----END[A-Z ]*PRIVATE KEY-----)?"
-    ),
-    re.compile(r"\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]+"),
-    re.compile(r"\b(?:AKIA|ASIA|AGPA|AIDA|AROA|ANPA)[0-9A-Z]{12,}\b"),
-    re.compile(r"\bgh[pousr]_[A-Za-z0-9]{16,}\b"),
-    re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b"),
-    re.compile(r"\bxox[abopsr]-[A-Za-z0-9-]{10,}\b"),
-    re.compile(r"\bAIza[0-9A-Za-z_-]{30,}\b"),
-    re.compile(r"\bsk-(?:[A-Za-z0-9_-]+-)?[A-Za-z0-9]{16,}\b"),
-    re.compile(r"\b[sr]k_(?:live|test)_[A-Za-z0-9]{10,}\b"),
-    re.compile(r"\bnpm_[A-Za-z0-9]{30,}\b"),
-    re.compile(r"\bglpat-[A-Za-z0-9_-]{16,}\b"),
-    re.compile(r"\bBearer\s+[A-Za-z0-9._~+/=-]{12,}", re.IGNORECASE),
-    re.compile(
-        r"\b(?:AccountKey|SharedAccessSignature|Password|Pwd)\s*=\s*"
-        r"[^;\s'\"]+",
-        re.IGNORECASE,
-    ),
-)
-
 _TRIVIAL_VALUES = frozenset(
     {
         "",
@@ -136,12 +115,6 @@ def expression_mentions_sensitive_name(expression: str) -> bool:
     return any(is_sensitive_name(identifier) for identifier in identifiers)
 
 
-def looks_like_secret_value(value: str | None) -> bool:
-    if not value:
-        return False
-    return any(pattern.search(value) is not None for pattern in _SECRET_VALUE_PATTERNS)
-
-
 def redact_variable_value(name: str | None, value: object) -> tuple[str, bool]:
     text = "" if value is None else str(value)
     if not text or _unwrap(text).lower() in _TRIVIAL_VALUES:
@@ -162,7 +135,7 @@ def redact_expression_value(expression: str, value: object) -> tuple[str, bool]:
 
 def redact_free_text(value: str) -> tuple[str, bool]:
     redacted = value
-    for pattern in _SECRET_VALUE_PATTERNS:
+    for pattern in SECRET_VALUE_PATTERNS:
         redacted = pattern.sub(REDACTION_PLACEHOLDER, redacted)
     return redacted, redacted != value
 

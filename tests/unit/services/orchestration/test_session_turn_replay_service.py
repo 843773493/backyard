@@ -302,6 +302,7 @@ async def _read_latest(saver: RolloutCheckpointSaver):
     pytest.param([{"type": "custom_output", "text": "仅显示在历史中的回复"}], True, id="structured"),
     pytest.param(" " * (64 * 1024) + "截断后可见的回复", True, id="truncated"),
     pytest.param([{"type": "reasoning", "reasoning": "仅有思考"}], False, id="reasoning"),
+    pytest.param([], False, id="empty-list"),
 ])
 async def test_regenerate_uses_public_visibility_of_the_frozen_reply(
     tmp_path, session_bundle_factory, frozen_provider_prepare, content, visible,

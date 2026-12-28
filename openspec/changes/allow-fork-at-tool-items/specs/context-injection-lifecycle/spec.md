@@ -2,9 +2,14 @@
 
 ### Requirement: Rewind 与 compaction 必须遵守模式和恢复 role
 
-系统 SHALL在rewind时从目标checkpoint恢复版本化tracking registration，按snapshot、tracked、untrack语义重建active view，并提交`PendingPrefixEpochTransition(reason=rewind)`；compaction提交summary/view时登记对应`reason=compaction` transition。pending transition没有wire bytes且不是applied epoch。下一次真正model-call preparation需要恢复/物化tracked source时 SHALL在同一owner事务中创建完整revision恢复事实、seal首个新prefix epoch assembly并消费transition；失败保留已提交view/transition但不追加半成品、不应用epoch或dispatch。同epoch或`tail_only`恢复/物化source必须保留独立逻辑item并按来源分组合同投影为user消息；只有真实新epoch中`root_eligible`受信source的完整有效状态可合并唯一system root。
+系统 SHALL在rewind时从目标checkpoint恢复版本化tracking registration，按snapshot、tracked、untrack语义重建active view，并提交`PendingPrefixEpochTransition(reason=rewind)`；compaction提交summary/view时登记对应`reason=compaction` transition。pending transition没有wire bytes且不是applied epoch。下一次实际采用 tracked 来源时 SHALL 在活动视图中一并确定恢复事实、首个新前缀和 transition 消费。写入器在同一事务发布这三者，普通请求可先在内存推进。采用前失败保留原 transition 且不派发，采用后持久化失败按实际已发状态处理，不能当作未发出。同epoch或`tail_only`恢复/物化source必须保留独立逻辑item并按来源分组合同投影为user消息；只有真实新epoch中`root_eligible`受信source的完整有效状态可合并唯一system root。
 
 任何会用于继续执行的 rewind、compaction、replay 或 Fork 目标 view SHALL 在创建 view 或 pending transition 前验证该操作适用的工具协议边界。用户工具 Item Fork 的准入及其子分支已冻结的缺失关系按 `checkpoint-context-branching` 的「用户可从已提交的工具参数或结果创建分支」处理。其它新切断的配对 SHALL 返回 `tool-protocol-boundary-conflict`，保持旧 view 与 transition，返回最近安全锚点元数据。所有 Provider dispatch 均要求实际封存请求已经合法配对。
+
+#### Scenario: 有排队写入时回退
+
+- **WHEN** 用户发起回退，原视图尚有未落盘的末尾更新和压缩观察
+- **THEN** 先按原控制规则停止旧代继续接纳，等待切换所需的原序列与依赖，锁内复核精确目标后提交新视图。仅恢复目标位置仍可见的来源。新视图生效后，旧代的确认、候选和迟到工具结果均不能改写它
 
 #### Scenario: rewind anchor 切入 tool 调用组
 
@@ -19,7 +24,7 @@
 #### Scenario: tracked revision 被 rewind 移除
 
 - **WHEN** rewind 目标 checkpoint 仍包含 tracked registration，但其最新已注入 revision 不在重建后的 active view
-- **THEN** 下一次真正model-call preparation从activation coordinator冻结的ResourceRegistry内存snapshot取得当前published revision，并将恢复事实、首个rewind epoch assembly与transition消费原子提交；`root_eligible`可进入新root，`tail_only`按来源分组合同投影为user消息；snapshot不可用时保留rewind view/pending transition但不追加item或dispatch，且不读取文件、网络或其它provider
+- **THEN** 下一次真正model-call preparation从activation coordinator冻结的ResourceRegistry内存snapshot取得当前published revision，在内存一起采用恢复事实、首个 rewind epoch assembly 与 transition 消费，再由写入器原子提交；`root_eligible`可进入新root，`tail_only`按来源分组合同投影为user消息；snapshot不可用时保留rewind view/pending transition但不追加item或dispatch，且不读取文件、网络或其它provider
 
 #### Scenario: 回到自动来源首次登记之前
 
@@ -44,7 +49,7 @@
 #### Scenario: compaction 物化 tracked source
 
 - **WHEN** active source 为 `A(base) + A→B(delta) + B→C(delta)` 且 compaction 实际重建上下文
-- **THEN** compaction先提交view/pending transition，下一次真正model-call preparation把以C为完整内容的新revision、首个compaction epoch assembly与transition消费原子提交；`root_eligible`只在新root投影一次，`tail_only`保留独立逻辑item并按来源分组合同投影为post-user消息，旧链保留审计引用
+- **THEN** compaction先提交view/pending transition，下一次实际模型请求在内存一起采用以 C 为完整内容的新 revision、首个 compaction epoch assembly 与 transition 消费，再由写入器原子提交；`root_eligible`只在新root投影一次，`tail_only`保留独立逻辑item并按来源分组合同投影为post-user消息，旧链保留审计引用
 
 #### Scenario: compaction 处理 snapshot 或 untracked 内容
 

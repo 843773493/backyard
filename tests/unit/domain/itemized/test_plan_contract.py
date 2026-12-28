@@ -19,8 +19,8 @@ from app.domain.itemized.identity.detail_ref import DetailRef
 from app.domain.itemized.identity.refs import ContextRef, ToolSetRef
 from app.domain.itemized.plans.contributions import (
     ContextContribution,
-    SourceBinding,
     ContributionResolver,
+    SourceBinding,
 )
 from app.domain.itemized.plans.request import ContextRequestPlan
 from app.domain.itemized.records import CanonicalItemRecord
@@ -55,7 +55,7 @@ def test_restore_does_not_add_scope_to_context_ref(
         ContextAssemblySnapshot.from_dict(raw)
 
 
-@pytest.mark.parametrize("version", [True, 2.0, "2", None, 1])
+@pytest.mark.parametrize("version", [True, 3.0, "3", None, 1, 2])
 def test_plan_and_selection_version_are_exact_integers(
     omitted_snapshot: ContextAssemblySnapshot, version: object
 ) -> None:
@@ -683,6 +683,11 @@ def test_assembly_snapshot_rejects_unnormalized_request_hash_preimage(
                 "headers": {"authorization": "secret"},
             },
         )
+    with pytest.raises(ItemSchemaError, match=r"request_hash_preimage\.messages\[0\]\.content"):
+        replace(snapshot, request_hash_preimage={"messages": [{"content": ("text",)}]})
+    # 工具 schema 中的同名键属于正文。
+    nested = {"tools": [{"properties": {"headers": {"type": "string"}}}]}
+    assert replace(snapshot, request_hash_preimage=nested).request_hash_preimage == nested
 
 
 @pytest.mark.parametrize(

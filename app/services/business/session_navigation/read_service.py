@@ -67,6 +67,11 @@ class SessionCatalogReadService:
     def workspace_id(self) -> str:
         return self._path_resolver.workspace_id
 
+    @property
+    def _projection_revision(self) -> str:
+        # 各工作区的目录计数独立递增，不能让同版本的根目录或搜索游标跨库续读。
+        return f"{self.workspace_id}:{CATALOG_PROJECTION_RULES_VERSION}"
+
     def invalidate(self) -> None:
         self._cached_snapshot = None
 
@@ -75,7 +80,7 @@ class SessionCatalogReadService:
         return SessionCatalogVersionDTO(
             workspace_id=self.workspace_id,
             catalog_revision=self._path_resolver.revision,
-            projection_revision=CATALOG_PROJECTION_RULES_VERSION,
+            projection_revision=self._projection_revision,
         )
 
     async def diagnostic_session_range(self, *, after: str, limit: int) -> tuple[int, list[tuple[str, str | None]]]:
@@ -108,14 +113,14 @@ class SessionCatalogReadService:
             scope = self._path_resolver.catalog_store.read_catalog_children(
                 parent_node_id, limit=limit, minimum_catalog_revision=minimum_catalog_revision,
                 page_offset=lambda catalog_revision, total: decode_catalog_cursor(
-                    cursor, compute_catalog_view_revision(catalog_revision, CATALOG_PROJECTION_RULES_VERSION), catalog_revision,
+                    cursor, compute_catalog_view_revision(catalog_revision, self._projection_revision), catalog_revision,
                     parent_node_id, collection_size=total,
                 ),
             )
             nodes = [self._to_catalog_node(node, scope.node_ids_with_children)
                      for node in self._path_resolver.project_catalog_range(scope)]
             next_offset = scope.offset + len(nodes)
-            catalog_view_revision = compute_catalog_view_revision(scope.catalog_revision, CATALOG_PROJECTION_RULES_VERSION)
+            catalog_view_revision = compute_catalog_view_revision(scope.catalog_revision, self._projection_revision)
             return SessionCatalogPageDTO(
                 revision=catalog_view_revision, catalog_revision=scope.catalog_revision, parent_node_id=parent_node_id,
                 items=nodes, total=scope.total,
@@ -134,7 +139,7 @@ class SessionCatalogReadService:
             page = self._path_resolver.catalog_store.read_archived_sessions(
                 query=folded, limit=limit,
                 page_offset=lambda catalog_revision, total: decode_catalog_cursor(
-                    cursor, compute_catalog_view_revision(catalog_revision, CATALOG_PROJECTION_RULES_VERSION),
+                    cursor, compute_catalog_view_revision(catalog_revision, self._projection_revision),
                     catalog_revision, cursor_scope, collection_size=total,
                 ),
             )
@@ -144,7 +149,7 @@ class SessionCatalogReadService:
                 )
                 for node in self._path_resolver.project_catalog_range(page)
             ]
-            catalog_view_revision = compute_catalog_view_revision(page.catalog_revision, CATALOG_PROJECTION_RULES_VERSION)
+            catalog_view_revision = compute_catalog_view_revision(page.catalog_revision, self._projection_revision)
             next_offset = page.offset + len(nodes)
             return SessionCatalogPageDTO(
                 revision=catalog_view_revision, catalog_revision=page.catalog_revision, items=nodes, total=page.total,
@@ -160,7 +165,7 @@ class SessionCatalogReadService:
                 node_id, minimum_catalog_revision=minimum_catalog_revision,
             )
             return SessionCatalogBreadcrumbDTO(
-                revision=compute_catalog_view_revision(scope.catalog_revision, CATALOG_PROJECTION_RULES_VERSION),
+                revision=compute_catalog_view_revision(scope.catalog_revision, self._projection_revision),
                 catalog_revision=scope.catalog_revision, node_id=node_id,
                 items=[self._to_catalog_node(node, scope.node_ids_with_children)
                        if node.state == "active" else self._to_pending_catalog_node(node, scope.node_ids_with_children)
@@ -201,7 +206,7 @@ class SessionCatalogReadService:
                 node_ids, minimum_catalog_revision=minimum_catalog_revision,
             )
             return SessionCatalogExportDTO(
-                revision=compute_catalog_view_revision(scope.catalog_revision, CATALOG_PROJECTION_RULES_VERSION),
+                revision=compute_catalog_view_revision(scope.catalog_revision, self._projection_revision),
                 catalog_revision=scope.catalog_revision, node_ids=sorted(set(node_ids)), complete=False,
                 items=[self._to_catalog_node(node, scope.node_ids_with_children)
                        for node in self._path_resolver.project_catalog_range(scope)
@@ -278,7 +283,7 @@ class SessionCatalogReadService:
     ) -> _SessionCatalogReadSnapshot:
         check()
         current_catalog_revision = self._path_resolver.revision
-        catalog_view_revision = compute_catalog_view_revision(current_catalog_revision, CATALOG_PROJECTION_RULES_VERSION)
+        catalog_view_revision = compute_catalog_view_revision(current_catalog_revision, self._projection_revision)
         cached = self._cached_snapshot
         if cached is not None and cached.catalog_view_revision == catalog_view_revision:
             return cached
@@ -302,7 +307,7 @@ class SessionCatalogReadService:
             if catalog_node.node_id not in nodes_by_id:
                 all_nodes_by_id[catalog_node.node_id] = self._to_pending_catalog_node(catalog_node, visible_parent_ids_with_children)
         self._validate_parent_graph(list(all_nodes_by_id.values()), all_nodes_by_id, check=check)
-        catalog_view_revision = compute_catalog_view_revision(catalog_revision, CATALOG_PROJECTION_RULES_VERSION)
+        catalog_view_revision = compute_catalog_view_revision(catalog_revision, self._projection_revision)
         snapshot = _SessionCatalogReadSnapshot(
             catalog_revision=catalog_revision,
             catalog_view_revision=catalog_view_revision,

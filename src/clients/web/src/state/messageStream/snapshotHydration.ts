@@ -1,5 +1,6 @@
 // 快照 hydration：把后端权威 snapshot 反序列化为完整消息流状态，并重放已缓冲的乱序事件。
 import type { MessageStreamSnapshot } from "../../api/stream/messageStreamSnapshot";
+import { mergeToolCall, releaseToolResult } from "./toolReducer";
 import {
   MESSAGE_STREAM_BLOCK_TEXT_MAX_CHARS,
   MESSAGE_STREAM_TOOL_TEXT_MAX_CHARS,
@@ -8,6 +9,7 @@ import {
   boundedMessageStreamText,
   committedBlockSource,
   committedItemAnchor,
+  committedToolAnchor,
   createMessageStreamState,
   defaultedTextValue,
   failureFromValue,
@@ -58,7 +60,10 @@ export function applySnapshotState(
     snapshot.blocks.map(blockFromSnapshot),
   );
   next.toolCalls = toolCallsFromSnapshot(snapshot.tool_calls);
-  next.toolExecutions = sortToolExecutions(snapshot.tool_executions.map(toolFromSnapshot));
+  next.toolExecutions = sortToolExecutions(snapshot.tool_executions.map(value => {
+    const tool = toolFromSnapshot(value);
+    return committedToolAnchor(next.toolCalls[tool.tool_call_id], "result_anchor") ? releaseToolResult(tool) : tool;
+  }));
   next.activeState = activeStateFromSnapshot(snapshot.active_state);
   next.activities = sortActivities(snapshot.activities.map(activityFromSnapshot));
   next.modelCalls = modelCallsFromSnapshot(snapshot.model_calls);
@@ -164,7 +169,7 @@ function toolFromSnapshot(value: SnapshotToolExecution): MessageStreamToolExecut
 
 function toolCallsFromSnapshot(value: MessageStreamSnapshot["tool_calls"]): Record<string, Record<string, unknown>> {
   const calls: Record<string, Record<string, unknown>> = {};
-  for (const item of value) calls[item.tool_call_id] = { ...item };
+  for (const item of value) calls[item.tool_call_id] = mergeToolCall(undefined, item);
   return calls;
 }
 
@@ -217,7 +222,7 @@ function failureFromSnapshot(
 ): MessageStreamState["failure"] {
   // 必须与事件路径逐字段一致：message 是失败详情主体，缺失或空串都判定为无效
   // failure（事件路径返回 null）。proto3 string 无 presence，空 message 会在
-  // SSE stream.snapshot 控制帧里被省略，透传会伪造 message=undefined 的假 failure。
+  // stream.snapshot 控制帧里被省略，透传会伪造 message=undefined 的假 failure。
   return failureFromValue(value);
 }
 

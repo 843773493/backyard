@@ -26,7 +26,6 @@ from tests.support.processes.gateway import (
     start_gateway_process,
 )
 from tests.support.trace import get_trace_payload
-from tests.support.workspaces import install_test_workspace_config
 
 
 @pytest.fixture(scope="module")
@@ -40,20 +39,12 @@ def e2e_backend_composition(
 
 
 @pytest.fixture(scope="module")
-def e2e_workspace_config_path(
-    e2e_workspace_root_path: str,
-    e2e_config_path: str,
-) -> str:
-    """本场景需要可靠工具调用，避开只返回 reasoning 的默认测试模型。"""
-    target_path = install_test_workspace_config(
-        workspace_root=Path(e2e_workspace_root_path),
-        config_path=Path(e2e_config_path),
-        schema_path=Path.cwd() / "configs/workspace_schema.jsonc",
-    )
+def e2e_workspace_config_path(e2e_workspace_config_path: str) -> str:
+    """团队协作使用 Luna 的工具调用，禁止从其他方案补发。"""
+    target_path = Path(e2e_workspace_config_path)
     payload = commentjson.loads(target_path.read_text(encoding="utf-8"))
-    payload["settings"]["workspace"]["llm"]["model_plans"]["default"]["primary"] = {
-        "provider_id": "backup_3", "model_id": "default",
-    }
+    plans = payload["settings"]["workspace"]["llm"]["model_plans"]
+    plans["default"].update(primary=plans["backup-3"]["primary"], fallbacks=[])
     target_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return str(target_path)
 
@@ -279,6 +270,7 @@ async def _wait_for_review_completion(
 
 
 @pytest.mark.asyncio
+@pytest.mark.upstream("model", live_only=True)
 async def test_parent_creates_reviewer_and_drives_review_cycle(
     client: httpx.AsyncClient,
     e2e_workspace_root_path: str,
@@ -380,6 +372,7 @@ async def test_parent_creates_reviewer_and_drives_review_cycle(
 
 
 @pytest.mark.asyncio
+@pytest.mark.upstream("model", live_only=True)
 async def test_parent_reuses_refined_reviewer_child_without_creating_another(
     client: httpx.AsyncClient,
     e2e_workspace_root_path: str,

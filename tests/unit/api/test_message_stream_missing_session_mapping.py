@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Response
 
 from app.api import message_stream as message_stream_api
 from app.api import messages as messages_api
@@ -172,6 +172,7 @@ async def test_message_stream_snapshot_maps_missing_session_to_404() -> None:
 async def test_list_message_stream_events_maps_missing_session_to_404() -> None:
     with pytest.raises(HTTPException) as captured:
         await message_stream_api.list_message_stream_events(
+            Response(),
             MISSING,
             "turn_x",
             MessageStreamRead(),

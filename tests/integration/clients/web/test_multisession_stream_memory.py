@@ -55,7 +55,7 @@ def test_six_generating_sessions_keep_reading_and_following_responsive(
             asgi_app="tests.support.e2e_control.backend_app:app",
             env_overrides={**replay.environment, "BACKYARD_GATEWAY_URL": f"http://127.0.0.1:{ports.port(20)}",
                 # 仅满足 SDK 请求字段构造；所有 HTTP 响应由精确 transport 回放，不进行模型鉴权。
-                "OPENCODE_ZEN_API_KEY": "test-key-placeholder"},
+                "TEST_REPLAY_API_KEY": "test-key-placeholder"},
         )
         try:
             gateway = start_gateway_process(workspace_root=streaming_workspace,

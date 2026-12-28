@@ -79,7 +79,8 @@ export async function controlThreadExecution(
     method: "POST", signal,
     body: JSON.stringify(action === "pause" || action === "interrupt"
       ? { action, operation_id: browserUuid().replaceAll("-", "") }
-      : { action, expected_execution_id: snapshot.execution_id }),
+      : { action, expected_execution_id: snapshot.execution_id,
+          ...(action === "resume" ? { expected_pause_id: snapshot.pause_id } : {}) }),
   });
 }
 

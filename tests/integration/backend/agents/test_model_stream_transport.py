@@ -55,7 +55,6 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.delta i
 from app.testing.model_stream import (
     ModelCallIdentity,
     ModelStreamHTTPTransport,
-    RequestSpec,
     StreamScenario,
     build_cassette,
     chat_completion_frames,
@@ -65,6 +64,7 @@ from app.testing.model_stream import (
     replay_model_call,
 )
 from tests.support.catalog_session_bundle import seed_catalog_session_bundle
+from tests.support.model_stream.replay_provider import replay_provider
 
 CONFIG_PATH = Path.cwd() / "configs" / "tests" / "model_stream" / "model_stream.jsonc"
 CHAT_BASIC_CONFIG_PATH = Path.cwd() / "configs" / "tests" / "model_stream" / "model_stream_chat_basic.jsonc"
@@ -101,14 +101,15 @@ class SealedTransportOwner:
             name="协议测试说明", description="真实协议测试的系统说明",
             internal_locator="instruction-producer://transport", root_placement="root_eligible",
         ), tracking_status="tracked")
-        if isinstance(model, BackyardOpenAIResponsesModel):
-            # Responses 的工具回放素材覆盖工作台请求中独立投影的上下文来源。
-            self.manager.register(ContextSourceDescriptor(
-                source_id="instruction:transport-context", source_kind="agent_instructions",
-                name="工作区说明", description="随用户消息投影的工作区说明",
-                internal_locator="instruction-producer://transport-context", root_placement="tail_only",
-            ), tracking_status="tracked")
-            self.manager.observe("instruction:transport-context", "使用当前工作区的测试文件。", revision=source_content_hash("使用当前工作区的测试文件。"))
+
+    def add_workspace_context(self) -> None:
+        """工具回放覆盖工作台请求中独立投影的上下文来源。"""
+        self.manager.register(ContextSourceDescriptor(
+            source_id="instruction:transport-context", source_kind="agent_instructions",
+            name="工作区说明", description="随用户消息投影的工作区说明",
+            internal_locator="instruction-producer://transport-context", root_placement="tail_only",
+        ), tracking_status="tracked")
+        self.manager.observe("instruction:transport-context", "使用当前工作区的测试文件。", revision=source_content_hash("使用当前工作区的测试文件。"))
 
     @contextmanager
     def call_scope(
@@ -174,12 +175,14 @@ class SealedTransportOwner:
                 **self.activation(self.saver, plan_creation_idempotency_key=creation_key, model_call_id=call_id),
             )
             snapshot = prepared["snapshot"]
+            assert snapshot.request_hash is None and snapshot.request_hash_preimage is None
             assert self.saver.get_context_assembly(
                 self.owner.session_id, self.owner.thread_id, assembly_id=snapshot.assembly_id,
             ) == snapshot
             with sealed_assembly_dispatch_scope(
                 prepared["dispatch_ref"], snapshot, resource_refs=prepared["resource_refs"],
                 provider_params=prepared["provider_params"],
+                wire_request=prepared["wire_request"],
             ):
                 yield prepared["messages"]
 
@@ -219,9 +222,9 @@ async def transport_dispatch(tmp_path: Path, frozen_provider_activation):
 
 def _model(*, api_key: str = "test-key", no_proxy: bool = False) -> BackyardLiteLLMChatModel:
     return BackyardLiteLLMChatModel(
-        model="openai/big-pickle",
+        model="openai/fixture-chat",
         api_key=api_key,
-        api_base="https://opencode.ai/zen/v1",
+        api_base="https://provider.invalid/v1",
         custom_llm_provider="openai",
         no_proxy=no_proxy,
         streaming=True,
@@ -231,9 +234,9 @@ def _model(*, api_key: str = "test-key", no_proxy: bool = False) -> BackyardLite
 
 def _chat_tool_model() -> BackyardLiteLLMChatModel:
     return BackyardLiteLLMChatModel(
-        model="openai/big-pickle",
+        model="openai/fixture-chat",
         api_key="test-key",
-        api_base="https://opencode.ai/zen/v1",
+        api_base="https://provider.invalid/v1",
         custom_llm_provider="openai",
         provider_id="primary",
         streaming=True,
@@ -270,6 +273,7 @@ async def _visible_text(model: SealedTransportOwner, prompt: str, *, identity: M
 async def _responses_reasoning_and_tool(
     model: SealedTransportOwner,
 ) -> tuple[str, str]:
+    model.add_workspace_context()
     reasoning: list[str] = []
     tool_names: list[str] = []
     async for chunk in model.astream(
@@ -305,6 +309,7 @@ async def _responses_reasoning_and_tool(
 async def _responses_parallel_tool_calls(
     model: SealedTransportOwner,
 ) -> dict[str, tuple[str, str]]:
+    model.add_workspace_context()
     tool_calls: dict[str, dict[str, str]] = {}
     async for chunk in model.astream(
         [
@@ -334,21 +339,6 @@ async def _responses_parallel_tool_calls(
         call_id: (tool_call["name"], tool_call["args"])
         for call_id, tool_call in tool_calls.items()
     }
-
-
-def _responses_model(request: RequestSpec) -> BackyardOpenAIResponsesModel:
-    model_name = request.match["model"]
-    assert isinstance(model_name, str)
-    return BackyardOpenAIResponsesModel(
-        model=model_name,
-        api_key="test-key",
-        api_base=request.url.removesuffix("/responses"),
-        custom_llm_provider="openai",
-        provider_id="backup_3",
-        responses_store=False,
-        streaming=True,
-        proxy_routes=ProxyRoutes(()),
-    )
 
 
 def _call_identity(owner: int, call: int) -> ModelCallIdentity:
@@ -425,8 +415,8 @@ async def test_litellm_replay_preserves_provider_url_and_parser_chain(
                 await model.aclose()
             assert controller.installed
         assert controller.transport.request_urls == (
-            "https://opencode.ai/zen/v1/chat/completions",
-            "https://opencode.ai/zen/v1/chat/completions",
+            "https://provider.invalid/v1/chat/completions",
+            "https://provider.invalid/v1/chat/completions",
         )
         assert controller.transport.hit_counts == {0: 2}
     finally:
@@ -466,6 +456,7 @@ async def test_litellm_chat_replay_parses_reasoning_and_tool_loop(
             HumanMessage(content="请读取 README.md"),
         ]
         model = transport_dispatch(_chat_tool_model())
+        model.add_workspace_context()
         first = await model.ainvoke(initial_messages)
         assert first.tool_calls[0]["name"] == "read_file"
         assert first.tool_calls[0]["args"] == {"path": "README.md"}
@@ -508,7 +499,7 @@ async def test_litellm_responses_replay_uses_real_aresponses_parser(transport_di
         request = controller.scenario.cassette.interactions[0].request
         results = await asyncio.gather(
             *(
-                _responses_reasoning_and_tool(transport_dispatch(_responses_model(request)))
+                _responses_reasoning_and_tool(transport_dispatch(replay_provider("responses", request.url.removesuffix("/responses"))))
                 for _ in range(12)
             )
         )
@@ -538,7 +529,7 @@ async def test_litellm_responses_replay_preserves_interleaved_parallel_tools(tra
         request = controller.scenario.cassette.interactions[0].request
         results = await asyncio.gather(
             *(
-                _responses_parallel_tool_calls(transport_dispatch(_responses_model(request)))
+                _responses_parallel_tool_calls(transport_dispatch(replay_provider("responses", request.url.removesuffix("/responses"))))
                 for _ in range(8)
             )
         )
@@ -570,9 +561,9 @@ async def test_different_cassettes_match_concurrently(tmp_path: Path) -> None:
         responses = await asyncio.gather(
             *(
                 client.post(
-                    "https://opencode.ai/zen/v1/chat/completions",
+                    "https://provider.invalid/v1/chat/completions",
                     json={
-                        "model": "big-pickle",
+                        "model": "fixture-chat",
                         "stream": True,
                         "messages": [{"role": "user", "content": "测试"}],
                     },

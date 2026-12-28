@@ -6,8 +6,8 @@ ports；它们不承担 LangChain/provider projection，也不读取 v1 数据�
 
 from __future__ import annotations
 
-import json
 import sqlite3
+from contextlib import nullcontext
 
 from app.core.sqlite_state import utc_now_text as _now
 from app.domain.itemized.enums import (
@@ -15,6 +15,7 @@ from app.domain.itemized.enums import (
     TurnStatus,
 )
 from app.domain.itemized.execution_admission import ExecutionAdmission
+from app.domain.itemized.hashing import canonical_json_bytes
 from app.domain.itemized.records import CanonicalItemRecord
 from app.domain.itemized.runtime import ModelCallRecord
 from app.services.infrastructure.rollout_context.storage.catalog.context_notices import (
@@ -45,13 +46,23 @@ class RolloutModelCallsMixin:
     """Provider model-call identity/outcome owner。"""
 
     @staticmethod
+    def has_confirmed_dispatch(
+        connection: sqlite3.Connection, *, assembly_id: str, session_id: str, thread_id: str,
+    ) -> bool:
+        """同一封存任一次已确认接收即成立，调用结局和启动登记均不充当回执。"""
+        return connection.execute(
+            "SELECT 1 FROM model_calls WHERE assembly_id=? AND session_id=? AND thread_id=? "
+            "AND provider_received=1 LIMIT 1", (assembly_id, session_id, thread_id),
+        ).fetchone() is not None
+
+    @staticmethod
     def has_dispatched_assembly(
         connection: sqlite3.Connection, *, assembly_id: str, session_id: str, thread_id: str,
         execution_id: str, view_id: str | None, branch_id: str,
     ) -> bool:
         return connection.execute(
             "SELECT 1 FROM model_calls WHERE assembly_id=? AND session_id=? "
-            "AND thread_id=? AND execution_id=? AND dispatch_state IN ('dispatched','completed') "
+            "AND thread_id=? AND execution_id=? AND provider_received=1 "
             "AND EXISTS (SELECT 1 FROM context_views WHERE view_id=? AND branch_id=?) LIMIT 1",
             (assembly_id, session_id, thread_id, execution_id, view_id, branch_id),
         ).fetchone() is not None
@@ -93,7 +104,7 @@ class RolloutModelCallsMixin:
             row = connection.execute(
                 "SELECT e.outcome,e.last_model_call_id,m.attempt,m.provider,m.outcome,"
                 "m.assembly_id,a.status,a.execution_id,a.model_call_id,m.dispatch_state,"
-                "a.outcome,a.terminal_at,a.request_hash,tr.status,tr.last_execution_id,"
+                "a.outcome,a.terminal_at,tr.status,tr.last_execution_id,"
                 "e.job_id,e.turn_id,e.admission_idempotency_key,e.execution_origin,a.turn_id "
                 "FROM executions e JOIN model_calls m USING(session_id,thread_id,execution_id) "
                 "JOIN context_assemblies a USING(session_id,thread_id,assembly_id) "
@@ -103,7 +114,7 @@ class RolloutModelCallsMixin:
             ).fetchone()
             if row is None:
                 raise RuntimeError(f"pending tool 的 ModelCall/assembly 绑定缺失: {model_call_id}")
-            if row[15:20] != (admission.job_id, admission.turn_id, admission.admission_idempotency_key, admission.execution_origin, admission.turn_id):
+            if row[14:19] != (admission.job_id, admission.turn_id, admission.admission_idempotency_key, admission.execution_origin, admission.turn_id):
                 raise RuntimeError(f"pending tool 的 admission/assembly owner 漂移: {model_call_id}")
             terminal = connection.execute(
                 "SELECT 1 FROM storage_commits WHERE commit_kind='terminal_convergence' AND status='committed' "
@@ -115,24 +126,41 @@ class RolloutModelCallsMixin:
                 raise RuntimeError(f"pending tool 的 sealed assembly owner 漂移: {model_call_id}")
             if row[9] != "dispatched" or row[10] not in {None, "unknown"} or row[11] is not None:
                 return None
-            strict_text(row[12], field="context_assemblies.request_hash")
-            if admission.turn_id is not None and (row[13] not in {"open", "active"} or row[14] != admission.execution_id):
+            if admission.turn_id is not None and (row[12] not in {"open", "active"} or row[13] != admission.execution_id):
                 return None
             # 固定 checkpoint 声明的消息组必须全员匹配；同 call 的 stream sink
             # 不是该 checkpoint 的成员，不能混入比较或用传入的 ID 子集自证完整。
             carrier = connection.execute(
-                "SELECT i.semantic_kind,i.status,i.execution_id,i.turn_id,i.item_id,c.status,i.content_hash,i.projection_manifest_json "
+                "SELECT i.item_id,i.status,i.execution_id,i.turn_id,c.status,"
+                "json_extract(i.projection_manifest_json,'$.projection_group') IS NOT NULL "
                 "FROM item_catalog i JOIN storage_commits c USING(commit_id) "
                 "WHERE json_extract(i.projection_manifest_json,'$.projection_identity.model_call_id')=? "
                 "AND i.message_group_id=? "
                 "AND i.semantic_kind IN ('reasoning','assistant_output','tool_call') ORDER BY i.item_sequence",
                 (model_call_id, carrier_items[-1].message_group_id),
             ).fetchall()
-            if not carrier or any(value[1:4] != ("completed", admission.execution_id, admission.turn_id) or value[5] != "committed" for value in carrier):
+            if not carrier or any(value[1:4] != ("completed", admission.execution_id, admission.turn_id) or value[4] != "committed" for value in carrier):
                 return None
-            expected = tuple((item.semantic_kind, item.item_id, item.content_hash, item.projection_group.to_dict() if item.projection_group is not None else None) for item in carrier_items)
-            committed = tuple((value[0], value[4], value[6], json.loads(value[7]).get("projection_group")) for value in carrier)
-            if expected != committed or not any(item.semantic_kind == "tool_call" for item in carrier_items):
+            if len(carrier) != len(carrier_items) or any(
+                bool(row[5]) != (item.projection_group is not None)
+                for row, item in zip(carrier, carrier_items, strict=True)
+            ):
+                return None
+            committed = self._storage.read_items(
+                admission.session_id, admission.thread_id, connection=connection,
+                item_ids=[value[0] for value in carrier],
+            )
+            # 固定 checkpoint 只提供消息载体，不带 JSONL 的物理序号和写入时间。
+            if len(committed) != len(carrier_items) or not any(item.semantic_kind == "tool_call" for item in carrier_items):
+                return None
+            if any(
+                saved.item_id != candidate.item_id
+                or saved.semantic_kind != candidate.semantic_kind
+                or saved.payload_kind != candidate.payload_kind
+                or saved.projection_group != candidate.projection_group
+                or canonical_json_bytes(saved.payload) != canonical_json_bytes(candidate.payload)
+                for saved, candidate in zip(committed, carrier_items, strict=True)
+            ):
                 return None
         return ModelCallRecord(
             session_id=admission.session_id, thread_id=admission.thread_id,
@@ -154,8 +182,9 @@ class RolloutModelCallsMixin:
         assembly_id: str | None = None,
         dispatch_state: str = "ready",
         checkpoint_ns: str = "",
-    ) -> None:
-        """登记 provider call；provider request id 只作审计，不进入 request hash。"""
+        writer_connection: sqlite3.Connection | None = None,
+    ) -> bool | None:
+        """返回本次已派发调用是否有标记。未派发的登记不提供该结论。"""
         session_id = strict_text(session_id, field="session_id")
         owner_thread_id = self._storage.fork_paths.thread_identity(session_id, strict_text(thread_id, field="thread_id"))
         model_call_id = strict_text(model_call_id, field="model_call_id")
@@ -177,10 +206,13 @@ class RolloutModelCallsMixin:
             or attempt <= 0
         ):
             raise ValueError("model call identity/provider/attempt 非法")
-        with self._storage.write_connection(session_id, owner_thread_id, checkpoint_ns) as connection:
+        with (
+            self._storage.write_connection(session_id, owner_thread_id, checkpoint_ns, append_only=True)
+            if writer_connection is None else nullcontext(writer_connection)
+        ) as connection:
             existing = connection.execute(
                 "SELECT execution_id, attempt, provider, provider_request_id, "
-                "retry_of_model_call_id, assembly_id, dispatch_state, outcome "
+                "retry_of_model_call_id, assembly_id, dispatch_state, outcome, context_notice_projection IS NOT NULL "
                 "FROM model_calls WHERE session_id = ? AND thread_id = ? AND model_call_id = ?",
                 (session_id, owner_thread_id, model_call_id),
             ).fetchone()
@@ -230,7 +262,7 @@ class RolloutModelCallsMixin:
                     retry_of_model_call_id,
                     assembly_id,
                 ):
-                    return
+                    return bool(existing[8]) if existing[6] == "dispatched" else None
                 raise ValueError(
                     "model_call_id 已存在但 execution/attempt/provider/"
                     "request/retry/assembly identity 冲突"
@@ -433,11 +465,14 @@ class RolloutModelCallsMixin:
                     "UPDATE turns SET status='running', updated_at=? WHERE turn_id=? AND status='accepted'",
                     (timestamp, execution_turn_id),
                 )
+            notices = None
             if dispatch_state == "dispatched":
-                freeze_context_notice_projection(
+                notices = freeze_context_notice_projection(
                     connection, model_call_id, self._storage._active_context_view_id(connection, checkpoint_ns),
                 )
-            connection.commit()
+            if writer_connection is None:
+                connection.commit()
+            return notices
 
     def update_model_call_outcome(
         self,
@@ -447,8 +482,10 @@ class RolloutModelCallsMixin:
         model_call_id: str,
         outcome: str,
         dispatch_state: str | None = None,
+        provider_received: bool | None = None,
         checkpoint_ns: str = "",
         exclude_output: bool = False,
+        writer_connection: sqlite3.Connection | None = None,
     ) -> None:
         """原子更新已登记 model call 的控制 outcome。"""
         session_id = strict_text(session_id, field="session_id")
@@ -462,10 +499,15 @@ class RolloutModelCallsMixin:
             raise ValueError(f"未知 model call outcome: {outcome}")
         if exclude_output and outcome != "interrupted":
             raise ValueError("只有 steer 截断的模型调用可以沿此入口排除输出")
-        with self._storage.write_connection(session_id, owner_thread_id, checkpoint_ns) as connection:
-            connection.execute("BEGIN IMMEDIATE")
+        with (
+            self._storage.write_connection(session_id, owner_thread_id, checkpoint_ns, append_only=not exclude_output)
+            if writer_connection is None else nullcontext(writer_connection)
+        ) as connection:
+            if writer_connection is None:
+                connection.execute("BEGIN IMMEDIATE")
             row = connection.execute(
-                "SELECT outcome, dispatch_state FROM model_calls WHERE session_id = ? AND thread_id = ? AND model_call_id = ?",
+                "SELECT outcome, dispatch_state, provider_received, assembly_id FROM model_calls "
+                "WHERE session_id = ? AND thread_id = ? AND model_call_id = ?",
                 (session_id, owner_thread_id, model_call_id),
             ).fetchone()
             if row is None:
@@ -503,12 +545,28 @@ class RolloutModelCallsMixin:
                 )
             if stored_outcome not in {"unknown", outcome}:
                 raise ValueError("model_call outcome 已收敛且不可逆")
+            if provider_received is not None and (
+                type(provider_received) is not bool or row[2] not in (None, provider_received)
+            ):
+                raise ValueError("model_call 接收回执非法或与已结算的尝试冲突")
+            retract = provider_received is False and row[2] is None and not connection.execute(
+                "SELECT 1 FROM model_calls WHERE assembly_id=? AND model_call_id<>? LIMIT 1",
+                (row[3], model_call_id),
+            ).fetchone() and self._context.assemblies._latest_context_assembly_id_connection(
+                connection, session_id, owner_thread_id, checkpoint_ns=checkpoint_ns,
+            ) == row[3]
             updated = connection.execute(
-                "UPDATE model_calls SET outcome = ?, dispatch_state = ? WHERE session_id = ? AND thread_id = ? AND model_call_id = ?",
-                (outcome, target_dispatch, session_id, owner_thread_id, model_call_id),
+                "UPDATE model_calls SET outcome = ?, dispatch_state = ?, provider_received=COALESCE(provider_received, ?) "
+                "WHERE session_id = ? AND thread_id = ? AND model_call_id = ?",
+                (outcome, target_dispatch, provider_received, session_id, owner_thread_id, model_call_id),
             )
             if updated.rowcount != 1:
                 raise RuntimeError("model_call outcome 更新失败")
+            if retract:
+                snapshot, _ = self._context.assemblies._read_context_assembly_connection(
+                    connection, session_id, owner_thread_id, assembly_id=row[3], checkpoint_ns=checkpoint_ns,
+                )
+                self._context.checkpoints.discard_unconfirmed_sources(connection, snapshot)
             if stored_dispatch == "ready" and target_dispatch == "dispatched":
                 freeze_context_notice_projection(
                     connection, model_call_id, self._storage._active_context_view_id(connection, checkpoint_ns),
@@ -523,4 +581,12 @@ class RolloutModelCallsMixin:
                 ).fetchall()
                 for (item_id,) in items:
                     set_context_selection(connection, view_id, item_id, selected=False)
-            connection.commit()
+            if writer_connection is None:
+                connection.commit()
+            if not checkpoint_ns and (execution := getattr(connection, "execution", None)) is not None:
+                # 同事务的写入全部成功并 flush 后，才可把最后一次已确认采用交给下一轮。
+                received = provider_received if provider_received is not None else row[2]
+                execution.completed_assembly_id = (
+                    row[3] if received and target_dispatch == "completed" and outcome in {"completed", "completed_empty"}
+                    else None
+                )

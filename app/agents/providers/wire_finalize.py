@@ -15,7 +15,10 @@ from typing import Any
 
 from langchain_core.messages import BaseMessage
 
-from app.agents.provider_capabilities import ProviderCapability
+from app.agents.provider_capabilities import (
+    ProviderCapability,
+    detect_wire_input_capabilities,
+)
 from app.agents.providers.chat_history_projection import finalize_chat_messages
 from app.agents.providers.request_parameters import (
     WIRE_EXCLUDED_KEYS,
@@ -25,7 +28,12 @@ from app.agents.providers.request_validation import (
     reject_sealed_overrides,
     validate_provider_system_scope,
 )
-from app.domain.itemized.hashing import canonical_json_bytes
+from app.domain.itemized.hashing import (
+    canonical_json_bytes,
+    extend_frozen_history,
+    is_frozen_json_container,
+    prepend_frozen_history,
+)
 from app.domain.itemized.identity.model_source import ModelSource
 
 # 最终 wire 转换算法身份独立于 provider/model/capability profile。
@@ -167,9 +175,32 @@ def provider_wire_params(params: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+@dataclass(frozen=True, slots=True, init=False)
+class ProjectedHistory:
+    """已按目标转换的冻结元素。范围校验和媒体能力只随相同元素沿直接前驱延续。"""
+
+    items: list[dict]
+    sent: frozenset[ProviderCapability]
+
+    def __init__(self, additions: Sequence[object], previous: ProjectedHistory | None) -> None:
+        items = extend_frozen_history(previous.items if previous else None, additions)
+        delta = {"input": items[len(previous.items):] if previous else items}
+        validate_provider_system_scope(delta)
+        sent = detect_wire_input_capabilities(delta)
+        object.__setattr__(self, "items", items)
+        object.__setattr__(self, "sent", sent | previous.sent if previous else sent)
+
+
+def _wire_tools(tools: Sequence[Mapping[str, Any]], history: object, provider: str) -> Sequence[Mapping[str, Any]]:
+    # 直接发送的投影保留同一份冻结工具。Anthropic 仍需重组正文，沿用可写副本。
+    if isinstance(history, ProjectedHistory) and provider != "anthropic" and is_frozen_json_container(tools):
+        return tools
+    return [dict(tool) for tool in tools]
+
+
 def finalize_chat_wire(
     *,
-    messages: Sequence[Mapping[str, Any]],
+    messages: Sequence[Mapping[str, Any]] | ProjectedHistory,
     tools: Sequence[Mapping[str, Any]] | None,
     params: Mapping[str, Any],
     custom_llm_provider: str,
@@ -177,45 +208,61 @@ def finalize_chat_wire(
 ) -> dict[str, Any]:
     """Chat Completions 最终 wire：真实消息、sealed tools 与剩余请求参数。"""
     reject_sealed_overrides(params, CHAT_SEALED_KEYS, protocol="Chat Completions")
-    payload: dict[str, Any] = {"messages": [dict(message) for message in messages]}
+    payload: dict[str, Any] = {"messages": messages if isinstance(messages, ProjectedHistory) else list(messages)}
     if tools is not None:
-        payload["tools"] = [dict(tool) for tool in tools]
+        payload["tools"] = _wire_tools(tools, messages, custom_llm_provider)
     payload.update(params)
-    validate_provider_system_scope(payload)
+    if isinstance(messages, ProjectedHistory):
+        validate_provider_system_scope(params)
+        payload["messages"] = messages.items
+    else:
+        validate_provider_system_scope(payload)
     if custom_llm_provider == "anthropic":
         from app.runtime.litellm_runtime import anthropic_request_body
 
+        if isinstance(messages, ProjectedHistory):
+            payload["messages"] = list(messages.items)
         return anthropic_request_body(payload, allow_reasoning_params=allow_reasoning_params)
     return payload
 
 
-def _project_responses_reasoning_input(payload: dict[str, Any]) -> None:
-    """将历史 Responses reasoning 项投影为请求接受的内容。"""
-    input_items = payload.get("input")
-    if not isinstance(input_items, list):
-        return
-    projected = list(input_items)
-    for position, item in enumerate(input_items):
+def _ordered_fields(value: Mapping, fields: tuple[str, ...]) -> bool:
+    # SDK 按插入顺序编码，键集合相同但顺序不同也要按协议顺序重排。
+    return len(value) <= len(fields) and tuple(value) == tuple(key for key in fields if key in value)
+
+
+def project_responses_items(items: Sequence[object], *, custom_llm_provider: str) -> list[object]:
+    """按原顺序转换当前批次。已符合协议的冻结推理项与原生诊断共享正文。"""
+    projected = list(items)
+    chatgpt = custom_llm_provider == "chatgpt"
+    reasoning_fields = ("type", "summary", "encrypted_content")
+    summary_fields = ("type", "text")
+    for position, item in enumerate(items):
         if not isinstance(item, Mapping) or item.get("type") != "reasoning":
+            if chatgpt and isinstance(item, dict) and item.get("role") == "system":
+                projected[position] = {**item, "role": "developer"}
             continue
         # 本地流式载体的 reasoning 文本及服务端字段只留在历史，
         # 不属于 Responses 可重放输入；封存与常规继续必须发送同一形状。
-        reasoning = {key: item[key] for key in ("type", "summary", "encrypted_content") if key in item}
-        summary = reasoning.get("summary")
+        summary = item.get("summary")
+        if (is_frozen_json_container(item) and _ordered_fields(item, reasoning_fields)
+                and (not isinstance(summary, list) or all(
+                    isinstance(part, Mapping) and _ordered_fields(part, summary_fields) for part in summary
+                ))):
+            continue
+        reasoning = {key: item[key] for key in reasoning_fields if key in item}
         if isinstance(summary, list):
             # 请求摘要片段只接受 type 和 text，流式拼接位置由列表顺序表达。
             reasoning["summary"] = [
-                {key: part[key] for key in ("type", "text") if key in part}
-                if isinstance(part, Mapping)
-                else part
+                {key: part[key] for key in summary_fields if key in part} if isinstance(part, Mapping) else part
                 for part in summary
             ]
         projected[position] = reasoning
-    payload["input"] = projected
+    return projected
 
 
-def _project_chatgpt_instructions(body: dict[str, Any]) -> None:
-    """把 Codex 的完整说明放进可缓存的 developer 输入，保留历史顺序。"""
+def _prepend_chatgpt_instructions(body: dict[str, Any]) -> None:
+    """LiteLLM 默认说明可由环境改变，须在每次组装时核对。"""
     from app.runtime.litellm_runtime import chatgpt_default_instructions
 
     instructions = body.get("instructions", "")
@@ -223,13 +270,13 @@ def _project_chatgpt_instructions(body: dict[str, Any]) -> None:
         raise TypeError("Responses instructions 必须是字符串")
     default = chatgpt_default_instructions()
     preamble = instructions if default in instructions else "\n\n".join(filter(None, (default, instructions)))
-    body["input"] = [
-        {"type": "message", "role": "developer", "content": [{"type": "input_text", "text": preamble}]},
-        *(
-            {**item, "role": "developer"} if isinstance(item, dict) and item.get("role") == "system" else item
-            for item in body["input"]
-        ),
-    ]
+    header = {"type": "message", "role": "developer", "content": [{"type": "input_text", "text": preamble}]}
+    items = body["input"]
+    if isinstance(items, ProjectedHistory):
+        validate_provider_system_scope({"input": [header]})
+        body["input"] = prepend_frozen_history(header, items.items)
+    else:
+        body["input"] = [header, *items]
     body["instructions"] = ""
 
 
@@ -248,14 +295,15 @@ def finalize_responses_body(
     """
     from app.runtime.provider_model import encode_responses_payload
 
-    params = deepcopy(dict(payload))
-    extra_body = params.pop("extra_body", None)
-    temperature = params.get("temperature")
+    params = dict(payload)
     sealed_fields = (
         {key: params.pop(key) for key in ("input", "tools") if key in params}
         if messages is None
         else {}
     )
+    params = deepcopy(params)
+    extra_body = params.pop("extra_body", None)
+    temperature = params.get("temperature")
     body = encode_responses_payload(
         messages if messages is not None else (), params
     )
@@ -264,10 +312,17 @@ def finalize_responses_body(
     if messages is None:
         body.pop("input")
         body.update(sealed_fields)
-    _project_responses_reasoning_input(body)
+    items = body.get("input")
+    if isinstance(items, list):
+        body["input"] = project_responses_items(items, custom_llm_provider=custom_llm_provider)
     if custom_llm_provider == "chatgpt":
-        _project_chatgpt_instructions(body)
-    validate_provider_system_scope(body)
+        _prepend_chatgpt_instructions(body)
+    elif isinstance(items, ProjectedHistory):
+        body["input"] = items.items
+    if isinstance(items, ProjectedHistory):
+        validate_provider_system_scope({key: value for key, value in body.items() if key != "input"})
+    else:
+        validate_provider_system_scope(body)
     if extra_body is not None:
         body["extra_body"] = extra_body
     return body
@@ -275,7 +330,7 @@ def finalize_responses_body(
 
 def finalize_responses_wire(
     *,
-    input_items: Sequence[object],
+    input_items: Sequence[object] | ProjectedHistory,
     tools: Sequence[Mapping[str, Any]] | None,
     params: Mapping[str, Any],
     include: Sequence[str],
@@ -290,12 +345,12 @@ def finalize_responses_wire(
     reject_sealed_overrides(params, RESPONSES_SEALED_KEYS, protocol="Responses")
     payload: dict[str, Any] = {
         **params,
-        "input": list(input_items),
+        "input": input_items if isinstance(input_items, ProjectedHistory) else list(input_items),
         "include": list(include),
         "store": store,
     }
     if tools is not None:
-        payload["tools"] = [dict(tool) for tool in tools]
+        payload["tools"] = _wire_tools(tools, input_items, custom_llm_provider)
     if instructions is not None:
         payload["instructions"] = instructions
     body = finalize_responses_body(
@@ -314,6 +369,7 @@ def finalize_provider_wire(
     profile: ChatWireProfile | ResponsesWireProfile,
     params: Mapping[str, Any],
     omitted_required: set[ProviderCapability] | None = None,
+    chat_messages: Sequence[Mapping[str, Any]] | ProjectedHistory | None = None,
 ) -> dict[str, Any]:
     """消费 Saver 已解析的投影与纯值配置，生成完整实际 wire 正文。
 
@@ -324,7 +380,9 @@ def finalize_provider_wire(
         if native_request is not None:
             raise ValueError("source-mismatch: Chat wire 不接受 Responses input")
         return finalize_chat_wire(
-            messages=finalize_chat_messages(messages, profile=profile, omitted_required=omitted_required),
+            messages=chat_messages if chat_messages is not None else finalize_chat_messages(
+                messages, profile=profile, omitted_required=omitted_required,
+            ),
             tools=tools or None,
             params=params,
             custom_llm_provider=profile.custom_llm_provider,
@@ -437,7 +495,7 @@ def wire_request_params(
     """把 adapter 发送参数归一成真实 HTTP body 的语义视图。
 
     本地回环实测（litellm-http-body-probe）：LiteLLM 在真实请求里 ① 去掉
-    "<custom_llm_provider>/" 的 model 前缀；② OpenAI 将 ``extra_body`` 展开为顶层键，
+    常规路由的 "<custom_llm_provider>/" 前缀，OpenRouter Chat 另由 SDK 解析；② OpenAI 将 ``extra_body`` 展开为顶层键，
     Anthropic 保留该对象，Responses 在正式参数完成编码后展开；
     ③ 丢弃 ``api_key``/``api_base``/``organization``/``extra_headers``/``timeout``
     与路由键 ``custom_llm_provider``/``base_model``；④ 丢弃 None 值。封存 preimage
@@ -452,18 +510,17 @@ def wire_request_params(
             merged["extra_body"] = dict(extra_body)
         else:
             merged.update(extra_body)
-    merged["model"] = _effective_model(model, params)
-    # 扩展的 JSON null 有业务语义，不能按正式可省略参数再次过滤。
-    return merged
-
-
-def _effective_model(model: object, params: Mapping[str, Any]) -> str:
-    """LiteLLM 真实 body 中的 model：custom_llm_provider 前缀会被剥离。"""
     name = str(params.get("model") or getattr(model, "model", "") or "")
     custom = str(getattr(model, "custom_llm_provider", "") or "")
-    if custom and name.startswith(custom + "/"):
-        return name[len(custom) + 1 :]
-    return name
+    if custom == "openrouter" and not preserve_extra_body:
+        from app.runtime.litellm_runtime import openrouter_chat_defaults
+
+        # OpenRouter 的原生模型名也可能带路由前缀，显式扩展仍优先于 SDK 默认值。
+        merged.pop("model", None)
+        return openrouter_chat_defaults(name) | merged
+    merged["model"] = name.removeprefix(custom + "/") if custom else name
+    # 扩展的 JSON null 有业务语义，不能按正式可省略参数再次过滤。
+    return merged
 
 
 def chat_wire_request_params(model: object, send_params: Mapping[str, Any]) -> dict[str, Any]:
@@ -527,6 +584,7 @@ __all__ = [
     "WIRE_PROJECTOR_ID",
     "WIRE_PROJECTOR_VERSION",
     "ChatWireProfile",
+    "ProjectedHistory",
     "ResponsesWireProfile",
     "chat_send_params",
     "chat_wire_params",
@@ -536,6 +594,7 @@ __all__ = [
     "finalize_provider_wire",
     "finalize_responses_body",
     "finalize_responses_wire",
+    "project_responses_items",
     "provider_wire_params",
     "responses_send_params",
     "responses_wire_params",

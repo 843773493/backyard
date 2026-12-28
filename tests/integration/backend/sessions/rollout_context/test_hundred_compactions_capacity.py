@@ -182,7 +182,7 @@ async def test_hundred_compactions_single_thread(
         assert (await client.get(control_route)).raise_for_status().json()["data"]["state"] == "paused"
 
         resumed_call, = control.plan_model_calls(session, thread, [_interaction({"content": "崩溃续聊成功"})])
-        (await client.post(control_route, json={"action": "resume", "expected_execution_id": None})).raise_for_status()
+        (await client.post(control_route, json={"action": "resume", "expected_execution_id": None, "expected_pause_id": paused.json()["data"]["pause_id"]})).raise_for_status()
         opened = await wait_for_opened_message(client, queued, timeout=75)
         await wait_for_job_done(client, opened["job_id"])
         resumed_wire = _request(target, resumed_call)

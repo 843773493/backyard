@@ -67,8 +67,9 @@ def _checkpoint_carrier(item: CanonicalItemRecord) -> bool:
 
 
 def _result_call_id(item: CanonicalItemRecord) -> str:
-    evidence = item.tool_result_evidence
-    raw_id = evidence.tool_call_id if evidence is not None else item.payload["tool_call_id"]
+    raw_id = item.tool_call_id
+    if not raw_id:
+        raise ValueError(f"工具结果缺少显式 tool_call_id: {item.item_id}")
     return provider_tool_call_id(item.projection_identity, raw_id)
 
 
@@ -117,22 +118,27 @@ def superseded_tool_group_item_ids(
             raise ValueError(f"provider 工具结果 carrier 身份不唯一: {key}")
         sink_results[key] = positions[item.item_id]
     superseded: set[str] = set()
+    closed_declarations: set[tuple[_ToolCarrierScope, str]] = set()
     prefer_checkpoint: set[tuple[_ToolCarrierScope, str]] = set()
     prefer_stream: set[tuple[_ToolCarrierScope, str]] = set()
     for key, checkpoint_group in checkpoint.items():
         calls = {(key[0], call_id) for call_id in key[1]}
         last_call = max(positions[item.item_id] for item in checkpoint_group)
         if all(checkpoint_results.get(call, -1) > last_call for call in calls):
+            closed_declarations.update(calls)
             prefer_checkpoint.update(calls)
         elif key in stream:
             # 尚未闭合的 checkpoint shadow 不替代原声明；不能把较晚的
             # call 挪到结果之前，也不能为配对补造工具结果。
             superseded.update(item.item_id for item in checkpoint_group)
             prefer_stream.update(calls)
+        else:
+            # 只有一份声明时，独立择取已闭合的并行结果；缺失的成员仍交工具边界核验。
+            prefer_checkpoint.update(call for call in calls if checkpoint_results.get(call, -1) > last_call)
     # 前次装配可能只留下并行 stream 组的一部分；完整 checkpoint
     # 声明及全部结果已闭合时，同 scope 的剩余子集仍是重复 carrier。
     for (scope, call_ids), group in stream.items():
-        if all((scope, call_id) in prefer_checkpoint for call_id in call_ids):
+        if all((scope, call_id) in closed_declarations for call_id in call_ids):
             superseded.update(item.item_id for item in group)
     for item in results:
         call = (_scope(item), _result_call_id(item))

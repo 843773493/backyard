@@ -100,7 +100,7 @@ def _sqlite_runtime_failure(
     label = f"{reason}: artifact=sqlite_runtime, sqlite_version={sqlite3.sqlite_version}"
     if isinstance(error, sqlite3.Error) and hasattr(error, "sqlite_errorname"):
         label += f", sqlite_errorname={error.sqlite_errorname}"
-    return failure_detail(error, stage=stage, label=label)
+    return failure_detail(error, stage=stage, label=label, include_reason=False)
 
 
 @contextmanager
@@ -368,6 +368,8 @@ class SQLiteStateDatabase:
         migrations: tuple[Migration, ...],
         allow_shared_processes: bool = False,
         require_current: bool = False,
+        minimum_version: int = 0,
+        validate_source: Callable[[sqlite3.Connection, int], None] | None = None,
     ) -> None:
         if schema_version != len(migrations):
             raise ValueError("SQLite schema_version 必须等于迁移数量")
@@ -393,7 +395,7 @@ class SQLiteStateDatabase:
             if require_current:
                 self._check_current_schema()
             else:
-                self._initialize()
+                self._initialize(minimum_version, validate_source)
         except BaseException:
             if acquired:
                 self._ownership.release()
@@ -482,27 +484,43 @@ class SQLiteStateDatabase:
                 reason = f"SQLite 迁移账本版本未知，schema 版本高于当前程序支持范围: current={current}, supported={target}"
                 stage = "schema_version"
             elif applied != tuple(range(1, current + 1)):
-                reason, stage = f"SQLite 迁移账本被外部改写，缺少已声明应用的版本: applied={applied}", "migration_ledger"
+                missing = tuple(sorted(set(range(1, current + 1)) - set(applied)))
+                reason, stage = f"SQLite 迁移账本被外部改写，缺少已声明应用的版本: applied={applied}, missing={missing}", "migration_ledger"
             else:
                 return current
         error = RuntimeError(reason)
         raise RuntimeError(_sqlite_runtime_failure(path, reason, stage, error)) from error
 
-    def _initialize(self) -> None:
-        if self.path.exists():
+    def _initialize(
+        self, minimum_version: int, validate_source: Callable[[sqlite3.Connection, int], None] | None,
+    ) -> None:
+        def require_version(current: int) -> None:
+            if current < minimum_version:
+                reason = f"SQLite 低于已发布版本，保留原件: current={current}, minimum={minimum_version}"
+                error = RuntimeError(reason)
+                raise RuntimeError(_sqlite_runtime_failure(self.path, reason, "schema_version", error)) from error
+
+        if not self.path.exists():
+            require_version(0)
+        else:
             # 来源版本错误须在修改 journal mode 或建立迁移账本前被拒绝。
             with closing(self._connect(read_only=True)) as source, _sqlite_access(self.path, "initialize"):
                 source.execute("BEGIN")
                 current = self.read_registered_schema_version(source, path=self.path, target=self._schema_version)
+                require_version(current)
                 self.require_migrated_tables(source, current, path=self.path, migrations=self._migrations)
         connection = self._connect()
         try:
             with _sqlite_access(self.path, "initialize"):
                 connection.execute("BEGIN IMMEDIATE")
                 current = self.read_registered_schema_version(connection, path=self.path, target=self._schema_version)
+                require_version(current)
                 connection.execute(load_sql(__package__, "sqlite_state.sql"))
                 if current:
                     self.require_migrated_tables(connection, current, path=self.path, migrations=self._migrations)
+                # 在写事务内复核预检依赖的业务事实，避免两次打开之间的写入被迁移覆盖。
+                if validate_source is not None:
+                    validate_source(connection, current)
                 if current == self._schema_version:
                     connection.commit()
                     return

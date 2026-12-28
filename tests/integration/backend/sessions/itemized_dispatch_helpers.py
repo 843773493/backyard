@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
 from contextvars import copy_context
@@ -12,6 +12,7 @@ from dataclasses import dataclass, field, replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Event, Lock
+from time import perf_counter
 from types import SimpleNamespace
 from typing import Literal
 from uuid import uuid4
@@ -39,6 +40,7 @@ from app.domain.itemized.hashing import sha256_jcs
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.domain.itemized.resource_activation import ResourceActivationPolicySnapshot
 from app.runtime.network_proxy import ProxyRoutes
+from app.services.infrastructure.llm_request_log_reader import LLMRequestLogReader
 from app.services.infrastructure.resource_platform.derivation.types import (
     ResourceSnapshot,
 )
@@ -236,12 +238,16 @@ def dispatch_saver(native_dispatch_workspace, session_bundle_factory, request):
 class NativeHTTPState:
     artifacts: Path
     requests: list[dict[str, object]] = field(default_factory=list)
+    received_at: list[float] = field(default_factory=list)
+    raw_requests: list[bytes] | None = None
+    after_frame: Callable[[int, StreamFrame], bool | None] | None = None
     lock: Lock = field(default_factory=Lock)
     api_key: str = "native-contract-key"
     call_tool: bool = False
+    tool_rounds: int = 1
     response_text: str = "native-http-result"
     response_status: int = 200
-    responses_failure: Literal["http", "stream", "partial_tool", "partial_text", "silent_text"] | None = None
+    responses_failure: Literal["http", "stream", "confirmed_tool", "partial_tool", "partial_text", "silent_text"] | None = None
     responses_http_error: tuple[int, str, str | None] | None = None
     output_tool_name: str | None = None
     reasoning_item: dict[str, object] | None = None
@@ -272,8 +278,9 @@ def responses_reply_frames(
         output.append(reasoning_item)
     if call_tool:
         arguments = {"path": "README.md"} if tool_name in {"inspect_file", "read_file"} else {"answer": text}
+        suffix = "" if ordinal == 1 else f"-{ordinal}"
         output.append({
-            "type": "function_call", "id": "fc-native", "call_id": "call-native",
+            "type": "function_call", "id": f"fc-native{suffix}", "call_id": f"call-native{suffix}",
             "name": tool_name, "arguments": json.dumps(arguments), "status": "completed",
         })
     else:
@@ -294,7 +301,7 @@ def chat_reply_frames(
     delta = {"role": "assistant", "content": text}
     if tool_name is not None:
         delta = {"role": "assistant", "tool_calls": [{
-            "index": 0, "id": "call-native", "type": "function",
+            "index": 0, "id": "call-native" if ordinal == 1 else f"call-native-{ordinal}", "type": "function",
             "function": {"name": tool_name, "arguments": json.dumps(
                 {"path": "README.md"} if tool_name in {"inspect_file", "read_file"} else {"answer": text}
             )},
@@ -338,6 +345,9 @@ def native_http_server(
 
         def do_POST(self) -> None:
             raw = self.rfile.read(int(self.headers["Content-Length"]))
+            state.received_at.append(perf_counter())
+            if state.raw_requests is not None:
+                state.raw_requests.append(raw)
             body = json.loads(raw)
             ordinal = state.record(
                 self.path, self.headers.get("Authorization", ""), body
@@ -383,11 +393,12 @@ def native_http_server(
                 frames = anthropic_reply_frames(ordinal, text=state.response_text, tool_name=tool_name)
                 protocol = "anthropic_messages_sse"
             elif self.path == "/v1/responses":
+                tool_failure = state.responses_failure in {"partial_tool", "confirmed_tool"}
                 frames = responses_reply_frames(
-                    ordinal, call_tool=(state.call_tool or state.output_tool_name is not None or state.responses_failure == "partial_tool") and ordinal == 1,
-                    text=state.response_text, tool_name=state.output_tool_name or (
-                        "read_file" if state.responses_failure == "partial_tool" else "inspect_file"
+                    ordinal, call_tool=tool_failure or (
+                        (state.call_tool or state.output_tool_name is not None) and ordinal <= state.tool_rounds
                     ),
+                    text=state.response_text, tool_name=state.output_tool_name or ("read_file" if tool_failure else "inspect_file"),
                     reasoning_item=state.reasoning_item if ordinal == 1 else None,
                 )
                 protocol = "openai_responses_sse"
@@ -405,9 +416,13 @@ def native_http_server(
                         **added.payload, "item": {**added.payload["item"], "arguments": "{}"},
                     }), replace(delta, payload={**delta.payload, "delta": partial}),
                         replace(done, payload={**done.payload, "arguments": partial}))
-                elif state.responses_failure in {"stream", "partial_text", "silent_text"}:
+                elif state.responses_failure in {"stream", "confirmed_tool", "partial_text", "silent_text"}:
                     prefix = frames[:1]
-                    if state.responses_failure in {"partial_text", "silent_text"}:
+                    if state.responses_failure == "confirmed_tool":
+                        done = next(i for i, frame in enumerate(frames) if frame.event == "response.output_item.done"
+                                    and frame.payload["item"]["type"] == "function_call")
+                        prefix = frames[:done + 1]
+                    elif state.responses_failure in {"partial_text", "silent_text"}:
                         delta = next(i for i, frame in enumerate(frames) if frame.event == "response.output_text.delta")
                         prefix = frames[:delta + 1]
                     frames = prefix if state.responses_failure == "silent_text" else (*prefix, data_frame({
@@ -423,12 +438,13 @@ def native_http_server(
                 protocol = "openai_chat_sse"
             codec = get_protocol_codec(protocol)
             silent = self.path == "/v1/responses" and state.responses_failure == "silent_text"
-            if self.path == "/v1/responses" and state.responses_failure in {"stream", "partial_tool", "partial_text", "silent_text"}:
+            if self.path == "/v1/responses" and state.responses_failure is not None:
                 for frame in frames:
                     codec.validate_frame(frame, label="native HTTP failing response")
             else:
                 codec.validate_stream(frames, label="native HTTP response")
-            response = b"".join(codec.encode(frame) for frame in frames)
+            encoded = [codec.encode(frame) for frame in frames]
+            response = b"".join(encoded)
             (state.artifacts / f"native-http-{ordinal}.response.sse").write_bytes(
                 response
             )
@@ -437,7 +453,15 @@ def native_http_server(
             if not silent:
                 self.send_header("Content-Length", str(len(response)))
             self.end_headers()
-            self.wfile.write(response)
+            if state.after_frame is None:
+                self.wfile.write(response)
+            else:
+                for frame, data in zip(frames, encoded, strict=True):
+                    self.wfile.write(data)
+                    self.wfile.flush()
+                    if state.after_frame(ordinal, frame) is False:
+                        self.close_connection = True
+                        return
             if silent:
                 self.wfile.flush()
                 state.silent_stream_started.set()
@@ -511,9 +535,11 @@ async def invoke_provider_dispatch(
         registry=registry if registry is not None else ResourceRegistry(), saver=saver,
         body_store=ResourceActivationBodyStore(saver._storage, saver._detail_store),
     )
+    logs = LLMRequestLogReader(saver._storage.storage.sessions_dir, limits=lambda _: (128, 64 * 1024**2))
     agent = create_dispatch_agent(
         model,
         execution=ModelCallExecution(
+                exact_replay=True,
                 context_read_admission=nullcontext,
                 context_control_admission=lambda _operation, _payload, _ref: nullcontext(),
                 checkpointer=saver,
@@ -524,11 +550,14 @@ async def invoke_provider_dispatch(
                 resource_activation=coordinator,
             ),
         checkpointer=saver,
-        middleware=[LLMLoggingMiddleware(sessions_dir=saver._storage.storage.sessions_dir)],
+        middleware=[LLMLoggingMiddleware(logs)],
     )
     with dispatch_execution_scope(
         saver, session_id, turn_id, activation_policy=activation_policy, registry=registry,
     ):
-        if mode == "sync":
-            return await asyncio.to_thread(agent.invoke, {"messages": []}, build_checkpoint_config(thread))
-        return await agent.ainvoke({"messages": []}, build_checkpoint_config(thread))
+        try:
+            if mode == "sync":
+                return await asyncio.to_thread(agent.invoke, {"messages": []}, build_checkpoint_config(thread))
+            return await agent.ainvoke({"messages": []}, build_checkpoint_config(thread))
+        finally:
+            await asyncio.to_thread(logs.pending.flush, close=True)

@@ -18,7 +18,7 @@
 │   └── custom_tool_test_workspace.py      工具历史装具准备与阶段计时
 ├── 进程、连接与存储生命周期
 │   ├── processes/scope.py                    进程句柄登记及作用域释放
-│   ├── processes/workspace.py                Workspace后端、现场路径登记、日志、端口预检与限频监听/HTTP就绪
+│   ├── processes/workspace.py                Workspace 后端、日志、端口预检、HTTP 就绪与 server_pid 监听进程核对
 │   ├── processes/gateway.py                  Gateway进程、私有控制凭据、配置、就绪及受现场owner保护的Home重置
 │   ├── http_server.py                      本地HTTP测试服务的socket与线程生命周期
 │   ├── gateway_managed_backends.py        Gateway托管后端的显式进程替身
@@ -47,7 +47,8 @@
 │   ├── target_gateway_network.py          双 Gateway／Backend、loopback SSH 与请求观察
 │   ├── service_plugin_probe.py           真实插件探针、隔离 Gateway、安装来源和 attach 帧观察
 │   ├── service_plugin_command_probe.py   命令与运行观测共用的 Python／Node 探针包
-│   ├── service_plugin_stream_probe.py    HTTP 和 WebSocket 流探针及安装
+│   ├── gateway_realtime.py              Gateway 实时连接、事件读取与消费确认
+│   ├── service_plugin_stream_probe.py    插件流探针与安装
 │   ├── browser_plugin_runtime.py        真实 Browser 插件运行时与 owner 装配
 │   ├── terminal_runtime/                 真实 Terminal 进程、诊断及状态观察装具
 │   ├── workspace_plugin_probe.py         双 Workspace 插件配置、探针包和生命周期
@@ -65,8 +66,12 @@
 │   ├── fork_deadline.py                   Python进程身份、进程树回收与fork期限watchdog
 │   ├── e2e_control/runtime_ports.py          无应用副作用的显式受控端口
 │   ├── e2e_control/backend_app.py            注入测试控制入口的Workspace ASGI
-│   ├── e2e_control/tool_observations.py      真实 canonical 工具提交观测
+│   ├── e2e_control/fork_transfer_backend_app.py   指定 Fork 分块响应中途断流的真实 Backend 组合
+│   ├── e2e_control/tool_timing_backend_app.py / media_timing_backend_app.py / tool_timing.py  工具业务区间观察与续跑计量
+│   ├── e2e_control/tool_observations.py      真实 canonical 工具结果接纳观测
 │   ├── e2e_control/communication_backend_app.py  同一受控Backend的通信故障观测组合
+│   ├── e2e_control/voice_backend_app.py     独立语音用例进程的协议装配
+│   ├── voice_live_upstream.py / voice_exchange.py  语音授权、出口、合成输入录放及收据
 │   ├── e2e_control/mcp_stdio_server.py       受控外部 MCP 目录、通知及调用屏障
 │   └── e2e_control/gateway_app.py            将托管后端绑定到测试ASGI的Gateway入口
 ├── model_stream/                          流式模型回放与故障执行
@@ -86,12 +91,12 @@
 │   └── communication/
 │       ├── probe.py                       send/read/wait显式返回值probe
 │       ├── cases.py                       单端与联邦产品测试共用装具
-│       ├── federation.py                  联邦通信的多节点与SSH装配，重启后按节点回收当前进程
+│       ├── federation.py                  联邦节点与独立 localhost SSH 装配、指定隧道断连，重启后按节点回收当前进程
 │       ├── workspace.py                   通信与联邦的工作区配置
 │       ├── fault_backend.py               通信故障注入后端
 │       └── legacy_gateway_app.py          省略新能力声明的隔离 Gateway 握手
 └── API等待、观察与断言
-    ├── sealed_request_audit.py           Provider日志、真实transport与sealed registry/checkpoint只读核对
+    ├── sealed_request_audit.py           普通请求按来源与选集核对实收输入和工具，精确重放另核对完整请求与摘要
     ├── api_helpers.py / api_waiters.py    HTTP建会话、checkpoint样板与Job等待
     ├── goal_control.py                   顺序Goal场景读取控制版本并冻结一次HTTP操作身份
     ├── session_navigation/
@@ -99,8 +104,7 @@
     │   └── catalog_intents.py             直接调用catalog owner的intent准备与提交
     ├── gateway_skill_sources.py          Skill发布与接受的显式装配
     ├── skill_gateway_observations.py     Skill Gateway请求、响应观察
-    ├── sse.py                            SSE事件读取与匹配
-    └── messages.py / text.py / trace.py   消息、文本和Trace断言辅助
+    └── messages.py / text.py / trace.py   消息、文本和 Trace NDJSON 读取、匹配与断言
 ```
 
 先区分真实进程、真实业务owner与外部依赖替身，再沿对应前提找到消费者。真实辅助服务的启动和日志移交见[Python harness](../harness/python/AGENTS.md)；装具自身的故障注入见[单元测试](../unit/harness/AGENTS.md)，真实进程与传输组合见[集成测试](../integration/harness/AGENTS.md)。不要让Browser为了共享身份导入Terminal装具，也不要把启动成功、替身返回值和真实用户流程作为同一种证据。

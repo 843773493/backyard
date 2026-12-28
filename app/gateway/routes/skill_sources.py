@@ -14,9 +14,10 @@ from app.gateway.federation.skill_sources import (
     GatewaySkillSourcePort,
     relay_gateway_skill_sources,
 )
-from app.gateway.registry import GatewayWorkspaceRegistry
-from app.gateway.routes._shared import get_registry
-from app.gateway.runtime.skill_sources import GatewaySkillSourceOwner
+from app.gateway.runtime.skill_sources import (
+    GatewaySkillPublicationsClosed,
+    GatewaySkillSourceOwner,
+)
 from app.protocol.federation import FederationError
 from app.schemas.gateway.skill_sources import (
     GatewaySkillPublicationDTO,
@@ -41,6 +42,10 @@ from app.services.infrastructure.resource_platform.navigation_contract import (
 router = APIRouter()
 
 
+def _get_skill_source_port(request: Request) -> GatewaySkillSourcePort:
+    return request.app.state.skill_source_port
+
+
 def _get_skill_source_owner(request: Request) -> GatewaySkillSourceOwner:
     return request.app.state.skill_source_owner
 
@@ -58,22 +63,24 @@ async def refresh_local_skill_sources(
 
 
 async def _source_request(
-    *, request: Request, registry: GatewayWorkspaceRegistry, owner: GatewaySkillSourceOwner,
+    *, request: Request, port: GatewaySkillSourcePort,
     gateway_id: str, workspace_id: str, request_id: str, kind: str,
     if_none_match: str | None = None, navigation: ResourceNavigationRequest | None = None,
     resolve_owner: bool = False,
     deadline: float | None = None,
     publication: GatewaySkillPublicationRequest | None = None,
 ) -> dict[str, object]:
-    port = GatewaySkillSourcePort(owner=owner, registry=registry)
     payload = {
         "gateway_id": gateway_id, "workspace_id": workspace_id,
         "request_id": request_id, "kind": kind, "if_none_match": if_none_match,
         "navigation": navigation.model_dump(mode="json") if navigation is not None else None,
         "publication": publication.model_dump(mode="json") if publication is not None else None,
     }
-    if gateway_id == owner.gateway_id:
-        result = await port.execute(payload, deadline=deadline)
+    if gateway_id == port.owner.gateway_id:
+        try:
+            result = await port.execute(payload, deadline=deadline)
+        except (FederationError, GatewaySkillPublicationsClosed) as error:
+            raise HTTPException(503, detail="用户 Skill 来源不可用，请检查连接及授权") from error
     else:
         if not resolve_owner:
             raise HTTPException(status_code=409, detail="Gateway Skill source owner mismatch")
@@ -116,14 +123,13 @@ def _navigation_response(result: dict[str, object], body: ResourceNavigationRequ
 
 
 async def _navigate_source(
-    *, body: ResourceNavigationRequest, request: Request, registry: GatewayWorkspaceRegistry,
-    owner: GatewaySkillSourceOwner, gateway_id: str, workspace_id: str, request_id: str,
+    *, body: ResourceNavigationRequest, request: Request, port: GatewaySkillSourcePort, gateway_id: str, workspace_id: str, request_id: str,
     resolve_owner: bool = False,
 ) -> APIResponse[ResourceNavigationResultDTO]:
     try:
         deadline = navigation_deadline(body, deadline_at=request.headers.get(NAVIGATION_DEADLINE_HEADER))
         async with asyncio.timeout(max(0, deadline - time.monotonic())):
-            result = await _source_request(request=request, registry=registry, owner=owner,
+            result = await _source_request(request=request, port=port,
                 gateway_id=gateway_id, workspace_id=workspace_id, request_id=request_id,
                 kind="navigation", navigation=body, resolve_owner=resolve_owner, deadline=deadline)
             envelope = _navigation_response(result, body, request_id)
@@ -144,13 +150,12 @@ async def _navigate_source(
 )
 async def navigate_skill_source(
     gateway_id: str, workspace_id: str, body: ResourceNavigationRequest,
-    registry: Annotated[GatewayWorkspaceRegistry, Depends(get_registry)],
-    owner: Annotated[GatewaySkillSourceOwner, Depends(_get_skill_source_owner)],
+    port: Annotated[GatewaySkillSourcePort, Depends(_get_skill_source_port)],
     request: Request,
     request_id: str = Depends(get_request_id),
 ) -> APIResponse[ResourceNavigationResultDTO]:
     return await _navigate_source(
-        request=request, registry=registry, owner=owner, gateway_id=gateway_id,
+        request=request, port=port, gateway_id=gateway_id,
         workspace_id=workspace_id, request_id=request_id, body=body,
     )
 
@@ -162,14 +167,13 @@ async def navigate_skill_source(
 )
 async def skill_sources(
     gateway_id: str, workspace_id: str, response: Response,
-    registry: Annotated[GatewayWorkspaceRegistry, Depends(get_registry)],
-    owner: Annotated[GatewaySkillSourceOwner, Depends(_get_skill_source_owner)],
+    port: Annotated[GatewaySkillSourcePort, Depends(_get_skill_source_port)],
     request: Request,
     request_id: str = Depends(get_request_id),
     if_none_match: str | None = Header(default=None),
 ) -> APIResponse[GatewaySkillSourcesDTO] | Response:
     result = await _source_request(
-        request=request, registry=registry, owner=owner, gateway_id=gateway_id,
+        request=request, port=port, gateway_id=gateway_id,
         workspace_id=workspace_id, request_id=request_id, kind="snapshot", if_none_match=if_none_match,
     )
     return _snapshot_response(result, response, request_id)
@@ -182,13 +186,12 @@ async def skill_sources(
 )
 async def connected_skill_metadata(
     gateway_id: str, workspace_id: str,
-    registry: Annotated[GatewayWorkspaceRegistry, Depends(get_registry)],
-    owner: Annotated[GatewaySkillSourceOwner, Depends(_get_skill_source_owner)],
+    port: Annotated[GatewaySkillSourcePort, Depends(_get_skill_source_port)],
     request: Request,
     request_id: str = Depends(get_request_id),
 ) -> APIResponse[GatewaySkillSourcesMetadataDTO]:
     result = await _source_request(
-        request=request, registry=registry, owner=owner, gateway_id=gateway_id,
+        request=request, port=port, gateway_id=gateway_id,
         workspace_id=workspace_id, request_id=request_id, kind="metadata", resolve_owner=True,
     )
     return APIResponse(data=GatewaySkillSourcesMetadataDTO.model_validate(result["data"]), request_id=request_id)
@@ -201,13 +204,12 @@ async def connected_skill_metadata(
 )
 async def wait_for_connected_skill_publication(
     gateway_id: str, workspace_id: str, body: GatewaySkillPublicationRequest,
-    registry: Annotated[GatewayWorkspaceRegistry, Depends(get_registry)],
-    owner: Annotated[GatewaySkillSourceOwner, Depends(_get_skill_source_owner)],
+    port: Annotated[GatewaySkillSourcePort, Depends(_get_skill_source_port)],
     request: Request,
     request_id: str = Depends(get_request_id),
 ) -> APIResponse[GatewaySkillPublicationDTO]:
     result = await _source_request(
-        request=request, registry=registry, owner=owner, gateway_id=gateway_id,
+        request=request, port=port, gateway_id=gateway_id,
         workspace_id=workspace_id, request_id=request_id, kind="publication",
         publication=body, resolve_owner=True,
     )
@@ -221,13 +223,12 @@ async def wait_for_connected_skill_publication(
 )
 async def navigate_connected_skill_source(
     gateway_id: str, workspace_id: str, body: ResourceNavigationRequest,
-    registry: Annotated[GatewayWorkspaceRegistry, Depends(get_registry)],
-    owner: Annotated[GatewaySkillSourceOwner, Depends(_get_skill_source_owner)],
+    port: Annotated[GatewaySkillSourcePort, Depends(_get_skill_source_port)],
     request: Request,
     request_id: str = Depends(get_request_id),
 ) -> APIResponse[ResourceNavigationResultDTO]:
     return await _navigate_source(
-        request=request, registry=registry, owner=owner, gateway_id=gateway_id,
+        request=request, port=port, gateway_id=gateway_id,
         workspace_id=workspace_id, request_id=request_id, body=body,
         resolve_owner=True,
     )
@@ -240,14 +241,13 @@ async def navigate_connected_skill_source(
 )
 async def connected_skill_sources(
     gateway_id: str, workspace_id: str, response: Response,
-    registry: Annotated[GatewayWorkspaceRegistry, Depends(get_registry)],
-    owner: Annotated[GatewaySkillSourceOwner, Depends(_get_skill_source_owner)],
+    port: Annotated[GatewaySkillSourcePort, Depends(_get_skill_source_port)],
     request: Request,
     request_id: str = Depends(get_request_id),
     if_none_match: str | None = Header(default=None),
 ) -> APIResponse[GatewaySkillSourcesDTO] | Response:
     result = await _source_request(
-        request=request, registry=registry, owner=owner, gateway_id=gateway_id,
+        request=request, port=port, gateway_id=gateway_id,
         workspace_id=workspace_id, request_id=request_id, kind="snapshot", if_none_match=if_none_match,
         resolve_owner=True,
     )

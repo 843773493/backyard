@@ -112,6 +112,59 @@ def test_committed_unknown_does_not_confirm_an_active_external_operation(lease_c
     assert retained is not None and retained.status == "reconcile_required"
 
 
+async def test_turn_reuses_connection_without_reissuing_or_settling_sibling_calls(
+    lease_case, committed_result, monkeypatch,
+):
+    owner, ledger, path = lease_case
+    catalog = owner.binding_snapshot()
+    target = catalog.resolve("mcp__mini__echo")
+    edited = catalog.resolve("mcp__mini__other")
+    scope = LifetimeScope("turn")
+    writes = []
+    observe_lease_commits(monkeypatch, lambda db, changes: writes.extend(changes["leases"]) if db == path else None)
+
+    def reserve(model):
+        return owner.execution_handles.reserve_model_call(
+            catalog, session_id="session", thread_id="thread", model_call_id=model,
+            execution_id="turn", execution_scope=scope,
+        )
+
+    def use(call):
+        operation = software_tool_operation_id("mcp_call", "session", "thread", "approval", call)
+        return McpResourceUse("holder", operation, "session", "thread", "approval")
+
+    try:
+        for index in range(100):
+            with reserve(f"ordinary-{index}") as retain:
+                retain([])
+        with reserve("approval") as retain:
+            retain([{"name": "invoke_extension_tool", "id": call, "args": {"tool_name": target.target_id}}
+                    for call in ("rejected", "edited")])
+        qualification, = writes
+        assert qualification["lease_id"].startswith("mcp-execution:") and qualification["status"] == "active"
+        assert qualification["resource_id"] == target.connection_ref == edited.connection_ref
+        with pytest.raises(ExtensionTargetResolutionError, match="不能重新发放"), reserve("ordinary-0"):
+            pytest.fail("已提交的原模型回复不能再次取得资格")
+        refused = committed_result(model_call_id="approval", call_id="rejected")
+        partial = committed_result(model_call_id="approval", call_id="edited", status="incomplete", outcome="unknown")
+        owner.execution_handles.acknowledge_tool_results("session", "thread", (refused, refused, partial))
+        with pytest.raises(ExtensionTargetResolutionError, match="资格不匹配"), owner.execution_handles.execution_target(
+            target, use("rejected"),
+        ):
+            pytest.fail("不能用兄弟调用的资格执行已拒绝的操作")
+        assert len(writes) == 1
+        with owner.execution_handles.execution_target(edited, use("edited")) as execution:
+            execution.started = execution.result_confirmed = True
+        assert [lease["status"] for lease in writes] == ["active", "active", "released"]
+        assert writes[1]["lease_id"] == writes[2]["lease_id"]
+        assert writes[1]["lease_id"].startswith("mcp-invocation:")
+        assert ledger.get_lease(qualification["lease_id"]).status == "active"
+    finally:
+        await scope.close()
+    assert len(writes) == 4 and writes[3]["status"] == "released"
+    assert writes[3]["lease_id"] == qualification["lease_id"]
+
+
 @pytest.mark.parametrize("invoked", [False, True])
 async def test_execution_close_releases_future_qualifications_but_keeps_unknown_operation(lease_case, invoked):
     owner, ledger, path = lease_case

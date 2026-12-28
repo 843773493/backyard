@@ -14,10 +14,13 @@ from pydantic import JsonValue, Secret
 from app.gateway.secrets.vault import SecretVault
 from app.services.infrastructure.config.plugin_private_inputs import (
     PluginPrivateInputStore,
+    check_private_input_source,
+    has_parameter_references,
     private_input_references,
     validate_plugin_parameters,
     validate_private_input,
 )
+from configs.inheritance.values import freeze
 
 _CREDENTIAL_SCHEMA = {
     "type": "object",
@@ -47,6 +50,12 @@ def test_nested_private_json_roundtrip_and_immutable_versions(private_inputs):
         value=Secret(secret),
     )
     source = {"nested": [{"a/b": reference.model_dump(mode="json")}]}
+    frozen = freeze(source)
+    assert has_parameter_references(frozen)
+    assert private_input_references(frozen) == (reference,)
+    check_private_input_source(frozen, reference.source_key)
+    with pytest.raises(ValueError, match="不属于当前配置来源"):
+        check_private_input_source(frozen, "another_source")
     schema = {
         "type": "object",
         "properties": {

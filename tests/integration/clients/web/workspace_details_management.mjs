@@ -50,6 +50,8 @@ try {
     await expect(details).toBeVisible();
     await expect(details).toContainText(gatewayId);
     await expect(details).toContainText(workspaceId);
+    // 等详情读取完成，再切换到重命名或设置，避免弹窗关闭时取消尚未读完的响应。
+    await expect(details).toContainText(path.join(gatewayId === fixture.gatewayB ? fixture.remoteRoot : fixture.workspaceRoot, '.bkyd'));
   };
   const closeDetails = () => details.getByRole('button', { name: '关闭工作区详情', exact: true }).first().click();
   const addDialog = page.getByRole('dialog', { name: '选择工作区所在设备', exact: true });
@@ -106,7 +108,6 @@ try {
   await expect(details).toContainText(fixture.gatewayA);
   await expect(details).toContainText(remote.backend_id ?? '未分配');
   await expect(details).toContainText(fixture.connectionId);
-  await expect(details).toContainText(path.join(fixture.remoteRoot, '.bkyd'));
   result.remoteDataDirectory = path.join(fixture.remoteRoot, '.bkyd');
   await details.locator('.workspace-details-help > summary').click();
   await expect(details.getByText(/移除只注销登记/)).toBeVisible();
@@ -117,8 +118,10 @@ try {
   ]);
   assert.equal(remoteSettings.status(), 200, await remoteSettings.text());
   const quick = page.locator('.quick-input-widget');
+  await expect(quick.getByText('工作区专属设置', { exact: true })).toBeVisible();
   await page.keyboard.press('Escape');
-  await closeDetails();
+  await expect(quick).toBeHidden();
+  await expect(details).toBeHidden();
 
   result.phase = 'remote-directory-browse';
   const remoteDirectory = await browseDirectory('详情目标 B', fixture.remoteRoot);
@@ -157,7 +160,6 @@ try {
   await expect(rename).toBeHidden();
   await showDetails(fixture.gatewayA, registered.workspace_id);
   await expect(details).toContainText(renamedWorkspace);
-  await expect(details).toContainText(path.join(fixture.workspaceRoot, '.bkyd'));
   result.localDataDirectory = path.join(fixture.workspaceRoot, '.bkyd');
 
   result.phase = 'frozen-local-settings';
@@ -171,8 +173,8 @@ try {
   await expect(page.locator('.settings-category-context:visible .settings-scope-button')).toHaveText(renamedWorkspace);
   await header.locator('summary').first().click();
   const inheritance = header.locator('.configuration-source-inheritance');
-  await inheritance.locator('summary').click();
-  await expect(inheritance.locator('button[aria-current="true"]').first()).toContainText('workspace_root_mutable_override');
+  await inheritance.locator('summary').first().click();
+  await expect(inheritance.locator('button[aria-current="true"]')).toContainText('工作区专属设置');
   result.phase = 'frozen-workspace-logs';
   await showDetails(fixture.gatewayA, registered.workspace_id);
   const diagnosticsResponse = page.waitForResponse(response => new URL(response.url()).pathname === '/api/gateway/diagnostics' && new URL(response.url()).searchParams.get('workspace_id') === registered.workspace_id);

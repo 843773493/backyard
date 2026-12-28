@@ -153,6 +153,58 @@ async function runScenario() {
     result.phase = 'complete';
     return;
   }
+  // 第二个独立工作台只观察工作区。仅模拟页面退到后台和用户点击系统横幅。
+  let observer;
+  if (questionsCdpPort) {
+    result.phase = 'notification-preferences';
+    observer = await browser.newPage({ viewport: { width: 1152, height: 800 }, hasTouch: true });
+    observer.on('pageerror', error => result.pageErrors.push(String(error)));
+    await observer.context().grantPermissions(['notifications'], { origin: new URL(apiRoot).origin });
+    await observer.addInitScript(() => {
+      globalThis.alertsReceived = [];
+      globalThis.Notification = new Proxy(Notification, {
+        construct(target, args) {
+          const alert = new target(...args);
+          globalThis.alertsReceived.push(alert);
+          return alert;
+        },
+      });
+    });
+    await observer.goto(apiRoot + '/?notification-test', { waitUntil: 'domcontentloaded' });
+    await expect(sessionButton(observer)).toBeVisible({ timeout: 30_000 });
+    await expect(sessionTab(observer)).toHaveCount(0);
+    await observer.evaluate(async () => { await globalThis.workbench.commands.executeCommand('workbench.action.openSettings'); });
+    const settings = observer.locator('.settings-editor.backyard-settings:visible');
+    await settings.locator('.settings-toc-container').getByText('通知', { exact: true }).click();
+    const replies = settings.getByRole('checkbox', { name: '显示新回复通知' });
+    const messages = settings.getByRole('checkbox', { name: '显示 Agent 留言通知' });
+    const sound = settings.getByRole('checkbox', { name: '播放通知声音' });
+    for (const checkbox of [replies, messages, sound]) await expect(checkbox).toBeChecked();
+    await replies.click();
+    await expect(replies).not.toBeChecked();
+    await messages.click();
+    await expect(sound).toBeDisabled();
+    await messages.click();
+    await expect(sound).toBeEnabled();
+    await sound.click();
+    await expect(sound).not.toBeChecked();
+    const initial = await observer.locator('.monaco-workbench.vs-dark').isVisible() ? 'vs-dark' : 'vs';
+    for (const theme of [initial, initial === 'vs-dark' ? 'vs' : 'vs-dark']) {
+      if (theme !== initial) await observer.evaluate(() => globalThis.workbench.commands.executeCommand('workbench.action.toggleLightDarkThemes'));
+      await expect(observer.locator(`.monaco-workbench.${theme}`)).toBeVisible();
+      await expect(messages).toBeVisible();
+      await settings.locator('.settings-form-content').screenshot({ path: join(artifacts, `notification-${theme}.png`) });
+      const scan = execFileSync('bun', ['run', 'check:theme-contrast', '--', observer.url(), '--cdp',
+        `http://127.0.0.1:${questionsCdpPort}`, '--selector', '.settings-management-body > .backyard-react-surface >> .settings-form-content'], { encoding: 'utf8', timeout: 25000 });
+      await writeFile(join(artifacts, `notification-contrast-${theme}.log`), scan);
+      expect(scan).toMatch(/已判定 [1-9]\d* 项，警告 0 项/);
+    }
+    await observer.evaluate(() => globalThis.workbench.commands.executeCommand('workbench.action.closeModalEditor'));
+    await observer.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+  }
   await planChatCalls(session.session_id, thread.thread_id, [
     { label: 'questions', calls: [{ id: 'q1', name: 'ask_user_async', arguments: { markdown: '**部署环境**\n\n请确认测试或生产环境。' } },
       { id: 'q2', name: 'ask_user_async', arguments: { markdown: '**日志保留**\n\n请确认保留周期。' } },
@@ -172,16 +224,94 @@ async function runScenario() {
   await expect(trigger).toHaveAttribute('aria-expanded', 'false');
   result.collapsedBodyReads = result.reads.length;
   expect(result.collapsedBodyReads).toBe(0);
+  if (observer) {
+    result.phase = 'notification-click';
+    await expect.poll(() => observer.evaluate(() => globalThis.alertsReceived.length)).toBe(1);
+    await expect(sessionTab(observer)).toHaveCount(0);
+    result.alerts = await observer.evaluate(() => globalThis.alertsReceived.map(({ title, body, silent }) => ({ title, body, silent })));
+    expect(result.alerts).toEqual([{ title: 'Agent 有新留言', body: session.title, silent: true }]);
+    await observer.bringToFront();
+    await observer.evaluate(() => {
+      delete document.visibilityState;
+      document.dispatchEvent(new Event('visibilitychange'));
+      globalThis.alertsReceived[0].dispatchEvent(new Event('click'));
+    });
+    await expect(sessionTab(observer)).toHaveAccessibleName(/留言 3/, { timeout: 30_000 });
+    const opened = observer.locator(`section.backyard-thread[data-session-id="${session.session_id}"][data-thread-id="${thread.thread_id}"]`);
+    const questionButton = opened.locator('[data-status-section="questions"]');
+    try {
+      await expect(questionButton).toHaveAttribute('aria-expanded', 'true', { timeout: 20_000 });
+      await expect(opened.locator('.composer-question')).toHaveCount(3, { timeout: 10_000 });
+      await expect(opened.locator('.composer-question-actions').first()).toHaveCSS('opacity', '1');
+      await expect(opened.locator('.composer-question-meta time').first()).toHaveCSS('opacity', '1');
+    } finally {
+      await observer.screenshot({ path: join(artifacts, 'notification-open.png') });
+    }
+    await questionButton.click();
+    await expect(questionButton).toHaveAttribute('aria-expanded', 'false');
+    await expect.poll(() => observer.evaluate(() => globalThis.alertsReceived.length)).toBe(1);
+    await observer.context().close();
+    await page.bringToFront();
+  }
   await trigger.click();
   await expect(surface.locator('.composer-question')).toHaveCount(3);
   await expect(surface.locator('.composer-question strong')).toHaveCount(3);
   const question = surface.locator('.composer-question').filter({ hasText: '请确认测试或生产环境。' });
   await expect(question.locator('.chat-markdown')).toHaveCSS('user-select', 'text');
+  await expect(question.locator('.chat-markdown')).not.toContainText('部署环境');
+  await expect(question.locator('.composer-question-heading strong')).toHaveText('部署环境');
+  const timestamp = question.locator('.composer-question-meta time');
+  const actions = question.locator('.composer-question-actions');
+  await expect(timestamp).toHaveText(/^\d{2}:\d{2}$/);
+  await expect(timestamp).toHaveCSS('opacity', '1');
+  await expect(actions).toHaveCSS('opacity', '0');
+  const title = await question.locator('strong').boundingBox();
+  const time = await timestamp.boundingBox();
+  const row = await question.boundingBox();
+  expect(Math.abs(row.x + row.width - time.x - time.width)).toBeLessThan(1);
+  expect(Math.abs(title.y + title.height / 2 - time.y - time.height / 2)).toBeLessThan(2);
+  await question.hover();
+  await expect(actions).toHaveCSS('opacity', '1');
+  await expect(timestamp).toHaveCSS('opacity', '0');
+  const buttons = await actions.boundingBox();
+  expect(Math.abs(buttons.x + buttons.width - time.x - time.width)).toBeLessThan(1);
+  expect(await question.locator('strong').boundingBox()).toEqual(title);
+  expect(await question.boundingBox()).toEqual(row);
+  await surface.locator('.composer-questions').screenshot({ path: join(artifacts, 'questions-compact.png') });
+  await composer.hover();
+  await expect(timestamp).toHaveCSS('opacity', '1');
+  await expect(actions).toHaveCSS('opacity', '0');
+  await question.focus();
+  await expect(actions).toHaveCSS('opacity', '1');
+  await expect(timestamp).toHaveCSS('opacity', '0');
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
   await question.getByRole('button', { name: '复制', exact: true }).press('Enter');
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe('**部署环境**\n\n请确认测试或生产环境。');
   await expect(tabDot(page)).toBeVisible();
   await page.screenshot({ path: join(artifacts, 'questions.png') });
+  await question.locator('strong').hover();
+  const hover = page.locator('.monaco-hover:visible').filter({ hasText: '发送时间' });
+  await expect(hover).toContainText('部署环境');
+  await expect(hover).toContainText(await timestamp.getAttribute('aria-label'));
+  await composer.fill('已有草稿');
+  await question.click({ button: 'right' });
+  const quoteAction = page.getByRole('menuitem', { name: '引用到输入框', exact: true });
+  await expect(quoteAction).toBeEnabled();
+  await expect(page.getByRole('menuitem', { name: '删除这条留言', exact: true })).toBeEnabled();
+  // Workbench 菜单的鼠标释放监听在打开 100ms 后启用，避免误触。
+  await quoteAction.click({ delay: 120 });
+  await expect(quoteAction).toBeHidden();
+  await expect(composer).toHaveValue('已有草稿\n> **部署环境**\n> \n> 请确认测试或生产环境。\n\n');
+  await expect(composer).toBeFocused();
+  await composer.fill('');
+  await page.evaluate(() => navigator.clipboard.writeText(''));
+  await question.press('Shift+F10');
+  await expect(quoteAction).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(page.getByRole('menuitem', { name: '复制留言', exact: true })).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(composer).toHaveValue('');
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe('**部署环境**\n\n请确认测试或生产环境。');
   if (questionsCdpPort) {
     const initialTheme = await page.locator('.monaco-workbench.vs-dark').isVisible() ? 'vs-dark' : 'vs';
     const toggleTheme = () => page.evaluate(() => globalThis.workbench.commands.executeCommand('workbench.action.toggleLightDarkThemes'));
@@ -193,6 +323,15 @@ async function runScenario() {
         encoding: 'utf8', timeout: 25000,
       });
       await writeFile(join(artifacts, `questions-contrast-${theme}.log`), scan);
+      await question.click({ button: 'right' });
+      await quoteAction.hover();
+      await page.screenshot({ path: join(artifacts, `questions-menu-${theme}.png`), animations: 'disabled' });
+      const menuScan = execFileSync('bun', ['run', 'check:theme-contrast', '--', page.url(), '--cdp',
+        `http://127.0.0.1:${questionsCdpPort}`, '--selector', '.backyard-chat-item-menu .monaco-menu'], { encoding: 'utf8', timeout: 25000 });
+      await writeFile(join(artifacts, `questions-menu-contrast-${theme}.log`), menuScan);
+      for (const report of [scan, menuScan]) expect(report).toMatch(/已判定 [1-9]\d* 项，警告 0 项/);
+      await page.keyboard.press('Escape');
+      await expect(quoteAction).toBeHidden();
     }
     await toggleTheme();
   }
@@ -202,6 +341,7 @@ async function runScenario() {
   await expect(trigger).toHaveAttribute('aria-expanded', 'false');
   await trigger.click();
   await expect(surface.locator('.composer-question')).toHaveCount(3);
+  await surface.locator('.composer-question').first().hover();
   await surface.locator('.composer-question').first().getByRole('button', { name: '删除这条留言' }).click();
   await expect(surface.locator('.composer-question')).toHaveCount(2);
   await expect(sessionTab(page)).toHaveAccessibleName(/留言 2/);
@@ -400,6 +540,8 @@ async function runScenario() {
   await page.setViewportSize({ width: 720, height: 600 });
   await trigger.click();
   await expect(surface.locator('.composer-question')).toHaveCount(2);
+  await expect.poll(() => surface.locator('.composer-question').evaluateAll(rows =>
+    rows.every(row => row.scrollWidth <= row.clientWidth))).toBe(true);
   await page.screenshot({ path: join(artifacts, 'questions-narrow.png') });
   const openBulkDelete = async () => {
     await status.locator('[data-status-menu="questions"]').press('Enter');

@@ -148,16 +148,17 @@ async def pending_recovery_case(request: pytest.FixtureRequest, monkeypatch: pyt
                 message = MessageDTO(
                     message_id=create_prefixed_id("msg"), session_id=session_id,
                     thread_id=thread_id, role=MessageRole.user, content=f"排队 {index}",
-                    created_at=now, updated_at=now,
+                    created_at=now, updated_at=now, metadata={"backyard_model_plan_id": "default"},
                 )
                 messages.accept_user_message(message, execution_identity=identity, queue_input=ExecutionQueueInput(
-                    execution_binding=identity, message_id=message.message_id, agent_id="default", model_plan_id="default",
+                    execution_binding=identity, message_id=message.message_id, agent_id="default",
+                    model_plan_id=message.metadata["backyard_model_plan_id"],
                     queue_dispatch_policy="after_execution", gateway_id=None, request_id=None, created_at=now.isoformat(),
                 ))
                 dispatch = await source.start_job(
                     session_id, message.content, thread_id=thread_id,
                     execution_binding=identity, message_id=message.message_id,
-                    message_created_at=now.isoformat(),
+                    message_created_at=now.isoformat(), message_metadata=message.metadata,
                 )
                 if index == 0:
                     assert await asyncio.wait_for(source_executor.started.get(), 5) == dispatch.job_id
@@ -178,7 +179,8 @@ async def pending_recovery_case(request: pytest.FixtureRequest, monkeypatch: pyt
         # 派发入口已在上面禁用，只清除同一 owner 的原持久门，不启动旧面任务。
         for thread_id in threads:
             await source.control_thread_advancement(
-                session_id, thread_id, action="resume", expected_execution_id=None,
+                session_id, thread_id, action="resume",
+                expected_pause_id=(await source.thread_control_snapshot(session_id, thread_id)).pause_id,
             )
         assert [item.cursor.admission.job_id for item in (await store.load(session_id)).records] == [job for group in queued for job in group]
         yield PendingRecoveryCase(
@@ -197,22 +199,23 @@ async def test_real_pending_queue_retries_without_replacing_or_replaying_sibling
     pending_recovery_case: PendingRecoveryCase, monkeypatch: pytest.MonkeyPatch, failure: str,
 ) -> None:
     case = pending_recovery_case
-    original_refresh = case.jobs._pending_requests.refresh_version
+    original_version = case.store.snapshot_version
+    version_reads: list[str | None] = []
     original_load = case.jobs._load_pending_records
     original_start = case.jobs._start_job_task
     starts: list[str] = []
     fail_projection = failure not in {"load_projection", "sibling_task"}
     target = 1 if failure == "sibling_dispatch_projection" else 0
-    target_active_job = None if failure == "load_projection" else case.queued[target][0]
     fail_task = failure == "sibling_task"
 
-    async def refresh_once(session_id):
+    async def read_version(session_id: str, *, thread_id: str | None = None) -> int:
         nonlocal fail_projection
-        active_job = case.jobs._thread_current_job.get((session_id, case.threads[target]))
-        if fail_projection and active_job == target_active_job:
+        version_reads.append(thread_id)
+        if fail_projection and thread_id == case.threads[target]:
+            assert case.jobs._thread_current_job[(session_id, thread_id)] == case.queued[target][0]
             fail_projection = False
-            raise OSError("injected queue persistence failure")
-        await original_refresh(session_id)
+            raise OSError("injected queue snapshot failure")
+        return await original_version(session_id, thread_id=thread_id)
 
     async def fail_load_once(*args, **kwargs):
         monkeypatch.setattr(case.jobs, "_load_pending_records", original_load)
@@ -226,7 +229,7 @@ async def test_real_pending_queue_retries_without_replacing_or_replaying_sibling
         starts.append(job.job_id)
         original_start(job)
 
-    monkeypatch.setattr(case.jobs._pending_requests, "refresh_version", refresh_once)
+    monkeypatch.setattr(case.store, "snapshot_version", read_version)
     if failure == "load_projection":
         monkeypatch.setattr(case.jobs, "_load_pending_records", fail_load_once)
     monkeypatch.setattr(case.jobs, "_start_job_task", start_once)
@@ -238,6 +241,8 @@ async def test_real_pending_queue_retries_without_replacing_or_replaying_sibling
         assert starts == [case.queued[0][0]]
         assert list(initial_tasks) == [case.queued[0][0]]
     await case.jobs.start_restored_executions()
+    # 启动快照按 Thread 取版本；只有下面的会话级查询才需要聚合。
+    assert set(version_reads) == set(case.threads)
     snapshot = await case.jobs.list_pending(case.session_id)
     assert starts == [group[0] for group in case.queued]
     assert all(case.jobs._jobs[key] is job for key, job in initial.items())
@@ -267,17 +272,13 @@ async def test_cancel_unstarted_recovery_commits_terminal_and_wakes_original_fif
     case = pending_recovery_case
     references = {item.cursor.admission.job_id: item.cursor.admission
                   for item in (await case.store.load(case.session_id)).records}
-    original_save = case.jobs._pending_requests.refresh_version
+    original_snapshot = case.jobs._existing_dispatch_snapshot
     original_start = case.jobs._start_job_task
-    saves = 0
     starts: list[str] = []
 
-    async def fail_dispatch_projection(session_id: str) -> None:
-        nonlocal saves
-        saves += 1
-        if failure == "dispatch_projection" and saves == 1:
-            raise OSError("injected dispatch save failure")
-        await original_save(session_id)
+    async def fail_dispatch_projection(job):
+        monkeypatch.setattr(case.jobs, "_existing_dispatch_snapshot", original_snapshot)
+        raise OSError("injected dispatch snapshot failure")
 
     def fail_task_start(job) -> None:
         if failure == "task_start" and job.job_id == case.queued[0][0]:
@@ -285,7 +286,8 @@ async def test_cancel_unstarted_recovery_commits_terminal_and_wakes_original_fif
         starts.append(job.job_id)
         original_start(job)
 
-    monkeypatch.setattr(case.jobs._pending_requests, "refresh_version", fail_dispatch_projection)
+    if failure == "dispatch_projection":
+        monkeypatch.setattr(case.jobs, "_existing_dispatch_snapshot", fail_dispatch_projection)
     monkeypatch.setattr(case.jobs, "_start_job_task", fail_task_start)
     with pytest.raises(OSError, match="injected"):
         await case.jobs.start_restored_executions()
@@ -441,7 +443,8 @@ async def test_live_cancel_write_failure_retains_owner_and_retry_uses_original_f
             assert successor_job.status == JobStatus.queued and job.task is original_task
             assert case.executor.started.empty()
             await case.jobs.control_thread_advancement(
-                case.session_id, case.threads[0], action="resume", expected_execution_id=None,
+                case.session_id, case.threads[0], action="resume",
+                expected_pause_id=(await case.jobs.thread_control_snapshot(case.session_id, case.threads[0])).pause_id,
             )
         assert case.jobs._thread_current_job[(case.session_id, case.threads[0])] == successor
         assert await asyncio.wait_for(case.executor.started.get(), 5) == successor

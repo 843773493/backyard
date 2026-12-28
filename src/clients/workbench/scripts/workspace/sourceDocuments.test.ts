@@ -8,7 +8,7 @@ import { gateway } from '../../src/workspace/agentApi.js';
 import { SourceDocuments, sourceDocumentUri, sourceDocumentSource } from '../../src/resources/sourceDocuments.js';
 import { ResourceOpener } from '../../src/resources/resourceOpener.js';
 import { workspaceContext } from '../../src/workspace/workspaceContext.js';
-import { bindWorkspaceFileConnection } from '../../src/workspace/workspaceFiles.js';
+import { withWorkspaceFileConnection } from '../../src/workspace/workspaceFiles.js';
 import { captureSearchOwner } from '../../src/search/target.js';
 import { gatewayWorkspaceKey, workspaceRequestKey } from '../../../web/src/api/workspaceIdentity.js';
 import type { IOpenerService } from '../../upstream/src/vs/platform/opener/common/opener.js';
@@ -55,7 +55,7 @@ describe('只读来源文档的原内容 Provider', () => {
   for (const source of sources) {
     test(`${source.name} 的读取和编辑器发起的下一步使用同一显式连接`, async () => {
       const route = { ...owner, gatewayConnectionId: 'connection-2' };
-      const resource = bindWorkspaceFileConnection(sourceDocumentUri(owner, source.uri), route.gatewayConnectionId);
+      const resource = withWorkspaceFileConnection(sourceDocumentUri(owner, source.uri), route.gatewayConnectionId);
       const fixture = setup(resource);
       const resolve = spyOn(gateway, 'resolveWorkspaceTarget');
       const request = spyOn(gateway, 'request').mockResolvedValue({ ...result, node: { ...result.node, uri: source.uri } });
@@ -65,11 +65,12 @@ describe('只读来源文档的原内容 Provider', () => {
         expect(request.mock.calls).toHaveLength(1);
         expect(request.mock.calls[0][0]).toBe('/api/v1/resources/navigation');
         expect(request.mock.calls[0][2]).toBe(workspaceRequestKey(route));
+        expect(request.mock.calls[0][1]?.operation).toBe('read');
         expect(JSON.parse(String(request.mock.calls[0][1]?.body))).toMatchObject({ uri: source.uri, operation: 'read', read_format: 'auto' });
         expect(fixture.created).toEqual([{ content: '# 原来源', uri: resource }]);
         const editors = { activeEditor: { resource } } as IEditorService;
         expect(captureSearchOwner(editors)).toEqual(route);
-      } finally { bindWorkspaceFileConnection(resource); fixture.documents.dispose(); resolve.mockRestore(); request.mockRestore(); }
+      } finally { fixture.documents.dispose(); resolve.mockRestore(); request.mockRestore(); }
     });
   }
 

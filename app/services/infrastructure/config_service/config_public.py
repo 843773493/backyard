@@ -1,4 +1,4 @@
-"""ConfigPublicMixin：ConfigService 的公开配置构建、provider 列表与日志级别方法族（纯搬迁）。"""
+"""工作区公开配置、模型方案与凭据解析入口。"""
 
 from __future__ import annotations
 
@@ -46,14 +46,18 @@ class ConfigPublicMixin:
         _instruction_inputs: InstructionFileInputs
 
     def get_reload_status_dto(self) -> ConfigReloadStatusDTO:
+        status, _ = self._read_status_document()
+        return status
+
+    def _read_status_document(self) -> tuple[ConfigReloadStatusDTO, str | None]:
         service = cast("ConfigService", self)
         with service.publication_lock:
-            status = service.get_reload_status()
+            status, digest = service._reload_status.read_with_active_digest()
             payload = asdict(status)
             payload.update(last_success_at=status.last_success_at.isoformat(),
                            last_attempt_at=status.last_attempt_at.isoformat(),
                            layer_digests=status.layer_digests or {}, mcp_cleanup=list(service.get_mcp_cleanup_diagnostics()))
-            return ConfigReloadStatusDTO.model_validate(payload)
+            return ConfigReloadStatusDTO.model_validate(payload), digest
 
     async def update(self, payload: ConfigUpdateRequest) -> ConfigDTO:
         runtime_keys = frozenset(
@@ -328,9 +332,6 @@ class ConfigPublicMixin:
         return list(dict.fromkeys(references))
 
     async def prepare_llm_credentials(self, providers: list[dict[str, Any]]) -> dict[str, ResolvedSecret]:
-        from app.services.infrastructure.gateway_client_common import (
-            GatewayTransportConnection,
-        )
         from app.services.infrastructure.gateway_secrets.client import (
             GatewaySecretsClient,
         )
@@ -338,11 +339,13 @@ class ConfigPublicMixin:
         references = self.llm_credential_uses(providers)
         if not references:
             return {}
-        return await GatewaySecretsClient(GatewayTransportConnection(config_service=cast("ConfigService", self))).resolve(references)
+        return await GatewaySecretsClient(cast("ConfigService", self).gateway_requests).resolve(references)
 
-    def use_llm_credentials(self, credentials: dict[str, ResolvedSecret]):
+    def use_llm_credentials(
+        self, credentials: dict[str, ResolvedSecret], *, environment: Mapping[str, str | None] | None = None,
+    ):
         """只在构建／执行作用域展开；配置快照始终保留引用。"""
-        return self._llm_resolution.use_secrets(credentials)
+        return self._llm_resolution.use_secrets(credentials, environment=environment)
 
     def expand_llm_model(self, model: Mapping[str, object]) -> dict[str, Any]:
         return self._llm_resolution.expand_model(model)
@@ -355,12 +358,12 @@ class ConfigPublicMixin:
 
     def freeze_model_plan_binding(self, agent_id: str, model_plan_id: str) -> ExecutionModelPlanBinding:
         return cast(ExecutionModelPlanBinding,
-                    prepare_config_for_persistence(thaw(self.get_agent_runtime_config(agent_id, model_plan_id))))
+                    prepare_config_for_persistence(self.get_agent_runtime_config(agent_id, model_plan_id)))
 
     def freeze_model_plan(self, agent_id: str, model_plan_id: str, *, preferred_only: bool = False) -> ModelPlan:
-        return cast(ModelPlan, prepare_config_for_persistence(thaw(
+        return cast(ModelPlan, prepare_config_for_persistence(
             self.get_model_plan(agent_id, model_plan_id, preferred_only=preferred_only),
-        )))
+        ))
 
     async def prepare_frozen_model_plan_binding(self, binding: Mapping[str, object]) -> tuple[ModelPlan, dict[str, ResolvedSecret]]:
         restored = cast(ModelPlan, restore_environment_secret_references(dict(binding)))
@@ -377,11 +380,11 @@ class ConfigPublicMixin:
         return ProxyRoutes.from_configuration(proxy, environment=graph.proxy_environment, password=password)
 
     def development_test_tools_enabled(self) -> bool:
-        config = self._get_effective_config()
+        config = self.get_snapshot().read_only
         development = config.get("development", {})
         if development is None:
             return False
-        if not isinstance(development, dict):
+        if not isinstance(development, Mapping):
             raise ValueError("development 配置必须是对象")
         enabled = development.get("test_tools", False)
         if not isinstance(enabled, bool):

@@ -1,15 +1,16 @@
 import type { ConversationView } from "../../types/frontend";
 import { conversationTurnKey } from "../../state/session/turnIdentity";
 import { responseItemsToTimelineItems } from "../../state/timeline/responseItems";
-import type { TurnResponseItem } from "../../types/backend";
+import type { TurnHistoryGap, TurnResponseItem } from "../../types/backend";
 import type { InternalExecutionRecord } from "../../state/session/internalExecutionHistory";
 import { activityGroupNode, contextAnchorReference, contextNode, encodeNode, itemPresentationNode,
   nodeKey, processHeading, readingAnchorAt, responseNode, responseNodeMembers, type ReadingAnchor, type TranscriptNodeKey } from "../../state/timeline/transcriptNodes";
-import { buildRenderGroups, responseItemsForConversation, type RenderGroup } from "../../state/timeline/chatResponseGroups";
+import { buildRenderGroups, historyGapRuns, responseItemsForConversation, type RenderGroup } from "../../state/timeline/chatResponseGroups";
 import type { TimelineItem } from "../../state/timeline/timelineTypes";
 import type { TurnItemNavigation } from "../../api/session/sessionTurnHistory";
 
 export type ChatTranscriptItem =
+  | { kind: "execution_gap"; key: string; executionId: string; gap: TurnHistoryGap }
   | { kind: "execution_header"; key: string; executionId: string; status: InternalExecutionRecord["status"]; empty: boolean }
   | { kind: "context_event"; key: string; notices: TurnResponseItem[] }
   | {
@@ -23,6 +24,7 @@ export type ChatTranscriptItem =
       executionId: string;
       itemId: string;
       parts: InternalExecutionRecord["response_items"];
+      historyGaps?: TurnHistoryGap[];
       bodyEvicted: boolean;
       firstSegment: boolean;
     };
@@ -50,6 +52,7 @@ export function workItemMembers(item: TimelineItem): TranscriptNodeKey[] {
 }
 
 export function processGroupMembers(group: RenderGroup): TranscriptNodeKey[] {
+  if (group.kind === "history_gap") return [];
   if (group.kind === "supplemental") return [nodeKey({ kind: "item", id: group.id })];
   if (group.kind === "work") return [activityGroupNode(group), ...group.items.flatMap(workItemMembers)];
   if (group.item.kind === "context_event") return [contextNode(group.item.position)];
@@ -87,9 +90,10 @@ function transcriptRowNode(item: ChatTranscriptItem, key: TranscriptNodeKey): Tr
   if (item.kind === "execution_response" && item.parts.some(part => part.bodyEvicted &&
     encodeNode(responseNode(part)) === encoded)) return key;
   const conversation = item.kind === "turn" ? item.conversation : undefined;
-  const groups = buildRenderGroups(conversation ? responseItemsForConversation(conversation) : responseItemsToTimelineItems(parts), conversation);
+  const groups = buildRenderGroups(conversation ? responseItemsForConversation(conversation) : responseItemsToTimelineItems(parts),
+    conversation, item.kind === "execution_response" ? item.historyGaps : conversation?.historyGaps);
   for (const group of groups) {
-    if (group.kind === "supplemental") continue;
+    if (group.kind === "supplemental" || group.kind === "history_gap") continue;
     if (group.kind === "work" && encodeNode(activityGroupNode(group)) === encoded) return key;
     for (const entry of group.kind === "work" ? group.items : [group.item]) {
       if (key.slot === "header") {
@@ -242,13 +246,19 @@ export function chatTranscriptItems(
   const orderedHistory: Array<{ item: ChatTranscriptItem; ordinal: number; callOrder?: number }> =
     turnsByOrdinal.map(({ item, rootOrdinal }) => ({ item, ordinal: rootOrdinal! }));
   for (const execution of executions) {
-    if (includeExecutionResponses && execution.response_items.every(part => part.kind === "context_notice")) {
+    const headerOnly = execution.response_items.every(part => part.kind === "context_notice");
+    if (includeExecutionResponses && (headerOnly || execution.history_gaps?.length)) {
       let firstOrdinal = Infinity;
       for (const part of execution.response_items) firstOrdinal = Math.min(firstOrdinal,
         (part.kind === "context_notice" ? part.context_anchor_ordinal : part.source.logical_item_ordinal) ?? Infinity);
-      orderedHistory.push({ item: { kind: "execution_header", key: `execution:${execution.execution_id}`,
+      const gaps = historyGapRuns(execution.history_gaps ?? []);
+      for (const gap of gaps) firstOrdinal = Math.min(firstOrdinal, gap.logical_item_ordinal ?? Infinity);
+      if (headerOnly) orderedHistory.push({ item: { kind: "execution_header", key: `execution:${execution.execution_id}`,
         executionId: execution.execution_id, status: execution.status,
         empty: execution.response_items.length === 0 }, ordinal: firstOrdinal });
+      for (const gap of gaps) orderedHistory.push({ item: { kind: "execution_gap",
+        key: `gap:${execution.execution_id}:${gap.item_id}`, executionId: execution.execution_id, gap },
+        ordinal: gap.logical_item_ordinal ?? firstOrdinal });
     }
     for (const event of responseItemsToTimelineItems(execution.response_items)) {
       if (event.kind !== "context_event") continue;
@@ -282,7 +292,10 @@ export function chatTranscriptItems(
   const shownExecutions = new Set<string>();
   for (const {item} of orderedHistory) {
     const previous = segments.at(-1);
-    if (item.kind === "execution_response" && previous?.kind === "execution_response" && item.executionId === previous.executionId && item.itemId === previous.itemId) {
+    // 缺口不拆开同一过程段，也不能跨其它 Turn 或上下文标记移动。
+    if (item.kind === "execution_gap" && previous?.kind === "execution_response" && item.executionId === previous.executionId) {
+      (previous.historyGaps ??= []).push(item.gap);
+    } else if (item.kind === "execution_response" && previous?.kind === "execution_response" && item.executionId === previous.executionId && item.itemId === previous.itemId) {
       segments[segments.length-1] = {...previous, parts:[...previous.parts, ...item.parts], bodyEvicted: previous.bodyEvicted || item.bodyEvicted};
     } else if (item.kind === "execution_response") {
       segments.push({...item, firstSegment: !shownExecutions.has(item.executionId)});

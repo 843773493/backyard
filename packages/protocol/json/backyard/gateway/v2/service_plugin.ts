@@ -318,6 +318,7 @@ export interface PluginPackageManifest {
   plugins: ServicePluginManifest[];
   target: PluginPackageTarget | undefined;
   redistributable?: boolean | undefined;
+  executables: string[];
 }
 
 export interface PluginRuntimeTarget {
@@ -544,6 +545,24 @@ export interface PluginUninstallResultDTO {
 export interface PluginTarget {
   gateway_id: string;
   gateway_connection_id?: string | undefined;
+}
+
+/** 仅在用户选择桌面服务时列出本机已认证的入站连接，不表示已获对端授权。 */
+export interface ReverseDesktopChannelDTO {
+  gateway_id: string;
+  gateway_connection_id: string;
+  reverse_channel_id: string;
+}
+
+export interface ReverseDesktopDirectoryDTO {
+  items: ReverseDesktopChannelDTO[];
+}
+
+export interface ReverseDesktopBindingDTO {
+  channel: ReverseDesktopChannelDTO | undefined;
+  registration_id: string;
+  instance_id: string;
+  package_version: string;
 }
 
 /** 已安装的静态配置贡献；读取不要求运行实例，也不制造绑定。 */
@@ -2764,6 +2783,7 @@ function createBasePluginPackageManifest(): PluginPackageManifest {
     plugins: [],
     target: undefined,
     redistributable: undefined,
+    executables: [],
   };
 }
 
@@ -2783,6 +2803,9 @@ export const PluginPackageManifest: MessageFns<PluginPackageManifest> = {
         : [],
       target: isSet(object.target) ? PluginPackageTarget.fromJSON(object.target) : undefined,
       redistributable: isSet(object.redistributable) ? globalThis.Boolean(object.redistributable) : undefined,
+      executables: globalThis.Array.isArray(object?.executables)
+        ? object.executables.map((e: any) => globalThis.String(e))
+        : [],
     };
   },
 
@@ -2815,6 +2838,9 @@ export const PluginPackageManifest: MessageFns<PluginPackageManifest> = {
     if (message.redistributable !== undefined) {
       obj.redistributable = message.redistributable;
     }
+    if (message.executables?.length) {
+      obj.executables = message.executables;
+    }
     return obj;
   },
 
@@ -2834,6 +2860,7 @@ export const PluginPackageManifest: MessageFns<PluginPackageManifest> = {
       ? PluginPackageTarget.fromPartial(object.target)
       : undefined;
     message.redistributable = object.redistributable ?? undefined;
+    message.executables = object.executables?.map((e) => e) || [];
     return message;
   },
 };
@@ -4414,6 +4441,122 @@ export const PluginTarget: MessageFns<PluginTarget> = {
     const message = createBasePluginTarget();
     message.gateway_id = object.gateway_id ?? "";
     message.gateway_connection_id = object.gateway_connection_id ?? undefined;
+    return message;
+  },
+};
+
+function createBaseReverseDesktopChannelDTO(): ReverseDesktopChannelDTO {
+  return { gateway_id: "", gateway_connection_id: "", reverse_channel_id: "" };
+}
+
+export const ReverseDesktopChannelDTO: MessageFns<ReverseDesktopChannelDTO> = {
+  fromJSON(object: any): ReverseDesktopChannelDTO {
+    return {
+      gateway_id: isSet(object.gateway_id) ? globalThis.String(object.gateway_id) : "",
+      gateway_connection_id: isSet(object.gateway_connection_id) ? globalThis.String(object.gateway_connection_id) : "",
+      reverse_channel_id: isSet(object.reverse_channel_id) ? globalThis.String(object.reverse_channel_id) : "",
+    };
+  },
+
+  toJSON(message: ReverseDesktopChannelDTO): unknown {
+    const obj: any = {};
+    if (message.gateway_id !== "") {
+      obj.gateway_id = message.gateway_id;
+    }
+    if (message.gateway_connection_id !== "") {
+      obj.gateway_connection_id = message.gateway_connection_id;
+    }
+    if (message.reverse_channel_id !== "") {
+      obj.reverse_channel_id = message.reverse_channel_id;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ReverseDesktopChannelDTO>, I>>(base?: I): ReverseDesktopChannelDTO {
+    return ReverseDesktopChannelDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ReverseDesktopChannelDTO>, I>>(object: I): ReverseDesktopChannelDTO {
+    const message = createBaseReverseDesktopChannelDTO();
+    message.gateway_id = object.gateway_id ?? "";
+    message.gateway_connection_id = object.gateway_connection_id ?? "";
+    message.reverse_channel_id = object.reverse_channel_id ?? "";
+    return message;
+  },
+};
+
+function createBaseReverseDesktopDirectoryDTO(): ReverseDesktopDirectoryDTO {
+  return { items: [] };
+}
+
+export const ReverseDesktopDirectoryDTO: MessageFns<ReverseDesktopDirectoryDTO> = {
+  fromJSON(object: any): ReverseDesktopDirectoryDTO {
+    return {
+      items: globalThis.Array.isArray(object?.items)
+        ? object.items.map((e: any) => ReverseDesktopChannelDTO.fromJSON(e))
+        : [],
+    };
+  },
+
+  toJSON(message: ReverseDesktopDirectoryDTO): unknown {
+    const obj: any = {};
+    if (message.items?.length) {
+      obj.items = message.items.map((e) => ReverseDesktopChannelDTO.toJSON(e));
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ReverseDesktopDirectoryDTO>, I>>(base?: I): ReverseDesktopDirectoryDTO {
+    return ReverseDesktopDirectoryDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ReverseDesktopDirectoryDTO>, I>>(object: I): ReverseDesktopDirectoryDTO {
+    const message = createBaseReverseDesktopDirectoryDTO();
+    message.items = object.items?.map((e) => ReverseDesktopChannelDTO.fromPartial(e)) || [];
+    return message;
+  },
+};
+
+function createBaseReverseDesktopBindingDTO(): ReverseDesktopBindingDTO {
+  return { channel: undefined, registration_id: "", instance_id: "", package_version: "" };
+}
+
+export const ReverseDesktopBindingDTO: MessageFns<ReverseDesktopBindingDTO> = {
+  fromJSON(object: any): ReverseDesktopBindingDTO {
+    return {
+      channel: isSet(object.channel) ? ReverseDesktopChannelDTO.fromJSON(object.channel) : undefined,
+      registration_id: isSet(object.registration_id) ? globalThis.String(object.registration_id) : "",
+      instance_id: isSet(object.instance_id) ? globalThis.String(object.instance_id) : "",
+      package_version: isSet(object.package_version) ? globalThis.String(object.package_version) : "",
+    };
+  },
+
+  toJSON(message: ReverseDesktopBindingDTO): unknown {
+    const obj: any = {};
+    if (message.channel !== undefined) {
+      obj.channel = ReverseDesktopChannelDTO.toJSON(message.channel);
+    }
+    if (message.registration_id !== "") {
+      obj.registration_id = message.registration_id;
+    }
+    if (message.instance_id !== "") {
+      obj.instance_id = message.instance_id;
+    }
+    if (message.package_version !== "") {
+      obj.package_version = message.package_version;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ReverseDesktopBindingDTO>, I>>(base?: I): ReverseDesktopBindingDTO {
+    return ReverseDesktopBindingDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ReverseDesktopBindingDTO>, I>>(object: I): ReverseDesktopBindingDTO {
+    const message = createBaseReverseDesktopBindingDTO();
+    message.channel = (object.channel !== undefined && object.channel !== null)
+      ? ReverseDesktopChannelDTO.fromPartial(object.channel)
+      : undefined;
+    message.registration_id = object.registration_id ?? "";
+    message.instance_id = object.instance_id ?? "";
+    message.package_version = object.package_version ?? "";
     return message;
   },
 };

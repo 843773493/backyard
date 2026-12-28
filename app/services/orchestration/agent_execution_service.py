@@ -4,6 +4,7 @@ import asyncio
 import logging
 from collections.abc import Callable, Mapping, Sequence
 from contextvars import Context
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
@@ -91,6 +92,13 @@ RUNTIME_SHUTDOWN_WAIT_SECONDS = 30.0
 logger = logging.getLogger(__name__)
 
 
+@dataclass(frozen=True, slots=True)
+class _AssemblyInputs:
+    # 驻留只比较本次建图所用的值。可变执行输入不交给哈希表，也不输出到诊断。
+    model_plan: str = field(hash=False, repr=False)
+    tools: tuple[ParsedCustomToolSpec, ...] = field(hash=False, repr=False)
+
+
 class AgentExecutionService(JobStepExecutor):
     def __init__(
         self,
@@ -120,6 +128,7 @@ class AgentExecutionService(JobStepExecutor):
         model_logs: LLMLoggingMiddleware | None = None,
         control_inbox_state_path: Callable[[str, str], Path] | None = None,
         gateway_skill_sources: GatewaySkillSources | None = None,
+        bind_user_data: Callable[[str], None] | None = None,
         gateway_channel_client: GatewayChannelClient | None = None,
     ):
         # 真实 Thread 图由 tracker 的 generation scope 持有；invocation 的
@@ -143,6 +152,7 @@ class AgentExecutionService(JobStepExecutor):
         self._external_resource_leases = external_resource_leases
         self._workspace_file_resource_registry = workspace_file_resource_registry
         self._gateway_skill_sources = gateway_skill_sources
+        self._bind_user_data = bind_user_data
         self._residency_tracker = residency_tracker
         self._prepare_thread_resources = prepare_thread_resources
         self._committed_item_observer = committed_item_observer
@@ -271,23 +281,22 @@ class AgentExecutionService(JobStepExecutor):
         if gateway_id is not None:
             if self._gateway_skill_sources is None:
                 raise RuntimeError("正式 Gateway runtime 需要认证 Gateway Skill source owner")
+            if self._bind_user_data is not None:
+                self._bind_user_data(gateway_id)
             await self._gateway_skill_sources.ensure_bound(gateway_id)
         contribution_tool_specs = self._dependency_provider.get_contribution_tool_specs()
+        model_inputs, environment = snapshot.graph_model_inputs(model_plan)
         generation_key = (
             graph_binding.selector_fields(),
-            snapshot.revision,
-            snapshot.network_revision,
+            snapshot.graph_revision,
+            snapshot.agent_tool_revisions.get(agent_id),
             tuple(sorted((key, value.revision) for key, value in credentials.items())),
             oauth_accounts,
             agent_id,
-            tuple((spec.name, spec.workspace_registration) for spec in contribution_tool_specs),
+            _AssemblyInputs(model_inputs, contribution_tool_specs),
             # MCP target 的开关由 dispatch 读取，固定信封不因此重新编译。
             tuple(sorted((name, enabled) for name, enabled in execution_overrides.items() if not name.startswith("mcp__"))),
             tuple(sorted((name, visible) for name, visible in model_visibility_overrides.items() if not name.startswith("mcp__"))),
-            model_plan["model_plan_id"],
-            model_plan["config_revision"],
-            # Agent 写入绑定的档位可被入队时的 Thread 档位替换。
-            model_plan.get("reasoning_effort"),
             gateway_id,
         )
 
@@ -303,7 +312,7 @@ class AgentExecutionService(JobStepExecutor):
                         session_catalog=self._session_catalog,
                     ),
                     self._config_service.use_snapshot(snapshot),
-                    self._config_service.use_llm_credentials(credentials),
+                    self._config_service.use_llm_credentials(credentials, environment=environment),
                     session_thread_owner_scope(
                         MutationIntentOwner(session_id, thread_id),
                         langgraph_thread_id=thread_id,
@@ -388,11 +397,13 @@ class AgentExecutionService(JobStepExecutor):
             f"workspace_id={identity} task_id={task_id} elapsed_ms={elapsed_ms:.3f}"
         ), diagnostic_logger=logger)
 
-    async def start(self) -> None:
-        """lifespan 启动 idle worker，不读取或编译 cold thread。"""
+    async def start(self, *, managed_gateway: str | None = None) -> None:
+        """启动闲置清理及托管来源观察，不读取或编译冷 Thread。"""
         self._check_owner_open()
         if self._sweep_task is not None:
             return
+        if managed_gateway and self._bind_user_data is not None:
+            self._bind_user_data(managed_gateway)
         await self._sweep_idle_runtimes_on_start()
         # 周期任务不继承触发启动的请求或执行上下文；关闭仍归原 Agent owner。
         self._sweep_task, = Context().run(

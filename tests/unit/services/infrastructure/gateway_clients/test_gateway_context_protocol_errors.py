@@ -133,7 +133,7 @@ async def test_context_response_validation_keeps_original_input_in_diagnostics(
         "Gateway 上下文查询回执协议无效", "stage=response_validation", "error_type=ValidationError",
         "method=GET" if operation == "inventory" else "method=POST",
         "path=/api/gateway/workspaces" if operation == "inventory" else "path=/api/gateway/federation/relay",
-        "request_id=None" if operation == "inventory" else "request_id=req_gateway_context",
+        "request_id=req_gateway_context",
     ))
     assert any(record.exc_info and record.exc_info[1] is original for record in caplog.records)
     data = valid

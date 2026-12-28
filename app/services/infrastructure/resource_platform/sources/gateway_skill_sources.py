@@ -18,8 +18,8 @@ from pydantic import ValidationError
 from app.core.resource_uri import (
     ParsedResourceUri,
     parse_resource_uri,
-    skill_display_uri,
 )
+from app.runtime.http_tls import auxiliary_service_tls_context
 from app.schemas.gateway.skill_sources import (
     GatewaySkillPublicationDTO,
     GatewaySkillSourcesDTO,
@@ -30,13 +30,14 @@ from app.schemas.internal_v2.resource_navigation import (
     ResourceNavigationRequest,
     ResourceNavigationResultDTO,
 )
-from app.services.infrastructure.gateway_client_common import GatewayTransportConnection
+from app.services.infrastructure.gateway_client_common import (
+    GatewayCall,
+    GatewayRequests,
+)
 from app.services.infrastructure.resource_platform.navigation_contract import (
-    NAVIGATION_DEADLINE_HEADER,
     ResourceFileOperationError,
     check_navigation_deadline,
     navigation_deadline,
-    navigation_deadline_at,
 )
 from app.services.infrastructure.resource_platform.observation.resource_observation_channel import (
     ResourceObservation,
@@ -47,12 +48,9 @@ from app.services.infrastructure.resource_platform.observation.source_update_pol
 )
 from app.services.infrastructure.resource_platform.sources.gateway_resource_navigation import (
     send_navigation_request,
-    send_navigation_request_sync,
 )
 from app.services.infrastructure.resource_platform.sources.skill_source_identity import (
-    configured_skill_identity,
-    gateway_skill_revision,
-    plugin_skill_identity,
+    validate_gateway_skill_snapshot,
 )
 from app.services.infrastructure.resource_platform.virtual_resources.resolver import (
     ResourceUriResolveError,
@@ -96,13 +94,12 @@ class GatewaySkillSources:
     """按真实 Gateway owner 共享来源；请求准备只读取该 owner 的 accepted 事实。"""
 
     def __init__(
-        self, *, workspace_id: str, connection: GatewayTransportConnection,
-        local_token_supplier: Callable[[], str], observation_channel: ResourceObservationChannel,
+        self, *, workspace_id: str, requests: GatewayRequests,
+        observation_channel: ResourceObservationChannel,
         update_policy: SourceUpdatePolicy | None = None,
     ) -> None:
         self._workspace_id = workspace_id
-        self._connection = connection
-        self._local_token_supplier = local_token_supplier
+        self._requests = requests
         self._channel = observation_channel
         self._owners: dict[str, _GatewaySkillState] = {}
         self._generation = _ObservationGeneration(
@@ -140,7 +137,9 @@ class GatewaySkillSources:
         return activate
 
     def _prepare_observer(self, state: _GatewaySkillState, generation: _ObservationGeneration) -> None:
-        if not generation.policy.automatic or state.gateway_id in generation.tasks:
+        if state.gateway_id in generation.tasks:
+            return
+        if not generation.policy.automatic and (state.snapshot is None or state.snapshot.user_binding_cursor is None):
             return
 
         async def observe() -> None:
@@ -188,13 +187,9 @@ class GatewaySkillSources:
 
     async def metadata(self, *, gateway_id: str) -> GatewaySkillSourcesMetadataDTO:
         """发现只读取原 Gateway 发布的投影，不绑定来源或启动观察。"""
-        request_id = require_current_request_id("Gateway Skill metadata")
-        timeout = self._connection.resolve_timeout_seconds()
-        outgoing = httpx.Request("GET", self._connection.resolve_gateway_url()
-            + f"/api/gateway/skill-source-connections/{gateway_id}/workspaces/{self._workspace_id}/metadata",
-            headers={"X-Local-Token": self._local_token_supplier(), "X-Request-ID": request_id},
-            extensions={"timeout": httpx.Timeout(timeout).as_dict()})
-        response = await send_navigation_request(outgoing, deadline=time.monotonic() + timeout)
+        response, request_id = await self._requests.request(
+            GatewayCall.READ, f"/api/gateway/skill-source-connections/{gateway_id}/workspaces/{self._workspace_id}/metadata",
+        )
         response.raise_for_status()
         envelope = APIResponse[GatewaySkillSourcesMetadataDTO].model_validate_json(response.content)
         result = envelope.data
@@ -204,46 +199,29 @@ class GatewaySkillSources:
             raise ValueError("Gateway Skill metadata 响应与原 Gateway／工作区归属不匹配")
         return result
 
-    def _navigation_request(
-        self, request: ResourceNavigationRequest, *, gateway_id: str, deadline: float,
-    ) -> tuple[ParsedResourceUri, httpx.Request]:
-        parsed = parse_resource_uri(request.uri, local_gateway_id=gateway_id)
-        if parsed.gateway_authority is not None or parsed.scope != "gateway" or parsed.scope_id != gateway_id or parsed.kind != "skills":
-            raise ResourceUriResolveError("scope_mismatch", "Gateway Skill 导航目标与固定 owner 不符")
-        request_id = require_current_request_id("Gateway Skill navigation")
-        outgoing = httpx.Request("POST",
-            self._connection.resolve_gateway_url()
-            + f"/api/gateway/skill-source-connections/{gateway_id}/workspaces/{self._workspace_id}/navigation",
-            headers={
-                "X-Local-Token": self._local_token_supplier(),
-                "X-Request-ID": request_id,
-                NAVIGATION_DEADLINE_HEADER: str(navigation_deadline_at(deadline)),
-            },
-            json=request.model_copy(update={"uri": parsed.display_uri}).model_dump(),
-            extensions={"timeout": httpx.Timeout(min(
-                self._connection.resolve_timeout_seconds(), max(0, deadline - time.monotonic()),
-            )).as_dict()},
-        )
-        return parsed, outgoing
-
     def navigate_sync(
         self, request: ResourceNavigationRequest, *, gateway_id: str, deadline: float | None = None,
     ) -> ResourceNavigationResultDTO:
         deadline = navigation_deadline(request, deadline=deadline)
-        parsed, outgoing = self._navigation_request(request, gateway_id=gateway_id, deadline=deadline)
-        response = send_navigation_request_sync(outgoing, deadline=deadline)
-        result = self._navigation_response(response, parsed, outgoing.headers["X-Request-ID"], gateway_id)
-        check_navigation_deadline(deadline)
-        return result
+        try:
+            return self._requests.from_worker(
+                lambda: self.navigate(request, gateway_id=gateway_id, deadline=deadline), deadline=deadline,
+            )
+        except TimeoutError as error:
+            raise ResourceFileOperationError("output_limit_exceeded", "文件导航超过本次总期限", reason="deadline") from error
 
     async def navigate(
         self, request: ResourceNavigationRequest, *, gateway_id: str, deadline: float | None = None,
     ) -> ResourceNavigationResultDTO:
-        """只读传输不建立 source owner，也不复用绑定其它事件循环的观察连接。"""
         deadline = navigation_deadline(request, deadline=deadline)
-        parsed, outgoing = self._navigation_request(request, gateway_id=gateway_id, deadline=deadline)
-        response = await send_navigation_request(outgoing, deadline=deadline)
-        result = self._navigation_response(response, parsed, outgoing.headers["X-Request-ID"], gateway_id)
+        parsed = parse_resource_uri(request.uri, local_gateway_id=gateway_id)
+        if parsed.gateway_authority is not None or parsed.scope != "gateway" or parsed.scope_id != gateway_id or parsed.kind != "skills":
+            raise ResourceUriResolveError("scope_mismatch", "Gateway Skill 导航目标与固定 owner 不符")
+        response, request_id = await send_navigation_request(
+            self._requests, f"/api/gateway/skill-source-connections/{gateway_id}/workspaces/{self._workspace_id}/navigation",
+            request.model_copy(update={"uri": parsed.display_uri}), deadline=deadline,
+        )
+        result = self._navigation_response(response, parsed, request_id, gateway_id)
         check_navigation_deadline(deadline)
         return result
 
@@ -299,7 +277,7 @@ class GatewaySkillSources:
 
     def _client(self, state: _GatewaySkillState) -> httpx.AsyncClient:
         if state.client is None:
-            state.client = httpx.AsyncClient(trust_env=False)
+            state.client = httpx.AsyncClient(trust_env=False, verify=auxiliary_service_tls_context())
         return state.client
 
     async def reconcile(
@@ -314,12 +292,12 @@ class GatewaySkillSources:
                 return
             try:
                 request_id = None if independent_poll else require_current_request_id("Gateway Skill source snapshot")
-                headers = {"X-Local-Token": self._local_token_supplier()}
+                headers = {"X-Local-Token": self._requests.local_token()}
                 if request_id is not None:
                     headers["X-Request-ID"] = request_id
                 if state.etag is not None and state.snapshot is not None:
                     headers["If-None-Match"] = state.etag
-                timeout = self._connection.resolve_timeout_seconds()
+                timeout = self._requests.connection.resolve_timeout_seconds()
                 loop = asyncio.get_running_loop()
                 deadline = loop.time() + timeout
                 # HTTPX 的 timeout 按网络阶段计时；首次绑定还须共享总墙钟预算。
@@ -330,7 +308,7 @@ class GatewaySkillSources:
                             raise TimeoutError("Gateway Skill source 首次绑定超时")
                         try:
                             response = await self._client(state).get(
-                                self._connection.resolve_gateway_url()
+                                self._requests.connection.resolve_gateway_url()
                                 + f"/api/gateway/skill-source-connections/{gateway_id}/workspaces/{self._workspace_id}",
                                 headers=headers,
                                 timeout=remaining,
@@ -382,38 +360,7 @@ class GatewaySkillSources:
     def _accept_snapshot(self, snapshot: GatewaySkillSourcesDTO, *, gateway_id: str) -> None:
         if snapshot.gateway_id != gateway_id or snapshot.workspace_id != self._workspace_id:
             raise ValueError("Gateway Skill source owner/audience mismatch")
-        identities: set[str] = set()
-        for entry in snapshot.entries:
-            if entry.entry_identity in identities or entry.name in {".", ".."} or "/" in entry.name or "\\" in entry.name:
-                raise ValueError("Gateway Skill source entry identity 无效")
-            identities.add(entry.entry_identity)
-            if entry.plugin is not None:
-                if entry.layer != "gateway" or entry.plugin.workspace_id not in {None, self._workspace_id}:
-                    raise ValueError("插件 Skill 来源与固定 Workspace audience 不符")
-                expected_source, expected_identity, expected_uri = plugin_skill_identity(gateway_id, entry.plugin)
-            elif entry.layer == "network":
-                parsed = parse_resource_uri(entry.display_uri)
-                source_key = parsed.tail_segments[0].removeprefix("http_")
-                expected_source, expected_identity, expected_uri = configured_skill_identity("gateway", gateway_id, source_key)
-            else:
-                expected_source, expected_identity, expected_uri = (
-                    f"gateway-skill-source:{gateway_id}:{entry.name}",
-                    f"skill-entry:gateway:{gateway_id}:{entry.name}",
-                    skill_display_uri(scope="gateway", scope_id=gateway_id, skill_name=entry.name),
-                )
-            if (
-                entry.entry_identity != expected_identity or entry.source_id != expected_source
-                or entry.display_uri != expected_uri
-            ):
-                raise ValueError("Gateway Skill source entry provenance mismatch")
-            raw = entry.content.encode("utf-8")
-            if len(raw) != entry.byte_length or (
-                entry.available and entry.revision != "sha256:" + hashlib.sha256(raw).hexdigest()
-            ):
-                raise ValueError("Gateway Skill source byte revision mismatch")
-        expected_revision = gateway_skill_revision(gateway_id, snapshot.available, snapshot.entries, snapshot.plugins)
-        if snapshot.revision != expected_revision:
-            raise ValueError("Gateway Skill source publication revision mismatch")
+        validate_gateway_skill_snapshot(snapshot)
         state = self._state(gateway_id)
         changed = snapshot != state.snapshot or state.error is not None
         state.snapshot = snapshot
@@ -432,49 +379,60 @@ class GatewaySkillSources:
         state = self._state(gateway_id)
         policy = generation.policy
         interval = policy.poll_seconds
-        if not policy.uses_events:
+        binding_only = not policy.uses_events
+        cursor = state.snapshot.user_binding_cursor if binding_only and state.snapshot is not None else None
+        if binding_only and cursor is None:
             assert interval is not None
             while generation is self._generation:
                 await asyncio.sleep(interval)
                 if generation is not self._generation:
                     return
                 await self.reconcile(gateway_id=gateway_id, independent_poll=True, observation_generation=generation)
-        cursor: str | None = None
         next_poll = time.monotonic() + interval if interval is not None else None
         while generation is self._generation:
             try:
                 remaining = max(0, next_poll - time.monotonic()) if next_poll is not None else None
-                publication = await self._wait_for_publication(state, cursor, remaining=remaining)
+                publication = await self._wait_for_publication(state, cursor, remaining=remaining, binding_only=binding_only)
                 if generation is not self._generation:
                     return
-                if publication.changed or state.error is not None or (
-                    next_poll is not None and time.monotonic() >= next_poll
-                ):
+                due = next_poll is not None and time.monotonic() >= next_poll
+                if binding_only and not publication.changed and state.error == "binding-disconnected":
+                    # 原控制游标连续，恢复旧版资格，不顺带接受手动或周期策略尚未领取的正文。
+                    state.error = None
+                    self._notify(state)
+                if publication.changed and cursor is not None and (binding_only or publication.gap or not publication.available):
+                    state.error = "binding-changed" if binding_only else "publication-unavailable"
+                    self._notify(state)
+                if publication.changed or (not binding_only and state.error is not None) or due:
                     await self.reconcile(gateway_id=gateway_id, independent_poll=True, observation_generation=generation)
-                    next_poll = time.monotonic() + interval if interval is not None else None
-                cursor = publication.cursor
+                    if interval is not None and (due or not binding_only):
+                        next_poll = time.monotonic() + interval
+                cursor = state.snapshot.user_binding_cursor if binding_only and state.snapshot is not None else publication.cursor
             except (httpx.HTTPError, OSError, RuntimeError, ValueError) as error:
                 if generation is not self._generation:
                     return
-                state.error = type(error).__name__
+                if binding_only and state.error in {None, "binding-disconnected"}:
+                    state.error = "binding-disconnected"
+                else:
+                    state.error = type(error).__name__
                 self._notify(state)
                 logger.error("Gateway Skill 发布通知失败: gateway_id=%s error=%s", gateway_id, error)
-                cursor = None
             if state.error is not None:
                 # 重连只恢复同一通知协议，不静默切成正文轮询。
-                cursor = None
+                if not binding_only:
+                    cursor = None
                 await asyncio.sleep(1)
 
     async def _wait_for_publication(
-        self, state: _GatewaySkillState, cursor: str | None, *, remaining: float | None = None,
+        self, state: _GatewaySkillState, cursor: str | None, *, remaining: float | None = None, binding_only: bool = False,
     ) -> GatewaySkillPublicationDTO:
-        timeout = self._connection.resolve_timeout_seconds()
+        timeout = self._requests.connection.resolve_timeout_seconds()
         wait = min(4, timeout / 2, remaining if remaining is not None else 4)
         response = await self._client(state).post(
-            self._connection.resolve_gateway_url()
+            self._requests.connection.resolve_gateway_url()
             + f"/api/gateway/skill-source-connections/{state.gateway_id}/workspaces/{self._workspace_id}/publications/wait",
-            headers={"X-Local-Token": self._local_token_supplier()},
-            json={"after_cursor": cursor, "wait_ms": max(1, int(wait * 1000))},
+            headers={"X-Local-Token": self._requests.local_token()},
+            json={"after_cursor": cursor, "wait_ms": max(1, int(wait * 1000)), "binding_only": binding_only},
             timeout=timeout,
         )
         response.raise_for_status()

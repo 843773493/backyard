@@ -36,7 +36,7 @@ export async function searchWorkspaceFileNames(port: number, workspace: string, 
   const { workspaceId } = workspaceOwnerFromKey(workspace);
   return unwrapApiData(await requestJson<APIResponse<ResourceNavigationResultDTO>>(port,
     `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/resources/navigation`, {
-      method: "POST", headers: workspaceHeader(workspace), signal,
+      method: "POST", operation: "read", headers: workspaceHeader(workspace), signal,
       body: JSON.stringify({ uri, operation: "search", query, search_mode: "fuzzy",
         search_options: { files_only: true }, limit, timeout_ms: 5000 }),
     }));
@@ -47,7 +47,7 @@ export async function resolveSetupSkill(port: number, workspace: string,
   signal: AbortSignal): Promise<ComposerSkill> {
   const { id, name } = unwrapApiData(await requestJson<APIResponse<ComposerSkillDTO>>(port,
     "/api/v1/resources/composer-skills/setup", {
-      method: "POST", headers: workspaceHeader(workspace), signal,
+      method: "POST", operation: "read", headers: workspaceHeader(workspace), signal,
       body: JSON.stringify({ ...plugin, package_digest: plugin.package_digest.replace(/^sha256:/, "") }),
     }));
   return { id, name };

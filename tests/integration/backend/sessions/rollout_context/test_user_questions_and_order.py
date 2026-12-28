@@ -23,18 +23,18 @@ from app.services.infrastructure.rollout_context.storage.schema import (
 from tests.integration.backend.sessions.rollout_context._channel_version_fixtures import (
     restore_schema26,
 )
-from tests.integration.backend.sessions.rollout_context.test_runtime_notice_consumption import (
-    NoticeCase,
+from tests.integration.backend.sessions.rollout_context.test_admission_prefix_continuity import (
+    AdmissionCase,
     _wire_ids,
 )
-from tests.integration.backend.sessions.rollout_context.test_runtime_notice_consumption import (
-    notice_case as notice_case,  # noqa: PLC0414
+from tests.integration.backend.sessions.rollout_context.test_admission_prefix_continuity import (
+    admission_case as admission_case,  # noqa: PLC0414
 )
 
 
 @pytest.fixture
-def schedule(notice_case: NoticeCase):
-    case = notice_case
+def schedule(admission_case: AdmissionCase):
+    case = admission_case
 
     def accept(text: str, *, background: bool = False):
         identity = JobService.reserve_user_execution_identity()
@@ -116,12 +116,13 @@ def test_question_delete_is_idempotent_and_replay_does_not_resurrect(schedule):
     record, _ = accept("给用户留言")
     store = case.saver.user_questions
     kwargs = {"question_id": "ask-operation", "markdown": "**关键问题**\n\n请稍后阅读", "model_call_id": "emitting-call", "turn_id": record.cursor.admission.turn_id}
-    store.create(case.session, case.thread, **kwargs)
+    assert store.create(case.session, case.thread, **kwargs)
+    assert not store.create(case.session, case.thread, **kwargs)
     assert store.page(case.session, case.thread, before=None, limit=1).items[0].markdown.startswith("**关键问题**")
     store.delete(case.session, case.thread, "ask-operation")
     case.restart()
     cold = UserQuestionStore(case.saver._storage.storage)
-    cold.create(case.session, case.thread, **kwargs)
+    assert not cold.create(case.session, case.thread, **kwargs)
     assert cold.summary(case.session, case.thread).count == 0
     assert cold.delete(case.session, case.thread, "ask-operation").count == 0
     with pytest.raises(ValueError, match="不同留言"):

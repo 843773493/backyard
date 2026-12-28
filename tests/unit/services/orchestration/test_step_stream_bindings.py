@@ -102,6 +102,7 @@ async def test_canonical_item_sink_forwards_original_items_without_retaining_a_c
         (reasoning_item,),
         thread_id=THREAD_ID,
         checkpoint_ns=CHECKPOINT_NAMESPACE,
+        context_selected=True, transcript=None, preceding_writes=None,
     )
     assert not hasattr(canonical_item_sink, "items")
 
@@ -256,12 +257,13 @@ async def test_commit_and_observer_keep_context_and_settle_before_cancellation(
     if sink_commit_case.entry == "append":
         sink_commit_case.saver.append_items.assert_called_once_with(
             SESSION_ID, (sink_commit_case.item,), thread_id=THREAD_ID, checkpoint_ns=CHECKPOINT_NAMESPACE,
+            context_selected=True, transcript=None, preceding_writes=None,
         )
         sink_commit_case.saver.commit_tool_result.assert_not_called()
     else:
         sink_commit_case.saver.commit_tool_result.assert_called_once_with(
             session_id=SESSION_ID, thread_id=THREAD_ID, job_id="job-1",
-            completion=sink_commit_case.completion, checkpoint_ns=CHECKPOINT_NAMESPACE, recovery=True,
+            completion=sink_commit_case.completion, checkpoint_ns=CHECKPOINT_NAMESPACE, recovery="observation",
         )
         sink_commit_case.saver.append_items.assert_not_called()
 

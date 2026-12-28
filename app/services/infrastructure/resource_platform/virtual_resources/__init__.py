@@ -5,6 +5,7 @@ from __future__ import annotations
 from app.core.resource_uri import (
     ParsedResourceUri,
     ResourceUriGrammarError,
+    gateway_agent_spec_display_uri,
     parse_resource_uri,
     resource_display_uri,
     skill_display_uri,
@@ -56,6 +57,7 @@ __all__ = [
     "SemanticResourceDescriptor",
     "TrackedResourceBinding",
     "derive_resource_identity",
+    "gateway_agent_spec_display_uri",
     "parse_resource_uri",
     "resource_display_uri",
     "resource_navigation_node",

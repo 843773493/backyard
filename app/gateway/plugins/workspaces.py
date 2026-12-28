@@ -174,9 +174,9 @@ class WorkspacePluginBindings:
                     parameters=candidate.parameters.get(binding.package_id, {}).get(binding.plugin_id, {}),
                     delivered_parameters=delivered.get(binding.package_id, {}).get(binding.plugin_id, {}),
                 )
+                receipt = WorkspacePluginApplyReceipt(operation=operation, status=PluginSlotStatusDTO.model_validate(status))
             except (OSError, LookupError, ValueError, RuntimeError, httpx.HTTPError) as error:
                 raise WorkspacePluginPrepareUnknown("插件候选在运行准备期间异常，实际结果待核实") from error
-            receipt = WorkspacePluginApplyReceipt(operation=operation, status=PluginSlotStatusDTO.model_validate(status))
             self._preparations[key] = (operation, receipt)
             return receipt
 

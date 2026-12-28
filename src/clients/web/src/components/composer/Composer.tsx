@@ -563,14 +563,15 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, 
   const appendDraft = draft.append;
   const appendInput = inputHistory.append;
   const selectedInputId = entry?.id;
+  const editor = useMemo<ComposerEditorController | undefined>(() => readOnly || !appendDraft ? undefined : {
+    append: selectedInputId ? (text, skill) => appendInput(selectedInputId, text, skill)
+      : (text, skill) => appendDraft(text, skill, acceptedDraftRevision),
+    recallRecent: inputHistory.recallRecent,
+  }, [appendDraft, appendInput, selectedInputId, acceptedDraftRevision, Boolean(readOnly), inputHistory.recallRecent]);
   useEffect(() => {
-    onDraftReady?.(readOnly || !appendDraft ? undefined : {
-      append: selectedInputId ? (text, skill) => appendInput(selectedInputId, text, skill)
-        : (text, skill) => appendDraft(text, skill, acceptedDraftRevision),
-      recallRecent: inputHistory.recallRecent,
-    });
+    onDraftReady?.(editor);
     return () => onDraftReady?.(undefined);
-  }, [onDraftReady, appendDraft, appendInput, selectedInputId, acceptedDraftRevision, Boolean(readOnly), inputHistory.recallRecent]);
+  }, [onDraftReady, editor]);
   const highlightedSlashCommand = slashMenuQuery === null ? undefined : matchingSlashCommands[slashCommandIndex];
   const slashMenuSelection = highlightedSlashCommand?.disabled ? undefined : highlightedSlashCommand;
   const hintedSlashCommand = slashMenuSelection ?? slashInput?.command;
@@ -899,6 +900,15 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, 
               }}
               active={status?.active ?? true} activeJobId={state.currentActiveJobId}
               syncError={accessDenied ? null : state.sessionExecutionSyncError} submission={viewOnly ? undefined : submission}
+              onQuoteQuestion={!statusBlocked && !selectionLocked && !pendingDraft && !composing && editor ? async markdown => {
+                const quote = markdown.trimEnd().split(/\r\n?|\n/).map(line => `> ${line}`).join("\n") + "\n\n";
+                if (composerDraftExceedsLimit(input ? `${input}\n${quote}` : quote)) throw new Error(t("composer.draft.tooLong"));
+                await editor.append(quote);
+                if (currentScopeKeyRef.current !== currentThreadScopeKey) return;
+                const element = textareaRef.current;
+                element?.focus({ preventScroll: true });
+                element?.setSelectionRange(element.value.length, element.value.length);
+              } : undefined}
               onFocusComposer={() => textareaRef.current?.focus({ preventScroll: true })}
               onRetrySync={refreshTurnHistory}
               systemNotices={accessDenied ? undefined : historyOnly ? {

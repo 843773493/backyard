@@ -19,6 +19,9 @@ from app.domain.itemized.identity.refs import (
 from app.domain.itemized.identity.tool_call_identity import provider_tool_call_id
 from app.domain.itemized.plans.request import ContextRequestPlan
 from app.domain.itemized.records import CanonicalItemRecord, task_input_notice
+from app.services.infrastructure.rollout_context.provider.target_projection import (
+    ProjectionPrefix,
+)
 from app.services.infrastructure.rollout_context.provider.toolset_request_bridge import (
     project_tool_set_ref,
 )
@@ -133,6 +136,7 @@ def project_native_context(
     items: Mapping[tuple[str, str, str], CanonicalItemRecord],
     request_only_content: Mapping[str, object],
     *, seal_binding: ContextSealBinding | None = None,
+    projected_prefix: ProjectionPrefix | None = None,
     attachment_projector: Callable[[object], object] | None = None,
     target_source: ModelSource | None = None,
     target_capabilities: frozenset[str] = frozenset(),
@@ -142,7 +146,10 @@ def project_native_context(
     if plan.plan_state != "sealed" or plan.assembly_id is None:
         raise ValueError("context plan 未 sealed，不能进入 projector")
     # Responses 的另一份消息视图直接消费此次校验结果，不再重放整段封存前缀。
-    messages = project_sealed_prefix(plan, seal_binding, items, request_only_content) if seal_binding is not None else None
+    frame_start = projected_prefix.frame_count if projected_prefix else 0
+    messages = project_sealed_prefix(
+        plan, seal_binding, items, request_only_content, frame_start=frame_start,
+    ) if seal_binding is not None else None
     image_input = IMAGE_INPUT in target_capabilities
     entries = list(validate_projection_selection(plan.selection))
     # 只有本次确实发送的事实才参与载体归并。派生请求可以加载未选原件
@@ -165,14 +172,14 @@ def project_native_context(
     wire_sources: list[dict[str, object]] = []
     contributions = {source.contribution_id: source for source in plan.contributions}
     receipt_ids = {source.contribution_id for source in plan.contributions
-                   if source.contribution_kind == "fork_tool_receipt"}
+                   if source.is_tool_receipt}
     receipts = {message.id: message for message in (messages or ()) if message.id in receipt_ids} if receipt_ids else {}
     frame_by_ref = {}
     if seal_binding is not None:
         # 派生请求可以保留来源 Thread 的 canonical 引用。封存校验已确认
         # frame 中每个 item_id 唯一，按实际选集取得它的归属。
         canonical_identities = {identity[1]: identity for identity in selected_items}
-        for frame in seal_binding.prefix.state.frames:
+        for frame in seal_binding.prefix.state.frames[frame_start:]:
             if frame.role != "system":
                 for ref in frame.item_refs:
                     if ref.ref_type == "canonical_item":
@@ -180,7 +187,7 @@ def project_native_context(
                             frame_by_ref[canonical_identities[item_id]] = frame
                     else:
                         frame_by_ref[("request_only", ref.ref_id, plan.thread_id)] = frame
-        if seal_binding.root is not None:
+        if not frame_start and seal_binding.root is not None:
             inputs.append({"role": "system", "content": _text_blocks(seal_binding.root.content, role="system")})
         entries.sort(key=lambda entry: (
             frame_by_ref[selection_ref_identity(entry.ref)].ordinal if selection_ref_identity(entry.ref) in frame_by_ref else -1
@@ -194,7 +201,10 @@ def project_native_context(
             continue
         ref = entry.ref
         if isinstance(ref, ToolSetRef):
-            tools.extend(project_tool_set_ref(ref, target_format="responses"))
+            if projected_prefix is None:
+                tools.extend(project_tool_set_ref(ref, target_format="responses"))
+            else:
+                tools.extend(projected_prefix.tools)
             continue
         identity = ref_identity(ref)
         frame = frame_by_ref.get(identity)
@@ -204,7 +214,7 @@ def project_native_context(
         if ref.ref_type == "request_only":
             body = resolve_selected_request_body(contributions, entry, request_only_content)
             source = contributions.get(entry.contribution_id)
-            if source is not None and source.contribution_kind == "fork_tool_receipt":
+            if source is not None and source.is_tool_receipt:
                 receipt = receipts.get(ref.ref_id)
                 if receipt is None:
                     raise ValueError("source-mismatch: 分支回执缺少封存的工具帧")
@@ -319,7 +329,7 @@ def project_native_context(
                     }
                 )
             elif kind == "compaction_summary":
-                inputs.append({"role": "user", "content": _text_blocks(item.payload["summary"], role="user")})
+                inputs.append({"role": "user", "content": _text_blocks(item.summary_text, role="user")})
             elif kind in {"runtime_notice", "task_input"}:
                 if item.wire_role != "user":
                     raise ValueError(
@@ -353,9 +363,12 @@ def project_native_context(
             }
             for index in range(start, len(inputs))
         )
+    if projected_prefix is not None:
+        for source in wire_sources:
+            source["input_index"] += len(projected_prefix.inputs)
+            source["plan_ordinal"] += projected_prefix.selection_count
     return messages, {
         "request": {"input": inputs, "tools": tools},
-        "selection": [entry.to_dict() for entry in plan.selection],
         "wire_sources": wire_sources,
         "losses": losses,
     }

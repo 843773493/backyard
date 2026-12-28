@@ -8,17 +8,21 @@ guard 并发、lease 的 create-or-get 幂等、fencing token CAS 链、恢复
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import sqlite3
 import subprocess
 import sys
 import time
 import uuid
+from contextlib import AsyncExitStack
 from datetime import UTC, datetime
 from pathlib import Path
 
+import portalocker
 import pytest
 
+from app.core import session_lifecycle_gate
 from app.core.identifier import create_uuid_hex
 from app.core.session_control_store import SessionControlStore
 from app.core.session_lifecycle_gate import (
@@ -185,6 +189,50 @@ async def test_read_guard_allows_concurrent_and_blocks_exclusive(
             pass
         blocked = _child_lock_probe(gate.gates_root / f"{session_id}.lock", "ex")
         assert blocked.returncode == 3
+
+
+@pytest.mark.parametrize("via_topology", [True, False])
+async def test_local_release_wakes_writer_to_recheck_os_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, via_topology: bool,
+) -> None:
+    session_id = make_session_id()
+    gate = SessionLifecycleGate(tmp_path / "sessions")
+    topology = NavigationTopologyGate(tmp_path / "sessions")
+    # 让外部进程的探测周期超过测试期限，只有真正的本地释放通知能唤醒等待者。
+    monkeypatch.setattr(session_lifecycle_gate, "_LOCK_RETRY_SECONDS", 60)
+    blocked = asyncio.Event()
+    lock = portalocker.lock
+
+    def observe_lock(fd, flags):
+        try:
+            lock(fd, flags)
+        except portalocker.AlreadyLocked:
+            blocked.set()
+            raise
+
+    monkeypatch.setattr(portalocker, "lock", observe_lock)
+
+    async def write() -> None:
+        async with AsyncExitStack() as lifetime:
+            if via_topology:
+                async with gate.admit(topology, lifetime, session_id, exclusive=True):
+                    pass
+            else:
+                await lifetime.enter_async_context(gate.exclusive(session_id))
+            async with gate.shared(session_id, wait=False) as probe:
+                assert not probe.acquired
+
+    async with asyncio.timeout(3), asyncio.TaskGroup() as tasks, gate.shared(session_id):
+        async with gate.shared(session_id):
+            writer = tasks.create_task(write())
+            await blocked.wait()
+            blocked.clear()
+            async with topology.exclusive():
+                pass
+        # 第一个读者释放只允许重试，第二个读者仍能阻止写入。
+        await blocked.wait()
+        assert not writer.done()
+    assert not writer.cancelled()
 
 
 async def test_lock_order_topology_then_session_gate(tmp_path: Path) -> None:

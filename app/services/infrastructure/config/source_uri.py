@@ -7,13 +7,17 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
+from packaging.version import InvalidVersion, Version
+
+from app.core.config_sources import ConfigSource
 from app.core.distribution_identity import load_distribution_id
-from app.core.resource_uri import resource_display_uri
+from app.core.resource_uri import parse_resource_uri, resource_display_uri
 from configs.installer import resolve_config_resource_source
 
-__all__ = ["config_file_uri", "inline_config_source_uri", "release_inline_config_uri_for_file"]
+__all__ = ["config_file_uri", "inline_config_source_uri", "installed_inline_change", "installed_upgrade_inline_uri", "release_inline_config_uri_for_file"]
 
 
 def config_file_uri(*, scope: str, scope_id: str, logical_name: str) -> str:
@@ -33,6 +37,40 @@ def inline_config_source_uri(*, logical_name: str) -> str:
         scope_id=load_distribution_id(),
         logical_name=logical_name,
     )
+
+
+def installed_inline_change(sources: tuple[ConfigSource, ...], *, logical_name: str) -> tuple[str, str] | None:
+    """只有挂载入口可切换发行来源，监听与重启不得顺带切换版本。"""
+    distribution = os.environ.get("BACKYARD_DISTRIBUTION")
+    if distribution not in {"standalone", "npm", "source-installed"}:
+        return None
+    previous = next((source.uri for source in sources if source.layer == "inline"), None)
+    if previous is None:
+        return None
+    current = inline_config_source_uri(logical_name=logical_name)
+    return None if previous == current else (previous, current)
+
+
+def installed_upgrade_inline_uri(sources: tuple[ConfigSource, ...], *, logical_name: str) -> str | None:
+    """比较已生效来源与当前安装包的身份，只接受同一发行类型的版本前进。"""
+    change = installed_inline_change(sources, logical_name=logical_name)
+    if change is None:
+        return None
+    previous, current = change
+    prefix = os.environ["BACKYARD_DISTRIBUTION"] + "-"
+    before, after = parse_resource_uri(previous), parse_resource_uri(current)
+    if before.scope != after.scope or before.kind != after.kind or before.tail_segments != after.tail_segments:
+        return None
+    old_id, new_id = before.scope_id, after.scope_id
+    if not (old_id.startswith(prefix) and new_id.startswith(prefix)):
+        return None
+    try:
+        old_version, new_version = (
+            Version(identity.removeprefix(prefix).replace("_", ".")) for identity in (old_id, new_id)
+        )
+    except InvalidVersion:
+        return None
+    return current if new_version > old_version else None
 
 
 def release_inline_config_uri_for_file(

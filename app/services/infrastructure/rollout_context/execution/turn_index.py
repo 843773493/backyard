@@ -6,7 +6,7 @@ import sqlite3
 
 from app.domain.itemized.enums import SemanticKind, TurnScope
 from app.domain.itemized.execution_admission import turn_admission_payload_hash
-from app.domain.itemized.hashing import validate_hash_token
+from app.domain.itemized.hashing import content_hash, validate_hash_token
 from app.domain.itemized.records import CanonicalItemRecord
 from app.services.infrastructure.rollout_context.storage.transaction import (
     strict_optional_non_negative_int,
@@ -114,7 +114,7 @@ class RolloutTurnIndexMixin:
             or acceptance_turn_id != item.turn_id
             or acceptance_ingress_id != accepted_ingress_id
             or stored_acceptance_key != acceptance_key
-            or payload_hash != item.content_hash
+            or payload_hash != content_hash(item.payload_kind, item.payload)
         ):
             raise RuntimeError(
                 f"checkpoint root acceptance identity 冲突: turn_id={item.turn_id}"

@@ -12,11 +12,10 @@ from websockets.sync.client import connect
 
 from app.gateway.credentials import FederationCredentialStore
 from app.protocol.gateway_http import TARGET_GATEWAY_ID_HEADER
+from tests.support.gateway_realtime import gateway_realtime_socket, receive_observation
 from tests.support.service_plugin_stream_probe import (
     OBSERVATION_BASE,
     install_stream_plugin,
-    plugin_realtime_socket,
-    receive_observation,
     subscribe_plugin_observation,
 )
 from tests.support.target_gateway_network import TargetGatewayNetwork
@@ -74,10 +73,10 @@ def test_federated_services_use_native_instance_for_http_and_streams(
     projected, = [item for item in alternate["items"] if item["gateway_id"] == gateway_b]
     second_connection, = {item["gateway_connection_id"] for item in projected["remote_gateways"]} - {connection_id}
     inventory = "/api/gateway/service-plugins/inventory"
-    for connection in (None, "rgw_missing"):
+    for connection, reason in ((None, "明确 gateway_connection_id"), ("rgw_missing", "未知远程 Gateway 连接: rgw_missing")):
         rejected = local.post(inventory, json={"gateway_id": gateway_b, "gateway_connection_id": connection},
             headers={"X-Request-ID": "plugin-rejected-route"})
-        assert rejected.status_code == 409 and "明确 gateway_connection_id" in rejected.text, rejected.text
+        assert rejected.status_code == 409 and reason in rejected.json()["detail"], rejected.text
         assert rejected.headers["X-Request-ID"] == "plugin-rejected-route"
     assert local.post(inventory, json={"gateway_id": gateway_b, "gateway_connection_id": second_connection}).status_code == 200
     socket_url = str(local.base_url).replace("http:", "ws:").rstrip("/") + base + "/socket/echo?package_version=1.0.0&marker=relay"
@@ -91,7 +90,7 @@ def test_federated_services_use_native_instance_for_http_and_streams(
         connect(socket_url, additional_headers={**socket_headers, "X-Backyard-Gateway-Connection-Id": connection_id}, open_timeout=5)
     assert conflicting.value.response.status_code == 409
     assert "头部与查询冲突" in json.loads(conflicting.value.response.body)["detail"]
-    with (plugin_realtime_socket(local) as observation,
+    with (gateway_realtime_socket(local) as observation,
           connect(socket_url, additional_headers=socket_headers, open_timeout=10, close_timeout=3) as socket):
         subscribe_plugin_observation(observation, 1, "/state/events", headers)
         assert receive_observation(observation)["status"] == 200

@@ -2,9 +2,9 @@
   "llm":{
     "providers":[
       {
-        "endpoint": "https://opencode.ai/zen/v1",
-        "model": "big-pickle",
-        "api_key": "${OPENCODE_ZEN_API_KEY}",
+        "endpoint": "https://provider.invalid/v1",
+        "model": "fixture-chat",
+        "api_key": "${TEST_REPLAY_API_KEY}",
         "custom_llm_provider": "openai"
       },
       {

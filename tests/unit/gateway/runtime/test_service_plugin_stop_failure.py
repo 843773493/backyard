@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import shutil
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
@@ -67,7 +69,7 @@ async def blocked_plugin(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     owner.client = httpx.AsyncClient(transport=httpx.MockTransport(shutdown))
 
     async def start(_key, slot: PluginSlot, *, parameters) -> None:
-        assert parameters == {}
+        assert parameters == slot.parameters
         assert slot.declaration is not None
         process = Mock(spec=ManagedProcess)
         process.is_alive.return_value = True
@@ -560,3 +562,131 @@ async def test_large_stderr_is_not_read_or_copied_into_failure_status(
     raw_logs = list(logs.rglob("*.log"))
     assert len(raw_logs) == 1
     assert raw_logs[0].read_bytes() == payload
+
+
+@pytest.fixture
+def desktop_binding(blocked_plugin, tmp_path):
+    owner, _, probe = blocked_plugin
+    owner.slots[owner.key(probe)].base_url = "http://127.0.0.1:12346"
+    source = Path.cwd() / "plugins/cua-driver"
+    package = tmp_path / "desktop"
+    package.mkdir()
+    manifest = json.loads((source / "plugin.jsonc").read_text())
+    manifest["target"] = native_plugin_target("python")
+    (package / "plugin.jsonc").write_text(json.dumps(manifest))
+    shutil.copyfile(source / "bridge.py", package / "bridge.py")
+    shutil.copytree(source / "skills", package / "skills")
+    owner.packages.install_directory(package)
+    return PluginBinding(package_id=manifest["package_id"], package_version=manifest["version"],
+                         plugin_id="desktop", enabled=True)
+
+
+async def test_desktop_setting_failure_revokes_old_endpoint_until_explicit_restart(blocked_plugin, desktop_binding):
+    owner, processes, _ = blocked_plugin
+    enabled = {"allow_foreground_control": True}
+    disabled = {"allow_foreground_control": False}
+    active = await owner.apply_binding(desktop_binding, revision="on", parameters=enabled)
+    assert active["state"] == "ready", active
+    instance = active["instance"]["instance_id"]
+    endpoint = owner.service_endpoint(desktop_binding, service_id="mcp", instance_id=instance)
+    previous = processes[-1]
+    previous.close.side_effect = TimeoutError("旧实例尚在运行")
+    failed = await owner.apply_binding(desktop_binding, revision="off", parameters=disabled)
+    assert failed["state"] == "failed" and "旧实例尚在运行" in failed["error"]
+    assert failed["instance"] == active["instance"] and endpoint.stopped.is_set()
+    with pytest.raises(LookupError):
+        owner.service_endpoint(desktop_binding, service_id="mcp", instance_id=instance)
+    unchanged = await owner.apply_binding(desktop_binding, revision="unrelated", parameters=disabled)
+    assert unchanged["state"] == "failed" and processes[-1] is previous and previous.close.call_count == 1
+    previous.close.side_effect = None
+    restored = await owner.apply_binding(desktop_binding, revision="recover", parameters=disabled, restart=True)
+    assert restored["state"] == "ready" and restored["instance"]["instance_id"] != instance
+    assert owner.slots[owner.key(desktop_binding)].parameters == disabled
+
+
+def test_desktop_setting_is_not_an_agent_or_template_permission(blocked_plugin, desktop_binding):
+    from app.agents.tools.workbench_settings import WorkbenchSettings
+    from app.schemas.gateway.plugin_templates import PluginTemplateContribution
+    from app.services.infrastructure.config.assisted_plugins import _fields
+
+    owner, _, _ = blocked_plugin
+    declaration = owner.declaration(desktop_binding)
+    schema = declaration.contributes.configuration
+    assert schema["properties"]["allow_foreground_control"]["default"] is False
+    assert "allow_foreground_control" not in _fields(schema)
+    with pytest.raises(ValueError, match="setting"):
+        WorkbenchSettings(action="set", setting="allow_foreground_control", value=True)
+    with pytest.raises(ValueError, match="只接受已安装的 workspace 插件"):
+        owner.validate_defaults({"plugins": {"workspace_defaults": {"entries": [
+            desktop_binding.model_dump(exclude_none=True),
+        ]}}})
+    with pytest.raises(ValueError, match="allow_foreground_control"):
+        PluginTemplateContribution(id="desktop", name="电脑操作", format_version=1, kind="configuration",
+                                   values={"auto_summarize": True, "allow_foreground_control": True})
+
+
+async def test_desktop_activation_excludes_protected_website_delivery(blocked_plugin, monkeypatch):
+    owner, processes, probe = blocked_plugin
+    original = owner.slots[owner.key(probe)]
+    original.base_url = "http://127.0.0.1:12346"
+    desktop = PluginBinding(package_id="backyard.cua-driver", package_version="1.0.0", plugin_id="desktop", enabled=True)
+    browser = PluginBinding(package_id="backyard.developer-tools", package_version="1.0.0", plugin_id="browser",
+                            workspace_id="00000000-0000-4000-8000-000000000001", enabled=True)
+    monkeypatch.setitem(owner.slots, owner.key(browser), replace(original, binding=browser, base_url="http://browser"))
+    monkeypatch.setattr(owner, "declaration_with_digest", lambda _: (original.declaration, original.package_digest))
+    monkeypatch.setattr(owner, "_start_parameters", AsyncMock(return_value={}))
+    monkeypatch.setattr(owner.skill_sources, "publish_plugin", Mock())
+    endpoint = Mock(url="http://browser/services/http", token="browser-token")
+    monkeypatch.setattr(owner, "_service_endpoint", lambda *args, **kwargs: endpoint)
+    isolated = True
+    reading = asyncio.Event()
+    resume = asyncio.Event()
+
+    async def status(url, *, headers, timeout):
+        assert url == endpoint.url + "/api/browsers/website-fill"
+        assert headers["X-Backyard-Resource-Owner"] == "gateway-website-fill"
+        assert headers["X-Backyard-Workspace-Id"] == browser.workspace_id
+        reading.set()
+        await resume.wait()
+        return httpx.Response(200, request=httpx.Request("GET", url), json={"data": {"isolated": isolated}})
+
+    monkeypatch.setattr(owner.client, "get", status)
+
+    async def fill():
+        async with owner.website_fill_delivery():
+            pytest.fail("不能在桌面插件启动后交付秘密")
+
+    try:
+        async with asyncio.timeout(5), owner.website_fill_delivery():
+            activation = asyncio.create_task(owner.apply_binding(desktop, revision="start", parameters={}))
+            await asyncio.sleep(0)
+            assert not reading.is_set() and not activation.done()
+        resume.set()
+        blocked = await activation
+        assert blocked["state"] == "failed" and "独占登录" in blocked["error"] and len(processes) == 1
+        isolated = False
+        reading.clear()
+        resume.clear()
+        async with asyncio.timeout(5):
+            activation = asyncio.create_task(owner.apply_binding(desktop, revision="retry", parameters={}, restart=True))
+            await reading.wait()
+            delivery = asyncio.create_task(fill())
+            await asyncio.sleep(0)
+            assert not delivery.done()
+            resume.set()
+            assert (await activation)["state"] == "ready"
+            with pytest.raises(PermissionError, match="电脑操作插件"):
+                await delivery
+        # 停止失败必须继续拒绝；只有确认原实例退出才恢复填充资格。
+        processes[-1].close.side_effect = TimeoutError("停止失败")
+        disabled = desktop.model_copy(update={"enabled": False})
+        assert (await owner.apply_binding(disabled, revision="off", parameters={}))["state"] == "failed"
+        with pytest.raises(PermissionError, match="电脑操作插件"):
+            await fill()
+        processes[-1].close.side_effect = None
+        await owner.apply_scope([], workspace_id=None, revision="removed")
+        async with owner.website_fill_delivery():
+            assert owner.key(desktop) not in owner.slots
+    finally:
+        resume.set()
+        owner.slots.pop(owner.key(browser), None)

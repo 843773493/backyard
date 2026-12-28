@@ -4,12 +4,16 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import replace
+from types import EllipsisType
 
 from app.domain.itemized.resource_activation import (
     ResourceActivationSnapshotRef,
     ResourceProvenanceRef,
 )
 from app.schemas.gateway.skill_sources import PluginSkillSourceDTO
+from app.services.infrastructure.rollout_context.runtime.context_sources.context_source_control_state import (
+    ContextSourceRebuildState,
+)
 from app.services.infrastructure.rollout_context.runtime.context_sources.delta import (
     source_content_hash,
 )
@@ -36,9 +40,11 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.state i
 def skill_catalog_from_activation(
     activation: ResourceActivationSnapshotRef,
     read_payload: Callable[[ResourceActivationSnapshotRef, ResourceProvenanceRef], object],
-    *, skill_name: str | None = None,
+    *, skill_name: str | None = None, pending_source_ids: tuple[str, ...] | None = None,
 ) -> SkillCatalogActivationSnapshot | None:
-    """按需恢复冻结 Skill binding；未指定名称时恢复包含 shadow 来源的完整目录。"""
+    """新加载按生效名称选择，待封存正文按原来源选择，目录登记读取全部来源。"""
+    if skill_name is not None and pending_source_ids is not None:
+        raise ValueError("Skill 名称与待封存来源不能同时选择")
     by_id = {binding.resource_id: binding for binding in activation.bindings if binding.resource_kind == "skill"}
     catalogs = tuple(binding for binding in by_id.values() if binding.facet == "catalog")
     if not catalogs:
@@ -75,11 +81,6 @@ def skill_catalog_from_activation(
             raise SkillCatalogSnapshotConflict("skill-catalog-snapshot-conflict: Skill name 重复")
         catalog_entries[name] = entry
     selected_name = None if skill_name is None else _normalize_skill_name(skill_name)
-    # 显式加载只消费 effective entry，不读取未选择及被覆盖来源的 metadata/正文。
-    # 完整恢复仍读取全部来源，供 preparation 登记与 tracked 来源恢复使用。
-    selected_uris = None if selected_name is None else {
-        entry["display_uri"] for name, entry in catalog_entries.items() if name == selected_name
-    }
     sources = {}
     activation_by_uri = {}
     for ref in by_id.values():
@@ -87,6 +88,18 @@ def skill_catalog_from_activation(
             if ref.display_uri in activation_by_uri:
                 raise SkillCatalogSnapshotConflict("skill-catalog-snapshot-conflict: 同来源 activation 重复")
             activation_by_uri[ref.display_uri] = ref
+    selected_uris = None
+    if selected_name is not None:
+        selected_uris = {catalog_entries[selected_name]["display_uri"]} if selected_name in catalog_entries else set()
+    elif pending_source_ids is not None:
+        # 同名 Skill 可能已被覆盖，只能沿原 activation 身份取回正文。
+        pending = frozenset(pending_source_ids)
+        selected_uris = {
+            uri for uri, ref in activation_by_uri.items()
+            if "skill:" + ref.resource_id.removesuffix(":activation") in pending
+        }
+        if len(selected_uris) != len(pending):
+            raise SkillCatalogSnapshotConflict("skill-selection-unavailable: 待封存选择缺少精确冻结正文")
     for metadata_ref in by_id.values():
         if metadata_ref.facet != "metadata" or (
             selected_uris is not None and metadata_ref.display_uri not in selected_uris
@@ -119,7 +132,7 @@ def skill_catalog_from_activation(
         raise SkillCatalogSnapshotConflict("skill-catalog-snapshot-conflict: Skill activation 缺少 metadata")
     entries = {}
     for name, entry in catalog_entries.items():
-        if selected_name is not None and name != selected_name:
+        if selected_uris is not None and entry["display_uri"] not in selected_uris:
             continue
         binding = sources.get(entry["display_uri"])
         if binding is None or binding.name != entry["name"] or binding.entry_identity != entry["entry_identity"]:
@@ -150,11 +163,14 @@ class SkillCatalogMixin:
                 raise SkillCatalogSnapshotConflict("skill-catalog-snapshot-conflict: 尚无冻结 Skill catalog")
             return self._skill_activation_snapshot
 
-        def register_skill_catalog(self, snapshot: SkillCatalogActivationSnapshot) -> None:
+        def register_skill_catalog(
+            self, snapshot: SkillCatalogActivationSnapshot, *,
+            rebuild: ContextSourceRebuildState | None | EllipsisType = ...,
+        ) -> None:
             """来源按原顺序登记一次；同名新 entry 保留原 tracked registration。"""
             descriptors = tuple(_skill_descriptor(binding) for binding in snapshot.sources.values())
             if descriptors:
-                self.register(*descriptors, binding_revision=snapshot.catalog_revision)
+                self.register(*descriptors, binding_revision=snapshot.catalog_revision, rebuild=rebuild)
             # entries 已包含在 sources 中；仅重排名称索引，不重复读取 rebuild 或持久控制状态。
             for binding in snapshot.entries.values():
                 self._install_registration(self._sources[f"skill:{binding.entry_identity}"])
@@ -175,7 +191,7 @@ class SkillCatalogMixin:
                 )
             self._skill_activation_snapshot = snapshot
 
-        def observe_frozen_tracked_skills(self) -> None:
+        def observe_frozen_tracked_skills(self, *, rebuild: ContextSourceRebuildState | None) -> None:
             """按原来源 identity 对账 tracked；同名覆盖不改绑，删除明确拒绝。"""
             snapshot = self.frozen_skill_catalog()
             observations = []
@@ -188,7 +204,7 @@ class SkillCatalogMixin:
                     raise RuntimeError("tracked-source-unavailable: 冻结 Skill 来源不存在: " + state.source_id)
                 observations.append((state.source_id, binding))
             for source_id, binding in observations:
-                self.observe(source_id, binding.body, revision=binding.activation_revision).require_tracked()
+                self.observe(source_id, binding.body, revision=binding.activation_revision, rebuild=rebuild).require_tracked()
 
         def load_skill(self, name: str, mode: SkillLoadMode = "snapshot", *, activation_snapshot: SkillCatalogActivationSnapshot | None = None) -> SkillLoadReceipt:
             if not isinstance(name, str) or not name.strip():

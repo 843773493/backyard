@@ -22,6 +22,7 @@ from langgraph.types import Overwrite
 
 from app.core.checkpoint_config import build_checkpoint_config
 from app.domain.itemized.compaction import ApplyCompactionCandidateIntent
+from app.domain.itemized.records import CanonicalItemRecord
 from app.services.infrastructure.rollout_context.checkpoint.codec.message_channel import (
     MessagesDeltaChannel,
     acheckpoint_messages,
@@ -35,6 +36,7 @@ from tests.integration.backend.sessions.rollout_context.test_langgraph_channel_c
     channel_owner,
 )
 from tests.integration.backend.sessions.rollout_context.test_rollout_checkpoint_saver import (
+    _checkpoint,
     _execution_scope,
 )
 from tests.support.rollout.compaction_application import (
@@ -56,6 +58,96 @@ def _graph(saver, mutation):
     graph.add_edge("first", "second")
     graph.add_edge("second", END)
     return graph.compile(checkpointer=saver)
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+async def test_delta_put_validates_each_parent_body_once_per_commit(channel_owner, monkeypatch, asynchronous):
+    saver, admission, user, sessions = channel_owner
+    decoded = []
+    parse = CanonicalItemRecord.from_dict
+
+    def observe(envelope):
+        decoded.append(envelope["item_id"])
+        return parse(envelope)
+
+    with _execution_scope(admission):
+        config = build_checkpoint_config(admission.thread_id)
+        root = _checkpoint("root", [])
+        root["channel_values"] = {"messages": _DeltaSnapshot([user])}
+        config = saver.put(config, root, {}, {"messages": "root"})
+        for key in ("first", "second"):
+            answer = AIMessage(id=key, content=f"原结果 {key}")
+            checkpoint = _checkpoint(key, [])
+            checkpoint["channel_values"] = {}
+            decoded.clear()
+            with monkeypatch.context() as patch:
+                patch.setattr(CanonicalItemRecord, "from_dict", staticmethod(observe))
+                if asynchronous:
+                    await saver.aput_writes(config, [("messages", [answer])], key, "model")
+                    config = await saver.aput(config, checkpoint, {}, {"messages": key})
+                else:
+                    saver.put_writes(config, [("messages", [answer])], key, "model")
+                    config = saver.put(config, checkpoint, {}, {"messages": key})
+            assert decoded.count(f"item-{user.id}") == 1
+            assert len(decoded) == len(set(decoded))
+        with RolloutCheckpointSaver(sessions) as cold:
+            restored = checkpoint_messages(cold, cold.get_tuple(config))
+            assert [item.content for item in restored] == [user.content, "原结果 first", "原结果 second"]
+
+
+def test_delta_counter_update_inherits_frozen_views(channel_owner, monkeypatch):
+    saver, admission, user, sessions = channel_owner
+    with _execution_scope(admission):
+        config = build_checkpoint_config(admission.thread_id)
+        root = _checkpoint("root", [])
+        root["channel_values"] = {"messages": _DeltaSnapshot([user])}
+        parent = saver.put(config, root, {}, {"messages": "root"})
+        child = _checkpoint("next", [], counter=1)
+        del child["channel_values"]["messages"]
+        child["channel_versions"]["messages"] = "root"
+        child["updated_channels"] = ["counter"]
+        storage = saver._storage.storage
+        created = []
+        create = storage._create_view
+
+        def record_view(*args, **kwargs):
+            created.append(kwargs.get("view_kind"))
+            return create(*args, **kwargs)
+
+        monkeypatch.setattr(storage, "_create_view", record_view)
+        saved = saver.put(parent, child, {}, {"counter": "next"})
+        assert created == []
+        with RolloutCheckpointSaver(sessions) as cold:
+            restored = cold.get_tuple(saved)
+            assert restored.checkpoint["channel_values"]["counter"] == 1
+            assert [item.id for item in checkpoint_messages(cold, restored)] == [user.id]
+
+
+def test_delta_put_rechecks_parent_bytes_after_replay(channel_owner, monkeypatch):
+    saver, admission, user, _sessions = channel_owner
+    with _execution_scope(admission):
+        config = build_checkpoint_config(admission.thread_id)
+        root = _checkpoint("root", [])
+        root["channel_values"] = {"messages": _DeltaSnapshot([user])}
+        parent = saver.put(config, root, {}, {"messages": "root"})
+        saver.put_writes(parent, [("messages", [AIMessage(id="answer", content="答复")])], "answer", "model")
+        path = saver._storage.storage.jsonl_path(admission.session_id, thread_id=admission.thread_id)
+        original = path.read_bytes()
+        corrupt = b"\xff" + original[1:]
+        append = saver._writer.append_checkpoint
+
+        def damage_parent(**kwargs):
+            path.write_bytes(corrupt)
+            return append(**kwargs)
+
+        monkeypatch.setattr(saver._writer, "append_checkpoint", damage_parent)
+        checkpoint = _checkpoint("answer", [])
+        checkpoint["channel_values"] = {}
+        with pytest.raises(RuntimeError, match="无法解码"):
+            saver.put(parent, checkpoint, {}, {"messages": "answer"})
+        assert path.read_bytes() == corrupt
+        path.write_bytes(original)
+        assert saver.get_tuple(config).checkpoint["id"] == "root"
 
 
 async def test_product_event_stream_commits_scheduler_before_tool_effect(channel_owner, monkeypatch):
@@ -117,12 +209,14 @@ async def test_product_event_stream_commits_scheduler_before_tool_effect(channel
     assert observations == [(("tools",), [user.id, "carrier"])]
     with saver._storage.storage.read_connection(admission.session_id, admission.thread_id) as connection:
         assert connection.execute(
-            "SELECT current.context_view_id=parent.context_view_id "
+            "SELECT current.context_view_id=parent.context_view_id,head.view_id=previous.view_id,"
+            "head.control_sequence>previous.control_sequence "
             "FROM branches branch JOIN checkpoints head ON head.checkpoint_id=branch.head_checkpoint_id "
+            "JOIN checkpoints previous ON previous.checkpoint_id=head.parent_checkpoint_id "
             "JOIN checkpoint_channels current ON current.checkpoint_id=head.checkpoint_id AND current.channel_name='messages' "
             "JOIN checkpoint_channels parent ON parent.checkpoint_id=head.parent_checkpoint_id AND parent.channel_name='messages' "
             "WHERE branch.status='active'",
-        ).fetchone() == (1,)
+        ).fetchone() == (1, 1, 1)
 
 
 @pytest.mark.parametrize("asynchronous", [False, True])
@@ -306,6 +400,18 @@ async def test_compaction_candidate_message_baseline_keeps_other_channel_replay_
         assert expected_view is not None
         intent = ApplyCompactionCandidateIntent(frozen, expected_view)
         adopted = saver.adopt_candidate(before.config, intent)
+        # 运行状态前移后，多个 checkpoint 共用压缩后的历史。重复采用仍指向原采用点。
+        next_step = _checkpoint("after-compaction", [], counter=1)
+        next_step["channel_values"] = {"counter": 1}
+        next_step["channel_versions"]["messages"] = adopted.checkpoint["channel_versions"]["messages"]
+        next_step["updated_channels"] = ["counter"]
+        saver.put(adopted.config, next_step, {}, {"counter": "after-compaction"})
+        with saver._storage.storage.read_connection(admission.session_id, admission.thread_id) as connection:
+            assert connection.execute(
+                "SELECT COUNT(*) FROM checkpoints WHERE view_id=("
+                "SELECT applied_view_id FROM context_compaction_candidates WHERE candidate_id=?)",
+                (frozen.candidate_id,),
+            ).fetchone() == (2,)
         replayed = saver.adopt_candidate(before.config, intent)
         assert replayed.config == adopted.config
         assert replayed.checkpoint["id"] == adopted.checkpoint["id"]

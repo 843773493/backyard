@@ -50,26 +50,25 @@ async def cancelable_next(
     close_upstream_stream: CloseUpstream,
 ) -> StreamItem:
     """读取一个元素，并保证取消时不遗留挂起的 ``anext`` 任务。"""
-    read_task = cancel_task = None
+    read_task = None
     try:
         if signal is None:
             return await anext(iterator)
         signal.raise_if_cancelled()
-        read_task = asyncio.create_task(anext(iterator))
-        cancel_task = asyncio.create_task(signal.wait())
-        await asyncio.wait(
-            {read_task, cancel_task},
-            return_when=asyncio.FIRST_COMPLETED,
-        )
-        await _cancel_and_wait(cancel_task)
+        # 同步广播直接唤醒本次读取，避免每帧创建并排空一个取消监听任务。
+        cancelled: asyncio.Future[str] = asyncio.get_running_loop().create_future()
+        hook = signal.add_hook(cancelled.set_result)
+        try:
+            read_task = asyncio.create_task(anext(iterator))
+            await asyncio.wait((read_task, cancelled), return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            signal.remove_hook(hook)
         signal.raise_if_cancelled()
         return read_task.result()
     except (asyncio.CancelledError, ScopeCancelledError) as cancellation:
         async def settle() -> None:
             if read_task is not None:
                 await _cancel_and_wait(read_task)
-            if cancel_task is not None:
-                await _cancel_and_wait(cancel_task)
             await _invoke_close(close_upstream_stream)
 
         try:

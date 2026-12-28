@@ -23,8 +23,8 @@ class SourceState:
     identity/revision 仍然有效，只是不能解析内部 locator。
 
     ``binding_revision`` 是目录/来源绑定版本，``latest_revision`` 是最近
-    观察的内容版本；``latest_visible_committed_revision`` 是成功 seal 事务
-    推进、由 receipt 确认的上下文可见版本。晚到的 desired 仍可 pending，
+    观察的内容版本；``latest_visible_committed_revision`` 表示当前执行已采用的
+    可见基准。异步采用时 ``adopted_control_revision`` 可领先于持久控制行。晚到的 desired 仍可 pending，
     内容 revision 允许 source owner 显式给出非空字符串，不承诺递增数字
     或固定 hash。
 
@@ -45,10 +45,18 @@ class SourceState:
     latest_content: str | None = None
     observed_revisions: list[str] = field(default_factory=list)
     pending_kind: Literal["activation", "delta", "rebuild"] | None = None
+    # 已采用但尚未读到提交回执的控制位置；下一次观察与该位置对应的 seal 同事务落盘。
+    adopted_control_revision: int | None = None
     persisted_state_revision: int = 0
     persisted_fields: tuple[object, ...] | None = None
     selection_sequence: int = 0
     latest_visible_selection_sequence: int = 0
+
+    @property
+    def control_revision(self) -> int:
+        if self.adopted_control_revision is None:
+            return self.persisted_state_revision
+        return self.adopted_control_revision + int(self.latest_revision != self.latest_visible_committed_revision)
 
     @property
     def tracked(self) -> bool:

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import shutil
 import sys
 from collections.abc import Mapping, Sequence
@@ -14,8 +15,6 @@ from langchain_core.messages import AIMessageChunk, HumanMessage
 from langgraph.checkpoint.base import empty_checkpoint
 
 from app.agents.providers import provider_http_client
-from app.agents.providers.litellm_chat import BackyardLiteLLMChatModel
-from app.agents.providers.openai_responses import BackyardOpenAIResponsesModel
 from app.agents.providers.wire_finalize import (
     chat_wire_params,
     chat_wire_profile,
@@ -46,9 +45,7 @@ from app.domain.itemized.epoch.tool_set import ToolSetSnapshot
 from app.domain.itemized.execution_admission import ExecutionAdmission
 from app.domain.itemized.hashing import sha256_jcs
 from app.domain.itemized.mutation_intents import MutationIntentOwner
-from app.runtime.network_proxy import ProxyRoutes
 from app.services.infrastructure.message_stream_store import (
-    MessageStreamNotFoundError,
     MessageStreamStore,
     MessageStreamSubscription,
     MessageStreamTerminalError,
@@ -69,6 +66,8 @@ from app.services.orchestration.message_stream.runtime import MessageStreamRunti
 from app.testing.model_stream import StreamFrame, get_protocol_codec, load_scenario
 from tests.harness.python.run_context import TestRunContext
 from tests.support.catalog_session_bundle import seed_catalog_session_bundle
+from tests.support.messages import accepted_stream_interrupt
+from tests.support.model_stream.replay_provider import replay_provider
 
 ProviderKind = Literal["chat", "responses"]
 InterruptStage = Literal["reasoning", "text", "tool_call"]
@@ -148,8 +147,9 @@ class _SSETransport(httpx.AsyncBaseTransport):
 class _TCPGatedSSEServer:
     """真实 TCP SSE 服务，发送目标 frame 后等待客户端关闭连接。"""
 
-    def __init__(self, frames: Sequence[bytes], *, pause_after: int) -> None:
+    def __init__(self, frames: Sequence[bytes], *, pause_after: int, complete_first: bool = False) -> None:
         self._frames = tuple(frames)
+        self._complete_first = complete_first
         self._pause_after = pause_after
         self._server: asyncio.Server | None = None
         self._handler_tasks: set[asyncio.Task[None]] = set()
@@ -159,6 +159,7 @@ class _TCPGatedSSEServer:
         self.server_closed = asyncio.Event()
         self.sent_frame_count = 0
         self.connection_count = 0
+        self.requests: list[bytes] = []
 
     @property
     def endpoint(self) -> str:
@@ -195,7 +196,7 @@ class _TCPGatedSSEServer:
                     content_length = int(line.split(b":", 1)[1].strip())
                     break
             if content_length:
-                await reader.readexactly(content_length)
+                self.requests.append(await reader.readexactly(content_length))
             writer.write(
                 b"HTTP/1.1 200 OK\r\n"
                 b"Content-Type: text/event-stream\r\n"
@@ -208,7 +209,7 @@ class _TCPGatedSSEServer:
                 writer.write(frame)
                 await writer.drain()
                 self.sent_frame_count = index + 1
-                if index == self._pause_after:
+                if index == self._pause_after and not (self._complete_first and self.connection_count == 1):
                     self.target_sent.set()
                     await reader.read()
                     self.client_closed.set()
@@ -239,7 +240,7 @@ class _TCPGatedSSEServer:
 
 
 class _BlockDeltaBarrierStore(MessageStreamStore):
-    """在首个 block.delta 落盘前暂停，制造提交与 interrupt 的竞态。"""
+    """在首个 block.delta 接纳前暂停，制造提交与 interrupt 的竞态。"""
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
@@ -361,26 +362,6 @@ def _target_frame_index(
             return index
     raise AssertionError(
         f"手写 SSE fixture 缺少目标阶段: provider={provider} stage={stage}"
-    )
-
-
-def _model(provider: ProviderKind, *, api_base: str | None = None):
-    if provider == "chat":
-        return BackyardLiteLLMChatModel(
-            model="openai/big-pickle",
-            api_key="test-key",
-            api_base=api_base or "https://opencode.ai/zen/v1",
-            custom_llm_provider="openai",
-            streaming=True,
-            proxy_routes=ProxyRoutes(()),        )
-    return BackyardOpenAIResponsesModel(
-        model="gpt-5.6-luna",
-        api_key="test-key",
-        api_base=api_base or "https://www.cctq.ai/v1",
-        custom_llm_provider="openai",
-        responses_store=False,
-        streaming=True,
-        proxy_routes=ProxyRoutes(()),
     )
 
 
@@ -556,28 +537,26 @@ async def _read_reconnect_terminal_event(
         await replay.aclose()
 
 
-async def _wait_for_event_on_disk(
-    resolver: object,
-    *,
-    session_id: str,
-    turn_stream_id: str,
-    event_type: str,
-) -> list[dict[str, object]]:
-    for _attempt in range(2000):
-        probe = MessageStreamStore(path_resolver=resolver)
-        try:
-            events = await probe.list_events(
-                session_id=session_id,
-                turn_stream_id=turn_stream_id,
-            )
-        except MessageStreamNotFoundError:
-            events = []
-        if any(event.get("type") == event_type for event in events):
-            return events
-        await asyncio.sleep(0.01)
-    raise AssertionError(
-        f"等待消息流事件超时: turn_stream_id={turn_stream_id} event_type={event_type}"
+async def _assert_interrupt_after_restart(store, resolver, writer, state, events) -> None:
+    restarted = MessageStreamStore(path_resolver=resolver)
+    reopened = await restarted.open_existing(
+        thread_id=writer.thread_id, session_id=writer.session_id,
+        turn_id=writer.turn_id, turn_stream_id=writer.turn_stream_id,
     )
+    snapshot = await reopened.snapshot()
+    payload = snapshot["payload"]
+    assert payload["stream_epoch"] != store.stream_epoch(writer.turn_stream_id)
+    assert snapshot["event_seq"] == payload["snapshot_seq"] == 2
+    assert payload["stream_status"] == "interrupted" and payload.get("failure") is None
+    assert payload["interrupt_state"] == state["interrupt_state"]
+    assert payload["active_state"]["kind"] == "terminal"
+    assert not payload["blocks"] and not payload["model_calls"] and not payload["tool_executions"]
+    restored = await restarted.list_events(session_id=writer.session_id, turn_stream_id=writer.turn_stream_id)
+    controls = [event for event in events if event["type"] in {"interrupt.requested", "stream.interrupted"}]
+    assert restored == [{**event, "event_seq": seq} for seq, event in enumerate(controls, 1)]
+    assert await _read_reconnect_terminal_event(
+        restarted, session_id=writer.session_id, turn_stream_id=writer.turn_stream_id, after_seq=1,
+    ) == restored[-1]
 
 
 async def _wait_for_worker_ready(
@@ -625,6 +604,7 @@ async def _consume_model(
             prepared["dispatch_ref"], snapshot,
             resource_refs=prepared["resource_refs"],
             provider_params=prepared["provider_params"],
+            wire_request=prepared["wire_request"],
         ),
     ):
         async for _chunk in model.astream(
@@ -690,7 +670,7 @@ async def test_handwritten_provider_interrupt_stops_pending_sse_read(
     observed: list[dict[str, object]] = []
     model = None
     try:
-        model = _model(provider)
+        model = replay_provider(provider)
         prepared, snapshot, model_call_id = (
             await _prepare_sealed_provider_request(
                 saver=saver,
@@ -744,7 +724,7 @@ async def test_handwritten_provider_interrupt_stops_pending_sse_read(
         coordinator = AgentLoopControlCoordinator(
             scope=scope,
             inbox=inbox,
-            writer=writer,
+            interrupt_decision=accepted_stream_interrupt(writer),
         )
         command_id = f"interrupt_{provider}_{stage}"
         command = await inbox.accept(
@@ -815,28 +795,7 @@ async def test_handwritten_provider_interrupt_stops_pending_sse_read(
         else:
             assert state["tool_calls"][0]["status"] in {"incomplete", "cancelled"}
 
-        restarted = MessageStreamStore(path_resolver=resolver)
-        restarted_writer = await restarted.open_existing(
-            thread_id=restarted._path_resolver.main_thread_id(session_id), session_id=session_id,
-            turn_id=writer.turn_id,
-            turn_stream_id=writer.turn_stream_id,
-        )
-        snapshot = await restarted_writer.snapshot()
-        assert snapshot["event_seq"] == events[-1]["event_seq"]
-        assert snapshot["payload"]["snapshot_seq"] == events[-1]["event_seq"]
-        assert snapshot["payload"]["stream_status"] == "interrupted"
-        assert snapshot["payload"].get("failure") is None
-        assert snapshot["payload"]["model_calls"] == state["model_calls"]
-        assert snapshot["payload"]["interrupt_state"] == state["interrupt_state"]
-        assert snapshot["payload"]["active_state"]["kind"] == "terminal"
-        reconnect_event = await _read_reconnect_terminal_event(
-            restarted,
-            session_id=session_id,
-            turn_stream_id=writer.turn_stream_id,
-            after_seq=int(events[-1]["event_seq"]) - 1,
-        )
-        assert reconnect_event["type"] == "stream.interrupted"
-        assert reconnect_event["event_seq"] == events[-1]["event_seq"]
+        await _assert_interrupt_after_restart(store, resolver, writer, state, events)
     finally:
         if model_task is not None and not model_task.done():
             await scope.cancel("test_cleanup")
@@ -906,7 +865,7 @@ async def test_handwritten_provider_tool_execution_interrupt_projects_unknown_re
     tool_task: asyncio.Task[str] | None = None
     model = None
     try:
-        model = _model(provider)
+        model = replay_provider(provider)
         ingress_message = HumanMessage(content="测试中断", id=ingress_id)
         ingress_message.response_metadata["turn_id"] = str(accepted["turn_id"])
         checkpoint = empty_checkpoint()
@@ -995,6 +954,7 @@ async def test_handwritten_provider_tool_execution_interrupt_projects_unknown_re
                         prepared["dispatch_ref"], sealed_snapshot,
                         resource_refs=prepared["resource_refs"],
                         provider_params=prepared["provider_params"],
+                        wire_request=prepared["wire_request"],
                     ),
                 ):
                     async for _chunk in model.astream(
@@ -1037,7 +997,7 @@ async def test_handwritten_provider_tool_execution_interrupt_projects_unknown_re
         coordinator = AgentLoopControlCoordinator(
             scope=scope,
             inbox=inbox,
-            writer=writer,
+            interrupt_decision=accepted_stream_interrupt(writer),
         )
         command = await inbox.accept(
             command_id=command_id,
@@ -1076,27 +1036,7 @@ async def test_handwritten_provider_tool_execution_interrupt_projects_unknown_re
         assert state["tool_executions"][0]["outcome"] == "outcome_unknown"
         assert state["tool_executions"][0]["completion_reason"] == "provider_failed"
 
-        restarted = MessageStreamStore(path_resolver=resolver)
-        restarted_writer = await restarted.open_existing(
-            thread_id=restarted._path_resolver.main_thread_id(session_id), session_id=session_id,
-            turn_id=writer.turn_id,
-            turn_stream_id=writer.turn_stream_id,
-        )
-        snapshot = await restarted_writer.snapshot()
-        assert snapshot["event_seq"] == events[-1]["event_seq"]
-        assert snapshot["payload"]["snapshot_seq"] == events[-1]["event_seq"]
-        snapshot_execution = snapshot["payload"]["tool_executions"][0]
-        assert snapshot_execution["outcome"] == "outcome_unknown"
-        assert snapshot_execution["status"] == "completed"
-        assert snapshot["payload"]["active_state"]["kind"] == "terminal"
-        reconnect_event = await _read_reconnect_terminal_event(
-            restarted,
-            session_id=session_id,
-            turn_stream_id=writer.turn_stream_id,
-            after_seq=int(events[-1]["event_seq"]) - 1,
-        )
-        assert reconnect_event["type"] == "stream.interrupted"
-        assert reconnect_event["event_seq"] == events[-1]["event_seq"]
+        await _assert_interrupt_after_restart(store, resolver, writer, state, events)
     finally:
         if tool_task is not None and not tool_task.done():
             await scope.cancel("test_cleanup")
@@ -1155,7 +1095,7 @@ async def test_handwritten_provider_interrupt_closes_real_tcp_sse_connection(
     model_task: asyncio.Task[None] | None = None
     model = None
     try:
-        model = _model(provider, api_base=server.endpoint)
+        model = replay_provider(provider, server.endpoint)
         prepared, snapshot, model_call_id = (
             await _prepare_sealed_provider_request(
                 saver=saver,
@@ -1193,11 +1133,11 @@ async def test_handwritten_provider_interrupt_closes_real_tcp_sse_connection(
             producer_task=model_task,
         )
         await asyncio.wait_for(server.target_sent.wait(), timeout=2)
-        persisted = await store.list_events(
+        retained = await store.list_events(
             session_id=session_id,
             turn_stream_id=writer.turn_stream_id,
         )
-        assert any(event["event_seq"] == target_event["event_seq"] for event in persisted)
+        assert any(event["event_seq"] == target_event["event_seq"] for event in retained)
         assert server.sent_frame_count == target_index + 1
         assert server.connection_count == 1
 
@@ -1205,7 +1145,7 @@ async def test_handwritten_provider_interrupt_closes_real_tcp_sse_connection(
         coordinator = AgentLoopControlCoordinator(
             scope=scope,
             inbox=inbox,
-            writer=writer,
+            interrupt_decision=accepted_stream_interrupt(writer),
         )
         command = await inbox.accept(
             command_id=f"tcp_interrupt_{provider}",
@@ -1236,7 +1176,7 @@ async def test_handwritten_provider_interrupt_closes_real_tcp_sse_connection(
 
 
 @pytest.mark.asyncio
-async def test_interrupt_during_block_delta_persistence_closes_started_block(
+async def test_interrupt_during_block_delta_admission_closes_started_block(
     message_stream_context: tuple[MessageStreamStore, SessionCatalogPathResolver, str],
 ) -> None:
     """delta 尚未线性化时中断，不能留下只有 block.started 的运行块。"""
@@ -1260,7 +1200,7 @@ async def test_interrupt_during_block_delta_persistence_closes_started_block(
                         "type": "text",
                         "id": "block_race",
                         "index": 0,
-                        "text": "尚未落盘",
+                        "text": "尚未接纳",
                     }
                 ]
             )
@@ -1272,7 +1212,7 @@ async def test_interrupt_during_block_delta_persistence_closes_started_block(
     coordinator = AgentLoopControlCoordinator(
         scope=scope,
         inbox=inbox,
-        writer=writer,
+        interrupt_decision=accepted_stream_interrupt(writer),
     )
     command = await inbox.accept(
         command_id="interrupt_block_delta_race",
@@ -1355,7 +1295,7 @@ async def test_tool_interrupt_reaps_real_subprocess_and_projects_unknown_result(
         coordinator = AgentLoopControlCoordinator(
             scope=scope,
             inbox=inbox,
-            writer=writer,
+            interrupt_decision=accepted_stream_interrupt(writer),
         )
         command = await inbox.accept(
             command_id="interrupt_real_subprocess",
@@ -1385,17 +1325,7 @@ async def test_tool_interrupt_reaps_real_subprocess_and_projects_unknown_result(
         assert execution["outcome"] == "outcome_unknown"
         assert execution["completion_reason"] == "provider_failed"
 
-        restarted = MessageStreamStore(path_resolver=resolver)
-        recovered_writer = await restarted.open_existing(
-            thread_id=restarted._path_resolver.main_thread_id(session_id), session_id=session_id,
-            turn_id=writer.turn_id,
-            turn_stream_id=writer.turn_stream_id,
-        )
-        snapshot = await recovered_writer.snapshot()
-        assert snapshot["payload"]["tool_executions"][0]["outcome"] == (
-            "outcome_unknown"
-        )
-        assert snapshot["payload"]["active_state"]["kind"] == "terminal"
+        await _assert_interrupt_after_restart(store, resolver, writer, state, events)
     finally:
         if process is not None and process.returncode is None:
             process.kill()
@@ -1413,44 +1343,47 @@ async def test_provider_pending_read_crash_recovers_execution_lost(
     model_stream_run: TestRunContext,
     provider: ProviderKind,
 ) -> None:
-    """Provider pending read 时进程消失，重启只能投影 execution_lost。"""
+    """上游已实收、尝试未提交时强退，冷恢复在终态已提交、展示未写时再次强退。"""
     _, resolver, session_id = message_stream_context
     frames = _scenario_frames(provider, "reasoning")
     codec = get_protocol_codec(_protocol(provider))
     wire_frames = tuple(codec.encode(frame) for frame in frames)
     target_index = _target_frame_index(frames, provider=provider, stage="reasoning")
-    server = _TCPGatedSSEServer(wire_frames, pause_after=target_index)
+    server = _TCPGatedSSEServer(wire_frames, pause_after=target_index, complete_first=True)
     await server.start()
-    ready_path = model_stream_run.artifacts_dir / f"crash-worker-{provider}.ready"
-    stderr_path = model_stream_run.artifacts_dir / f"crash-worker-{provider}.stderr.log"
     turn_id = f"job_provider_crash_{provider}"
     worker: asyncio.subprocess.Process | None = None
-    try:
-        # stderr 持续写正式产物，避免管道未消费阻塞 worker，也保留就绪超时原因。
+
+    async def start_worker(*, recover: bool) -> Path:
+        nonlocal worker
+        name = f"crash-worker-{provider}-{'recover' if recover else 'send'}"
+        ready_path = model_stream_run.artifacts_dir / f"{name}.ready"
+        stderr_path = model_stream_run.artifacts_dir / f"{name}.stderr.log"
         with stderr_path.open("xb") as stderr:
             worker = await asyncio.create_subprocess_exec(
-                sys.executable,
-                "-m",
-                "tests.support.model_stream.crash_worker",
-                "--provider",
-                provider,
-                "--endpoint",
-                server.endpoint,
-                "--sessions-root",
-                str(resolver.sessions_root),
-                "--session-id",
-                session_id,
-                "--turn-id",
-                turn_id,
-                "--ready-path",
-                str(ready_path),
-                cwd=Path.cwd(),
-                stdout=asyncio.subprocess.DEVNULL,
-                stderr=stderr,
+                sys.executable, "-m", "tests.support.model_stream.crash_worker",
+                "--provider", provider, "--endpoint", server.endpoint,
+                "--sessions-root", str(resolver.sessions_root), "--session-id", session_id,
+                "--turn-id", turn_id, "--ready-path", str(ready_path),
+                *(["--recover"] if recover else []),
+                cwd=Path.cwd(), stdout=asyncio.subprocess.DEVNULL, stderr=stderr,
             )
         await _wait_for_worker_ready(ready_path, worker, stderr_path=stderr_path)
+        return ready_path
+
+    try:
+        ready = await start_worker(recover=False)
         await asyncio.wait_for(server.target_sent.wait(), timeout=2)
-        assert worker.returncode is None
+        assert worker is not None and worker.returncode is None
+        first, request = server.requests
+        assert json.loads(first) == json.loads(request)
+        message, = json.loads(request)["messages" if provider == "chat" else "input"]
+        assert message["role"] == "user"
+        content = message["content"]
+        if isinstance(content, list):
+            part, = content
+            content = part["text"]
+        assert content == "测试后端崩溃恢复"
 
         probe = MessageStreamStore(path_resolver=resolver)
         probe_writer = await probe.open_existing(
@@ -1461,20 +1394,50 @@ async def test_provider_pending_read_crash_recovers_execution_lost(
             session_id=session_id,
             turn_stream_id=probe_writer.turn_stream_id,
         )
-        assert any(
-            event["type"] == "block.delta"
-            and event.get("payload", {}).get("carrier_type")
-            in {"reasoning", "reasoning_content", "thinking"}
-            for event in before_crash
-        )
+        # 原进程确已展示思考，独立 reader 只能读到持久控制事实。
+        assert ready.read_text(encoding="utf-8") == probe_writer.turn_stream_id
+        assert before_crash == []
 
         worker.kill()
         await asyncio.wait_for(worker.wait(), timeout=12)
         await asyncio.wait_for(server.client_closed.wait(), timeout=2)
         assert server.sent_frame_count == target_index + 1
 
+        thread_id = resolver.main_thread_id(session_id)
+
+        def assert_attempt_absent(cold: RolloutCheckpointSaver) -> None:
+            assert cold.find_sealed_context_for_provider_creation(
+                session_id, thread_id, plan_creation_idempotency_key=f"{turn_id}:assembly",
+            ) is None
+            with cold._storage.storage.read_connection(session_id, thread_id) as connection:
+                assert connection.execute(
+                    "SELECT attempt,provider_received,outcome FROM model_calls",
+                ).fetchall() == [(1, 1, "completed")]
+
+        with RolloutCheckpointSaver(resolver.sessions_root) as cold:
+            admission = cold.execution_admission_for_job(session_id, thread_id=thread_id, job_id=f"job_{turn_id}")
+            assert cold.execution_terminal_result(admission) is None
+            assert_attempt_absent(cold)
+            original, = cold.read_canonical_items(session_id, thread_id)
+            assert (original.semantic_kind, original.payload) == ("user_input", "测试后端崩溃恢复")
+
+        marker = await start_worker(recover=True)
+        worker.kill()
+        await asyncio.wait_for(worker.wait(), timeout=12)
+        commit_id = int(marker.read_text(encoding="utf-8"))
         restarted = MessageStreamStore(path_resolver=resolver)
-        assert await restarted.reconcile_unfinished_streams(terminal_status_writer=RolloutCheckpointSaver(resolver.sessions_root)) == 1
+        assert await restarted.list_events(
+            session_id=session_id, turn_stream_id=probe_writer.turn_stream_id,
+        ) == before_crash
+        with RolloutCheckpointSaver(resolver.sessions_root) as cold:
+            terminal = cold.execution_terminal_result(admission)
+            assert terminal is not None and (terminal.commit_id, terminal.outcome) == (commit_id, "execution_lost")
+            assert await restarted.reconcile_unfinished_streams(terminal_status_writer=cold) == 1
+            assert await restarted.reconcile_unfinished_streams(terminal_status_writer=cold) == 0
+            assert cold.execution_terminal_result(admission) == terminal
+            assert_attempt_absent(cold)
+            assert tuple(cold.read_canonical_items(session_id, thread_id)) == (original,)
+        assert server.connection_count == len(server.requests) == 2
         recovered_writer = await restarted.open_existing(
             thread_id=restarted._path_resolver.main_thread_id(session_id), session_id=session_id,
             turn_id=turn_id,
@@ -1484,7 +1447,8 @@ async def test_provider_pending_read_crash_recovers_execution_lost(
             turn_stream_id=recovered_writer.turn_stream_id,
         )
         assert events[:len(before_crash)] == before_crash
-        assert [event["type"] for event in events][-1] == "stream.failed"
+        assert [event["type"] for event in events[len(before_crash):]] == ["stream.failed"]
+        assert _event_payload(events[-1])["terminal_commit_id"] == commit_id
         assert "stream.interrupted" not in [event["type"] for event in events]
 
         state = await restarted.get_state(recovered_writer.turn_stream_id)

@@ -54,11 +54,11 @@ class SessionGoalService:
         if thread_id != await self._session_service.resolve_main_thread(session_id):
             raise GoalRequestRejected("Goal 只属于 Session main thread，child thread 不得读取、创建或修改 Goal")
 
-    def started_owner(self, session_id: str, thread_id: str) -> str | None:
-        """JOB_STARTED 同步发布边界冻结归属；无 await，不与同进程写入交错。"""
+    def started_owner(self, session_id: str, thread_id: str) -> tuple[str, int] | None:
+        """在 JOB_STARTED 同步发布边界从同一次读取冻结 Goal 身份与控制版本。"""
         goal = self._store.goal_read(session_id)
         if goal is not None and goal.thread_id == thread_id and goal.status == GoalStatus.active:
-            return goal.goal_id
+            return goal.goal_id, goal.control_revision
         return None
 
     async def get(self, session_id: str) -> SessionGoalStateDTO | None:

@@ -6,9 +6,6 @@ import sqlite3
 import pytest
 
 from app.domain.itemized.hashing import canonical_json_bytes
-from app.services.infrastructure.rollout_context.assembly.content_store import (
-    store_snapshot,
-)
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
@@ -16,9 +13,10 @@ from tests.integration.backend.sessions.test_checkpoint_message_groups import _s
 from tests.integration.backend.sessions.test_checkpoint_message_groups import (
     group_case as group_case,  # noqa: PLC0414 - 真实消息组按当前测试文件隔离工作区
 )
+from tests.support.sealed_request_audit import sealed_request_inputs
 
 
-@pytest.fixture(params=["cold_read", "encode"])
+@pytest.fixture(params=["cold_read", "dispatch"])
 def assembly_batch(tmp_path, group_case, frozen_provider_prepare, request):
     session, _, messages, _ = group_case
     # 一个工具消息的长 content parts 由真实 checkpoint 写入同一 item commit。
@@ -31,30 +29,27 @@ def assembly_batch(tmp_path, group_case, frozen_provider_prepare, request):
     thread = config["configurable"]["thread_id"]
     storage = saver._storage.storage
     path = storage.index_path(session, thread_id=thread)
-    snapshot_value = json.loads(canonical_json_bytes(original.to_dict()))
+    # 普通采用只保留选集。通过实际选中的正文定位同一提交中的中间成员。
+    selected = [entry.ref.ref_id for entry in original.selection if entry.included and entry.ref.ref_type == "canonical_item"]
+    captured = [item.item_id for item in saver.read_canonical_items(session, thread, item_ids=selected)
+                if b"assembly-boundary:" in canonical_json_bytes(item.payload)]
+    assert len(captured) == 32
+    member = captured[17]
     with sqlite3.connect(path) as connection:
-        encoded = connection.execute(
-            "SELECT snapshot_json FROM context_assemblies WHERE assembly_id=?", (original.assembly_id,),
-        ).fetchone()[0]
-        captured = {node["item_id"] for row in connection.execute("SELECT body_json FROM assembly_content_nodes")
-                    if (node := json.loads(row[0]))["kind"] == "canonical"}
-        assert len(captured) == 32
-        member = sorted(captured)[17]
-        commit_id = connection.execute(
+        commit_id, = connection.execute(
             "SELECT commit_id FROM item_catalog WHERE item_id=?", (member,),
-        ).fetchone()[0]
+        ).fetchone()
 
     def read():
         if request.param == "cold_read":
             with RolloutCheckpointSaver(storage.sessions_dir) as cold:
-                return cold.get_context_assembly(session, thread, assembly_id=original.assembly_id).to_dict()
-        with sqlite3.connect(path) as connection:
-            connection.execute("BEGIN IMMEDIATE")
-            result = store_snapshot(connection, snapshot_value)
-            connection.rollback()
-            return result
+                snapshot = cold.get_context_assembly(session, thread, assembly_id=original.assembly_id)
+                assert snapshot.to_dict() == original.to_dict()
+                return sealed_request_inputs(cold, session, thread, snapshot)
+        return sealed_request_inputs(saver, session, thread, original)
 
-    expected = original.to_dict() if request.param == "cold_read" else encoded
+    expected = read()
+    assert "assembly-boundary:17:" in json.dumps(expected)
     return read, expected, path, commit_id, member, storage.jsonl_path(session, thread_id=thread)
 
 

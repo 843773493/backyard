@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import pytest
 
@@ -53,7 +54,8 @@ def test_read_snapshot_cleanup_attempts_every_release(
     original = canonical.read_bytes()
     items = storage.read_items(case.session, case.thread)
     snapshot = storage.open_read_snapshot(case.session, case.thread)
-    assert snapshot.connection.in_transaction
+    held = snapshot.connection
+    assert held.in_transaction
     rollback_error = sqlite3.OperationalError("读取事务回滚失败")
     close_error = sqlite3.OperationalError("读取连接关闭失败")
     rollback, close = sqlite3.Connection.rollback, sqlite3.Connection.close
@@ -61,14 +63,14 @@ def test_read_snapshot_cleanup_attempts_every_release(
 
     def failed_rollback(connection: _RolloutSQLiteConnection) -> None:
         rollback(connection)
-        if connection is snapshot.connection:
+        if connection is held:
             calls.append("rollback")
             if fault != "close":
                 raise rollback_error
 
     def failed_close(connection: _RolloutSQLiteConnection) -> None:
         close(connection)
-        if connection is snapshot.connection:
+        if connection is held:
             calls.append("close")
             if fault != "rollback":
                 raise close_error
@@ -85,14 +87,14 @@ def test_read_snapshot_cleanup_attempts_every_release(
         assert calls == ["rollback", "close"]
         assert snapshot.closed
         with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
-            snapshot.connection.execute("SELECT 1")
+            held.execute("SELECT 1")
         _assert_writer_available(case)
         snapshot.close()
         assert calls == ["rollback", "close"]
         assert canonical.read_bytes() == original
         assert storage.read_items(case.session, case.thread) == items
     finally:
-        close(snapshot.connection)
+        close(held)
         snapshot.file_lock.release()
 
 
@@ -130,7 +132,7 @@ def test_failed_snapshot_construction_releases_connection_and_lock(
         locks.append(lock)
         return lock
 
-    def reject_schema(_connection: sqlite3.Connection) -> None:
+    def reject_schema(_connection: sqlite3.Connection, _index: Path, *, expected_version: int | None) -> None:
         raise original_error
 
     def failed_close(connection: _RolloutSQLiteConnection) -> None:
@@ -143,7 +145,7 @@ def test_failed_snapshot_construction_releases_connection_and_lock(
         with monkeypatch.context() as patch:
             patch.setattr(storage, "_connect", capture_connect)
             patch.setattr(maintenance, "read_lock", capture_lock)
-            patch.setattr(maintenance, "_validate_schema_state", reject_schema)
+            patch.setattr(maintenance, "_validate_open_schema", reject_schema)
             patch.setattr(_RolloutSQLiteConnection, "close", failed_close)
             with pytest.raises(BaseException) as caught:
                 storage.open_read_snapshot(case.session, case.thread)

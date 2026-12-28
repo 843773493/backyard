@@ -70,7 +70,7 @@ function gatewayWorkspace(
     affected_workspace_ids: [], removable: true, system_default: false,
     runtime_action: connectionKind === "remote_gateway" ? "reconnect_remote_gateway" : "safe_restart_managed_backend",
     remote_gateways: connectionKind === "remote_gateway" ? [{
-      gateway_connection_id: "remote_gateway_dev", gateway_id: "gateway_dev", name: "开发服务器",
+      gateway_connection_id: "remote_gateway_dev", registration_id: "b".repeat(32), gateway_id: "gateway_dev", name: "开发服务器",
       host: "192.0.2.10", port: 22, username: "developer", ssh_config_host: "dev-server",
       remote_gateway_port: 8014, restart_required: false, status: "connected", generation: 1, attempt: 0, actions: [],
     }] : [],

@@ -692,7 +692,7 @@ async def started_tool_attempt(
 
         writer = await runner_case.container.message_stream_store.open(
             session_id=session_id, thread_id=thread_id, turn_id=admission.turn_id,
-            job_id=admission.job_id,
+            job_id=admission.job_id, execution_id=admission.execution_id,
         )
         sink = CanonicalItemSink(
             saver, session_id=session_id, thread_id=thread_id, checkpoint_ns="",
@@ -845,62 +845,73 @@ async def test_restart_closes_original_tool_attempt_before_internal_prepare(
     assert await runtime.reconcile_stale_executions() == 2
     terminals = [item for item in restarted._storage.storage.read_items(session_id, thread_id)
                  if item.semantic_kind == "tool_result"]
-    assert len(terminals) == (2 if carrier is not None else 1)
-    terminal, = [item for item in terminals if item.item_id == completion.item_id]
-    if carrier is not None:
-        restored_carrier, = [item for item in terminals if item.item_id != completion.item_id]
-        assert restored_carrier.to_dict() == carrier.to_dict()
-    assert terminal.item_id == completion.item_id
-    assert terminal.turn_id == admission.turn_id
-    assert terminal.projection_identity.model_call_id == completion.model_call_id
-    assert terminal.producer_ref == {
-        "producer_kind": "tool", "producer_id": completion.tool_attempt_id,
-        "invocation_id": completion.model_call_id,
-    }
-    expected_payload = {
-        "tool_call_id": completion.tool_call_id,
-        "tool_invocation_id": completion.tool_invocation_id,
-        "tool_attempt_id": completion.tool_attempt_id,
-        "result_id": completion.tool_attempt_id, "name": "invoke_extension_tool",
-        "content": projected_content, "tool_outcome": outcome,
-        "execution_confirmed": outcome != "unknown",
-    }
-    if committed is None:
-        expected_payload["tool_execution"] = {
-            "session_id": session_id, "thread_id": thread_id, "turn_stream_id": stream_id,
-            "tool_invocation_id": completion.tool_invocation_id,
-            "tool_attempt_id": completion.tool_attempt_id, "tool_execution_id": completion.tool_attempt_id,
-            "started_seq": started_event["event_seq"], "started_at": started_event["payload"]["started_at"],
-            "execution_completed_at": None, "status": "failed", "outcome": "outcome_unknown",
-        }
-    assert terminal.payload == expected_payload
-    if committed is not None:
-        assert terminal.to_dict() == committed.to_dict()
+    if committed_outcome is None:
+        assert terminals == []
         assert jsonl_path.read_bytes() == original_bytes
+        with restarted._storage.storage.read_connection(session_id, thread_id) as connection:
+            assert connection.execute(
+                "SELECT outcome FROM model_calls WHERE model_call_id=?", (completion.model_call_id,),
+            ).fetchone() == ("unknown",)
     else:
-        assert jsonl_path.read_bytes().startswith(original_bytes)
-    with restarted._storage.storage.read_connection(session_id, thread_id) as connection:
-        assert connection.execute(
-            "SELECT execution_id,turn_id FROM item_catalog WHERE item_id=?", (terminal.item_id,),
-        ).fetchone() == (admission.execution_id, admission.turn_id)
-        assert connection.execute(
-            "SELECT outcome FROM model_calls WHERE model_call_id=?", (completion.model_call_id,),
-        ).fetchone() == ("unknown",)
+        assert len(terminals) == (2 if carrier is not None else 1)
+        terminal, = [item for item in terminals if item.item_id == completion.item_id]
+        if carrier is not None:
+            restored_carrier, = [item for item in terminals if item.item_id != completion.item_id]
+            assert restored_carrier.to_dict() == carrier.to_dict()
+        assert terminal.item_id == completion.item_id
+        assert terminal.turn_id == admission.turn_id
+        assert terminal.projection_identity.model_call_id == completion.model_call_id
+        assert terminal.producer_ref == {
+            "producer_kind": "tool", "producer_id": completion.tool_attempt_id,
+            "invocation_id": completion.model_call_id,
+        }
+        expected_payload = {
+            "tool_call_id": completion.tool_call_id,
+            "tool_invocation_id": completion.tool_invocation_id,
+            "tool_attempt_id": completion.tool_attempt_id,
+            "result_id": completion.tool_attempt_id, "name": "invoke_extension_tool",
+            "content": projected_content, "tool_outcome": outcome,
+            "execution_confirmed": outcome != "unknown",
+        }
+        if committed is None:
+            expected_payload["tool_execution"] = {
+                "session_id": session_id, "thread_id": thread_id, "turn_stream_id": stream_id,
+                "tool_invocation_id": completion.tool_invocation_id,
+                "tool_attempt_id": completion.tool_attempt_id, "tool_execution_id": completion.tool_attempt_id,
+                "started_seq": started_event["event_seq"], "started_at": started_event["payload"]["started_at"],
+                "execution_completed_at": None, "status": "failed", "outcome": "outcome_unknown",
+            }
+        assert terminal.payload == expected_payload
+        if committed is not None:
+            assert terminal.to_dict() == committed.to_dict()
+            assert jsonl_path.read_bytes() == original_bytes
+        else:
+            assert jsonl_path.read_bytes().startswith(original_bytes)
+        with restarted._storage.storage.read_connection(session_id, thread_id) as connection:
+            assert connection.execute(
+                "SELECT execution_id,turn_id FROM item_catalog WHERE item_id=?", (terminal.item_id,),
+            ).fetchone() == (admission.execution_id, admission.turn_id)
+            assert connection.execute(
+                "SELECT outcome FROM model_calls WHERE model_call_id=?", (completion.model_call_id,),
+            ).fetchone() == ("unknown",)
     assert _facts(runner_case, session_id, thread_id)[0][0][3] == "execution_lost"
     events = await cold_streams.list_events(session_id=session_id, turn_stream_id=stream_id)
     completed = [event for event in events if event["type"] == "tool.completed"]
-    assert len(completed) == 1
-    event, = completed
-    assert event["event_id"] == f"tool-terminal:{terminal.item_id}"
-    assert event["tool_attempt_id"] == completion.tool_attempt_id
-    assert event["payload"]["result"] == projected_content
-    assert event["payload"]["outcome"] == (
-        "outcome_unknown" if outcome == "unknown" else "success" if outcome == "success" else "provider_error"
-    )
-    assert event["payload"]["completion_reason"] == (
-        "execution_lost" if outcome == "unknown" else "user_interrupt" if outcome == "cancelled" else "tool_completed"
-    )
-    assert event["event_seq"] < events[-1]["event_seq"]
+    if committed_outcome is None:
+        assert completed == []
+    else:
+        assert len(completed) == 1
+        event, = completed
+        assert event["event_id"] == f"tool-terminal:{terminal.item_id}"
+        assert event["tool_attempt_id"] == completion.tool_attempt_id
+        assert event["payload"]["result"] == projected_content
+        assert event["payload"]["outcome"] == (
+            "outcome_unknown" if outcome == "unknown" else "success" if outcome == "success" else "provider_error"
+        )
+        assert event["payload"]["completion_reason"] == (
+            "execution_lost" if outcome == "unknown" else "user_interrupt" if outcome == "cancelled" else "tool_completed"
+        )
+        assert event["event_seq"] < events[-1]["event_seq"]
     assert events[-1]["type"] == "stream.failed"
     recovered_bytes = jsonl_path.read_bytes()
     assert await runtime.reconcile_stale_executions() == 0
@@ -924,11 +935,15 @@ async def test_restart_closes_original_tool_attempt_before_internal_prepare(
         assert restored is not None
         restored_messages = restored.checkpoint["channel_values"]["messages"]
         results = [message for message in restored_messages if isinstance(message, ToolMessage)]
-        assert len(results) == 1
-        assert results[0].content == projected_content
-        assert results[0].tool_call_id == "recovery-original-call"
-        assert results[0].status == ("success" if outcome == "success" else "error")
-        assert results[0].response_metadata["execution_confirmed"] is (outcome != "unknown")
+        if committed_outcome is None:
+            assert results == []
+            assert not [message for message in restored_messages if isinstance(message, AIMessage) and message.tool_calls]
+        else:
+            assert len(results) == 1
+            assert results[0].content == projected_content
+            assert results[0].tool_call_id == "recovery-original-call"
+            assert results[0].status == ("success" if outcome == "success" else "error")
+            assert results[0].response_metadata["execution_confirmed"] is (outcome != "unknown")
         with cold._storage.storage.read_connection(session_id, thread_id) as connection:
             (notice_id,), = connection.execute(
                 "SELECT item_id FROM item_catalog WHERE execution_id=? AND semantic_kind='runtime_notice'",
@@ -948,7 +963,8 @@ async def test_restart_closes_original_tool_attempt_before_internal_prepare(
         # 与 graph 的消息 reducer 一致：先恢复 checkpoint，再合入本次已接受输入。
         request_messages = tuple(add_messages(restored_messages, [internal_input]))
         frozen_request_messages = [message.model_dump(mode="json") for message in request_messages]
-        assert [message.type for message in request_messages] == ["human", "ai", "tool", "human"]
+        expected = ["human", "human"] if committed_outcome is None else ["human", "ai", "tool", "human"]
+        assert [message.type for message in request_messages] == expected
         assert request_messages[-1].id == message_id
         manager = ContextSourceManager(
             owner=ContextSourceOwnerKey(session_id, thread_id), control_state_port=cold,
@@ -973,8 +989,13 @@ async def test_restart_closes_original_tool_attempt_before_internal_prepare(
             assert prepared["tools"] == list(selected.tools)
             prepared_results = [message for message in prepared["messages"] if isinstance(message, ToolMessage)]
             assert len(prepared_results) == 1
-            assert prepared_results[0].content == projected_content
-            assert prepared_results[0].response_metadata["tool_outcome"] == outcome
+            if committed_outcome is None:
+                assert prepared_results[0].tool_call_id == "recovery-original-call"
+                assert "结果未知，可能已执行，先核实" in prepared_results[0].content
+                assert prepared_results[0].status == "error"
+            else:
+                assert prepared_results[0].content == projected_content
+                assert prepared_results[0].response_metadata["tool_outcome"] == outcome
             assert [message.model_dump(mode="json") for message in request_messages] == frozen_request_messages
         recovered_terminals = [item for item in cold._storage.storage.read_items(session_id, thread_id)
                                if item.semantic_kind == "tool_result"]

@@ -180,7 +180,15 @@ class BackgroundMailboxMixin:
         ).fetchall()
         return [(row[0], row[1], BackgroundToolResultIdentity.model_validate_json(row[2])) for row in rows]
 
-    def acknowledge_background_consumption(self, consumption_id: str, *, if_present: bool = False) -> None:
+    def background_consumption_pending(self, consumption_id: str) -> bool:
+        """未完成的消费也需交由写事务核验，不能把提前确认当成未登记。"""
+        self._ensure_open()
+        return self._connection.execute(
+            "SELECT 1 FROM background_consumptions WHERE consumption_id=? AND acknowledged=0",
+            (consumption_id,),
+        ).fetchone() is not None
+
+    def acknowledge_background_consumption(self, consumption_id: str) -> None:
         with self._write_transaction() as connection:
             row = connection.execute(
                 "SELECT interrupted,timed_out,acknowledged,thread_id,after_sequence,through_sequence "
@@ -188,8 +196,6 @@ class BackgroundMailboxMixin:
                 (consumption_id,),
             ).fetchone()
             if row is None:
-                if if_present:
-                    return
                 raise KeyError(consumption_id)
             if not (row["interrupted"] or row["timed_out"]):
                 raise RuntimeError("邮箱消费尚未 durable 完成，拒绝 ack")

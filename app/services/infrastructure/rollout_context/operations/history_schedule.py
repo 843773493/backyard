@@ -50,22 +50,30 @@ class RolloutHistorySchedule:
         )
 
     def register(self, session_id: str, thread_id: str) -> None:
-        """先登记，再发布历史变更。重复写入保留最早期限，同时刷新结算令牌。"""
+        """原 Thread 写锁内先登记。待领取时只提前期限，已领取时撤销旧结算资格。"""
         with closing(self._database.connection()) as connection:
             connection.execute(
-                "INSERT INTO history_prune_due VALUES (?, ?, ?, ?) "
+                "INSERT INTO history_prune_due VALUES (?, ?, ?, 'pending') "
                 "ON CONFLICT(session_id, thread_id) DO UPDATE SET "
-                "due_at=min(due_at, excluded.due_at), token=excluded.token",
-                (session_id, thread_id, datetime.now(UTC).isoformat(), uuid4().hex),
+                "due_at=min(due_at, excluded.due_at), token=excluded.token "
+                "WHERE token<>excluded.token OR due_at>excluded.due_at",
+                (session_id, thread_id, datetime.now(UTC).isoformat()),
             )
 
-    def due(self, now: datetime) -> tuple[HistoryPruneDue, ...]:
-        with closing(self._database.connection()) as connection:
-            return tuple(HistoryPruneDue(*row) for row in connection.execute(
-                "SELECT session_id, thread_id, token FROM history_prune_due WHERE due_at<=? "
+    def claim_due(self, now: datetime) -> tuple[HistoryPruneDue, ...]:
+        """领取时才写结算令牌。崩溃后仍按原期限重新领取，旧令牌不能结算。"""
+        with closing(self._database.connection()) as connection, connection:
+            connection.execute("BEGIN IMMEDIATE")
+            batch = tuple(HistoryPruneDue(*row, uuid4().hex) for row in connection.execute(
+                "SELECT session_id, thread_id FROM history_prune_due WHERE due_at<=? "
                 "ORDER BY due_at, session_id, thread_id LIMIT ?",
                 (now.isoformat(), HISTORY_PRUNE_BATCH),
             ))
+            connection.executemany(
+                "UPDATE history_prune_due SET token=? WHERE session_id=? AND thread_id=?",
+                ((item.token, item.session_id, item.thread_id) for item in batch),
+            )
+            return batch
 
     def settle(self, item: HistoryPruneDue, *, next_due: datetime | None = None) -> None:
         key = (item.session_id, item.thread_id, item.token)
@@ -76,7 +84,7 @@ class RolloutHistorySchedule:
                 )
             else:
                 connection.execute(
-                    "UPDATE history_prune_due SET due_at=? WHERE session_id=? AND thread_id=? AND token=?",
+                    "UPDATE history_prune_due SET due_at=?, token='pending' WHERE session_id=? AND thread_id=? AND token=?",
                     (next_due.isoformat(), *key),
                 )
 
@@ -92,8 +100,8 @@ class RolloutHistorySchedule:
         with closing(self._database.connection()) as connection, connection:
             connection.execute("BEGIN IMMEDIATE")
             connection.executemany(
-                "INSERT INTO history_prune_due VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING",
-                ((session, thread, now.isoformat(), uuid4().hex) for session, thread in owners),
+                "INSERT INTO history_prune_due VALUES (?, ?, ?, 'pending') ON CONFLICT DO NOTHING",
+                ((session, thread, now.isoformat()) for session, thread in owners),
             )
             if position is None:
                 connection.execute("DELETE FROM history_prune_bootstrap WHERE singleton=1")

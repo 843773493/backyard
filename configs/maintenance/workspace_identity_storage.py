@@ -14,6 +14,9 @@ from app.gateway.control.gateway_registry.snapshot import read_workspace_registr
 from app.gateway.control.gateway_state._schema import _migrate_workspace_owner_schema
 from app.gateway.federation import FEDERATION_PROTOCOL_VERSION
 from app.gateway.registry import GatewayWorkspaceRegistry, WorkspaceTarget
+from app.gateway.registry.migrations.v14_json_to_v15_json import (
+    register_migrated_connections,
+)
 from configs.maintenance.workspace_identity_migration import WorkspaceIdentityPreview
 
 
@@ -146,6 +149,9 @@ def migrate_database(connection: sqlite3.Connection, preview: WorkspaceIdentityP
                        (json.dumps(metadata, ensure_ascii=False),))
     connection.execute("UPDATE registry_meta SET revision=? WHERE registry_key='workspace'", (result["registry_revision"],))
     _migrate_workspace_owner_schema(connection)
+    # schema 19 必须先核验 v14 中间结果。登记与这次身份发布共用原事务和 revision。
+    connection.execute("UPDATE gateway_config SET payload_json=? WHERE config_key='workspace_registry_meta'",
+                       (json.dumps(register_migrated_connections(metadata), ensure_ascii=False),))
     connection.execute("INSERT INTO schema_migrations(version,applied_at) VALUES (19,?)", (utc_now_text(),))
     if connection.execute("PRAGMA foreign_key_check").fetchone() is not None:
         raise ValueError("身份迁移后的控制面外键不完整")

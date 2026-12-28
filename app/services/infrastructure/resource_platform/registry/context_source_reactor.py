@@ -1,7 +1,7 @@
 """资源事件到 ContextSourceManager 的内存 reaction 接线。
 
 本模块把来源 owner 的「某来源有新 revision」通知转换成一个待观察标记，并在
-``before_model`` 的同步消费点用来源 owner 已发布的内存快照调用 CSM 的
+模型请求边界用来源 owner 已发布的内存快照调用 CSM 的
 ``observe``。它不读文件、不写 ContextStore，也不构造第二个事件总线。
 
 生命周期：reactor 持有唯一的 `resource.observe/*` 订阅与自己的
@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Iterator
-from dataclasses import dataclass
 from typing import Protocol
 
 from backyard_plugin_sdk.lifecycle import LifetimeScope
@@ -64,20 +63,6 @@ class ResourceObservationSourcePort(Protocol):
         self,
         subscription: ResourceObservationSubscription,
     ) -> bool: ...
-
-
-@dataclass(frozen=True, slots=True)
-class PublishedSourceObservationRef:
-    """reactor 在 drain 时读取的 owner 已发布快照引用。
-
-    只携带 source_id、resource_uri 和当时的 revision，不携带或冻结正文，
-    也不代表 CSM 已 applied 或 durable committed；content_for 后续另取
-    owner 的内存正文，不能把该引用当作正文与 revision 的冻结绑定。
-    """
-
-    source_id: str
-    resource_uri: str
-    revision: str
 
 
 class ContextSourceReactor:
@@ -156,8 +141,8 @@ class ContextSourceReactor:
         self,
         *,
         descriptors: tuple[ContextSourceDescriptor, ...] | None = None,
-    ) -> Iterator[PublishedSourceObservationRef]:
-        """把已排队的轻量通知转换为待观察来源，不读取任何来源内容。
+    ) -> Iterator[PublishedContextSourceRevision]:
+        """逐项消费待观察标记，从同一份权威内存快照取得 revision 和正文。
 
         第一条 pending 到达时构造一次 descriptor 索引；调用方可复用请求边界快照，
         避免每条 pending 都重新扫描注册表。
@@ -216,10 +201,8 @@ class ContextSourceReactor:
                     pending.revision,
                     revision,
                 )
-            yield PublishedSourceObservationRef(
-                source_id=pending.source_id,
-                resource_uri=resource_uri,
-                revision=revision,
+            yield PublishedContextSourceRevision(
+                source_id=pending.source_id, revision=revision, content=snapshot.content,
             )
 
     def freeze_published_sources(
@@ -240,17 +223,6 @@ class ContextSourceReactor:
                 source_id=descriptor.source_id, revision=snapshot.revision, content=snapshot.content,
             ))
         return tuple(frozen)
-
-    def content_for(self, observation: PublishedSourceObservationRef) -> str:
-        """从来源 owner 的权威内存快照读取正文；不触发任何磁盘 I/O。"""
-        snapshot = self._sources.snapshot(observation.resource_uri)
-        if not snapshot.available:
-            raise RuntimeError(
-                "来源快照不可用: "
-                f"uri={observation.resource_uri} "
-                f"revision={observation.revision}"
-            )
-        return snapshot.content
 
     async def close(self) -> None:
         """释放订阅；释放后事件不再到达 CSM。"""
@@ -365,7 +337,6 @@ class ContextSourceReactor:
 
 __all__ = [
     "ContextSourceReactor",
-    "PublishedSourceObservationRef",
     "ResourceObservationSourcePort",
     "ResourceSnapshotLike",
 ]

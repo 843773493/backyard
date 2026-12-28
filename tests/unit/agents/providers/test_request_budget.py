@@ -74,6 +74,38 @@ def test_sealed_tail_evidence_excludes_frozen_prefix_and_deduplicates(canonical_
     assert sealed_canonical_token_evidence(snapshot, excluded_item_ids=frozenset({"prefix", "tail"})) == {}
 
 
+def test_tail_evidence_counts_only_verified_extensions(canonical_snapshot, canonical_frame, monkeypatch):
+    from app.agents.providers import request_budget
+    from app.domain.itemized.epoch.prefix_epoch import seal_assembly
+
+    old, new = canonical_frame("old"), canonical_frame("new", ordinal=2)
+    snapshot = canonical_snapshot([old, new])
+    binding = snapshot.seal_binding
+    state = binding.prefix.state
+    parent = seal_assembly(replace(state, frames=(old,), parent=None), assembly_id="before")
+    child = seal_assembly(replace(state, parent=parent.state.parent), assembly_id=snapshot.assembly_id)
+    inherited = replace(snapshot, seal_binding=replace(binding, prefix=child, previous_assembly_id="before"))
+    previous = parent.state.parent, 1
+    expected = sealed_canonical_token_evidence(snapshot, excluded_item_ids=frozenset())
+    calls = []
+    original = request_budget.count_tokens_approximately
+
+    def count(messages):
+        calls.append(messages)
+        return original(messages)
+
+    monkeypatch.setattr(request_budget, "count_tokens_approximately", count)
+    suffix = sealed_canonical_token_evidence(inherited, excluded_item_ids=frozenset(), previous_prefix=previous)
+    assert len(calls) == len(suffix) == 1
+    assert suffix.items() < expected.items()
+    assert sealed_canonical_token_evidence(
+        inherited, excluded_item_ids=frozenset(), previous_prefix=(child.state.parent, 2),
+    ) == {}
+    assert len(calls) == 1
+    assert sealed_canonical_token_evidence(snapshot, excluded_item_ids=frozenset(), previous_prefix=previous) == expected
+    assert len(calls) == 3
+
+
 def test_sealed_tail_evidence_preserves_unknown_media_and_missing_binding(canonical_snapshot, canonical_frame):
     snapshot = canonical_snapshot([canonical_frame(content=[{"type": "image_url", "image_url": {"url": "https://invalid.test/image"}}])])
     assert sealed_canonical_token_evidence(snapshot, excluded_item_ids=frozenset()) is None

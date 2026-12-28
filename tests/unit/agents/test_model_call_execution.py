@@ -10,16 +10,20 @@ from uuid import UUID
 import pytest
 from langchain.agents.middleware import ModelRequest, ModelResponse
 from langchain.agents.middleware.types import ExtendedModelResponse
+from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
 from langchain_core.messages import (
     AIMessage,
     AIMessageChunk,
     BaseMessage,
+    HumanMessage,
     ToolMessage,
 )
+from langchain_core.tools import StructuredTool
 from langgraph.types import Command
 
 from app.agents import model_call_execution
 from app.agents.model_call_execution import ModelCallExecution
+from app.agents.sealed_assembly_dispatch import ProviderDelivery
 from app.core.identifier import uuid7_datetime_from_hex
 from app.services.infrastructure.rollout_context.checkpoint.message_codec import (
     LangChainMessageCodec,
@@ -42,6 +46,39 @@ def bridge(registered_tool_set_producer_factory):
     )
 
 
+def test_graph_binding_reuses_only_plain_requests_and_dispatches_current_tools(bridge):
+    model = FakeMessagesListChatModel(responses=[])
+    other = FakeMessagesListChatModel(responses=[])
+    tools = [StructuredTool.from_function(str.upper, name="upper", description="转为大写")]
+    calls = []
+
+    def bind(request):
+        calls.append(request.model)
+        return request.model.bind(
+            tools=[{"name": "registration"}], tool_choice=request.tool_choice, **request.model_settings,
+        ), request.response_format
+
+    bridge.bind_model(bind_model=bind, decode_output=None, name=None, structured_tools={})
+    request = ModelRequest(model=model, messages=[], tools=tools)
+    binding, _ = bridge._graph_model_binding(request)
+    assert bridge._graph_model_binding(request.override(messages=[HumanMessage("继续")]))[0] is binding
+    assert len(calls) == 1 and "tools" not in binding.kwargs
+    current = [{"name": "current"}]
+    assert bridge._dispatch_model({"bound_model": binding}, current).kwargs["tools"] == current
+    assert "tools" not in bridge._dispatch_model({"bound_model": binding}, []).kwargs
+    for override in (
+        {"model": other}, {"tool_choice": "required"}, {"model_settings": {"temperature": 0.2}},
+        {"response_format": str}, {"tools": []},
+    ):
+        before = len(calls)
+        changed, response_format = bridge._graph_model_binding(request.override(**override))
+        assert len(calls) == before + 1
+        assert changed.bound is override.get("model", model)
+        assert changed.kwargs["tool_choice"] == override.get("tool_choice")
+        assert changed.kwargs.get("temperature") == override.get("model_settings", {}).get("temperature")
+        assert response_format is override.get("response_format")
+
+
 @pytest.mark.parametrize("active", [False, True])
 def test_foreground_observation_failure_keeps_original_call_result(bridge, monkeypatch, active):
     errors = []
@@ -59,7 +96,11 @@ def test_foreground_observation_failure_keeps_original_call_result(bridge, monke
 @pytest.fixture
 def response_dispatch(bridge, monkeypatch):
     model_call_id = "00000000-0000-4000-8000-000000000001"
-    prepared = {"dispatch_ref": object(), "snapshot": object(), "resource_refs": (), "provider_params": {}, "callback_model_call_id": model_call_id}
+    prepared = {
+        "dispatch_ref": object(), "snapshot": SimpleNamespace(contributions=()), "resource_refs": (),
+        "delivery": ProviderDelivery(),
+        "provider_params": {}, "wire_request": {"messages": [], "tools": []}, "callback_model_call_id": model_call_id,
+    }
     bridge._prepare_projection = MagicMock(return_value=(prepared, [], []))
     bridge._aprepare = AsyncMock(return_value=prepared)
     bridge._invoke = MagicMock(return_value=ModelResponse(result=[]))
@@ -317,7 +358,11 @@ async def test_request_tool_result_phase_precedes_preparation(
         observed.append((operation_id, phase))
 
     async def observe_async(operation_id, phase):
-        observe(operation_id, phase)
+        if phase == "model.transport.before_invoke":
+            assert operation_id == model_call_id
+            phases.append("invoke")
+        else:
+            observe(operation_id, phase)
 
     monkeypatch.setattr(model_call_execution, "observe_phase_sync", observe)
     monkeypatch.setattr(model_call_execution, "observe_phase", observe_async)
@@ -337,12 +382,79 @@ async def test_request_tool_result_phase_precedes_preparation(
     else:
         await bridge.aexecute(request)
         reconcile.assert_awaited_once_with(messages[1], model_call_id=model_call_id)
-        assert phases == ["observe", "reconcile", "prepare"]
+        assert phases == ["observe", "reconcile", "prepare", "invoke"]
     assert observed == [(f"{model_call_id}:tool-call:call-queued", "canonical.tool_result.before_commit")]
-    assert LangChainMessageCodec().tool_result_call_ids([
+    assert LangChainMessageCodec().latest_tool_results([
         messages[0], messages[1],
         messages[1].model_copy(update={"tool_call_id": f"{model_call_id}:tool-call:call-queued"}),
-    ]) == (f"{model_call_id}:tool-call:call-queued",)
+    ]) == {f"{model_call_id}:tool-call:call-queued": (messages[1], model_call_id)}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("changed", [
+    {"content": "迟到的不同结果"}, {"status": "error"}, {"artifact": {"version": 2}}, {"name": "other"},
+])
+async def test_conflicting_tool_group_fails_before_any_completion(bridge, response_dispatch, monkeypatch, changed):
+    source, _ = response_dispatch
+    declaration = AIMessage(content="", id=f"lc_run--{source}", tool_calls=[
+        {"id": key, "name": "read_file", "args": {}} for key in ("first", "last")
+    ])
+    first, last = [ToolMessage(content="原结果", name="read_file", tool_call_id=key) for key in ("first", "last")]
+    duplicate = last.model_copy(update={"tool_call_id": f"{source}:tool-call:last", **changed})
+    reconcile = AsyncMock()
+    monkeypatch.setattr(model_call_execution, "get_current_model_delta_sink",
+                        lambda: SimpleNamespace(complete_tool_from_message=reconcile))
+    with pytest.raises(RuntimeError, match="同一工具调用的结果冲突"):
+        await bridge.aexecute(ModelRequest(model=MagicMock(), messages=[declaration, first, last, duplicate]))
+    reconcile.assert_not_awaited()
+    bridge._aprepare.assert_not_awaited()
+
+
+@pytest.mark.parametrize(("source", "call"), [("old", "reused"), ("current", "old:tool-call:reused"), ("current", "unknown")])
+async def test_late_tool_result_cannot_settle_a_different_group(bridge, response_dispatch, monkeypatch, source, call):
+    declaration = AIMessage(content="", id="lc_run--current", tool_calls=[
+        {"id": key, "name": "read_file", "args": {}} for key in ("first", "reused")
+    ])
+    first = ToolMessage(content="新结果", tool_call_id="first")
+    late = ToolMessage(content="迟到结果", tool_call_id=call, response_metadata={"model_call_id": source})
+    reconcile = AsyncMock()
+    monkeypatch.setattr(model_call_execution, "get_current_model_delta_sink",
+                        lambda: SimpleNamespace(complete_tool_from_message=reconcile))
+    with pytest.raises(RuntimeError, match="工具结果与当前模型调用声明不一致"):
+        await bridge.aexecute(ModelRequest(model=MagicMock(), messages=[declaration, first, late]))
+    reconcile.assert_not_awaited()
+    bridge._aprepare.assert_not_awaited()
+
+
+def test_same_model_call_can_split_tool_declarations_across_messages():
+    codec = LangChainMessageCodec()
+    old, first, last = [
+        AIMessage(content="", response_metadata={"model_call_id": source}, tool_calls=[
+            {"id": f"{source}:tool-call:{key}", "name": "read_file", "args": {}},
+        ]) for source, key in (("prior", "old"), ("current", "a"), ("current", "b"))
+    ]
+    replies = [ToolMessage(content=key, tool_call_id=key) for key in ("b", "a")]
+    batch = [old, first, last, *replies]
+    assert codec.latest_graph_group(batch) == batch[1:]
+    assert list(codec.latest_tool_results(batch)) == ["current:tool-call:b", "current:tool-call:a"]
+    with pytest.raises(RuntimeError, match="工具结果与当前模型调用声明不一致"):
+        codec.latest_tool_results([*batch, ToolMessage(content="迟到", tool_call_id="old")])
+
+
+def test_tool_group_stops_at_current_declaration_and_preserves_arrival_order():
+    codec = LangChainMessageCodec()
+    old = AIMessage(content="", id="lc_run--old", tool_calls=[{"id": "first", "name": "read_file", "args": {}}])
+    current = AIMessage(content="", id="lc_run--current", tool_calls=[
+        {"id": key, "name": "read_file", "args": {}} for key in ("first", "last")
+    ])
+    first, last = [ToolMessage(content="结果", tool_call_id=key) for key in ("first", "last")]
+    batch = [old, first, current, last, first, HumanMessage(content="内部通知", response_metadata={"internal": True})]
+    expected = ["current:tool-call:last", "current:tool-call:first"]
+    assert list(codec.latest_tool_results(batch)) == expected
+    final = [*batch, AIMessage(content="完成")]
+    assert not codec.latest_tool_results(final)
+    assert list(codec.latest_tool_results(final, checkpoint=True)) == expected
+    assert not codec.latest_tool_results([*final, HumanMessage(content="下一轮")], checkpoint=True)
 
 
 @pytest.mark.asyncio
@@ -367,8 +479,15 @@ async def test_request_reconciliation_requires_explicit_emitting_model_call(
 def tracked_message_history():
     class MessageHistory(list[BaseMessage]):
         copied_entries = 0
+        visited = 0
+
+        def __iter__(self):
+            for message in super().__iter__():
+                self.visited += 1
+                yield message
 
         def __getitem__(self, key):
+            self.visited += 1
             value = super().__getitem__(key)
             if isinstance(key, slice):
                 self.copied_entries += len(value)
@@ -380,11 +499,10 @@ def tracked_message_history():
 @pytest.mark.parametrize("mode", ["sync", "async"])
 @pytest.mark.parametrize("history_size", [4, 64])
 @pytest.mark.parametrize("scoped", [False, True])
-async def test_request_tool_attribution_does_not_copy_history_prefixes(
+async def test_request_observes_only_new_tool_group(
     bridge, response_dispatch, tracked_message_history, monkeypatch, mode, history_size, scoped,
 ):
     messages = tracked_message_history()
-    expected = []
     for index in range(history_size):
         model_call_id = f"model-history-{index}"
         messages.extend([
@@ -395,7 +513,8 @@ async def test_request_tool_attribution_does_not_copy_history_prefixes(
                 f"{model_call_id}:tool-call:reused-call" if scoped else "reused-call"
             )),
         ])
-        expected.append((f"{model_call_id}:tool-call:reused-call", "canonical.tool_result.before_commit"))
+    latest = messages[-1]
+    messages.visited = 0
     observed = []
 
     async def observe_async(operation_id, phase):
@@ -413,11 +532,12 @@ async def test_request_tool_attribution_does_not_copy_history_prefixes(
         reconcile.assert_not_awaited()
     else:
         await bridge.aexecute(request)
-        assert [(call.args[0], call.kwargs["model_call_id"]) for call in reconcile.await_args_list] == [
-            (messages[2 * index + 1], f"model-history-{index}") for index in range(history_size)
-        ]
+        reconcile.assert_awaited_once_with(latest, model_call_id=model_call_id)
+    expected = [(f"{model_call_id}:tool-call:reused-call", "canonical.tool_result.before_commit")]
+    if mode == "async":
+        expected.append((response_dispatch[0], "model.transport.before_invoke"))
     assert observed == expected
-    print(f"history={history_size}, mode={mode}, scoped={scoped}, copied_entries={messages.copied_entries}")
+    assert messages.visited == 2
     assert messages.copied_entries == 0
 
 
@@ -433,7 +553,7 @@ async def test_request_preparation_failure_preserves_reconciled_tool_completion(
         events.append(event_type)
         return {"type": event_type, "payload": payload, "kwargs": kwargs}
 
-    writer.commit = AsyncMock(side_effect=commit)
+    writer.emit = AsyncMock(side_effect=commit)
     def commit_result(completion):
         events.append("tool_result_sink")
         return SimpleNamespace(tool_execution=completion.tool_execution)
@@ -498,7 +618,7 @@ async def test_request_preparation_failure_preserves_reconciled_tool_completion(
     ]
     terminal = next(
         call.args[1]
-        for call in writer.commit.await_args_list
+        for call in writer.emit.await_args_list
         if call.args[0] == "tool.completed"
     )
     assert terminal["tool_execution_id"] == "execution_a"
@@ -572,7 +692,7 @@ def test_prepare_projection_without_losses_skips_loss_identity(bridge, monkeypat
     warning = MagicMock()
     monkeypatch.setattr(model_call_execution.logger, "warning", warning)
     bridge._prepare_projection(object())
-    assert not [call for call in warning.call_args_list if call.args[0].startswith("itemized provider projection capability loss")]
+    warning.assert_not_called()
 
 
 @pytest.fixture
@@ -581,9 +701,40 @@ def preparation_bridge(bridge):
     bridge._request_preparation = MagicMock(return_value=SimpleNamespace(checkpoint_ns="", creation_key="unit-creation", seal_key="unit-seal", admission=SimpleNamespace(session_id="unit-session", thread_id="unit-thread", execution_id="unit-execution", turn_id="unit-turn")))
     bridge._frozen_preparation = MagicMock(return_value=(None, frozen))
     bridge._resource_activation = SimpleNamespace(capture_model_call=AsyncMock(return_value=frozen), commit_model_call=AsyncMock(return_value=frozen))
-    bridge._checkpointer = SimpleNamespace(prepare_model_call_boundary=MagicMock(return_value=(None, None)))
+    bridge._checkpointer = SimpleNamespace(
+        prepare_model_call_boundary=MagicMock(return_value=(None, None)), active_writes=lambda: None,
+    )
     bridge._complete_preparation = MagicMock(side_effect=lambda *_args, **_kwargs: _args[-1])
     return bridge
+
+
+@pytest.mark.parametrize("mode", ["sync", "async"])
+@pytest.mark.parametrize("history_size", [4, 64])
+def test_graph_preparation_only_submits_latest_group(preparation_bridge, tracked_message_history, mode, history_size):
+    bridge = preparation_bridge
+    messages = tracked_message_history()
+    for index in range(history_size):
+        messages.extend((
+            AIMessage(id=f"lc_run--call-{index}", content="", tool_calls=[
+                {"id": "shared-id", "name": "read_file", "args": {"path": str(index)}},
+            ]),
+            ToolMessage(id=f"result-{index}", tool_call_id="shared-id", content=str(index)),
+        ))
+    tail = messages[-2:]
+    messages.visited = messages.copied_entries = 0
+    request = ModelRequest(model=MagicMock(), messages=messages)
+    with bridge.graph_request_scope():
+        if mode == "sync":
+            bridge._prepare(request)
+        else:
+            asyncio.run(bridge._aprepare(request))
+    boundaries = bridge._checkpointer.prepare_model_call_boundary.call_args_list
+    assert len(boundaries) == 2
+    for call in boundaries:
+        assert call.kwargs["messages"] == tail
+    assert bridge._complete_preparation.call_args.args[0].messages == tail
+    assert request.messages is messages and len(messages) == history_size * 2
+    assert messages.visited <= 3 and messages.copied_entries <= 2
 
 
 @pytest.mark.parametrize("mode", ["sync", "async"])

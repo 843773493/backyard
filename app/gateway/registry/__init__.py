@@ -42,8 +42,8 @@ from app.services.infrastructure.config.state import (
     ConfigConflictError as ConfigConflictError,
 )
 
-from .core import _REGISTRY_SCHEMA_VERSION as _REGISTRY_SCHEMA_VERSION
 from .core import _UNSET as _UNSET
+from .core import REGISTRY_SCHEMA_VERSION as REGISTRY_SCHEMA_VERSION
 from .core import GatewayRegistryBatchHandle as GatewayRegistryBatchHandle
 from .core import RegistryCoreMixin
 from .core import RegistryTargetOwner as RegistryTargetOwner

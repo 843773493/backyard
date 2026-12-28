@@ -11,7 +11,7 @@ from app.core.job_event_bus import EventType
 class MessageStreamTraceObserver:
     """将已提交的规范化 block 投影为 Trace 的诊断事件。
 
-    该投影只服务事件/诊断视图，聊天主时间线不再消费这些事件。
+    诊断只发布块边界。逐片展示由消息流负责，不能随 Job 事件写入 Trace。
     """
 
     _TEXT_CARRIERS = frozenset({"text", "output_text", "refusal"})
@@ -57,13 +57,6 @@ class MessageStreamTraceObserver:
             if not isinstance(text, str) or not text:
                 return
             cast(list[str], part["text_chunks"]).append(text)
-            await self._publish(
-                EventType.TEXT_DELTA,
-                {
-                    **self._trace_payload(block_id, part),
-                    "text": text,
-                },
-            )
             return
         if event_type == "block.completed":
             await self._publish(

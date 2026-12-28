@@ -83,7 +83,7 @@ async def test_persistent_resources_through_real_workbench(
             workspace_root=workspace, default_backend_url=None, port=ports.port(21),
             backyard_home=gateway_home, artifacts_dir=artifacts / "gateway",
             extra_env=temporary_environment | replay.environment | {
-                "OPENCODE_ZEN_API_KEY": "model-stream-replay-test-key",
+                "TEST_REPLAY_API_KEY": "model-stream-replay-test-key",
                 "BACKYARD_WEB_ASSETS": str(assets),
                 "BACKYARD_DEFAULT_BACKEND_PORT": str(ports.port(10)),
             },

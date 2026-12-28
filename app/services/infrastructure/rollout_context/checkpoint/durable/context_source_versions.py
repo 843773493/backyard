@@ -10,24 +10,17 @@ from typing import TYPE_CHECKING
 from app.core.sqlite_state import utc_now_text
 from app.domain.itemized.assembly_snapshot import ContextAssemblySnapshot
 from app.domain.itemized.epoch.prefix_epoch import EpochReason
-from app.domain.itemized.epoch.source_protocol import parse_source_blocks
 from app.domain.itemized.mutation_intents import RebuildContextEpochIntent
 from app.services.infrastructure.mcp.tool_definitions import is_definition_resource_id
 from app.services.infrastructure.rollout_context.assembly.validation import json_text
 from app.services.infrastructure.rollout_context.runtime.context_sources.context_source_control_state import (
     ContextSourceOwnerKey,
 )
-from app.services.infrastructure.rollout_context.runtime.context_sources.models import (
-    _normalize_skill_name,
-)
 from app.services.infrastructure.rollout_context.storage.catalog.history_scope import (
     require_historical_scope,
 )
 from app.services.infrastructure.rollout_context.storage.primitives import (
     RolloutNotMaterializedError,
-)
-from app.services.infrastructure.rollout_context.storage.serialization import (
-    canonical_json_text,
 )
 from app.services.infrastructure.rollout_context.storage.transaction import (
     strict_non_negative_int,
@@ -38,6 +31,9 @@ from app.services.infrastructure.rollout_context.storage.transaction import (
 if TYPE_CHECKING:
     from app.services.infrastructure.rollout_context.assembly.plans.registry import (
         _ValidatedPredecessors,
+    )
+    from app.services.infrastructure.rollout_context.storage.primitives import (
+        RolloutReadSnapshot,
     )
     from app.services.infrastructure.rollout_context.store import RolloutContextStore
 
@@ -57,43 +53,34 @@ class ContextSourceVersionsStorageMixin:
     _context: RolloutContextStore
 
     def _sealed_skill_selection(
-        self, connection: sqlite3.Connection, owner: ContextSourceOwnerKey, name: str,
-        source_ids: frozenset[str],
+        self, connection: sqlite3.Connection, owner: ContextSourceOwnerKey, source_ids: frozenset[str],
     ) -> str | None:
-        """旧库选择次序为零时，从当前 view 的封存来源取得唯一基准。"""
-        pending = self._pending_context_epoch_row(connection, "")
-        row = None if pending is None else connection.execute(
-            "SELECT source.source_assembly_id FROM checkpoint_context_source_snapshots source "
-            "LEFT JOIN context_assemblies assembly ON assembly.assembly_id=source.source_assembly_id "
-            "WHERE source.checkpoint_id=? AND assembly.replay_retired_at IS NULL",
-            (pending[3],),
-        ).fetchone()
-        assembly = (
-            self._context.assemblies._read_context_assembly_connection(
-                connection, owner.session_id, owner.thread_id, assembly_id=row[0], checkpoint_ns="",
-            )[0] if row is not None and row[0] is not None else
-            self._context.assemblies._latest_context_assembly_connection(
-                connection, owner.session_id, owner.thread_id, checkpoint_ns="",
-            ) if pending is None else None
-        )
-        if assembly is None or assembly.seal_binding is None:
+        """同名来源尚无选择次序时，从原封存选集读取切点前最后采用的身份。"""
+        if not source_ids:
             return None
-        binding = assembly.seal_binding
-        normalized_name = _normalize_skill_name(name)
-        # 最后出现的同名来源生效，倒序命中后不再解析已被覆盖的旧来源帧。
-        for frame in reversed(binding.prefix.state.frames):
-            if frame.role == "user" and frame.source_protocol is not None:
-                for source in reversed(parse_source_blocks(frame.content, expected_version=frame.source_protocol)):
-                    if source.source_kind == "skill" and _normalize_skill_name(source.name) == normalized_name:
-                        return source.source_identity
-            elif frame.role == "user":
-                # 统一来源协议之前的封存帧已有 typed 来源身份，不能重读当前文件补名。
-                for ref in reversed(frame.item_refs):
-                    if ref.source_identity in source_ids:
-                        return ref.source_identity
-        for source in (() if binding.root is None else reversed(binding.root.sources)):
-            if source.source_kind == "skill" and _normalize_skill_name(source.name) == normalized_name:
-                return source.source_identity
+        pending = self._pending_context_epoch_row(connection, "")
+        if pending is None:
+            assembly_id = self._context.assemblies._latest_context_assembly_id_connection(
+                connection, owner.session_id, owner.thread_id, checkpoint_ns="", include_retired=True,
+            )
+        else:
+            row = connection.execute(
+                "SELECT source_assembly_id FROM checkpoint_context_source_snapshots "
+                "WHERE checkpoint_id=? AND checkpoint_ns=''", (pending[3],),
+            ).fetchone()
+            if row is None:
+                raise RuntimeError("checkpoint-context-state-conflict: 缺少 Skill 选择切点")
+            assembly_id = row[0]
+        if assembly_id is None:
+            return None
+        sources, frontiers = self._context.assemblies._read_source_cut_frontiers(connection, assembly_id)
+        if pending is not None:
+            _, visible = self._context_source_refs_at_cut(
+                connection, pending, [], sources, frontiers, include_rewind_candidates=True,
+            )
+        for ref_id, (source_id, revision) in reversed(sources.items()):
+            if source_id in source_ids and (pending is None or (ref_id, revision) in visible):
+                return source_id
         return None
 
     def consume_context_epoch_rebuild_intent(
@@ -202,33 +189,38 @@ class ContextSourceVersionsStorageMixin:
         source_view_id: str | None = None,
         active_head_checkpoint_id: str | None = None,
     ) -> None:
+        # 按当前控制行的两个完整唯一键找冻结状态。未变来源只取编号，缺失项在同一写事务内补齐。
         facts = connection.execute(
-            "SELECT json_array(source_id,source_kind,name,binding_revision,tracking_status,"
-            "latest_visible_committed_revision,latest_revision,created_at),"
-            "json_array(state_revision,updated_at,selection_sequence,latest_visible_selection_sequence) "
-            "FROM context_source_control_states WHERE session_id=? AND thread_id=? ORDER BY source_id",
+            "WITH facts AS (SELECT source_id,"
+            "json_array(source_id,source_kind,name,binding_revision,tracking_status,"
+            "latest_visible_committed_revision,latest_revision,created_at) AS description_json,"
+            "json_array(state_revision,updated_at,selection_sequence,latest_visible_selection_sequence) AS selection_json "
+            "FROM context_source_control_states WHERE session_id=? AND thread_id=?) "
+            "SELECT state.state_id,description.description_id,"
+            "CASE WHEN description.description_id IS NULL THEN facts.description_json END,"
+            "CASE WHEN state.state_id IS NULL THEN facts.selection_json END "
+            "FROM facts LEFT JOIN checkpoint_context_source_descriptions description USING(description_json) "
+            "LEFT JOIN checkpoint_context_source_states state USING(description_id,selection_json) "
+            "ORDER BY facts.source_id",
             (session_id, thread_id),
         ).fetchall()
-        count = len(facts)
+        ids = []
+        for state_id, description_id, description, selection in facts:
+            if description_id is None:
+                description_id, = connection.execute(
+                    "INSERT INTO checkpoint_context_source_descriptions(description_json) VALUES (?) RETURNING description_id",
+                    (description,),
+                ).fetchone()
+            if state_id is None:
+                state_id, = connection.execute(
+                    "INSERT INTO checkpoint_context_source_states(description_id,selection_json) VALUES (?,?) RETURNING state_id",
+                    (description_id, selection),
+                ).fetchone()
+            ids.append(state_id)
+        count = len(ids)
         state_set_id = None
-        if facts:
-            connection.executemany(
-                "INSERT INTO checkpoint_context_source_descriptions(description_json) VALUES (?) "
-                "ON CONFLICT(description_json) DO NOTHING", ((description,) for description, _ in facts),
-            )
-            connection.executemany(
-                "INSERT INTO checkpoint_context_source_states(description_id,selection_json) "
-                "SELECT description_id,? FROM checkpoint_context_source_descriptions WHERE description_json=? "
-                "ON CONFLICT(description_id,selection_json) DO NOTHING",
-                ((selection, description) for description, selection in facts),
-            )
-            state_ids, = connection.execute(
-                "SELECT json_group_array(state.state_id ORDER BY entry.key) FROM json_each(?) entry "
-                "CROSS JOIN checkpoint_context_source_descriptions description ON description.description_json=entry.value->>0 "
-                "CROSS JOIN checkpoint_context_source_states state "
-                "ON state.description_id=description.description_id AND state.selection_json=entry.value->>1",
-                (canonical_json_text(facts),),
-            ).fetchone()
+        if ids:
+            state_ids = json.dumps(ids, separators=(",", ":"))
             connection.execute(
                 "INSERT INTO checkpoint_context_source_sets(state_ids_json) VALUES (?) "
                 "ON CONFLICT(state_ids_json) DO NOTHING", (state_ids,),
@@ -334,11 +326,7 @@ class ContextSourceVersionsStorageMixin:
             raise RuntimeError("checkpoint-context-state-conflict: restore 缺少同一 boundary transition")
         assembly_id = strict_optional_text(header[3], field="checkpoint.source_assembly_id")
         visible = {}
-        replay_available = assembly_id is not None and connection.execute(
-            "SELECT 1 FROM context_assemblies WHERE assembly_id=? AND replay_retired_at IS NOT NULL",
-            (assembly_id,),
-        ).fetchone() is None
-        if replay_available and any(row[6] == "untracked" and row[7] is not None for row in states):
+        if assembly_id is not None and any(row[6] == "untracked" and row[7] is not None for row in states):
             sources, frontiers = self._context.assemblies._read_source_cut_frontiers(
                 connection, assembly_id, require_prefix=True,
             )
@@ -358,7 +346,7 @@ class ContextSourceVersionsStorageMixin:
         # 来源仍不跟踪。Skill 等显式激活来源冻结为不跟踪，不从当前正文恢复。
         connection.execute(
             "UPDATE context_source_control_states SET tracking_status = "
-            "CASE WHEN source_kind IN ('workspace_agents','csm_protocol','agent_instructions',"
+            "CASE WHEN source_kind IN ('workspace_agents','user_instructions','agent_memory','csm_protocol','agent_instructions',"
             "'runtime_identity','team_coordination_policy','todo-list','skill_catalog_metadata',"
             "'filesystem-rules','compact-tool-usage','fork_branch','persistent_task_policy','mcp_tool_catalog') "
             "THEN tracking_status ELSE 'untracked' END, "
@@ -450,17 +438,19 @@ class ContextSourceVersionsStorageMixin:
         *,
         checkpoint_ns: str,
         validated_predecessors: _ValidatedPredecessors | None = None,
+        snapshot: RolloutReadSnapshot | None = None,
     ) -> tuple[
         tuple[object, ...], tuple[tuple[object, ...], ...], ContextAssemblySnapshot | None,
-        frozenset[tuple[str, str]], frozenset[tuple[str, str]], tuple[str, str, str] | None,
+        frozenset[tuple[str, str]], frozenset[tuple[str, str]], str | None,
     ] | None:
         # owner 检查和读取快照共用本次定位；不跨重建状态读取保留路径或权限结果。
         with self._storage._path_resolver.thread_resolution_scope():
-            thread_id = self._context_source_rollout_owner_or_none(session_id, thread_id)
+            if snapshot is None:
+                thread_id = self._context_source_rollout_owner_or_none(session_id, thread_id)
             if thread_id is None:
                 return None
             try:
-                with self._storage.read_connection(session_id, thread_id, checkpoint_ns) as connection:
+                with self._storage.read_connection(session_id, thread_id, checkpoint_ns, snapshot=snapshot) as connection:
                     self._require_context_source_control_runtime(connection)
                     # 普通 prepare 没有重建任务时不读取全部控制行；待重建时仍在同一快照内读取。
                     pending = self._pending_context_epoch_row(connection, checkpoint_ns)
@@ -475,7 +465,7 @@ class ContextSourceVersionsStorageMixin:
                     ).fetchall()
                     header = connection.execute(
                         "SELECT header.session_id,header.thread_id,header.source_assembly_id,"
-                        "assembly.replay_retired_at,assembly.plan_hash,assembly.request_hash "
+                        "assembly.replay_retired_at "
                         "FROM checkpoint_context_source_snapshots header "
                         "LEFT JOIN context_assemblies assembly ON assembly.assembly_id=header.source_assembly_id "
                         "WHERE header.checkpoint_id=? AND header.checkpoint_ns=?",
@@ -486,16 +476,8 @@ class ContextSourceVersionsStorageMixin:
                     require_historical_scope(connection, *header[:2], current_owner=(session_id, thread_id))
                     assembly_id = strict_optional_text(header[2], field="checkpoint.source_assembly_id")
                     source_assembly = None
-                    retired_source_identity = None
                     retained_refs, rewind_refs = frozenset(), frozenset()
-                    if assembly_id is not None and header[3] is not None:
-                        # CSM 的资源基准仍由原 activation owner 提供，历史 wire 已可释放。
-                        retired_source_identity = (
-                            assembly_id,
-                            strict_text(header[4], field="assembly.plan_hash"),
-                            strict_text(header[5], field="assembly.request_hash"),
-                        )
-                    elif assembly_id is not None:
+                    if assembly_id is not None and header[3] is None:
                         source_assembly = self._context.assemblies._read_context_assembly_connection(
                             connection, session_id, thread_id,
                             assembly_id=assembly_id, checkpoint_ns=checkpoint_ns,
@@ -503,6 +485,7 @@ class ContextSourceVersionsStorageMixin:
                         )[0]
                         if source_assembly.seal_binding is None:
                             raise RuntimeError("checkpoint-context-state-conflict: 目标 source assembly 缺少 immutable prefix")
+                    if assembly_id is not None:
                         sources, frontiers = self._context.assemblies._read_source_cut_frontiers(connection, assembly_id)
                         retained_refs, rewind_refs = self._context_source_refs_at_cut(
                             connection, pending, states, sources, frontiers,
@@ -510,7 +493,7 @@ class ContextSourceVersionsStorageMixin:
                         )
                     return (
                         tuple(pending), tuple(tuple(row) for row in states), source_assembly,
-                        retained_refs, rewind_refs, retired_source_identity,
+                        retained_refs, rewind_refs, assembly_id,
                     )
             except RolloutNotMaterializedError:
                 return None

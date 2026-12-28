@@ -276,7 +276,7 @@ async def test_process_exit_after_canonical_commit_before_ack_reconciles_exact_b
         timeout_seconds=1, tool_result_identity=identity) == batch
 
 
-async def test_canonical_batch_ack_reuses_one_control_store_connection(
+async def test_canonical_batch_ack_only_writes_pending_consumptions(
     process_case: BackgroundCase, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     case = process_case
@@ -290,7 +290,9 @@ async def test_canonical_batch_ack_reuses_one_control_store_connection(
         ),
     )
     items = []
-    for index, identity in enumerate(identities):
+    for index, identity in enumerate((*identities, BackgroundToolResultIdentity(
+        model_call_id="model-third", tool_call_id="call-read-file",
+    ))):
         consumption_id = software_tool_operation_id(
             "background_collect",
             case.session_id,
@@ -298,20 +300,15 @@ async def test_canonical_batch_ack_reuses_one_control_store_connection(
             identity.model_call_id,
             identity.tool_call_id,
         )
-        await bus.emit(
-            case.session_id,
-            case.thread_id,
-            "已停止",
-            message_id=f"batch-stop-{index}",
-            kind="interrupt",
-        )
-        await bus.collect(
-            case.session_id,
-            case.thread_id,
-            consumption_id=consumption_id,
-            timeout_seconds=1,
-            tool_result_identity=identity,
-        )
+        if identity in identities:
+            await bus.emit(
+                case.session_id, case.thread_id, "已停止",
+                message_id=f"batch-stop-{index}", kind="interrupt",
+            )
+            await bus.collect(
+                case.session_id, case.thread_id, consumption_id=consumption_id,
+                timeout_seconds=1, tool_result_identity=identity,
+            )
         scoped_tool_call_id = (
             f"{identity.model_call_id}:tool-call:{identity.tool_call_id}"
         )
@@ -324,7 +321,7 @@ async def test_canonical_batch_ack_reuses_one_control_store_connection(
                 status="completed",
                 producer_ref={
                     "producer_kind": "tool",
-                    "producer_id": "collect_background_messages",
+                    "producer_id": f"attempt-{index}",
                     "invocation_id": f"execution-{index}",
                 },
                 payload="已提交的后台消息",
@@ -338,19 +335,21 @@ async def test_canonical_batch_ack_reuses_one_control_store_connection(
         )
 
     original_control = case.store.control
-    opened_controls = 0
+    readers, writers = [], []
 
     @contextmanager
     def count_control_opens(session_id: str, *, read_only: bool = False):
-        nonlocal opened_controls
-        opened_controls += 1
         with original_control(session_id, read_only=read_only) as control:
+            (readers if read_only else writers).append(control)
             yield control
 
     monkeypatch.setattr(case.store, "control", count_control_opens)
-    bus.acknowledge_tool_results(case.session_id, case.thread_id, items)
-
-    assert opened_controls == 1
+    resolver = get_session_path_resolver(case.store.sessions_dir)
+    async with resolver.execution_reader(case.session_id):
+        for batch in (items[-1:], items, items):
+            await asyncio.to_thread(bus.acknowledge_tool_results, case.session_id, case.thread_id, batch)
+        assert len(writers) == 1
+        assert len(readers) == 3 and readers[0] is readers[1] is readers[2]
     with original_control(case.session_id, read_only=True) as control:
         assert control.unacknowledged_background_consumptions() == []
 

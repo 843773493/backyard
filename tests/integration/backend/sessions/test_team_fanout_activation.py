@@ -807,7 +807,7 @@ async def test_tail_guidance_seal_and_restart_keep_old_item_bytes_and_independen
     assert case.control.get_collaboration_fanout(1).payload_json is None
     with RolloutCheckpointSaver(case.root) as restored:
         original = restored.load_sealed_resource_activation(SESSION, thread_id=case.main, assembly_id=first_assembly.assembly_id,
-            plan_hash=first_assembly.plan_hash, request_hash=first_assembly.request_hash)
+            model_call_id=first_assembly.model_call_id)
         assert original.to_dict() == frozen.to_dict()
         assert restored.get_context_assembly(SESSION, case.main, assembly_id=second["assembly_id"]).seal_binding is not None
 
@@ -1110,7 +1110,8 @@ async def test_claimed_team_assignment_recovers_missing_source_receipt_after_dis
     wakeup = dispatcher.submitted(SESSION, child, idempotency_key=f"team-assignment:{task.task_id}")
     receipt = MessageRunAccepted.model_validate_json(case.saver.runtime_wakeup_dispatch_receipt(wakeup))
     try:
-        await jobs.control_thread_advancement(SESSION, child, action="resume", expected_execution_id=None)
+        await jobs.control_thread_advancement(SESSION, child, action="resume",
+            expected_pause_id=(await jobs.thread_control_snapshot(SESSION, child)).pause_id)
         await asyncio.wait_for(started.wait(), timeout=10)
         claimed = await queue.record(SESSION, child, receipt.job_id)
         assert claimed.claim_generation == 1 and claimed.cursor.admission.turn_id == receipt.turn_id
@@ -1314,19 +1315,21 @@ async def test_cancelling_queued_team_continuation_releases_original_pause(team_
         saver=case.saver, jobs=jobs, controls=None)
     case.fanout.bind_wakeup_finalizer(service.finalize_wakeup)
     # 另一条运行时通知此时进入派发；它和继续操作需要按同一顺序取得 Thread 与 Session 锁。
-    dispatch_entered = asyncio.Event()
-    dispatch = dispatcher.dispatch
+    admission_entered = asyncio.Event()
+    admission = jobs.thread_input_admission
 
-    async def observe_dispatch(wakeup):
-        dispatch_entered.set()
-        return await dispatch(wakeup)
+    def observe_admission(session_id, thread_id, **kwargs):
+        admission_entered.set()
+        return admission(session_id, thread_id, **kwargs)
 
-    monkeypatch.setattr(dispatcher, "dispatch", observe_dispatch)
-    async with asyncio.timeout(5), asyncio.TaskGroup() as tasks, jobs.thread_input_admission(SESSION, child):
+    async with asyncio.timeout(5), asyncio.TaskGroup() as tasks, admission(SESSION, child):
+        # submit 在登记 wakeup 前就申请 Thread 准入，不能持锁等待后面的 dispatch。
+        monkeypatch.setattr(jobs, "thread_input_admission", observe_admission)
         following = tasks.create_task(dispatcher.submit(SESSION, child,
             internal_message_factory.build(kind="checkpoint_reminder", control="同 Thread 的另一条运行时通知"),
             source_id="other-notice", idempotency_key="other-notice", task_trigger="follow_up"))
-        await dispatch_entered.wait()
+        await admission_entered.wait()
+        assert not following.done()
         # 只提交继续准入，复现进程退出时尚未打开暂停门的持久状态。
         resumed_job_id = await dispatcher.resume_execution(await queue.pause_state(SESSION, child))
     resumed = case.saver.execution_queue_record(SESSION, child, resumed_job_id)
@@ -1334,6 +1337,19 @@ async def test_cancelling_queued_team_continuation_releases_original_pause(team_
     board, = await service.list_summaries(requester_session_id=SESSION, requester_thread_id=case.main)
     task, = board.tasks
     assert (task.execution_id, task.execution_state) == (resumed.cursor.admission.execution_id, "paused")
+    assert task.pause_id == pause.pause_id
+    activity = await service.board_activity(
+        requester_session_id=SESSION, requester_thread_id=case.main, team_id=case.board.team_id,
+    )
+    visible, = activity["tasks"]
+    assert (visible["execution_id"], visible["pause_id"]) == (task.execution_id, pause.pause_id)
+    with pytest.raises(ClientStateConflictError, match="团队任务暂停已变化"):
+        await service.control_task(
+            session_id=SESSION, thread_id=case.main, team_id=case.board.team_id,
+            task_id=task.task_id, action="resume", expected_execution_id=task.execution_id,
+            expected_pause_id=initial_pause.pause_id,
+        )
+    assert (await queue.pause_state(SESSION, child)).pause_id == pause.pause_id
 
     try:
         result = await service.control_task(session_id=SESSION, thread_id=case.main, team_id=case.board.team_id,

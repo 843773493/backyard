@@ -1,4 +1,4 @@
-import { mergeCanonicalItem, mergeCanonicalItems } from "../timeline/responseItems";
+import { mergeCanonicalItem } from "../timeline/responseItems";
 import type {
   SessionTurnBootstrap,
   TurnDetail,
@@ -10,7 +10,7 @@ import type {
   TurnResponseItem,
 } from "../../types/backend";
 import { mergeInternalExecutions, type InternalExecutionRecord } from "./internalExecutionHistory";
-import { compactTurnBodies, keepActivityWindow, type ActivityOutline, type ActivityPageDirection } from "./turnBodyRetention";
+import { compactTurnBodies, keepActivityWindow, mergeHistoryGaps, mergeTurnFragment, readableHistoryParts, type ActivityOutline, type ActivityPageDirection } from "./turnBodyRetention";
 
 export type TurnRecord = (TurnSummary | TurnDetail) & { bodyEvicted?: true; activityOutline?: ActivityOutline };
 export type TurnTimelinePhase = "idle" | "bootstrapping" | "ready" | "error";
@@ -320,6 +320,10 @@ function mergeSameRevisionTurn(
   }
 
   const mergedRecord = merged as unknown as TurnRecord;
+  if (current.history_gaps?.length || incoming.history_gaps?.length) {
+    mergedRecord.history_gaps = mergeHistoryGaps(current.history_gaps, incoming);
+    if (mergedRecord.response_items) mergedRecord.response_items = readableHistoryParts(mergedRecord.response_items, mergedRecord.history_gaps);
+  }
   return jsonValuesEqual(current, mergedRecord) ? current : mergedRecord;
 }
 
@@ -540,7 +544,9 @@ function compactTurnDetails(
       continue;
     }
     if (turnsById === timeline.turnsById) turnsById = { ...turnsById };
-    turnsById[turnId] = summary;
+    turnsById[turnId] = detail.history_gaps?.length || summary.history_gaps?.length
+      ? { ...summary, history_gaps: detail.history_gaps, response_items: readableHistoryParts(summary.response_items ?? [], detail.history_gaps) }
+      : summary;
     totalProjectionUnits -= projectionUnits;
     retainedDetailCount -= 1;
     changed = true;
@@ -576,9 +582,15 @@ function replaceProjection(
 export function beginTurnBootstrap(
   timeline: SessionTurnTimeline,
   generation: number,
+  threadId?: string,
 ): SessionTurnTimeline {
+  // 执行快照可能先于 bootstrap 返回，活动 Turn 的输入页仍须校验请求所属 Thread。
+  if (threadId !== undefined && timeline.threadId !== null && timeline.threadId !== threadId) {
+    throw new Error("Turn bootstrap 请求的 Thread 与当前时间线不一致");
+  }
   return {
     ...timeline,
+    threadId: threadId ?? timeline.threadId,
     generation,
     phase: "bootstrapping",
     loadingBefore: false,
@@ -965,18 +977,15 @@ export function applyHistoryFragment(timeline: SessionTurnTimeline, page: TurnHi
     if (!current || (committedAt === undefined
       ? current.source_view_id !== page.source_view_id || current.source_view_revision !== page.source_view_revision
       : !current.execution_id || current.execution_id !== detail.execution_id)) continue;
-    const parts = detail.response_items ?? [];
-    const combined = mergeCanonicalItems(current.response_items ?? [], parts);
     if (turnsById === timeline.turnsById) turnsById = { ...turnsById };
-    turnsById[detail.turn_id] = { ...current, ...(direction ? keepActivityWindow(current.activityOutline, page, direction, parts, combined)
-      : { response_items: combined }) };
+    turnsById[detail.turn_id] = { ...current, ...mergeTurnFragment(current, detail, page, direction) };
   }
   const executions = (page.internal_executions ?? []).filter(execution => timeline.internalExecutions.some(current =>
     current.execution_id === execution.execution_id && current.sourceViewId === page.source_view_id && current.sourceViewRevision === page.source_view_revision));
   return { ...timeline, turnsById, internalExecutions: mergeInternalExecutions(timeline.internalExecutions, executions, page).map(execution => {
     const incoming = direction && executions.find(item => item.execution_id === execution.execution_id);
     return direction && incoming ? { ...execution, ...keepActivityWindow(execution.activityOutline, page, direction,
-      incoming.response_items, execution.response_items) } : execution;
+      incoming, execution.response_items) } : execution;
   }) };
 }
 
@@ -1001,8 +1010,9 @@ export function applyTurnInputHistory(timeline: SessionTurnTimeline, page: TurnH
     const responses = notices?.length
       ? [...new Map([...(current.response_items ?? []), ...notices].map(part => [part.id, part])).values()]
       : current.response_items;
-    turnsById[incoming.turn_id] = { ...current, user_messages: users, response_items: responses } as TurnRecord;
+    turnsById[incoming.turn_id] = { ...current, user_messages: users, response_items: responses,
+      history_gaps: mergeHistoryGaps(current.history_gaps, incoming) } as TurnRecord;
   }
-  return { ...next, turnsById, loadingDetailIds: next.loadingDetailIds
+  return { ...next, turnsById, projectionEpoch: page.projection_epoch, loadingDetailIds: next.loadingDetailIds
     .filter(id => !page.items.some(turn => turn.turn_id === id)) };
 }

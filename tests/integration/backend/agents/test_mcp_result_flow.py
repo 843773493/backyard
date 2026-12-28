@@ -17,7 +17,6 @@ from app.core.checkpoint_config import build_checkpoint_config
 from app.core.session_thread_context import session_thread_owner_scope
 from app.domain.itemized.identity.tool_call_identity import software_tool_operation_id
 from app.domain.itemized.mutation_intents import MutationIntentOwner
-from app.domain.itemized.serialization import normalize_wire_request
 from app.schemas.internal_v2.mcp import McpInvocationReceipt
 from app.services.infrastructure.rollout_context.checkpoint.codec.message_channel import (
     acheckpoint_messages,
@@ -60,6 +59,7 @@ from tests.support.model_stream.developer_tools import (
 )
 from tests.support.plugin_package import install_plugin_async
 from tests.support.resource_owners.lease_storage import read_lease_snapshot
+from tests.support.sealed_request_audit import assert_ordinary_dispatch
 
 
 @pytest.fixture(scope="module")
@@ -160,7 +160,7 @@ async def test_product_discovery_parallel_results_and_cold_checkpoint(
     deltas = [{"tool_calls": [search]}, {"tool_calls": calls}, {"content": "MCP_RESULT_FLOW_OK"}]
     interactions = [build_cassette(
         asset_id=f"mcp-result-{index}", model="debug-e2e-model",
-        url="https://opencode.ai/zen/v1/chat/completions",
+        url="https://provider.invalid/v1/chat/completions",
         frames=chat_completion_frames(
             response_id=f"chatcmpl-mcp-result-{index}", model="debug-e2e-model",
             deltas=({"role": "assistant", **delta},),
@@ -200,8 +200,7 @@ async def test_product_discovery_parallel_results_and_cold_checkpoint(
                     "SELECT assembly_id FROM context_assemblies WHERE model_call_id=?", (identity["model_call_id"],),
                 ).fetchone()
             assembly = cold.get_context_assembly(session, thread, assembly_id=assembly_id)
-            assert normalize_wire_request(record["request"]) == assembly.request_hash_preimage
-            assembly.validate_hashes()
+            assert_ordinary_dispatch(cold, assembly, record["request"])
         with session_thread_owner_scope(MutationIntentOwner(session, thread), langgraph_thread_id=thread):
             messages = await acheckpoint_messages(cold, await cold.aget_tuple(build_checkpoint_config(thread)))
         for index, outcome in enumerate(("success", "failure"), start=1):
@@ -221,9 +220,9 @@ async def test_product_discovery_parallel_results_and_cold_checkpoint(
     assert sorted(receipt["arguments"]["result_mode"] for receipt in receipts) == ["error", "success"]
     ledger = read_lease_snapshot(workspace / ".bkyd/resources.sqlite")
     qualifications = [lease for lease in ledger["leases"] if lease["holder_session_id"] == session
-                      and lease["lease_id"].startswith("mcp-prepared:")]
-    assert len(qualifications) == len(records)
-    assert {lease["operation_id"] for lease in qualifications} == {record["identity"]["model_call_id"] for record in records}
+                      and lease["lease_id"].startswith(("mcp-prepared:", "mcp-execution:"))]
+    assert len(qualifications) == 1 and qualifications[0]["lease_id"].startswith("mcp-execution:")
+    assert qualifications[0]["operation_id"] == assembly.execution_id
     assert {lease["status"] for lease in qualifications} == {"released"}
     assert all(lease["expires_at"] and lease["holder_thread_id"] == thread for lease in qualifications)
     leases = [lease for lease in ledger["leases"] if lease["holder_session_id"] == session and lease["lease_id"].startswith("mcp-invocation:")]
@@ -259,7 +258,7 @@ async def test_product_progress_then_disconnect_keeps_unknown_in_cold_history(
     deltas = [{"tool_calls": [calls[0]]}, {"tool_calls": [calls[1]]}, {"content": "远端结果未确认，不能自动重发。"}]
     interactions = [build_cassette(
         asset_id=f"mcp-lifecycle-{index}", model="debug-e2e-model",
-        url="https://opencode.ai/zen/v1/chat/completions",
+        url="https://provider.invalid/v1/chat/completions",
         frames=chat_completion_frames(
             response_id=f"chatcmpl-mcp-lifecycle-{index}", model="debug-e2e-model",
             deltas=({"role": "assistant", **delta},),
@@ -311,16 +310,15 @@ async def test_product_progress_then_disconnect_keeps_unknown_in_cold_history(
                 assembly_id, = connection.execute("SELECT assembly_id FROM context_assemblies WHERE model_call_id=?",
                                                   (record["identity"]["model_call_id"],)).fetchone()
             assembly = cold.get_context_assembly(session, thread, assembly_id=assembly_id)
-            assert normalize_wire_request(record["request"]) == assembly.request_hash_preimage
-            assembly.validate_hashes()
+            assert_ordinary_dispatch(cold, assembly, record["request"])
     received = [json.loads(line) for line in result_server_receipts_path.read_text().splitlines()]
     assert len([row for row in received if row["arguments"].get("call_mode") == "disconnect"]) == 1
     ledger = read_lease_snapshot(workspace / ".bkyd/resources.sqlite")
     qualifications = [lease for lease in ledger["leases"] if lease["holder_session_id"] == session
-                      and lease["lease_id"].startswith("mcp-prepared:")]
+                      and lease["lease_id"].startswith(("mcp-prepared:", "mcp-execution:"))]
     # 断线后的最后一个模型请求仍能说明失败；失效连接已无新的执行资格。
-    assert len(qualifications) == 2
-    assert {lease["operation_id"] for lease in qualifications} == {record["identity"]["model_call_id"] for record in records[:2]}
+    assert len(qualifications) == 1 and qualifications[0]["lease_id"].startswith("mcp-execution:")
+    assert qualifications[0]["operation_id"] == assembly.execution_id
     assert {lease["status"] for lease in qualifications} == {"released"}
     assert all(lease["expires_at"] and lease["holder_thread_id"] == thread for lease in qualifications)
     leases = {lease["operation_id"]: lease for lease in ledger["leases"] if lease["holder_session_id"] == session

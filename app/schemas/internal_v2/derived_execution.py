@@ -58,13 +58,13 @@ class DerivedItemReferenceDTO(BaseModel):
     session_id: CanonicalSessionId
     thread_id: CanonicalThreadId
     item_id: str
-    content_hash: str
+    item_sequence: int = Field(ge=1)
 
 
 class DerivedDispatchReferenceDTO(BaseModel):
     assembly_id: str
     model_call_id: str
-    request_hash: str
+    request_hash: str | None
     reference_hash: str
 
 

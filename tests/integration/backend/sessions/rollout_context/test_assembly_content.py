@@ -7,10 +7,10 @@ import sqlite3
 import sys
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
-from hashlib import sha256
 from pathlib import Path
 
 import pytest
+import zstandard
 
 from app.core.exceptions import NotFoundError
 from app.domain.itemized.epoch.tool_set import ToolSetSnapshot
@@ -23,6 +23,9 @@ from app.services.infrastructure.rollout_context.assembly.content_store import (
 )
 from app.services.infrastructure.rollout_context.assembly.detail_identity import (
     detail_ref_key,
+)
+from app.services.infrastructure.rollout_context.assembly.reader import (
+    read_committed_assembly_manifest,
 )
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
@@ -40,8 +43,8 @@ from app.services.infrastructure.rollout_context.storage.catalog.context_notices
 from app.services.infrastructure.rollout_context.storage.migrations.assembly.content_dag_through_v56 import (
     expand_snapshot_content,
 )
-from app.services.infrastructure.rollout_context.storage.migrations.v65_sqlite_to_v66_sqlite import (
-    upgrade_rollout_v65,
+from app.services.infrastructure.rollout_context.storage.migrations.v42_sqlite_to_v86_sqlite import (
+    upgrade_rollout_v42_to_v86,
 )
 from app.services.infrastructure.rollout_context.storage.schema import (
     ASSEMBLY_CONTENT_SCHEMA_SQL,
@@ -54,7 +57,10 @@ from tests.integration.backend.sessions.rollout_context.test_context_production_
     production_context as production_context,  # noqa: PLC0414 - 复用真实prepare链
 )
 from tests.support.e2e_control.harness import E2ETestControlHarness
-from tests.support.rollout.context_registry import mutate_seal_projection
+from tests.support.rollout.context_registry import (
+    mutate_seal_projection,
+    restore_rollout_v42,
+)
 from tests.support.rollout.context_registry import (
     registry_db as registry_db,  # noqa: PLC0414 - 显式注入 pytest fixture
 )
@@ -63,13 +69,69 @@ from tests.support.rollout.detail_payloads import DetailPayload
 pytestmark = pytest.mark.parametrize("registry_db", ["protected"], indirect=True)
 
 
-def test_context_markers_follow_dispatched_versions_without_loading_bodies(production_context, monkeypatch):
+def test_ordinary_adoption_checks_frame_and_rejects_replay_tail(production_context):
+    saver, session, thread, connection, _, prepare = production_context
+    snapshot = prepare("ordinary-frame")["snapshot"]
+    raw, = connection.execute(
+        "SELECT snapshot_json FROM context_assemblies WHERE assembly_id=?", (snapshot.assembly_id,),
+    ).fetchone()
+    assert raw.startswith(b"AA01")
+    assert saver.get_context_assembly(session, thread, assembly_id=snapshot.assembly_id) == snapshot
+    before = connection.total_changes
+    with pytest.raises(ValueError, match="压缩清单损坏"):
+        read_snapshot_manifest(raw[:-1] + bytes([raw[-1] ^ 1]))
+    unchecked = zstandard.ZstdCompressor(write_checksum=False).compress(canonical_json_bytes(read_snapshot_manifest(raw)))
+    with pytest.raises(ValueError, match="压缩清单损坏"):
+        read_snapshot_manifest(b"AA01" + len(unchecked).to_bytes(4, "big") + unchecked)
+    with pytest.raises(ValueError, match="普通采用不能附带"):
+        read_snapshot_manifest(raw + b"replay")
+    with pytest.raises(ValueError, match="普通采用不能附带"):
+        pack_snapshot_manifest({**read_snapshot_manifest(raw), "_replay": b"replay"})
+    assert connection.total_changes == before
+
+
+@pytest.mark.parametrize("damage", ["latest", "link", "owner"])
+def test_retry_chain_rejects_changed_dispatch_evidence(production_context, damage):
+    saver, session, thread, connection, _, prepare = production_context
+    snapshot = prepare("retry-chain")["snapshot"]
+    assembly_id = snapshot.assembly_id
+    previous = None
+    for attempt, call_id in enumerate((snapshot.model_call_id, "middle", "last"), 1):
+        saver.register_model_call(
+            session, thread_id=thread, execution_id=snapshot.execution_id, model_call_id=call_id,
+            attempt=attempt, provider="marker-provider", assembly_id=assembly_id,
+            retry_of_model_call_id=previous, dispatch_state="dispatched",
+        )
+        if attempt < 3:
+            saver.update_model_call_outcome(
+                session, thread_id=thread, model_call_id=call_id, outcome="failed", dispatch_state="failed",
+            )
+        previous = call_id
+    assert saver.get_context_assembly(session, thread, assembly_id=assembly_id) == snapshot
+    with connection:
+        if damage == "latest":
+            connection.execute("UPDATE context_assemblies SET model_call_id=? WHERE assembly_id=?",
+                               (snapshot.model_call_id, assembly_id))
+        elif damage == "link":
+            connection.execute("UPDATE model_calls SET retry_of_model_call_id=? WHERE model_call_id='last'",
+                               (snapshot.model_call_id,))
+        else:
+            connection.execute("UPDATE model_calls SET thread_id='foreign' WHERE assembly_id=?", (assembly_id,))
+    before = connection.total_changes
+    with pytest.raises(RuntimeError, match="source-mismatch"):
+        read_committed_assembly_manifest(connection, session, thread, assembly_id=assembly_id)
+    with pytest.raises(RuntimeError, match="source-mismatch"):
+        saver.get_context_assembly(session, thread, assembly_id=assembly_id)
+    assert connection.total_changes == before
+
+
+def test_context_markers_follow_dispatched_versions_without_loading_bodies(production_context, monkeypatch, tmp_path):
     saver, session, thread, connection, manager, prepare = production_context
     snapshots = []
     for attempt, revision in enumerate(("instructions:1", "instructions:1", "instructions:2", "instructions:1"), 1):
         if attempt > 2:
             manager.observe("instruction:R01", "基础规则第二版" if attempt == 3 else "基础规则第一版", revision=revision)
-        snapshot = prepare(f"marker-version-{attempt}")["snapshot"]
+        snapshot = prepare(f"marker-version-{attempt}", exact_replay=True)["snapshot"]
         saver.register_model_call(session, thread_id=thread, execution_id=snapshot.execution_id,
             model_call_id=snapshot.model_call_id, attempt=attempt, provider="marker-provider",
             assembly_id=snapshot.assembly_id, dispatch_state="ready" if attempt == 1 else "dispatched")
@@ -92,9 +154,19 @@ def test_context_markers_follow_dispatched_versions_without_loading_bodies(produ
     def forbidden(*args, **kwargs):
         raise AssertionError("标记元数据不得读取正文或恢复 assembly")
 
-    monkeypatch.setattr(content_store, "load_snapshot", forbidden)
-    rows = context_notice_metadata(connection, snapshots[-1].active_view_id,
-        turn_ids=[snapshots[-1].turn_id], execution_ids=[])
+    def explicit_markers_only(action, table, _column, _database, _trigger):
+        if action == sqlite3.SQLITE_READ and table == "context_assembly_ranges":
+            return sqlite3.SQLITE_DENY
+        return sqlite3.SQLITE_OK
+
+    with monkeypatch.context() as patch:
+        patch.setattr(content_store, "load_snapshot", forbidden)
+        connection.set_authorizer(explicit_markers_only)
+        try:
+            rows = context_notice_metadata(connection, snapshots[-1].active_view_id,
+                turn_ids=[snapshots[-1].turn_id], execution_ids=[])
+        finally:
+            connection.set_authorizer(None)
     assert [(row.model_call_id, row.source_revision) for row in rows] == [
         (snapshots[0].model_call_id, "instructions:1"),
         (snapshots[2].model_call_id, "instructions:2"),
@@ -105,19 +177,15 @@ def test_context_markers_follow_dispatched_versions_without_loading_bodies(produ
     assert rows[1].before_item_id is None
     assert rows[1].anchor_ordinal > rows[0].anchor_ordinal
 
-    # v65 是维护候选内部步骤；在副本验证从旧派发补算相同的标记和锚点。
-    jsonl = saver._storage.storage.jsonl_path(session, thread_id=thread)
-    with closing(sqlite3.connect(":memory:")) as candidate:
+    # 从真实旧结构进入原迁移链，经过 v65 时按每次派发的原 view 补算标记。
+    jsonl = tmp_path / "rollout.jsonl"
+    jsonl.write_bytes(saver._storage.storage.jsonl_path(session, thread_id=thread).read_bytes())
+    with closing(sqlite3.connect(tmp_path / "index.sqlite")) as candidate:
         connection.backup(candidate)
         with candidate:
-            candidate.execute("DROP INDEX model_calls_context_notices")
-            candidate.execute("ALTER TABLE model_calls DROP COLUMN context_notice_projection")
-            candidate.execute("UPDATE database_meta SET schema_version=65")
-            candidate.execute(
-                "UPDATE schema_migrations SET to_version=65,migration_name='rollout_sqlite_v65',migration_checksum=?",
-                (sha256(b"rollout_sqlite_v65").hexdigest(),),
-            )
-        upgrade_rollout_v65(candidate, jsonl=jsonl)
+            restore_rollout_v42(candidate)
+        assert "context_notice_projection" not in {row[1] for row in candidate.execute("PRAGMA table_info(model_calls)")}
+        upgrade_rollout_v42_to_v86(candidate, jsonl=jsonl)
         assert context_notice_metadata(candidate, snapshots[-1].active_view_id,
             turn_ids=[snapshots[-1].turn_id], execution_ids=[]) == rows
 
@@ -144,8 +212,8 @@ def shared_assemblies(production_context):
         "type": "function", "function": {"name": "read_file", "description": "不可变工具定义。" * 100,
                                          "parameters": {"type": "object"}},
     },))
-    first = prepare("shared-first", supplier=lambda: tools)["snapshot"]
-    second = prepare("shared-second", supplier=lambda: tools)["snapshot"]
+    first = prepare("shared-first", exact_replay=True, supplier=lambda: tools)["snapshot"]
+    second = prepare("shared-second", exact_replay=True, supplier=lambda: tools)["snapshot"]
     yield saver, session, thread, connection, manager, first, second
 
 

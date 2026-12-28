@@ -18,6 +18,7 @@ from app.core.path_utils import get_session_path_resolver
 from app.domain.itemized.enums import CanonicalItemStatus, PayloadKind, SemanticKind
 from app.domain.itemized.errors import FormatDispatchError
 from app.domain.itemized.execution_admission import turn_admission_payload_hash
+from app.domain.itemized.hashing import content_hash
 from app.domain.itemized.identity.item_projection import (
     ItemProjectionIdentity,
 )
@@ -345,7 +346,8 @@ def _seed_rollout(
             acceptance_key = f"acceptance-{spec.turn_id}"
             admission_key = f"idempotency-{spec.turn_id}"
             job_id = f"history-job:{spec.turn_id}"
-            payload_hash = items[spec.item_sequence - 1][0].content_hash
+            root = items[spec.item_sequence - 1][0]
+            payload_hash = content_hash(root.payload_kind, root.payload)
             connection.execute(
                 "INSERT INTO turn_acceptances "
                 "(accepted_ingress_id, acceptance_idempotency_key, session_id, thread_id, "
@@ -678,6 +680,37 @@ def test_internal_history_page_at_256_item_boundary_has_no_more(
     assert page.has_more is False
     assert page.entries[0].item.item_sequence == 1
     assert page.entries[-1].item.item_sequence == 256
+
+
+def test_internal_history_advances_past_a_fully_damaged_page(history_environment) -> None:
+    execution_id = "execution-with-gaps"
+    environment = history_environment(
+        turns=(), displays=tuple(DisplaySpec(i, i, execution_id, is_response=True) for i in range(1, 258)),
+    )
+    with environment.open_snapshot() as snapshot:
+        path = snapshot.jsonl_path
+        offsets = snapshot.connection.execute(
+            "SELECT jsonl_offset FROM item_catalog WHERE item_sequence>1 ORDER BY item_sequence"
+        ).fetchall()
+    undamaged = path.read_bytes()
+    try:
+        with path.open("r+b") as stream:
+            for offset, in offsets:
+                stream.seek(offset)
+                stream.write(b"\xff")
+        damaged = path.read_bytes()
+        include = ["internal", "final_response"]
+        tail = _load_history(environment, TurnHistoryLoadRequest(direction="tail", include=include))
+        execution, = tail.internal_executions
+        assert not execution.response_items
+        assert [gap.logical_item_ordinal for gap in execution.history_gaps] == list(range(2, 258))
+        assert tail.has_before and tail.before_cursor
+        older = _load_history(environment, TurnHistoryLoadRequest(direction="before", include=include, cursor=tail.before_cursor))
+        assert _internal_response_identities(older) == [(1, 1)]
+        assert not older.has_before and not older.internal_executions[0].history_gaps
+        assert path.read_bytes() == damaged
+    finally:
+        path.write_bytes(undamaged)
 
 
 def test_internal_only_history_pages_from_tail_to_head_without_gaps_or_duplicates(

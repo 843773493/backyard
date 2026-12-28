@@ -24,7 +24,6 @@ from app.agents import model_retry_policy
 from app.api.message_stream import _public_event_json
 from app.core.path_utils import get_session_path_resolver
 from app.core.workspace_identity import load_or_create_workspace_id
-from app.domain.itemized.hash.request_hash import context_request_hash
 from app.domain.itemized.serialization import normalize_wire_request
 from app.runtime import provider_errors
 from app.services.infrastructure.message_stream_store import MessageStreamStore
@@ -113,6 +112,8 @@ async def fallback_backend(
                  "request_options": {"parameters": {"max_output_tokens": 89}}},
             ],
         })
+        if callable(configure := getattr(request, "param", None)):
+            configure(config)
         config_path.write_text(json.dumps(config, ensure_ascii=False), encoding="utf-8")
         workspace_id = load_or_create_workspace_id(workspace)
         monkeypatch.setenv("FALLBACK_MODEL_KEY", state.api_key)
@@ -146,9 +147,20 @@ async def fallback_backend(
 async def test_product_fallback_keeps_failed_attempt_outside_wire_history(
     fallback_backend: tuple[httpx.AsyncClient, Path, TestRunContext, NativeHTTPState, tuple[list[str], ...]],
     caplog: pytest.LogCaptureFixture, failure: Literal["http", "stream", "partial_tool"],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     client, workspace, context, state, _ = fallback_backend
     state.responses_failure = failure
+    # 普通请求不落盘正文，在每次封存时记录交付值，与接收端的实际请求逐一对照。
+    frozen = []
+    seal = RolloutCheckpointSaver.seal_context_for_provider
+
+    def observe(saver, *args, **kwargs):
+        result = seal(saver, *args, **kwargs)
+        frozen.append((result["assembly_id"], dict(result["wire_request"])))
+        return result
+
+    monkeypatch.setattr(RolloutCheckpointSaver, "seal_context_for_provider", observe)
     session = await create_session(client, "工具参数流失败的备用派发边界")
     with caplog.at_level(logging.ERROR):
         sent = await client.post(f"/api/v1/sessions/{session}/messages", json=with_message_run_operation_id({
@@ -157,19 +169,19 @@ async def test_product_fallback_keeps_failed_attempt_outside_wire_history(
         }))
         assert sent.status_code == 200, sent.text
         assert sent.headers["X-Request-ID"] == sent.json()["request_id"]
-        accepted = sent.json()["data"]
+        opened = await wait_for_opened_message(client, sent.json()["data"])
         async with asyncio.timeout(45):
             while True:
-                result = await client.get(f"/api/v1/jobs/{accepted['job_id']}")
+                result = await client.get(f"/api/v1/jobs/{opened['job_id']}")
                 assert result.status_code == 200, result.text
                 job = result.json()["data"]
                 if job["status"] in {"completed", "failed", "cancelled", "timed_out", "execution_lost"}:
                     break
                 await asyncio.sleep(0.05)
     assert job["status"] == "completed", job
-    thread = str(accepted["thread_id"])
+    thread = str(opened["thread_id"])
     response = await client.get(
-        f"/api/v1/sessions/{session}/turns/{accepted['turn_id']}/message-stream/events",
+        f"/api/v1/sessions/{session}/turns/{opened['turn_id']}/message-stream/events",
         params={"thread_id": thread},
     )
     assert response.status_code == 200, response.text
@@ -188,7 +200,7 @@ async def test_product_fallback_keeps_failed_attempt_outside_wire_history(
     items = [json.loads(line) for line in original.splitlines()]
     logs = [json.loads(path.read_text(encoding="utf-8"))
             for path in (resolver.resolve_session_node(session) / "logs/llm_requests").glob("*.json")]
-    log, = [log for log in logs if log["job_id"] == accepted["job_id"]]
+    log, = [log for log in logs if log["job_id"] == opened["job_id"]]
     assert log["upstream"]["attempts"][0]["error"]
     assert not any(item["semantic_kind"] == "tool_result" for item in items)
     assert [request["path"] for request in state.requests] == ["/v1/responses", "/v1/chat/completions"]
@@ -200,13 +212,10 @@ async def test_product_fallback_keeps_failed_attempt_outside_wire_history(
         assemblies = read_retained_request_snapshots(cold._storage, session, thread)
         assert len(assemblies) == 2
         assert assemblies[0].model_call_id == primary_call
-        for assembly, request in zip(assemblies, state.requests, strict=True):
-            assert assembly.request_hash_preimage == normalize_wire_request(request["body"])
-            assert assembly.request_hash == context_request_hash(
-                assembly.as_sealed_plan(), assembly.provider_version,
-                projector_id=assembly.projector_id, projector_version=assembly.projector_version,
-                target_format=assembly.target_format, wire_request=assembly.request_hash_preimage,
-            )
+        for assembly, (assembly_id, wire), request in zip(assemblies, frozen, state.requests, strict=True):
+            assert assembly.assembly_id == assembly_id
+            assert assembly.request_hash_preimage is assembly.request_hash is None
+            assert wire == normalize_wire_request(request["body"])
     with closing(sqlite3.connect((rollout / "index.sqlite").as_uri() + "?mode=ro", uri=True)) as connection:
         connection.row_factory = sqlite3.Row
         calls = [dict(row) for row in connection.execute("SELECT * FROM model_calls ORDER BY attempt")]
@@ -214,13 +223,16 @@ async def test_product_fallback_keeps_failed_attempt_outside_wire_history(
     assert all((call["session_id"], call["thread_id"], call["execution_id"]) ==
                (session, thread, assemblies[0].execution_id) for call in calls)
     assert len(log["upstream"]["attempts"]) == 2
+    for attempt in log["upstream"]["attempts"]:
+        assert "request" not in attempt
+        assert not ({"input", "instructions", "tools", "choices", "output"} & (attempt["response"] or {}).keys())
     assert log["upstream"]["attempts"][-1]["error"] is None
     assert events[-1]["type"] == "stream.completed"
     assert calls[-1]["outcome"] == "completed" and len(calls) == 2
     assert "failure" not in (await main.app.state.workspace_container_registry.get(
         load_or_create_workspace_id(workspace)).message_stream_store.get_state(failed["turn_stream_id"]))
     history = await client.post(f"/api/v1/sessions/{session}/threads/{thread}/history",
-        json={"turn_ids": [accepted["turn_id"]]})
+        json={"turn_ids": [opened["turn_id"]]})
     assert history.status_code == 200, history.text
     assert history.json()["data"]["items"][0].get("failure") is None
     if failure == "partial_tool":
@@ -241,10 +253,14 @@ async def test_product_fallback_keeps_failed_attempt_outside_wire_history(
     assert list(map(_public_event_json, stored)) == events
     cold_stream = MessageStreamStore(path_resolver=resolver)
     await cold_stream.open_existing(
-        session_id=session, thread_id=thread, turn_id=str(accepted["turn_id"]),
+        session_id=session, thread_id=thread, turn_id=str(opened["turn_id"]),
         turn_stream_id=failed["turn_stream_id"],
     )
-    assert await cold_stream.list_events(session_id=session, turn_stream_id=failed["turn_stream_id"]) == stored
+    # 实时重播窗口随进程释放。冷开应从原执行恢复唯一终态，候选失败仍由上面的调用记录核验。
+    restored, = await cold_stream.list_events(session_id=session, turn_stream_id=failed["turn_stream_id"])
+    for key in ("type", "session_id", "thread_id", "turn_id", "turn_stream_id", "job_id", "execution_id", "payload"):
+        assert restored[key] == stored[-1][key]
+    assert restored["payload"]["terminal_outcome"] == "completed"
     assert (rollout / "rollout.jsonl").read_bytes() == original
     assert str(workspace) not in json.dumps([job, events], ensure_ascii=False)
     (context.artifacts_dir / f"fallback-{failure}-actual.json").write_text(json.dumps({
@@ -267,7 +283,7 @@ async def test_turn_after_failed_tool_stream_uses_the_same_thread(
         response = await client.post(f"/api/v1/sessions/{session}/messages", json=with_message_run_operation_id({
             "message": {"content": text}, "run": {"mode": "single_agent", "agent_id": "default"},
         }))
-        return response.raise_for_status().json()["data"]
+        return await wait_for_opened_message(client, response.raise_for_status().json()["data"])
 
     first = await send("第一条用户输入")
     async with asyncio.timeout(30):
@@ -305,10 +321,10 @@ async def test_product_fallback_switches_to_target_model_proxy(
     }))
     assert sent.status_code == 200, sent.text
     assert sent.headers["X-Request-ID"] == sent.json()["request_id"]
-    accepted = sent.json()["data"]
+    opened = await wait_for_opened_message(client, sent.json()["data"])
     async with asyncio.timeout(45):
         while True:
-            response = await client.get(f"/api/v1/jobs/{accepted['job_id']}")
+            response = await client.get(f"/api/v1/jobs/{opened['job_id']}")
             assert response.status_code == 200, response.text
             job = response.json()["data"]
             if job["status"] in {"completed", "failed", "cancelled", "timed_out", "execution_lost"}:
@@ -376,10 +392,9 @@ async def test_product_uses_shared_cooldown_across_sessions(
             assert request["model_wait"]["retry_at"] is not None
             assert request["message_id"] == accepted["message_id"]
             assert len(state.requests) == 1
-        job_id = accepted["job_id"]
         async with asyncio.timeout(30):
-            if job_id is None:
-                job_id = (await wait_for_opened_message(client, accepted))["job_id"]
+            opened = await wait_for_opened_message(client, accepted)
+            job_id = opened["job_id"]
             while True:
                 response = await client.get(f"/api/v1/jobs/{job_id}")
                 assert response.status_code == 200, response.text
@@ -394,8 +409,8 @@ async def test_product_uses_shared_cooldown_across_sessions(
         if primary_failure == "partial_text" and session_ordinal == 0:
             assert [request["path"] for request in state.requests] == ["/v1/responses"]
             response = await client.get(
-                f"/api/v1/sessions/{session}/turns/{accepted['turn_id']}/message-stream/events",
-                params={"thread_id": accepted["thread_id"]},
+                f"/api/v1/sessions/{session}/turns/{opened['turn_id']}/message-stream/events",
+                params={"thread_id": opened["thread_id"]},
             )
             assert response.status_code == 200, response.text
             assert state.response_text in response.text
@@ -426,14 +441,13 @@ async def test_model_stream_silence_preserves_partial_text_and_releases_queue(
             "message": {"content": text},
             "run": {"mode": "single_agent", "agent_id": "default"},
         }))
-        return response.raise_for_status().json()["data"]
+        return await wait_for_opened_message(client, response.raise_for_status().json()["data"], timeout=12)
 
     first = await send("输出第一段后保持连接静默")
     assert await asyncio.to_thread(state.silent_stream_started.wait, 12)
     state.responses_failure = None
     state.response_text = "后续消息完成"
     successor = await send("请继续下一条")
-    successor = await wait_for_opened_message(client, successor, timeout=12)
     await wait_for_job_done(client, successor["job_id"], max_attempts=12)
 
     response = await client.get(

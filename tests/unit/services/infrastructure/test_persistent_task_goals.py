@@ -200,6 +200,8 @@ async def test_goal_missing_definition_never_becomes_an_empty_goal(goal_case):
         connection.execute("DELETE FROM persistent_task_definitions WHERE task_id=?", (goal.goal_id,))
     with pytest.raises(RuntimeError, match="缺少不可变定义"):
         store.goal_read(goal.session_id)
+    with pytest.raises(RuntimeError, match="缺少不可变定义"):
+        store.goal_model_state(goal.session_id)
 
 
 async def test_management_view_is_the_same_goal_identity_and_retires_old_identity(goal_case):
@@ -289,6 +291,62 @@ async def test_control_commit_freezes_old_goal_and_replay_precedes_newer_slot_ve
     assert await goal_service.get(seed.session_id) == newer
 
 
+async def test_model_goal_slot_follows_control_changes_and_recovery(goal_case, goal_service, monkeypatch):
+    workspace, database, store, seed = goal_case
+    session = seed.session_id
+    other = await workspace.create_session("独立会话")
+    connect = Mock(wraps=database.connection)
+    monkeypatch.setattr(database, "connection", connect)
+
+    def stable(expected):
+        connect.reset_mock()
+        first = store.goal_model_state(session)
+        assert (first.status if first else None) == expected
+        for _ in range(20):
+            assert store.goal_model_state(session) == first
+            assert store.goal_model_state(other) is None
+        assert connect.call_count == 1
+        return first
+
+    assert store.goal_model_state(other) is None
+    stable(None)
+    created = await goal_service.set(session, objective="执行中创建", token_budget=100)
+    active = stable(GoalStatus.active)
+    assert active.goal_id == created.goal_id and active.token_budget == 100
+    active.objective = "调用方不能修改缓存"
+    assert store.goal_model_state(session).objective == created.objective
+    await goal_service.set(session, status=GoalStatus.paused)
+    stable(GoalStatus.paused)
+    await goal_service.set(session, status=GoalStatus.active, token_budget=7)
+    resumed = stable(GoalStatus.active)
+    assert resumed.token_budget == 7
+    assert store.confirm_goal_publication(session, seed.thread_id, resumed)
+    assert await store.goal_model_input(session, "another-thread") == (resumed, False)
+    await goal_service.account_job(session, job_id="job", tokens=3, elapsed_seconds=1)
+    connect.reset_mock()
+    assert await store.goal_model_input(session, seed.thread_id) == (resumed, True)
+    connect.assert_not_called()
+    await goal_service.account_job(session, job_id="job", tokens=7, elapsed_seconds=1)
+    limited = stable(GoalStatus.budget_limited)
+    assert not store.confirm_goal_publication(session, seed.thread_id, resumed)
+    assert await store.goal_model_input(session, seed.thread_id) == (limited, False)
+    await goal_service.clear(session, expected_control_revision=limited.control_revision)
+    cleared = stable("cleared")
+    assert cleared.control_revision == limited.control_revision + 1 and cleared.objective is None
+    assert store.confirm_goal_publication(session, seed.thread_id, cleared)
+    assert goal_service.list_existing() == []
+    assert await store.goal_model_input(session, seed.thread_id) == (cleared, False)
+
+    # 停机期间由另一存储实例写入，原 worker 重新恢复时须撤销包括空槽位在内的旧结论。
+    offline = PersistentTaskStore(database, workspace_id=workspace.workspace_id, paths=workspace.resolver)
+    offline.goal_write(seed.model_copy(update={
+        "goal_id": "replacement", "control_revision": cleared.control_revision + 1,
+    }))
+    assert goal_service.list_existing()[0].goal_id == "replacement"
+    assert store.goal_model_state(other) is None
+    assert stable(GoalStatus.active).goal_id == "replacement"
+
+
 async def test_goal_snapshot_preserves_empty_and_retired_slot_versions(goal_case):
     workspace, state, store, goal = goal_case
     empty = store.goal_snapshot(goal.session_id)
@@ -331,9 +389,9 @@ async def test_goal_observer_recovers_failed_commit_notification_in_scope(goal_c
     service = PersistentTaskService(runtime=Runtime(), sessions=SimpleNamespace(workspace_id=workspace.workspace_id), history=Mock())
     snapshot = service.snapshot
 
-    def record_read(session):
+    def record_read(session, *, view):
         reads.append(session)
-        return snapshot(session)
+        return snapshot(session, view=view)
 
     monkeypatch.setattr(service, "snapshot", record_read)
     first = open_persistent_task_events(service, goal.session_id)

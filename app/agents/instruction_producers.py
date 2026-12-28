@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from types import EllipsisType
 from typing import Literal
 
 from app.agents.middleware_prompts import (
@@ -31,6 +32,9 @@ from app.domain.itemized.epoch.source_protocol import SOURCE_PROTOCOL
 from app.domain.itemized.hashing import canonical_json_bytes, sha256_jcs
 from app.domain.itemized.plans.contributions import ContextContribution
 from app.domain.itemized.validation import _non_empty_string
+from app.services.infrastructure.rollout_context.runtime.context_sources.context_source_control_state import (
+    ContextSourceRebuildState,
+)
 from app.services.infrastructure.rollout_context.runtime.context_sources.context_source_manager import (
     ContextSourceDescriptor,
     ContextSourceManager,
@@ -229,6 +233,7 @@ def register_instruction_producer(
     spec: InstructionProducerSpec,
     *,
     metadata_payload: Mapping[str, object] | None = None,
+    rebuild: ContextSourceRebuildState | None | EllipsisType = ...,
 ) -> None:
     """把 producer 登记到唯一 CSM，并拒绝任何自由 metadata 控制字段。
 
@@ -247,10 +252,11 @@ def register_instruction_producer(
         raise TypeError("register_instruction_producer 需要唯一 ContextSourceManager")
     descriptor = instruction_producer_descriptor(spec)
     assert spec.update_binding is not None
-    manager.register(descriptor, tracking_status="tracked",
+    rebuild = manager.refresh_context_rebuild_state(rebuild)
+    manager.register(descriptor, tracking_status="tracked", rebuild=rebuild,
                      binding_revision=spec.update_binding.publication_revision)
     # source_id 隔离来源，policy 由 descriptor/ToolSet 约束；复用 owner 版本命中原观察状态。
-    manager.observe(spec.source_id, spec.content, revision=spec.revision).require_tracked()
+    manager.observe(spec.source_id, spec.content, revision=spec.revision, rebuild=rebuild).require_tracked()
 
 
 def runtime_instruction_producers(

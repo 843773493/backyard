@@ -161,10 +161,10 @@ async def test_store_stream_new_events(tmp_path: Path, trace_event_store_factory
     initializing, release = threading.Event(), threading.Event()
     initialize = SQLiteStateDatabase._initialize
 
-    def paused_initialize(database):
+    def paused_initialize(database, minimum_version):
         initializing.set()
         assert release.wait(2)
-        initialize(database)
+        initialize(database, minimum_version)
 
     monkeypatch.setattr(SQLiteStateDatabase, "_initialize", paused_initialize)
     stream = store.stream_events(session_id)

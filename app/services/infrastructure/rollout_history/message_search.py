@@ -246,7 +246,7 @@ def search_messages(
                         message_id=item.projection_identity.projection_message_id if item.projection_identity else None,
                         role=cast(Literal["user", "assistant", "tool"], "tool" if request.category == "tool_result" else item.wire_role),
                         reference=TurnMessageReferenceDTO(
-                            item_id=item_id, content_hash=item.content_hash,
+                            item_id=item_id, item_sequence=item.item_sequence,
                             start_codepoint=start, end_codepoint=end,
                             category=request.category,
                         ),
@@ -286,7 +286,7 @@ def verify_message_reference(
     )
     if rows and rows[0][2] == turn_id and rows[0][3] <= MAX_SEARCH_BYTES:
         item, = reader.read_canonical_items(indexed.snapshot, item_ids=[reference.item_id])
-        if item.content_hash != reference.content_hash:
+        if item.item_sequence != reference.item_sequence:
             raise StaleTurnReferenceError(session_id=indexed.snapshot.session_id, turn_ids=[turn_id])
         text = _searchable_text(item)
         if reference.category == "tool_result" and (item.source_manifest is None or item.source_manifest.protection == "public"):

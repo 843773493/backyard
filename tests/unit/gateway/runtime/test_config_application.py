@@ -27,7 +27,11 @@ from fastapi import FastAPI
 
 from app.core.gateway_credentials import get_gateway_local_token
 from app.core.trace_middleware import TraceMiddleware
-from app.gateway.config import GatewayConfigReloadService, load_gateway_config
+from app.gateway.config import (
+    GatewayConfigReloadService,
+    GatewayUserDataConfig,
+    load_gateway_config,
+)
 from app.gateway.control.gateway_state import GatewayStateStore
 from app.gateway.diagnostics import _LogCandidate, _logging_process_diagnostics
 from app.gateway.federation.policy import FederationPolicyStore
@@ -272,6 +276,7 @@ class ConfigApplicationCase:
     path: Path
     policy: FederationPolicyStore
     consumers: GatewayRuntimeConfigConsumers
+    committed_sources: list[GatewayUserDataConfig]
 
 
 @pytest.fixture
@@ -292,12 +297,18 @@ def config_application(request: pytest.FixtureRequest, runtime_config_consumers_
             write_snapshot=lambda candidate: setattr(app.state, "gateway_config", candidate),
             state_store=store, federation_policy=policy,
         )
+        committed_sources: list[GatewayUserDataConfig] = []
+
+        async def committed(candidate):
+            assert store.get_active_config_snapshot("gateway").effective_digest == candidate.revision
+            committed_sources.append(candidate.user_data)
+
         service = GatewayConfigReloadService(
             state_store=store, config=config, config_path=path, local_config_path=root / "gateway_local.jsonc", schema_path=schema,
-            on_runtime_config=consumers.apply,
+            on_runtime_config=consumers.apply, on_committed_config=committed,
         )
         service.initialize_active_snapshot()
-        yield ConfigApplicationCase(app, service, store, path, policy, consumers)
+        yield ConfigApplicationCase(app, service, store, path, policy, consumers, committed_sources)
 
 
 @pytest.mark.asyncio
@@ -310,6 +321,7 @@ async def test_reload_persists_real_proofs_and_compensates_the_frozen_consumers(
     baseline = case.store.get_active_config_snapshot("gateway")
     case.path.write_text(json.dumps(_gateway_source({
         "permissions": {"federation": {"rules": [{"capability": "transit", "effect": "deny"}]}},
+        "user_data": {"memory": {"enabled": False}},
     })), encoding="utf-8")
 
     def reject_promotion(**kwargs):
@@ -324,11 +336,14 @@ async def test_reload_persists_real_proofs_and_compensates_the_frozen_consumers(
         assert case.service.config is initial
         assert case.policy.snapshot.rules == ()
         assert case.store.get_active_config_snapshot("gateway") == baseline
+        assert case.committed_sources == []
     else:
         await case.service.reload()
         assert len(case.policy.snapshot.rules) == 1
         assert case.app.state.gateway_config is case.service.config
         assert case.service.config.revision != initial.revision
+        assert case.committed_sources == [case.service.config.user_data]
+        assert not case.committed_sources[0].memory.enabled
 
     event = case.service.list_events()[-1]
     assert event.apply_id is not None

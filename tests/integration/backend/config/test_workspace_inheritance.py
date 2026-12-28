@@ -196,6 +196,61 @@ async def test_source_document_reuses_current_read_without_reparsing_or_publishi
     assert case.service.get_snapshot() is active
 
 
+async def test_source_read_follows_retargeted_workspace_entry(
+    installed_workspace: InstalledWorkspace, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    case = installed_workspace
+    entry = case.workspace / ".bkyd/workspace.jsonc"
+    previous = entry.with_name("previous.jsonc")
+    previous.write_bytes(entry.read_bytes())
+    current = entry.with_name("current.jsonc")
+    current.write_text(json.dumps({"config_version": 7, "extends": "./parent.jsonc", "settings": {}}))
+    current.with_name("parent.jsonc").write_text(json.dumps({
+        "config_version": 7, "extends": "user:workspace_local",
+        "settings": {"workspace": {"agents": {"default": {"name": "Parent B"}}}},
+    }))
+    entry.unlink()
+    try:
+        entry.symlink_to(previous.name)
+    except OSError as error:
+        if getattr(error, "winerror", None) == 1314:
+            pytest.skip("当前 Windows 用户没有创建符号链接的权限")
+        raise
+    key, gateway = "workspace_root_mutable_override", "gateway_" + "8" * 32
+    original = case.service.get_source_document(source_key=key, gateway_id=gateway)
+    entry.unlink()
+    entry.symlink_to(current.name)
+    values = case.service.get_source_document(source_key=key, gateway_id=gateway, values_only=True)
+    assert values.source_inherited["agents"]["default"]["name"] == "Parent B"
+    assert values.effective == original.effective
+    assert values.source_effective["agents"]["default"]["name"] == "Parent B"
+    document = case.service.get_source_document(source_key=key, gateway_id=gateway)
+    assert document.source_inherited == values.source_inherited
+
+    # 在真实预检后改指到字节相同的文件，文件摘要本身无法区分两处写入位置。
+    other = entry.with_name("other.jsonc")
+    saved = current.read_bytes()
+    other.write_bytes(saved)
+    validate = case.service._validate_gateway_workspace_plugin_bindings
+
+    async def switch_after_validation(**kwargs):
+        await validate(**kwargs)
+        entry.unlink()
+        entry.symlink_to(other.name)
+
+    monkeypatch.setattr(case.service, "_validate_gateway_workspace_plugin_bindings", switch_after_validation)
+    request = ConfigSourceEditRequest(
+        gateway_id=gateway, workspace_id=document.workspace_id, source_key=key,
+        jsonc="// changed\n" + document.jsonc, base_file_digest=document.file_digest,
+        base_layer_revision=document.layer_revision, base_layer_digest=document.layer_digest,
+        expected_active_revision=document.active_revision, expected_active_digest=document.active_digest,
+        idempotency_key="retarget-during-save",
+    )
+    with pytest.raises(ConfigConflictError, match="配置来源路径已改变"):
+        await case.service.save_source_edit(source_key=key, gateway_id=gateway, request=request)
+    assert current.read_bytes() == other.read_bytes() == saved
+
+
 async def test_source_document_reports_actual_inherited_entity_owners(
     installed_workspace: InstalledWorkspace,
 ) -> None:

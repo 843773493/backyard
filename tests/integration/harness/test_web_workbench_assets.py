@@ -89,7 +89,7 @@ def build_command_stub():
     def build(command, **kwargs):
         offset = command.index("--") + 1 if "--" in command else 0
         build_command = command[offset:]
-        if build_command[:3] != ["bun", "run", "build"]:
+        if build_command[:4] != ["bun", "--no-env-file", "run", "build"]:
             return original(command, **kwargs)
         calls = project / "build-calls.jsonl"
         with calls.open("a", encoding="utf-8") as output:

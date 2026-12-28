@@ -9,16 +9,14 @@ tool 配对收敛为唯一验证入口。冲突 fail closed，错误码是闭合
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Set as AbstractSet
 
 from app.domain.itemized.assembly_snapshot import ContextAssemblySnapshot
 from app.domain.itemized.enums import BaseDeltaRole, CanonicalItemStatus, SemanticKind
-from app.domain.itemized.identity.refs import (
-    ContextRef,
-    ref_identity,
-    selection_ref_identity,
-)
+from app.domain.itemized.identity.refs import ContextRef, ref_identity
 from app.domain.itemized.identity.tool_call_identity import provider_tool_call_id
 from app.domain.itemized.records import CanonicalItemRecord
+from app.domain.itemized.selection import AdoptedSelection, explicit_entries
 from app.services.mapping.itemized.carrier_dedup import superseded_item_ids
 
 _ERROR_CODES = {
@@ -29,6 +27,7 @@ _ERROR_CODES = {
 }
 
 _TOOL_KINDS = {SemanticKind.TOOL_CALL.value, SemanticKind.TOOL_RESULT.value}
+_Included = dict[tuple[str, str, str], tuple[int, ContextRef]]
 
 
 class ContextAssemblySealPreflightError(RuntimeError):
@@ -53,15 +52,85 @@ def validate_seal_dispatch_invariants(
     ref_type、ref_id 和 thread_id；assembly 含 tool 条目
     而不提供配对时必须 fail closed，不允许用猜测关系放行 dispatch。
     """
-    _validate_plan_ordinals(snapshot)
-    _validate_source_identity_uniqueness(snapshot)
+    included = _validate_manifest(snapshot)
+    if isinstance(snapshot.selection, AdoptedSelection):
+        for ordinal, ref in enumerate(snapshot.selection.refs):
+            if ref.ref_type == "canonical_item" and ref.semantic_kind in _TOOL_KINDS:
+                included[ref_identity(ref)] = ordinal, ref
+    _validate_tool_pairing(snapshot, included, tool_pairings)
+
+
+def _validate_manifest(snapshot: ContextAssemblySnapshot) -> _Included:
+    if isinstance(snapshot.selection, AdoptedSelection):
+        snapshot.selection.require_binding(snapshot.assembly_id, snapshot.refs)
+    else:
+        _validate_plan_ordinals(snapshot)
+    included = _validate_source_identity_uniqueness(snapshot)
     _validate_overlay_order(snapshot)
-    _validate_tool_pairing(snapshot, tool_pairings)
+    return included
+
+
+def validate_tool_append(
+    snapshot: ContextAssemblySnapshot,
+    previous: ContextAssemblySnapshot,
+    tail: tuple[CanonicalItemRecord, ...],
+    prefix_model_calls: AbstractSet[str],
+    prefix_length: int,
+) -> bool:
+    """前驱已闭合，只有本次采用原序继承且新增工具属于独立调用时才能分段配对。"""
+    if not isinstance(previous.selection, AdoptedSelection) or not isinstance(snapshot.selection, AdoptedSelection):
+        return False
+    if (snapshot.session_id, snapshot.thread_id) != (previous.session_id, previous.thread_id):
+        return False
+    if (snapshot.seal_binding is None or previous.seal_binding is None
+            or snapshot.seal_binding.previous_assembly_id != previous.assembly_id):
+        return False
+    parent = snapshot.seal_binding.prefix.parent
+    if parent is None or parent != previous.seal_binding.prefix.state.parent:
+        return False
+    if any(source.is_tool_receipt for assembly in (previous, snapshot) for source in assembly.contributions):
+        return False
+    tools = {}
+    for item in tail:
+        if item.semantic_kind not in _TOOL_KINDS:
+            continue
+        identity = item.projection_identity
+        if (identity is None or not identity.model_call_id or identity.model_call_id in prefix_model_calls
+                or any(link.relation == "replaces" for link in item.provenance_relations)):
+            return False
+        tools[("canonical_item", item.item_id, snapshot.thread_id)] = item
+
+    _validate_manifest(snapshot)
+    prior = previous.selection.local_index
+    current = snapshot.selection.local_index
+    if prior is None or current is None or len(prior.canonical) != prefix_length or not current.extends(prior):
+        return False
+    if len(current.canonical) != prefix_length + len(tail):
+        return False
+    appended: _Included = {}
+    # 从末尾取本轮成员，跳过穿插的来源。跨边界同名调用和特殊回执已交给整组核对。
+    remaining = {item.item_id: item for item in tail}
+    if len(remaining) != len(tail):
+        return False
+    for ordinal in range(len(current.refs) - 1, -1, -1):
+        if not remaining:
+            break
+        ref = current.refs[ordinal]
+        if ref.ref_type != "canonical_item":
+            continue
+        item = remaining.pop(ref.ref_id, None)
+        if item is None or ref != ContextRef.canonical_item(
+            item, session_id=snapshot.session_id, thread_id=snapshot.thread_id,
+        ):
+            return False
+        appended[ref_identity(ref)] = ordinal, ref
+    _validate_tool_pairing(snapshot, appended, canonical_tool_pairings(tools))
+    return True
 
 
 def canonical_tool_pairings(
     items: Mapping[tuple[str, str, str], CanonicalItemRecord],
-    *, fork_receipts: Mapping[str, str] | None = None,
+    *, tool_receipts: Mapping[str, str] | None = None,
 ) -> tuple[tuple[tuple[str, str, str], tuple[str, str, str]], ...]:
     """不同线程的同名 carrier 和 provider call ID 分别配对。"""
     groups: dict[str, list[CanonicalItemRecord]] = {}
@@ -71,18 +140,18 @@ def canonical_tool_pairings(
         if ref_type != "canonical_item" or item_id != item.item_id or not thread_id:
             raise ValueError("source-mismatch: tool pairing registry identity 不一致")
         groups.setdefault(thread_id, []).append(item)
-    receipt_ids = set(fork_receipts.values()) if fork_receipts else set()
+    receipt_ids = set(tool_receipts.values()) if tool_receipts else set()
     return tuple(
         (("canonical_item", call, thread_id),
          ("request_only" if result in receipt_ids else "canonical_item", result, thread_id))
         for thread_id, values in groups.items()
-        for call, result in _thread_tool_pairings(values, fork_receipts or {})
+        for call, result in _thread_tool_pairings(values, tool_receipts or {})
     )
 
 
 def _thread_tool_pairings(
     items: Iterable[CanonicalItemRecord],
-    fork_receipts: Mapping[str, str],
+    tool_receipts: Mapping[str, str],
 ) -> tuple[tuple[str, str], ...]:
     """从已提交 canonical items 的显式 tool_call_id 派生 (call, result) 配对。
 
@@ -95,16 +164,12 @@ def _thread_tool_pairings(
     """
     item_tuple = tuple(items)
     for item in item_tuple:
-        if not isinstance(item, CanonicalItemRecord):
-            raise TypeError("canonical tool pairing 只接受 CanonicalItemRecord")
         if item.semantic_kind in _TOOL_KINDS and item.status != CanonicalItemStatus.COMPLETED:
             raise ContextAssemblySealPreflightError(
                 "seal-dispatch-tool-pairing-conflict",
                 f"工具成员尚未完成: {item.item_id!r} ({item.status})",
             )
     try:
-        for item in item_tuple:
-            item.validate()
         superseded_ids = superseded_item_ids(item_tuple)
     except ValueError as error:
         raise ContextAssemblySealPreflightError(
@@ -163,7 +228,7 @@ def _thread_tool_pairings(
                 "seal-dispatch-tool-pairing-conflict",
                 f"显式 call id {key[2]!r} 被多个 call item 声明: {survivors!r}",
             )
-        receipts = tuple(fork_receipts[item_id] for item_id in carriers if item_id in fork_receipts)
+        receipts = tuple(tool_receipts[item_id] for item_id in carriers if item_id in tool_receipts)
         if len(receipts) > 1 or (receipts and result is not None):
             raise ContextAssemblySealPreflightError(
                 "seal-dispatch-tool-pairing-conflict", f"工具调用重复封存结果: {key[2]!r}",
@@ -187,57 +252,47 @@ def _tool_pair_scope(item: CanonicalItemRecord, tool_call_id: str) -> tuple[str 
     )
 
 
-def _included_entries(
-    snapshot: ContextAssemblySnapshot,
-) -> list[tuple[int, ContextRef]]:
-    return [
-        (ordinal, entry.ref)
-        for ordinal, entry in enumerate(snapshot.selection)
-        if entry.included and isinstance(entry.ref, ContextRef)
-    ]
-
-
 def _validate_plan_ordinals(snapshot: ContextAssemblySnapshot) -> None:
-    ordinals = [entry.plan_ordinal for entry in snapshot.selection]
-    if ordinals != list(range(len(ordinals))):
+    if any(entry.plan_ordinal != index for index, entry in enumerate(snapshot.selection)):
+        ordinals = [entry.plan_ordinal for entry in snapshot.selection]
         raise ContextAssemblySealPreflightError(
             "seal-dispatch-plan-ordinal-conflict",
             f"selection plan_ordinal 必须从 0 连续递增: {ordinals}",
         )
 
 
-def _validate_source_identity_uniqueness(snapshot: ContextAssemblySnapshot) -> None:
-    seen: set[tuple[str, ...]] = set()
-    registry = {selection_ref_identity(ref): ref for ref in snapshot.refs}
-    included = _included_entries(snapshot)
-    entry_by_identity = {
-        selection_ref_identity(ref): snapshot.selection[ordinal]
-        for ordinal, ref in included
+def _validate_source_identity_uniqueness(snapshot: ContextAssemblySnapshot) -> _Included:
+    # 普通采用的 canonical 引用即选集本身，构造时已经核对唯一性和可用性。
+    included: _Included = {}
+    registry = None if isinstance(snapshot.selection, AdoptedSelection) else {
+        ref_identity(ref): ref for ref in snapshot.refs
     }
-    for _, ref in included:
-        identity = selection_ref_identity(ref)
-        if identity in seen:
+    for entry in explicit_entries(snapshot.selection):
+        ref = entry.ref
+        if not entry.included or not isinstance(ref, ContextRef):
+            continue
+        identity = ref_identity(ref)
+        if identity in included:
             raise ContextAssemblySealPreflightError(
                 "seal-dispatch-source-identity-conflict",
                 f"included selection 重复 source identity: {identity}",
             )
-        seen.add(identity)
-        source = registry.get(identity)
+        included[identity] = entry.plan_ordinal, ref
+        source = snapshot.refs[entry.plan_ordinal] if registry is None else registry.get(identity)
         if source is None:
             continue
-        entry = entry_by_identity[identity]
+        if ref is not source and ref != source:
+            raise ContextAssemblySealPreflightError(
+                "seal-dispatch-source-identity-conflict",
+                f"selection 来源与 registry 不一致: {identity}",
+            )
         for field in ("source_revision", "content_hash", "content_length"):
-            source_value = getattr(source, field)
-            entry_value = getattr(entry, field)
-            if (
-                source_value is not None
-                and entry_value is not None
-                and source_value != entry_value
-            ):
+            if getattr(source, field) != getattr(entry, field):
                 raise ContextAssemblySealPreflightError(
                     "seal-dispatch-source-identity-conflict",
                     f"selection 与 ref manifest 不一致: {identity} {field}",
                 )
+    return included
 
 
 def _validate_overlay_order(snapshot: ContextAssemblySnapshot) -> None:
@@ -247,9 +302,9 @@ def _validate_overlay_order(snapshot: ContextAssemblySnapshot) -> None:
         for contribution in snapshot.contributions
     }
     chain_tail: dict[tuple[str, int | None], str] = {}
-    for ordinal, ref in _included_entries(snapshot):
-        entry = snapshot.selection[ordinal]
-        if ref.base_delta_role == BaseDeltaRole.NONE.value:
+    for entry in explicit_entries(snapshot.selection):
+        ref = entry.ref
+        if not entry.included or not isinstance(ref, ContextRef) or ref.base_delta_role == BaseDeltaRole.NONE.value:
             continue
         overlay_id = (
             overlay_ids.get(entry.contribution_id)
@@ -296,25 +351,21 @@ def _validate_overlay_order(snapshot: ContextAssemblySnapshot) -> None:
 
 def _validate_tool_pairing(
     snapshot: ContextAssemblySnapshot,
+    included: _Included,
     tool_pairings: Sequence[tuple[tuple[str, str, str], tuple[str, str, str]]] | None,
 ) -> None:
     calls: dict[tuple[str, str, str], int] = {}
     results: dict[tuple[str, str, str], int] = {}
     receipt_ids = {source.contribution_id for source in snapshot.contributions
-                   if source.contribution_kind == "fork_tool_receipt"}
-    for ordinal, ref in _included_entries(snapshot):
+                   if source.is_tool_receipt}
+    for identity, (ordinal, ref) in included.items():
         if ref.ref_type == "request_only" and ref.ref_id in receipt_ids:
-            results[ref_identity(ref)] = ordinal
+            results[identity] = ordinal
             continue
         if ref.ref_type != "canonical_item" or ref.semantic_kind not in _TOOL_KINDS:
             continue
         target = calls if ref.semantic_kind == SemanticKind.TOOL_CALL.value else results
-        if ref_identity(ref) in target:
-            raise ContextAssemblySealPreflightError(
-                "seal-dispatch-tool-pairing-conflict",
-                f"included tool entry 重复 ref_id: {ref.ref_id}",
-            )
-        target[ref_identity(ref)] = ordinal
+        target[identity] = ordinal
     if not calls and not results:
         if tool_pairings:
             raise ContextAssemblySealPreflightError(
@@ -328,6 +379,7 @@ def _validate_tool_pairing(
             "assembly 含 tool entry 但缺少显式 tool 配对，禁止 dispatch",
         )
     seen_calls: set[tuple[str, str, str]] = set()
+    seen_results: set[tuple[str, str, str]] = set()
     for call_ref_id, result_ref_id in tool_pairings:
         if call_ref_id not in calls or result_ref_id not in results:
             raise ContextAssemblySealPreflightError(
@@ -347,10 +399,9 @@ def _validate_tool_pairing(
                 f"tool result 必须位于对应 call 之后: {call_ref_id} -> {result_ref_id}",
             )
         seen_calls.add(call_ref_id)
-    unpaired = (set(calls) - seen_calls) | (
-        set(results) - {result_ref_id for _call, result_ref_id in tool_pairings}
-    )
-    if unpaired:
+        seen_results.add(result_ref_id)
+    if len(calls) != len(seen_calls) or len(results) != len(seen_results):
+        unpaired = (calls.keys() - seen_calls) | (results.keys() - seen_results)
         raise ContextAssemblySealPreflightError(
             "seal-dispatch-tool-pairing-conflict",
             f"tool entry 缺少配对: {sorted(unpaired)}",
@@ -359,5 +410,7 @@ def _validate_tool_pairing(
 
 __all__ = [
     "ContextAssemblySealPreflightError",
+    "canonical_tool_pairings",
     "validate_seal_dispatch_invariants",
+    "validate_tool_append",
 ]

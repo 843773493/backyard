@@ -57,7 +57,7 @@ def test_cold_checkpoint_read_preserves_rollout_after_creation_or_initialization
     assert canonical.read_bytes() == original_bytes
 
 
-@pytest.mark.parametrize("damage", ["content_hash", "source_overlay_epoch"])
+@pytest.mark.parametrize("damage", ["payload_length", "source_overlay_epoch"])
 def test_failed_initialization_does_not_add_locator_index_to_damaged_catalog(locator_case, damage):
     saver, _config, session, thread, path = locator_case
     storage = saver._storage.storage
@@ -65,8 +65,8 @@ def test_failed_initialization_does_not_add_locator_index_to_damaged_catalog(loc
     original_bytes = canonical.read_bytes()
     with sqlite3.connect(path) as connection:
         connection.execute("DROP INDEX item_catalog_locator_index")
-        if damage == "content_hash":
-            connection.execute("UPDATE item_catalog SET content_hash='forged-hash' WHERE item_sequence=1")
+        if damage == "payload_length":
+            connection.execute("UPDATE item_catalog SET payload_length=payload_length+1 WHERE item_sequence=1")
         else:
             connection.execute("UPDATE database_meta SET source_overlay_epoch=-1")
         connection.commit()

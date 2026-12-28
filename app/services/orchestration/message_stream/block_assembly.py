@@ -37,12 +37,13 @@ class MessageStreamBlockAssemblyMixin:
                 raise RuntimeError(
                     f"工具 emitting model-call 与当前执行不一致: {model_call_id}"
                 )
-            await self._finish_model()
+            if model_call_id not in self._sealed_canonical_model_call_ids:
+                await self._finish_model()
 
     async def update_model_usage(self, model_call_id: str, usage: dict[str, int]) -> None:
         async with self._stream_state_lock:
             if self.writer is not None and not self._model_completed and model_call_id == self.current_model_call_id:
-                await self.writer.commit(
+                await self.writer.emit(
                     "model.usage", {"model_call_id": model_call_id, "usage": usage}, model_call_id=model_call_id,
                 )
 
@@ -62,14 +63,13 @@ class MessageStreamBlockAssemblyMixin:
     async def _start_model(self, model_call_id: str, model: str) -> None:
         previous_model_call_id = self.current_model_call_id
         if self.current_model_call_id is not None and not self._model_completed:
-            await self._finish_model()
             await self._complete_model(
                 outcome="accepted",
                 reason="模型完成工具循环并进入下一次调用",
             )
         next_attempt = self.current_attempt + 1
-        # model.started 必须以持久化登记成功为前提。否则失败收口会拿一个从未
-        # 登记的 model_call_id 更新 outcome，覆盖原始异常并把消息流留在 open。
+        # 原写入窗口接纳登记后即可发布展示。订阅读取上下文标记时才等待这次登记提交，
+        # 接纳失败则不能用未登记的 model_call_id 更新 outcome。
         registered_execution_id: str | None = None
         if self._model_call_registrar is not None:
             await observe_phase(model_call_id, "model.before_dispatch")
@@ -89,6 +89,17 @@ class MessageStreamBlockAssemblyMixin:
         self._model_completed = False
         self._interruption_facts_finalized = False
         if previous_model_call_id is not None:
+            # 保留迟到回调所需的精确身份；已结清的参数与顺序不再参与每个片段的检查。
+            active_calls = []
+            for call_id in self._tool_call_order:
+                if call_id not in self._completed_tool_result_call_ids:
+                    active_calls.append(call_id)
+                    continue
+                source = self._tool_call_model_call_ids[call_id]
+                index = self._tool_call_indexes_by_id.pop(call_id)
+                self._tool_call_ids_by_index.pop((source, index))
+                self._tool_call_arguments.pop(call_id)
+            self._tool_call_order = active_calls
             for block_id, block_model_call_id in tuple(
                 self._normalized_block_model_call_ids.items()
             ):
@@ -131,7 +142,7 @@ class MessageStreamBlockAssemblyMixin:
         else:
             self._canonical_block_accumulator = None
         if self.writer is not None:
-            await self.writer.commit(
+            await self.writer.emit(
                 "model.started",
                 {
                     "model_call_id": model_call_id,
@@ -297,14 +308,7 @@ class MessageStreamBlockAssemblyMixin:
                     "carrier_type": carrier_type,
                     "projection": "streaming",
                 }
-                if self.writer is not None:
-                    await self.writer.commit(
-                        "block.started",
-                        payload,
-                        model_call_id=model_call_id or self.current_model_call_id,
-                        block_id=block_id,
-                    )
-                await self._observe_normalized_block("block.started", payload)
+                await self._emit_block("block.started", payload, model_call_id or self.current_model_call_id)
 
         # canonical 保留规范化来源块；公开事件仍只发送允许展示的安全字段。
         # 签名／密文不能经过文本提取后丢失，也不能随公开 block.delta 泄漏。
@@ -328,14 +332,7 @@ class MessageStreamBlockAssemblyMixin:
                             "operation": "item_upsert",
                             "item": dict(item),
                         }
-                        if self.writer is not None:
-                            await self.writer.commit(
-                                "block.delta",
-                                payload,
-                                model_call_id=self.current_model_call_id,
-                                block_id=block_id,
-                            )
-                        await self._observe_normalized_block("block.delta", payload)
+                        await self._emit_block("block.delta", payload, self.current_model_call_id)
             return
 
         if carrier_type == "redacted_thinking":
@@ -346,14 +343,7 @@ class MessageStreamBlockAssemblyMixin:
                 "operation": "redacted",
                 "redacted": True,
             }
-            if self.writer is not None:
-                await self.writer.commit(
-                    "block.delta",
-                    payload,
-                    model_call_id=model_call_id or self.current_model_call_id,
-                    block_id=block_id,
-                )
-            await self._observe_normalized_block("block.delta", payload)
+            await self._emit_block("block.delta", payload, model_call_id or self.current_model_call_id)
             return
 
         if carrier_type not in {"text", "output_text", "refusal", "reasoning", "reasoning_content", "thinking"}:
@@ -363,10 +353,7 @@ class MessageStreamBlockAssemblyMixin:
                 "local_seq": self._next_local_seq(block_id), "carrier_type": carrier_type,
                 "operation": "item_upsert", "item": {**block, "id": provider_block_id},
             }
-            if self.writer is not None:
-                await self.writer.commit("block.delta", payload,
-                    model_call_id=model_call_id or self.current_model_call_id, block_id=block_id)
-            await self._observe_normalized_block("block.delta", payload)
+            await self._emit_block("block.delta", payload, model_call_id or self.current_model_call_id)
             return
 
         text = block.get("text")
@@ -391,14 +378,7 @@ class MessageStreamBlockAssemblyMixin:
                 "operation": "append",
                 "text": text,
             }
-            if self.writer is not None:
-                await self.writer.commit(
-                    "block.delta",
-                    payload,
-                    model_call_id=model_call_id or self.current_model_call_id,
-                    block_id=block_id,
-                )
-            await self._observe_normalized_block("block.delta", payload)
+            await self._emit_block("block.delta", payload, model_call_id or self.current_model_call_id)
             if carrier_type in {"text", "output_text", "refusal"}:
                 self._normalized_text_chunks_by_block.setdefault(block_id, []).append(text)
                 self._normalized_block_model_call_ids[block_id] = (
@@ -495,7 +475,6 @@ class MessageStreamBlockAssemblyMixin:
             self._tool_call_model_call_ids[tool_call_id] = (
                 model_call_id or self.current_model_call_id
             )
-        if tool_call_id not in self._tool_call_order:
             # 工具数组的来源 index 与 content-block index 不属于同一坐标域。
             # 只在本 ModelCall 的调用之间排序，不拿片段到达顺序当声明顺序。
             position = next((
@@ -536,7 +515,7 @@ class MessageStreamBlockAssemblyMixin:
                 model_call_id=model_call_id,
             )
         if self.writer is not None:
-            await self.writer.commit(
+            await self.writer.emit(
                 "tool_call.delta",
                 {
                     "tool_call_id": tool_call_id,
@@ -706,14 +685,7 @@ class MessageStreamBlockAssemblyMixin:
             "partial": partial,
         }
         try:
-            if self.writer is not None:
-                await self.writer.commit(
-                    "block.completed",
-                    payload,
-                    model_call_id=model_call_id or self.current_model_call_id,
-                    block_id=block_id,
-                )
-            await self._observe_normalized_block("block.completed", payload)
+            await self._emit_block("block.completed", payload, model_call_id or self.current_model_call_id)
         finally:
             self._active_block_ids.pop(block_id, None)
             self._closing_blocks.discard(block_id)

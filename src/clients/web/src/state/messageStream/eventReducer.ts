@@ -1,4 +1,4 @@
-// SSE 数据事件 reducer：按 event_seq 推进消息流状态，维护实体 upsert 与终态收口。
+// 按 event_seq 推进消息流状态，维护实体 upsert 与终态收口。
 // 与 snapshotHydration 互为递归：乱序事件需要快照兜底，快照恢复后需要重放缓冲事件。
 import {
   finishRunningActivities,
@@ -12,7 +12,7 @@ import {
 import { applySnapshotState } from "./snapshotHydration";
 import {
   MESSAGE_STREAM_BLOCK_TEXT_MAX_CHARS,
-  MESSAGE_STREAM_PENDING_EVENT_LIMIT,
+  pendingEventsFit,
   applyLifecycle,
   blockStatusValue,
   booleanValue,
@@ -93,7 +93,7 @@ export function applyMessageStreamEvent(
     if (event.payload.snapshot_seq < current.lastEventSeq) return current;
     return drainPendingEvents(applySnapshotState(current, event.payload, event));
   }
-  if (event.event_seq <= current.lastEventSeq) return current;
+  if (current.requiresSnapshot || event.event_seq <= current.lastEventSeq) return current;
 
   // 集合与实体由各自的写入点复制；新文本不再复制已结束的工具和模型历史。
   const state = { ...current };
@@ -103,16 +103,14 @@ export function applyMessageStreamEvent(
     );
     pendingEvents.push(event);
     pendingEvents.sort((left, right) => left.event_seq - right.event_seq);
-    const overflowed = pendingEvents.length > MESSAGE_STREAM_PENDING_EVENT_LIMIT;
-    if (overflowed) {
-      pendingEvents.length = MESSAGE_STREAM_PENDING_EVENT_LIMIT;
-    }
+    const overflowed = !pendingEventsFit(pendingEvents);
     return {
       ...state,
       connectionStatus: "gap",
-      pendingEvents,
+      pendingEvents: overflowed ? [] : pendingEvents,
+      requiresSnapshot: overflowed,
       protocolError: overflowed
-        ? `消息流乱序事件超过 ${MESSAGE_STREAM_PENDING_EVENT_LIMIT} 条，必须通过 snapshot 恢复`
+        ? "消息流乱序事件超过接收上限，必须通过 snapshot 恢复"
         : `消息流 event_seq 不连续: expected=${state.lastEventSeq + 1} actual=${event.event_seq}`,
     };
   }
@@ -181,7 +179,8 @@ export function applyMessageStreamEvent(
         ? { ...block, projection: "intermediate" } : block);
       break;
     case "model.failed":
-      if (payload.outcome === "interrupted" && payload.completion_reason === "steer") {
+      if (payload.outcome === "interrupted" &&
+          (payload.completion_reason === "steer" || payload.completion_reason === "source_changed")) {
         state.agentLoopStatus = "validating";
         state.activeState = null;
       } else {

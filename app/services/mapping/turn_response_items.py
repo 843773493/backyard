@@ -594,7 +594,9 @@ def response_items_from_internal_item(
         text_value = visible_text(payload)
     elif reasoning is not None:
         text_value = reasoning["summary_text"] if kind == "reasoning_summary" else reasoning["reasoning_text"] or ""
-    elif kind in {"reasoning_summary", "compaction_summary"} and isinstance(payload, Mapping):
+    elif kind == "compaction_summary":
+        text_value = item.summary_text
+    elif kind == "reasoning_summary" and isinstance(payload, Mapping):
         text_value = payload.get("summary", payload.get("text", ""))
     else:
         text_value = payload

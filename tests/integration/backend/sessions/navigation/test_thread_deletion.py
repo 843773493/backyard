@@ -7,11 +7,15 @@ import json
 import os
 import threading
 from contextlib import asynccontextmanager
+from contextvars import copy_context
 from dataclasses import asdict
 from pathlib import Path
 
 import httpx
 import pytest
+
+from tests.support.legacy_message_stream import seed_legacy_stream
+from langgraph.checkpoint.base import empty_checkpoint
 
 from app.abstractions.execution_queue import QueuedModelWait
 from app.abstractions.state_conflict import SessionArchiveConflictError
@@ -20,10 +24,15 @@ from app.agents.graph_binding import (
     DEEP_AGENT_GRAPH_BINDING,
 )
 from app.container import AppContainer, WorkspaceContainerRegistry
+from app.core.checkpoint_config import build_checkpoint_config
+from app.core.execution_admission_context import execution_admission_scope
 from app.core.identifier import create_prefixed_id
 from app.core.mounted_workspaces import MountedWorkspace, MountedWorkspaceRegistry
 from app.core.path_utils import workspace_context
 from app.core.session_control_store import SessionControlStore
+from app.core.session_control_thread_catalog import activity
+from app.core.session_thread_context import session_thread_owner_scope
+from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.schemas.internal_v2.session import SessionCreateRequest
 from app.services.business.resource_derivations.team import team_guidance_content
 from app.services.business.thread_deletion import ThreadDeletionService
@@ -124,6 +133,9 @@ async def test_exact_delete_recovers_and_replays_original_receipt(deletion_case,
         await activity.failed(activity_id="failure", kind="resource.operation", summary="验证确认的 Thread 归属")
         response = await client.put(f"{notice_path}/{thread}/status-notices/acknowledged", json=notice_scope)
         assert response.raise_for_status().json()["data"]["acknowledged_ids"] == [notice]
+    # 旧流有物理过程文件，验证部分删除失败时的重入。
+    for writer in (target_stream, sibling_stream):
+        await seed_legacy_stream(streams, writer.turn_stream_id)
     target_files = streams._process_paths(session, target_stream.turn_stream_id)
     sibling_files = streams._process_paths(session, sibling_stream.turn_stream_id)
     assert any(path.is_file() for path in target_files)
@@ -395,6 +407,10 @@ async def test_shared_fork_delete_confirms_and_drains_descendant_before_source(d
     finally:
         release_child.set()
     await asyncio.wait_for(root_started.wait(), 8)
+    with deletion._open_control(session, True) as control:
+        assert activity.current_activity(control, source, settling=True) is None
+        with pytest.raises(KeyError, match="已删除"):
+            activity.current_activity(control, dependent, settling=True)
     async with asyncio.timeout(8):
         while (await read(source, confirmed["operation_id"]))["error_code"] != "cleanup_failed":
             await asyncio.sleep(0.02)
@@ -912,6 +928,105 @@ async def test_thread_delete_drains_composer_preparation_while_sibling_executes(
         allow_prepare.set()
         await asyncio.gather(submit, return_exceptions=True)
         await jobs.shutdown()
+
+
+@pytest.mark.parametrize("paused", [False, True])
+async def test_thread_delete_drains_checkpoint_and_rejects_late_graph_write(deletion_case, monkeypatch, paused):
+    container, client, session, child, sibling = deletion_case
+    jobs, saver = container.job_service, container.checkpointer
+    sessions = container.session_service
+    child_path = sessions.path_resolver.resolve_thread_node(session, child)
+    root = f"/api/v1/sessions/{session}/threads/{child}"
+    owner = MutationIntentOwner(session, child)
+    config = build_checkpoint_config(child)
+    checkpoint = empty_checkpoint()
+    blocked, release = threading.Event(), threading.Event()
+    cancelled = asyncio.Event()
+    inherited = asyncio.get_running_loop().create_future()
+    starts = []
+
+    def hold_writer():
+        blocked.set()
+        assert release.wait(15)
+
+    async def run_graph(job):
+        starts.append(job.message)
+        assert (job.session_id, job.thread_id) == (session, child)
+        admission = saver.execution_admission_for_job(session, thread_id=child, job_id=job.job_id)
+        assert admission.turn_id == job.execution_binding.turn_id
+        with (session_thread_owner_scope(owner, langgraph_thread_id=child),
+              execution_admission_scope(admission, langgraph_thread_id=child)):
+            async with saver.execution_connections(session, child):
+                await saver.active_writes().submit(hold_writer, retained=())
+                saved = await saver.aput(config, checkpoint, {"source": "input"}, {})
+                inherited.set_result((copy_context(), saved, admission.execution_id))
+                try:
+                    await asyncio.Future()
+                finally:
+                    cancelled.set()
+
+    # 在删除原历史的最后边界，独立读取先前已接纳、取消时仍排队的 checkpoint。
+    remove_history = saver.delete_thread_history
+
+    async def check_before_removal(session_id, thread_id):
+        assert (session_id, thread_id) == (session, child)
+        with session_thread_owner_scope(owner, langgraph_thread_id=child):
+            assert saver.get_tuple(config).checkpoint["id"] == checkpoint["id"]
+            assert saver.runtime_execution_outcome(session, child, execution_id) == "cancelled"
+        await remove_history(session_id, thread_id)
+
+    monkeypatch.setattr(jobs, "_model_queue_wait", None)
+    monkeypatch.setattr(jobs._job_executor, "run", run_graph)
+    monkeypatch.setattr(saver, "delete_thread_history", check_before_removal)
+    try:
+        (await client.post(f"{root}/messages", json={
+            "operation_id": create_prefixed_id("op"),
+            "message": {"role": "user", "content": "删除时仍有未提交的检查点"}, "run": {},
+        })).raise_for_status()
+        context, saved, execution_id = await asyncio.wait_for(inherited, 5)
+        assert await asyncio.to_thread(blocked.wait, 5)
+        if paused:
+            with workspace_context(container.workspace_id, container.workspace_root, session_catalog=container.session_catalog):
+                pause = await jobs.control_thread_advancement(session, child, action="pause")
+            assert pause.advancement_paused and pause.execution_id
+            queued = (await client.post(f"{root}/messages", json={
+                "operation_id": create_prefixed_id("op"),
+                "message": {"role": "user", "content": "删除不能让这条输入继续执行"}, "run": {},
+            })).raise_for_status().json()["data"]
+            assert queued["disposition"] == "queued"
+        selection = await sessions.thread_selection(session, child)
+        operation = create_prefixed_id("op")
+        receipt = (await client.put(f"{root}/deletion", json={
+            "operation_id": operation, "expected_session_node_revision": selection.session_node_revision,
+            "expected_thread_catalog_revision": selection.thread_catalog_revision,
+        })).raise_for_status().json()["data"]
+        assert receipt["state"] == "deleting"
+        await asyncio.wait_for(cancelled.wait(), 5)
+        assert child_path.is_dir()
+        with container.thread_deletion._open_control(session, True) as control, pytest.raises(KeyError, match="已删除"):
+            activity.current_activity(control, child)
+        release.set()
+        async with asyncio.timeout(8):
+            while True:
+                receipt = (await client.get(f"{root}/deletion", params={"operation_id": operation})).raise_for_status().json()["data"]
+                assert receipt["error_code"] is None, receipt
+                if receipt["state"] == "completed":
+                    break
+                await asyncio.sleep(0.02)
+        assert not child_path.exists() and not jobs.advancement_paused(session, child)
+        assert starts == ["删除时仍有未提交的检查点"]
+        with container.thread_deletion._open_control(session, True) as control, pytest.raises(KeyError, match="已删除"):
+            activity.current_activity(control, child, settling=True)
+        # 模拟原执行内派生的异步回调，保留旧窗口和执行身份，直到删除完成才提交。
+        async with saver.execution_connections(session, sibling):
+            with pytest.raises(RuntimeError, match="写入窗口已经关闭"):
+                await asyncio.create_task(saver.aput(saved, empty_checkpoint(), {"source": "loop"}, {}), context=context)
+            assert saver.active_writes().position == 0
+        assert not child_path.exists() and await _listed_child_thread_ids(client, session) == [sibling]
+    finally:
+        release.set()
+        with workspace_context(container.workspace_id, container.workspace_root, session_catalog=container.session_catalog):
+            await jobs.shutdown()
 
 
 async def test_thread_delete_closes_observers_and_waits_for_finite_read(deletion_case, monkeypatch):

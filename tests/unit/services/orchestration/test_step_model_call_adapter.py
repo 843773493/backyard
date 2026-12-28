@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+from threading import Event
 from unittest.mock import MagicMock
 
 import pytest
@@ -17,6 +19,9 @@ from app.domain.itemized.execution_admission import ExecutionAdmission
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.services.infrastructure.rollout_context.checkpoint.message_codec import (
     LangChainMessageCodec,
+)
+from app.services.infrastructure.rollout_context.checkpoint.write_queue import (
+    ExecutionWrites,
 )
 from app.services.orchestration.execution_step.model_call import StepModelCallAdapter
 
@@ -197,6 +202,39 @@ def test_missing_owner_port_fails_before_dispatch(
             checkpoint_ns="",
         )
     assert saver.mock_calls == []
+
+
+@pytest.mark.asyncio
+async def test_registration_observer_does_not_drain_later_calls(
+    adapter: StepModelCallAdapter, saver: MagicMock, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    queue = ExecutionWrites(saver, "session_1", "thread_1")
+    monkeypatch.setattr("app.services.orchestration.execution_step.model_call.current_execution_writes", lambda: queue)
+    release_first, release_second = Event(), Event()
+
+    def register(*args, model_call_id, **kwargs):
+        assert (release_first if model_call_id == "first" else release_second).wait(5)
+        return model_call_id == "second"
+
+    saver.register_model_call.side_effect = register
+    try:
+        async with asyncio.timeout(3):
+            await adapter.register("first", 1, "provider")
+            await adapter.register("second", 2, "provider")
+            first = asyncio.create_task(adapter.wait_registration("first"))
+            await asyncio.sleep(0)
+            assert not first.done()
+            release_first.set()
+            assert await first is False
+            assert not release_second.is_set()
+            release_second.set()
+            assert await adapter.wait_registration("second") is True
+            # 只复用最近的明确空回执。落后订阅者仍由原投影读取。
+            assert await adapter.wait_registration("first") is True
+    finally:
+        release_first.set()
+        release_second.set()
+        await queue.close()
 
 
 @pytest.mark.asyncio

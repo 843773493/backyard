@@ -1,7 +1,7 @@
 import { observeRealtime } from "../../../support/workbench/realtime.mjs";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { appendFile, mkdir, unlink, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import process from "node:process";
 import { promisify } from "node:util";
@@ -584,7 +584,7 @@ async function waitForChildThreadItem(panel) {
   return item;
 }
 
-async function checkThreadListContrast(menuRow, preview, conversation) {
+async function checkThreadListContrast(menuRow, preview, conversation, payload) {
   if (!contrastPort) return;
   const check = async (name, selector) => {
     const { stdout, stderr } = await promisify(execFile)("bun", ["run", "check:theme-contrast", "--", page.url(),
@@ -601,6 +601,10 @@ async function checkThreadListContrast(menuRow, preview, conversation) {
     await expect(page.locator(".monaco-workbench").first()).toHaveClass(new RegExp(`(?:^| )${scheme}(?: |$)`));
     await check(`contrast-${scheme}`, ".backyard-react-surface >> .child-thread-list");
     await page.screenshot({ path: join(dirname(resultPath), `child-thread-panel-${scheme}.png`) });
+    if (payload) {
+      await expect(payload).toBeVisible();
+      await check(`upstream-contrast-${scheme}`, ".backyard-react-surface >> .request-log-upstream");
+    }
     if (conversation) {
       await expect(conversation).toBeVisible();
       await check(`conversation-contrast-${scheme}`, ".backyard-react-surface >> .child-thread-conversation");
@@ -1218,7 +1222,18 @@ async function run() {
     assert.equal(job.session_id, result.sessionId);
     assert.equal(job.status, "completed");
   }
-  const childMessages = childLogs[0].upstream.attempts[0].request.messages;
+  const receivedMessages = async (log, threadId) => {
+    assert.equal(log.upstream.attempts.length, 1);
+    const [attempt] = log.upstream.attempts;
+    assert.ok(!Object.hasOwn(attempt, "request"));
+    assert.ok(!Object.hasOwn(attempt.response, "choices") && !Object.hasOwn(attempt.response, "output"));
+    const model_call_id = attempt.sealed_dispatch.callback_model_call_id;
+    const file = join(requiredEnvironment("BACKYARD_MODEL_STREAM_ARTIFACT_ROOT"), `${model_call_id}.json`);
+    const capture = JSON.parse(await readFile(file, "utf8"));
+    assert.deepEqual(capture.identity, { session_id: result.sessionId, thread_id: threadId, model_call_id });
+    return capture.request.messages;
+  };
+  const childMessages = await receivedMessages(childLogs[0], childThreadId);
   assert.deepEqual(childMessages.map(message => message.role), ["system", "user", "user"]);
   const seedMessage = childMessages.find(message => message.role === "user" && message.content.includes("<delegated_task "));
   assert.ok(seedMessage, "子 Thread 请求必须包含委派正文");
@@ -1234,13 +1249,13 @@ async function run() {
   assert.ok(sourceMessage, "子 Thread 请求必须包含 CSM 来源");
   const childSources = parseTaggedContextSources(sourceMessage.content);
   assert.deepEqual(childSources.sources.map(source => source.source_kind), ["mcp_tool_catalog"]);
-  assert.equal(childLogs[0].upstream.attempts[0].response.choices[0].message.content, childFinalText);
-  const reportMessages = reportLogs[0].upstream.attempts[0].request.messages;
+  assert.deepEqual(childLogs[0].response.result.at(-1).content, [{ type: "text", text: childFinalText }]);
+  const reportMessages = await receivedMessages(reportLogs[0], threadOwner.thread_id);
   const reportInput = reportMessages.at(-1);
   assert.equal(reportInput.role, "user");
   assert.ok(reportInput.content.includes("<generated_session_result"));
   assert.ok(reportInput.content.includes(childFinalText));
-  assert.equal(reportLogs[0].upstream.attempts[0].response.choices[0].message.content, reportFinalText);
+  assert.deepEqual(reportLogs[0].response.result.at(-1).content, [{ type: "text", text: reportFinalText }]);
   // 回报使用安全文案；子线程的私有结果正文不能当作父 Thread 的用户输入显示。
   await expect(parentThread.locator(".chat-user-text").filter({ hasText: childFinalText })).toHaveCount(0);
   const historyPath = `/api/v1/sessions/${result.sessionId}/threads/${childThreadId}/history`;
@@ -1285,11 +1300,17 @@ async function run() {
   }
   assert.equal((await reopenedReport).status(), 200);
   await expect(history).toContainText(childFinalText);
-  await checkThreadListContrast(undefined, undefined, conversation);
-  const rolesOf = (item) => {
-    const attempt = item?.upstream?.attempts?.[0];
-    return (attempt?.request?.messages ?? []).map((message) => message.role);
-  };
+  await parentThread.locator("#viewModeButton").click();
+  await page.getByRole("menuitemradio", { name: /^请求视图/ }).click();
+  const card = parentThread.locator(".request-log-card").first();
+  await card.locator(".request-log-card-summary").click();
+  await card.getByRole("button", { name: /上游调用/ }).click();
+  await card.getByRole("button", { name: /上游尝试 1/ }).click();
+  const payload = card.locator(".request-log-upstream-payloads");
+  await expect(payload.locator("strong")).toHaveText(["响应记录"]);
+  assert.deepEqual(JSON.parse(await payload.locator("pre").innerText()), sessionLogItems.at(-1).upstream.attempts[0].response);
+  await checkThreadListContrast(undefined, undefined, conversation, payload);
+  const parentMessages = await Promise.all(parentLogItems.map(log => receivedMessages(log, threadOwner.thread_id)));
   const threadItems = childThreads?.data?.items ?? [];
   assert.equal(threadItems.length, 1, "后端 child-threads 必须返回 1 条委派子会话");
   assert.equal(threadItems[0]?.thread_id, childThreadId, "child-threads 的 thread_id 与面板不一致");
@@ -1300,7 +1321,7 @@ async function run() {
     reportLlmRequestCount: reportLogs.length,
     childSeed: { delegationId: control.delegation_id, task: tasks[0][1], parentThreadId: control.parent_thread_id },
     report: { jobId: reportLogs[0].job_id, childThreadId, finalText: reportFinalText },
-    parentUpstreamMessageRoles: parentLogItems.map(rolesOf),
+    parentUpstreamMessageRoles: parentMessages.map(messages => messages.map(message => message.role)),
     childThreads: threadItems.map((thread) => ({
       thread_id: thread.thread_id,
       title: thread.title,

@@ -5,11 +5,15 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Iterable, Mapping
+from contextlib import nullcontext
 from functools import partial
 from typing import TYPE_CHECKING
 
 from app.domain.itemized.identity.item_projection import ItemProjectionManifest
 from app.domain.itemized.identity.tool_call_identity import matches_tool_call_id
+from app.services.infrastructure.rollout_context.storage.catalog.item_recovery import (
+    ItemReadGap,
+)
 from app.services.infrastructure.rollout_context.storage.catalog.message_groups import (
     read_message_group,
 )
@@ -365,6 +369,7 @@ class IndexedRecordQueryMixin:
         tool_call_ids: Iterable[str] | None = None,
         required_sequences: Mapping[str, Iterable[int]] | None = None,
         queued_roots: Mapping[str, int] | None = None,
+        history_gaps: dict[str, list[ItemReadGap]] | None = None,
         context_cutoff: int | None = None,
         commit_cutoff: int | None = None,
     ) -> dict[str, list[dict[str, object]]]:
@@ -379,7 +384,7 @@ class IndexedRecordQueryMixin:
                     != "message_append"
                 ):
                     raise ValueError(f"未知 indexed record kind: {kind}")
-        connection = self._storage._snapshot_connection(snapshot)
+        connection = snapshot.connection
         session_id = strict_text(
             snapshot.session_id, field="read_indexed_records_batch.session_id"
         )
@@ -446,6 +451,7 @@ class IndexedRecordQueryMixin:
             thread_id,
             checkpoint_ns,
             sorted(rows),
+            history_gaps=history_gaps,
             connection=connection,
             snapshot=snapshot,
         )
@@ -465,6 +471,7 @@ class IndexedRecordQueryMixin:
         *,
         connection: sqlite3.Connection,
         snapshot: RolloutReadSnapshot | None,
+        history_gaps: dict[str, list[ItemReadGap]] | None = None,
     ) -> list[dict[str, object]]:
         session_id = strict_text(session_id, field="_read_record_envelopes.session_id")
         thread_id = strict_text(thread_id, field="_read_record_envelopes.thread_id")
@@ -498,30 +505,48 @@ class IndexedRecordQueryMixin:
             )
             for row in message_rows
         }
+        # 历史批读已经逐组核过本页的可见性。整组消息不能精确还原时，
+        # 仅跳过这次消息投影；独立的活动成员由 Turn 坐标按各自记录展示。
+        if history_gaps is not None:
+            groups, by_id, gaps = self._available_message_groups(
+                session_id, thread_id, checkpoint_ns, (row[0] for row in indexed_rows),
+                connection=connection, snapshot=snapshot,
+            )
         path = snapshot.jsonl_path if snapshot is not None else self._storage.jsonl_path(
             session_id, checkpoint_ns, thread_id=thread_id,
         )
-        with path.open("rb") as stream:
+        with (path.open("rb") if history_gaps is None else nullcontext()) as stream:
             # 只在本次有界只读批次复用提交与历史授权，不能跨请求或写入复用。
             read_item = partial(
                 self._storage._read_item_at,
                 validated_commits=set(), validated_scopes=set(),
             )
             for sequence, turn_id_value, offset, length in indexed_rows:
-                items = read_message_group(
-                    connection,
-                    stream,
-                    offset=offset,
-                    length=length,
-                    read_item=read_item,
-                )
-                message = self._context.attachment_projection.project_message_attachments(session_id, thread_id, self._storage._codec().project_message(items))
+                if history_gaps is not None:
+                    group = groups[sequence]
+                    if missing := [gaps[key] for key in group if key in gaps]:
+                        history_gaps.setdefault(turn_id_value, []).extend(missing)
+                        continue
+                    items = tuple(by_id[key] for key in group)
+                else:
+                    items = read_message_group(
+                        connection, stream, offset=offset, length=length, read_item=read_item,
+                    )
                 message_identity = messages_by_sequence.get(sequence)
                 if message_identity is None:
                     raise RuntimeError(
                         f"indexed message 缺少 SQLite identity: sequence={sequence}"
                     )
                 message_id, message_turn_id, role, created_at = message_identity
+                message = self._storage._codec().project_message(items)
+                if history_gaps is not None:
+                    anchor = items[-1]
+                    if (anchor.turn_id, anchor.wire_role, message["data"]["id"]) != (message_turn_id, role, message_id):
+                        history_gaps.setdefault(turn_id_value, []).append(
+                            ItemReadGap(anchor.item_id, anchor.item_sequence, "invalid_projection"),
+                        )
+                        continue
+                message = self._context.attachment_projection.project_message_attachments(session_id, thread_id, message)
                 message = self._hydrate_message_identity(
                     message,
                     message_id=message_id,
@@ -606,7 +631,7 @@ class IndexedRecordQueryMixin:
             ]
 
         if snapshot is not None:
-            return read(self._storage._snapshot_connection(snapshot), snapshot.manifest.active_branch_id)
+            return read(snapshot.connection, snapshot.manifest.active_branch_id)
         session_id = self._storage._session_id_from_owner_scope(thread_id)
         try:
             with self._storage.open_read_snapshot(session_id, thread_id, checkpoint_ns) as owned:
@@ -621,7 +646,7 @@ class IndexedRecordQueryMixin:
         if not values:
             return []
         view_id = values[-1][0]
-        connection = self._storage._snapshot_connection(snapshot)
+        connection = snapshot.connection
         rows = connection.execute(
             f"SELECT cvt.turn_id, t.first_message_sequence, t.last_message_sequence FROM context_view_turns cvt JOIN turns t ON t.turn_id = cvt.turn_id WHERE cvt.view_id = ? AND {VISIBLE_NORMAL_TURN_PREDICATE} ORDER BY cvt.logical_turn_ordinal",
             (view_id,),

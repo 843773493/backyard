@@ -15,9 +15,6 @@ from tests.support.mcp.approvals import (
     approval_plan as approval_plan,  # noqa: PLC0414
 )
 from tests.support.mcp.approvals import (
-    read_approvals as read_approvals,  # noqa: PLC0414
-)
-from tests.support.mcp.approvals import (
     registration_invoker as registration_invoker,  # noqa: PLC0414
 )
 from tests.support.mcp.authorization import (
@@ -64,14 +61,13 @@ async def test_agent_registration_thread_reference(
         http_schema_endpoint_factory("agent", request_observer=requests.append) as endpoint,
         product_case(secure, sibling, web=True, gateway_environment={"BACKYARD_WEB_ASSETS": str(mcp_ui_assets)}) as (client, replay, case),
     ):
-        invoke = registration_invoker(client, replay, endpoint, requests)
+        invoke = registration_invoker(client, replay)
         title = "MCP 临时注册与保留"
         first = await create_session(client, title)
         thread = (await client.get(f"/api/v1/sessions/{first}/main-thread")).json()["data"]["thread_id"]
         proposal = {"operation": "preview", "action": "register", "server_id": "approved",
                     "definition": {"transport": "streamable_http", "url": endpoint.url, "enabled": True}}
-        preview = await invoke(first, 1, proposal)
-        registered = await invoke(first, 2, preview["request"], "approve")
+        registered = await invoke(first, 1, proposal, submit=True)
         assert not registered["registration"]["persistent"]
         result = await mcp_browser_runner(case, base_url=str(client.base_url), session_title=title, session_id=first,
                                           thread_id=thread, mode="registration")

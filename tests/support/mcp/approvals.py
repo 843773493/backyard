@@ -7,15 +7,35 @@ import json
 
 import pytest
 
+from app.services.infrastructure.rollout_context.checkpoint.saver import (
+    RolloutCheckpointSaver,
+)
 from app.testing.model_stream import build_cassette, chat_completion_frames
 from tests.support.api_helpers import with_message_run_operation_id
 from tests.support.api_waiters import wait_for_job_done
 from tests.support.model_stream.debug_tool_calls import _tool_call
+from tests.support.rollout.request_snapshots import read_retained_request_snapshots
+from tests.support.sealed_request_audit import (
+    assert_captured_inputs,
+    sealed_request_inputs,
+)
+
+APPROVAL_RESULT = "已核对本次工具结果。"
+
+
+def assert_approval_requests(workspace, session, thread, records):
+    with RolloutCheckpointSaver(workspace / ".bkyd/sessions") as saver:
+        assemblies = read_retained_request_snapshots(saver._storage, session, thread)
+        for assembly, record in zip(assemblies, records, strict=True):
+            assert record["identity"] == {
+                "session_id": session, "thread_id": thread, "model_call_id": assembly.model_call_id,
+            }
+            assert_captured_inputs(assembly, sealed_request_inputs(saver, session, thread, assembly), record["request"])
 
 
 @pytest.fixture
 def approval_plan():
-    def plan(replay, session, thread, *, direct_calls=None, complete=True, call_offset=0):
+    def plan(replay, session, thread, *, direct_calls=None, complete=True, call_offset=0, model="control-replay-model", discover=False):
         calls = direct_calls if direct_calls is not None else [_tool_call(
             call_index=index, name="invoke_extension_tool",
             arguments={"tool_name": "mcp__schema__probe", "arguments": {"proof": f"approval-{index}"}},
@@ -24,15 +44,19 @@ def approval_plan():
             call_index=call_offset, name="search_tools", arguments={"tool_ids": ["mcp__schema__probe"]},
         )]}]
         deltas.append({"tool_calls": calls})
+        if discover:
+            deltas.append({"tool_calls": [_tool_call(
+                call_index=call_offset, name="search_tools", arguments={"tool_ids": ["connections.manage"]},
+            )]})
         if complete:
-            deltas.append({"content": "工具审批已按原调用逐一结算。"})
+            deltas.append({"content": APPROVAL_RESULT})
         interactions = []
         for index, delta in enumerate(deltas):
             entries = build_cassette(
-                asset_id=f"mcp-approval-{index}", model="control-replay-model",
-                url="https://opencode.ai/zen/v1/chat/completions",
+                asset_id=f"mcp-approval-{index}", model=model,
+                url="https://provider.invalid/v1/chat/completions",
                 frames=chat_completion_frames(
-                    response_id=f"chatcmpl-mcp-approval-{index}", model="control-replay-model",
+                    response_id=f"chatcmpl-mcp-approval-{index}", model=model,
                     deltas=({"role": "assistant", **delta},), finish_reason="tool_calls" if "tool_calls" in delta else "stop",
                 ),
             ).raw["interactions"]
@@ -59,37 +83,52 @@ def read_approvals():
 
 
 @pytest.fixture
-def registration_invoker(approval_plan, read_approvals):
-    def bind(client, replay, endpoint, requests):
-        async def invoke(session, index, request, decision=None):
+def registration_invoker(approval_plan):
+    def bind(client, replay, *, model="control-replay-model"):
+        def result(model_call, tool_call, error):
+            record = json.loads((replay.artifacts / f"{model_call}.json").read_bytes())
+            messages = record["request"]["messages"]
+            reply, = [item for item in messages if item.get("tool_call_id") == tool_call["id"]]
+            content = reply["content"]
+            if isinstance(content, list):
+                content = "\n".join(part["text"] for part in content if part["type"] == "text")
+            if error:
+                assert error in content, content
+                return content
+            return json.loads(content)
+
+        async def invoke(session, index, request, *, submit=False, error=None, before_submit=None):
             thread = (await client.get(f"/api/v1/sessions/{session}/main-thread")).json()["data"]["thread_id"]
-            call = _tool_call(call_index=index, name="invoke_extension_tool",
-                              arguments={"tool_name": "connections.manage", "arguments": {"request": request}})
-            calls, _ = approval_plan(replay, session, thread, direct_calls=[call])
+
+            def plan(step, args, *, discover=False):
+                call = _tool_call(call_index=step, name="invoke_extension_tool",
+                                  arguments={"tool_name": "connections.manage", "arguments": {"request": args}})
+                calls, _ = approval_plan(replay, session, thread, direct_calls=[call], model=model,
+                                         complete=not discover, discover=discover, call_offset=step + 1)
+                return calls[-1], call
+
+            final, call = plan(index, request, discover=submit)
+            barrier = (final, "model.response_ready")
+            if submit:
+                replay.control.arm(*barrier)
             accepted = await client.post(f"/api/v1/sessions/{session}/messages", json=with_message_run_operation_id({
                 "message": {"content": f"管理 MCP 测试服务，步骤 {index}"},
                 "run": {"mode": "single_agent", "agent_id": "default"},
             }))
             job = accepted.raise_for_status().json()["data"]["job_id"]
-            if decision:
-                approval, = await read_approvals(client, job)
-                action, = approval["actions"]
-                assert set(action["allowed_decisions"]) == {"approve", "reject"}
-                assert action["args"]["request"]["definition"]["url"] == endpoint.url
-                assert not requests
-                response = await client.post(f"/api/v1/jobs/{job}/approvals", json={
-                    "command_id": f"register-{index}", "checkpoint_id": approval["checkpoint_id"],
-                    "responses": [{"approval_id": approval["approval_id"], "decisions": [
-                        {"tool_call_id": call["id"], "type": decision},
-                    ]}],
-                })
-                response.raise_for_status()
+            if submit:
+                # 读取实际送入下一模型请求的预览，只为同一执行尚未发生的调用安排回放。
+                try:
+                    await asyncio.to_thread(replay.control.acknowledged, *barrier, 45)
+                    preview = result(final, call, None)
+                    if before_submit:
+                        await before_submit(preview["request"])
+                    final, call = plan(index + 2, preview["request"])
+                finally:
+                    replay.control.release(*barrier)
             await wait_for_job_done(client, job, max_attempts=160)
-            if decision == "reject":
-                return
-            record = json.loads((replay.artifacts / f"{calls[-1]}.json").read_text())
-            reply, = [item for item in record["request"]["messages"] if item.get("tool_call_id") == call["id"]]
-            return json.loads(reply["content"])
+            assert not (await client.get(f"/api/v1/jobs/{job}/approvals")).raise_for_status().json()["data"]
+            return result(final, call, error)
 
         return invoke
     return bind

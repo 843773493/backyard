@@ -106,7 +106,7 @@ async def test_skill_body_edit_refreshes_frozen_binding_without_resending_catalo
     assert update.operation == "update" and "技能目录新描述" in update.body
 
 
-async def test_real_skill_refresh_and_modes_share_sealed_body(skill_catalog_owner, seal_skill_context):
+async def test_real_skill_refresh_and_modes_share_sealed_body(skill_catalog_owner, seal_skill_context, monkeypatch):
     saver, session, thread, _accepted, registry, files, manager = skill_catalog_owner
     owner = ContextSourceOwnerKey(session, thread)
 
@@ -135,12 +135,28 @@ async def test_real_skill_refresh_and_modes_share_sealed_body(skill_catalog_owne
     async with asyncio.timeout(5):
         while registry.snapshot(catalog_id).revision == old_catalog:
             await asyncio.sleep(0.01)
-    seal("new-catalog")
+    catalog_seal = seal("new-catalog")
+    original = saver.load_sealed_resource_activation(
+        session, thread_id=thread, assembly_id=catalog_seal.assembly_id, model_call_id=catalog_seal.model_call_id,
+    )
     frozen = manager.frozen_skill_catalog()
     refreshed = json.loads(await tool.ainvoke({"name": "shared"}))
     assert refreshed["status"] == "loaded" and refreshed["tracked"] is False
     assert refreshed["revision"] == frozen.entries["shared"].activation_revision != first["revision"]
-    updated = seal("refreshed-body")
+    original_reads = []
+    read_payload = saver.read_resource_activation_payload
+
+    def observe_read(snapshot, binding, **kwargs):
+        if snapshot.activation_snapshot_id == original.activation_snapshot_id and binding.resource_kind == "skill":
+            original_reads.append((binding.facet, binding.display_uri))
+        return read_payload(snapshot, binding, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(saver, "read_resource_activation_payload", observe_read)
+        updated = seal("refreshed-body")
+    assert len(frozen.sources) >= 2
+    assert [facet for facet, _ in original_reads] == ["catalog", "metadata", "activation"]
+    assert {uri for _, uri in original_reads[1:]} == {frozen.entries["shared"].display_uri}
     frames = updated.seal_binding.prefix.state.frames
     assert frames[:len(first_frames)] == first_frames
     new_source = "skill:" + frozen.entries["shared"].entry_identity

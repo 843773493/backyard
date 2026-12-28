@@ -78,6 +78,41 @@ def test_default_selection_source_and_multiple_targets(channel_state, channel_ch
     assert proactive.delivery.chat == second and proactive.delivery.source_message_id is None
 
 
+def test_thread_context_reuses_published_state_until_another_owner_rebinds(
+    channel_state, channel_chat, binding_target, monkeypatch,
+):
+    binding, _ = channel_state.bind(chat=channel_chat, target=binding_target, expected_revision=0)
+    source, _, _ = channel_state.record_source(chat=channel_chat, source_message_id="original")
+    other = binding_target.model_copy(update={"thread_id": "thr_019c0d94c86473198d801cbee5588f89"})
+    request = ChannelThreadContextRequest(owner=binding_target, source_operation_id=source.operation_id)
+    unrelated = request.model_copy(update={"owner": other})
+    writer = ChannelStateOwner(channel_state._store)
+    decode = channel_state._decode
+    reads = 0
+
+    def counted(raw):
+        nonlocal reads
+        reads += 1
+        return decode(raw)
+
+    monkeypatch.setattr(channel_state, "_decode", counted)
+    channel_state.thread_context(request).bindings.clear()
+    for _ in range(20):
+        context = channel_state.thread_context(request)
+        assert context.bindings == [binding] and context.source_message_id == "original"
+        empty = channel_state.thread_context(unrelated)
+        assert not empty.bindings and empty.source is None
+    assert reads == 1
+    replacement, _ = writer.bind(chat=channel_chat, target=other, expected_revision=binding.revision)
+    original = channel_state.thread_context(request)
+    assert not original.bindings and original.source.binding_revision == binding.revision
+    current = channel_state.thread_context(unrelated)
+    assert current.bindings == [replacement] and current.source is None
+    assert reads == 2
+    with pytest.raises(ConfigConflictError):
+        channel_state.begin_send(_request(binding_target, source=source.operation_id), 1)
+
+
 def test_rebinding_invalidates_original_default_without_rerouting(channel_state, channel_chat, binding_target):
     first, _ = channel_state.bind(chat=channel_chat, target=binding_target, expected_revision=0)
     source, _, _ = channel_state.record_source(chat=channel_chat, source_message_id="original")
@@ -201,6 +236,9 @@ def test_active_source_protection_follows_execution_release(channel_state, chann
         channel_state.mark_submission(chat=channel_chat, source_message_id=message, status="not_received")
     assert channel_state.thread_context(request).source is not None
     channel_state.release_source(request)
+    released = channel_state.snapshot()
+    channel_state.release_source(request)
+    assert channel_state.snapshot() == released
     channel_state.record_source(chat=channel_chat.model_copy(update={"conversation_id": "unbound"}), source_message_id="prune")
     assert channel_state.thread_context(request).source is None
     with pytest.raises(ConfigConflictError, match="释放"):

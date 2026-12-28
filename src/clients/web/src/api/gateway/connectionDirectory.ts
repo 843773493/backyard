@@ -6,6 +6,7 @@ type Directory = GatewayManagementDirectoryDTO;
 interface Mirror {
   snapshot?: Directory;
   interrupted?: boolean;
+  refreshing?: boolean;
   port: number;
   notify: (value: Directory) => void;
   waiting: Set<() => void>;
@@ -26,12 +27,17 @@ export function observeConnectionDirectory(port: number, notify: Mirror["notify"
     if (mirrors.get(port) === mirror) mirrors.delete(port);
     invalidate();
   }, { once: true });
-  return { invalidate, interrupt: () => { mirror.interrupted = true; }, publish: (next: Directory) => {
+  return { invalidate, refresh: () => { mirror.refreshing = true; }, interrupt: () => { mirror.interrupted = true; }, publish: (next: Directory) => {
     if (signal.aborted) return;
     const resumed = mirror.interrupted;
+    const refreshing = mirror.refreshing;
     mirror.interrupted = false;
+    mirror.refreshing = false;
     const accepted = publishDirectory(mirror, next);
-    if (resumed && accepted !== next) notify(accepted);
+    if (accepted !== next) {
+      if (resumed) notify(accepted);
+      if (refreshing) for (const wake of [...mirror.waiting]) wake();
+    }
   } };
 }
 
@@ -60,10 +66,12 @@ export async function readConnectionDirectory(port: number, load: () => Promise<
 const routeObservers = new Map<number, Set<(next?: Directory) => void>>();
 
 /** 正常刷新凭据与短暂断线不撤销已有内容。只在确切目标退役、撤权或换代时结束观察。 */
-export function onConnectionInvalidated(port: number, target: ConnectionTarget, invalidate: () => void): () => void {
+export function onConnectionInvalidated(port: number, target: ConnectionTarget, invalidate: () => void,
+  options?: { read: true; onRecovering?: () => void }): () => void {
   const observers = routeObservers.get(port) ?? new Set<(next?: Directory) => void>();
   routeObservers.set(port, observers);
   let generation: number | undefined;
+  let registration: string | undefined;
   let instance: string | undefined;
   const release = () => {
     observers.delete(check);
@@ -74,15 +82,23 @@ export function onConnectionInvalidated(port: number, target: ConnectionTarget, 
     const matches = next?.items.filter(item => item.gateway_id === target.gateway_id &&
       (!target.gateway_connection_id || item.gateway_connection_id === target.gateway_connection_id));
     const item = matches?.length === 1 ? matches[0] : undefined;
+    // 本机只读观察由原实时连接重新鉴权和订阅。进程重启不改变本机 Gateway 身份。
+    const localRead = options?.read && !target.gateway_connection_id
+      && item?.connection_kind === "local" && next?.local_gateway_id === target.gateway_id;
+    // 同一登记的隧道重拨会换运行时代次。只有登记连续的读取能等待新隧道。
+    const replaced = registration !== item?.registration_id
+      || (generation !== item?.generation && !(options?.read && registration));
     if (!next || (!item && next.local_gateway_id !== target.gateway_id) ||
         item?.status === "blocked" || item?.status === "disabled" ||
-        (instance !== undefined && (instance !== next.instance_id || generation !== item?.generation))) {
+        (instance !== undefined && (replaced || (instance !== next.instance_id && !localRead)))) {
       release();
       invalidate();
       return;
     }
     instance = next.instance_id;
     generation = item?.generation;
+    registration = item?.registration_id;
+    if (item && recovering(item)) options?.onRecovering?.();
   };
   observers.add(check);
   const snapshot = mirrors.get(port)?.snapshot;
@@ -100,8 +116,8 @@ export function canReusePreview(port: number, target: ConnectionTarget): boolean
   return candidates.length === 1 && candidates[0].status === "connected";
 }
 
-function route(mirror: Mirror, gateway: string, connection: string): GatewayManagementTargetDTO | undefined {
-  return mirror.snapshot?.items.find(item => item.gateway_id === gateway && item.gateway_connection_id === connection);
+function recovering(item: GatewayManagementTargetDTO): boolean {
+  return item.failure_scope !== "rpc" && (item.status === "connecting" || item.status === "reconnecting");
 }
 
 export function requestConnection(headers: Headers, target?: ConnectionTarget): ConnectionTarget | undefined {
@@ -109,20 +125,31 @@ export function requestConnection(headers: Headers, target?: ConnectionTarget): 
   const connectionId = headers.get("X-Backyard-Gateway-Connection-Id");
   if (target && ((gatewayId && gatewayId !== target.gateway_id) ||
       (connectionId && connectionId !== target.gateway_connection_id))) throw new Error("请求目标和连接路由不一致");
-  return target ?? (gatewayId ? { gateway_id: gatewayId, gateway_connection_id: connectionId } : undefined);
+  return target ? { gateway_id: target.gateway_id, gateway_connection_id: target.gateway_connection_id }
+    : gatewayId ? { gateway_id: gatewayId, gateway_connection_id: connectionId } : undefined;
 }
 
 /** 只对明确指定的选路等待。未选路的歧义由 Gateway 裁决。 */
-export function admitConnection(port: number, target: ConnectionTarget | undefined, read: boolean, signal?: AbortSignal): Promise<void> | undefined {
+export function admitConnection(port: number, target: ConnectionTarget | undefined, read: boolean,
+  signal?: AbortSignal, headers?: Headers): Promise<void> | undefined {
   const gateway = target?.gateway_id;
   const connection = target?.gateway_connection_id;
   const mirror = mirrors.get(port);
-  if (!gateway || !connection || !mirror?.snapshot) return;
+  if (!gateway || !connection || !mirror) return;
   const check = () => {
-    const item = route(mirror, gateway, connection);
-    if (!item) throw new Error(t("gateway.connections.accessChanged"));
-    if (item.status === "connected" || item.failure_scope === "rpc") return true;
-    if (read && (item.status === "connecting" || item.status === "reconnecting")) return false;
+    const snapshot = mirror.snapshot;
+    // 本机凭据刷新会重建目录连接。保留原登记用于换代核验，读取等重新认证后的基线。
+    if (read && (!snapshot || mirror.refreshing) && mirrors.get(port) === mirror) return false;
+    const item = snapshot?.items.find(item => item.gateway_id === gateway && item.gateway_connection_id === connection);
+    if (!snapshot || !item) throw new Error(t("gateway.connections.accessChanged"));
+    if (item.status === "connected" || item.failure_scope === "rpc") {
+      if (headers && item.registration_id) {
+        headers.set("X-Backyard-Entry-Gateway-Id", snapshot.local_gateway_id);
+        headers.set("X-Backyard-Gateway-Registration-Id", item.registration_id);
+      }
+      return true;
+    }
+    if (read && recovering(item)) return false;
     throw new Error(item.connection_error || t(`gateway.connections.status.${item.status}`));
   };
   if (check()) return;

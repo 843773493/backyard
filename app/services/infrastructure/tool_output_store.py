@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import os
@@ -105,6 +106,19 @@ class ToolOutputStore:
         )
         self._max_lines = max_lines
         self._max_bytes = max_bytes
+
+    async def alimit_message(
+        self, *, session_id: str, tool_name: str, tool_call_id: str, message: ToolMessage,
+    ) -> ToolMessage:
+        # 每个字符至多产生一个换行、四个 UTF-8 字节。确定不会触盘的小结果直接走同一校验。
+        text = message.content
+        if isinstance(text, str) and len(text) < self._max_lines and len(text) * 4 <= self._max_bytes:
+            return self.limit_message(
+                session_id=session_id, tool_name=tool_name, tool_call_id=tool_call_id, message=message,
+            )
+        return await asyncio.to_thread(
+            self.limit_message, session_id=session_id, tool_name=tool_name, tool_call_id=tool_call_id, message=message,
+        )
 
     def limit_message(
         self,

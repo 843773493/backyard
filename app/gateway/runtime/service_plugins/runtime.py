@@ -57,6 +57,7 @@ from app.gateway.runtime.workspace_process import (
     resolve_python_executable,
 )
 from app.gateway.secrets.vault import SecretVault
+from app.protocol.gateway_http import EXECUTION_BOUND_MCP_SERVICE
 from app.runtime.windows_process import native_process_path
 from app.schemas.gateway.diagnostics import PluginRuntimeObservationDTO
 from app.schemas.gateway.plugin_commands import (
@@ -91,6 +92,7 @@ from configs.plugin_versions import (
 
 logger = logging.getLogger(__name__)
 Slot = tuple[str, str, str | None]
+_DESKTOP_SLOT: Slot = (*EXECUTION_BOUND_MCP_SERVICE[:2], None)
 
 
 class PluginRuntimeHooks(Protocol):
@@ -628,6 +630,8 @@ class GatewayPluginRuntime:
                     if previous is None:
                         runtime_parameters = await self._start_parameters(slot, delivered_parameters)
                     private_values = tuple(value for value in runtime_parameters.values() if isinstance(value, str))
+                    if key == _DESKTOP_SLOT:
+                        await self._require_desktop_available()
                     await self._start(key, slot, parameters=runtime_parameters)
                 stage = "发布贡献"
                 self.skill_sources.publish_plugin(binding, self.packages)
@@ -707,6 +711,31 @@ class GatewayPluginRuntime:
         validate_plugin_parameters(slot.declaration.contributes.configuration, slot.parameters, values)
         return values
 
+    @asynccontextmanager
+    async def website_fill_delivery(self) -> AsyncIterator[None]:
+        # 与桌面插件的启停共用原槽锁。停止未结清时，即使已撤销路由也不可交付秘密。
+        async with self._locks.setdefault(_DESKTOP_SLOT, asyncio.Lock()):
+            desktop = self.slots.get(_DESKTOP_SLOT)
+            if desktop is not None and (desktop.process is not None or desktop.ready):
+                raise PermissionError("电脑操作插件仍在运行，请先关闭并确认它已停止，再填充网站账号")
+            yield
+
+    async def _require_desktop_available(self) -> None:
+        # 只在桌面进程启动前查询原浏览器 owner。隔离期覆盖填充完成后到原 Context 关闭。
+        for browser in tuple(self.slots.values()):
+            binding = browser.binding
+            if (binding.package_id, binding.plugin_id) != ("backyard.developer-tools", "browser") or browser.process is None:
+                continue
+            if not browser.ready or not binding.workspace_id:
+                raise RuntimeError("无法核实浏览器的登录隔离状态，请先确认浏览器进程已停止")
+            endpoint = self._service_endpoint(browser, "http", websocket=False)
+            response = await self.client.get(endpoint.url + "/api/browsers/website-fill",
+                headers={"X-Local-Token": endpoint.token, "X-Backyard-Workspace-Id": binding.workspace_id,
+                         "X-Backyard-Resource-Owner": "gateway-website-fill"}, timeout=6)
+            response.raise_for_status()
+            if response.json()["data"]["isolated"] is not False:
+                raise RuntimeError("浏览器仍在独占登录，请停止该浏览器后重启电脑操作插件")
+
     async def _start(self, key: Slot, slot: PluginSlot, *, parameters: dict[str, JsonValue]) -> None:
         assert slot.declaration is not None
         record_path = self._record(key)
@@ -720,6 +749,7 @@ class GatewayPluginRuntime:
         environment["BACKYARD_PROJECT_ROOT"] = str(get_project_root())
         environment["PYTHONDONTWRITEBYTECODE"] = "1"
         environment["BACKYARD_RUNTIME_CONTROL_TOKEN"] = token
+        environment["BACKYARD_PLUGIN_GATEWAY_PID"] = str(os.getpid())
         environment["BACKYARD_PLUGIN_PORT"] = str(port)
         for key_name in ("WORKSPACE_ROOT", "BACKYARD_WORKSPACE_ID", "BACKYARD_PLUGIN_WORKSPACE"):
             environment.pop(key_name, None)

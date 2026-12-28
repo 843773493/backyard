@@ -234,6 +234,20 @@ async def test_model_feedback_reads_only_exact_thread_and_latest_human_control(
     assert await service.latest_human_run_action(*owner) is None
 
 
+async def test_action_revision_follows_only_the_published_thread(session_tree, workspace_root):
+    service = _service(workspace_root, session_tree[0])
+    owner = (_PARENT_SESSION_ID, _PARENT_MAIN_THREAD_ID)
+    assert service.action_revision(*owner) is None
+    service._session_state.append_pending_action(*owner, "step_into", "单步", actor="human")
+    loaded = service.action_revision(*owner)
+    service._session_state.write_session_manifest(*owner)
+    published = service.action_revision(*owner)
+    assert loaded is not None and published is not loaded
+    assert service.action_revision(_CHILD_SESSION_ID, _CHILD_MAIN_THREAD_ID) is None
+    assert (await service.latest_human_run_action(*owner))[1] == "step_into"
+    assert service.action_revision(*owner) is published
+
+
 async def test_thread_summary_does_not_load_retired_configuration_manifest(
     session_tree: tuple[object, Path, Path], workspace_root: Path,
 ) -> None:

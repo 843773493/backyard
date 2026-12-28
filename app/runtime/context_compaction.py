@@ -5,11 +5,13 @@ from __future__ import annotations
 import asyncio
 import time
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
-from contextlib import aclosing, asynccontextmanager
+from contextlib import aclosing, asynccontextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from threading import RLock
 from typing import TYPE_CHECKING, Literal, cast
+from weakref import ReferenceType, ref
 
 from backyard_plugin_sdk.lifecycle import LifetimeScope, run_cleanup_shielded
 from pydantic import JsonValue
@@ -51,6 +53,10 @@ from app.services.infrastructure.config_service import ConfigService
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
+from app.services.infrastructure.rollout_context.checkpoint.write_queue import (
+    current_execution_writes,
+    detached_execution_context,
+)
 from app.services.infrastructure.rollout_context.runtime.summary_compiler import (
     compaction_history_items,
 )
@@ -59,12 +65,16 @@ if TYPE_CHECKING:
     from app.agents.providers.wire_finalize import ChatWireProfile, ResponsesWireProfile
     from app.domain.context_compaction import CompactionPolicy, ContextBudget
     from app.domain.itemized.assembly_snapshot import ContextAssemblySnapshot
+    from app.domain.itemized.epoch.prefix_epoch import ParentAssemblyRef
     from app.domain.itemized.epoch.tool_set import ToolSetSnapshot
     from app.domain.itemized.plans.contributions import ContextContribution
     from app.domain.itemized.records import CanonicalItemRecord
     from app.services.business.thread_idle_compaction import ThreadIdleCompaction
     from app.services.infrastructure.rollout_context.checkpoint.owner.context_projection import (
         ProviderContextRequest,
+    )
+    from app.services.infrastructure.rollout_context.checkpoint.write_queue import (
+        ExecutionWrites,
     )
     from app.services.infrastructure.workspace_state_store.thread_idle import (
         ThreadIdlePeriod,
@@ -101,12 +111,11 @@ def _merge_tail_evidence(
     """合并有据投影；未知、冲突或超出内存上限时整体保持 unknown。"""
     if current is None or dispatched is None:
         return None
-    merged = dict(current)
     for projection_hash, tokens in dispatched.items():
-        previous = merged.setdefault(projection_hash, tokens)
-        if previous != tokens:
+        previous = current.setdefault(projection_hash, tokens)
+        if previous != tokens or len(current) > _MAX_TAIL_EVIDENCE_ITEMS:
             return None
-    return merged if len(merged) <= _MAX_TAIL_EVIDENCE_ITEMS else None
+    return current
 
 
 def _repeated_tail_evidence(
@@ -162,6 +171,14 @@ def compaction_deadline(deadline: datetime | None) -> datetime:
     return absolute
 
 
+@dataclass(frozen=True, slots=True)
+class _ActiveObservation:
+    writes: ReferenceType[ExecutionWrites]
+    assembly_id: str
+    position: int
+    budget: ContextBudget
+
+
 @dataclass(slots=True)
 class _StableObservationState:
     """同一 Thread 代际的稳定提交合并评估。"""
@@ -172,6 +189,7 @@ class _StableObservationState:
     dirty: bool = False
     budget: ContextBudget | None = None
     observed_sequence: int = 0
+    active: _ActiveObservation | None = None
     agent_id: str | None = None
     model_plan: Mapping[str, object] | None = None
     wire_profile: ChatWireProfile | ResponsesWireProfile | None = None
@@ -207,7 +225,6 @@ class _LearningCycleState:
     generation_active_seconds: float = 0
     foreground_started_at: float | None = None
     foreground_dispatch_endpoint: EndpointIdentity | None = None
-    foreground_dispatch_request_hash: str | None = None
     foreground_dispatch_adoption_proven: bool = False
     foreground_dispatch_input_fraction: float | None = None
     foreground_dispatch_repeated_tail: tuple[TailTokenEvidence, ...] | None = None
@@ -216,6 +233,7 @@ class _LearningCycleState:
     adoption_candidate_id: str | None = None
     tail_evidence_started: bool = False
     tail_evidence: dict[str, int] | None = None
+    tail_prefix: tuple[ParentAssemblyRef, int] | None = None
     summary_usage_settlements: set[str] = field(default_factory=set)
     summary_usage_observed: bool = False
     summary_input_tokens: int | None = 0
@@ -395,6 +413,7 @@ class AgentSummarizationCompactor:
         reassess_sources: Callable[[Sequence[CanonicalItemRecord]], tuple[ProviderContextRequest, tuple[ContextContribution, ...], ToolSetSnapshot]] | None = None,
     ) -> None:
         """只消费实际已封存请求的完整预算及同一冻结快照序号。"""
+        writes = current_execution_writes()
         with self._scope_lock:
             scope = self._preparation_scopes.get(owner)
             if scope is None or scope.generation != generation:
@@ -406,6 +425,12 @@ class AgentSummarizationCompactor:
             stable.items, stable.source_dirty = (), False
             stable.reassess = reassess_sources
             stable.sources, stable.tool_set = (), None
+            stable.active = None
+            if writes is not None and writes.owner == (owner.session_id, owner.thread_id):
+                selection = writes.selection
+                if selection.previous is not None:
+                    stable.active = _ActiveObservation(ref(writes), selection.previous.assembly_id, writes.position, budget)
+                    selection.observe_append = partial(self.observe_committed, owner)
 
     def invalidate_observation(self, owner: MutationIntentOwner) -> None:
         """来源提交只合并标记；沿原冻结 compiler 重评完整 wire，避免新旧正文累加。"""
@@ -416,7 +441,7 @@ class AgentSummarizationCompactor:
         self.observe_committed(owner)
 
     def observe_committed(self, owner: MutationIntentOwner) -> None:
-        """worker 提交通知只置一个 dirty 标记，序号和正文沿原 owner 增量读取。"""
+        """接纳和提交仅合并置脏，在原事件循环读取一致的选集尾部。"""
         with self._scope_lock:
             scope = self._preparation_scopes.get(owner)
             stable = None if scope is None else scope.stable
@@ -425,7 +450,9 @@ class AgentSummarizationCompactor:
                     or stable.dirty):
                 return
             stable.dirty = True
-            stable.event_loop.call_soon_threadsafe(self._start_observation, owner, scope)
+            stable.event_loop.call_soon_threadsafe(
+                self._start_observation, owner, scope, context=detached_execution_context(),
+            )
 
     def _start_observation(self, owner: MutationIntentOwner, scope: _PreparationScope) -> None:
         with self._scope_lock:
@@ -472,50 +499,65 @@ class AgentSummarizationCompactor:
                 budget, sequence, profile = stable.budget, stable.observed_sequence, stable.wire_profile
                 source_dirty, reassess = stable.source_dirty, stable.reassess
                 stable.source_dirty = False
-                retained_items = stable.items
+                retained_items, active = stable.items, stable.active
                 initial_sources, initial_tool_set = stable.sources, stable.tool_set
             if budget is None or profile is None:
                 return
-            _configured, enabled = self.policy()
-            policy = scope.policy
-            if not enabled:
+            writes = active.writes() if active is not None else None
+            base = budget
+            if writes is not None:
+                selection = writes.selection
+                previous = selection.previous
+                if previous is None or previous.assembly_id != active.assembly_id:
+                    continue
+                last_sequence = selection.item_sequence
+                if last_sequence == sequence and not source_dirty:
+                    continue
+                # 图消息可替换同一调用的实时载体。只重算本次 seal 之后的尾部，不能累加两份。
+                items = all_items = tuple(item for item in selection.selected_tail() if item.status == "completed")
+                base = active.budget
+                source_dirty |= initial_tool_set is not None
+            if not self.policy()[1]:
                 return
-            items = []
-            last_sequence = sequence
-            async with self._sessions.session_read_admission(owner.session_id):
-                while True:
-                    next_sequence, page = await run_sync_shielded(
-                        self._saver._storage.compactions.observation_increment,
-                        owner.session_id, owner.thread_id, after_sequence=last_sequence,
-                    )
-                    if next_sequence == last_sequence:
-                        break
-                    items.extend(page)
-                    last_sequence = next_sequence
-                # 先合拢索引小页再投影，消息／并行工具组不会被分页拆成伪 carrier。
-                all_items = (*retained_items, *items)
-                messages = project_canonical_items(items, include_runtime_notices=False, include_summaries=False, preserve_order=True)
-                # 增量预算仍可筹备替代旧媒体的摘要；派发会核对实际投影的必需输入。
-                omitted_required: set[str] = set()
-                if isinstance(profile, ChatWireProfile):
-                    wire = {"messages": finalize_chat_messages(messages, profile=profile, omitted_required=omitted_required)}
-                else:
-                    wire = {"input": [entry for message in messages for entry in project_message_inputs(
-                        message_to_dict(message), target_source=profile.model_source,
-                        target_capabilities=profile.replay_capabilities(),
-                        omitted_required=omitted_required,
-                    )[0]]}
-                increment = estimate_wire_input(wire) if messages else None
-                empty = estimate_wire_input({"messages" if isinstance(profile, ChatWireProfile) else "input": []})
-                updated = budget if increment is None else ContextBudget(capacity=budget.capacity,
-                    estimate=InputTokenEstimate(known_tokens=budget.estimate.known_tokens + increment.known_tokens - empty.known_tokens,
-                        unknown_parts=tuple(sorted({*budget.estimate.unknown_parts, *increment.unknown_parts})),
-                        source="utf8-stable-items:v1"))
+            # 热路径只读内存，触及磁盘或重新编译来源时才需要 Session 准入。
+            admission = self._sessions.session_read_admission(owner.session_id) if writes is None or source_dirty else nullcontext()
+            async with admission:
+                if writes is None:
+                    pages = []
+                    last_sequence = sequence
+                    while True:
+                        last_sequence, page, more = await run_sync_shielded(
+                            self._saver._storage.compactions.observation_increment,
+                            owner.session_id, owner.thread_id, after_sequence=last_sequence,
+                        )
+                        pages.extend(page)
+                        if not more:
+                            break
+                    items = tuple(pages)
+                    all_items = (*retained_items, *items)
                 if source_dirty:
                     if reassess is None:
                         raise RuntimeError("稳定来源观察缺少原冻结请求的只读编译端口")
                     request, initial_sources, initial_tool_set = await run_sync_shielded(reassess, all_items)
                     updated = request.budget(budget.capacity)
+                else:
+                    messages = project_canonical_items(items, include_runtime_notices=False, include_summaries=False, preserve_order=True)
+                    # 增量预算仍可筹备替代旧媒体的摘要；派发会核对实际投影的必需输入。
+                    omitted_required: set[str] = set()
+                    if isinstance(profile, ChatWireProfile):
+                        wire = {"messages": finalize_chat_messages(messages, profile=profile, omitted_required=omitted_required)}
+                    else:
+                        wire = {"input": [entry for message in messages for entry in project_message_inputs(
+                            message_to_dict(message), target_source=profile.model_source,
+                            target_capabilities=profile.replay_capabilities(),
+                            omitted_required=omitted_required,
+                        )[0]]}
+                    increment = estimate_wire_input(wire) if messages else None
+                    empty = estimate_wire_input({"messages" if isinstance(profile, ChatWireProfile) else "input": []})
+                    updated = base if increment is None else ContextBudget(capacity=budget.capacity,
+                        estimate=InputTokenEstimate(known_tokens=base.estimate.known_tokens + increment.known_tokens - empty.known_tokens,
+                            unknown_parts=tuple(sorted({*base.estimate.unknown_parts, *increment.unknown_parts})),
+                            source="utf8-stable-items:v1"))
                 with self._scope_lock:
                     if (
                         self._preparation_scopes.get(owner) is not scope
@@ -523,31 +565,29 @@ class AgentSummarizationCompactor:
                         or stable.lifetime_scope.state != "open"
                     ):
                         return
+                    if writes is not None and (writes.selection is not selection or selection.previous is not previous):
+                        continue
                     if stable.budget is not budget or stable.observed_sequence != sequence:
                         continue
                     stable.budget, stable.observed_sequence = updated, last_sequence
                     stable.items = all_items
                     stable.sources, stable.tool_set = initial_sources, initial_tool_set
                 budget = updated
-            _configured, enabled = self.policy()
-            if not enabled:
-                return
-            with self._scope_lock:
-                if (
-                    self._preparation_scopes.get(owner) is not scope
-                    or scope.generation != generation
-                ):
-                    return
-                policy = scope.policy
+            policy = scope.policy
             if budget.decision(policy, auto_summarize=True) not in {"prepare", "compact"}:
                 continue
+            if writes is not None:
+                # 摘要仅引用已封存前缀，无需等待触发观察的工具结果落盘。
+                await writes.flush(active.position)
+                if writes.selection is not selection or selection.previous is not previous:
+                    continue
+            if not self.policy()[1]:
+                return
             with self._scope_lock:
-                if (
-                    self._preparation_scopes.get(owner) is not scope
-                    or scope.generation != generation
-                    or scope.stable.budget is not budget
-                ):
+                if self._preparation_scopes.get(owner) is not scope or scope.generation != generation:
                     return
+                if scope.stable.budget is not budget or stable.source_dirty:
+                    continue
                 agent_id, recipe = scope.stable.agent_id, scope.stable.model_plan
             if agent_id is None or recipe is None:
                 raise RuntimeError("稳定上下文观察缺少实际请求冻结的 Agent／模型引用")
@@ -702,36 +742,29 @@ class AgentSummarizationCompactor:
         now = time.monotonic()
         adoption = None
         try:
-            evidence_scope = None
-            evidence_task_id = None
-            evidence_requested = False
+            evidence_learning = None
+            observed_adoption = None
+            adoption_proven = False
             dispatched_tail_evidence = None
             if active and endpoint is not None and snapshot is not None:
                 with self._scope_lock:
                     evidence_scope = self._preparation_scopes.get(owner)
-                    if evidence_scope is not None:
-                        evidence_learning = evidence_scope.learning
-                        pending = evidence_learning.pending_adoption
-                        adoption_proven = pending is not None and any(
-                            ref.ref_type == "canonical_item"
-                            and ref.ref_id == pending.summary_item_id
-                            for ref in snapshot.refs
-                        )
-                        evidence_requested = (
-                            pending is None
-                            and evidence_learning.tail_evidence_started
-                            and evidence_learning.tail_evidence is not None
-                        ) or (
-                            adoption_proven
-                            and pending is not None
-                            and pending.before_tail_evidence is not None
-                        )
-                        evidence_task_id = evidence_scope.task.task_id
-                        excluded_item_ids = (
-                            pending.excluded_item_ids
-                            if pending is not None
-                            else evidence_scope.task.excluded_item_ids
-                        )
+                    if evidence_scope is None:
+                        return
+                    evidence_learning = evidence_scope.learning
+                    observed_adoption = evidence_learning.pending_adoption
+                    excluded_item_ids = evidence_scope.task.excluded_item_ids
+                    previous_prefix = evidence_learning.tail_prefix
+                    evidence_requested = evidence_learning.tail_evidence is not None
+                if observed_adoption is not None:
+                    adoption_proven = any(
+                        entry.included and entry.ref.ref_type == "canonical_item"
+                        and entry.ref.ref_id == observed_adoption.summary_item_id
+                        for entry in snapshot.selection
+                    )
+                    evidence_requested = adoption_proven and observed_adoption.before_tail_evidence is not None
+                    excluded_item_ids = observed_adoption.excluded_item_ids
+                    previous_prefix = None
                 if evidence_requested and excluded_item_ids is not None:
                     from app.agents.providers.request_budget import (
                         sealed_canonical_token_evidence,
@@ -739,7 +772,7 @@ class AgentSummarizationCompactor:
 
                     dispatched_tail_evidence = sealed_canonical_token_evidence(
                         snapshot,
-                        excluded_item_ids=excluded_item_ids,
+                        excluded_item_ids=excluded_item_ids, previous_prefix=previous_prefix,
                     )
             with self._scope_lock:
                 scope = self._preparation_scopes.get(owner)
@@ -747,17 +780,12 @@ class AgentSummarizationCompactor:
                     return
                 learning = scope.learning
                 if active:
-                    if endpoint is None or snapshot is None:
+                    if endpoint is None or snapshot is None or learning is not evidence_learning:
                         return
                     learning.foreground_dispatch_endpoint = endpoint
-                    learning.foreground_dispatch_request_hash = snapshot.request_hash
+                    pending = learning.pending_adoption
                     learning.foreground_dispatch_adoption_proven = (
-                        learning.pending_adoption is not None
-                        and any(
-                            ref.ref_type == "canonical_item"
-                            and ref.ref_id == learning.pending_adoption.summary_item_id
-                            for ref in snapshot.refs
-                        )
+                        adoption_proven and pending is observed_adoption
                     )
                     learning.foreground_dispatch_repeated_tail = None
                     learning.foreground_dispatch_input_fraction = (
@@ -773,21 +801,17 @@ class AgentSummarizationCompactor:
                             != endpoint.stable_key
                         ):
                             learning.endpoint_unattributed = True
-                    evidence_current = (
-                        evidence_requested
-                        and scope is evidence_scope
-                        and scope.task.task_id == evidence_task_id
-                    )
-                    pending = learning.pending_adoption
                     if pending is None and learning.tail_evidence_started:
                         learning.tail_evidence = _merge_tail_evidence(
-                            learning.tail_evidence,
-                            dispatched_tail_evidence if evidence_current else None,
+                            learning.tail_evidence, dispatched_tail_evidence,
                         )
+                        if learning.tail_evidence is not None and snapshot.seal_binding is not None:
+                            state = snapshot.seal_binding.prefix.state
+                            if state.parent is not None:
+                                learning.tail_prefix = state.parent, len(state.frames)
                     elif pending is not None and learning.foreground_dispatch_adoption_proven:
                         learning.foreground_dispatch_repeated_tail = _repeated_tail_evidence(
-                            pending.before_tail_evidence,
-                            dispatched_tail_evidence if evidence_current else None,
+                            pending.before_tail_evidence, dispatched_tail_evidence,
                         )
                 if not active:
                     if (
@@ -798,12 +822,10 @@ class AgentSummarizationCompactor:
                             learning.foreground_started_at, learning.generation_started_at))
                         learning.foreground_started_at = None
                     dispatched_endpoint = learning.foreground_dispatch_endpoint
-                    request_hash = learning.foreground_dispatch_request_hash
                     proven = learning.foreground_dispatch_adoption_proven
                     input_fraction = learning.foreground_dispatch_input_fraction
                     repeated_tail = learning.foreground_dispatch_repeated_tail
                     learning.foreground_dispatch_endpoint = None
-                    learning.foreground_dispatch_request_hash = None
                     learning.foreground_dispatch_adoption_proven = False
                     learning.foreground_dispatch_input_fraction = None
                     learning.foreground_dispatch_repeated_tail = None
@@ -818,9 +840,10 @@ class AgentSummarizationCompactor:
                         ):
                             adoption = AdoptionObservation(
                                 settlement_id=sha256_jcs({
-                                    "kind": "compaction-adoption:v1",
+                                    "kind": "compaction-adoption:v2",
+                                    "session_id": owner.session_id,
+                                    "thread_id": owner.thread_id,
                                     "candidate_id": pending.candidate_id,
-                                    "request_hash": request_hash,
                                 }),
                                 policy_snapshot_id=pending.policy_snapshot.snapshot_id,
                                 foreground_endpoint=pending.foreground_endpoint,
@@ -879,6 +902,7 @@ class AgentSummarizationCompactor:
             )
             learning.tail_evidence_started = False
             learning.tail_evidence = None
+            learning.tail_prefix = None
             learning.foreground_dispatch_repeated_tail = None
             learning.adoption_candidate_id = candidate.candidate_id
             learning.pending_adoption = _PendingAdoption(

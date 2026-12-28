@@ -120,9 +120,13 @@ describe("Gateway 管理目标传输合同", () => {
   test("远端 Gateway 连接与入站设备连接各用所属端点", async () => {
     captureRequests({ items: [] });
     await reconnectRemoteGatewayConnection(49_980, "rgw/remote");
+    await reconnectRemoteGatewayConnection(49_980, "rgw/remote", "a".repeat(64));
+    expect(requests[0].url.search).toBe("");
+    expect(requests[1].url.searchParams.get("re_pair_revision")).toBe("a".repeat(64));
     await removeRemoteGatewayConnection(49_980, "rgw/remote");
     await revokeGatewayDeviceConnection(49_980, "device/inbound");
     expect(requests.map(({ url, init }) => [url.pathname, init?.method])).toEqual([
+      ["/api/gateway/remote-gateways/rgw%2Fremote/reconnect", "POST"],
       ["/api/gateway/remote-gateways/rgw%2Fremote/reconnect", "POST"],
       ["/api/gateway/remote-gateways/rgw%2Fremote", "DELETE"],
       ["/api/gateway/device-connections/device%2Finbound", "DELETE"],

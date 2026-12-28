@@ -73,6 +73,9 @@ export function conversationsMatch(
 ): boolean {
   if (left.sessionId !== right.sessionId || left.threadId !== right.threadId) return false;
   if (left.turnId && right.turnId) return left.turnId === right.turnId;
+  if (left.queueOperationId && right.queueOperationId && (!left.jobId || !right.jobId)) {
+    return left.queueOperationId === right.queueOperationId;
+  }
   const leftMessageId = left.userMessage?.message_id ?? "";
   const rightMessageId = right.userMessage?.message_id ?? "";
   if (leftMessageId && rightMessageId && leftMessageId === rightMessageId) {
@@ -88,6 +91,9 @@ export function conversationMatchKeys(conversation: ConversationView): string[] 
   const keys: string[] = conversation.turnId
     ? [JSON.stringify([conversation.sessionId, conversation.threadId, "turn", conversation.turnId])]
     : [];
+  if (conversation.queueOperationId) {
+    keys.push(JSON.stringify([conversation.sessionId, conversation.threadId, "operation", conversation.queueOperationId]));
+  }
   const messageId = conversation.userMessage?.message_id ?? "";
   if (messageId) {
     keys.push(JSON.stringify([
@@ -115,6 +121,12 @@ export function mergeConversation(
   pending: ConversationView,
 ): ConversationView {
   if (persisted.bodyEvicted) return persisted;
+  // 未领取的队列帧没有 Job／Turn。领取后只沿原操作交接输入，不能把排队状态写回活动执行。
+  if (persisted.queueOperationId && persisted.queueOperationId === pending.queueOperationId
+    && Boolean(persisted.jobId) !== Boolean(pending.jobId)) {
+    const [claimed, queued] = persisted.jobId ? [persisted, pending] : [pending, persisted];
+    return claimed.source === "turn" || claimed.userMessage ? claimed : { ...claimed, userMessage: queued.userMessage };
+  }
   const userMessage = persisted.userMessage && pending.userMessage
     ? {
         ...persisted.userMessage,
@@ -129,7 +141,8 @@ export function mergeConversation(
           ...pending.userMessage.metadata,
         },
       }
-    : persisted.userMessage ?? pending.userMessage;
+    : persisted.historyGaps?.some(gap => gap.item_id === persisted.rootInputItemId)
+      ? null : persisted.userMessage ?? pending.userMessage;
   const changedExecution = persisted.turnId && persisted.turnId === pending.turnId
     && persisted.jobId && pending.jobId && persisted.jobId !== pending.jobId;
   if (changedExecution) {
@@ -179,6 +192,8 @@ export function mergeConversation(
       sourceViewId: persisted.sourceViewId,
       sourceViewRevision: persisted.sourceViewRevision,
       activityOutline: persisted.activityOutline,
+      historyGaps: persisted.historyGaps,
+      rootInputItemId: persisted.rootInputItemId,
       activityStats: persisted.activityStats,
       supplementalInputs: persisted.supplementalInputs,
       rootLogicalItemOrdinal: persisted.rootLogicalItemOrdinal,

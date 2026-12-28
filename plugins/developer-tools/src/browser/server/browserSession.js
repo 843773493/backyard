@@ -1992,11 +1992,11 @@ export class BrowserSession extends EventEmitter {
       actualUrl = page.url();
       title = await page.title();
     } catch (cause) {
-      if (entry && this.pageEntries.get(pageId) !== entry) return this.snapshot();
+      if (entry && this.pageEntries.get(pageId) !== entry) return;
       throw browserRuntimeFailure({ browserId: this.id, pageId, stage: "sync_page", cause });
     }
-    if (entry && (this.pageEntries.get(pageId) !== entry || entry.documentRevision !== documentRevision)) return this.snapshot();
-    if (!entry && (this.page !== page || this.documentRevision !== documentRevision)) return this.snapshot();
+    if (entry && (this.pageEntries.get(pageId) !== entry || entry.documentRevision !== documentRevision)) return;
+    if (!entry && (this.page !== page || this.documentRevision !== documentRevision)) return;
     const url = visiblePageUrl(activeEntry, actualUrl);
     if (pageId === this.activePageId) {
       this.record.url = url;
@@ -2015,11 +2015,11 @@ export class BrowserSession extends EventEmitter {
     if (persist) {
       await this.manager.persist();
     }
-    return this.snapshot();
   }
 
   async syncAndEmitState(options = {}) {
-    const state = await this.syncPageState(options);
+    await this.syncPageState(options);
+    const state = this.snapshot();
     this.emit("state", state);
     return state;
   }
@@ -3314,7 +3314,8 @@ export class BrowserSession extends EventEmitter {
       },
     );
     const written = await this.manager.writeScreenshot(this.id, buffer);
-    await this.syncAndEmitState({ entry });
+    // 工具截图由可见串行队列结算，页面观察随同一操作终态保存和发布。
+    await this.syncPageState({ entry, persist: false });
     return {
       screenshot_id: written.screenshot_id,
       screenshot_url: `/api/browsers/${this.id}/screenshots/${written.screenshot_id}`,

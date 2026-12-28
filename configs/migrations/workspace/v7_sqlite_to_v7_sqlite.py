@@ -2,7 +2,7 @@
 
 from copy import deepcopy
 from pathlib import Path
-from typing import cast
+from typing import TYPE_CHECKING, cast
 
 from app.core.config_sources import (
     config_revision,
@@ -14,6 +14,7 @@ from app.services.infrastructure.config.state import (
     prepare_config_for_persistence,
     restore_environment_secret_references,
 )
+from configs.inheritance import ConfigGraph
 from configs.inheritance.values import thaw
 from configs.installer import resolve_config_resource_source
 from configs.migrations.workspace.v7_jsonc_to_v7_jsonc import (
@@ -27,9 +28,26 @@ from configs.runtime import (
     workspace_config_nodes,
 )
 
+if TYPE_CHECKING:
+    from app.services.infrastructure.config_service import ConfigService
+
 DEV_CONFIG_SOURCE = "acd717d86b0882b348cf3653ec3399c027472726"
 _DEV_INLINE_DOCUMENT = "c7a5b01f7ddff9951f36d257675ac0487f66266c9a7a58054616ef75f1dfd045"
-_DEV_INLINE_TEAM = {"enabled": True}
+# TODO(1.0.23-insiders): 该来源退出支持后移除冻结内置策略转换。文件摘要分别对应 LF 和 CRLF。
+_INSIDERS_INLINE_DIGESTS = {
+    "b0aa63b038f656a43662e9d04c117193c768d6f07f6ca47ad9576a22ea186eb9",
+    "33733a2e4506440caa2ef095d5726666efd3d376e171236860f734e387d95961",
+}
+_INSIDERS_INLINE_DOCUMENT = "175a18b3c2323cc64b99f737345bc6c090c2fcc20a863f197278e237ae8a31d7"
+
+
+def has_insiders_memory_default(baseline: dict[str, object]) -> bool:
+    source = baseline.get("inline")
+    if not isinstance(source, dict) or source.get("layer") != "inline" or source.get("layer_digest") not in _INSIDERS_INLINE_DIGESTS:
+        return False
+    if not isinstance(document := source.get("document"), dict) or config_revision(document) != _INSIDERS_INLINE_DOCUMENT:
+        raise ValueError("Workspace 1.0.23 内置来源与冻结文档不一致，保留原件")
+    return True
 
 
 def is_dev_request_log_inline(source: dict) -> bool:
@@ -115,7 +133,28 @@ def _retire_workspace_snapshot(
         if candidate is payload:
             candidate = deepcopy(payload)
         del candidate["llm"]["tasks"]
+    if has_dev_request_log_snapshot(baseline):
+        source = cast(dict, result["inline"])
+        document = source["document"]
+        document["settings"]["workspace"]["tooling"]["restrictions"]["confirmation_required"] = []
+        source["layer_digest"] = config_revision(document)
+        # 同值覆盖仍属于用户。只替换原本由 inline 提供的有效值，再以冻结图核对所有层。
+        if "/tooling/restrictions/confirmation_required" in source["value_origins"]:
+            if candidate["tooling"]["restrictions"]["confirmation_required"] != ["manage_memory"]:
+                raise ValueError("Workspace 内置确认策略与冻结正文不一致，保留原件")
+            candidate = deepcopy(candidate)
+            candidate["tooling"]["restrictions"]["confirmation_required"] = []
     return candidate, result
+
+
+def _migration_service(*, user: Path, workspace_root: Path, inline: Path, project_root: Path | None) -> "ConfigService":
+    from app.services.infrastructure.config_service import ConfigService
+
+    read_workspace_id(workspace_root)
+    service = ConfigService(config_path=user, workspace_root=workspace_root, inline_config_path=inline)
+    # 安装预检发生在用户目录的旧 schema 更新前，转换与核验都必须使用目标发行包的策略表。
+    service._schema = read_jsonc_object(resolve_config_resource_source("workspace_schema.jsonc", project_root=project_root))
+    return service
 
 
 def migrate_v7_workspace_snapshot(
@@ -125,8 +164,28 @@ def migrate_v7_workspace_snapshot(
 ) -> tuple[dict[str, object], dict[str, object], str]:
     inline = resolve_config_resource_source("workspace_inline.jsonc", project_root=project_root)
     candidate, result = _retire_workspace_snapshot(payload, baseline, inline=inline, file_digests=file_digests)
+    if has_insiders_memory_default(baseline):
+        # 只替换已核实的发行内置层，用户同值覆盖也沿原冻结图生效。
+        service = _migration_service(user=user, workspace_root=workspace_root, inline=inline, project_root=project_root)
+        current = read_stable_config_file(inline)
+        source = cast(dict, result["inline"])
+        source.update(document=prepare_config_for_persistence(parse_stable_config_file(current)),
+                      layer_digest=current.digest, uri=service._inline_source_uri())
+        graph = service._build_frozen_snapshot(cast(dict, restore_environment_secret_references(candidate)), result).graph
+        candidate = _graph_payload(graph)
+        for layer in result.values():
+            cast(dict, layer).pop("value_origins", None)
+        for origin in service._graph_origins(graph):
+            layer = cast(dict, result[origin["source_key"]])
+            layer.setdefault("value_origins", {})[origin["path"]] = origin["shadowed_sources"]
     revision = verified_snapshot_revision(candidate, result, workspace_root=workspace_root, user=user, project_root=project_root)
     return candidate, result, revision
+
+
+def _graph_payload(graph: ConfigGraph) -> dict[str, object]:
+    settings = thaw(graph.resolve_scope().settings)
+    payload = {**settings["workspace"], "network": settings["network"], "config_version": 7}
+    return cast(dict, prepare_config_for_persistence(bound_plugin_configuration(payload)))
 
 
 def verified_snapshot_revision(
@@ -134,16 +193,10 @@ def verified_snapshot_revision(
     workspace_root: Path, user: Path, project_root: Path | None,
     previous: tuple[dict[str, object], str | None] | None = None,
 ) -> str:
-    from app.services.infrastructure.config_service import ConfigService
-
     inline = resolve_config_resource_source("workspace_inline.jsonc", project_root=project_root)
-    read_workspace_id(workspace_root)
-    service = ConfigService(config_path=user, workspace_root=workspace_root, inline_config_path=inline)
-    service._schema = read_jsonc_object(resolve_config_resource_source("workspace_schema.jsonc", project_root=project_root))
+    service = _migration_service(user=user, workspace_root=workspace_root, inline=inline, project_root=project_root)
     snapshot = service._build_frozen_snapshot(cast(dict, restore_environment_secret_references(candidate)), baseline)
-    settings = thaw(snapshot.graph.resolve_scope().settings)
-    graph_payload = {**settings["workspace"], "network": settings["network"], "config_version": 7}
-    if prepare_config_for_persistence(bound_plugin_configuration(graph_payload)) != candidate:
+    if _graph_payload(snapshot.graph) != candidate:
         raise ValueError("Workspace 维护后正文与冻结来源不一致，保留原件")
     if previous is not None:
         # 私有引用转换不改变 Provider/Model 选项，用冻结图的有效投影反核旧摘要。
@@ -162,32 +215,20 @@ def migrate_v7_request_log_snapshot(
     workspace_root: Path, user: Path, project_root: Path | None,
     file_digests: dict[str | None, str | None] | None = None,
 ) -> tuple[dict[str, object], dict[str, object], str]:
-    from app.services.infrastructure.config_service import ConfigService
-
     key, = (key for key, layer in baseline.items() if isinstance(layer, dict) and is_dev_request_log_inline(layer))
     inline = resolve_config_resource_source("workspace_inline.jsonc", project_root=project_root)
-    file = read_stable_config_file(inline)
-    document = parse_stable_config_file(file)
-    settings = document["settings"]["workspace"]
-    historical = deepcopy(document)
-    historical_settings = historical["settings"]["workspace"]
-    historical_settings.pop("logging")
-    historical_settings["runtime"]["team"] = _DEV_INLINE_TEAM
-    if naming := legacy_naming_nodes(baseline[key]["document"]):
-        historical_settings["llm"]["tasks"] = naming[0]["tasks"]
-    if config_revision(prepare_config_for_persistence(historical)) != _DEV_INLINE_DOCUMENT:
-        raise ValueError("旧 dev Workspace 的内置来源有其它变化，需要分别迁移，原件已保留")
-    logging = settings["logging"]
+    # 旧文档已按固定来源完整核验，仅引入日志额度，不用当前模板替换其它冻结设置。
+    logging = read_jsonc_object(inline)["settings"]["workspace"]["logging"]
     candidate, result = _retire_workspace_snapshot(
         payload, baseline, inline=inline, file_digests=file_digests or {},
     )
     source = result[key]
-    source["document"] = document
-    source["layer_digest"] = file.digest
+    source["document"]["settings"]["workspace"]["logging"] = logging
+    source["layer_digest"] = config_revision(source["document"])
     if candidate is payload:
         candidate = deepcopy(payload)
     candidate["logging"] = merge_json_objects(logging, candidate.get("logging", {}))
-    service = ConfigService(config_path=user, workspace_root=workspace_root, inline_config_path=inline)
+    service = _migration_service(user=user, workspace_root=workspace_root, inline=inline, project_root=project_root)
     snapshot = service._build_frozen_snapshot(cast(dict, restore_environment_secret_references(candidate)), result)
     resolved = thaw(snapshot.graph.resolve_scope().settings)["workspace"]["logging"]
     if candidate["logging"] != resolved:

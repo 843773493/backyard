@@ -12,4 +12,4 @@
 
 ## 规范
 
-按原窗口确认，说明与 workbench_settings 的实际合同一致。
+按原窗口和 Profile 核对实际回执。说明与 workbench_settings 的实际合同一致，区分偏好写入和需本人授予的系统许可，不让模型等待用户点击。

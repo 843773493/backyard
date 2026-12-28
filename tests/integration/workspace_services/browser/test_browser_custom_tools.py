@@ -56,6 +56,7 @@ from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.main import workspace_http_exception_handler, workspace_routers
 from app.services.business.workspace_resources.records import ThreadRef
 from app.services.infrastructure.browser_plugin_client import BrowserPluginClient
+from app.services.infrastructure.gateway_client_common import GatewayCall
 from app.services.infrastructure.tool_output_store import ToolOutputStore
 from tests.harness.python.developer_tools_gateway import (
     DeveloperToolsGateway,
@@ -464,7 +465,7 @@ async def test_checkpoint_failure_reports_stage_without_publishing_native_path(
     transport = _browser_client(container, browser_plugin_gateway)
     failures: list[BrowserRequestError] = []
     with pytest.raises(BrowserRequestError) as caught:
-        await transport._json_request("POST", f"/api/browsers/{browser_id}/freeze", {})
+        await transport._json_request(GatewayCall.WRITE, f"/api/browsers/{browser_id}/freeze", {})
     failure = caught.value
     assert failure.status == 500
     assert failure.code in {"EISDIR", "EPERM", "EEXIST"}
@@ -543,7 +544,7 @@ return 'download-started';
         await transport.perform(browser_id, "run", {"code": code}, actor="agent")
         deadline = time.monotonic() + 10
         while True:
-            raw = await transport._json_request("GET", f"/api/browsers/{browser_id}")
+            raw = await transport._json_request(GatewayCall.READ, f"/api/browsers/{browser_id}")
             failure = raw["data"].get("download_error")
             if failure:
                 break
@@ -574,7 +575,7 @@ return 'download-started';
         await transport.perform(browser_id, "run", {"code": code}, actor="agent")
         deadline = time.monotonic() + 10
         while True:
-            recovered = (await transport._json_request("GET", f"/api/browsers/{browser_id}"))["data"]
+            recovered = (await transport._json_request(GatewayCall.READ, f"/api/browsers/{browser_id}"))["data"]
             if recovered.get("downloads"):
                 break
             assert time.monotonic() < deadline, "目录修复后真实下载未完成"
@@ -773,10 +774,14 @@ async def test_browser_custom_tools_are_invokable_and_exposed_as_resource(
             resource_navigation=container.resource_navigation, text_mutations=container.text_mutations,
         )
         read_file = next(tool for tool in middleware.tools if tool.name == "read_file")
-        read_message = await read_file.ainvoke({
-            "type": "tool_call", "name": "read_file", "id": "call_screenshot",
-            "args": {"path": screenshot["screenshot_uri"], "runtime": SimpleNamespace(tool_call_id="call_screenshot")},
-        })
+
+        async def read_screenshot(call_id: str) -> ToolMessage:
+            return await read_file.ainvoke({
+                "type": "tool_call", "name": "read_file", "id": call_id,
+                "args": {"path": screenshot["screenshot_uri"], "runtime": SimpleNamespace(tool_call_id=call_id)},
+            })
+
+        read_message = await read_screenshot("call_screenshot")
         assert read_message.status == "success", read_message.content
         reference, block = read_message.content_blocks
         assert reference["type"] == "text" and screenshot["screenshot_uri"].split("/resources/")[-1] in reference["text"]
@@ -812,6 +817,25 @@ async def test_browser_custom_tools_are_invokable_and_exposed_as_resource(
     )
     assert preview.status_code == 200 and preview.headers["content-type"] == "image/png"
     assert preview.content == shot_body
+
+    # 原件过期后沿同一 URI 读取和预览都应失败，不能用新截图顶替。
+    directory = Path(integration_workspace_root_path) / ".bkyd/browser-manager/screenshots"
+    original = directory / screenshot_uri.rsplit("/", 1)[1]
+    assert original.read_bytes() == shot_body and original.stat().st_size == screenshot["byte_length"]
+    expired = time.time() - 31 * 86400
+    os.utime(original, (expired, expired))
+    gateway_token = set_current_gateway_id(browser_plugin_gateway.gateway_id)
+    try:
+        unavailable = await read_screenshot("call_expired")
+    finally:
+        reset_current_gateway_id(gateway_token)
+    assert unavailable.status == "error" and _json_tool_result(unavailable.content)["code"] == "unknown_resource"
+    preview = await integration_client.get(
+        "/api/v1/resources/browser-captures/download", params={"uri": screenshot_uri},
+        headers={"X-Backyard-Gateway-Id": browser_plugin_gateway.gateway_id},
+    )
+    assert preview.status_code == 404, preview.text
+    assert list(directory.glob(f"{page_id}-*.png")) == [original] and original.read_bytes() == shot_body
 
     # 截图端点负向断言：id 不存在、browser 不存在、文件缺失都必须回稳定结构化
     # 错误（明确 code），且响应体 MUST NOT 泄漏真实路径（6.3）。
@@ -1103,7 +1127,7 @@ async def test_injected_page_recovery_failure_keeps_native_cause_in_diagnostics(
     transport = _browser_client(container, browser_plugin_gateway)
     with pytest.raises(BrowserRequestError) as caught:
         payload = {"code": code, "timeoutMs": 25}
-        await transport._json_request("POST", f"/api/browsers/{browser_id}/run", payload)
+        await transport._json_request(GatewayCall.WRITE, f"/api/browsers/{browser_id}/run", payload)
     failure = caught.value
     assert failure.status == 408
     assert failure.code == "browser_tool_timeout"
@@ -1186,7 +1210,7 @@ async def test_injected_registration_failure_shares_safe_http_state_and_record(
         assert (await _recv_ws_type(websocket, "attached"))["browserId"] == browser_id
         with pytest.raises(BrowserRequestError) as caught:
             payload = {"type": "new_tab", "url": "about:blank"}
-            await transport._json_request("POST", f"/api/browsers/{browser_id}/navigate", payload)
+            await transport._json_request(GatewayCall.WRITE, f"/api/browsers/{browser_id}/navigate", payload)
         failure = caught.value
         assert failure.status == 500
         assert "stage=register_page" in str(failure)
@@ -1563,7 +1587,7 @@ async def test_summary_failure_keeps_native_details_out_of_receipts_and_recovery
     assert installed["result"] == "installed"
     with pytest.raises(BrowserRequestError) as caught:
         path = f"/api/browsers/{browser_id}/read"
-        await transport._json_request("GET", path)
+        await transport._json_request(GatewayCall.READ, path)
     failure = caught.value
     assert failure.status == 503 and failure.code == "EACCES"
     assert failure.payload["operation_outcome"] == "failed"
@@ -2151,7 +2175,7 @@ async def test_browser_startup_failure_keeps_native_details_in_diagnostics(
     assert f"stage={stage}" in observed["metadata"]["error_message"]
     assert container.browser_resource_owner._leases.leases_for_resource(browser_id) == []
     state = await transport.get_resource(browser_id)
-    transport_response = await transport._json_request("GET", f"/api/browsers/{browser_id}", None)
+    transport_response = await transport._json_request(GatewayCall.READ, f"/api/browsers/{browser_id}", None)
     assert transport_response["data"]["error_message"] == state["error_message"]
     assert state["reconciliation_status"] == "verified"
     assert state["pages"] == []
@@ -2317,7 +2341,7 @@ async def test_runtime_lifecycle_failure_keeps_native_cause_out_of_receipts(
         receipt = response.json()
     else:
         with pytest.raises(BrowserRequestError) as caught:
-            await transport._json_request("POST", f"/api/browsers/{browser_id}/{action}", {})
+            await transport._json_request(GatewayCall.WRITE, f"/api/browsers/{browser_id}/{action}", {})
         assert caught.value.status == 500
         assert caught.value.code == "EACCES"
         receipt = caught.value.payload
@@ -2333,7 +2357,7 @@ async def test_runtime_lifecycle_failure_keeps_native_cause_out_of_receipts(
         assert (lease.status, lease.operation_id) == ("reconcile_required", response.headers["X-Request-ID"])
     else:
         assert not pending
-    transport_response = await transport._json_request("GET", f"/api/browsers/{browser_id}", None)
+    transport_response = await transport._json_request(GatewayCall.READ, f"/api/browsers/{browser_id}", None)
     assert transport_response["data"]["resource_transition_error"] == (await transport.get_resource(browser_id))["resource_transition_error"]
     records = json.loads((root / ".bkyd/browser-manager/browsers.json").read_text())
     record, = [item for item in records["browsers"] if item["browser_id"] == browser_id]
@@ -2393,7 +2417,7 @@ async def test_native_file_page_url_survives_checkpoint_and_timeout_recovery(
     assert resource["metadata"]["url"] == url
     assert resource["metadata"]["actual_url"] == url
     transport = _browser_client(container, browser_plugin_gateway)
-    transport_response = await transport._json_request("GET", f"/api/browsers/{browser_id}", None)
+    transport_response = await transport._json_request(GatewayCall.READ, f"/api/browsers/{browser_id}", None)
     assert transport_response["data"]["url"] == url
     assert (await transport.get_resource(browser_id))["url"] == url
     command = {"expected_revision": resource["owner_revision"], "thread": resource["source_thread"]}
@@ -2736,6 +2760,61 @@ async def test_agent_stop_respects_actual_viewer_and_preserves_exact_resource(
 
 
 @pytest.mark.asyncio
+async def test_screenshot_cancelled_after_publication_keeps_original_lease_without_frame_ack(
+    browser_context: CustomToolFactoryContext, browser_plugin_gateway: DeveloperToolsGateway,
+    integration_client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    browser = _json_tool_result(await create_open_browser_page_tool(browser_context).ainvoke({"url": "about:blank"}))
+    rid = browser["browserId"]
+    owner = browser_context.browser_resource_owner
+    perform = owner._transport.perform
+    published = asyncio.Event()
+    receipts = []
+
+    async def pause_receipt(resource_id, action, payload, *, actor):
+        result = await perform(resource_id, action, payload, actor=actor)
+        if action == "screenshot":
+            receipts.append(result["screenshot_id"])
+            published.set()
+            await asyncio.Event().wait()
+        return result
+
+    monkeypatch.setattr(owner._transport, "perform", pause_receipt)
+    url = _browser_websocket_url(browser_plugin_gateway)
+    async with websockets.connect(url) as first, websockets.connect(url) as second:
+        for viewer in (first, second):
+            grant = await _grant(integration_client, rid, browser_context)
+            await viewer.send(json.dumps({"type": "attach", "browserId": rid, "grantToken": grant["grant_token"]}))
+            assert (await _recv_ws_type(viewer, "attached"))["browserId"] == rid
+            async with asyncio.timeout(8):
+                while isinstance(frame := await viewer.recv(), str):
+                    assert json.loads(frame)["type"] != "error", frame
+                assert frame[4 + int.from_bytes(frame[:4], "big"):][:2] == b"\xff\xd8"
+        # 两端都不确认展示帧，真实截图仍发布。只扣住 HTTP 回执进入 Workspace 的最后一步。
+        tool = create_screenshot_page_tool(browser_context)
+        pending = asyncio.create_task(tool.ainvoke({"pageId": rid}))
+        try:
+            await asyncio.wait_for(published.wait(), 10)
+            original, = owner._leases.leases_for_resource(rid)
+            assert original.status == "dispatching"
+            await first.close()
+        finally:
+            pending.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await pending
+    retained, = owner._leases.leases_for_resource(rid)
+    assert retained.lease_id == original.lease_id and retained.status == "reconcile_required"
+    assert owner._store.get(rid).reconciliation_status == "unknown"
+    with pytest.raises(ToolException) as rejected:
+        await tool.ainvoke({"pageId": rid})
+    assert _json_tool_result(str(rejected.value))["outcome"] == "not_dispatched"
+    screenshot_id, = receipts
+    directory = Path(browser_context.workspace_root) / ".bkyd/browser-manager/screenshots"
+    image, = directory.glob(f"{rid}-*.png")
+    assert image.name == f"{rid}-{screenshot_id}.png" and image.read_bytes().startswith(b"\x89PNG")
+
+
+@pytest.mark.asyncio
 async def test_agent_stop_with_lost_receipt_is_unknown_and_not_replayed(
     browser_context: CustomToolFactoryContext, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -2894,7 +2973,7 @@ async def test_screenshot_failure_reports_stage_and_recovers_through_tool(
         for mode in ("async", "tool"):
             if mode == "async":
                 with pytest.raises(BrowserRequestError) as caught:
-                    await transport._json_request("POST", f"/api/browsers/{browser_id}/screenshot", {})
+                    await transport._json_request(GatewayCall.WRITE, f"/api/browsers/{browser_id}/screenshot", {})
                 failure = caught.value
             else:
                 with pytest.raises(ToolException) as caught_tool:
@@ -3045,7 +3124,7 @@ async def test_script_native_failure_keeps_paths_out_of_http_and_operation_recor
             assert str(root) not in failed.text
         else:
             with pytest.raises(BrowserRequestError) as caught:
-                await transport._json_request("POST", f"/api/browsers/{browser_id}/run", payload)
+                await transport._json_request(GatewayCall.WRITE, f"/api/browsers/{browser_id}/run", payload)
             failure = caught.value
             assert failure.status == 500
             assert isinstance(failure.code, str) and failure.code
@@ -3118,7 +3197,7 @@ async def test_state_publish_failure_reports_workspace_stage_and_allows_explicit
                "thread": resource["source_thread"], "payload": {"policy": "keep_alive"}}
     try:
         with pytest.raises(BrowserRequestError) as caught:
-            await transport._json_request("PATCH", f"/api/browsers/{browser_id}/resource-policy", {"policy": "keep_alive"})
+            await transport._json_request(GatewayCall.PATCH, f"/api/browsers/{browser_id}/resource-policy", {"policy": "keep_alive"})
         failure = caught.value
         assert failure.status == 500
         assert failure.code in {"EISDIR", "EPERM", "EEXIST"}

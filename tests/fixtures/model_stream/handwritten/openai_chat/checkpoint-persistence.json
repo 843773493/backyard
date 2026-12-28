@@ -6,15 +6,15 @@
     "asset_id": "checkpoint-persistence",
     "protocol": "openai_chat_sse",
     "provider": "openai_compatible",
-    "model": "big-pickle"
+    "model": "fixture-chat"
   },
   "interactions": [
     {
       "request": {
         "method": "POST",
-        "url": "https://opencode.ai/zen/v1/chat/completions",
+        "url": "https://provider.invalid/v1/chat/completions",
         "match": {
-          "model": "big-pickle",
+          "model": "fixture-chat",
           "stream": true,
           "message_roles": ["system", "user"]
         }
@@ -23,8 +23,8 @@
         "status": 200,
         "headers": {"content-type": "text/event-stream"},
         "frames": [
-          {"kind": "data", "encoding": "json", "payload": {"id": "checkpoint-persistence-1", "object": "chat.completion.chunk", "created": 1, "model": "big-pickle", "choices": [{"index": 0, "delta": {"role": "assistant", "content": "已记住"}, "finish_reason": null}]}},
-          {"kind": "data", "encoding": "json", "payload": {"id": "checkpoint-persistence-1", "object": "chat.completion.chunk", "created": 1, "model": "big-pickle", "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 2, "completion_tokens": 1, "total_tokens": 3}}},
+          {"kind": "data", "encoding": "json", "payload": {"id": "checkpoint-persistence-1", "object": "chat.completion.chunk", "created": 1, "model": "fixture-chat", "choices": [{"index": 0, "delta": {"role": "assistant", "content": "已记住"}, "finish_reason": null}]}},
+          {"kind": "data", "encoding": "json", "payload": {"id": "checkpoint-persistence-1", "object": "chat.completion.chunk", "created": 1, "model": "fixture-chat", "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 2, "completion_tokens": 1, "total_tokens": 3}}},
           {"kind": "done", "encoding": "text", "payload": "[DONE]"}
         ]
       }
@@ -32,9 +32,9 @@
     {
       "request": {
         "method": "POST",
-        "url": "https://opencode.ai/zen/v1/chat/completions",
+        "url": "https://provider.invalid/v1/chat/completions",
         "match": {
-          "model": "big-pickle",
+          "model": "fixture-chat",
           "stream": true,
           "message_roles": ["system", "user", "assistant", "assistant", "assistant", "user"]
         }
@@ -43,8 +43,8 @@
         "status": 200,
         "headers": {"content-type": "text/event-stream"},
         "frames": [
-          {"kind": "data", "encoding": "json", "payload": {"id": "checkpoint-persistence-2", "object": "chat.completion.chunk", "created": 2, "model": "big-pickle", "choices": [{"index": 0, "delta": {"role": "assistant", "content": "42"}, "finish_reason": null}]}},
-          {"kind": "data", "encoding": "json", "payload": {"id": "checkpoint-persistence-2", "object": "chat.completion.chunk", "created": 2, "model": "big-pickle", "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 8, "completion_tokens": 1, "total_tokens": 9}}},
+          {"kind": "data", "encoding": "json", "payload": {"id": "checkpoint-persistence-2", "object": "chat.completion.chunk", "created": 2, "model": "fixture-chat", "choices": [{"index": 0, "delta": {"role": "assistant", "content": "42"}, "finish_reason": null}]}},
+          {"kind": "data", "encoding": "json", "payload": {"id": "checkpoint-persistence-2", "object": "chat.completion.chunk", "created": 2, "model": "fixture-chat", "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 8, "completion_tokens": 1, "total_tokens": 9}}},
           {"kind": "done", "encoding": "text", "payload": "[DONE]"}
         ]
       }
@@ -52,9 +52,9 @@
     {
       "request": {
         "method": "POST",
-        "url": "https://opencode.ai/zen/v1/chat/completions",
+        "url": "https://provider.invalid/v1/chat/completions",
         "match": {
-          "model": "big-pickle",
+          "model": "fixture-chat",
           "stream": true,
           "message_roles": ["system", "user", "assistant", "assistant", "assistant", "user", "assistant", "assistant", "assistant", "user"]
         }
@@ -63,8 +63,8 @@
         "status": 200,
         "headers": {"content-type": "text/event-stream"},
         "frames": [
-          {"kind": "data", "encoding": "json", "payload": {"id": "checkpoint-persistence-3", "object": "chat.completion.chunk", "created": 3, "model": "big-pickle", "choices": [{"index": 0, "delta": {"role": "assistant", "content": "43"}, "finish_reason": null}]}},
-          {"kind": "data", "encoding": "json", "payload": {"id": "checkpoint-persistence-3", "object": "chat.completion.chunk", "created": 3, "model": "big-pickle", "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 14, "completion_tokens": 1, "total_tokens": 15}}},
+          {"kind": "data", "encoding": "json", "payload": {"id": "checkpoint-persistence-3", "object": "chat.completion.chunk", "created": 3, "model": "fixture-chat", "choices": [{"index": 0, "delta": {"role": "assistant", "content": "43"}, "finish_reason": null}]}},
+          {"kind": "data", "encoding": "json", "payload": {"id": "checkpoint-persistence-3", "object": "chat.completion.chunk", "created": 3, "model": "fixture-chat", "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 14, "completion_tokens": 1, "total_tokens": 15}}},
           {"kind": "done", "encoding": "text", "payload": "[DONE]"}
         ]
       }

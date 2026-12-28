@@ -7,7 +7,7 @@ import re
 from collections.abc import Iterator, Mapping
 from hashlib import sha256
 from pathlib import Path
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Literal, cast, overload
 from uuid import uuid4
 
 import portalocker
@@ -15,6 +15,7 @@ import portalocker
 from app.agents.providers.request_parameters import REQUEST_PARAMETER_PROTOCOL_ALIASES
 from app.core.config_migration_guard import require_settled_config_migration
 from app.core.config_sources import (
+    ConfigSourceLayer,
     StableConfigFile,
     config_revision,
     read_stable_config_file,
@@ -22,11 +23,13 @@ from app.core.config_sources import (
 )
 from app.core.env import get_project_root
 from app.core.filesystem import atomic_write
+from app.core.shielded_cleanup import run_sync_shielded
 from app.core.workspace_identity import read_workspace_id
 from app.schemas.internal_v2.config import (
     ConfigDefinitionCopyDTO,
     ConfigDefinitionCopyEditDTO,
-    ConfigDefinitionKind,
+    ConfigDefinitionDraft,
+    ConfigDefinitionSourcesDTO,
     ConfigDefinitionSyncExportDTO,
     ConfigDefinitionSyncPreviewDTO,
     ConfigDefinitionSyncRequest,
@@ -39,6 +42,7 @@ from app.schemas.internal_v2.config import (
     ConfigSourceLayerViewDTO,
     ConfigSourceOriginDTO,
     ConfigSourcePreflightDTO,
+    ConfigSourceValues,
 )
 from app.schemas.internal_v2.model_reference import ModelReferenceDTO
 from app.services.infrastructure.config import (
@@ -74,19 +78,23 @@ from configs.inheritance.values import ResolvedNode, json_pointer, thaw
 if TYPE_CHECKING:
     from app.services.infrastructure.config_service import ConfigService
     from app.services.infrastructure.workspace_state_store import WorkspaceStateStore
+    from configs.inheritance import ConfigGraph
 
 _WORKSPACE_SOURCE = "workspace_root_mutable_override"
 
 
 class ConfigSourceEditMixin:
-    def _source_edit_waiting_for_explicit_action(self) -> bool:
+    def _candidate_waiting_for_explicit_action(self) -> bool:
         service = cast("ConfigService", self)
         store = service._workspace_state_store
         if store is None:
             return False
         candidate = store.get_pending_config_candidate(config_domain=service._CONFIG_DOMAIN)
-        if (candidate is None or candidate.source_edit is None
-                or candidate.state in {"candidate_validated", "active", "discarded"}):
+        if candidate is None or candidate.state in {"candidate_validated", "active", "discarded"}:
+            return False
+        if candidate.state in {"pending_restart", "recovery_required"} and service._restart_defaults_changed(candidate):
+            return True
+        if candidate.source_edit is None:
             return False
         source_key = candidate.source_edit.get("source_key")
         if not isinstance(source_key, str) or not self._source_writable(source_key):
@@ -161,42 +169,93 @@ class ConfigSourceEditMixin:
                 return candidate
         return None
 
-    def _source_target(self, source_key: str) -> tuple[Path | None, Path, WorkspaceStateStore]:
+    def _source_target(
+        self, source_key: str, *, locations: Mapping[Path, tuple[str, ConfigSourceLayer]] | None = None,
+    ) -> tuple[Path | None, Path, WorkspaceStateStore]:
         service = cast("ConfigService", self)
         root, store = service._workspace_root, service._workspace_state_store
         if root is None or store is None or store.workspace_root != root:
             raise ValueError("来源编辑需要已绑定精确工作区的配置 owner")
-        paths = {key: path for path, (key, _) in service._source_locations().items()}
-        graphs = [service._require_snapshot().graph] if service._snapshot_store.has_snapshot() else []
+        if source_key == service._RUNTIME_OVERRIDE_CONFIG_KEY:
+            return None, root, store
+        # 固定入口按当前路径解析，旧候选图只用于定位引用引入的额外来源。
+        if locations is None:
+            locations = service._source_locations()
+        for path, (key, _) in locations.items():
+            if key == source_key:
+                return path, root, store
         candidate = getattr(service, "_candidate_source_graph", None)
-        if candidate is not None:
-            graphs.append(candidate)
-        for graph in graphs:
-            paths.update({graph.source_keys[uri]: path for uri, path in graph.source_locations.items()})
-        paths[service._RUNTIME_OVERRIDE_CONFIG_KEY] = None
-        if source_key not in paths:
-            raise ValueError("未知配置来源")
-        return paths[source_key], root, store
+        active = service._require_snapshot().graph if service._snapshot_store.has_snapshot() else None
+        for graph in (candidate, active):
+            if graph is not None:
+                for uri, path in graph.source_locations.items():
+                    if graph.source_keys[uri] == source_key:
+                        return path, root, store
+        raise ValueError("未知配置来源")
 
-    def _source_writable(self, source_key: str) -> bool:
+    def _source_writable(self, source_key: str, *, snapshot: ConfigSnapshot | None = None) -> bool:
         service = cast("ConfigService", self)
+        snapshot = snapshot if snapshot is not None else service._require_snapshot()
         return source_key not in {"inline", service._RUNTIME_OVERRIDE_CONFIG_KEY} and any(
-            detail.source_key == source_key for detail in service._require_snapshot().source_details)
+            detail.source_key == source_key for detail in snapshot.source_details)
 
+    @overload
+    def get_source_document(
+        self, *, source_key: str, gateway_id: str, values_only: Literal[True],
+    ) -> ConfigSourceValues: ...
+
+    @overload
     def get_source_document(
         self, *, source_key: str, gateway_id: str, idempotency_key: str | None = None,
-    ) -> ConfigSourceDocumentDTO:
+        values_only: Literal[False] = False,
+    ) -> ConfigSourceDocumentDTO: ...
+
+    def get_source_document(
+        self, *, source_key: str, gateway_id: str, idempotency_key: str | None = None, values_only: bool = False,
+    ) -> ConfigSourceValues:
+        if values_only and idempotency_key is not None:
+            raise ValueError("查询提交回执需要完整来源文档")
         service = cast("ConfigService", self)
-        path, root, store = self._source_target(source_key)
+        locations = service._source_locations()
+        _, root, store = self._source_target(source_key, locations=locations)
         if not service._snapshot_store.has_snapshot():
             raise RuntimeError("来源读取要求工作区已完成初始化")
         workspace_id = read_workspace_id(root)
-        source_effective, source_payloads, files, baseline = service._read_saved_source_view()
+        source_effective, source_payloads, files, baseline, graph = service._read_saved_source_view(
+            values_only=values_only, locations=locations,
+        )
+        if source_key not in files and source_key != service._RUNTIME_OVERRIDE_CONFIG_KEY:
+            raise ConfigConflictError("配置来源已不在当前入口实际依赖中")
         file = files.get(source_key)
+        path = file.path if file is not None else None
+        selected = next((node for node in graph.resolve_scope().chain
+                         if node.location.path == path and not node.location.pointer), None)
+        inherited = selected.parent.settings if selected is not None and selected.parent is not None else {}
+        inherited_payload = {**inherited.get("workspace", {}),
+            **({"network": inherited["network"]} if "network" in inherited else {})}
+        with service.publication_lock:
+            # 工具可能仍固定着提交前的执行快照。来源回读必须使用已发布版本及其实际来源。
+            snapshot = service.get_active_snapshot()
+            status, active_digest = service._read_status_document()
+        values = {
+            "gateway_id": gateway_id, "workspace_id": workspace_id, "source_key": source_key,
+            "writable": self._source_writable(source_key, snapshot=snapshot),
+            "active_digest": active_digest,
+            "effective": redact_source_payload(project_workspace_plugin_versions(dict(snapshot.read_only))),
+            "source_effective": redact_source_payload(project_workspace_plugin_versions(source_effective)),
+            "source_inherited": redact_source_payload(inherited_payload),
+            "active_origins": snapshot.source_origins(),
+            "status": status,
+        }
+        if values_only:
+            return ConfigSourceValues(**values)
+        details = {key: (service._source_identity(item.path, locations=locations)[1], index)
+                   for index, (key, item) in enumerate(files.items())}
+        details[service._RUNTIME_OVERRIDE_CONFIG_KEY] = ("runtime_override", len(details))
+        layer, _ = details[source_key]
         text = (file.raw_bytes.decode("utf-8") if file is not None and file.raw_bytes is not None
                 else json.dumps({"ui": service._runtime_config_overrides}) if path is None else "{}\n")
         record = store.get_source_layer(source_key)
-        active = store.get_active_config_snapshot(service._CONFIG_DOMAIN)
         edit = None
         fanout_generation = None
         if idempotency_key is not None:
@@ -213,26 +272,11 @@ class ConfigSourceEditMixin:
                     source_saved=intent.get("stage") == "imported" or (file is not None and file.digest == intent["file_digest"]),
                     layer_imported=intent.get("stage") == "imported" or (record is not None and record.layer_digest == intent["file_digest"]),
                 )
-                selected = pending.source_baseline.get(source_key)
-                if intent.get("stage") == "imported" and isinstance(selected, dict):
-                    generation = selected.get("source_generation")
+                submitted_source = pending.source_baseline.get(source_key)
+                if intent.get("stage") == "imported" and isinstance(submitted_source, dict):
+                    generation = submitted_source.get("source_generation")
                     if isinstance(generation, int):
                         fanout_generation = generation
-        graph = service._candidate_source_graph
-        paths = {graph.source_keys[uri]: path for uri, path in graph.source_locations.items()}
-        locations = service._source_locations()
-        details = {key: (service._source_identity(path, locations=locations)[1], index)
-                   for index, key in enumerate(source_payloads) if key in paths
-                   for path in [paths[key]]}
-        details[service._RUNTIME_OVERRIDE_CONFIG_KEY] = ("runtime_override", len(details))
-        if source_key not in details:
-            raise ConfigConflictError("配置来源已不在当前入口实际依赖中")
-        layer, _ = details[source_key]
-        selected = next((node for node in graph.resolve_scope().chain
-                         if node.location.path == path and not node.location.pointer), None)
-        inherited = thaw(selected.parent.settings) if selected is not None and selected.parent is not None else {}
-        inherited_payload = {**inherited.get("workspace", {}),
-            **({"network": inherited["network"]} if "network" in inherited else {})}
         inherited_origins = []
         if selected is not None and selected.parent is not None:
             def task_leaf_paths(value: object, path: tuple[str, ...]) -> Iterator[tuple[str, ...]]:
@@ -242,12 +286,12 @@ class ConfigSourceEditMixin:
                     for name, child in value.items():
                         yield from task_leaf_paths(child, (*path, name))
 
-            workspace = cast(dict[str, object], inherited.get("workspace", {}))
-            llm = cast(dict[str, object], workspace.get("llm", {}))
+            workspace = cast(Mapping[str, object], inherited.get("workspace", {}))
+            llm = cast(Mapping[str, object], workspace.get("llm", {}))
             for prefix, definitions in (
-                (("agents",), cast(dict[str, object], workspace.get("agents", {}))),
-                (("llm", "providers"), cast(dict[str, object], llm.get("providers", {}))),
-                (("llm", "model_plans"), cast(dict[str, object], llm.get("model_plans", {}))),
+                (("agents",), cast(Mapping[str, Mapping], workspace.get("agents", {}))),
+                (("llm", "providers"), cast(Mapping[str, Mapping], llm.get("providers", {}))),
+                (("llm", "model_plans"), cast(Mapping[str, Mapping], llm.get("model_plans", {}))),
             ):
                 for identity in definitions:
                     path = (*prefix, identity)
@@ -270,33 +314,26 @@ class ConfigSourceEditMixin:
         parameter_schema = {**definitions["modelRequestParameters"],
                             "x-protocol-key-aliases": REQUEST_PARAMETER_PROTOCOL_ALIASES}
         return ConfigSourceDocumentDTO(
-            gateway_id=gateway_id, workspace_id=workspace_id, source_key=source_key,
-            layer=layer, writable=self._source_writable(source_key),
+            **values, layer=layer,
             jsonc=redact_source_text(text, payload=source_payloads[source_key] if file is not None else None),
             file_presence=file.presence if file is not None else "absent",
             file_digest=file.digest if file is not None else None,
             layer_revision=record.layer_revision if record is not None else None,
             layer_digest=record.layer_digest if record is not None else None,
             source_generation=record.source_generation if record is not None else None,
-            active_revision=active.active_revision if active is not None else None,
-            active_digest=active.effective_digest if active is not None else None,
+            active_revision=status.active_revision,
             json_schema={**schema, "$defs": {**definitions, "modelRequestParameters": parameter_schema}},
-            effective=cast(dict[str, object], redact_source_payload(project_workspace_plugin_versions(
-                service._require_snapshot().to_dict()))),
-            source_effective=cast(dict[str, object], redact_source_payload(project_workspace_plugin_versions(source_effective))),
-            source_inherited=cast(dict[str, object], redact_source_payload(inherited_payload)),
             source_inherited_origins=inherited_origins,
             voice_models=service._llm_resolution.list_configured_voice_models(graph.at_scope(selected) if selected else graph),
             nodes=inspect_config_nodes(graph, graph.nodes),
             layers=[ConfigSourceLayerViewDTO(
                 source_key=key, layer=details[key][0], precedence=details[key][1],
-                writable=self._source_writable(key),
+                writable=self._source_writable(key, snapshot=snapshot),
                 payload=cast(dict[str, object], redact_source_payload(payload)),
             ) for key, payload in source_payloads.items()],
             origins=[ConfigSourceOriginDTO.model_validate(origin) for origin in service._graph_origins(graph)],
-            active_origins=[ConfigSourceOriginDTO.model_validate(origin) for origin in service._require_snapshot().source_origins()],
             source_baseline=baseline,
-            status=service.get_reload_status_dto(), edit=edit, fanout=self._source_fanout(source_key, fanout_generation),
+            edit=edit, fanout=self._source_fanout(source_key, fanout_generation),
         )
 
     def _check_source_edit(
@@ -374,9 +411,23 @@ class ConfigSourceEditMixin:
     ) -> list[ConfigPlanModelOptionsDTO]:
         """读取所选方案的成员模型参数；继承范围止于该来源。"""
         service = cast("ConfigService", self)
+        graph = self._definition_graph(source_key, gateway_id, request)
+        result = service._llm_resolution.inspect_plan_models(graph, plan_id)
+        for dependency in graph.dependencies.values():
+            verify_stable_config_file(dependency)
+        return result
+
+    def _definition_graph(
+        self, source_key: str, gateway_id: str, request: ConfigSourceEditRequest | None,
+        *, locations: Mapping[Path, tuple[str, ConfigSourceLayer]] | None = None,
+    ) -> ConfigGraph:
+        """在实际写入层合并本批定义，允许本批补齐草稿中尚未满足的引用。"""
+        service = cast("ConfigService", self)
+        if locations is None:
+            locations = service._source_locations()
         overrides = {}
         if request is None:
-            path, _, _ = self._source_target(source_key)
+            path, _, _ = self._source_target(source_key, locations=locations)
             if path is None:
                 raise ValueError("配置来源没有文件正文")
             require_settled_config_migration(path)
@@ -385,65 +436,118 @@ class ConfigSourceEditMixin:
                 raise ValueError("配置来源尚未保存")
         else:
             if not self._source_writable(source_key):
-                raise ValueError("此来源只允许读取已保存的方案")
+                raise ValueError("此来源只允许读取已保存的定义")
             file = self._check_source_edit(source_key, gateway_id, request)
             original = file.raw_bytes.decode("utf-8") if file.raw_bytes is not None else "{}\n"
-            overrides[service._source_uri_for_path(file.path)] = parse_source_text(restore_source_text(request.jsonc, original))
+            if request.jsonc != original or file.raw_bytes is None:
+                overrides[service._source_uri_for_path(file.path, locations=locations)] = parse_source_text(restore_source_text(request.jsonc, original))
 
         def read_source(path: Path) -> StableConfigFile:
             require_settled_config_migration(path)
             return file if path == file.path else read_stable_config_file(path)
 
-        graph = service._build_source_graph(
-            entry=file.path, runtime_override={},
+        return service._build_source_graph(
+            entry=file.path, runtime_override={}, locations=locations,
             document_overrides=overrides,
             read_source=read_source,
         )
-        result = service._llm_resolution.inspect_plan_models(graph, plan_id)
-        for dependency in graph.dependencies.values():
-            verify_stable_config_file(dependency)
-        return result
+
+    def _verify_definition_sources(
+        self, graph: ConfigGraph, locations: Mapping[Path, tuple[str, ConfigSourceLayer]],
+    ) -> None:
+        service = cast("ConfigService", self)
+        for uri, source in graph.source_documents.items():
+            path = graph.source_locations[uri]
+            key, layer = service._source_identity(path, locations=locations)
+            service._validate_source_layer(source, key, layer)
+            verify_stable_config_file(graph.dependencies[path])
+
+    def list_definition_sources(self, *, gateway_id: str) -> ConfigDefinitionSourcesDTO:
+        """仅列出可选择的已保存来源，不向选择器传输配置正文、profile 或本机目录。"""
+        service = cast("ConfigService", self)
+        locations = service._source_locations()
+        _, root, _ = self._source_target(_WORKSPACE_SOURCE, locations=locations)
+        graph = self._definition_graph(_WORKSPACE_SOURCE, gateway_id, None, locations=locations)
+        chain = [node for node in graph.resolve_scope().chain if not node.location.pointer]
+        nodes = inspect_config_nodes(graph, chain)
+        layers = {}
+        for node, member in zip(nodes, chain, strict=True):
+            file = graph.dependencies[member.location.path]
+            node.reference = file.path.name
+            if file.presence == "present":
+                layers[node.source_key] = service._source_identity(file.path, locations=locations)[1]
+        self._verify_definition_sources(graph, locations)
+        return ConfigDefinitionSourcesDTO(gateway_id=gateway_id, workspace_id=read_workspace_id(root),
+                                          nodes=nodes, layer_by_key=layers)
 
     def read_definition_sync(
-        self, *, source_key: str, gateway_id: str, kind: ConfigDefinitionKind, selections: list[str],
+        self, *, source_key: str, gateway_id: str, selections: list[str], expected_revision: str | None,
     ) -> ConfigDefinitionSyncExportDTO:
         service = cast("ConfigService", self)
-        _, root, _ = self._source_target(source_key)
-        _, _, files, _ = service._read_saved_source_view()
-        if source_key not in files or files[source_key].presence != "present":
-            raise ValueError("同步来源必须是当前配置链中已保存的文件")
-        source = files[source_key]
-        frozen = {file.path: file for file in files.values()}
-
-        def read_source(path: Path) -> StableConfigFile:
-            require_settled_config_migration(path)
-            return frozen[path] if path in frozen else read_stable_config_file(path)
-
-        graph = service._build_source_graph(entry=source.path, runtime_override={}, read_source=read_source)
-        labels, definitions = export_definition_sync(graph, kind, selections)
-        for dependency in graph.dependencies.values():
-            verify_stable_config_file(dependency)
+        locations = service._source_locations()
+        _, root, _ = self._source_target(_WORKSPACE_SOURCE, locations=locations)
+        # 导入只解析已保存父链和选中层的模型引用，不展开其它层的方案或运行时覆盖。
+        saved = self._definition_graph(_WORKSPACE_SOURCE, gateway_id, None, locations=locations)
+        scope = next((node for node in saved.resolve_scope().chain
+                      if not node.location.pointer and saved.source_keys[node.origins.origin.source_uri] == source_key), None)
+        if scope is None:
+            raise ValueError("请选择实际声明工作区设置的配置来源")
+        graph = saved.at_scope(scope)
+        # 目录和选择共用同一组依赖，包含父链外由 config_ref 引用的文件。
+        service.resolve_configured_models(graph, graph.resolve_scope().settings["workspace"])
+        paths = {node.location.path for node in graph.nodes}
+        revision = config_revision({uri: graph.dependencies[path].digest for uri, path in graph.source_locations.items()
+                                    if path in paths})
+        if (selections or expected_revision is not None) and expected_revision != revision:
+            raise ConfigConflictError("导入来源或其父级在选择后发生变化，请重新选择配置")
+        labels, definitions, omitted = (export_definition_sync(graph, selections)
+                                        if selections or expected_revision is None else ({}, {}, []))
+        self._verify_definition_sources(graph, locations)
         return ConfigDefinitionSyncExportDTO(gateway_id=gateway_id, workspace_id=read_workspace_id(root),
-                                             source_key=source_key, labels=labels, definitions=definitions)
+                                             source_key=source_key, labels=labels, definitions=definitions,
+                                             source_revision=revision, omitted_paths=omitted)
 
     async def preview_definition_sync(
         self, *, source_key: str, gateway_id: str, request: ConfigDefinitionSyncRequest,
     ) -> ConfigDefinitionSyncPreviewDTO:
-        _, snapshot = self._preflight_source_edit(source_key, gateway_id, request.intent)
-        graph = snapshot.graph
-        path, _, _ = self._source_target(source_key)
-        scope = next((node for node in graph.resolve_scope().chain
-                      if node.location.path == path and not node.location.pointer), None)
-        if scope is None:
-            raise ValueError("请选择实际声明工作区设置的配置来源")
-        result = plan_definition_sync(graph.at_scope(scope), request.kind, request.definitions, request.intent.jsonc)
-        await self.preflight_source_edit(source_key=source_key, gateway_id=gateway_id,
-                                         request=request.intent.model_copy(update={"jsonc": result.jsonc}))
-        return result
+        def prepare() -> tuple[ConfigDefinitionDraft, tuple[StableConfigFile, ...]]:
+            graph = self._definition_graph(source_key, gateway_id, request.intent)
+            batch = {request.kind: request.definitions, **request.related_definitions}
+            result = plan_definition_sync(graph, batch, request.intent.jsonc)
+            return result, tuple(graph.dependencies.values())
+
+        result, inputs = await run_sync_shielded(prepare)
+        # 只消费候选校验，不向预览重新生成整份来源编辑器、Schema、语音目录。
+        intent = request.intent.model_copy(update={"jsonc": result.jsonc})
+        candidate = await self.preflight_source_snapshot(source_key=source_key, gateway_id=gateway_id, request=intent)
+
+        def verify_preview() -> ConfigDefinitionSyncPreviewDTO:
+            active = cast("ConfigService", self).get_active_snapshot()
+            self._check_source_edit(source_key, gateway_id, intent)
+            if active.revision != intent.expected_active_digest:
+                raise ConfigConflictError("预览期间目标生效版本已改变，请重新预览")
+            # 计划与最终候选可能经由不同的引用读到不同的依赖，须同时核对。
+            for dependency in (*inputs, *candidate.graph.dependencies.values()):
+                verify_stable_config_file(dependency)
+            policy = workspace_config_policy()
+            paths = policy.changed_paths(thaw(active.effective_values), thaw(candidate.effective_values))
+            # 来源编辑可能写入整个新对象，按最终逐叶来源展示实际被下层覆盖的成员。
+            edited = {path.removeprefix("/settings/workspace") for path in result.changed_paths}
+            shadowed = [
+                item["path"] for item in candidate.source_origins()
+                if source_key in item["shadowed_sources"]
+                and any(item["path"] == path or item["path"].startswith(path + "/") for path in edited)
+            ]
+            return ConfigDefinitionSyncPreviewDTO(
+                **result.model_dump(), candidate_digest=candidate.revision, shadowed_paths=shadowed,
+                effective_paths=paths, restart_paths=policy.restart_paths(paths),
+            )
+
+        return await run_sync_shielded(verify_preview)
 
     def _build_probe_draft_snapshot(self, *, source_key: str, jsonc: str, expected_source_baseline) -> ConfigSnapshot:
         service = cast("ConfigService", self)
-        _, _, files, baseline = service._read_saved_source_view()
+        _, _, files, baseline, _ = service._read_saved_source_view()
         if expected_source_baseline != baseline:
             raise ConfigConflictError("参与来源的文件或版本已改变，请重新读取原来源后显式重试")
         if source_key not in files:
@@ -462,7 +566,7 @@ class ConfigSourceEditMixin:
     ) -> ConfigSnapshot:
         """来源编辑与受限设置预览共享同一次候选校验，正文只在配置模块使用。"""
         service = cast("ConfigService", self)
-        _, candidate = self._preflight_source_edit(source_key, gateway_id, request)
+        _, candidate = await run_sync_shielded(self._preflight_source_edit, source_key, gateway_id, request)
         await service._validate_gateway_workspace_plugin_bindings(
             previous=service._require_snapshot(), candidate=candidate, candidate_id=request.idempotency_key,
             gateway_id=gateway_id,
@@ -477,7 +581,15 @@ class ConfigSourceEditMixin:
     ) -> ConfigSourcePreflightDTO:
         service = cast("ConfigService", self)
         candidate = await self.preflight_source_snapshot(source_key=source_key, gateway_id=gateway_id, request=request)
-        active = service._require_snapshot()
+        document = await run_sync_shielded(self.get_source_document, source_key=source_key, gateway_id=gateway_id)
+        active = service.get_active_snapshot()
+        # 预检和回读之间可以有其它编辑，不能把旧候选的差异挂在新的提交基线上。
+        if (document.file_digest, document.layer_revision, document.layer_digest,
+            document.active_revision, document.active_digest) != (
+            request.base_file_digest, request.base_layer_revision, request.base_layer_digest,
+            request.expected_active_revision, request.expected_active_digest,
+        ) or active.revision != document.active_digest:
+            raise ConfigConflictError("预检期间来源文件、层或 active 的 CAS 基线已改变，请重新读取原目标")
         active_config = active.to_dict()
         if provider_id is None and model_ref is not None:
             provider_id = model_ref.provider_id
@@ -488,7 +600,7 @@ class ConfigSourceEditMixin:
         scope = next((node for node in candidate_graph.resolve_scope().chain
                       if node.location.path == path and not node.location.pointer), None)
         return ConfigSourcePreflightDTO(
-            document=self.get_source_document(source_key=source_key, gateway_id=gateway_id),
+            document=document,
             candidate=cast(dict[str, object], redact_source_payload(candidate.to_dict())),
             candidate_digest=candidate.revision,
             changed_paths=list(workspace_config_policy().changed_paths(
@@ -573,12 +685,13 @@ class ConfigSourceEditMixin:
             if pending.source_edit is None or pending.source_edit.get("request_digest") != request_digest:
                 raise ConfigConflictError("来源编辑幂等键已绑定其它请求")
             if pending.state != "candidate_validated" or store.get_config_apply_claim(config_domain=service._CONFIG_DOMAIN) is not None:
-                return self.get_source_document(source_key=source_key, gateway_id=gateway_id, idempotency_key=request.idempotency_key)
+                return await run_sync_shielded(self.get_source_document, source_key=source_key,
+                                               gateway_id=gateway_id, idempotency_key=request.idempotency_key)
         previous_file = read_stable_config_file(path)
         previous_source = parse_source_text(
             previous_file.raw_bytes.decode("utf-8") if previous_file.raw_bytes is not None else "{}\n"
         )
-        text, candidate = self._preflight_source_edit(source_key, gateway_id, request, pending)
+        text, candidate = await run_sync_shielded(self._preflight_source_edit, source_key, gateway_id, request, pending)
         if expected_candidate_digest is not None and candidate.revision != expected_candidate_digest:
             raise ConfigConflictError("预览候选已变化，请重新预览")
         verify_stable_config_file(previous_file)
@@ -597,7 +710,10 @@ class ConfigSourceEditMixin:
                   "expected_active_revision": request.expected_active_revision, "expected_active_digest": request.expected_active_digest}
         assert intent is not None
 
+        saved = False
+
         def save() -> bool:
+            nonlocal saved
             # 锁只协调同一来源 writer；原生编辑仍通过紧邻 replace 的文件快照 CAS 拒绝。
             with portalocker.Lock(str(path) + ".lock", mode="a", flags=portalocker.LOCK_EX | portalocker.LOCK_NB):
                 accepted = store.get_pending_config_candidate(config_domain=service._CONFIG_DOMAIN, idempotency_key=request.idempotency_key)
@@ -612,6 +728,8 @@ class ConfigSourceEditMixin:
                 # 配置图已冻结并预检；提交前只重查期间可能变化的本地默认值。
                 service._validate_workspace_session_defaults(candidate)
                 file = self._check_source_edit(source_key, gateway_id, request, accepted)
+                if file.path != path:
+                    raise ConfigConflictError("配置来源路径已改变，请重新读取原目标")
                 if expected_candidate_digest is not None:
                     service._verify_snapshot_sources(candidate)
                 if accepted is None:
@@ -623,7 +741,7 @@ class ConfigSourceEditMixin:
                 if shared_key is not None and service._source_owner is not None:
                     service._source_owner.observe(uri=service._source_uri_for_path(file.path), presence="present",
                         layer_digest=str(intent["file_digest"]), origin="source-writer", source_key=shared_key)
-                service._remove_released_plugin_private_inputs(previous_source)
+                saved = True
                 return True
 
         try:
@@ -636,7 +754,12 @@ class ConfigSourceEditMixin:
         except ConfigRestartRequiredError:
             # 来源保存已完成；pending/restart 仍由原状态机持有，不伪造 active。
             pass
-        return self.get_source_document(source_key=source_key, gateway_id=gateway_id, idempotency_key=request.idempotency_key)
+        finally:
+            if saved:
+                # 移出文件锁和配置提交区，按实际生效、待应用及来源重新核对引用。
+                await run_sync_shielded(service._remove_released_plugin_private_inputs, previous_source)
+        return await run_sync_shielded(self.get_source_document, source_key=source_key,
+                                       gateway_id=gateway_id, idempotency_key=request.idempotency_key)
 
     async def retry_source_edit(
         self, *, source_key: str, gateway_id: str, idempotency_key: str,
@@ -667,4 +790,5 @@ class ConfigSourceEditMixin:
 
         await service.reload(candidate_applier=service._candidate_applier, idempotency_key=idempotency_key,
             before_build=retry, source_edit=intent)
-        return self.get_source_document(source_key=source_key, gateway_id=gateway_id, idempotency_key=idempotency_key)
+        return await run_sync_shielded(self.get_source_document, source_key=source_key,
+                                       gateway_id=gateway_id, idempotency_key=idempotency_key)

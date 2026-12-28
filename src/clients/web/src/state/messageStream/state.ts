@@ -6,12 +6,39 @@ import type {
   MessageStreamLifecycle,
   MessageStreamState,
   MessageStreamToolExecution,
-  MessageStreamEventType,
 } from "./types";
 import type { TurnResponseItem } from "../../types/backend";
 import { isRecord } from "../../utils/jsonDisplay";
 
-export const MESSAGE_STREAM_PENDING_EVENT_LIMIT = 256;
+const MESSAGE_STREAM_PENDING_EVENT_LIMIT = 32;
+const MESSAGE_STREAM_PENDING_BYTES = 256 * 1024;
+
+const MESSAGE_STREAM_PROJECTION_BYTES = 2 * 1024 * 1024;
+// 归约后的实体不可变。复用未改写分支的估算，避免每个字都重新遍历历史工具参数。
+const retainedBytes = new WeakMap<object, number>();
+function displayBytes(value: unknown): number {
+  if (typeof value === "string") return 24 + 2 * value.length;
+  if (value === null || typeof value !== "object") return 16;
+  const cached = retainedBytes.get(value);
+  if (cached !== undefined) return cached;
+  let size = 48;
+  if (Array.isArray(value)) {
+    for (const child of value) size += 8 + displayBytes(child);
+  } else if (isRecord(value)) {
+    for (const key of Object.keys(value)) size += 16 + displayBytes(key) + displayBytes(value[key]);
+  }
+  retainedBytes.set(value, size);
+  return size;
+}
+
+export function pendingEventsFit(events: MessageStreamEvent[]): boolean {
+  return events.length <= MESSAGE_STREAM_PENDING_EVENT_LIMIT && displayBytes(events) <= MESSAGE_STREAM_PENDING_BYTES;
+}
+
+export function messageStreamProjectionFits(state: MessageStreamState): boolean {
+  return displayBytes(state) - displayBytes(state.pendingEvents) <= MESSAGE_STREAM_PROJECTION_BYTES;
+}
+
 const TERMINAL_MESSAGE_STREAM_CACHE_LIMIT = 8;
 export const MESSAGE_STREAM_BLOCK_TEXT_MAX_CHARS = 256 * 1024;
 export const MESSAGE_STREAM_TOOL_TEXT_MAX_CHARS = 64 * 1024;
@@ -21,9 +48,15 @@ const MESSAGE_STREAM_TEXT_TRUNCATION_MARKER =
 export function boundedMessageStreamText(value: string, maxChars: number): string {
   if (value.length <= maxChars) return value;
   const retainedChars = maxChars - MESSAGE_STREAM_TEXT_TRUNCATION_MARKER.length;
-  const headChars = Math.floor(retainedChars / 2);
-  const tailChars = retainedChars - headChars;
-  return `${value.slice(0, headChars)}${MESSAGE_STREAM_TEXT_TRUNCATION_MARKER}${value.slice(-tailChars)}`;
+  let head = Math.floor(retainedChars / 2);
+  let tail = value.length - (retainedChars - head);
+  // UTF-16 切点落在代理对中间时，连同另一半一起省略。
+  if (value.charCodeAt(head - 1) >= 0xd800 && value.charCodeAt(head - 1) <= 0xdbff) {
+    head++;
+    tail++;
+  }
+  if (value.charCodeAt(tail) >= 0xdc00 && value.charCodeAt(tail) <= 0xdfff) tail++;
+  return `${value.slice(0, head)}${MESSAGE_STREAM_TEXT_TRUNCATION_MARKER}${value.slice(tail)}`;
 }
 
 export function writeMessageStreamCache(
@@ -77,28 +110,6 @@ export function committedBlockSource(block: Pick<MessageStreamBlock, "block_inde
   return point && { message_sequence: 0, model_call_id: block.model_call_id ?? undefined,
     content_block_index: block.block_index, item_id: point.item_id,
     fork_point: { view_id: point.view_id, view_revision: point.view_revision } };
-}
-
-/** 已提交的工具正文可由历史按 Item 重读。仍在运行的结果继续使用实时镜像。 */
-export function releaseCommittedToolBodies(state: MessageStreamState, eventType: MessageStreamEventType): MessageStreamState {
-  if (eventType !== "tool.items_committed" && eventType !== "tool.completed" && eventType !== "stream.snapshot") return state;
-  let toolCalls = state.toolCalls;
-  for (const [id, call] of Object.entries(state.toolCalls)) {
-    if (!committedToolAnchor(call, "arguments_anchor") || call.arguments === undefined) continue;
-    if (toolCalls === state.toolCalls) toolCalls = { ...toolCalls };
-    const { arguments: _arguments, ...metadata } = call;
-    toolCalls[id] = metadata;
-  }
-  let changed = toolCalls !== state.toolCalls;
-  const toolExecutions = state.toolExecutions.map(execution => {
-    if (execution.status === "running" || execution.tool_name === "workspace_file_transfer"
-      || execution.result === undefined && execution.error === undefined
-      || !committedToolAnchor(toolCalls[execution.tool_call_id], "result_anchor")) return execution;
-    const { result: _result, error: _error, ...metadata } = execution;
-    changed = true;
-    return metadata;
-  });
-  return changed ? { ...state, toolCalls, toolExecutions } : state;
 }
 
 export function createMessageStreamState(

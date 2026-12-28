@@ -174,6 +174,8 @@ def test_custom_tool_confirmation_edit_keeps_fixed_model_entry(
     assert notice is not None
     assert notice[0] == "edited-model"
     assert "evaluate_expression" in notice[1].content and "safeValue" not in notice[1].content
+    later = state["messages"][0].model_copy(update={"response_metadata": {"model_call_id": "new-model"}})
+    assert confirmation_module.tool_approval_decision_notice(result, [later]) is None
     admission.execution_id = "other-execution"
     assert confirmation_module.tool_approval_decision_notice(result, state["messages"]) is None
 
@@ -182,7 +184,7 @@ def test_custom_tool_confirmation_edit_keeps_fixed_model_entry(
 async def test_async_rejection_commits_result_with_original_model_call(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    sink = MagicMock(complete_tool_approval=AsyncMock())
+    sink = MagicMock(complete_tool_without_execution=AsyncMock())
     token = set_current_model_delta_sink(sink)
     monkeypatch.setattr(
         confirmation_module,
@@ -202,9 +204,9 @@ async def test_async_rejection_commits_result_with_original_model_call(
         reset_current_model_delta_sink(token)
 
     assert result is not None
-    sink.complete_tool_approval.assert_awaited_once()
-    recorded = sink.complete_tool_approval.await_args
-    assert recorded.kwargs == {"model_call_id": "model-call-approval"}
+    sink.complete_tool_without_execution.assert_awaited_once()
+    recorded = sink.complete_tool_without_execution.await_args
+    assert recorded.kwargs == {"model_call_id": "model-call-approval", "reason": "user_approval"}
     assert recorded.args[0].tool_call_id == "call-approval"
     assert recorded.args[0].content == "用户拒绝" and recorded.args[0].status == "error"
 
@@ -262,7 +264,7 @@ async def test_direct_edit_executes_selected_tool_without_rewriting_emitting_cal
     builder.add_edge("tools", END)
     graph = builder.compile()
     execution_state = cast(ToolApprovalState, {**state, **result})
-    sink = MagicMock(prepare_tool_execution=AsyncMock(), complete_tool_approval=AsyncMock())
+    sink = MagicMock(prepare_tool_execution=AsyncMock(), complete_tool_without_execution=AsyncMock())
     token = set_current_model_delta_sink(sink)
     try:
         output = await graph.ainvoke(execution_state) if asynchronous else graph.invoke(execution_state)
@@ -273,13 +275,13 @@ async def test_direct_edit_executes_selected_tool_without_rewriting_emitting_cal
     if selected == "selected_tool":
         assert received == [("用户编辑", "original-model", "original-call")]
         assert output["messages"][-1].content == "用户编辑"
-        sink.complete_tool_approval.assert_not_called()
+        sink.complete_tool_without_execution.assert_not_called()
     else:
         assert received == []
         assert output["messages"][-1].status == "error"
         assert "unknown_tool is not a valid tool" in output["messages"][-1].content
         if asynchronous:
-            sink.complete_tool_approval.assert_awaited_once_with(output["messages"][-1], model_call_id="original-model")
+            sink.complete_tool_without_execution.assert_awaited_once_with(output["messages"][-1], model_call_id="original-model", reason="policy_denied")
     assert assistant.model_dump() == original
     # 下一次相同 provider ID 没有审批时，不得复用上批编辑。
     assert middleware.after_model(
@@ -307,3 +309,111 @@ def test_direct_and_extension_requests_preserve_order_and_allowed_decisions(monk
     messages = cast(list[ToolMessage], result["messages"])
     assert messages[0].tool_call_id == "extension-id"
     assert messages[0].content == "用户结果"
+
+
+@pytest.mark.parametrize("asynchronous", [True, False])
+@pytest.mark.parametrize("revoke", [False, True])
+async def test_edited_write_waits_for_original_commit_and_rechecks_pause(monkeypatch, asynchronous, revoke):
+    import asyncio
+    from threading import Event
+
+    from langchain_core.tools import StructuredTool
+    from langgraph.graph import END, START, StateGraph
+
+    from app.agents.tool_node_adapter import AgentToolNode
+    from app.core.execution_pause import ExecutionPause, bind_execution_pause
+    from app.services.infrastructure.rollout_context.checkpoint.write_queue import (
+        ExecutionWriteMixin,
+    )
+
+    pause = ExecutionPause()
+    committed = asyncio.Event()
+    release = Event()
+    called = []
+
+    def write():
+        called.append(pause.state)
+        return "完成"
+
+    target = StructuredTool.from_function(func=write, name="write", description="写入")
+    original = target.model_copy(update={"name": "read", "metadata": {"backyard_read_only": True}})
+    builder = StateGraph(ToolApprovalState)
+    disabled = set()
+    builder.add_node("tools", AgentToolNode([original, target], direct_tool_enabled=lambda name: name not in disabled))
+    builder.add_edge(START, "tools")
+    builder.add_edge("tools", END)
+    graph = builder.compile()
+    state = _state(ToolCall(name="read", args={}, id="op", type="tool_call"))
+    state["tool_approval_edits"] = {"op": ToolCall(name="write", args={}, id="op", type="tool_call")}
+    saver = ExecutionWriteMixin()
+    monkeypatch.setattr(saver, "_storage", MagicMock(), raising=False)
+    waiting = asyncio.Event()
+    with bind_execution_pause(pause):
+        async with saver.execution_connections("session", "thread"):
+            queue = saver.active_writes()
+            flush = queue.flush
+
+            async def observe_flush(position=None):
+                waiting.set()
+                await flush(position)
+
+            monkeypatch.setattr(queue, "flush", observe_flush)
+            await queue.submit(lambda: release.wait(5), retained=(), on_committed=committed.set)
+            task = asyncio.create_task(graph.ainvoke(state) if asynchronous else asyncio.to_thread(graph.invoke, state))
+            try:
+                await asyncio.wait_for(waiting.wait(), 2)
+                assert not called and not committed.is_set()
+                if revoke:
+                    disabled.add("write")
+                if asynchronous:
+                    pause.request()
+                    release.set()
+                    await asyncio.wait_for(committed.wait(), 2)
+                    await asyncio.sleep(0)
+                    assert pause.state == "paused" and not called
+            finally:
+                release.set()
+                pause.resume()
+                output = await task
+    if revoke:
+        message = output["messages"][-1]
+        assert not called
+        assert (message.name, message.tool_call_id, message.status) == ("read", "op", "error")
+        assert "write" in message.content and "禁用" in message.content
+    else:
+        assert called == ["running"]
+
+
+@pytest.mark.parametrize("internal", [True, False])
+async def test_review_only_selected_calls_when_interactive(monkeypatch, internal):
+    from app.domain.itemized.execution_admission import ExecutionAdmission
+
+    admission = ExecutionAdmission("s", "t", "e", "j", "key", "internal" if internal else "turn", None if internal else "turn-1")
+    monkeypatch.setattr(confirmation_module, "current_execution_admission", lambda: admission)
+    monkeypatch.setattr(confirmation_module, "interrupt", lambda _: pytest.fail("不得发起人工确认"))
+    describe = AsyncMock()
+    sink = MagicMock(complete_tool_without_execution=AsyncMock())
+    state = _state(
+        ToolCall(name="apply_settings", args={}, id="direct", type="tool_call"),
+        _custom_call(call_id="extension", target_name="manage_memory", arguments={}),
+        _custom_call(call_id="unselected", target_name="register_mcp_server", arguments={}),
+    )
+    state["messages"][0].response_metadata["model_call_id"] = "model"
+    middleware = ToolConfirmationMiddleware(
+        frozenset({"manage_memory"}) if internal else frozenset(),
+        interrupt_on={"apply_settings": True} if internal else {},
+        review_descriptions={"manage_memory": describe, "apply_settings": describe, "register_mcp_server": describe},
+    )
+    token = set_current_model_delta_sink(sink)
+    try:
+        result = await middleware.aafter_model(state, MagicMock())
+    finally:
+        reset_current_model_delta_sink(token)
+    describe.assert_not_called()
+    assert result["tool_approval_notice"] is None
+    messages = cast(list[ToolMessage], result.get("messages", []))
+    assert [m.tool_call_id for m in messages] == (["direct", "extension"] if internal else [])
+    assert all(m.status == "error" and "不支持人工确认" in m.content for m in messages)
+    assert sink.complete_tool_without_execution.await_count == len(messages)
+    for message in messages:
+        sink.complete_tool_without_execution.assert_any_await(message, model_call_id="model", reason="policy_denied")

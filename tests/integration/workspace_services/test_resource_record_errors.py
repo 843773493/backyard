@@ -151,7 +151,10 @@ async def test_grant_ledger_failure_preserves_original_occupation_and_does_not_d
                 assert failed.status_code == 500, failed.text
                 assert failed.headers["X-Request-ID"] == failed.json()["request_id"] == request_id
                 assert str(root) not in failed.text and str(ledger_path) not in failed.text
-                assert failed.json()["message"] == "请求处理失败: stage=http_request, error=PermissionError, errno=13"
+                message = failed.json()["message"]
+                assert message.startswith("请求处理失败: stage=http_request, error=PermissionError, errno=13")
+                assert "artifact=external_resource_leases: stage=write, error=PermissionError, errno=13" in message
+                assert "lease 发布失败" not in message
                 assert "artifact=external_resource_leases" in caplog.text and "stage=write" in caplog.text
                 assert not issued and ledger_path.read_bytes() == ledger
                 assert owner._store.path.read_bytes() == records

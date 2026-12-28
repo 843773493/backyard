@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import secrets
 import threading
 import time
@@ -17,13 +18,16 @@ from urllib.parse import parse_qs, urlparse
 from backyard_plugin_sdk.failures import failure_message
 from backyard_plugin_sdk.lifecycle import LifetimeScope
 
+from app.abstractions.tool_selection import ToolSelectionReader
 from app.core.failures import report_failure
 from app.core.in_flight_read import start_in_flight_read
 from app.domain.itemized.hashing import sha256_jcs
+from app.protocol.gateway_http import EXECUTION_BOUND_MCP_SERVICE
 from app.schemas.internal_v2.mcp import (
     McpAuthorizationDTO,
     McpConnectionOperationDTO,
     McpConnectionRequestDTO,
+    McpServiceRouteDTO,
 )
 from app.services.infrastructure.events.event_channel_service import (
     EventChannelService,
@@ -68,12 +72,14 @@ class _Authorization:
 
 
 class McpConnectionService:
-    def __init__(self, *, owner: McpCatalogOwner, store: WorkspaceStateStore, workspace_id: str) -> None:
+    def __init__(
+        self, *, owner: McpCatalogOwner, store: WorkspaceStateStore, workspace_id: str, selection: ToolSelectionReader,
+    ) -> None:
         self._owner = owner
         self._store = McpConnectionOperationStore(store)
         self._workspace_root: Path = store.workspace_root
         self._workspace_id = workspace_id
-        self.registrations = McpRegistrations(owner, self)
+        self.registrations = McpRegistrations(owner, self, selection)
         self._scope = LifetimeScope("mcp-connection-operations")
         self._tasks: dict[str, asyncio.Future[object]] = {}
         self._authorizations: dict[str, _Authorization] = {}
@@ -89,7 +95,7 @@ class McpConnectionService:
     def workspace_id(self) -> str:
         return self._workspace_id
 
-    def _configuration_ref(self, server_id: str) -> str:
+    def _configuration_ref(self, server_id: str, route: McpServiceRouteDTO | None = None) -> str:
         server = self._owner.server_configuration(server_id)
         payload = asdict(server)
         payload.pop("private_headers")
@@ -98,6 +104,8 @@ class McpConnectionService:
             payload["registration"] = server.registration.registration_id if server.registration else None
         if server.service is not None:
             payload["service"] = server.service.model_dump(mode="json")
+        if route is not None:
+            payload["service_route"] = route.model_dump(mode="json")
         if server.private_headers:
             payload["private_headers"] = [reference.model_dump(mode="json") for reference in server.private_headers]
         return sha256_jcs(payload)
@@ -263,6 +271,10 @@ class McpConnectionService:
         if existing is not None:
             if (existing.connection_id, existing.action) != (connection_id, request.action):
                 raise ValueError("MCP operation_id 已被不同连接意图使用")
+            if request.service_route and self._store.configuration_ref(request.operation_id) != self._configuration_ref(
+                request.server_id, request.service_route,
+            ):
+                raise ValueError("MCP operation_id 已被不同 Gateway 连接使用")
             return existing
         for operation_id, task in self._tasks.items():
             operation = self._store.get(operation_id)
@@ -271,7 +283,14 @@ class McpConnectionService:
                 raise PermissionError(
                     f"MCP 连接原操作的清理尚未完成: operation_id={operation_id}"
                 )
-        configuration_ref = self._configuration_ref(request.server_id)
+        route = request.service_route
+        if route is not None:
+            service = self._owner.server_configuration(request.server_id).service
+            if (request.action != "connect" or service is None or service.workspace_id is not None
+                    or service.gateway_id == os.environ.get("BACKYARD_GATEWAY_ID")
+                    or (service.package_id, service.plugin_id, service.service_id) != EXECUTION_BOUND_MCP_SERVICE):
+                raise ValueError("仅跨端 Gateway 级电脑操作连接接受服务路由")
+        configuration_ref = self._configuration_ref(request.server_id, route)
         if request.action == "disconnect":
             for active in self._store.active():
                 if active.connection_id == connection_id and active.action == "connect":
@@ -283,7 +302,7 @@ class McpConnectionService:
         if created:
             self._operation_changed(operation)
             task = self._scope.start_task(
-                partial(self._run, operation), label=operation.operation_id,
+                partial(self._run, operation, route), label=operation.operation_id,
             )
             self._tasks[operation.operation_id] = task
             task.add_done_callback(partial(self._operation_finished, operation.operation_id))
@@ -299,11 +318,11 @@ class McpConnectionService:
         self._operation_changed(operation)
         return operation
 
-    def _admit(self, operation_id: str) -> None:
+    def _admit(self, operation_id: str, route: McpServiceRouteDTO | None = None) -> None:
         operation = self._store.get(operation_id)
         if operation.terminal or operation.deadline <= time.time():
             raise PermissionError("MCP 连接操作已结束或过期")
-        if self._configuration_ref(operation.server_id) != self._store.configuration_ref(operation_id):
+        if self._configuration_ref(operation.server_id, route) != self._store.configuration_ref(operation_id):
             raise PermissionError("MCP 连接操作的配置已改变")
 
     async def _redirect(self, operation_id: str, url: str) -> None:
@@ -323,14 +342,14 @@ class McpConnectionService:
         self._advance(operation_id, status="verifying", stage="initialize")
         return result
 
-    async def _run(self, operation: McpConnectionOperationDTO) -> None:
+    async def _run(self, operation: McpConnectionOperationDTO, route: McpServiceRouteDTO | None) -> None:
         identity = operation.operation_id
         remaining = max(0, operation.deadline - time.time())
         # 期限先撤销发布资格；SDK 清理可能仍在进行，不能继续显示有效授权等待。
         expiry = asyncio.get_running_loop().call_later(remaining, self._expire, identity)
         try:
             async with asyncio.timeout(remaining):
-                self._admit(identity)
+                self._admit(identity, route)
                 if operation.action == "connect":
                     server = self._owner.server_configuration(operation.server_id)
                     # 普通重连复用原 owner 已绑定的安装及凭据依赖；只有 OAuth 需要本次交互回调。
@@ -345,7 +364,8 @@ class McpConnectionService:
                     def catalog_ready() -> None:
                         self._advance(identity, status="verifying", stage="catalog")
                     await self._owner.connect_server(
-                        operation.server_id, admit=partial(self._admit, identity), session_factory=factory,
+                        operation.server_id, admit=partial(self._admit, identity, route), session_factory=factory,
+                        service_route=route,
                         on_initialized=catalog_ready,
                     )
                 else:
@@ -420,7 +440,7 @@ class McpConnectionService:
             return "connection_not_ready"
         if disconnected:
             return "connection_replaced"
-        if configuration_ref != self._configuration_ref(operation.server_id):
+        if configuration_ref != self._configuration_ref(operation.server_id, self._owner.connected_route(operation.server_id)):
             return "connection_configuration_changed"
         return None
 

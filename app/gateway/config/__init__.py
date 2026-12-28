@@ -111,6 +111,8 @@ from .values import (
 from .values import ConfiguredRemoteGateway as ConfiguredRemoteGateway
 from .values import GatewayConfig as GatewayConfig
 from .values import GatewayConfigRuntimeApplier as GatewayConfigRuntimeApplier
+from .values import GatewayUserDataConfig as GatewayUserDataConfig
+from .values import GatewayUserDataSource as GatewayUserDataSource
 from .values import _nested_config_value as _nested_config_value
 from .values import _positive_integer_config as _positive_integer_config
 from .values import _positive_number_config as _positive_number_config

@@ -24,7 +24,11 @@ from app.core.session_control_store import SessionControlStore
 from app.core.session_thread_context import session_thread_owner_scope
 from app.core.sqlite_state import utc_now_text
 from app.core.thread_creation import ThreadCreationService
-from app.domain.context_compaction import CompactionPolicy, ModelCapacity
+from app.domain.context_compaction import (
+    CompactionPolicy,
+    ContextCapacityError,
+    ModelCapacity,
+)
 from app.domain.itemized.assembly_snapshot import ContextAssemblySnapshot
 from app.domain.itemized.epoch.tool_set import ToolSetSnapshot
 from app.domain.itemized.errors import ItemSchemaError
@@ -40,6 +44,8 @@ from app.services.infrastructure.rollout_context.assembly import (
 )
 from app.services.infrastructure.rollout_context.assembly.content_store import (
     load_snapshot,
+    pack_snapshot_manifest,
+    read_snapshot_manifest,
     store_snapshot,
     without_snapshot_replay,
 )
@@ -101,6 +107,7 @@ def production_context(frozen_provider_activation, frozen_provider_wire, registr
     def prepare(
         key, *, supplier=None, target_format="chat_completions",
         request_messages=(), source_message_grouping="aggregate", freeze_only=False, accepted_turn=None,
+        model_capacity=None, exact_replay=False,
     ):
         turn = accepted if accepted_turn is None else accepted_turn
         admission = saver.execution_admission(
@@ -118,7 +125,8 @@ def production_context(frozen_provider_activation, frozen_provider_wire, registr
                 execution_id=turn["initial_execution_id"],
                 plan_creation_idempotency_key="create:" + key,
                 seal_idempotency_key="seal:" + key,
-                request_messages=request_messages,
+                request_messages=request_messages, exact_replay=exact_replay,
+                model_capacity=model_capacity,
                 source_message_grouping=source_message_grouping,
                 context_source_manager=manager,
                 tool_set_supplier=supplier or (lambda: selected),
@@ -189,6 +197,11 @@ def test_cold_projection_preserves_content_and_rejects_damaged_storage(
         prepared["snapshot"], prepared["messages"], prepared["tools"], prepared["losses"],
         prepared.get("native_projection"), prepared["resource_refs"], prepared["plan"],
     )
+    if target_format == "responses":
+        native = prepared["native_projection"]
+        snapshot = prepared["snapshot"]
+        assert native["assembly_id"] == snapshot.assembly_id
+        assert native["selection"] == [entry.to_dict() for entry in snapshot.selection]
     source = next(source for source in prepared["snapshot"].contributions
                   if source.source_binding is not None and source.source_binding.source_ref == "instruction:R01")
     detail_ref = next(entry.detail_ref for entry in prepared["snapshot"].selection
@@ -230,6 +243,7 @@ def test_prepare_bounds_predecessor_reads_and_public_composition_per_snapshot(
     reads = []
     seal_predecessors = []
     identities = []
+    historical_cuts = []
 
     def read_latest(snapshot, **kwargs):
         previous = original_latest(snapshot, **kwargs)
@@ -244,7 +258,7 @@ def test_prepare_bounds_predecessor_reads_and_public_composition_per_snapshot(
 
     def read_id(*args, **kwargs):
         assembly_id = original_id(*args, **kwargs)
-        identities.append(assembly_id)
+        (historical_cuts if kwargs.get("include_retired") else identities).append(assembly_id)
         return assembly_id
 
     monkeypatch.setattr(assemblies, "latest_context_assembly", read_latest)
@@ -256,6 +270,8 @@ def test_prepare_bounds_predecessor_reads_and_public_composition_per_snapshot(
     assert not reads
     assert seal_predecessors == [first["assembly_id"], second["assembly_id"]]
     assert identities == [None] * 3 + [first["assembly_id"]] * 3
+    # 第一次没有活动前驱，仍须确认是否存在已退役请求留下的历史来源切点。
+    assert historical_cuts == [None]
     cold = RolloutCheckpointSaver(saver._storage.storage.sessions_dir)
     restored = cold.get_context_assembly(session, thread, assembly_id=second["assembly_id"])
     messages, tools, losses = cold.project_context_plan_to_provider(
@@ -297,6 +313,14 @@ def test_prepare_preserves_source_frontiers_and_provider_request(production_cont
             (prepared["assembly_id"],),
         ).fetchall()
         assert source_positions and all(kind == "after_canonical" and item_id for kind, item_id in source_positions)
+    raw, = connection.execute(
+        "SELECT snapshot_json FROM context_assemblies WHERE assembly_id=?", (prepared["assembly_id"],),
+    ).fetchone()
+    manifest = read_snapshot_manifest(raw)
+    assert set(manifest["_adopted"]) == {"seal_binding"}
+    tool_ref, = [entry["ref"] for entry in manifest["selection"]
+                 if entry["included"] and entry["ref"]["ref_type"] == "tool_set"]
+    assert tool_ref["tools"][0]["name"] == "inspect_frontier"
     with RolloutCheckpointSaver(saver._storage.storage.sessions_dir) as cold:
         restored = cold.get_context_assembly(session, thread, assembly_id=prepared["assembly_id"])
         assert restored.to_dict() == prepared["snapshot"].to_dict()
@@ -309,7 +333,7 @@ def test_prepare_preserves_source_frontiers_and_provider_request(production_cont
 @pytest.mark.parametrize("damage", ["old-request-body", "source-binding", "source-position"])
 def test_source_frontier_reads_only_its_consumed_history(production_context, damage):
     saver, session, thread, connection, manager, prepare = production_context
-    first = prepare("source-history-first")
+    first = prepare("source-history-first", exact_replay=True)
     manager.observe("instruction:R01", "基础规则第二版", revision="instructions:2")
     second = prepare("source-history-second")
     if damage == "old-request-body":
@@ -335,11 +359,11 @@ def test_source_frontier_reads_only_its_consumed_history(production_context, dam
 
 
 @pytest.mark.parametrize("production_context", [False], indirect=True, ids=["no-sources"])
-def test_prepare_reuses_only_pure_predecessor_validation_within_one_attempt(
+def test_prepare_reuses_frozen_predecessor_only_within_one_attempt(
     production_context, monkeypatch,
 ):
     saver, session, thread, _connection, _manager, prepare = production_context
-    first = prepare("pure-validation-first")
+    first = prepare("pure-validation-first", exact_replay=True)
     assemblies = saver._storage.assemblies
     original_registration = assembly_reader.read_registration
     original_read = assemblies._read_context_assembly_connection
@@ -386,6 +410,9 @@ def test_prepare_reuses_only_pure_predecessor_validation_within_one_attempt(
             result = original_read(connection, *args, **kwargs)
         finally:
             connection.set_trace_callback(None)
+        # 预检调用方拿到的可编辑 JSON 不得污染随后写事务中的原请求。
+        if not reads:
+            result[0].request_hash_preimage.clear()
         reads.append((connection, result[0], statements))
         return result
 
@@ -395,14 +422,14 @@ def test_prepare_reuses_only_pure_predecessor_validation_within_one_attempt(
     monkeypatch.setattr(ContextAssemblySnapshot, "from_dict", classmethod(parse))
     monkeypatch.setattr(assembly_reader, "read_registration", read_registration)
     monkeypatch.setattr(assemblies, "_read_context_assembly_connection", read)
-    second = prepare("pure-validation-second")
+    second = prepare("pure-validation-second", exact_replay=True)
     assert [entry[1] for entry in registrations] == [0, 1]
-    assert [entry[3] for entry in registrations] == [(1, 1, 1, 1), (0, 0, 1, 1)]
+    assert [entry[3] for entry in registrations] == [(1, 1, 1, 1), (0, 0, 0, 0)]
     assert registrations[0][0] is registrations[1][0]
-    assert registrations[0][2] is not registrations[1][2]
-    assert registrations[0][2].draft is not registrations[1][2].draft
+    assert registrations[0][2] is registrations[1][2]
     assert reads[0][0] is not reads[1][0]
-    assert reads[0][1] is not reads[1][1]
+    assert reads[0][1] is reads[1][1]
+    assert reads[1][1].request_hash_preimage == first["snapshot"].request_hash_preimage
     assert [snapshot.assembly_id for _, snapshot, _ in reads] == [first["assembly_id"]] * 2
     for _connection, _snapshot, statements in reads:
         assert any("FROM context_assemblies WHERE assembly_id =" in sql for sql in statements)
@@ -413,10 +440,10 @@ def test_prepare_reuses_only_pure_predecessor_validation_within_one_attempt(
             assert any(f"FROM {table} WHERE" in sql for sql in statements), table
 
     # 下一次 Graph prepare 仍须重新完整校验；独立摘要不成为前驱另由派生请求测试证明。
-    prepare("pure-validation-third")
+    prepare("pure-validation-third", exact_replay=True)
     assert [entry[1] for entry in registrations] == [0, 1, 0, 1]
     assert [entry[2].assembly_id for entry in registrations[2:]] == [second["assembly_id"]] * 2
-    assert [entry[3] for entry in registrations[2:]] == [(1, 1, 1, 1), (0, 0, 1, 1)]
+    assert [entry[3] for entry in registrations[2:]] == [(1, 1, 1, 1), (0, 0, 0, 0)]
     assert registrations[2][0] is registrations[3][0]
     assert registrations[0][0] is not registrations[2][0]
     with RolloutCheckpointSaver(saver._storage.storage.sessions_dir) as cold:
@@ -433,7 +460,7 @@ def test_prepare_revalidates_predecessor_changed_after_assembly_insert(
     production_context, monkeypatch, changed_field,
 ):
     saver, session, thread, connection, manager, prepare = production_context
-    first = prepare("predecessor-before-trigger")
+    first = prepare("predecessor-before-trigger", exact_replay=True)
     assembly_id, plan_id = first["assembly_id"], first["plan"].plan_id
     old_plan = connection.execute("SELECT * FROM context_plans WHERE plan_id=?", (plan_id,)).fetchone()
     old_assembly = connection.execute(
@@ -488,7 +515,7 @@ def test_prepare_revalidates_predecessor_changed_after_assembly_insert(
     monkeypatch.setattr(plan_registry, "persisted_runtime_seal_hash", seal_hash)
     expected_error = "source-mismatch: assembly content manifest 格式不受支持" if changed_field == "snapshot_json" else "source-mismatch: sealed plan preimage 与 assembly 不一致"
     with pytest.raises(ValueError, match=expected_error):
-        prepare("predecessor-after-trigger")
+        prepare("predecessor-after-trigger", exact_replay=True)
     assert len(stages) == 2
     assert stages[0][1] is stages[1][1]
     assert [stage[2] for stage in stages] == [0, 1]
@@ -516,11 +543,80 @@ def test_prepare_revalidates_predecessor_changed_after_assembly_insert(
     assert saver._storage.storage.jsonl_path(session).read_bytes() == original_jsonl
 
 
+def test_ordinary_adoption_uses_index_without_replay_or_plan_digest(
+    production_context, monkeypatch, frozen_provider_wire,
+):
+    saver, session, thread, connection, manager, prepare = production_context
+
+    def reject_projection(*args, **kwargs):
+        raise AssertionError("普通请求不得生成完整封存投影或请求摘要")
+
+    monkeypatch.setattr(ContextRequestPlan, "plan_hash", reject_projection)
+    monkeypatch.setattr(ContextAssemblySnapshot, "to_dict", reject_projection)
+    monkeypatch.setattr(plan_sealing, "runtime_seal_projection", reject_projection)
+    # 普通采用连待写入的内存记录也只需身份，不能直到写完才释放整个草稿。
+    monkeypatch.setattr(preparation, "ContextPlanRegistration", reject_projection)
+    first = prepare("ordinary-source")
+    assert first["wire_request"]["messages"]
+    assert first["dispatch_ref"].request_hash is None
+    row = connection.execute(
+        "SELECT snapshot_json,plan_hash,request_hash,draft_manifest,creation_manifest,draft_hash,creation_hash,"
+        "seal_hash,seal_input_hash FROM context_assemblies JOIN context_plans USING(assembly_id) WHERE assembly_id=?",
+        (first["assembly_id"],),
+    ).fetchone()
+    assert row[1:] == (None,) * 8
+    manifest = read_snapshot_manifest(row[0])
+    assert "_replay" not in manifest and not manifest["refs"]
+    assert all(entry["ref"]["ref_type"] != "canonical_item" for entry in manifest["selection"])
+    index = manifest["_adopted"]["seal_binding"]["prefix"]["state"]["frames"]
+    assert index["format_version"] == 1
+    assert {"start": 0, "count": 1} in index["entries"]
+    manager.observe("instruction:R01", "基础规则第二版", revision="instructions:2")
+    with RolloutCheckpointSaver(saver._storage.storage.sessions_dir) as cold:
+        restored = cold.get_context_assembly(session, thread, assembly_id=first["assembly_id"])
+        assert restored.selection == first["snapshot"].selection
+        assert restored.seal_binding == first["snapshot"].seal_binding
+        wire = frozen_provider_wire("production-provider", "chat_completions")
+        with pytest.raises(ValueError, match="context-request-unavailable"):
+            cold.read_context_for_dispatch(
+                first["dispatch_ref"], wire_profile=wire["wire_profile"], wire_params=wire["wire_params"],
+            )
+    with pytest.raises(ValueError, match="assembly-idempotency-conflict"):
+        prepare("ordinary-source")
+    assert connection.execute("SELECT count(*) FROM context_assemblies").fetchone() == (1,)
+
+
+def test_cold_adoption_rejects_damaged_frame_index(production_context):
+    saver, session, thread, connection, _manager, prepare = production_context
+    assembly_id = prepare("damaged-index")["assembly_id"]
+    query = "SELECT snapshot_json FROM context_assemblies WHERE assembly_id=?"
+    original, = connection.execute(query, (assembly_id,)).fetchone()
+    for damage in (
+        {"format_version": 2, "entries": []},
+        {"format_version": 1, "entries": [{"start": False, "count": 1}]},
+        {"format_version": 1, "entries": [{"start": -1, "count": 1}]},
+        {"format_version": 1, "entries": [{"start": 0, "count": 2}]},
+        {"format_version": 1, "entries": [{"start": 0, "count": 1}] * 2},
+        {"format_version": 1, "entries": [["foreign"]]},
+    ):
+        manifest = read_snapshot_manifest(original)
+        manifest["_adopted"]["seal_binding"]["prefix"]["state"]["frames"] = damage
+        damaged = pack_snapshot_manifest(manifest)
+        with connection:
+            connection.execute("UPDATE context_assemblies SET snapshot_json=? WHERE assembly_id=?", (damaged, assembly_id))
+        with (
+            RolloutCheckpointSaver(saver._storage.storage.sessions_dir) as cold,
+            pytest.raises(ValueError, match="source-mismatch: (普通采用帧|历史帧引用)"),
+        ):
+            cold.get_context_assembly(session, thread, assembly_id=assembly_id)
+        assert connection.execute(query, (assembly_id,)).fetchone() == (damaged,)
+
+
 def test_cold_assembly_recomputes_one_plan_hash_per_validation(
     production_context, monkeypatch,
 ):
     saver, session, thread, _connection, _manager, prepare = production_context
-    result = prepare("cold-hash-recomputation")
+    result = prepare("cold-hash-recomputation", exact_replay=True)
     original_validate = ContextAssemblySnapshot.validate_hashes
     original_plan_hash = ContextRequestPlan.plan_hash
     plans, validated = [], []
@@ -562,7 +658,6 @@ def test_new_prepare_reuses_seal_validation_and_cold_projection_revalidates(
     original_read = saver._storage.assemblies._read_context_assembly_connection
     original_registration = plan_sealing.read_registration
     original_ack = manager.acknowledge_sealed_pending
-    original_reference = saver.issue_context_dispatch_ref
     registration_reads = []
     phase = "seal"
 
@@ -584,23 +679,12 @@ def test_new_prepare_reuses_seal_validation_and_cold_projection_revalidates(
         assert reads == []
         return original_ack(*args, **kwargs)
 
-    def issue_reference(*args, **kwargs):
-        nonlocal phase
-        phase = "dispatch-reference"
-        try:
-            return original_reference(*args, **kwargs)
-        finally:
-            phase = "seal"
-
     monkeypatch.setattr(ContextAssemblySnapshot, "validate_hashes", validate)
     monkeypatch.setattr(saver._storage.assemblies, "_read_context_assembly_connection", read)
     monkeypatch.setattr(plan_sealing, "read_registration", read_registration)
     monkeypatch.setattr(manager, "acknowledge_sealed_pending", acknowledge)
-    monkeypatch.setattr(saver, "issue_context_dispatch_ref", issue_reference)
-    result = prepare("one-seal-admission")
-    assert validated == [
-        ("seal", result["assembly_id"]), ("dispatch-reference", result["assembly_id"]),
-    ]
+    result = prepare("one-seal-admission", exact_replay=True)
+    assert validated == [("seal", result["assembly_id"])]
     assert reads == []
     assert registration_reads == [(session, thread, result["plan"].plan_id)]
     phase = "cold-projection"
@@ -608,10 +692,16 @@ def test_new_prepare_reuses_seal_validation_and_cold_projection_revalidates(
         session, thread, result["plan"], target_format="chat_completions",
     ) == ContextProjectionResult(result["snapshot"], result["messages"], result["tools"], result["losses"], None, result["resource_refs"], result["plan"])
     assert validated == [
-        ("seal", result["assembly_id"]), ("dispatch-reference", result["assembly_id"]),
+        ("seal", result["assembly_id"]),
         ("cold-projection", result["assembly_id"]),
     ]
     assert reads == [result["assembly_id"]]
+    phase = "external-retry"
+    reference = result["dispatch_ref"]
+    assert saver.issue_context_dispatch_ref(
+        result["snapshot"], attempt_key=reference.attempt_key, callback_model_call_id=reference.callback_model_call_id,
+    ) == reference
+    assert validated[-1] == ("external-retry", result["assembly_id"])
 
 
 @pytest.mark.parametrize("target_format", ["chat_completions", "responses"])
@@ -715,12 +805,12 @@ def test_seal_projection_is_reused_and_independent_cold_projection_maps_after_cl
     for owner, name in (
         (context_owner, "project_context_plan"),
         (native_request, "project_native_context"),
-        (saver._storage.attachment_projection, "project_message_attachments"),
+        (saver._storage.attachment_projection, "message_updates"),
         (saver._storage.attachment_projection, "project_attachment_payload"),
     ):
         monkeypatch.setattr(owner, name, unlocked(getattr(owner, name)))
 
-    result = prepare("seal-receipt-final", target_format=target_format)
+    result = prepare("seal-receipt-final", exact_replay=True, target_format=target_format)
     assert observed["snapshots"] == []
     assert len(sealed) == 1
     assert sealed[0].snapshot == result["snapshot"]
@@ -776,7 +866,7 @@ def test_cold_wire_read_uses_frozen_request_without_current_attachment_projectio
     production_context, monkeypatch, session_bundle_factory, target_format,
 ):
     saver, session, thread, _connection, _manager, prepare = production_context
-    result = prepare("cold-frozen-wire", target_format=target_format)
+    result = prepare("cold-frozen-wire", exact_replay=True, target_format=target_format)
     snapshot = result["snapshot"]
     foreign = create_prefixed_id("ses")
     session_bundle_factory(saver._storage.storage.sessions_dir, foreign)
@@ -791,7 +881,7 @@ def test_cold_wire_read_uses_frozen_request_without_current_attachment_projectio
         raise AssertionError("读取历史 wire 不得查询当前附件 alias")
 
     with RolloutCheckpointSaver(saver._storage.storage.sessions_dir) as cold:
-        for name in ("project_message_attachments", "project_attachment_payload"):
+        for name in ("message_updates", "project_attachment_payload"):
             monkeypatch.setattr(cold._storage.attachment_projection, name, reject_live_projection)
         wire = cold.read_sealed_context_wire(session, thread, snapshot.as_sealed_plan())
         assert wire == snapshot.request_hash_preimage
@@ -834,7 +924,7 @@ def test_independent_cold_projection_and_retry_reject_persisted_damage_after_ack
 
     monkeypatch.setattr(manager, "acknowledge_sealed_pending", acknowledge_then_damage)
     expected_error = "context assembly header" if damage == "assembly-manifest" else "resource-activation-hash-mismatch"
-    result = prepare("damaged-after-ack", target_format=target_format)
+    result = prepare("damaged-after-ack", exact_replay=True, target_format=target_format)
     sealed_json = connection.execute(
         "SELECT snapshot_json FROM context_assemblies WHERE assembly_id=?",
         (result["assembly_id"],),
@@ -852,14 +942,14 @@ def test_independent_cold_projection_and_retry_reject_persisted_damage_after_ack
     ):
         cold.read_sealed_context_wire(session, thread, result["plan"])
     with pytest.raises((ValueError, RuntimeError), match=expected_error):
-        prepare("damaged-after-ack", target_format=target_format)
+        prepare("damaged-after-ack", exact_replay=True, target_format=target_format)
     assert len(acknowledged) == 1
     assert manager.prepare_pending() is None
     assert connection.execute(
         "SELECT latest_visible_committed_revision FROM context_source_control_states"
     ).fetchone() == ("instructions:1",)
     assert connection.execute("SELECT assembly_id FROM context_assemblies").fetchall() == [(acknowledged[0],)]
-    assert list(saver._pending_sealed_dispatches.values()) == [[result]]
+    assert [item["dispatch_ref"] for queue in saver._pending_sealed_dispatches.values() for item in queue] == [result["dispatch_ref"]]
     assert connection.execute(
         "SELECT snapshot_json FROM context_assemblies WHERE assembly_id=?",
         (result["assembly_id"],),
@@ -882,7 +972,7 @@ def test_restart_rejects_changed_assembly_header_identity(
     production_context, column, damaged_value, error_type, reason,
 ):
     saver, session, thread, connection, _manager, prepare = production_context
-    result = prepare("changed-header:" + column)
+    result = prepare("changed-header:" + column, exact_replay=True)
     original_body = saver._storage.storage.jsonl_path(session).read_bytes()
     connection.execute(
         f"UPDATE context_assemblies SET {column}=? WHERE assembly_id=?",
@@ -913,7 +1003,7 @@ def test_cold_assembly_rejects_independently_damaged_tool_snapshot(production_co
             },
         } for name in ("read_file", "write_file")),
     )
-    result = prepare("raw-tool-snapshot", supplier=lambda: tools)
+    result = prepare("raw-tool-snapshot", exact_replay=True, supplier=lambda: tools)
     assembly_id = result["assembly_id"]
     original = connection.execute(
         "SELECT snapshot_json, plan_hash, request_hash FROM context_assemblies WHERE assembly_id=?",
@@ -1040,7 +1130,7 @@ def test_summary_prepare_keeps_canonical_sources_without_applying_pending(
 
 def test_summary_prepare_does_not_read_unrelated_parent_detail(frozen_provider_wire, production_context, frozen_summary_prepare):
     saver, session, thread, _connection, manager, prepare = production_context
-    previous = prepare("summary-damaged-base")
+    previous = prepare("summary-damaged-base", exact_replay=True)
     snapshot = saver.get_context_assembly(session, thread, assembly_id=previous["assembly_id"])
     source = next(entry for entry in snapshot.selection if entry.included and entry.ref.ref_type == "request_only")
     path = DetailPayload.for_owner(saver._detail_store, source.detail_ref)
@@ -1048,7 +1138,7 @@ def test_summary_prepare_does_not_read_unrelated_parent_detail(frozen_provider_w
     path.replace(b"{}")
     pending = manager.prepare_pending()
     items = saver.read_canonical_items(session, thread)
-    result = frozen_summary_prepare(saver, session, thread, key="summary-damaged-candidate", items=items)
+    result = frozen_summary_prepare(saver, session, thread, key="summary-damaged-candidate", items=items, exact_replay=True)
     with RolloutCheckpointSaver(saver._storage.storage.sessions_dir) as cold:
         assert cold.read_context_for_dispatch(
             result["dispatch_ref"],
@@ -1085,7 +1175,7 @@ def test_prepare_rejects_registry_changes_after_preflight(
     )
     connection.commit()
     with pytest.raises(error, match=match):
-        prepare("changed-after-preflight")
+        prepare("changed-after-preflight", exact_replay=True)
     assert connection.execute("SELECT count(*) FROM context_assemblies").fetchone() == (0,)
     assert connection.execute("SELECT plan_state, revision FROM context_plans").fetchall() == [("unsealed", 0)]
     assert connection.execute(
@@ -1126,8 +1216,8 @@ def test_initial_and_delta_use_one_seal_and_exact_prefix(production_context):
 
 @pytest.mark.parametrize("target_format,retry", [("chat_completions", False), ("responses", True)])
 def test_budget_reuses_reported_input_and_counts_only_new_wire(production_context, target_format, retry):
-    saver, session, thread, _connection, _manager, prepare = production_context
-    snapshot = prepare("usage-base", target_format=target_format)["snapshot"]
+    saver, session, thread, connection, _manager, prepare = production_context
+    snapshot = prepare("usage-base", exact_replay=True, target_format=target_format)["snapshot"]
     call_id = snapshot.model_call_id
     saver.register_model_call(session, thread_id=thread, execution_id=snapshot.execution_id,
         model_call_id=call_id, attempt=1, provider="production-provider",
@@ -1159,6 +1249,12 @@ def test_budget_reuses_reported_input_and_counts_only_new_wire(production_contex
     assert 70750 <= budget.estimate.input_tokens <= 70850
     assert budget.estimate.known_tokens > estimate_wire_input(request.wire_request).known_tokens
     assert budget.decision(CompactionPolicy(), auto_summarize=True) == "compact"
+
+    # 直接走正式准备入口，关闭自动压缩的调用也不能在封存时丢掉同一前缀的实测量。
+    with pytest.raises(ContextCapacityError) as rejected:
+        prepare("usage-limit", target_format=target_format, model_capacity=ModelCapacity(max_input_tokens=70000))
+    assert rejected.value.budget.estimate == budget.estimate
+    assert connection.execute("SELECT assembly_id FROM context_assemblies").fetchall() == [(snapshot.assembly_id,)]
 
     tools = ToolSetSnapshot(selection_revision=sha256_jcs("usage-new-tools"), tools=({
         "name": "inspect", "description": "检查", "parameters": {"type": "object"},
@@ -1278,9 +1374,10 @@ def test_prefix_preserves_same_id_canonical_and_request_only_on_inheritance_and_
     second = prepare("same-id-inherited", target_format=target_format)
     for attempt, result in enumerate((first, second), 1):
         snapshot = result["snapshot"]
-        saver.register_model_call(session, thread_id=thread, execution_id=snapshot.execution_id,
+        has_notices = saver.register_model_call(session, thread_id=thread, execution_id=snapshot.execution_id,
             model_call_id=snapshot.model_call_id, attempt=attempt, provider="same-id-provider",
             assembly_id=snapshot.assembly_id, dispatch_state="dispatched")
+        assert has_notices is (attempt == 1)
     markers = context_notice_metadata(connection, second["snapshot"].active_view_id,
         turn_ids=[second["snapshot"].turn_id], execution_ids=[])
     overlay_markers = [row for row in markers if row.kind == "overlay:workspace_policy"]
@@ -1324,7 +1421,7 @@ def test_failed_seal_never_acknowledges_source(production_context):
 
 def test_sealed_retry_does_not_read_live_desired(production_context, monkeypatch):
     saver, session, thread, _connection, manager, prepare = production_context
-    first = prepare("retry")
+    first = prepare("retry", exact_replay=True)
     manager.observe("instruction:R01", "尚未发送的新 desired", revision="instructions:2")
     pending = manager.prepare_pending()
     read_sources = manager.prepare_sources
@@ -1333,7 +1430,7 @@ def test_sealed_retry_does_not_read_live_desired(production_context, monkeypatch
         raise AssertionError("sealed retry 不得重新读取 desired")
 
     monkeypatch.setattr(manager, "prepare_sources", refuse_desired)
-    retry = prepare("retry", supplier=refuse_desired)
+    retry = prepare("retry", exact_replay=True, supplier=refuse_desired)
     assert retry["assembly_id"] == first["assembly_id"]
     assert retry["messages"] == first["messages"]
     assert pending is not None
@@ -1355,7 +1452,7 @@ def test_late_desired_after_seal_is_preserved_and_next_call_applies_exact_base(
         return snapshot
 
     monkeypatch.setattr(preparation, "seal_registered_plan", seal_then_observe)
-    first = prepare("late-first", target_format=target_format)
+    first = prepare("late-first", target_format=target_format, exact_replay=True)
     assert parse_root_section(first["messages"][0].content, tag="context_sources")["sources"][0]["body"] == "基础规则第一版"
     pending = manager.prepare_pending()
     assert pending.deltas[0].previous_revision == "instructions:1"

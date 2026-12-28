@@ -102,7 +102,7 @@ export async function refreshSessionCatalog(
   const page = unwrapApiData(await requestJson<APIResponse<SessionCatalogPage>>(
     port,
     `/api/v1/session-catalog/refresh${query.size ? `?${query}` : ""}`,
-    { method: "POST", headers: readHeaders(workspaceTarget, options), signal: options.signal },
+    { method: "POST", operation: "read", headers: readHeaders(workspaceTarget, options), signal: options.signal },
   ));
   assertSessionCatalogNodes(page.items, "会话目录刷新");
   assertCatalogScope(page, workspaceTarget, options);

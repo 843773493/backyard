@@ -26,6 +26,7 @@ from app.domain.itemized.execution_admission import (
     InternalExecutionIntent,
     InternalExecutionInterrupt,
     TurnExecutionIdentity,
+    TurnExecutionInterrupt,
 )
 from app.domain.itemized.execution_queue import (
     ComposerAdmissionDelivery,
@@ -416,7 +417,7 @@ class MessageService:
         binding = job.execution_binding
         if isinstance(binding, TurnExecutionIdentity):
             # 正文与调度输入共用原快照；不在同次同步准入内重新打开、定位同一个库。
-            with saver.open_user_input_snapshot(job.session_id, job.thread_id, job.job_id) as snapshot:
+            with saver.open_job_input_snapshot(job.session_id, job.thread_id, job.job_id) as snapshot:
                 admission, frozen = saver.accepted_user_message(
                     job.session_id, thread_id=job.thread_id,
                     job_id=job.job_id, message_id=job.message_id, snapshot=snapshot,
@@ -601,6 +602,16 @@ class MessageService:
         if self._checkpointer is None:
             raise RuntimeError("MessageService 未配置 execution admission owner")
         return self._checkpointer.execution_admission_for_job(session_id, thread_id=thread_id, job_id=job_id)
+
+    def turn_execution_interrupt(self, admission: ExecutionAdmission) -> TurnExecutionInterrupt | None:
+        if self._checkpointer is None:
+            raise RuntimeError("MessageService 缺少 Turn 中断 owner")
+        return self._checkpointer.turn_execution_interrupt(admission)
+
+    def request_turn_execution_interrupt(self, request: TurnExecutionInterrupt) -> TurnExecutionInterrupt | str:
+        if self._checkpointer is None:
+            raise RuntimeError("MessageService 缺少 Turn 中断 owner")
+        return self._checkpointer.request_turn_execution_interrupt(request)
 
     def execution_queue_record(self, session_id: str, thread_id: str, job_id: str) -> ExecutionQueueRecord:
         if self._checkpointer is None:

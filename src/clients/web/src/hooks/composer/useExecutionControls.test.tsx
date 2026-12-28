@@ -15,7 +15,7 @@ afterEach(() => {
 });
 
 const snapshot = { session_id: "ses_control", thread_id: "thr_control", job_id: null,
-  execution_id: "exec_lost", state: "paused" as const, advancement_paused: true, can_resume: true };
+  execution_id: "exec_lost", pause_id: "pause-original", state: "paused" as const, advancement_paused: true, can_resume: true };
 
 async function until(check: () => boolean): Promise<void> {
   for (let attempt = 0; attempt < 100; attempt++) {

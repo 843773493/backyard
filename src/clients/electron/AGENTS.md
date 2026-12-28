@@ -6,7 +6,7 @@ Electron 桌面客户端的最小宿主边界；桌面 renderer 入口位于同�
 
 ## 可修改内容
 
-- `main/` 中的窗口、应用生命周期、固定存储和共享静态服务启动，以及 `preload/` 中的窗口按钮配色、任务栏徽标和桌面新回复通知桥接。
+- `main/` 中的窗口、应用生命周期、固定存储和共享静态服务启动，以及 `preload/` 中的窗口按钮配色、任务栏徽标和桌面会话通知桥接。
 
 ## 不可修改内容
 
@@ -25,4 +25,4 @@ Electron 桌面客户端的最小宿主边界；桌面 renderer 入口位于同�
 
 Linux 任务栏徽标要求桌面支持 LauncherEntry，并匹配当前发行的启动项文件名 `backyard-desktop.desktop` 或 `backyard-insiders-desktop.desktop`。便携包用户可在此启动项的 `Exec` 中使用解压后的 `backyard` 和已有 Gateway 参数。
 
-桌面通知消费 Workbench 首次将会话标为未读的事件和当时的声音偏好。主进程检查整个应用的原生窗口焦点。Windows 安装版使用 Electron 通知 API 和原开始菜单启动项。Linux 使用支持操作按钮的 `notify-send`（0.8 或更高）投递 Freedesktop 通知及声音提示。
+桌面通知消费 Workbench 的新回复和新留言提醒，共用声音偏好。主进程检查整个应用的原生窗口焦点。Windows 安装版使用 Electron 通知 API 和原开始菜单启动项。Linux 使用支持操作按钮的 `notify-send`（0.8 或更高）投递 Freedesktop 通知及声音提示。

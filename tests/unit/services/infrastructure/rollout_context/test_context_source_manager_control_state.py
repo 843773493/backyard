@@ -36,6 +36,7 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.delta i
     source_content_hash,
 )
 from tests.support.graph_binding import TEST_THREAD_GRAPH_BINDING_JSON
+from tests.support.rollout.context_registry import commit_source_control
 from tests.unit.services.infrastructure.rollout_context.conftest import SourceSealCase
 
 SESSION_ID = "ses_019bfb6b5f3c72178c7e8393ce89e7a6"
@@ -177,7 +178,22 @@ def test_control_state_round_trip_records_identity_and_revisions(
     assert datetime.fromisoformat(stored.updated_at).tzinfo is not None
 
 
-def test_repeated_register_does_not_rewrite_unchanged_control_state(
+def test_registration_and_observation_read_only_in_control_transaction(
+    monkeypatch, control_state_port: RolloutCheckpointSaver, owner: ContextSourceOwnerKey,
+) -> None:
+    manager = ContextSourceManager(owner=owner, control_state_port=control_state_port)
+    with monkeypatch.context() as patch:
+        patch.setattr(control_state_port, "load_context_source_control_states",
+                      lambda *args, **kwargs: pytest.fail("写入控制状态前不应另开读取快照"))
+        manager.register(_descriptor(), tracking_status="tracked")
+        manager.observe("skill:debugging", "v1\n", revision=V1_REVISION).require_tracked()
+    stored, = control_state_port.load_context_source_control_states(owner)
+    assert stored.latest_revision == V1_REVISION
+    assert stored.latest_visible_committed_revision is None
+
+
+def test_repeated_register_does_not_reread_or_rewrite_unchanged_control_state(
+    monkeypatch,
     manager: ContextSourceManager,
     control_state_port: RolloutCheckpointSaver,
     seal_sources,
@@ -185,8 +201,13 @@ def test_repeated_register_does_not_rewrite_unchanged_control_state(
     _track_skill(manager, seal_sources)
     before = control_state_port.load_context_source_control_states(manager._owner)
 
-    manager.register(_descriptor())
-    manager.register(_descriptor())
+    with monkeypatch.context() as patch:
+        patch.setattr(control_state_port, "load_context_source_control_states",
+                      lambda *args, **kwargs: pytest.fail("重复绑定未变化的描述符不应再次查询控制库"))
+        patch.setattr(control_state_port, "context_source_control_batch",
+                      lambda *args, **kwargs: pytest.fail("重复绑定未变化的描述符不应再次申请写事务"))
+        manager.register(_descriptor())
+        manager.register(_descriptor())
 
     assert control_state_port.load_context_source_control_states(manager._owner) == before
 
@@ -424,7 +445,7 @@ def test_competing_skill_tracking_has_one_durable_winner(source_seal_case, opera
         latest_revision=f"revision-{index}", latest_visible_committed_revision=None,
     ) for index, name in enumerate(("demo", " demo "))]
     if operation == "track":
-        candidates = [replace(port.apply_context_source_control_mutation(ContextSourceControlMutation(
+        candidates = [replace(commit_source_control(port, ContextSourceControlMutation(
             "register", replace(state, tracking_status="untracked"),
         )).state, tracking_status="tracked") for state in candidates]
     before = {state.source_id: state for state in port.load_context_source_control_states(owner)}
@@ -433,7 +454,7 @@ def test_competing_skill_tracking_has_one_durable_winner(source_seal_case, opera
     def track(state: ContextSourceControlState) -> ContextSourceControlState | ContextSourceTrackingStateConflict:
         barrier.wait(timeout=5)
         try:
-            return port.apply_context_source_control_mutation(ContextSourceControlMutation(operation, state)).state
+            return commit_source_control(port, ContextSourceControlMutation(operation, state)).state
         except ContextSourceTrackingStateConflict as error:
             return error
 

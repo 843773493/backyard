@@ -143,7 +143,8 @@ def restore_schema20(connection: sqlite3.Connection) -> None:
             content_length INTEGER NOT NULL, content_hash TEXT NOT NULL,
             visibility TEXT NOT NULL, commit_id INTEGER NOT NULL, created_at TEXT NOT NULL
         );
-        INSERT INTO messages SELECT * FROM messages_v21;
+        INSERT INTO messages SELECT message_sequence,message_id,turn_id,execution_id,role,jsonl_offset,jsonl_length,
+            content_length,content_hash,visibility,commit_id,created_at FROM messages_v21;
         DROP TABLE messages_v21;
         CREATE INDEX messages_turn_index ON messages(turn_id, message_sequence);
         CREATE INDEX messages_role_index ON messages(role, message_sequence);

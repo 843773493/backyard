@@ -1,12 +1,19 @@
 """当前 rollout 的单事务封存、失败回滚与重启恢复。"""
 
+import multiprocessing
+import os
 import sqlite3
 import subprocess
 import sys
 from dataclasses import replace
+from datetime import UTC, datetime
 
 import pytest
 
+from app.core.identifier import create_uuid_hex
+from app.domain.itemized.epoch.tool_set import ToolSetSnapshot
+from app.domain.itemized.execution_admission import TurnExecutionIdentity
+from app.domain.itemized.execution_queue import ComposerQueueInput, ExecutionQueueInput
 from app.domain.itemized.hashing import sha256_jcs
 from app.domain.itemized.identity.refs import ToolSetRef
 from app.domain.itemized.plans.request import ContextRequestPlan
@@ -16,9 +23,20 @@ from app.services.infrastructure.rollout_context.checkpoint.saver import (
 from app.services.infrastructure.rollout_context.runtime.composer import (
     ContextPlanComposer,
 )
+from app.services.infrastructure.rollout_context.runtime.context_sources.context_source_control_state import (
+    ContextSourceOwnerKey,
+)
+from app.services.infrastructure.rollout_context.runtime.context_sources.context_source_manager import (
+    ContextSourceManager,
+)
+from tests.integration.backend.sessions.rollout_context.test_rollout_checkpoint_saver import (
+    _execution_scope,
+)
+from tests.support.model_stream.frozen_provider import frozen_provider_wire
 from tests.support.rollout.context_registry import (
     registry_db as registry_db,  # noqa: PLC0414 - 显式注入 pytest fixture
 )
+from tests.support.session_catalog_owner import fixture_catalog_scope
 
 __all__ = ["registry_db"]
 
@@ -332,3 +350,111 @@ with fixture_catalog_scope():
         1,
     )
     assert restarted._storage.storage.jsonl_path(session).read_bytes() == original
+
+
+def _prepare_guidance(saver, session, thread, wire, activation):
+    admission = saver.execution_admission_for_job(session, thread_id=thread, job_id="steer-job")
+    with _execution_scope(admission):
+        manager = ContextSourceManager(owner=ContextSourceOwnerKey(session, thread), control_state_port=saver)
+        return saver.prepare_context_for_provider(
+            session, thread, turn_id=admission.turn_id, execution_id=admission.execution_id,
+            plan_creation_idempotency_key="steer-create", seal_idempotency_key="steer-seal",
+            request_messages=(), context_source_manager=manager,
+            tool_set_supplier=lambda: ToolSetSnapshot(selection_revision=sha256_jcs({}), tools=()),
+            **wire, **activation,
+        )
+
+
+def _crash_guidance_worker(sessions, session, thread, committed, model_call_id, snapshot_id):
+    with fixture_catalog_scope(), RolloutCheckpointSaver(sessions) as saver:
+        storage = saver._storage.storage
+        commit = storage._commit_connection
+
+        def crash(connection):
+            if not connection.execute("SELECT 1 FROM execution_queue WHERE composer_result='applied'").fetchone():
+                commit(connection)
+                return
+            rows = connection.execute(
+                "SELECT commit_kind,jsonl_start_offset,jsonl_end_offset FROM storage_commits ORDER BY commit_id DESC LIMIT 2"
+            ).fetchall()
+            (_, begin, end), (_, previous, boundary) = rows
+            assert [row[0] for row in rows] == ["item_convergence", "assembly_sealed"]
+            assert previous == boundary == begin < end
+            assert storage.jsonl_path(session, thread_id=thread).stat().st_size == end
+            if committed:
+                commit(connection)
+            os._exit(66)
+
+        storage._commit_connection = crash
+        snapshot = saver.read_resource_activation_snapshot(session, thread_id=thread, activation_snapshot_id=snapshot_id)
+        activation = {"model_call_id": model_call_id, "activation_snapshot": snapshot}
+        wire = frozen_provider_wire("steer-model", "chat_completions")
+        _prepare_guidance(saver, session, thread, wire, activation)
+        raise AssertionError("未到达引导采用提交边界")
+
+
+@pytest.mark.parametrize("committed", [False, True], ids=["before-commit", "after-commit"])
+def test_guidance_seal_process_exit_and_retry(
+    tmp_path, session_bundle_factory, frozen_provider_activation, committed,
+):
+    sessions = tmp_path / "sessions"
+    session = f"ses_{create_uuid_hex()}"
+    session_bundle_factory(sessions, session)
+    now = datetime.now(UTC).isoformat()
+    identity = TurnExecutionIdentity("steer-job", "steer-turn", "steer-admission")
+    submission = {
+        "operation_id": "guide-operation", "message_id": "guide-message", "submission_hash": sha256_jcs("补充信息"),
+        "delivery": "start_or_steer_turn",
+        "frozen": ComposerQueueInput("default", "default", None, None, now, "补充信息", "text", {}),
+    }
+    with RolloutCheckpointSaver(sessions) as saver:
+        storage = saver._storage.storage
+        thread = storage.main_thread_id(session)
+        saver.accept_turn(
+            session, thread_id=thread, accepted_ingress_id="root", acceptance_idempotency_key="root-accept",
+            job_id=identity.job_id, turn_id=identity.turn_id, admission_idempotency_key=identity.admission_idempotency_key,
+            payload="原始输入", root_item_id="item-root", queue_input=ExecutionQueueInput(
+                identity, "root", "default", "default", "after_execution", None, None, now,
+            ),
+        )
+        claim = saver.claim_execution_queue(session, thread, job_id=identity.job_id, claim_owner="test", previous_generation=0)
+        saver.start_execution_queue(session, thread, job_id=identity.job_id, claim_owner="test", claim_generation=claim.claim_generation)
+        pending = saver.enqueue_composer_input(session, thread, **submission)
+        assert pending.disposition == "pending_steering"
+        admission = saver.execution_admission_for_job(session, thread_id=thread, job_id=identity.job_id)
+        with _execution_scope(admission):
+            activation = frozen_provider_activation(saver, plan_creation_idempotency_key="steer-create")
+        wire = frozen_provider_wire("steer-model", "chat_completions")
+        path = storage.jsonl_path(session, thread_id=thread)
+        prefix = path.read_bytes()
+    snapshot = activation["activation_snapshot"]
+    worker = multiprocessing.get_context("spawn").Process(
+        target=_crash_guidance_worker, args=(sessions, session, thread, committed, activation["model_call_id"], snapshot.activation_snapshot_id),
+    )
+    worker.start()
+    worker.join(60)
+    if worker.is_alive():
+        worker.kill()
+        worker.join()
+    assert worker.exitcode == 66
+    appended = path.read_bytes()
+    assert appended.startswith(prefix) and len(appended) > len(prefix)
+    with RolloutCheckpointSaver(sessions) as cold:
+        storage = cold._storage.storage
+        storage.initialize(session, thread_id=thread)
+        assert path.read_bytes() == (appended if committed else prefix)
+        receipt = cold.enqueue_composer_input(session, thread, **submission)
+        assert receipt.disposition == ("applied" if committed else "pending_steering")
+        assert receipt.received_commit_id == pending.received_commit_id
+        with storage.read_connection(session, thread) as connection:
+            assert connection.execute("SELECT count(*) FROM context_assemblies").fetchone() == (int(committed),)
+            assert connection.execute("SELECT count(*) FROM item_catalog WHERE item_id='item-guide-message'").fetchone() == (int(committed),)
+        if not committed:
+            _prepare_guidance(cold, session, thread, wire, activation)
+        settled = cold.enqueue_composer_input(session, thread, **submission)
+        assert settled.disposition == "applied" and settled.received_commit_id == pending.received_commit_id
+        with storage.read_connection(session, thread) as connection:
+            assert connection.execute("SELECT count(*) FROM turn_records").fetchone() == (1,)
+            assert connection.execute("SELECT count(*) FROM context_assemblies").fetchone() == (1,)
+            assert connection.execute("SELECT count(*) FROM model_calls").fetchone() == (0,)
+        assert [item.item_id for item in cold.read_canonical_items(session, thread)] == ["item-root", "item-guide-message"]

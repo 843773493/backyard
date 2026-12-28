@@ -412,41 +412,66 @@ def pytest_sessionfinish(session, exitstatus):
 
 
 def test_shared_model_stream_config_belongs_to_run_not_first_parameter(run_artifact_project, artifact_project: Path) -> None:
-    config_path = Path.cwd() / "configs/tests/model_stream/model_stream.jsonc"
+    config_path = Path.cwd() / "configs/tests/model_stream/model_stream_chat_basic.jsonc"
     for relative in (
         "tests/fixtures/model_stream/handwritten/openai_chat/basic-text.json",
-        "configs/tests/model_stream/model_stream_web_basic_chat_tool_loop.jsonc",
-        "configs/tests/model_stream/model_stream_schema.jsonc",
+        "tests/fixtures/model_stream/scenarios/basic-text.jsonc",
     ):
         target = artifact_project / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(Path.cwd() / relative, target)
     with (artifact_project / "tests/conftest.py").open("a", encoding="utf-8") as stream:
         stream.write('''
-from tests.e2e.conftest import e2e_model_stream_runtime_config_path
+from tests.e2e.conftest import e2e_model_stream_inputs, e2e_model_stream_runtime_config_path
 
 @pytest.fixture(scope="module")
 def e2e_model_stream_config_path():
     return CONFIG_PATH
 
 @pytest.fixture(scope="module")
-def e2e_model_stream_mode():
-    return "record"
+def module_upstream():
+    from tests.harness.python.upstream import UpstreamSelection
+    return UpstreamSelection("record", frozenset({"model"}))
 '''.replace("CONFIG_PATH", repr(str(config_path))))
     source = '''
 import json
 from pathlib import Path
+import httpx
 import pytest
+from app.testing.model_stream import (ModelCallIdentity, ModelStreamHTTPTransport, get_protocol_codec,
+                                      load_model_stream_config, load_scenario, replay_model_call)
 from tests.harness.python.run_context import TestRunContext
 
+@pytest.fixture(scope="module")
+def model_client(e2e_model_stream_runtime_config_path):
+    config = load_model_stream_config(e2e_model_stream_runtime_config_path).transport
+    scenario = load_scenario(config.fixture_root, config.scenario_id)
+    template = scenario.cassette.interactions[0]
+    codec = get_protocol_codec(template.protocol)
+    wire = b"".join(codec.encode(frame) for frame in template.response.frames)
+    transport = ModelStreamHTTPTransport(
+        scenario=scenario, mode=config.mode, replay_policy=config.replay_policy, artifact_root=config.artifact_root,
+        sync_live_transport=httpx.MockTransport(lambda req: httpx.Response(200, content=wire)),
+    )
+    with httpx.Client(transport=transport) as client:
+        yield client, template.request.url, wire
+
 @pytest.mark.parametrize("value", ["first", "second"])
-def test_case(e2e_model_stream_runtime_config_path, value):
+def test_case(e2e_model_stream_runtime_config_path, value, model_client):
     context = TestRunContext.from_test_file(Path(__file__))
     config = json.loads(Path(e2e_model_stream_runtime_config_path).read_text())
     destination = Path(config["model_stream"]["transport"]["recording"]["artifact_root"])
     assert destination == context.run_root / "artifacts/model-stream"
+    client, url, wire = model_client
+    identity = ModelCallIdentity("ses_00000000400070008000000000000000", "thr_00000000400070008000000000000000",
+                                 f"00000000-4000-7000-8000-00000000000{1 if value == 'first' else 2}")
+    with replay_model_call(identity):
+        assert client.post(url, json={"model": "fixture-chat", "stream": True,
+                                     "messages": [{"role": "user", "content": value}]}).content == wire
 '''
     for scenario in (source, source):
         result, _, receipts = run_artifact_project(scenario)
         assert result.returncode == 0, result.stdout + result.stderr
         assert len(receipts) == 2
+        assert all(item["upstream"]["sent"] == 2 for item in receipts)
+        assert receipts[0]["upstream"]["manifest"] == receipts[1]["upstream"]["manifest"]

@@ -930,12 +930,18 @@ async def test_definition_sync_uses_exact_source_and_keeps_credentials_at_destin
         "instructions": {"system_prompt": "同步配置验收"},
         "derived_tasks": {"composer_predictions": {"enabled": True, "model_plan_id": "sync-plan"}}}},
     }}}
+    source["settings"]["workspace"]["agents"]["local-only"] = {
+        "name": "仅本机", "model_plan_id": "sync-plan", "instructions": {"system_prompt": "Bearer private-token-for-test"},
+    }
     await case.save(source, "definition-sync-setup", url=workspace_url)
     source_path = case.workspace / ".bkyd/workspace.jsonc"
     original_source = source_path.read_bytes()
 
-    async def exported(kind: str, *ids: str, url: str = workspace_url) -> dict:
-        response = await case.client.get(url + "/definition-sync", params=[("kind", kind), *(("item", key) for key in ids)])
+    async def exported(*ids: str, url: str = workspace_url, revision: str | None = None) -> dict:
+        params = [("item", key) for key in ids]
+        if ids:
+            params.append(("source_revision", revision or (await exported(url=url))["source_revision"]))
+        response = await case.client.get(url + "/definition-sync", params=params)
         assert response.status_code == 200, response.text
         assert response.headers["X-Request-ID"] == response.json()["request_id"] == "provider-edit"
         for secret in ("SYNC_SOURCE_CREDENTIAL", "only-at-source", "private-extension", "secret:sec_", "#/profiles/",
@@ -943,36 +949,99 @@ async def test_definition_sync_uses_exact_source_and_keeps_credentials_at_destin
             assert secret not in response.text
         return response.json()["data"]
 
-    async def preview(kind: str, ids: tuple[str, ...], status: int, *, write: bool = False) -> dict:
-        target = await case.document()
-        intent = _request(target, parse_source_text(target["jsonc"]), "definition-sync-" + kind)
-        before = case.source.read_bytes()
-        response = await case.client.post(URL + "/definition-sync", json={"intent": intent, "kind": kind,
-            "definitions": (await exported(kind, *ids))["definitions"]})
+    target = await case.document()
+    draft = parse_source_text(target["jsonc"])
+    draft["profiles"]["primary"]["settings"]["model_options"]["request_options"] = {"parameters": {"top_p": 0.82}}
+    draft["settings"]["workspace"]["agents"]["default"]["name"] = "未保存名称"
+    intent = _request(target, draft, "definition-sync-batch")
+    before = case.source.read_bytes()
+
+    async def preview(definitions: dict, status: int = 200) -> dict:
+        kind, *related = definitions
+        response = await case.client.post(URL + "/definition-sync", json={
+            "intent": intent, "kind": kind, "definitions": definitions[kind],
+            "related_definitions": {key: definitions[key] for key in related},
+        })
         assert response.status_code == status, response.text
         assert case.source.read_bytes() == before
-        if status != 200:
-            return response.json()
-        data = response.json()["data"]
-        if write:
-            saved = await case.client.put(URL, json={**intent, "jsonc": data["jsonc"]})
-            assert saved.status_code == 200 and saved.json()["data"]["edit"]["source_saved"], saved.text
-        return data
+        return response.json()["data"] if status == 200 else response.json()
 
-    assert "sync-new" not in (await exported("providers", url=URL))["labels"]
-    assert "sync-new/main" in (await exported("providers"))["labels"]
-    assert (await exported("providers", "source-chatgpt", "edit-unused"))["definitions"]["source-chatgpt"]["options"][
-        "custom_llm_provider"] == "chatgpt"
-    assert "sync-plan" in str(await preview("agents", ("sync-agent",), 422))
-    assert "sync-new/main" in str(await preview("model_plans", ("sync-plan",), 422))
-    providers = await preview("providers", ("edit-primary/main", "sync-new"), 200, write=True)
-    assert providers["updates"] == ["edit-primary/main"]
-    assert set(providers["additions"]) == {"sync-new", "sync-new/main"}
-    assert set(providers["credentials_missing"]) == {"sync-new", "sync-new/main"}
-    assert "edit-primary/extra" not in providers["jsonc"]
-    assert "SYNC_SOURCE_CREDENTIAL" not in providers["jsonc"]
-    await preview("model_plans", ("sync-plan",), 200, write=True)
-    await preview("agents", ("sync-agent",), 200, write=True)
+    response = await case.client.get("/api/v1/config/definition-sync/sources")
+    assert response.status_code == 200, response.text
+    directory = response.json()["data"]
+    assert directory["layer_by_key"]["workspace_root_mutable_override"] == "workspace"
+    assert all(not node["definition_path"] for node in directory["nodes"])
+    for private in ("sync-new", "only-at-source", "secret:sec_", "api_key", str(case.workspace), "\"jsonc\":"):
+        assert private not in response.text
+    assert "providers/sync-new" not in (await exported(url=URL))["labels"]
+    catalog = await exported()
+    assert "providers/sync-new/main" in catalog["labels"]
+    assert not catalog["definitions"]
+    blocked = await case.client.get(workspace_url + "/definition-sync", params={
+        "source_revision": catalog["source_revision"], "item": "agents/local-only",
+    })
+    assert blocked.status_code == 422 and "private-token-for-test" not in blocked.text
+    assert (await exported("providers/source-chatgpt", "providers/edit-unused"))["definitions"]["providers"][
+        "source-chatgpt"]["options"]["custom_llm_provider"] == "chatgpt"
+    selected = await exported("agents/sync-agent", "model_plans/sync-plan", "providers/edit-primary/main",
+                              "providers/sync-new", revision=catalog["source_revision"])
+    assert "providers/sync-new/request_options" in selected["omitted_paths"]
+    batch = selected["definitions"]
+    assert "sync-plan" in str(await preview({"agents": batch["agents"]}, 422))
+    assert "sync-new/main" in str(await preview({"model_plans": batch["model_plans"]}, 422))
+    for private in ("Bearer private-token-for-test", "https://user:pass@private.example",
+                    "/home/private-user/token", r"D:\private-user\credentials", "api_key=private-value"):
+        unsafe = deepcopy(batch)
+        unsafe["agents"]["sync-agent"]["instructions"]["system_prompt"] = f"请读取 {private}"
+        rejection = await preview(unsafe, 422)
+        assert "本机路径" in str(rejection) and private not in str(rejection)
+    for node in (batch["agents"]["sync-agent"]["derived_tasks"]["composer_predictions"],
+                 batch["providers"]["sync-new"]["options"]["api_mode"]["model_info"]):
+        node["future_private_field"] = "not-for-preview"
+        assert "not-for-preview" not in str(await preview(batch, 422))
+        del node["future_private_field"]
+    # 备用模型属于有序数组。只导入显式参数时，应按模型身份保留目标独有的选项。
+    draft_plan = draft["settings"]["workspace"]["llm"]["model_plans"]["edit-main"]
+    draft_plan["fallbacks"][0]["request_options"] = {"parameters": {"top_p": 0.81}}
+    plan = {"name": "编辑测试", "primary": PRIMARY, "fallbacks": [
+        {**FALLBACK, "request_options": {"parameters": {"temperature": 0.4}}},
+    ]}
+    previous_jsonc = intent["jsonc"]
+    intent["jsonc"] = json.dumps(draft)
+    planned = await preview({"model_plans": {"edit-main": plan}})
+    planned_llm = parse_source_text(planned["jsonc"])["settings"]["workspace"]["llm"]
+    assert planned_llm["model_plans"]["edit-main"]["fallbacks"][0]["request_options"] == {
+        "parameters": {"top_p": 0.81, "temperature": 0.4},
+    }
+    intent["jsonc"] = planned["jsonc"]
+    assert (await preview({"model_plans": {"edit-main": plan}}))["unchanged"] == ["model_plans/edit-main"]
+    intent["jsonc"] = previous_jsonc
+    conflict = deepcopy(batch)
+    conflict["providers"]["edit-primary"]["options"]["endpoint"] = "https://different.example/v1"
+    assert "目标服务地址" in str(await preview(conflict, 422))
+    data = await preview(batch)
+    assert "未保存名称" in data["jsonc"] and "// 保留来源注释" in data["jsonc"]
+    assert parse_source_text(data["jsonc"])["profiles"]["primary"] == draft["profiles"]["primary"]
+    assert data["updates"] == ["providers/edit-primary/main"]
+    assert set(data["additions"]) == {"providers/sync-new", "providers/sync-new/main", "model_plans/sync-plan", "agents/sync-agent"}
+    assert set(data["credentials_missing"]) == {"providers/sync-new", "providers/sync-new/main"}
+    assert "SYNC_SOURCE_CREDENTIAL" not in data["jsonc"]
+    intent["jsonc"] = data["jsonc"]
+    repeated = await preview(batch)
+    assert data["candidate_digest"] == repeated["candidate_digest"]
+    assert "/agents/default/name" in data["effective_paths"]
+    assert "/agents/sync-agent/name" in data["shadowed_paths"]
+    assert set(data["restart_paths"]) <= set(data["effective_paths"])
+    assert repeated["jsonc"] == data["jsonc"]
+    assert not repeated["additions"] and not repeated["updates"] and not repeated["changed_paths"]
+    assert set(repeated["unchanged"]) == set(data["additions"] + data["updates"])
+    saved = await case.client.put(URL, json=intent)
+    assert saved.status_code == 200 and saved.json()["data"]["edit"]["source_saved"], saved.text
+    # 父级已变，旧目录不能继续导出。
+    stale = await case.client.get(workspace_url + "/definition-sync", params={
+        "source_revision": catalog["source_revision"], "item": "agents/sync-agent",
+    })
+    assert stale.status_code == 409
     assert source_path.read_bytes() == original_source
     saved = parse_source_text(case.source.read_text())
     assert saved["profiles"]["primary"]["settings"]["model_options"]["api_key"] == "secret:sec_" + "1" * 32

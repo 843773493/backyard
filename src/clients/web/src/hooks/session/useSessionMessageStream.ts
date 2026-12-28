@@ -8,7 +8,7 @@ import {
   applyMessageStreamEvent,
   createMessageStreamState,
   isTerminalStatus,
-  releaseCommittedToolBodies,
+  messageStreamProjectionFits,
   writeMessageStreamCache,
   type MessageStreamState,
 } from "../../state/messageStream/index";
@@ -40,6 +40,7 @@ type TranscriptOwner = {
 // 一个页面对同一目标 Thread 只保留一份实时投影和续点；阅读状态仍属于各个视图。
 const transcriptKey = (port: number, owner: TranscriptOwner) =>
   JSON.stringify([port, owner.workspaceRequestKey, owner.sessionId, owner.threadId]);
+const MAX_PAGE_TRANSCRIPTS = 16;
 const observations = new Map<string, {
   add: (listener: TranscriptListener) => () => void;
   restart: () => void;
@@ -58,6 +59,10 @@ export function observeTranscript(
   if (existing) {
     if (reload) existing.restart();
     return existing.add(listener);
+  }
+  if (observations.size >= MAX_PAGE_TRANSCRIPTS) {
+    listener.failure?.("当前页面已达到正文观察上限，请关闭其他会话视图后重新同步");
+    return () => {};
   }
 
   let connection: AbortController | undefined;
@@ -101,8 +106,9 @@ export function observeTranscript(
     let baselineFor: string | null = null;
     void streamThreadTranscript(port, owner, {
       signal: controller.signal,
-      cursor: () => current && (!position || position.active_turn_stream_id === current.turnStreamId)
-        ? { turnStreamId: current.turnStreamId, afterSeq: current.lastEventSeq }
+      cursor: () => current?.streamEpoch && !current.requiresSnapshot && position?.active_turn_stream_id === current.turnStreamId
+        && position.stream_epoch === current.streamEpoch
+        ? { turnStreamId: current.turnStreamId, streamEpoch: current.streamEpoch, afterSeq: current.lastEventSeq }
         : null,
       onDisconnected: error => {
         if (controller.signal.aborted) return;
@@ -115,12 +121,14 @@ export function observeTranscript(
       },
       onHistoryVersion: next => {
         if (controller.signal.aborted) return;
-        const initial = firstPosition;
+        const replaced = position?.active_turn_stream_id === next.active_turn_stream_id
+          && position.stream_epoch !== next.stream_epoch;
+        const initial = firstPosition || replaced;
         firstPosition = false;
         position = next;
         if (initial) {
           baselineFor = next.active_turn_stream_id;
-          if (current && current.turnStreamId !== baselineFor) {
+          if (current && (current.turnStreamId !== baselineFor || current.streamEpoch !== next.stream_epoch)) {
             current = null;
             jobId = undefined;
           }
@@ -153,13 +161,17 @@ export function observeTranscript(
             || source.workspaceId && event.workspace_id && source.workspaceId !== event.workspace_id)) {
             throw new Error("Thread 正文恢复快照归属不一致");
           }
-          source = createMessageStreamState(owner.sessionId, event.turn_id, event.turn_stream_id,
-            key, owner.threadId);
+          if (!source || source.turnStreamId !== event.turn_stream_id || source.streamEpoch !== position?.stream_epoch) {
+            source = createMessageStreamState(owner.sessionId, event.turn_id, event.turn_stream_id,
+              key, owner.threadId);
+          }
           jobId = undefined;
         }
         baselineFor = null;
         const next = applyMessageStreamEvent(source, event);
         if (next.connectionStatus === "gap") {
+          // 同代重播从缺口前的水位继续。队列超限则撤销续点，由服务端重新交付基线。
+          if (next.requiresSnapshot || (next.pendingEvents.length && !notices)) current = next;
           throw new RealtimeDisconnectedError(next.protocolError ?? "Thread 正文存在增量缺口");
         }
         const additions = notices && notices.projection_epoch === position?.projection_epoch
@@ -171,13 +183,20 @@ export function observeTranscript(
         const contextNotices = missingNotices?.length
           ? [...(priorNotices ?? []), ...missingNotices] : priorNotices;
         if (next === source && contextNotices === source.contextNotices) return;
-        jobId = event.job_id ?? jobId;
-        publish(releaseCommittedToolBodies({
+        const projection = {
           ...next,
+          streamEpoch: position?.stream_epoch ?? undefined,
           contextNotices,
           lastEventReceivedAt: (event.type === "tool.started" || event.type === "block.started")
             ? performance.now() : undefined,
-        }, event.type));
+        };
+        if (!messageStreamProjectionFits(projection)) {
+          if (event.type === "stream.snapshot") throw new Error("Thread 正文快照超过页面展示上限，请从已提交历史查看");
+          current = { ...source, pendingEvents: [], requiresSnapshot: true };
+          throw new RealtimeDisconnectedError("Thread 正文超过页面展示上限，正在重新读取快照");
+        }
+        jobId = event.job_id ?? jobId;
+        publish(projection);
       },
     }).catch(error => {
       if (controller.signal.aborted) return;
@@ -293,7 +312,8 @@ export function useSessionMessageStream({
           let remaining: Map<string, MessageStreamState> | undefined;
           for (const [key, stream] of previous.messageStreamsByTurnStream) {
             if (stream.sessionCacheKey !== sessionCacheKey || stream.threadId !== threadId
-              || stream.turnStreamId === version.active_turn_stream_id || isTerminalStatus(stream.streamStatus)) continue;
+              || (stream.turnStreamId === version.active_turn_stream_id && stream.streamEpoch === version.stream_epoch)
+              || isTerminalStatus(stream.streamStatus)) continue;
             remaining ??= new Map(previous.messageStreamsByTurnStream);
             remaining.delete(key);
           }

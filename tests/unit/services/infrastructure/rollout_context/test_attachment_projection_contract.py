@@ -40,6 +40,21 @@ def attachment_projection_case():
     return source, target, payload, calls, RolloutAttachmentProjection(project)
 
 
+def test_message_updates_select_only_attachment_fields(attachment_projection_case):
+    source, target, payload, calls, owner = attachment_projection_case
+    assert not owner.message_updates("session", "thread", {
+        "content": [{"type": "text", "text": source}], "response_metadata": {"model": "sample"},
+    })
+    assert calls == []
+    data = {"content": payload["content"], "response_metadata": {"attachments": payload["attachments"]}}
+    original = deepcopy(data)
+    updates = owner.message_updates("session", "thread", data)
+    assert updates["content"][1]["metadata"]["directory_uri"] == target
+    assert updates["response_metadata"]["attachments"][0]["directory_uri"] == target
+    assert len(calls) == 1
+    assert data == original
+
+
 def test_projection_updates_all_directory_coordinates_without_mutating_canonical(attachment_projection_case):
     source, target, payload, calls, owner = attachment_projection_case
     frozen = canonical_json_bytes(payload)

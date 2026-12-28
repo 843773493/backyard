@@ -1,4 +1,4 @@
-"""rollout schema 自省与 commit-offset 校验；正文复用 storage 的有界校验回执。"""
+"""rollout schema 自省与 commit-offset 校验；按已提交坐标核验正文。"""
 
 from __future__ import annotations
 
@@ -17,8 +17,7 @@ from app.services.infrastructure.rollout_context.storage.catalog.history_scope i
     require_historical_scope,
 )
 from app.services.infrastructure.rollout_context.storage.catalog.integrity import (
-    CatalogBodyValidationCache,
-    validate_catalog_body,
+    read_catalog_body,
     validate_projection_membership,
 )
 from app.services.infrastructure.rollout_context.storage.catalog.view_items.store import (
@@ -61,11 +60,16 @@ class RolloutSchemaIntrospectionMixin:
         connection: sqlite3.Connection,
         checkpoint_ns: str,
     ) -> RolloutManifest:
-        # 入口已校验格式和 schema；一次读取同一条 meta，不在 manifest 内重复自省结构。
+        # 同一次提交可能包含多个 checkpoint，只有当前命名空间的活动分支头才是恢复位置。
         row = connection.execute(
-            "SELECT rollout_id, active_branch_id, last_message_sequence, projection_epoch, "
-            "last_commit_id, database_state, rollout_format_version, history_view_revision, "
-            "source_overlay_epoch FROM database_meta WHERE singleton_id = 1"
+            "SELECT m.rollout_id,m.active_branch_id,m.last_message_sequence,m.projection_epoch,"
+            "m.last_commit_id,m.database_state,m.rollout_format_version,m.history_view_revision,"
+            "m.source_overlay_epoch,n.checkpoint_ns,n.active_branch_id,n.projection_epoch,c.checkpoint_id "
+            "FROM database_meta m LEFT JOIN checkpoint_namespace_state n ON n.checkpoint_ns=? "
+            "LEFT JOIN branches b ON b.branch_id=n.active_branch_id "
+            "LEFT JOIN checkpoints c ON c.checkpoint_id=b.head_checkpoint_id "
+            "AND c.checkpoint_ns=n.checkpoint_ns AND c.status='active' WHERE m.singleton_id=1",
+            (checkpoint_ns,),
         ).fetchone()
         if row is None:
             raise RuntimeError("rollout database_meta 缺失")
@@ -87,32 +91,17 @@ class RolloutSchemaIntrospectionMixin:
             raise RuntimeError(f"rollout SQLite 状态不可读取: {database_state}")
         if active_branch_id is None:
             raise RuntimeError("database_meta.active_branch_id 缺失")
-        namespace_state = connection.execute(
-            "SELECT active_branch_id, projection_epoch FROM checkpoint_namespace_state WHERE checkpoint_ns = ?",
-            (checkpoint_ns,),
-        ).fetchone()
-        if namespace_state is None:
+        if row[9] is None:
             raise RuntimeError(
                 f"rollout checkpoint namespace 状态缺失: {checkpoint_ns!r}"
             )
         namespace_branch_id = strict_text(
-            namespace_state[0], field="checkpoint_namespace_state.active_branch_id"
+            row[10], field="checkpoint_namespace_state.active_branch_id"
         )
         namespace_projection_epoch = strict_non_negative_int(
-            namespace_state[1], field="checkpoint_namespace_state.projection_epoch"
+            row[11], field="checkpoint_namespace_state.projection_epoch"
         )
-        # 同一次提交可能包含多个 checkpoint，只有当前分支的 head 才是恢复位置。
-        latest = connection.execute(
-            "SELECT c.checkpoint_id FROM branches b "
-            "JOIN checkpoints c ON c.checkpoint_id = b.head_checkpoint_id "
-            "WHERE b.branch_id = ? AND c.checkpoint_ns = ? AND c.status = 'active'",
-            (namespace_branch_id, checkpoint_ns),
-        ).fetchone()
-        latest_checkpoint_id = (
-            strict_text(latest[0], field="checkpoints.checkpoint_id")
-            if latest is not None
-            else None
-        )
+        latest_checkpoint_id = strict_optional_text(row[12], field="checkpoints.checkpoint_id")
         rollout_format = strict_non_negative_int(
             row[6], field="database_meta.rollout_format_version"
         )
@@ -162,13 +151,14 @@ class RolloutSchemaIntrospectionMixin:
         timestamp: str,
     ) -> None:
         existing = connection.execute(
-            "SELECT active_branch_id FROM checkpoint_namespace_state WHERE checkpoint_ns = ?",
+            "SELECT n.active_branch_id,b.branch_id,b.head_view_id FROM checkpoint_namespace_state n "
+            "LEFT JOIN branches b ON b.branch_id=n.active_branch_id AND b.status='active' "
+            "WHERE n.checkpoint_ns=?",
             (checkpoint_ns,),
         ).fetchone()
         if existing is not None:
-            strict_text(
-                existing[0], field="checkpoint_namespace_state.active_branch_id"
-            )
+            strict_text(existing[0], field="checkpoint_namespace_state.active_branch_id")
+            active_branch = existing[1:] if existing[1] is not None else None
         else:
             if checkpoint_ns == _DEFAULT_NAMESPACE:
                 meta = connection.execute(
@@ -196,10 +186,10 @@ class RolloutSchemaIntrospectionMixin:
             if namespace_result.rowcount != 1:
                 raise RuntimeError(f"rollout namespace state 创建失败: {checkpoint_ns!r}")
 
-        active_branch = connection.execute(
-            "SELECT branch_id, head_view_id FROM branches WHERE branch_id = (SELECT active_branch_id FROM checkpoint_namespace_state WHERE checkpoint_ns = ?) AND status = 'active'",
-            (checkpoint_ns,),
-        ).fetchone()
+            active_branch = connection.execute(
+                "SELECT branch_id,head_view_id FROM branches WHERE branch_id=? AND status='active'",
+                (branch_id,),
+            ).fetchone()
         if active_branch is None:
             raise RuntimeError(
                 "active branch 缺失，不能创建 rollout context view"
@@ -237,36 +227,28 @@ class RolloutSchemaIntrospectionMixin:
         """判断目录是否仍是已经移除的旧 rollout 布局。"""
         return (root / "manifest.json").exists() or any(root.glob("segment-*.jsonl"))
 
-    @staticmethod
-    def _validate_schema_state(
-        connection: sqlite3.Connection,
-        *, expected_version: int | None = None,
+    # 仅记最近一次成功的结构校验，不持有连接、事务或业务行。
+    _verified_layout: tuple[Path, int, int, int, int] | None = None
+
+    def _validate_open_schema(
+        self, connection: sqlite3.Connection, index: Path, *, expected_version: int | None = None,
     ) -> None:
-        expected_version = storage_version.ROLLOUT_SCHEMA_VERSION if expected_version is None else expected_version
-        # 普通读写仍检查实时结构；只取所需列名，不把全部列定义搬入 Python 再筛选。
-        for table in ("item_catalog", "context_contributions", "context_assembly_contributions"):
-            if connection.execute(
-                "SELECT 1 FROM pragma_table_info(?) WHERE name='metadata_json'", (table,),
-            ).fetchone() is not None:
-                raise RuntimeError(
-                    "schema-incompatible: 检测到旧实验 v2 metadata 字段形态；"
-                    f"table={table}。原始 JSONL/SQLite 保留，请重建对应 rollout/。"
-                )
-        owner_columns = {
-            row[0] for row in connection.execute(
-                "SELECT name FROM pragma_table_info('database_meta') "
-                "WHERE name IN ('thread_id','history_view_revision','source_overlay_epoch')"
-            )
-        }
-        if "thread_id" not in owner_columns:
-            raise RuntimeError(
-                "schema-incompatible: rollout SQLite 缺少真实 Thread owner；原始 JSONL/SQLite 保留"
-            )
-        for required_meta_column in ("history_view_revision", "source_overlay_epoch"):
-            if required_meta_column not in owner_columns:
-                raise RuntimeError(
-                    f"v2 rollout database_meta 缺少必需字段: {required_meta_column}"
-                )
+        """普通读写在原文件锁内复用未变的 DDL。初始化、迁移和离线审计仍完整自检。"""
+        version = storage_version.ROLLOUT_SCHEMA_VERSION if expected_version is None else expected_version
+        stat = index.stat()
+        cookie = connection.execute("PRAGMA main.schema_version").fetchone()[0]
+        identity = (index, stat.st_dev, stat.st_ino, cookie, version)
+        if stat.st_ino and self._verified_layout == identity:
+            self._validate_schema_rows(connection, version)
+            self._validate_schema_history(connection, version)
+            return
+        self._validate_schema_state(connection, expected_version=version)
+        self._host._validate_reasoning_projection_connection(connection)
+        self._verified_layout = identity
+
+    @staticmethod
+    def _validate_schema_rows(connection: sqlite3.Connection, expected_version: int) -> None:
+        # SQLite 的 schema cookie 不覆盖数据变更，版本、迁移记录及视图顺序仍逐次核实。
         removed_journal = connection.execute(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'compaction_runs'"
         ).fetchone()
@@ -319,6 +301,47 @@ class RolloutSchemaIntrospectionMixin:
                 "rollout JSONL message format 版本不受支持: "
                 f"database={row[1]}, supported={storage_version.MESSAGE_FORMAT_VERSION}"
             )
+
+    @staticmethod
+    def _validate_schema_history(connection: sqlite3.Connection, schema_version: int) -> None:
+        if schema_version >= 26 and connection.execute(
+            "SELECT 1 FROM context_views WHERE creation_sequence<=0 LIMIT 1"
+        ).fetchone() is not None:
+            raise RuntimeError("source-mismatch: context view 缺少已提交创建顺序")
+        validate_schema_journal(connection, schema_version)
+
+    @staticmethod
+    def _validate_schema_state(
+        connection: sqlite3.Connection,
+        *, expected_version: int | None = None,
+    ) -> None:
+        expected_version = storage_version.ROLLOUT_SCHEMA_VERSION if expected_version is None else expected_version
+        # 普通读写仍检查实时结构；只取所需列名，不把全部列定义搬入 Python 再筛选。
+        for table in ("item_catalog", "context_contributions", "context_assembly_contributions"):
+            if connection.execute(
+                "SELECT 1 FROM pragma_table_info(?) WHERE name='metadata_json'", (table,),
+            ).fetchone() is not None:
+                raise RuntimeError(
+                    "schema-incompatible: 检测到旧实验 v2 metadata 字段形态；"
+                    f"table={table}。原始 JSONL/SQLite 保留，请重建对应 rollout/。"
+                )
+        owner_columns = {
+            row[0] for row in connection.execute(
+                "SELECT name FROM pragma_table_info('database_meta') "
+                "WHERE name IN ('thread_id','history_view_revision','source_overlay_epoch')"
+            )
+        }
+        if "thread_id" not in owner_columns:
+            raise RuntimeError(
+                "schema-incompatible: rollout SQLite 缺少真实 Thread owner；原始 JSONL/SQLite 保留"
+            )
+        for required_meta_column in ("history_view_revision", "source_overlay_epoch"):
+            if required_meta_column not in owner_columns:
+                raise RuntimeError(
+                    f"v2 rollout database_meta 缺少必需字段: {required_meta_column}"
+                )
+        RolloutSchemaIntrospectionMixin._validate_schema_rows(connection, expected_version)
+        schema_version = expected_version
         if connection.execute(
             "SELECT 1 FROM sqlite_master WHERE type='index' "
             "AND name='item_catalog_background_result_identity'"
@@ -336,8 +359,6 @@ class RolloutSchemaIntrospectionMixin:
             )}
             if creation_column is None or not required <= registered:
                 raise RuntimeError("schema-incompatible: rollout 缺少 view 创建顺序结构")
-            if connection.execute("SELECT 1 FROM context_views WHERE creation_sequence<=0 LIMIT 1").fetchone() is not None:
-                raise RuntimeError("source-mismatch: context view 缺少已提交创建顺序")
         if schema_version >= 38 and connection.execute(
             "SELECT 1 FROM pragma_table_info('checkpoints') "
             "WHERE name='rewind_base_control_sequence' AND EXISTS ("
@@ -453,15 +474,43 @@ class RolloutSchemaIntrospectionMixin:
             "AND EXISTS (SELECT 1 FROM pragma_table_info('context_assembly_contribution_uses') WHERE name='seal_sequence')",
         ).fetchone() is None:
             raise RuntimeError("schema-incompatible: rollout 缺少封存明细整数键")
-        if schema_version >= 72 and connection.execute(
+        if 72 <= schema_version < 88 and connection.execute(
             "SELECT 1 FROM pragma_table_xinfo('item_catalog') WHERE name='source_revision' AND hidden=2",
         ).fetchone() is None:
             raise RuntimeError("schema-incompatible: rollout 缺少生成的 Item 来源版本")
+        if schema_version >= 88 and connection.execute(
+            "SELECT 1 FROM pragma_table_xinfo('item_catalog') WHERE name='source_revision' AND hidden=0 "
+            "AND NOT EXISTS (SELECT 1 FROM pragma_table_xinfo('item_catalog') WHERE name IN ('content_hash','source_revision_override'))",
+        ).fetchone() is None:
+            raise RuntimeError("schema-incompatible: rollout 缺少显式 Item 来源版本结构")
+        if schema_version >= 89 and connection.execute(
+            "SELECT 1 WHERE (SELECT count(*) FROM pragma_table_info('context_assemblies') "
+            "WHERE name IN ('plan_hash','request_hash') AND [notnull]=0)=2 "
+            "AND EXISTS (SELECT 1 FROM pragma_table_info('context_plans') WHERE name='draft_manifest' AND [notnull]=0) "
+            "AND NOT EXISTS (SELECT 1 FROM pragma_table_info('messages') WHERE name IN ('content_hash','content_length')) "
+            "AND NOT EXISTS (SELECT 1 FROM pragma_table_info('tool_calls') "
+            "WHERE name IN ('argument_hash','argument_length','result_hash','result_length'))",
+        ).fetchone() is None:
+            raise RuntimeError("schema-incompatible: rollout 普通请求采用或消息投影结构不匹配")
+        if schema_version >= 91 and connection.execute(
+            "SELECT 1 FROM pragma_table_info('context_range_roots') WHERE name='max_span' "
+            "AND EXISTS (SELECT 1 FROM pragma_table_info('context_range_segments') WHERE name='directory') "
+            "AND EXISTS (SELECT 1 FROM sqlite_schema WHERE type='view' AND name='context_assembly_all_ranges')",
+        ).fetchone() is None:
+            raise RuntimeError("schema-incompatible: rollout 冻结选段目录结构不匹配")
+        if schema_version >= 90 and connection.execute(
+            "SELECT 1 FROM pragma_table_info('model_calls') WHERE name='provider_received' "
+            "AND (SELECT count(*) FROM pragma_table_info('context_assembly_ranges') "
+            "WHERE name IN ('context_start','run_length','gap_length'))=3 "
+            "AND EXISTS (SELECT 1 FROM sqlite_schema WHERE type='view' AND name='context_assembly_range_members') "
+            "AND EXISTS (SELECT 1 FROM sqlite_schema WHERE type='view' AND name='context_assembly_explicit_selections')",
+        ).fetchone() is None:
+            raise RuntimeError("schema-incompatible: rollout 选集范围或实际派发回执结构不匹配")
         if schema_version >= 73 and connection.execute(
             "SELECT 1 FROM sqlite_schema WHERE name='canonical_item_relations' AND type='table'",
         ).fetchone() is None:
             raise RuntimeError("schema-incompatible: rollout 缺少 canonical 关系索引")
-        validate_schema_journal(connection, schema_version)
+        RolloutSchemaIntrospectionMixin._validate_schema_history(connection, schema_version)
 
     @staticmethod
     def _validate_commit_offsets(
@@ -469,7 +518,6 @@ class RolloutSchemaIntrospectionMixin:
         jsonl_path: Path,
         *,
         validate_jsonl_items: bool = True,
-        cache: CatalogBodyValidationCache | None = None,
     ) -> None:
         """校验 committed offset 的单一权威和 storage commit 链。"""
         # 完整历史审计只用于恢复、迁移与显式完整校验；普通快照只检查当前提交边界。
@@ -503,7 +551,7 @@ class RolloutSchemaIntrospectionMixin:
         # item_sequence 是 INTEGER PRIMARY KEY；合法历史的序号与物理 offset 必须同序。
         # 沿主键扫描后逐条核 offset 连续性，避免完整审计按未索引的 offset 全量排序。
         item_rows = connection.execute(
-            "SELECT item.item_sequence,item.item_id,item.content_hash,item.jsonl_offset,item.jsonl_length,"
+            "SELECT item.item_sequence,item.item_id,item.jsonl_offset,item.jsonl_length,"
             "item.commit_id,item.payload_length,item.source_revision,"
             "execution.session_id,execution.thread_id,turn.session_id,turn.thread_id "
             "FROM item_catalog item "
@@ -520,7 +568,7 @@ class RolloutSchemaIntrospectionMixin:
         # 不再先 GROUP BY 全表，也不保存全部 commit 边界；每条正文仍按原字节复验。
         with (jsonl_path.open("rb") if validate_jsonl_items else nullcontext()) as stream:
             catalog_items = (
-                (strict_non_negative_int(row[5], field=f"item_catalog.commit_id: {row[1]}"), row)
+                (strict_non_negative_int(row[4], field=f"item_catalog.commit_id: {row[1]}"), row)
                 for row in item_rows
             )
             pending_item = next(catalog_items, None)
@@ -530,7 +578,7 @@ class RolloutSchemaIntrospectionMixin:
                 )
                 if start != previous:
                     raise RuntimeError(
-                        "v2 storage commit JSONL offset 链断裂: "
+                        "storage commit JSONL offset 链断裂: "
                         f"commit_id={commit_id}, previous={previous}, start={start}, end={end}"
                     )
                 commit_start, commit_end = start, end
@@ -546,7 +594,6 @@ class RolloutSchemaIntrospectionMixin:
                     (
                         item_sequence,
                         item_id,
-                        catalog_hash,
                         item_offset,
                         item_length,
                         _item_commit_id,
@@ -561,7 +608,7 @@ class RolloutSchemaIntrospectionMixin:
                     logical_length = strict_non_negative_int(
                         logical_length, field=f"item_catalog.payload_length: {item_id}"
                     )
-                    source_revision = strict_text(
+                    source_revision = strict_optional_text(
                         source_revision, field=f"item_catalog.source_revision: {item_id}"
                     )
                     sequence = strict_non_negative_int(
@@ -572,10 +619,6 @@ class RolloutSchemaIntrospectionMixin:
                     )
                     length = strict_non_negative_int(
                         item_length, field=f"item_catalog.jsonl_length: {item_id}"
-                    )
-                    catalog_hash = strict_text(
-                        catalog_hash,
-                        field=f"item_catalog.content_hash: {item_id}",
                     )
                     if length == 0:
                         raise RuntimeError(
@@ -591,30 +634,28 @@ class RolloutSchemaIntrospectionMixin:
                     # 历史 prefix 可跳过未继承的原序号；当前 owner 的新事实仍逐项连续。
                     if sequence < expected_item_sequence or (sequence != expected_item_sequence and item_owner == storage_owner):
                         raise RuntimeError(
-                            "v2 item catalog item_sequence 不连续或顺序非法，拒绝使用派生索引: "
+                            "item catalog item_sequence 不连续或顺序非法，拒绝使用派生索引: "
                             f"item_id={item_id}, sequence={sequence}, "
                             f"expected={expected_item_sequence}"
                         )
                     if offset != expected_item_offset or length <= 0:
                         raise RuntimeError(
-                            "v2 item catalog JSONL locator 不连续或非法: "
+                            "item catalog JSONL locator 不连续或非法: "
                             f"item_id={item_id}, sequence={sequence}, offset={offset}, "
                             f"length={length}, expected_offset={expected_item_offset}"
                         )
                     end = offset + length
                     if end > database_offset:
                         raise RuntimeError(
-                            f"v2 item catalog JSONL locator 越界: item_id={item_id}"
+                            f"item catalog JSONL locator 越界: item_id={item_id}"
                         )
                     if stream is not None:
-                        validate_catalog_body(
+                        read_catalog_body(
                             stream.read(length),
                             sequence=sequence,
                             item_id=item_id,
-                            catalog_hash=catalog_hash,
                             payload_length=logical_length,
                             source_revision=source_revision,
-                            cache=cache,
                         )
                     if (
                         item_offset < commit_start
@@ -639,7 +680,7 @@ class RolloutSchemaIntrospectionMixin:
                 last_seen_commit_id = commit_id
             if pending_item is not None:
                 raise RuntimeError(
-                    f"v2 item catalog 指向不存在或顺序非法的 storage commit: item_id={pending_item[1][1]}"
+                    f"item catalog 指向不存在或顺序非法的 storage commit: item_id={pending_item[1][1]}"
                 )
         if last_seen_commit_id is not None and database_last_commit_id != last_seen_commit_id:
             raise RuntimeError(

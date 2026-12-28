@@ -28,7 +28,6 @@ from app.domain.itemized.records import (
 )
 from app.domain.itemized.validation import validate_turn_transition
 from app.services.infrastructure.rollout_context.execution.terminal_helpers import (
-    execution_lost_tool_results,
     has_execution_preparation,
     read_terminal_result,
 )
@@ -37,10 +36,10 @@ from app.services.infrastructure.rollout_context.storage.catalog.view_items.stor
 )
 from app.services.infrastructure.rollout_context.storage.transaction import (
     load_committed_idempotency_commit,
-    read_committed_item_identities,
     strict_non_negative_int,
     strict_optional_text,
     strict_text,
+    validate_committed_item_replay,
 )
 
 if TYPE_CHECKING:
@@ -113,8 +112,6 @@ class RolloutExecutionsMixin:
             {"execution_id": execution_id, "reason": loss_reason}
             if loss_reason is not None else {}
         )
-        if interrupt_request_id is not None:
-            terminal_metadata.update(interrupt_request_id=interrupt_request_id, after_interrupt_requested=True)
         if failure is not None:
             if outcome in {ControlOutcome.COMPLETED.value, ControlOutcome.COMPLETED_EMPTY.value}:
                 raise ValueError("成功 execution 不得携带 failure")
@@ -167,17 +164,8 @@ class RolloutExecutionsMixin:
                     f"status={turn_status}, outcome={outcome}"
                 )
         with self._storage.write_connection(session_id, owner_thread_id, checkpoint_ns, history_prune=True) as connection:
-            if outcome == ControlOutcome.EXECUTION_LOST.value:
-                admission = self._context.executions.execution_admission(
-                    session_id, thread_id=owner_thread_id, execution_id=execution_id,
-                    checkpoint_ns=checkpoint_ns, writer_connection=connection,
-                )
-                items = execution_lost_tool_results(
-                    self._storage, admission, connection, turn_id=turn_id, checkpoint_ns=checkpoint_ns,
-                    items=items,
-                )
+            connection.execute("BEGIN IMMEDIATE")
             if turn_id is None:
-                connection.execute("BEGIN IMMEDIATE")
                 return self._converge_internal_execution(
                     connection,
                     session_id=session_id,
@@ -217,6 +205,13 @@ class RolloutExecutionsMixin:
                 if terminal is not None and terminal.outcome == outcome and not items:
                     return terminal.commit_id
                 raise ValueError(f"Turn 当前 execution 已变化: execution_id={execution_id}")
+            interrupt = self._turn_interrupt_event(connection, session_id, owner_thread_id, execution_id)
+            if interrupt_request_id is not None and (interrupt is None or interrupt_request_id != interrupt.interrupt_request_id):
+                raise ValueError("终态缺少匹配的 Turn 打断受理事实")
+            if interrupt is not None:
+                if outcome in {"completed", "completed_empty"}:
+                    raise RuntimeError(f"Turn 已接受打断，不能继续提交成功: {interrupt.interrupt_request_id}")
+                terminal_metadata.update(interrupt_request_id=interrupt.interrupt_request_id, after_interrupt_requested=True)
             current_execution_outcome = strict_text(
                 execution[0], field="executions.outcome"
             )
@@ -272,22 +267,10 @@ class RolloutExecutionsMixin:
                         raise RuntimeError(
                             "Turn 已终态但 terminal convergence commit 缺失"
                         )
-                    committed_items = tuple(
-                        (item_id, content_hash)
-                        for item_id, content_hash, _sequence in (
-                            read_committed_item_identities(
-                                connection,
-                                commit_id=committed.commit_id,
-                            )
-                        )
+                    validate_committed_item_replay(
+                        connection, self._storage.jsonl_path(session_id, checkpoint_ns, thread_id=owner_thread_id),
+                        commit=committed, items=items, compare_sequence=False,
                     )
-                    requested_items = tuple(
-                        (item.item_id, item.content_hash) for item in items
-                    )
-                    if committed_items != requested_items:
-                        raise ValueError(
-                            "terminal convergence 幂等键冲突：item identity/content 不一致"
-                        )
                     return committed.commit_id
                 raise ValueError(f"Turn 已终态，禁止再次收敛: {turn_id}")
             try:
@@ -409,8 +392,7 @@ class RolloutExecutionsMixin:
                 )
                 for index, item in enumerate(items)
             )
-            connection.execute("BEGIN IMMEDIATE")
-            commit_id, _offset = self._storage._append_v2_records_transaction(
+            commit_id, _offset = self._storage._append_records_transaction(
                 connection,
                 owner_thread_id,
                 checkpoint_ns,
@@ -423,7 +405,7 @@ class RolloutExecutionsMixin:
                 metadata=terminal_metadata,
                 begin_transaction=False,
             )
-            if interrupt_request_id is not None and checkpoint_ns == "" and self._read_queue_pause(
+            if interrupt is not None and checkpoint_ns == "" and self._read_queue_pause(
                 connection, session_id, owner_thread_id, checkpoint_ns,
             ) is None:
                 # 与显式停止的终态一并发布；实际已采用的输入不在此集合。
@@ -664,7 +646,7 @@ class RolloutExecutionsMixin:
                     "UPDATE database_meta SET history_view_revision=history_view_revision+1, updated_at=? WHERE singleton_id=1",
                     (_now(),),
                 )
-            self.commit_execution(connection, session_id, owner_thread_id)
+            self.commit_execution(connection, session_id, owner_thread_id, settling=True)
         if self.on_turn_finished is not None and turn_status != TurnStatus.UNKNOWN.value:
             self.on_turn_finished(session_id, owner_thread_id, turn_id, turn_status)
         return commit_id

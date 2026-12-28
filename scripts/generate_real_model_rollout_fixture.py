@@ -5,17 +5,16 @@ from __future__ import annotations
 import argparse
 import asyncio
 import os
-import re
 import shutil
 import sqlite3
 import sys
-from collections.abc import Callable
-from datetime import datetime
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 from uuid import uuid4
 
-import psutil
 from pydantic import ValidationError
 
 PROJECT_ROOT = Path.cwd().resolve()
@@ -42,7 +41,8 @@ from app.core.checkpoint_config import build_checkpoint_config
 from app.core.execution_admission_context import execution_admission_scope
 from app.core.mounted_workspaces import MountedWorkspace, MountedWorkspaceRegistry
 from app.core.path_utils import catalog_provider_scope, get_session_path_resolver
-from app.core.session_catalog_resolver import SessionCatalogPathResolver
+from app.core.session_control_primitives import CONTROL_DATABASE_NAME
+from app.core.session_control_store import SessionControlStore
 from app.core.session_thread_context import session_thread_owner_scope
 from app.core.workspace_identity import load_or_create_workspace_id
 from app.domain.itemized.epoch.tool_set import ToolSetSnapshot
@@ -73,60 +73,6 @@ from app.services.orchestration.execution_step.model_call import StepModelCallAd
 from app.services.orchestration.resource_activation import ResourceActivationCoordinator
 
 SESSION_ID = "ses_019c27f816b17ee394a67f9312bb669e"
-
-
-def _inherit_running_provider_environment(environment_names: set[str]) -> None:
-    """从同一项目的后端进程继承 Provider 环境变量，不输出密钥。"""
-    missing_names = {name for name in environment_names if not os.environ.get(name)}
-    if not missing_names:
-        return
-    for process in psutil.process_iter(attrs=("cmdline",)):
-        try:
-            command = process.info.get("cmdline") or []
-            if not any("app.main" in argument for argument in command):
-                continue
-            if Path(process.cwd()).resolve() != PROJECT_ROOT:
-                continue
-            environment = process.environ()
-        except psutil.NoSuchProcess:
-            continue
-        except psutil.AccessDenied as error:
-            missing = ",".join(sorted(missing_names))
-            raise RuntimeError(
-                "无法读取同一项目后端的 Provider 环境变量: "
-                f"pid={process.pid}, missing={missing}"
-            ) from error
-        for name in tuple(missing_names):
-            value = environment.get(name)
-            if value:
-                os.environ[name] = value
-                missing_names.remove(name)
-        if not missing_names:
-            return
-
-
-def _configured_environment_names(config_paths: tuple[Path, ...]) -> set[str]:
-    """从 JSONC 配置中提取 provider 使用的环境变量名。"""
-    names: set[str] = set()
-    for config_path in config_paths:
-        if not config_path.is_file():
-            continue
-        names.update(
-            re.findall(r"\$\{([A-Z][A-Z0-9_]*)\}", config_path.read_text())
-        )
-    return names
-
-
-def _update_fixture_configuration(
-    resolver: SessionCatalogPathResolver,
-    *,
-    model_plan_id: str,
-) -> None:
-    """fixture 业务配置只写 catalog，身份 envelope 保持不可变。"""
-    resolver.catalog_store.update_session_configuration(
-        SESSION_ID, current_agent_id="default", current_model_plan_id=model_plan_id,
-        updated_at=datetime.fromisoformat(resolver.catalog_store.get_node(SESSION_ID).updated_at),
-    )
 
 
 def _restore_generation_backup(workspace_root: Path) -> None:
@@ -268,7 +214,7 @@ def _invoke_fixture_model(
         try:
             with sealed_assembly_dispatch_scope(
                 prepared["dispatch_ref"], prepared["snapshot"], resource_refs=prepared["resource_refs"],
-                provider_params=prepared["provider_params"],
+                provider_params=prepared["provider_params"], wire_request=prepared["wire_request"],
             ):
                 options = {"tools": prepared["tools"]} if prepared["tools"] else {}
                 response = model.invoke(prepared["messages"], **options)
@@ -354,6 +300,29 @@ def _invoke_with_model_fallback(
     ) from ExceptionGroup("真实模型 fixture 的各模型原始失败", errors)
 
 
+@contextmanager
+def _model_config(workspace_root: Path, *, explicit_models: bool) -> Iterator[ConfigService]:
+    """默认只读真实测试模板；显式模型列表仍按目标工作区的方案解析。"""
+    with ExitStack() as stack:
+        if explicit_models:
+            service = ConfigService(
+                workspace_root=workspace_root,
+                inline_config_path=PROJECT_ROOT / "configs/workspace_dev.jsonc",
+                config_path=workspace_root / ".bkyd/workspace_real_model_override.jsonc",
+            )
+        else:
+            root = Path(stack.enter_context(TemporaryDirectory(
+                dir=workspace_root / ".bkyd", prefix="fixture-models-",
+            )))
+            (root / ".bkyd").mkdir()
+            shutil.copyfile(PROJECT_ROOT / "configs/tests/workspace/live.jsonc", root / ".bkyd/workspace.jsonc")
+            service = ConfigService(config_dir=PROJECT_ROOT / "configs", workspace_root=root)
+        try:
+            yield service
+        finally:
+            asyncio.run(service.close())
+
+
 def generate(
     workspace_root: Path,
     *,
@@ -368,13 +337,7 @@ def generate(
 ) -> None:
     if tool_every < 0:
         raise ValueError("tool_every 不能小于 0")
-    inline_config_path = Path.cwd() / "configs" / "workspace_dev.jsonc"
-    override_config_path = (
-        workspace_root / ".bkyd" / "workspace_real_model_override.jsonc"
-    )
-    _inherit_running_provider_environment(
-        _configured_environment_names((inline_config_path, override_config_path))
-    )
+    explicit_models = bool(requested_models or requested_model_sequence)
     registry = WorkspaceContainerRegistry(
         mounted_workspaces=MountedWorkspaceRegistry([
             MountedWorkspace(load_or_create_workspace_id(workspace_root), workspace_root)
@@ -388,6 +351,42 @@ def generate(
         session_dir = resolver.resolve_session_node(SESSION_ID)
         thread_id = resolver.main_thread_id(SESSION_ID)
         rollout_dir = resolver.resolve_thread_node(SESSION_ID, thread_id) / "rollout"
+        with _model_config(workspace_root, explicit_models=explicit_models) as config_service:
+            config_service.validate_workspace_config()
+            runtime_config = config_service.get_agent_runtime_config(
+                "default", model_plan_id=None if explicit_models else "history",
+            )
+            configured_models = {
+                ModelReferenceDTO(provider_id=model["provider_id"], model_id=model["model_id"]): model
+                for model in runtime_config["models"]
+            }
+            model_refs = requested_models or tuple(configured_models)
+            if requested_model_sequence:
+                model_refs = tuple(dict.fromkeys(requested_model_sequence))
+            unknown_model_refs = set(model_refs) - configured_models.keys()
+            if unknown_model_refs:
+                raise ValueError(f"请求的模型不在 default agent 配置中: {unknown_model_refs}")
+            if len(set(model_refs)) < 2:
+                raise RuntimeError("真实模型 fixture 至少需要两个不同模型，才能验证模型切换")
+            credentials = asyncio.run(config_service.prepare_llm_credentials(
+                [configured_models[reference] for reference in model_refs],
+            ))
+            models: dict[ModelReferenceDTO, BaseChatModel] = {}
+            model_specs: dict[ModelReferenceDTO, dict[str, Any]] = {}
+            with config_service.use_llm_credentials(credentials):
+                for model_ref in model_refs:
+                    provider = config_service.expand_llm_model(configured_models[model_ref])
+                    models[model_ref] = build_model_from_provider(provider, {})
+                    model_specs[model_ref] = provider
+        with closing(SessionControlStore(session_dir / CONTROL_DATABASE_NAME)) as control:
+            current = control.get_thread_selection(thread_id)
+            control.update_thread_selection(
+                thread_id, current.revision, agent_id="default",
+                # history 仅在生成时的临时模板中存在，目标会话仍使用默认方案。
+                model_plan_id=runtime_config["model_plan_id"] if explicit_models else "default",
+                reasoning_effort=current.reasoning_effort,
+            )
+
         previous_rollout_backup: Path | None = None
         if start_turn == 1 and rollout_dir.exists():
             # 该脚本只替换明确指定的常驻真实模型会话，不触碰其它测试会话。
@@ -395,37 +394,6 @@ def generate(
                 previous_rollout_backup = session_dir / f".rollout-backup-{uuid4().hex}"
                 shutil.copytree(rollout_dir, previous_rollout_backup)
             shutil.rmtree(rollout_dir)
-
-        config_service = ConfigService(
-            workspace_root=workspace_root,
-            inline_config_path=inline_config_path,
-            config_path=override_config_path,
-        )
-        config_service.validate_workspace_config()
-        runtime_config = config_service.get_agent_runtime_config("default")
-        configured_models = {
-            ModelReferenceDTO(provider_id=model["provider_id"], model_id=model["model_id"]): model
-            for model in runtime_config["models"]
-        }
-        model_refs = requested_models or tuple(configured_models)
-        if requested_model_sequence:
-            model_refs = tuple(dict.fromkeys(requested_model_sequence))
-        unknown_model_refs = set(model_refs) - configured_models.keys()
-        if unknown_model_refs:
-            raise ValueError(f"请求的模型不在 default agent 配置中: {unknown_model_refs}")
-        if len(set(model_refs)) < 2:
-            raise RuntimeError("真实模型 fixture 至少需要两个不同模型，才能验证模型切换")
-        credentials = asyncio.run(config_service.prepare_llm_credentials(
-            [configured_models[reference] for reference in model_refs],
-        ))
-        models: dict[ModelReferenceDTO, BaseChatModel] = {}
-        model_specs: dict[ModelReferenceDTO, dict[str, Any]] = {}
-        with config_service.use_llm_credentials(credentials):
-            for model_ref in model_refs:
-                provider = config_service.expand_llm_model(configured_models[model_ref])
-                models[model_ref] = build_model_from_provider(provider, runtime_config)
-                model_specs[model_ref] = provider
-        _update_fixture_configuration(resolver, model_plan_id=runtime_config["model_plan_id"])
 
         saver = RolloutCheckpointSaver(sessions_dir)
         config = build_checkpoint_config(thread_id)
@@ -661,7 +629,11 @@ def generate(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument(
+        "--upstream", required=True, choices=["live"], action="append",
+        help="显式调用真实模型并更新指定工作区的长期 fixture，可能产生费用",
+    )
     parser.add_argument(
         "--workspace",
         type=Path,
@@ -695,7 +667,7 @@ def main() -> None:
         "--models",
         type=ModelReferenceDTO.model_validate_json,
         nargs="+",
-        help="可选模型白名单；每项为含 provider_id 与 model_id 的 JSON 对象，默认使用 default agent 全部候选",
+        help="可选模型白名单；每项为含 provider_id 与 model_id 的 JSON 对象，默认使用 hyf_newapi 的 deepseek-flash 和 gpt-6-luna",
     )
     parser.add_argument(
         "--model-sequence",
@@ -709,6 +681,8 @@ def main() -> None:
         help="模型请求失败时不 fallback，并要求实际模型等于请求模型",
     )
     args = parser.parse_args()
+    if len(args.upstream) != 1:
+        parser.error("--upstream 只能指定一次")
     workspace_root = args.workspace.resolve()
     try:
         generate(

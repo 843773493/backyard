@@ -16,6 +16,11 @@ from app.core.turn_execution_scope import (
 )
 
 
+def _accept_interrupt(command, accepted):
+    accepted()
+    return {"type": "interrupt.requested", "command_id": command.command_id}
+
+
 @pytest.mark.asyncio
 async def test_scope_cancellation_cascades_and_runs_hooks() -> None:
     parent = TurnExecutionScope("stream_1")
@@ -32,6 +37,33 @@ async def test_scope_cancellation_cascades_and_runs_hooks() -> None:
 
     await parent.close()
     assert calls == ["child", "parent"]
+
+
+@pytest.mark.asyncio
+async def test_scope_cancellation_reaches_all_children_before_waiting_for_hooks() -> None:
+    parent = TurnExecutionScope("turn")
+    first, second = parent.child("first"), parent.child("second")
+    model = second.child("model")
+    entered, release = asyncio.Event(), asyncio.Event()
+    stopped: list[str] = []
+
+    async def drain(_reason: str) -> None:
+        entered.set()
+        await release.wait()
+
+    first.register_abort(drain)
+    model.register_abort(stopped.append)
+    cancellation = asyncio.create_task(parent.cancel("user_requested"))
+    try:
+        await asyncio.wait_for(entered.wait(), 1)
+        assert not cancellation.done()
+        assert model.cancellation_signal.reason == "user_requested"
+        assert stopped == ["user_requested"]
+        assert not await second.cancel("late")
+    finally:
+        release.set()
+        await cancellation
+        await parent.close()
 
 
 @pytest.mark.asyncio
@@ -176,8 +208,8 @@ async def test_control_inbox_consumed_state_is_explicit() -> None:
 async def test_agent_loop_control_coordinator_rejects_late_non_interrupt_control() -> None:
     scope = TurnExecutionScope("stream_1")
     inbox = await AgentControlInbox.open("stream_1")
-    writer = AsyncMock()
-    coordinator = AgentLoopControlCoordinator(scope, inbox, writer)
+    decide = AsyncMock()
+    coordinator = AgentLoopControlCoordinator(scope, inbox, decide)
     command = await inbox.accept(
         command_id="cmd_resume",
         kind="resume",
@@ -190,7 +222,7 @@ async def test_agent_loop_control_coordinator_rejects_late_non_interrupt_control
     assert result["status"] == "rejected"
     stored = inbox.get(command.command_id)
     assert stored is not None and stored.status == "rejected"
-    writer.commit.assert_not_awaited()
+    decide.assert_not_awaited()
     await scope.close()
 
 
@@ -198,12 +230,9 @@ async def test_agent_loop_control_coordinator_rejects_late_non_interrupt_control
 async def test_agent_loop_control_coordinator_linearizes_interrupt_once() -> None:
     scope = TurnExecutionScope("stream_1")
     inbox = await AgentControlInbox.open("stream_1")
-    writer = AsyncMock()
-    writer.commit.return_value = {
-        "type": "interrupt.requested",
-        "event_seq": 1,
-    }
-    coordinator = AgentLoopControlCoordinator(scope, inbox, writer)
+    decide = AsyncMock()
+    decide.side_effect = _accept_interrupt
+    coordinator = AgentLoopControlCoordinator(scope, inbox, decide)
     command = await inbox.accept(
         command_id="cmd_interrupt",
         kind="interrupt",
@@ -217,33 +246,34 @@ async def test_agent_loop_control_coordinator_linearizes_interrupt_once() -> Non
     assert scope.cancellation_signal.reason == "user_requested"
     stored = inbox.get(command.command_id)
     assert stored is not None and stored.status == "consumed"
-    assert writer.commit.await_count == 1
+    assert decide.await_count == 1
     await scope.close()
 
 
 @pytest.mark.asyncio
 async def test_interrupt_prepares_owner_before_cancel_and_concurrent_loop_consumption() -> None:
     scope, inbox = TurnExecutionScope("stream_1"), await AgentControlInbox.open("stream_1")
-    writer, accepted = AsyncMock(), []
+    decide, accepted = AsyncMock(), []
     writing, release = asyncio.Event(), asyncio.Event()
 
     async def commit(*_args, **_kwargs):
         writing.set()
         await release.wait()
-        return {"type": "interrupt.requested", "event_seq": 1}
+        return _accept_interrupt(*_args, **_kwargs)
 
     async def cancel_hook(_reason):
         assert accepted == ["original-request"]
 
-    writer.commit.side_effect = commit
+    decide.side_effect = commit
     scope.register_abort(cancel_hook)
-    direct = asyncio.create_task(TurnControlCoordinator(scope, inbox, writer).submit_interrupt(
+    direct = asyncio.create_task(TurnControlCoordinator(scope, inbox, decide).submit_interrupt(
         command_id="original-request", idempotency_key="original-request",
         on_accepted=lambda: accepted.append("original-request"),
     ))
     await writing.wait()
-    command = await inbox.next()
-    loop = asyncio.create_task(AgentLoopControlCoordinator(scope, inbox, writer).process(command))
+    command = inbox.get("original-request")
+    assert command is not None and inbox._pending.empty()
+    loop = asyncio.create_task(AgentLoopControlCoordinator(scope, inbox, decide).process(command))
     await asyncio.sleep(0)
     assert not scope.cancellation_signal.is_cancelled
     assert not accepted
@@ -253,16 +283,16 @@ async def test_interrupt_prepares_owner_before_cancel_and_concurrent_loop_consum
     assert scope.cancellation_signal.reason == "user_requested"
     stored = inbox.get(command.command_id)
     assert stored is not None and stored.status == "consumed"
-    writer.commit.assert_awaited_once()
+    decide.assert_awaited_once()
     await scope.close()
 
 
 @pytest.mark.asyncio
 async def test_rejected_interrupt_never_prepares_owner_or_cancels() -> None:
-    scope, inbox, writer = TurnExecutionScope("stream_1"), await AgentControlInbox.open("stream_1"), AsyncMock()
+    scope, inbox, decide = TurnExecutionScope("stream_1"), await AgentControlInbox.open("stream_1"), AsyncMock()
     accepted = []
-    writer.commit.return_value = {"type": "interrupt.rejected"}
-    await TurnControlCoordinator(scope, inbox, writer).submit_interrupt(
+    decide.return_value = {"type": "interrupt.rejected"}
+    await TurnControlCoordinator(scope, inbox, decide).submit_interrupt(
         command_id="late", idempotency_key="late", on_accepted=lambda: accepted.append("late"),
     )
     assert not accepted
@@ -274,38 +304,38 @@ async def test_rejected_interrupt_never_prepares_owner_or_cancels() -> None:
 
 @pytest.mark.asyncio
 async def test_accepted_interrupt_cancels_and_settles_even_if_owner_publication_fails() -> None:
-    scope, inbox, writer = TurnExecutionScope("stream_1"), await AgentControlInbox.open("stream_1"), AsyncMock()
-    writer.commit.return_value = {"type": "interrupt.requested"}
+    scope, inbox, decide = TurnExecutionScope("stream_1"), await AgentControlInbox.open("stream_1"), AsyncMock()
+    decide.side_effect = _accept_interrupt
     failure = RuntimeError("reminder 写入失败")
 
     def fail_publication():
         raise failure
 
     with pytest.raises(RuntimeError) as caught:
-        await TurnControlCoordinator(scope, inbox, writer).submit_interrupt(
+        await TurnControlCoordinator(scope, inbox, decide).submit_interrupt(
             command_id="accepted", idempotency_key="accepted", on_accepted=fail_publication,
         )
     assert caught.value is failure
     assert scope.cancellation_signal.reason == "user_requested"
     stored = inbox.get("accepted")
     assert stored is not None and stored.status == "consumed"
-    queued = await inbox.next()
-    assert (await AgentLoopControlCoordinator(scope, inbox, writer).process(queued))["status"] == "consumed"
-    writer.commit.assert_awaited_once()
+    assert inbox._pending.empty()
+    assert (await AgentLoopControlCoordinator(scope, inbox, decide).process(stored))["status"] == "consumed"
+    decide.assert_awaited_once()
     await scope.close()
 
 
 @pytest.mark.asyncio
 async def test_stale_queued_interrupt_cannot_rewrite_consumed_status() -> None:
-    scope, inbox, writer = TurnExecutionScope("stream_1"), await AgentControlInbox.open("stream_1"), AsyncMock()
-    writer.commit.return_value = {"type": "interrupt.requested"}
-    await TurnControlCoordinator(scope, inbox, writer).submit_interrupt(command_id="cmd", idempotency_key="cmd")
+    scope, inbox, decide = TurnExecutionScope("stream_1"), await AgentControlInbox.open("stream_1"), AsyncMock()
+    decide.side_effect = _accept_interrupt
+    await TurnControlCoordinator(scope, inbox, decide).submit_interrupt(command_id="cmd", idempotency_key="cmd")
     queued = await inbox.next()
-    result = await AgentLoopControlCoordinator(scope, inbox, writer).process(queued)
+    result = await AgentLoopControlCoordinator(scope, inbox, decide).process(queued)
     assert result["status"] == "consumed"
     stored = inbox.get("cmd")
     assert stored is not None and stored.status == "consumed"
-    writer.commit.assert_awaited_once()
+    decide.assert_awaited_once()
     with pytest.raises(RuntimeError, match="终态不可改写"):
         await inbox.mark("cmd", "rejected")
     await scope.close()

@@ -80,7 +80,7 @@ async def test_definition_write_and_log_failure_keep_pairing_and_same_session_re
     assert any(str(sink_error) in note for note in cause.__notes__)
     operation = first + ":tool-call:definition-write-failed"
     event, = [item for item in case.control.events
-              if item["phase"] == "test.tool_result.committed" and item["operation_id"] == operation]
+              if item["phase"] == "test.tool_result.accepted" and item["operation_id"] == operation]
     details = event["details"]
     assert isinstance(details, dict)
     failed_item = details["item"]

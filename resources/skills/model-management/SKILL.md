@@ -3,13 +3,13 @@ name: model-management
 description: 查询 Provider、模型和模型方案，绑定凭据，发现和测试模型。Model discovery, credentials and testing.
 ---
 
-这是随产品发行的只读指引。使用 search_tools 检查当前目录，再通过 invoke_extension_tool 调用。工具不可用时说明限制，不能改写文件或绕过审批。禁止在对话中收集密钥。
+这是随产品发行的只读指引。使用 search_tools 检查当前目录，再通过 invoke_extension_tool 调用。工具不可用时说明限制，不能改写文件或绕过权限检查。禁止在对话中收集密钥。
 
 先查 model_plan、provider 或 model。模型身份由 Provider ID 和 Model ID 一起确定。新增 Provider 使用全新 ID 和不含凭据的 endpoint，已有 Provider 只允许改显示名。模型和方案用稳定 ID，不能按同名对象推断。ChatGPT 使用原服务模板与目标机 Codex 登录。不要索要令牌、代替用户登录或将 OAuth 指向其他地址。
 
-已生效的 Provider 可单独通过 preview_settings 的 model_action 请求 credential、discover 或 test。提供 provider_id，只有 test 必须再提供 model_id。三种操作各自经 apply_settings 确认，不能合并，也不能提供凭据正文或引用。credential 在发起窗口交给用户选取或新建，引用另行确认。取消后停止，reference_failed 时已完成的绑定仍保留，可重新选择。login_required 提示目标机完成 codex login。未验证不表示可用。换址请在设置页重新确认凭据绑定。discover 读取上游目录，test 仅发送产品固定问候，可能产生费用。按 observed_at 说明结果时点，目录可见不证明已通过测试。
+已生效的 Provider 可单独通过 preview_settings 的 model_action 请求 credential、discover 或 test。提供 provider_id，只有 test 必须再提供 model_id。三种操作各自经 apply_settings 提交，不能合并，也不能提供凭据正文或引用。credential 返回本人办理入口，调用随即结束。请用户在目标工作区的服务商设置选择或新建密钥并保存来源，ChatGPT 在目标机完成 codex login。不要自动打开窗口、轮询或代为提交。未验证不表示可用。换址请在设置页重新确认凭据绑定。discover 读取上游目录，test 仅发送产品固定问候，可能产生费用。按 observed_at 说明结果时点，目录可见不证明已通过测试。
 
-同源相关变更可一次预览。对当前 Agent 的单项任务使用 task、enabled 和 model_plan_id。只将最近一次预览的 preview_id 交给 apply_settings，用户在可信界面确认。拒绝后停止，修改或冲突后重新预览。区分保存、生效和实际触发。结果未知时核对原回执，不要重新写入。
+同源相关变更可一次预览。对当前 Agent 的单项任务使用 task、enabled 和 model_plan_id。核对目标与差异，只将最近一次预览的 preview_id 交给 apply_settings。以实际回执为准，勿自行增加确认步骤。需要本人操作时说明入口并继续独立工作。拒绝后停止该操作，修改或冲突后重新预览。区分保存、生效和实际触发。结果未知时核对原回执，不要重新写入。
 
 ```json
 {"tool_name":"search_settings","arguments_schema":{"additionalProperties":false,"properties":{"query":{"default":"","maxLength":128,"title":"Query","type":"string"},"domain":{"anyOf":[{"enum":["provider","model","model_plan","agent","task","plugin"],"type":"string"},{"type":"null"}],"default":null,"title":"Domain"},"offset":{"default":0,"minimum":0,"title":"Offset","type":"integer"},"limit":{"default":10,"maximum":30,"minimum":1,"title":"Limit","type":"integer"}},"title":"SearchSettings","type":"object"}}

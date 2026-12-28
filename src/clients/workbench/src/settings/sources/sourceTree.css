@@ -1,0 +1,41 @@
+.source-tree, .source-picker { min-width: 0; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+.source-tree summary { cursor: pointer; padding-block: 4px; }
+.source-tree ul { margin: 0; padding: 0; list-style: none; }
+.source-tree li { position: relative; }
+.source-tree ul ul { margin-inline-start: min(12px, 3%); padding-inline-start: min(13px, 3%); }
+.source-tree ul ul > li::before {
+  content: ''; position: absolute; left: -13px; top: 0; width: 12px; height: 16px;
+  border-inline-start: 1px solid var(--bkyd-text-muted); border-bottom: 1px solid var(--bkyd-text-muted);
+  border-end-start-radius: 4px; pointer-events: none;
+}
+.source-tree ul ul > li:not(:last-child)::after {
+  content: ''; position: absolute; left: -13px; top: 16px; bottom: 0; border-inline-start: 1px solid var(--bkyd-text-muted);
+}
+.source-tree .source-row {
+  display: flex; align-items: center; gap: 8px; width: 100%; text-align: start; cursor: pointer;
+  padding: 6px 8px; background: transparent; color: inherit; border: 0; border-radius: 3px;
+}
+.source-row .codicon { flex: none; }
+.source-body { flex: 1; min-width: 0; }
+.source-caption { display: flex; flex-wrap: wrap; gap: 0 8px; align-items: baseline; min-width: 0; }
+.source-caption strong { font-weight: 500; }
+.source-caption > span, .source-body > span + span, .source-picker footer > span, .source-tree p {
+  color: var(--bkyd-text-muted); font-size: 12px;
+}
+.source-row b { font-size: 12px; font-weight: 500; flex: none; margin-left: auto; }
+.source-tree .source-row:hover { background: var(--bkyd-hover-background); color: var(--bkyd-hover-foreground); }
+.source-tree .source-row[data-included=true] { background: var(--bkyd-inactive-selection-background); color: var(--bkyd-inactive-selection-foreground); }
+.source-tree .source-row:is([aria-current=true],:has(:checked)) { background: var(--bkyd-active-selection-background); color: var(--bkyd-active-selection-foreground); }
+.source-row:is(:hover,[data-included=true],[aria-current=true]) :is(.source-caption > span,.source-body > span + span) { color: inherit; }
+.source-tree .source-row:focus-within { outline: 1px solid var(--bkyd-focus-border); outline-offset: -1px; }
+.source-tree p, .source-picker p { margin: 2px 0 6px; }
+.source-picker { padding: 8px 12px 12px; max-height: 72dvh; overflow: auto; }
+.source-picker input { flex: none; margin: 0; accent-color: var(--bkyd-focus-border); }
+.source-picker .source-row:has(:disabled) { cursor: default; }
+.source-picker footer { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; border-top: 1px solid var(--bkyd-widget-border); padding-top: 10px; margin-top: 8px; }
+.source-picker footer > span { flex: 1 1 200px; }
+.source-picker footer > div { display: flex; gap: 8px; margin-inline-start: auto; }
+.source-picker button { padding: 4px 12px; border: 1px solid var(--bkyd-button-border, transparent); border-radius: 2px; background: var(--bkyd-button-secondary-background); color: var(--bkyd-button-secondary-foreground); }
+.source-picker button:hover { background: var(--bkyd-button-secondary-hover-background); }
+.source-picker button:last-child { background: var(--bkyd-button-background); color: var(--bkyd-button-foreground); }
+.source-picker button:last-child:enabled:hover { background: var(--bkyd-button-primary-hover-background); }

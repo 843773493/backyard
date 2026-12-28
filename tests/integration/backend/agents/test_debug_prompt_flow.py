@@ -296,7 +296,7 @@ async def test_prompt_drives_agent_debug_tools_through_real_backend(
         idle = await _wait_for_debug_status(scripted_client, **owner, expected="idle")
         assert idle["run_id"] is None and idle["pid"] is None
         resumed = await scripted_client.post(control, params=owner, json={
-            "action": "resume", "expected_execution_id": snapshot["execution_id"],
+            "action": "resume", "expected_execution_id": snapshot["execution_id"], "expected_pause_id": snapshot["pause_id"],
         })
         assert not resumed.raise_for_status().json()["data"]["advancement_paused"]
     finally:

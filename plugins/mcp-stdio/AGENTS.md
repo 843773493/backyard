@@ -26,9 +26,10 @@
 ```sh
 bun assemble.mjs --out "$output_dir" --target-json "$target_json" \
   --sdk "$sdk_wheel" --sdk-version "$sdk_version" --cache "$cache_dir" \
-  --python "$python_bin" --uv "$uv_bin" --process-binding "$process_binding"
+  --python "$python_bin" --uv "$uv_bin" --process-binding "$process_binding" \
+  --python-preparer "$python_preparer"
 ```
 
-使用目标 Python 及发布工具声明的 Bun、uv 版本。独立检查在完整装配目录中
+构建工具 `--python-preparer` 取自导出的 `scripts/plugins/prepare-python-dependencies.mjs`。使用目标 Python 及发布工具声明的 Bun、uv 版本。独立检查在完整装配目录中
 用目标 Python 加载 `bridge.py` 与包内 `python/site-packages`；实际桥接与
 Gateway 安装验证仍从根 `tests/integration/gateway/test_mcp_plugin_lifecycle.py` 运行。

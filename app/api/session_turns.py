@@ -19,8 +19,8 @@ from app.api.deps import (
 from app.api.errors import (
     client_error_message,
     not_found_http_error,
-    state_conflict_error,
     state_conflict_http_error,
+    workspace_business_error,
 )
 from app.core.exceptions import NotFoundError
 from app.core.execution_identity import require_current_gateway_id
@@ -85,6 +85,14 @@ from app.services.infrastructure.session_trace.store import TraceEventStore
 router = APIRouter(prefix="/sessions", tags=["sessions"])
 
 
+def _invalid_history_source(error: Exception) -> HTTPException:
+    if isinstance(error, StaleTurnCursorError):
+        return workspace_business_error(409, {"owner": "history_evidence", **error.detail.model_dump(mode="json")})
+    return workspace_business_error(404 if isinstance(error, NotFoundError) else 409, {
+        "owner": "history_evidence", "code": "source_invalidated", "message": client_error_message(error),
+    })
+
+
 @router.get("/history/evidence/events", include_in_schema=False)
 async def observe_history_evidence_changes(
     _: Annotated[str, Depends(verify_local_token)], traces: Annotated[TraceEventStore, Depends(get_trace_event_store)],
@@ -118,10 +126,10 @@ async def list_history_sources(
             sessions, payload, gateway_id=require_current_gateway_id("历史来源目录"),
         )
     except ThreadCatalogRevisionChangedError as error:
-        raise HTTPException(status_code=409, detail=error.detail()) from error
-    except HistorySourceDirectoryChangedError as error:
-        raise state_conflict_error(error) from error
-    except (SessionDeletionPendingError, NotFoundError) as error:
+        raise workspace_business_error(409, error.detail()) from error
+    except (HistorySourceDirectoryChangedError, NotFoundError) as error:
+        raise _invalid_history_source(error) from error
+    except SessionDeletionPendingError as error:
         raise state_conflict_http_error(error) from error
     except ValueError as error:
         raise HTTPException(status_code=400, detail=client_error_message(error)) from error
@@ -239,8 +247,8 @@ async def read_thread_history_evidence(
 ):
     try:
         result = await history.read_evidence(session_id, thread_id, payload)
-    except NotFoundError as error:
-        raise not_found_http_error(error) from error
+    except (NotFoundError, StaleTurnCursorError) as error:
+        raise _invalid_history_source(error) from error
     except TimeoutError as error:
         raise HTTPException(408, detail=str(error)) from error
     except Exception as error:
@@ -261,8 +269,8 @@ async def validate_thread_history_evidence(
 ):
     try:
         await history.check_evidence_boundary(session_id, thread_id, payload.boundary)
-    except NotFoundError as error:
-        raise not_found_http_error(error) from error
+    except (NotFoundError, StaleTurnCursorError) as error:
+        raise _invalid_history_source(error) from error
     except TimeoutError as error:
         raise HTTPException(408, detail=str(error)) from error
     except Exception as error:

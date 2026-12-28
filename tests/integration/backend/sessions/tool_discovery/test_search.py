@@ -261,7 +261,7 @@ async def test_disabled_before_publication_remains_known_after_freeze_and_cold_r
     with RolloutCheckpointSaver(saver._storage.storage.sessions_dir) as cold:
         restored = cold.load_sealed_resource_activation(
             session, thread_id=thread, assembly_id=assembly.assembly_id,
-            plan_hash=assembly.plan_hash, request_hash=assembly.request_hash,
+            model_call_id=assembly.model_call_id,
         )
         assert restored == frozen
         catalog = restore_frozen_tool_catalog(restored, lambda snapshot, binding: cold.read_resource_activation_payload(
@@ -403,12 +403,12 @@ async def test_model_call_boundary_replaces_full_schema_without_changing_provide
             snapshot, lambda frozen, binding: saver.read_resource_activation_payload(frozen, binding, storage_owner=(session, thread)),
         )
 
-    before_wire, before = prepare_tool_context("discovery:model-first", boundary="model_call")
+    before_wire, before = prepare_tool_context("discovery:model-first", boundary="model_call", exact_replay=True)
     first = catalog(before)
     factory.session.minimum = 8
     factory.changed()
     await drain_pending_relists(owner)
-    after_wire, after = prepare_tool_context("discovery:model-second", boundary="model_call")
+    after_wire, after = prepare_tool_context("discovery:model-second", boundary="model_call", exact_replay=True)
     updated = catalog(after)
     old_definition, = (entry for entry in first.definitions if entry.metadata.origin == "mcp")
     new_definition, = (entry for entry in updated.definitions if entry.metadata.origin == "mcp")
@@ -420,7 +420,7 @@ async def test_model_call_boundary_replaces_full_schema_without_changing_provide
     original = saver.get_context_assembly(session, thread, assembly_id=before_wire["assembly_id"])
     current = saver.get_context_assembly(session, thread, assembly_id=after_wire["assembly_id"])
     assert original.seal_binding.prefix.state.epoch == current.seal_binding.prefix.state.epoch
-    assert original.request_hash == current.request_hash
+    assert original.request_hash is not None and original.request_hash == current.request_hash
 
 
 @pytest.mark.parametrize("readiness", ["disconnected", "authorization_required"])
@@ -430,7 +430,7 @@ async def test_known_unready_definition_is_frozen_without_execution_qualificatio
     owner, _factory, registry, _scope = catalog_runtime
     saver, session, _connection, _accepted = registry_db
     thread = saver._storage.storage.main_thread_id(session)
-    before_wire, ready = prepare_tool_context("known:ready")
+    before_wire, ready = prepare_tool_context("known:ready", exact_replay=True)
     ready_guidance = next(snapshot for snapshot in registry.capture().snapshots if snapshot.facet == "activation")
     original_binding = owner.binding_snapshot()
     await owner.disconnect_server("mini", admit=lambda: None)
@@ -442,13 +442,13 @@ async def test_known_unready_definition_is_frozen_without_execution_qualificatio
     required_action = "完成授权" if readiness == "authorization_required" else "重新连接"
     with pytest.raises(ExtensionTargetResolutionError, match=rf"连接未就绪.*'mini'.*{required_action}"):
         disconnected_binding.resolve("mcp__mini__echo")
-    after_wire, frozen = prepare_tool_context("known:unready")
+    after_wire, frozen = prepare_tool_context("known:unready", exact_replay=True)
     unready_guidance = next(snapshot for snapshot in registry.capture().snapshots if snapshot.facet == "activation")
     assert (unready_guidance.revision, unready_guidance.payload) == (ready_guidance.revision, ready_guidance.payload)
     before = saver.get_context_assembly(session, thread, assembly_id=before_wire["assembly_id"])
     after = saver.get_context_assembly(session, thread, assembly_id=after_wire["assembly_id"])
     assert before.seal_binding.prefix.state.epoch == after.seal_binding.prefix.state.epoch
-    assert before.request_hash == after.request_hash
+    assert before.request_hash is not None and before.request_hash == after.request_hash
     with RolloutCheckpointSaver(saver._storage.storage.sessions_dir) as cold:
         catalog = restore_frozen_tool_catalog(frozen, lambda snapshot, binding: cold.read_resource_activation_payload(
             snapshot, binding, storage_owner=(session, thread)))

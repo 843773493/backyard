@@ -8,7 +8,7 @@ import logging
 import shlex
 import subprocess
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Literal, cast
@@ -128,6 +128,8 @@ class RemoteGatewayConnection:
     remote_candidate_ref: str | None = None
     enabled: bool = True
     reverse_access: ReverseGatewayAccess | None = None
+    # 配对候选没有登记身份。只有注册表提交时分配，连接参数相等不能证明是原登记。
+    registration_id: str = field(default="", compare=False)
 
     @classmethod
     def from_registry_record(cls, item: dict[str, object]) -> RemoteGatewayConnection:
@@ -149,10 +151,10 @@ class RemoteGatewayConnection:
             raise ValueError(
                 "Gateway registry 远程连接 remote_config_event_cursor 必须是非负整数或 null"
             )
-        for field in ("remote_config_state", "remote_candidate_ref"):
-            if item.get(field) is not None and not isinstance(item[field], str):
+        for key in ("remote_config_state", "remote_candidate_ref"):
+            if item.get(key) is not None and not isinstance(item[key], str):
                 raise ValueError(
-                    f"Gateway registry 远程连接 {field} 必须是字符串或 null"
+                    f"Gateway registry 远程连接 {key} 必须是字符串或 null"
                 )
         remote_restart_required = item.get("remote_restart_required", False)
         if not isinstance(remote_restart_required, bool):
@@ -215,6 +217,10 @@ def build_remote_gateway_connection_id(
     return f"rgw_{digest[:32]}"
 
 
+class RemotePairingRequired(PermissionError):
+    """原 SSH 授权无法恢复，只有用户明确选择重新配对才能重新授权。"""
+
+
 def obtain_pairing_credential_over_ssh(
     *,
     connection_id: str,
@@ -227,6 +233,7 @@ def obtain_pairing_credential_over_ssh(
     ssh_config_host: str | None,
     remote_pair_command: str | None = None,
     expected_gateway_id: str | None = None,
+    re_pair: bool = False,
 ) -> FederationCredential:
     pairing_command = remote_pair_command.strip() if remote_pair_command is not None else None
     if pairing_command == "":
@@ -236,8 +243,12 @@ def obtain_pairing_credential_over_ssh(
         "--connection-id", f"{connection_id}:{local_gateway_id}",
         "--peer-gateway-id", local_gateway_id, "--json",
     ]
+    if re_pair and not expected_gateway_id:
+        raise ValueError("重新配对必须指定原 Gateway 身份")
     if expected_gateway_id is not None:
-        arguments.extend(["--renew", "--expected-gateway-id", validate_gateway_id(expected_gateway_id)])
+        if not re_pair:
+            arguments.append("--renew")
+        arguments.extend(["--expected-gateway-id", validate_gateway_id(expected_gateway_id)])
     command = build_ssh_command(
         host=host,
         port=port,
@@ -281,17 +292,29 @@ def obtain_pairing_credential_over_ssh(
     if result.returncode != 0:
         # stdout 是签发结果通道，失败时也可能含有未完成输出的凭据。
         detail = result.stderr.strip() or f"退出码 {result.returncode}，无 SSH 错误输出"
-        raise RuntimeError(f"远程 Gateway SSH 配对失败: {detail}")
+        if result.returncode == 255:
+            raise ConnectionError(f"远程 Gateway SSH 连接失败: {detail}")
+        if expected_gateway_id and not re_pair:
+            raise RemotePairingRequired(f"原 SSH 配对无法续期，请核对目标和授权后重新配对。{detail}")
+        raise PermissionError(f"远程 Gateway SSH 配对失败: {detail}")
     try:
         payload = json.loads(result.stdout)
-        return FederationCredential(
+        if (payload["connection_id"] != f"{connection_id}:{local_gateway_id}"
+                or payload["peer_gateway_id"] != local_gateway_id):
+            raise RemoteIdentityError("SSH 配对回执与连接或入口 Gateway 身份不一致")
+        if not isinstance(payload["token"], str) or not payload["token"].strip():
+            raise ValueError("配对凭据为空")
+        credential = FederationCredential(
             connection_id=connection_id,
-            peer_gateway_id=str(payload["peer_gateway_id"]),
-            token=str(payload["token"]),
+            peer_gateway_id=local_gateway_id,
+            token=payload["token"],
             expires_at=datetime.fromisoformat(str(payload["expires_at"])),
         )
-    except (KeyError, TypeError, ValueError, json.JSONDecodeError) as error:
-        raise RuntimeError("远程 Gateway 配对响应不是有效凭据 JSON") from error
+        if credential.expired:
+            raise PermissionError("SSH 配对返回的凭据已过期")
+        return credential
+    except (KeyError, TypeError, ValueError):
+        raise PermissionError("远程 Gateway 配对响应不是有效凭据 JSON") from None
 
 
 async def start_remote_gateway_tunnel(

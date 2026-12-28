@@ -2,7 +2,7 @@
 
 底层 watcher 只负责告诉 owner 哪些路径发生变化；本模块负责经
 ``SourceReconciler``/``StableSourceReader`` 稳定读取并发布内存快照。
-业务 middleware 只读取快照，不在 before_model 中直接访问磁盘，也不
+业务 middleware 只读取快照，不在模型请求中直接访问磁盘，也不
 直接调用 reader。
 """
 
@@ -11,7 +11,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-from collections.abc import AsyncGenerator
+from contextlib import aclosing
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -145,15 +145,17 @@ class WorkspaceFileResourceRegistry:
         project_root: Path | None = None,
         observation_channel: ResourceObservationChannel | None = None,
         gateway_skills_root: Path | None = None,
+        gateway_instruction_home: Path | None = None,
         update_policy: SourceUpdatePolicy | None = None,
     ) -> None:
-        if (workspace_root is None) == (gateway_skills_root is None):
+        if sum(root is not None for root in (workspace_root, gateway_skills_root, gateway_instruction_home)) != 1:
             raise ValueError("文件 owner 必须且只能绑定 Workspace 或 Gateway 配置域")
         self._workspace_root = workspace_root.resolve() if workspace_root is not None else None
         self._project_root = (project_root or Path.cwd()).resolve()
         self._watch_service = watch_service
         self._observation_channel = observation_channel or ResourceObservationChannel()
         self._gateway_skills_root = gateway_skills_root.absolute() if gateway_skills_root is not None else None
+        self._gateway_instruction_home = gateway_instruction_home.absolute() if gateway_instruction_home is not None else None
         bundled_root = self._project_root / "resources" / "skills"
         self._bundled_skills_root = bundled_root.absolute()
         self._reconciler = SourceReconciler()
@@ -177,36 +179,49 @@ class WorkspaceFileResourceRegistry:
         entry_identity: str,
         optional: bool = False,
     ) -> WorkspaceFileResourceSnapshot:
-        parse_resource_uri(uri)
+        resource = parse_resource_uri(uri)
+        # 可选指令绑定固定文件名，即使初次登记时不可读，也要观察原位的修复。
+        if not path.is_absolute():
+            path = path.absolute()
+        if self._gateway_instruction_home is not None and (
+            not optional or resource.scope != "gateway" or resource.kind != "agent-spec"
+            or path != self._gateway_instruction_home / "AGENTS.md"
+        ):
+            raise mark_source_rejection(ValueError(f"Gateway 用户指令只允许登记 Home 下的 AGENTS.md: uri={uri}"))
         existing_handle = self._file_handles_by_uri.get(uri)
         if existing_handle is not None:
             descriptor = existing_handle.descriptor
             if (descriptor.source_id, descriptor.entry_identity) != (source_id, entry_identity):
                 raise mark_source_rejection(ValueError(f"资源 URI identity 绑定冲突: uri={uri}"))
-            existing_path = self._handle_path(existing_handle)
-            if path == existing_path or path.absolute() == existing_path:
-                resolved_path = existing_path
-                snapshot = self._snapshots.get(uri)
-                if snapshot is not None and snapshot.revision is not None:
-                    if existing_handle.allow_missing != optional:
-                        raise mark_source_rejection(ValueError(f"来源 handle 绑定冲突: source_id={source_id}"))
-                    return snapshot
-            else:
-                resolved_path = path.resolve()
-                if existing_handle.file_path != str(resolved_path):
-                    raise mark_source_rejection(ValueError(f"资源 URI 绑定冲突: uri={uri}"))
-        else:
-            resolved_path = path.resolve()
+            if path != self._handle_path(existing_handle):
+                raise mark_source_rejection(ValueError(f"资源 URI 绑定冲突: uri={uri}"))
+            if existing_handle.allow_missing != optional:
+                raise mark_source_rejection(ValueError(f"来源 handle 绑定冲突: source_id={source_id}"))
+            snapshot = self._snapshots.get(uri)
+            if snapshot is not None and snapshot.revision is not None:
+                return snapshot
+        snapshot = self._bind_file(
+            uri=uri, path=path, source_id=source_id, entry_identity=entry_identity, optional=optional,
+        )
+        if existing_handle is None:
+            self._watch_paths_changed()
+        return snapshot
 
-        if not resolved_path.is_file() and resolved_path.exists():
-            raise mark_source_rejection(RuntimeError(f"工作区资源路径不是文件: uri={uri}"))
+    def _bind_file(
+        self, *, uri: str, path: Path, source_id: str, entry_identity: str, optional: bool = False,
+    ) -> WorkspaceFileResourceSnapshot:
+        """登记并稳定读取；Skill 文件由所属目录整批通知监听边界变化。"""
+        if not optional:
+            path = path.resolve()
+            if not path.is_file() and path.exists():
+                raise mark_source_rejection(RuntimeError(f"工作区资源路径不是文件: uri={uri}"))
         if any(
             registered_uri != uri
             and handle.descriptor.entry_identity == entry_identity
             for registered_uri, handle in tuple(self._file_handles_by_uri.items())
         ):
             raise mark_source_rejection(ValueError(f"文件来源 entry_identity 冲突: entry_identity={entry_identity}"))
-        allowed_root = self._allowed_root_for(resolved_path, reference=uri)
+        allowed_root = self._gateway_instruction_home or self._allowed_root_for(path, reference=uri)
         handle = ObservedSourceHandle(
             descriptor=ObservedSourceDescriptor(
                 source_id=source_id,
@@ -214,7 +229,7 @@ class WorkspaceFileResourceRegistry:
                 display_uri=uri,
                 entry_identity=entry_identity,
             ),
-            file_path=str(resolved_path),
+            file_path=str(path),
             allowed_root=str(allowed_root),
             allow_missing=optional,
         )
@@ -224,8 +239,6 @@ class WorkspaceFileResourceRegistry:
         previous = self._snapshots.get(uri)
         self._snapshots[uri] = snapshot
         self._publish_observation(uri, previous, snapshot)
-        if existing_handle is None:
-            self._watch_paths_changed()
         return snapshot
 
     def source_descriptor_for_uri(self, uri: str) -> ObservedSourceDescriptor:
@@ -366,7 +379,7 @@ class WorkspaceFileResourceRegistry:
                         raise mark_source_rejection(ValueError(f"Skill 文件来源 owner identity 绑定冲突: uri={uri}"))
                     self.refresh(uri)
                 else:
-                    self.register_file(
+                    self._bind_file(
                         uri=uri,
                         path=path,
                         source_id=source_id,
@@ -387,6 +400,7 @@ class WorkspaceFileResourceRegistry:
                 label=f"Skill 固定目录对账失败: directory_id={directory_id}",
                 include_reason=is_source_rejection(failure),
             )
+        previous_roots = self._skill_entry_watch_roots.get(directory_id)
         self._skill_entry_watch_roots[directory_id] = tuple(entry_watch_roots)
         if error is None and previous is not None:
             current_uris = {entry.uri for entry in entries}
@@ -401,6 +415,8 @@ class WorkspaceFileResourceRegistry:
             directory_id, revision, tuple(entries), error is None, error,
         )
         self._skill_directory_snapshots[directory_id] = snapshot
+        if previous_roots is not None and previous_roots != self._skill_entry_watch_roots[directory_id]:
+            self._watch_paths_changed()
         if snapshot != previous:
             self._observation_channel.notify(ResourceObservation(
                 uri=None, directory_id=directory_id, revision=revision, available=snapshot.available,
@@ -663,8 +679,10 @@ class WorkspaceFileResourceRegistry:
 
     async def _sync_watch_subscriptions(self, observation: FileSourceObservation, *, publish: bool = True) -> None:
         """按当前安全边界增删监听；新增目录 ready 后立即重新对账。"""
+        ready: set[Path] = set()
         while True:
-            desired = self._desired_watch_roots() if observation.policy.uses_events else set()
+            # 注册目录可能较深，逐段解析路径不能占用执行与观察共用的事件循环。
+            desired = await asyncio.to_thread(self._desired_watch_roots) if observation.policy.uses_events else set()
             added: list[Path] = []
             for root in sorted(desired):
                 task = observation.subscriptions.get(root)
@@ -695,7 +713,14 @@ class WorkspaceFileResourceRegistry:
             if stale_tasks:
                 await asyncio.gather(*stale_tasks, return_exceptions=True)
 
-            if not added:
+            if not publish or observation is not self._observation:
+                return
+            if added:
+                # 父目录启动期间编译线程可能刚登记子目录。等这些监听一起就绪，
+                # 避免按父目录读一遍，随即又按同一批子目录重读。
+                ready.update(added)
+                continue
+            if not ready:
                 return
             affected = tuple(
                 (directory_id, handle)
@@ -704,54 +729,38 @@ class WorkspaceFileResourceRegistry:
                     root == handle.root
                     or root.is_relative_to(handle.root)
                     or handle.root.is_relative_to(root)
-                    for root in added
+                    for root in ready
                 )
             )
-            if publish and observation is self._observation:
-                for uri, handle in tuple(self._file_handles_by_uri.items()):
-                    if self._handle_path(handle).parent in added:
-                        self.refresh(uri)
-                for directory_id, handle in affected:
-                    self._reconcile_skill_directory(directory_id, handle)
-            else:
-                return
+            # 目录对账已经覆盖其文件，包括在建立监听期间被删除的旧入口。
+            skill_uris = {
+                entry.uri for directory_id, _ in affected
+                for entry in self.skill_directory_snapshot(directory_id).entries
+            }
+            for uri, handle in tuple(self._file_handles_by_uri.items()):
+                if uri not in skill_uris and self._handle_path(handle).parent in ready:
+                    self.refresh(uri)
+            for directory_id, handle in affected:
+                self._reconcile_skill_directory(directory_id, handle)
+            ready.clear()
 
     async def _pump_watch_root(self, root: Path, observation: FileSourceObservation) -> None:
-        iterator: AsyncGenerator[WorkspaceFileChangeBatch, None] = self._watch_service.subscribe_roots(
-            (root,),
-            change_filter=self._watch_filter,
-        )
-        next_batch = asyncio.ensure_future(anext(iterator))
-        try:
-            await self._watch_service.wait_until_ready(
-                (root,), change_filter=self._watch_filter,
-            )
-            while True:
-                try:
-                    batch = await next_batch
-                except StopAsyncIteration:
-                    return
+        # subscribe_roots 已在首次交付前等候 ready；整批就绪由订阅同步入口确认。
+        async with aclosing(self._watch_service.subscribe_roots((root,), change_filter=self._watch_filter)) as batches:
+            async for batch in batches:
                 await observation.events.put(batch)
-                next_batch = asyncio.ensure_future(anext(iterator))
-        finally:
-            if not next_batch.done():
-                next_batch.cancel()
-                try:
-                    await next_batch
-                except asyncio.CancelledError:
-                    pass
-            await iterator.aclose()
 
     def _desired_watch_roots(self) -> set[Path]:
-        roots: set[Path] = set()
+        candidates: dict[Path, set[Path]] = {}
 
         def add_parents(directory: Path, boundary: Path) -> None:
             # 观察实际依赖及其替换／创建路径，不枚举任一父目录的子树。
-            for candidate in (directory, *directory.parents):
-                if not candidate.is_relative_to(boundary):
+            while directory.is_relative_to(boundary):
+                boundaries = candidates.setdefault(directory, set())
+                if boundary in boundaries:
                     break
-                if candidate.is_dir() and (resolved := candidate.resolve()).is_relative_to(boundary):
-                    roots.add(resolved)
+                boundaries.add(boundary)
+                directory = directory.parent
 
         for handle in tuple(self._file_handles_by_uri.values()):
             assert handle.allowed_root is not None  # 文件来源登记时固定。
@@ -761,6 +770,13 @@ class WorkspaceFileResourceRegistry:
             add_parents(handle.root, boundary)
             for entry_root in self._skill_entry_watch_roots.get(directory_id, ()):
                 add_parents(entry_root, boundary)
+        # 同一轮只解析一次共享祖先；下轮重新核验，不能沿用替换前的链接目标。
+        roots: set[Path] = set()
+        for path, boundaries in candidates.items():
+            if path.is_dir():
+                resolved = path.resolve()
+                if any(resolved.is_relative_to(boundary) for boundary in boundaries):
+                    roots.add(resolved)
         return roots
 
     def _is_relevant_change(self, change: WorkspaceFileChange) -> bool:

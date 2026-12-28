@@ -468,12 +468,12 @@ def _read_c3_sshd_identity(
         raise RuntimeError(f"C3 SSH harness 缺少正式 config 身份文件: {ssh_root}")
     try:
         pid = process.pid
-        if not isinstance(process.args, list) or len(process.args) != 5:
+        if not isinstance(process.args, list) or len(process.args) != 6:
             raise RuntimeError(f"C3 SSHD 启动命令格式不匹配: {process.args!r}")
         launch_arguments = [str(argument) for argument in process.args]
         launch_executable = Path(launch_arguments[0]).resolve()
-        actual_config = Path(launch_arguments[4]).resolve()
-        if launch_arguments[1:4] != ["-D", "-e", "-f"] or actual_config != expected_config:
+        actual_config = Path(launch_arguments[5]).resolve()
+        if launch_arguments[1:5] != ["-D", "-E", str(ssh_root / "sshd.log"), "-f"] or actual_config != expected_config:
             raise RuntimeError(
                 f"C3 SSHD 启动命令身份不匹配: arguments={launch_arguments!r}, "
                 f"expected_config={expected_config}"
@@ -541,12 +541,12 @@ def _kill_owned_c3_sshd(identity: dict[str, object] | None) -> None:
         if (
             not isinstance(launch_arguments_value, list)
             or not all(isinstance(argument, str) for argument in launch_arguments_value)
-            or len(launch_arguments_value) != 5
+            or len(launch_arguments_value) != 6
         ):
             raise RuntimeError(f"冻结的 C3 SSHD 启动命令无效: {identity!r}")
         launch_arguments = launch_arguments_value
         launch_executable = Path(launch_arguments[0]).resolve()
-        actual_config = Path(launch_arguments[4]).resolve()
+        actual_config = Path(launch_arguments[5]).resolve()
         if sys.platform == "win32":
             process_identity = _windows_process_identity(pid)
             parent_process_id = int(identity["parent_process_id"])
@@ -573,7 +573,7 @@ def _kill_owned_c3_sshd(identity: dict[str, object] | None) -> None:
         if (
             not identity_matches
             or str(process_identity.executable_path) != identity["executable"]
-            or launch_arguments[1:4] != ["-D", "-e", "-f"]
+            or launch_arguments[1:5] != ["-D", "-E", str(expected_root / "sshd.log"), "-f"]
             or str(launch_executable) != identity["executable"]
             or actual_config != config_path
             or expected_root.name != "c3-ssh"

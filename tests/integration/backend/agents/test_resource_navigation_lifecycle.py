@@ -102,9 +102,7 @@ async def test_navigation_keeps_target_across_activation_reconnect_and_read_fail
     # 新 channel 仍属于原 Gateway；旧 cursor 继续同一目录，而非当前激活的 B。
     channel_before = _channel(source, target.gateway_id)
     assert len(channel_before) == 1
-    reconnected = await source.client.post(f"/api/gateway/workspaces/{target.workspace_id}/reconnect",
-        headers={"X-Backyard-Target-Gateway-Id": target.gateway_id})
-    assert reconnected.status_code == 200, reconnected.text
+    source.interrupt_tunnel_to(target)
     await _wait(lambda: len(_channel(source, target.gateway_id)) == 1
         and _channel(source, target.gateway_id) != channel_before)
     second = await navigate(source, root, "list", limit=1, cursor=cursor)

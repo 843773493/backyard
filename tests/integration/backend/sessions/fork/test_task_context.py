@@ -56,7 +56,7 @@ from tests.integration.backend.sessions.test_runtime_source_pipeline import (
     source_case as source_case,  # noqa: PLC0414
 )
 from tests.support.api_helpers import create_session, with_message_run_operation_id
-from tests.support.e2e_control.runtime_ports import control_request
+from tests.support.e2e_control.harness import control_request
 from tests.support.fork_deadline import ForkDeadlineRegistry
 
 pytestmark = pytest.mark.parametrize("source_case", [{"managed_gateway": True}], indirect=True)

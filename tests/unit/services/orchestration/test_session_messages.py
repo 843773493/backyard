@@ -324,8 +324,8 @@ def client_action_scope(queued_composer):
         reset_current_gateway_id(token)
 
 
-@pytest.mark.parametrize("outcome", ["cancelled", "offline", "lost"])
-async def test_workbench_action_stays_with_first_submission(client_action_scope, outcome):
+@pytest.mark.parametrize("outcome", ["cancelled", "offline", "lost", "timeout", "late", "interrupt"])
+async def test_workbench_action_stays_with_first_submission(client_action_scope, outcome, monkeypatch):
     import json
     from contextlib import aclosing
 
@@ -339,8 +339,11 @@ async def test_workbench_action_stays_with_first_submission(client_action_scope,
                                 run=RunOptions(delivery="after_execution"), operation_id=new_message_operation_id())
     payload = {"action": "set", "setting": "sound", "value": False}
     assert await request_client_action("workbench_settings", payload) == {"state": "unavailable"}
-    with pytest.raises(ValueError):
-        await request_client_action("execute_command", {})
+    for kind in ("execute_command", "workspace_management", "model.credential"):
+        with pytest.raises(ValueError):
+            await request_client_action(kind, {})
+    if outcome in ("timeout", "late"):
+        monkeypatch.setattr("app.services.infrastructure.client_actions.MACHINE_REPLY_TIMEOUT_SECONDS", 0.1)
     async with aclosing(actions.subscribe()) as first, aclosing(actions.subscribe()) as second:
         original, observer = [json.loads(await anext(stream))["data"]["channel"] for stream in (first, second)]
 
@@ -360,16 +363,26 @@ async def test_workbench_action_stays_with_first_submission(client_action_scope,
             with pytest.raises(PermissionError):
                 actions.reply(reply.model_copy(update={"channel": observer}))
             with pytest.raises(PermissionError):
-                actions.reply(reply.model_copy(update={"phase": "finish", "result": {"state": "selected"}}))
-            if outcome == "lost":
+                actions.reply(reply.model_copy(update={"phase": "finish", "result": {"state": "applied"}}))
+            if outcome in ("lost", "late"):
                 actions.reply(reply)
                 with pytest.raises(PermissionError):
                     actions.reply(reply)
             if outcome == "cancelled":
                 actions.reply(reply.model_copy(update={"phase": "finish", "result": {"state": "cancelled"}}))
-            await first.aclose()
-            assert await task == {"state": {"offline": "unavailable", "lost": "unknown", "cancelled": "cancelled"}[outcome]}
+            if outcome in ("offline", "lost"):
+                await first.aclose()
+            if outcome == "interrupt":
+                task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+            else:
+                expected = {"offline": "unavailable", "lost": "unknown", "cancelled": "cancelled",
+                            "timeout": "unavailable", "late": "unknown"}
+                assert await asyncio.wait_for(task, 2) == {"state": expected[outcome]}
             with pytest.raises(PermissionError):
                 actions.reply(reply)
+            with pytest.raises(PermissionError):
+                actions.reply(reply.model_copy(update={"phase": "finish", "result": {"state": "applied"}}))
         with actions.execution("session", "thread", accepted.message_id, "job"):
             assert await request_client_action("workbench_settings", payload) == {"state": "unavailable"}

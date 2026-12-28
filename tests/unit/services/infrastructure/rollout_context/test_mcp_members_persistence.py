@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
+from functools import partial
 
 import pytest
 from backyard_plugin_sdk.lifecycle import LifetimeScope
@@ -36,6 +38,12 @@ from app.services.infrastructure.rollout_context.activation.store import (
 )
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
+)
+from app.services.infrastructure.rollout_context.runtime.context_sources.activation_context import (
+    FrozenResourceContextFamily,
+)
+from app.services.infrastructure.rollout_context.storage.primitives import (
+    _RolloutOperationLock,
 )
 from tests.support.mcp.frozen_catalog import (
     catalog_workspace as catalog_workspace,  # noqa: PLC0414 - 显式注入 pytest fixture
@@ -158,6 +166,40 @@ async def catalog_runtime(catalog_workspace, extension_catalog_policy_resolver):
         await owner.shutdown()
 
 
+async def test_authorization_does_not_hold_the_catalog_read_lock(
+    registry_db, prepare_tool_context, monkeypatch,
+):
+    saver, session, _connection, _accepted = registry_db
+    storage = saver._storage.storage
+    thread = storage.main_thread_id(session)
+    index = storage.index_path(session, thread_id=thread)
+
+    def acquire_writer():
+        with (
+            _RolloutOperationLock(index.parent.parent / ".rollout.write.lock", timeout_seconds=1),
+            closing(sqlite3.connect(index, timeout=1)) as db,
+        ):
+            assert db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone() == (0, 0, 0)
+
+    def authorize(bindings):
+        assert MCP_TOOL_CATALOG_RESOURCE_ID in {binding.resource_id for binding in bindings}
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pool.submit(acquire_writer).result(timeout=3)
+        raise PermissionError("冻结来源资格已撤回")
+
+    def unreachable(_value):
+        raise AssertionError("撤权后不能安装来源")
+
+    monkeypatch.setattr(saver, "frozen_context_sources", (
+        FrozenResourceContextFamily("mcp_tool_catalog", unreachable, unreachable),
+    ))
+    monkeypatch.setattr(saver, "prepare_context_for_provider", partial(
+        saver.prepare_context_for_provider, authorize_frozen_sources=authorize,
+    ))
+    with pytest.raises(PermissionError, match="冻结来源资格已撤回"):
+        prepare_tool_context("catalog-authorization")
+
+
 @pytest.mark.asyncio
 async def test_complete_mixed_members_survive_five_real_persistence_paths(
     catalog_runtime, registry_db, prepare_tool_context, session_bundle_factory, monkeypatch,
@@ -182,7 +224,7 @@ async def test_complete_mixed_members_survive_five_real_persistence_paths(
         raise AssertionError("冻结、before-model 和持久恢复不得调用 MCP tools/list")
 
     monkeypatch.setattr(factory.session, "list_tools", forbid_list)
-    result, frozen = prepare_tool_context("members-five-paths")
+    result, frozen = prepare_tool_context("members-five-paths", exact_replay=True)
     parent_row = next(binding for binding in frozen.bindings if binding.resource_id == MCP_TOOL_CATALOG_RESOURCE_ID)
     assert parent_row.display_uri is None and parent_row.members == published.members
     assert [member.to_dict() for member in parent_row.members] == [
@@ -195,7 +237,7 @@ async def test_complete_mixed_members_survive_five_real_persistence_paths(
     assembly = saver.get_context_assembly(session, thread, assembly_id=result["assembly_id"])
     sealed = saver.load_sealed_resource_activation(
         session, thread_id=thread, assembly_id=assembly.assembly_id,
-        plan_hash=assembly.plan_hash, request_hash=assembly.request_hash,
+        model_call_id=assembly.model_call_id,
     )
     assert sealed.to_dict() == frozen.to_dict()
     assert sealed.parent.to_dict() == frozen.parent.to_dict()
@@ -211,13 +253,13 @@ async def test_complete_mixed_members_survive_five_real_persistence_paths(
         raise AssertionError("sealed retry、restart 和 fork 不得读取 live Registry")
 
     monkeypatch.setattr(registry, "capture", forbid_capture)
-    retry, retry_ref = prepare_tool_context("members-five-paths")
+    retry, retry_ref = prepare_tool_context("members-five-paths", exact_replay=True)
     assert retry["messages"] == result["messages"]
     assert retry_ref.to_dict() == frozen.to_dict()
     with RolloutCheckpointSaver(saver._storage.storage.sessions_dir) as restarted:
         restored = restarted.load_sealed_resource_activation(
             session, thread_id=thread, assembly_id=assembly.assembly_id,
-            plan_hash=assembly.plan_hash, request_hash=assembly.request_hash,
+            model_call_id=assembly.model_call_id,
         )
         assert restored.to_dict() == frozen.to_dict()
         assert restored.parent.to_dict() == frozen.parent.to_dict()
@@ -229,12 +271,12 @@ async def test_complete_mixed_members_survive_five_real_persistence_paths(
         target_path = restarted._storage.storage.index_path(target_session_id, "", thread_id=target_thread)
         with closing(sqlite3.connect(target_path)) as connection:
             target_assembly = connection.execute(
-                "SELECT assembly_id,plan_hash,request_hash FROM context_assemblies WHERE assembly_id=?",
+                "SELECT assembly_id,model_call_id FROM context_assemblies WHERE assembly_id=?",
                 (assembly.assembly_id,),
             ).fetchone()
         forked = restarted.load_sealed_resource_activation(
             target_session_id, thread_id=target_thread, assembly_id=target_assembly[0],
-            plan_hash=target_assembly[1], request_hash=target_assembly[2],
+            model_call_id=target_assembly[1],
         )
         assert forked.to_dict() == frozen.to_dict()
         assert forked.parent.to_dict() == frozen.parent.to_dict()
@@ -285,13 +327,13 @@ async def test_complete_mixed_members_survive_five_real_persistence_paths(
             )) == {("available", "available")}
         retained = restarted.load_sealed_resource_activation(
             target_session_id, thread_id=target_thread, assembly_id=target_assembly[0],
-            plan_hash=target_assembly[1], request_hash=target_assembly[2],
+            model_call_id=target_assembly[1],
         )
         assert retained.to_dict() == forked.to_dict()
         assert retained.parent.to_dict() == forked.parent.to_dict()
         assert restarted.load_sealed_resource_activation(
             session, thread_id=thread, assembly_id=assembly.assembly_id,
-            plan_hash=assembly.plan_hash, request_hash=assembly.request_hash,
+            model_call_id=assembly.model_call_id,
         ).to_dict() == frozen.to_dict()
     assert factory.session.list_calls == before_list_calls
 
@@ -467,7 +509,7 @@ async def test_checkpoint_restore_preserves_frozen_mcp_parent_and_members(
         assert "resource_activation_refs" not in control
         restored = cold.load_sealed_resource_activation(
             target_session, thread_id=target_thread, assembly_id=assembly.assembly_id,
-            plan_hash=assembly.plan_hash, request_hash=assembly.request_hash,
+            model_call_id=assembly.model_call_id,
         )
         assert restored.activation_snapshot_id == frozen.activation_snapshot_id
         assert (restored.owner_session_id, restored.owner_thread_id) == (session, thread)

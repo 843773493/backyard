@@ -96,7 +96,7 @@ async function federatedBranchContract(mode, category, diagnostic) {
         items: [{ thread: { workspace_id: owners[index].workspaceId, session_id: 'session', thread_id: 'thread',
           thread_uri: `backyard://${owners[index].gatewayId}/workspace/${owners[index].workspaceId}/resources/session/session/threads/thread`, kind: 'child', title: '同名 Thread', session_title: '同名 Session', created_at: '2026-11-03T00:00:00Z' },
           match: { turn_id: 'turn', message_id: 'same-message', role: 'user', preview: '相同😀命中', preview_start_codepoint: 0,
-            reference: { item_id: 'same-item', content_hash: 'same-hash', start_codepoint: start, end_codepoint: start + 2, category: 'message' } } }] } }
+            reference: { item_id: 'same-item', item_sequence: 1, start_codepoint: start, end_codepoint: start + 2, category: 'message' } } }] } }
         : category === '会话' ? { catalog: { revision: 'r1', catalog_revision: 1, cursor, total: 2, items: [
           { node: { node_id: 'same-session', kind: 'session', name: `needle Session ${start}`, session_id: 'same-session',
             has_children: false, node_revision: 1, state: 'active', session: {

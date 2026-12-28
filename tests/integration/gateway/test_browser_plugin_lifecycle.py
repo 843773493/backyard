@@ -119,7 +119,7 @@ def test_browser_plugin_runs_through_workspace_owner_and_exact_gateway_routes(
         backyard_home=context.backyard_home_for_node(request.node.nodeid),
         artifacts_dir=context.artifacts_dir,
         extra_env={name: "browser-plugin-test-key" for name in (
-            "CCTQ_API_KEY", "KILO_API_KEY", "OPENCODE_ZEN_API_KEY", "OPENROUTER_API_KEY",
+            "KILO_API_KEY", "TEST_REPLAY_API_KEY", "OPENROUTER_API_KEY",
         )},
     )
     try:

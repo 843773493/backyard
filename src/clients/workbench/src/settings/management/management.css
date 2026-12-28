@@ -228,3 +228,45 @@
 .settings-vault { overflow-wrap: anywhere; }
 .settings-vault article { padding-block: 10px; border-bottom: 1px solid var(--vscode-widget-border); }
 .settings-vault article p { margin-block: 6px 0; }
+.settings-user-data { max-width: 760px; overflow-wrap: anywhere; }
+.settings-user-data h3 { font-size: 14px; font-weight: 600; margin: 0 0 12px; }
+.settings-user-data-links { margin-top: 20px; }
+.settings-user-data-links button {
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, auto) auto; align-items: center; gap: 8px;
+  width: 100%; padding: 8px 4px; border: 0; border-top: 1px solid var(--vscode-widget-border);
+  background: transparent; color: inherit; text-align: start; font: inherit; cursor: pointer;
+}
+.settings-user-data-links button > span:first-child { color: var(--vscode-textLink-foreground); }
+.settings-user-data-links button:hover { background: var(--vscode-list-hoverBackground); }
+.settings-user-data-links button:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
+.settings-user-data-source, .settings-user-data-caption, .settings-user-data-picker { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.settings-user-data-source { flex-wrap: wrap; gap: 8px 12px; margin-block-end: 12px; }
+.settings-user-data-picker { flex: 1 1 250px; max-width: 340px; }
+.settings-user-data-picker .backyard-search-trigger { flex: 1; }
+.settings-user-data-source button.codicon {
+  flex: none; width: 26px; height: 26px; border: 0; border-radius: 4px; background: transparent;
+  color: var(--vscode-icon-foreground); cursor: pointer;
+}
+.settings-user-data-source button.codicon:hover { background: var(--vscode-toolbar-hoverBackground); }
+.settings-user-data-source button.codicon:focus-visible { outline: 1px solid var(--vscode-focusBorder); }
+.settings-user-data-source [role=status], .settings-user-data-details { color: var(--bkyd-text-muted); }
+.settings-user-data-details { margin-block-end: 12px; user-select: text; }
+.settings-user-data-receipt { margin-block-start: 8px; }
+.settings-user-data-receipt summary { cursor: pointer; }
+.settings-user-data-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; }
+.settings-user-data-row > :is(strong, label) { flex: 1 1 180px; min-width: 0; }
+.settings-user-data-row label { display: flex; align-items: center; gap: 8px; }
+.settings-user-data section { padding-block: 12px; border-top: 1px solid var(--vscode-widget-border); }
+.settings-user-data section p { margin-block: 6px 0; }
+.settings-user-data-actions { margin-block-start: 8px; min-width: 0; }
+.settings-user-data-actions article { margin-block: 10px; padding: 10px; border: 1px solid var(--vscode-widget-border); }
+.settings-user-data-actions textarea, .settings-user-data-actions pre {
+  display: block; width: 100%; box-sizing: border-box; margin-block: 8px; padding: 8px;
+  white-space: pre-wrap; overflow-wrap: anywhere; max-height: 18rem; overflow: auto;
+  color: var(--vscode-input-foreground); background: var(--vscode-input-background); border: 1px solid var(--vscode-input-border, transparent);
+}
+.settings-user-data-actions textarea { resize: vertical; }
+.settings-user-data-actions :is(button, textarea, input):focus-visible { outline: 1px solid var(--bkyd-focus-border); }
+.settings-user-data-actions button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+.settings-user-data-diff { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: 10px; margin-block-start: 8px; }
+.settings-user-data-diff > div { min-width: 0; }

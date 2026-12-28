@@ -120,6 +120,7 @@ async def test_session_information_uses_backend_identity_without_physical_paths(
     assert information["recent_errors"] == []
 
 
+@pytest.mark.upstream("model", live_only=True)
 @pytest.mark.asyncio
 async def test_create_session_and_send_message(client: httpx.AsyncClient):
     """创建会话并发送消息，验证后端可正常接受请求。"""
@@ -144,6 +145,7 @@ async def test_create_session_and_send_message(client: httpx.AsyncClient):
     assert job_data["status"] in {"completed", "succeeded"}
 
 
+@pytest.mark.upstream("model", live_only=True)
 @pytest.mark.asyncio
 async def test_full_session_flow(client: httpx.AsyncClient):
     """完整 session 流：创建 → 发送消息 → 等待完成 → 验证消息历史。"""
@@ -176,6 +178,7 @@ async def test_full_session_flow(client: httpx.AsyncClient):
     assert len(messages) >= 2
 
 
+@pytest.mark.upstream("model", live_only=True)
 @pytest.mark.asyncio
 async def test_frontend_response_diagnostic_flow(client: httpx.AsyncClient):
     """诊断型 e2e：排查前端拿不到响应时后端链路状态。"""

@@ -35,6 +35,7 @@ processes/
 - Windows 停止前枚举本测试拥有的子进程；`terminate` 不执行服务清理，停止根进程后必须回收已持有的子树并等待退出，超时明确报错。硬退出／重启统一使用 `terminate_process(force=True)`，不能直接 kill 启动器后复用端口；POSIX 保持原单进程信号语义。装具回收不代表产品已完成优雅关闭。
 - 公共 HTTP 和 Backend 就绪探针共用持有 PID 的监听观察；未监听时每 200ms 枚举一次连接，避免高频扫描系统连接表。Gateway、Terminal、Browser 等调用方不在服务监听前连接，避免 TCP 自连接阻止正式绑定。监听和 HTTP 等待共用原总期限，Backend 仍核目标回环地址与工作区 UUID，HTTP 拒绝继续立即暴露。
   - Windows venv launcher 的监听可能属于其子解释器，监听观察覆盖本测试根进程的现存子树；POSIX 保持单 PID 观察。枚举后消失的子进程可跳过，访问拒绝和根进程退出继续报错；不得用系统任意同端口监听代替归属证明。
+  - 核对 Backend 或 Gateway 事件来源时，在服务就绪后用 `server_pid(handle)` 取得实际监听进程。重启前先记录旧值，重启后重新取得。启动、退出码和回收继续使用原 `handle.process`。
 - 启动助手只补齐缺失配置；运行时统一校验最终配置，错误直接暴露，不因 schema 拒绝而隐式重置用户配置。
 - 源码测试通过 `gateway_config.prepare_test_home` 建立空的工作区默认插件集合；需要默认插件的场景在启动前显式准备制品和绑定。重启读取原 Home 的配置。发行验收由正式 Launcher 初始化空 Home。
 - 直接启动的测试 Backend 与隔离 Gateway 共用进程装具的控制凭据。验证凭据拒绝的场景通过进程参数显式清除或覆盖。

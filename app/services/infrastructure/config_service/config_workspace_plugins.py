@@ -10,7 +10,6 @@ from typing import TYPE_CHECKING, cast
 import httpx
 from backyard_plugin_sdk.request_context import get_current_request_id
 
-from app.core.gateway_credentials import get_gateway_local_token
 from app.core.identifier import create_uuid_hex
 from app.core.shielded_cleanup import run_sync_shielded
 from app.core.workspace_identity import read_workspace_id
@@ -36,6 +35,7 @@ from app.services.infrastructure.config.workspace_plugins import (
     workspace_host_binding_for,
     workspace_plugin_bindings_for_root,
 )
+from app.services.infrastructure.gateway_client_common import GatewayCall
 from app.services.infrastructure.mcp.config import mcp_plugin_bindings
 from configs.plugin_parameters import PluginParameters, plugin_parameters
 
@@ -146,7 +146,7 @@ class ConfigWorkspacePluginsMixin:
         if not references:
             return
         layers: dict[str, dict[str, object]] = {}
-        self._read_effective_config(import_sources=False, source_payloads=layers)
+        self._read_effective_config(mode="candidate", source_payloads=layers)
         active = self._workspace_state_store.get_active_config_snapshot(self._CONFIG_DOMAIN)
         pending = self._workspace_state_store.list_pending_config_candidates(config_domain=self._CONFIG_DOMAIN)
         retained_values: list[object] = list(layers.values())
@@ -165,15 +165,13 @@ class ConfigWorkspacePluginsMixin:
         if not workspace_id or any(binding.workspace_id != workspace_id for binding in bindings):
             raise ConfigConflictError("插件参数声明缺少唯一工作区归属")
         request_id = get_current_request_id() or f"plugin-schemas-{create_uuid_hex()}"
-        async with httpx.AsyncClient(timeout=service.get_gateway_connection_timeout_seconds(), trust_env=False) as client:
-            response = await client.post(
-                service.get_gateway_connection_url().rstrip("/")
-                + f"/api/internal/service-plugins/workspaces/{workspace_id}/schemas",
-                json=[binding.model_dump(mode="json") for binding in bindings],
-                headers={"X-Local-Token": get_gateway_local_token(), "X-Request-ID": request_id})
-            if response.status_code == 409:
-                raise ConfigConflictError("Gateway 拒绝确切版本的插件参数声明")
-            response.raise_for_status()
+        response, _ = await service.gateway_requests.request(
+            GatewayCall.QUERY, f"/api/internal/service-plugins/workspaces/{workspace_id}/schemas",
+            json_body=[binding.model_dump(mode="json") for binding in bindings], request_id=request_id,
+        )
+        if response.status_code == 409:
+            raise ConfigConflictError("Gateway 拒绝确切版本的插件参数声明")
+        response.raise_for_status()
         result = APIResponse[WorkspacePluginSchemas].model_validate_json(response.content)
         data = result.data
         if (result.code != 0 or result.request_id != request_id or data is None
@@ -232,28 +230,21 @@ class ConfigWorkspacePluginsMixin:
         for binding in bindings:
             selected.setdefault(binding.package_id, {})[binding.plugin_id] = parameters.get(
                 binding.package_id, {}).get(binding.plugin_id, {})
-        resolved = await self._resolve_workspace_plugin_parameters(bindings, selected, gateway_id)
-        gateway_url = service.get_gateway_connection_url().rstrip("/")
+        deadline = service.gateway_requests.deadline()
+        async with asyncio.timeout_at(deadline):
+            resolved = await self._resolve_workspace_plugin_parameters(bindings, selected, gateway_id)
         request_id = get_current_request_id() or f"config-{candidate_id}"
-        async with httpx.AsyncClient(
-            timeout=service.get_gateway_connection_timeout_seconds(),
-            trust_env=False,
-        ) as client:
-            response = await client.post(
-                f"{gateway_url}/api/internal/service-plugins/workspaces/{workspace_id}/validate",
-                json={"bindings": [binding.model_dump(mode="json") for binding in bindings],
-                      "parameters": selected,
-                      "delivery": {"values": resolved}},
-                headers={
-                    "X-Local-Token": get_gateway_local_token(),
-                    "X-Request-ID": request_id,
-                },
+        response, _ = await service.gateway_requests.request(
+            GatewayCall.QUERY, f"/api/internal/service-plugins/workspaces/{workspace_id}/validate",
+            json_body={"bindings": [binding.model_dump(mode="json") for binding in bindings],
+                       "parameters": selected, "delivery": {"values": resolved}},
+            request_id=request_id, deadline=deadline,
+        )
+        if response.status_code == 409:
+            raise ConfigConflictError(
+                f"Gateway 拒绝 Workspace 插件绑定 candidate (HTTP 409): {response.json()['detail']}"
             )
-            if response.status_code == 409:
-                raise ConfigConflictError(
-                    f"Gateway 拒绝 Workspace 插件绑定 candidate (HTTP 409): {response.json()['detail']}"
-                )
-            response.raise_for_status()
+        response.raise_for_status()
         result = APIResponse[bool].model_validate_json(response.content)
         if (
             result.code != 0
@@ -295,8 +286,8 @@ class ConfigWorkspacePluginsMixin:
         response.raise_for_status()
         result = APIResponse[WorkspacePluginApplyReceipt].model_validate_json(response.content)
         data = result.data
-        if (result.code != 0 or result.request_id != request_id or data is None
-                or data.operation != operation or data.status.binding != operation.binding
+        if (result.code != 0 or response.headers.get("X-Request-ID") != request_id
+                or result.request_id != request_id or data is None or data.operation != operation or data.status.binding != operation.binding
                 or data.status.revision != operation.candidate_revision
                 or (gateway_id is not None and data.status.gateway_id != gateway_id)):
             raise ConfigConflictError("Gateway 返回的插件候选回执与原 apply、绑定或目标不一致")
@@ -314,16 +305,18 @@ class ConfigWorkspacePluginsMixin:
         }
 
     async def _read_gateway_plugin_preparation(
-        self, client: httpx.AsyncClient, *, base_url: str, operation: WorkspacePluginApplyIdentity,
-        gateway_id: str | None, headers: dict[str, str],
+        self, *, operation: WorkspacePluginApplyIdentity, gateway_id: str | None,
+        request_id: str, deadline: float | None = None,
     ) -> WorkspacePluginApplyReceipt | None:
-        response = await client.post(
-            base_url + "/candidate-receipt", json=operation.model_dump(mode="json"), headers=headers,
+        response, _ = await cast("ConfigService", self).gateway_requests.request(
+            GatewayCall.QUERY_RECEIPT,
+            f"/api/internal/service-plugins/workspaces/{operation.binding.workspace_id}/candidate-receipt",
+            json_body=operation.model_dump(mode="json"), request_id=request_id, deadline=deadline,
         )
-        if response.status_code == 404:
+        if response.status_code == 404 and response.headers.get("X-Request-ID") == request_id:
             return None
         return self._plugin_candidate_receipt(
-            response, operation=operation, gateway_id=gateway_id, request_id=headers["X-Request-ID"],
+            response, operation=operation, gateway_id=gateway_id, request_id=request_id,
         )
 
     async def _apply_gateway_workspace_plugin_candidate(
@@ -334,49 +327,51 @@ class ConfigWorkspacePluginsMixin:
         workspace_id = binding.workspace_id
         if workspace_id is None or self._workspace_root is None:
             raise ConfigConflictError("插件参数替换缺少真实 Workspace owner")
-        await self._recover_workspace_plugin_preparations(binding=binding)
-        resolved = await self._resolve_workspace_plugin_parameters([binding], parameters, gateway_id)
-        route = cast("ConfigService", self)
-        base_url = route.get_gateway_connection_url().rstrip("/") + f"/api/internal/service-plugins/workspaces/{workspace_id}"
+        requests = cast("ConfigService", self).gateway_requests
+        deadline = requests.deadline()
+        await self._recover_workspace_plugin_preparations(binding=binding, deadline=deadline)
+        async with asyncio.timeout_at(deadline):
+            resolved = await self._resolve_workspace_plugin_parameters([binding], parameters, gateway_id)
         request_id = get_current_request_id() or f"config-{operation.candidate_id}"
-        headers = {"X-Local-Token": get_gateway_local_token(), "X-Request-ID": request_id}
         identity = {"resource": "workspace-plugin-runtime", "operation": operation.model_dump(mode="json"),
                     "gateway_id": gateway_id, "request_id": request_id}
         record({**identity, "action": "candidate-start-intent"})
-        async with httpx.AsyncClient(
-            timeout=route.get_gateway_connection_timeout_seconds(), trust_env=False,
-        ) as client:
-            try:
-                response = await client.post(
-                    base_url + "/apply-candidate",
-                    json={"operation": identity["operation"], "fencing_token": fencing_token,
-                          "parameters": parameters, "delivery": {"values": resolved}},
-                    headers=headers,
-                )
-            except httpx.TransportError as error:
-                receipt = await self._read_gateway_plugin_preparation(
-                    client, base_url=base_url, operation=operation, gateway_id=gateway_id, headers=headers,
-                )
-                if receipt is None:
-                    raise ConfigConflictError(f"插件候选准备结果待核实: apply_id={operation.apply_id}") from error
-            else:
-                if response.status_code == 409 and response.headers.get("X-Request-ID") == request_id:
+        try:
+            response, _ = await requests.request(
+                GatewayCall.WRITE, f"/api/internal/service-plugins/workspaces/{workspace_id}/apply-candidate",
+                json_body={"operation": identity["operation"], "fencing_token": fencing_token,
+                           "parameters": parameters, "delivery": {"values": resolved}},
+                request_id=request_id, deadline=deadline,
+            )
+        except httpx.TransportError as error:
+            receipt = await self._read_gateway_plugin_preparation(
+                operation=operation, gateway_id=gateway_id, request_id=request_id, deadline=deadline,
+            )
+            if receipt is None:
+                raise ConfigConflictError(f"插件候选准备结果待核实: apply_id={operation.apply_id}") from error
+        else:
+            if response.status_code == 409 and response.headers.get("X-Request-ID") == request_id:
+                body = response.json()
+                detail = body.get("detail") if isinstance(body, dict) else None
+                if (isinstance(detail, dict) and detail.get("code") == "workspace_plugin_candidate_rejected"
+                        and detail.get("operation") == identity["operation"] and isinstance(detail.get("message"), str)):
                     record({**identity, "action": "candidate-rejected"})
-                    raise ConfigConflictError(f"Gateway 拒绝插件参数候选应用 (HTTP 409): {response.json()['detail']}")
-                receipt = self._plugin_candidate_receipt(
-                    response, operation=operation, gateway_id=gateway_id, request_id=request_id,
-                )
+                    raise ConfigConflictError(f"Gateway 拒绝插件参数候选应用 (HTTP 409): {detail['message']}")
+            receipt = self._plugin_candidate_receipt(
+                response, operation=operation, gateway_id=gateway_id, request_id=request_id,
+            )
         outcome = self._plugin_preparation_outcome(receipt)
         record({**identity, **outcome})
         if outcome["action"] != "candidate-ready":
             raise ConfigConflictError(receipt.status.error or "Gateway 插件参数候选没有返回精确 ready 回执")
 
-    async def _recover_workspace_plugin_preparations(self, *, binding: PluginBinding | None = None) -> bool:
+    async def _recover_workspace_plugin_preparations(
+        self, *, binding: PluginBinding | None = None, deadline: float | None = None,
+    ) -> bool:
         """原 journal 仍待恢复时，只读核对原准备。无结果禁止替同一绑定重新启动。"""
         store = self._workspace_state_store
         if store is None:
             return False
-        route = cast("ConfigService", self)
         found = False
         for journal in store.list_config_apply_journals(config_domain=self._CONFIG_DOMAIN, states=("recovery_required",)):
             unresolved: dict[tuple[str | None, str, str], tuple[WorkspacePluginApplyIdentity, dict[str, object]]] = {}
@@ -400,14 +395,9 @@ class ConfigWorkspacePluginsMixin:
                     continue
                 request_id = str(effect["request_id"])
                 expected_gateway = cast(str | None, effect["gateway_id"])
-                base_url = route.get_gateway_connection_url().rstrip("/") + f"/api/internal/service-plugins/workspaces/{key[0]}"
-                async with httpx.AsyncClient(
-                    timeout=route.get_gateway_connection_timeout_seconds(), trust_env=False,
-                ) as client:
-                    receipt = await self._read_gateway_plugin_preparation(
-                        client, base_url=base_url, operation=operation, gateway_id=expected_gateway,
-                        headers={"X-Local-Token": get_gateway_local_token(), "X-Request-ID": request_id},
-                    )
+                receipt = await self._read_gateway_plugin_preparation(
+                    operation=operation, gateway_id=expected_gateway, request_id=request_id, deadline=deadline,
+                )
                 if receipt is None:
                     if binding is not None:
                         raise ConfigConflictError(f"插件候选准备结果待核实: apply_id={operation.apply_id}")
@@ -424,25 +414,20 @@ class ConfigWorkspacePluginsMixin:
         if not workspace_id:
             raise RuntimeError("Workspace 插件绑定提交缺少真实 workspace_id")
         service = cast("ConfigService", self)
-        gateway_url = service.get_gateway_connection_url().rstrip("/")
-        token = get_gateway_local_token()
+        from app.schemas.gateway.service_plugin import WorkspacePluginConfigurationDTO
+
         request_id = get_current_request_id() or f"workspace-plugins-{change_id}"
-        timeout = service.get_gateway_connection_timeout_seconds()
-        async with httpx.AsyncClient(timeout=timeout, trust_env=False) as client:
-            response = await client.post(
-                f"{gateway_url}/api/internal/service-plugins/workspaces/{workspace_id}/refresh",
-                headers={"X-Local-Token": token, "X-Request-ID": request_id},
-                json={"bindings": [binding.model_dump(mode="json") for binding in service.get_workspace_plugin_binding_snapshot()[0]]},
-            )
-            response.raise_for_status()
-            from app.schemas.gateway.service_plugin import (
-                WorkspacePluginConfigurationDTO,
-            )
-            from app.schemas.internal_v2.common import APIResponse
-            state = APIResponse[WorkspacePluginConfigurationDTO].model_validate_json(response.content).data
-            if state is None or state.workspace_id != workspace_id:
-                raise RuntimeError("Gateway 插件交接缺少当前工作区回执")
-            service.set_plugin_service_ui(state.service_ui)
+        response, _ = await service.gateway_requests.request(
+            GatewayCall.WRITE, f"/api/internal/service-plugins/workspaces/{workspace_id}/refresh",
+            request_id=request_id,
+            json_body={"bindings": [binding.model_dump(mode="json") for binding in service.get_workspace_plugin_binding_snapshot()[0]]},
+        )
+        response.raise_for_status()
+        result = APIResponse[WorkspacePluginConfigurationDTO].model_validate_json(response.content)
+        state = result.data
+        if result.code != 0 or result.request_id != request_id or state is None or state.workspace_id != workspace_id:
+            raise RuntimeError("Gateway 插件交接缺少当前工作区回执")
+        service.set_plugin_service_ui(state.service_ui)
 
     async def _notify_workspace_plugin_binding_change(
         self, *, previous: ConfigSnapshot, candidate: ConfigSnapshot,

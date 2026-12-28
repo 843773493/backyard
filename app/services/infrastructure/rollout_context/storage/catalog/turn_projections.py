@@ -111,7 +111,7 @@ class TurnProjectionQueryMixin:
         )
         if upper_ordinal == 0:
             raise ValueError("turn_page.upper_ordinal 必须大于 0")
-        connection = self._snapshot_connection(snapshot)
+        connection = snapshot.connection
         if (
             connection.execute(
                 "SELECT 1 FROM context_views WHERE view_id = ?",
@@ -179,7 +179,7 @@ class TurnProjectionQueryMixin:
         after = strict_non_negative_int(after, field="turn_window.after")
         if anchor_ordinal < 1:
             raise ValueError("around keyset 参数非法")
-        connection = self._snapshot_connection(snapshot)
+        connection = snapshot.connection
         rows = connection.execute(
             "SELECT cvt.turn_id, t.first_message_sequence, t.last_message_sequence, "
             f"cvt.logical_turn_ordinal, {_ROOT_ORDINAL_SQL} "
@@ -210,7 +210,7 @@ class TurnProjectionQueryMixin:
         )
         if not ids:
             return []
-        connection = self._snapshot_connection(snapshot)
+        connection = snapshot.connection
         placeholders = ",".join("?" for _ in ids)
         cutoff_sql = (" AND EXISTS (SELECT 1 FROM context_view_items member WHERE member.view_id=view.view_id "
                       "AND member.item_id=root.item_id AND member.context_selected=1 AND member.visible=1 "
@@ -241,7 +241,7 @@ class TurnProjectionQueryMixin:
         ids = tuple(dict.fromkeys(turn_ids))
         if not ids:
             return []
-        return self._snapshot_connection(snapshot).execute(
+        return snapshot.connection.execute(
             "SELECT record.turn_id, turn.user_message_sequence, record.turn_ordinal "
             "FROM turn_records record JOIN turns turn ON turn.turn_id=record.turn_id "
             "JOIN execution_queue queue ON queue.execution_id=record.initial_execution_id "

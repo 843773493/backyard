@@ -31,9 +31,12 @@ from langchain_core.messages import (
     ToolCall,
     ToolMessage,
 )
+from langchain_core.prompt_values import ChatPromptValue
 from langchain_core.runnables import Runnable, RunnableBinding
+from langchain_core.tools import BaseTool
 
 from app.abstractions.internal_message import PreparedInternalMessage
+from app.agents.file_read_ahead import FileReadAhead
 from app.agents.llm_logging_middleware import LLMLoggingMiddleware, ModelCallLogRequest
 from app.agents.model_capability_routing import (
     RejectedModelResponse,
@@ -54,12 +57,17 @@ from app.agents.providers.wire_finalize import (
     responses_wire_params,
     responses_wire_profile,
 )
-from app.agents.sealed_assembly_dispatch import sealed_assembly_dispatch_scope
+from app.agents.sealed_assembly_dispatch import (
+    ProviderDelivery,
+    ProviderSourceChanged,
+    sealed_assembly_dispatch_scope,
+)
+from app.agents.structured_tool_call_middleware import tool_validation_notice
 from app.agents.tool_confirmation_middleware import tool_approval_decision_notice
 from app.agents.tool_set_producer import RegisteredToolSetProducer
 from app.core.checkpoint_config import build_checkpoint_config
 from app.core.execution_admission_context import require_current_execution_admission
-from app.core.execution_pause import current_execution_pause
+from app.core.execution_pause import current_execution_pause, recheck_execution_pause
 from app.core.failures import mark_public_failure, report_failure
 from app.core.identifier import create_uuid_hex
 from app.core.job_context import get_current_model_plan_binding
@@ -67,7 +75,7 @@ from app.core.model_delta_context import get_current_model_delta_sink
 from app.core.phase_observer import observe_phase, observe_phase_sync
 from app.core.shielded_cleanup import run_sync_shielded
 from app.core.turn_execution_scope import (
-    MODEL_CALL_ENDED_FOR_STEERING_EVENT,
+    MODEL_CALL_REPLACED_EVENT,
     ModelResponseBoundary,
     TurnExecutionScope,
     get_current_turn_execution_scope,
@@ -94,7 +102,6 @@ from app.domain.itemized.execution_admission import (
     ExecutionAdmission,
 )
 from app.domain.itemized.hashing import sha256_jcs
-from app.domain.itemized.identity.detail_ref import DetailRef
 from app.domain.itemized.identity.item_projection import ItemProjectionIdentity
 from app.domain.itemized.identity.refs import (
     ContextRef,
@@ -126,14 +133,15 @@ from app.services.infrastructure.rollout_context.checkpoint.seal.preparation imp
     PreparedProviderContext,
     ProviderSealInputChanged,
 )
-from app.services.infrastructure.rollout_context.runtime.composer import (
-    ContextPlanComposer,
-)
 from app.services.infrastructure.rollout_context.runtime.context_sources.activation_context import (
     sealed_resource_source_ids,
 )
 from app.services.infrastructure.rollout_context.runtime.context_sources.agent_memory import (
     MEMORY_CONTEXT_SOURCE,
+)
+from app.services.infrastructure.rollout_context.runtime.context_sources.agents_md_context import (
+    USER_INSTRUCTIONS_KIND,
+    active_instruction_source,
 )
 from app.services.infrastructure.rollout_context.runtime.context_sources.context_source_manager import (
     ContextSourceManager,
@@ -158,7 +166,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-class ReplaceModelRequestForSteering(BaseException):
+class ReplaceModelRequest(BaseException):
     """原调用已收尾，图节点从原请求边界再准备一次。"""
 
 
@@ -387,6 +395,7 @@ class _PreparedModelCall(TypedDict):
     assembly_id: str
     snapshot: ContextAssemblySnapshot
     dispatch_ref: SealedContextDispatchRef
+    delivery: ProviderDelivery
     callback_model_call_id: str
     bound_model: Runnable[Any, AIMessage]
     response_format: ResponseFormat[Any] | None
@@ -395,7 +404,8 @@ class _PreparedModelCall(TypedDict):
     losses: tuple[str, ...]
     resource_refs: tuple[SessionContextResourceDTO, ...]
     provider_params: Mapping[str, object]
-    authorize_send: NotRequired[Callable[[], None]]
+    wire_request: Mapping[str, object]
+    authorize_send: NotRequired[Callable[[], None] | None]
     extension_call_scope: NotRequired[AbstractContextManager[CallRetention]]
     compaction_target: NotRequired[Mapping[str, object]]
     model_name: NotRequired[str]
@@ -426,8 +436,8 @@ class _GraphRequestState:
     compaction_applied: bool = False
     requires_tool_free_finalization: bool = False
     unsealed_retry: ProviderSealInputChanged | None = None
-    composer_inputs_committed: bool = False
     replacement_trigger_message_id: str | None = None
+    superseded_assembly_id: str | None = None
 
 
 class ModelCallExecution:
@@ -437,6 +447,7 @@ class ModelCallExecution:
         self, *, checkpointer: object, session_id: str, thread_id: str,
         context_source_manager: ContextSourceManager | None = None,
         tool_set_producer: RegisteredToolSetProducer | None = None,
+        read_ahead: FileReadAhead | None = None,
         resource_activation: ResourceActivationCoordinator | None = None,
         source_message_grouping_supplier: Callable[[], Literal["aggregate", "separate"]] = lambda: "aggregate",
         context_read_admission: Callable[[], AbstractAsyncContextManager[None]] | None = None,
@@ -446,18 +457,20 @@ class ModelCallExecution:
         prepare_task_context: Callable[[ExecutionAdmission], Awaitable[bool]] | None = None,
         prepare_debug_context: Callable[[ExecutionAdmission], Awaitable[None]] | None = None,
         agent_id: str | None = None,
-        notify_inputs_changed: Callable[[], None] | None = None,
         model_logs: LLMLoggingMiddleware | None = None,
+        exact_replay: bool = False,
     ) -> None:
         if not session_id or not thread_id:
             raise ValueError("model-call execution 需要显式 SessionThread owner")
         # 合成 inspection 图也可装配；真正执行时先校验 Saver 端口及资源准入。
         self._checkpointer = cast("RolloutCheckpointSaver", checkpointer)
         self._model_logs = model_logs
+        self._exact_replay = exact_replay
         self._session_id = session_id
         self._thread_id = thread_id
         self._context_source_manager = context_source_manager
         self._tool_set_producer = tool_set_producer
+        self._read_ahead = read_ahead
         self._resource_activation = resource_activation
         self._source_message_grouping_supplier = source_message_grouping_supplier
         self._context_read_admission = context_read_admission
@@ -467,7 +480,6 @@ class ModelCallExecution:
         self._prepare_task_context = prepare_task_context
         self._prepare_debug_context = prepare_debug_context
         self._agent_id = agent_id
-        self._notify_inputs_changed = notify_inputs_changed
         self._graph_request: ContextVar[_GraphRequestState | None] = ContextVar("graph_request", default=None)
         self._graph_model_binding: Callable[[ModelRequest[Any]], tuple[Runnable[Any, AIMessage], ResponseFormat[Any] | None]] | None = None
         self._decode_output: Callable[..., Mapping[str, Any]] | None = None
@@ -490,7 +502,27 @@ class ModelCallExecution:
         if self._tool_set_producer is None:
             raise RuntimeError("Graph 模型绑定缺少注册工具 owner")
         self._tool_set_producer.freeze_structured_output_tools(structured_tools)
-        self._graph_model_binding = bind_model
+        # 图注册时已冻结工具定义。只复用最近一次无覆盖的框架绑定，
+        # 不持有请求、消息或转换后的第二份定义。实际可见工具仍逐次由 Saver 决定。
+        cached: tuple[tuple[BaseTool, ...], RunnableBinding] | None = None
+
+        def bind_request(request: ModelRequest[Any]):
+            nonlocal cached
+            plain = request.response_format is None and request.tool_choice is None and not request.model_settings
+            previous = cached
+            if plain and previous is not None:
+                tools, binding = previous
+                if (binding.bound is request.model and len(request.tools) == len(tools)
+                        and all(a is b for a, b in zip(request.tools, tools, strict=True))):
+                    return binding, None
+            binding, response_format = bind_model(request)
+            if (plain and response_format is None and isinstance(binding, RunnableBinding)
+                    and binding.bound is request.model and all(isinstance(tool, BaseTool) for tool in request.tools)):
+                binding = binding.model_copy(update={"kwargs": _request_wire_options(binding)})
+                cached = tuple(request.tools), binding
+            return binding, response_format
+
+        self._graph_model_binding = bind_request
         self._decode_output = decode_output
         self._model_name = name
 
@@ -506,6 +538,8 @@ class ModelCallExecution:
                 "itemized context runtime thread 与 Agent owner 不一致: "
                 f"expected={self._thread_id!r}, actual={thread_id!r}"
             )
+        if self._checkpointer is None:
+            raise TypeError("itemized context 缺少必需的 Saver prepare 端口")
         runtime_namespace = _runtime_checkpoint_ns(request)
         checkpoint_ns = self._checkpointer.context_owner_namespace(runtime_namespace)
         admission = require_current_execution_admission(
@@ -549,25 +583,19 @@ class ModelCallExecution:
             suffix = f":steering:{state.replacement_trigger_message_id}"
             creation_key += suffix
             seal_key += suffix
+        if state is not None and state.superseded_assembly_id is not None:
+            suffix = f":source-changed:{state.superseded_assembly_id}"
+            creation_key += suffix
+            seal_key += suffix
         if state is not None and state.overflow_model is request.model:
             # 已失败的封存请求保持不变；补压缩后的重发有独立、可重建的身份。
             creation_key += ":overflow-recovery"
             seal_key += ":overflow-recovery"
-        logger.warning(
+        logger.debug(
             "[itemized-context] provider prepare entered: session_id=%s turn_id=%s checkpoint_ns=%s",
             session_id,
             turn_id,
             checkpoint_ns,
-        )
-        logger.warning(
-            "[itemized-context] incoming request messages: types=%s ids=%s tool_call_ids=%s",
-            [type(message).__name__ for message in request.messages],
-            [getattr(message, "id", None) for message in request.messages],
-            [
-                getattr(message, "tool_call_id", None)
-                for message in request.messages
-                if hasattr(message, "tool_call_id")
-            ],
         )
         return _ProviderPreparation(
             admission=admission, checkpoint_ns=checkpoint_ns,
@@ -591,6 +619,16 @@ class ModelCallExecution:
         inherited = []
         tool_set = None
         source_positions = None
+
+        def can_inherit(source: ContextContribution) -> bool:
+            if source.source_kind == MEMORY_CONTEXT_SOURCE.source_kind:
+                return False
+            if source.source_kind != USER_INSTRUCTIONS_KIND:
+                return True
+            reader = self._checkpointer.read_user_instructions
+            current = active_instruction_source(reader() if reader else None)
+            return current is not None and source.source_binding is not None and source.source_binding.source_ref == current
+
         if source_assembly_id is not None:
             with self._checkpointer._context_reader.open_snapshot(self._session_id, self._thread_id, checkpoint_ns) as read:
                 source_snapshot = self._checkpointer._storage.assemblies.read_context_assembly(
@@ -610,8 +648,7 @@ class ModelCallExecution:
                 policy_keys=manifest.tool_policy["enabled_policy_keys"], policy_version=manifest.tool_policy_version,
             )
             for source in source_snapshot.contributions:
-                if (source.source_kind == MEMORY_CONTEXT_SOURCE.source_kind
-                        or source.contribution_id not in source_content):
+                if source.contribution_id not in source_content or not can_inherit(source):
                     continue
                 if source_positions is not None and source.contribution_id not in source_positions:
                     continue
@@ -624,7 +661,7 @@ class ModelCallExecution:
         else:
             tool_set = initial_tool_set
             for source in initial_sources:
-                if source.source_kind == MEMORY_CONTEXT_SOURCE.source_kind:
+                if not can_inherit(source):
                     continue
                 ordinal = self._checkpointer._storage.assemblies.register_context_contribution(
                     self._session_id, self._thread_id, source, checkpoint_ns=checkpoint_ns,
@@ -814,11 +851,11 @@ class ModelCallExecution:
         )
         state = append_items(state, frames, desired_provider_profile=state.provider_profile,
                              desired_tool_compatibility_key=state.tool_compatibility_key)
-        plan = replace(previous.plan, plan_id=f"{previous.reference.plan_id}:after:{model_call_id}", refs=(), tool_set_refs=())
+        plan = previous.plan.with_same_tool_snapshot(plan_id=f"{previous.reference.plan_id}:after:{model_call_id}", refs=(), tool_set_refs=())
         contributions = {source.contribution_id: source for source in plan.contributions}
         refs = tuple(request_ref(plan, contributions[ref.ref_id]) if ref.ref_type == "request_only" else ref
                      for ref in previous.plan.refs)
-        plan = replace(plan, refs=(
+        plan = plan.with_same_tool_snapshot(refs=(
             *refs,
             *(ContextRef.canonical_item(item, session_id=self._session_id, thread_id=self._thread_id) for item in stored),
         ), tool_set_refs=(previous.preparation.tool_set.bind(
@@ -839,24 +876,16 @@ class ModelCallExecution:
         target = _target_format(model)
         profile = responses_wire_profile(model) if target == "responses" else chat_wire_profile(model)
         params = responses_wire_params(model, kwargs={}) if target == "responses" else chat_wire_params(model, kwargs={}, stream=profile.streaming)
-        assembly_id = "preview-" + sha256_jcs(plan.plan_id).rsplit(":", 1)[1]
+        assembly_id = f"preview:{plan.plan_id}"
         backing = tuple(ref for result in derived_summaries for ref in (*result.coverage, *result.output_refs))
         omitted = tuple(selection_ref_identity(ref) for ref in backing)
-        detail_refs = {selection_ref_identity(ref): DetailRef(plan.session_id, plan.thread_id, assembly_id, f"source-{index}")
-                       for index, ref in enumerate(plan.refs) if ref.ref_type == "request_only"}
-        snapshot = ContextPlanComposer().assembly(
-            plan=plan, assembly_id=assembly_id, session_id=plan.session_id, thread_id=plan.thread_id,
-            turn_id=None, execution_id=f"preview:{plan.plan_id}", provider_version=profile.identity(),
-            target_format=target, omitted_ref_identities=omitted, request_detail_refs=detail_refs,
-            seal_binding=preparation.bind(assembly_id),
-        )
         materialized = {ref_identity(ref): item for ref, item in zip(source_refs, items, strict=True)}
         if backing:
             materialized.update(self._checkpointer._storage.storage.read_ref_items(
                 plan.session_id, plan.thread_id, refs=backing, checkpoint_ns=checkpoint_ns,
             ))
         return self._checkpointer.project_frozen_context_request(
-            ContextProjectionInput(snapshot, snapshot.as_sealed_plan(), None), materialized, bodies,
+            ContextProjectionInput(preparation.bind(assembly_id), plan, None, omitted), materialized, bodies,
             wire_profile=profile, wire_params=params,
         )
 
@@ -873,7 +902,7 @@ class ModelCallExecution:
         profile = responses_wire_profile(model) if target == "responses" else chat_wire_profile(model)
         provider_profile = f"{target}:{profile.identity()}"
         tool_set = preparation.tool_set
-        projected = replace(plan, plan_id=plan_id, refs=(), tool_set_refs=())
+        projected = plan.with_same_tool_snapshot(plan_id=plan_id, refs=(), tool_set_refs=())
         contributions = {source.contribution_id: source for source in plan.contributions}
         tool_ref = tool_set.bind(session_id=plan.session_id, thread_id=plan.thread_id, plan_id=plan_id)
         refs = tuple(request_ref(projected, contributions[ref.ref_id]) if ref.ref_type == "request_only" else ref
@@ -888,7 +917,7 @@ class ModelCallExecution:
             root_ref = replace(first.item_refs[0], source_revision=root.frame_hash())
             frames = (replace(first, item_refs=(root_ref,)), *frames[1:])
         state = replace(state, provider_profile=provider_profile, tool_compatibility_key=tool_key, frames=frames)
-        return replace(projected, refs=refs, tool_set_refs=(tool_ref,)), replace(preparation, prefix_state=state, root=root)
+        return projected.with_same_tool_snapshot(refs=refs, tool_set_refs=(tool_ref,)), replace(preparation, prefix_state=state, root=root)
 
     def _derived_preparation(self, request: DerivedModelRequest) -> _ProviderPreparation:
         admission = require_current_execution_admission(langgraph_thread_id=self._thread_id)
@@ -935,20 +964,21 @@ class ModelCallExecution:
         callback_id = request.model_call_id
         UUID(callback_id)
         def prepare() -> dict[str, object]:
-            frozen = self._checkpointer.freeze_context_for_provider(
-                self._session_id, self._thread_id, turn_id=None, execution_id=context.admission.execution_id,
-                plan_creation_idempotency_key=context.creation_key, seal_idempotency_key=context.seal_key,
-                frozen_plan=request.plan, context_preparation=request.preparation,
-                request_only_content=request.request_only_content,
-                provider_version=context.provider_version, wire_profile=context.wire_profile, wire_params=context.wire_params,
-                model_capacity=context.capacity, target_format=context.target_format, checkpoint_ns=context.checkpoint_ns,
-                model_call_id=callback_id, activation_snapshot=activation,
-            )
-            require_provider_capabilities(request.model, frozen.request.input_requirements
-                                          if isinstance(frozen, PreparedProviderContext) else frozen["input_requirements"])
-            return self._checkpointer.seal_context_for_provider(
-                frozen, callback_model_call_id=callback_id, checkpoint_ns=context.checkpoint_ns,
-            )
+            with self._checkpointer.provider_preparation_scope():
+                frozen = self._checkpointer.freeze_context_for_provider(
+                    self._session_id, self._thread_id, turn_id=None, execution_id=context.admission.execution_id,
+                    plan_creation_idempotency_key=context.creation_key, seal_idempotency_key=context.seal_key,
+                    frozen_plan=request.plan, context_preparation=request.preparation,
+                    request_only_content=request.request_only_content,
+                    provider_version=context.provider_version, wire_profile=context.wire_profile, wire_params=context.wire_params,
+                    model_capacity=context.capacity, target_format=context.target_format, checkpoint_ns=context.checkpoint_ns,
+                    model_call_id=callback_id, activation_snapshot=activation,
+                )
+                require_provider_capabilities(request.model, frozen.request.input_requirements
+                                              if isinstance(frozen, PreparedProviderContext) else frozen["input_requirements"])
+                return self._checkpointer.seal_context_for_provider(
+                    frozen, callback_model_call_id=callback_id, checkpoint_ns=context.checkpoint_ns,
+                )
 
         prepared = await run_sync_shielded(prepare)
         snapshot = prepared["snapshot"]
@@ -957,7 +987,8 @@ class ModelCallExecution:
         ):
             raise ValueError("sealed-assembly binding violation: 派生请求 receipt 归属冲突")
         return cast(_PreparedModelCall, {**prepared, "bound_model": context.bound_model, "response_format": None,
-                                       "callback_model_call_id": callback_id, "model_name": context.wire_profile.model})
+                                       "callback_model_call_id": callback_id, "model_name": context.wire_profile.model,
+                                       "authorize_send": request.authorize_send})
 
     def _frozen_preparation(
         self, context: _ProviderPreparation,
@@ -977,7 +1008,7 @@ class ModelCallExecution:
             frozen = self._checkpointer.load_sealed_resource_activation(
                 admission.session_id, thread_id=admission.thread_id,
                 assembly_id=snapshot.assembly_id,
-                plan_hash=snapshot.plan_hash, request_hash=snapshot.request_hash,
+                model_call_id=snapshot.model_call_id,
                 checkpoint_ns=context.checkpoint_ns,
             )
             return sealed, frozen
@@ -1026,22 +1057,33 @@ class ModelCallExecution:
         if adopted is not None:
             request = request.override(messages=list(adopted))
         context = self._request_preparation(request)
+        if state is not None:
+            # 图任务身份已固定 checkpoint 与 attempt。只交接新输入，历史由 Saver 的
+            # 选集决定，不能按图里旧 ToolMessage 再提交、散列或复活已压缩的组。
+            request = request.override(messages=LangChainMessageCodec().latest_graph_group(request.messages))
         activation = self._resource_activation
         if activation is None:
             raise RuntimeError("resource-activation-unavailable: inspection graph 不得执行模型调用")
         callback_id = str(UUID(create_uuid_hex(namespace=f"model_call/{context.admission.session_id}/{context.admission.thread_id}")))
-        async with self._context_read_admission():
-            read_worker = asyncio.create_task(asyncio.to_thread(self._frozen_preparation, context))
-
-            async def settle_read() -> None:
-                await read_worker
-
-            try:
-                sealed, frozen = await asyncio.shield(read_worker)
-            finally:
-                # to_thread 继承本次 ContextVar owner；取消后仍须等真实读取
-                # 结束再退出 read gate，不能让删除提前隔离 worker 的目录。
-                await run_cleanup_shielded(settle_read)
+        # 新工具组的图检查点在本次执行窗口内首次使用，不存在可恢复的旧请求。
+        writes = self._checkpointer.active_writes() if state is not None else None
+        if writes is not None:
+            writes.close_provider_group()
+        if self._exact_replay and writes is not None:
+            # 精确封存从已提交的选集取值，前一组工具结果及图位置必须已持久化。
+            await writes.flush()
+        if writes is not None:
+            await writes.graph.refresh_selection()
+        continuing = (
+            writes is not None and not self._exact_replay and not context.checkpoint_ns and bool(request.messages)
+            and isinstance(request.messages[-1], ToolMessage)
+            and writes.graph.claim_tool_continuation(request.runtime.execution_info.checkpoint_id, context.admission.execution_id)
+        )
+        if continuing:
+            sealed, frozen = None, require_current_execution_resource_activation(context.admission)
+        else:
+            async with self._context_read_admission():
+                sealed, frozen = await run_sync_shielded(self._frozen_preparation, context)
         if sealed is None and self._prepare_debug_context is not None:
             await self._prepare_debug_context(context.admission)
         if sealed is None and self._prepare_task_context is not None:
@@ -1055,13 +1097,9 @@ class ModelCallExecution:
         # 沿用 Turn 冻结资源时，直接在 seal 的写准入内核对 canonical 边界。
         # 只有要跨 gate 等待 Registry 才需要提前检查并在登记资源前复核。
         if sealed is None and frozen.activation_policy.has_model_call_boundary():
-            preflight_id = "provider-boundary:" + sha256_jcs({
-                "schema": "provider-boundary-input:v2",
-                "creation_key": context.creation_key,
-                "request_messages": [message.model_dump(mode="json") for message in request.messages],
-            })
+            # 预检和封存属于同一图尝试。消息配对交给 Saver，预检不另导出整段历史。
             async with self._context_control_admission(
-                preflight_id,
+                f"provider-boundary:{context.creation_key}",
                 {"kind": "model_call_boundary", "execution_id": context.admission.execution_id,
                  "checkpoint_ns": context.checkpoint_ns},
                 context.creation_key,
@@ -1079,7 +1117,8 @@ class ModelCallExecution:
         result = None
         async with self._context_control_admission(
             context.creation_key,
-            {"kind": "tool_set", "execution_id": context.admission.execution_id,
+            {"kind": "tool_continuation" if continuing and pending is None else "tool_set",
+             "execution_id": context.admission.execution_id,
              "checkpoint_ns": context.checkpoint_ns, "seal_key": context.seal_key},
             context.seal_key,
         ):
@@ -1092,6 +1131,7 @@ class ModelCallExecution:
                 prepare_worker = asyncio.create_task(asyncio.to_thread(
                     self._complete_preparation, request, context, sealed, frozen, callback_id,
                     allow_compaction=state is None or not state.compaction_applied,
+                    check_idle=not continuing,
                 ))
 
                 async def settle_preparation() -> None:
@@ -1119,10 +1159,6 @@ class ModelCallExecution:
         if isinstance(result, _CompactionPreparation):
             result = await self._resolve_compaction(request, context, frozen, callback_id, result)
         if result is not None:
-            if state is not None and state.composer_inputs_committed:
-                state.composer_inputs_committed = False
-                if self._notify_inputs_changed is not None:
-                    self._notify_inputs_changed()
             if "compaction_target" in result:
                 try:
                     handle = await self._request_compaction(
@@ -1260,7 +1296,7 @@ class ModelCallExecution:
     ) -> _CompactionPreparation | None:
         runtime = self._compaction_runtime
         assert runtime is not None and prepared.compaction_item_ids is not None
-        assert prepared.project_retained_input is not None and prepared.request is not None
+        assert prepared.project_retained_input is not None
         wait_until = monotonic() + 8 if can_start else idle_wait_until
         ready = runtime.ready(
             MutationIntentOwner(period.session_id, period.thread_id), checkpoint_ns=context.checkpoint_ns,
@@ -1321,6 +1357,7 @@ class ModelCallExecution:
         else:
             idle = self._compaction_runtime.idle
             assert idle is not None
+            await self._checkpointer.wait_for_compaction_parent(config)
             adopted = await run_sync_shielded(
                 idle.adopt_if_authorized, work.idle_period, wait_until=work.idle_wait_until,
                 adopt=partial(self._checkpointer.adopt_candidate, config, intent),
@@ -1333,6 +1370,7 @@ class ModelCallExecution:
                 if isinstance(original, _CompactionPreparation) and original.candidate is not None and original.sufficient:
                     return await self._adopt_compaction(request, context, activation, callback_id, original)
                 return original
+            self._checkpointer.accept_adopted_checkpoint(config, adopted)
         await observe_phase(callback_id, "compaction.adoption.committed", details={
             "session_id": self._session_id, "thread_id": self._thread_id,
             "execution_id": context.admission.execution_id, "candidate_id": work.candidate.candidate_id,
@@ -1346,7 +1384,7 @@ class ModelCallExecution:
         messages = adopted.checkpoint["channel_values"]["messages"]
         state.messages = tuple(messages)
         state.compaction_applied = True
-        request = request.override(messages=messages)
+        request = request.override(messages=LangChainMessageCodec().latest_graph_group(messages))
         result = await run_sync_shielded(
             self._complete_preparation, request, context, None, activation, callback_id,
             allow_compaction=False,
@@ -1359,7 +1397,7 @@ class ModelCallExecution:
         self, request: ModelRequest[Any], context: _ProviderPreparation,
         sealed: ContextPlanRegistration | None, activation: ResourceActivationSnapshotRef,
         callback_id: str, *, allow_compaction: bool = True, prepared_idle: ThreadIdlePeriod | None = None,
-        idle_wait_until: float | None = None,
+        idle_wait_until: float | None = None, check_idle: bool = True,
     ) -> _PreparedModelCall | _CompactionPreparation:
         admission = context.admission
         session_id, thread_id, turn_id = admission.session_id, admission.thread_id, admission.turn_id
@@ -1375,138 +1413,142 @@ class ModelCallExecution:
         resource_activation = self._resource_activation
         if resource_activation is None:
             raise RuntimeError("resource-activation-unavailable: inspection graph 不得执行模型调用")
-        prepared_context = self._checkpointer.freeze_context_for_provider(
-            session_id, thread_id,
-            turn_id=turn_id, execution_id=admission.execution_id,
-            plan_creation_idempotency_key=context.creation_key,
-            seal_idempotency_key=context.seal_key,
-            request_messages=request.messages,
-            context_source_manager=self._context_source_manager,
-            tool_set_supplier=lambda: self._tool_set_producer.snapshot(
-                include_structured_output, tools_enabled=context.tools_enabled,
-            ),
-            provider_version=context.provider_version,
-            wire_profile=context.wire_profile, wire_params=context.wire_params,
-            model_capacity=context.capacity,
-            target_format=context.target_format, checkpoint_ns=checkpoint_ns,
-            model_call_id=sealed_model_call_id,
-            activation_snapshot=activation,
-            authorize_frozen_sources=resource_activation.authorized_source_ids,
-            sealed_context=sealed,
-            allow_provider_reprojection=context.allow_provider_reprojection,
-            source_message_grouping=self._source_message_grouping_supplier() if sealed is None else "aggregate",
-        )
-        background_target = None
-        enabled = False
-        generation = None
-        if isinstance(prepared_context, PreparedProviderContext):
-            if prepared_context.request is None:
-                raise RuntimeError("provider-preparation-missing: 主模型缺少完整预算投影")
-            budget = prepared_context.request.budget(context.capacity)
-            if self._compaction_runtime is not None:
-                base_policy, enabled, resolved_policy, foreground, summarizer = self._compaction_runtime.resolve_policy(
+        with self._checkpointer.provider_preparation_scope():
+            # 同一代策略决定是否查看自动候选。手动候选即使关闭自动压缩也要读取。
+            compaction = self._compaction_runtime if sealed is None else None
+            enabled = False
+            if compaction is not None:
+                base_policy, enabled, resolved_policy, foreground, summarizer = compaction.resolve_policy(
                     request.model, get_current_model_plan_binding(),
                 )
-                generation = sha256_jcs({"provider": context.provider_version,
-                    "capacity": budget.capacity.model_dump(mode="json"), "policy": base_policy.model_dump(mode="json")})
-                policy = self._compaction_runtime.effective_policy(
-                    MutationIntentOwner(session_id, thread_id), generation, base_policy,
-                    snapshot=resolved_policy, foreground=foreground, summarizer=summarizer,
-                )
-                if not allow_compaction and enabled and budget.input_fraction is not None and budget.input_fraction >= policy.apply_fraction:
-                    raise ContextCapacityError(budget, apply_fraction=policy.apply_fraction)
-            if allow_compaction and self._compaction_runtime is not None:
-                idle_runtime = self._compaction_runtime.idle
-                idle_policy = None
-                idle_period = prepared_idle
-                if (idle_runtime is not None and self._agent_id is not None and sealed is None and not checkpoint_ns
-                        and (idle_wait_until is None or monotonic() < idle_wait_until)):
-                    if idle_period is None:
-                        idle = idle_runtime.check_first_request(session_id, thread_id, admission.execution_id, self._agent_id)
-                        if idle is not None:
-                            idle_period, idle_policy = idle
-                    else:
-                        idle_policy = idle_runtime.policy(idle_period)
-                decision = budget.decision(policy, auto_summarize=enabled)
-                state = self._graph_request.get()
-                if enabled and state is not None and state.overflow_model is request.model:
-                    decision = "compact"
-                ready = self._compaction_runtime.ready(
-                    MutationIntentOwner(session_id, thread_id), checkpoint_ns=checkpoint_ns,
-                    include_automatic=enabled,
-                )
-                replacement = None
-                simulated = None
-                if ready is not None:
-                    candidate, summary = ready.frozen, ready.result
-                    replacement = prepared_context.simulate_candidate(candidate, summary)
-                    simulated = replacement.budget(context.capacity)
-                manual_requested = ready is not None and ready.apply_on_next_request
-                sufficient = simulated is not None and not simulated.exceeds_capacity and (
-                    simulated.input_fraction is None or simulated.input_fraction < policy.apply_fraction
-                )
-                if ready is not None and sufficient:
-                    try:
-                        require_provider_capabilities(request.model, replacement.input_requirements)
-                    except ProviderCapabilityError:
-                        if decision == "compact" or manual_requested:
-                            raise
-                        # 可选自动采用不应阻塞仍可发送的原请求；不改变完整候选事实。
-                        sufficient = False
-                if (decision == "compact" and not manual_requested and not sufficient
-                        and idle_period is not None and idle_policy is not None and budget.capacity.capacity_known
-                        and prepared_context.project_retained_input is not None and prepared_context.compaction_item_ids is not None):
-                    idle_work = self._idle_preparation(
-                        request, context, prepared_context, budget, policy, idle_period,
-                        can_start=False, idle_wait_until=idle_wait_until,
+            prepared_context = self._checkpointer.freeze_context_for_provider(
+                session_id, thread_id,
+                turn_id=turn_id, execution_id=admission.execution_id,
+                plan_creation_idempotency_key=context.creation_key,
+                seal_idempotency_key=context.seal_key,
+                request_messages=request.messages,
+                context_source_manager=self._context_source_manager,
+                tool_set_supplier=lambda: self._tool_set_producer.snapshot(
+                    include_structured_output, tools_enabled=context.tools_enabled,
+                ),
+                provider_version=context.provider_version,
+                wire_profile=context.wire_profile, wire_params=context.wire_params,
+                model_capacity=context.capacity,
+                include_automatic_compaction=enabled if allow_compaction and compaction is not None else None,
+                target_format=context.target_format, checkpoint_ns=checkpoint_ns,
+                model_call_id=sealed_model_call_id,
+                activation_snapshot=activation,
+                authorize_frozen_sources=resource_activation.authorized_source_ids,
+                sealed_context=sealed, exact_replay=self._exact_replay,
+                allow_provider_reprojection=context.allow_provider_reprojection,
+                source_message_grouping=self._source_message_grouping_supplier() if sealed is None else "aggregate",
+            )
+            background_target = None
+            generation = None
+            if isinstance(prepared_context, PreparedProviderContext):
+                budget = prepared_context.request.budget(context.capacity)
+                if prepared_context.request.input_estimate is None:
+                    prepared_context = replace(
+                        prepared_context, request=replace(prepared_context.request, input_estimate=budget.estimate),
                     )
-                    if idle_work is not None and (idle_wait_until is None or monotonic() < idle_wait_until):
-                        return idle_work
-                if decision == "compact" or manual_requested or ready is not None and sufficient and enabled:
-                    if prepared_context.project_retained_input is None:
-                        raise RuntimeError("provider-preparation-missing: 主模型缺少强制保留输入投影")
-                    retained = prepared_context.project_retained_input(None).budget(context.capacity)
-                    if retained.exceeds_capacity or retained.input_fraction is not None and retained.input_fraction >= policy.apply_fraction:
-                        # 连历史全部省去都不能适配时，生成摘要也无助于本次请求。
-                        raise ContextCapacityError(retained, apply_fraction=policy.apply_fraction, retained_only=True)
+                if compaction is not None:
+                    generation = sha256_jcs({"provider": context.provider_version,
+                        "capacity": budget.capacity.model_dump(mode="json"), "policy": base_policy.model_dump(mode="json")})
+                    policy = self._compaction_runtime.effective_policy(
+                        MutationIntentOwner(session_id, thread_id), generation, base_policy,
+                        snapshot=resolved_policy, foreground=foreground, summarizer=summarizer,
+                    )
+                    if not allow_compaction and enabled and budget.input_fraction is not None and budget.input_fraction >= policy.apply_fraction:
+                        raise ContextCapacityError(budget, apply_fraction=policy.apply_fraction)
+                if allow_compaction and compaction is not None:
+                    idle_runtime = self._compaction_runtime.idle
+                    idle_policy = None
+                    idle_period = prepared_idle
+                    # 活动图已核实同一执行的前驱封存，工具续跑不再消费首请求的静默机会。
+                    if (check_idle and idle_runtime is not None and self._agent_id is not None and not checkpoint_ns
+                            and (idle_wait_until is None or monotonic() < idle_wait_until)):
+                        if idle_period is None:
+                            idle = idle_runtime.check_first_request(session_id, thread_id, admission.execution_id, self._agent_id)
+                            if idle is not None:
+                                idle_period, idle_policy = idle
+                        else:
+                            idle_policy = idle_runtime.policy(idle_period)
+                    decision = budget.decision(policy, auto_summarize=enabled)
+                    state = self._graph_request.get()
+                    if enabled and state is not None and state.overflow_model is request.model:
+                        decision = "compact"
+                    ready = prepared_context.ready_candidate
+                    replacement = None
+                    simulated = None
                     if ready is not None:
-                        if not sufficient:
-                            require_provider_capabilities(request.model, replacement.input_requirements)
-                        return _CompactionPreparation(
-                            prepared_context, simulated, candidate, policy,
-                            sufficient=sufficient, manual_requested=manual_requested, retained_budget=retained,
-                        )
-                    require_provider_capabilities(request.model, prepared_context.request.input_requirements)
-                    return _CompactionPreparation(prepared_context, budget, None, policy, retained_budget=retained)
-                if (idle_policy is not None and idle_period is not None and budget.capacity.capacity_known
-                        and prepared_context.compaction_item_ids is not None and prepared_context.project_retained_input is not None):
-                    idle_work = self._idle_preparation(
-                        request, context, prepared_context, budget, policy, idle_period,
-                        can_start=prepared_idle is None and idle_policy.trigger == "next_activity",
-                        idle_wait_until=idle_wait_until,
+                        candidate, summary = ready.frozen, ready.result
+                        replacement = prepared_context.simulate_candidate(candidate, summary)
+                        simulated = replacement.budget(context.capacity)
+                    manual_requested = ready is not None and ready.apply_on_next_request
+                    sufficient = simulated is not None and not simulated.exceeds_capacity and (
+                        simulated.input_fraction is None or simulated.input_fraction < policy.apply_fraction
                     )
-                    if idle_work is not None and (idle_wait_until is None or monotonic() < idle_wait_until):
-                        return idle_work
-                if idle_wait_until is not None and budget.exceeds_capacity and not enabled:
-                    raise ContextCapacityError(budget)
-                if decision == "prepare" and (simulated is None or simulated.decision(policy, auto_summarize=True) in {"prepare", "compact"}):
-                    # 以假设采用 S1 后的完整请求判断是否需要 S2，不能被尚未采用的大 view 反复触发。
-                    if prepared_context.project_retained_input is None:
-                        raise RuntimeError("provider-preparation-missing: 主模型缺少强制保留输入投影")
-                    background_target = self._compaction_target(budget, policy, prepared_context.project_retained_input(None).budget(context.capacity))
-            require_provider_capabilities(request.model, prepared_context.request.input_requirements)
-        else:
-            # 重用原封存正文仍须核实际模型能力，不能因跳过新计划而绕过检查。
-            require_provider_capabilities(request.model, prepared_context["input_requirements"])
-        draft_retry = state.unsealed_retry if state is not None else None
-        sealed_payload = dict(self._checkpointer.seal_context_for_provider(
-            prepared_context, callback_model_call_id=callback_id, checkpoint_ns=checkpoint_ns,
-            **({"expected_draft_revision": draft_retry.expected_draft_revision}
-               if draft_retry is not None and draft_retry.creation_key == context.creation_key else {}),
-        ))
+                    if ready is not None and sufficient:
+                        try:
+                            require_provider_capabilities(request.model, replacement.input_requirements)
+                        except ProviderCapabilityError:
+                            if decision == "compact" or manual_requested:
+                                raise
+                            # 可选自动采用不应阻塞仍可发送的原请求；不改变完整候选事实。
+                            sufficient = False
+                    if (decision == "compact" and not manual_requested and not sufficient
+                            and idle_period is not None and idle_policy is not None and budget.capacity.capacity_known
+                            and prepared_context.project_retained_input is not None and prepared_context.compaction_item_ids is not None):
+                        idle_work = self._idle_preparation(
+                            request, context, prepared_context, budget, policy, idle_period,
+                            can_start=False, idle_wait_until=idle_wait_until,
+                        )
+                        if idle_work is not None and (idle_wait_until is None or monotonic() < idle_wait_until):
+                            return idle_work
+                    if decision == "compact" or manual_requested or ready is not None and sufficient and enabled:
+                        if prepared_context.project_retained_input is None:
+                            raise RuntimeError("provider-preparation-missing: 主模型缺少强制保留输入投影")
+                        retained = prepared_context.project_retained_input(None).budget(context.capacity)
+                        if retained.exceeds_capacity or retained.input_fraction is not None and retained.input_fraction >= policy.apply_fraction:
+                            # 连历史全部省去都不能适配时，生成摘要也无助于本次请求。
+                            raise ContextCapacityError(retained, apply_fraction=policy.apply_fraction, retained_only=True)
+                        if ready is not None:
+                            if not sufficient:
+                                require_provider_capabilities(request.model, replacement.input_requirements)
+                            return _CompactionPreparation(
+                                prepared_context, simulated, candidate, policy,
+                                sufficient=sufficient, manual_requested=manual_requested, retained_budget=retained,
+                            )
+                        require_provider_capabilities(request.model, prepared_context.request.input_requirements)
+                        return _CompactionPreparation(prepared_context, budget, None, policy, retained_budget=retained)
+                    if (idle_policy is not None and idle_period is not None and budget.capacity.capacity_known
+                            and prepared_context.compaction_item_ids is not None and prepared_context.project_retained_input is not None):
+                        idle_work = self._idle_preparation(
+                            request, context, prepared_context, budget, policy, idle_period,
+                            can_start=prepared_idle is None and idle_policy.trigger == "next_activity",
+                            idle_wait_until=idle_wait_until,
+                        )
+                        if idle_work is not None and (idle_wait_until is None or monotonic() < idle_wait_until):
+                            return idle_work
+                    if idle_wait_until is not None and budget.exceeds_capacity and not enabled:
+                        raise ContextCapacityError(budget)
+                    if decision == "prepare" and (simulated is None or simulated.decision(policy, auto_summarize=True) in {"prepare", "compact"}):
+                        # 以假设采用 S1 后的完整请求判断是否需要 S2，不能被尚未采用的大 view 反复触发。
+                        if prepared_context.project_retained_input is None:
+                            raise RuntimeError("provider-preparation-missing: 主模型缺少强制保留输入投影")
+                        background_target = self._compaction_target(budget, policy, prepared_context.project_retained_input(None).budget(context.capacity))
+                require_provider_capabilities(request.model, prepared_context.request.input_requirements)
+            else:
+                # 重用原封存正文仍须核实际模型能力，不能因跳过新计划而绕过检查。
+                require_provider_capabilities(request.model, prepared_context["input_requirements"])
+            draft_retry = state.unsealed_retry if state is not None else None
+            sealed_payload = dict(self._checkpointer.seal_context_for_provider(
+                prepared_context, callback_model_call_id=callback_id, checkpoint_ns=checkpoint_ns,
+                **({"expected_draft_revision": draft_retry.expected_draft_revision}
+                   if draft_retry is not None and draft_retry.creation_key == context.creation_key else {}),
+            ))
         if state is not None:
             state.unsealed_retry = None
-            state.composer_inputs_committed |= isinstance(prepared_context, PreparedProviderContext) and bool(prepared_context.boundary_inputs)
         if background_target is not None:
             sealed_payload["compaction_target"] = background_target
         sealed_payload["bound_model"] = context.bound_model
@@ -1514,18 +1556,17 @@ class ModelCallExecution:
         sealed_payload["callback_model_call_id"] = callback_id
         sealed_payload["activation_snapshot"] = activation
         sealed_payload["include_structured_output"] = include_structured_output
-        # prepare 返回同一已提交、已验证的 assembly，禁止重新读取另一份
-        # snapshot 后把它和本次消息/工具投影拼在一起。
+        # 选集、工具和本次协议正文必须来自同一冻结结果，不能从磁盘拼接。
         snapshot = sealed_payload.get("snapshot")
         if not isinstance(snapshot, ContextAssemblySnapshot):
-            raise TypeError("source-mismatch: Saver 未返回已提交 ContextAssemblySnapshot")
+            raise TypeError("source-mismatch: Saver 未返回本次 ContextAssemblySnapshot")
         if (
             snapshot.session_id != session_id
             or snapshot.thread_id != thread_id
             or snapshot.execution_id != admission.execution_id
             or snapshot.turn_id != turn_id
             or snapshot.assembly_id != sealed_payload["assembly_id"]
-            or snapshot.as_sealed_plan() != sealed_payload["plan"]
+            or not snapshot.matches_sealed_plan(sealed_payload["plan"])
         ):
             raise ValueError("source-mismatch: Saver assembly 与当前 prepared owner/plan 不一致")
         sealed_payload["snapshot"] = snapshot
@@ -1537,7 +1578,7 @@ class ModelCallExecution:
 
             def authorize_send() -> None:
                 if not source_ids <= resource_activation.authorized_source_ids(bindings):
-                    raise mark_public_failure(RuntimeError(
+                    raise mark_public_failure(ProviderSourceChanged(
                         "resource-source-withdrawn: 封存请求含已撤回的来源，无法派发",
                     ))
 
@@ -1558,7 +1599,7 @@ class ModelCallExecution:
         if self._extension_call_scope is not None:
             # 冻结正文的读取仍在原 Session gate 内；短期连接占用在真实发送前进入。
             sealed_payload["extension_call_scope"] = self._extension_call_scope(activation, sealed_payload["dispatch_ref"])
-        logger.warning(
+        logger.debug(
             "[itemized-context] provider prepare completed: session_id=%s turn_id=%s checkpoint_ns=%s assembly_id=%s",
             session_id,
             turn_id,
@@ -1571,34 +1612,46 @@ class ModelCallExecution:
         self,
         request: ModelRequest[Any],
     ) -> tuple[_PreparedModelCall, list[BaseMessage], list[dict[str, object]]]:
-        """执行 provider projection，校验 messages/tools 结构并记录结果与能力损失。"""
-        return self._project_prepared(request, self._prepare(request))
+        """执行 provider projection，校验 messages/tools 结构并记录能力损失。"""
+        return self._project_prepared(self._prepare(request))
 
     def _project_prepared(
-        self, request: ModelRequest[Any] | DerivedModelRequest, prepared: _PreparedModelCall,
+        self, prepared: _PreparedModelCall,
     ) -> tuple[_PreparedModelCall, list[BaseMessage], list[dict[str, object]]]:
         messages = prepared.get("messages")
         tools = prepared.get("tools")
         if not isinstance(messages, list) or not isinstance(tools, list):
             raise TypeError("itemized provider projection 返回结构非法")
-        logger.warning(
-            "[itemized-context] provider projection result: message_types=%s message_ids=%s",
-            [type(message).__name__ for message in messages],
-            [getattr(message, "id", None) for message in messages],
-        )
         losses = prepared.get("losses", ())
         if losses:
             logger.warning(
-                "itemized provider projection capability loss: session=%s turn=%s losses=%s",
+                "itemized provider projection capability loss: session=%s job=%s losses=%s",
                 self._session_id,
                 require_current_execution_admission(langgraph_thread_id=self._thread_id).job_id,
                 losses,
             )
         return prepared, messages, tools
 
+    def _dispatch_scope(self, prepared: _PreparedModelCall) -> AbstractContextManager[None]:
+        snapshot = prepared["snapshot"]
+        authorize = prepared.get("authorize_send")
+        # 同次模型调用内也会重试。只在每次实际发送前核验本地发布的来源和本次操作资格。
+
+        def authorize_send() -> None:
+            self._checkpointer.check_write_failure()
+            self._checkpointer.require_current_source_dispatch(snapshot)
+            if authorize is not None:
+                authorize()
+
+        return sealed_assembly_dispatch_scope(
+            prepared["dispatch_ref"], snapshot, resource_refs=prepared["resource_refs"],
+            provider_params=prepared["provider_params"], wire_request=prepared["wire_request"],
+            authorize_send=authorize_send, delivery=prepared["delivery"],
+        )
+
     def _response(self, output: AIMessage, prepared: _PreparedModelCall) -> ModelResponse[Any]:
         # 权限取自这次真实派发的封存工具集；冷恢复不得从当前配置重新取得工具权限。
-        if (output.tool_calls or output.invalid_tool_calls) and not prepared["snapshot"].tool_snapshot:
+        if (output.tool_calls or output.invalid_tool_calls) and not prepared["snapshot"].has_tools:
             raise RejectedModelResponse("本次封存请求没有可用工具，模型却返回了工具调用")
         if self._model_name:
             output.name = self._model_name
@@ -1628,12 +1681,12 @@ class ModelCallExecution:
             report_failure(error, detail="压缩前台观测失败", diagnostic_logger=logger)
 
     def _invoke(self, prepared: _PreparedModelCall, messages: list[BaseMessage], tools: list[dict[str, object]]) -> ModelResponse[Any]:
-        self._checkpointer.require_current_memory_dispatch(prepared["snapshot"])
         admit_model_attempt()
         output = None
         self._observe_foreground(prepared, True)
         try:
-            output = self._dispatch_model(prepared, tools).invoke(messages)
+            # 投影已构造 BaseMessage，直接交给 LangChain，避免重新逐条解析通用输入。
+            output = self._dispatch_model(prepared, tools).invoke(ChatPromptValue.model_construct(messages=messages))
         finally:
             self._observe_foreground(prepared, False, output)
         return self._response(output, prepared)
@@ -1643,15 +1696,12 @@ class ModelCallExecution:
         response_decoder: Callable[[AIMessage, _PreparedModelCall], ModelResponse[Any]] | None = None,
         config: Mapping[str, object] | None = None,
     ) -> ModelResponse[Any]:
-        if any(source.source_kind == MEMORY_CONTEXT_SOURCE.source_kind for source in prepared["snapshot"].contributions):
-            await run_sync_shielded(self._checkpointer.require_current_memory_dispatch, prepared["snapshot"])
-        await observe_phase(prepared["callback_model_call_id"], "model.transport.before_invoke")
         admit_model_attempt()
         model = self._dispatch_model(prepared, tools)
         output = None
         self._observe_foreground(prepared, True)
         try:
-            output = await model.ainvoke(messages, config=config)
+            output = await model.ainvoke(ChatPromptValue.model_construct(messages=messages), config=config)
         finally:
             self._observe_foreground(prepared, False, output)
         return (self._response if response_decoder is None else response_decoder)(output, prepared)
@@ -1702,7 +1752,7 @@ class ModelCallExecution:
             await run_cleanup_shielded(prepare_call)
             if (task := asyncio.current_task()) is not None and task.cancelling():
                 raise asyncio.CancelledError()
-            prepared, messages, tools = self._project_prepared(request, cast(_PreparedModelCall, prepared))
+            prepared, messages, tools = self._project_prepared(cast(_PreparedModelCall, prepared))
             adapter = StepModelCallAdapter(
                 checkpointer=self._checkpointer, session_id=self._session_id, thread_id=self._thread_id,
                 job_id=request.admission.job_id, checkpoint_ns=request.checkpoint_ns,
@@ -1730,12 +1780,9 @@ class ModelCallExecution:
                     request.observe_dispatch(request.model)
                 except Exception as error:  # noqa: BLE001 — 观测故障不阻止真实摘要派发。
                     report_failure(error, detail="压缩派发观测失败", diagnostic_logger=logger)
-            with sealed_assembly_dispatch_scope(
-                prepared["dispatch_ref"], prepared["snapshot"], resource_refs=prepared["resource_refs"],
-                provider_params=prepared["provider_params"],
-                authorize_send=request.authorize_send,
-            ):
+            with self._dispatch_scope(prepared):
                 async def invoke() -> ModelResponse[Any]:
+                    await observe_phase(prepared["callback_model_call_id"], "model.transport.before_invoke")
                     return await self._ainvoke(
                         prepared, messages, tools, response_decoder=self._derived_response,
                         config={"callbacks": [], "tags": [], "metadata": {}},
@@ -1792,11 +1839,7 @@ class ModelCallExecution:
                 outcome = "cancelled" if isinstance(error, asyncio.CancelledError) else "failed"
                 try:
                     if registered and prepared is not None:
-                        await run_cleanup_shielded(lambda: run_sync_shielded(
-                            self._checkpointer.update_model_call_outcome, self._session_id,
-                            model_call_id=prepared["callback_model_call_id"], thread_id=self._thread_id,
-                            outcome=outcome, dispatch_state="failed", checkpoint_ns=request.checkpoint_ns,
-                        ))
+                        await run_cleanup_shielded(lambda: adapter.update_outcome(call_id, outcome))
                 except Exception as settlement_error:  # noqa: BLE001 — 保留原故障并透明附加结算失败。
                     error.add_note(f"派生执行结算失败: {type(settlement_error).__name__}: {settlement_error}")
             if prepared is not None:
@@ -1810,17 +1853,12 @@ class ModelCallExecution:
         self,
         request: ModelRequest[Any],
     ) -> ModelResponse[Any]:
-        for call_id in LangChainMessageCodec().tool_result_call_ids(request.messages):
+        for call_id in LangChainMessageCodec().latest_tool_results(request.messages):
             observe_phase_sync(call_id, "canonical.tool_result.before_commit")
         for attempt in range(2):
             prepared, messages, tools = self._prepare_projection(request)
             try:
-                with prepared.get("extension_call_scope", nullcontext()) as retain_calls, sealed_assembly_dispatch_scope(
-                    prepared["dispatch_ref"], prepared["snapshot"],
-                    resource_refs=prepared["resource_refs"],
-                    provider_params=prepared["provider_params"],
-                    authorize_send=prepared.get("authorize_send"),
-                ):
+                with prepared.get("extension_call_scope", nullcontext()) as retain_calls, self._dispatch_scope(prepared):
                     response = self._invoke(prepared, messages, tools)
                     return _bind_response_model_call(
                         response, model_call_id=prepared["callback_model_call_id"], retain_calls=retain_calls,
@@ -1854,42 +1892,35 @@ class ModelCallExecution:
     ) -> ModelResponse[Any]:
         # ToolMessage 可能先于外层 on_tool_end 抵达请求边界；在任何同步
         # preparation/rollout 锁之前观察同一真实结果，不能阻塞 backend loop。
-        canonical_messages = request.messages
-        for call_id in LangChainMessageCodec().tool_result_call_ids(canonical_messages):
+        tool_results = LangChainMessageCodec().latest_tool_results(request.messages)
+        for call_id in tool_results:
             await observe_phase(call_id, "canonical.tool_result.before_commit")
-        delta_sink = get_current_model_delta_sink()
-        reconcile = getattr(delta_sink, "complete_tool_from_message", None)
-        tool_results: list[tuple[ToolMessage, str]] = []
+        reconcile = getattr(get_current_model_delta_sink(), "complete_tool_from_message", None)
         if callable(reconcile):
-            codec = LangChainMessageCodec()
-            resolve_model_call = codec.tool_message_model_call_resolver(canonical_messages)
-            for index, message in enumerate(canonical_messages):
-                if not isinstance(message, ToolMessage):
-                    continue
-                emitting_model_call_id = resolve_model_call(index)
-                if emitting_model_call_id is None:
-                    raise RuntimeError("source-mismatch: ToolMessage reconciliation 缺少 emitting model-call identity")
-                tool_results.append((message, emitting_model_call_id))
-        # 真实 attempt 先提交唯一终态；随后 request carrier 只保留其独立投影身份。
-        for message, emitting_model_call_id in tool_results:
-            await cast(Callable[..., Awaitable[None]], reconcile)(message, model_call_id=emitting_model_call_id)
-        approval_notice = tool_approval_decision_notice(request.state, canonical_messages)
-        if approval_notice is not None:
-            emitting_model_call_id, notice = approval_notice
-            source_id = f"tool-approval:{emitting_model_call_id}"
+            if any(source is None for _, source in tool_results.values()):
+                raise RuntimeError("source-mismatch: ToolMessage reconciliation 缺少 emitting model-call identity")
+            for message, emitting_model_call_id in tool_results.values():
+                await reconcile(message, model_call_id=emitting_model_call_id)
+        validation = tool_validation_notice(request.state, request.messages)
+        approval = tool_approval_decision_notice(request.state, request.messages)
+        if validation or approval:
             admission = require_current_execution_admission(langgraph_thread_id=_runtime_thread_id(request))
             # 原工具组的结果需要先提交，避免控制通知插入工具调用与结果之间。
-            await run_sync_shielded(
-                self._checkpointer.register_execution_source, admission,
-                source_id=source_id, message_id=source_id, message=notice,
-            )
+            await self._checkpointer.flush_writes()
+            for kind, notice in (("tool-validation", validation), ("tool-approval", approval)):
+                if notice is not None:
+                    source_id = f"{kind}:{notice[0]}"
+                    await run_sync_shielded(
+                        self._checkpointer.register_execution_source, admission,
+                        source_id=source_id, message_id=source_id, message=notice[1],
+                    )
         attempt = 0
         while True:
             if (scope := get_current_turn_execution_scope()) is not None:
                 # 之前提交的输入由本次正常准备消费。只观察准备开始后新到的引导。
                 scope.steering_input_available.clear()
             try:
-                prepared, messages, tools = self._project_prepared(request, await self._aprepare(request))
+                prepared, messages, tools = self._project_prepared(await self._aprepare(request))
             except ProviderSealInputChanged as error:
                 state = self._graph_request.get()
                 if state is None:
@@ -1898,12 +1929,7 @@ class ModelCallExecution:
                 continue
             try:
                 # 成功返回后仍保留 handle，供外层真实 model-start 事件绑定。
-                with prepared.get("extension_call_scope", nullcontext()) as retain_calls, sealed_assembly_dispatch_scope(
-                    prepared["dispatch_ref"], prepared["snapshot"],
-                    resource_refs=prepared["resource_refs"],
-                    provider_params=prepared["provider_params"],
-                    authorize_send=prepared.get("authorize_send"),
-                ):
+                with prepared.get("extension_call_scope", nullcontext()) as retain_calls, self._dispatch_scope(prepared):
                     response = await self._invoke_with_response_boundary(prepared, messages, tools)
                     return _bind_response_model_call(
                         response, model_call_id=prepared["callback_model_call_id"], retain_calls=retain_calls,
@@ -1916,6 +1942,9 @@ class ModelCallExecution:
     async def _invoke_with_response_boundary(
         self, prepared: _PreparedModelCall, messages: list[BaseMessage], tools: list[dict[str, object]],
     ) -> ModelResponse[Any]:
+        # 准备期间的暂停先交还操作名额。恢复后再裁决尚未发送的输入，避免提前清掉引导通知。
+        await observe_phase(prepared["callback_model_call_id"], "model.transport.before_invoke")
+        await recheck_execution_pause()
         scope = get_current_turn_execution_scope()
         if scope is None or scope.admission is None or get_current_model_delta_sink() is None:
             return await self._ainvoke(prepared, messages, tools)
@@ -1923,20 +1952,25 @@ class ModelCallExecution:
         boundary = ModelResponseBoundary(prepared["callback_model_call_id"])
         scope.model_response_boundary = boundary
         try:
-            state = self._graph_request.get()
-            if state is not None and not prepared["dispatch_ref"].checkpoint_ns:
-                response = await self._invoke_with_steering_replacement(prepared, messages, tools, scope, boundary, state)
-            else:
-                response = await self._ainvoke(prepared, messages, tools)
-            boundary.decision.set_result(_accepted_response_items(response, scope.admission, boundary.model_call_id))
-            await asyncio.shield(boundary.settled)
-            return response
+            reads = self._read_ahead if prepared["dispatch_ref"].target_format == "responses" else None
+            async with reads.attempt(scope, boundary.model_call_id, tools) if reads and tools else nullcontext() as attempt:
+                state = self._graph_request.get()
+                if state is not None and not prepared["dispatch_ref"].checkpoint_ns:
+                    response = await self._invoke_with_replacement(prepared, messages, tools, scope, boundary, state)
+                else:
+                    response = await self._ainvoke(prepared, messages, tools)
+                if attempt is not None and attempt.reads:
+                    attempt.accept([call for message in response.result if isinstance(message, AIMessage)
+                                    for call in message.tool_calls])
+                boundary.decision.set_result(_accepted_response_items(response, scope.admission, boundary.model_call_id))
+                await asyncio.shield(boundary.settled)
+                return response
         finally:
             if not boundary.decision.done():
                 boundary.decision.set_result(None)
             scope.model_response_boundary = None
 
-    async def _invoke_with_steering_replacement(
+    async def _invoke_with_replacement(
         self, prepared: _PreparedModelCall, messages: list[BaseMessage], tools: list[dict[str, object]],
         scope: TurnExecutionScope, boundary: ModelResponseBoundary, state: _GraphRequestState,
     ) -> ModelResponse[Any]:
@@ -1957,18 +1991,19 @@ class ModelCallExecution:
         if message_id := await replacement():
             await run_sync_shielded(self._checkpointer.close_unsent_assembly, prepared["snapshot"])
             state.replacement_trigger_message_id = message_id
-            raise ReplaceModelRequestForSteering()
+            raise ReplaceModelRequest()
 
         invocation = asyncio.create_task(self._ainvoke(prepared, messages, tools))
         wakeup = asyncio.create_task(changed.wait())
+        reason = None
         try:
-            while True:
+            while not invocation.done():
                 await asyncio.wait((invocation, wakeup), return_when=asyncio.FIRST_COMPLETED)
                 if invocation.done():
-                    return invocation.result()
+                    break
                 message_id = await replacement()
                 if invocation.done():
-                    return invocation.result()
+                    break
                 if message_id is not None:
                     boundary.decision.set_result(None)
                     invocation.cancel("steer")
@@ -1977,14 +2012,30 @@ class ModelCallExecution:
                     except asyncio.CancelledError:
                         if (task := asyncio.current_task()) is not None and task.cancelling():
                             raise
-                    # 原消费者先收尾流和模型 scope，后续请求才可封存。
-                    await adispatch_custom_event(MODEL_CALL_ENDED_FOR_STEERING_EVENT, {"model_call_id": boundary.model_call_id})
-                    await asyncio.shield(boundary.settled)
-                    if not boundary.started:
-                        await run_sync_shielded(self._checkpointer.close_unsent_assembly, prepared["snapshot"])
                     state.replacement_trigger_message_id = message_id
-                    raise ReplaceModelRequestForSteering()
+                    reason = "steer"
+                    break
                 wakeup = asyncio.create_task(changed.wait())
+            if reason is None:
+                delivery = prepared["delivery"]
+                # 只替换本节点首次准备且确定未发的请求。旧封存重试、未知结果和再次失效都保留原错误。
+                if not (delivery.source_changed and not invocation.cancelled() and invocation.exception() is not None
+                        and delivery.received is False and not delivery.pending
+                        and state.superseded_assembly_id is None
+                        and prepared["snapshot"].model_call_id == boundary.model_call_id):
+                    return invocation.result()
+                scope.cancellation_signal.raise_if_cancelled()
+                boundary.decision.set_result(None)
+                state.superseded_assembly_id = prepared["assembly_id"]
+                reason = "source_changed"
+            # 原消费者先收尾流和模型 scope，后续请求才可封存。
+            await adispatch_custom_event(MODEL_CALL_REPLACED_EVENT, {
+                "model_call_id": boundary.model_call_id, "reason": reason,
+            })
+            await asyncio.shield(boundary.settled)
+            if not boundary.started:
+                await run_sync_shielded(self._checkpointer.close_unsent_assembly, prepared["snapshot"])
+            raise ReplaceModelRequest()
         finally:
             wakeup.cancel()
             if not invocation.done():
@@ -1992,4 +2043,4 @@ class ModelCallExecution:
             await asyncio.gather(wakeup, invocation, return_exceptions=True)
 
 
-__all__ = ["DerivedModelRequest", "DerivedModelResult", "ModelCallExecution", "ReplaceModelRequestForSteering"]
+__all__ = ["DerivedModelRequest", "DerivedModelResult", "ModelCallExecution", "ReplaceModelRequest"]

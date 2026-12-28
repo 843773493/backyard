@@ -52,7 +52,12 @@ export const BULK_FILE_OPERATION_TIMEOUT_MS = 60_000;
  */
 export const RAW_RESPONSE_HEADER_TIMEOUT_MS = 90_000;
 
-type GatewayRequestInit = RequestInit & { timeoutMs?: number; target?: ConnectionTarget };
+type GatewayRequestInit = RequestInit & {
+  timeoutMs?: number;
+  target?: ConnectionTarget;
+  /** refresh 仅用于已收到变更通知、需重新取得权威快照的 GET。 */
+  operation?: "read" | "refresh" | "write";
+};
 export type RequestJsonInit = GatewayRequestInit & {
   onResponse?: (requestId: string | null) => void;
 };
@@ -228,6 +233,7 @@ export function isLocalAuthRejection(response: Pick<Response, "status" | "header
 
 interface RequestAbortState {
   signal: AbortSignal | undefined;
+  start(): void;
   didTimeout(): boolean;
   cleanup(): void;
 }
@@ -236,10 +242,12 @@ function createRequestAbortState(
   externalSignal: AbortSignal | null | undefined,
   timeoutMs: number | undefined,
   timeoutErrorMessage: string,
+  deferred = false,
 ): RequestAbortState {
   if (!timeoutMs) {
     return {
       signal: externalSignal ?? undefined,
+      start: () => undefined,
       didTimeout: () => false,
       cleanup: () => undefined,
     };
@@ -249,14 +257,18 @@ function createRequestAbortState(
   // 响应头到达后只结束建连期限，原调用方仍能取消后续二进制／SSE 正文读取。
   const signal = externalSignal ? AbortSignal.any([externalSignal, controller.signal]) : controller.signal;
   let timedOut = false;
-  const timeoutId = globalThis.setTimeout(() => {
+  let timeoutId: ReturnType<typeof globalThis.setTimeout> | undefined;
+  const expire = () => {
     if (signal.aborted) return;
     timedOut = true;
     controller.abort(new DOMException(timeoutErrorMessage, "TimeoutError"));
-  }, timeoutMs);
+  };
+  const start = () => { timeoutId ??= globalThis.setTimeout(expire, timeoutMs); };
+  if (!deferred) start();
 
   return {
     signal,
+    start,
     didTimeout: () => timedOut,
     cleanup: () => {
       globalThis.clearTimeout(timeoutId);
@@ -374,7 +386,7 @@ export function installWorkspaceStartupWait(wait: WorkspaceStartupWait): () => v
 export async function withWorkspaceStartup<T>(
   port: number,
   path: string,
-  method: string | undefined,
+  read: boolean,
   headers: HeadersInit | undefined,
   signal: AbortSignal | null | undefined,
   send: () => Promise<T>,
@@ -389,18 +401,17 @@ export async function withWorkspaceStartup<T>(
   if (Boolean(gateway_id) !== Boolean(workspace_id) || (gateway_connection_id && !gateway_id)) return send();
   const target = gateway_id && workspace_id ? { gateway_id, workspace_id, gateway_connection_id } : undefined;
   const deadline = performance.now() + LIFECYCLE_REQUEST_TIMEOUT_MS;
-  // 不通过活动工作区解释一个没有 Workspace 归属的 Gateway URI。
-  if (!target && path === "/api/v1/resources/navigation") return send();
   await workspaceStartupWait(target, signal ?? undefined, deadline);
   signal?.throwIfAborted();
   try {
     return await send();
   } catch (error) {
-    const verb = method?.toUpperCase() ?? "GET";
-    const readOnlyNavigation = verb === "POST" && /^(?:\/api\/v1\/)(?:workspaces\/[^/]+\/)?resources\/navigation$/.test(path);
-    if (!target || (verb !== "GET" && verb !== "HEAD" && !readOnlyNavigation) || !isWorkspaceStartupRejection(error)) throw error;
+    if (!target || !read || !isWorkspaceStartupRejection(error)) throw error;
     const detail = error.detail;
-    if (target.gateway_id !== detail.gateway_id || target.workspace_id !== detail.workspace_id) throw error;
+    const expected = route.get("X-Request-ID");
+    if (!error.requestId || (expected && expected !== error.requestId) || !detail.directory_cursor
+      || error.context?.source.component !== "gateway" || error.context.source.gateway_id !== target.gateway_id
+      || target.gateway_id !== detail.gateway_id || target.workspace_id !== detail.workspace_id) throw error;
     await workspaceStartupWait(target, signal ?? undefined, deadline, { cursor: detail.directory_cursor, failure: error });
     signal?.throwIfAborted();
     return send();
@@ -428,91 +439,91 @@ async function runGatewayRequest<T>(
   path: string,
   init: GatewayRequestInit | undefined,
   consume: (response: Response, signal: AbortSignal | undefined) => T | Promise<T>,
-  transport: (url: string, init: RequestInit) => Promise<Response> = fetch,
+  defaultTimeoutMs = RAW_RESPONSE_HEADER_TIMEOUT_MS,
 ): Promise<T> {
-  return withWorkspaceStartup(port, path, init?.method, init?.headers, init?.signal,
-    () => sendGatewayRequest(port, path, init, consume, transport));
-}
-
-async function sendGatewayRequest<T>(
-  port: number,
-  path: string,
-  init: GatewayRequestInit | undefined,
-  consume: (response: Response, signal: AbortSignal | undefined) => T | Promise<T>,
-  transport: (url: string, init: RequestInit) => Promise<Response>,
-): Promise<T> {
-  const {
-    timeoutMs,
-    target,
-    signal,
-    headers,
-    ...fetchInit
-  } = init ?? {};
-  if (port === 0 && startingLocalGateway) await awaitWithAbort(startingLocalGateway, signal ?? undefined);
+  const { timeoutMs, operation, target, signal, headers, ...fetchInit } = init ?? {};
+  const requestHeaders = new Headers(headers);
+  const selected = requestConnection(requestHeaders, target);
+  const method = fetchInit.method?.toUpperCase() ?? "GET";
+  if (operation === "refresh" && method !== "GET") throw new Error("变更通知补读必须使用 GET");
+  const read = operation ? operation !== "write" : ["GET", "HEAD"].includes(method);
+  const replayable = !(fetchInit.body instanceof ReadableStream);
+  const generation = identityGeneration.get(port);
+  const invalidated = new AbortController();
+  const lifetime = signal ? AbortSignal.any([signal, invalidated.signal]) : invalidated.signal;
   const timeoutErrorMessage = `请求超时: ${path}`;
-  const abortState = createRequestAbortState(signal, timeoutMs, timeoutErrorMessage);
-  let response: Response | null = null;
-  let releaseRoute: (() => void) | undefined;
-
-  try {
-    // 本机凭据由 Gateway 持久保存；明确失效时只重新获取并重试一次。
-    const generation = identityGeneration.get(port);
-    const requestHeaders = new Headers(headers);
-    const read = ["GET", "HEAD"].includes(fetchInit.method?.toUpperCase() ?? "GET");
-    const selected = requestConnection(requestHeaders, target);
-    const admission = admitConnection(port, selected, read, abortState.signal);
-    if (admission) await admission;
-    // 原连接删除后可以用同一 ID 重建。等待凭据期间不可把写入转交给新代。
-    let routeChanged = false;
-    if (!read && selected?.gateway_connection_id) {
-      releaseRoute = onConnectionInvalidated(port, selected, () => { routeChanged = true; });
-    }
-    let tokenPromise = getGatewayToken(port);
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      const localToken = await awaitWithAbort(tokenPromise, abortState.signal);
-      abortState.signal?.throwIfAborted();
+  // 初始受管启动有独立窗口。显式总期限从入口计时，普通传输计时也只启动一次。
+  const abortState = createRequestAbortState(lifetime, timeoutMs ?? defaultTimeoutMs, timeoutErrorMessage, timeoutMs === undefined);
+  const pending = abortState.signal;
+  let interrupted = false;
+  const releaseRoute = selected?.gateway_connection_id ? onConnectionInvalidated(port, selected,
+    () => invalidated.abort(new Error("Gateway 连接已变化")),
+    read ? { read, onRecovering: () => { interrupted = true; } } : undefined) : undefined;
+  const releaseToken = read && onGatewayTokenInvalidated(port, reason => {
+    if (reason !== "refresh") invalidated.abort(new Error("Gateway 身份已变化"));
+  });
+  let response: Response | undefined;
+  let refreshed = false;
+  let sends = 0;
+  const send = async (): Promise<T> => {
+    abortState.start();
+    for (;;) {
+      pending?.throwIfAborted();
+      response = undefined;
+      const admission = admitConnection(port, selected, read, pending);
+      if (admission) await admission;
+      pending?.throwIfAborted();
+      const credential = getGatewayToken(port);
+      const token = await awaitWithAbort(credential, pending);
+      pending?.throwIfAborted();
       if (identityGeneration.get(port) !== generation) throw new Error("Gateway 身份已变化，未发送请求");
-      if (routeChanged) throw new Error("Gateway 连接已变化，未发送请求");
-      admitConnection(port, selected, false, abortState.signal);
-      requestHeaders.set("X-Local-Token", localToken);
-      response = await awaitWithAbort(
-        transport(`${getApiBaseUrl(port)}${path}`, {
-          ...fetchInit,
-          headers: requestHeaders,
-          credentials: "include",
-          signal: abortState.signal,
-        }),
-        abortState.signal,
-      );
-      if (attempt === 0 && isLocalAuthRejection(response, requestHeaders)
-        && identityGeneration.get(port) === generation && !(fetchInit.body instanceof ReadableStream)) {
+      // 凭据等待期间可能断线，唤醒后重新取得当前凭据并同步复核再发送。
+      const wait = admitConnection(port, selected, read, pending, requestHeaders);
+      if (wait) { await wait; continue; }
+      requestHeaders.set("X-Local-Token", token);
+      interrupted = false;
+      sends++;
+      response = await awaitWithAbort(fetch(`${getApiBaseUrl(port)}${path}`, {
+        ...fetchInit, headers: requestHeaders, credentials: "include", signal: pending,
+      }), pending);
+      if (!refreshed && replayable && isLocalAuthRejection(response, requestHeaders)
+        && identityGeneration.get(port) === generation) {
+        refreshed = true;
+        sends--;
         await response.body?.cancel();
-        abortState.signal?.throwIfAborted();
-        response = null;
-        invalidateGatewayToken(port, "refresh", tokenPromise);
-        tokenPromise = getGatewayToken(port);
+        pending?.throwIfAborted();
+        invalidateGatewayToken(port, "refresh", credential);
         continue;
       }
-      break;
+      if (!response.ok) {
+        const body = await readHttpErrorDetail(response, pending);
+        throw new HttpRequestError(response.status, response.statusText, body.detail, path,
+          response.headers.get("X-Request-ID"), response.headers.get("X-Backyard-Error-Context"),
+          { body: body.diagnostic });
+      }
+      return await consume(response, pending);
     }
-    if (response === null) {
-      throw new Error(`请求未获得响应: ${path}`);
+  };
+
+  try {
+    pending?.throwIfAborted();
+    if (!read) admitConnection(port, selected, false, pending);
+    if (port === 0 && startingLocalGateway) await awaitWithAbort(startingLocalGateway, pending);
+    try {
+      return await withWorkspaceStartup(port, path, read && replayable, requestHeaders, pending, send);
+    } catch (error) {
+      // 收到变更后快照已失效，单次 502 可补读一次。共用原期限和次数，不推断整条连接离线。
+      const refresh = operation === "refresh" && error instanceof HttpRequestError && error.status === 502;
+      if (sends !== 1 || !replayable || pending?.aborted || isWorkspaceStartupRejection(error)
+        || !(refresh || interrupted && (operation === "read" || operation === "refresh"))) throw error;
+      if (error instanceof HttpRequestError
+        ? ![502, 503, 504].includes(error.status) || error.context?.source.component === "workspace_backend"
+        : !isTransientNetworkError(error)) throw error;
+      if (refresh) console.debug("变更通知补读遇到 502，重新读取原快照", error.requestId);
+      return await send();
     }
-    if (!response.ok) {
-      const body = await readHttpErrorDetail(response, abortState.signal);
-      if (signal?.aborted) throw abortReason(signal);
-      throw new HttpRequestError(
-        response.status,
-        response.statusText,
-        body.detail,
-        path,
-        response.headers.get("X-Request-ID"),
-        response.headers.get("X-Backyard-Error-Context"),
-        { body: body.diagnostic },
-      );
-    }
-    return await consume(response, abortState.signal);
   } catch (error) {
+    if (invalidated.signal.aborted) throw abortReason(lifetime);
     if (signal?.aborted) throw abortReason(signal);
     // 已收到的响应不能被正文期限覆盖成无状态的网络错误。
     if (abortState.didTimeout() && response && !(error instanceof HttpRequestError)) {
@@ -524,6 +535,7 @@ async function sendGatewayRequest<T>(
     throw error;
   } finally {
     releaseRoute?.();
+    if (releaseToken) releaseToken();
     abortState.cleanup();
   }
 }
@@ -544,7 +556,7 @@ export async function requestGatewayResponse(
   return await runGatewayRequest(
     port,
     path,
-    { timeoutMs: RAW_RESPONSE_HEADER_TIMEOUT_MS, ...init },
+    init,
     (response) => response,
   );
 }
@@ -552,7 +564,7 @@ export async function requestGatewayResponse(
 /** 有限正文与发送、凭据刷新共用单次请求期限。长连接仍只限制建连。 */
 export function requestGatewayContent<T>(port: number, path: string, init: GatewayRequestInit,
   consume: (response: Response) => Promise<T>): Promise<T> {
-  return runGatewayRequest(port, path, { timeoutMs: RAW_RESPONSE_HEADER_TIMEOUT_MS, ...init },
+  return runGatewayRequest(port, path, init,
     (response, signal) => awaitWithAbort(consume(response), signal));
 }
 
@@ -562,7 +574,6 @@ export async function requestJson<T>(
   init?: RequestJsonInit,
 ): Promise<T> {
   const {
-    timeoutMs = DEFAULT_API_REQUEST_TIMEOUT_MS,
     onResponse,
     headers,
     ...fetchInit
@@ -574,7 +585,7 @@ export async function requestJson<T>(
   return await runGatewayRequest(
     port,
     path,
-    { ...fetchInit, timeoutMs, headers: requestHeaders },
+    { ...fetchInit, headers: requestHeaders },
     async (response, signal) => {
       onResponse?.(response.headers.get("X-Request-ID"));
       return response.status === 204
@@ -585,6 +596,7 @@ export async function requestJson<T>(
           signal,
         );
     },
+    DEFAULT_API_REQUEST_TIMEOUT_MS,
   );
 }
 

@@ -18,6 +18,7 @@ TASKS = "/api/v1/persistent-tasks"
 MINUTE = timedelta(minutes=1)
 
 
+@pytest.mark.upstream("model", "live_tools", live_only=True)
 @pytest.mark.asyncio
 async def test_chat_schedules_file_summary(live_tools: LiveTools, e2e_workspace_root_path: str) -> None:
     client = live_tools.client

@@ -633,7 +633,7 @@ async def test_thread_steering_remains_unbound_during_pause(communication_case: 
                 await asyncio.sleep(.05)
         assert bound["job_id"] is None
         assert not any(event["operation_id"] == queued_call for event in control.events)
-        resumed = await case.client.post("/api/v1/jobs/control", params=params, json={**expected, "action": "resume"})
+        resumed = await case.client.post("/api/v1/jobs/control", params=params, json={**expected, "action": "resume", "expected_pause_id": paused.json()["data"]["pause_id"]})
         resumed.raise_for_status()
     finally:
         control.release(running_call, "model.response_ready")
@@ -655,7 +655,7 @@ async def test_thread_steering_remains_unbound_during_pause(communication_case: 
     [({"barrier": True}, False), ({"barrier": "before_ack"}, False), ({"barrier": "before_ack"}, True)],
     indirect=["communication_case"], ids=["no-job", "queue-accepted-before-inbox", "paused-target-composer"],
 )
-async def test_withdraw_before_inbox_binding_keeps_original_wait_and_restart(
+async def test_withdraw_before_inbox_settlement_keeps_original_wait_and_restart(
     communication_case: CommunicationCase, target_withdraws: bool,
 ) -> None:
     case = communication_case
@@ -854,7 +854,7 @@ async def test_c1_real_send_worker_wait_read(communication_case: CommunicationCa
         "content": "c1-private-message", "kind": "result",
     }, "call_c1_send")])
     send_call = first_call + ":tool-call:call_c1_send"
-    case.replay.control.arm(send_call, "test.tool_result.committed")
+    case.replay.control.arm(send_call, "test.tool_result.accepted")
     response = await case.client.post(f"/api/v1/sessions/{source_session}/messages", json=with_message_run_operation_id({
         "message": {"content": "c1-source-trigger，发送后等待并冷读目标。"},
         "run": {"mode": "single_agent", "agent_id": "default"},
@@ -862,7 +862,7 @@ async def test_c1_real_send_worker_wait_read(communication_case: CommunicationCa
     assert response.status_code == 200, response.text
     assert response.headers["X-Request-ID"] == response.json()["request_id"]
     try:
-        await asyncio.to_thread(case.replay.control.acknowledged, send_call, "test.tool_result.committed", 30)
+        await asyncio.to_thread(case.replay.control.acknowledged, send_call, "test.tool_result.accepted", 30)
         sent = case.tool_result(source_session, send_call)
         receipt = json.loads(sent["content"])
         following = await case.plan(source_session, [
@@ -874,7 +874,7 @@ async def test_c1_real_send_worker_wait_read(communication_case: CommunicationCa
             }}, "call_c1_read"), {"content": "c1-source-completed"},
         ])
     finally:
-        case.replay.control.release(send_call, "test.tool_result.committed")
+        case.replay.control.release(send_call, "test.tool_result.accepted")
     source_job = await _completed(case.client, response.json()["data"]["job_id"])
     tools = {message["name"]: json.loads(message["content"]) for message in case.request(following[-1])["messages"] if message["role"] == "tool"}
     results = {"receipt": tools["send_message_to_thread"], "wait": tools["wait_for_thread"], "read": tools["invoke_extension_tool"]}
@@ -903,9 +903,9 @@ async def test_c1_real_send_worker_wait_read(communication_case: CommunicationCa
         })).raise_for_status().json()["data"]
         assert observed["disposition"] == "opened"
         target_job = await _completed(case.client, observed["job_id"])
-        case.record("c1-binding", {"inbox": asdict(inbox), "source_job": source_job, "target_job": target_job})
+        case.record("c1-thread-activity", {"inbox": asdict(inbox), "source_job": source_job, "target_job": target_job})
     database = case.main_thread_node(target_session) / "rollout/index.sqlite"
-    with sqlite3.connect(database.as_uri() + "?mode=ro", uri=True) as connection:
+    with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as connection:
         assert connection.execute("SELECT execution_origin,turn_id FROM executions").fetchall() == [("turn", observed["turn_id"])]
         assert connection.execute("SELECT turn_id FROM turn_records").fetchall() == [(observed["turn_id"],)]
         assert connection.execute("SELECT source_id,job_id FROM runtime_execution_wakeups").fetchall() == []
@@ -936,7 +936,7 @@ async def test_delegated_result_uses_one_report_when_explicit_steering_races_chi
     ])
     control.arm(child_call, "model.response_ready")
     control.arm(parent_tail, "model.response_ready")
-    control.arm_match("hold-report-binding", "communication.inbox.claimed", {
+    control.arm_match("hold-report-submission", "communication.inbox.claimed", {
         "session_id": session, "thread_id": parent,
     })
     control_address = json.loads(control.environment["BACKYARD_E2E_TEST_CONTROL"])
@@ -948,7 +948,7 @@ async def test_delegated_result_uses_one_report_when_explicit_steering_races_chi
         await asyncio.to_thread(control.acknowledged, parent_tail, "model.response_ready", 30)
         await asyncio.to_thread(control.acknowledged, child_call, "model.response_ready", 30)
         control.release(child_call, "model.response_ready")
-        claimed = await asyncio.to_thread(control.acknowledged_match, "hold-report-binding")
+        claimed = await asyncio.to_thread(control.acknowledged_match, "hold-report-submission")
         communication_id = claimed["operation_id"]
         session_node = await case.session_node(session)
         with closing(SessionControlStore(session_node / CONTROL_DATABASE_NAME, read_only=True)) as store:
@@ -966,7 +966,7 @@ async def test_delegated_result_uses_one_report_when_explicit_steering_races_chi
             assert withdrawal.raise_for_status().json()["data"]["outcome"] == "withdrawn"
         control.release(parent_tail, "model.response_ready")
         await _completed(case.client, parent_job)
-        control_request(control_address, {"action": "release_match", "barrier_id": "hold-report-binding"})
+        control_request(control_address, {"action": "release_match", "barrier_id": "hold-report-submission"})
         async with asyncio.timeout(30):
             while not any(event["phase"] == "model.response_ready" and event["operation_id"] == result_call
                           for event in control.events):
@@ -992,7 +992,7 @@ async def test_delegated_result_uses_one_report_when_explicit_steering_races_chi
     finally:
         control.release(child_call, "model.response_ready")
         control.release(parent_tail, "model.response_ready")
-        control_request(control_address, {"action": "release_match", "barrier_id": "hold-report-binding"})
+        control_request(control_address, {"action": "release_match", "barrier_id": "hold-report-submission"})
 
 
 @pytest.mark.asyncio
@@ -1023,7 +1023,8 @@ async def test_real_child_execution_sends_and_waits_with_durable_source_owner(
         "message": {"content": "创建一个同 Session 的持久 child，等待直接指令。"}, "run": {},
     }))
     assert created.status_code == 200, created.text
-    await _completed(case.client, created.json()["data"]["job_id"])
+    creation = await wait_for_opened_message(case.client, created.json()["data"])
+    await _completed(case.client, creation["job_id"])
     async with asyncio.timeout(60):
         while True:
             listing = await case.client.get(f"/api/v1/sessions/{source}/child-threads")
@@ -1038,6 +1039,7 @@ async def test_real_child_execution_sends_and_waits_with_durable_source_owner(
     with closing(SessionControlStore(source_node / CONTROL_DATABASE_NAME)) as store:
         report_outbox = store.find_communication_outbox_by_id(report_receipt["communication_id"])
         assert report_outbox is not None
+        report_inbox = store.get_communication_inbox(report_receipt["communication_id"])
         child_intent, = store.list_initial_execution_intents()
         assert report_outbox.send_operation_id == f"delegated-final:{child_intent.admission_idempotency_key}"
     async with asyncio.timeout(30):
@@ -1054,7 +1056,7 @@ async def test_real_child_execution_sends_and_waits_with_durable_source_owner(
         "content": "来自真实 child 的唯一通信。", "kind": "result",
     }, send_provider_id)], thread_id=child)
     send_call = first_call + ":tool-call:" + send_provider_id
-    case.replay.control.arm(send_call, "test.tool_result.committed")
+    case.replay.control.arm(send_call, "test.tool_result.accepted")
     response = await case.client.post(f"/api/v1/sessions/{source}/threads/{child}/messages", json=with_message_run_operation_id({
         "message": {"content": "向目标发送结果，并通过原 communication 等待完成。"}, "run": {},
     }))
@@ -1064,7 +1066,7 @@ async def test_real_child_execution_sends_and_waits_with_durable_source_owner(
     opened = await wait_for_opened_message(case.client, accepted)
     assert opened["thread_id"] == child
     try:
-        await asyncio.to_thread(case.replay.control.acknowledged, send_call, "test.tool_result.committed", 30)
+        await asyncio.to_thread(case.replay.control.acknowledged, send_call, "test.tool_result.accepted", 30)
         sent = case.tool_result(source, send_call)
         receipt = json.loads(sent["content"])
         following = await case.plan(source, [
@@ -1075,7 +1077,7 @@ async def test_real_child_execution_sends_and_waits_with_durable_source_owner(
             {"content": "child 已确认目标完成。"},
         ], thread_id=child)
     finally:
-        case.replay.control.release(send_call, "test.tool_result.committed")
+        case.replay.control.release(send_call, "test.tool_result.accepted")
     source_job = await _completed(case.client, opened["job_id"])
     assert (source_job["session_id"], source_job["thread_id"]) == (source, child)
     final_request = case.request(following[-1])
@@ -1115,7 +1117,7 @@ async def test_real_child_execution_sends_and_waits_with_durable_source_owner(
     assert target_job["thread_id"] == target_main
     assert tools["inspect_thread_activity"]["job_id"] == job_id
     assert tools["inspect_thread_activity"]["turn_id"] == turn_id
-    with sqlite3.connect((source_node / CONTROL_DATABASE_NAME).as_uri() + "?mode=ro", uri=True) as connection:
+    with closing(sqlite3.connect((source_node / CONTROL_DATABASE_NAME).as_uri() + "?mode=ro", uri=True)) as connection:
         observations = [json.loads(row[0]) for row in connection.execute(
             "SELECT request_json FROM remote_observations WHERE side='source'",
         )]
@@ -1124,25 +1126,31 @@ async def test_real_child_execution_sends_and_waits_with_durable_source_owner(
         assert wait["envelope"]["source"]["session_id"] == source
         assert wait["envelope"]["target"]["thread_id"] == target_main
         assert connection.execute("SELECT COUNT(*) FROM communication_outbox WHERE source_thread_id=?", (child,)).fetchone() == (2,)
-    with sqlite3.connect((case.main_thread_node(source) / "rollout/index.sqlite").as_uri() + "?mode=ro", uri=True) as connection:
-        (report_source, report_job), = connection.execute(
-            "SELECT source_id,job_id FROM runtime_execution_wakeups",
-        ).fetchall()
-        assert report_source == report_receipt["communication_id"]
+    def report_delivery():
+        database = case.main_thread_node(source) / "rollout/index.sqlite"
+        with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as connection:
+            assert connection.execute("SELECT COUNT(*) FROM runtime_execution_wakeups").fetchone() == (0,)
+            delivery, = connection.execute(
+                "SELECT job_id,composer_result FROM execution_queue WHERE composer_operation_id=?",
+                (report_inbox.admission_id,),
+            )
+            return delivery
+
+    report_job, disposition = report_delivery()
+    assert disposition == "opened"
     await _completed(case.client, report_job)
     await case.hard_restart()
-    with sqlite3.connect((case.main_thread_node(source) / "rollout/index.sqlite").as_uri() + "?mode=ro", uri=True) as connection:
-        assert connection.execute("SELECT source_id,job_id FROM runtime_execution_wakeups").fetchall() == [
-            (report_source, report_job),
-        ]
-    committed = [event["details"] for event in case.replay.control.events
-                 if event["phase"] == "test.tool_result.committed" and event["operation_id"] in {
-                     send_call, following[0] + ":tool-call:child-source-wait",
-                 }]
-    assert len(committed) == 2 and {(row["session_id"], row["thread_id"]) for row in committed} == {(source, child)}
+    assert report_delivery() == (report_job, disposition)
+    accepted_results = [
+        event["details"] for event in case.replay.control.events
+        if event["phase"] == "test.tool_result.accepted" and event["operation_id"] in {
+            send_call, following[0] + ":tool-call:child-source-wait",
+        }
+    ]
+    assert len(accepted_results) == 2 and {(row["session_id"], row["thread_id"]) for row in accepted_results} == {(source, child)}
     case.record("child-source-owner", {"source_main": source_main, "child": child, "target_main": target_main,
                                       "send_operation": send_operation, "wait_operation": wait_operation,
-                                      "wait": wait, "committed": committed, "source_job": source_job})
+                                      "wait": wait, "accepted_results": accepted_results, "source_job": source_job})
 
     # 停用团队并重启后，回复只送到原发送的 child，不能改投 main。
     reply_marker = "回复原发送 Thread"
@@ -1348,7 +1356,7 @@ async def test_main_thread_http_preserves_request_identity_and_cold_state(commun
         assert store.list_target_accepted_communication_inboxes() == ()
     database = case.main_thread_node(session) / "rollout/index.sqlite"
     if database.exists():
-        with sqlite3.connect(database.as_uri() + "?mode=ro", uri=True) as connection:
+        with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as connection:
             assert connection.execute("SELECT COUNT(*) FROM executions").fetchone()[0] == 0
     case.record("main-thread-http", {
         "body": response.json(), "request_id_header": response.headers["X-Request-ID"],
@@ -1358,7 +1366,7 @@ async def test_main_thread_http_preserves_request_identity_and_cold_state(commun
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("communication_case", [{"barrier": True}], indirect=True)
-async def test_c2_hard_restart_proactively_binds_accepted_inbox(communication_case: CommunicationCase) -> None:
+async def test_c2_hard_restart_resubmits_accepted_inbox_once(communication_case: CommunicationCase) -> None:
     case = communication_case
     source_session = await create_session(case.client, "C2 source")
     target_session = await create_session(case.client, "C2 target")
@@ -1387,7 +1395,7 @@ async def test_c2_hard_restart_proactively_binds_accepted_inbox(communication_ca
         assert claimed.state == "target_accepted" and claimed.admission_claim_generation is not None
     before = case.main_thread_node(target_session) / "rollout/index.sqlite"
     if before.exists():
-        with sqlite3.connect(before.as_uri() + "?mode=ro", uri=True) as connection:
+        with closing(sqlite3.connect(before.as_uri() + "?mode=ro", uri=True)) as connection:
             assert connection.execute("SELECT COUNT(*) FROM runtime_execution_wakeups").fetchone()[0] == 0
     await case.hard_restart()
     # 启动 owner 必须自己结清受理；此断言之前没有任何 read/wait 请求。
@@ -1413,7 +1421,7 @@ async def test_c2_hard_restart_proactively_binds_accepted_inbox(communication_ca
     await _completed(case.client, resumed.json()["data"]["job_id"])
     results["wait"], = [json.loads(message["content"]) for message in case.request(resumed_calls[-1])["messages"] if message["role"] == "tool" and message["name"] == "wait_for_thread"]
     assert results["wait"]["status"] == "completed", results
-    with sqlite3.connect(before.as_uri() + "?mode=ro", uri=True) as connection:
+    with closing(sqlite3.connect(before.as_uri() + "?mode=ro", uri=True)) as connection:
         assert connection.execute("SELECT execution_id,execution_origin,turn_id FROM executions").fetchall() == [(observed["execution_id"], "turn", observed["turn_id"])]
         assert connection.execute("SELECT turn_id FROM turn_records").fetchall() == [(observed["turn_id"],)]
         assert connection.execute("SELECT COUNT(*) FROM runtime_execution_wakeups").fetchone()[0] == 0
@@ -1443,7 +1451,7 @@ async def test_communication_crash_windows_keep_original_identity(communication_
     target_context_before = target_context_snapshot()
     database = target_rollout / "index.sqlite"
     if database.exists():
-        with sqlite3.connect(database.as_uri() + "?mode=ro", uri=True) as connection:
+        with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as connection:
             for table in ("executions", "turn_records", "runtime_execution_wakeups", "model_calls", "item_catalog"):
                 assert connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0, table
     await case.plan(source_session, [
@@ -1474,7 +1482,7 @@ async def test_communication_crash_windows_keep_original_identity(communication_
     source_node = await case.session_node(source_session)
     target_node = await case.session_node(target_session)
     with closing(SessionControlStore(source_node / CONTROL_DATABASE_NAME)) as store:
-        with sqlite3.connect(source_node / CONTROL_DATABASE_NAME) as connection:
+        with closing(sqlite3.connect(source_node / CONTROL_DATABASE_NAME)) as connection:
             operation_id = connection.execute("SELECT send_operation_id FROM communication_outbox WHERE communication_id = ?", (communication_id,)).fetchone()[0]
         outbox = store.get_communication_outbox(operation_id)
         assert outbox.communication_id == communication_id
@@ -1499,7 +1507,7 @@ async def test_communication_crash_windows_keep_original_identity(communication_
             assert accepted.state == "target_accepted" and accepted.job_id is None
             await _completed(case.client, response.json()["data"]["job_id"])
             database = case.main_thread_node(target_session) / "rollout/index.sqlite"
-            with sqlite3.connect(database.as_uri() + "?mode=ro", uri=True) as connection:
+            with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as connection:
                 assert connection.execute("SELECT COUNT(*) FROM runtime_execution_wakeups").fetchone()[0] == 0
                 if case.barrier_stage == "after_input":
                     assert connection.execute("SELECT job_id,execution_id,phase FROM execution_queue WHERE composer_operation_id=?",
@@ -1532,7 +1540,7 @@ async def test_communication_crash_windows_keep_original_identity(communication_
     database = case.main_thread_node(target_session) / "rollout/index.sqlite"
     async with asyncio.timeout(40):
         while True:
-            with sqlite3.connect(database.as_uri() + "?mode=ro", uri=True) as connection:
+            with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as connection:
                 adopted = connection.execute(
                     "SELECT e.job_id,e.execution_id,e.turn_id,e.outcome,q.composer_root_assembly_id "
                     "FROM execution_queue q JOIN executions e USING(execution_id) WHERE q.composer_operation_id=?",
@@ -1550,9 +1558,9 @@ async def test_communication_crash_windows_keep_original_identity(communication_
         assert recovered_lease.fencing_token == source_lease.fencing_token
         assert recovered_lease.state == "completed"
     for node, table in ((source_node, "communication_outbox"), (target_node, "communication_inbox")):
-        with sqlite3.connect(node / CONTROL_DATABASE_NAME) as connection:
+        with closing(sqlite3.connect(node / CONTROL_DATABASE_NAME)) as connection:
             assert connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 1
-    with sqlite3.connect((case.main_thread_node(target_session) / "rollout/index.sqlite").as_uri() + "?mode=ro", uri=True) as connection:
+    with closing(sqlite3.connect((case.main_thread_node(target_session) / "rollout/index.sqlite").as_uri() + "?mode=ro", uri=True)) as connection:
         assert connection.execute("SELECT execution_id,execution_origin,turn_id FROM executions").fetchall() == [(execution_id, "turn", turn_id)]
         assert connection.execute("SELECT turn_id FROM turn_records").fetchall() == [(turn_id,)]
         assert connection.execute("SELECT COUNT(*) FROM runtime_execution_wakeups").fetchone()[0] == 0
@@ -1578,13 +1586,13 @@ async def test_c3_real_reverse_channel_question_and_reply(communication_triad) -
         "kind": "question", "delivery": "queue", "content": "c3-question",
     }, "call_c3_question")])
     question_call = first_call + ":tool-call:call_c3_question"
-    control.arm(question_call, "test.tool_result.committed")
+    control.arm(question_call, "test.tool_result.accepted")
     accepted = await source.client.post(f"/api/v1/sessions/{source_session}/messages", json=with_message_run_operation_id({
         "message": {"content": "c3-source-trigger"}, "run": {"mode": "single_agent", "agent_id": "default"},
     }))
     assert accepted.status_code == 200, accepted.text
     try:
-        await asyncio.to_thread(control.acknowledged, question_call, "test.tool_result.committed", 30)
+        await asyncio.to_thread(control.acknowledged, question_call, "test.tool_result.accepted", 30)
         question_receipt = json.loads(case.tool_result(source_session, question_call)["content"])
         reply_target_uri = thread_resource_uri(source.workspace_id, source_session, source_main, gateway_authority=source.gateway_id)
         target_calls = await case.plan(target, target_session, [
@@ -1602,7 +1610,7 @@ async def test_c3_real_reverse_channel_question_and_reply(communication_triad) -
         ])
     finally:
         control_request(json.loads(control.environment["BACKYARD_E2E_TEST_CONTROL"]), {"action": "release_match", "barrier_id": "c3-target"})
-        control.release(question_call, "test.tool_result.committed")
+        control.release(question_call, "test.tool_result.accepted")
     source_job = await _completed(source.client, accepted.json()["data"]["job_id"])
     results = {
         "question": question_receipt,

@@ -77,14 +77,14 @@ def sealed_toolset_context(frozen_provider_activation, saver, frozen_provider_wi
             SESSION_ID, thread_id=thread, execution_id=accepted["initial_execution_id"],
         )
 
-        def prepare(tool_set, *, key, supplier=None, wire=None, allow_provider_reprojection=False):
+        def prepare(tool_set, *, key, supplier=None, wire=None, allow_provider_reprojection=False, exact_replay=False):
             result = saver.prepare_context_for_provider(
                 SESSION_ID, thread, turn_id=accepted["turn_id"],
                 execution_id=accepted["initial_execution_id"],
                 **(wire if wire is not None else frozen_provider_wire("toolset-provider", "responses")),
                 context_source_manager=manager,
                 tool_set_supplier=supplier if supplier is not None else lambda: tool_set,
-                allow_provider_reprojection=allow_provider_reprojection,
+                allow_provider_reprojection=allow_provider_reprojection, exact_replay=exact_replay,
                 plan_creation_idempotency_key=f"{name}-create-{key}",
                 seal_idempotency_key=f"{name}-seal-{key}",
                 **frozen_provider_activation(saver, plan_creation_idempotency_key=f'{name}-create-{key}'),
@@ -152,13 +152,15 @@ def test_codex_instruction_layout_reprojects_existing_prefix_once(sealed_toolset
     with sealed_toolset_context(name="codex-instructions") as (thread, _, prepare, _):
         with monkeypatch.context() as previous:
             previous.setattr(wire_finalize.ResponsesWireProfile, "identity", lambda _: previous_identity)
-            previous.setattr(wire_finalize, "_project_chatgpt_instructions", project_previous_layout)
-            _, first = prepare(tool_set, key="old", wire={**wire, "provider_version": previous_identity})
-        _, changed = prepare(tool_set, key="new", wire=wire, allow_provider_reprojection=True)
-        _, unchanged = prepare(tool_set, key="next", wire=wire, allow_provider_reprojection=True)
+            previous.setattr(wire_finalize, "_prepend_chatgpt_instructions", project_previous_layout)
+            first_result, first = prepare(tool_set, key="old", wire={**wire, "provider_version": previous_identity})
+        changed_result, changed = prepare(tool_set, key="new", wire=wire, allow_provider_reprojection=True)
+        unchanged_result, unchanged = prepare(tool_set, key="next", wire=wire, allow_provider_reprojection=True)
 
-    first_body = first.request_hash_preimage
-    changed_body = changed.request_hash_preimage
+    # 普通调用直接核对派发正文，历史只保留已采用的前缀和绑定。
+    assert all(snapshot.request_hash_preimage is None for snapshot in (first, changed, unchanged))
+    first_body = first_result["wire_request"]
+    changed_body = changed_result["wire_request"]
     assert changed.seal_binding.prefix.state.epoch.reason == EpochReason.PROVIDER_CHANGED
     assert first.seal_binding.prefix.state.epoch.ordinal == 1
     assert changed.seal_binding.prefix.state.epoch.ordinal == unchanged.seal_binding.prefix.state.epoch.ordinal == 2
@@ -166,68 +168,22 @@ def test_codex_instruction_layout_reprojects_existing_prefix_once(sealed_toolset
     assert changed_body["input"][0]["role"] == "developer"
     assert [item for item in changed_body["input"] if item.get("role") != "developer"] == first_body["input"]
     assert changed_body["tools"] == first_body["tools"]
-    assert changed_body == unchanged.request_hash_preimage
+    assert changed_body == unchanged_result["wire_request"]
     assert saver.get_context_assembly(SESSION_ID, thread, assembly_id=first.assembly_id) == first
 
 
-def test_prepare_boundary_switches_and_sealed_retry_keeps_applied(frozen_provider_activation,
-    frozen_provider_wire, saver: RolloutCheckpointSaver,
-) -> None:
-    thread_id = _main_thread_id(saver)
-    accepted = saver.accept_turn(
-        SESSION_ID,
-        thread_id=thread_id,
-        accepted_ingress_id="toolset-ingress",
-        acceptance_idempotency_key="toolset-root",
-        job_id="toolset-job",
-        admission_idempotency_key="toolset-admission",
-        payload="切换工具集",
-        payload_kind="text",
-    )
+def test_prepare_boundary_switches_and_sealed_retry_keeps_applied(sealed_toolset_context, saver) -> None:
     tools_a = ToolSetSnapshot(selection_revision=_desired_key(TOOLS_A), tools=TOOLS_A)
     tools_b = ToolSetSnapshot(selection_revision=_desired_key(TOOLS_B), tools=TOOLS_B)
-    options = {
-        "turn_id": accepted["turn_id"],
-        "execution_id": accepted["initial_execution_id"],
-        **frozen_provider_wire("toolset-provider", "responses"),
-        "context_source_manager": ContextSourceManager(
-            owner=ContextSourceOwnerKey(SESSION_ID, thread_id),
-            control_state_port=saver,
-        ),
-        "tool_set_supplier": lambda: tools_a,
-        "plan_creation_idempotency_key": "toolset-create",
-        "seal_idempotency_key": "toolset-seal",
-    }
-    admission = saver.execution_admission(
-        SESSION_ID, thread_id=thread_id,
-        execution_id=accepted["initial_execution_id"],
-    )
-    owner = MutationIntentOwner(session_id=SESSION_ID, thread_id=thread_id)
-    with (
-        session_thread_owner_scope(owner, langgraph_thread_id=thread_id),
-        execution_admission_scope(admission, langgraph_thread_id=thread_id),
-    ):
-        first = saver.prepare_context_for_provider(SESSION_ID, thread_id, **options, **frozen_provider_activation(saver, plan_creation_idempotency_key=(options)['plan_creation_idempotency_key']))
-        first_snapshot = saver._storage.assemblies.get_context_assembly(
-            SESSION_ID, thread_id, assembly_id=first["assembly_id"],
-        )
+    with sealed_toolset_context(name="toolset") as (thread_id, _, prepare, _manager):
+        first, first_snapshot = prepare(tools_a, key="a", exact_replay=True)
         binding = first_snapshot.seal_binding
         assert binding.applied_toolset_revision == tools_a.revision
         assert binding.tool_set_snapshot_id == tools_a.snapshot_id
         assert binding.prefix.state.epoch.ordinal == 1
 
         # 下一次真实 prepare/seal 才使 B 成为 applied，旧 A 请求仍归原 assembly。
-        second = saver.prepare_context_for_provider(
-            SESSION_ID, thread_id,
-            **{**options,
-               "tool_set_supplier": lambda: tools_b,
-               "plan_creation_idempotency_key": "toolset-create-b",
-               "seal_idempotency_key": "toolset-seal-b"},
-            **frozen_provider_activation(saver, plan_creation_idempotency_key=({**options, 'tool_set_supplier': lambda: tools_b, 'plan_creation_idempotency_key': 'toolset-create-b', 'seal_idempotency_key': 'toolset-seal-b'})['plan_creation_idempotency_key']),
-        )
-        second_snapshot = saver._storage.assemblies.get_context_assembly(
-            SESSION_ID, thread_id, assembly_id=second["assembly_id"],
-        )
+        second, second_snapshot = prepare(tools_b, key="b", exact_replay=True)
         assert second_snapshot.seal_binding.applied_toolset_revision == tools_b.revision
         assert second_snapshot.seal_binding.tool_set_snapshot_id == tools_b.snapshot_id
         assert second_snapshot.seal_binding.prefix.state.epoch.ordinal == 2
@@ -236,15 +192,10 @@ def test_prepare_boundary_switches_and_sealed_retry_keeps_applied(frozen_provide
         def refuse_supplier():
             pytest.fail("已 sealed 的重试不得重读 ToolSet desired")
 
-        retry = saver.prepare_context_for_provider(
-            SESSION_ID, thread_id,
-            **{**options, "tool_set_supplier": refuse_supplier},
-            **frozen_provider_activation(saver, plan_creation_idempotency_key=({**options, 'tool_set_supplier': refuse_supplier})['plan_creation_idempotency_key']),
-        )
+        retry, retried_snapshot = prepare(tools_a, key="a", supplier=refuse_supplier, exact_replay=True)
+    assert retry["wire_request"] == first["wire_request"] == first_snapshot.request_hash_preimage
+    assert retried_snapshot == first_snapshot
     assert retry["assembly_id"] == first["assembly_id"]
-    assert saver._storage.assemblies.get_context_assembly(
-        SESSION_ID, thread_id, assembly_id=first["assembly_id"],
-    ) == first_snapshot
     with saver._context_reader.open_snapshot(SESSION_ID, thread_id) as snapshot:
         latest = saver._storage.assemblies.latest_context_assembly(snapshot)
     assert latest.assembly_id == second["assembly_id"]
@@ -280,7 +231,7 @@ def test_sealed_retry_after_saver_restart_keeps_revision_and_bytes(frozen_provid
 ) -> None:
     tools_a = ToolSetSnapshot(selection_revision=_desired_key(TOOLS_A), tools=TOOLS_A)
     with sealed_toolset_context(name="restart") as (thread, accepted, prepare, _manager):
-        first_result, first = prepare(tools_a, key="a")
+        first_result, first = prepare(tools_a, key="a", exact_replay=True)
         frozen = first.to_dict()
         with RolloutCheckpointSaver(
             saver._storage.storage.sessions_dir,
@@ -303,12 +254,13 @@ def test_sealed_retry_after_saver_restart_keeps_revision_and_bytes(frozen_provid
                     SESSION_ID, thread, turn_id=accepted["turn_id"],
                     execution_id=accepted["initial_execution_id"],
                     **frozen_provider_wire("toolset-provider", "responses"),
-                    context_source_manager=manager, tool_set_supplier=refuse_supplier,
+                    context_source_manager=manager, tool_set_supplier=refuse_supplier, exact_replay=True,
                     plan_creation_idempotency_key="restart-create-a", seal_idempotency_key="restart-seal-a",
                     **frozen_provider_activation(restarted, plan_creation_idempotency_key='restart-create-a'),
                 )
             restored = restarted.get_context_assembly(SESSION_ID, thread, assembly_id=replay["assembly_id"])
             assert replay["assembly_id"] == first_result["assembly_id"]
+            assert replay["wire_request"] == first_result["wire_request"] == first.request_hash_preimage
             assert restored.to_dict() == frozen
             assert restored.seal_binding.applied_toolset_revision == tools_a.revision
             assert read_retained_request_snapshots(restarted._storage, SESSION_ID, thread) == (first,)

@@ -17,7 +17,7 @@
     "release:mirror": "bun scripts/release/serve-update-mirror.mjs",
     "dev:backend": "bun run scripts/launch/dev.mjs --service=backend",
     "dev:gateway": "bun run scripts/launch/dev.mjs --service=gateway",
-    "test:matrix": "bun tests/runner/run-tests.mjs",
+    "test:matrix": "bun --no-env-file tests/runner/run-tests.mjs",
     "check:theme-contrast": "node scripts/check_theme_contrast.mjs",
     "plugin:pack:mcp-stdio": "bun scripts/plugins/pack-mcp-stdio.mjs",
     "plugin:pack:gateway-channels": "bun scripts/plugins/pack-gateway-channels.mjs",

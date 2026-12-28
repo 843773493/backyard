@@ -163,12 +163,12 @@ def _capture_prefix_files(
         pin.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         os.link(original_jsonl, pin)
     select_view_prefix(
-        storage, connection,
+        storage, connection, source_jsonl=original_jsonl,
         source_view_id=source_view_id, context_cutoff=selection.context_cutoff,
         source_checkpoint_id=source_checkpoint_id, anchor_item_id=point.anchor_item_id,
         checkpoint_ns=snapshot.checkpoint_ns,
         commit_cutoff=frozen_segment.commit_cutoff if frozen_segment is not None else None,
-        read_inherited_items=read_inherited_items, jsonl_path=original_jsonl,
+        read_inherited_items=read_inherited_items,
     )
     _write_facts(
         connection, view_id=source_view_id, seed_id=source_checkpoint_id, namespace=snapshot.checkpoint_ns,
@@ -176,7 +176,7 @@ def _capture_prefix_files(
     # 冻结制品的派生索引使用选中的真实载体，源索引和 canonical 正文保持原样。
     rebound = connection.executemany(
         "UPDATE frozen.tool_calls SET result_message_sequence=result.message_sequence, "
-        "completed_at=result.created_at, result_length=result.content_length, result_hash=result.content_hash "
+        "completed_at=result.created_at "
         "FROM frozen.messages AS result WHERE result.message_sequence=? AND result.role='tool' "
         "AND assistant_message_sequence=? AND tool_call_id=?",
         ((result, assistant, call_id) for assistant, call_id, result in selection.tool_result_bindings),
@@ -185,7 +185,7 @@ def _capture_prefix_files(
         raise ValueError("source-mismatch: 冻结前缀缺少经验证的工具结果")
     omissions = connection.executemany(
         "UPDATE frozen.tool_calls SET fork_missing_result_item_id=?, result_message_sequence=NULL, "
-        "result_length=NULL,result_hash=NULL,completed_at=NULL,status='pending',summary_text=tool_name || ' (pending)' "
+        "completed_at=NULL,status='pending',summary_text=tool_name || ' (pending)' "
         "WHERE assistant_message_sequence=? AND tool_call_id=? AND EXISTS ("
         "SELECT 1 FROM fork_selected_items WHERE item_id=? AND visible_ordinal IS NOT NULL)",
         ((result.call_item_id, result.assistant_sequence, result.stored_call_id, result.call_item_id)
@@ -196,12 +196,13 @@ def _capture_prefix_files(
     # 仅作审计的声明也可能指向已裁掉的后缀结果。目标会继续分配消息序号，
     # 必须在冻结时解除这些引用，避免后来写入的消息占用同一序号。
     connection.execute(
-        "UPDATE frozen.tool_calls AS call SET result_message_sequence=NULL, result_length=NULL, "
-        "result_hash=NULL, completed_at=NULL, status='pending', summary_text=tool_name || ' (pending)' "
+        "UPDATE frozen.tool_calls AS call SET result_message_sequence=NULL, "
+        "completed_at=NULL, status='pending', summary_text=tool_name || ' (pending)' "
         "WHERE call.result_message_sequence IS NOT NULL AND NOT EXISTS ("
         "SELECT 1 FROM frozen.messages result WHERE result.message_sequence=call.result_message_sequence)",
     )
     _write_memberships(connection)
+    _preserve_clipped_selections(connection)
     files.extend(capture_tool_outputs(
         connection, table="frozen",
         source_session_id=snapshot.session_id, workspace_id=storage.workspace_id,
@@ -317,6 +318,7 @@ def _write_facts(
         ("context_assemblies", "assembly_id", "fork_selected_assemblies"),
         ("context_assembly_contribution_uses", "seal_sequence", "SELECT seal_sequence FROM frozen.context_assemblies"),
         ("context_assembly_selection_uses", "seal_sequence", "SELECT seal_sequence FROM frozen.context_assemblies"),
+        ("context_assembly_ranges", "seal_sequence", "SELECT seal_sequence FROM frozen.context_assemblies"),
         ("context_plan_seal_failures", "plan_id", "fork_selected_plans"),
         ("checkpoints", "checkpoint_id", "fork_selected_checkpoints"),
         ("checkpoint_runtime", "checkpoint_id", "fork_selected_checkpoints"),
@@ -329,7 +331,9 @@ def _write_facts(
         projections = None
         if table == "context_assemblies":
             projections = {"activation_snapshot_id": "CASE WHEN chosen.expand_body=1 THEN src.activation_snapshot_id END"}
-        _copy_facts(connection, table, f"{relation} chosen CROSS JOIN main.{table} src "
+        # Fork 可裁剪任意旧选段。只把目标实际引用的范围展开到其私有目录。
+        source = "context_assembly_all_ranges" if table == "context_assembly_ranges" else table
+        _copy_facts(connection, table, f"{relation} chosen CROSS JOIN main.{source} src "
                     f"ON src.{key}=chosen.{key} WHERE chosen.{key} IS NOT NULL", projections=projections)
     _copy_facts(connection, "checkpoint_channel_bindings",
                 "frozen.checkpoints chosen CROSS JOIN main.checkpoint_channel_bindings src "
@@ -421,9 +425,13 @@ def _write_facts(
                 "(SELECT DISTINCT snapshot.facts_id FROM fork_selected_activations chosen "
                 "CROSS JOIN main.resource_activation_snapshots snapshot USING(session_id,thread_id,activation_snapshot_id)) chosen "
                 "CROSS JOIN main.resource_activation_snapshot_facts src USING(facts_id)")
-    for table in ("resource_activation_bindings", "resource_activation_snapshots"):
-        _copy_facts(connection, table, "fork_selected_activations chosen "
-                    f"CROSS JOIN main.{table} src USING(session_id,thread_id,activation_snapshot_id)")
+    # 选集由调用向父执行展开，插入时必须先满足资源快照的父执行约束。
+    _copy_facts(connection, "resource_activation_snapshots",
+                "fork_selected_activations chosen CROSS JOIN main.resource_activation_snapshots src "
+                "USING(session_id,thread_id,activation_snapshot_id) ORDER BY src.parent_execution_snapshot_id IS NOT NULL")
+    _copy_facts(connection, "resource_activation_bindings",
+                "fork_selected_activations chosen CROSS JOIN main.resource_activation_bindings src "
+                "USING(session_id,thread_id,activation_snapshot_id)")
     _copy_facts(connection, "messages", "frozen.item_catalog item "
                 "CROSS JOIN main.messages src USING(jsonl_offset,jsonl_length)")
     # 冻结 Turn 的最终正文定位必须指向制品内实际保留的依赖。
@@ -503,6 +511,31 @@ def _copy_facts(
         f"INSERT INTO frozen.{table}({','.join(columns)}) SELECT {expressions} FROM {relation}",
         parameters,
     )
+
+
+def _preserve_clipped_selections(connection: sqlite3.Connection) -> None:
+    """压缩前的正文依赖在目标仅供审计。失去选择坐标的范围改存原采用关系，不恢复可见性。"""
+    clipped = connection.execute(
+        "SELECT a.assembly_id,r.seal_sequence,r.plan_ordinal,r.member_count "
+        "FROM frozen.context_assembly_ranges r JOIN frozen.context_assemblies a USING(seal_sequence) "
+        "WHERE EXISTS (SELECT 1 FROM main.context_assembly_selections s "
+        "JOIN fork_selected_items chosen ON chosen.item_id=s.ref_id "
+        "WHERE s.assembly_id=a.assembly_id AND s.plan_ordinal>=r.plan_ordinal "
+        "AND s.plan_ordinal<r.plan_ordinal+r.member_count AND chosen.visible_ordinal IS NULL)",
+    ).fetchall()
+    for assembly, seal, start, count in clipped:
+        connection.execute(
+            "DELETE FROM frozen.context_assembly_ranges WHERE seal_sequence=? AND plan_ordinal=?", (seal, start),
+        )
+        connection.execute(
+            "INSERT INTO frozen.context_assembly_selections SELECT * FROM main.context_assembly_selections "
+            "WHERE assembly_id=? AND plan_ordinal>=? AND plan_ordinal<?", (assembly, start, start + count),
+        )
+        if connection.execute(
+            "SELECT count(*) FROM frozen.context_assembly_selection_uses "
+            "WHERE seal_sequence=? AND plan_ordinal>=? AND plan_ordinal<?", (seal, start, start + count),
+        ).fetchone() != (count,):
+            raise ValueError("source-mismatch: 冻结前缀的封存选择不完整")
 
 
 def _write_memberships(connection: sqlite3.Connection) -> None:

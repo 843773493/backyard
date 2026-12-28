@@ -2,14 +2,12 @@
 
 import asyncio
 import json
-import sqlite3
 from contextlib import closing
 
 import httpx
 import pytest
 
 from app.core.path_utils import workspace_context
-from app.core.resource_uri import thread_resource_uri
 from app.core.session_control_primitives import CONTROL_DATABASE_NAME
 from app.core.session_control_store import SessionControlStore
 from app.domain.itemized.identity.refs import ContextRef, ref_identity
@@ -17,15 +15,6 @@ from app.domain.session_catalog import (
     SharedForkPrefix,
     SharedForkSegment,
     ThreadForkCompletion,
-)
-from app.services.infrastructure.rollout_context.assembly.content_store import (
-    load_snapshot,
-    snapshot_node_references,
-    store_snapshot,
-)
-from app.services.infrastructure.rollout_context.storage.catalog.history_scope import (
-    HistoricalNamespaceBinding,
-    bind_captured_namespace,
 )
 from app.services.infrastructure.rollout_history import message_search
 from tests.integration.backend.sessions.test_cold_rollout_history import (
@@ -46,6 +35,7 @@ from tests.integration.backend.sessions.test_thread_runtime_runner import (
     runtime_case as runtime_case,  # noqa: PLC0414
 )
 from tests.support.api_helpers import with_message_run_operation_id
+from tests.support.sealed_request_audit import assert_ordinary_dispatch
 
 
 @pytest.fixture
@@ -74,6 +64,57 @@ async def search_history(recording_runtime_case: RuntimeCase, history_client: ht
                 assert job.status.value == "completed", job.error_message
                 accepted[thread_id, index] = result
         yield session_id, base, main, child, cold, contents, accepted
+
+
+async def test_history_skips_damaged_visible_rows_without_losing_the_next_turn(
+    runtime_case: RuntimeCase, history_client: httpx.AsyncClient, search_history,
+) -> None:
+    session_id, base, _main, child, _cold, contents, accepted = search_history
+    reader = runtime_case.runner.saver._context_reader
+    endpoint = f"{base}/{child}/history"
+
+    async def page(**payload):
+        response = await history_client.post(endpoint, json=payload)
+        assert response.status_code == 200, response.text
+        return response.json()["data"]
+
+    first = accepted[child, 0]["turn_id"]
+    second = accepted[child, 1]["turn_id"]
+    original = await page(direction="tail", turns=2)
+    previous, latest = original["items"]
+    assert not previous["history_gaps"] and latest["turn_id"] == second
+    ids = [previous["root_input_item_id"], next(part["id"] for part in previous["response_items"] if part["final"])]
+    with reader.open_snapshot(session_id, child) as snapshot:
+        offsets = dict(snapshot.connection.execute(
+            "SELECT item_id,jsonl_offset FROM item_catalog WHERE item_id IN (?,?)", ids,
+        ))
+        path = snapshot.jsonl_path
+    undamaged = path.read_bytes()
+    try:
+        with path.open("r+b") as stream:
+            for item_id in ids:
+                stream.seek(offsets[item_id])
+                stream.write(b"\xff")
+        damaged = path.read_bytes()
+        tail = await page(direction="tail", turns=1)
+        assert tail["items"] == [latest] and tail["has_before"]
+        older = await page(direction="before", cursor=tail["before_cursor"], turns=1)
+        assert not older["has_before"]
+        detail, = older["items"]
+        assert detail["turn_id"] == first and not detail["user_messages"] and not detail["final_response"]
+        assert not any(part["id"] in ids for part in detail["response_items"])
+        gaps = detail["history_gaps"]
+        assert {entry["item_id"] for entry in gaps} == set(ids)
+        assert all(entry["reason"] == "invalid_record" and entry["logical_item_ordinal"] is not None for entry in gaps)
+        assert older["summaries"][0]["history_gaps"] == gaps
+        reopened = await page(direction="tail", turns=2)
+        assert reopened["items"] == [detail, latest]
+        assert latest["user_messages"][0]["content"] == contents[child][1]
+        selected = await page(direction="tail", turns=2, include=["input_preview"])
+        assert [entry["item_id"] for entry in selected["summaries"][0]["history_gaps"]] == ids[:1]
+        assert path.read_bytes() == damaged
+    finally:
+        path.write_bytes(undamaged)
 
 
 async def test_message_search_uses_exact_canonical_owner_and_resumes_positions(
@@ -157,7 +198,7 @@ async def test_message_search_limits_and_stale_references_are_explicit(
     for thread, turn, reference in (
         (main, hit["turn_id"], hit["reference"]),
         (child, accepted[child, 1]["turn_id"], hit["reference"]),
-        (child, hit["turn_id"], {**hit["reference"], "content_hash": "sha256:jcs:v1:" + "0" * 64}),
+        (child, hit["turn_id"], {**hit["reference"], "item_sequence": hit["reference"]["item_sequence"] + 1}),
         (child, hit["turn_id"], {**hit["reference"], "end_codepoint": 999999}),
     ):
         rejected = await history_client.post(f"{base}/{thread}/history", json={
@@ -240,6 +281,7 @@ async def test_thread_find_walks_both_directions_with_scoped_cursors(
         assert rejected.status_code == 400, rejected.text
 
 
+@pytest.mark.parametrize("runner_case", [{"request_log_records": 2}], indirect=True)
 async def test_item_inspection_uses_exact_owner_and_reads_only_selected_body(
     runtime_case: RuntimeCase, history_client: httpx.AsyncClient, search_history, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -253,10 +295,10 @@ async def test_item_inspection_uses_exact_owner_and_reads_only_selected_body(
     original = reader.read_canonical_items
     reads = []
 
-    def read_selected(snapshot, *, item_ids=None):
+    def read_selected(snapshot, *, item_ids=None, max_item_bytes=None):
         assert item_ids is not None, "Item 操作不得物化整段历史"
         reads.append(tuple(item_ids))
-        return original(snapshot, item_ids=item_ids)
+        return original(snapshot, item_ids=item_ids, max_item_bytes=max_item_bytes)
 
     monkeypatch.setattr(reader, "read_canonical_items", read_selected)
     with workspace_context(container.workspace_id, case.runner.workspace, session_catalog=container.session_catalog):
@@ -313,7 +355,10 @@ async def test_inherited_item_inspection_reads_only_frozen_members(
         get_llm_request_log_reader,
         get_session_context_fork_service,
     )
-    from app.core.execution_identity import reset_current_gateway_id, set_current_gateway_id
+    from app.core.execution_identity import (
+        reset_current_gateway_id,
+        set_current_gateway_id,
+    )
 
     session_id, base, main, child, cold, contents, accepted = search_history
     container = runtime_case.runner.container
@@ -348,10 +393,10 @@ async def test_inherited_item_inspection_reads_only_frozen_members(
     original = reader.read_canonical_items
     reads = []
 
-    def read_selected(snapshot, *, item_ids=None):
+    def read_selected(snapshot, *, item_ids=None, max_item_bytes=None):
         assert item_ids is not None
         reads.append((snapshot.thread_id, tuple(item_ids)))
-        return original(snapshot, item_ids=item_ids)
+        return original(snapshot, item_ids=item_ids, max_item_bytes=max_item_bytes)
 
     monkeypatch.setattr(reader, "read_canonical_items", read_selected)
     with workspace_context(container.workspace_id, runtime_case.runner.workspace, session_catalog=container.session_catalog):
@@ -517,6 +562,26 @@ async def test_inherited_item_inspection_reads_only_frozen_members(
             source_view_id=tail["source_view_id"], source_view_revision=tail["source_view_revision"])
         assert detail["items"][0]["final_response"] == ""
         assert detail["items"][0]["user_messages"][0]["content"].startswith("前缀")
+        # 截点后的输出和下一轮用户输入均无读取资格。损坏这两行也不能泄露缺口身份。
+        with reader.open_snapshot(session_id, child) as snapshot:
+            path = snapshot.jsonl_path
+            offsets = snapshot.connection.execute(
+                "SELECT jsonl_offset FROM item_catalog WHERE item_id IN (?,?)", (final_item_id, excluded),
+            ).fetchall()
+        assert len(offsets) == 2
+        original_bytes = path.read_bytes()
+        try:
+            with path.open("r+b") as stream:
+                for offset, in offsets:
+                    stream.seek(offset)
+                    stream.write(b"\xff")
+            frozen = await history(turn_ids=[selected_turn], include=["user", "final_response"],
+                source_view_id=tail["source_view_id"], source_view_revision=tail["source_view_revision"])
+            assert frozen == detail
+            assert frozen["items"][0]["history_gaps"] == []
+        finally:
+            path.write_bytes(original_bytes)
+
         around = await history(direction="around", anchor_item_id=selected, before_turns=1, after_turns=0)
         assert [row["turn_id"] for row in around["items"]] == [first, selected_turn]
         assert around["located_item"]["item_id"] == selected
@@ -603,43 +668,17 @@ async def test_inherited_item_inspection_reads_only_frozen_members(
         excluded_ref = ContextRef.canonical_item(excluded_body, session_id=session_id, thread_id=cold)
         with pytest.raises(KeyError, match=excluded):
             storage.read_ref_items(session_id, cold, refs=(*refs, excluded_ref))
-        sealed = {
-            "session_id": session_id, "thread_id": cold,
-            "selection": [{"ref": ref.to_dict(), "included": True} for ref in refs],
-            "request_hash_preimage": {"messages": [
-                {"role": "user", "content": body.payload} for body in bodies
-            ]},
-            "tool_snapshot": [], "tool_set_refs": [], "seal_binding": None,
-        }
-        with storage.write_connection(session_id, cold) as connection:
-            connection.execute("BEGIN IMMEDIATE")
-            encoded = store_snapshot(connection, sealed, read_shared_items=storage.read_shared_fork_items)
-            connection.commit()
-        with storage.open_read_snapshot(session_id, cold) as snapshot:
-            assert load_snapshot(snapshot.connection, encoded, read_shared_items=storage.read_shared_fork_items) == sealed
-            assert snapshot_node_references(snapshot.connection, encoded, owner=(session_id, cold))
-            nodes = [json.loads(row[0]) for row in snapshot.connection.execute("SELECT body_json FROM assembly_content_nodes")]
-            inherited_node, = [node for node in nodes if node["kind"] == "canonical" and node["item_id"] == selected]
-            assert (inherited_node["session_id"], inherited_node["thread_id"]) == (session_id, child)
-            assert not any(contents[child][0] == node.get("value") for node in nodes)
-            with closing(sqlite3.connect(":memory:")) as imported:
-                snapshot.connection.backup(imported)
-                imported.execute("UPDATE database_meta SET thread_id=?", (main,))
-                bind_captured_namespace(imported, HistoricalNamespaceBinding(
-                    session_id, cold, thread_resource_uri(container.workspace_id, session_id, cold),
-                    snapshot.rollout_id, "a" * 64,
-                ))
-                with pytest.raises(ValueError, match="source-mismatch: assembly canonical owner/locator"):
-                    load_snapshot(imported, encoded, read_shared_items=lambda *_: pytest.fail("独立制品不能回读来源"))
-        # 冻结选集之外的长正文不能被封存存储借用。
-        outside_selection = {**sealed, "selection": [{
-            "ref": excluded_ref.to_dict(), "included": True,
-        }]}
-        with storage.write_connection(session_id, cold) as connection:
-            connection.execute("BEGIN IMMEDIATE")
-            with pytest.raises(ValueError, match="source-mismatch: assembly canonical owner/locator"):
-                store_snapshot(connection, outside_selection, read_shared_items=storage.read_shared_fork_items)
-            connection.rollback()
+        # 读取真实续聊已提交的选集，核对继承成员及当前请求，排除切点之后的来源。
+        summary, = saver.list_context_assembly_summaries(session_id, cold)
+        sealed = saver.get_context_assembly(session_id, cold, assembly_id=summary.assembly_id)
+        selected_refs = {entry.ref.ref_id: entry.ref for entry in sealed.selection
+                         if entry.included and entry.ref.ref_type == "canonical_item"}
+        assert excluded not in selected_refs
+        for body in bodies:
+            ref = selected_refs[body.item_id]
+            assert ref.item_sequence == body.item_sequence
+            assert "content_hash" not in ref.to_dict()
+        assert_ordinary_dispatch(saver, sealed, runtime_case.model_requests[-1])
         stale = await history_client.post(f"{base}/{cold}/history/search", json={
             "query": "定位词", "limit": 1, "cursor": cold_cursor,
         })

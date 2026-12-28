@@ -76,9 +76,9 @@ def _communication_request(
     return artifact["request"]
 
 
-def _committed_tool_result(replay: ModelStreamReplay, session_id: str, call_id: str) -> dict[str, object]:
+def _accepted_tool_result(replay: ModelStreamReplay, session_id: str, call_id: str) -> dict[str, object]:
     events = [event["details"] for event in replay.control.events
-              if event["phase"] == "test.tool_result.committed" and event["operation_id"] == call_id]
+              if event["phase"] == "test.tool_result.accepted" and event["operation_id"] == call_id]
     result, = events
     assert result["session_id"] == session_id
     assert result["item"]["payload"]["tool_call_id"] == call_id
@@ -127,7 +127,7 @@ class CommunicationCase:
         return _communication_request(self.replay, self.planned_calls, call)
 
     def tool_result(self, session_id: str, call_id: str) -> dict[str, object]:
-        return _committed_tool_result(self.replay, session_id, call_id)
+        return _accepted_tool_result(self.replay, session_id, call_id)
 
     async def hard_restart(self) -> None:
         previous = self.backend
@@ -260,7 +260,7 @@ class FederatedCommunicationCase:
         return [self.request(call) for call in self.planned_calls]
 
     def tool_result(self, session_id: str, call_id: str) -> dict[str, object]:
-        return _committed_tool_result(self.replay, session_id, call_id)
+        return _accepted_tool_result(self.replay, session_id, call_id)
 
 
 @pytest.fixture

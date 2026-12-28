@@ -125,7 +125,7 @@ export function useUserQuestions(owner: UserQuestionOwner | undefined, expanded:
   const projection = pending?.covered ? undefined : pending;
   const current = page?.session_id === sessionId && page?.thread_id === threadId ? page : undefined;
   const projectedCount = summary?.revision === projection?.revision ? projection?.count ?? 0 : 0;
-  return { count: Math.max(0, count - projectedCount), items: current?.items.filter(item =>
+  return { ready: summary !== undefined, count: Math.max(0, count - projectedCount), items: current?.items.filter(item =>
     !projection || (projection.id ? item.question_id !== projection.id : item.sequence > projection.sequence)) ?? [],
     hasMore: Boolean(current?.next_before) && (!projection || Boolean(projection.id)),
     loading, removing: Boolean(pending), removeFailed, loadMore, remove, retry: () => setReload(value => value + 1) };

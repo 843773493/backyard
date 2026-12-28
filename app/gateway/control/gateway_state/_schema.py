@@ -143,4 +143,5 @@ _GATEWAY_MIGRATIONS: Annotated[
     _migrate_workspace_owner_schema,
     load_sql(__package__, "migrations/020.sql"),
     load_sql(__package__, "migrations/021.sql"),
+    load_sql(__package__, "migrations/v21_sqlite_to_v22_sqlite.sql"),
 )

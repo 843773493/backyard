@@ -180,7 +180,7 @@ async def test_actual_adapters_replay_without_creating_live_transports(
     if adapter == "openrouter":
         # OpenRouter 原生模型名含提供方前缀；沿原严格匹配生成本例资产，不改共享夹具。
         raw = deepcopy(scenario.cassette.raw)
-        raw["interactions"][0]["request"]["match"]["model"] = "example/big-pickle"
+        raw["interactions"][0]["request"]["match"]["model"] = "example/fixture-chat"
         scenario = replace(scenario, cassette=load_cassette_from_object(raw))
         monkeypatch.setattr("app.runtime.model_stream.load_scenario", lambda *_: scenario)
     request = scenario.cassette.interactions[0].request

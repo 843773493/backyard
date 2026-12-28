@@ -42,10 +42,14 @@ from app.domain.itemized.plans.contributions import (
 )
 from app.domain.itemized.plans.request import ContextRequestPlan
 from app.domain.itemized.records import CanonicalItemRecord
+from app.domain.itemized.selection import (
+    AdoptedSelection,
+    explicit_entries,
+)
 from app.services.infrastructure.mcp.extension_catalog import MCP_GUIDANCE_SOURCE_ID
 from app.services.infrastructure.mcp.tool_definitions import is_definition_resource_id
-from app.services.infrastructure.rollout_context.runtime.context_sources.agent_memory import (
-    MEMORY_CONTEXT_SOURCE,
+from app.services.infrastructure.rollout_context.assembly.seal_preflight import (
+    canonical_tool_pairings,
 )
 from app.services.infrastructure.rollout_context.runtime.context_sources.delta import (
     index_source_frames,
@@ -53,34 +57,62 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.delta i
 from app.services.infrastructure.rollout_context.runtime.context_sources.models import (
     ContextSourceSnapshot,
     PendingContextSourceBatch,
+    full_source_id,
     source_delta_id,
 )
 from app.services.mapping.itemized.prefix_frames import project_canonical_prefix_frames
 
 
-def full_source_id(source: ContextSourceSnapshot) -> str:
-    return f"source-full:{source.descriptor.source_id}:{source.revision}"
+def _base_sources(batch: PendingContextSourceBatch) -> tuple[ContextSourceSnapshot, ...]:
+    """Fork 需要独立重建 root 时，正文和贡献身份都取切点版本。"""
+    inherited = {delta.source_id: delta.inherited_base for delta in batch.deltas if delta.inherited_base is not None}
+    for source in batch.sources:
+        if source.history:
+            root = source.history[0]
+            inherited[source.descriptor.source_id] = (root.contribution.source_revision, root.content)
+    if not inherited:
+        return batch.sources
+    return tuple(
+        replace(source, revision=base[0], content=base[1])
+        if (base := inherited.get(source.descriptor.source_id)) is not None else source
+        for source in batch.sources
+    )
 
 
-def source_contributions(batch: PendingContextSourceBatch) -> tuple[ContextContribution, ...]:
+def source_contributions(
+    batch: PendingContextSourceBatch, *, registered: Mapping[str, ContextContribution] | None = None,
+) -> tuple[ContextContribution, ...]:
     """先登记完整来源，registry 分配唯一 source ordinal；delta 使用独立不可变身份。"""
     # 冻结批次已校验来源唯一且 delta 必有所属；仅有增量时建一次索引，避免逐条重扫。
     root_placements = {
         source.descriptor.source_id: source.descriptor.root_placement for source in batch.sources
     } if batch.deltas else {}
     # ContextContribution 校验摘要时已同时计算正文长度，producer 不再单独编码求长。
-    contributions = [
-        ContextContribution(
-            contribution_id=full_source_id(source),
+    contributions = []
+    for source in _base_sources(batch):
+        identity = full_source_id(source.descriptor.source_id, source.revision)
+        if source.history:
+            first = source.history[0].contribution
+            if first.contribution_kind == "prompt" and first.contribution_id != identity:
+                raise RuntimeError("source-cut-frontier-conflict: 来源基准身份不一致")
+            contributions.extend(frame.contribution for frame in source.history)
+            continue
+        existing = registered.get(identity) if registered else None
+        if (existing is not None and existing.source_kind == source.descriptor.source_kind
+                and existing.root_placement == source.descriptor.root_placement
+                and existing.source_binding == SourceBinding(source_ref=source.descriptor.source_id)
+                and existing.source_revision == source.revision and existing.body == source.content):
+            contributions.append(existing)
+            continue
+        contributions.append(ContextContribution(
+            contribution_id=identity,
             source_kind=source.descriptor.source_kind,
             source_revision=source.revision,
             body=source.content,
             content_hash=contribution_content_hash("prompt", source.content),
             source_binding=SourceBinding(source_ref=source.descriptor.source_id),
             root_placement=source.descriptor.root_placement,
-        )
-        for source in batch.sources
-    ]
+        ))
     for delta in batch.deltas:
         kind = "csm_protocol_update" if delta.source_kind == "csm_protocol" and delta.kind != "rebuild" else "notice"
         contributions.append(ContextContribution(
@@ -195,7 +227,8 @@ def compile_prefix_context(
     retained_source_bodies: Mapping[str, object] | None = None,
     allow_provider_reprojection: bool = False,
     deselected_source_ids: frozenset[str] = frozenset(),
-    withdrawn_memory_refs: frozenset[tuple[str, str]] = frozenset(),
+    history_gap: bool = False,
+    append_after: ContextAssemblySnapshot | None = None,
 ) -> tuple[ContextRequestPlan, ContextSealPreparation]:
     """同 epoch 精确继承已封存 prefix，只在真实边界重编 root。"""
     tool_ref = plan.tool_set_refs[0]
@@ -203,7 +236,6 @@ def compile_prefix_context(
     compatibility_key = tool_set.compatibility_key(tool_ref)
     previous_binding = previous.seal_binding if previous is not None else None
     provider_reprojection = False
-    memory_rebuild = False
     if previous is not None and previous_binding is None:
         raise RuntimeError("context-seal-binding-required: applied assembly 缺少 epoch binding")
     if previous_binding is None or initial_assembly:
@@ -218,12 +250,11 @@ def compile_prefix_context(
             provider_profile=provider_profile, tool_compatibility_key=compatibility_key,
             transition=transition, turn_id=turn_id,
         )
-    elif withdrawn_memory_refs and provider_profile == previous_binding.prefix.state.provider_profile:
+    elif history_gap:
         state = open_rebuild_epoch(
-            previous_binding.prefix.state, reason=EpochReason.MEMORY_SOURCE_WITHDRAWN,
+            previous_binding.prefix.state, reason=EpochReason.HISTORY_GAP,
             provider_profile=provider_profile, tool_compatibility_key=compatibility_key, turn_id=turn_id,
         )
-        memory_rebuild = True
     elif (
         allow_provider_reprojection
         and provider_profile != previous_binding.prefix.state.provider_profile
@@ -235,10 +266,9 @@ def compile_prefix_context(
             turn_id=turn_id,
         )
         provider_reprojection = True
-        memory_rebuild = bool(withdrawn_memory_refs)
     else:
         state = previous_binding.prefix.state
-    rebuilding = not state.epoch_applied and not (provider_reprojection or memory_rebuild)
+    rebuilding = not state.epoch_applied and not provider_reprojection
     source_rebuild = transition is not None and transition.reason in {EpochReason.REWIND, EpochReason.COMPACTION}
     rewind_binding = None
     if state.epoch.reason == EpochReason.REWIND and rebuilding and retained_source_assembly is not None:
@@ -265,37 +295,42 @@ def compile_prefix_context(
             if frame.role == "user" and ref.ref_type == "source_item"
             and ref.source_tracking_at_seal == "untracked"
         )
-    if any(ref.ref_type == "canonical_item" and ref.thread_id != plan.thread_id for ref in plan.refs):
+    local = plan.local_index
+    if local is None and any(ref.ref_type == "canonical_item" and ref.thread_id != plan.thread_id for ref in plan.refs):
         raise ValueError("source-mismatch: stable prefix 不得跨 thread 拼接 canonical refs")
-    by_identity = {selection_ref_identity(ref): ref for ref in plan.refs}
+    # 同一执行已采用的顺序决定切点。来源每轮重新绑定，不能按 Item 数量推断其位置。
+    prior = None
+    if (local is not None and previous is not None and append_after is previous
+            and previous_binding is not None and state is previous_binding.prefix.state
+            and not rebuilding and not history_gap
+            and isinstance(previous.selection, AdoptedSelection) and previous.selection.local_index is not None
+            and all(ref.availability == "available" for _, ref in previous.selection.local_index.sources)
+            and local.follows_input(previous.selection.local_index) and len(items) == len(local.canonical)):
+        prior = previous.selection.local_index
+    if prior is not None:
+        start = len(prior.canonical)
+        items = items[start:]
+        candidates = (*plan.source_refs, *local.canonical[start:])
+    else:
+        candidates = plan.refs
+    by_identity = {selection_ref_identity(ref): ref for ref in candidates}
     # prefix wire 的 local ID 只在当前 owner thread 内解析。
     by_contribution = {source.contribution_id: source for source in plan.contributions}
     selected_identities: list[tuple[str, ...]] = []
     root = previous_binding.root if previous_binding is not None else None
-    if provider_reprojection or memory_rebuild:
+    if provider_reprojection:
         # 复用原封存的正文、角色、身份与顺序；不重新观察来源或重编 root。
         if root is not None:
             root = replace(root, epoch=state.epoch, provider_profile=provider_profile)
         retained_frames = []
         for frame in previous_binding.prefix.state.frames:
-            refs = tuple(ref for ref in frame.item_refs if (ref.ref_id, ref.source_revision) not in withdrawn_memory_refs)
-            if not refs:
-                continue
-            content = frame.content
-            if len(refs) != len(frame.item_refs):
-                kept = set(refs)
-                assert frame.source_protocol is not None
-                content = render_source_blocks(tuple(
-                    block for ref, block in zip(frame.item_refs, parse_source_blocks(
-                        frame.content, expected_version=frame.source_protocol,
-                    ), strict=True) if ref in kept
-                ), version=frame.source_protocol)
+            refs = frame.item_refs
             if frame.role == "system" and root is not None:
                 refs = (AppendedItemRef(
                     "source_item", f"root:{root.epoch.token}", "compiled-root", root.frame_hash(), "tracked",
                 ),)
             retained_frames.append(replace(
-                frame, ordinal=len(retained_frames) + 1, provider_profile=provider_profile, item_refs=refs, content=content,
+                frame, ordinal=len(retained_frames) + 1, provider_profile=provider_profile, item_refs=refs,
             ))
         state = replace(state, frames=tuple(retained_frames))
     frames: list[ProviderProfileItemFrame] = []
@@ -344,9 +379,10 @@ def compile_prefix_context(
                                   and delta.selection_sequence == 0)
             )) or (
                 delta is not None and delta.kind == "delta"
-                and (delta.inherited_base_revision or delta.previous_revision) == revision
+                and (delta.inherited_base[0] if delta.inherited_base else delta.previous_revision) == revision
             ):
                 fork_sources.add(identity)
+    base_sources = _base_sources(batch) if rebuilding else ()
     if rebuilding:
         candidates: dict[str, tuple[RootCandidateSource, tuple[str, ...]]] = {}
         observed = (source_by_id.keys() - fork_sources) | deselected_source_ids | RETIRED_INSTRUCTION_SOURCE_IDS
@@ -359,7 +395,7 @@ def compile_prefix_context(
                 for source in (() if retained_binding.root is None else retained_binding.root.sources)
             }
             retained_contributions = ContributionResolver(retained_source_assembly.contributions)
-            for entry in retained_source_assembly.selection:
+            for entry in explicit_entries(retained_source_assembly.selection):
                 source = retained_contributions.resolve(entry.ref)
                 if (not entry.included or source is None or source.source_binding is None
                         or source.contribution_kind != "prompt" or source.root_placement != "root_eligible"
@@ -370,27 +406,28 @@ def compile_prefix_context(
                     continue
                 contribution = by_contribution[source.contribution_id]
                 content = (retained_source_bodies or {}).get(contribution.contribution_id)
-                prior = provenance.get((identity, source.source_revision))
+                prior_source = provenance.get((identity, source.source_revision))
                 if (not isinstance(content, str) or contribution.source_ordinal is None
-                        or (prior is not None and contribution.source_ordinal != prior.source_ordinal)):
+                        or (prior_source is not None and contribution.source_ordinal != prior_source.source_ordinal)):
                     raise RuntimeError("checkpoint-context-state-conflict: retained root detail/ordinal 不一致")
                 if not content:
                     continue
                 # 只提升已选中的完整 typed 来源；notice/delta 仍保留为 user。
                 candidates[identity] = (RootCandidateSource(
                     source_identity=identity, source_kind=source.source_kind,
-                    name=prior.name if prior is not None else identity,
+                    name=prior_source.name if prior_source is not None else identity,
                     revision=source.source_revision, content=content,
                     source_ordinal=contribution.source_ordinal, root_placement="root_eligible",
                     included_reason="initial" if state.epoch.reason == EpochReason.INITIAL else "epoch_rebuild",
                     source_tracking_at_seal="tracked" if identity in fork_sources else "untracked",
                 ), ("request_only", entry.ref.ref_id, plan.thread_id))
-        for source in batch.sources:
+        for source in base_sources:
             if (source.descriptor.source_id in deselected_source_ids
                     or source.descriptor.source_id in fork_sources
+                    or (source.history and source.history[0].contribution.contribution_kind != "prompt")
                     or source.descriptor.root_placement != "root_eligible" or not source.content):
                 continue
-            contribution = by_contribution[full_source_id(source)]
+            contribution = by_contribution[full_source_id(source.descriptor.source_id, source.revision)]
             if contribution.source_ordinal is None:
                 raise RuntimeError("root compiler 缺少 registry 分配的 source ordinal")
             candidates[source.descriptor.source_id] = (RootCandidateSource(
@@ -435,16 +472,20 @@ def compile_prefix_context(
                 source_protocol=root.source_protocol,
             ))
     elif previous is not None:
-        for entry in previous.selection:
-            if (entry.included and entry.ref.ref_type != "tool_set"
-                    and (entry.ref.ref_id, entry.ref.source_revision) not in withdrawn_memory_refs):
-                identity = selection_ref_identity(entry.ref)
-                if identity not in by_identity:
-                    raise RuntimeError(
-                        "stable-prefix-violation: canonical/source 消失而没有真实 rebuild boundary: "
-                        + entry.ref.ref_id
-                    )
-                selected_identities.append(identity)
+        if prior is not None:
+            inherited_refs = (ref for _, ref in prior.sources)
+        elif isinstance(previous.selection, AdoptedSelection):
+            inherited_refs = (ref for ref in previous.refs if ref.availability == "available")
+        else:
+            inherited_refs = (entry.ref for entry in previous.selection if entry.included and entry.ref.ref_type != "tool_set")
+        for ref in inherited_refs:
+            identity = selection_ref_identity(ref)
+            if identity not in by_identity:
+                raise RuntimeError(
+                    "stable-prefix-violation: canonical/source 消失而没有真实 rebuild boundary: "
+                    + ref.ref_id
+                )
+            selected_identities.append(identity)
     rewind_sources: set[str] = set()
     if rewind_binding is not None:
         # 来源当前仍处于回退目标的版本时，完整保留其已选基准与后续增量。
@@ -459,27 +500,31 @@ def compile_prefix_context(
                     )):
                 rewind_sources.add(identity)
                 retained_source_refs |= source_refs
-    base_memory = next((ref.source_revision for frame in reversed(state.frames) for ref in frame.item_refs
-                        if ref.source_identity == MEMORY_CONTEXT_SOURCE.source_id), None) if memory_rebuild else None
     delta_values: list[tuple[str, ContextSourceSnapshot, str, Literal["activate", "update", "replace", "restore"]]] = [
         (source_delta_id(delta), source_by_id[delta.source_id], delta.content,
          "update" if delta.kind == "delta" else "restore" if delta.kind == "rebuild"
          else "replace" if delta.previous_revision is not None else "activate")
         for delta in batch.deltas if not rebuilding or (
-            delta.source_id in fork_sources and delta.kind == "delta"
+            delta.kind == "delta" and (delta.source_id in fork_sources or delta.inherited_base is not None)
         )
     ]
     tail_values = (
         [
-            (full_source_id(source), source, source.content,
+            (full_source_id(source.descriptor.source_id, source.revision), source, source.content,
              "activate" if source.applied_revision is None else "restore")
-            for source in batch.sources
+            for source in base_sources
             if source.descriptor.source_id not in deselected_source_ids
             and source.descriptor.source_id not in rewind_sources
             and source.descriptor.source_id not in fork_sources
-            and (source.descriptor.root_placement == "tail_only" or not source.content)
+            and not source.history and (source.descriptor.root_placement == "tail_only" or not source.content)
         ] + delta_values if rebuilding else delta_values
     )
+    # 旧正文缺口只影响该来源的差分。原请求已有接收证明时，保留前缀并追加说明。
+    if not rebuilding:
+        tail_values.extend(
+            (full_source_id(source.descriptor.source_id, source.revision), source, source.content, "activate")
+            for source in batch.sources if source.descriptor.source_kind == "source_gap"
+        )
     current_tail = {(source.descriptor.source_id, source.revision): content
                     for _, source, content, _ in tail_values
                     if source.descriptor.source_id not in fork_sources} if rebuilding else {}
@@ -489,15 +534,17 @@ def compile_prefix_context(
         ref_id: str, source: ContextSourceSnapshot, content: str,
         operation: Literal["activate", "update", "replace", "restore"],
     ) -> ProviderProfileItemFrame:
-        if memory_rebuild and source.descriptor == MEMORY_CONTEXT_SOURCE:
-            operation = "activate" if base_memory is None else "update"
         protocol = CURRENT_SOURCE_PROTOCOL_VERSION
         if by_contribution[ref_id].contribution_kind == "csm_protocol_update":
             protocol = None
         block = SourceModelBlock(
             source_identity=source.descriptor.source_id, name=source.descriptor.name,
             source_kind=source.descriptor.source_kind, operation=operation,
-            representation="unified_diff" if operation == "update" and content != source.content else "full",
+            representation="unified_diff" if (
+                operation == "update" and source.revision != source.descriptor.inactive_revision
+                and content != source.content
+                and source.descriptor.render_update is None
+            ) else "full",
             source_tracking_at_seal="tracked" if source.tracked else "untracked",
             root_placement=source.descriptor.root_placement, body=content,
         )
@@ -537,35 +584,72 @@ def compile_prefix_context(
         canonical_items, provider_profile=provider_profile,
         start_ordinal=len(state.frames) + len(frames),
     )
-    receipts = tuple(source for source in plan.contributions if source.contribution_kind == "fork_tool_receipt" and source.body is not None
-                     and ("request_only", source.contribution_id, plan.thread_id) not in inherited)
-    if receipts:
-        # 回执紧随该 ModelCall 的最后一个真实帧，并与所选声明一起裁剪。
-        scope_by_id = {item.item_id: (item.turn_id, item.projection_identity.model_call_id)
-                       for item in canonical_items if item.projection_identity is not None
-                       and item.projection_identity.model_call_id is not None}
-        last_frame = {scope_by_id[item_id]: index for index, frame in enumerate(canonical_frames)
-                      for item_id in frame.content["item_ids"] if item_id in scope_by_id}
-        receipts_at: dict[int, list[ContextContribution]] = {}
-        for source in receipts:
-            item_id = source.body["call_item_id"]
-            if item_id in scope_by_id:
-                receipts_at.setdefault(last_frame[scope_by_id[item_id]], []).append(source)
-        receipt_count = 0
-        for index, frame in enumerate(canonical_frames):
-            frames.append(replace(frame, ordinal=frame.ordinal + receipt_count) if receipt_count else frame)
-            for source in receipts_at.get(index, ()):
-                receipt_count += 1
-                frames.append(ProviderProfileItemFrame(
-                    frame.ordinal + receipt_count, provider_profile, "tool", "structured_content", source.body,
-                    (AppendedItemRef("fork_tool_receipt", source.contribution_id),),
-                ))
-        selected_identities.extend(("canonical_item", item_id, plan.thread_id) for item_id in canonical_ids)
-        selected_identities.extend(("request_only", source.contribution_id, plan.thread_id)
-                                   for group in receipts_at.values() for source in group)
+    receipts = {
+        source.body["call_item_id"]: source for source in plan.contributions
+        if source.is_tool_receipt and source.body is not None
+        and ("request_only", source.contribution_id, plan.thread_id) not in inherited
+    }
+    if receipts or history_gap or sum(frame.role == "tool" for frame in canonical_frames) > 1:
+        # 审批拒绝可能早于同批工具的真实结果，补回执也可能晚于新输入。
+        # 只按本次新增帧的原配对关系恢复声明顺序，不重排已封存的前缀。
+        paired = {
+            call[1]: result for call, result in canonical_tool_pairings(
+                {("canonical_item", item.item_id, plan.thread_id): item for item in canonical_items
+                 if item.semantic_kind in {"tool_call", "tool_result"}},
+                tool_receipts={key: source.contribution_id for key, source in receipts.items()},
+            )
+        }
+        replies = {frame.item_refs[0].ref_id: frame for frame in canonical_frames if frame.role == "tool"}
+        selected: dict[tuple[str, ...], None] = {}
+        for frame in canonical_frames:
+            if frame.role == "tool" and frame.item_refs[0].ref_id not in replies:
+                continue
+            item_ids = frame.content["item_ids"]
+            frames.append(replace(frame, ordinal=len(state.frames) + len(frames) + 1))
+            selected.update(dict.fromkeys(("canonical_item", key, plan.thread_id) for key in item_ids))
+            if frame.role != "assistant":
+                continue
+            declarations = [key for key in item_ids if key in paired]
+            for key in declarations:
+                ordinal = len(state.frames) + len(frames) + 1
+                if (source := receipts.get(key)) is not None:
+                    frames.append(ProviderProfileItemFrame(
+                        ordinal, provider_profile, "tool", "structured_content", source.body,
+                        (AppendedItemRef(source.contribution_kind, source.contribution_id),),
+                    ))
+                else:
+                    reply = replies.pop(paired[key][1], None)
+                    if reply is None:
+                        raise ValueError("source-mismatch: 工具组缺少同一调用的结果")
+                    frames.append(replace(reply, ordinal=ordinal))
+                selected[paired[key]] = None
+        selected_identities.extend(selected)
     else:
         frames.extend(canonical_frames)
         selected_identities.extend(("canonical_item", item_id, plan.thread_id) for item_id in canonical_ids)
+    restored = False
+    if rebuilding and any(source.history for source in batch.sources):
+        # 实际采用晚于首轮的来源仍是独立更新，按原序归位，缺失或倒序的锚点都不能复用。
+        updates = iter(
+            (source, old) for source in batch.sources for old in source.history
+            if old.contribution.contribution_kind == "notice"
+        )
+        pending_update = next(updates, None)
+        if pending_update is not None:
+            original_frames, frames = frames, []
+            for frame in original_frames:
+                frames.append(replace(frame, ordinal=len(frames) + 1))
+                if frame.item_refs[0].ref_type != "canonical_item":
+                    continue
+                while pending_update is not None and pending_update[1].after_item_id == frame.content["item_ids"][-1]:
+                    source, old = pending_update
+                    contribution = old.contribution
+                    historical = replace(source, revision=contribution.source_revision, content=old.content, history=())
+                    append_source(contribution.contribution_id, historical, contribution.body, old.operation)
+                    pending_update = next(updates, None)
+            if pending_update is not None:
+                raise RuntimeError("source-cut-frontier-conflict: 来源更新缺少有序输入锚点")
+            restored = True
     ordinal = len(state.frames) + len(frames)
     if rebuilding and retained_source_assembly is not None:
         root_revisions = {source.source_identity: source.revision for source in (() if root is None else root.sources)}
@@ -587,13 +671,28 @@ def compile_prefix_context(
         # A→B→A 的旧 A 帧仍留在历史 assembly，不在新上下文中形成重影。
         skill_cutoffs = {
             block.source_identity: frame.ordinal
-            for frame in retained_frames if frame.source_protocol is not None
-            for block in parse_source_blocks(frame.content, expected_version=frame.source_protocol)
+            for frame in retained_frames if frame.role == "user" and frame.source_protocol is not None
+            for ref, block in zip(frame.item_refs, parse_source_blocks(
+                frame.content, expected_version=frame.source_protocol,
+            ), strict=True)
             if block.source_kind == "skill" and block.representation == "full"
+            and (ref.ref_id, ref.source_revision) in retained_source_refs
         }
-        # 携带 cutoff 前已封存的 snapshot/untracked 帧；不生成 CSM 恢复决策。
+        # 回退和分支按原消息位置重投影。聚合帧仅保留部分成员、或 root
+        # 发生变化时，不能靠整帧前缀命中来维持它与后续回答的顺序。
+        restore_order = state.epoch.reason == EpochReason.REWIND or initial_assembly
+        positions = {
+            (ref.ref_type, ref.ref_id): index
+            for index, current in enumerate(frames, start=1) for ref in current.item_refs
+            if current.role != "system"
+        } if restore_order else {}
+        insertions: dict[int, list[ProviderProfileItemFrame]] = {}
+        position: int | None = int(root is not None)
         for frame in retained_frames:
             if frame.role != "user" or frame.item_refs[0].ref_type != "source_item":
+                if restore_order and frame.role != "system":
+                    anchor = frame.item_refs[0]
+                    position = positions.get((anchor.ref_type, anchor.ref_id))
                 continue
             blocks = parse_source_blocks(frame.content, expected_version=frame.source_protocol) if frame.source_protocol is not None else ()
             kept_refs, kept_blocks = [], []
@@ -628,11 +727,26 @@ def compile_prefix_context(
                 if blocks:
                     assert frame.source_protocol is not None
                 ordinal += 1
-                frames.append(replace(
+                retained = replace(
                     frame, ordinal=ordinal, provider_profile=provider_profile,
                     content=render_source_blocks(tuple(kept_blocks), version=frame.source_protocol) if frame.source_protocol is not None else frame.content,
                     item_refs=tuple(kept_refs),
-                ))
+                )
+                if restore_order:
+                    if position is None:
+                        raise RuntimeError("source-cut-frontier-conflict: 保留来源缺少原消息锚点")
+                    insertions.setdefault(position, []).append(retained)
+                else:
+                    frames.append(retained)
+            if restore_order:
+                for ref in frame.item_refs:
+                    position = positions.get((ref.ref_type, ref.ref_id), position)
+        if insertions:
+            original_frames, frames = frames, list(insertions.get(0, ()))
+            for index, current in enumerate(original_frames, start=1):
+                frames.append(current)
+                frames.extend(insertions.get(index, ()))
+            restored = True
     if any(value[1].descriptor.source_kind == "skill" and value[3] != "update" for value in tail_values):
         for frame in (*state.frames, *frames):
             if frame.source_protocol is not None and frame is not guidance_frame:
@@ -649,7 +763,7 @@ def compile_prefix_context(
     # 持久 overlay 是独立的 post-user 来源；沿已有 typed ref 的 base/delta 顺序追加。
     inherited = set(selected_identities)
     ordinal = len(state.frames) + len(frames)
-    for ref in plan.refs:
+    for ref in plan.source_refs:
         identity = selection_ref_identity(ref)
         if ref.base_delta_role not in {"base", "delta"} or identity in inherited:
             continue
@@ -681,14 +795,13 @@ def compile_prefix_context(
     if source_message_grouping not in {"aggregate", "separate"}:
         raise ValueError("context.source_messages.grouping 必须是 aggregate 或 separate")
     reuse_binding = rewind_binding or fork_binding
+    reused_count = 0
     if reuse_binding is not None:
         frames, new_source_start, reused_count = _reuse_retained_prefix(
             frames, reuse_binding.prefix.state.frames,
             rewind_source_refs if rewind_binding is not None else retained_source_refs, new_source_start,
         )
-    else:
-        reused_count = 0
-    if reused_count:
+    if restored or reused_count:
         frames = [
             frame if frame.ordinal == ordinal else replace(frame, ordinal=ordinal)
             for ordinal, frame in enumerate(frames, start=1)
@@ -696,7 +809,7 @@ def compile_prefix_context(
         # 复用的 assistant frame 可同时承载思考和工具调用，不能只把首个 Item 排在结果前。
         wire_identities = list(dict.fromkeys(
             ("canonical_item" if ref.ref_type == "canonical_item" else "request_only", ref_id, plan.thread_id)
-            for frame in frames[:reused_count] if frame.role != "system"
+            for frame in frames[:new_source_start if restored else reused_count] if frame.role != "system"
             for ref in frame.item_refs
             for ref_id in (frame.content["item_ids"] if ref.ref_type == "canonical_item" else (ref.ref_id,))
         ))
@@ -721,13 +834,16 @@ def compile_prefix_context(
         desired_tool_compatibility_key=compatibility_key,
     )
     selected_refs = tuple(by_identity[identity] for identity in selected_identities)
+    index = local.select(selected_refs, prior) if local is not None else None
+    if index is not None:
+        selected_refs = index.refs
     selected_contribution_ids = {
         contribution.contribution_id
-        for ref in selected_refs
+        for ref in (selected_refs if index is None else (source for _, source in index.sources))
         if (contribution := contribution_resolver.resolve(ref)) is not None
     }
-    selected_plan = replace(
-        plan, refs=selected_refs, selection=(),
+    selected_plan = plan.with_same_tool_snapshot(
+        refs=selected_refs, selection=(), local_index=index,
         # sealed 预算 preview 的 ordinal 由同次 composer 绑定；最终 projector
         # 会统一筛选并重新绑定，编译阶段不切碎这份不可变 assembly manifest。
         contributions=plan.contributions if plan.plan_state == "sealed" else tuple(

@@ -14,6 +14,7 @@ from app.core.config_sources import config_revision
 from app.schemas.internal_v2.config import (
     ConfigSourceDocumentDTO,
     ConfigSourceEditRequest,
+    ConfigSourceValues,
 )
 from app.schemas.internal_v2.model_reference import ModelReferenceDTO
 from app.services.infrastructure.config.assisted_models import (
@@ -166,7 +167,7 @@ def _public_values(values: Mapping, kind: str, path: tuple[str, ...], keys: tupl
     return result
 
 
-def query_settings(document: ConfigSourceDocumentDTO, agent_id: str, *, domain: Domain | None,
+def query_settings(document: ConfigSourceValues, agent_id: str, *, domain: Domain | None,
                    plugins: dict[str, PluginFields] | None = None, plugin_writable: bool = False,
                    identity: str | None = None, query: str = "", offset: int = 0, limit: int = 10) -> dict:
     values = document.effective
@@ -462,7 +463,7 @@ async def preview_settings(service: ConfigService, document: ConfigSourceDocumen
                    if origin.path in {"/" + "/".join(path) for path in paths}}
         details["effective_diff"] += " · 恢复来源 " + json.dumps(origins, ensure_ascii=False)
     if len(json.dumps(details, ensure_ascii=False).encode()) > 32768:
-        raise ValueError("变更超出审批展示范围，请拆分后预览")
+        raise ValueError("变更超出预览展示范围，请拆分后预览")
     return SettingsPreview(change, config_revision(request.model_dump()), snapshot.revision, details, plugin.digest if plugin else None)
 
 
@@ -477,17 +478,3 @@ async def apply_settings(service: ConfigService, document: ConfigSourceDocumentD
         raise ConfigConflictError("配置基线已改变，请重新预览")
     return await service.save_source_edit(source_key=request.source_key, gateway_id=request.gateway_id,
                                           request=request, expected_candidate_digest=preview.candidate_digest)
-
-
-async def save_model_credential(service: ConfigService, document: ConfigSourceDocumentDTO, preview: ModelActionPreview,
-                                reference: str, operation_id: str) -> ConfigSourceDocumentDTO:
-    if not preview.profile or not document.writable or document.source_key != WORKSPACE_SOURCE:
-        raise ValueError("凭据引用没有可写的工作区来源")
-    path = ("profiles", preview.profile, "settings", "model_options", "api_key")
-    request = _source_request(document, set_source_value(document.jsonc, path, reference), operation_id)
-    candidate = await _preflight(service, document, request)
-    options = candidate.graph.resolve_provider(preview.action.provider_id).settings["model_options"]
-    if options["endpoint"] != preview.endpoint or options.get("api_key") != reference:
-        raise ConfigConflictError("预检的目标或引用已变化")
-    return await service.save_source_edit(source_key=request.source_key, gateway_id=request.gateway_id,
-                                          request=request, expected_candidate_digest=candidate.revision)

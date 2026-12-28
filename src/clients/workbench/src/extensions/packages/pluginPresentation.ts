@@ -4,6 +4,7 @@ import { t } from '../../../../shared/core/i18n/index.js';
 import { requestGatewayContent } from '../../../../web/src/api/http.js';
 import { watchChannelSnapshot } from '../../../../web/src/api/gateway/channels.js';
 import { channelState } from '../../../../web/src/components/workspace/gateway/channels/presentation.js';
+import { workspaceRequestKey } from '../../../../web/src/api/workspaceIdentity.js';
 import { resolveSetupSkill } from '../../../../web/src/api/composerReferences.js';
 import { errorMessage } from '../../../../web/src/utils/errorMessage.js';
 import { $, append, clearNode } from '../../../upstream/src/vs/base/browser/dom.js';
@@ -115,7 +116,7 @@ export function renderPluginPresentation(overview: HTMLElement, icon: HTMLElemen
   if (input.scope === 'defaults') return;
   const appendDraft = (text: string, setupId?: string) => instantiation.invokeFunction(appendToThread,
     async (_check, owner) => {
-      const skill = setupId ? await resolveSetupSkill(0, owner.workspaceKey, { ...identity, package_digest: digest,
+      const skill = setupId ? await resolveSetupSkill(0, workspaceRequestKey(owner), { ...identity, package_digest: digest,
         workspace_id: input.workspace?.workspace_id, contribution_id: setupId }, signal) : undefined;
       if (!current()) throw new Error(t('plugins.operationTargetChanged'));
       return skill ? { text, skill } : text;

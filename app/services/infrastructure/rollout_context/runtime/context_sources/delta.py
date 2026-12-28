@@ -14,10 +14,27 @@ from app.domain.itemized.epoch.prefix_epoch import (
 from app.prompting import internal_message_factory
 from app.services.infrastructure.rollout_context.runtime.context_sources.models import (
         ContextSourceDelta,
+        ContextSourceDescriptor,
 )
 from app.services.infrastructure.rollout_context.runtime.context_sources.state import (
         SourceState,
 )
+
+
+def render_source_change(
+    descriptor: ContextSourceDescriptor | None, revision: str, content: str,
+    previous_revision: str | None, previous_content: str | None,
+) -> tuple[Literal["activation", "delta"], str]:
+    if descriptor is not None and revision == descriptor.inactive_revision:
+        return "delta", "此来源已停止生效。此前内容仅代表当时的情况，不再作为当前指令、状态或授权。"
+    if descriptor is not None and descriptor.inactive_revision is not None and (
+        previous_revision == descriptor.inactive_revision or previous_content == ""
+    ):
+        return "activation", content
+    if previous_content is None:
+        return "delta", content
+    render = descriptor.render_update if descriptor is not None else None
+    return "delta", render(previous_content, content) if render else source_unified_diff(previous_content, content) or content
 
 
 class SourceDeltaMixin:
@@ -58,15 +75,16 @@ class SourceDeltaMixin:
                 kind = "delta"
             if kind != "rebuild" and state.source_kind == "csm_protocol":
                 content = internal_message_factory.build(kind="csm_protocol_update", control=content).content
-            elif (kind not in {"activation", "rebuild"} and previous_content is not None
-                    and (state.descriptor is None or not state.descriptor.full_updates)):
-                content = source_unified_diff(previous_content, content) or content
+            elif kind == "delta":
+                kind, content = render_source_change(
+                    state.descriptor, state.latest_revision, content, state.latest_visible_committed_revision, previous_content,
+                )
             update_key = None
             if inherited_revision is not None:
                 assert self._owner is not None
-                update_key = f"{self._owner.thread_id}:{state.persisted_state_revision}"
+                update_key = f"{self._owner.thread_id}:{state.control_revision}"
             elif state.descriptor is not None and state.descriptor.replaces_retained_history:
-                update_key = f"{state.selection_sequence}:{state.persisted_state_revision}"
+                update_key = f"{state.selection_sequence}:{state.control_revision}"
             return ContextSourceDelta(
                 source_id=state.source_id,
                 source_name=state.name,
@@ -80,9 +98,9 @@ class SourceDeltaMixin:
                 observation_provenance=tuple(state.observed_revisions),
                 kind=kind,
                 selection_sequence=state.selection_sequence,
-                control_revision=state.persisted_state_revision,
+                control_revision=state.control_revision,
                 update_key=update_key,
-                inherited_base_revision=inherited_revision,
+                inherited_base=inherited if inherited_revision is not None else None,
             )
 
 

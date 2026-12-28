@@ -58,6 +58,23 @@ class PluginTarget(_PluginValue):
     gateway_connection_id: str | None = None
 
 
+class ReverseDesktopChannelDTO(_PluginValue):
+    gateway_id: str = Field(min_length=1)
+    gateway_connection_id: str = Field(min_length=1)
+    reverse_channel_id: str = Field(pattern=r"^chan_[0-9a-f]{24}$")
+
+
+class ReverseDesktopDirectoryDTO(_PluginValue):
+    items: list[ReverseDesktopChannelDTO]
+
+
+class ReverseDesktopBindingDTO(_PluginValue):
+    channel: ReverseDesktopChannelDTO
+    registration_id: str = Field(pattern=r"^[0-9a-f]{32}$")
+    instance_id: str = Field(min_length=1)
+    package_version: str = Field(min_length=1)
+
+
 class PluginConfigurationSchemasRequest(PluginTarget):
     workspace_id: CanonicalWorkspaceId | None = None
 
@@ -490,6 +507,7 @@ class PluginPackageManifest(_PluginValue):
     plugins: list[ServicePluginManifest] = Field(min_length=1)
     target: PluginPackageTarget | None = None
     redistributable: bool = Field(default=False, exclude_if=lambda value: not value)
+    executables: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
 
     @model_validator(mode="after")
     def plugin_ids_are_unique(self) -> PluginPackageManifest:
@@ -498,9 +516,13 @@ class PluginPackageManifest(_PluginValue):
             raise ValueError("同一插件包内 plugin id 必须唯一")
         runtimes = {plugin.runtime for plugin in self.plugins if plugin.runtime is not None}
         if not runtimes:
+            if self.executables:
+                raise ValueError("仅代码插件包可声明 executables")
             if self.target is not None:
                 raise ValueError("纯声明插件包不需要目标运行环境")
             return self
+        if len(self.executables) != len(set(self.executables)):
+            raise ValueError("插件包 executables 路径不能重复")
         if self.target is None:
             raise ValueError("代码插件包必须声明唯一目标运行环境")
         if (self.target.node is not None) != ("node" in runtimes):

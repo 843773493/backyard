@@ -33,13 +33,14 @@ from tests.support.channel_gateway import (
     _tool_interaction,
     _wait_workspace_status,
 )
+from tests.support.goal_control import goal_control_payload
 from tests.support.workspaces import (
     install_test_workspace_config,
     prepare_default_test_workspace,
 )
 
-_MODEL = "big-pickle"
-_MODEL_URL = "https://opencode.ai/zen/v1/chat/completions"
+_MODEL = "fixture-chat"
+_MODEL_URL = "https://provider.invalid/v1/chat/completions"
 _TERMINAL_DELIVERY_STATES = frozenset({
     "not_received", "sent", "partial", "failed", "cancelled", "unknown",
 })
@@ -52,7 +53,7 @@ class _BoundChat:
     thread_id: str
 
 
-def _text_interaction(asset_id: str, text: str) -> dict[str, object]:
+def _text_interaction(asset_id: str, text: str, *, usage: dict[str, int] | None = None) -> dict[str, object]:
     cassette = build_cassette(
         asset_id=asset_id,
         model=_MODEL,
@@ -61,7 +62,7 @@ def _text_interaction(asset_id: str, text: str) -> dict[str, object]:
             response_id=f"chatcmpl-{asset_id}",
             model=_MODEL,
             deltas=({"role": "assistant", "content": text},),
-            finish_reason="stop",
+            finish_reason="stop", usage=usage,
         ),
     )
     return cast(dict[str, object], cassette.raw["interactions"][0])
@@ -299,7 +300,7 @@ def _request(case, call):
     return json.loads((case.replay.artifacts / f"{call}.json").read_text(encoding="utf-8"))["request"]
 
 
-def _send_result(request, call_id):
+def _send_result(request, call_id, *, expected="sent"):
     # 历史可重复使用裸 tool_call_id；只核最近一次发出此调用的模型消息之后的配对结果。
     messages = request["messages"]
     start = max(index for index, message in enumerate(messages) if message.get("role") == "assistant"
@@ -307,7 +308,7 @@ def _send_result(request, call_id):
     messages = [message for message in messages[start + 1:] if message.get("role") == "tool" and message.get("tool_call_id") == call_id]
     assert len(messages) == 1, messages
     result = json.loads(messages[0]["content"])
-    assert result["delivery"]["status"] == "sent", result
+    assert result["delivery"]["status"] == expected, result
     assert result["delivery"]["platform_message_ids"]
     return result
 
@@ -705,7 +706,7 @@ async def test_channel_inputs_share_thread_queue_and_original_receipts(channel_g
             "target": {"gateway_id": case.gateway_id}, "action": "bind", "chat": second["identity"],
             "binding_target": target, "expected_revision": 0,
         })
-        await post(controls, {"action": "pause", "operation_id": "a" * 32})
+        paused = await post(controls, {"action": "pause", "operation_id": "a" * 32})
         await emit("A", "incoming-A")
         _, first = await _wait_delivery(case, "incoming-A", "accepted")
         local = await post(f"{thread}/messages", {"operation_id": "workbench-mixed", "run": {},
@@ -727,7 +728,7 @@ async def test_channel_inputs_share_thread_queue_and_original_receipts(channel_g
         calls = case.replay.control.plan_model_calls(bound.session_id, bound.thread_id, [
             _text_interaction("queue-local", "工作台结论"), *_send_interactions("只发给 B"),
         ])
-        await post(controls, {"action": "resume", "expected_execution_id": None})
+        await post(controls, {"action": "resume", "expected_execution_id": None, "expected_pause_id": paused["pause_id"]})
         _, sent = await _wait_delivery(case, "incoming-B", "sent", timeout_seconds=45)
         assert sent["direction"] == "outbound" and sent["chat"]["conversation_id"] == "B"
         adopted = await receipt(last["operation_id"])
@@ -795,3 +796,147 @@ async def test_channel_inputs_share_thread_queue_and_original_receipts(channel_g
         assert (await receipt(steering["operation_id"]))["execution_outcome"] == "cancelled"
         assert (await receipt(next_input["operation_id"]))["execution_outcome"] == "completed"
         assert [item["text"] for item in (await _send_state(control))["receipts"]] == ["只发给 B"]
+
+
+@pytest.mark.asyncio
+async def test_paused_thread_arbitrates_channel_task_and_goal(channel_gateway_case: ChannelGatewayCase):
+    case = channel_gateway_case
+    async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{case.plugin_port}",
+                                headers={"X-Local-Token": case.plugin_token}, timeout=30, trust_env=False) as control:
+        account = await _started_account(case, "competition")
+        bound = await _create_bound_chat(case, control, account_id=account["account_id"],
+                                        conversation_id="competition", title="通道与任务共用准入")
+        root = f"/api/v1/sessions/{bound.session_id}"
+        controls = f"/api/v1/jobs/control?session_id={bound.session_id}&thread_id={bound.thread_id}"
+        tasks = "/api/v1/persistent-tasks"
+
+        async def post(path, payload):
+            response = await case.client.post(path, json=payload)
+            assert response.status_code == 200, response.text
+            return response.json()["data"]
+
+        async def get(path):
+            return (await case.client.get(path)).raise_for_status().json()["data"]
+
+        paused = await post(controls, {"action": "pause", "operation_id": "c" * 32})
+        task = await post(tasks, {"idempotency_key": "create-competition", "enabled": True, "configuration": {
+            "name": "通道竞争", "trigger": {"type_id": "builtin.interval", "version": "1", "interval_seconds": 3600,
+                "expression": None, "timezone": "UTC", "source_uri": None},
+            "condition": {"type_id": "builtin.always", "version": "1", "script": None, "rule": None, "model": None},
+            "context": {"type_id": "builtin.literal", "version": "1", "mode": "event", "content": "scheduled-input"},
+            "action": {"type_id": "builtin.runtime_source", "version": "1", "delivery_mode": "queue",
+                       "target_uri": thread_resource_uri(bound.workspace_id, bound.session_id, bound.thread_id)},
+            "policies": {"completion": "continuous", "misfire": "skip", "match_mode": "each_match"}, "token_budget": None,
+        }})
+        goal = await goal_control_payload(case.client, bound.session_id, {"objective": "competition-goal", "token_budget": 10})
+
+        async def emit():
+            await _emit_fixture_message(control, provider_id=case.provider_id, account_id=account["account_id"],
+                conversation_id="competition", source_message_id="competition-input", text="competition-input")
+
+        goal_response, run, _ = await asyncio.gather(
+            case.client.put(f"{root}/goal", json=goal),
+            post(f"{tasks}/{task['task_id']}/checks", {"expected_revision": task["revision"],
+                 "idempotency_key": "check-competition", "check_only": False}), emit())
+        assert goal_response.status_code == 200, goal_response.text
+        await emit()
+        _, inbound = await _wait_delivery(case, "competition-input", "accepted", timeout_seconds=20)
+        run_path = f"{tasks}/{task['task_id']}/runs/{run['run_id']}"
+        async with asyncio.timeout(20):
+            while not (task_input := (await get(run_path))["input_receipt"]):
+                await asyncio.sleep(0.05)
+        queue_path = f"{root}/pending-requests?thread_id={bound.thread_id}"
+        queue = (await get(queue_path))["requests"]
+        first, second = queue
+        assert first["operation_id"] == inbound["operation_id"] and second["message_id"] == task_input["message_id"], queue
+        assert all(item["job_id"] is None for item in queue)
+        assert not (await _send_state(control))["receipts"]
+        replay = case.replay.control
+        calls = replay.plan_model_calls(bound.session_id, bound.thread_id, [
+            *_send_interactions("competition-reply"),
+            _text_interaction("scheduled-input", "scheduled-result"),
+            _text_interaction("competition-goal", "goal-result",
+                              usage={"prompt_tokens": 7, "completion_tokens": 4, "total_tokens": 11}),
+        ])
+        await post(controls, {"action": "resume", "expected_execution_id": None, "expected_pause_id": paused["pause_id"]})
+        await _wait_delivery(case, "competition-input", "sent", timeout_seconds=45)
+        async with asyncio.timeout(45):
+            while (goal_state := (await get(f"{root}/goal"))["goal"])["status"] != "budget_limited":
+                await asyncio.sleep(0.1)
+        assert goal_state["tokens_used"] == 11, goal_state
+        task_result = await get(run_path)
+        assert task_result["input_receipt"]["model_call_id"] == calls[2] and task_result["execution_outcome"] == "completed", task_result
+        accepted = (await get(
+            f"{root}/threads/{bound.thread_id}/message-submissions/{inbound['operation_id']}"
+        ))["accepted"]
+        assert accepted["model_call_id"] == calls[0]
+        assert accepted["execution_id"] != task_result["input_receipt"]["execution_id"]
+        await _wait_turn(case, bound, accepted)
+        task_messages = _request(case, calls[2])["messages"]
+        assert "scheduled-input" in task_messages[-2]["content"]
+        assert "<channel_source " in task_messages[-1]["content"] and "source_message_id" not in task_messages[-1]["content"]
+        assert goal_state["goal_id"] in _request(case, calls[3])["messages"][-2]["content"]
+        assert not (await get(queue_path))["requests"]
+        sends = await _send_state(control)
+        assert len(sends["attempts"]) == len(sends["receipts"]) == 1
+        assert sends["receipts"][0]["source_message_id"] == "competition-input"
+        assert sends["receipts"][0]["text"] == "competition-reply"
+        result = _send_result(_request(case, calls[1]), "call-channel-send")
+        assert result["delivery"]["platform_message_ids"] == [sends["receipts"][0]["platform_message_id"]]
+        assert [event["operation_id"] for event in replay.events if event["phase"] == "model.response_ready"] == list(calls)
+        log = (case.context.artifacts_dir / "gateway/gateway.stderr.log").read_text(encoding="utf-8")
+        # 通道和显式触发的定时任务各读取一次。后台空闲唤醒的 Goal 没有入口 Gateway 身份。
+        assert log.count("POST /api/gateway/internal/channels/context HTTP/1.1") == 2
+        assert log.count("POST /api/gateway/internal/channels/release-source HTTP/1.1") == 1
+        (case.context.artifacts_dir / "channel-competition.json").write_text(json.dumps({
+            "queue": queue, "inbound": accepted, "task": task_result, "goal": goal_state, "model_calls": calls,
+            "platform": sends}, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("rebind", [False, True], ids=["platform-rejected", "binding-changed"])
+async def test_partial_send_preserves_only_platform_confirmed_segments(channel_gateway_case, rebind):
+    case = channel_gateway_case
+    async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{case.plugin_port}",
+            headers={"X-Local-Token": case.plugin_token}, timeout=30, trust_env=False) as control:
+        account = await _started_account(case, "partial")
+        bound = await _create_bound_chat(case, control, account_id=account["account_id"],
+            conversation_id="partial", title="分段实收")
+        text = "首" * 128 + "次" * 128 + "末"
+        calls = case.replay.control.plan_model_calls(bound.session_id, bound.thread_id, _send_interactions(text))
+        outcome = "/test/channels/send-outcome"
+        if rebind:
+            replacement = (await case.client.post("/api/v1/sessions", json={
+                "title": "改绑目标", "agent_id": "default",
+            })).raise_for_status().json()["data"]
+        (await control.post(outcome, json={"outcome": "hold" if rebind else "failed",
+                                           "segment_index": 0 if rebind else 1})).raise_for_status()
+        await _emit_fixture_message(control, provider_id=case.provider_id, account_id=account["account_id"],
+            conversation_id="partial", source_message_id="partial-input", text="验证分段发送")
+        _, inbound = await _wait_delivery(case, "partial-input", "accepted")
+        if rebind:
+            async with asyncio.timeout(45):
+                while not (await _send_state(control))["receipts"]:
+                    await asyncio.sleep(0.05)
+            try:
+                (await case.client.post("/api/gateway/channels/bindings", json={
+                    "target": {"gateway_id": case.gateway_id}, "action": "bind", "chat": inbound["chat"],
+                    "binding_target": {**inbound["target"], "session_id": replacement["session_id"], "thread_id": ""},
+                    "expected_revision": inbound["binding_revision"],
+                })).raise_for_status()
+            finally:
+                (await control.post(outcome, json={"outcome": "release"})).raise_for_status()
+        _, delivery = await _wait_delivery(case, "partial-input", "partial")
+        await _wait_turn(case, bound, inbound)
+        assert delivery["target"] == inbound["target"] and delivery["binding_revision"] == inbound["binding_revision"]
+        assert (delivery["sent_segments"], delivery["total_segments"]) == (1, 3)
+        assert delivery["failure"]["code"] == ("binding_changed" if rebind else "platform_rejected")
+        state = await _send_state(control)
+        expected = [(0, "sent")] if rebind else [(0, "sent"), (1, "failed")]
+        assert [(item["segment_index"], item["outcome"]) for item in state["attempts"]] == expected
+        receipt, = state["receipts"]
+        assert receipt["text"] == text[:128] and receipt["delivery_id"] == delivery["operation_id"]
+        result = _send_result(_request(case, calls[1]), "call-channel-send", expected="partial")
+        assert result["delivery"]["platform_message_ids"] == delivery["platform_message_ids"] == [receipt["platform_message_id"]]
+        (case.context.artifacts_dir / "partial-send.json").write_text(json.dumps({
+            "platform": state, "delivery": delivery, "result": result}, ensure_ascii=False, indent=2), encoding="utf-8")

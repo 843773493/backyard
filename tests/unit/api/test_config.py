@@ -95,7 +95,7 @@ def test_user_config_cannot_fan_out_workspace_plugin_bindings(tmp_path: Path) ->
     )
 
     with pytest.raises(ValueError, match="只能写入明确工作区的配置来源"):
-        service._get_effective_config()
+        service.get_snapshot()
 
 
 @pytest.mark.asyncio

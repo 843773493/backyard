@@ -20,6 +20,7 @@ import pytest
 from app.runtime.http_tls import auxiliary_service_tls_context
 from app.schemas.gateway.service_plugin import PluginBinding
 from app.services.infrastructure.browser_plugin_client import BrowserPluginClient
+from app.services.infrastructure.gateway_client_common import GatewayCall
 from app.services.infrastructure.terminal_plugin_client import TerminalPluginClient
 from tests.harness.python.run_context import TestRunContext
 from tests.support.resource_owners.sessions import WORKSPACE_ID
@@ -102,7 +103,7 @@ async def test_shared_tls_context_preserves_owner_headers_and_tcp_cancellation(
         for client in clients:
             native_http.entered.clear()
             native_http.disconnected.clear()
-            pending = asyncio.create_task(client._json_request("GET", "/wait"))
+            pending = asyncio.create_task(client._json_request(GatewayCall.READ, "/wait"))
             try:
                 await asyncio.wait_for(native_http.entered.wait(), 3)
             finally:

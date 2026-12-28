@@ -210,7 +210,8 @@ print(json.dumps({"text": wire["messages"][-1]["content"], "tokens": estimate_wi
     const path = `${base}/threads/${receipt.thread_id}/items/inspect`;
     const content = await api(path, { method: 'POST', headers, body: JSON.stringify({ operation: 'content', content_ref: reference }) });
     assert.deepEqual(content.content_ref, reference);
-    assert.equal(content.location.content_hash, reference.content_hash);
+    assert(!('content_hash' in content.location));
+    assert(Number.isSafeInteger(reference.item_sequence) && reference.item_sequence > 0);
     assert.equal(content.location.model_call_id, receipt.result.dispatch_ref.model_call_id);
     assert.equal(content.location.execution_id, receipt.result.execution_id);
     assert.equal(content.contents.map(value => value.content ?? '').join(''), text);
@@ -218,9 +219,9 @@ print(json.dumps({"text": wire["messages"][-1]["content"], "tokens": estimate_wi
     assert(metadata.contents.every(value => value.content == null));
     await api(path, { method: 'POST', headers, body: JSON.stringify({ operation: 'content', item_id: reference.item_id }) }, 404);
     await api(path, { method: 'POST', headers, body: JSON.stringify({ operation: 'content', content_ref: { kind: 'item', item_id: reference.item_id } }) }, 404);
-    await api(path, { method: 'POST', headers, body: JSON.stringify({ operation: 'content', content_ref: { ...reference, content_hash: 'sha256:wrong' } }) }, 404);
+    await api(path, { method: 'POST', headers, body: JSON.stringify({ operation: 'content', content_ref: { ...reference, item_sequence: reference.item_sequence + 1 } }) }, 404);
     await api(path, { method: 'POST', headers, body: JSON.stringify({ operation: 'content', content_ref: {
-      ...reference, item_id: receipt.source_last_ref.item_id, content_hash: receipt.source_last_ref.content_hash,
+      ...reference, item_id: receipt.source_last_ref.item_id, item_sequence: receipt.source_last_ref.item_sequence,
     } }) }, 404);
     await api(path, { method: 'POST', headers: { ...headers, 'X-Backyard-Workspace-Id': crypto.randomUUID() },
       body: JSON.stringify({ operation: 'content', content_ref: reference }) }, 404);

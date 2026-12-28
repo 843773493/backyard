@@ -11,7 +11,7 @@ from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import IO
+from typing import IO, TYPE_CHECKING
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
@@ -27,6 +27,9 @@ from tests.support.processes.scope import (
     register_test_process,
     unregister_test_process,
 )
+
+if TYPE_CHECKING:
+    from tests.support.processes.gateway import GatewayProcess
 
 TEST_READY_TIMEOUT_SECONDS = 60
 TEST_LISTENER_POLL_SECONDS = 0.2
@@ -160,24 +163,33 @@ def workspace_backend_id_for_root(workspace_root: str | Path) -> str:
     return resolve_backend_workspace_id(project_root, Path(workspace_root))
 
 
-def _process_is_listening(process: subprocess.Popen[str], port: int, addresses: set[str]) -> bool:
-    """先观察所属进程的监听事实，避免探针提前连接而占据服务端口。"""
+def _listener_pid(process: subprocess.Popen[str], port: int, addresses: set[str]) -> int | None:
+    """Windows venv 可能由子解释器监听。只认测试持有的进程树。"""
     owner = psutil.Process(process.pid)
-    connections = owner.net_connections(kind="tcp")
-    if sys.platform == "win32":
-        # Windows venv launcher 持有子解释器；只检查本测试已持有的进程树。
-        for child in owner.children(recursive=True):
-            try:
-                connections.extend(child.net_connections(kind="tcp"))
-            except psutil.NoSuchProcess:
-                # 子进程可以在枚举后退出；根进程退出仍由原等待入口明确报错。
-                continue
-    return any(
-        connection.status == psutil.CONN_LISTEN
-        and connection.laddr.ip in addresses
-        and connection.laddr.port == port
-        for connection in connections
-    )
+    children = owner.children(recursive=True) if sys.platform == "win32" else ()
+    for candidate in (owner, *children):
+        try:
+            connections = candidate.net_connections(kind="tcp")
+        except psutil.NoSuchProcess:
+            if candidate is owner:
+                raise
+            continue
+        if any(
+            connection.status == psutil.CONN_LISTEN
+            and connection.laddr.ip in addresses
+            and connection.laddr.port == port
+            for connection in connections
+        ):
+            return candidate.pid
+    return None
+
+
+def server_pid(handle: BackendProcess | GatewayProcess) -> int:
+    """取就绪服务的事件发布进程，启停仍使用原 Popen 句柄。"""
+    pid = _listener_pid(handle.process, handle.port, {"127.0.0.1"})
+    if pid is None:
+        raise RuntimeError(f"测试服务没有对应监听进程: launcher={handle.process.pid}, port={handle.port}")
+    return pid
 
 
 def wait_for_backend_ready(
@@ -192,18 +204,23 @@ def wait_for_backend_ready(
     request = Request(url, headers={"X-Backyard-Workspace-Id": workspace_id})
     last_error: OSError | None = None
 
+    def early_exit(returncode: int) -> RuntimeError:
+        return RuntimeError(f"后端进程提前退出: pid={process.pid}, returncode={returncode}, port={port}")
+
     while (remaining := deadline - time.monotonic()) > 0:
-        if process.poll() is not None:
-            raise RuntimeError(
-                "后端进程提前退出: "
-                f"pid={process.pid}, returncode={process.returncode}, port={port}"
-            )
+        if (returncode := process.poll()) is not None:
+            raise early_exit(returncode)
         # uvicorn 在 lifespan 完成后才监听。提前连接可能选中同一源端口，形成
         # TCP 自连接并留下 TIME_WAIT，反而阻止本次后端绑定正式测试端口。
         try:
-            listening = _process_is_listening(process, port, {"127.0.0.1"})
-        except psutil.NoSuchProcess as error:
-            raise RuntimeError(f"后端进程在监听前退出: pid={process.pid}, port={port}") from error
+            listening = _listener_pid(process, port, {"127.0.0.1"})
+        except (psutil.NoSuchProcess, psutil.AccessDenied) as error:
+            # 进程退出时 /proc 的 fd 可能先于退出码消失。只用持有的 Popen 确认退出。
+            try:
+                returncode = process.wait(timeout=min(TEST_LISTENER_POLL_SECONDS, max(0, deadline - time.monotonic())))
+            except subprocess.TimeoutExpired:
+                raise error from None
+            raise early_exit(returncode) from error
         if not listening:
             time.sleep(min(TEST_LISTENER_POLL_SECONDS, max(0, deadline - time.monotonic())))
             continue
@@ -290,7 +307,7 @@ def wait_for_http_ok(
                 failure.add_note("输出采集超时；以上仅包含当前已捕获的输出，进程退出码来自 poll()。")
             raise failure from capture_error
         try:
-            listening = _process_is_listening(process, port, addresses)
+            listening = _listener_pid(process, port, addresses)
         except psutil.NoSuchProcess as error:
             raise RuntimeError(f"测试进程在监听前退出: pid={process.pid}, url={url}") from error
         if not listening:

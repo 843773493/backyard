@@ -1,5 +1,5 @@
 import { sharedObservation } from "./sharedObservation";
-import { admitConnection, requestConnection, type ConnectionTarget } from "../gateway/connectionDirectory";
+import { admitConnection, onConnectionInvalidated, requestConnection, type ConnectionTarget } from "../gateway/connectionDirectory";
 import { consumeRealtimeEvents, REALTIME_IDLE_TIMEOUT_MS, type ConsumeRealtimeEventsOptions, type RealtimeSubscription } from "../../../../../shared/realtime.js";
 import {
   getApiBaseUrl,
@@ -65,16 +65,20 @@ export async function consumeRealtimeSubscription(
         options.signal?.addEventListener("abort", abort, { once: true });
         let tokenPromise: Promise<string> | undefined;
         try {
-          response = await withWorkspaceStartup(port, subscription.path, subscription.method,
+          const target = requestConnection(new Headers(subscription.headers), options.target);
+          const releaseRoute = target?.gateway_connection_id
+            ? onConnectionInvalidated(port, target, () => controller.abort(new Error("实时观察目标或授权已变化")), { read: true })
+            : undefined;
+          response = await withWorkspaceStartup(port, subscription.path, true,
             subscription.headers, controller.signal, async () => {
-              const target = requestConnection(new Headers(subscription.headers), options.target);
               const admission = admitConnection(port, target, true, controller.signal);
               if (admission) await admission;
               controller.signal.throwIfAborted();
               const opened = await openRealtimeSubscription(
-                url.href, tokenPromise = getGatewayToken(port), subscription, controller.signal, RAW_RESPONSE_HEADER_TIMEOUT_MS, () => {
+                url.href, tokenPromise = getGatewayToken(port), subscription, controller.signal, RAW_RESPONSE_HEADER_TIMEOUT_MS, signal => {
                   controller.signal.throwIfAborted();
-                  admitConnection(port, target, false, controller.signal);
+                  const wait = admitConnection(port, target, true, signal);
+                  if (wait) return wait;
                   sent();
                 },
               );
@@ -90,7 +94,8 @@ export async function consumeRealtimeSubscription(
                 opened.headers.get("X-Backyard-Error-Context"),
                 { body: body.diagnostic },
               );
-            });
+            }).finally(releaseRoute);
+          controller.signal.throwIfAborted();
           options.onConnected?.(response.headers);
           markEstablished();
           consumed = true;
@@ -177,19 +182,20 @@ function classifyRealtimeError(error: unknown, path?: string): unknown {
 
 /** 仅用于每次建连都下发完整首帧的事件源。授权撤销时同步摘除旧源，允许同一目标立即重订。 */
 export function sharedRealtimeSnapshot<T>(revision?: (value: T) => number) {
-  const observe = sharedObservation<(value: T) => void, { latest?: T }>(
-    () => ({}), (state, receive) => { if (state.latest !== undefined) receive(state.latest); },
+  const observe = sharedObservation<{ receive: (value: T) => void; disconnected?: () => void }, { latest?: T }>(
+    () => ({}), (state, listener) => { if (state.latest !== undefined) listener.receive(state.latest); },
   );
   return (port: number, target: ConnectionTarget, key: string, signal: AbortSignal, receive: (value: T) => void,
     request: RealtimeSubscriptionRequest, events: (accept: (value: T) => void) => ConsumeRealtimeEventsOptions["events"],
-  ) => observe(key, receive, signal, (lifetime, state, notify) =>
+    disconnected?: () => void,
+  ) => observe(key, { receive, disconnected }, signal, (lifetime, state, notify) =>
     consumeRealtimeSubscription(port, () => request, {
       signal: lifetime, target,
-      onDisconnected: () => { state.latest = undefined; },
+      onDisconnected: () => { state.latest = undefined; notify(listener => listener.disconnected?.()); },
       events: events(value => {
         if (revision && state.latest !== undefined && revision(value) < revision(state.latest)) return;
         state.latest = value;
-        notify(listener => listener(value));
+        notify(listener => listener.receive(value));
       }),
     }), { port, target });
 }

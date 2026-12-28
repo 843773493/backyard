@@ -39,11 +39,16 @@ def _bound_activity_outline(
 ) -> tuple[TurnHistoryPageDTO, tuple[int, int] | None]:
     """按 JSON UTF-8 投影截断本页，保留可从原 Item 点读的超长单项。"""
     parts_by_ordinal: dict[int, list[TurnResponseItemDTO]] = {}
+    gap_sizes: dict[int, int] = {}
     for record in (*page.items, *page.internal_executions):
         for part in record.response_items:
             ordinal = part.source.logical_item_ordinal
             if ordinal is not None:
                 parts_by_ordinal.setdefault(ordinal, []).append(part)
+        for gap in record.history_gaps:
+            if (ordinal := gap.logical_item_ordinal) is not None:
+                parts_by_ordinal.setdefault(ordinal, [])
+                gap_sizes[ordinal] = gap_sizes.get(ordinal, 0) + len(gap.model_dump_json().encode("utf-8")) + 1
     if not parts_by_ordinal:
         return page, None
 
@@ -54,7 +59,7 @@ def _bound_activity_outline(
     clipped = False
     for ordinal in order:
         parts = parts_by_ordinal[ordinal]
-        size = sum(len(part.model_dump_json().encode("utf-8")) + 1 for part in parts)
+        size = gap_sizes.get(ordinal, 0) + sum(len(part.model_dump_json().encode("utf-8")) + 1 for part in parts)
         if retained and size > remaining:
             break
         if size > remaining:
@@ -62,7 +67,7 @@ def _bound_activity_outline(
                 "text": "", "content": None, "arguments": None, "result": None,
                 "projection": "summary", "truncated": True,
             }) for part in parts]
-            size = sum(len(part.model_dump_json().encode("utf-8")) + 1 for part in parts)
+            size = gap_sizes.get(ordinal, 0) + sum(len(part.model_dump_json().encode("utf-8")) + 1 for part in parts)
             if size > remaining:
                 raise InvalidTurnCursorError("单个过程 Item 的轮廓元数据超过页预算")
             clipped = True
@@ -75,6 +80,8 @@ def _bound_activity_outline(
 
     def outline(record):
         return record.model_copy(update={
+            "history_gaps": [gap for gap in record.history_gaps
+                             if gap.logical_item_ordinal is None or gap.logical_item_ordinal in retained],
             "response_items": [
                 part if part.source.logical_item_ordinal is None else retained[part.source.logical_item_ordinal][part.id]
                 for part in record.response_items

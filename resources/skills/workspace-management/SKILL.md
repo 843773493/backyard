@@ -5,9 +5,10 @@ description: 创建工作区、连接 Gateway、管理设置、跨端同步 Prov
 
 这是随产品发行的只读指引。先用 search_tools 核实 workspace_management 的可用性，再通过 invoke_extension_tool 发起。没有权限或发起窗口不可用时，说明限制。不要运行脚本、代发管理请求、修改文件或索要密钥。
 
-- create_workspace 打开添加工作区流程。gateway_connections 打开入口 Gateway 的连接管理。gateway_settings 让用户选择连接并打开对应 Gateway 设置。opened 只表示进入操作界面，实际目录、配对、授权和保存由用户在工作台完成，不宣称操作已完成。
-- 从发起对话所在工作区已保存的定义同步时，按依赖顺序分别使用 sync_providers、sync_model_plans、sync_agents。用户在原窗口选择定义、目标连接、工作区与共享层或工作区层。核对稳定 ID 和同 ID 更新，先确认外发，再核对预检结果并决定是否保存。目标缺少凭据时请用户在目标端绑定，不能根据同名凭据改绑。
-- 每次只处理一个目标来源和一类定义。分别报告各次回执的保存、导入、待重启、共享层生效范围及缺凭据数量。取消或拒绝立即停止。连接失效、撤权或结果未知时不换路、不重发，按原操作编号核对目标设置。
+- create_workspace、gateway_connections、gateway_settings 分别指向添加工作区、入口 Gateway 的连接管理和对应 Gateway 的设置。工具返回办理入口即结束。用户在工作台选择目录或连接、配对、授权和保存，不能宣称操作已完成。
+- sync_providers、sync_model_plans、sync_agents 返回同一个导入流程的分类入口。请用户在目标端的「设置 → 用户数据 → 导入配置」选择后端共享层或具体工作区，也可以从分类里的「从其他位置同步…」进入。在一个来源一次勾选所需 Provider 或单个模型、模型方案和 Agent，连同依赖一起预览。确认仅加入草稿，仍需用户保存来源。凭据留在原处，缺失时请用户在目标端绑定。
+- 需要用户在工作台选择或授权时，说明办理入口，继续独立工作。不要轮询或把打开界面当作已保存。
+- 每次只处理一份目标草稿。仅按实际回执说明保存、导入、待重启、共享层生效范围及缺凭据数量。取消或拒绝立即停止。连接失效、撤权或结果未知时不换路、不重发，按原操作编号核对目标设置。
 
 ```json
 {"tool_name":"workspace_management","arguments_schema":{"additionalProperties":false,"properties":{"action":{"enum":["create_workspace","gateway_connections","gateway_settings","sync_providers","sync_model_plans","sync_agents"],"title":"Action","type":"string"}},"required":["action"],"title":"WorkspaceManagement","type":"object"}}

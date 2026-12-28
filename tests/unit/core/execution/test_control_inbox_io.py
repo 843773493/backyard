@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from app.core.filesystem import native_io_path
 from app.core.turn_execution_scope import (
     AgentControlInbox,
     TurnControlCoordinator,
@@ -54,7 +55,7 @@ async def native_gate(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[NativeGa
         return read_text(path, encoding=encoding, errors=errors)
 
     def write(path: Path, target: str | Path) -> Path:
-        if gate.target is not None and path == gate.target.with_suffix(".tmp") and gate.phase in {"accept", "mark"}:
+        if gate.target is not None and target == native_io_path(gate.target) and gate.phase in {"accept", "mark"}:
             gate.block()
         return replace(path, target)
 
@@ -194,11 +195,11 @@ async def test_close_serializes_with_interrupt_and_does_not_recreate_control_fil
     path = tmp_path / "control.json"
     inbox = await AgentControlInbox.open("stream", state_path=path)
     await inbox.accept(command_id="first", kind="resume", idempotency_key="first")
-    scope, writer = TurnExecutionScope("stream"), AsyncMock()
+    scope, decide = TurnExecutionScope("stream"), AsyncMock()
     native_gate.target, native_gate.phase = path, "close"
     closing = asyncio.create_task(inbox.close())
     await asyncio.wait_for(native_gate.entered.wait(), 2)
-    late = asyncio.create_task(TurnControlCoordinator(scope, inbox, writer).submit_interrupt(
+    late = asyncio.create_task(TurnControlCoordinator(scope, inbox, decide).submit_interrupt(
         command_id="late", idempotency_key="late",
     ))
     try:
@@ -209,7 +210,7 @@ async def test_close_serializes_with_interrupt_and_does_not_recreate_control_fil
         await closing
     result = await late
     assert result["type"] == "interrupt.rejected" and result["reason"] == "turn_not_active"
-    writer.commit.assert_not_awaited()
+    decide.assert_not_awaited()
     assert not path.exists()
     assert inbox.get("late") is None
     await scope.close()

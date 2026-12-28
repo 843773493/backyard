@@ -54,6 +54,8 @@ def _prepare_child_workspace(context: TestRunContext, model_port: int, gateway_p
     config = json.loads(path.read_text(encoding="utf-8"))
     settings = config["settings"]["workspace"]
     settings.setdefault("ui", {})["auto_summarize"] = False
+    # 冷重启后逐份审计全部 15 次派发。按 Thread 和用途计，主线程最多 8 次。
+    settings.setdefault("logging", {}).setdefault("llm_requests", {})["retention"] = {"max_records": 8}
     profile = config["profiles"]["provider.primary"]
     profile["settings"]["model_options"]["api_mode"]["model_info"]["max_input_tokens"] = 1_000_000
     settings["llm"]["providers"]["backup_1"]["config_ref"] = "#/profiles/provider.primary"
@@ -69,7 +71,7 @@ def _prepare_child_workspace(context: TestRunContext, model_port: int, gateway_p
 def _history_ranges(root: Path) -> list[tuple[object, ...]]:
     with sqlite3.connect((root / "index.sqlite").as_uri() + "?mode=ro", uri=True) as connection:
         return connection.execute(
-            "SELECT checkpoint_ns,item_id,source_revision,source_session_id,source_thread_id,content_hash,render_version,line_start,line_count,adopted_control_sequence "
+            "SELECT checkpoint_ns,item_id,item_sequence,source_session_id,source_thread_id,render_version,line_start,line_count,adopted_control_sequence "
             "FROM compaction_history_ranges ORDER BY line_start",
         ).fetchall()
 
@@ -137,7 +139,7 @@ async def test_child_compaction_tool_preserves_main_and_restores_own_archive(
     ], thread_id=child)
     compact_tool = compact_call + ":tool-call:child-compact"
     control = case.replay.control
-    phase = "test.tool_result.committed"
+    phase = "test.tool_result.accepted"
     control.arm(compact_tool, phase)
     compacted = await submit(case, session, child, "child-only-compaction-question")
     try:
@@ -220,11 +222,12 @@ async def test_child_compaction_tool_preserves_main_and_restores_own_archive(
     assert await history(case, session, main) == main_history
     assert not _history_ranges(roots[main])
     ranges = _history_ranges(roots[child])
-    assert ranges and [row[1] for row in ranges] == [ref.ref_id for ref in frozen_input.frozen.refs]
-    assert [json.loads(row[3]) for row in ranges] == [ref.to_dict() for ref in frozen_input.frozen.refs]
-    assert ranges[0][7] == 1
-    assert all(right[5] == left[5] + left[6] for left, right in pairwise(ranges))
-    total_lines = ranges[-1][7] + ranges[-1][8] - 1
+    assert ranges and [row[1:5] for row in ranges] == [
+        (ref.ref_id, ref.item_sequence, ref.session_id, ref.thread_id) for ref in frozen_input.frozen.refs
+    ]
+    assert ranges[0][6] == 1
+    assert all(right[6] == left[6] + left[7] for left, right in pairwise(ranges))
+    total_lines = ranges[-1][6] + ranges[-1][7] - 1
     assert len(archive_payload["content"].splitlines()) == total_lines
     with RolloutCheckpointSaver(case.workspace / ".bkyd/sessions") as saver:
         assert saver._storage.compactions.read_history(session, child, limit=2000) == archive_payload["content"]

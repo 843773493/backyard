@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import sqlite3
 import threading
 from collections.abc import Awaitable, Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
@@ -50,13 +49,13 @@ class ControlWait:
     opened: list[SessionControlStore] = field(default_factory=list)
     closed: list[SessionControlStore] = field(default_factory=list)
     close_threads: list[int] = field(default_factory=list)
-    blockers: list[sqlite3.Connection] = field(default_factory=list)
+    blocker: SessionControlStore | None = None
 
     def release(self) -> None:
         self.step.release.set()
-        for blocker in self.blockers:
-            if blocker.in_transaction:
-                blocker.execute("ROLLBACK")
+        if self.blocker is not None:
+            self.blocker.close()
+            self.blocker = None
 
 
 @pytest.fixture
@@ -72,20 +71,21 @@ def control_wait(
         class Control(SessionControlStore):
             def __init__(self, database_path: Path, *, read_only: bool = False) -> None:
                 super().__init__(database_path, read_only=read_only)
-                if self.database_path == database:
+                if self.database_path == database and not read_only:
                     probe.opened.append(self)
 
-            def _begin_immediate(self) -> None:
-                if stage == "open" and self.database_path == database and not probe.step.calls:
-                    blocker = sqlite3.connect(database, isolation_level=None, check_same_thread=False)
-                    blocker.execute("BEGIN IMMEDIATE")
-                    probe.blockers.append(blocker)
+            def _connect(self) -> None:
+                # 归档预检只读。drain 重开当前库只核对列，用独占锁阻塞原连接的首次读取。
+                if stage == "open" and not self._read_only and self.database_path == database and not probe.step.calls:
+                    probe.blocker = SessionControlStore(database)
+                    probe.blocker.connection.execute("PRAGMA locking_mode=EXCLUSIVE")
+                    probe.blocker.connection.execute("BEGIN EXCLUSIVE")
                     probe.step.calls.append(threading.get_ident())
                     probe.step.entered.set()
-                super()._begin_immediate()
+                super()._connect()
 
             def close(self) -> None:
-                tracked = self.database_path == database and not self._closed
+                tracked = self.database_path == database and not self._read_only and not self._closed
                 if tracked:
                     probe.close_threads.append(threading.get_ident())
                     if stage == "close" and not probe.step.calls:
@@ -100,8 +100,6 @@ def control_wait(
     yield install
     for probe in probes:
         probe.release()
-        for blocker in probe.blockers:
-            blocker.close()
         for owner in probe.opened:
             SessionControlStore.close(owner)
 
@@ -163,14 +161,20 @@ async def test_delete_waits_for_original_control_access(
         else:
             await asyncio.wait_for(pool_queued.wait(), 2)
             await wait_for_native_step(pool_step)
-            await yield_event_loop_turns()
+            assert executor is not None
+            async with asyncio.timeout(2):
+                while executor._work_queue.qsize() == 0:
+                    await asyncio.sleep(0.001)
             assert not probe.step.calls
         record = store.get_subtree_delete_record(key)
         assert record.state == "deleting" and record.drained_session_ids == ()
         assert record.frozen_session_locators == {node.node_id: node.storage_relative_locator}
         assert (source / "session.json").read_bytes() == manifest and not target.exists()
-        with closing(SessionControlStore(source / "session-control.sqlite", read_only=True)) as control:
-            assert control.get_fence() == ("active", 1)
+        if probe.blocker is not None:
+            assert probe.blocker.get_fence() == ("active", 1)
+        else:
+            with closing(SessionControlStore(source / "session-control.sqlite", read_only=True)) as control:
+                assert control.get_fence() == ("active", 1)
         if stage == "close":
             assert len(probe.opened) == 1 and not probe.closed
         if completion == "cancel":
@@ -185,6 +189,9 @@ async def test_delete_waits_for_original_control_access(
         if wait_kind == "pool":
             pool_step.release.set()
             await wait_for_native_step(probe.step)
+        assert not deleting.done() and not probe.closed
+        if stage == "open":
+            assert probe.blocker is not None and probe.blocker.connection.in_transaction and not probe.opened
         probe.release()
         if completion == "cancel":
             with pytest.raises(asyncio.CancelledError, match="取消原控制库等待"):
@@ -237,20 +244,20 @@ async def test_control_failure_keeps_original_error_connection_and_retry(
     class Control(SessionControlStore):
         def _fail(self, current_stage: str) -> None:
             nonlocal failed
-            if stage == current_stage and self.database_path == database and not failed:
+            if stage == current_stage and self.database_path == database and not self._read_only and not failed:
                 failed = True
                 raise failure
 
-        def _begin_immediate(self) -> None:
+        def _initialize(self) -> None:
             self._fail("open")
-            super()._begin_immediate()
+            super()._initialize()
 
         def list_pending_thread_creations(self) -> tuple[ThreadCreationRecord, ...]:
             self._fail("settle")
             return super().list_pending_thread_creations()
 
         def close(self) -> None:
-            if self.database_path == database and not self._closed:
+            if self.database_path == database and not self._read_only and not self._closed:
                 closed.append(self)
                 close_threads.append(threading.get_ident())
             super().close()

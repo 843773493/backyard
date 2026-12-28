@@ -71,7 +71,7 @@ class SessionCatalogDiscoveryDTO(BaseModel):
 
 
 class SessionCatalogPageDTO(BaseModel):
-    revision: str = Field(description="catalog_revision 与配置 owner 已发布 revision 的固定大小版本摘要；Provider 默认配置变化也会使分页 cursor 失效。")
+    revision: str = Field(description="工作区 UUID、目录修订号和投影规则版本的摘要。翻页游标仅在同一工作区和同一目录版本内有效。")
     catalog_revision: int = Field(description="SQLite 权威 catalog 的整体版本计数，与节点 node_revision 和字符串内容摘要 revision 分别独立；分页 cursor 同时绑定整体版本和内容摘要。")
     parent_node_id: str | None = None
     items: list[SessionCatalogNodeDTO] = Field(default_factory=list)
@@ -82,7 +82,7 @@ class SessionCatalogPageDTO(BaseModel):
 
 
 class SessionCatalogBreadcrumbDTO(BaseModel):
-    revision: str = Field(description="catalog_revision 与配置 owner 已发布 revision 的固定大小版本摘要；Provider 默认配置变化也会使分页 cursor 失效。")
+    revision: str = Field(description="工作区 UUID、目录修订号和投影规则版本的摘要。翻页游标仅在同一工作区和同一目录版本内有效。")
     catalog_revision: int = Field(description="SQLite 权威 catalog 的整体版本计数，与节点 node_revision 和字符串内容摘要 revision 分别独立；分页 cursor 同时绑定整体版本和内容摘要。")
     items: list[SessionCatalogNodeDTO] = Field(default_factory=list)
     node_id: str
@@ -96,7 +96,7 @@ class SessionCatalogSearchResultDTO(BaseModel):
 
 
 class SessionCatalogSearchResultsDTO(BaseModel):
-    revision: str = Field(description="catalog_revision 与配置 owner 已发布 revision 的固定大小版本摘要；Provider 默认配置变化也会使分页 cursor 失效。")
+    revision: str = Field(description="工作区 UUID、目录修订号和投影规则版本的摘要。翻页游标仅在同一工作区和同一目录版本内有效。")
     catalog_revision: int = Field(description="SQLite 权威 catalog 的整体版本计数，与节点 node_revision 和字符串内容摘要 revision 分别独立；分页 cursor 同时绑定整体版本和内容摘要。")
     items: list[SessionCatalogSearchResultDTO] = Field(default_factory=list)
     cursor: str | None = None
@@ -106,7 +106,7 @@ class SessionCatalogSearchResultsDTO(BaseModel):
 class SessionCatalogExportDTO(BaseModel):
     model_config = ConfigDict(hide_input_in_errors=True)
 
-    revision: str = Field(description="catalog_revision 与配置 owner 已发布 revision 的固定大小版本摘要；Provider 默认配置变化也会使分页 cursor 失效。")
+    revision: str = Field(description="工作区 UUID、目录修订号和投影规则版本的摘要。翻页游标仅在同一工作区和同一目录版本内有效。")
     catalog_revision: int = Field(description="SQLite 权威 catalog 的整体版本计数，与节点 node_revision 和字符串内容摘要 revision 分别独立；分页 cursor 同时绑定整体版本和内容摘要。")
     items: list[SessionCatalogNodeDTO] = Field(default_factory=list)
     node_ids: list[str] = Field(default_factory=list)

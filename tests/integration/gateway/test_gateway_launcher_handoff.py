@@ -156,7 +156,6 @@ def test_launcher_handoff_keeps_public_listener_and_workspace_runtime(
             project_root / "configs/tests/model_stream/model_stream_chat_basic.jsonc",
             runtime_root=context.runtime_root_for_node(request.node.nodeid),
             artifacts_dir=context.artifacts_dir,
-            mode="replay",
         )),
     }
     process = None
@@ -168,10 +167,10 @@ def test_launcher_handoff_keeps_public_listener_and_workspace_runtime(
     )
     workspace_settings = workspace_config["settings"]["workspace"]
     primary_provider = workspace_settings["llm"]["providers"]["primary"]
-    primary_provider["models"]["default"]["model"] = "big-pickle"
+    primary_provider["models"]["default"]["model"] = "fixture-chat"
     workspace_config["profiles"]["provider.primary"]["settings"]["model_options"].update(
         {
-            "endpoint": "https://opencode.ai/zen/v1",
+            "endpoint": "https://provider.invalid/v1",
             "api_key": "${LAUNCHER_HANDOFF_MODEL_KEY}",
             "custom_llm_provider": "openai",
         }

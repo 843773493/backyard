@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import httpx
+
 from app.agents.skill_catalog import (
     PublishedSkillCatalog,
     build_workspace_skill_catalog,
@@ -11,7 +13,10 @@ from app.agents.skill_catalog import (
 from app.core.workspace_identity import load_or_create_workspace_id
 from app.gateway.runtime.skill_sources import GatewaySkillSourceOwner
 from app.schemas.gateway.skill_sources import PublishedPluginDTO
-from app.services.infrastructure.gateway_client_common import GatewayTransportConnection
+from app.services.infrastructure.gateway_client_common import (
+    GatewayRequests,
+    GatewayTransportConnection,
+)
 from app.services.infrastructure.resource_platform.observation.resource_observation_channel import (
     ResourceObservationChannel,
 )
@@ -40,8 +45,10 @@ def accepted_gateway_skill_sources(
     producer = GatewaySkillSourceOwner(gateway_id=gateway_id, skills_root=skills_root)
     producer._publish()
     consumer = GatewaySkillSources(
-        workspace_id=workspace_id, connection=GatewayTransportConnection(gateway_url="http://gateway.invalid"),
-        local_token_supplier=lambda: "fixture-local-token", observation_channel=observation_channel,
+        workspace_id=workspace_id, requests=GatewayRequests(
+            GatewayTransportConnection(gateway_url="http://gateway.invalid"),
+            httpx.AsyncClient(transport=httpx.MockTransport(lambda _: httpx.Response(403))), lambda: "fixture-local-token",
+        ), observation_channel=observation_channel,
     )
     consumer._accept_snapshot(producer.snapshot(workspace_id=workspace_id), gateway_id=gateway_id)
     return consumer

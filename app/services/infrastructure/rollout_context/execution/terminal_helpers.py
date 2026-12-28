@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Mapping, Sequence
-from typing import TYPE_CHECKING
 
 from app.domain.itemized.enums import ControlOutcome
 from app.domain.itemized.execution_admission import (
@@ -15,9 +13,8 @@ from app.domain.itemized.execution_admission import (
 from app.domain.itemized.identity.item_projection import ItemProjectionIdentity
 from app.domain.itemized.identity.tool_call_identity import (
     provider_tool_call_id,
-    software_tool_operation_id,
+    scoped_tool_call_id,
 )
-from app.domain.itemized.records import CanonicalItemRecord
 from app.services.infrastructure.rollout_context.storage.catalog.history_scope import (
     require_historical_scope,
 )
@@ -32,11 +29,6 @@ from app.services.infrastructure.rollout_context.storage.transaction import (
     strict_text,
 )
 
-if TYPE_CHECKING:
-    from app.services.infrastructure.rollout_context.storage.service import (
-        RolloutStorage,
-    )
-
 
 def has_execution_preparation(connection: sqlite3.Connection, execution_id: str) -> bool:
     """首个上下文装配或 ModelCall 表明执行已越过可直接重启的边界。"""
@@ -47,79 +39,50 @@ def has_execution_preparation(connection: sqlite3.Connection, execution_id: str)
     ).fetchone() is not None
 
 
-def execution_lost_tool_results(
-    storage: RolloutStorage, admission: ExecutionAdmission, connection: sqlite3.Connection, *,
-    turn_id: str | None, checkpoint_ns: str,
-    items: Sequence[CanonicalItemRecord],
-) -> tuple[CanonicalItemRecord, ...]:
-    """闭合已提交但没有结果的声明；恢复通知不能冒充真实工具 attempt。"""
-    session_id, thread_id, execution_id = admission.session_id, admission.thread_id, admission.execution_id
-    if admission.turn_id != turn_id:
-        raise ValueError("工具丢失通知与原 execution/Turn 不一致")
-    rows = connection.execute(
-        "SELECT item_id FROM item_catalog WHERE execution_id=? "
-        "AND semantic_kind IN ('tool_call','tool_result') ORDER BY item_sequence",
-        (execution_id,),
-    ).fetchall()
-    stored = storage.read_items(
-        session_id, thread_id, checkpoint_ns=checkpoint_ns,
-        item_ids=tuple(row[0] for row in rows), connection=connection,
-    ) if rows else ()
-    declarations: dict[tuple[str, str], str] = {}
-    results: dict[tuple[str, str], CanonicalItemRecord] = {}
-    for item in (*stored, *items):
-        if item.status != "completed" or item.semantic_kind not in {"tool_call", "tool_result"}:
-            continue
-        identity = item.projection_identity
-        if identity is None or identity.model_call_id is None:
-            raise RuntimeError("已提交工具声明/结果缺少原 ModelCall 归属")
-        model_call = identity.model_call_id
-        payload = item.payload
-        if not isinstance(payload, Mapping):
-            raise TypeError("工具丢失恢复需要完整 canonical 声明/结果")
-        if item.semantic_kind == "tool_result":
-            call_id = strict_text(item.tool_call_id, field="tool_result.tool_call_id")
-            results[(model_call, provider_tool_call_id(identity, call_id))] = item
-            continue
-        calls = payload.get("tool_calls", [payload])
-        if not isinstance(calls, list):
-            raise TypeError("工具丢失恢复的 tool_calls 必须是数组")
-        for call in calls:
-            if not isinstance(call, Mapping):
-                raise TypeError("工具丢失恢复的声明必须是对象")
-            call_id = strict_text(call.get("id", call.get("tool_call_id")), field="tool_call.id")
-            name = strict_text(call.get("name"), field="tool_call.name")
-            key = (model_call, provider_tool_call_id(identity, call_id))
-            previous = declarations.setdefault(key, name)
-            if previous != name:
-                raise RuntimeError("工具丢失恢复的原调用声明冲突")
-    recovered: list[CanonicalItemRecord] = []
-    incoming = {item.item_id for item in items}
-    for (model_call, call_id), name in declarations.items():
-        recovery_id = software_tool_operation_id(
-            "execution_lost_tool_result", session_id, thread_id, model_call, call_id,
-        )
-        item_id = f"item-{recovery_id}"
-        previous = results.get((model_call, call_id))
-        if previous is not None:
-            # 重复终态提交必须使用原通知正文与时间，不重新生成或改写真实结果。
-            if previous.item_id == item_id and item_id not in incoming:
-                recovered.append(previous)
-            continue
-        recovered.append(CanonicalItemRecord.create(
-            item_sequence=1, item_id=item_id,
-            semantic_kind="tool_result", payload_kind="tool_result", status="completed",
-            producer_ref={"producer_kind": "runtime", "producer_id": execution_id, "invocation_id": model_call},
-            payload={
-                "tool_call_id": call_id, "result_id": recovery_id, "name": name,
-                "content": "工作区后端重启，原工具调用没有已确认结果；执行是否发生未知，禁止自动重试。",
-                "tool_outcome": "unknown", "execution_confirmed": False,
-            },
-            projection_identity=ItemProjectionIdentity(model_call_id=model_call),
-            turn_id=turn_id, turn_scope="turn_member" if turn_id is not None else None,
-            message_group_id=f"message-{recovery_id}", wire_role="tool",
-        ))
-    return (*items, *recovered)
+def interrupted_tool_receipt(
+    connection: sqlite3.Connection, call_item_id: str, *, through_commit: int | None = None,
+) -> dict[str, str] | None:
+    """原声明属实且执行已中断才允许在请求中配对。旧封存只核对当时的提交范围。"""
+    row = connection.execute(
+        "SELECT item.turn_id,item.execution_id,item.commit_id,item.tool_call_id,model.model_call_id,execution.outcome "
+        "FROM item_catalog item JOIN executions execution ON execution.execution_id=item.execution_id "
+        "AND execution.turn_id IS item.turn_id JOIN model_calls model ON model.execution_id=execution.execution_id "
+        "AND model.session_id=execution.session_id AND model.thread_id=execution.thread_id "
+        "AND model.model_call_id=json_extract(item.projection_manifest_json,'$.projection_identity.model_call_id') "
+        "WHERE item.item_id=? AND item.semantic_kind='tool_call' AND item.status='completed'",
+        (call_item_id,),
+    ).fetchone()
+    if row is None:
+        return None
+    turn_id, execution_id, declared, stored_id, model, outcome = row
+    terminal = read_terminal_result(
+        connection, execution_id=execution_id, turn_id=turn_id, through_commit=through_commit,
+    )
+    if (terminal is None or declared > terminal.commit_id
+            or terminal.outcome not in {ControlOutcome.EXECUTION_LOST, ControlOutcome.INTERRUPTED, ControlOutcome.CANCELLED}
+            or through_commit is None and terminal.outcome != outcome):
+        return None
+    # 过滤、未完成或错配的原结果不能被解释为调用中断；迟到的真实结果只影响后续请求。
+    raw_id = provider_tool_call_id(ItemProjectionIdentity(model_call_id=model), stored_id)
+    if connection.execute(
+        "SELECT 1 FROM item_catalog WHERE semantic_kind='tool_result' "
+        "AND json_extract(projection_manifest_json,'$.projection_identity.model_call_id')=? "
+        "AND tool_call_id IN (?,?) AND (? IS NULL OR commit_id<=?) LIMIT 1",
+        (model, raw_id, scoped_tool_call_id(model, raw_id), through_commit, through_commit),
+    ).fetchone() is not None:
+        return None
+    # 同批其它调用可能已有副作用，不能把审批等待外推到整次模型请求。
+    details = (terminal.failure or {}).get("details")
+    approval = details.get("undispatched_approval") if isinstance(details, dict) else None
+    undispatched = (
+        terminal.outcome == ControlOutcome.EXECUTION_LOST and isinstance(approval, dict)
+        and approval.get("checkpoint_id") and approval.get("model_call_id") == model
+        and isinstance(approval.get("tool_call_ids"), list) and raw_id in approval["tool_call_ids"]
+    )
+    return {
+        "call_item_id": call_item_id, "terminal_commit_id": str(terminal.commit_id),
+        "outcome": "not_executed" if undispatched else "interrupted",
+    }
 
 
 def read_terminal_result(
@@ -204,10 +167,9 @@ class RolloutTerminalProjectionMixin:
         with self._storage.read_connection(
             admission.session_id, admission.thread_id, checkpoint_ns, connection=connection, stable_metadata=True,
         ) as reader:
-            stored = self.execution_admission(
-                admission.session_id, thread_id=admission.thread_id,
+            stored = self._read_execution_admission_connection(
+                reader, session_id=admission.session_id, thread_id=admission.thread_id,
                 execution_id=admission.execution_id, checkpoint_ns=checkpoint_ns,
-                writer_connection=reader,
             )
             if stored != admission:
                 raise ValueError("terminal result 与 execution admission 归属冲突")

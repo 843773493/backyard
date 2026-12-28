@@ -44,7 +44,7 @@ def activity_backend(
     primary_provider["models"]["default"]["model"] = "e2e-stub-model"
     config["profiles"]["provider.primary"]["settings"]["model_options"].update(
         {
-            "endpoint": "https://opencode.ai/zen/v1",
+            "endpoint": "https://provider.invalid/v1",
             "api_key": "${BACKYARD_TEST_MODEL_API_KEY}",
             "custom_llm_provider": "openai",
         }
@@ -127,7 +127,7 @@ async def test_unopened_session_activity_is_recoverable_and_does_not_leak_conten
     thread_id = session.json()["data"]["thread_id"]
     cassette = build_cassette(
         asset_id="session-activity", model="e2e-stub-model",
-        url="https://opencode.ai/zen/v1/chat/completions",
+        url="https://provider.invalid/v1/chat/completions",
         frames=chat_completion_frames(
             response_id="chatcmpl-activity", model="e2e-stub-model",
             deltas=({"role": "assistant", "content": "activity completed"},),

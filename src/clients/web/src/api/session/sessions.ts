@@ -91,7 +91,7 @@ export async function getSession(
     await requestJson<APIResponse<Session>>(
       port,
       `/api/v1/sessions/${encodeURIComponent(sessionId)}`,
-      { ...(workspaceId ? { headers: workspaceHeader(workspaceId) } : {}), signal: options.signal },
+      { operation: "read", headers: workspaceHeader(workspaceId), signal: options.signal },
     ),
   );
 }

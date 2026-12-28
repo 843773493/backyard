@@ -12,7 +12,7 @@ from tests.support.http_server import running_http_server
 from tests.support.messages import last_assistant_message
 from tests.support.ports import TestFilePorts
 
-pytestmark = pytest.mark.asyncio
+pytestmark = [pytest.mark.asyncio, pytest.mark.upstream("model", "live_tools", live_only=True)]
 
 _BROWSER_TOOLS = {
     "listBrowserPage", "openBrowserPage", "readPage", "navigatePage", "clickElement",

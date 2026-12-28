@@ -1,6 +1,6 @@
 # 目录用途
 
-`runtime/` 负责实时 context ledger、detail store、composer、reconciliation 和 stream accumulator 的运行时适配。
+`runtime/` 负责detail store、composer、reconciliation 和 stream accumulator 的运行时适配。
 
 职责沿数据流分层，按“实时来源与流输入 → 请求编译 → 持久化 detail”查找：
 
@@ -8,10 +8,9 @@
 runtime/
 ├── context_sources/       来源 identity、revision 与待发送 delta 的内存协调
 ├── stream_accumulator.py  Provider stream → 当前 execution 的 item draft
-├── ledger.py              实时 contribution 记录与稳定排序
 ├── reconciliation.py      history view 与 source overlay 的 revision 对账
 ├── prefix_compiler.py     canonical facts → Provider 请求前缀
-├── composer.py            ContextRequestPlan 组装与 request hash
+├── composer.py            直接消费同一已提交快照的有序来源，组装 ContextRequestPlan 和请求摘要
 ├── summary_compiler.py    独立摘要候选请求
 └── detail_*               受保护 detail 的 manifest、envelope 和 SQLite 正文读取
     ├── detail_manifest.py typed identity、locator 与登记记录校验

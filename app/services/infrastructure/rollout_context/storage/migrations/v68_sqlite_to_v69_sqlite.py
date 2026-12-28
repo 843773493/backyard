@@ -6,7 +6,7 @@ from pathlib import Path
 
 from app.core.identifier import create_uuid_hex
 from app.core.sqlite_state import load_sql, utc_now_text
-from app.domain.itemized.serde.registry import parse_context_ref
+from app.domain.itemized.serde.registry import parse_frozen_context_ref
 from app.services.infrastructure.rollout_context.storage.rollout_maintenance_owner import (
     migrate_schema_snapshot,
 )
@@ -24,10 +24,11 @@ def upgrade_rollout_v68(connection: sqlite3.Connection, *, jsonl: Path) -> None:
             "FROM compaction_history_ranges history LEFT JOIN item_catalog item "
             "USING(item_id,source_revision)",
         ):
-            source = parse_context_ref(json.loads(raw))
-            if (source.ref_type != "canonical_item" or (source.ref_id, source.source_revision) != (item_id, revision)
-                    or not source.session_id or not source.thread_id or not source.content_hash
-                    or (stored_hash is not None and source.content_hash != stored_hash)):
+            value = json.loads(raw)
+            source = parse_frozen_context_ref(value)
+            if (source.ref_type != "canonical_item" or (source.ref_id, value["source_revision"]) != (item_id, revision)
+                    or not source.session_id or not source.thread_id or not value["content_hash"]
+                    or (stored_hash is not None and value["content_hash"] != stored_hash)):
                 raise ValueError(f"source-mismatch: 压缩原文来源与已冻结范围不一致: {item_id}")
         migrate_schema_snapshot(
             connection, current_version=68, to_version=69, migration_name="v68_sqlite_to_v69_sqlite",

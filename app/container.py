@@ -44,7 +44,6 @@ from app.core.mounted_workspaces import MountedWorkspace, MountedWorkspaceRegist
 from app.core.path_utils import (
     SessionCatalogComponents,
     catalog_provider_scope,
-    get_backyard_home,
     get_session_catalog_components,
     get_user_config_root,
     workspace_context,
@@ -75,6 +74,7 @@ from app.runtime.derived_tools import build_derived_tools
 from app.runtime.runtime_ports import DEFAULT_RUNTIME_CLOCK_PORTS, RuntimeClockPorts
 from app.runtime.workspace_plugin import load_workspace_plugin
 from app.schemas.gateway.service_plugin import PluginBinding, PluginState
+from app.schemas.internal_v2.agent_memory import MemoryTarget
 from app.services.business.agent_memory_service import AgentMemoryService
 from app.services.business.agent_service import AgentService
 from app.services.business.agent_tool_settings.catalog import AgentToolCatalog
@@ -136,7 +136,13 @@ from app.services.business.session_turn_history import (
 from app.services.business.terminal_resources.owner import TerminalResourceOwner
 from app.services.business.thread_deletion import ThreadDeletionService
 from app.services.business.thread_idle_compaction import ThreadIdleCompaction
-from app.services.infrastructure.agent_memory.store import AgentMemoryStore
+from app.services.infrastructure.agent_memory.observation import MemoryEvent
+from app.services.infrastructure.agent_memory.store import AgentMemoryStore, MemoryView
+from app.services.infrastructure.agent_memory.view import (
+    EMPTY_MEMORY_VIEW,
+    CombinedMemoryView,
+    combine_memory_views,
+)
 from app.services.infrastructure.artifact_service import ArtifactService
 from app.services.infrastructure.attachment_blob_catalog.maintenance import (
     AttachmentMaintenanceLock,
@@ -196,8 +202,16 @@ from app.services.infrastructure.resource_platform.registry.semantic_registry im
     ResourceRegistry,
     ResourceRegistryCapture,
 )
+from app.services.infrastructure.resource_platform.sources.personal_sources import (
+    PersonalSources,
+)
 from app.services.infrastructure.resource_platform.sources.resource_navigation import (
     ResourceNavigation,
+)
+from app.services.infrastructure.resource_platform.sources.user_data_observation import (
+    InstructionEvent,
+    InstructionView,
+    UserInstructions,
 )
 from app.services.infrastructure.resource_platform.sources.workspace_file_resources import (
     WorkspaceFileResourceRegistry,
@@ -606,6 +620,8 @@ class WorkspaceContainerRegistry:
         self._project_root = project_root
         self._clock_ports = clock_ports
         self._containers: dict[str, AppContainer] = {}
+        self._personal_memory = PersonalSources(MemoryEvent)
+        self._user_instructions = PersonalSources(InstructionEvent)
         self._catalog_components: dict[str, SessionCatalogComponents] = {}
         self._pending_catalog_closes: set[str] = set()
         self._closed = False
@@ -667,6 +683,8 @@ class WorkspaceContainerRegistry:
                             workspace_root=mount.workspace_root,
                             startup_mount=mount,
                             clock_ports=self._clock_ports,
+                            personal_memory=self._personal_memory,
+                            user_instructions=self._user_instructions,
                         )
                     components = self.get_catalog_components(
                         mount.workspace_root / ".bkyd" / "sessions", mount.workspace_id
@@ -752,6 +770,8 @@ class WorkspaceContainerRegistry:
 
 def _build_app_container(
     *,
+    personal_memory: PersonalSources[MemoryView],
+    user_instructions: PersonalSources[InstructionView],
     project_root: str | Path | None = None,
     workspace_root: str | Path | None = None,
     startup_mount: MountedWorkspace | None = None,
@@ -833,6 +853,7 @@ def _build_app_container(
         startup_mount=startup_mount,
         instruction_file_resolver=resolve_instruction_file,
     )
+    config_service.prepare_installed_defaults()
     plugin_hooks = WorkspacePluginHooks(workspace_id, resolved_workspace_root, config_service)
     session_creation_service.on_main_thread_created = partial(plugin_hooks.notify, "thread.created", source="main")
     bindings = workspace_plugin_bindings_for_root(
@@ -865,35 +886,55 @@ def _build_app_container(
     )
     attachment_blob_store.bind_file_operations(workspace_service.file_operations)
     construction.callback(workspace_service.close)
+    workspace_session_context_transport = GatewaySessionContextClient(
+        workspace_id=workspace_id,
+        backend_generation=os.environ.get("BACKYARD_BACKEND_GENERATION"),
+        gateway_url=os.environ.get("BACKYARD_GATEWAY_URL"),
+        config_service=config_service,
+        local_token_supplier=get_gateway_local_token,
+    )
+    config_service.bind_gateway_requests(workspace_session_context_transport.requests)
     terminal_plugin_client = TerminalPluginClient(
         config_service=config_service,
         workspace_id=workspace_id,
     )
     browser_plugin_client = BrowserPluginClient(workspace_id=workspace_id, config_service=config_service)
-    workspace_session_context_transport = GatewaySessionContextClient(
-        gateway_url=os.environ.get("BACKYARD_GATEWAY_URL"),
-        config_service=config_service,
-        local_token_supplier=get_gateway_local_token,
-    )
     workspace_session_context_client = GatewayContextQueryService(
         transport=workspace_session_context_transport,
         resource_search=workspace_session_context_transport.resource_search,
     )
-    communication_transport = GatewayCommunicationClient(
-        config_service=config_service,
-    )
+    communication_transport = GatewayCommunicationClient(workspace_session_context_transport.requests)
 
     artifact_outputs = ToolOutputStore(workspace_root=resolved_workspace_root)
-    memory_home = get_backyard_home()
-    memory_store = AgentMemoryStore(memory_home)
+    memory_store = AgentMemoryStore.workspace(resolved_workspace_root, workspace_id)
     construction.callback(memory_store.close)
+    gateway_connection = workspace_session_context_transport.requests.connection
+
+    def read_user_instructions() -> UserInstructions | None:
+        gateway_id = get_current_gateway_id()
+        return user_instructions.current(gateway_id, gateway_connection) if gateway_id else None
+
+    def read_memory_view() -> CombinedMemoryView:
+        project = memory_store.published_view
+        gateway_id = get_current_gateway_id()
+        if gateway_id is None and not project.entries:
+            return EMPTY_MEMORY_VIEW
+        target = MemoryTarget(gateway_id=gateway_id or require_current_gateway_id("项目记忆"), workspace_id=workspace_id)
+        personal = personal_memory.current(target.gateway_id, gateway_connection)
+        if personal is None:
+            return combine_memory_views(project, target, None, None)
+        view, origin = personal
+        source = MemoryTarget(gateway_id=origin.gateway_id, connection_id=origin.connection_id)
+        return combine_memory_views(project, target, view, source, store=memory_store)
+
     rollout_checkpoint_runtime = RolloutCheckpointRuntime(
         sessions_dir=resolved_sessions_root,
         attachment_store=attachment_blob_store,
         tool_outputs=artifact_outputs,
         # 停用贡献后仍按空快照撤回此前已采用的来源。没有既有采用记录时不会登记空来源。
         frozen_context_sources=TEAM_CONTEXT_SOURCES,
-        read_memory_view=lambda: memory_store.read_view(workspace_id),
+        read_memory_view=read_memory_view,
+        read_user_instructions=read_user_instructions,
     )
     checkpointer = rollout_checkpoint_runtime.saver
     executions = rollout_checkpoint_runtime.storage.executions
@@ -918,7 +959,9 @@ def _build_app_container(
         config_service=config_service,
     )
     config_service.set_mcp_cleanup_provider(mcp_catalog_owner.cleanup_diagnostics)
+    tool_selection_store = ToolSelectionStore(backyard_root=resolved_backyard_root)
     mcp_connection_service = McpConnectionService(
+        selection=tool_selection_store,
         owner=mcp_catalog_owner, store=workspace_activity_service.store, workspace_id=workspace_id,
     )
     async def composer_skill_catalog() -> PublishedSkillCatalog:
@@ -982,7 +1025,6 @@ def _build_app_container(
         if isinstance(session_path_resolver, SessionCatalogPathResolver)
         else None,
     )
-    tool_selection_store = ToolSelectionStore(backyard_root=resolved_backyard_root)
     mcp_connection_wait_handler = McpConnectionWaitHandler(
         connections=mcp_connection_service, saver=checkpointer, events=job_event_bus,
         config=config_service, selection=tool_selection_store, sessions=session_service,
@@ -1077,10 +1119,7 @@ def _build_app_container(
         project_root=resolved_project_root,
         event_service=job_event_bus.event_channel_service,
         workspace_id=workspace_id,
-        gateway_connection=GatewayTransportConnection(
-            gateway_url=os.environ.get("BACKYARD_GATEWAY_URL"), config_service=config_service,
-        ),
-        gateway_token_supplier=get_gateway_local_token,
+        gateway_requests=workspace_session_context_transport.requests,
         file_paths=workspace_service.file_paths,
         artifact_reader=read_artifact,
         gateway_skill_updates=config_service.get_gateway_skill_update_policy(),
@@ -1093,8 +1132,7 @@ def _build_app_container(
         raise RuntimeError("Workspace 资源导航未绑定显式身份")
     text_mutations = WorkspaceTextMutationOwner(paths=workspace_service.file_paths, gateway=GatewayTextMutation(
         workspace_id=workspace_id,
-        connection=GatewayTransportConnection(gateway_url=os.environ.get("BACKYARD_GATEWAY_URL"), config_service=config_service),
-        local_token_supplier=get_gateway_local_token,
+        requests=workspace_session_context_transport.requests,
     ))
     terminal_resource_owner = TerminalResourceOwner(
         working_directories=attachment_blob_store,
@@ -1120,7 +1158,8 @@ def _build_app_container(
         offer_published_name=lambda *args: session_title_service.fork_published(*args),
         idle=idle_compaction,
     )
-    user_question_service = UserQuestionService(sessions=session_service, store=checkpointer.user_questions, events=job_event_bus.event_channel_service)
+    user_question_service = UserQuestionService(sessions=session_service, store=checkpointer.user_questions,
+        events=job_event_bus.event_channel_service, activity=workspace_activity_service)
     thread_notice_service = ThreadNoticeService(
         sessions=session_service, store=checkpointer.thread_notices, streams=message_stream_store,
         compaction_failure=summarization_compactor.notice_is_failed,
@@ -1142,8 +1181,9 @@ def _build_app_container(
         text_mutations=text_mutations,
         provider_usage=provider_usage,
         file_sender=workspace_service.file_operations.server_sender,
-        gateway_channel_client=GatewayChannelClient(workspace_id=workspace_id,
-            connection=GatewayTransportConnection(gateway_url=os.environ.get("BACKYARD_GATEWAY_URL"), config_service=config_service)),
+        gateway_channel_client=GatewayChannelClient(
+            workspace_id=workspace_id, requests=workspace_session_context_transport.requests,
+        ),
     )
     # ThreadResidency：30 分钟 idle 卸载判定器（OpenSpec 2.8/8.8-A）。debug 服务把
     # 已核实的 claim 相位单向推送为 thread 的 idle blocker；tracker 评估时再通过
@@ -1221,6 +1261,10 @@ def _build_app_container(
         )
         return registry, activation, skills, start_publication
 
+    def bind_user_data(gateway_id: str) -> None:
+        for sources in (personal_memory, user_instructions):
+            sources.bind(gateway_id, gateway_connection, get_gateway_local_token, resource_platform.process_root_scope)
+
     agent_execution_service = AgentExecutionService(
         model_logs=model_logs,
         workspace_id=workspace_id,
@@ -1236,6 +1280,7 @@ def _build_app_container(
         external_resource_leases=external_resource_leases,
         workspace_file_resource_registry=workspace_file_resource_registry,
         gateway_skill_sources=resource_platform.gateway_skill_sources,
+        bind_user_data=bind_user_data,
         # 精确 thread 的真实 generation scope、lease 与 idle unload 共用同一 owner。
         residency_tracker=thread_residency_tracker,
         prepare_thread_resources=prepare_thread_resources,
@@ -1335,6 +1380,7 @@ def _build_app_container(
         dispatch_waiting_reason=dispatch_waiting_reason,
         model_queue_wait=partial(queued_model_wait, config_service),
     )
+    executions.on_composer_adopted = job_service.notify_execution_input_changed
     session_service.bind_job_service(job_service)
     session_catalog_service.bind_job_service(job_service)
     session_turn_history_service = SessionTurnHistoryService(
@@ -1438,6 +1484,7 @@ def _build_app_container(
     )
     dependency_provider.set_session_communication_service(session_communication_service)
     checkpointer.bind_collaboration_adoption(session_communication_service.input_adoption)
+    checkpointer.read_wait_result = session_communication_service.observations.read_wait_result
     job_service.bind_communication_withdrawal(session_communication_service.settle_composer_withdrawals)
     terminal_completion_notification_service = TerminalCompletionNotificationService(
         terminal_client=terminal_resource_owner,
@@ -1640,6 +1687,7 @@ def _build_app_container(
             await agent_memory_service.retire_local_history(session_id)
             trace_event_store.notify_evidence_changed(session_id)
             await session_stop_service.drain_for_deletion(session_id)
+            await run_sync_shielded(llm_request_log_reader.pending.discard_for_delete, session_id)
             async with SessionLifecycleGate(resolved_sessions_root).exclusive(session_id):
                 session_service.settle_abandoned_context_controls(session_id)
                 runtime_source_dispatcher.recover_context_publications(session_id)
@@ -1807,6 +1855,8 @@ def _build_app_container(
 
 def build_app_container(
     *,
+    personal_memory: PersonalSources[MemoryView] | None = None,
+    user_instructions: PersonalSources[InstructionView] | None = None,
     project_root: str | Path | None = None,
     workspace_root: str | Path,
     startup_mount: MountedWorkspace | None = None,
@@ -1821,6 +1871,8 @@ def build_app_container(
         workspace_id = load_or_create_workspace_id(resolved_root)
         with workspace_context(workspace_id, resolved_root):
             container = _build_app_container(
+                personal_memory=personal_memory or PersonalSources(MemoryEvent),
+                user_instructions=user_instructions or PersonalSources(InstructionEvent),
                 project_root=project_root,
                 workspace_root=resolved_root,
                 startup_mount=startup_mount,

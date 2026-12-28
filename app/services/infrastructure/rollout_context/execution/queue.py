@@ -16,6 +16,7 @@ from app.domain.itemized.execution_admission import (
     ExecutionAdmission,
     InternalExecutionIntent,
     TurnExecutionIdentity,
+    TurnExecutionInterrupt,
 )
 from app.domain.itemized.execution_queue import (
     ComposerPendingRecord,
@@ -33,6 +34,7 @@ from app.domain.itemized.execution_queue import (
 from app.domain.itemized.hashing import sha256_jcs
 from app.domain.model_plan import ExecutionModelPlanBinding
 from app.domain.persistent_task_storage import normalize_task_trigger
+from app.domain.session_stop import ThreadInterruptBinding
 from app.schemas.internal_v2.pending_request import (
     PendingRequestSummaryDTO,
     PendingRequestSummaryListDTO,
@@ -187,7 +189,7 @@ class RolloutExecutionQueueMixin:
                 turn_id: TurnExecutionState(*row)
                 for turn_id in turn_ids
                 if (row := connection.execute(
-                    "SELECT e.job_id,e.execution_id,q.phase,e.outcome,p.execution_id "
+                    "SELECT e.job_id,e.execution_id,q.phase,e.outcome,p.execution_id,p.pause_id "
                     "FROM turn_records t JOIN executions e "
                     "ON e.execution_id=COALESCE(t.last_execution_id,t.initial_execution_id) "
                     "JOIN execution_queue q ON q.execution_id=e.execution_id AND q.checkpoint_ns='' "
@@ -690,8 +692,71 @@ class RolloutExecutionQueueMixin:
         except RolloutNotMaterializedError:
             return None
 
+    def _turn_interrupt_event(
+        self, connection: sqlite3.Connection, session_id: str, thread_id: str, execution_id: str,
+    ) -> TurnExecutionInterrupt | None:
+        row = connection.execute(
+            "SELECT control_kind,entity_type,entity_id,payload_json FROM control_events WHERE control_id=?",
+            (f"turn-interrupt:{execution_id}",),
+        ).fetchone()
+        if row is None:
+            return None
+        if row[:3] != ("interrupt.requested", "execution", execution_id):
+            raise RuntimeError("Turn 中断控制事件身份冲突")
+        raw = json.loads(row[3])
+        request = TurnExecutionInterrupt(**{**raw, "admission": ExecutionAdmission(**raw["admission"])})
+        actual = self.execution_admission(
+            session_id, thread_id=thread_id, execution_id=execution_id, writer_connection=connection,
+        )
+        if request.admission != actual:
+            raise RuntimeError("Turn 中断与原 execution admission 不一致")
+        return request
+
+    def turn_execution_interrupt(self, admission: ExecutionAdmission) -> TurnExecutionInterrupt | None:
+        with self._storage.read_connection(admission.session_id, admission.thread_id) as reader:
+            request = self._turn_interrupt_event(reader, admission.session_id, admission.thread_id, admission.execution_id)
+            if request is not None and request.admission != admission:
+                raise ValueError("Turn 中断读取与精确 admission 不一致")
+            return request
+
+    def request_turn_execution_interrupt(self, request: TurnExecutionInterrupt) -> TurnExecutionInterrupt | str:
+        """同一写事务裁决自然终态与打断。重复提交保留第一次冻结的时间和提示。"""
+        admission = request.admission
+        session_id, thread_id = admission.session_id, admission.thread_id
+        with self._storage.write_connection(session_id, thread_id) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            existing = self._turn_interrupt_event(connection, session_id, thread_id, admission.execution_id)
+            if existing is not None:
+                if existing.admission != admission or (
+                    existing.interrupt_request_id == request.interrupt_request_id and existing.payload != request.payload
+                ):
+                    raise ValueError("Turn 中断重试与原请求冲突")
+                return existing
+            if self.execution_admission(session_id, thread_id=thread_id, execution_id=admission.execution_id,
+                                        writer_connection=connection) != admission:
+                raise ValueError("Turn 中断提交与精确 admission 不一致")
+            terminal = read_terminal_result(connection, execution_id=admission.execution_id, turn_id=admission.turn_id)
+            if terminal is not None:
+                return terminal.outcome
+            current = connection.execute(
+                "SELECT t.last_execution_id,q.phase FROM turn_records t JOIN execution_queue q "
+                "ON q.execution_id=t.last_execution_id AND q.job_id=? "
+                "WHERE t.turn_id=? AND t.session_id=? AND t.thread_id=? AND q.checkpoint_ns=''",
+                (admission.job_id, admission.turn_id, session_id, thread_id),
+            ).fetchone()
+            if current is None or current[0] != admission.execution_id or current[1] not in {"claimed", "started"}:
+                raise ValueError("Turn 中断目标不再占用原执行槽")
+            self._insert_queue_control(
+                connection, "interrupt.requested", "execution", admission.execution_id,
+                f"turn-interrupt:{admission.execution_id}",
+                {"admission": asdict(admission), "interrupt_request_id": request.interrupt_request_id,
+                 "reason": request.reason, "reminder": request.reminder, "response_metadata": request.response_metadata},
+            )
+            self._storage._commit_connection(connection)
+            return request
+
     def bind_thread_interrupt(self, session_id: str, thread_id: str, *,
-                              operation_id: str, execution_id: str | None) -> str | None:
+                              operation_id: str, binding: ThreadInterruptBinding) -> ThreadInterruptBinding:
         control_id = f"thread-interrupt:{thread_id}:{operation_id}"
         with self._storage.write_connection(session_id, thread_id) as connection:
             connection.execute("BEGIN IMMEDIATE")
@@ -699,17 +764,17 @@ class RolloutExecutionQueueMixin:
                 "SELECT payload_json FROM control_events WHERE control_id=?", (control_id,),
             ).fetchone()
             if existing is not None:
-                return json.loads(existing[0])["execution_id"]
-            self._insert_thread_control(connection, "thread.interrupt.bound", thread_id, control_id,
-                                        {"execution_id": execution_id})
+                return ThreadInterruptBinding.model_validate_json(existing[0])
+            self._insert_queue_control(connection, "thread.interrupt.bound", "thread", thread_id, control_id,
+                                        binding.model_dump(mode="json"))
             self._storage._commit_connection(connection)
-        return execution_id
+        return binding
 
-    def _insert_thread_control(self, connection: sqlite3.Connection, kind: str, thread_id: str,
+    def _insert_queue_control(self, connection: sqlite3.Connection, kind: str, entity_type: str, entity_id: str,
                                control_id: str, payload: dict[str, object]) -> None:
         timestamp = utc_now_text()
         sequence = self._storage._insert_control(
-            connection, kind, "thread", thread_id, None, None, None,
+            connection, kind, entity_type, entity_id, None, None, None,
             payload, control_id, timestamp, control_id=control_id,
         )
         connection.execute(
@@ -736,8 +801,8 @@ class RolloutExecutionQueueMixin:
             pause = self._read_queue_pause(connection, session_id, thread_id, "")
             assert pause is not None
             if control_id is not None:
-                self._insert_thread_control(
-                    connection, "thread.pause.accepted", thread_id, control_id,
+                self._insert_queue_control(
+                    connection, "thread.pause.accepted", "thread", thread_id, control_id,
                     {"pause_id": pause.pause_id, "execution_id": pause.execution_id},
                 )
             self.commit_execution(connection, session_id, thread_id)
@@ -868,6 +933,9 @@ class RolloutExecutionQueueMixin:
                     connection, checkpoint_ns=checkpoint_ns, completed_execution_id=completed_execution_id,
                 )
                 self._activate_queued_context(connection, record, checkpoint_ns=checkpoint_ns)
+            else:
+                # 已领取的旧代在独占接管时先恢复写入边界，覆盖目录已结清后进程退出的窗口。
+                self._storage.reconcile_execution_tail(connection, session_id, thread_id)
             connection.execute(
                 "UPDATE execution_queue SET phase='claimed',claim_owner=?,claim_generation=claim_generation+1,updated_at=? "
                 "WHERE checkpoint_ns=? AND job_id=? AND claim_generation=?",

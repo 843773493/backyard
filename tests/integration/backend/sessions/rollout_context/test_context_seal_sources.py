@@ -34,8 +34,6 @@ pytestmark = pytest.mark.parametrize("registry_db", ["protected"], indirect=True
 def canonical_reader(registry_db, request):
     saver, session, connection, _accepted = registry_db
     storage = saver._storage.storage
-    # 从冷回执开始核对同次 prepare 的正文复用；跨调用的暖回执另有验收。
-    storage._catalog_body_validation_cache = integrity.CatalogBodyValidationCache()
     thread = storage.main_thread_id(session)
     sequence, item_id, offset, length = connection.execute(
         "SELECT item_sequence,item_id,jsonl_offset,jsonl_length FROM item_catalog ORDER BY item_sequence LIMIT 1",
@@ -57,26 +55,18 @@ def canonical_reader(registry_db, request):
 
 
 @pytest.mark.parametrize("scoped", [False, True])
-def test_canonical_readers_copy_only_when_validation_scope_retains_items(
-    canonical_reader, monkeypatch, scoped,
-):
+def test_canonical_readers_share_immutable_items_only_in_scope(canonical_reader, scoped):
     storage, session, thread, _connection, _item_id, read = canonical_reader
     jsonl = storage.jsonl_path(session, thread_id=thread)
     before = jsonl.read_bytes()
-    copy = integrity.deepcopy
-    copied = []
-
-    def observe(item):
-        copied.append(item.item_id)
-        return copy(item)
-
-    monkeypatch.setattr(integrity, "deepcopy", observe)
     with storage.catalog_body_validation_scope() if scoped else nullcontext():
         first = read()
-        expected = first.to_dict()
-        first.producer_ref["producer_id"] = "caller mutation"
-        assert read().to_dict() == expected
-    assert len(copied) == (2 if scoped else 0)
+        with pytest.raises(TypeError):
+            first.producer_ref["producer_id"] = "caller mutation"
+        second = read()
+        assert (first is second) == scoped
+        assert first == second
+    assert read() is not first
     assert jsonl.read_bytes() == before
 
 
@@ -84,20 +74,22 @@ def test_canonical_readers_reuse_validated_bytes_but_recheck_projection(
     canonical_reader, monkeypatch,
 ):
     storage, session, thread, connection, item_id, read = canonical_reader
-    original_line = integrity.canonical_json_line
+    original_line = integrity.CanonicalItemRecord.from_dict
     validations = []
 
     def observe(value):
         validations.append(value)
         return original_line(value)
 
-    monkeypatch.setattr(integrity, "canonical_json_line", observe)
+    monkeypatch.setattr(integrity.CanonicalItemRecord, "from_dict", staticmethod(observe))
     with storage.catalog_body_validation_scope():
         storage.initialize(session, thread_id=thread)
-        assert len(validations) == 1
+        assert not validations
         first = read()
+        assert len(validations) == 1
         original = first.to_dict()
-        first.producer_ref["producer_id"] = "caller mutation"
+        with pytest.raises(TypeError):
+            first.producer_ref["producer_id"] = "caller mutation"
         second = read()
         assert second.to_dict() == original
         assert len(validations) == 1
@@ -174,7 +166,7 @@ def test_wire_seal_reads_canonical_once_and_validates_after_projection(
     monkeypatch.setattr(saver._storage.storage, "read_ref_items", read)
     monkeypatch.setattr(saver, "_project_context_projection", project)
     monkeypatch.setattr(saver, "_validate_snapshot_sources", validate)
-    result = prepare("one-source-read", request_messages=tool_messages, target_format=target_format)
+    result = prepare("one-source-read", request_messages=tool_messages, target_format=target_format, exact_replay=True)
     expected_refs = tuple(
         entry.ref for entry in result["snapshot"].selection
         if entry.ref.ref_type == "canonical_item" and entry.included
@@ -204,8 +196,8 @@ def test_wire_seal_rejects_nested_payload_mutation_after_first_projection(
             return result
         content = next(item for item in args[3].values() if item.semantic_kind == "assistant_output")
         assert isinstance(content.payload, list)
-        content.payload[0]["text"] = "投影后正文已改变"
         events.append("project-mutate")
+        content.payload[0]["text"] = "投影后正文已改变"
         return result
 
     def validate(*args, **kwargs):
@@ -214,9 +206,9 @@ def test_wire_seal_rejects_nested_payload_mutation_after_first_projection(
 
     monkeypatch.setattr(saver, "_project_context_projection", project)
     monkeypatch.setattr(saver, "_validate_snapshot_sources", validate)
-    with pytest.raises(ValueError, match="source-mismatch: context plan ref 与 canonical item 不一致"):
-        prepare("mutated-local-source", request_messages=tool_messages, target_format=target_format)
-    assert events == ["project-mutate", "validate"]
+    with pytest.raises(TypeError, match="不可修改"):
+        prepare("mutated-local-source", request_messages=tool_messages, target_format=target_format, exact_replay=True)
+    assert events == ["project-mutate"]
     assert connection.execute("SELECT count(*) FROM context_assemblies").fetchone() == (0,)
     assert connection.execute("SELECT plan_state FROM context_plans").fetchall() == [("unsealed",)]
     assert manager.prepare_pending() == pending
@@ -233,7 +225,7 @@ def test_full_audit_rejects_storage_damage_after_projection(
     path = storage.jsonl_path(session, thread_id=thread)
     original_project = saver._project_context_projection
     original_bytes = path.read_bytes()
-    damaged_bytes = original_bytes.replace("独立草稿".encode(), "损坏草稿".encode())
+    damaged_bytes = original_bytes.replace(b'"status":"completed"', b'"status":"malformed"')
     assert original_bytes != damaged_bytes and len(original_bytes) == len(damaged_bytes)
 
     def project(*args, **kwargs):
@@ -241,7 +233,7 @@ def test_full_audit_rejects_storage_damage_after_projection(
         if not during_wire_seal():
             return result
         if damage == "catalog":
-            connection.execute("UPDATE item_catalog SET content_hash='forged-after-projection'")
+            connection.execute("UPDATE item_catalog SET payload_length=payload_length+1")
             connection.commit()
         else:
             path.write_bytes(damaged_bytes)
@@ -249,11 +241,11 @@ def test_full_audit_rejects_storage_damage_after_projection(
 
     monkeypatch.setattr(saver, "_project_context_projection", project)
     # wire 使用已读取并校验的不可变副本；后续磁盘篡改由完整审计报告，不在每次写入重扫历史。
-    result = prepare("storage-damage-after-projection", target_format=target_format)
+    result = prepare("storage-damage-after-projection", target_format=target_format, exact_replay=True)
     assert result["snapshot"].sealed
     assert any(message.content == "独立草稿" for message in result["messages"])
     assert connection.execute("SELECT plan_state FROM context_plans").fetchall() == [("sealed",)]
-    error = "catalog 与 JSONL identity 不一致" if damage == "catalog" else "schema/content 非法"
+    error = "payload_length 不一致" if damage == "catalog" else "schema/content 非法"
     with pytest.raises(RuntimeError, match=error):
         storage.validate_index(session, thread)
     assert path.read_bytes() == (original_bytes if damage == "catalog" else damaged_bytes)
@@ -292,7 +284,7 @@ def test_wire_seal_keeps_plan_and_prefix_validation_before_source_read(
         else (ItemSchemaError, "selection.plan_ordinal 必须从 0 连续递增")
     )
     with pytest.raises(error, match=match):
-        prepare("wire-first-error", target_format=target_format)
+        prepare("wire-first-error", target_format=target_format, exact_replay=True)
     assert connection.execute("SELECT count(*) FROM context_assemblies").fetchone() == (0,)
     assert manager.prepare_pending() == pending
 

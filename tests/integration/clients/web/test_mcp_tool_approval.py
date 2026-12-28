@@ -10,15 +10,12 @@ import subprocess
 
 import pytest
 
-from app.domain.itemized.serialization import normalize_wire_request
-from app.services.infrastructure.rollout_context.checkpoint.saver import (
-    RolloutCheckpointSaver,
-)
 from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414 - 正式 Workbench 构建装具
 )
 from tests.support.api_helpers import create_session
 from tests.support.api_waiters import wait_for_job_done
+from tests.support.mcp.approvals import APPROVAL_RESULT, assert_approval_requests
 from tests.support.mcp.approvals import (
     approval_plan as approval_plan,  # noqa: PLC0414 - 同一模型响应资产
 )
@@ -52,7 +49,7 @@ def approval_browser():
                 env={**os.environ, **temporary_environment, "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": executable,
                      "BACKYARD_BROWSER_ARTIFACTS": str(artifacts), "BACKYARD_BROWSER_FIXTURE": json.dumps({
                          "baseUrl": base_url, "sessionTitle": title, "workspaceId": case.mount.workspace_id,
-                         "sessionId": session_id, "threadId": thread_id,
+                         "sessionId": session_id, "threadId": thread_id, "approvalResult": APPROVAL_RESULT,
                      })})
         (artifacts / "browser.raw").write_text(result.stdout + result.stderr)
         (artifacts / "receipt.json").write_text(json.dumps({"command": command, "exit_code": result.returncode}))
@@ -84,10 +81,4 @@ async def test_web_edits_and_rejects_original_tool_calls(
                    and message.get("tool_call_id") in {call["id"] for call in calls}]
         assert {message["tool_call_id"] for message in results} == {call["id"] for call in calls}
         assert any("浏览器明确拒绝第二个调用" in str(message["content"]) for message in results)
-        with RolloutCheckpointSaver(case.mount.workspace_root / ".bkyd/sessions") as saver:
-            for record in records:
-                with saver._storage.storage.read_connection(session, thread) as connection:
-                    assembly_id, = connection.execute("SELECT assembly_id FROM context_assemblies WHERE model_call_id=?", (record["identity"]["model_call_id"],)).fetchone()
-                assembly = saver.get_context_assembly(session, thread, assembly_id=assembly_id)
-                assert assembly.request_hash_preimage == normalize_wire_request(record["request"])
-                assembly.validate_hashes()
+        assert_approval_requests(case.mount.workspace_root, session, thread, records)

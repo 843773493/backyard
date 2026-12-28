@@ -25,6 +25,8 @@ app/agents/tools/
 
 # 规范
 
+- 遵循[Thread 自循环与用户操作](../../../AGENTS.md#thread-自循环与用户操作)。工具自己绑定原目标、参数与操作身份，按业务权限、版本和回执执行。不得把批准票据当作默认执行前提，也不得让工具等到用户回答、登录或操作窗口。拒绝和待本人处理都要按原调用返回可辨识结果。
+
 - 每个模块围绕一个清晰工具领域命名。
 - 工具失败时直接抛出明确错误，不返回虚假默认值。
 - 工具所需运行时依赖通过 factory 参数显式传入。目录构造不绑定 Thread；custom 工具调用归属只从 `CustomToolFactoryContext.invocation_context.thread_binding` 取得，调用前明确核验，不能再增重复 session_id 或 inspection 身份。Skill／工具发现的目录与执行共用原参数声明，声明不带假回调。

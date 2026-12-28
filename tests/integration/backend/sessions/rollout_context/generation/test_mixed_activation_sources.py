@@ -10,6 +10,7 @@ import pytest
 
 from app.core.path_utils import get_session_path_resolver
 from app.domain.itemized.hashing import canonical_json_bytes
+from app.domain.itemized.identity.tool_call_identity import split_scoped_tool_call_id
 from app.services.infrastructure.resource_platform.derivation.types import (
     ResourceSnapshot,
 )
@@ -37,7 +38,7 @@ from tests.support.rollout.request_snapshots import read_retained_request_snapsh
 from tests.support.sealed_request_audit import audit_sealed_requests
 
 
-@pytest.mark.parametrize("source_case", [{"managed_gateway": True}], indirect=True)
+@pytest.mark.parametrize("source_case", [{"managed_gateway": True, "request_log_records": 5}], indirect=True)
 async def test_mixed_sources_keep_turn_agents_and_call_frozen_skill(
     source_case: RuntimeSourceCase, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -56,7 +57,7 @@ async def test_mixed_sources_keep_turn_agents_and_call_frozen_skill(
     write_sources(0)
     config_path = case.workspace / ".bkyd/workspace.jsonc"
     config = read_jsonc_object(config_path)
-    context_config = config.setdefault("context", {})
+    context_config = config["settings"]["workspace"].setdefault("context", {})
     assert isinstance(context_config, dict)
     activation_config = context_config.setdefault("resource_activation", {})
     assert isinstance(activation_config, dict)
@@ -91,6 +92,30 @@ async def test_mixed_sources_keep_turn_agents_and_call_frozen_skill(
     main = await case.client.get(f"/api/v1/sessions/{session}/main-thread")
     assert main.status_code == 200, main.text
     thread = main.json()["data"]["thread_id"]
+    saver = case.container.checkpointer
+    read_payload = saver.read_resource_activation_payload
+    freeze_context = saver.freeze_context_for_provider
+    submitted_groups = []
+    catalogs = []
+    chains = []
+
+    def observe_submission(*args, **kwargs):
+        submitted_groups.append(tuple(
+            scoped[1] if (scoped := split_scoped_tool_call_id(message.tool_call_id)) else message.tool_call_id
+            for message in kwargs["request_messages"] if message.type == "tool"
+        ))
+        return freeze_context(*args, **kwargs)
+
+    def observe_read(snapshot, binding, **kwargs):
+        result = read_payload(snapshot, binding, **kwargs)
+        if binding.resource_kind == "skill" and binding.facet == "catalog":
+            catalogs.append((snapshot, kwargs.get("read_snapshot")))
+        if binding.resource_kind == "workspace_agents" and binding.facet == "chain":
+            chains.append((snapshot, kwargs.get("read_snapshot")))
+        return result
+
+    monkeypatch.setattr(saver, "read_resource_activation_payload", observe_read)
+    monkeypatch.setattr(saver, "freeze_context_for_provider", observe_submission)
     first, second, third = await case.plan(session, [
         _tool_reply("skill_load", {"name": name}, "mixed-load-a"),
         _tool_reply("skill_load", {"name": name}, "mixed-load-b"),
@@ -161,7 +186,12 @@ async def test_mixed_sources_keep_turn_agents_and_call_frozen_skill(
         assert current[:len(previous)] == previous
         assert [row["role"] for row in current[len(previous):len(previous) + 2]] == ["assistant", "tool"]
 
-    saver = case.container.checkpointer
+    # 工具还会独立读取原调用的目录，只核对五次模型准备所用的同一激活与读取事务。
+    assert len(chains) == len(calls)
+    assert submitted_groups == [(), ("mixed-load-a",), ("mixed-load-b",), (), ("mixed-load-c",)]
+    for activation, reader in chains:
+        assert reader is not None and reader.closed
+        assert any(activation is frozen and reader is current for frozen, current in catalogs)
     originals = {row.model_call_id: canonical_json_bytes(row.to_dict())
                  for row in read_retained_request_snapshots(saver._storage, session, thread)}
     resolver = get_session_path_resolver(case.workspace / ".bkyd/sessions")
@@ -179,7 +209,7 @@ async def test_mixed_sources_keep_turn_agents_and_call_frozen_skill(
             assembly = assemblies[call]
             assert canonical_json_bytes(assembly.to_dict()) == originals[call]
             activation = cold.load_sealed_resource_activation(session, thread_id=thread,
-                assembly_id=assembly.assembly_id, plan_hash=assembly.plan_hash, request_hash=assembly.request_hash)
+                assembly_id=assembly.assembly_id, model_call_id=assembly.model_call_id)
             assert (activation.owner_session_id, activation.owner_thread_id) == (session, thread)
             assert activation.activation_policy.to_dict() == expected_policy
             catalog = skill_catalog_from_activation(activation, lambda snapshot, binding:

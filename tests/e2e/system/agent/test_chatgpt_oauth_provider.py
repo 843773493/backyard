@@ -1,22 +1,34 @@
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
 from collections.abc import Generator
 from pathlib import Path
-from typing import Any
 
 import httpx
 import pytest
 
+from configs.runtime import read_jsonc_object
 from tests.harness.python.run_context import TestRunContext
+from tests.harness.python.upstream import UpstreamSelection
 from tests.support.api_helpers import (
     patch_main_thread_selection,
     read_llm_request_logs,
     with_message_run_operation_id,
 )
 from tests.support.api_waiters import wait_for_job_done
+from tests.support.model_stream.config import (
+    gateway_client as gateway_client,  # noqa: PLC0414
+)
+from tests.support.model_stream.config import (
+    live_workspace_config as live_workspace_config,  # noqa: PLC0414
+)
+from tests.support.model_stream.live_requests import (
+    live_composition,
+    read_live_requests,
+)
 from tests.support.paths import output_root_for_test
 from tests.support.processes.workspace import (
     close_backend_process,
@@ -24,17 +36,6 @@ from tests.support.processes.workspace import (
 )
 from tests.support.trace import get_trace_payload
 from tests.support.workspaces import prepare_test_workspace
-
-
-def _chatgpt_auth_sources() -> tuple[Path, Path]:
-    user_home = Path.home()
-    backyard_home = Path(
-        os.environ.get("BACKYARD_HOME", str(user_home / ".backyard"))
-    ).expanduser()
-    return (
-        backyard_home / "auth" / "chatgpt" / "auth.json",
-        user_home / ".codex" / "auth.json",
-    )
 
 
 async def _send_agent_message(
@@ -49,8 +50,6 @@ async def _send_agent_message(
             "run": {
                 "mode": "single_agent",
                 "agent_id": "default",
-                "max_steps": 4,
-                "timeout_seconds": 180,
             },
         }),
     )
@@ -59,16 +58,6 @@ async def _send_agent_message(
     job = await wait_for_job_done(client, job_id, max_attempts=180)
     assert job["status"] in {"completed", "succeeded"}, job
     return job_id
-
-
-def _contains_mapping_key(value: Any, target: str) -> bool:
-    if isinstance(value, dict):
-        return target in value or any(
-            _contains_mapping_key(item, target) for item in value.values()
-        )
-    if isinstance(value, list):
-        return any(_contains_mapping_key(item, target) for item in value)
-    return False
 
 
 def _cache_read_tokens(log: dict) -> int | None:
@@ -118,11 +107,13 @@ def e2e_backend_process(
     e2e_workspace_config_path: str,
     e2e_backend_port: int,
     is_debug: bool,
+    module_upstream: UpstreamSelection,
 ) -> Generator[subprocess.Popen[str], None, None]:
     """使用隔离 BACKYARD_HOME 启动真实后端，并在结束后删除测试凭据。"""
-    litellm_auth, codex_auth = _chatgpt_auth_sources()
+    litellm_auth = module_upstream.account_home("oauth") / "auth/chatgpt/auth.json"
+    codex_auth = module_upstream.codex_home() / "auth.json"
     if not litellm_auth.is_file() and not codex_auth.is_file():
-        pytest.skip("需要 Backyard ChatGPT OAuth 或 Codex OAuth 凭据")
+        pytest.fail("UNMET_PREREQUISITE: 需要 Backyard ChatGPT OAuth 或 Codex OAuth 凭据")
 
     context = TestRunContext.from_test_file(Path(request.node.path))
     isolated_home = context.backyard_home_for_node("chatgpt-oauth")
@@ -142,23 +133,29 @@ def e2e_backend_process(
         isolated_config_dir / "workspace_schema.jsonc",
     )
 
-    if litellm_auth.is_file():
-        target_auth = token_dir / "auth.json"
-        shutil.copyfile(litellm_auth, target_auth)
-        target_auth.chmod(0o600)
+    request.addfinalizer(lambda: shutil.rmtree(token_dir))
+    source = litellm_auth if litellm_auth.is_file() else codex_auth
+    target_auth = token_dir / ("auth.json" if source == litellm_auth else "codex/auth.json")
+    target_auth.parent.mkdir(exist_ok=True, mode=0o700)
+    shutil.copyfile(source, target_auth)
+    target_auth.chmod(0o600)
 
     debugpy_port = (
         int(os.environ["BACKYARD_E2E_BACKEND_DEBUGPY_PORT"])
         if is_debug
         else None
     )
+    asgi_app, observer_env = live_composition(context.run_root / "artifacts", target="oauth")
     handle = start_backend_process(
+        asgi_app=asgi_app,
         workspace_root=e2e_workspace_root_path,
         port=e2e_backend_port,
         log_name="chatgpt-oauth-provider-e2e",
         debugpy_port=debugpy_port,
         backyard_home=isolated_home,
         env_overrides={
+            **observer_env,
+            "CODEX_HOME": str(token_dir / "codex"),
             "CHATGPT_TOKEN_DIR": str(token_dir),
             "CHATGPT_AUTH_FILE": "auth.json",
         },
@@ -167,14 +164,17 @@ def e2e_backend_process(
         yield handle.process
     finally:
         close_backend_process(handle)
-        shutil.rmtree(isolated_home, ignore_errors=True)
 
 
-@pytest.mark.live_model
+@pytest.mark.upstream("oauth", live_only=True)
 @pytest.mark.asyncio
 async def test_backup_4_chatgpt_oauth_hits_prompt_cache_with_stable_session(
-    client: httpx.AsyncClient,
+    gateway_client: httpx.AsyncClient, request: pytest.FixtureRequest, e2e_workspace_config_path: str,
 ) -> None:
+    client = gateway_client
+    artifacts = TestRunContext.from_test_file(request.path).run_root / "artifacts"
+    llm = read_jsonc_object(Path(e2e_workspace_config_path))["settings"]["workspace"]["llm"]
+    model = llm["providers"]["backup_4"]["models"]["default"]["model"]
     create_response = await client.post(
         "/api/v1/sessions",
         json={"title": "ChatGPT OAuth Provider E2E", "agent_id": "default"},
@@ -237,7 +237,7 @@ async def test_backup_4_chatgpt_oauth_hits_prompt_cache_with_stable_session(
     ]
     assert selected_logs
     assert all(
-        log.get("request", {}).get("model_name") == "gpt-5.6-luna"
+        log.get("request", {}).get("model_name") == model
         for log in selected_logs
     ), selected_logs
     assert all(log.get("response", {}).get("error") is None for log in selected_logs), (
@@ -247,11 +247,13 @@ async def test_backup_4_chatgpt_oauth_hits_prompt_cache_with_stable_session(
         attempts = log.get("upstream", {}).get("attempts") or []
         assert attempts, log
         for attempt in attempts:
-            upstream_request = attempt.get("request") or {}
-            assert not _contains_mapping_key(
-                upstream_request,
-                "provider_part_id",
-            ), upstream_request
+            assert "request" not in attempt
+            ref = attempt["sealed_dispatch"]
+            for sent in read_live_requests(artifacts, ref["callback_model_call_id"]):
+                assert sent["identity"]["session_id"] == session_id
+                assert sent["identity"]["thread_id"] == ref["thread_id"]
+                assert not sent["has_provider_part_id"]
+                assert sent["session_header_matches"]
 
     traces_response = await client.get(
         f"/api/v1/sessions/{session_id}/traces",
@@ -274,19 +276,19 @@ async def test_backup_4_chatgpt_oauth_hits_prompt_cache_with_stable_session(
     first_log = logs_by_job[first_job_id][-1]
     second_log = logs_by_job[second_job_id][-1]
     third_log = logs_by_job[third_job_id][-1]
-    assert first_log["request"]["model_name"] == "gpt-5.6-luna"
+    assert first_log["request"]["model_name"] == model
 
     cached_tokens = [
         _cache_read_tokens(first_log),
         _cache_read_tokens(second_log),
         _cache_read_tokens(third_log),
     ]
-    upstream_cache_keys = [
-        log["upstream"]["attempts"][-1]["response"]["prompt_cache_key"]
-        for log in (first_log, second_log, third_log)
-    ]
+    for log in (first_log, second_log, third_log):
+        attempt = log["upstream"]["attempts"][-1]
+        assert "prompt_cache_key" not in attempt["response"]
+        call = attempt["sealed_dispatch"]["callback_model_call_id"]
+        assert json.loads((artifacts / "live-requests" / f"{call}.cache").read_text(encoding="utf-8")) is True
     print(f"\n[chatgpt-oauth-prompt-cache] cached_tokens={cached_tokens}")
-    assert upstream_cache_keys == [session_id, session_id, session_id]
     subsequent_cached_tokens = [
         value for value in cached_tokens[1:] if value is not None
     ]

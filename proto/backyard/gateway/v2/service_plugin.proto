@@ -291,6 +291,7 @@ message PluginPackageManifest {
   repeated ServicePluginManifest plugins = 7;
   PluginPackageTarget target = 8;
   optional bool redistributable = 9;
+  repeated string executables = 10;
 }
 
 message PluginRuntimeTarget {
@@ -513,6 +514,24 @@ message PluginUninstallResultDTO {
 message PluginTarget {
   string gateway_id = 1;
   optional string gateway_connection_id = 2;
+}
+
+// 仅在用户选择桌面服务时列出本机已认证的入站连接，不表示已获对端授权。
+message ReverseDesktopChannelDTO {
+  string gateway_id = 1;
+  string gateway_connection_id = 2;
+  string reverse_channel_id = 3;
+}
+
+message ReverseDesktopDirectoryDTO {
+  repeated ReverseDesktopChannelDTO items = 1;
+}
+
+message ReverseDesktopBindingDTO {
+  ReverseDesktopChannelDTO channel = 1;
+  string registration_id = 2;
+  string instance_id = 3;
+  string package_version = 4;
 }
 
 // 已安装的静态配置贡献；读取不要求运行实例，也不制造绑定。

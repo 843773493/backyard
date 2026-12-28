@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 from collections.abc import AsyncIterator, Generator
@@ -9,8 +10,15 @@ import httpx
 import pytest
 
 from app.core.mounted_workspaces import MountedWorkspace
+from configs.runtime import read_jsonc_object
 from tests.harness.python.run_context import TestRunContext
-from tests.support.model_stream.config import prepare_e2e_model_stream_config
+from tests.harness.python.upstream import UpstreamSelection
+from tests.harness.python.upstream_assets import register_recording
+from tests.support.model_stream.config import (
+    ModelStreamRecording,
+    ModelStreamReplay,
+    prepare_e2e_model_stream_config,
+)
 from tests.support.paths import output_root_for_test
 from tests.support.ports import TestFilePorts, e2e_ports_for_file
 from tests.support.processes.gateway import reset_gateway_persistent_state
@@ -19,7 +27,9 @@ from tests.support.processes.workspace import (
     start_backend_process,
     workspace_backend_id_for_root,
 )
-from tests.support.voice_live_upstream import live_voice_upstream as live_voice_upstream
+from tests.support.voice_live_upstream import (
+    live_voice_upstream as live_voice_upstream,  # noqa: PLC0414
+)
 from tests.support.workspaces import (
     install_test_workspace_config,
     prepare_default_test_workspace,
@@ -27,14 +37,6 @@ from tests.support.workspaces import (
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
-    parser.addoption(
-        "--live-voice-tests", action="store_true",
-        help="显式启用请求真实 OpenAI 上游的语音工作台验收",
-    )
-    parser.addoption(
-        "--live-tool-tests", action="store_true",
-        help="显式启用会请求真实上游的 Agent 工具用例",
-    )
     parser.addoption(
         "--live-tool-plan", default="default",
         help="真实工具用例使用的现有测试模型方案 ID",
@@ -44,15 +46,6 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         action="store_true",
         default=False,
         help="仅运行一个 Docker E2E 时保留该测试启动的宿主机和容器内进程",
-    )
-    parser.addoption(
-        "--model-stream-mode",
-        choices=("off", "record", "replay"),
-        default=os.getenv("BACKYARD_E2E_MODEL_STREAM_MODE"),
-        help=(
-            "覆盖显式 model stream E2E 的运行模式；off 走真实模型且不录制，"
-            "record 走真实模型并录制，replay 使用现有 fixture"
-        ),
     )
 
 
@@ -88,10 +81,10 @@ def e2e_workspace_root_path(request: pytest.FixtureRequest) -> str:
 
 
 @pytest.fixture(scope="module")
-def e2e_config_path() -> str:
-    return str(
-        Path.cwd().resolve() / "configs" / "tests" / "workspace" / "default.jsonc"
-    )
+def e2e_config_path(module_upstream: UpstreamSelection) -> str:
+    dependency = "composer_prediction" if "composer_prediction" in module_upstream.dependencies else "model"
+    name = "default.jsonc" if module_upstream.mode_for(dependency) == "replay" else "live.jsonc"
+    return str(Path.cwd() / "configs/tests/workspace" / name)
 
 
 @pytest.fixture(scope="module")
@@ -102,32 +95,66 @@ def e2e_model_stream_config_path() -> str | None:
 
 
 @pytest.fixture(scope="module")
-def e2e_model_stream_mode(request: pytest.FixtureRequest) -> str | None:
-    return request.config.getoption("model_stream_mode")
+def e2e_model_environment(
+    request: pytest.FixtureRequest, module_upstream: UpstreamSelection, e2e_workspace_config_path: str,
+    e2e_model_stream_runtime_config_path: str | None,
+) -> dict[str, str]:
+    """只给受测后端所选主模型的密钥，不给备用模型或驱动。"""
+    dependency = "composer_prediction" if "composer_prediction" in module_upstream.dependencies else "model"
+    if module_upstream.mode_for(dependency) == "replay":
+        if e2e_model_stream_runtime_config_path is None:
+            return {}
+        return {"TEST_REPLAY_API_KEY": "replay-test-key"}
+    plan = (request.config.getoption("--live-tool-plan") if "live_tools" in module_upstream.dependencies
+            else module_upstream.model_plan)
+    config = read_jsonc_object(Path(e2e_workspace_config_path))
+    plans = config["settings"]["workspace"]["llm"]["model_plans"]
+    provider = plans[plan]["primary"]["provider_id"]
+    options = config["profiles"][f"provider.{provider}"]["settings"]["model_options"]
+    key = options.get("api_key", "")
+    if not key.startswith("${") or not key.endswith("}"):
+        pytest.fail(f"UNMET_PREREQUISITE: 方案 {plan} 需要单独声明认证来源")
+    return module_upstream.credentials(dependency, key[2:-1])
+
+
+@pytest.fixture(scope="module")
+def e2e_model_stream_inputs() -> dict:
+    """可录放场景提供本次合成输入规则；真实模型正文仍逐请求核验。"""
+    return {}
 
 
 @pytest.fixture(scope="module")
 def e2e_model_stream_runtime_config_path(
     request: pytest.FixtureRequest,
     e2e_model_stream_config_path: str | None,
-    e2e_model_stream_mode: str | None,
+    module_upstream: UpstreamSelection,
+    e2e_model_stream_inputs: dict,
 ) -> str | None:
     if e2e_model_stream_config_path is None:
-        if e2e_model_stream_mode in {"record", "replay"}:
-            pytest.fail(
-                "--model-stream-mode=record/replay 需要当前 E2E 文件提供 "
-                "e2e_model_stream_config_path"
-            )
+        if module_upstream.mode_for("model") == "record" or "composer_prediction" in module_upstream.dependencies:
+            pytest.fail("录制前须声明 e2e_model_stream_config_path")
         return None
 
     context = TestRunContext.from_test_file(Path(request.node.path))
+    runtime = context.runtime_root_for_node(request.node.nodeid)
+    recorded_root = None
+    if module_upstream.dependencies & {"model", "composer_prediction"}:
+        nodes = tuple(item.nodeid for item in request.session.items if item.path == request.path
+                      and "e2e_model_stream_runtime_config_path" in item.fixturenames)
+        recording = ModelStreamRecording.start(
+            context, e2e_model_stream_config_path, upstream=module_upstream, nodes=nodes,
+            inputs=e2e_model_stream_inputs, artifacts_dir=context.run_root / "artifacts",
+        )
+        recorded_root = recording.replay_root(runtime)
+        register_recording(request.config, nodes, recording)
     return str(
         prepare_e2e_model_stream_config(
             e2e_model_stream_config_path,
-            runtime_root=context.runtime_root_for_node(request.node.nodeid),
+            runtime_root=runtime,
+            recorded_fixture_root=recorded_root,
             # 后端与 transport 按模块复用，录制归本次文件运行，不能挂在首个用例下。
             artifacts_dir=context.run_root / "artifacts",
-            mode=e2e_model_stream_mode,
+            upstream=module_upstream,
         )
     )
 
@@ -142,6 +169,12 @@ def e2e_workspace_config_path(
         config_path=Path(e2e_config_path),
         schema_path=Path.cwd().resolve() / "configs" / "workspace_schema.jsonc",
     )
+    if Path(e2e_config_path).name == "live.jsonc":
+        # 只复用工作区的 Agent、工具和开发设置；真实模型方案由 live.jsonc 完整声明。
+        common = read_jsonc_object(Path.cwd() / "configs/tests/workspace/default.jsonc")["settings"]["workspace"]
+        live = read_jsonc_object(target_path)
+        live["settings"]["workspace"].update({key: value for key, value in common.items() if key != "llm"})
+        target_path.write_text(json.dumps(live, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return str(target_path)
 
 
@@ -162,8 +195,18 @@ def e2e_startup_mount() -> MountedWorkspace | None:
 
 
 @pytest.fixture(scope="module")
-def e2e_backend_composition() -> tuple[str, dict[str, str]]:
+def fixed_provider() -> ModelStreamReplay | None:
+    """需要手写协议输出与现场共用流程的模块显式导入对应装具。"""
+    return None
+
+
+@pytest.fixture(scope="module")
+def e2e_backend_composition(fixed_provider: ModelStreamReplay | None) -> tuple[str, dict[str, str]]:
     """模块显式选择测试 composition；普通 E2E 保持生产入口。"""
+    if fixed_provider:
+        return "tests.support.e2e_control.backend_app:app", {
+            **fixed_provider.environment, "TEST_REPLAY_API_KEY": "replay-test-key",
+        }
     return "app.main:app", {}
 
 
@@ -176,6 +219,7 @@ def e2e_backend_process(
     is_debug: bool,
     e2e_model_stream_runtime_config_path: str | None,
     e2e_backend_composition: tuple[str, dict[str, str]],
+    e2e_model_environment: dict[str, str],
 ) -> Generator[subprocess.Popen[str], None, None]:
     if not Path(e2e_workspace_config_path).is_file():
         raise FileNotFoundError(f"E2E 工作区配置不存在: {e2e_workspace_config_path}")
@@ -189,6 +233,7 @@ def e2e_backend_process(
     )
     asgi_app, composition_environment = e2e_backend_composition
     env_overrides.update(composition_environment)
+    env_overrides.update(e2e_model_environment)
     handle = start_backend_process(
         startup_mount=e2e_startup_mount,
         workspace_root=e2e_workspace_root_path,

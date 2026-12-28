@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Literal
 from app.abstractions.internal_message import PreparedInternalMessage
 from app.core.shielded_cleanup import run_sync_shielded
 from app.domain.itemized.execution_admission import ExecutionAdmission
-from app.schemas.internal_v2.goal import GoalStatus, SessionGoalStateDTO
+from app.schemas.internal_v2.goal import GoalModelState, GoalStatus, SessionGoalStateDTO
 from app.schemas.internal_v2.job import JobDTO
 from app.schemas.internal_v2.task_usage import TaskDispatchDTO
 from app.services.business.persistent_tasks.goal import (
@@ -54,41 +54,54 @@ class GoalWork:
         return self.session_id, goal.thread_id
 
 
+async def _settle_budget(runtime: PersistentTaskRuntime, admission: ExecutionAdmission, state: GoalModelState) -> bool:
+    """只给已绑定的原执行记账，返回本次执行是否属于该目标。"""
+    entry = await run_sync_shielded(runtime.store.goal_job_accounting, state.goal_id, admission.job_id)
+    if entry is None or entry.execution is None or entry.execution.execution_id != admission.execution_id:
+        return False
+    if state.status == GoalStatus.active:
+        progress, elapsed = await execution_sample(runtime, admission.job_id, entry.execution)
+        if progress.total_tokens > entry.tokens:
+            await runtime.goals.account_job(
+                admission.session_id, job_id=admission.job_id, tokens=progress.total_tokens, elapsed_seconds=elapsed,
+                goal_id=state.goal_id, expected_control_revision=state.control_revision,
+            )
+    return True
+
+
 async def prepare_goal_context(runtime: PersistentTaskRuntime, admission: ExecutionAdmission) -> bool:
     """批次闭合之后结算已提交调用；返回本次是否只允许无工具收尾。"""
     session_id, thread_id, job_id = admission.session_id, admission.thread_id, admission.job_id
-    state = await run_sync_shielded(runtime.store.goal_model_state, session_id)
-    if state is None:
-        return False
-    if state.status == GoalStatus.active and state.token_budget is not None:
-        goal = await runtime.goals.get(session_id)
-        entry = goal.accounted_jobs.get(job_id) if goal is not None else None
-        if entry is not None and entry.execution is not None and entry.execution.execution_id == admission.execution_id:
-            progress, elapsed = await execution_sample(runtime, job_id, entry.execution)
-            if progress.total_tokens > entry.tokens:
-                await runtime.goals.account_job(
-                    session_id, job_id=job_id, tokens=progress.total_tokens, elapsed_seconds=elapsed, goal_id=goal.goal_id,
-                    expected_control_revision=state.control_revision,
+    sampled_goal_id = None
+    owned = False
+    while True:
+        state, published = await runtime.store.goal_model_input(session_id, thread_id)
+        if state is None:
+            return False
+        if sampled_goal_id != state.goal_id and (
+            state.status == GoalStatus.budget_limited or (state.status == GoalStatus.active and state.token_budget is not None)
+        ):
+            owned = await _settle_budget(runtime, admission, state)
+            sampled_goal_id = state.goal_id
+            # 记账可能已触达限额，或等待期间目标已被替换。按最新控制事实发布。
+            continue
+        if not published:
+            message = goal_state_message(state)
+            key = f"{GOAL_STATE_SOURCE}:{state.control_revision}"
+            if runtime._dispatcher.context_published(
+                session_id, thread_id, message, source_id=GOAL_STATE_SOURCE, idempotency_key=key, context_mode="state",
+            ) is None:
+                await runtime._dispatcher.publish_context(
+                    session_id, thread_id, message, source_id=GOAL_STATE_SOURCE, idempotency_key=key, context_mode="state",
                 )
-        state = await run_sync_shielded(runtime.store.goal_model_state, session_id)
-        assert state is not None  # 清除仍有原槽位的停用事实。
-    message = goal_state_message(state)
-    key = f"{GOAL_STATE_SOURCE}:{state.control_revision}"
-    if runtime._dispatcher.context_published(
-        admission.session_id, admission.thread_id, message, source_id=GOAL_STATE_SOURCE,
-        idempotency_key=key, context_mode="state",
-    ) is None:
-        await runtime._dispatcher.publish_context(
-            admission.session_id, admission.thread_id, message, source_id=GOAL_STATE_SOURCE,
-            idempotency_key=key, context_mode="state",
-        )
-    if state.status != GoalStatus.budget_limited:
-        return False
-    goal = await runtime.goals.get(session_id)
-    entry = goal.accounted_jobs.get(job_id) if goal is not None and goal.goal_id == state.goal_id else None
-    return entry is not None and entry.execution is not None and entry.execution.execution_id == admission.execution_id and (
-        await run_sync_shielded(runtime._saver.execution_queue_record, session_id, thread_id, job_id)
-    ).task_trigger == "goal"
+            if not runtime.store.confirm_goal_publication(session_id, thread_id, state):
+                continue
+        if state.status != GoalStatus.budget_limited or not owned:
+            return False
+        record = await run_sync_shielded(runtime._saver.execution_queue_record, session_id, thread_id, job_id)
+        current, _ = await runtime.store.goal_model_input(session_id, thread_id)
+        if current == state:
+            return record.task_trigger == "goal"
 
 
 def require_goal_revision_for_model_call(

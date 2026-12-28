@@ -78,8 +78,7 @@ async def test_snapshot_control_frame_matches_http_snapshot_payload(
 ) -> None:
     api, store, session_id, turn_id = message_stream_api
     # 两次真实 store 模型生命周期，块归属不能被当前模型身份覆盖。
-    monkeypatch.setattr(store_module, "MESSAGE_STREAM_MAX_BYTES", 1_000)
-    monkeypatch.setattr(store_module, "MESSAGE_STREAM_RETAINED_BYTES", 260)
+    monkeypatch.setattr(store_module, "MESSAGE_STREAM_TRANSCRIPT_REPLAY_EVENTS", 4)
     writer = await store.open(thread_id=store._path_resolver.main_thread_id(session_id), session_id=session_id, turn_id=turn_id)
     for attempt in range(1, 3):
         model_call_id = f"model_{attempt}"
@@ -108,10 +107,6 @@ async def test_snapshot_control_frame_matches_http_snapshot_payload(
         )
     # 终态快照让订阅在推送控制帧后自然结束，同时覆盖 resumable=False。
     await writer.commit("stream.failed", {"code": "execution_lost", "message": "后端重启", "resumable": False, "after_interrupt_requested": False})
-
-    # 新 store 只读原持久快照及日志，不由测试补写恢复所需的块身份。
-    cold_store = MessageStreamStore(path_resolver=store._path_resolver)
-    api.dependency_overrides[get_message_stream_store] = lambda: cold_store
 
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=api),

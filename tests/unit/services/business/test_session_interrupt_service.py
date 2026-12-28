@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 import json
+import threading
 from collections.abc import Iterator
 from contextlib import closing, nullcontext
 from datetime import UTC, datetime
@@ -23,6 +25,7 @@ from app.domain.itemized.execution_admission import (
     ExecutionAdmission,
     InternalExecutionIntent,
     TurnExecutionIdentity,
+    TurnExecutionInterrupt,
 )
 from app.domain.itemized.execution_queue import ExecutionQueueInput
 from app.domain.itemized.mutation_intents import MutationIntentOwner
@@ -30,7 +33,10 @@ from app.prompting import PromptSection, internal_message_factory
 from app.schemas.internal_v2.common import ControlAction, JobStatus, RunMode
 from app.schemas.internal_v2.job import JobControlRequest, JobControlResponseDTO, JobDTO
 from app.services.business.session_interrupt_service import SessionInterruptService
-from app.services.infrastructure.message_stream_store import MessageStreamStore
+from app.services.infrastructure.message_stream_store import (
+    MessageStreamStore,
+    MessageStreamTerminalError,
+)
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
@@ -113,7 +119,7 @@ class FakeJobService:
 
 
 
-@pytest.mark.parametrize("registration", ["none", "scope", "inbox"])
+@pytest.mark.parametrize("registration", ["none", "scope", "inbox", "during_commit"])
 async def test_reminder_failure_still_cancels_frozen_job_and_registered_scope(registration):
     session_id = "ses_019b782883b57e5b8a8f9d1b7645266d"
     thread_id = "thr_019bef80066f7038ae8e88ccb2e5e2eb"
@@ -130,40 +136,85 @@ async def test_reminder_failure_still_cancels_frozen_job_and_registered_scope(re
     )
     jobs = FakeJobService(job, admission)
     failure = RuntimeError("reminder 写入失败")
+    loop = asyncio.get_running_loop()
+    writing, release = asyncio.Event(), threading.Event()
+
+    def blocked_reminder(**_kwargs):
+        loop.call_soon_threadsafe(writing.set)
+        assert release.wait(5)
+        raise failure
+
     messages = SimpleNamespace(
         execution_queue_record=Mock(return_value=SimpleNamespace(
             cursor=SimpleNamespace(admission=admission), turn_started_at=None,
         )),
-        submit_system_reminder=Mock(side_effect=failure),
+        submit_system_reminder=Mock(side_effect=blocked_reminder),
     )
-    writer = SimpleNamespace(turn_stream_id="stream_cancel", commit=AsyncMock(return_value={"type": "interrupt.requested"}))
-    streams = SimpleNamespace(open=AsyncMock(return_value=writer))
+
+    def commit(request):
+        nonlocal scope
+        if registration == "during_commit":
+            scope = registry.create(writer.turn_stream_id, admission=admission)
+        return request
+
+    messages.request_turn_execution_interrupt = Mock(side_effect=commit)
+    writer = SimpleNamespace(turn_stream_id="stream_cancel")
+    streams = SimpleNamespace(stage_interrupt=Mock(), project_interrupt=AsyncMock())
     sessions = SimpleNamespace(
         session_read_admission=lambda _session: nullcontext(),
         resolve_main_thread=AsyncMock(return_value=thread_id),
     )
     registry = TurnExecutionScopeRegistry()
-    scope = registry.create(writer.turn_stream_id) if registration != "none" else None
+    scope = registry.create(writer.turn_stream_id, admission=admission) if registration in {"scope", "inbox"} else None
     inbox = await AgentControlInbox.open(writer.turn_stream_id)
+    finish_abort = asyncio.Event()
+    commit_gate = asyncio.Lock()
+
+    async def abort(_reason):
+        assert not commit_gate.locked()
+        await finish_abort.wait()
+
     if registration == "inbox":
         registry.register_inbox(writer.turn_stream_id, inbox)
+        scope.register_abort(abort)
     service = SessionInterruptService(
         job_service=jobs, job_event_bus=FakeJobEventBus(), message_service=messages,
         message_stream_store=streams, session_service=sessions, execution_scope_registry=registry,
     )
+    delivery = asyncio.create_task(service.interrupt(session_id, commit_admission=commit_gate))
     try:
+        await asyncio.wait_for(writing.wait(), 2)
+        assert not delivery.done()
+        assert [request.action for request in jobs.control_requests] == [ControlAction.cancel]
+        if scope is not None:
+            assert scope.cancellation_signal.reason == "user_requested"
+        finish_abort.set()
+        assert jobs.user_interrupt.persist_reminder is not None
+        assert not jobs.user_interrupt.reminder_persisted
+        release.set()
         with pytest.raises(RuntimeError) as caught:
-            await service.interrupt(session_id)
+            await delivery
         assert caught.value is failure
         assert [request.action for request in jobs.control_requests] == [ControlAction.cancel]
         assert jobs.user_interrupt.request_id
         assert not jobs.user_interrupt.reminder_persisted
-        assert writer.commit.await_count == 1
+        messages.submit_system_reminder.side_effect = None
+        messages.submit_system_reminder.return_value = True
+        await asyncio.gather(jobs.user_interrupt.persist_reminder(), jobs.user_interrupt.persist_reminder())
+        original, retry = messages.submit_system_reminder.call_args_list
+        assert original == retry
+        assert retry.kwargs["event_identity"] == jobs.user_interrupt.request_id
+        assert jobs.user_interrupt.reminder_persisted
+        assert jobs.user_interrupt.persist_reminder is None
+        streams.project_interrupt.assert_awaited_once()
         if scope is not None:
             assert scope.cancellation_signal.reason == "user_requested"
         if registration == "inbox":
             assert inbox.get(jobs.user_interrupt.request_id).status == "consumed"
     finally:
+        finish_abort.set()
+        release.set()
+        await asyncio.gather(delivery, return_exceptions=True)
         if scope is not None:
             await scope.close()
         SessionInterruptState.clear(session_id, thread_id=thread_id)
@@ -355,6 +406,10 @@ async def test_user_interrupt_injects_system_reminder_before_task_cancel(
     message_stream_store = MessageStreamStore(
         path_resolver=get_session_path_resolver(tmp_path),
     )
+    claim = saver.claim_execution_queue(session_id, binding.thread_id, job_id=job_id,
+        claim_owner="interrupt-test", previous_generation=0)
+    saver.start_execution_queue(session_id, binding.thread_id, job_id=job_id,
+        claim_owner="interrupt-test", claim_generation=claim.claim_generation)
     await _persist_checkpoint(saver, binding, admission, user_message)
 
     SessionInterruptState.set(
@@ -590,6 +645,244 @@ async def test_interrupt_ignores_interrupt_pending_job(
     assert job_service.control_requests == []
 
 @pytest.fixture
+async def turn_interrupt_case(tmp_path, session_bundle_factory, interrupt_sessions):
+    session_id = "ses_019c75960c0c763d844344c4deaada6e"
+    session_bundle_factory(tmp_path, session_id)
+    binding = _thread_binding(tmp_path, session_id)
+    thread_id = binding.thread_id
+    with RolloutCheckpointSaver(sessions_dir=tmp_path) as saver:
+        _, admission, _ = _accept_user_execution(
+            saver, binding, job_id="job_interrupt", message_id="msg_interrupt", content="测试打断",
+        )
+        job_id = admission.job_id
+        claim = saver.claim_execution_queue(
+            session_id, thread_id, job_id=job_id, claim_owner="first-runtime", previous_generation=0,
+        )
+        saver.start_execution_queue(
+            session_id, thread_id, job_id=job_id, claim_owner="first-runtime", claim_generation=claim.claim_generation,
+        )
+        record = saver.execution_queue_record(session_id, thread_id, job_id)
+        messages = build_message_service(tmp_path, checkpointer=saver)
+        streams = MessageStreamStore(path_resolver=get_session_path_resolver(tmp_path))
+        jobs = FakeJobService(JobDTO(
+            job_id=job_id, message_id="msg_interrupt", session_id=session_id, thread_id=thread_id,
+            mode=RunMode.single_agent, status=JobStatus.streaming, entry_agent="default",
+            created_at=datetime.now(UTC), updated_at=datetime.now(UTC),
+        ), admission)
+        registry = TurnExecutionScopeRegistry()
+        service = SessionInterruptService(
+            session_service=interrupt_sessions, job_service=jobs, job_event_bus=FakeJobEventBus(),
+            message_service=messages, message_stream_store=streams, execution_scope_registry=registry,
+        )
+        try:
+            yield SimpleNamespace(
+                saver=saver, admission=admission, messages=messages, jobs=jobs, streams=streams,
+                registry=registry, service=service, record=record, session_id=session_id,
+            )
+        finally:
+            for stream_id in registry.active_ids():
+                await registry.close(stream_id)
+            SessionInterruptState.clear(session_id, thread_id=thread_id)
+
+
+@pytest.mark.asyncio
+async def test_accepted_interrupt_cancels_before_blocked_delta_and_keeps_admission_order(turn_interrupt_case, monkeypatch):
+    case = turn_interrupt_case
+    admission = case.admission
+    writer = await case.streams.open(
+        session_id=case.session_id, thread_id=admission.thread_id, turn_id=admission.turn_id,
+        job_id=admission.job_id, execution_id=admission.execution_id, started_at=case.record.turn_started_at,
+    )
+    scope = case.registry.create(writer.turn_stream_id, admission=admission)
+    case.registry.register_inbox(writer.turn_stream_id, await AgentControlInbox.open(writer.turn_stream_id))
+    await writer.commit("block.started", {"block_id": "text", "block_index": 0, "carrier_type": "reasoning"})
+    entered, release = asyncio.Event(), asyncio.Event()
+    commit = case.streams._commit_locked
+
+    async def block_delta(stream_id, kind, payload, **kwargs):
+        if kind == "block.delta":
+            entered.set()
+            await release.wait()
+        return await commit(stream_id, kind, payload, **kwargs)
+
+    def delta(text):
+        return writer.commit("block.delta", {
+            "block_id": "text", "operation": "append", "text": text, "carrier_type": "reasoning",
+        })
+
+    monkeypatch.setattr(case.streams, "_commit_locked", block_delta)
+    before = asyncio.create_task(delta("先到"))
+    await asyncio.wait_for(entered.wait(), 3)
+    delivery = asyncio.create_task(case.service.interrupt(case.session_id, interrupt_request_id="intr_one"))
+    try:
+        assert await asyncio.wait_for(scope.cancellation_signal.wait(), 3) == "user_requested"
+        assert await case.service.requested_interrupt_id(admission) == "intr_one"
+        assert not delivery.done()
+        assert len(case.jobs.control_requests) == 1
+        with pytest.raises(RuntimeError, match="已接受打断"):
+            case.saver.converge_execution(
+                case.session_id, thread_id=admission.thread_id, turn_id=admission.turn_id,
+                execution_id=admission.execution_id, outcome="completed_empty", turn_status="completed_empty",
+            )
+        late = asyncio.create_task(delta("迟到"))
+    finally:
+        release.set()
+        await asyncio.gather(before, delivery)
+    with pytest.raises(MessageStreamTerminalError, match="中断闸门"):
+        await late
+    events = await case.streams.list_events(session_id=case.session_id, turn_stream_id=writer.turn_stream_id)
+    assert [event["type"] for event in events] == ["stream.opened", "block.started", "block.delta", "interrupt.requested"]
+    assert events[2]["payload"]["text"] == "先到"
+    assert events[3]["event_id"] == "intr_one"
+
+
+@pytest.mark.asyncio
+async def test_early_job_exit_projects_accepted_interrupt_before_terminal_without_writer(turn_interrupt_case):
+    case = turn_interrupt_case
+    admission = case.admission
+    request = TurnExecutionInterrupt(
+        admission, "intr_early", "user_requested", "首次派发前打断", {"checkpoint_event_id": "intr_early"},
+    )
+    with pytest.raises(ValueError, match="缺少匹配"):
+        case.saver.mark_job_terminal_status(
+            session_id=case.session_id, thread_id=admission.thread_id, job_id=admission.job_id,
+            status="cancelled", interrupt_request_id=request.interrupt_request_id,
+        )
+    assert case.saver.request_turn_execution_interrupt(request) == request
+    case.streams.stage_interrupt(request)
+    assert case.saver.mark_job_terminal_status(
+        session_id=case.session_id, thread_id=admission.thread_id, job_id=admission.job_id,
+        status="cancelled", interrupt_request_id=request.interrupt_request_id,
+    )
+    await case.streams.publish_interrupt_terminal(case.saver, admission)
+    await case.streams.project_interrupt(request, started_at=case.record.turn_started_at)
+    writer = await case.streams.open_existing(
+        session_id=case.session_id, thread_id=admission.thread_id, turn_id=admission.turn_id,
+        execution_id=admission.execution_id,
+    )
+    events = await case.streams.list_events(session_id=case.session_id, turn_stream_id=writer.turn_stream_id)
+    assert [event["type"] for event in events] == ["stream.opened", "interrupt.requested", "stream.interrupted"]
+    assert events[-1]["payload"]["interrupt_request_id"] == "intr_early"
+
+
+@pytest.mark.asyncio
+async def test_terminal_commit_wins_before_stream_completion_is_projected(turn_interrupt_case):
+    case = turn_interrupt_case
+    admission = case.admission
+    case.saver.converge_execution(
+        case.session_id, thread_id=admission.thread_id, turn_id=admission.turn_id,
+        execution_id=admission.execution_id, outcome="completed_empty", turn_status="completed_empty",
+    )
+    result = await case.service.interrupt(case.session_id, interrupt_request_id="intr_late")
+    assert result.status == "completed"
+    assert not case.jobs.control_requests
+    assert await case.service.requested_interrupt_id(admission) is None
+    writer = await case.streams.open_existing(
+        session_id=case.session_id, thread_id=admission.thread_id, turn_id=admission.turn_id,
+        execution_id=admission.execution_id,
+    )
+    event = await writer.get_event("intr_late")
+    assert event["type"] == "interrupt.rejected" and event["payload"]["reason"] == "already_terminal"
+    await writer.close_from_execution(case.saver, admission)
+    assert (await writer.snapshot())["payload"]["stream_status"] == "completed"
+
+
+@pytest.mark.asyncio
+async def test_display_only_request_cannot_overrule_a_committed_natural_terminal(turn_interrupt_case):
+    case = turn_interrupt_case
+    admission = case.admission
+    writer = await case.streams.open(
+        session_id=case.session_id, thread_id=admission.thread_id, turn_id=admission.turn_id,
+        job_id=admission.job_id, execution_id=admission.execution_id, started_at=case.record.turn_started_at,
+    )
+    await writer.commit("interrupt.requested", {"interrupt_request_id": "prior", "reason": "user_requested"})
+    assert await case.service.requested_interrupt_id(admission) is None
+    case.saver.converge_execution(
+        case.session_id, thread_id=admission.thread_id, turn_id=admission.turn_id,
+        execution_id=admission.execution_id, outcome="completed_empty", turn_status="completed_empty",
+    )
+    await writer.close_from_execution(case.saver, admission)
+    assert (await writer.snapshot())["payload"]["stream_status"] == "completed"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["missing", "other", "accepted"])
+async def test_lost_control_reply_reconciles_only_the_original_rollout_command(turn_interrupt_case, monkeypatch, outcome):
+    case = turn_interrupt_case
+    failure = OSError("控制提交回执丢失")
+
+    def lose_reply(request):
+        if outcome == "accepted":
+            case.saver.request_turn_execution_interrupt(request)
+        if outcome == "other":
+            case.saver.request_turn_execution_interrupt(TurnExecutionInterrupt(
+                request.admission, "other", request.reason, request.reminder,
+                {**request.response_metadata, "checkpoint_event_id": "other"},
+            ))
+        raise failure
+
+    monkeypatch.setattr(case.messages, "request_turn_execution_interrupt", lose_reply)
+    with pytest.raises(OSError) as caught:
+        await case.service.interrupt(case.session_id, interrupt_request_id="original")
+    assert caught.value is failure
+    assert len(case.jobs.control_requests) == int(outcome == "accepted")
+    assert case.jobs.user_interrupt.request_id == ("original" if outcome == "accepted" else None)
+
+
+@pytest.mark.asyncio
+async def test_crash_after_turn_control_before_stream_or_reminder_is_unconfirmed(
+    turn_interrupt_case, tmp_path, empty_workspace_scope,
+):
+    from app.services.orchestration.workspace_runtime_lifecycle import (
+        WorkspaceRuntimeLifecycleService,
+    )
+
+    case = turn_interrupt_case
+    admission = case.admission
+    request = TurnExecutionInterrupt(
+        admission, "intr_crash", "user_requested", "本次打断未经停止确认",
+        {"checkpoint_event_id": "intr_crash", "source": "user_interrupt", "user_initiated": True},
+    )
+    assert case.saver.request_turn_execution_interrupt(request) == request
+    claim = SimpleNamespace(record=case.record, close=AsyncMock())
+    queue = SimpleNamespace(
+        startup_state=AsyncMock(return_value=((), [case.record])), claim=AsyncMock(return_value=claim),
+        read_input=AsyncMock(return_value=SimpleNamespace(
+            content="测试打断", message_id="msg_interrupt", message_created_at=case.record.updated_at,
+            execution_binding=case.record.input.execution_binding, agent_id="default", message_metadata={}, attachments=[],
+            gateway_id=None, request_id=None, created_at=case.record.updated_at, updated_at=case.record.updated_at,
+            queue_dispatch_policy="after_execution",
+        )),
+    )
+    streams = MessageStreamStore(path_resolver=get_session_path_resolver(tmp_path))
+    jobs = SimpleNamespace(restore_paused_threads=Mock(), advancement_paused=Mock(return_value=False))
+    with RolloutCheckpointSaver(sessions_dir=tmp_path) as cold:
+        runtime = WorkspaceRuntimeLifecycleService(
+            workspace_id=empty_workspace_scope[0], job_service=jobs, background_task_registry=Mock(),
+            trace_event_store=SimpleNamespace(append=AsyncMock()), message_stream_store=streams,
+            terminal_status_writer=cold, pending_tool_checkpoint_id=AsyncMock(side_effect=AssertionError("禁止重放")),
+            execution_queue_service=queue,
+        )
+        await runtime.reconcile_stale_executions()
+        writer = await streams.open_existing(
+            session_id=case.session_id, thread_id=admission.thread_id, turn_id=admission.turn_id,
+            execution_id=admission.execution_id,
+        )
+        assert (await writer.snapshot())["payload"]["stream_status"] == "failed"
+        await runtime.reconcile_stale_executions()
+        terminal = cold.execution_terminal_result(admission)
+        assert terminal.outcome == "execution_lost"
+        assert terminal.after_interrupt_requested and terminal.interrupt_request_id == "intr_crash"
+        assert cold.turn_execution_interrupt(admission) == request
+        reminders = [item for item in cold._storage.storage.read_item_projections(case.session_id, admission.thread_id)
+                     if item["semantic_kind"] == "runtime_notice"]
+        assert len(reminders) == 1 and request.reminder in str(reminders[0]["content"])
+        events = await streams.list_events(session_id=case.session_id, turn_stream_id=writer.turn_stream_id)
+        assert [event["type"] for event in events] == ["interrupt.requested", "stream.failed"]
+        assert events[-1]["payload"]["after_interrupt_requested"] and not events[-1]["payload"]["resumable"]
+
+
+@pytest.fixture
 async def internal_interrupt_case(tmp_path, session_bundle_factory, interrupt_sessions):
     session_id = "ses_019c75960c0c763d844344c4deaada6e"
     job_id = "job_internal_interrupt"
@@ -737,8 +1030,15 @@ async def test_internal_accepted_interrupt_cold_recovery_preserves_unconfirmed_s
         raise OSError("接受已提交但 lease 结算前进程退出")
 
     monkeypatch.setattr(case.saver, "_settle_internal_interrupt_lease", fail_lease_settlement)
-    with pytest.raises(OSError, match="lease 结算前"):
-        await case.service.interrupt(case.session_id)
+    registry = TurnExecutionScopeRegistry()
+    monkeypatch.setattr(case.service, "_execution_scope_registry", registry)
+    scope = registry.create(case.admission.execution_id, admission=case.admission)
+    try:
+        with pytest.raises(OSError, match="lease 结算前"):
+            await case.service.interrupt(case.session_id)
+        assert scope.cancellation_signal.reason == "user_requested"
+    finally:
+        await registry.close(case.admission.execution_id)
     assert [request.action for request in case.jobs.control_requests] == [ControlAction.cancel]
     accepted = case.saver.internal_execution_interrupt(case.admission)
     assert accepted is not None

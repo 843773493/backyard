@@ -153,12 +153,23 @@ def test_clone_and_append_share_frozen_blocks_and_keep_selection_independent(mem
 
 
 def test_shared_sparse_directory_does_not_adopt_sibling_pages(member_case):
-    _saver, _session, _thread, connection, members = member_case
+    saver, _session, _thread, connection, members = member_case
     original, sibling = "shared-members-source", "shared-members-target"
     with connection:
         connection.execute("BEGIN IMMEDIATE")
         pages = [store_block(connection, [member]) for member in members[:4]]
+        revision, = connection.execute("SELECT history_view_revision FROM database_meta").fetchone()
+        connection.execute("UPDATE branches SET head_view_id=? WHERE branch_id="
+                           "(SELECT active_branch_id FROM checkpoint_namespace_state WHERE checkpoint_ns='')", (original,))
+
+        def tail():
+            return saver._storage.storage.provider_preflight_tail(
+                connection, checkpoint_ns="", view_id=original, history_view_revision=revision,
+            )
+
+        assert tail()[:2] == (7, 127)
         replace_members(connection, original, [])
+        assert tail() is None
         source_set = make_members_writable(connection, original)
         publish_block_pages(connection, source_set, [(0, pages[0], None, None), (16, pages[2], None, None)])
         # 模拟冻结 Fork 中跳过整页的稀疏成员引用。
@@ -172,6 +183,7 @@ def test_shared_sparse_directory_does_not_adopt_sibling_pages(member_case):
         assert source_directory == target_directory
         assert (source_end, target_end) == (1, 3)
         assert read_members(connection, original) == [members[0], members[2]]
+        assert tail()[:2] == (16, 2)
         assert read_members(connection, sibling) == members[:4]
         publish_block_pages(connection, source_set, [(24, pages[3], None, None)])
         assert read_members(connection, original) == [members[0], members[2], members[3]]

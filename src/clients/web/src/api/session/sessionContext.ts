@@ -26,7 +26,7 @@ export async function readSessionContext(
   if (view === "assembly" && !options.assemblyRef) throw new Error("assembly view 缺少 assembly_ref");
   const response = await requestJson<APIResponse<SessionContextReadResultDTO>>(
     port, "/api/v1/context/read", {
-      method: "POST",
+      method: "POST", operation: "read",
       headers: { ...workspaceHeader(gatewayWorkspaceId), "Content-Type": "application/json" },
       signal: options.signal,
       body: JSON.stringify({

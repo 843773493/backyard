@@ -13,7 +13,11 @@ from threading import Lock
 from typing import NamedTuple, TypeVar
 
 from app.abstractions.execution_queue import QueuedModelWait
-from app.agents.sealed_assembly_dispatch import authorize_sealed_provider_send
+from app.agents.sealed_assembly_dispatch import (
+    authorize_sealed_provider_send,
+    provider_delivery_pending,
+)
+from app.core.execution_pause import current_execution_pause, recheck_execution_pause
 from app.core.failures import is_provider_failure
 from app.core.turn_execution_scope import get_current_turn_execution_scope
 from app.runtime.provider_errors import (
@@ -252,6 +256,8 @@ def allows_external_model_retry(error: BaseException) -> bool:
 
 
 def should_retry_model_request(error: Exception, *, sends: int, limit: int, default: bool = False) -> bool:
+    if provider_delivery_pending():
+        return False
     attempt = CURRENT_MODEL_ATTEMPT.get()
     failure = classify_provider_failure(error)
     policy = _POLICY[failure.kind]
@@ -290,9 +296,26 @@ def send_model_request(
 async def asend_model_request(
     send: Callable[[], Awaitable[_T]], *, limit: int, delay: float = 0,
     default_retry: tuple[type[Exception], ...] = (),
+    prepare: Callable[[], Awaitable[None]] | None = None,
+    open_timeout: asyncio.Timeout | None = None,
 ) -> _T:
     sends = 0
     while True:
+        pause = current_execution_pause()
+        if prepare is not None and not (pause and pause.requested):
+            _check_cancelled()
+            await prepare()
+        if pause is not None and pause.requested:
+            # 建连和退避仍共享原期限。用户继续后重新读取凭据，再由原入口复核授权。
+            if open_timeout is None or (deadline := open_timeout.when()) is None:
+                await recheck_execution_pause()
+            else:
+                loop = asyncio.get_running_loop()
+                remaining = deadline - loop.time()
+                open_timeout.reschedule(None)
+                await recheck_execution_pause()
+                open_timeout.reschedule(loop.time() + remaining)
+            continue
         _start_model_send()
         sends += 1
         try:

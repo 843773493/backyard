@@ -330,7 +330,8 @@ async def test_file_tool_results_survive_repeated_unload_and_cold_owner_until_ex
     aid = parse_attachment_uri(ref.file_id, require_file=True).attachment_id
     assert aid is not None
     directory = attachment_directory(store, aid)
-    output = file_uri_child(ref.directory_uri, "derived", "处理结果.txt")
+    derived = file_uri_child(ref.directory_uri, "derived")
+    output = file_uri_child(derived, "处理结果.txt")
     created = await container.text_mutations.execute_async(CreateText(
         target=output, content="必须保留的处理结果 Ω\n",
     ))
@@ -352,11 +353,12 @@ async def test_file_tool_results_survive_repeated_unload_and_cold_owner_until_ex
     if remove_result:
         await container.workspace_service.get_file_content(path=output)
         removed = await container.text_mutations.execute_async(PatchText(
-            target=ref.directory_uri,
-            input="*** Begin Patch\n*** Delete File: derived/处理结果.txt\n*** End Patch",
+            target=derived,
+            input="*** Begin Patch\n*** Delete File: 处理结果.txt\n*** End Patch",
             explanation="显式删除处理结果，恢复附件初始基线",
         ))
-        assert removed["status"] == "success"
+        assert (removed["status"], removed["effect"]) == ("success", "completed")
+        assert not (directory / "derived/处理结果.txt").exists()
         await case.tracker.close(session_id=sid)
         assert not directory.exists()
         assert store.read(sid, ref.file_id).data == b"runtime original"

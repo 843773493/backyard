@@ -41,6 +41,7 @@ def project_context_plan(
     request_only_content: Mapping[str, object] | None = None,
     include_request_only: bool = True,
     seal_binding: ContextSealBinding | None = None,
+    frame_start: int = 0,
 ) -> list[BaseMessage]:
     """只按 Saver seal 的 selection 生成消息，缺失或 mismatch 立即失败。"""
     if plan.plan_state != "sealed" or plan.assembly_id is None:
@@ -48,6 +49,7 @@ def project_context_plan(
     if seal_binding is not None and include_request_only:
         return project_sealed_prefix(
             plan, seal_binding, items, request_only_content or {},
+            frame_start=frame_start,
         )
     ref_registry = {selection_ref_identity(ref): ref for ref in plan.refs}
     contribution_registry = {

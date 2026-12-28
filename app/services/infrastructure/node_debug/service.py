@@ -10,7 +10,6 @@ from typing import TYPE_CHECKING, Literal
 
 import httpx
 
-from app.core.gateway_credentials import get_gateway_local_token
 from app.protocol.gateway_http import GATEWAY_ID_HEADER
 from app.schemas.internal_v2.node_debug import (
     NodeDebugBreakpointEdits,
@@ -27,7 +26,10 @@ from app.services.infrastructure.events.channel_events import (
 from app.services.infrastructure.external_resource_leases import (
     ExternalResourceLeaseLedger,
 )
-from app.services.infrastructure.gateway_client_common import GatewayTransportConnection
+from app.services.infrastructure.gateway_client_common import (
+    GatewayCall,
+    GatewayTransportConnection,
+)
 from app.services.infrastructure.node_debug.breakpoint.breakpoint_mutations import (
     NodeDebugBreakpointMutations,
 )
@@ -332,34 +334,23 @@ class NodeDebugService(
     ) -> NodeDebugDebuggerContributionsDTO:
         if self._workspace_id is None or workspace_id != self._workspace_id:
             raise ValueError("Debug 声明查询 workspace_id 与当前 Backend owner 不匹配")
-        base_url = self._gateway_connection.resolve_gateway_url()
-        url = f"{base_url}/api/gateway/service-plugins/debugger-contributions"
-        headers = {
-            "X-Local-Token": get_gateway_local_token(),
-            "X-Backyard-Workspace-Id": workspace_id,
-            "X-Backyard-Target-Gateway-Id": gateway_id,
-            GATEWAY_ID_HEADER: gateway_id,
-            "X-Request-ID": request_id,
-        }
+        path = "/api/gateway/service-plugins/debugger-contributions?" + str(httpx.QueryParams(workspace_id=workspace_id))
         try:
-            async with httpx.AsyncClient(
-                trust_env=False,
-                timeout=self._gateway_connection.resolve_timeout_seconds(),
-                follow_redirects=False,
-            ) as client:
-                response = await client.get(
-                    url,
-                    params={"workspace_id": workspace_id},
-                    headers=headers,
-                )
-                response.raise_for_status()
+            response, _ = await self._config_service.gateway_requests.request(
+                GatewayCall.READ, path, request_id=request_id, target_headers={
+                    "X-Backyard-Workspace-Id": workspace_id,
+                    "X-Backyard-Target-Gateway-Id": gateway_id,
+                    GATEWAY_ID_HEADER: gateway_id,
+                },
+            )
+            response.raise_for_status()
         except httpx.HTTPStatusError as error:
             detail = error.response.text
             raise RuntimeError(
                 "读取 Gateway Debug 声明失败: "
                 f"status={error.response.status_code}, request_id={request_id}, detail={detail}"
             ) from error
-        except httpx.RequestError as error:
+        except (httpx.RequestError, TimeoutError) as error:
             raise ConnectionError(
                 f"连接 Workspace Gateway 读取 Debug 声明失败: request_id={request_id}, "
                 f"error_type={type(error).__name__}"

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 from collections.abc import Awaitable, Callable, Mapping
 
 from langchain.agents.middleware import AgentMiddleware
@@ -55,8 +54,7 @@ class ToolOutputMiddleware(AgentMiddleware):
         if tool_output_status(result) == "error":
             return result
         tool_name, tool_call_id = executed_tool_identity(request)
-        return await asyncio.to_thread(
-            self._store.limit_message,
+        return await self._store.alimit_message(
             session_id=self._session_id,
             tool_name=tool_name,
             tool_call_id=tool_call_id,

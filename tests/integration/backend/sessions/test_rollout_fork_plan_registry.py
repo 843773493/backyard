@@ -26,7 +26,10 @@ from tests.integration.backend.sessions.test_rollout_fork_protected import (
     SOURCE_SESSION_ID,
     TARGET_SESSION_ID,
 )
-from tests.support.rollout.context_registry import restore_rollout_v42
+from tests.support.rollout.context_registry import (
+    read_assembly_v2_signatures,
+    restore_rollout_v42,
+)
 from tests.support.rollout.itemized_projection import (
     copy_rollout_snapshot,
 )
@@ -71,23 +74,40 @@ async def test_full_copy_preserves_true_registry_rows_and_rejects_historical_wri
         originals = {table: connection.execute(f"SELECT * FROM {table} ORDER BY rowid").fetchall() for table in tables}
         original_draft = read_registration(connection, SOURCE_SESSION_ID, source_thread, initial.plan_id)
         original_sealed = read_registration(connection, SOURCE_SESSION_ID, source_thread, sealed.plan_id)
+    signatures = {}
     if captured_schema == "v42":
         stage_capture = snapshot_copy.stage_captured_rollout
 
         def stage_old_capture(*args, **kwargs):
             stage = stage_capture(*args, **kwargs)
-            # 只改变通过文件核验后的暂存测试副本，模拟旧版冻结库的 DDL。
+            # 测试降版也不能写穿原捕获正文的硬链接。
+            jsonl = stage / "rollout.jsonl"
+            private = stage / "private.jsonl"
+            private.write_bytes(jsonl.read_bytes())
+            private.replace(jsonl)
             with closing(sqlite3.connect(stage / "index.sqlite")) as connection, connection:
                 restore_rollout_v42(connection)
+                signatures.update(read_assembly_v2_signatures(connection))
             return stage
 
         monkeypatch.setattr(snapshot_copy, "stage_captured_rollout", stage_old_capture)
     await copy_rollout_snapshot(saver, SOURCE_SESSION_ID, TARGET_SESSION_ID, fork_deadlines=fork_deadlines)
     with saver._storage.storage.read_connection(TARGET_SESSION_ID, target_thread, "") as connection:
         for table in tables:
-            assert connection.execute(f"SELECT * FROM {table} ORDER BY rowid").fetchall() == originals[table]
-        assert read_registration(connection, SOURCE_SESSION_ID, source_thread, initial.plan_id) == original_draft
-        assert read_registration(connection, SOURCE_SESSION_ID, source_thread, sealed.plan_id) == original_sealed
+            if table == "context_plans" and captured_schema == "v42":
+                assert read_assembly_v2_signatures(connection) == signatures
+            else:
+                assert connection.execute(f"SELECT * FROM {table} ORDER BY rowid").fetchall() == originals[table]
+        saved_draft = read_registration(connection, SOURCE_SESSION_ID, source_thread, initial.plan_id)
+        saved_sealed = read_registration(connection, SOURCE_SESSION_ID, source_thread, sealed.plan_id)
+        for actual, expected in ((saved_draft, original_draft), (saved_sealed, original_sealed)):
+            if captured_schema == "v42":
+                assert actual.draft.v2_evidence is not None
+                actual = replace(
+                    actual, draft=replace(actual.draft, v2_evidence=None), draft_manifest=expected.draft_manifest,
+                    creation_hash=expected.creation_hash, draft_hash=expected.draft_hash, seal_hash=expected.seal_hash,
+                )
+            assert actual == expected
         creation, draft = connection.execute("SELECT creation_manifest,draft_manifest FROM context_plans WHERE plan_id=?", (initial.plan_id,)).fetchone()
         assert json.loads(decompress(creation))["tool_set_refs"][0]["ref_id"] == "same-local-tools"
         assert json.loads(decompress(draft))["tool_set_refs"] == []
@@ -113,9 +133,13 @@ async def test_full_copy_preserves_true_registry_rows_and_rejects_historical_wri
     source_root = saver._storage.storage.root(SOURCE_SESSION_ID, thread_id=source_thread)
     source_root.rename(source_root.with_name("source-offline"))
     with RolloutCheckpointSaver(saver._storage.storage.sessions_dir) as restarted:
-        assert restarted.get_context_plan_registration(TARGET_SESSION_ID, thread_id=target_thread, plan_id=initial.plan_id) == original_draft
-        assert restarted.get_context_plan_registration(TARGET_SESSION_ID, thread_id=target_thread, plan_id=sealed.plan_id) == original_sealed
+        assert restarted.get_context_plan_registration(TARGET_SESSION_ID, thread_id=target_thread, plan_id=initial.plan_id) == saved_draft
+        assert restarted.get_context_plan_registration(TARGET_SESSION_ID, thread_id=target_thread, plan_id=sealed.plan_id) == saved_sealed
         snapshot = restarted.get_context_assembly(TARGET_SESSION_ID, target_thread, assembly_id=sealed.assembly_id)
+        snapshot.validate_hashes()
+        if captured_schema == "v42":
+            assert (snapshot.plan_hash, snapshot.request_hash) == signatures[sealed.plan_id][-2:]
+            snapshot = replace(snapshot, v2_evidence=None, plan_hash=sealed.plan_hash, request_hash=sealed.request_hash)
         assert snapshot.to_dict() == sealed.to_dict()
 
 

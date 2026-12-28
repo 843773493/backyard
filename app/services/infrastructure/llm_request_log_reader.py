@@ -7,6 +7,7 @@ import logging
 import os
 import sqlite3
 from collections.abc import Callable, Iterator
+from collections.abc import Set as AbstractSet
 from contextlib import closing, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -37,6 +38,10 @@ from app.services.infrastructure.llm_request_logs.migrations.v0_json_to_v1_sqlit
     LEGACY_FILE,
     MAX_DEV_FILES,
     import_dev_batch,
+)
+from app.services.infrastructure.llm_request_logs.pending import (
+    LogCandidate,
+    PendingLogs,
 )
 
 MAX_LOG_RECORD_BYTES = 1024 * 1024
@@ -142,6 +147,18 @@ class LLMRequestLogReader:
     ) -> None:
         self._path_resolver = path_resolver or get_session_path_resolver(sessions_dir)
         self._limits = limits
+        self.pending = PendingLogs(self._publish)
+
+    def limits(self, purpose: str) -> tuple[int, int]:
+        if self._limits is None:
+            raise RuntimeError("请求日志写入未装配所属 Workspace 的活动额度")
+        return self._limits(purpose)
+
+    def _publish(self, item: LogCandidate) -> None:
+        _, size = self.limits(item.purpose)
+        body = item.encode(min(size, MAX_LOG_RECORD_BYTES))
+        self.append(*item.group, item.job_id, body, logged_at=item.logged_at,
+                    model_call_ids=item.model_call_ids, message_ids=item.message_ids)
 
     def _directory(self, session_id: str) -> Path:
         return self._path_resolver.resolve_session_node_for_runtime(session_id) / "logs" / "llm_requests"
@@ -253,24 +270,22 @@ class LLMRequestLogReader:
         thread_id: str,
         purpose: str,
         job_id: str,
-        body: bytes,
+        body: bytes | None,
         *,
         logged_at: int,
-        model_call_ids: set[str],
-        message_ids: set[str],
+        model_call_ids: AbstractSet[str],
+        message_ids: AbstractSet[str],
     ) -> bool:
         """结算一次诊断写入。返回是否仍有本次触发的物理清理。"""
-        if self._limits is None:
-            raise RuntimeError("请求日志写入未装配所属 Workspace 的活动额度")
         directory = self._directory(session_id)
         key = thread_id, purpose
         with _LOCKS[hash(directory) % len(_LOCKS)], self._write_index(directory, session_id, create=True) as db:
             assert db is not None
-            maximum = self._limits(purpose)
+            maximum = self.limits(purpose)
             pending_stage = db.execute(
                 "SELECT 1 FROM records WHERE thread_id=? AND purpose=? AND state='staging'", key,
             ).fetchone()
-            oversized = len(body) > min(maximum[1], MAX_LOG_RECORD_BYTES)
+            oversized = body is None or len(body) > min(maximum[1], MAX_LOG_RECORD_BYTES)
             if pending_stage is not None or oversized:
                 with db:
                     existing = db.execute(
@@ -311,7 +326,15 @@ class LLMRequestLogReader:
             fd = os.open(native_io_path(directory / name), flags, 0o600)
             with os.fdopen(fd, "wb") as file:
                 file.write(body)
-            pending = self._settle_group(db, directory, key, maximum, written_sequence=sequence)
+            # 文件写入时允许配置热更新，发布前按当前额度结算。
+            current = self.limits(purpose)
+            if current != maximum:
+                with db:
+                    db.execute("UPDATE log_groups SET pending_records=?, pending_bytes=? WHERE thread_id=? AND purpose=?",
+                               (*current, *key))
+            pending = self._settle_group(db, directory, key, current, written_sequence=sequence)
+            if len(body) > current[1]:
+                raise LLMRequestLogUnavailable("写入期间请求日志字节额度已降低，未发布")
             if pending:
                 logger.info("请求日志等待分批清理: session=%s thread=%s purpose=%s", session_id, thread_id, purpose)
             return pending
@@ -359,6 +382,7 @@ class LLMRequestLogReader:
 
     @staticmethod
     def _unlink_retired(db: sqlite3.Connection, directory: Path, key: tuple[str, str]) -> int:
+        """只清理已提交退役的文件。由调用方提交索引删除，回滚后按原记录重入。"""
         rows = db.execute(
             """SELECT sequence, file_name FROM records
                WHERE thread_id=? AND purpose=? AND state='retired'
@@ -366,7 +390,7 @@ class LLMRequestLogReader:
         ).fetchall()
         for row in rows:
             native_io_path(directory / row["file_name"]).unlink(missing_ok=True)
-        with db:
+        if rows:
             db.executemany("DELETE FROM records WHERE sequence=?", ((row["sequence"],) for row in rows))
         return len(rows)
 
@@ -382,8 +406,9 @@ class LLMRequestLogReader:
         self, db: sqlite3.Connection, directory: Path, key: tuple[str, str], maximum: tuple[int, int],
         *, written_sequence: int | None = None,
     ) -> bool:
-        if self._unlink_retired(db, directory, key) == _RETIRE_BATCH:
-            return True
+        with db:
+            if self._unlink_retired(db, directory, key) == _RETIRE_BATCH:
+                return True
         stage = db.execute(
             """SELECT sequence, file_name, size_bytes, content_version FROM records
                WHERE thread_id=? AND purpose=? AND state='staging'""", key,
@@ -400,7 +425,8 @@ class LLMRequestLogReader:
                     logger.warning("请求日志未完成写入，已丢弃诊断候选: %s", directory / stage["file_name"])
             if not valid:
                 self._retire(db, [(stage["sequence"],)])
-                self._unlink_retired(db, directory, key)
+                with db:
+                    self._unlink_retired(db, directory, key)
                 stage = None
         count, total = db.execute(
             "SELECT kept_records, kept_bytes FROM log_groups WHERE thread_id=? AND purpose=?", key,
@@ -408,8 +434,8 @@ class LLMRequestLogReader:
         if stage is not None:
             count += 1
             total += stage["size_bytes"]
+        retired: list[tuple[int]] = []
         if count > maximum[0] or total > maximum[1]:
-            retired: list[tuple[int]] = []
             for row in db.execute(
                 """SELECT sequence, size_bytes FROM records
                    WHERE thread_id=? AND purpose=? AND state='visible'
@@ -421,10 +447,12 @@ class LLMRequestLogReader:
                 if count <= maximum[0] and total <= maximum[1]:
                     break
             self._retire(db, retired)
-            self._unlink_retired(db, directory, key)
+        with db:
+            # 物理删除成功后，旧记录清除与新记录发布共用一次提交。
+            if retired:
+                self._unlink_retired(db, directory, key)
             if count > maximum[0] or total > maximum[1]:
                 return True
-        with db:
             db.execute(
                 """UPDATE log_groups SET pending_records=NULL, pending_bytes=NULL, recovery_order=0
                    WHERE thread_id=? AND purpose=?""", key,
@@ -439,6 +467,7 @@ class LLMRequestLogReader:
         return False
 
     def delete_thread(self, session_id: str, thread_id: str) -> None:
+        self.pending.discard_for_delete(session_id, thread_id)
         directory = self._directory(session_id)
         while not native_io_path(directory / _INDEX_FILE).is_file():
             try:
@@ -467,7 +496,8 @@ class LLMRequestLogReader:
                        ORDER BY sequence LIMIT ?""", (*key, _RETIRE_BATCH),
                 )
                 self._retire(db, [(row["sequence"],) for row in rows])
-                self._unlink_retired(db, directory, key)
+                with db:
+                    self._unlink_retired(db, directory, key)
 
     def list_session_log_summaries(
         self, session_id: str, *, gateway_id: str, workspace_id: str,

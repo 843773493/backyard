@@ -80,7 +80,9 @@ def test_snapshot_retry_reads_assembly_and_detail_in_one_fresh_authority_snapsho
     before = _state(saver, session, connection)
     with (RolloutCheckpointSaver(saver._detail_store.sessions_dir) if restart else nullcontext(saver)) as reader:
         snapshots = []
-        open_snapshot = reader._storage.storage.open_read_snapshot
+        # 登记读取经 read_connection，正文经 open_read_snapshot，二者都由同一 owner 建立快照。
+        storage_owner = reader._storage.storage._maintenance_owner
+        open_snapshot = storage_owner.open_read_snapshot
 
         def observe_snapshot(*args, **kwargs):
             assert not kwargs.get("validate_integrity", False)
@@ -90,8 +92,8 @@ def test_snapshot_retry_reads_assembly_and_detail_in_one_fresh_authority_snapsho
         def reject_history_scan(*args, **kwargs):
             pytest.fail("已提交请求的精确重试不扫描历史提交")
 
-        monkeypatch.setattr(reader._storage.storage, "open_read_snapshot", observe_snapshot)
-        monkeypatch.setattr(reader._storage.storage._maintenance_owner, "_validate_commit_offsets", reject_history_scan)
+        monkeypatch.setattr(storage_owner, "open_read_snapshot", observe_snapshot)
+        monkeypatch.setattr(storage_owner, "_validate_commit_offsets", reject_history_scan)
         monkeypatch.setattr(reader._detail_store, "prepare", _no_allocation)
         for _ in range(2):
             assert reader.seal_context_assembly(session, thread, snapshot, **options) == commit

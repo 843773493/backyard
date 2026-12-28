@@ -5,7 +5,6 @@ from pathlib import Path
 
 from app.core.identifier import create_uuid_hex
 from app.core.sqlite_state import load_sql, utc_now_text
-from app.domain.itemized.assembly_snapshot import ContextAssemblySnapshot
 from app.services.infrastructure.rollout_context.assembly.content_store import (
     load_snapshot,
     pack_snapshot_manifest,
@@ -18,6 +17,9 @@ from app.services.infrastructure.rollout_context.storage.catalog.projections imp
 )
 from app.services.infrastructure.rollout_context.storage.migrations.assembly import (
     content_pack_through_v62,
+)
+from app.services.infrastructure.rollout_context.storage.migrations.assembly.v2_json_to_v3_json import (
+    validate_v2_snapshot,
 )
 from app.services.infrastructure.rollout_context.storage.rollout_maintenance_owner import (
     migrate_schema_snapshot,
@@ -49,7 +51,7 @@ def upgrade_rollout_v62(connection: sqlite3.Connection, *, jsonl: Path) -> None:
             if retired is None:
                 # 重新压缩真实封存，保持 canonical 请求和工具的原始内容。
                 exact = restore_snapshot(connection, content_pack_through_v62.decode_replay(legacy))
-                ContextAssemblySnapshot.from_dict(exact).validate_hashes()
+                validate_v2_snapshot(exact)
                 packed = pack_snapshot_manifest(snapshot_manifest(exact))
                 if load_snapshot(connection, packed) != exact:
                     raise ValueError(f"source-mismatch: 封存升级改变了原请求: {assembly_id}")

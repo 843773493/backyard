@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 from copy import deepcopy
+from functools import partial
 from hashlib import sha256
 from pathlib import Path
 
@@ -122,7 +123,7 @@ async def test_real_config_reload_refreshes_instruction_generation_without_rewri
     produced: list[InstructionProducerSpec] = []
     projections = []
     register_instruction = agent_factory.register_instruction_producer
-    project = ModelCallExecution._project_prepared
+    prepare = ModelCallExecution._aprepare
     wrap = ModelCallExecution.aexecute
     first_record = None
     first_snapshot = None
@@ -130,7 +131,7 @@ async def test_real_config_reload_refreshes_instruction_generation_without_rewri
     first_seal_bytes = None
     retry_checked = False
 
-    def record_instruction(manager, spec: InstructionProducerSpec):
+    def record_instruction(manager, spec: InstructionProducerSpec, **kwargs):
         if spec.producer_id == producer_id:
             publication = spec.update_binding
             assert publication is not None
@@ -138,7 +139,7 @@ async def test_real_config_reload_refreshes_instruction_generation_without_rewri
                 "workspace_config", config.get_revision(), "next_job",
             )
             produced.append(spec)
-        return register_instruction(manager, spec)
+        return register_instruction(manager, spec, **kwargs)
 
     def source_state():
         return next(
@@ -195,12 +196,17 @@ async def test_real_config_reload_refreshes_instruction_generation_without_rewri
                         def forbidden_file_read(*args, **kwargs):
                             pytest.fail("sealed retry 不得读取提示词文件")
                         retry_patch.setattr(StableSourceReader, "read", forbidden_file_read)
-                    retry_patch.setattr(ModelCallExecution, "_project_prepared", project)
-                    retry, messages, tools = project(bridge, saved_request, await bridge._aprepare(saved_request))
+                    queue = saver.active_writes()
+                    assert queue is not None
+                    previous, sequence = queue.selection.previous, queue.selection.item_sequence
+                    for _ in range(2):
+                        retry, messages, tools = bridge._project_prepared(await prepare(bridge, saved_request))
+                        assert retry["assembly_id"] == first_snapshot.assembly_id
+                        assert canonical_json_bytes(retry["snapshot"].to_dict()) == first_seal_bytes
+                        assert retry["wire_request"] == first_snapshot.request_hash_preimage
+                        assert messages == first_record[3] and tools == first_record[4]
+                        assert queue.selection.previous is previous and queue.selection.item_sequence == sequence
                 assert source_reads == 0
-                assert retry["assembly_id"] == first_snapshot.assembly_id
-                assert canonical_json_bytes(retry["snapshot"].to_dict()) == first_seal_bytes
-                assert messages == first_record[3] and tools == first_record[4]
                 assert manager.prepare_pending() == pending
                 assert source_state() == state_before_retry
                 retry_checked = True
@@ -218,17 +224,19 @@ async def test_real_config_reload_refreshes_instruction_generation_without_rewri
         await check_retry(bridge)
         return await wrap(bridge, request)
 
-    def record_projection(bridge, request, prepared):
-        prepared, messages, tools = project(bridge, request, prepared)
+    async def record_preparation(bridge, request):
+        prepared = await prepare(bridge, request)
         projections.append((
             bridge, request.override(messages=deepcopy(request.messages)),
-            prepared["snapshot"], deepcopy(messages), deepcopy(tools),
+            prepared["snapshot"], deepcopy(prepared["messages"]), deepcopy(prepared["tools"]),
         ))
-        return prepared, messages, tools
+        return prepared
 
+    # 本场景明确承诺旧请求精确重试，建图时即要求原 owner 保留可验证输入。
+    monkeypatch.setattr(agent_factory, "ModelCallExecution", partial(ModelCallExecution, exact_replay=True))
     monkeypatch.setattr(agent_factory, "register_instruction_producer", record_instruction)
     monkeypatch.setattr(ModelCallExecution, "aexecute", record_call)
-    monkeypatch.setattr(ModelCallExecution, "_project_prepared", record_projection)
+    monkeypatch.setattr(ModelCallExecution, "_aprepare", record_preparation)
     session_id, thread_id = await _session(case.runner)
     first_admission = await _complete_job(case, session_id, thread_id)
     assert len(projections) == len(produced) == len(case.compiled) == 1
@@ -367,14 +375,18 @@ async def test_real_config_reload_refreshes_instruction_generation_without_rewri
     applied_state = source_state()
     assert applied_state.latest_revision == applied_state.latest_visible_committed_revision == produced[1].revision
 
-    # seal 只确认启用策略的来源；完整 sources 中保留已应用来源，pending 以 deltas 为准。
+    # 完整来源始终包含已采用指令。当前工具策略可能没有留下任何待采用来源。
     second_manager = projections[1][0]._context_source_manager
-    second_pending = second_manager.prepare_pending()
-    assert second_pending is not None and second_pending.deltas
-    pending_source_ids = {delta.source_id for delta in second_pending.deltas}
+    second_sources = second_manager.read_sources()
+    assert second_manager.prepare_pending() == (second_sources if second_sources.deltas else None)
+    pending_source_ids = {delta.source_id for delta in second_sources.deltas}
     assert source_id not in pending_source_ids
-    pending_sources = {
-        source.descriptor.source_id: source for source in second_pending.sources
+    frozen_sources = {
+        source.descriptor.source_id: source for source in second_sources.sources
+    }
+    assert frozen_sources[source_id].applied_revision == frozen_sources[source_id].revision == produced[1].revision
+    assert pending_source_ids == {
+        key for key, source in frozen_sources.items() if source.tracked and source.revision != source.applied_revision
     }
     second_control_states = {
         state.source_id: state
@@ -393,8 +405,8 @@ async def test_real_config_reload_refreshes_instruction_generation_without_rewri
         | {source.source_identity for source in second_binding.root.sources}
         | {ref.source_identity for frame in second_binding.prefix.state.frames for ref in frame.item_refs}
     )
-    for delta in second_pending.deltas:
-        pending_source = pending_sources[delta.source_id]
+    for delta in second_sources.deltas:
+        pending_source = frozen_sources[delta.source_id]
         policy_key = pending_source.descriptor.policy_key
         assert policy_key is not None and policy_key not in enabled_policy_keys
         state = second_control_states[delta.source_id]
@@ -430,10 +442,8 @@ async def test_real_config_reload_refreshes_instruction_generation_without_rewri
     assert source_state() == applied_state
     third_manager = projections[2][0]._context_source_manager
     assert third_manager is second_manager
-    third_pending = third_manager.prepare_pending()
-    assert third_pending == second_pending
-    assert third_pending is not None
-    assert all(delta.source_id != source_id for delta in third_pending.deltas)
+    assert third_manager.read_sources() == second_sources
+    assert third_manager.prepare_pending() == (second_sources if second_sources.deltas else None)
     third_control_states = {
         state.source_id: state
         for state in saver.load_context_source_control_states(

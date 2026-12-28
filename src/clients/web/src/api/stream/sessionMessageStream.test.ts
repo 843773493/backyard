@@ -291,6 +291,7 @@ test.each(["current", "late-success", "late-failure", "disconnect"])("引用正�
       return Response.json({ data: { token: "snapshot" }, request_id: "req_snapshot" });
     }
     if (url.includes("/message-stream/snapshot")) {
+      expect(new URL(url).searchParams.get("stream_epoch")).toBe("epoch");
       started.resolve();
       return body.promise;
     }
@@ -298,8 +299,11 @@ test.each(["current", "late-success", "late-failure", "disconnect"])("引用正�
     return new Response(new ReadableStream<Uint8Array>({
       start(stream) {
         stream.enqueue(new TextEncoder().encode(JSON.stringify({
+          type: "event", event: "transcript.history_version", id: null,
+          data: { projection_epoch: 1, history_view_revision: 1, active_turn_stream_id: turn_stream_id, stream_epoch: "epoch" },
+        }) + "\n" + JSON.stringify({
           type: "event", event: "transcript.snapshot_reference", id: "3",
-          data: { turn_id, turn_stream_id, event_seq: 3 },
+          data: { turn_id, turn_stream_id, event_seq: 3, stream_epoch: "epoch" },
         }) + "\n"));
       },
     }), ndjsonHeaders());
@@ -313,7 +317,7 @@ test.each(["current", "late-success", "late-failure", "disconnect"])("引用正�
   if (mode === "late-failure") body.reject(new Error("已取消的请求"));
   else body.resolve(Response.json({
     code: 0, request_id: "req_read", data: {
-      session_id, thread_id, turn_id, turn_stream_id, snapshot_seq: 5, stream_status: "open",
+      session_id, thread_id, turn_id, turn_stream_id, stream_epoch: "epoch", snapshot_seq: 5, stream_status: "open",
       agent_loop_status: "running", current_attempt: 1, blocks: [], tool_executions: [],
       tool_calls: [], model_calls: [], activities: [], resource_refs: [], resumable: true,
     },

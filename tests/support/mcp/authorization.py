@@ -62,7 +62,7 @@ def wait_plan():
                 delta = {"tool_calls": [_tool_call(call_index=index, name=operation[0], arguments=operation[1])]}
             interaction = build_cassette(
                 asset_id=f"connection-wait-{index}", model="control-replay-model",
-                url="https://opencode.ai/zen/v1/chat/completions",
+                url="https://provider.invalid/v1/chat/completions",
                 frames=chat_completion_frames(
                     response_id=f"chatcmpl-connection-wait-{index}", model="control-replay-model",
                     deltas=({"role": "assistant", **delta},), finish_reason="tool_calls" if operation else "stop",
@@ -101,7 +101,7 @@ def discovery_plan():
             }
             interaction = build_cassette(
                 asset_id=f"{key}-{index}", model="control-replay-model",
-                url="https://opencode.ai/zen/v1/chat/completions",
+                url="https://provider.invalid/v1/chat/completions",
                 frames=chat_completion_frames(
                     response_id=f"chatcmpl-{key}-{index}", model="control-replay-model",
                     deltas=({"role": "assistant", **delta},), finish_reason="stop" if index == len(operations) else "tool_calls",

@@ -338,9 +338,21 @@ async def test_message_stream_replay_after_cursor_and_unknown_stream_error(
         transport=httpx.ASGITransport(app=api),
         base_url="http://testserver",
     ) as client:
+        base = f"/api/v1/sessions/{session_id}/turns/{turn_id}/message-stream"
+        snapshot = (await client.get(base + "/snapshot", headers=_headers("req_epoch"))).json()["data"]
+        epoch = snapshot["stream_epoch"]
+        for params in ({"after_seq": 1}, {"stream_epoch": "old", "after_seq": 999}):
+            gone = await client.get(base + "/events", params=params, headers=_headers("req_gone"))
+            assert gone.status_code == 410 and gone.json()["detail"]["code"] == "message_stream_epoch_gone"
+            reset = await client.get(base, params=params, headers=_headers("req_rebuild"))
+            assert reset.headers["X-Message-Stream-Epoch"] == epoch
+            frame = reset.json()
+            assert frame["event"] == "stream.snapshot" and frame["data"]["payload"]["stream_epoch"] == epoch
+        stale = await client.get(base + "/snapshot", params={"stream_epoch": "old"}, headers=_headers("req_stale"))
+        assert stale.status_code == 410 and stale.json()["detail"]["code"] == "message_stream_epoch_gone"
         replay = await client.get(
-            f"/api/v1/sessions/{session_id}/turns/{turn_id}/message-stream/events",
-            params={"after_seq": 1},
+            base + "/events",
+            params={"after_seq": 1, "stream_epoch": epoch},
             headers=_headers("req_replay"),
         )
         unknown = await client.get(
@@ -354,6 +366,7 @@ async def test_message_stream_replay_after_cursor_and_unknown_stream_error(
         )
 
     assert replay.status_code == 200
+    assert replay.headers["X-Message-Stream-Epoch"] == epoch
     replay_body = replay.json()
     assert replay_body["request_id"] == "req_replay"
     assert [event["event_seq"] for event in replay_body["data"]] == [2, 3]
@@ -390,14 +403,14 @@ async def test_message_stream_cursor_beyond_high_water_is_rejected_not_hung(
         sse = await asyncio.wait_for(
             client.get(
                 f"/api/v1/sessions/{session_id}/turns/{turn_id}/message-stream",
-                params={"after_seq": high_water_seq + 1},
+                params={"after_seq": high_water_seq + 1, "stream_epoch": store.stream_epoch(writer.turn_stream_id)},
                 headers=_headers("req_ahead_sse"),
             ),
             timeout=5.0,
         )
         replay = await client.get(
             f"/api/v1/sessions/{session_id}/turns/{turn_id}/message-stream/events",
-            params={"after_seq": high_water_seq + 1},
+            params={"after_seq": high_water_seq + 1, "stream_epoch": store.stream_epoch(writer.turn_stream_id)},
             headers=_headers("req_ahead_events"),
         )
 

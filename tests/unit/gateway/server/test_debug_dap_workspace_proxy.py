@@ -52,7 +52,7 @@ def dap_workspace_proxy(monkeypatch: pytest.MonkeyPatch, request: pytest.Fixture
                 raise LookupError("目标不在当前 Gateway")
             return target
 
-        def acquire_route_reference(self, workspace_id, *, streaming, gateway_connection_id=None):
+        def acquire_route_reference(self, workspace_id, *, streaming, gateway_connection_id=None, expected_registration_id=None):
             assert workspace_id == target.key
             assert streaming is True
             assert gateway_connection_id == connection_id

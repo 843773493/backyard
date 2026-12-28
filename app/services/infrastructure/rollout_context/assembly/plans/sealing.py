@@ -9,8 +9,7 @@ from datetime import UTC, datetime
 from app.core.identifier import create_uuid_hex
 from app.domain.itemized.assembly_snapshot import ContextAssemblySnapshot
 from app.services.infrastructure.rollout_context.assembly.plans.manifest import (
-    runtime_seal_bytes_and_hash,
-    seal_snapshot_prefix,
+    runtime_seal_projection,
     validate_sealed_plan,
 )
 from app.services.infrastructure.rollout_context.assembly.plans.registry import (
@@ -20,6 +19,7 @@ from app.services.infrastructure.rollout_context.assembly.plans.registry import 
     require_transaction,
 )
 from app.services.infrastructure.rollout_context.assembly.plans.types import (
+    ContextPlanAdoption,
     ContextPlanSeal,
 )
 
@@ -29,13 +29,27 @@ def preflight_seal(
     snapshot: ContextAssemblySnapshot,
     *,
     seal_idempotency_key: str,
-    seal_input_hash: str,
+    seal_input_hash: str | None,
+    adopted: ContextPlanAdoption | None = None,
     detail_key: str | None,
 ) -> ContextPlanSeal:
     require_owner(connection, snapshot.session_id, snapshot.thread_id)
     if not isinstance(seal_idempotency_key, str) or not seal_idempotency_key:
         raise ValueError("assembly-idempotency-conflict: seal 必须有非空幂等键")
-    sealed_bytes, input_bound_hash = runtime_seal_bytes_and_hash(
+    if adopted is not None:
+        if (snapshot.plan_hash is not None or seal_input_hash is not None or detail_key is not None
+                or adopted.assembly_id is not None or not adopted.creation_key
+                or (adopted.session_id, adopted.thread_id, adopted.plan_id)
+                != (snapshot.session_id, snapshot.thread_id, snapshot.plan_id)):
+            raise ValueError("source-mismatch: 普通采用身份非法")
+        if connection.execute(
+            "SELECT 1 FROM context_assemblies WHERE session_id=? AND thread_id=? "
+            "AND retired_plan_creation_key IS NOT NULL AND (plan_id=? OR retired_plan_creation_key=?)",
+            (snapshot.session_id, snapshot.thread_id, snapshot.plan_id, adopted.creation_key),
+        ).fetchone():
+            raise ValueError("assembly-idempotency-conflict: 计划已退役")
+        return ContextPlanSeal(adopted, snapshot, None, seal_idempotency_key, None, None, None)
+    projection, input_bound_hash = runtime_seal_projection(
         snapshot, detail_key, seal_input_hash,
     )
     registered = read_registration(
@@ -49,13 +63,8 @@ def preflight_seal(
     ):
         raise ValueError("assembly-idempotency-conflict: 同一 plan 已封存为不同请求")
     validate_sealed_plan(registered.draft, snapshot)
-    # RFC 8785 将固定成员排为 detail_ref、schema、snapshot；最后一个 value
-    # 就是本次已编码的 snapshot。只在 writer 准入成功后取其字节，冷读只核
-    # envelope hash；前缀转义仍交给唯一 JCS 编码器，不另行拼装 JSON。
-    prefix_length = len(seal_snapshot_prefix(detail_key))
     return ContextPlanSeal(
-        registered=registered, snapshot=snapshot,
-        snapshot_json=sealed_bytes[prefix_length:-1].decode("utf-8"),
+        registered=registered, snapshot=snapshot, projection=projection,
         seal_idempotency_key=seal_idempotency_key, seal_input_hash=seal_input_hash,
         detail_key=detail_key, seal_hash=input_bound_hash,
     )
@@ -66,7 +75,7 @@ def bind_sealed_registration(
     prepared: ContextPlanSeal,
     *,
     snapshot_blob: bytes,
-) -> ContextPlanRegistration:
+) -> ContextPlanRegistration | ContextPlanAdoption:
     """核对同事务实际写入的清单后绑定 plan；不重新展开刚封存的内容 DAG。"""
     require_transaction(connection)
     snapshot, registered = prepared.snapshot, prepared.registered
@@ -86,6 +95,18 @@ def bind_sealed_registration(
         )
     if registered.plan_state == "sealed":
         return registered
+    if isinstance(registered, ContextPlanAdoption):
+        now = datetime.now(UTC).isoformat()
+        cursor = connection.execute(
+            "INSERT INTO context_plans(session_id,thread_id,plan_id,plan_creation_idempotency_key,"
+            "revision,plan_state,assembly_id,seal_idempotency_key,created_at,updated_at) "
+            "VALUES(?,?,?,?,0,'sealed',?,?,?,?) ON CONFLICT DO NOTHING",
+            (snapshot.session_id, snapshot.thread_id, snapshot.plan_id, registered.creation_key,
+             snapshot.assembly_id, prepared.seal_idempotency_key, now, now),
+        )
+        if cursor.rowcount != 1:
+            raise ValueError("assembly-idempotency-conflict: 计划或创建键已被采用")
+        return replace(registered, assembly_id=snapshot.assembly_id)
     cursor = connection.execute(
         "UPDATE context_plans SET plan_state = 'sealed', assembly_id = ?, "
         "seal_idempotency_key = ?, seal_hash = ?, seal_input_hash = ?, updated_at = ? "

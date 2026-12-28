@@ -93,6 +93,7 @@ export class WorkspaceMcpServer implements IMcpServer, IWorkbenchMcpServer {
   get serviceStatusLabel(): string {
     if (!this.data?.service) return t('workbench.mcp.externallyManaged');
     const runtime = this.catalog.pluginRuntime, slot = this.pluginSlot, source = this.data.service;
+    if (source.gateway_id !== this.catalog.target.gateway_id) return source.gateway_id;
     if (runtime?.error) return errorSummary(runtime.error);
     if (!runtime?.snapshot) return t('workbench.mcp.runtimeNotRead');
     if (!slot) return t('workbench.mcp.pluginNotRunning');

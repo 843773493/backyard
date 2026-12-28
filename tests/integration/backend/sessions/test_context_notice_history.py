@@ -3,6 +3,9 @@
 import asyncio
 import base64
 import json
+from contextlib import aclosing
+from functools import partial
+from threading import Event
 
 import httpx
 import pytest
@@ -15,10 +18,17 @@ from app.domain.itemized.hashing import contribution_content_hash_and_length
 from app.prompting import internal_message_factory
 from app.prompting.validation import parse_root_section
 from app.schemas.internal_v2.session import SessionCreateRequest
-from app.schemas.internal_v2.turn import TurnHistoryLoadRequest
+from app.schemas.internal_v2.turn import (
+    TranscriptContextNoticesDTO,
+    TurnHistoryLoadRequest,
+)
 from app.services.business.runtime_reminder import submit_runtime_reminder
+from app.services.infrastructure.message_stream_store import MessageStreamWriter
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
+)
+from app.services.infrastructure.rollout_context.storage.catalog.view_items.store import (
+    dispatched_reminder_anchors,
 )
 from tests.integration.backend.sessions.fork_execution_source import (
     fork_execution_message as fork_execution_message,  # noqa: PLC0414
@@ -109,6 +119,78 @@ async def test_fork_retains_context_metadata_and_frozen_body_after_source_deleti
             ) == frozen[marker.id]
 
 
+async def test_slow_model_registration_shares_committed_notices_before_frame_and_snapshot(
+    recording_runtime_case: RuntimeCase, notice_client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    case = recording_runtime_case
+    container = case.runner.container
+    (case.runner.workspace / "AGENTS.md").write_text("# 慢写时仍须交接工作区指引", encoding="utf-8")
+    session, thread = await _session(case.runner)
+    store, history = container.message_stream_store, container.session_turn_history_service
+    release = Event()
+    reply, model_requested = asyncio.Event(), asyncio.Event()
+    started = asyncio.get_running_loop().create_future()
+    register = container.checkpointer.register_model_call
+    commit = MessageStreamWriter.commit
+
+    def slow_register(*args, **kwargs):
+        assert release.wait(15)
+        return register(*args, **kwargs)
+
+    async def record_event(writer, kind, *args, **kwargs):
+        event = await commit(writer, kind, *args, **kwargs)
+        if kind == "model.started":
+            started.set_result(event)
+        return event
+
+    async def hold_reply():
+        model_requested.set()
+        await reply.wait()
+
+    monkeypatch.setattr(container.checkpointer, "register_model_call", slow_register)
+    monkeypatch.setattr(MessageStreamWriter, "commit", record_event)
+    case.before_model_reply = hold_reply
+    with workspace_context(container.workspace_id, case.runner.workspace, session_catalog=container.session_catalog):
+        response = await notice_client.post(f"/api/v1/sessions/{session}/threads/{thread}/messages",
+            json=with_message_run_operation_id({"message": {"content": "核对慢写虚线"}, "run": {}}))
+        assert response.status_code == 200, response.text
+        job = container.job_service._jobs[response.json()["data"]["job_id"]]
+        try:
+            async with asyncio.timeout(12):
+                event = await started
+                await model_requested.wait()
+                # 已发出真实模型请求，消息流也已提交，但此时直接查询仍会得到空投影。
+                assert await history.transcript_context_notices(session, thread, event) is None
+
+                def observe(cursor):
+                    return aclosing(store.thread_records(
+                        session_id=session, thread_id=thread, turn_stream_id=event["turn_stream_id"],
+                        stream_epoch=store.stream_epoch(event["turn_stream_id"]) if cursor else None,
+                        after_seq=cursor, read_history_version=partial(history.transcript_version, session, thread),
+                        read_context_notices=partial(history.transcript_context_notices, session, thread),
+                    ))
+
+                async with observe(event["event_seq"] - 1) as live, observe(0) as snapshot:
+                    assert await anext(live) == await anext(snapshot)
+                    async with asyncio.TaskGroup() as group:
+                        first = group.create_task(anext(live))
+                        second = group.create_task(anext(snapshot))
+                        done, _ = await asyncio.wait((first, second), timeout=0.25)
+                        release.set()
+                    assert not done, "登记提交前已越过上下文标记"
+                    for marker in (first.result(), second.result()):
+                        assert isinstance(marker, TranscriptContextNoticesDTO)
+                        assert sum(item.context_source_id == "agents:workspace" for item in marker.items) == 1
+                    assert first.result().items == second.result().items
+                    assert await anext(live) == event
+                    assert (await anext(snapshot))["type"] == "stream.snapshot"
+        finally:
+            release.set()
+            reply.set()
+            await asyncio.wait_for(asyncio.shield(job.task), 20)
+        assert job.status.value == "completed", job.error_message
+
+
 async def test_inspect_frozen_contribution_from_real_dispatched_request(
     recording_runtime_case: RuntimeCase, notice_client: httpx.AsyncClient,
 ) -> None:
@@ -167,7 +249,7 @@ async def test_inspect_frozen_contribution_from_real_dispatched_request(
         assert result["contents"][0]["language"] == "plaintext"
         assert contribution_content_hash_and_length(source.contribution_kind, body) == (source.content_hash, source.content_length)
         # 同时核对真正发送的 wire，不仅验证读取 helper 消费了手工 manifest。
-        envelopes = [parse_root_section(message["content"], tag="context_sources") for message in snapshot.request_hash_preimage["messages"]
+        envelopes = [parse_root_section(message["content"], tag="context_sources") for message in case.model_requests[-1]["messages"]
                      if isinstance(message["content"], str) and message["content"].startswith('<context_sources ')]
         assert any(value["body"] == body for envelope in envelopes for value in envelope["sources"])
         assert "CONTEXT_SOURCE_BEFORE_REMOVAL" in body
@@ -217,7 +299,7 @@ async def test_agents_change_marker_follows_the_user_whose_request_consumed_it(
         user_text = "本轮使用新的工作区指引"
         changed_turn = await send(user_text)
         snapshot = case.model_dispatches[-1].snapshot
-        wire = snapshot.request_hash_preimage["messages"]
+        wire = case.model_requests[-1]["messages"]
         user_index = next(index for index, message in enumerate(wire) if message["content"] == user_text)
         source_index, block = next(
             (index, block) for index, message in enumerate(wire)
@@ -337,6 +419,16 @@ async def test_pending_reminders_are_displayed_once_at_the_consuming_request(
             assert inspected[field] is not None
         await send("再次继续，不重复标记旧提示")
         assert len(markers(await history())) == 2
+        # 后一轮也包含这批历史，定位仍取首次派发前的顺序及当时的根。
+        storage = container.checkpointer._storage
+        ids = tuple(part["source"]["item_id"] for _, part in notices)
+        with storage.storage.open_read_snapshot(session_id, thread_id) as read:
+            anchor = storage.checkpoints.resolve_turn_anchor(read, second["turn_id"], anchor_mode="before")
+            assert anchor.prefix.retained_notice_ids == ids
+            anchors = dispatched_reminder_anchors(read.connection, anchor.view_id, (*ids, "missing-notice"))
+            assert set(anchors) == set(ids)
+            assert {root for root, _ in anchors.values()} == {anchor.prefix.item_id}
+            assert anchors[ids[0]][1] < anchors[ids[1]][1]
 
 
 async def test_context_metadata_continuation_keeps_turn_page_and_does_not_read_bodies(
@@ -439,11 +531,12 @@ async def test_context_marker_after_metadata_first_page_is_located_in_original_h
             nonlocal first_call
             if first_call:
                 first_call = False
-                # 装入一个合法的当前执行来源；历史定位仍读取下一次真实派发留下的封存。
-                container.checkpointer.register_execution_source(
-                    case.model_admissions[-1], source_id="anchor-later", message_id="anchor-later",
-                    message=internal_message_factory.build(kind="checkpoint_reminder", control="定位到第二个请求"),
-                )
+                # 本次响应尚未收口，多个来源只应在下一次真实派发时按原顺序出现。
+                for source_id in ("anchor-later", "anchor-next"):
+                    container.checkpointer.register_execution_source(
+                        case.model_admissions[-1], source_id=source_id, message_id=source_id,
+                        message=internal_message_factory.build(kind="checkpoint_reminder", control=f"定位到第二个请求 {source_id}"),
+                    )
                 return [
                     {"choices": [{"index": 0, "delta": {"role": "assistant", "tool_calls": [{
                         "index": 0, "id": "context-anchor-read", "type": "function",
@@ -476,10 +569,9 @@ async def test_context_marker_after_metadata_first_page_is_located_in_original_h
         assert response.status_code == 200, response.text
         located = response.json()["data"]
         target = [part for turn in located["items"] for part in turn["response_items"] if part["kind"] == "context_notice"]
-        assert len(target) == 1
-        assert target[0]["context_model_call_id"] == calls[1]
-        assert target[0]["context_source_id"] == "anchor-later"
-        assert target[0]["context_anchor"] == "before_model_call"
+        assert [part["context_source_id"] for part in target] == ["anchor-later", "anchor-next"]
+        assert all(part["context_model_call_id"] == calls[1] and part["context_anchor"] == "before_model_call"
+                   for part in target)
         turn = located["items"][0]
         final = next(part for part in turn["response_items"] if part["kind"] == "final_text")
         # 首个可见的调用输出也可能是最终消息之前封存的流式 Item。

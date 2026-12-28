@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import subprocess
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
@@ -13,6 +14,14 @@ import pytest
 from configs.maintenance.workspace_identity_migration import (
     preview_workspace_identity_migration,
 )
+
+
+@pytest.fixture
+def insiders_inline(tmp_path: Path) -> Path:
+    source = "d35ea6a012424ce71014b0a1d14e5f67af5f8fe0:configs/workspace_inline.jsonc"
+    inline = tmp_path / "workspace_inline.jsonc"
+    inline.write_bytes(subprocess.check_output(["git", "cat-file", "blob", source], timeout=10))
+    return inline
 
 
 @pytest.fixture

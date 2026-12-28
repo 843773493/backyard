@@ -60,6 +60,7 @@ async function sample(label, samples = result.samples) {
     };
     visit(root);
     const stream = state && [...state.messageStreamsByTurnStream.values()].at(-1);
+    const events = state && [...state.eventQueuesByThreadScope.values()].flat();
     const answer = [...(shadow?.querySelectorAll('.chat-response-bubble') ?? [])].at(-1);
     const text = answer?.querySelector('.chat-markdown-bounded') ?? answer;
     const walker = text && document.createTreeWalker(text, NodeFilter.SHOW_TEXT);
@@ -88,7 +89,7 @@ async function sample(label, samples = result.samples) {
       scrollHeight: scroller?.scrollHeight, height: scroller?.clientHeight,
       streams: state?.messageStreamsByTurnStream.size, seq: stream?.lastEventSeq,
       blocks: stream?.blocks.length, textChars: stream?.blocks.reduce((sum, block) => sum + block.text.length, 0),
-      events: state?.eventQueuesBySession.get([...state.eventQueuesBySession.keys()][0])?.length,
+      events: events?.length,
       pendingTurns: state && [...state.pendingConversations.values()].flat().length,
       historyTurns: state && [...state.turnTimelinesByThreadScope.values()].reduce((sum, timeline) => sum + timeline.orderedTurnIds.length, 0),
       retainedTurnBodies: state && [...state.turnTimelinesByThreadScope.values()].reduce((sum, timeline) => sum
@@ -101,7 +102,7 @@ async function sample(label, samples = result.samples) {
         phase: item.phase, projection: item.projectionState, error: item.error })),
       activeJobs: state && [...state.activeJobIdsByThreadScope.values()],
       queueVersions: state && [...state.pendingQueueVersions.values()].map(versions => [...versions]),
-      recentEvents: state && [...state.eventQueuesBySession.values()].flat().slice(-8).map(item =>
+      recentEvents: events?.slice(-8).map(item =>
         item.kind === 'trace' ? { type: item.event.type, jobId: item.event.job_id, at: item.event.timestamp } : { kind: item.kind }),
       pending: state && [...state.pendingConversations.values()].flat().map(item => ({
         jobId: item.jobId, turnId: item.turnId, status: item.status, pending: item.pending,

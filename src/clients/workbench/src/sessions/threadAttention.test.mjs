@@ -10,13 +10,13 @@ function activity(owner, status, watching, job = 'job') {
   const workspace = gatewayWorkspaceKey(owner);
   const key = JSON.stringify([workspace, owner.sessionId, owner.threadId]);
   threadAttention.acceptActivity(workspace, workspace, key, {
-    session_id: owner.sessionId, thread_id: owner.threadId, status, job_id: job,
+    session_id: owner.sessionId, thread_id: owner.threadId, status, job_id: job, event_id: status + job,
   }, watching, '会话');
 }
 
 test('团队子线程先回复只亮自己的蓝点，主线程收尾时按整个会话的观看状态提醒', () => {
   const notifications = [];
-  const listener = threadAttention.onDidSessionBecomeUnread(reply => notifications.push(reply));
+  const listener = threadAttention.onDidNotify(reply => notifications.push(reply));
   try {
     activity(main, 'running');
     activity(child, 'running');
@@ -44,6 +44,23 @@ test('团队子线程先回复只亮自己的蓝点，主线程收尾时按整�
     expect(threadAttention.unreadThreads(main)).toBeUndefined();
   } finally {
     listener.dispose();
+  }
+});
+
+test('未打开的 Thread 运行中收到留言立即通知，运行和未读回复投影不变', () => {
+  const notifications = [];
+  const listener = threadAttention.onDidNotify(event => notifications.push(event));
+  try {
+    activity(main, 'running');
+    activity(main, 'question_created', undefined, null);
+    expect(notifications).toMatchObject([{ kind: 'question', route: gatewayWorkspaceKey(main), title: '会话' }]);
+    expect(threadAttention.activity().running.size).toBe(1);
+    expect(threadAttention.activity().unread.size).toBe(0);
+    activity(main, 'reply_ready');
+    expect(notifications.map(event => event.kind)).toEqual(['question', 'reply']);
+  } finally {
+    listener.dispose();
+    threadAttention.acknowledge(main);
   }
 });
 

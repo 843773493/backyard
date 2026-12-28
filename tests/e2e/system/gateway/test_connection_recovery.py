@@ -190,6 +190,22 @@ async def test_connection_recovery(request: pytest.FixtureRequest) -> None:
                     await ready(first, second, other)
                     await read(b, second)
                     assert store.get(first) == original
+                    # 对端已签发而入口没收到回执。原令牌尚未过期，恢复应取回同一份签发。
+                    baseline = (await c.client.get("/__test/count")).raise_for_status().json()
+                    peer_store = FederationCredentialStore(storage_path=c.gateway_root / "credentials/federation.json")
+                    peer_key = f"{other}:{a.gateway_id}"
+                    assert peer_store.get(peer_key).token == store.get(other).token
+                    rotated = peer_store.issue(connection_id=peer_key, peer_gateway_id=a.gateway_id,
+                                               issued_via_ssh_pairing=True)
+                    reconnect = f"/api/gateway/remote-gateways/{other}/reconnect"
+                    result = await a.client.post(reconnect, timeout=55)
+                    assert result.status_code == 200, result.text
+                    assert store.get(other).token == rotated.token == peer_store.get(peer_key).token
+                    assert (await c.client.get("/__test/count")).json() == baseline + 2
+                    assert store.get(first) == original
+                    await ready(first, second, other)
+                    await read(c, other)
+                    evidence.append({"recovered_unexpired_credential": result.headers["X-Request-ID"]})
                 finally:
                     await asyncio.to_thread(close_gateway_process, cold)
             finally:

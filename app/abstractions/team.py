@@ -89,7 +89,7 @@ class TeamCoordinationProtocol(Protocol):
 
     async def control_task(
         self, *, session_id: str, thread_id: str, team_id: str, task_id: str,
-        action: TeamTaskControlAction, expected_execution_id: str | None,
+        action: TeamTaskControlAction, expected_execution_id: str | None, expected_pause_id: str | None = None,
     ) -> TeamTaskDTO: ...
 
     async def create_member(

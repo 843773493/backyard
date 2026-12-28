@@ -96,6 +96,7 @@ class TeamTaskIdInput(TeamIdInput):
 
 class ControlTeamTaskInput(TeamTaskIdInput):
     action: TeamTaskControlAction
+    expected_pause_id: str | None = Field(default=None, min_length=1, description="继续时必填，使用当前团队看板的 pause_id")
     expected_execution_id: str | None = Field(description="团队面板返回的 execution_id；未派发的任务只能用 null 取消")
 
 
@@ -245,12 +246,13 @@ def create_control_team_task_tool(context: CustomToolFactoryContext) -> BaseTool
 
     @tool("control_team_task", args_schema=ControlTeamTaskInput)
     async def control_team_task(team_id: str, task_id: str, action: TeamTaskControlAction,
-                                expected_execution_id: str | None) -> dict[str, object]:
+                                expected_execution_id: str | None, expected_pause_id: str | None = None) -> dict[str, object]:
         """以团队协调者身份精确暂停、继续、打断或取消已经登记的团队任务。"""
         requester = _team_requester(context)
         result = await team_service.control_task(
             session_id=requester.session_id, thread_id=requester.thread_id,
             team_id=team_id, task_id=task_id, action=action, expected_execution_id=expected_execution_id,
+            expected_pause_id=expected_pause_id,
         )
         return result.model_dump(mode="json")
     return control_team_task

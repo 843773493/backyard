@@ -33,6 +33,7 @@ export function buildMcpStdioDirectory(options) {
     ...options, sdk,
     packageRoot: path.join(projectRoot, "plugins/mcp-stdio"),
     cacheRoot: path.join(projectRoot, "out/plugin-dependencies/mcp-stdio"),
+    pythonPreparer: path.join(projectRoot, "scripts/plugins/prepare-python-dependencies.mjs"),
     processBinding: path.join(projectRoot, "packages/process-runtime/bindings/python/backyard_process_runtime.py"),
   });
 }

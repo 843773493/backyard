@@ -28,6 +28,7 @@ from app.core.session_lifecycle_gate import SessionLifecycleGate
 from app.core.session_thread_context import session_thread_owner_scope
 from app.core.workspace_identity import load_or_create_workspace_id
 from app.domain.itemized.epoch.tool_set import ToolSetSnapshot
+from app.domain.itemized.errors import FormatDispatchError
 from app.domain.itemized.execution_admission import InternalExecutionIntent
 from app.domain.itemized.execution_queue import (
     ComposerQueueInput,
@@ -65,6 +66,7 @@ from app.services.infrastructure.rollout_context.storage.schema import (
     EXECUTION_PAUSE_SCHEMA_SQL,
     EXECUTION_QUEUE_SCHEMA_SQL,
     EXECUTION_SCHEDULING_MIGRATION_SQL,
+    ROLLOUT_FORMAT_VERSION,
     ROLLOUT_SCHEMA_VERSION,
     SKILL_SELECTION_MIGRATION_SQL,
     TEAM_OBSERVATIONS_MIGRATION_SQL,
@@ -170,7 +172,7 @@ async def test_legacy_queue_blocks_startup_preview_and_workspace_recovery(queue_
     # 原队列受理仍用于内部和通信来源，并保留旧 Job／Turn 行形态。降级标签只用于版本拒绝，
     # 验证它不改写现有绑定、不运行未注册的转换。
     with closing(sqlite3.connect(index)) as source, source:
-        source.execute("UPDATE database_meta SET schema_version=39")
+        source.execute("UPDATE database_meta SET schema_version=39,rollout_format_version=4")
     files = (index, index.with_name("rollout.jsonl"))
     original = [file.read_bytes() for file in files]
     home = case.workspace.workspace_root.with_name("backyard-home")
@@ -183,7 +185,9 @@ async def test_legacy_queue_blocks_startup_preview_and_workspace_recovery(queue_
     assert prepare_startup_migrations(**startup) == {}
     with pytest.raises(RuntimeError, match=f"session_id={case.session}, thread_id={case.thread}") as error:
         await case.store.records()
-    assert "current=39" in str(error.value.__cause__)
+    # 启动预检拒绝旧 schema。运行时在读取队列前先核对 JSONL 格式。
+    assert isinstance(error.value.__cause__, FormatDispatchError)
+    assert f"unsupported_rollout_format_version: current=4, expected={ROLLOUT_FORMAT_VERSION}" in str(error.value.__cause__)
     assert [file.read_bytes() for file in files] == original
 
 
@@ -199,6 +203,7 @@ async def test_legacy_steering_preflight_preserves_unsettled_input_then_reuses_e
     index = storage.index_path(case.session, thread_id=case.thread)
     jsonl = storage.jsonl_path(case.session, thread_id=case.thread)
     operation_id = accepted.cursor.admission.job_id
+    current = jsonl.read_bytes()
     with closing(sqlite3.connect(index)) as db, db:
         restore_rollout_v82(db)
         db.execute("UPDATE execution_queue SET queue_dispatch_policy=? WHERE job_id=?", (legacy_policy, operation_id))
@@ -226,7 +231,7 @@ async def test_legacy_steering_preflight_preserves_unsettled_input_then_reuses_e
     report = migrate_session_history(workspace, rollout_storage=True)
     assert report["state"] == "completed"
     assert preview_rollout_storage(workspace) is None
-    assert jsonl.read_bytes() == canonical
+    assert jsonl.read_bytes() == current
     assert case.saver.execution_queue_record(*scope, operation_id) == accepted
 
 
@@ -373,7 +378,8 @@ async def test_plugin_steering_rechecks_frozen_target_before_first_use(
                 return case.saver.prepare_context_for_provider(
                     *scope, turn_id=admission.turn_id, execution_id=admission.execution_id,
                     plan_creation_idempotency_key="plugin-input", seal_idempotency_key="seal-plugin-input",
-                    request_messages=[primary], context_source_manager=manager,
+                    # 此场景要在插件目录更新后逐字节重试原请求，首次准备即申请精确重放。
+                    exact_replay=True, request_messages=[primary], context_source_manager=manager,
                     tool_set_supplier=lambda: ToolSetSnapshot(selection_revision=sha256_jcs({}), tools=()),
                     **frozen_provider_wire("composer-provider", "chat_completions"),
                     **frozen_provider_activation(case.saver, plan_creation_idempotency_key="plugin-input", registry=registry),
@@ -483,8 +489,8 @@ async def test_composer_seal_checks_frozen_prefix_not_queue_revision(
             assert store.withdraw_composer_inputs(*scope, (first.message_id, removed.message_id, "absent")).outcomes == {
                 first.message_id: "claimed", removed.message_id: "withdrawn",
             }
-            assert (applied.disposition, applied.assembly_id, applied.turn_id, applied.job_id) == (
-                "applied", sealed.assembly_id, admission.turn_id, None,
+            assert (applied.disposition, applied.assembly_id, applied.turn_id, applied.job_id, applied.execution_id) == (
+                "applied", sealed.assembly_id, admission.turn_id, admission.job_id, admission.execution_id,
             )
             assert bodies_read == [first.received_commit_id]
             assert cold.composer_queue_receipt(*scope, ordinary.operation_id).disposition == "queued"

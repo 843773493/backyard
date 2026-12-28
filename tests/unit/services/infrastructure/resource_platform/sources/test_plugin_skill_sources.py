@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from threading import Event
 
+import httpx
 import pytest
 from pydantic import JsonValue
 
@@ -21,9 +22,13 @@ from app.gateway.runtime.service_plugins.runtime import (
 from app.gateway.runtime.skill_sources import GatewaySkillSourceOwner
 from app.gateway.secrets.vault import SecretVault
 from app.schemas.gateway.service_plugin import PluginBinding
+from app.schemas.gateway.skill_sources import GatewaySkillPublicationRequest
 from app.schemas.internal_v2.resource_navigation import ResourceNavigationRequest
 from app.services.infrastructure.resource_platform.sources.resource_navigation import (
     ResourceNavigation,
+)
+from app.services.infrastructure.resource_platform.sources.skill_source_config import (
+    SkillSourceConfig,
 )
 from app.services.infrastructure.resource_platform.virtual_resources.resolver import (
     ResourceUriResolveError,
@@ -205,3 +210,68 @@ async def test_cancelled_read_holds_package_until_real_io_finishes_and_disable_r
     finally:
         release.set()
         await asyncio.gather(task, return_exceptions=True)
+
+
+async def test_remote_user_files_are_independent_of_source_selection_plugins_and_network(skill_case: SkillCase):
+    case = skill_case
+    remote = "gateway_" + "b" * 32
+    root = case.root / "remote/skills"
+    path = root / "remote-guide/SKILL.md"
+    path.parent.mkdir(parents=True)
+    path.write_text("---\nname: remote-guide\ndescription: Remote\n---\nremote body\n")
+    local_binding = case.install("proof.local")
+    remote_binding = case.install("proof.remote")
+    await case.runtime.apply_scope([local_binding], revision="local", workspace_id=WORKSPACE_A)
+    downloaded: list[str] = []
+
+    def fetch(request: httpx.Request) -> httpx.Response:
+        downloaded.append(str(request.url))
+        return httpx.Response(200, text="---\nname: network\ndescription: Network\n---\nnetwork body\n")
+
+    config = SkillSourceConfig.model_validate({
+        "id": "network", "name": "network", "updates": {"mode": "manual"},
+        "fetch": {"protocol": "http", "url": "https://example.invalid/skill"},
+    })
+    async with httpx.AsyncClient(transport=httpx.MockTransport(fetch)) as client:
+        owner = GatewaySkillSourceOwner(gateway_id=remote, skills_root=root, sources=(config,), external_http_client=client)
+        async with owner.lifespan():
+            first = await owner.wait_for_user_publication(GatewaySkillPublicationRequest())
+            owner.publish_plugin(remote_binding, case.packages)
+            owner.bind_user_skills(gateway_id="gateway_" + "c" * 32, generation="to-c")
+            own = owner.user_snapshot()
+            assert [entry.name for entry in own.entries] == ["remote-guide"]
+            assert "workspace_id" not in own.model_dump()
+            unchanged = await owner.wait_for_user_publication(GatewaySkillPublicationRequest(
+                after_cursor=first.cursor, wait_ms=1,
+            ))
+            assert not unchanged.changed and unchanged.revision == own.revision
+            case.owner.bind_user_skills(gateway_id=remote, generation="to-b")
+            assert case.owner.accept_user_skills(own, generation="to-b")
+            first_workspace = case.owner.snapshot(workspace_id=WORKSPACE_A)
+            second_workspace = case.owner.snapshot(workspace_id=WORKSPACE_B)
+            assert first_workspace.entries[0] == second_workspace.entries[0] == own.entries[0]
+            assert first_workspace.entries[1].plugin.package_id == local_binding.package_id
+            assert first_workspace.plugins[0].package_id == local_binding.package_id
+            assert len(first_workspace.entries) == 2 and not second_workspace.plugins
+            assert second_workspace.entries == own.entries
+            retained = owner.snapshot(workspace_id=WORKSPACE_A).entries
+            assert [entry.name for entry in retained] == ["network", "demo"]
+            for foreign in retained:
+                forged = own.model_copy(update={"entries": (foreign,)})
+                with pytest.raises(ValueError, match="插件或网络来源"):
+                    case.owner.accept_user_skills(forged, generation="to-b")
+            assert case.owner.snapshot(workspace_id=WORKSPACE_A) == first_workspace
+            # 互选只交换自有文件；原网络来源与该工作区插件在接收及停用后不变。
+            local_file = case.root / "home/skills/local-guide/SKILL.md"
+            local_file.parent.mkdir(parents=True)
+            local_file.write_text("---\nname: local-guide\ndescription: Local\n---\nlocal body\n")
+            await case.owner.refresh()
+            owner.bind_user_skills(gateway_id=GATEWAY, generation="to-a")
+            assert owner.accept_user_skills(case.owner.user_snapshot(), generation="to-a")
+            local_entry, = case.owner.user_snapshot().entries
+            assert local_entry.name == "local-guide"
+            assert owner.snapshot(workspace_id=WORKSPACE_A).entries == (local_entry, *retained)
+            assert owner.snapshot(workspace_id=WORKSPACE_B).entries == (local_entry, retained[0])
+            owner.bind_user_skills(gateway_id=None, generation="off")
+            assert owner.snapshot(workspace_id=WORKSPACE_A).entries == retained
+            assert downloaded == ["https://example.invalid/skill"]

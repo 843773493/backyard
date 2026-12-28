@@ -40,9 +40,6 @@ from app.services.infrastructure.rollout_context.checkpoint.reader import (
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
-from app.services.infrastructure.rollout_context.storage.primitives import (
-    RolloutReadSnapshot,
-)
 from app.services.infrastructure.rollout_context.store import RolloutContextStore
 from app.services.infrastructure.rollout_history.reader import RolloutHistoryReader
 from tests.support.api_helpers import (
@@ -696,22 +693,31 @@ async def test_history_tool_selector_only_materializes_requested_tool(
     thread_id = storage.storage.main_thread_id(session_id)
     read_sequences: list[list[int]] = []
     original_read = storage.checkpoints._read_record_envelopes
+    read_items = storage.storage._read_catalog_items
+    other_result, = [
+        item.item_id for item in storage.storage.read_items(session_id, thread_id)
+        if item.semantic_kind == "tool_result" and item.payload["tool_call_id"] == "call-0001-0"
+    ]
+
+    def reject_other_result(*args, **options):
+        options["item_ids"] = tuple(options["item_ids"])
+        assert other_result not in options["item_ids"], "定点补读不能打开其它并行调用的结果"
+        return read_items(*args, **options)
 
     def capture_read(
         session_id: str,
         thread_id: str,
         checkpoint_ns: str,
         rows: Iterable[tuple[int, str, int, int]],
-        *,
-        connection: sqlite3.Connection,
-        snapshot: RolloutReadSnapshot,
+        **options,
     ) -> list[dict[str, object]]:
         indexed_rows = list(rows)
         read_sequences.append([int(row[0]) for row in indexed_rows])
         return original_read(
-            session_id, thread_id, checkpoint_ns, indexed_rows, connection=connection, snapshot=snapshot
+            session_id, thread_id, checkpoint_ns, indexed_rows, **options
         )
 
+    monkeypatch.setattr(storage.storage, "_read_catalog_items", reject_other_result)
     monkeypatch.setattr(storage.checkpoints, "_read_record_envelopes", capture_read)
     reader.load(
         session_id,
@@ -1719,13 +1725,13 @@ async def test_history_final_summary_never_reads_final_jsonl_body(
     original_read = storage.checkpoints._read_record_envelopes
     read_sequences: list[int] = []
 
-    def bounded_read(session_id, thread_id, checkpoint_ns, rows, *, connection, snapshot):
+    def bounded_read(session_id, thread_id, checkpoint_ns, rows, **options):
         rows = list(rows)
         sequences = [row[0] for row in rows]
         assert all(sequence == 1 for sequence in sequences)
         read_sequences.extend(sequences)
         return original_read(
-            session_id, thread_id, checkpoint_ns, rows, connection=connection, snapshot=snapshot
+            session_id, thread_id, checkpoint_ns, rows, **options
         )
 
     monkeypatch.setattr(storage.checkpoints, "_read_record_envelopes", bounded_read)

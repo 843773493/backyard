@@ -13,9 +13,7 @@ import pytest
 
 from app.abstractions.mcp_connection_wait import mcp_wait_task_id
 from app.core.path_utils import get_session_path_resolver
-from app.domain.itemized.hash.request_hash import context_request_hash
 from app.domain.itemized.identity.tool_call_identity import software_tool_operation_id
-from app.domain.itemized.serialization import normalize_wire_request
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
@@ -48,6 +46,7 @@ from tests.support.mcp.product_control import (
 from tests.support.model_stream.config import ModelStreamReplay
 from tests.support.processes.workspace import start_backend_process, terminate_process
 from tests.support.rollout.request_snapshots import read_retained_request_snapshots
+from tests.support.sealed_request_audit import assert_ordinary_dispatch
 
 
 @pytest.fixture
@@ -58,7 +57,7 @@ def idle_child(product_workspace):
         nonlocal registry
         seed = build_cassette(
             asset_id="mcp-child-source", model="control-replay-model",
-            url="https://opencode.ai/zen/v1/chat/completions",
+            url="https://provider.invalid/v1/chat/completions",
             frames=chat_completion_frames(
                 response_id="chatcmpl-mcp-child-source", model="control-replay-model",
                 deltas=({"role": "assistant", "content": "主线程来源已完成。"},), finish_reason="stop",
@@ -120,7 +119,7 @@ async def test_authorization_continues_without_new_user_turn(
         # 新 child 在首个实际 Turn 前可以只有来源引用，不为读取基线创建空 rollout。
         if child and (resolver.resolve_thread_node(session, thread) / "rollout/index.sqlite").is_file():
             with RolloutCheckpointSaver(resolver.sessions_root) as saver:
-                inherited = {item.assembly_id: item.request_hash for item in read_retained_request_snapshots(saver._storage, session, thread)}
+                inherited = {item.assembly_id: item.to_dict() for item in read_retained_request_snapshots(saver._storage, session, thread)}
             with closing(sqlite3.connect(resolver.resolve_thread_node(session, thread) / "rollout/index.sqlite")) as database:
                 inherited_turns = database.execute("SELECT count(*) FROM turns").fetchone()[0]
         call_ids = wait_plan(replay, session, thread, "授权完成后检查 secure 的完整定义，再调用 probe 核实连接。")
@@ -209,17 +208,18 @@ async def test_authorization_continues_without_new_user_turn(
         saver = RolloutCheckpointSaver(resolver.sessions_root)
         assert saver.runtime_execution_outcome(session, thread, executions[1][0]) == "completed"
         all_assemblies = read_retained_request_snapshots(saver._storage, session, thread)
-        assert {item.assembly_id: item.request_hash for item in all_assemblies if item.assembly_id in inherited} == inherited
+        assert {item.assembly_id: item.to_dict() for item in all_assemblies if item.assembly_id in inherited} == inherited
         assemblies = [item for item in all_assemblies if item.assembly_id not in inherited]
         assert len(assemblies) == len(records)
         for assembly, record in zip(assemblies, records, strict=True):
             assert (assembly.session_id, assembly.thread_id) == (session, thread)
-            wire = normalize_wire_request(record)
-            assert assembly.request_hash_preimage == wire
-            assert assembly.request_hash == context_request_hash(
-                assembly.as_sealed_plan(), assembly.provider_version, projector_id=assembly.projector_id,
-                projector_version=assembly.projector_version, target_format=assembly.target_format, wire_request=wire,
-            )
+            assert_ordinary_dispatch(saver, assembly, record)
+            if child:
+                # 首个请求、工具后续跑和重启后的授权回执均须保留同一对共享历史。
+                inherited_pair = [message for message in record["messages"]
+                                  if message.get("content") in ("准备独立 child 的历史来源。",
+                                                                [{"type": "text", "text": "主线程来源已完成。"}])]
+                assert [message["role"] for message in inherited_pair] == ["user", "assistant"]
         assert {assembly.execution_id for assembly in assemblies[:2]} == {executions[0][0]}
         assert {assembly.execution_id for assembly in assemblies[2:]} == {executions[1][0]}
         resumed = records[2]

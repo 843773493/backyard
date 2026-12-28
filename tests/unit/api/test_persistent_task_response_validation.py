@@ -30,6 +30,9 @@ from app.schemas.internal_v2.persistent_task import (
     PersistentTaskCreateRequest,
     PersistentTaskRunDTO,
     RuntimeSourceActionDTO,
+    TaskLifecycle,
+    TaskListKind,
+    TaskListView,
 )
 from app.services.infrastructure.events.event_channel_service import EventChannelService
 from app.services.infrastructure.persistent_tasks.events import TaskObservation
@@ -124,7 +127,10 @@ class TaskBoundaryService:
         self.calls.append(operation)
         raise self.error
 
-    def snapshot(self, session_id: str | None = None) -> NoReturn:
+    def snapshot(
+        self, session_id: str | None = None, *, view: TaskListView = "all", before: str | None = None,
+        lifecycle: TaskLifecycle | None = None, kind: TaskListKind | None = None,
+    ) -> NoReturn:
         self._fail("snapshot")
 
     async def create(self, request: object) -> NoReturn:

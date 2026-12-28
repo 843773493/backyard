@@ -70,6 +70,7 @@ export type MessageStreamSnapshot = WireStreamSnapshot;
 const SNAPSHOT_FIELDS = new Set([
   "workspace_id",
   "snapshot_seq",
+  "stream_epoch",
   "terminal_commit_id",
   "terminal_outcome",
   "execution_id",
@@ -97,6 +98,9 @@ export function validateMessageStreamSnapshotPayload(value: unknown): MessageStr
     if (!SNAPSHOT_FIELDS.has(field)) {
       throw new Error(`消息流快照包含未知字段: ${field}`);
     }
+  }
+  if (typeof value.stream_epoch !== "string" || !value.stream_epoch || value.stream_epoch.length > 64) {
+    throw new Error("消息流快照 stream_epoch 无效");
   }
   if (typeof value.agent_loop_status !== "string" || value.agent_loop_status.length === 0) {
     throw new Error("消息流快照 agent_loop_status 必须是非空字符串");

@@ -158,6 +158,33 @@ async def test_diagnostic_failure_does_not_interrupt_original_step_settlement(
     checkpointer.execution_admission.assert_not_called()
 
 
+async def test_cancelled_step_does_not_race_the_original_interrupt_reminder(
+    user_admission: ExecutionAdmission, monkeypatch: pytest.MonkeyPatch,
+):
+    submit = MagicMock()
+    monkeypatch.setattr("app.services.orchestration.execution_step.failures.submit_execution_interruption_reminder", submit)
+    runtime = AsyncMock()
+    settled = asyncio.Event()
+    persist = AsyncMock(side_effect=settled.wait)
+    interrupt = JobInterrupt("intr_original", persist_reminder=persist)
+    cleanup = asyncio.create_task(handle_step_cancelled(
+        cancellation_error=asyncio.CancelledError(), interrupt=interrupt,
+        state=SimpleNamespace(tool_name=None), message_stream_runtime=runtime, message_stream_writer=AsyncMock(),
+        checkpointer=MagicMock(), session_id="session", thread_id="thread", job_id="job",
+        admission=user_admission, checkpoint_ns="", logger=logging.getLogger(__name__),
+    ))
+    try:
+        await asyncio.sleep(0)
+        assert not cleanup.done()
+        submit.assert_not_called()
+    finally:
+        settled.set()
+        await cleanup
+    persist.assert_awaited_once_with()
+    runtime.finalize_interruption_facts.assert_awaited_once_with()
+    submit.assert_not_called()
+
+
 @pytest.mark.parametrize("confirm_envelope", [False, True])
 async def test_checkpoint_approval_projects_inner_or_fixed_envelope_with_original_call_ids(confirm_envelope):
     from langchain_core.messages import AIMessage, ToolCall

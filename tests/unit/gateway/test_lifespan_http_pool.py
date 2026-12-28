@@ -83,7 +83,7 @@ def lifespan_case(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> _LifespanC
     state.record_gateway_runtime_generation.return_value = SimpleNamespace(state="starting")
     state.update_gateway_runtime_generation.side_effect = lambda **kwargs: SimpleNamespace(state=kwargs["state"])
     state.close.side_effect = lambda: drain("state")
-    registry = Mock(active_workspace=None, active_workspace_dto=None)
+    registry = Mock(gateway_id="gateway_" + "a" * 32, active_workspace=None, active_workspace_dto=None)
     registry.targets.return_value = ()
     registry.backend_owners.return_value = ()
     registry.bootstrap_workspace.return_value = None
@@ -116,7 +116,7 @@ def lifespan_case(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> _LifespanC
     with store.open("backend", 1) as stream:
         stream.write("retired instance")
     monkeypatch.setattr(gateway_lifespan, "GatewayStateStore", Mock(return_value=state))
-    monkeypatch.setattr(gateway_lifespan, "load_or_create_gateway_id", Mock(return_value="gateway_pool"))
+    monkeypatch.setattr(gateway_lifespan, "load_or_create_gateway_id", Mock(return_value=registry.gateway_id))
     monkeypatch.setattr(gateway_lifespan, "load_gateway_config", Mock(return_value=config))
     monkeypatch.setattr(gateway_lifespan, "create_registry", AsyncMock(return_value=registry))
     logging_stage = GatewayRuntimeConsumerStage(

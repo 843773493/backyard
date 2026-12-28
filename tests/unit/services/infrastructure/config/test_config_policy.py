@@ -228,3 +228,70 @@ def test_recursive_policy_cannot_hide_unmatched_levels():
         ConfigPolicyRegistry(domain="workspace", default_policy="restart_workspace", rules=(
             ConfigPolicyRule("/mcp/**/url", "immediate_read", "current"),
         ))
+
+
+def _unreviewed_definition_fields(schema: dict) -> list[str]:
+    """发布检查用真实导出规则核对固定字段，动态键沿值 Schema 递归。"""
+    from jsonpointer import resolve_pointer
+
+    from app.services.infrastructure.config.definition_sync import (
+        _AGENT,
+        _API_MODE,
+        _PORTABLE_PARAMETERS,
+    )
+
+    reviewed = {f"agent.{key}".rstrip("."): fields for key, fields in _AGENT.items()}
+    reviewed.update({f"options.api_mode.{key}".rstrip("."): fields for key, fields in _API_MODE.items()})
+    # config_ref 在目标重建。认证、请求头、文件和工具工厂仅在本机使用。
+    reviewed.update({
+        "providers.*": {"name", "config_ref", "models"},
+        "providers.*.models.*": {"name", "model", "config_ref"},
+        "options": {"endpoint", "custom_llm_provider", "api_mode", "request_options", "mode", "supported_endpoints",
+                    "api_key", "auth", "auth_header"},
+        "options.request_options": {"parameters", "default_headers"},
+        "options.request_options.parameters": _PORTABLE_PARAMETERS,
+        "plans.*": {"name", "primary", "fallbacks"},
+    })
+    for member in ("plans.*.primary", "plans.*.fallbacks"):
+        reviewed[member] = {"provider_id", "model_id", "request_options"}
+        reviewed[member + ".request_options"] = {"parameters"}
+        reviewed[member + ".request_options.parameters"] = _PORTABLE_PARAMETERS
+    local = {"agent.instructions.system_prompt_file", "agent.instructions.runtime_identity.description_file",
+             "agent.tools.custom.name", "agent.tools.custom.factory", "agent.tools.custom.options",
+             "options.auth", "options.auth_header", "options.api_key", "options.request_options.default_headers"}
+    missing = set()
+
+    def visit(node: dict, path: str) -> None:
+        if "$ref" in node:
+            visit(resolve_pointer(schema, node["$ref"].removeprefix("#")), path)
+        for key, child in node.get("properties", {}).items():
+            field = f"{path}.{key}"
+            if field in local:
+                continue
+            if key not in reviewed.get(path, set()) or child.get("writeOnly"):
+                missing.add(field)
+            visit(child, field)
+        if isinstance(node.get("items"), dict):
+            visit(node["items"], path)
+        for union in ("oneOf", "anyOf", "allOf"):
+            for branch in node.get(union, []):
+                visit(branch, path)
+        dynamic = node.get("additionalProperties")
+        if isinstance(dynamic, dict):
+            visit(dynamic, path + ".*")
+
+    definitions = schema["$defs"]
+    llm = definitions["workspaceSettings"]["properties"]["llm"]["properties"]
+    visit(definitions["agentConfig"], "agent")
+    visit(definitions["modelOptions"], "options")
+    visit(llm["providers"], "providers")
+    visit(llm["model_plans"], "plans")
+    return sorted(missing)
+
+
+def test_release_review_covers_nested_portable_fields_and_reports_unclassified_path():
+    schema = read_jsonc_object(Path("configs/workspace_schema.jsonc"))
+    assert _unreviewed_definition_fields(schema) == []
+    model_info = schema["$defs"]["modelOptions"]["properties"]["api_mode"]["properties"]["model_info"]
+    model_info["properties"]["future_private_field"] = {"type": "string"}
+    assert _unreviewed_definition_fields(schema) == ["options.api_mode.model_info.future_private_field"]

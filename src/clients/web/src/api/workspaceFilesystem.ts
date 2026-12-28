@@ -489,11 +489,11 @@ export async function getWorkspaceFileDisplayPath(port: number, workspaceId: str
   ));
 }
 
-export async function resolveWorkspaceFileReferences(port: number, paths: string[], workspaceId: string): Promise<string[]> {
+export async function resolveWorkspaceFileReferences(port: number, paths: string[], workspaceId: string, signal?: AbortSignal): Promise<string[]> {
   assertBatchWithinLimit(paths.length, "解析文件引用");
   const result = unwrapApiData(await requestJson<APIResponse<WorkspaceFileReferencesDTO>>(
     port, "/api/v1/workspace/files/references", {
-      method: "POST", headers: workspaceHeader(workspaceId), body: JSON.stringify({ paths }),
+      method: "POST", operation: "read", headers: workspaceHeader(workspaceId), body: JSON.stringify({ paths }), signal,
     },
   ));
   if (result.uris.length !== paths.length || result.uris.some((uri) => !uri.startsWith("backyard://"))) {

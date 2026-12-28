@@ -5,6 +5,7 @@ from __future__ import annotations
 import sqlite3
 from collections.abc import Collection
 
+from app.core.execution_admission_context import current_execution_admission
 from app.services.infrastructure.rollout_context.storage.transaction import (
     strict_text,
 )
@@ -94,11 +95,13 @@ class RolloutMessageViewMixin:
                 sequences = merged
         if not sequences:
             return []
+        admission = current_execution_admission(langgraph_thread_id=thread_id) if execution_fenced else None
         values = self._read_messages(
             session_id,
             thread_id,
             checkpoint_ns,
             sequences,
             connection=connection,
+            admission=admission,
         )
         return [self._storage._codec().from_dict(value) for value in values]

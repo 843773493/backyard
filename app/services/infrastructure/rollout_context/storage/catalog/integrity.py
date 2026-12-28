@@ -2,20 +2,16 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import sqlite3
-import threading
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
-from copy import deepcopy
 
 from cachetools import LRUCache
 
 from app.domain.itemized.enums import SemanticKind
-from app.domain.itemized.errors import ItemSchemaError
-from app.domain.itemized.hashing import payload_content_length
+from app.domain.itemized.errors import FormatDispatchError, ItemSchemaError
 from app.domain.itemized.identity.item_projection import ItemProjectionManifest
 from app.domain.itemized.identity.model_source import MODEL_SOURCE_EXTENSION
 from app.domain.itemized.records import (
@@ -26,7 +22,6 @@ from app.services.infrastructure.rollout_context.storage.catalog.message_revisio
     validate_message_revision_source,
 )
 from app.services.infrastructure.rollout_context.storage.serialization import (
-    canonical_json_line,
     canonical_json_text,
 )
 from app.services.infrastructure.rollout_context.storage.transaction import (
@@ -35,42 +30,11 @@ from app.services.infrastructure.rollout_context.storage.transaction import (
 
 _BODY_VALIDATION_MAX_BYTES = 8 * 1024 * 1024
 _BODY_VALIDATION_MAX_ENTRIES = 4096
-_BodyValidationKey = tuple[bytes, int, str, str, int, str]
+_BodyValidationKey = tuple[bytes, int, str, int, str | None]
 _BodyValidationValue = tuple[bytes, CanonicalItemRecord]
 _body_validation_scope: ContextVar[tuple[LRUCache[_BodyValidationKey, _BodyValidationValue], int] | None] = (
     ContextVar("catalog_body_validation_scope", default=None)
 )
-
-
-class CatalogBodyValidationCache:
-    """存储实例内有界的纯校验回执，不保留正文或可变 item。"""
-
-    def __init__(self, *, max_entries: int = _BODY_VALIDATION_MAX_ENTRIES) -> None:
-        if type(max_entries) is not int or not 0 < max_entries <= _BODY_VALIDATION_MAX_ENTRIES:
-            raise ValueError("正文校验回执上限必须是 1 至 4096 的整数")
-        self._successful: LRUCache[_BodyValidationKey, _BodyValidationKey] = LRUCache(
-            maxsize=_BODY_VALIDATION_MAX_BYTES,
-            getsizeof=lambda receipt: sum(len(value.encode("utf-8")) if isinstance(value, str)
-                                         else len(value) if isinstance(value, bytes) else 8 for value in receipt),
-        )
-        self._max_entries = max_entries
-        self._lock = threading.Lock()
-
-    def validate(self, key: _BodyValidationKey) -> None:
-        raw, sequence, item_id, catalog_hash, payload_length, source_revision = key
-        # 只复用当前实际字节与全部 catalog 参数相同的结果；mtime、commit ID
-        # 和 catalog 自报的 hash 都不足以证明正文未被改写。摘要不持有历史正文。
-        receipt = (hashlib.sha256(raw).digest(), sequence, item_id, catalog_hash, payload_length, source_revision)
-        with self._lock:
-            if self._successful.get(receipt) is not None:
-                return
-        # 解析和编码不占共享锁；并发首次验证可以重复计算，失败绝不发布回执。
-        _validated_catalog_body(key)
-        with self._lock:
-            if self._successful.getsizeof(receipt) <= self._successful.maxsize:
-                while len(self._successful) >= self._max_entries:
-                    self._successful.popitem()
-                self._successful[receipt] = receipt
 
 
 @contextmanager
@@ -146,22 +110,11 @@ def validate_catalog_projection(
         validate_message_revision_source(connection, item)
 
 
-def validate_catalog_body(
-    raw: bytes,
-    *,
-    sequence: int,
-    item_id: str,
-    catalog_hash: str,
-    payload_length: int,
-    source_revision: str,
-    cache: CatalogBodyValidationCache | None = None,
-) -> None:
-    """校验实际正文与 catalog；初始化只验证，不分配调用方副本。"""
-    key = (raw, sequence, item_id, catalog_hash, payload_length, source_revision)
-    if cache is None:
-        _validated_catalog_body(key)
-    else:
-        cache.validate(key)
+def _unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    value = dict(pairs)
+    if len(value) != len(pairs):
+        raise ValueError("JSONL 对象包含重复字段")
+    return value
 
 
 def read_catalog_body(
@@ -169,38 +122,28 @@ def read_catalog_body(
     *,
     sequence: int,
     item_id: str,
-    catalog_hash: str,
     payload_length: int,
-    source_revision: str,
+    source_revision: str | None,
 ) -> CanonicalItemRecord:
-    """返回调用方独有的 typed item，避免可变正文污染同次校验结果。
-
-    同次 prepare 只复用完整原字节和 catalog 参数均相等的成功结果；缓存
-    不持有调用方可修改的容器，每次返回独立对象。投影索引仍由读取方现查。
-    """
-    item = _validated_catalog_body(
-        (raw, sequence, item_id, catalog_hash, payload_length, source_revision),
-    )
-    # 无校验作用域时解析结果未被缓存，已由本次读取独占，无须再复制整份正文。
-    return deepcopy(item) if _body_validation_scope.get() is not None else item
-
-
-def _validated_catalog_body(key: _BodyValidationKey) -> CanonicalItemRecord:
-    raw, sequence, item_id, catalog_hash, payload_length, source_revision = key
+    """在同一读取范围按实际字节和定位复用已校验的不可变 Item。"""
+    key = (raw, sequence, item_id, payload_length, source_revision)
     scope = _body_validation_scope.get()
     cached = scope[0].get(key) if scope is not None else None
     if cached is not None:
         return cached[1]
     try:
-        envelope = json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        envelope = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_object)
+    except ValueError as error:
         raise RuntimeError(f"canonical item JSONL 无法解码: item_id={item_id}") from error
     if not isinstance(envelope, Mapping):
         raise TypeError(f"canonical item envelope 非 object: item_id={item_id}")
-    # 整行 JCS 检查拒绝重复键和非规范字节；后续 content_hash 只绑定正文，不能替代它。
-    # 这里只检查本次消费的 line，不扫描未读取的历史。
-    if raw != canonical_json_line(envelope):
-        raise RuntimeError(f"canonical item JSONL 不是 canonical JCS line: item_id={item_id}")
+    if "format_version" in envelope and (
+        type(envelope["format_version"]) is not int or envelope["format_version"] != CANONICAL_ITEM_FORMAT_VERSION
+    ):
+        raise FormatDispatchError(f"canonical item JSONL format_version 不一致: item_id={item_id}")
+    # 保留物理行边界，拒绝拼接、截断与重复键；不重新编码整份正文。
+    if not raw.endswith(b"\n") or raw.count(b"\n") != 1:
+        raise RuntimeError(f"canonical item JSONL 行边界无效: item_id={item_id}")
     if (
         envelope.get("format_version") != CANONICAL_ITEM_FORMAT_VERSION
         or envelope.get("record_type") != "item"
@@ -208,21 +151,13 @@ def _validated_catalog_body(key: _BodyValidationKey) -> CanonicalItemRecord:
         or envelope.get("item_id") != item_id
     ):
         raise RuntimeError(f"canonical item catalog 与 JSONL identity 不一致: item_id={item_id}")
-    if envelope.get("content_hash") != catalog_hash:
-        raise RuntimeError(
-            f"canonical item catalog 与 JSONL identity 不一致: item_id={item_id}; "
-            "item catalog 与 JSONL content_hash 不一致"
-        )
     try:
         item = CanonicalItemRecord.from_dict(envelope)
     except (KeyError, ItemSchemaError, TypeError, ValueError) as error:
         raise RuntimeError(f"canonical item JSONL schema/content 非法: item_id={item_id}") from error
-    if payload_length != payload_content_length(item.payload_kind, item.payload):
+    if payload_length != item.payload_length:
         raise RuntimeError(f"item catalog 与 JSONL payload_length 不一致: {item_id}")
-    expected_revision = (item.source_manifest.source_revision if item.source_manifest is not None else None)
-    if expected_revision is None:
-        expected_revision = f"canonical:{item.item_id}:{item.content_hash}"
-    if source_revision != expected_revision:
+    if source_revision != item.source_revision:
         raise RuntimeError(f"item catalog 与 JSONL source_revision 不一致: {item_id}")
     if scope is not None:
         successful, max_entries = scope

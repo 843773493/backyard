@@ -54,7 +54,7 @@ class RuntimeInputConsumption:
     execution_id: str
     model_call_id: str
     assembly_id: str
-    request_hash: str
+    request_hash: str | None
 
 
 def runtime_source_operation_digest(session_id: str, thread_id: str, operation_id: str) -> str:

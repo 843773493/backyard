@@ -2,17 +2,17 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 import httpx
 import pytest
 
-from app.testing.model_stream import load_scenario
+from app.testing.model_stream import StreamScenario, load_scenario
 from tests.harness.python.run_context import TestRunContext
 from tests.support.api_helpers import (
     patch_main_thread_selection,
     read_llm_request_logs,
-    with_message_run_operation_id,
 )
 from tests.support.api_waiters import wait_for_job_done
 from tests.support.messages import last_assistant_message
@@ -26,8 +26,7 @@ EXPECTED_TOOL_RESULTS = {
 }
 
 
-def _load_parallel_cassette_review() -> dict[str, object]:
-    scenario = load_scenario(FIXTURE_ROOT, SCENARIO_ID)
+def _load_parallel_cassette_review(scenario: StreamScenario) -> dict[str, object]:
     assert scenario.cassette.metadata["protocol"] == "openai_responses_sse"
     assert len(scenario.cassette.interactions) == 2
     first, second = scenario.cassette.interactions
@@ -97,9 +96,12 @@ def _write_review_artifact(review: dict[str, object]) -> Path:
 @pytest.mark.asyncio
 async def test_responses_replay_runs_interleaved_parallel_tool_loop(
     gateway_client: httpx.AsyncClient,
+    responses_tool_run: Callable[[str, str], Awaitable[tuple[str, list[dict]]]],
+    received_requests: Callable[[StreamScenario, list[dict]], list[dict]],
 ) -> None:
     client = gateway_client
-    review = _load_parallel_cassette_review()
+    scenario = load_scenario(FIXTURE_ROOT, SCENARIO_ID)
+    review = _load_parallel_cassette_review(scenario)
 
     create_response = await client.post(
         "/api/v1/sessions",
@@ -115,28 +117,13 @@ async def test_responses_replay_runs_interleaved_parallel_tool_loop(
     assert provider_response.status_code == 200, provider_response.text
     assert provider_response.json()["data"]["model_plan_id"] == "backup-3"
 
-    message_response = await client.post(
-        f"/api/v1/sessions/{session_id}/messages",
-        json=with_message_run_operation_id({
-            "message": {
-                "content": (
-                    "请并行读取当前工作区的 README.md 和 test.md，"
-                    "两个工具都完成后只回复两个工具都已完成，不要补充其它解释。"
-                )
-            },
-            "run": {"mode": "single_agent", "agent_id": "default"},
-        }),
+    job_id, events = await responses_tool_run(
+        session_id,
+        "请并行读取当前工作区的 README.md 和 test.md，"
+        "两个工具都完成后只回复两个工具都已完成，不要补充其它解释。",
     )
-    assert message_response.status_code == 200, message_response.text
-    accepted = message_response.json()["data"]
-    job_id, turn_id = accepted["job_id"], accepted["turn_id"]
     job = await wait_for_job_done(client, job_id)
     assert job["status"] in {"completed", "succeeded"}
-    stream_response = await client.get(
-        f"/api/v1/sessions/{session_id}/turns/{turn_id}/message-stream/events",
-    )
-    assert stream_response.status_code == 200, stream_response.text
-    events = stream_response.json()["data"]
     event_types = [event["type"] for event in events]
     assert event_types[-1] == "stream.completed"
     starts = [event for event in events if event["type"] == "tool.started"]
@@ -165,13 +152,17 @@ async def test_responses_replay_runs_interleaved_parallel_tool_loop(
     assert len(logs) == 2
     attempts = [log["upstream"]["attempts"][0] for log in logs]
     assert all(attempt["call_type"] == "aresponses" for attempt in attempts)
-    first_response_output = attempts[0]["response"]["output"]
+    _, second_request = received_requests(scenario, attempts)
+    first_response_output, second_response_output = [
+        interaction.response.frames[-1].payload["response"]["output"]
+        for interaction in scenario.cassette.interactions
+    ]
     assert [item["type"] for item in first_response_output] == [
         "reasoning",
         "function_call",
         "function_call",
     ]
-    second_request_input = attempts[1]["request"]["input"]
+    second_request_input = second_request["input"]
     assert [item.get("type", "message") for item in second_request_input] == [
         "message",
         "message",
@@ -198,16 +189,16 @@ async def test_responses_replay_runs_interleaved_parallel_tool_loop(
         assert EXPECTED_TOOL_RESULTS[path] in str(tool_outputs[call_id])
     replayed_reasoning = next(item for item in second_request_input if item.get("type") == "reasoning")
     assert replayed_reasoning["summary"] == first_response_output[0]["summary"]
-    assert attempts[1]["response"]["output"][0]["type"] == "reasoning"
-    assert attempts[1]["response"]["output"][1]["type"] == "message"
+    assert second_response_output[0]["type"] == "reasoning"
+    assert second_response_output[1]["type"] == "message"
 
     review["observed"] = {
         "session_id": session_id,
         "job_id": job_id,
         "job_status": job["status"],
-        "trace_event_types": event_types,
+        "stream_event_types": event_types,
         "tool_paths": sorted(paths.values()),
-        "trace_reasoning": reasoning_text,
+        "stream_reasoning": reasoning_text,
         "assistant_text": last_assistant_message(messages),
         "upstream_tool_output_call_ids": sorted(tool_outputs),
     }

@@ -35,6 +35,10 @@ from app.protocol.federation import (
     FederationError,
 )
 from app.services.business.communication.addresses import GlobalThreadAddress
+from app.services.infrastructure.gateway_client_common import (
+    GatewayRequests,
+    GatewayTransportConnection,
+)
 from app.services.infrastructure.gateway_communication_client import (
     GatewayCommunicationClient,
 )
@@ -120,15 +124,19 @@ async def test_message_archive_refusal_survives_gateway_error_envelope(http_cont
     assert forwarded.value.code == FEDERATION_TARGET_OWNER_REJECTED
     assert forwarded.value.detail == {**refusal, "workspace_status": 409}
 
-    async def relay(_client, _path, *, json):
+    async def relay(_client, method, path, *, json, **kwargs):
+        assert method == "POST" and path == "http://gateway.test/api/gateway/federation/relay"
+        assert kwargs["headers"]["X-Request-ID"] == REQUEST_ID
         assert json["body"] == body
         return httpx.Response(409, headers={"X-Request-ID": REQUEST_ID},
                               json={"request_id": REQUEST_ID, "detail": forwarded.value.to_wire()})
 
-    monkeypatch.setattr(httpx.AsyncClient, "post", relay)
-    client = GatewayCommunicationClient(gateway_url="http://gateway.test")
-    with pytest.raises(SessionArchiveConflictError) as rejected:
-        await client.operation(operation="send", body=body, target=target)
+    monkeypatch.setattr(httpx.AsyncClient, "request", relay)
+    async with httpx.AsyncClient(trust_env=False) as http:
+        connection = GatewayTransportConnection(gateway_url="http://gateway.test")
+        client = GatewayCommunicationClient(GatewayRequests(connection, http, lambda: "test-token"))
+        with pytest.raises(SessionArchiveConflictError) as rejected:
+            await client.operation(operation="send", body=body, target=target)
     assert (rejected.value.code, rejected.value.session_id, rejected.value.thread_id, rejected.value.reason) == (
         refusal["code"], TARGET_SESSION, TARGET_THREAD, refusal["reason"],
     )

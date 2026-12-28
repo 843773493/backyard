@@ -32,7 +32,6 @@ from app.agents.tool_invocation_context import ToolInvocationContext
 if TYPE_CHECKING:
     from deepagents.middleware.permissions import FilesystemPermission
 
-    from app.agents.tool_confirmation_middleware import ToolApprovals
     from app.agents.tools.settings import SettingsSession
     from app.services.business.agent_memory_service import AgentMemoryService
     from app.services.business.browser_resources.owner import BrowserResourceOwner
@@ -68,7 +67,6 @@ class CustomToolFactoryContext:
     session_turn_history_service: SessionTurnHistoryService | None = None
     gateway_channel_client: GatewayChannelClient | None = None
     settings_session: SettingsSession | None = None
-    tool_approvals: ToolApprovals | None = None
     tool_options: Mapping[str, object] = field(default_factory=dict)
     node_debug_service: NodeDebugService | None = None
     mcp_connection_service: McpConnectionService | None = None

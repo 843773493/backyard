@@ -17,6 +17,7 @@ from backyard_plugin_sdk.lifecycle import run_cleanup_shielded
 from app.core.exceptions import ForbiddenError
 from app.core.failures import mark_public_failure, report_failure
 from app.core.filesystem import fsync_directory, native_io_path
+from app.core.in_flight_read import start_in_flight_read
 from app.core.path_utils import safe_join
 from app.core.resource_uri import file_uri_child, parse_resource_uri
 from app.core.shielded_cleanup import run_sync_shielded
@@ -77,7 +78,8 @@ class WorkspaceUploadReceiver:
         self._observation_lock = asyncio.Lock()
         self._observed_sequence = 0
         self._observed_records: list[tuple[str, dict]] | None = None
-        self._snapshot_reads: dict[tuple[str, tuple[int, int]], asyncio.Task[dict]] = {}
+        self._snapshot_reads: dict[tuple[str, int | None, object], asyncio.Task[dict]] = {}
+        self._receipt_reads: dict[tuple[str, str, object], asyncio.Task[TransferRecord]] = {}
 
     def lock(self, operation_id: str) -> asyncio.Lock:
         return self._locks[hash(operation_id) % len(self._locks)]
@@ -138,9 +140,7 @@ class WorkspaceUploadReceiver:
                                   root / intent.client_operation_id, request_hash)
 
     def get(self, operation_id: str, actor: str) -> TransferRecord:
-        if actor == "local":
-            actor = self.owner.store.transfer_actor(operation_id)
-        return self.owner.store.get_transfer(operation_id, actor)
+        return self.owner.store.get_transfer(operation_id, actor, local_observer=True)
 
     def require_receiving(self, record: TransferRecord, sender: str, actor: str) -> None:
         self.owner.require_ready()
@@ -336,19 +336,18 @@ class WorkspaceUploadReceiver:
                 record = self.owner.store.get_attachment_transfer(operation_id, actor)
                 await run_sync_shielded(self._cleanup, record)
 
-    async def observation_snapshot(self, actor: str) -> dict:
-        key = (actor, self.owner.transfer_changes.generation)
-        task = self._snapshot_reads.get(key)
-        if task is None:
-            task = asyncio.create_task(run_sync_shielded(self.owner.store.transfer_snapshot, actor))
-            self._snapshot_reads[key] = task
-            task.add_done_callback(lambda completed: self._finish_snapshot(key, completed))
-        return await asyncio.shield(task)
+    async def observation_snapshot(self, actor: str, before: int | None = None) -> dict:
+        store = self.owner.store
+        return await asyncio.shield(start_in_flight_read(
+            self._snapshot_reads, (actor, before, store.transfer_generation),
+            lambda: run_sync_shielded(store.transfer_snapshot, actor, before), name="file-transfer-snapshot",
+        ))
 
-    def _finish_snapshot(self, key: tuple[str, tuple[int, int]], task: asyncio.Task[dict]) -> None:
-        del self._snapshot_reads[key]
-        if not task.cancelled():
-            task.exception()
+    async def observe_transfer(self, operation_id: str, actor: str) -> TransferRecord:
+        return await asyncio.shield(start_in_flight_read(
+            self._receipt_reads, (actor, operation_id, self.owner.store.transfer_generation),
+            lambda: run_sync_shielded(self.get, operation_id, actor), name="file-transfer-receipt",
+        ))
 
     async def observed_changes(self, sequence: int, operation_ids: tuple[str, ...]) -> list[tuple[str, dict]] | None:
         async with self._observation_lock:

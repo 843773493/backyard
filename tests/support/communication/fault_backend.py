@@ -9,6 +9,7 @@ import traceback
 from dataclasses import asdict
 from pathlib import Path
 
+from app.core.session_control_store import CommunicationInboxRecord
 from app.domain.itemized.execution_queue import ComposerQueueReceipt
 from app.main import app
 from app.services.business.communication.ledger import CommunicationLedgerService
@@ -17,12 +18,9 @@ from app.services.infrastructure.gateway_communication_client import (
 )
 from app.services.mapping.itemized import carrier_dedup
 from app.services.orchestration import runtime_source_dispatcher
-from app.services.orchestration.communication.inbox_admission_worker import (
-    InboxAdmissionTarget,
-)
 from app.services.orchestration.communication.service import SessionCommunicationService
 
-_bind = SessionCommunicationService._bind
+_submit_inbox = SessionCommunicationService._submit_inbox
 _outgoing = CommunicationLedgerService.admit_outgoing_send
 _operation = GatewayCommunicationClient.operation
 _observe_source = runtime_source_dispatcher.observe_phase
@@ -35,13 +33,13 @@ async def _pause(stage: str, value: object) -> None:
     await asyncio.Event().wait()
 
 
-async def _before_source(self: SessionCommunicationService, target: InboxAdmissionTarget) -> ComposerQueueReceipt:
+async def _before_source(self: SessionCommunicationService, inbox: CommunicationInboxRecord) -> ComposerQueueReceipt:
     directory = Path(os.environ["BACKYARD_TEST_COMMUNICATION_BARRIER_DIR"])
     directory.mkdir(parents=True, exist_ok=True)
-    (directory / "before-source.json").write_text(json.dumps(asdict(target.inbox), ensure_ascii=False, indent=2) + "\n")
+    (directory / "before-source.json").write_text(json.dumps(asdict(inbox), ensure_ascii=False, indent=2) + "\n")
     # 此处位于原 inbox claim 与 Thread 输入受理之间；父进程读取后硬杀。
     await asyncio.Event().wait()
-    return await _bind(self, target)
+    return await _submit_inbox(self, inbox)
 
 
 async def _after_outbox(self: CommunicationLedgerService, **kwargs):
@@ -59,9 +57,8 @@ async def _after_receipt(self: GatewayCommunicationClient, **kwargs):
     return result
 
 
-async def _before_ack(self: SessionCommunicationService, target: InboxAdmissionTarget) -> ComposerQueueReceipt:
-    receipt = await _bind(self, target)
-    inbox = target.inbox
+async def _before_ack(self: SessionCommunicationService, inbox: CommunicationInboxRecord) -> ComposerQueueReceipt:
+    receipt = await _submit_inbox(self, inbox)
     current = self._saver.composer_queue_receipt(inbox.session_id, inbox.target_thread_id, receipt.operation_id)
     assert current is not None
     await _pause("before_ack", {"communication_id": inbox.communication_id, "input": asdict(current)})
@@ -77,15 +74,15 @@ async def _after_input(operation_id: str, phase: str, **kwargs):
 if os.environ.get("BACKYARD_TEST_COMMUNICATION_BARRIER_DIR"):
     stage = os.environ.get("BACKYARD_TEST_COMMUNICATION_BARRIER_STAGE", "before_source")
     if stage == "before_source":
-        SessionCommunicationService._bind = _before_source
+        SessionCommunicationService._submit_inbox = _before_source
     elif stage == "after_outbox":
         CommunicationLedgerService.admit_outgoing_send = _after_outbox
     elif stage == "after_receipt":
         GatewayCommunicationClient.operation = _after_receipt
         # 同进程承载 source/target；目标停在 acceptance，避免混入运行中 Job 的崩溃窗口。
-        SessionCommunicationService._bind = _before_source
+        SessionCommunicationService._submit_inbox = _before_source
     elif stage == "before_ack":
-        SessionCommunicationService._bind = _before_ack
+        SessionCommunicationService._submit_inbox = _before_ack
     elif stage == "after_input":
         runtime_source_dispatcher.observe_phase = _after_input
     else:

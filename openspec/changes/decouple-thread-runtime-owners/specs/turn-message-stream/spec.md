@@ -8,7 +8,7 @@
 
 已有启动恢复 SHALL 对其原集合内未闭合流，按精确 SessionThread／Turn／execution 查询原 convergence 终态，优先用已提交结果补齐镜像，不把已知业务失败改成固定 execution_lost。恢复 SHALL 复用原 writer 及 execution／terminal commit 派生的稳定事件身份，同一提交重复恢复不得增加终态事件或重放业务执行；原 resumed job 跳过规则保持。没有已提交终态时 SHALL 沿原执行恢复／execution_lost 判定，不从 attempt、日志或当前配置补造原因。普通 snapshot／历史查询 SHALL 保持只读，不负责补写。
 
-同一 terminal commit 的镜像内容冲突 SHALL 明确报告一致性错误。原 owner 合法产生 execution_lost 到 cancelled／interrupted 的后续修正时 SHALL 保留原提交和旧快照，经原 writer／控制事件路径交付当前结果，MUST NOT 当作同一提交损坏或用旧 event_id 写入不同内容。修正不得重复业务执行、首次完成通知或改变 first-end 分页／订阅顺序；启动恢复原集合内待交付的修正 SHALL 复用同一读取及幂等路径，不另扫全历史。系统 MUST NOT 为此新增 outbox、恢复队列、常驻协调服务或轮询。
+同一 terminal commit 的镜像内容冲突 SHALL 明确报告一致性错误。原 owner 合法产生 execution_lost 到 cancelled／interrupted 的后续修正时 SHALL 保留原提交和仍保留的旧快照，经原 writer／控制事件路径交付当前结果，MUST NOT 当作同一提交损坏或用旧 event_id 写入不同内容。修正不得重复业务执行、首次完成通知或改变 first-end 分页／订阅顺序；启动恢复原集合内待交付的修正 SHALL 复用同一读取及幂等路径，不另扫全历史。系统 MUST NOT 为此新增 outbox、恢复队列、常驻协调服务或轮询。
 
 #### Scenario: 已结束 Job 在消息流闭合前重启
 - **WHEN** execution 的成功、失败或取消／中断终态已提交，Job 收尾或消息流尚未完成时进程重启
@@ -25,10 +25,11 @@
 #### Scenario: 重复执行启动恢复
 - **WHEN** 同一 execution 已按终态提交补齐镜像，再次运行已有启动恢复
 - **THEN** 不新增终态事件，不重复业务执行，已闭合流保持原事件身份及原因
+- **AND** 已完整交接且无需检查修正时，仅按登记格式核对该流应保留的文件，读取时再校验过程正文。内存展示不要求过程文件。后续回收仍核对原执行终态，不触发 Rollout 升级
 
 #### Scenario: 原 owner 确认后续控制修正
 - **WHEN** 原 execution_lost 提交后，owner 按原规则提交 cancelled／interrupted 修正
-- **THEN** 旧快照保留原结果，当前投影显示已确认修正，不报同一提交内容冲突、不重写旧事件，不重复执行或首次完成通知，原 first-end 游标顺序不变
+- **THEN** 仍保留的旧快照维持原结果，当前投影显示已确认修正，不报同一提交内容冲突、不重写旧事件，不重复执行或首次完成通知，原 first-end 游标顺序不变
 
 #### Scenario: 历史 Trace 与当前恢复范围分离
 

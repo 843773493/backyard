@@ -185,6 +185,7 @@ def test_policy_default_names_match_actual_agent_graph_tools(
     direct_tools.append(create_skill_load_tool(MagicMock(), control_admission=MagicMock()))
     model = FakeListChatModel(responses=["ok"])
     middleware = build_deep_agent_middleware(
+        instruction_producers=[],
         model=model,
         backend=StateBackend(),
         # D1 后 resolved_skills 合同是 PublishedSkillCatalog | None；

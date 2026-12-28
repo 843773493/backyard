@@ -94,12 +94,21 @@ try {
   }
   await writeFile(path.join(artifacts, "target-readiness.json"), JSON.stringify(initialization.results.map(({ body, ...result }) => result), null, 2));
   stage = "initialize-target-thread";
-  const session = page.locator(`button[data-session-id="${fixture.sessionId}"]`);
-  await expect(page.locator(".session-resource-row").filter({ has: session })).toContainText(fixture.sessionTitle);
-  await session.click();
-  const thread = page.locator(`section.backyard-thread[data-session-id="${fixture.sessionId}"][data-thread-id="${fixture.threadId}"]`);
-  await expect(thread).toBeVisible();
-  await expect(thread).toHaveAttribute("data-workspace-id", fixture.workspaceId);
+  async function openThread(host) {
+    await host.waitForFunction(() => !!globalThis.workbench?.commands);
+    const workspace = await host.evaluate(() => globalThis.workbench.commands.executeCommand("backyard.waitForWorkbench"));
+    assert.equal(workspace, fixture.workspaceId);
+    const session = host.locator(`button[data-session-id="${fixture.sessionId}"]`);
+    await expect(host.locator(".session-resource-row").filter({ has: session })).toContainText(fixture.sessionTitle);
+    // 两个独立工作台均先结束初始编辑器恢复，避免欢迎页替换会话预览。
+    await host.evaluate(() => globalThis.workbench.commands.executeCommand("workbench.action.closeAllEditors"));
+    await session.click();
+    const targetThread = host.locator(`section.backyard-thread[data-session-id="${fixture.sessionId}"][data-thread-id="${fixture.threadId}"]`);
+    await expect(targetThread).toBeVisible();
+    await expect(targetThread).toHaveAttribute("data-workspace-id", fixture.workspaceId);
+    return targetThread;
+  }
+  const thread = await openThread(page);
   async function mcpPanel() {
     stage = "open-main-mcp-panel";
     // 先展开面板，由实际标题栏的选择器切换范围。
@@ -174,10 +183,11 @@ try {
     stage = "registration-reference";
     // 历史轮廓不携带工具输入输出，沿真实披露控件读取已经结算的注册回执。
     async function revealReceipt(host) {
-      const turn = host.locator('article[data-turn-id]').filter({ hasText: '管理 MCP 测试服务，步骤 2' });
+      const turn = host.locator('article[data-turn-id]').filter({ hasText: '管理 MCP 测试服务，步骤 1' });
       for (const selector of ['.chat-turn-activity > .chat-process-header > .chat-thinking-toggle',
         '.chat-activity-group > button', '.chat-tool-summary']) {
-        const button = turn.locator(selector).first();
+        // 预览、发现和注册在同一轮完成，最后一项才是提交回执。
+        const button = turn.locator(selector).last();
         await expect(button).toBeVisible();
         if (await button.getAttribute('aria-expanded') !== 'true') await button.click();
       }
@@ -195,26 +205,28 @@ try {
       const reference = thread.locator('.chat-mcp-reference').filter({ hasText: 'approved' });
       await expect(reference).toContainText('临时', { timeout: 15000 });
       await expect(reference).toContainText('连接可用');
+      // 固定正在查阅的会话。关闭服务详情后直接回原编辑器，避免再次选择触发预览切换。
+      await page.evaluate(() => globalThis.workbench.commands.executeCommand('workbench.action.keepEditor'));
       await reference.getByRole('button', { name: '查看服务' }).click();
       const panel = page.locator('.part.panel .mcp-servers-list:visible');
       await expect(serverRow(panel, 'approved')).toHaveAttribute('aria-selected', 'true');
       await expect(page.locator('.mcp-server-editor:visible')).toContainText('approved');
       await page.evaluate(() => globalThis.workbench.commands.executeCommand('workbench.action.closeActiveEditor'));
-      stage = "retain-registration";
-      await session.click();
+      stage = "return-to-registration";
       await expect(thread).toBeVisible();
-      await revealReceipt(thread);
+      await expect(reference).toContainText('临时');
+      stage = "mirror-registration";
       const observer = await browser.newPage({ viewport: { width: 1500, height: 900 } });
       const observerWrites = [];
       observer.on('request', r => {
         if (r.method() === 'POST' && new URL(r.url()).pathname.startsWith('/api/v1/mcp/')) observerWrites.push(r.url());
       });
       await observer.goto(target.href, { waitUntil: 'domcontentloaded' });
-      await observer.locator(`button[data-session-id="${fixture.sessionId}"]`).click();
-      const mirroredThread = observer.locator(`section.backyard-thread[data-session-id="${fixture.sessionId}"]`);
+      const mirroredThread = await openThread(observer);
       await revealReceipt(mirroredThread);
       const mirroredReference = mirroredThread.locator('.chat-mcp-reference');
       await expect(mirroredReference).toContainText('临时');
+      stage = 'retain-registration';
       await reference.getByRole('button', { name: '保留到工作区' }).click();
       const dialog = page.locator('.monaco-dialog-box');
       await expect(dialog).toContainText('approved');
@@ -433,7 +445,7 @@ try {
   assert.deepEqual(errors, []);
 } catch (error) {
   // 失败可能发生在授权工作台；保留各个已打开页面，避免只看到主窗口而误判时序。
-  const diagnostics = await Promise.allSettled((context?.pages() ?? []).map(async (opened, index) => {
+  const diagnostics = await Promise.allSettled(browser.contexts().flatMap(item => item.pages()).map(async (opened, index) => {
     const name = `${fixture.mode}-failure-${index}`;
     await writeFile(path.join(artifacts, `${name}.aria.txt`), await opened.locator("body").ariaSnapshot());
     await opened.screenshot({ path: path.join(artifacts, `${name}.png`), fullPage: true });

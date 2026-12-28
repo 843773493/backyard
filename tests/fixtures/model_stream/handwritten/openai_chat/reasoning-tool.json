@@ -6,17 +6,17 @@
     "asset_id": "chat-reasoning-tool",
     "protocol": "openai_chat_sse",
     "provider": "openai_compatible",
-    "model": "big-pickle"
+    "model": "fixture-chat"
   },
   "interactions": [
     {
       "request": {
         "method": "POST",
-        "url": "https://opencode.ai/zen/v1/chat/completions",
+        "url": "https://provider.invalid/v1/chat/completions",
         "match": {
-          "model": "big-pickle",
+          "model": "fixture-chat",
           "stream": true,
-          "message_roles": ["system", "user"]
+          "message_roles": ["system", "user", "user"]
         }
       },
       "response": {
@@ -32,7 +32,7 @@
               "id": "chatcmpl-reasoning-tool-1",
               "object": "chat.completion.chunk",
               "created": 1,
-              "model": "big-pickle",
+              "model": "fixture-chat",
               "choices": [
                 {
                   "index": 0,
@@ -52,7 +52,7 @@
               "id": "chatcmpl-reasoning-tool-1",
               "object": "chat.completion.chunk",
               "created": 1,
-              "model": "big-pickle",
+              "model": "fixture-chat",
               "choices": [
                 {
                   "index": 0,
@@ -71,7 +71,7 @@
       "id": "chatcmpl-reasoning-tool-1",
       "object": "chat.completion.chunk",
       "created": 1,
-      "model": "big-pickle",
+      "model": "fixture-chat",
       "choices": [
         {
           "index": 0,
@@ -90,7 +90,7 @@
       "id": "chatcmpl-reasoning-tool-1",
       "object": "chat.completion.chunk",
       "created": 1,
-      "model": "big-pickle",
+      "model": "fixture-chat",
       "choices": [
         {
           "index": 0,
@@ -109,7 +109,7 @@
       "id": "chatcmpl-reasoning-tool-1",
       "object": "chat.completion.chunk",
       "created": 1,
-      "model": "big-pickle",
+      "model": "fixture-chat",
       "choices": [
         {
           "index": 0,
@@ -138,7 +138,7 @@
       "id": "chatcmpl-reasoning-tool-1",
       "object": "chat.completion.chunk",
       "created": 1,
-      "model": "big-pickle",
+      "model": "fixture-chat",
       "choices": [
         {
           "index": 0,
@@ -164,7 +164,7 @@
       "id": "chatcmpl-reasoning-tool-1",
       "object": "chat.completion.chunk",
       "created": 1,
-      "model": "big-pickle",
+      "model": "fixture-chat",
       "choices": [
         {
           "index": 0,
@@ -190,7 +190,7 @@
       "id": "chatcmpl-reasoning-tool-1",
       "object": "chat.completion.chunk",
       "created": 1,
-      "model": "big-pickle",
+      "model": "fixture-chat",
       "choices": [
         {
           "index": 0,
@@ -211,11 +211,11 @@
     {
       "request": {
         "method": "POST",
-        "url": "https://opencode.ai/zen/v1/chat/completions",
+        "url": "https://provider.invalid/v1/chat/completions",
         "match": {
-          "model": "big-pickle",
+          "model": "fixture-chat",
           "stream": true,
-          "message_roles": ["system", "user", "assistant", "tool"]
+          "message_roles": ["system", "user", "user", "assistant", "tool"]
         }
       },
       "response": {
@@ -231,7 +231,7 @@
               "id": "chatcmpl-reasoning-tool-2",
               "object": "chat.completion.chunk",
               "created": 2,
-              "model": "big-pickle",
+              "model": "fixture-chat",
               "choices": [
                 {
                   "index": 0,
@@ -251,7 +251,7 @@
               "id": "chatcmpl-reasoning-tool-2",
               "object": "chat.completion.chunk",
               "created": 2,
-              "model": "big-pickle",
+              "model": "fixture-chat",
               "choices": [
                 {
                   "index": 0,
@@ -270,7 +270,7 @@
               "id": "chatcmpl-reasoning-tool-2",
               "object": "chat.completion.chunk",
               "created": 2,
-              "model": "big-pickle",
+              "model": "fixture-chat",
               "choices": [
                 {
                   "index": 0,
@@ -289,7 +289,7 @@
               "id": "chatcmpl-reasoning-tool-2",
               "object": "chat.completion.chunk",
               "created": 2,
-              "model": "big-pickle",
+              "model": "fixture-chat",
               "choices": [
                 {
                   "index": 0,
@@ -308,7 +308,7 @@
               "id": "chatcmpl-reasoning-tool-2",
               "object": "chat.completion.chunk",
               "created": 2,
-              "model": "big-pickle",
+              "model": "fixture-chat",
               "choices": [
                 {
                   "index": 0,
@@ -327,7 +327,7 @@
               "id": "chatcmpl-reasoning-tool-2",
               "object": "chat.completion.chunk",
               "created": 2,
-              "model": "big-pickle",
+              "model": "fixture-chat",
               "choices": [
                 {
                   "index": 0,

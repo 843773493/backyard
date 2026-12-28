@@ -21,6 +21,9 @@ from app.services.infrastructure.rollout_context.checkpoint.codec.message_channe
 from app.services.infrastructure.rollout_context.checkpoint.codec.metadata import (
     canonical_message_anchor,
 )
+from app.services.infrastructure.rollout_context.checkpoint.codec.pending_messages import (
+    MESSAGE_REFERENCE_SERIALIZER,
+)
 from app.services.infrastructure.rollout_context.checkpoint.mutation.mutation_intents import (
     MutationIntentConsumptionRejected,
 )
@@ -66,7 +69,8 @@ def revision_case(tmp_path, session_bundle_factory, start_model_call):
         root_checkpoint = _checkpoint(str(uuid4()), [user])
         root_checkpoint["channel_versions"] = {"messages": "1"}
         root = saver.put(build_checkpoint_config(thread), root_checkpoint, {"source": "input", "step": -1}, {})
-        start_model_call(saver, admission, user)
+        # 旧版消息索引测试会把这份历史还原到只支持精确封存的结构。
+        start_model_call(saver, admission, user, exact_replay=True)
         with sqlite3.connect(index) as connection:
             model_call_id = connection.execute("SELECT model_call_id FROM model_calls").fetchone()[0]
         answer = AIMessage(content="原始正文", id="revision-answer", response_metadata={"model_call_id": model_call_id})
@@ -104,6 +108,26 @@ def test_canonical_owner_publishes_revision_and_cold_reader_checks_absent_select
     assert original.to_dict() == source.to_dict()
     with _execution_scope(admission):
         assert cold.get_tuple(child).checkpoint["channel_values"]["messages"][-1].content == "原始正文"
+
+
+def test_pending_group_requires_exact_version_of_every_member(revision_case):
+    saver, admission, index, _source, _revision, child = revision_case
+    with _execution_scope(admission):
+        user, original = checkpoint_messages(saver, saver.get_tuple(child))
+        changed = AIMessage(id=original.id, content="新版正文", response_metadata={
+            "model_call_id": original.response_metadata["model_call_id"],
+        })
+        latest = saver.put(child, _checkpoint("replacement", [user, changed]), {"source": "loop"}, {"messages": "replacement"})
+        saver.put_writes(latest, [("messages", [user, changed])], "ambiguous", "first")
+        saver.put_writes(latest, [("messages", [user, original])], "anchored", "second")
+        with sqlite3.connect(index) as connection:
+            assert [(task, name.startswith(MESSAGE_REFERENCE_SERIALIZER)) for task, name in connection.execute(
+                "SELECT task_id,serializer_name FROM pending_writes ORDER BY task_path"
+            )] == [("ambiguous", False), ("anchored", True)]
+        with RolloutCheckpointSaver(saver._storage.storage.sessions_dir) as cold:
+            assert cold.get_tuple(latest).pending_writes == [
+                ("ambiguous", "messages", [user, changed]), ("anchored", "messages", [user, original]),
+            ]
 
 
 @pytest.mark.parametrize("asynchronous", [False, True])

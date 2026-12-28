@@ -26,16 +26,53 @@ def ssh_executable() -> str:
     raise FileNotFoundError(errno.ENOENT, "找不到 Windows OpenSSH 客户端", "ssh.exe")
 
 
+def _capture_windows_ssh(command: list[str], deadline: float) -> tuple[int, bytes, bytes]:
+    # Windows OpenSSH 向同步匿名管道写完第一段后可能一直等待。两个写端均须支持重叠 I/O。
+    import msvcrt
+    from asyncio.windows_utils import pipe
+    from concurrent.futures import ThreadPoolExecutor
+    from contextlib import ExitStack
+
+    with ExitStack() as streams:
+        def output_pipe():
+            reader, writer = pipe(overlapped=(False, True))
+            return (
+                streams.enter_context(os.fdopen(msvcrt.open_osfhandle(reader, os.O_RDONLY | os.O_BINARY), "rb")),
+                streams.enter_context(os.fdopen(msvcrt.open_osfhandle(writer, os.O_WRONLY | os.O_BINARY), "wb")),
+            )
+
+        stdout, out_writer = output_pipe()
+        stderr, err_writer = output_pipe()
+        with ThreadPoolExecutor(max_workers=2) as readers:
+            with out_writer, err_writer:
+                out = readers.submit(stdout.read)
+                err = readers.submit(stderr.read)
+                process = spawn_owned_process(
+                    process_supervisor_path(get_project_root()), command, stdin=subprocess.DEVNULL,
+                    stdout=out_writer, stderr=err_writer, startup_timeout=max(0, deadline - time.monotonic()),
+                )
+            try:
+                code = process.wait(timeout=max(0, deadline - time.monotonic()))
+            except BaseException:
+                process.close_owner()
+                process.wait(timeout=3)
+                raise
+            return code, out.result(), err.result()
+
+
 def capture_ssh_command(
     command: list[str], *, timeout: float = 10, encoding: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
     deadline = time.monotonic() + timeout
-    process = spawn_owned_process(
-        process_supervisor_path(get_project_root()), command, stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        startup_timeout=timeout,
-    )
-    code, stdout, stderr = process.capture(timeout=max(0, deadline - time.monotonic()))
+    if sys.platform == "win32":
+        code, stdout, stderr = _capture_windows_ssh(command, deadline)
+    else:
+        process = spawn_owned_process(
+            process_supervisor_path(get_project_root()), command, stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            startup_timeout=timeout,
+        )
+        code, stdout, stderr = process.capture(timeout=max(0, deadline - time.monotonic()))
     with (
         TextIOWrapper(BytesIO(stdout), encoding=encoding) as out,
         TextIOWrapper(BytesIO(stderr), encoding=encoding, errors="replace" if encoding else None) as err,

@@ -24,7 +24,7 @@ from app.domain.itemized.execution_admission import DerivedExecutionReference
 from app.domain.itemized.identity.detail_ref import DetailRef
 from app.domain.itemized.identity.refs import ContextRef, ref_identity
 from app.domain.itemized.plans.contributions import ContextContribution
-from app.domain.itemized.serde.registry import parse_context_ref
+from app.domain.itemized.serde.registry import parse_frozen_context_ref
 from app.services.infrastructure.rollout_context.assembly.detail_identity import (
     detail_ref_from_key,
     detail_ref_key,
@@ -62,7 +62,7 @@ class DerivedExecutionOwnerMixin:
         _, root_ids = _frozen_source_refs(assembly)
         # 调用方已在同一快照核验封存 manifest；此处只取已核验的来源位置字段。
         frontiers = read.connection.execute(
-            "SELECT ref_id,source_cut_position_kind,source_cut_item_id FROM context_assembly_selections "
+            "SELECT ref_id,source_cut_position_kind,source_cut_item_id FROM context_assembly_explicit_selections "
             "WHERE assembly_id=? AND ref_type='request_only' AND source_cut_position_kind IS NOT NULL",
             (assembly.assembly_id,),
         ).fetchall()
@@ -222,19 +222,44 @@ class DerivedExecutionOwnerMixin:
 
     def read_derived_input(
         self, session_id: str, thread_id: str, detail_ref: DetailRef, *, checkpoint_ns: str = "",
+        connection: sqlite3.Connection | None = None,
     ) -> FrozenDerivedInput:
         detail_ref.require_owner(session_id, thread_id)
-        record = self._storage.assemblies.get_context_plan_detail(
-            session_id, thread_id, detail_ref=detail_ref, checkpoint_ns=checkpoint_ns,
-        )
-        if (record.detail_kind, record.retention_class) != ("derived_input", "request_replay"):
-            raise ValueError("source-mismatch: 引用不是派生输入")
-        frozen = FrozenDerivedInput.from_dict(self._detail_store.read(
-            session_id=session_id, thread_id=thread_id, record=record, include_sensitive=True,
-        )["detail"])
+        with self._storage.storage.read_connection(session_id, thread_id, checkpoint_ns, connection=connection) as reader:
+            record = self._storage.assemblies.get_context_plan_detail(
+                session_id, thread_id, detail_ref=detail_ref, checkpoint_ns=checkpoint_ns, connection=reader,
+            )
+            if (record.detail_kind, record.retention_class) != ("derived_input", "request_replay"):
+                raise ValueError("source-mismatch: 引用不是派生输入")
+            value = self._detail_store.read(
+                session_id=session_id, thread_id=thread_id, record=record, include_sensitive=True, connection=reader,
+            )
+        frozen = FrozenDerivedInput.from_dict(value["detail"])
         if (frozen.session_id, frozen.thread_id, frozen.checkpoint_ns) != (session_id, thread_id, checkpoint_ns):
             raise ValueError("source-mismatch: 冻结派生输入归属不符")
         return frozen
+
+    def _active_derived_source_assemblies(
+        self, connection: sqlite3.Connection, session_id: str, thread_id: str,
+    ) -> set[str]:
+        """只保护冻结输入实际引用的请求，缺失或错绑的输入不能作为释放依据。"""
+        sources: set[str] = set()
+        for retention_id, owner, key, namespace in connection.execute(
+            "SELECT ref.retention_id,ref.owner_session_id,ref.reference_id,detail.checkpoint_ns "
+            "FROM retention_refs ref LEFT JOIN context_plan_details detail ON detail.detail_ref=ref.reference_id "
+            "WHERE ref.status='active' AND ref.reference_kind='derived_input'",
+        ):
+            if owner != session_id or namespace is None:
+                raise ValueError(f"source-mismatch: 派生输入保留引用缺失或归属不符: {retention_id}")
+            ref = detail_ref_from_key(key)
+            frozen = self.read_derived_input(
+                session_id, thread_id, ref, checkpoint_ns=namespace, connection=connection,
+            )
+            if retention_id != f"derived-input:{frozen.plan_id}":
+                raise ValueError(f"source-mismatch: 派生输入保留引用与计划不符: {retention_id}")
+            if frozen.source_assembly_id is not None:
+                sources.add(frozen.source_assembly_id)
+        return sources
 
     def release_derived_input(self, session_id: str, thread_id: str, *, plan_id: str, checkpoint_ns: str = "") -> None:
         """终态解除来源 view 占用；不可变输入引用仍服务原任务查询和对账。"""
@@ -255,23 +280,27 @@ class DerivedExecutionOwnerMixin:
         ref = frozen.summary_result_ref
         if ref is None:
             return None
-        record = self._storage.assemblies.get_context_plan_detail(
-            frozen.session_id, frozen.thread_id, detail_ref=ref, checkpoint_ns=frozen.checkpoint_ns,
-        )
-        if (record.detail_kind, record.retention_class) != ("compaction_result", "compaction_candidate"):
-            raise ValueError("source-mismatch: 派生冻结摘要不是原候选结果")
-        body = self._detail_store.read(session_id=frozen.session_id, thread_id=frozen.thread_id,
-                                       record=record, include_sensitive=True)["detail"]
-        outputs = tuple(parse_context_ref(value) for value in body["output_refs"])
-        items = self._storage.storage.read_ref_items(frozen.session_id, frozen.thread_id, refs=outputs,
-                                                     checkpoint_ns=frozen.checkpoint_ns)
+        session, thread, namespace = frozen.session_id, frozen.thread_id, frozen.checkpoint_ns
+        with self._storage.storage.open_read_snapshot(session, thread, namespace) as snapshot:
+            record = self._storage.assemblies.get_context_plan_detail(
+                session, thread, detail_ref=ref, checkpoint_ns=namespace, snapshot=snapshot,
+            )
+            if (record.detail_kind, record.retention_class) != ("compaction_result", "compaction_candidate"):
+                raise ValueError("source-mismatch: 派生冻结摘要不是原候选结果")
+            body = self._detail_store.read(
+                session_id=session, thread_id=thread, record=record, include_sensitive=True, snapshot=snapshot,
+            )["detail"]
+            outputs = tuple(parse_frozen_context_ref(value) for value in body["output_refs"])
+            items = self._storage.storage.read_ref_items(
+                session, thread, refs=outputs, checkpoint_ns=namespace, snapshot=snapshot,
+            )
         if any(ContextRef.canonical_item(items[ref_identity(ref)], session_id=ref.session_id, thread_id=ref.thread_id) != ref
                for ref in outputs):
             raise ValueError("source-mismatch: 派生冻结摘要的输出内容已改变")
         text = "".join(summary_output_text(items[ref_identity(ref)]) for ref in outputs)
         return FrozenSummaryResult(text=text, dispatch_ref=SealedContextDispatchRef.from_dict(body["dispatch_ref"]),
                                    result_ref=ref, output_refs=outputs,
-                                   coverage=tuple(parse_context_ref(value) for value in body["coverage"]))
+                                   coverage=tuple(parse_frozen_context_ref(value) for value in body["coverage"]))
 
     def derived_usage(self, frozen: FrozenDerivedInput, execution_id: str) -> DerivedUsage | None:
         with self._storage.storage.read_connection(frozen.session_id, frozen.thread_id, frozen.checkpoint_ns) as connection:
@@ -332,6 +361,7 @@ class DerivedExecutionOwnerMixin:
             assembly = connection.execute(
                 "SELECT call.assembly_id,assembly.replay_retired_at FROM model_calls call "
                 "JOIN context_assemblies assembly ON assembly.assembly_id=call.assembly_id "
+                "AND assembly.execution_id=call.execution_id AND assembly.session_id=call.session_id AND assembly.thread_id=call.thread_id "
                 "WHERE call.model_call_id=? AND call.execution_id=? AND call.outcome='completed'",
                 (model_call_id, execution_id),
             ).fetchone()
@@ -348,9 +378,10 @@ class DerivedExecutionOwnerMixin:
                 manifest = read_committed_assembly_manifest(connection, session_id, thread_id, assembly_id=assembly_id)
                 dispatch = SealedContextDispatchRef.from_dict(manifest["retired_result_dispatch"])
                 if (dispatch.session_id, dispatch.thread_id, dispatch.execution_id, dispatch.checkpoint_ns,
-                        dispatch.assembly_id, dispatch.callback_model_call_id, dispatch.sealed_model_call_id,
+                        dispatch.turn_id, dispatch.assembly_id, dispatch.callback_model_call_id, dispatch.sealed_model_call_id,
                         dispatch.attempt_key, dispatch.plan_hash, dispatch.request_hash) != (
-                    session_id, thread_id, execution_id, checkpoint_ns, assembly_id, model_call_id, manifest["model_call_id"],
+                    manifest["session_id"], manifest["thread_id"], execution_id, checkpoint_ns, manifest["turn_id"],
+                    assembly_id, model_call_id, manifest["model_call_id"],
                     manifest["plan_id"], manifest["plan_hash"], manifest["request_hash"],
                 ):
                     raise ValueError("source-mismatch: 退役派生结果的派发引用与原封存不一致")

@@ -36,7 +36,10 @@ from app.schemas.gateway.skill_sources import (
     GatewaySkillSourcesMetadataDTO,
 )
 from app.schemas.internal_v2.resource_navigation import ResourceNavigationRequest
-from app.services.infrastructure.gateway_client_common import GatewayTransportConnection
+from app.services.infrastructure.gateway_client_common import (
+    GatewayRequests,
+    GatewayTransportConnection,
+)
 from app.services.infrastructure.resource_platform.navigation_contract import (
     ResourceFileOperationError,
 )
@@ -86,9 +89,12 @@ async def source_case(tmp_path: Path, request_identity: str, request: pytest.Fix
     owner = GatewaySkillSourceOwner(gateway_id=GATEWAY_ID, skills_root=home / "skills")
     await owner.start()
     channel = ResourceObservationChannel()
+    requests = GatewayRequests(GatewayTransportConnection(gateway_url="http://gateway.test"),
+                               httpx.AsyncClient(transport=httpx.MockTransport(lambda _: pytest.fail("未登记的普通请求"))),
+                               lambda: "test-local-token")
+    requests.bind_workspace_loop()
     source = GatewaySkillSources(
-        workspace_id=load_or_create_workspace_id(workspace), connection=GatewayTransportConnection(gateway_url="http://gateway.test"),
-        local_token_supplier=lambda: "test-local-token", observation_channel=channel,
+        workspace_id=load_or_create_workspace_id(workspace), requests=requests, observation_channel=channel,
         # 本组快照合同使用显式低频轮询；通知行为由独立的事件用例验证。
         update_policy=getattr(request, "param", SourceUpdatePolicy(mode="poll", poll_interval="1h")),
     )
@@ -96,17 +102,14 @@ async def source_case(tmp_path: Path, request_identity: str, request: pytest.Fix
         yield owner, source, skill, channel
     finally:
         await source.close()
+        await requests.client.aclose()
         await owner.close()
 
 
 @pytest.fixture
-def navigation_transport(monkeypatch: pytest.MonkeyPatch):
-    sync_client, async_client = httpx.Client, httpx.AsyncClient
-
+def navigation_transport(source_case):
     def install(reply):
-        transport = httpx.MockTransport(reply)
-        monkeypatch.setattr(httpx, "Client", lambda **kwargs: sync_client(transport=transport, **kwargs))
-        monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: async_client(transport=transport, **kwargs))
+        source_case[1]._requests.client = httpx.AsyncClient(transport=httpx.MockTransport(reply))
 
     return install
 
@@ -448,7 +451,7 @@ async def test_navigation_200_echoes_and_validates_request_identity(
 
     async def navigate():
         if mode == "sync":
-            return source.navigate_sync(request, gateway_id=GATEWAY_ID)
+            return await asyncio.to_thread(source.navigate_sync, request, gateway_id=GATEWAY_ID)
         return await source.navigate(request, gateway_id=GATEWAY_ID)
 
     if failure is None:
@@ -491,7 +494,7 @@ async def test_navigation_preserves_file_execution_error_domain(source_case, nav
     )
     with pytest.raises(ResourceFileOperationError) as failure:
         if mode == "sync":
-            source.navigate_sync(request, gateway_id=GATEWAY_ID)
+            await asyncio.to_thread(source.navigate_sync, request, gateway_id=GATEWAY_ID)
         else:
             await source.navigate(request, gateway_id=GATEWAY_ID)
     assert failure.value.detail() == detail
@@ -698,7 +701,7 @@ async def test_initial_connection_wait_uses_existing_timeout_budget_per_entry(
     source_case, request_identity: str,
 ):
     owner, source, _skill, _channel = source_case
-    source._connection = GatewayTransportConnection(gateway_url="http://gateway.test", timeout_seconds=0.03)
+    source._requests.connection = GatewayTransportConnection(gateway_url="http://gateway.test", timeout_seconds=0.03)
     attempts = []
     ready = False
 
@@ -730,7 +733,7 @@ async def test_initial_binding_response_cannot_exceed_total_connection_budget(
     source_case, request_identity: str,
 ):
     owner, source, _skill, _channel = source_case
-    source._connection = GatewayTransportConnection(gateway_url="http://gateway.test", timeout_seconds=0.03)
+    source._requests.connection = GatewayTransportConnection(gateway_url="http://gateway.test", timeout_seconds=0.03)
     attempts = []
 
     async def reply(request: httpx.Request) -> httpx.Response:
@@ -962,7 +965,7 @@ async def test_skill_navigation_transport_enforces_total_body_deadline(source_ca
     started = time.monotonic()
     with pytest.raises(ResourceFileOperationError) as failure:
         if synchronous:
-            source.navigate_sync(request, gateway_id=GATEWAY_ID)
+            await asyncio.to_thread(source.navigate_sync, request, gateway_id=GATEWAY_ID)
         else:
             await source.navigate(request, gateway_id=GATEWAY_ID)
     assert failure.value.reason == "deadline"

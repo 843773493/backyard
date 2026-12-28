@@ -8,6 +8,7 @@ import json
 import secrets
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from contextvars import copy_context
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -367,7 +368,7 @@ async def test_rollout_prune_reopens_due_work_and_only_visits_registered_threads
                 visibility="internal", detail={"legacy": True}, retention_days=0,
             )
             legacy_payload = DetailPayload(resolver.resolve_thread_node(legacy.session_id, legacy_thread), legacy_detail.detail_ref)
-            assert not runtime._history_schedule.due(datetime.now(UTC))
+            assert not runtime._history_schedule.claim_due(datetime.now(UTC))
             removed = await runtime.prune_rollout_history_storage(background_tasks=tasks)
             assert runtime._history_schedule.bootstrap_position() is not None
             removed += await runtime.prune_rollout_history_storage(background_tasks=tasks)
@@ -403,11 +404,22 @@ async def test_rollout_prune_reopens_due_work_and_only_visits_registered_threads
 
             broken_payload = write_detail(broken.session_id, "缺失正文")
             healthy_payload = write_detail(healthy.session_id, "过期详情")
-            reopened = RolloutHistorySchedule(selected.workspace_root / ".bkyd/state/rollout-history-prune.sqlite")
-            due = reopened.due(datetime.now(UTC))
+            schedule_path = selected.workspace_root / ".bkyd/state/rollout-history-prune.sqlite"
+            reopened = RolloutHistorySchedule(schedule_path)
+            with closing(sqlite3.connect(schedule_path)) as observer:
+                version = observer.execute("PRAGMA data_version").fetchone()
+                for _ in range(10):
+                    reopened.register(healthy.session_id, threads[healthy.session_id])
+                assert observer.execute("PRAGMA data_version").fetchone() == version
+            due = reopened.claim_due(datetime.now(UTC))
             assert {(item.session_id, item.thread_id) for item in due} == {
                 (session.session_id, threads[session.session_id]) for session in (healthy, broken)
             }
+            # 领取后未结算便重开。原清理者迟到的结算不能删掉接手者的待办。
+            reclaimed = runtime._history_schedule.claim_due(datetime.now(UTC))
+            assert {item.token for item in reclaimed}.isdisjoint(item.token for item in due)
+            for item in due:
+                reopened.settle(item)
             monkeypatch.setattr(runtime, "_history_schedule", reopened)
             original_prune = runtime._prune_thread
             new_payload: list[DetailPayload] = []
@@ -431,8 +443,8 @@ async def test_rollout_prune_reopens_due_work_and_only_visits_registered_threads
                 assert broken.session_id in error.__notes__[0]
                 assert not healthy_payload.exists()
                 assert visited == {(item.session_id, item.thread_id) for item in due}
-                assert [item.session_id for item in reopened.due(datetime.now(UTC))] == [healthy.session_id]
-                next_batch = reopened.due(datetime.now(UTC) + HISTORY_PRUNE_INTERVAL)
+                assert [item.session_id for item in reopened.claim_due(datetime.now(UTC))] == [healthy.session_id]
+                next_batch = reopened.claim_due(datetime.now(UTC) + HISTORY_PRUNE_INTERVAL)
                 assert broken.session_id in {item.session_id for item in next_batch}
             finally:
                 moved.rename(jsonl)
@@ -447,15 +459,15 @@ async def test_rollout_prune_reopens_due_work_and_only_visits_registered_threads
             async with runtime._lifecycle_gate.exclusive(busy.session_id):
                 assert await asyncio.wait_for(runtime.prune_rollout_history_storage(background_tasks=tasks), 5) == 1
                 assert busy_payload.exists() and not available_payload.exists()
-            assert busy.session_id in {item.session_id for item in reopened.due(datetime.now(UTC) + HISTORY_PRUNE_INTERVAL)}
+            assert busy.session_id in {item.session_id for item in reopened.claim_due(datetime.now(UTC) + HISTORY_PRUNE_INTERVAL)}
 
             paused_thread = threads[paused.session_id]
             pause = runtime.saver.pause_execution_queue(paused.session_id, paused_thread, execution_id=None)
             future_payload = write_detail(paused.session_id, "尚未到期", retention_days=30)
             assert await runtime.prune_rollout_history_storage(background_tasks=tasks) == 0
-            assert not reopened.due(datetime.now(UTC))
+            assert not reopened.claim_due(datetime.now(UTC))
             runtime.saver.resume_execution_queue(paused.session_id, paused_thread, pause_id=pause.pause_id)
-            due_after_resume, = reopened.due(datetime.now(UTC))
+            due_after_resume, = reopened.claim_due(datetime.now(UTC))
             assert (due_after_resume.session_id, due_after_resume.thread_id) == (paused.session_id, paused_thread)
             assert future_payload.exists()
 

@@ -1,4 +1,4 @@
-## ADDED Requirements
+## MODIFIED Requirements
 
 ### Requirement: 用户可从已提交的工具参数或结果创建分支
 
@@ -9,6 +9,11 @@ Thread Transcript SHALL 为已提交的 `tool_call` 参数区域和已提交的 
 目标 SHALL 通过现有 Fork 创建链路冻结前缀、锚点和缺失结果关系，随原创建记录及捕获证明恢复。目标创建完成后等待新输入。继承工具在目标历史中可显示「分支截点尚无结果」，不能显示为目标正在执行的工具。随后原线程新增结果不改变冻结关系，原 Job、工具 attempt 和运行句柄仍由原线程持有并结算。所有后续目标请求均可使用仍然可见的冻结关系，按「工具 Item Fork 的缺失结果在请求投影中闭合」处理。后续合法视图变更保留所选继承调用的冻结关系，隐藏或压缩掉该调用时停止投影其回执。新产生的普通调用仍执行各操作原有配对校验。
 
 工具 Item 预检和创建后的 Workbench 打开 SHALL 遵守现有交互延迟预算。预检计时至完整选点响应，打开计时至正确目标 Thread 的 Composer 可输入，源工具等待和外部 Provider 等待分别记录。
+
+#### Scenario: 展示领先于可用锚点
+
+- **WHEN** 工具卡已显示参数但尚无已提交的调用锚点，随后仅调用锚点提交，结果仍在后台排队
+- **THEN** 先不提供该区域的可执行 Fork 操作。原调用锚点提交后参数区域可分支，结果区域待自己的锚点提交后才可用。原菜单和已冻结分支不因结果迟到改变选点，缺失回执不能冒充执行中断或真实结果
 
 #### Scenario: 工具运行时从参数创建分支
 
@@ -126,8 +131,6 @@ Thread 编辑器的 Transcript 空白处 SHALL 提供「分支到子线程」和
 
 - **WHEN** 已续聊的子 Thread 再次 Fork，后代客户端打开增量历史、搜索继承消息或从继承消息再次 Fork
 - **THEN** 目标在原授权内按所需页或所选成员读取，不加载其它 Thread 的后缀或先重放祖先全部正文。相同局部 ID 按冻结 owner 解析
-
-## MODIFIED Requirements
 
 ### Requirement: 用户操作使用 Turn anchor，compaction 使用语义 Item anchor
 
@@ -274,11 +277,11 @@ Turn anchor 对用户输入根和非用户任务根使用同一解析及工具�
 
 安全默认范围模式的统一名称 SHALL 为 `last_completed_turn_fork`，替换原模式名 `context_fork`；此重命名只调整范围模式及其消费者，不改变本 requirement 已有的 completed internal 来源和空来源行为，也不机械重命名独立的 Session kind、创建 purpose 或来源 lineage。公开 schema、工具、API、DTO/生成类型、界面、持久化模式及其测试 SHALL 同批迁齐，不保留新旧模式 alias 或双读；历史验收记录中的旧名只代表当时事实，不能作为新名称合同已实施的证据。
 
-复制的历史 item/message/Turn/tool-call/execution/model-call/assembly/detail 等 local ID、历史时间、内容 hash 和已封存请求 hash MUST 保留。全局引用 MUST 由当前资源所属 Gateway/Workspace、`(session_id,thread_id)` 及 local ID 联合解析，不以裸 local ID 跨 owner 查找。target 创建自己的 Session/thread ID、资源根、创建时间及 copy-origin 归属 metadata；历史正文中的原 owner 和 URI 是原执行事实，不为迁移重新生成或字符串替换。当前存储归属与历史执行 scope MUST 分离，并通过冻结的来源 namespace 绑定在目标本地解析、核验；该绑定不是授权读取源会话的重定向。MUST NOT 为每个历史实体重新分配身份、累积逐项 identity mapping 或重算历史业务 hash。
+复制的历史 item/message/Turn/tool-call/execution/model-call/assembly/detail 等 local ID、历史时间、原有的内容 hash 和已封存请求 hash MUST 保留，普通 Item 和普通请求不补算 hash。全局引用 MUST 由当前资源所属 Gateway/Workspace、`(session_id,thread_id)` 及 local ID 联合解析，不以裸 local ID 跨 owner 查找。target 创建自己的 Session/thread ID、资源根、创建时间及 copy-origin 归属 metadata；历史正文中的原 owner 和 URI 是原执行事实，不为迁移重新生成或字符串替换。当前存储归属与历史执行 scope MUST 分离，并通过冻结的来源 namespace 绑定在目标本地解析、核验；该绑定不是授权读取源会话的重定向。MUST NOT 为每个历史实体重新分配身份、累积逐项 identity mapping 或重算历史业务 hash。
 
 完整快照保留 JSONL、历史工具输出正文、声明的 detail/附件正文文件和历史请求快照原字节。来源为引用型 Thread 时，`full_rollout_copy` SHALL 将该 Thread 已提交的历史范围及其冻结引用内的正文物化为独立制品。前缀模式使用较窄的精确选集和必要依赖，同样在制作独立副本时物化其中的引用。源端按各冻结归属读取，目标按自身布局登记 locator，保留实际成员、历史原身份、字节与封存摘要。祖先未登记的视图、后缀和运行控制态不得进入制品。工作区 managed attachment 目录与其原件版本不纳入 thread 目录重复复制，附件及其它引用资源消费「Fork 引用资源必须按统一目标处理合同复用或迁移」。新 branch/view 和后续新输入的身份由 target owner 正常创建。
 
-plan registry MUST 只保存真实创建的 plan 注册，保留原 initial/draft/sealed manifest、revision、creation hash、seal input hash 和 seal hash，不生成空 draft/creation hash 的目标伪注册，不为复制重算历史摘要。目标本地冻结 namespace binding MUST 只授权历史 reader 校验原执行 scope；create/revise/seal 等写入仍校验当前数据库 owner，后继新请求由目标 owner 正常创建。旧历史 remap 专属的 registration-origin、provenance/source-manifest 分支及其写入器 MUST 随旧链物理下线，不迁移旧开发数据；这不删除资源 owner 按统一资源合同执行的真实附件导入。
+plan registry MUST 只保存真实创建的 plan 注册，保留原 initial/draft/sealed manifest、revision 及实际存在的 creation hash、seal input hash 和 seal hash，不生成空 draft/creation hash 的目标伪注册，不为复制重算历史摘要。目标本地冻结 namespace binding MUST 只授权历史 reader 校验原执行 scope；create/revise/seal 等写入仍校验当前数据库 owner，后继新请求由目标 owner 正常创建。旧历史 remap 专属的 registration-origin、provenance/source-manifest 分支及其写入器 MUST 随旧链物理下线，不迁移旧开发数据；这不删除资源 owner 按统一资源合同执行的真实附件导入。
 
 源 Job、领取锁、连接、执行准入、未完成工具执行和自动续跑状态 MUST NOT 恢复为 target 活跃状态。复制范围通过轻量快照归属 metadata 标记为不可恢复的历史执行；不得把原历史状态批量改写为 cancelled、改写 final item 或伪造目标执行事实。对 imported history 的 `resume_turn|dispatch_replay` MUST 返回 `turn_not_resumable`；明确的 `replay_as_new_turn` 或新用户输入才创建新 target Turn/root/acceptance/execution，并记录来源。Goal、调试方案、终端和浏览器等额外资源默认不继承，且不因模式名为 full 而自动恢复。
 
@@ -394,7 +397,7 @@ fork SHALL 使用既有 operation journal 固定请求 preimage、来源 snapsho
 
 ### Requirement: Fork 保留 checkpoint-level pending state
 
-fork SHALL 如实保留复制范围内历史 checkpoint 的 channel、pending_sends 和 pending_writes 作为冻结历史事实，包括 task path、顺序、serializer、BLOB和hash。`full_rollout_copy` 保留完整快照内的历史 checkpoint；`view_prefix_fork` 及其 `last_completed_turn_fork` 入口只保留正文依赖在所选成员及必需 backing 中闭合的历史 checkpoint，不为保留引用已排除正文的 checkpoint 扩大前缀或展开摘要的 provenance。未保留的来源 checkpoint ID 仍可作为 copy-origin 审计事实，不得宣称其原快照在目标可查询。
+fork SHALL 如实保留复制范围内历史 checkpoint 的 channel、pending_sends 和 pending_writes 作为冻结历史事实，按「pending writes 可恢复」保留任务路径、槽位、顺序、serializer、BLOB 及其校验信息。消息引用信封保留原写入指纹及所需正文绑定，不把完整消息重新塞回 BLOB。`full_rollout_copy` 保留完整快照内的历史 checkpoint；`view_prefix_fork` 及其 `last_completed_turn_fork` 入口只保留正文依赖在所选成员及必需 backing 中闭合的历史 checkpoint，不为保留引用已排除正文的 checkpoint 扩大前缀或展开摘要的 provenance。未保留的来源 checkpoint ID 仍可作为 copy-origin 审计事实，不得宣称其原快照在目标可查询。
 
 历史 pending state 与目标当前执行 head MUST 分离；目标读取历史时不恢复源任务，当前续聊不 dispatch 旧 pending tools。前缀目标的新 head 必须在准备目标历史的同一事务中、收敛要保留的来源 checkpoint 前，由唯一 checkpoint owner 从精确 seed 原样继承需要的非 messages channel 值、版本和序列化事实，messages 绑定目标有效 selection，排除明确属于源执行的临时控制 channel，并以新的 checkpoint identity 保存空活动 pending state。新 head 不是原 seed 的历史副本，不改写原 checkpoint 字节；安装与恢复共用同一内核。目标首次执行创建新的 execution/checkpoint，不以清空或改写保留的历史记录实现隔离。
 
@@ -410,7 +413,7 @@ fork SHALL 如实保留复制范围内历史 checkpoint 的 channel、pending_se
 
 ### Requirement: Fork 必须提前解析正文引用并区分来源审计
 
-`view_prefix_fork` SHALL 在发布前沿 typed 正文引用确定必要依赖，固定引用的完整 owner、local ID、revision/hash/length。复制型目标读取依赖并形成独立可读的本地正文集合。同 Session 引用型目标核验依赖的原提交及保留事实，由原 owner 读取选中正文时校验其字节，发布时不为引用重读整个前缀。依赖可以位于所选 view 可见前缀之外，其存在不增加可见成员或模型输入。顺序仍由选中 view 的 membership/selection 决定。base/delta、multipart、tool protocol 与所选 assembly 所需 detail 按各 owner 合同核验。缺失、版本漂移或越权明确失败。
+`view_prefix_fork` SHALL 在发布前沿 typed 正文引用确定必要依赖，固定引用的历史 owner、local ID、物理序号或原版本定位、长度及该业务要求的 revision/hash。普通 Item 不补算正文 hash。复制型目标读取依赖并形成独立可读的本地正文集合。同 Session 引用型目标核验依赖的原提交及保留事实，由原 owner 读取选中正文时校验其字节，发布时不为引用重读整个前缀。依赖可以位于所选 view 可见前缀之外，其存在不增加可见成员或模型输入。顺序仍由选中 view 的 membership/selection 决定。base/delta、multipart、tool protocol 与所选 assembly 所需 detail 按各 owner 合同核验。缺失、版本漂移或越权明确失败。
 
 引用遍历 MUST 去重、防环并按索引、有界批次和固定缓冲执行，不把所有引用正文同时保存在内存。摘要的 provenance、纯 lineage/audit 只保存事实，不无限展开被摘要替代的历史；正文中的普通 URI 字符串不当作 typed 依赖，不扫描替换。附件或其它资源引用消费统一目标处理入口，不因此隐式激活技能、恢复 Goal 或访问源会话。
 
@@ -418,6 +421,11 @@ fork SHALL 如实保留复制范围内历史 checkpoint 的 channel、pending_se
 
 - **WHEN** 选中 item 引用同 view 外的正文，且该正文又有必要 typed 引用
 - **THEN** 发布前解析并保留所需依赖，复制型目标只物化一次重复依赖，引用型目标共用冻结依赖；源 view 清理后目标仍可读，依赖不自动成为额外可见消息
+
+#### Scenario: 摘要的正文依赖与被覆盖历史分开处理
+
+- **WHEN** 所选摘要引用最终派生输出，输出不在可见前缀中，来源另有被覆盖原文和中间摘要
+- **THEN** 沿明确的有序正文引用保留最终输出，按冻结包装还原。引用型分支先确认保留关系，复制型分支在目标本地解析，继续 Fork 仍按原历史身份和当前归属绑定读取。不因复制输出新增可见消息、原文坐标或任务。只有审计关系的被覆盖历史不随之展开
 
 #### Scenario: 摘要来源不复活完整旧上下文
 

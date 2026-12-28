@@ -3,11 +3,11 @@ name: agent-management
 description: 配置 Agent 自动命名、重命名推荐、消息预测、静默压缩，automatic naming and derived tasks.
 ---
 
-这是随产品发行的只读指引。使用 search_tools 检查当前目录，再通过 invoke_extension_tool 调用。工具不可用时说明限制，不能改写文件或绕过审批。禁止在对话中收集密钥。
+这是随产品发行的只读指引。使用 search_tools 检查当前目录，再通过 invoke_extension_tool 调用。工具不可用时说明限制，不能改写文件或绕过权限检查。禁止在对话中收集密钥。
 
 先确认当前 Agent、已有模型方案 ID 和任务。automatic 只控制自动命名，suggestion 单独控制推荐，composer_predictions 控制预测，idle 控制静默压缩。常规摘要跟随 Thread，不改变当前执行。指定其他 Agent 或同时配置多个任务时用 agents 中对应稳定 ID 的 tasks。
 
-同源相关变更可一次预览。对当前 Agent 的单项任务使用 task、enabled 和 model_plan_id。只将最近一次预览的 preview_id 交给 apply_settings，用户在可信界面确认。拒绝后停止，修改或冲突后重新预览。区分保存、生效和实际触发。结果未知时核对原回执，不要重新写入。
+同源相关变更可一次预览。对当前 Agent 的单项任务使用 task、enabled 和 model_plan_id。核对目标与差异，只将最近一次预览的 preview_id 交给 apply_settings。以实际回执为准，勿自行增加确认步骤。需要本人操作时说明入口并继续独立工作。拒绝后停止该操作，修改或冲突后重新预览。区分保存、生效和实际触发。结果未知时核对原回执，不要重新写入。
 
 ```json
 {"tool_name":"search_settings","arguments_schema":{"additionalProperties":false,"properties":{"query":{"default":"","maxLength":128,"title":"Query","type":"string"},"domain":{"anyOf":[{"enum":["provider","model","model_plan","agent","task","plugin"],"type":"string"},{"type":"null"}],"default":null,"title":"Domain"},"offset":{"default":0,"minimum":0,"title":"Offset","type":"integer"},"limit":{"default":10,"maximum":30,"minimum":1,"title":"Limit","type":"integer"}},"title":"SearchSettings","type":"object"}}

@@ -19,6 +19,9 @@ from app.schemas.event import (
 from app.services.infrastructure.session_trace.recorder import TraceEventRecorder
 from app.services.infrastructure.session_trace.store import TraceEventStore
 from app.services.orchestration.execution_step.stream_bindings import StepEventPublisher
+from app.services.orchestration.message_stream.trace_observer import (
+    MessageStreamTraceObserver,
+)
 from tests.support.api_helpers import running_job_dispatch_snapshot
 from tests.support.job_thread_fixture import job_fixture_thread_id
 
@@ -66,11 +69,49 @@ def step_event_flow() -> tuple[tuple[str, dict[str, object]], ...]:
         (EventType.TOOL_CALL_START, {"part_id": "tool-1", "execution_id": "execution-1", "tool_name": "read_context", "args": {}}),
         (EventType.TOOL_CALL_END, {"part_id": "tool-1", "execution_id": "execution-1", "tool_call_id": "call-1", "tool_name": "read_context", "result": "frozen"}),
         (EventType.TEXT_START, {"part_id": "text-1", "kind": "markdown"}),
-        (EventType.TEXT_DELTA, {"part_id": "text-1", "kind": "markdown", "text": "recovered"}),
         (EventType.TEXT_END, {"part_id": "text-1", "kind": "markdown", "text": "recovered"}),
         (EventType.ERROR, {"error": "visible failure", "phase": "agent_execution"}),
         (EventType.AGENT_END, {"final_text": "recovered", "agent_id": "default"}),
     )
+
+
+@pytest.mark.asyncio
+async def test_trace_records_block_boundaries_without_persisting_fragments(trace_event_store_factory):
+    session_id = "ses_019ba1bfed0773fc80049132b9745deb"
+    store, directory = trace_event_store_factory(session_id)
+    bus = JobEventBus()
+    recorder = TraceEventRecorder(bus=bus, store=store)
+    publisher = StepEventPublisher(bus, job_id="trace_stream", agent_id="default")
+    observer = MessageStreamTraceObserver(publisher.publish)
+
+    def files():
+        return {path: (path.stat().st_mtime_ns, path.read_bytes()) for path in directory.rglob("*") if path.is_file()}
+
+    await recorder.start()
+    try:
+        await publisher.publish(EventType.JOB_CREATED, {
+            "session_id": session_id, "thread_id": job_fixture_thread_id(session_id),
+            "message": "hi", "agent_id": "default",
+        })
+        for index, carrier in enumerate(("reasoning", "text")):
+            block = {"block_id": carrier, "carrier_type": carrier, "block_index": index}
+            await observer.observe("block.started", block)
+            before = files()
+            assert before
+            for count in range(1, 34):
+                await observer.observe("block.delta", {**block, "operation": "append", "text": f"片{count}"})
+                if count >= 31:
+                    assert files() == before
+            await observer.observe("block.completed", block)
+        await store.close_session(session_id)
+        events = store.read_events(session_id)
+        assert [event.type for event in events] == ["job_created", "text_start", "text_end", "text_start", "text_end"]
+        text = "".join(f"片{i}" for i in range(1, 34))
+        assert [(event.payload.kind, event.payload.text) for event in events if event.type == "text_end"] == [
+            ("reasoning", text), ("markdown", text),
+        ]
+    finally:
+        await recorder.stop()
 
 
 @pytest.mark.asyncio

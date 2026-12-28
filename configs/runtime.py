@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import json
 from collections.abc import Iterable, Mapping
+from functools import lru_cache
 from pathlib import Path
 from typing import cast
 
@@ -104,6 +106,15 @@ def validate_config_payload(
     return config
 
 
+@lru_cache(maxsize=4)
+def _checked_validator(schema_text: str) -> jsonschema.protocols.Validator:
+    """按两域文档及有效值的实际 Schema 内容复用，不持有可变的调用方对象。"""
+    schema = json.loads(schema_text)
+    cls = jsonschema.validators.validator_for(schema)
+    cls.check_schema(schema)
+    return cls(schema)
+
+
 def _validate_config_schema(
     config: dict[str, object], *, schema: dict[str, object], definition: str | None = None,
 ) -> dict[str, object]:
@@ -119,7 +130,10 @@ def _validate_config_schema(
     try:
         value_schema = ({"$ref": f"#/$defs/{definition}", "$defs": schema["$defs"]}
                         if definition is not None else schema)
-        jsonschema.validate(config, value_schema)
+        validator = _checked_validator(json.dumps(value_schema, ensure_ascii=False))
+        error = jsonschema.exceptions.best_match(validator.iter_errors(config))
+        if error is not None:
+            raise error
     except Unresolvable as error:
         # 引用可能是含原生路径或凭据的 URI，不复制到普通配置状态。
         raise ValueError("配置验证失败: stage=schema_reference") from error

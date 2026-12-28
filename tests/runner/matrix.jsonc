@@ -3,6 +3,11 @@
   // suite 默认带数据段内存上限与外部超时；POSIX 上限按进程生效，不限制多个运行组的总占用。
   "schemaVersion": 1,
   "suites": [
+    {"id":"integration-fork-reader-locks","layer":"integration","client":null,"enabled":true,"timeoutMs":240000,"dataLimitKb":4194304,"command":["uv","run","--no-sync","pytest","-q","--tb=short","tests/integration/backend/sessions/test_rollout_fork_reader_locks.py"]},
+    {"id":"integration-fork-internal-admission","layer":"integration","client":null,"enabled":true,"timeoutMs":360000,"dataLimitKb":4194304,"command":["uv","run","--no-sync","pytest","-q","--tb=short","tests/integration/backend/sessions/test_rollout_fork_modes.py::test_fork_preserves_internal_admission_audit_and_target_reader_rejects","tests/integration/backend/sessions/test_rollout_fork_modes.py::test_fork_of_imported_internal_lineage_uses_local_committed_proof"]},
+    {"id":"unit-upstream-replay","layer":"unit","client":null,"enabled":true,"timeoutMs":120000,"dataLimitKb":4194304,"command":["uv","run","--no-sync","pytest","-q","tests/unit/harness/test_upstream_assets.py","tests/unit/harness/test_voice_exchange.py","tests/unit/harness/test_model_stream_config.py","tests/unit/model_stream"]},
+    {"id":"integration-upstream-replay","layer":"integration","client":null,"enabled":true,"timeoutMs":960000,"dataLimitKb":4194304,"command":["uv","run","--no-sync","pytest","-q","tests/integration/harness/test_upstream_entry.py","tests/integration/harness/test_upstream_recording.py","tests/integration/harness/test_voice_live_upstream.py"]},
+    {"id":"e2e-web-voice","layer":"e2e","client":"web","enabled":true,"timeoutMs":1080000,"dataLimitKb":4194304,"command":["uv","run","--no-sync","pytest","-q","tests/e2e/clients/web/test_live_voice.py"]},
     // Python 集成入口的外部期限包含公共名额最多600秒的等待，执行预算分别保留500秒和90秒。
     {"id":"integration-node-sdk-preparation","layer":"integration","client":null,"enabled":true,"timeoutMs":690000,"dataLimitKb":4194304,"command":["uv","run","--no-sync","pytest","-x","-q","tests/integration/harness/test_node_sdk_preparation.py"]},
     {"id":"integration-sdk-archive-dependencies","layer":"integration","client":null,"enabled":true,"timeoutMs":780000,"dataLimitKb":4194304,"command":["uv","run","--no-sync","pytest","-x","-q","tests/integration/packaging/test_sdk_archive_dependencies.py"]},
@@ -15,11 +20,18 @@
     {"id":"unit-shared-ui-action-button","layer":"unit","client":"web","enabled":true,"timeoutMs":60000,"dataLimitKb":4194304,"command":["bun","test","packages/ui/tests/action-button.test.mjs"]},
     {"id":"unit-alpine-lake-package","layer":"unit","client":null,"enabled":true,"timeoutMs":60000,"dataLimitKb":4194304,"command":["bun","test","plugins/alpine-lake/tests/assemble.test.mjs"]},
     {"id":"unit-workspace-team-plugin","layer":"unit","client":null,"enabled":true,"timeoutMs":60000,"dataLimitKb":4194304,"command":["uv","run","--no-sync","pytest","-q","plugins/team/tests"]},
+    {"id":"unit-cua-driver","layer":"unit","client":null,"enabled":true,"timeoutMs":60000,"dataLimitKb":4194304,"command":["uv","run","--no-sync","pytest","-q","plugins/cua-driver/tests"]},
     {"id":"unit-gateway-channel-plugin","layer":"unit","client":null,"enabled":true,"timeoutMs":60000,"dataLimitKb":4194304,"command":["node","--test","plugins/gateway-channels/tests/channel_plugin.test.mjs"]},
     {"id":"unit-gateway-channels","layer":"unit","client":null,"enabled":true,"timeoutMs":60000,"dataLimitKb":4194304,"command":["uv","run","--no-sync","pytest","-q","tests/unit/gateway/channels"]},
     {"id":"integration-gateway-channels","layer":"integration","client":null,"enabled":true,"timeoutMs":780000,"dataLimitKb":4194304,"command":["uv","run","--no-sync","pytest","-x","-q","tests/integration/gateway/test_gateway_channels.py","tests/integration/gateway/test_gateway_channel_handoff.py","tests/integration/gateway/test_gateway_channel_removal.py","tests/integration/gateway/test_gateway_channel_outcomes.py"]},
     {"id":"integration-web-gateway-channels","layer":"integration","client":"web","enabled":true,"timeoutMs":780000,"dataLimitKb":4194304,"command":["uv","run","--no-sync","pytest","-x","-q","tests/integration/clients/web/test_gateway_channels.py"]},
     {"id":"integration-gateway-plugin-installation","layer":"integration","client":null,"enabled":true,"timeoutMs":780000,"dataLimitKb":4194304,"command":["uv","run","--no-sync","pytest","-q","tests/integration/gateway/test_service_plugin_dependency_preparation.py","tests/integration/gateway/test_plugin_install_operations.py","tests/integration/gateway/test_plugin_parameter_rebinding.py","tests/integration/gateway/test_service_plugin_development_directory.py","tests/integration/gateway/test_workspace_plugin_uninstall_external_backend.py"]},
+    {"id":"integration-gateway-cua-package","layer":"integration","client":null,"enabled":true,"timeoutMs":960000,"dataLimitKb":4194304,"command":["uv","run","--no-sync","pytest","-q","tests/integration/gateway/test_cua_driver_package.py"]},
+    {"id":"integration-gateway-cua-runtime","layer":"integration","client":"web","enabled":true,"timeoutMs":960000,"dataLimitKb":4194304,"command":["uv","run","--no-sync","pytest","-q","tests/integration/gateway/test_cua_driver_runtime.py::test_gateway_cua_observation","tests/integration/gateway/test_cua_driver_runtime.py::test_desktop_absence_does_not_block_other_servers","tests/integration/gateway/test_cua_driver_runtime.py::test_fork_cannot_reuse_window_observation"]},
+    {"id":"integration-gateway-cua-settings","layer":"integration","client":"web","enabled":true,"timeoutMs":960000,"dataLimitKb":4194304,"command":["uv","run","--no-sync","pytest","-q","tests/integration/gateway/test_cua_driver_runtime.py::test_stale_window_cannot_reenable_foreground","tests/integration/gateway/test_cua_driver_runtime.py::test_desktop_version_switch_preserves_tool_policy"]},
+    {"id":"integration-gateway-cua-federation","layer":"integration","client":"web","enabled":true,"timeoutMs":960000,"dataLimitKb":4194304,"command":["uv","run","--no-sync","pytest","-q","tests/integration/gateway/test_cua_driver_runtime.py::test_remote_desktop_uses_selected_registration","tests/integration/gateway/test_cua_driver_runtime.py::test_reverse_desktop","tests/integration/gateway/test_cua_driver_runtime.py::test_ssh_backend_cannot_borrow_gateway_desktop"]},
+    {"id":"integration-gateway-cua-recovery","layer":"integration","client":"web","enabled":true,"timeoutMs":960000,"dataLimitKb":4194304,"command":["uv","run","--no-sync","pytest","-q","tests/integration/gateway/test_cua_driver_runtime.py::test_clicked_receipt_loss","tests/integration/gateway/test_cua_driver_runtime.py::test_revoke_before_desktop_image","tests/integration/gateway/test_cua_driver_runtime.py::test_frozen_click_cannot_follow_restarted_desktop","tests/integration/gateway/test_cua_driver_runtime.py::test_desktop_partial_write_is_not_retried"]},
+    {"id":"integration-gateway-cua-approval","layer":"integration","client":"web","enabled":true,"timeoutMs":960000,"dataLimitKb":4194304,"command":["uv","run","--no-sync","pytest","-q","tests/integration/gateway/test_cua_driver_runtime.py::test_expired_desktop_observation_during_approval"]},
     {"id":"contract-sdk-node","layer":"contract","client":null,"enabled":true,"timeoutMs":60000,"dataLimitKb":4194304,"command":["bun","test","tests/contracts/sdk/node"]},
     {"id":"integration-sdk-node-native","layer":"integration","client":null,"enabled":true,"timeoutMs":60000,"dataLimitKb":4194304,"command":["node","--test","tests/integration/sdk/node/runtime.test.mjs","tests/integration/sdk/node/workspace.test.mjs","tests/integration/sdk/node/control.test.mjs","tests/integration/sdk/node/channels.test.mjs","tests/integration/sdk/node/maintenance_worker_io.test.mjs"]},
     {"id":"integration-sdk-node-bun","layer":"integration","client":null,"enabled":true,"timeoutMs":60000,"dataLimitKb":4194304,"command":["bun","test","tests/integration/sdk/node/maintenance_process.test.mjs","tests/integration/sdk/node/logging_process.test.mjs"]},
@@ -44,6 +56,18 @@
     {"id":"integration-web-thread-restore-health","layer":"integration","client":"web","enabled":true,"timeoutMs":300000,"dataLimitKb":4194304,"command":["uv","run","--no-sync","pytest","-x","-q","tests/integration/clients/web/quick_access/test_thread_restore_health.py"]},
     {"id":"integration-identity-source-child-fork","layer":"integration","client":null,"enabled":true,"timeoutMs":480000,"dataLimitKb":4194304,"command":["uv","run","--no-sync","pytest","-x","-q","tests/integration/backend/sessions/test_rollout_fork_transfer.py::test_real_source_child_fork_cold_history_attachment_and_successor"]},
     {"id":"integration-exact-tool-fork-transfer","layer":"integration","client":null,"enabled":true,"timeoutMs":420000,"dataLimitKb":4194304,"command":["uv","run","--no-sync","pytest","-x","-q","tests/integration/backend/sessions/test_rollout_fork_transfer.py::test_exact_tool_prefix_survives_remote_source_completion_and_target_restart"]},
+    {
+      "id": "integration-user-instructions-fork",
+      "layer": "integration",
+      "client": null,
+      "enabled": true,
+      "timeoutMs": 900000,
+      "dataLimitKb": 4194304,
+      "command": [
+        "uv", "run", "--no-sync", "pytest", "-q", "--tb=short",
+        "tests/integration/backend/sessions/test_rollout_fork_transfer.py::test_cross_workspace_fork_uses_target_user_and_project_instructions"
+      ]
+    },
     {"id":"integration-web-static-upgrade","layer":"integration","client":"web","enabled":true,"timeoutMs":300000,"dataLimitKb":4194304,"command":["uv","run","--no-sync","pytest","-x","-q","tests/integration/clients/web/quick_access/test_static_upgrade.py"]},
     {"id":"integration-web-configuration-cache","layer":"integration","client":"web","enabled":true,"timeoutMs":480000,"dataLimitKb":4194304,"command":["uv","run","--no-sync","pytest","-x","-q","tests/integration/clients/web/quick_access/test_configuration_cache.py"]},
     {"id":"integration-web-language-models","layer":"integration","client":"web","enabled":true,"timeoutMs":300000,"dataLimitKb":4194304,"command":["uv","run","--no-sync","pytest","-x","-q","tests/integration/clients/web/quick_access/test_language_models.py"]},
@@ -97,7 +121,10 @@
     {"id":"integration-attachment-publication","layer":"integration","client":null,"enabled":true,"timeoutMs":120000,"dataLimitKb":4194304,"command":["uv","run","--no-sync","pytest","-q","tests/integration/backend/sessions/history/test_attachment_publication.py"]},
     {"id":"integration-task-uri-publication","layer":"integration","client":null,"enabled":true,"timeoutMs":120000,"dataLimitKb":4194304,"command":["uv","run","--no-sync","pytest","-q","tests/integration/backend/sessions/history/test_task_uri_publication.py"]},
     {"id":"integration-context-publication","layer":"integration","client":null,"enabled":true,"timeoutMs":120000,"dataLimitKb":4194304,"command":["uv","run","--no-sync","pytest","-q","tests/integration/backend/sessions/history/test_context_publication.py"]},
+    {"id":"integration-queued-attempt-recovery","layer":"integration","client":null,"enabled":true,"timeoutMs":720000,"dataLimitKb":4194304,"command":["uv","run","--no-sync","pytest","-q","tests/integration/backend/sessions/rollout_context/test_queued_attempt_recovery.py"]},
     {"id":"integration-tool-source-closure","layer":"integration","client":null,"enabled":true,"timeoutMs":120000,"dataLimitKb":4194304,"command":["uv","run","--no-sync","pytest","-x","-q","tests/integration/backend/sessions/rollout_context/tool_protocol/test_source_closure.py"]},
+    {"id":"integration-file-read-ahead","layer":"integration","client":null,"enabled":true,"timeoutMs":960000,"dataLimitKb":4194304,"command":["uv","run","--no-sync","pytest","-q","tests/integration/backend/agents/test_file_read_ahead.py"]},
+    {"id":"integration-provider-encoding","layer":"integration","client":null,"enabled":true,"timeoutMs":480000,"dataLimitKb":4194304,"command":["uv","run","--no-sync","pytest","-q","tests/integration/backend/agents/test_provider_encoding_prefix.py","tests/integration/backend/agents/test_provider_encoding_attempts.py"]},
     {"id":"integration-history-failure-boundary","layer":"integration","client":null,"enabled":true,"timeoutMs":120000,"dataLimitKb":4194304,"command":["uv","run","--no-sync","pytest","-q","tests/integration/backend/sessions/history/test_failure_boundary.py"]},
     {"id":"integration-session-creation-io","layer":"integration","client":null,"enabled":true,"timeoutMs":180000,"dataLimitKb":4194304,"command":["uv","run","--no-sync","pytest","-x","-vv","--tb=short","tests/integration/backend/sessions/lifecycle/test_session_creation_io.py"]},
     {"id":"integration-fork-confirmation-io","layer":"integration","client":null,"enabled":true,"timeoutMs":180000,"dataLimitKb":4194304,"command":["uv","run","--no-sync","pytest","-x","-vv","--tb=short","tests/integration/backend/sessions/lifecycle/test_fork_confirmation_io.py"]},
@@ -154,7 +181,7 @@
     {"id":"integration-resource-lease-errors","layer":"integration","client":null,"enabled":true,"timeoutMs":90000,"dataLimitKb":4194304,"command":["uv","run","--no-sync","pytest","-q","tests/integration/workspace_services/test_resource_record_errors.py","-k","grant_ledger"]},
     {"id":"integration-resource-record-errors","layer":"integration","client":null,"enabled":true,"timeoutMs":90000,"dataLimitKb":4194304,"command":["uv","run","--no-sync","pytest","-q","tests/integration/workspace_services/test_resource_record_errors.py","-k","creation_disk"]},
     {"id":"integration-resource-receipt-diagnostics","layer":"integration","client":null,"enabled":true,"timeoutMs":90000,"dataLimitKb":4194304,"command":["uv","run","--no-sync","pytest","-q","tests/integration/workspace_services/test_resource_record_errors.py::test_resource_creation_receipt_failure_preserves_origin_and_stop_reconciliation"]},
-    {"id":"integration-mcp-real-provider-discovery","layer":"integration","client":null,"enabled":true,"requiredEnvironment":["CCTQ_API_KEY"],"timeoutMs":660000,"dataLimitKb":4194304,"command":["uv","run","--no-sync","pytest","-q","tests/integration/workspace_services/mcp/test_provider_discovery.py"]},
+    {"id":"integration-mcp-real-provider-discovery","layer":"integration","client":null,"enabled":true,"timeoutMs":660000,"dataLimitKb":4194304,"command":["uv","run","--no-sync","pytest","-q","tests/integration/workspace_services/mcp/test_provider_discovery.py"]},
     {"id":"integration-mcp-tool-approval-recovery","layer":"integration","client":null,"enabled":true,"timeoutMs":240000,"dataLimitKb":4194304,"command":["uv","run","--no-sync","pytest","-q","tests/integration/backend/agents/test_mcp_tool_approval_recovery.py"]},
     {"id":"integration-mcp-tool-approval","layer":"integration","client":null,"enabled":true,"timeoutMs":720000,"dataLimitKb":4194304,"command":["uv","run","--no-sync","pytest","-q","tests/integration/backend/agents/test_mcp_tool_approval.py"]},
     {"id":"integration-web-tool-approval","layer":"integration","client":"web","enabled":true,"timeoutMs":240000,"dataLimitKb":4194304,"command":["uv","run","--no-sync","pytest","-q","tests/integration/clients/web/test_mcp_tool_approval.py"]},
@@ -180,7 +207,7 @@
     // 300秒保护整个构建/进程树；普通API与UI操作另断言毫秒总预算，不允许借此超时放宽交互性能。
     {"id":"e2e-web-interactive-latency","layer":"e2e","client":"web","enabled":true,"timeoutMs":300000,"dataLimitKb":4194304,"command":["uv","run","--no-sync","pytest","-q","tests/e2e/clients/web/test_interactive_latency.py"]},
     {"id":"e2e-web-goal-tasks","layer":"e2e","client":"web","enabled":true,"timeoutMs":300000,"dataLimitKb":4194304,"command":["uv","run","--no-sync","pytest","-q","tests/e2e/clients/web/test_goal_sidebar.py"]},
-    {"id":"e2e-live-tools","layer":"e2e","client":null,"enabled":true,"timeoutMs":2000000,"dataLimitKb":4194304,"command":["uv","run","--no-sync","pytest","-q","tests/e2e/system/agent/live_tools","--live-tool-tests"]},
+    {"id":"e2e-live-tools","layer":"e2e","client":null,"enabled":true,"timeoutMs":2000000,"dataLimitKb":4194304,"command":["uv","run","--no-sync","pytest","-q","tests/e2e/system/agent/live_tools"]},
     {"id":"e2e-web-session-navigation","layer":"e2e","client":"web","enabled":true,"timeoutMs":300000,"dataLimitKb":4194304,"command":["uv","run","--no-sync","pytest","-q","tests/e2e/clients/web/test_session_physical_tree.py"]},
     {"id":"integration-gateway-generator-import","layer":"integration","client":null,"enabled":true,"timeoutMs":180000,"dataLimitKb":4194304,"command":["uv","run","--no-sync","pytest","-q","tests/integration/gateway/test_session_generator_control.py"]},
     {"id":"integration-web-persistent-tasks","layer":"integration","client":"web","enabled":true,"timeoutMs":600000,"dataLimitKb":4194304,"command":["uv","run","--no-sync","pytest","-q","tests/integration/clients/web/persistent_tasks"]},
@@ -207,7 +234,7 @@
         "tests/integration/backend/sessions/test_compaction_message_groups.py",
         "tests/integration/backend/sessions/test_rollout_fork_modes.py::test_compaction_fork_keeps_only_required_body_backing",
         "tests/integration/backend/sessions/rollout_context/test_context_epoch_transition.py::test_full_copy_preserves_original_versions_transition_and_prefix",
-        "tests/integration/backend/sessions/rollout_context/test_runtime_notice_consumption.py::test_fork_keeps_frozen_assembly_and_targets_its_own_next_task"
+        "tests/integration/backend/sessions/rollout_context/test_admission_prefix_continuity.py::test_fork_keeps_frozen_assembly_and_targets_its_own_next_task"
       ]
     },
     {
@@ -232,7 +259,7 @@
     {"id":"integration-mcp-private-headers","layer":"integration","client":null,"enabled":true,"timeoutMs":360000,"dataLimitKb":4194304,"command":["uv","run","--no-sync","pytest","-x","-q","tests/integration/gateway/test_mcp_private_headers.py"]},
     {"id":"integration-mcp-registrations","layer":"integration","client":null,"enabled":true,"timeoutMs":360000,"dataLimitKb":4194304,"command":["uv","run","--no-sync","pytest","-x","-q","tests/integration/backend/sessions/test_mcp_registrations.py"]},
     {"id":"integration-mcp-registration-approval","layer":"integration","client":null,"enabled":true,"timeoutMs":360000,"dataLimitKb":4194304,"command":["uv","run","--no-sync","pytest","-x","-q","tests/integration/backend/agents/test_mcp_registration_approval.py"]},
-    {"id":"integration-mcp-managed-commands","layer":"integration","client":null,"enabled":true,"timeoutMs":360000,"dataLimitKb":4194304,"command":["uv","run","--no-sync","pytest","-x","-q","tests/integration/gateway/test_mcp_managed_commands.py"]},
+    {"id":"integration-mcp-managed-commands","layer":"integration","client":null,"enabled":true,"timeoutMs":360000,"dataLimitKb":4194304,"command":["uv","run","--no-sync","pytest","-x","-q","tests/integration/gateway/test_mcp_managed_commands.py","tests/integration/gateway/test_mcp_remote_commands.py"]},
     {"id":"integration-mcp-config-replacement","layer":"integration","client":null,"enabled":true,"timeoutMs":180000,"dataLimitKb":4194304,"command":["uv","run","--no-sync","pytest","-q","tests/integration/backend/sessions/test_mcp_config_replacement.py"]},
     {"id":"integration-mcp-config-recovery","layer":"integration","client":null,"enabled":true,"timeoutMs":240000,"dataLimitKb":4194304,"command":["uv","run","--no-sync","pytest","-q","tests/integration/backend/sessions/test_mcp_config_recovery.py"]},
     {"id":"integration-mcp-plugin-reconfiguration","layer":"integration","client":null,"enabled":true,"timeoutMs":240000,"dataLimitKb":4194304,"command":["uv","run","--no-sync","pytest","-q","tests/integration/gateway/test_mcp_plugin_reconfiguration.py"]},
@@ -245,6 +272,7 @@
     {"id":"integration-mcp-connection-wait","layer":"integration","client":null,"enabled":true,"timeoutMs":600000,"dataLimitKb":4194304,"command":["uv","run","--no-sync","pytest","-q","tests/integration/backend/agents/test_mcp_connection_wait.py"]},
     {"id":"integration-mcp-wait-admission","layer":"integration","client":null,"enabled":true,"timeoutMs":600000,"dataLimitKb":4194304,"command":["uv","run","--no-sync","pytest","-q","tests/integration/backend/agents/test_mcp_wait_admission.py"]},
     {"id":"integration-tool-discovery-policy","layer":"integration","client":null,"enabled":true,"timeoutMs":160000,"dataLimitKb":4194304,"command":["uv","run","--no-sync","pytest","-q","tests/integration/backend/agents/test_tool_discovery_policy.py"]},
+    {"id":"integration-unattended-tool-batch","layer":"integration","client":null,"enabled":true,"timeoutMs":180000,"dataLimitKb":4194304,"command":["uv","run","--no-sync","pytest","-q","tests/integration/backend/sessions/test_unattended_tool_batch.py"]},
     {"id":"integration-workspace-http-skills","layer":"integration","client":null,"enabled":true,"timeoutMs":340000,"dataLimitKb":4194304,"command":["uv","run","--no-sync","pytest","-q","tests/integration/backend/agents/test_workspace_http_skill_flow.py"]},
     {"id":"integration-gateway-http-skills","layer":"integration","client":null,"enabled":true,"timeoutMs":250000,"dataLimitKb":4194304,"command":["uv","run","--no-sync","pytest","-q","tests/integration/backend/agents/test_gateway_http_skill_flow.py"]},
     {"id":"integration-gateway-local-skill-updates","layer":"integration","client":null,"enabled":true,"timeoutMs":300000,"dataLimitKb":4194304,"command":["uv","run","--no-sync","pytest","-q","tests/integration/backend/agents/test_gateway_skill_source_flow.py::test_gateway_local_update_policy_drives_workspace_skill_and_cold_restart"]},
@@ -499,7 +527,7 @@
         "tests/integration/backend/sessions/test_rollout_fork_protected.py",
         "tests/integration/backend/sessions/test_rollout_fork_plan_registry.py",
         "tests/unit/services/infrastructure/rollout_context/test_turn_activity_projection.py",
-        "tests/integration/backend/sessions/rollout_context/test_runtime_notice_consumption.py::test_fork_keeps_frozen_assembly_and_targets_its_own_next_task",
+        "tests/integration/backend/sessions/rollout_context/test_admission_prefix_continuity.py::test_fork_keeps_frozen_assembly_and_targets_its_own_next_task",
         "tests/integration/backend/sessions/test_rollout_fork_modes.py::test_native_cold_history_rejects_hidden_canonical_final",
         "tests/integration/backend/sessions/test_rollout_fork_modes.py::test_fork_rejects_orphan_tool_result_before_publication",
         "tests/integration/backend/sessions/test_rollout_fork_modes.py::test_fork_preserves_stream_member_time_across_checkpoint_carriers",
@@ -765,6 +793,7 @@
     {"id":"integration-workbench-item-documents","layer":"integration","client":"web","enabled":true,"timeoutMs":60000,"dataLimitKb":4194304,"command":["bun","test","tests/integration/clients/web/quick_access/item_documents.test.mjs"]},
     {"id":"integration-context-history-markers","layer":"integration","client":null,"enabled":true,"timeoutMs":180000,"dataLimitKb":4194304,"command":["uv","run","--no-sync","pytest","-x","-q","-o","faulthandler_timeout=30","tests/integration/backend/sessions/test_context_notice_history.py"]},
     {"id":"integration-web-context-history-markers","layer":"integration","client":"web","enabled":true,"timeoutMs":300000,"dataLimitKb":4194304,"command":["uv","run","--no-sync","pytest","-q","tests/integration/clients/web/itemized_context/test_context_history_markers.py"]},
+    {"id":"integration-web-history-gaps","layer":"integration","client":"web","enabled":true,"timeoutMs":480000,"dataLimitKb":4194304,"command":["uv","run","--no-sync","pytest","-q","tests/integration/clients/web/itemized_context/test_history_gaps.py"]},
     {
       "id": "e2e-electron",
       "layer": "e2e",

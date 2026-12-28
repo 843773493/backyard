@@ -8,7 +8,9 @@ from collections.abc import Sequence
 from dataclasses import replace
 
 import pytest
+from langchain_core.tools import tool
 
+from app.agents.extension_dispatch_batch import ExtensionDispatchBatch
 from app.domain.itemized.execution_admission import ExecutionAdmission
 from app.domain.itemized.hashing import canonical_json_bytes, sha256_jcs
 from app.domain.itemized.identity.detail_ref import DetailRef
@@ -16,6 +18,20 @@ from app.domain.itemized.resource_activation import (
     ResourceActivationSnapshotRef,
     ResourceMemberBinding,
 )
+from app.services.infrastructure.mcp.catalog_owner import McpCatalogPublication
+from app.services.infrastructure.mcp.catalog_publication import (
+    McpCatalogResourcePublisher,
+)
+from app.services.infrastructure.mcp.extension_catalog import (
+    MCP_TOOL_CATALOG_RESOURCE_ID,
+    ExtensionCatalogUnavailableError,
+    build_extension_catalog_binding,
+)
+from app.services.infrastructure.mcp.frozen_catalog import (
+    FrozenExtensionDispatch,
+    restore_frozen_extension_dispatch,
+)
+from app.services.infrastructure.mcp.tool_definitions import SkillToolSource
 from app.services.infrastructure.resource_platform.derivation.types import (
     ResourceSnapshot,
     SemanticResourceDescriptor,
@@ -675,3 +691,50 @@ async def test_coordinator_freezes_the_capture_it_validated_even_if_registry_adv
     assert result.bindings[0].content_hash == sha256_jcs(published.payload)
     assert result.registry_generation == 3
     assert advancing.snapshot("skill:demo").available is False
+
+
+async def test_turn_definition_keeps_original_skill_and_requires_exact_binding(extension_catalog_policy_resolver):
+    @tool
+    def lookup() -> str:
+        """查询。"""
+        return "ok"
+
+    registry = ResourceRegistry()
+    publication = McpCatalogPublication(
+        build_extension_catalog_binding(catalog_revision="sha256:" + "a" * 64, generation=1, targets=[]),
+        (), {}, {}, "available",
+    )
+
+    def publish(skill: str) -> None:
+        McpCatalogResourcePublisher(
+            registry=registry, custom_tools=[lookup], policy_resolver=extension_catalog_policy_resolver,
+            custom_skill_bindings={"lookup": [skill]},
+            skill_sources=(SkillToolSource(skill, "source", "identity", "skill://lookup", None, True),),
+        ).publish(publication)
+
+    publish("original")
+    coordinator = _coordinator(registry, _FakeSaver())
+    batch = ExtensionDispatchBatch(SESSION_ID, "main")
+    admission = _admission("first")
+    root = await coordinator.freeze_execution(
+        admission=admission, policy=_policy(overrides={}), retain_payload=batch.retain_definition,
+    )
+    parent = next(b for b in root.bindings if b.resource_id == MCP_TOOL_CATALOG_RESOURCE_ID)
+    definition = next(b for b in root.bindings if b.facet == "definition")
+    dispatch = FrozenExtensionDispatch(root, parent, restore_frozen_extension_dispatch(
+        snapshot=root, binding=parent, payload=registry.snapshot(parent.resource_id).payload, model_call_id="first-model",
+    ))
+    publish("replacement")
+    assert dispatch.skill_names("lookup", lambda _, binding: batch.definition_payload(binding)) == ("original",)
+    assert batch.definition_payload(replace(definition)) is None
+    cold = ExtensionDispatchBatch(SESSION_ID, "main")
+    restored = await coordinator.freeze_execution(
+        admission=admission, policy=_policy(overrides={}), retain_payload=cold.retain_definition,
+    )
+    assert restored is root and cold.definition_payload(definition) is None
+    # 即使持有的发布正文被原地改写，也必须按原绑定拒绝。
+    body = batch.definition_payload(definition)
+    assert isinstance(body, dict)
+    body["skill_associations"] = []
+    with pytest.raises(ExtensionCatalogUnavailableError, match="正文或 schema 身份无效"):
+        dispatch.skill_names("lookup", lambda _, binding: batch.definition_payload(binding))

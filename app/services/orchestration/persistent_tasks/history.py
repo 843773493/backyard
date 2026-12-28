@@ -4,7 +4,7 @@ from collections.abc import Awaitable, Callable
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from app.abstractions.session_context import WorkspaceSessionContextAccessError
+from app.abstractions.session_context import HistorySourceInvalidatedError
 from app.core.phase_observer import observe_phase
 from app.core.resource_uri import parse_session_thread_uri
 from app.domain.agent_memory import HistoryMemory, MemorySource
@@ -33,10 +33,6 @@ class HistoryBatchResult(BaseModel):
     batch_key: str
     # null 表示本页没有新材料，保留此前该来源的结果。
     summary: str | None = Field(min_length=1, max_length=4096)
-
-
-def _source_lost(error: WorkspaceSessionContextAccessError) -> bool:
-    return error.status_code in {401, 403, 404, 409, 410}
 
 
 def history_memory_entries(
@@ -69,9 +65,7 @@ async def lost_history_sources(
         try:
             target = scope.targets[source.target_index]
             await transport.validate_history_evidence_boundary(source.thread_uri, source.boundary, target.connection_id)
-        except WorkspaceSessionContextAccessError as error:
-            if not _source_lost(error):
-                raise
+        except HistorySourceInvalidatedError as error:
             lost.append((source, str(error)))
     return lost
 
@@ -90,9 +84,7 @@ async def check_history(
             page = await transport.list_history_sources(
                 target.gateway_id, target.workspace_id, HistorySourceDirectoryRequest(cursor=directory.cursor), target.connection_id,
             )
-        except WorkspaceSessionContextAccessError as error:
-            if not _source_lost(error):
-                raise
+        except HistorySourceInvalidatedError as error:
             store.accept_history_directory(run, directory, gap=str(error))
         else:
             store.accept_history_directory(run, directory, page=page)
@@ -156,9 +148,7 @@ async def check_history(
                 await observe_phase(run.run_id, "task.history.page_accepted", details={
                     "task_id": run.task_id, "thread_uri": source.thread_uri, "batch_key": batch_key,
                 })
-        except WorkspaceSessionContextAccessError as error:
-            if not _source_lost(error):
-                raise
+        except HistorySourceInvalidatedError as error:
             store.invalidate_history_source(run, source, str(error))
         return None
 

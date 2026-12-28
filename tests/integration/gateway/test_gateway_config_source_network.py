@@ -15,6 +15,89 @@ from tests.support.target_gateway_network import (
 )
 
 
+def _edit_request(document: dict[str, object], text: str, key: str) -> dict[str, object]:
+    return {"gateway_id": document["gateway_id"], "source_key": document["source_key"], "jsonc": text,
+            "base_file_digest": document["file_digest"], "base_layer_revision": document["layer_revision"],
+            "base_layer_digest": document["layer_digest"], "expected_active_revision": document["active_revision"],
+            "expected_active_digest": document["active_digest"], "idempotency_key": key}
+
+
+def test_user_data_selection_survives_restart_and_can_leave_a_removed_route(
+    target_gateway_network: TargetGatewayNetwork,
+) -> None:
+    network = target_gateway_network
+    client, _ = network.clients
+    _, peer = network.gateway_ids
+    source_path = "/api/gateway/config/sources/gateway_mutable_override"
+    local_path, peer_path = network.gateway_config_paths
+    local_original, peer_original = local_path.read_bytes(), peer_path.read_bytes()
+    topology = json.loads((network.context.artifacts_dir / "topology.json").read_text(encoding="utf-8"))
+    paired = client.post("/api/gateway/remote-gateways", json={
+        "name": "用户数据来源", "host": "127.0.0.1", "port": 22, "username": "user-data",
+        "private_key_path": topology["private_key"], "remote_gateway_port": topology["ports"][3],
+    })
+    paired.raise_for_status()
+    remote, = [item for item in paired.json()["data"]["items"] if item["gateway_id"] == peer]
+    connection = remote["remote_gateways"][0]["gateway_connection_id"]
+    document = client.get(source_path).raise_for_status().json()["data"]
+    defaults = document["effective"]["user_data"]
+    assert defaults == {
+        "shared_source": {"gateway_id": None, "connection_id": None},
+        "memory": {"enabled": True}, "skills": {"enabled": True}, "instructions": {"enabled": True},
+    }
+    config = commentjson.loads(document["jsonc"])
+    selection = {"shared_source": {"gateway_id": peer, "connection_id": "missing"}, "memory": {"enabled": False}}
+    config["settings"]["gateway"]["user_data"] = selection
+    invalid = _edit_request(document, json.dumps(config), "unknown-connection")
+    assert client.post(source_path + "/preflight", json=invalid).status_code == 422
+    assert client.put(source_path, json=invalid).status_code == 422
+    assert local_path.read_bytes() == local_original
+
+    selection["shared_source"]["connection_id"] = connection
+    request = _edit_request(document, json.dumps(config), "select-peer")
+    preview = client.post(source_path + "/preflight", json=request).raise_for_status().json()["data"]
+    assert preview["candidate"]["user_data"] == {**defaults, **selection}
+    assert preview["document"]["effective"]["user_data"] == defaults
+    assert local_path.read_bytes() == local_original
+    saved = client.put(source_path, json=request).raise_for_status().json()["data"]
+    assert saved["edit"]["state"] == "active" and not saved["status"]["restart_required"]
+    assert saved["effective"]["user_data"] == preview["candidate"]["user_data"]
+    status_path = "/api/gateway/config/user-data/status"
+    status = client.get(status_path).raise_for_status().json()["data"]
+    assert "shared_source" not in status and status["source"] == selection["shared_source"]
+    assert status["memory"]["state"] == "disabled" and status["skills"]["enabled"]
+    assert commentjson.loads(local_path.read_text())["settings"]["gateway"]["user_data"] == selection
+
+    client = network.restart_gateway(0, None, {})
+    restored = client.get(source_path).raise_for_status().json()["data"]
+    assert restored["effective"]["user_data"] == saved["effective"]["user_data"]
+    assert restored["active_revision"] == saved["active_revision"]
+    original = local_path.read_bytes()
+    for mixed in (False, True):
+        candidate = commentjson.loads(restored["jsonc"])
+        legacy = {"source": defaults["shared_source"]}
+        candidate["settings"]["gateway"]["user_data"] = {**(selection if mixed else {}), **legacy}
+        invalid = _edit_request(restored, json.dumps(candidate), f"reject-old-key-{mixed}")
+        for response in (client.post(source_path + "/preflight", json=invalid), client.put(source_path, json=invalid)):
+            assert response.status_code == 422, response.text
+            assert "settings.gateway.user_data.source" in response.text
+            assert "settings.gateway.user_data.shared_source" in response.text
+        assert local_path.read_bytes() == original
+        assert client.get(status_path).raise_for_status().json()["data"]["source"] == selection["shared_source"]
+    client.delete(f"/api/gateway/remote-gateways/{connection}").raise_for_status()
+    selection["instructions"] = {"enabled": False}
+    disable = _edit_request(restored, json.dumps(config), "disable-instructions")
+    result = client.put(source_path, json=disable).raise_for_status().json()["data"]
+    assert result["effective"]["user_data"] == {**defaults, **selection}
+    selection["shared_source"] = defaults["shared_source"]
+    reset = _edit_request(result, json.dumps(config), "back-to-local")
+    result = client.put(source_path, json=reset).raise_for_status().json()["data"]
+    assert result["edit"]["state"] == "active"
+    assert result["effective"]["user_data"] == {**defaults, **selection}
+    assert client.get(status_path).raise_for_status().json()["data"]["source"] == defaults["shared_source"]
+    assert peer_path.read_bytes() == peer_original
+
+
 def test_paired_gateway_principal_edits_only_native_gateway_source(
     target_gateway_network: TargetGatewayNetwork,
 ) -> None:
@@ -34,12 +117,6 @@ def test_paired_gateway_principal_edits_only_native_gateway_source(
         assert response.headers["X-Request-ID"] == response.json()["request_id"] == request_id
         evidence.append({"request_id": request_id, "path": path, "status": response.status_code, "body": response.json()})
         return response
-
-    def edit_request(document: dict[str, object], text: str, key: str) -> dict[str, object]:
-        return {"gateway_id": gateway_b, "source_key": source_key, "jsonc": text,
-                "base_file_digest": document["file_digest"], "base_layer_revision": document["layer_revision"],
-                "base_layer_digest": document["layer_digest"], "expected_active_revision": document["active_revision"],
-                "expected_active_digest": document["active_digest"], "idempotency_key": key}
 
     try:
         topology = json.loads((network.context.artifacts_dir / "topology.json").read_text(encoding="utf-8"))
@@ -64,7 +141,7 @@ def test_paired_gateway_principal_edits_only_native_gateway_source(
             rules = [{"capability": "transit", "effect": "allow", "principal_ref": "prn_test"}]
             config.setdefault("settings", {}).setdefault("gateway", {}).setdefault("permissions", {})["federation"] = {"rules": rules}
             text = "// 原生来源网络验收\n" + json.dumps(config, ensure_ascii=False, indent=2) + "\n"
-            request = edit_request(document, text, "gateway-source-concurrent-save")
+            request = _edit_request(document, text, "gateway-source-concurrent-save")
             before = tuple(path.read_bytes() for path in network.gateway_config_paths)
             preview = exchange(peer, "POST", source_path + "/preflight", "gateway-source-preview", body=request)
             assert preview.status_code == 200, preview.text
@@ -91,7 +168,7 @@ def test_paired_gateway_principal_edits_only_native_gateway_source(
             stale = exchange(peer, "PUT", source_path, "gateway-source-stale", body={**request, "idempotency_key": "gateway-source-stale"})
             assert stale.status_code == 409, stale.text
             misbound = exchange(peer, "PUT", source_path, "gateway-source-misbound", body={
-                **edit_request(result, text, "gateway-source-misbound"), "gateway_id": gateway_a,
+                **_edit_request(result, text, "gateway-source-misbound"), "gateway_id": gateway_a,
             })
             assert misbound.status_code == 409, misbound.text
             events = exchange(peer, "GET", "/api/gateway/config/events", "gateway-source-events")

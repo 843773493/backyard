@@ -44,3 +44,56 @@ async def test_shutdown_keeps_an_already_buffered_result(transport_streams) -> N
             ))
         result = await asyncio.wait_for(request, 1)
     assert result.tools == []
+
+
+@pytest.mark.parametrize("rejected", [False, True])
+async def test_execution_release_during_shutdown(transport_streams, monkeypatch, rejected) -> None:
+    from unittest.mock import Mock
+
+    from backyard_plugin_sdk.lifecycle import LifetimeScope
+    from backyard_plugin_sdk.request_context import (
+        reset_current_request_id,
+        set_current_request_id,
+    )
+    from langchain_core.tools import BaseTool
+    from mcp.shared.exceptions import McpError
+
+    from app.services.infrastructure.mcp.invocation import (
+        ExtensionExecutionTarget,
+        McpExecutionOwner,
+        McpResourceUse,
+        extension_execution_scope,
+        invocation_metadata,
+    )
+    from app.services.infrastructure.mcp.tool_definitions import PluginToolSource
+
+    monkeypatch.setenv("BACKYARD_GATEWAY_ID", "entry")
+    source = PluginToolSource("target", "backyard.cua-driver", "desktop", "1.0.0", "a" * 64, "mcp", None, 1, "instance")
+    scope = LifetimeScope("turn")
+    execution = ExtensionExecutionTarget(
+        tool=Mock(spec=BaseTool), owner=McpExecutionOwner("turn", scope),
+        use=McpResourceUse("holder", "operation", "session", "thread", "model"),
+    )
+    incoming, read, write, outgoing = transport_streams
+    async with incoming, outgoing:
+        async with CancellableMcpClientSession(read, write) as session:
+            token = set_current_request_id("request")
+            try:
+                with extension_execution_scope(execution):
+                    invocation_metadata(session, source, "workspace")
+            finally:
+                reset_current_request_id(token)
+            closing = asyncio.create_task(scope.close())
+            ping = (await outgoing.receive()).message.root
+            assert ping.method == "ping"
+            if rejected:
+                session._response_streams[ping.id].send_nowait(types.JSONRPCError(
+                    jsonrpc="2.0", id=ping.id, error=types.ErrorData(code=-32602, message="释放身份不匹配"),
+                ))
+        assert session.closed and not execution.result_confirmed
+        if rejected:
+            with pytest.raises(ExceptionGroup) as failure:
+                await asyncio.wait_for(closing, 1)
+            assert isinstance(failure.value.exceptions[0].__cause__, McpError)
+        else:
+            await asyncio.wait_for(closing, 1)

@@ -3,11 +3,10 @@ from __future__ import annotations
 import asyncio
 import json
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import asynccontextmanager, closing
 from dataclasses import replace
 from pathlib import Path
 from threading import Event
-from types import SimpleNamespace
 from typing import NoReturn
 
 import httpx
@@ -16,13 +15,13 @@ import pytest
 from backyard_plugin_sdk.lifecycle import LifetimeScope
 from watchfiles import Change
 
-import app.services.infrastructure.config_service.config_workspace_plugins as workspace_plugins_module
 from app.agents.policy import ToolMetadata
 from app.core.config_sources import read_stable_config_file
 from app.core.mounted_workspaces import MountedWorkspace
 from app.core.path_utils import get_workspace_config_path
 from app.core.workspace_identity import load_or_create_workspace_id
 from app.schemas.gateway.service_plugin import PluginBinding, PluginBindingUi
+from app.schemas.gateway.service_plugin_workspace import WorkspacePluginApplyIdentity
 from app.schemas.internal_v2.config import (
     ConfigPendingHealthProofRequest,
     ConfigSourceEditRequest,
@@ -104,27 +103,38 @@ def _base_config() -> dict:
 def test_plugin_tool_ui_uses_execution_binding_independent_of_pin(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    service = ConfigService(
-        config_dir=Path.cwd() / "configs", config_path=_write_workspace_config(tmp_path, _base_config()),
-    )
+    root = tmp_path / "workspace"
+    workspace_config = _initialize_workspace_config(root)
     binding = PluginBinding(package_id="example.tools", plugin_id="tools",
-                            package_version="1.0.0", enabled=True)
+                            package_version="1.0.0", enabled=True, workspace_id=load_or_create_workspace_id(root))
+    workspace_config.write_text(json.dumps({
+        "config_version": WORKSPACE_CONFIG_VERSION, "extends": "user:workspace_local",
+        "settings": {"workspace": {"plugins": {"runtime": {"entries": [binding.model_dump(exclude={"workspace_id"})]}}}},
+    }), encoding="utf-8")
     pinned = binding.model_copy(update={"pinned": True})
     declaration = PluginBindingUi.model_validate({"binding": pinned, "services": {
         "mcp": {"tools": {"probe": {"activity": {"running": {"zh-CN": "正在检查"}}}}},
     }})
-    service.set_plugin_service_ui([declaration])
-    # MCP 查找和尚未刷新展示回执的活动绑定都不能因固定状态不同而丢失工具声明。
-    monkeypatch.setattr(service, "get_workspace_plugin_binding_snapshot", lambda: ([binding], {}))
-    assert service.get_plugin_tool_ui("probe", binding=binding, service_id="mcp") == declaration.services["mcp"].tools["probe"]
-    different_version = binding.model_copy(update={"package_version": "2.0.0"})
-    assert service.get_plugin_tool_ui("probe", binding=different_version, service_id="mcp") is None
+    with WorkspaceStateStore(workspace_root=root) as store:
+        service = ConfigService(
+            config_dir=Path.cwd() / "configs", config_path=_write_workspace_config(tmp_path, _base_config()),
+            workspace_root=root, workspace_state_store=store,
+        )
+        service.validate_workspace_config()
+        monkeypatch.setattr(store, "list_pending_plugin_entries", lambda **_: pytest.fail("展示声明不应读取待发布候选"))
+        service.set_plugin_service_ui([declaration])
+        # 固定状态不影响执行身份，版本变化后仍须核对传入绑定和当前配置。
+        assert service.get_plugin_tool_ui("probe", binding=binding, service_id="mcp") == declaration.services["mcp"].tools["probe"]
+        different_version = binding.model_copy(update={"package_version": "2.0.0"})
+        assert service.get_plugin_tool_ui("probe", binding=different_version, service_id="mcp") is None
+        service.set_plugin_service_ui([declaration.model_copy(update={"binding": different_version})])
+        assert service.get_plugin_tool_ui("probe", binding=different_version, service_id="mcp") is None
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("launched_url", [None, "http://127.0.0.1:18030"])
 async def test_plugin_refresh_uses_bound_gateway_address(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, launched_url: str | None,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, launched_url: str | None, config_gateway,
 ) -> None:
     monkeypatch.setenv("TEST_API_KEY", "test-key")
     if launched_url is None:
@@ -143,11 +153,7 @@ async def test_plugin_refresh_uses_bound_gateway_address(
         requests.append(request)
         return httpx.Response(200, json={"code": 0, "data": {"workspace_id": "12345678-1234-5678-1234-567812345678", "state": "waiting", "service_ui": []}, "request_id": request.headers["X-Request-ID"]})
 
-    transport = httpx.MockTransport(handle)
-    monkeypatch.setattr(workspace_plugins_module, "httpx", SimpleNamespace(
-        AsyncClient=lambda **kwargs: httpx.AsyncClient(transport=transport, **kwargs),
-    ))
-    monkeypatch.setattr(workspace_plugins_module, "get_gateway_local_token", lambda: "test-token")
+    config_gateway(service, handle)
     await service.notify_gateway_workspace_plugins(workspace_id="12345678-1234-5678-1234-567812345678", change_id="candidate-test")
     assert len(requests) == 1
     assert str(requests[0].url) == (
@@ -468,7 +474,7 @@ def test_private_http_sources_load_through_effective_workspace_config(tmp_path: 
     config = _base_config()
     config["settings"]["workspace"]["resources"] = {"skill_sources": {"sources": sources}}
     service = ConfigService(config_dir=Path.cwd() / "configs", config_path=_write_workspace_config(tmp_path, config))
-    assert service._get_effective_config()["resources"]["skill_sources"]["sources"] == sources
+    assert service.get_snapshot().to_dict()["resources"]["skill_sources"]["sources"] == sources
     for path in ("/resources/skill_sources/sources", "/resources/skill_sources/sources/0/fetch/url"):
         decision, = workspace_config_policy().classify((path,))
         assert not decision.policy_missing and decision.policy == "immediate_read" and decision.activation_scope == "current"
@@ -487,7 +493,7 @@ def test_private_http_sources_reject_invalid_effective_config(tmp_path: Path, ch
     config["settings"]["workspace"]["resources"] = {"skill_sources": {"sources": sources}}
     service = ConfigService(config_dir=Path.cwd() / "configs", config_path=_write_workspace_config(tmp_path, config))
     with pytest.raises((ValueError, jsonschema.ValidationError)):
-        service._get_effective_config()
+        service.get_snapshot()
 
 
 def test_private_http_source_ids_are_unique_in_effective_workspace_config(tmp_path: Path) -> None:
@@ -496,7 +502,7 @@ def test_private_http_source_ids_are_unique_in_effective_workspace_config(tmp_pa
     config["settings"]["workspace"]["resources"] = {"skill_sources": {"sources": [source, source]}}
     service = ConfigService(config_dir=Path.cwd() / "configs", config_path=_write_workspace_config(tmp_path, config))
     with pytest.raises(ValueError, match="id 重复"):
-        service._get_effective_config()
+        service.get_snapshot()
 
 
 def test_config_reads_agent_run_timeout(tmp_path: Path) -> None:
@@ -520,6 +526,72 @@ def test_source_message_grouping_uses_workspace_layers(tmp_path: Path, grouping:
     )
     assert service.get_source_message_grouping() == (grouping or "aggregate")
     assert service.get_snapshot().to_dict()["config_version"] == WORKSPACE_CONFIG_VERSION
+
+
+@pytest.mark.asyncio
+async def test_runtime_reads_published_and_job_values_without_decoding_snapshot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("TEST_API_KEY", "runtime-model-key")
+    config = _base_config()
+    path = _write_workspace_config(tmp_path, config)
+    service = ConfigService(config_dir=Path.cwd() / "configs", config_path=path)
+    pinned = service.get_snapshot()
+    frozen = service.freeze_model_plan_binding("default", "default")
+    config["profiles"]["primary"]["settings"]["model_options"]["endpoint"] = "https://new.example/v1"
+    config["settings"]["workspace"].update({
+        "context": {"source_messages": {"grouping": "separate"}, "compaction": {"apply_fraction": 0.82},
+                    "resource_activation": {"default_boundary": "model_call"}},
+        "ui": {"auto_summarize": False},
+        "logging": {"llm_requests": {"retention": {"max_records": 5, "max_bytes": 2097152}}},
+        "resources": {"skill_sources": {"gateway_updates": {"mode": "manual"}}},
+        "runtime": {"session_stop": {"interrupt": {"goal": "pause"}},
+                    "browser": {"recording_max_bytes": 500000000},
+                    "agent": {"run": {"timeout_seconds": 21}},
+                    "gateway": {"connection": {"timeout_seconds": 19}}},
+    })
+    path.write_text(json.dumps(config), encoding="utf-8")
+    with service.use_snapshot(pinned):
+        assert await service.reload()
+        monkeypatch.setattr(ConfigSnapshot, "to_dict", lambda _: pytest.fail("运行时读取不应解析整份配置"))
+        assert service.get_source_message_grouping() == "separate"
+        assert service.get_llm_request_log_limits(None) == (5, 2097152)
+        assert service.get_session_stop_policy("interrupt").goal == "pause"
+        assert service.get_browser_recording_max_bytes() == 500000000
+        assert service.get_gateway_skill_update_policy().mode == "manual"
+        assert service.get_agent_run_timeout_seconds() == pinned.read_only["runtime"]["agent"]["run"]["timeout_seconds"]
+        assert service.get_gateway_connection_timeout_seconds() == pinned.read_only["runtime"]["gateway"]["connection"]["timeout_seconds"]
+        assert service.freeze_model_plan_binding("default", "default") == frozen
+        assert service.get_compaction_apply_override() is None
+        assert service.get_compaction_policy().apply_fraction == 0.90
+        assert service.is_automatic_compaction_enabled() is True
+    assert service.get_compaction_policy().apply_fraction == 0.82
+    assert service.is_automatic_compaction_enabled() is False
+    assert service.get_agent_run_timeout_seconds() == 21
+    assert service.get_gateway_connection_timeout_seconds() == 19
+    current = service.get_snapshot()
+    assert current.graph_revision == pinned.graph_revision
+    fresh = service.freeze_model_plan_binding("default", "default")
+    assert fresh["config_revision"] == current.revision != frozen["config_revision"]
+    assert fresh["models"][0]["endpoint"] == "https://new.example/v1"
+    restored, credentials = await service.prepare_frozen_model_plan_binding(frozen)
+    with service.use_llm_credentials(credentials):
+        assert service.expand_llm_model(restored["models"][0])["endpoint"] == "https://example.com/v1"
+
+
+def test_graph_configuration_reads_only_required_sections(workspace_config_service, monkeypatch):
+    service = workspace_config_service
+    snapshot = service.get_snapshot()
+    monkeypatch.setattr(ConfigSnapshot, "to_dict", lambda _: pytest.fail("工具装配不应解析整份配置"))
+    assert service.get_bundled_skill_groups() == snapshot.read_only["resources"]["skill_sources"]["bundled_groups"]
+    assert service.development_test_tools_enabled() is False
+    agents = service.list_agents()
+    agents.clear()
+    assert service.list_agents().keys() == snapshot.read_only["agents"].keys()
+    service.get_mcp_config()["supervision"].clear()
+    assert service.get_mcp_config()["supervision"] == snapshot.read_only["mcp"]["supervision"]
+    assert service.get_debug_runtime_config()["enabled"] == snapshot.read_only["runtime"]["debug"]["enabled"]
+    assert isinstance(service.get_compaction_trusted_catalog_sources(), tuple)
 
 
 def test_source_message_grouping_rejects_unknown_mode(tmp_path: Path) -> None:
@@ -853,6 +925,137 @@ def test_config_source_layer_consistent_across_read_paths(
         }
     finally:
         store.close()
+
+
+@pytest.mark.parametrize(("overridden", "pending_edit", "interruption"), [
+    (False, False, None), (True, False, None), (False, True, None), (True, True, None),
+    (False, False, "before"), (False, False, "after"),
+])
+async def test_installed_workspace_refreshes_only_inherited_defaults(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, overridden: bool, pending_edit: bool,
+    interruption: str | None,
+) -> None:
+    user = _base_config()
+    if overridden:
+        user["settings"]["workspace"]["runtime"] = {"debug": {"command_timeout_seconds": 17}}
+    config_path = _write_workspace_config(tmp_path, user)
+    root = tmp_path / "workspace"
+    entry = _initialize_workspace_config(root)
+    inline = tmp_path / "workspace_inline.jsonc"
+    manifest = tmp_path / "runtime-manifest.json"
+    monkeypatch.setenv("BACKYARD_DISTRIBUTION", "standalone")
+    monkeypatch.setenv("BACKYARD_RUNTIME_MANIFEST", str(manifest))
+    current = Path("configs/workspace_inline.jsonc").read_bytes()
+    old = parse_source_text(current.decode())
+    workspace = old["settings"]["workspace"]
+    workspace["runtime"]["debug"]["command_timeout_seconds"] = 17
+    if not overridden:
+        workspace["resources"]["skill_sources"]["bundled_groups"].remove("backyard-settings")
+        tools = workspace["agents"]["default"]["tools"]["custom"]
+        tools[:] = [tool for tool in tools if tool.get("tool_id") != "read_settings"]
+    inline.write_text(json.dumps(old), encoding="utf-8")
+    @asynccontextmanager
+    async def start(version: str, *, watch: bool = True):
+        manifest.write_text(json.dumps({"distribution": "standalone", "version": version}), encoding="utf-8")
+        service = ConfigService(
+            config_dir=Path.cwd() / "configs", config_path=config_path, inline_config_path=inline,
+            workspace_root=root, workspace_state_store=store,
+        )
+        try:
+            service.prepare_installed_defaults()
+            service.validate_workspace_config()
+            if watch:
+                await service.start_watching()
+            yield service
+        finally:
+            await service.close()
+
+    async def require_restart(*_args) -> NoReturn:
+        raise ConfigRestartRequiredError("需要重启工作区后端", changed_sections=("mcp",))
+
+    with closing(WorkspaceStateStore(workspace_root=root)) as store:
+        async with start("1.0.23", watch=False) as first:
+            assert first.get_snapshot().to_dict()["runtime"]["debug"]["command_timeout_seconds"] == 17
+            if pending_edit:
+                supervision = user["settings"]["workspace"]["mcp"]["supervision"]
+                supervision["sealed_call_timeout_seconds"] = 2000
+                config_path.write_text(json.dumps(user), encoding="utf-8")
+                with pytest.raises(ConfigRestartRequiredError):
+                    await first.reload(candidate_applier=require_restart)
+                pending = store.get_pending_config_candidate(config_domain="workspace")
+                assert pending.state == "pending_restart"
+                supervision["sealed_call_timeout_seconds"] = 2100
+                config_path.write_text(json.dumps(user), encoding="utf-8")
+        originals = {path: path.read_bytes() for path in (entry, config_path, tmp_path / "workspace_local.jsonc")}
+        previous = store.get_active_config_snapshot("workspace")
+        before_events = store.list_config_events(config_domain="workspace")
+        inline.write_bytes(current)
+        if interruption:
+            # 在持久化前更换发行来源或在提交后、就绪之前退出，下一次挂载只允许发布一次。
+            async with start("1.0.24", watch=False) as interrupted:
+                if interruption == "before":
+                    inline.write_bytes(current + b"\n")
+                    with pytest.raises(RuntimeError, match="解析后发生变化"):
+                        await interrupted.start_watching()
+                    assert store.get_active_config_snapshot("workspace") == previous
+                    inline.write_bytes(current)
+                else:
+                    async def fail_before_ready() -> NoReturn:
+                        raise RuntimeError("测试提交后中断")
+
+                    with monkeypatch.context() as patch:
+                        patch.setattr(interrupted, "_refresh_model_metadata", fail_before_ready)
+                        with pytest.raises(RuntimeError, match="测试提交后中断"):
+                            await interrupted.start_watching()
+                    committed = store.get_active_config_snapshot("workspace")
+                    assert committed.active_revision > previous.active_revision
+            assert store.get_config_apply_claim(config_domain="workspace") is None
+        async with start("1.0.24") as second:
+            effective = second.get_snapshot().to_dict()
+            assert effective["runtime"]["debug"]["command_timeout_seconds"] == (17 if overridden else 10)
+            assert effective["mcp"]["supervision"]["sealed_call_timeout_seconds"] == 1800
+            assert "backyard-settings" in second.get_bundled_skill_groups()
+            assert "read_settings" in {tool.get("tool_id") for tool in effective["agents"]["default"]["tools"]["custom"]}
+            active = store.get_active_config_snapshot("workspace")
+            if interruption == "after":
+                assert active == committed
+            assert (active.active_revision == previous.active_revision) is overridden
+            assert active.effective_digest == second.get_snapshot().revision
+            assert any("standalone-1_0_24" in detail["uri"] for detail in active.source_baseline.values() if detail["layer"] == "inline")
+            if pending_edit:
+                assert store.get_pending_config_candidate(config_domain="workspace") == pending
+                with pytest.raises(ConfigConflictError, match="重新预检"):
+                    second.prepare_managed_restart()
+        events = store.list_config_events(config_domain="workspace")
+        expected = ["apply_failed"] if interruption == "before" else []
+        if not overridden:
+            expected.append("applied")
+        assert [event.result for event in events[len(before_events):]] == expected
+        async with start("1.0.24") as third:
+            assert third.get_snapshot().revision == active.effective_digest
+        assert store.get_active_config_snapshot("workspace") == active
+        assert store.list_config_events(config_domain="workspace") == events
+        assert all(path.read_bytes() == data for path, data in originals.items())
+        if not pending_edit and not overridden and interruption is None:
+            inline.write_text(json.dumps(old), encoding="utf-8")
+            async with start("1.0.23", watch=False) as rollback:
+                assert rollback.get_snapshot().revision == active.effective_digest
+                await rollback.start_watching()
+                assert rollback.get_snapshot().revision == active.effective_digest
+                assert store.list_config_events(config_domain="workspace") == events
+            assert store.get_active_config_snapshot("workspace") == active
+            inline.write_bytes(current)
+            from app.services.infrastructure.config.policy import (
+                workspace_config_policy,
+            )
+
+            async with start("1.0.24", watch=False) as editor:
+                user["settings"]["workspace"]["llm"]["model_plans"]["default"]["name"] = "升级后首次编辑"
+                config_path.write_text(json.dumps(user), encoding="utf-8")
+                assert await editor.reload()
+                event = store.list_config_events(config_domain="workspace")[-1]
+                assert event.applied_paths == ("/llm/model_plans/default/name",)
+                assert not workspace_config_policy().restart_paths(event.applied_paths)
 
 
 def test_workspace_config_restarts_from_active_snapshot_after_source_json_changes(
@@ -1329,7 +1532,7 @@ def test_web_fetch_config_needs_no_embedding_options(tmp_path: Path) -> None:
 async def test_resolve_llm_model_only_prepares_selected_model_secret(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    credential: str,
+    credential: str, config_gateway,
 ) -> None:
     from app.schemas.gateway.secrets import ResolvedSecret
     from app.services.infrastructure.gateway_secrets.client import GatewaySecretsClient
@@ -1369,6 +1572,7 @@ async def test_resolve_llm_model_only_prepares_selected_model_secret(
     monkeypatch.setattr(GatewaySecretsClient, "resolve", resolve)
     config_path = _write_workspace_config(tmp_path, config)
     service = ConfigService(config_dir=Path.cwd() / "configs", config_path=config_path)
+    config_gateway(service, lambda _: pytest.fail("解析装具不得访问网络"))
 
     reference = ModelReferenceDTO(provider_id="embedding", model_id="default")
     before = service.get_llm_model(reference)
@@ -1563,7 +1767,7 @@ def test_instruction_inputs_use_merged_configuration_without_python_prompt_defau
     assert runtime["system_prompt"] == "hello"
     assert runtime["runtime_identity_description"] == "我的路径说明"
     # 实际加载结果缺少指令不能退回另一份隐藏的英文正文。
-    damaged = service._get_effective_config()
+    damaged = service.get_snapshot().to_dict()
     damaged["agents"]["default"]["instructions"].pop("system_prompt")
     with (
         service.use_snapshot(replace(service.get_snapshot(), canonical_json=json.dumps(damaged))),
@@ -2028,7 +2232,7 @@ async def test_candidate_applier_failure_prevents_snapshot_commit(
 async def test_plugin_binding_candidate_is_validated_after_pending_and_before_publication(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    gateway_accepts: bool,
+    gateway_accepts: bool, config_gateway,
 ) -> None:
     config = _base_config()
     user_config_path = _write_workspace_config(tmp_path, config)
@@ -2055,7 +2259,6 @@ async def test_plugin_binding_candidate_is_validated_after_pending_and_before_pu
         }]}}}},
     }), encoding="utf-8")
     requests: list[httpx.Request] = []
-    original_client = httpx.AsyncClient
 
     def respond(request: httpx.Request) -> httpx.Response:
         requests.append(request)
@@ -2096,15 +2299,7 @@ async def test_plugin_binding_candidate_is_validated_after_pending_and_before_pu
             json={"data": {"workspace_id": load_or_create_workspace_id(workspace_root), "state": "waiting"}, "request_id": request.headers["X-Request-ID"]},
         )
 
-    monkeypatch.setattr(
-        workspace_plugins_module.httpx,
-        "AsyncClient",
-        lambda **kwargs: original_client(
-            **kwargs,
-            transport=httpx.MockTransport(respond),
-        ),
-    )
-    monkeypatch.setattr(workspace_plugins_module, "get_gateway_local_token", lambda: "local-token")
+    config_gateway(service, respond)
     try:
         active = store.get_active_config_snapshot("workspace")
         assert active is not None
@@ -2155,10 +2350,9 @@ async def test_shadow_resources_activate_with_sqlite_publication_and_rollback_on
             assert service.get_snapshot().to_dict() == candidate
             assert service._shadow_lifecycle.active.config == candidate
             persisted = store.get_active_config_snapshot("workspace")
+            assert persisted is not None and persisted.effective_digest == service.get_revision()
             if len(scopes) == 1:
-                assert persisted is None  # bootstrap 只绑定已有内存配置，没有候选发布事务。
-            else:
-                assert persisted is not None and persisted.effective_digest == service.get_revision()
+                assert persisted == initial_active  # bootstrap 只绑定已校验的初始配置。
             activated.append(name)
             if activation_fails and len(scopes) > 1:
                 raise RuntimeError("已发布后的激活错误")
@@ -2169,6 +2363,8 @@ async def test_shadow_resources_activate_with_sqlite_publication_and_rollback_on
         raise RuntimeError("拒绝候选")
 
     try:
+        service.validate_workspace_config()
+        initial_active = store.get_active_config_snapshot("workspace")
         await service.start_watching(shadow_reconcile=prepare)
         await service.stop_watching()
         initial = activated[0]
@@ -2209,6 +2405,7 @@ async def test_published_reload_keeps_sqlite_cache_and_shadow_consistent_when_ol
     service = ConfigService(config_dir=Path.cwd() / "configs", config_path=path,
                             workspace_root=workspace, workspace_state_store=store)
     try:
+        service.validate_workspace_config()
         await service.start_watching()
         await service.stop_watching()
         previous = service.get_revision()
@@ -2250,6 +2447,7 @@ async def test_sqlite_cache_and_shadow_publish_before_claim_cleanup_failure(
     service = ConfigService(config_dir=Path.cwd() / "configs", config_path=path,
                             workspace_root=workspace, workspace_state_store=store)
     try:
+        service.validate_workspace_config()
         await service.start_watching()
         await service.stop_watching()
         previous = service.get_revision()
@@ -2288,26 +2486,26 @@ async def test_reload_cancelled_during_old_scope_drain_keeps_published_configura
     store = WorkspaceStateStore(workspace_root=workspace)
     service = ConfigService(config_dir=Path.cwd() / "configs", config_path=path,
                             workspace_root=workspace, workspace_state_store=store)
-    entered, release = asyncio.Event(), asyncio.Event()
-    task = None
+    release = asyncio.Event()
     try:
+        service.validate_workspace_config()
         await service.start_watching()
         await service.stop_watching()
         previous = service.get_revision()
         old = service._shadow_lifecycle.active
 
         async def wait_old_release() -> None:
-            entered.set()
+            # 在旧资源真实进入排空后取消等待者，避免把前置候选构建时间当作排空时间。
+            task.cancel()
             await release.wait()
 
         old.scope.register(wait_old_release, label="old-source-drain-barrier")
         config["settings"]["workspace"]["agents"]["default"]["instructions"]["system_prompt"] = "取消前已发布"
         path.write_text(json.dumps(config), encoding="utf-8")
         task = asyncio.create_task(service.reload())
-        await asyncio.wait_for(entered.wait(), 2)
-        task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
+        assert old.scope.state == "closing"
         active = store.get_active_config_snapshot("workspace")
         assert active is not None and active.effective_digest != previous
         assert service.get_revision() == active.effective_digest
@@ -2316,9 +2514,6 @@ async def test_reload_cancelled_during_old_scope_drain_keeps_published_configura
         assert service._shadow_lifecycle.active.scope.state == "open"
     finally:
         release.set()
-        if task is not None and not task.done():
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
         await service.close()
         store.close()
 
@@ -2403,29 +2598,23 @@ async def test_file_change_after_parse_is_rejected_before_source_layer_commit(
         source_before = store.get_source_layer("workspace_mutable_override")
         assert source_before is not None
 
-        from configs.inheritance import resolver as resolver_module
-
-        original_parse = resolver_module.parse_stable_config_file
+        # 来源原文可能命中已验证的图节点。两条路径都必须在层校验后、提交前复核文件。
+        validate = service._validate_source_layer
         mutated = False
 
-        def parse_then_mutate(snapshot):
+        def validate_then_mutate(source, key, layer):
             nonlocal mutated
-            payload = original_parse(snapshot)
-            if snapshot.path == config_path and not mutated:
+            validate(source, key, layer)
+            if key == "workspace_mutable_override" and not mutated:
                 mutated = True
                 changed = _base_config()
                 changed["settings"]["workspace"]["mcp"]["supervision"]["sealed_call_timeout_seconds"] = 2000
                 config_path.write_text(json.dumps(changed), encoding="utf-8")
-            return payload
 
-        monkeypatch.setattr(
-            resolver_module,
-            "parse_stable_config_file",
-            parse_then_mutate,
-        )
-
+        monkeypatch.setattr(service, "_validate_source_layer", validate_then_mutate)
         with pytest.raises(RuntimeError, match="解析后发生变化"):
             await service.reload()
+        assert mutated
 
         source_after = store.get_source_layer("workspace_mutable_override")
         assert source_after is not None
@@ -2461,6 +2650,50 @@ async def test_restart_required_failure_exposes_changed_sections(
     assert status.restart_required is True
     assert status.reason == "restart_required"
     assert status.changed_sections == ("mcp",)
+
+
+@pytest.mark.asyncio
+async def test_blocked_candidate_keeps_published_model_and_sibling_reads_available(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("TEST_API_KEY", "test-key")
+    config = _base_config()
+    path = _write_workspace_config(tmp_path / "first", config)
+    service = ConfigService(config_dir=Path.cwd() / "configs", config_path=path)
+    sibling_config = _base_config()
+    sibling_config["profiles"]["primary"]["settings"]["model_options"]["endpoint"] = "https://sibling.example/v1"
+    sibling = ConfigService(config_dir=Path.cwd() / "configs",
+                            config_path=_write_workspace_config(tmp_path / "second", sibling_config))
+    previous = service.freeze_model_plan_binding("default", "default")
+    other = sibling.freeze_model_plan_binding("default", "default")
+    assert previous["models"][0]["endpoint"] != other["models"][0]["endpoint"]
+    config["profiles"]["primary"]["settings"]["model_options"]["endpoint"] = "https://candidate.example/v1"
+    config["settings"]["workspace"]["context"] = {"source_messages": {"grouping": "separate"}}
+    path.write_text(json.dumps(config), encoding="utf-8")
+    entered, release = Event(), Event()
+    read = service._read_effective_config
+
+    def hold_candidate(**kwargs):
+        result = read(**kwargs)
+        entered.set()
+        if not release.wait(10):
+            raise TimeoutError("候选解析阻塞了已发布配置读取")
+        return result
+
+    monkeypatch.setattr(service, "_read_effective_config", hold_candidate)
+    reload_task = asyncio.create_task(service.reload())
+    try:
+        assert await asyncio.to_thread(entered.wait, 10)
+        assert service.get_source_message_grouping() == "aggregate"
+        assert service.freeze_model_plan_binding("default", "default") == previous
+        assert sibling.freeze_model_plan_binding("default", "default") == other
+        assert not reload_task.done()
+    finally:
+        release.set()
+        await reload_task
+    assert service.get_source_message_grouping() == "separate"
+    assert service.freeze_model_plan_binding("default", "default")["models"][0]["endpoint"] == "https://candidate.example/v1"
+    assert sibling.freeze_model_plan_binding("default", "default") == other
 
 
 @pytest.mark.asyncio
@@ -3043,6 +3276,14 @@ async def test_workspace_pending_restart_resolves_with_matching_proof(
         claims_during_cleanup = []
 
         def observe_claim_during_cleanup(_released: object) -> None:
+            def can_read_active() -> bool:
+                if not service.publication_lock.acquire(timeout=1):
+                    return False
+                service.publication_lock.release()
+                return True
+
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                assert pool.submit(can_read_active).result()
             claims_during_cleanup.append(
                 store.get_config_apply_claim(config_domain="workspace")
             )
@@ -3489,11 +3730,12 @@ async def test_reader_cannot_observe_sqlite_promotion_before_runtime_activation(
         return revision, current_runtime
 
     with ThreadPoolExecutor(max_workers=1) as pool:
-        def persist_and_probe(*args, **kwargs) -> None:
-            original_persist(*args, **kwargs)
+        def persist_and_probe(*args, **kwargs):
+            receipt = original_persist(*args, **kwargs)
             readers.append(pool.submit(read_runtime))
             assert attempted.wait(1)
             assert not observed.wait(0.05), "配置读取越过了尚未完成的共同发布屏障"
+            return receipt
 
         async def prepare(_previous, candidate, _scope, _record_side_effect) -> ConfigPublication:
             def activate() -> None:
@@ -3555,7 +3797,35 @@ async def test_workspace_bound_parameters_are_checked_before_source_write(
 
 
 @pytest.mark.asyncio
-async def test_frozen_model_recipe_keeps_options_across_new_configuration(
+async def test_credential_batch_includes_only_selected_api_and_proxy_references(tmp_path, monkeypatch, config_gateway):
+    from app.schemas.gateway.secrets import ResolvedSecret
+    from app.services.infrastructure.gateway_secrets.client import GatewaySecretsClient
+
+    key_id, proxy_id = "sec_" + "1" * 32, "sec_" + "2" * 32
+    config = _base_config()
+    profile = config["profiles"]["primary"]["settings"]
+    profile["model_options"]["api_key"] = "secret:" + key_id
+    profile["network"] = {"proxy": {
+        "mode": "explicit", "url": "http://proxy.example:3128", "auth": {"username": "user", "password": "secret:" + proxy_id},
+    }}
+    service = ConfigService(config_dir=Path.cwd() / "configs", config_path=_write_workspace_config(tmp_path, config))
+    config_gateway(service, lambda _: pytest.fail("解析装具不得访问网络"))
+    selected = service.get_llm_model(PRIMARY_MODEL)
+    batches = []
+
+    async def resolve(_client, references):
+        batches.append([reference.id for reference in references])
+        assert [ref.binding.purpose for ref in references] == ["model", "proxy"]
+        assert [ref.binding.target for ref in references] == [selected["endpoint"], "http://proxy.example:3128"]
+        return {reference.id: ResolvedSecret(revision=1, value="value") for reference in references}
+
+    monkeypatch.setattr(GatewaySecretsClient, "resolve", resolve)
+    result = await service.prepare_llm_credentials([selected, selected])
+    assert list(result) == [key_id, proxy_id] and batches == [[key_id, proxy_id]]
+
+
+@pytest.mark.asyncio
+async def test_frozen_model_plan_keeps_options_across_new_configuration(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("TEST_API_KEY", "before-rotation")
@@ -3563,10 +3833,11 @@ async def test_frozen_model_recipe_keeps_options_across_new_configuration(
         config_dir=Path.cwd() / "configs",
         config_path=_write_workspace_config(tmp_path / "original", _base_config()),
     )
-    recipe = original.freeze_model_recipe(PRIMARY_MODEL)
-    assert recipe["api_key"] == "env:TEST_API_KEY"
-    assert "before-rotation" not in json.dumps(recipe)
-    assert isinstance(recipe["proxy_environment"], dict)
+    plan = original.freeze_model_plan("default", "default")
+    frozen, = plan["models"]
+    assert frozen["api_key"] == "env:TEST_API_KEY"
+    assert "before-rotation" not in json.dumps(plan)
+    assert isinstance(frozen["proxy_environment"], dict)
     changed = _base_config()
     provider = changed["settings"]["workspace"]["llm"]["providers"]["primary"]
     provider["models"]["default"]["model"] = "new-model"
@@ -3578,11 +3849,14 @@ async def test_frozen_model_recipe_keeps_options_across_new_configuration(
         config_path=_write_workspace_config(tmp_path / "current", changed),
     )
     monkeypatch.setenv("TEST_API_KEY", "after-rotation")
-    prepared = await current.prepare_model_recipe(recipe)
+    assert current.get_llm_model(PRIMARY_MODEL)["model"] == "new-model"
+    runtime, credentials = await current.prepare_frozen_model_plan_binding(json.loads(json.dumps(plan)))
+    with current.use_llm_credentials(credentials):
+        prepared = current.expand_llm_model(runtime["models"][0])
     assert prepared["model"] == "model-a"
     assert prepared["endpoint"] == "https://example.com/v1"
     assert prepared["api_key"] == "after-rotation"
-    assert recipe["api_key"] == "env:TEST_API_KEY"
+    assert frozen["api_key"] == "env:TEST_API_KEY"
 
 
 @pytest.fixture
@@ -3610,6 +3884,61 @@ def assisted_settings_workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 
 
 @pytest.mark.asyncio
+async def test_source_edit_reads_allow_loop_progress_and_reject_stale_preview(
+    assisted_settings_workspace, monkeypatch: pytest.MonkeyPatch, perf_loop,
+) -> None:
+    service, source = assisted_settings_workspace
+    target = {"source_key": "workspace_root_mutable_override", "gateway_id": "gateway-test"}
+    document = service.get_source_document(**target)
+    payload = parse_source_text(document.jsonc)
+    payload["settings"].setdefault("workspace", {})["ui"] = {"auto_summarize": False}
+    request = ConfigSourceEditRequest(
+        **target, workspace_id=document.workspace_id, jsonc=json.dumps(payload),
+        base_file_digest=document.file_digest, base_layer_revision=document.layer_revision,
+        base_layer_digest=document.layer_digest, expected_active_revision=document.active_revision,
+        expected_active_digest=document.active_digest, idempotency_key="source-read-progress",
+    )
+    loop = asyncio.get_running_loop()
+    read = service._read_saved_source_view
+    reads = []
+
+    def observe_read(**kwargs):
+        # 只有事件循环仍可响应，正在回读的线程才会得到放行。
+        released = Event()
+        loop.call_soon_threadsafe(released.set)
+        assert released.wait(2), "读取配置来源阻塞了工作区事件循环"
+        reads.append(source.read_bytes())
+        return read(**kwargs)
+
+    monkeypatch.setattr(service, "_read_saved_source_view", observe_read)
+    original = source.read_bytes()
+    preview = await service.preflight_source_edit(**target, request=request)
+    assert preview.document.active_digest == document.active_digest
+    assert preview.candidate_digest != document.active_digest
+    saved = await service.save_source_edit(**target, request=request, expected_candidate_digest=preview.candidate_digest)
+    replay = await service.save_source_edit(**target, request=request)
+    assert saved.edit == replay.edit and saved.edit.state == "active"
+    assert saved.active_digest == replay.active_digest == preview.candidate_digest
+    assert reads == [original, source.read_bytes(), source.read_bytes()]
+    assert [event.result for event in service.list_config_events()] == ["applied"]
+
+    def concurrent_edit(**kwargs):
+        source.write_text("// 外部编辑\n" + source.read_text())
+        return observe_read(**kwargs)
+
+    monkeypatch.setattr(service, "_read_saved_source_view", concurrent_edit)
+    stale = request.model_copy(update={
+        "base_file_digest": saved.file_digest, "base_layer_revision": saved.layer_revision,
+        "base_layer_digest": saved.layer_digest, "expected_active_revision": saved.active_revision,
+        "expected_active_digest": saved.active_digest, "idempotency_key": "late-preview",
+    })
+    with pytest.raises(ConfigConflictError, match="CAS"):
+        await service.preflight_source_edit(**target, request=stale)
+    assert source.read_text().startswith("// 外部编辑")
+    assert [event.result for event in service.list_config_events()] == ["applied"]
+
+
+@pytest.mark.asyncio
 async def test_unavailable_bundled_skill_group_rejected_before_source_write(assisted_settings_workspace):
     service, source = assisted_settings_workspace
     document = service.get_source_document(source_key="workspace_root_mutable_override", gateway_id="gateway-test")
@@ -3629,6 +3958,85 @@ async def test_unavailable_bundled_skill_group_rejected_before_source_write(assi
         with pytest.raises(ValueError, match="not-a-bundled-skill"):
             await operation(source_key=document.source_key, gateway_id=document.gateway_id, request=request)
         assert source.read_bytes() == original
+
+
+def test_settings_read_reuses_only_unchanged_validated_files(assisted_settings_workspace, monkeypatch):
+    from configs.inheritance import resolver
+
+    service, source = assisted_settings_workspace
+    parsed = []
+    original = resolver.parse_stable_config_file
+
+    def observe(file):
+        parsed.append(file.path)
+        return original(file)
+
+    monkeypatch.setattr(resolver, "parse_stable_config_file", observe)
+
+    def read():
+        return service.get_source_document(source_key="workspace_root_mutable_override", gateway_id="gateway-test")
+
+    previous = read()
+    assert not parsed
+    service = ConfigService(config_dir=Path.cwd() / "configs", config_path=service._config_path,
+                            workspace_root=service._workspace_root, workspace_state_store=service._workspace_state_store)
+    service.get_snapshot()
+    assert read().effective == previous.effective
+    assert parsed
+    parsed.clear()
+    unchanged = service._candidate_source_graph.resolve_scope()
+    assert read().source_effective == previous.source_effective
+    assert not parsed
+    assert service._candidate_source_graph.resolve_scope() is unchanged
+    payload = parse_source_text(previous.jsonc)
+    payload["settings"]["workspace"] = {"agents": {"default": {"name": "尚未发布"}}}
+    source.write_text(json.dumps(payload, ensure_ascii=False))
+    changed = read()
+    assert parsed == [source.resolve()]
+    assert changed.effective == previous.effective
+    assert changed.source_effective["agents"]["default"]["name"] == "尚未发布"
+    assert changed.file_digest != previous.file_digest
+    monkeypatch.setattr(
+        "app.services.infrastructure.config_service.config_source_edit.redact_source_text",
+        lambda *_args, **_kwargs: pytest.fail("设置查询不应组装配置编辑器正文"),
+    )
+    store = service._workspace_state_store
+    monkeypatch.setattr(store, "get_source_layer", lambda *_args, **_kwargs: pytest.fail("只读查询不加载编辑层正文"))
+    read_active = store.get_active_config_snapshot
+    active_reads = []
+
+    def observe_active(domain):
+        active_reads.append(domain)
+        return read_active(domain)
+
+    monkeypatch.setattr(store, "get_active_config_snapshot", observe_active)
+    values = service.get_source_document(source_key=changed.source_key, gateway_id=changed.gateway_id, values_only=True)
+    assert active_reads == ["workspace"]
+    fields = set(type(values).model_fields)
+    assert not fields.intersection({"jsonc", "json_schema", "layers", "nodes", "source_baseline"})
+    assert values.model_dump() == changed.model_dump(include=fields)
+    assert parsed == [source.resolve()]
+    # 脱敏后的可变文档归调用方，不能把修改传回发布态或下一次保存态查询。
+    values.effective["agents"]["default"]["name"] = "仅读取方可见"
+    values.source_effective["agents"]["default"]["name"] = "仅读取方可见"
+    # 子文件保持原样，已保存的父级改动也必须使继承值和有效性检查同时失效。
+    parent = service._config_path
+    parent_doc = parse_source_text(parent.read_text())
+    plan = parent_doc["settings"]["workspace"]["llm"]["model_plans"]["default"]
+    plan["name"] = "父级变更"
+    parent.write_text(json.dumps(parent_doc))
+    inherited = service.get_source_document(source_key=changed.source_key, gateway_id=changed.gateway_id, values_only=True)
+    assert inherited.source_effective["agents"]["default"]["name"] == "尚未发布"
+    assert inherited.source_inherited["llm"]["model_plans"]["default"]["name"] == "父级变更"
+    assert inherited.effective == previous.effective
+    assert parsed == [source.resolve(), parent.resolve()]
+    plan["name"] = 1
+    parent.write_text(json.dumps(parent_doc))
+    with pytest.raises(resolver.ConfigNodeValidationError):
+        service.get_source_document(source_key=changed.source_key, gateway_id=changed.gateway_id, values_only=True)
+    source.unlink()
+    with pytest.raises(FileNotFoundError):
+        read()
 
 
 @pytest.mark.asyncio
@@ -3662,7 +4070,16 @@ async def test_assisted_settings_source_edit_and_restore(assisted_settings_works
     preview = await preview_settings(service, doc, "default", change, "preview")
     assert "https://example.com/v1" in preview.details["outbound"]
     assert source.read_bytes() == original and "do-not-expose" not in repr(preview)
-    saved = await apply_settings(service, read(), "default", preview, "preview")
+    # 设置工具在授予权限的快照中执行。提交回执与只读查询应同时反映新发布的值。
+    pinned = service.get_active_snapshot()
+    with service.use_snapshot(pinned):
+        saved = await apply_settings(service, read(), "default", preview, "preview")
+        values = service.get_source_document(source_key=WORKSPACE_SOURCE, gateway_id="gateway-test", values_only=True)
+        assert service.get_snapshot() is pinned
+        assert saved.active_digest == values.active_digest == service.get_active_snapshot().revision != pinned.revision
+        for document in (saved, values):
+            task = query_settings(document, "default", domain="task", identity="automatic")
+            assert task["items"][0]["effective"]["enabled"] is True
     assert saved.edit.state == "active" and saved.edit.source_saved
     assert source.read_text().startswith("// 保留注释")
     naming = service.get_agent_derived_tasks("default").session_naming
@@ -3688,7 +4105,7 @@ async def test_assisted_settings_source_edit_and_restore(assisted_settings_works
 def settings_call_context(assisted_settings_workspace):
     from unittest.mock import MagicMock
 
-    from app.agents.tool_confirmation_middleware import ToolApprovals
+    from app.abstractions.tool_selection import ToolSelectionSnapshot
     from app.agents.tools.settings import SettingsSession
     from app.core.execution_admission_context import execution_admission_scope
     from app.core.execution_identity import (
@@ -3701,9 +4118,8 @@ def settings_call_context(assisted_settings_workspace):
 
     service, source = assisted_settings_workspace
     context = MagicMock()
-    context.settings_session = SettingsSession(service, "default")
-    context.tool_approvals = ToolApprovals()
-    context.invocation_context.require_tool_call_id.return_value = "apply"
+    context.selection.snapshot.return_value = ToolSelectionSnapshot("default", {}, {})
+    context.settings_session = SettingsSession(service, "default", context.selection)
     owner = MutationIntentOwner("session", "thread")
     admission = ExecutionAdmission("session", "thread", "execution", "job", "id", "turn", "turn-id")
     token = set_current_gateway_id("gateway_" + "a" * 32)
@@ -3717,12 +4133,23 @@ def settings_call_context(assisted_settings_workspace):
 
 
 @pytest.mark.asyncio
-async def test_assisted_settings_approval_is_bound_and_consumed(settings_call_context, monkeypatch) -> None:
-    from unittest.mock import MagicMock
+async def test_assisted_settings_rechecks_user_tool_selection(settings_call_context) -> None:
+    from app.abstractions.tool_selection import ToolSelectionSnapshot
+    from app.agents.tools.settings import create_read_settings_tool
 
-    from langchain_core.messages import AIMessage
+    _, _, context, _ = settings_call_context
+    read = create_read_settings_tool(context)
+    arguments = {"domain": "task", "identity": "automatic"}
+    context.selection.snapshot.return_value = ToolSelectionSnapshot("default", {"read_settings": False}, {})
+    assert "无权" in await read.ainvoke(arguments)
+    context.selection.snapshot.return_value = ToolSelectionSnapshot("default", {"read_settings": True}, {})
+    assert (await read.ainvoke(arguments))["items"][0]["id"] == "automatic"
 
-    from app.agents import tool_confirmation_middleware as review
+
+@pytest.mark.asyncio
+async def test_assisted_settings_preview_is_bound_and_consumed(settings_call_context, monkeypatch) -> None:
+    from types import SimpleNamespace
+
     from app.agents.tools import settings
     from app.agents.tools.extension_invocation import (
         create_extension_catalog_resolver_from_tools,
@@ -3734,8 +4161,6 @@ async def test_assisted_settings_approval_is_bound_and_consumed(settings_call_co
 
     service, source, context, admission = settings_call_context
     original = source.read_bytes()
-    middleware = review.ToolConfirmationMiddleware(frozenset(), settings_session=context.settings_session,
-                                                    tool_approvals=context.tool_approvals)
     preview = settings.create_preview_settings_tool(context)
     apply = settings.create_apply_settings_tool(context)
     tools = [preview, apply, settings.create_read_settings_tool(context), settings.create_search_settings_tool(context)]
@@ -3748,13 +4173,6 @@ async def test_assisted_settings_approval_is_bound_and_consumed(settings_call_co
     async def invoke(name: str, **arguments):
         return await envelope.ainvoke({"tool_name": name, "arguments": arguments})
 
-    captured = []
-
-    def approve(request):
-        captured.append(request)
-        return {"decisions": [{"type": "approve"}]}
-
-    monkeypatch.setattr(review, "interrupt", approve)
     intent = {"task": "automatic", "enabled": True, "model_plan_id": "default"}
     assert (await invoke("search_settings", query="自动命名"))["items"][0]["id"] == "automatic"
     assert (await invoke("search_settings", query="automatic"))["items"][0]["id"] == "automatic"
@@ -3762,34 +4180,23 @@ async def test_assisted_settings_approval_is_bound_and_consumed(settings_call_co
     assert current["items"][0]["effective"] == {"enabled": False, "model_plan_id": "default"}
     result = await invoke("preview_settings", **intent)
     arguments = {"preview_id": result["preview_id"]}
-    state = {"messages": [AIMessage(content="", tool_calls=[{
-        "name": "invoke_extension_tool", "args": {"tool_name": "apply_settings", "arguments": arguments},
-        "id": "apply", "type": "tool_call",
-    }])]}
     with execution_admission_scope(replace(admission, execution_id="other"), langgraph_thread_id="thread"):
-        middleware.after_model(state, MagicMock())
-        assert not captured and "缺少" in await apply.ainvoke(arguments)
+        assert "缺少" in await apply.ainvoke(arguments)
     with (
         session_thread_owner_scope(MutationIntentOwner("other", "thread"), langgraph_thread_id="thread"),
         execution_admission_scope(replace(admission, session_id="other"), langgraph_thread_id="thread"),
     ):
-        middleware.after_model(state, MagicMock())
-        assert not captured and "缺少" in await apply.ainvoke(arguments)
+        assert "缺少" in await apply.ainvoke(arguments)
     with execution_admission_scope(replace(admission, execution_origin="internal", turn_id=None), langgraph_thread_id="thread"):
-        assert "用户" in await apply.ainvoke(arguments)
-    assert "授权" in await apply.ainvoke(arguments) and source.read_bytes() == original
-    for decision in ({"type": "respond", "message": "已批准"},
-                     {"type": "edit", "edited_action": {"name": "apply_settings", "args": {"preview_id": "a" * 32}}}):
-        monkeypatch.setattr(review, "interrupt", MagicMock(return_value={"decisions": [decision]}))
-        with pytest.raises(ValueError, match="not allowed"):
-            middleware.after_model(state, MagicMock())
-        assert "授权" in await apply.ainvoke(arguments) and source.read_bytes() == original
-    monkeypatch.setattr(review, "interrupt", approve)
-    middleware.after_model(state, MagicMock())
-    action, = captured[0]["action_requests"]
-    assert action["name"] == "apply_settings" and action["args"] == arguments
-    assert json.loads(action["description"])["effective_diff"] == result["effective_diff"]
-    assert captured[0]["review_configs"][0]["allowed_decisions"] == ["approve", "reject"]
+        assert "后台执行无权" in await apply.ainvoke(arguments)
+    with monkeypatch.context() as patch:
+        patch.setattr(service, "resolve_agent_tool_policy", lambda _: SimpleNamespace(enabled_extension_names={"apply_settings"}))
+        assert "无权" in await apply.ainvoke(arguments)
+    assert "缺少" in await apply.ainvoke(arguments)
+    old = await invoke("preview_settings", **intent)
+    arguments = {"preview_id": (await invoke("preview_settings", **intent))["preview_id"]}
+    assert "缺少" in await apply.ainvoke({"preview_id": old["preview_id"]})
+    assert source.read_bytes() == original
     calls = []
     save = service.save_source_edit
 
@@ -3802,11 +4209,48 @@ async def test_assisted_settings_approval_is_bound_and_consumed(settings_call_co
     assert "禁用" in await invoke("apply_settings", **arguments)
     assert not calls
     disabled.clear()
-    middleware.after_model(state, MagicMock())
     receipt = await invoke("apply_settings", **arguments)
     assert receipt["state"] == "active" and receipt["saved"]
-    context.settings_session = settings.SettingsSession(service, "default")
+    context.settings_session = settings.SettingsSession(service, "default", context.selection)
     assert await apply.ainvoke(arguments) == receipt and len(calls) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("decision", ["approve", "reject"])
+async def test_assisted_settings_explicit_review_shows_bound_preview(settings_call_context, monkeypatch, decision):
+    from unittest.mock import MagicMock
+
+    from langchain_core.messages import AIMessage
+
+    from app.agents import tool_confirmation_middleware as review
+    from app.agents.tools import settings
+
+    _, source, context, _ = settings_call_context
+    original = source.read_bytes()
+    preview = await settings.create_preview_settings_tool(context).ainvoke({"task": "automatic", "enabled": True})
+    arguments = {"preview_id": preview["preview_id"]}
+    state = {"messages": [AIMessage(content="", response_metadata={"model_call_id": "settings-review"}, tool_calls=[{
+        "name": "invoke_extension_tool", "args": {"tool_name": "apply_settings", "arguments": arguments},
+        "id": "apply", "type": "tool_call",
+    }])]}
+    interrupt = MagicMock(return_value={"decisions": [{"type": decision}]})
+    monkeypatch.setattr(review, "interrupt", interrupt)
+    middleware = review.ToolConfirmationMiddleware(
+        frozenset({"apply_settings"}), review_descriptions={"apply_settings": context.settings_session.review},
+    )
+    result = await middleware.aafter_model(state, MagicMock())
+    assert interrupt.call_args.args[0]["review_configs"][0]["allowed_decisions"] == ["approve", "reject"]
+    action, = interrupt.call_args.args[0]["action_requests"]
+    assert action["name"] == "apply_settings" and action["args"] == arguments
+    assert json.loads(action["description"])["effective_diff"] == preview["effective_diff"]
+    assert source.read_bytes() == original
+    if decision == "reject":
+        message, = result["messages"]
+        assert message.tool_call_id == "apply"
+        assert result["tool_approval_notice"]["model_call_id"] == "settings-review"
+    else:
+        assert not result.get("messages")
+        assert (await settings.create_apply_settings_tool(context).ainvoke(arguments))["saved"]
 
 
 @pytest.mark.asyncio
@@ -3852,7 +4296,7 @@ async def test_assisted_settings_related_definitions_are_atomic(assisted_setting
     assert tasks.idle_compaction.model.model_plan_id == "routine"
     assert tasks.session_naming.automatic.model_plan_id == "routine"
     frozen = service.freeze_model_plan_binding("writer", "routine")
-    runtime, credentials = await service.prepare_frozen_model_plan_binding(frozen)
+    runtime, credentials = await service.prepare_frozen_model_plan_binding(json.loads(json.dumps(frozen)))
     assert not credentials and runtime["models"][0]["provider_id"] == "second"
 
     # 共享层需在原设置入口单独处理，不得将已确认的工作区意图改投到共享来源。
@@ -3898,7 +4342,6 @@ async def test_assisted_settings_unconfirmed_commit_is_never_replayed(settings_c
         monkeypatch.setattr(service, "_candidate_applier", require_restart)
     result = await settings.create_preview_settings_tool(context).ainvoke({"task": "automatic", "enabled": True})
     arguments = {"preview_id": result["preview_id"]}
-    context.tool_approvals.approve("apply_settings", "apply", arguments)
     tool = settings.create_apply_settings_tool(context)
     receipt = await tool.ainvoke(arguments)
     assert receipt["state"] == state
@@ -3943,7 +4386,7 @@ async def test_assisted_settings_diagnostics_only_bound_metering(settings_call_c
     binding.session_id, binding.thread_id = admission.session_id, admission.thread_id
     store = UsageStore(tmp_path, "workspace", "gateway_" + "a" * 32)
     try:
-        context.settings_session = SettingsSession(service, "default", store.diagnostics)
+        context.settings_session = SettingsSession(service, "default", context.selection, store.diagnostics)
         tool = create_read_settings_tool(context)
         target = UsageTarget(Mock(), UsageDimensions(
             model="sensitive-model", provider_source="sensitive-source", provider_id="primary",
@@ -4011,11 +4454,10 @@ async def test_assisted_settings_diagnostics_only_bound_metering(settings_call_c
         "count": 2, "quiet": True, "hidden": 4321, "command": "do-not-expose",
     }}}},
 }], indirect=True)
-async def test_assisted_settings_bound_plugin_fields(settings_call_context, monkeypatch):
+async def test_assisted_settings_bound_plugin_fields(settings_call_context, monkeypatch, config_gateway):
     from types import SimpleNamespace
 
     from app.agents.tools import settings
-    from app.agents.tools.connections import create_connections_tool
     from app.services.infrastructure.config.assisted_settings import SettingsChange
 
     service, source, context, _ = settings_call_context
@@ -4029,7 +4471,6 @@ async def test_assisted_settings_bound_plugin_fields(settings_call_context, monk
         "unset": {"type": "boolean"},
     }}
     calls = []
-    client = httpx.AsyncClient
 
     def respond(request):
         operation = request.url.path.rsplit("/", 1)[-1]
@@ -4048,9 +4489,7 @@ async def test_assisted_settings_bound_plugin_fields(settings_call_context, monk
             data = {"workspace_id": payload["bindings"][0]["workspace_id"], "state": "waiting"}
         return httpx.Response(200, json={"code": 0, "data": data, "request_id": request.headers["X-Request-ID"]})
 
-    monkeypatch.setattr(workspace_plugins_module.httpx, "AsyncClient",
-                        lambda **kwargs: client(transport=httpx.MockTransport(respond), **kwargs))
-    monkeypatch.setattr(workspace_plugins_module, "get_gateway_local_token", lambda: "test-token")
+    config_gateway(service, respond)
     search = settings.create_search_settings_tool(context)
     read = settings.create_read_settings_tool(context)
     preview = settings.create_preview_settings_tool(context)
@@ -4071,12 +4510,6 @@ async def test_assisted_settings_bound_plugin_fields(settings_call_context, monk
         SettingsChange(plugin={**change, "value": {"hidden": 42}})
     with pytest.raises(ValueError):
         SettingsChange(plugin=change, task="automatic", enabled=True)
-    context.mcp_connection_service.workspace_id = current["workspace_id"]
-    stdio = {"operation": "register", "operation_id": "stdio", "preview_id": "unapproved",
-             "target": {"gateway_id": current["gateway_id"], "workspace_id": current["workspace_id"]},
-             "definition": {"transport": "stdio", "enabled": True, "command": "unapproved"}}
-    assert "批准" in await create_connections_tool(context).ainvoke({"request": stdio})
-    context.mcp_connection_service.registrations.submit.assert_not_called()
     with monkeypatch.context() as patch:
         granted = {"read_settings", "search_settings", "preview_settings"}
         patch.setattr(service, "resolve_agent_tool_policy", lambda _: SimpleNamespace(enabled_extension_names=granted))
@@ -4089,7 +4522,6 @@ async def test_assisted_settings_bound_plugin_fields(settings_call_context, monk
         result = await preview.ainvoke({"plugin": change})
         assert identity in result["scope"] and "4321" not in json.dumps(result)
         arguments = {"preview_id": result["preview_id"]}
-        context.tool_approvals.approve("apply_settings", "apply", arguments)
         if revoked:
             schema["properties"]["count"]["x-backyard-agent"] = "read"
             assert "冲突" in await apply.ainvoke(arguments)
@@ -4103,7 +4535,7 @@ async def test_assisted_settings_bound_plugin_fields(settings_call_context, monk
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("action", ["discover", "test"])
-async def test_assisted_settings_probe_requires_single_approval(settings_call_context, monkeypatch, action):
+async def test_assisted_settings_probe_consumes_one_preview(settings_call_context, monkeypatch, action):
     from types import SimpleNamespace
 
     import httpx
@@ -4134,13 +4566,12 @@ async def test_assisted_settings_probe_requires_single_approval(settings_call_co
     target = {"action": action, "provider_id": "primary"}
     if action == "test":
         target["model_id"] = "default"
-    approval = await settings.create_preview_settings_tool(context).ainvoke({"model_action": target})
-    assert "https://example.com/v1/" in approval["outbound"] and "费用" in approval["activation"]
-    assert marker not in str(approval)
-    args = {"preview_id": approval["preview_id"]}
+    preview = await settings.create_preview_settings_tool(context).ainvoke({"model_action": target})
+    assert "https://example.com/v1/" in preview["outbound"] and "费用" in preview["activation"]
+    assert marker not in str(preview)
+    args = {"preview_id": preview["preview_id"]}
     tool = settings.create_apply_settings_tool(context)
-    assert "授权" in await tool.ainvoke(args) and not calls
-    context.tool_approvals.approve("apply_settings", "apply", args)
+    assert not calls
     receipt = await tool.ainvoke(args)
     assert marker not in str(receipt) and receipt["observed_at"]
     assert receipt["state"] == ("complete" if action == "discover" else "passed")
@@ -4150,84 +4581,44 @@ async def test_assisted_settings_probe_requires_single_approval(settings_call_co
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("state", ["cancelled", "selected", "conflict"])
-async def test_assisted_settings_credential_reference(settings_call_context, monkeypatch, state):
+@pytest.mark.parametrize("oauth", [False, True])
+async def test_assisted_settings_credential_requires_owner(settings_call_context, oauth):
+    from contextlib import aclosing
+
     from app.agents.tools import settings
-    from app.services.infrastructure.config import assisted_models
-
-    _, source, context, _ = settings_call_context
-    tool = settings.create_apply_settings_tool(context)
-
-    async def confirm(change):
-        preview = await settings.create_preview_settings_tool(context).ainvoke(change)
-        args = {"preview_id": preview["preview_id"]}
-        context.tool_approvals.approve("apply_settings", "apply", args)
-        return await tool.ainvoke(args)
-
-    endpoint = "https://example.test/v1"
-    created = await confirm({"providers": {"second": {"name": "模型测试", "connection": {
-        "endpoint": endpoint, "custom_llm_provider": "openai", "protocol": "chat_completions",
-    }}}, "models": [{"provider_id": "second", "model_id": "small", "model": "small"}]})
-    assert created["saved"]
-    before = source.read_text()
-    ref = "secret:sec_" + "b" * 32
-    calls = []
-
-    async def choose(kind, payload):
-        calls.append(kind)
-        assert payload["provider_id"] == "second" and payload["endpoint"] == endpoint
-        if state == "conflict":
-            source.write_text(before + "\n// 并发修改")
-        return {"state": "cancelled" if state == "cancelled" else "selected", "reference": ref,
-                "extra": "do-not-expose-this-key"}
-
-    monkeypatch.setattr(assisted_models, "request_client_action", choose)
-    result = await confirm({"model_action": {"action": "credential", "provider_id": "second"}})
-    assert calls == ["model.credential"]
-    assert "do-not-expose-this-key" not in str(result) and ref not in str(result) and not result["verified"]
-    if state == "selected":
-        assert result["credential_bound"] and result["saved"] and ref in source.read_text()
-    elif state == "conflict":
-        assert result["state"] == "reference_failed" and result["credential_bound"]
-        assert source.read_text() == before + "\n// 并发修改"
-    else:
-        assert result["state"] == "cancelled" and source.read_text() == before
-
-
-@pytest.mark.asyncio
-async def test_assisted_settings_chatgpt_requires_original_login(settings_call_context, monkeypatch):
-    from app.agents.tools import settings
-    from app.services.infrastructure.config import assisted_models
+    from app.services.infrastructure.client_actions import ClientActions
     from app.services.infrastructure.config.llm_catalog import CHATGPT_TEMPLATE
 
-    _, source, context, _ = settings_call_context
-    tool = settings.create_apply_settings_tool(context)
+    _, source, context, admission = settings_call_context
+    apply = settings.create_apply_settings_tool(context)
     preview = settings.create_preview_settings_tool(context)
-
-    async def confirm(change):
-        intent = await preview.ainvoke(change)
-        args = {"preview_id": intent["preview_id"]}
-        context.tool_approvals.approve("apply_settings", "apply", args)
-        return await tool.ainvoke(args)
-
-    endpoint, protocol = CHATGPT_TEMPLATE
-    connection = {"endpoint": "https://example.test/v1", "custom_llm_provider": "chatgpt", "protocol": protocol}
-    change = {"providers": {"codex": {"name": "Codex", "connection": connection}}}
-    assert "无效" in await preview.ainvoke(change)
-    connection["endpoint"] = endpoint
-    assert (await confirm(change))["saved"]
-    before = source.read_text()
-    calls = []
-
-    async def choose(kind, payload):
-        calls.append(kind)
-        assert payload["oauth"] and payload["endpoint"] == endpoint
-        return {"state": "login_required"}
-
-    monkeypatch.setattr(assisted_models, "request_client_action", choose)
-    result = await confirm({"model_action": {"action": "credential", "provider_id": "codex"}})
-    assert result == {"state": "login_required", "verified": False} and calls == ["model.credential"]
-    assert source.read_text() == before
+    connection = {"endpoint": "https://example.test/v1", "custom_llm_provider": "openai", "protocol": "chat_completions"}
+    change = {"providers": {"second": {"name": "模型测试", "connection": connection}}}
+    if oauth:
+        endpoint, protocol = CHATGPT_TEMPLATE
+        connection.update(custom_llm_provider="chatgpt", protocol=protocol)
+        assert "无效" in await preview.ainvoke(change)
+        connection["endpoint"] = endpoint
+    created = await preview.ainvoke(change)
+    assert (await apply.ainvoke({"preview_id": created["preview_id"]}))["saved"]
+    before = source.read_bytes()
+    action = {"model_action": {"action": "credential", "provider_id": "second"}}
+    actions = ClientActions()
+    async with aclosing(actions.subscribe()) as stream:
+        channel = json.loads(await anext(stream))["data"]["channel"]
+        actions.bind(channel, admission.session_id, admission.thread_id, "message", "operation")
+        with actions.execution(admission.session_id, admission.thread_id, "message", admission.job_id):
+            intent = await preview.ainvoke(action)
+            args = {"preview_id": intent["preview_id"]}
+            result = await apply.ainvoke(args)
+            assert result["state"] == "user_action_required" and not result["verified"]
+            assert ("codex login" if oauth else "设置 API 密钥") in result["entry"]
+            assert "reference" not in result and "saved" not in result
+            assert "缺少" in await apply.ainvoke(args)
+        intent = await preview.ainvoke(action)
+        result = await apply.ainvoke({"preview_id": intent["preview_id"]})
+        assert result["state"] == "unavailable" and result["entry"]
+    assert source.read_bytes() == before
 
 
 @pytest.mark.asyncio
@@ -4239,7 +4630,41 @@ async def test_assisted_settings_probe_rejects_changed_source(settings_call_cont
         "model_action": {"action": "discover", "provider_id": "primary"},
     })
     args = {"preview_id": preview["preview_id"]}
-    context.tool_approvals.approve("apply_settings", "apply", args)
     source.write_text(source.read_text() + "\n// 来源基线变化")
-    monkeypatch.setattr(service, "discover_llm_models", lambda *_a, **_kw: pytest.fail("过期确认不能发起发现请求"))
+    monkeypatch.setattr(service, "discover_llm_models", lambda *_a, **_kw: pytest.fail("过期预览不能发起发现请求"))
     assert "冲突" in await settings.create_apply_settings_tool(context).ainvoke(args)
+
+
+@pytest.mark.parametrize("proof", ["matched", "old_attempt", "missing", "old_request", "lost_and_failed_query"])
+async def test_plugin_preparation_only_settles_rejection_for_original_identity(tmp_path, config_gateway, proof):
+    root = tmp_path / "workspace"
+    _initialize_workspace_config(root)
+    binding = PluginBinding(package_id="probe.tools", plugin_id="probe", package_version="1.0.0",
+                            workspace_id=load_or_create_workspace_id(root), enabled=True)
+    service = ConfigService(config_dir=Path.cwd() / "configs", config_path=_write_workspace_config(tmp_path, _base_config()),
+                            workspace_root=root)
+    operation = WorkspacePluginApplyIdentity(
+        binding=binding, apply_id="apply", attempt_id="attempt", candidate_id="candidate", candidate_revision="rev",
+    )
+    effects, paths = [], []
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        paths.append(request.url.path.rsplit("/", 1)[1])
+        if proof == "lost_and_failed_query":
+            raise httpx.ReadError("lost", request=request)
+        item = operation.model_dump(mode="json")
+        if proof == "old_attempt":
+            item["attempt_id"] = "stale"
+        detail = {"code": "workspace_plugin_candidate_rejected", "operation": item, "message": "拒绝"}
+        return httpx.Response(409, headers={"X-Request-ID": "old" if proof == "old_request" else request.headers["X-Request-ID"]},
+                              json={"detail": "conflict" if proof == "missing" else detail})
+
+    config_gateway(service, reply)
+    with pytest.raises(ConfigConflictError if proof == "matched" else httpx.HTTPError):
+        await service._apply_gateway_workspace_plugin_candidate(
+            operation=operation, fencing_token="test-token", parameters={}, gateway_id=None, record=effects.append,
+        )
+    assert paths == (["apply-candidate", "candidate-receipt"] if proof == "lost_and_failed_query" else ["apply-candidate"])
+    assert [effect["action"] for effect in effects] == (
+        ["candidate-start-intent", "candidate-rejected"] if proof == "matched" else ["candidate-start-intent"]
+    )

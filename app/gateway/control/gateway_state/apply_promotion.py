@@ -19,6 +19,7 @@ from app.services.infrastructure.config.state import (
     ConfigLifecycleState,
     dump_json,
     validate_state_transition,
+    verify_inline_refresh,
 )
 
 
@@ -41,6 +42,7 @@ class ConfigApplyPromotionMixin:
         expected_pending_revision: int,
         expected_pending_state: ConfigLifecycleState = "applying",
         expected_source_baseline: dict[str, object] | None = None,
+        frozen_active_sources: dict[str, object] | None = None,
         expected_source_generation: int | None = None,
         expected_layer_revisions: dict[str, int] | None = None,
         expected_layer_digests: dict[str, str | None] | None = None,
@@ -120,7 +122,7 @@ class ConfigApplyPromotionMixin:
                             "Gateway promotion 缺少当前 serving generation"
                         )
             active = connection.execute(
-                "SELECT active_revision FROM config_active_snapshot WHERE config_domain = ?",
+                "SELECT active_revision, source_baseline_json, state FROM config_active_snapshot WHERE config_domain = ?",
                 (config_domain,),
             ).fetchone()
             actual_active = int(active[0]) if active is not None else None
@@ -164,7 +166,15 @@ class ConfigApplyPromotionMixin:
                     raise ConfigConflictError(
                         "Gateway active promotion fencing 校验失败"
                     )
-            source_keys = tuple(expected_layer_revisions or layer_revisions)
+            if frozen_active_sources is not None:
+                if (active is None or active[2] != "active" or active[1] != dump_json(frozen_active_sources)
+                        or gateway_candidate_ref is None or gateway_health_proof is None):
+                    raise ConfigConflictError("Gateway 内置更新缺少原 active 来源或就绪证明")
+                verify_inline_refresh(frozen_active_sources, source_baseline)
+                source_keys = ()
+                expected_source_baseline = expected_layer_revisions = None
+            else:
+                source_keys = tuple(expected_layer_revisions or layer_revisions)
             if source_keys:
                 placeholders = ",".join("?" for _ in source_keys)
                 source_rows = connection.execute(

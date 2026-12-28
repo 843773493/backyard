@@ -36,7 +36,8 @@ if address := os.getenv("BACKYARD_E2E_TEST_CONTROL"):
 
 local_workspace.start_local_backend_process = partial(
     start_local_backend_process,
-    asgi_app="tests.support.e2e_control.backend_app:app",
+    asgi_app=("tests.support.e2e_control.voice_backend_app:app" if "BACKYARD_TEST_VOICE_EXCHANGE" in os.environ
+              else "tests.support.e2e_control.backend_app:app"),
 )
 
 from app.gateway.main import app

@@ -26,6 +26,7 @@ from app.services.infrastructure.external_resource_leases import (
 from app.services.infrastructure.mcp import McpCatalogOwner
 from app.services.infrastructure.mcp.connection_service import McpConnectionService
 from app.services.infrastructure.mcp.operation_store import McpConnectionOperationStore
+from app.services.infrastructure.tool_selection_store import ToolSelectionStore
 from app.services.infrastructure.workspace_state_store import WorkspaceStateStore
 
 REQUEST_ID = "req-mcp-response-validation"
@@ -230,7 +231,10 @@ def stored_operation(
         event_service=EventChannelService(),
         leases=ExternalResourceLeaseLedger(),
     )
-    service = McpConnectionService(owner=owner, store=store, workspace_id=workspace_id)
+    service = McpConnectionService(
+        owner=owner, store=store, workspace_id=workspace_id,
+        selection=ToolSelectionStore(backyard_root=workspace_root / ".bkyd"),
+    )
     original, created = McpConnectionOperationStore(store).begin(
         operation_id=OPERATION_ID,
         connection_id=f"mcp-server:v1:{workspace_id}:server",

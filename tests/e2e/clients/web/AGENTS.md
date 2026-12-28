@@ -6,8 +6,11 @@
 
 ```text
 clients/web/
-├── test_live_voice.py                    显式开启的真实短句听写和实时委派
-│   └── live_voice.mjs                    合成麦克风、编辑回填与播放轨道离线核验
+├── test_live_voice.py                    短句听写和实时委派，复用本机场景或显式录制、现场验证
+│   ├── live_voice.mjs                    合成麦克风、编辑回填与挂断，真实通话另核播放轨道
+│   └── voice_playback.mjs                全段本地播放识别，桌面合成候选和干扰词等权
+├── test_cua_voice.py                     隔离 Xvfb、真实桌面 MCP 与同一通话的联合录放，复用 live_voice.mjs
+│   └── cua_voice_inputs.py              核对隔离窗口、当前观察和嵌套工具引用
 ├── test_session_information.py           会话信息展示
 │   └── session_information.mjs          对应真实浏览器操作
 ├── test_quick_access_catalog_targets.py  快速访问中的 Session、精确 child 与目录定位

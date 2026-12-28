@@ -2,13 +2,75 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
+from app.domain.itemized.errors import ItemSchemaError
 from app.domain.itemized.identity.refs import ContextRef, selection_ref_identity
 
 if TYPE_CHECKING:
     from app.domain.itemized.plans.contributions import ContextContribution
     from app.domain.itemized.plans.request import ContextRequestPlan
+
+
+# TODO(1.0.23-insiders): 旧精确请求及其历史引用退出支持后移除原摘要的证明投影。
+class FrozenRefEvidence(NamedTuple):
+    """原精确请求中的独立证据，仅用于复核旧摘要，不能作为当前 Item 身份。"""
+
+    thread_id: str
+    ref_id: str
+    revision: str | None
+    digest: str | None
+    selected_revision: str | None
+    selected_digest: str | None
+
+
+def original_preimage(
+    value: dict[str, object], evidence: tuple[FrozenRefEvidence, ...] | None,
+    *, generated_wire: bool = False,
+) -> dict[str, object]:
+    """从新清单投影原签名覆盖的字段，不重签、不改写任何历史正文。"""
+    if evidence is None:
+        return value
+    by_ref = {(row.thread_id, row.ref_id): row for row in evidence}
+
+    def restore(ref: dict[str, object]) -> FrozenRefEvidence:
+        row = by_ref.get((ref["thread_id"], ref["ref_id"]))
+        if row is None:
+            raise ItemSchemaError("source-mismatch: 缺少原封存引用证据")
+        return row
+
+    def source(raw: dict[str, object], revision: str | None, digest: str | None) -> dict[str, object]:
+        return {**raw, "source_revision": revision, "content_hash": digest}
+
+    result = value.copy()
+    result.pop("v2_evidence", None)
+    if "format_version" in result:
+        result["format_version"] = 2
+    refs = []
+    for ref in value["refs"]:
+        if ref["ref_type"] == "canonical_item":
+            proof = restore(ref)
+            ref = source(ref, proof.revision, proof.digest)
+        refs.append(ref)
+    result["refs"] = refs
+    selection = []
+    wire = [*value["wire_request"]["selection"]] if generated_wire else None
+    for entry in value["selection"]:
+        ref = entry["ref"]
+        if ref["ref_type"] == "canonical_item":
+            proof = restore(ref)
+            entry = source(entry, proof.selected_revision, proof.selected_digest)
+            entry["ref"] = source(ref, proof.revision, proof.digest)
+            if wire is not None:
+                ordinal = entry["plan_ordinal"]
+                wire[ordinal] = source(wire[ordinal], proof.selected_revision, proof.selected_digest)
+        if "format_version" in entry:
+            entry = {**entry, "format_version": 2}
+        selection.append(entry)
+    result["selection"] = selection
+    if wire is not None:
+        result["wire_request"] = {**value["wire_request"], "selection": wire}
+    return result
 
 
 def hash_scope_for_plan(

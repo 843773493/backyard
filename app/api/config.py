@@ -42,7 +42,7 @@ from app.schemas.internal_v2.common import APIResponse
 from app.schemas.internal_v2.config import (
     ConfigActiveOptionsInspectionDTO,
     ConfigDefinitionCopyDTO,
-    ConfigDefinitionKind,
+    ConfigDefinitionSourcesDTO,
     ConfigDefinitionSyncExportDTO,
     ConfigDefinitionSyncPreviewDTO,
     ConfigDefinitionSyncRequest,
@@ -272,7 +272,7 @@ async def write_plugin_private_input(
         raise HTTPException(409, "插件私有输入目标与原配置 owner 不一致")
     service = container.config_service
     try:
-        document = service.get_source_document(source_key=payload.source_key, gateway_id=gateway_id)
+        document = await run_sync_shielded(service.get_source_document, source_key=payload.source_key, gateway_id=gateway_id)
         if not document.writable:
             raise ValueError("插件私有参数所选配置来源只读")
         binding = PluginBinding(package_id=payload.package_id, plugin_id=payload.plugin_id,
@@ -293,9 +293,9 @@ async def write_plugin_private_input(
 
 @router.get("", response_model=APIResponse[ConfigDTO], summary="获取配置")
 async def get_config(
-    _: str = Depends(verify_local_token),
-    request_id: str = Depends(get_request_id),
-    config_service: ConfigService = Depends(get_config_service),
+    _: Annotated[str, Depends(verify_local_token)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    config_service: Annotated[ConfigService, Depends(get_config_service)],
 ):
     result = await config_service.get()
     return APIResponse(data=result, request_id=request_id)
@@ -307,9 +307,9 @@ async def get_config(
     summary="获取配置热重载状态",
 )
 async def get_config_reload_status(
-    _: str = Depends(verify_local_token),
-    request_id: str = Depends(get_request_id),
-    config_service: ConfigService = Depends(get_config_service),
+    _: Annotated[str, Depends(verify_local_token)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    config_service: Annotated[ConfigService, Depends(get_config_service)],
 ):
     return APIResponse(
         data=config_service.get_reload_status_dto(),
@@ -323,9 +323,9 @@ async def get_config_reload_status(
     summary="获取配置来源",
 )
 async def get_config_sources(
-    _: str = Depends(verify_local_token),
-    request_id: str = Depends(get_request_id),
-    config_service: ConfigService = Depends(get_config_service),
+    _: Annotated[str, Depends(verify_local_token)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    config_service: Annotated[ConfigService, Depends(get_config_service)],
 ):
     revision, _schema_path, sources = config_service.get_source_diagnostics()
     return APIResponse(
@@ -362,7 +362,7 @@ async def get_config_source_document(
     request_id: str = Depends(get_request_id),
 ):
     try:
-        result = config_service.get_source_document(source_key=source_key,
+        result = await run_sync_shielded(config_service.get_source_document, source_key=source_key,
             gateway_id=require_current_gateway_id("配置来源读取"), idempotency_key=idempotency_key)
     except ConfigConflictError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
@@ -418,18 +418,32 @@ def prepare_config_definition_copy(
     return APIResponse(data=result, request_id=request_id)
 
 
+@router.get("/definition-sync/sources", response_model=APIResponse[ConfigDefinitionSourcesDTO], summary="列出可导入配置的已保存来源")
+def list_config_definition_sources(
+    config_service: Annotated[ConfigService, Depends(get_config_service)],
+    _: str = Depends(verify_local_token),
+    request_id: str = Depends(get_request_id),
+):
+    try:
+        result = config_service.list_definition_sources(gateway_id=require_current_gateway_id("列出可导入来源"))
+    except (ValueError, TypeError) as error:
+        raise HTTPException(status_code=422, detail=source_validation_error_detail(error)) from error
+    return APIResponse(data=result, request_id=request_id)
+
+
 @router.get("/sources/{source_key}/definition-sync", response_model=APIResponse[ConfigDefinitionSyncExportDTO], summary="读取可同步的已保存配置")
 def read_config_definition_sync(
     source_key: str,
-    kind: ConfigDefinitionKind,
     config_service: Annotated[ConfigService, Depends(get_config_service)],
     item: Annotated[list[str] | None, Query()] = None,
+    source_revision: str | None = None,
     _: str = Depends(verify_local_token),
     request_id: str = Depends(get_request_id),
 ):
     try:
         result = config_service.read_definition_sync(
-            source_key=source_key, gateway_id=require_current_gateway_id("读取可同步配置"), kind=kind, selections=item or [],
+            source_key=source_key, gateway_id=require_current_gateway_id("读取可导入配置"),
+            selections=item or [], expected_revision=source_revision,
         )
     except ConfigConflictError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
@@ -460,7 +474,7 @@ async def preview_config_definition_sync(
 
 
 @router.get("/sources/{source_key}/model-options", response_model=APIResponse[list[ConfigPlanModelOptionsDTO]], summary="读取已保存方案的成员模型参数")
-async def get_source_plan_model_options(
+def get_source_plan_model_options(
     source_key: str,
     config_service: Annotated[ConfigService, Depends(get_config_service)],
     plan_id: str = Query(min_length=1),
@@ -471,7 +485,7 @@ async def get_source_plan_model_options(
 
 
 @router.post("/sources/{source_key}/model-options", response_model=APIResponse[list[ConfigPlanModelOptionsDTO]], summary="预览草稿方案的成员模型参数")
-async def preview_source_plan_model_options(
+def preview_source_plan_model_options(
     source_key: str,
     payload: ConfigSourceEditRequest,
     config_service: Annotated[ConfigService, Depends(get_config_service)],
@@ -562,10 +576,10 @@ async def read_managed_restart_receipt(
 )
 async def record_pending_restart_failure(
     payload: ConfigRestartFailureRequest,
-    candidate_ref: str = Query(..., min_length=1),
-    _: str = Depends(verify_local_token),
-    request_id: str = Depends(get_request_id),
-    config_service: ConfigService = Depends(get_config_service),
+    candidate_ref: Annotated[str, Query(min_length=1)],
+    _: Annotated[str, Depends(verify_local_token)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    config_service: Annotated[ConfigService, Depends(get_config_service)],
 ):
     try:
         config_service.record_pending_restart_failure(
@@ -584,10 +598,10 @@ async def record_pending_restart_failure(
     summary="重试 Workspace pending 重启",
 )
 async def retry_pending_restart(
-    candidate_ref: str = Query(..., min_length=1),
-    _: str = Depends(verify_local_token),
-    request_id: str = Depends(get_request_id),
-    config_service: ConfigService = Depends(get_config_service),
+    candidate_ref: Annotated[str, Query(min_length=1)],
+    _: Annotated[str, Depends(verify_local_token)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    config_service: Annotated[ConfigService, Depends(get_config_service)],
 ):
     try:
         config_service.retry_pending_restart(candidate_ref=candidate_ref)
@@ -603,13 +617,14 @@ async def retry_pending_restart(
 )
 async def resolve_pending_restart(
     payload: ConfigPendingHealthProofRequest,
-    candidate_ref: str = Query(..., min_length=1),
-    _: str = Depends(verify_local_token),
-    request_id: str = Depends(get_request_id),
-    config_service: ConfigService = Depends(get_config_service),
+    candidate_ref: Annotated[str, Query(min_length=1)],
+    _: Annotated[str, Depends(verify_local_token)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    config_service: Annotated[ConfigService, Depends(get_config_service)],
 ):
     try:
-        config_service.resolve_pending_restart(
+        await run_sync_shielded(
+            config_service.resolve_pending_restart,
             candidate_ref=candidate_ref,
             health_proof=payload.model_dump(exclude_none=True),
         )
@@ -625,13 +640,14 @@ async def resolve_pending_restart(
 )
 async def discard_pending_restart(
     payload: ConfigPendingDiscardRequest,
-    candidate_ref: str = Query(..., min_length=1),
-    _: str = Depends(verify_local_token),
-    request_id: str = Depends(get_request_id),
-    config_service: ConfigService = Depends(get_config_service),
+    candidate_ref: Annotated[str, Query(min_length=1)],
+    _: Annotated[str, Depends(verify_local_token)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    config_service: Annotated[ConfigService, Depends(get_config_service)],
 ):
     try:
-        config_service.discard_pending_restart(
+        await run_sync_shielded(
+            config_service.discard_pending_restart,
             candidate_ref=candidate_ref,
             expected_active_revision=payload.expected_active_revision,
             expected_active_digest=payload.expected_active_digest,
@@ -644,9 +660,9 @@ async def discard_pending_restart(
 @router.patch("", response_model=APIResponse[ConfigDTO], summary="更新配置")
 async def update_config(
     payload: ConfigUpdateRequest,
-    _: str = Depends(verify_local_token),
-    request_id: str = Depends(get_request_id),
-    config_service: ConfigService = Depends(get_config_service),
+    _: Annotated[str, Depends(verify_local_token)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    config_service: Annotated[ConfigService, Depends(get_config_service)],
 ):
     try:
         result = await config_service.update(payload)
@@ -682,11 +698,12 @@ async def update_config(
     summary="重放配置变化事件",
 )
 async def get_config_events(
-    after: int = Query(default=0, ge=0),
-    limit: int = Query(default=100, ge=1, le=2000),
-    _: str = Depends(verify_local_token),
-    request_id: str = Depends(get_request_id),
-    config_service: ConfigService = Depends(get_config_service),
+    after: Annotated[int, Query(ge=0)] = 0,
+    limit: Annotated[int, Query(ge=1, le=2000)] = 100,
+    *,
+    _: Annotated[str, Depends(verify_local_token)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    config_service: Annotated[ConfigService, Depends(get_config_service)],
 ):
     try:
         events = config_service.list_config_events(after=after, limit=limit)
@@ -739,10 +756,11 @@ async def get_config_events(
 )
 async def stream_config_events(
     request: Request,
-    after: int = Query(default=0, ge=0),
-    last_event_id: str | None = Header(default=None, alias="Last-Event-ID"),
-    _: str = Depends(verify_local_token),
-    config_service: ConfigService = Depends(get_config_service),
+    after: Annotated[int, Query(ge=0)] = 0,
+    last_event_id: Annotated[str | None, Header(alias="Last-Event-ID")] = None,
+    *,
+    _: Annotated[str, Depends(verify_local_token)],
+    config_service: Annotated[ConfigService, Depends(get_config_service)],
 ):
     if last_event_id is not None:
         try:

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 from datetime import datetime
 
 from app.agents.providers.wire_finalize import ChatWireProfile, ResponsesWireProfile
@@ -21,6 +21,7 @@ from app.domain.itemized.plans.request import ContextRequestPlan
 from app.domain.itemized.resource_activation import (
     ResourceActivationSnapshotRef,
 )
+from app.domain.itemized.serde.registry import parse_frozen_context_ref
 from app.services.infrastructure.rollout_context.activation.retention import (
     retire_settled_activation_payloads,
     unlink_retired_activation_payloads,
@@ -53,11 +54,12 @@ from app.services.infrastructure.rollout_context.storage.catalog.unreferenced_co
 )
 from app.services.infrastructure.rollout_context.storage.primitives import (
     RolloutNotMaterializedError,
+    RolloutReadSnapshot,
 )
 
 
 class ContextDetailOwnerMixin:
-    """只负责 detail 文件的 seal、读取、权限和 retention GC。"""
+    """负责 Thread SQLite 详情的封存、读取、权限和回收。"""
 
     def read_context_contribution(
         self, session_id: str, thread_id: str, *, historical_owner: tuple[str, str],
@@ -101,29 +103,36 @@ class ContextDetailOwnerMixin:
             return body
 
     def validate_summary_result_source(
-        self, session_id: str, thread_id: str, body: object, *, checkpoint_ns: str,
+        self, snapshot: RolloutReadSnapshot, body: object,
     ) -> None:
         """复用发布时已核对派发和覆盖范围的结果；正文随后与 canonical output 联校。"""
         if not isinstance(body, Mapping) or set(body) != {"message", "result_ref", "output_refs", "dispatch_ref", "coverage"}:
             raise ValueError("summary-source-mismatch: 合并结果 manifest 非法")
         reference = DetailRef.from_dict(body["result_ref"])
+        session_id, thread_id, checkpoint_ns = snapshot.session_id, snapshot.thread_id, snapshot.checkpoint_ns
         reference.require_owner(session_id, thread_id)
         record = self._storage.assemblies.get_context_plan_detail(
-            session_id, thread_id, detail_ref=reference, checkpoint_ns=checkpoint_ns,
+            session_id, thread_id, detail_ref=reference, checkpoint_ns=checkpoint_ns, snapshot=snapshot,
         )
         if (record.detail_kind, record.retention_class) != ("compaction_result", "compaction_candidate"):
             raise ValueError("summary-source-mismatch: 合并来源不是已发布摘要结果")
         manifest = self._detail_store.read(
-            session_id=session_id, thread_id=thread_id, record=record, include_sensitive=True,
+            session_id=session_id, thread_id=thread_id, record=record, include_sensitive=True, snapshot=snapshot,
         )["detail"]
-        expected = {key: body[key] for key in ("output_refs", "dispatch_ref", "coverage")}
-        if (not isinstance(manifest, Mapping) or set(manifest) != {*expected, "source_versions", "text_ranges"}
-                or canonical_json_bytes({key: manifest[key] for key in expected}) != canonical_json_bytes(expected)):
+        if (not isinstance(manifest, Mapping)
+                or set(manifest) != {"output_refs", "dispatch_ref", "coverage", "source_versions", "text_ranges"}
+                or canonical_json_bytes(manifest["dispatch_ref"]) != canonical_json_bytes(body["dispatch_ref"])):
             raise ValueError("summary-source-mismatch: 合并结果与原发布 manifest 不一致")
+        # 旧封存仍按原字节核验；新请求复用同一摘要时只接受从已验证的原件提取的当前引用。
+        for key in ("output_refs", "coverage"):
+            supplied = canonical_json_bytes(body[key])
+            if supplied != canonical_json_bytes(manifest[key]) and supplied != canonical_json_bytes([
+                parse_frozen_context_ref(value).to_dict() for value in manifest[key]
+            ]):
+                raise ValueError("summary-source-mismatch: 合并结果与原发布 manifest 不一致")
         parts = tuple(CanonicalTextRange.from_dict(value) for value in manifest["text_ranges"])
-        coverage = tuple(manifest["coverage"])
-        if (len({part.ref for part in parts}) != len(parts)
-                or any(part.ref.to_dict() not in coverage for part in parts)):
+        refs = {part.ref for part in parts}
+        if len(refs) != len(parts) or (refs and not refs.issubset(parse_frozen_context_ref(ref) for ref in manifest["coverage"])):
             raise ValueError("summary-source-mismatch: 合并结果文本范围不属于原发布覆盖")
         dispatch = SealedContextDispatchRef.from_dict(body["dispatch_ref"])
         # 发布结果前已经验证原封存请求及执行。结果在原请求正文退役后仍可继续合并。
@@ -232,6 +241,7 @@ class ContextDetailOwnerMixin:
         detail_ref: DetailRef,
         include_sensitive: bool = False,
         checkpoint_ns: str = "",
+        snapshot: RolloutReadSnapshot | None = None,
     ) -> dict[str, object]:
         """以当前目标 storage owner 读取详情；DetailRef 保留原历史 scope。
 
@@ -241,30 +251,32 @@ class ContextDetailOwnerMixin:
         """
         if not isinstance(detail_ref, DetailRef):
             raise TypeError("source-mismatch: detail_ref 必须是 typed DetailRef")
-        record = self._storage.assemblies.get_context_plan_detail(
-            session_id,
-            thread_id,
-            detail_ref=detail_ref,
-            checkpoint_ns=checkpoint_ns,
-        )
-        return self._detail_store.read(
-            session_id=session_id,
-            thread_id=thread_id,
-            record=record,
-            include_sensitive=include_sensitive,
-        )
+        with (
+            self._storage.storage.open_read_snapshot(session_id, thread_id, checkpoint_ns)
+            if snapshot is None else nullcontext(snapshot)
+        ) as read:
+            record = self._storage.assemblies.get_context_plan_detail(
+                session_id, thread_id, detail_ref=detail_ref, checkpoint_ns=checkpoint_ns, snapshot=read,
+            )
+            return self._detail_store.read(
+                session_id=session_id, thread_id=thread_id, record=record,
+                include_sensitive=include_sensitive, snapshot=read,
+            )
 
     def retire_settled_request_replays(self, session_id: str, thread_id: str, *, now: datetime) -> int:
         """后台沿原 rollout 事务退役超出保留范围的已结清请求，保留历史及消费依据。"""
         storage = self._storage.storage
         with storage.read_connection(session_id, thread_id) as connection:
-            if not excess_replay_assemblies(connection):
+            # 只读预检只判断是否有候选，活跃派生输入在写事务内核验一次。
+            if not excess_replay_assemblies(connection, derived_sources=set()):
                 return 0
         with storage.write_connection(session_id, thread_id) as connection:
             connection.execute("BEGIN IMMEDIATE")
-            candidates = excess_replay_assemblies(connection)
+            candidates = excess_replay_assemblies(
+                connection, derived_sources=self._active_derived_source_assemblies(connection, session_id, thread_id),
+            )
             for assembly_id in candidates:
-                manifest = read_committed_assembly_manifest(connection, session_id, thread_id, assembly_id=assembly_id)
+                manifest = read_committed_assembly_manifest(connection, session_id, thread_id, assembly_id=assembly_id, retiring=True)
                 if manifest["selection_policy"] == "derived_request":
                     dispatch = self._derived_result_dispatch_for_retirement(
                         connection, session_id, thread_id, assembly_id=assembly_id, execution_id=manifest["execution_id"],

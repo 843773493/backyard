@@ -226,7 +226,10 @@ async def test_pause_before_task_body_preserves_original_task(
         assert job.status == JobStatus.running
         assert job.task is original_task and not original_task.done()
         assert executor.ran == 0
-        await service.control(job.job_id, JobControlRequest(action=ControlAction.resume))
+        with pytest.raises(ValueError, match="暂停意图已变化"):
+            await service.control(job.job_id, JobControlRequest(action=ControlAction.resume, expected_pause_id="stale"))
+        assert executor.ran == 0 and job.execution_pause.state == "paused"
+        await service.control(job.job_id, JobControlRequest(action=ControlAction.resume, expected_pause_id=response.pause_id))
         await original_task
         assert job.status == JobStatus.completed
         assert executor.ran == 1
@@ -359,7 +362,7 @@ async def test_cancel_paused_drains_terminal_owner_and_keeps_queued_job_paused(
         assert [event.type for event in events].count("job_cancelled") == 1
 
         await service.control_thread_advancement(
-            session_id, thread_id, action="resume", expected_execution_id=None,
+            session_id, thread_id, action="resume", expected_pause_id=snapshot.pause_id,
         )
         await queued.task
         assert queued.status == JobStatus.completed

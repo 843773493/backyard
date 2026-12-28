@@ -72,6 +72,13 @@ R01/R02持续更新 SHALL复用现有配置reload和runtime generation发布链�
 
 系统 SHALL 根据稳定逻辑来源、当前可见基准、实际替代语义及 assembly identity 选择本次应用。来源 owner 负责生成和核验冻结版本。CSM MUST 把版本引用当作不透明输入。合法地回到已用过的正文时，用当前有效正文产生本次差分，通过本次 seal 的有序位置区分应用。正文、角色、信任和替代语义均未变化时不产生新应用。重复 prepare、seal、tool retry 或 projector retry MUST 复用同一冻结选择和字节。系统不得维护跨视图的可变注入次数。
 
+普通请求的 seal 固定本次不可变输入。系统 MUST 在原执行采用该选择时按前驱一次推进内存基准，随后按同一顺序提交来源和选择。观察、采用和持久提交位置可以不同。未采用的准备不得推进基准，迟到提交只能确认原位置。冷恢复、Rewind 和 Fork 按目标视图已提交的应用位置恢复，不要求保留完整请求。
+
+#### Scenario: 后台提交落后时更新来源
+
+- **WHEN** 已提交 A，当前执行已采用 B 但后台仍停在 A，随后观察 C，在 B 提交前再次准备
+- **THEN** 只从 B 生成 B→C。若 B 在采用前被替换则从 A 生成 A→C。只提交到 A 时强退，恢复不冒认 B 或 C 已采用
+
 #### Scenario: 同一 assembly 重复准备
 
 - **WHEN** 相同 Session、history view、source revisions 和 model attempt 重复执行 context prepare/seal
@@ -105,8 +112,8 @@ AGENTS 是自动装配的工作区来源。回放或 rewind 到其首次登记�
 
 #### Scenario: Fork 首轮续聊时 AGENTS 已变化
 
-- **WHEN** Fork 目标保留切点的可验证请求和 AGENTS 版本 A，首轮续聊观察到版本 B，Provider profile 和 ToolSet 兼容键相同
-- **THEN** 目标建立自己的 epoch，保留仍有效的连续请求前缀和该前缀实际包含的 A 基准。CSM 在新输入后只追加 A→B 的统一差分，目标在同一 seal 提交控制态。缺少合法可用基准或投影不兼容时按原新 epoch 合同组装。
+- **WHEN** Fork 目标保留切点的可验证来源应用及 AGENTS 版本 A，完整请求已经退役，首轮续聊观察到版本 B，Provider profile 和 ToolSet 兼容键相同
+- **THEN** 目标建立自己的 epoch，保留仍有效的连续请求前缀和该前缀实际包含的 A 基准。CSM 在新输入后只追加 A→B 的统一差分，目标按本次采用位置推进控制态。投影需合法重建时使用目标获准的来源，缺少切点必需依赖时拒绝 Fork。
 
 #### Scenario: 二次回放到首轮输入前
 

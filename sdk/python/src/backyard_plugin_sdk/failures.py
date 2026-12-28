@@ -48,8 +48,13 @@ def redact_failure_text(text: str, *, secrets: Iterable[str] = ()) -> str:
     for secret in secrets:
         if secret:
             text = text.replace(secret, _SECRET)
-    text = _AUTH.sub(lambda m: m[1] + ": " + _SECRET, text)
+    # 模型调用标识等短标签频繁经过这里。除 Bearer 外，所有规则都需要冒号或等号。
+    has_separator = type(text) is not str or ":" in text or "=" in text
+    if has_separator:
+        text = _AUTH.sub(lambda m: m[1] + ": " + _SECRET, text)
     text = _BEARER.sub("Bearer " + _SECRET, text)
+    if not has_separator:
+        return text
     text = _FIELDS.sub(lambda m: (m[1] + m[2] + _SECRET + m[2]) if m[1] else m[4] + _SECRET, text)
     text = _BARE.sub(lambda m: m[1] + _SECRET, text)
     return _USERINFO.sub(lambda m: m[1] + _SECRET + "@", text)

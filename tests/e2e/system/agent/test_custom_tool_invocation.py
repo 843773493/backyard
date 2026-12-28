@@ -76,11 +76,12 @@ def e2e_backend_process(
     e2e_backend_port: int,
     is_debug: bool,
     e2e_model_stream_runtime_config_path: str | None,
+    e2e_model_environment: dict[str, str],
 ) -> Generator[subprocess.Popen[str], None, None]:
     debugpy_port = (
         int(os.getenv("BACKYARD_E2E_BACKEND_DEBUGPY_PORT")) if is_debug else None
     )
-    env_overrides = {}
+    env_overrides = e2e_model_environment.copy()
     workspace_root = Path(e2e_workspace_root_path).resolve()
     startup_mount = MountedWorkspace(
         load_or_create_workspace_id(workspace_root), workspace_root,
@@ -244,6 +245,7 @@ async def _write_source_session_checkpoint(
 
 
 @pytest.mark.asyncio
+@pytest.mark.upstream("model", live_only=True)
 async def test_workspace_agents_doc_uses_stable_custom_tool_invoker_and_frontend_views(
     client: httpx.AsyncClient,
 ):
@@ -344,6 +346,7 @@ async def test_workspace_agents_doc_uses_stable_custom_tool_invoker_and_frontend
 
 
 @pytest.mark.asyncio
+@pytest.mark.upstream("model", live_only=True)
 async def test_large_custom_tool_output_is_persisted_and_bounded_for_model(
     client: httpx.AsyncClient,
     e2e_workspace_root_path: str,
@@ -486,6 +489,7 @@ async def test_large_custom_tool_output_is_persisted_and_bounded_for_model(
 
 
 @pytest.mark.asyncio
+@pytest.mark.upstream("model", live_only=True)
 async def test_custom_tool_reads_searches_and_expands_another_session_context(
     client: httpx.AsyncClient,
     e2e_workspace_root_path: str,

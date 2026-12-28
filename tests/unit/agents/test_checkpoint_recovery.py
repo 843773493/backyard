@@ -5,11 +5,14 @@ from types import SimpleNamespace
 
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage
+from langgraph.checkpoint.serde.types import INTERRUPT, RESUME
+from langgraph.types import Interrupt
 
 from app.agents.checkpoint_recovery import (
     GRAPH_EXECUTION_METADATA,
     GRAPH_RECOVERY_SHAPE_METADATA,
     CheckpointRecoveryRejectedError,
+    UndispatchedApproval,
     graph_execution_metadata,
     pending_tool_assistant,
     pending_tool_checkpoint,
@@ -46,6 +49,10 @@ def recovery_case():
 
     class Checkpointer:
         registered = (model, "assembly")
+        pending_writes = ()
+
+        def __init__(self):
+            self.channels = {}
 
         def read_resumable_model_call(self, owner, model_call_id, *, carrier_items):
             reads.append((owner, model_call_id, carrier_items))
@@ -53,8 +60,8 @@ def recovery_case():
 
         async def aget_tuple(self, query):
             messages = [assistant] if query["configurable"].get("checkpoint_id") else [assistant, HumanMessage("队列中的新输入")]
-            return SimpleNamespace(config=config, metadata=metadata, checkpoint={
-                "channel_values": {"messages": messages, "tool_approval_edits": approval_edits},
+            return SimpleNamespace(config=config, metadata=metadata, pending_writes=self.pending_writes, checkpoint={
+                "channel_values": {"messages": messages, "tool_approval_edits": approval_edits, **self.channels},
                 "channel_versions": {"messages": "1"},
             })
 
@@ -67,6 +74,52 @@ def recovery_case():
 
     return SimpleNamespace(admission=admission, assistant=assistant, items=items, checkpointer=Checkpointer(),
                            agent=Agent(), reads=reads, metadata=metadata, approval_edits=approval_edits)
+
+
+@pytest.fixture
+def interrupted_approval(recovery_case):
+    # 只有原模型批次的第一项命中旧策略，另一项不得借用未派发结论。
+    interrupt = Interrupt({
+        "action_requests": [{"name": "send_message_to_thread", "args": {}}],
+        "review_configs": [{"action_name": "send_message_to_thread", "allowed_decisions": ["approve"]}],
+    }, id="pending")
+    recovery_case.checkpointer.pending_writes = (("task", INTERRUPT, [interrupt]),)
+    recovery_case.checkpointer.channels = {"branch:to:ToolConfirmationMiddleware.after_model": None}
+    return recovery_case
+
+
+async def test_old_approval_is_not_a_resumable_communication_checkpoint(interrupted_approval):
+    case = interrupted_approval
+    with pytest.raises(UndispatchedApproval) as caught:
+        await persisted_pending_tool_candidate(case.checkpointer, case.admission)
+    assert caught.value.evidence == {
+        "checkpoint_id": "checkpoint", "model_call_id": "model", "tool_call_ids": ["call-1"],
+    }
+    assert len(case.reads) == 1
+
+
+@pytest.mark.parametrize("mode", ["resume", "committed", "missing", "fork", "different_action", "inside_tool"])
+async def test_unverified_interrupt_neither_dispatches_nor_proves_non_execution(interrupted_approval, mode):
+    case = interrupted_approval
+    if mode == "resume":
+        case.checkpointer.pending_writes += (("task", RESUME, [{"decisions": [{"type": "approve"}]}]),)
+    elif mode == "committed":
+        case.checkpointer.pending_writes += (("task", "messages", [HumanMessage("其它节点已执行")]),)
+    elif mode == "missing":
+        case.checkpointer.registered = None
+    elif mode == "inside_tool":
+        case.checkpointer.channels = {"branch:to:tools": None}
+    elif mode == "fork":
+        case.metadata["source"] = "fork"
+        case.admission = replace(case.admission, execution_id="fork-execution")
+    else:
+        case.assistant.tool_calls[0]["args"] = {"content": "另一次发送"}
+    if mode in {"fork", "different_action"}:
+        with pytest.raises(CheckpointRecoveryRejectedError) as caught:
+            await persisted_pending_tool_candidate(case.checkpointer, case.admission)
+        assert not isinstance(caught.value, UndispatchedApproval)
+    else:
+        assert await persisted_pending_tool_candidate(case.checkpointer, case.admission) is None
 
 
 @pytest.mark.asyncio

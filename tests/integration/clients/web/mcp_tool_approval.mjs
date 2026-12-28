@@ -200,7 +200,7 @@ try {
   const request = result.request().postDataJSON();
   assert.equal(request.responses[0].decisions[0].type, "edit");
   assert.equal(request.responses[0].decisions[1].type, "reject");
-  await thread.getByText("工具审批已按原调用逐一结算。", { exact: false }).first().waitFor({ timeout: 60000 });
+  await thread.getByText(fixture.approvalResult, { exact: true }).first().waitFor({ timeout: 60000 });
   await expect(trigger).toHaveCount(0);
   await expect(panel).toHaveCount(0);
   assert.deepEqual(errors, []);

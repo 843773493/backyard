@@ -29,6 +29,51 @@ from tests.support.workspaces import (
     prepare_test_workspace,
 )
 
+HOOK_PLUGIN = """
+import asyncio, os
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+import uvicorn
+from backyard.gateway.v2.service_plugin_pb2 import PluginHookEvent, PluginHookReply
+from google.protobuf.json_format import MessageToDict, ParseDict
+from backyard_plugin_sdk.commands import plugin_command_router
+from backyard_plugin_sdk.logging import configure_application_logging
+
+configure_application_logging(service="hook-probe")
+app = FastAPI()
+events = []
+
+async def shutdown():
+    server.should_exit = True
+
+@app.middleware("http")
+async def authenticate(request, call_next):
+    if request.headers.get("X-Local-Token") != os.environ["BACKYARD_RUNTIME_CONTROL_TOKEN"]:
+        return JSONResponse({}, status_code=403)
+    return await call_next(request)
+
+app.include_router(plugin_command_router({}, shutdown=shutdown))
+
+@app.post("/services/checks/api/hooks/v1")
+async def observe(request: Request):
+    event = ParseDict(await request.json(), PluginHookEvent())
+    events.append(MessageToDict(event, preserving_proto_field_name=True))
+    if event.hook_id == "deny":
+        return {"decision": "deny", "reason": "策略禁止此次写入"}
+    if event.hook_id == "wait":
+        return {"decision": "continue", "require_user_confirmation": True}
+    if event.hook_id == "timeout":
+        await asyncio.sleep(5)
+    return MessageToDict(PluginHookReply(decision="continue"))
+
+@app.get("/services/checks/observed")
+async def observed():
+    return events
+
+server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=int(os.environ["BACKYARD_PLUGIN_PORT"]), log_config=None))
+asyncio.run(server.serve())
+"""
+
 
 @pytest.fixture
 def workspace_plugin_case(request: pytest.FixtureRequest, unused_tcp_port_factory):

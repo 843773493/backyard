@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -35,6 +36,9 @@ from app.services.infrastructure.rollout_context.checkpoint.saver import (
 )
 from tests.harness.python.run_context import TestRunContext
 from tests.integration.backend.sessions.rollout_context.test_agent_production_context import (
+    exact_factory as exact_factory,  # noqa: PLC0414
+)
+from tests.integration.backend.sessions.rollout_context.test_agent_production_context import (
     factory_context as factory_context,  # noqa: PLC0414 - 沿正式 factory 入口复用 fixture
 )
 from tests.support.rollout.context_registry import (
@@ -44,6 +48,9 @@ from tests.support.rollout.request_snapshots import read_retained_request_snapsh
 from tests.support.rollout.workspace import (
     prepare_rollout_workspace,
 )
+
+# 两组均从冷启动的 Saver 再派发原请求，首次准备就需要完整封存。
+pytestmark = pytest.mark.usefixtures("exact_factory")
 
 
 class _HTTPBoundaryReached(BaseException):
@@ -119,7 +126,8 @@ def test_runtime_scope_reaches_serialized_http_and_restores_without_host_root(fa
     assert len(outgoing_http) == 2
     assert outgoing_http[0] == outgoing_http[1]
     serialized = json.dumps(outgoing_http, ensure_ascii=False)
-    assert str(files.workspace_root) not in serialized
+    # HTTP 正文内还可能嵌套 JSON，逐层转义的 Windows 分隔符也必须命中。
+    assert files.workspace_root.as_posix() not in re.sub(r"\\+", "/", serialized)
     binding = read_retained_request_snapshots(saver._storage, session, thread)[-1].seal_binding
     identity = next(block for block in parse_source_blocks(binding.root.content)
                     if block.source_identity == "instruction:runtime-identity")
@@ -158,4 +166,6 @@ def test_restored_legacy_r02_is_rejected_without_rewriting_or_http(factory_conte
         _restore_and_send(saver, session, thread, captured["model"])
     assert len(outgoing_http) == 1
     assert read_retained_request_snapshots(saver._storage, session, thread) == before
-    assert str(files.workspace_root) in json.dumps(before[-1].request_hash_preimage, ensure_ascii=False)
+    identity, = (block for block in parse_source_blocks(before[-1].seal_binding.root.content)
+                 if block.source_identity == "instruction:runtime-identity")
+    assert identity.body == legacy

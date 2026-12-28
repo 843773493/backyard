@@ -62,6 +62,9 @@ class RecordingTurnStatusWriter:
     def __init__(self) -> None:
         self.calls: list[dict[str, str]] = []
 
+    def turn_execution_interrupt(self, _admission):
+        return None
+
     def execution_terminal_result(self, _admission):
         return None
 
@@ -414,7 +417,7 @@ async def test_startup_restores_only_the_matching_created_and_started_owner(
         terminal_status_writer=writer, session_lifecycle_guard=session_lifecycle_guard,
     )
     # 此用例只登记合成队列身份，真实消息流恢复另由持久队列集成用例验证。
-    monkeypatch.setattr(runtime._message_stream_store, "requested_interrupt_id", AsyncMock(return_value=None))
+    monkeypatch.setattr(runtime._message_stream_store, "has_unconfirmed_interrupt", AsyncMock(return_value=False))
     request = _created_request(session_id, thread_id, "job-owner-match")
     # 同 owner 的重复 created/started 保持原恢复身份，不造成第二个 Job。
     for _ in range(2):
@@ -525,7 +528,7 @@ async def test_startup_does_not_read_other_session_trace_bodies(
         raise AssertionError("执行恢复不能读取 Trace 正文")
 
     monkeypatch.setattr(store, "iter_events", unexpected_trace_read)
-    monkeypatch.setattr(runtime._message_stream_store, "requested_interrupt_id", AsyncMock(return_value=None))
+    monkeypatch.setattr(runtime._message_stream_store, "has_unconfirmed_interrupt", AsyncMock(return_value=False))
 
     assert await runtime.reconcile_stale_executions() == 0
 

@@ -31,7 +31,13 @@ def diagnostic_sink(
     def check(error: BaseException) -> None:
         cause = error.__cause__
         assert cause is not None
-        assert any(record.exc_info and record.exc_info[1] is cause for record in caplog.records)
+        # 诊断出口只交付有界文本，原始异常链由调用方保留。
+        assert any(
+            "artifact=sqlite_runtime" in record.getMessage() and record.exc_info is None
+            and f"{type(cause).__name__}: " in record.getMessage()
+            and "SQLite 运行时位置:" in record.getMessage()
+            for record in caplog.records
+        )
         assert str(target) not in str(error)
         if request.param:
             assert "diagnostic_sink_error=NotADirectoryError" in str(error)
@@ -415,9 +421,10 @@ def test_wal_rejection_keeps_reported_mode_closes_connection_and_retries(
             sqlite_state.SQLiteStateDatabase(path=state_path, schema_version=2, migrations=state_migrations)
     assert "stage=journal_mode" in str(caught.value) and "journal_mode=delete" in str(caught.value)
     assert str(state_path) not in str(caught.value) and str(state_path) in caplog.text
-    assert len(opened) == 1
-    with pytest.raises(sqlite3.ProgrammingError, match="closed"):
-        opened[0].execute("SELECT 1")
+    assert len(opened) == 2  # 只读来源预检和写入连接。
+    for connection in opened:
+        with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+            connection.execute("SELECT 1")
     assert state_path.read_bytes() == before
     diagnostic_sink(caught.value)
     with sqlite_state.SQLiteStateDatabase(path=state_path, schema_version=2, migrations=state_migrations) as recovered:

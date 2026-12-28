@@ -43,10 +43,10 @@ def _source_interactions(*, tool_loop: bool) -> list[dict[str, object]]:
             } for index, identifier in enumerate(identifiers)]})
     replies.append({"content": "回答一"})
     return [build_cassette(
-        asset_id="fork-recovery-source", model="big-pickle",
+        asset_id="fork-recovery-source", model="fixture-chat",
         url="http://127.0.0.1:1/v1/chat/completions",
         frames=chat_completion_frames(
-            response_id=f"chatcmpl-fork-recovery-{index}", model="big-pickle",
+            response_id=f"chatcmpl-fork-recovery-{index}", model="fixture-chat",
             deltas=({"role": "assistant", **reply},),
             finish_reason="tool_calls" if "tool_calls" in reply else "stop",
             usage={"prompt_tokens": 32, "completion_tokens": 8, "total_tokens": 40},

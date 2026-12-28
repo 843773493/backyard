@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import time
 from collections.abc import Callable
@@ -17,7 +18,9 @@ from backyard_plugin_sdk.request_context import (
 from fastapi import Response
 from pydantic import ValidationError
 
+from app.gateway.config import GatewayUserDataConfig
 from app.gateway.credentials import FederationCredentialStore
+from app.gateway.federation import FEDERATION_PROTOCOL_VERSION, RemoteGatewayConnection
 from app.gateway.federation.channel import ChannelHandshake, FederationChannelSession
 from app.gateway.federation.identity import FederationPeerIdentity
 from app.gateway.federation.policy import FederationPolicyStore
@@ -26,6 +29,7 @@ from app.gateway.federation.protocol import METHOD_DISCOVERY, METHOD_SKILL_SOURC
 from app.gateway.federation.rpc import FederationRpcService
 from app.gateway.federation.skill_sources import (
     GatewaySkillSourcePort,
+    GatewayUserSkillLink,
     relay_gateway_skill_sources,
 )
 from app.gateway.federation.store import (
@@ -37,7 +41,11 @@ from app.gateway.federation.workspace_port import (
 )
 from app.gateway.registry import GatewayWorkspaceRegistry, WorkspaceTarget
 from app.gateway.routes.skill_sources import _snapshot_response
-from app.gateway.runtime.skill_sources import GatewaySkillSourceOwner
+from app.gateway.runtime.skill_sources import (
+    GatewaySkillPublicationsClosed,
+    GatewaySkillSourceOwner,
+)
+from app.gateway.user_data import GatewayUserData
 from app.protocol.federation import (
     FEDERATION_AUTHORIZATION_REVOKED,
     FEDERATION_CAPABILITY_DENIED,
@@ -47,6 +55,7 @@ from app.protocol.federation import (
     FEDERATION_UNKNOWN_PEER,
     FederationError,
 )
+from app.schemas.gateway.management_targets import GatewayConnectionStateDTO
 from app.schemas.gateway.skill_sources import (
     GatewaySkillPublicationDTO,
     GatewaySkillSourcesDTO,
@@ -106,6 +115,7 @@ class _Case:
     directory: _Directory
     outbound: _DirectChannel
     inbound: FederationChannelSession
+    registries: list[GatewayWorkspaceRegistry]
 
     def request(self, **updates: object) -> dict[str, object]:
         return {"gateway_id": SPOKE, "workspace_id": WORKSPACE_ID,
@@ -165,7 +175,7 @@ async def skill_route_case(tmp_path: Path):
         outbound.remote_service, outbound.remote_session, outbound.requests = spoke, inbound, []
         await hub.adopt_outbound_channel(outbound)
         await spoke.register_channel(inbound)
-        yield _Case(hub, spoke, directory, outbound, inbound)
+        yield _Case(hub, spoke, directory, outbound, inbound, registries)
     finally:
         for service in services:
             await service.close_channels()
@@ -197,7 +207,7 @@ async def test_metadata_projects_published_owner_without_body_or_source_mutation
     assert result["status"] == 200
     metadata = GatewaySkillSourcesMetadataDTO.model_validate(result["data"])
     data = metadata.model_dump(mode="json")
-    assert data == {**original.model_dump(mode="json", exclude={"plugins"}), "entries": [{
+    assert data == {**original.model_dump(mode="json", exclude={"plugins", "user_gateway_id", "user_binding_cursor"}), "entries": [{
         key: value for key, value in entry.model_dump(mode="json").items()
         if key in {"name", "display_uri", "available", "error_code", "layer", "priority", "plugin"}
     } for entry in original.entries]}
@@ -425,3 +435,128 @@ async def test_qualified_discovery_uses_named_entry_even_when_target_also_manage
         reset_current_request_id(token)
     assert result == target and len(requests) == 1
     assert requests[0]["gateway_id"] == HUB and not other.closed
+
+
+@pytest.fixture
+async def personal_skill_route(skill_route_case, tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("BACKYARD_HOME", str(tmp_path / "home"))
+    case = skill_route_case
+    registry, peer_registry = case.registries
+    peer_registry.remove((SPOKE, WORKSPACE_ID))
+    assert not peer_registry.targets()
+    connection = RemoteGatewayConnection(
+        connection_id="registered-b", name="B", host="example.test", port=22, username="user",
+        private_key_path=None, ssh_config_host=None, remote_gateway_port=8014,
+        remote_gateway_id=SPOKE, protocol_version=FEDERATION_PROTOCOL_VERSION, source_owner="manual",
+    )
+    registry.upsert_remote_gateway(connection)
+    registry.upsert_remote_gateway(replace(connection, connection_id="other", host="other.test"))
+    case.directory.spokes += (FederationSpoke(SPOKE, "other"),)
+    registry.publish_connection_state(connection.connection_id, GatewayConnectionStateDTO(
+        generation=registry.connection_generation(connection.connection_id), status="connected", actions=[], attempt=0,
+    ))
+    config = GatewayUserDataConfig.model_validate({
+        "shared_source": {"gateway_id": SPOKE, "connection_id": connection.connection_id},
+    })
+    user_data = GatewayUserData(registry, config)
+    port = case.hub.gateway_skill_sources
+    port.user_skills = GatewayUserSkillLink(port.owner, case.hub, user_data)
+    try:
+        yield case, user_data, config
+    finally:
+        await port.user_skills.close()
+        user_data.close()
+
+
+async def test_personal_files_need_no_peer_workspace_and_only_event_wait_reads_upstream(personal_skill_route):
+    case, _, _ = personal_skill_route
+    port = case.hub.gateway_skill_sources
+    peer = case.spoke.gateway_skill_sources.owner
+    peer.bind_user_skills(gateway_id=None, generation="disabled")
+    snapshot, duplicate = await asyncio.gather(*(
+        port.execute(case.request(gateway_id=HUB, request_id=f"read-{index}")) for index in range(2)
+    ))
+    assert snapshot["data"] == duplicate["data"]
+    assert snapshot["data"]["entries"][0]["content"] == "正文 " + SPOKE
+    assert not peer.snapshot(workspace_id=WORKSPACE_ID).entries
+    await port.execute(case.request(gateway_id=HUB, kind="metadata"))
+    wait = case.request(gateway_id=HUB, kind="publication")
+    manual = await port.execute({**wait, "publication": {
+        "after_cursor": snapshot["data"]["user_binding_cursor"], "binding_only": True, "wait_ms": 1,
+    }})
+    assert not manual["data"]["changed"]
+    assert [item["kind"] for item in case.outbound.requests] == ["user_snapshot"]
+    initial = await port.execute({**wait, "publication": {}})
+    query = {"after_cursor": initial["data"]["cursor"], "wait_ms": 20}
+    notices = await asyncio.gather(*(port.execute({**wait, "publication": query}) for _ in range(2)))
+    assert all(not item["data"]["changed"] for item in notices)
+    assert all("workspace_id" not in item for item in case.outbound.requests)
+    assert [item["kind"] for item in case.outbound.requests] == ["user_snapshot", "user_publication", "user_publication"]
+
+
+async def test_personal_files_drop_late_read_after_switch_and_reject_revoked_cache(personal_skill_route):
+    case, selection, config = personal_skill_route
+    port = case.hub.gateway_skill_sources
+    request = case.request(gateway_id=HUB)
+    await port.execute(request)
+
+    def switch() -> None:
+        selection.apply(GatewayUserDataConfig())
+        assert port.owner.snapshot(workspace_id=WORKSPACE_ID).entries[0].content == "正文 " + HUB
+        selection.apply(config)
+
+    case.outbound.after_response = switch
+    with pytest.raises(GatewaySkillPublicationsClosed):
+        await port.execute(request)
+    assert not port.owner.snapshot(workspace_id=WORKSPACE_ID).entries
+    case.outbound.after_response = None
+    await port.execute(request)
+    case.hub.credential_store.issue(connection_id="registered-b", peer_gateway_id=HUB)
+    with pytest.raises(FederationError) as stale:
+        await port.execute({**request, "kind": "metadata"})
+    assert stale.value.code == FEDERATION_AUTHORIZATION_REVOKED
+    assert not port.owner.snapshot(workspace_id=WORKSPACE_ID).entries
+
+
+async def test_cached_user_skills_do_not_bypass_third_gateway_authorization(personal_skill_route):
+    case, _, _ = personal_skill_route
+    port = case.hub.gateway_skill_sources
+    await port.execute(case.request(gateway_id=HUB))
+    third = "gateway_" + "3" * 32
+    credential = case.hub.credential_store.issue(connection_id="hub-c", peer_gateway_id=third, issued_via_ssh_pairing=True)
+    incoming = FederationChannelSession(
+        transport=_UnusedTransport(), handler=case.hub.request_handler(),
+        handshake=replace(case.inbound.handshake, local_gateway_id=HUB, channel_instance_id="chan_c",
+            peer=FederationPeerIdentity(gateway_id=third, connection_id="hub-c", public_key_pem="unused"),
+            credential_digest=hashlib.sha256(credential.token.encode()).hexdigest()),
+    )
+    await case.hub.register_channel(incoming)
+    with pytest.raises(FederationError) as denied:
+        await case.hub.handle_request(method=METHOD_SKILL_SOURCES, session=incoming, deadline_at=time.time() + 5,
+            request=case.request(gateway_id=HUB, origin_gateway_id=third, nonce="untrusted-c"))
+    assert denied.value.code == FEDERATION_AUTHORIZATION_REVOKED
+    assert len(case.outbound.requests) == 1
+    assert port.owner.snapshot(workspace_id=WORKSPACE_ID).entries[0].content == "正文 " + SPOKE
+
+
+async def test_recreated_registration_reuses_content_revision_but_never_a_conditional_response(personal_skill_route):
+    case, _, _ = personal_skill_route
+    port = case.hub.gateway_skill_sources
+    request = case.request(gateway_id=HUB)
+    first = await port.execute(request)
+    conditional = {**request, "if_none_match": first["etag"]}
+    assert (await port.execute(conditional))["status"] == 304
+    registry = case.registries[0]
+    route = registry.connection_for_gateway(SPOKE, connection_id="registered-b")
+    registry.remove_remote_gateway(route.connection_id)
+    unavailable = await port.execute(conditional)
+    assert unavailable["status"] == 200 and not unavailable["data"]["available"]
+    assert unavailable["data"]["user_gateway_id"] == SPOKE and not unavailable["data"]["entries"]
+    registry.upsert_remote_gateway(route)
+    registry.publish_connection_state(route.connection_id, GatewayConnectionStateDTO(
+        generation=registry.connection_generation(route.connection_id), status="connected", actions=[], attempt=0,
+    ))
+    current = await port.execute(conditional)
+    assert current["status"] == 200 and current["etag"] != first["etag"]
+    assert current["data"]["user_binding_cursor"] != first["data"]["user_binding_cursor"]
+    assert current["data"]["revision"] == first["data"]["revision"]

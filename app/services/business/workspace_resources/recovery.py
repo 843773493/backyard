@@ -135,7 +135,9 @@ class ResourceRecovery:
             statuses[record.resource_id] = lease_status(record)
         await owner._store.save(*records)
         # 每个领域只对账自身 lease，不修改另一 owner 的运行事实。
-        await owner._leases.reconcile(statuses, kind=owner.lease_kind)
+        await owner._leases.reconcile(
+            statuses, kind=owner.lease_kind, can_release_active=owner._can_release_idle_tool_lease,
+        )
         await run_sync_shielded(release_fork_leases)
         pending_by_resource = owner._leases.leases_for_resources(owner._store.ids())
         revisions: dict[str, RecoveryVersion] = {}

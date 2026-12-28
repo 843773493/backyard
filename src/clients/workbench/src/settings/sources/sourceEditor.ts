@@ -100,10 +100,10 @@ class ConfigurationSourceFiles extends Disposable implements IFileSystemProvider
     if (!edit.baseline) throw new Error(t('settings.editor.restoredBaselineMissing'));
     return edit.owner.prepareDefinitionCopy(edit.owner.intent(edit.sourceKey, jsonc, edit.baseline), providerId, modelId, name, signal);
   }
-  previewDefinitionSync(resource: URI, jsonc: string, kind: string, definitions: ConfigDefinitionSyncRequest['definitions'], signal: AbortSignal) {
+  previewDefinitionSync(resource: URI, jsonc: string, definitions: ConfigDefinitionSyncRequest['definitions'], signal: AbortSignal) {
     const edit = this.edit(resource);
     if (!edit.baseline) throw new Error(t('settings.editor.restoredBaselineMissing'));
-    return edit.owner.previewDefinitionSync(edit.owner.intent(edit.sourceKey, jsonc, edit.baseline), kind, definitions, signal);
+    return edit.owner.previewDefinitionSync(edit.owner.intent(edit.sourceKey, jsonc, edit.baseline), definitions, signal);
   }
   async preflight(resource: URI, jsonc: string, signal?: AbortSignal, modelRef?: { provider_id: string; model_id?: string }) {
     const edit = this.edit(resource);
@@ -455,7 +455,7 @@ class ConfigurationSourceFiles extends Disposable implements IFileSystemProvider
       if (reading) { again = true; return; }
       reading = true;
       const owner = edit.owner;
-      void owner.read(edit.sourceKey, undefined, abort.signal).then(document => {
+      void owner.read(edit.sourceKey, undefined, abort.signal, 'refresh').then(document => {
         if (abort.signal.aborted || owner !== edit.owner) return;
         const changed = edit.document?.file_digest !== document.file_digest;
         this.update(resource, edit, document);

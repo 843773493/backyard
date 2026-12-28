@@ -75,7 +75,7 @@ async def test_preflight_builds_and_releases_candidates_without_invoking_model(m
 
 async def test_preflight_reports_unavailable_plan_as_recoverable_value_error(monkeypatch, plan):
     def build(config_service, model_plan, *, release, **kwargs):
-        raise RuntimeError("当前选择的模型配置不可用: provider_id=primary, model_id=default; 环境变量 OPENCODE_ZEN_API_KEY 未设置")
+        raise RuntimeError("当前选择的模型配置不可用: provider_id=primary, model_id=default; 环境变量 TEST_REPLAY_API_KEY 未设置")
 
     monkeypatch.setattr(agent_runtime, "build_model_plan_candidates", build)
     config = _ConfigProbe(plan)

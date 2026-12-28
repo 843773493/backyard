@@ -11,6 +11,7 @@ from typing import cast
 from app.core.config_sources import config_revision
 from app.core.workspace_identity import read_workspace_id
 from app.gateway.credentials import load_or_create_gateway_id
+from app.gateway.registry import REGISTRY_SCHEMA_VERSION
 from app.gateway.secrets.migrations.v1_json_to_v2_json import (
     VaultEvidence,
     migrate_secret_vault,
@@ -93,7 +94,7 @@ def migrate_credentials(
     def identity() -> str:
         owner = load_or_create_gateway_id(gateway_root / "identity.json", read_only=True)
         record = registry(gateway_root)
-        if record is None or record.get("schema_version") != 14 or record.get("gateway_id") != owner:
+        if record is None or record.get("schema_version") not in {14, REGISTRY_SCHEMA_VERSION} or record.get("gateway_id") != owner:
             raise ValueError("原 Gateway 注册身份缺失或不一致，保留原凭据")
         registered = {Path(item["root_path"]).resolve(): item["workspace_id"]
                       for item in cast(list[dict[str, str]], record["targets"])

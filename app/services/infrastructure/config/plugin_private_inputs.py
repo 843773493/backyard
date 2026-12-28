@@ -38,18 +38,26 @@ def _environment_name(value: object) -> str | None:
 
 
 def _is_reference(value: object) -> bool:
-    return isinstance(value, dict) and value.get("kind") == "plugin_secret"
+    return isinstance(value, Mapping) and value.get("kind") == "plugin_secret"
 
 
 def private_input_references(value: object) -> tuple[PluginPrivateInputReference, ...]:
     """从来源或恢复快照中提取正式插件私有引用，不解析秘密正文。"""
-    if _is_reference(value):
-        return (PluginPrivateInputReference.model_validate(value),)
-    if isinstance(value, Mapping):
-        return tuple(reference for child in value.values() for reference in private_input_references(child))
-    if isinstance(value, list):
-        return tuple(reference for child in value for reference in private_input_references(child))
-    return ()
+    references: list[PluginPrivateInputReference] = []
+
+    def visit(node: object) -> None:
+        if isinstance(node, Mapping):
+            if _is_reference(node):
+                references.append(PluginPrivateInputReference.model_validate(dict(node)))
+                return
+            for child in node.values():
+                visit(child)
+        elif isinstance(node, (list, tuple)):
+            for child in node:
+                visit(child)
+
+    visit(value)
+    return tuple(references)
 
 
 def check_private_input_source(document: object, source_key: str) -> None:
@@ -79,7 +87,7 @@ def has_parameter_references(value: object) -> bool:
         return True
     if isinstance(value, Mapping):
         return any(has_parameter_references(child) for child in value.values())
-    if isinstance(value, list):
+    if isinstance(value, (list, tuple)):
         return any(has_parameter_references(child) for child in value)
     return False
 
@@ -205,14 +213,11 @@ class PluginPrivateInputStore:
 
     @classmethod
     def workspace(cls, service: ConfigService, *, gateway_id: str, workspace_id: str) -> PluginPrivateInputStore:
-        from app.services.infrastructure.gateway_client_common import (
-            GatewayTransportConnection,
-        )
         from app.services.infrastructure.gateway_secrets.client import (
             WorkspacePluginSecrets,
         )
 
-        return cls(vault=WorkspacePluginSecrets(GatewayTransportConnection(config_service=service), gateway_id),
+        return cls(vault=WorkspacePluginSecrets(service.gateway_requests, gateway_id),
                    workspace_id=workspace_id)
 
     def write(self, *, package_id: str, plugin_id: str, parameter_pointer: str, source_key: str,

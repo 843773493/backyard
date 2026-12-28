@@ -69,6 +69,34 @@ def test_provider_failure_keeps_instance_cause_and_reason(caplog: pytest.LogCapt
     assert error.__cause__ is cause and str(cause) in caplog.text
 
 
+@pytest.mark.parametrize("field", ["messages", "input", "instructions", "tools"])
+def test_provider_does_not_repeat_echoed_request_in_public_or_diagnostic_errors(field, caplog):
+    from app.core.failures import public_error
+
+    error = RuntimeError(f'Bad request {{"{field}": "private-model-payload"}}')
+    error.__cause__ = RuntimeError("request body: private-cause")
+    mark_provider_failure(error, diagnostic_logger=logging.getLogger(__name__))
+    visible = str(public_error(error)) + execution_failure_message(error) + caplog.text
+    assert "Bad request" in visible and "已省略模型请求" in visible
+    assert "private-model-payload" not in visible and "private-cause" not in visible
+
+
+def test_provider_error_keeps_endpoint_without_query_path_or_escaped_body(caplog):
+    from app.core.failures import public_error
+
+    endpoint = "https://model.example/v1/chat/completions"
+    error = RuntimeError(
+        f"HTTP 400 {endpoint}?prompt=private-query#private-fragment /private/trace.txt "
+        r'{\"metadata\":\"private-before\",\"messages\":[\"private-model-input\"]}'
+    )
+    mark_provider_failure(error, diagnostic_logger=logging.getLogger(__name__))
+    public = str(public_error(error)) + execution_failure_message(error)
+    assert endpoint in public and endpoint in caplog.text
+    assert "/private/trace.txt" not in public and "/private/trace.txt" in caplog.text
+    for field in ("private-query", "private-fragment", "private-before", "private-model-input"):
+        assert field not in public + caplog.text
+
+
 def test_validation_exposes_field_and_reason_but_no_input(caplog: pytest.LogCaptureFixture) -> None:
     with pytest.raises(ValidationError) as caught:
         TypeAdapter(dict[str, int]).validate_python({"dynamic.field": "private-input"})

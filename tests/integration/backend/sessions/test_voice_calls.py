@@ -14,6 +14,7 @@ from tests.support.communication.cases import (
     communication_case as communication_case,  # noqa: PLC0414
 )
 from tests.support.communication.workspace import prepare_communication_workspace
+from tests.support.voice_exchange import append_confirmation
 
 
 @pytest.fixture(autouse=True)
@@ -73,7 +74,7 @@ async def live(communication_case):
             await received.put(event)
             if event["type"] == "session.close":
                 break
-            await socket.send_json({"type": event["type"] + "ed", "client_event_id": event["event_id"]})
+            await socket.send_json(append_confirmation(event))
         return socket
 
     app.router.add_post("/v1/live/sessions", create)
@@ -222,7 +223,7 @@ async def test_voice_steer_approval_pause_and_hangup(communication_case, live):
         assert pause.raise_for_status().json()["data"]["state"] == "paused"
         queued = await delegate(4, "继续检查内容")
         assert queued["job_id"] is None and queued["disposition"] == "pending_steering"
-        (await client.post(control, json={"action": "resume", "expected_execution_id": None})).raise_for_status()
+        (await client.post(control, json={"action": "resume", "expected_execution_id": None, "expected_pause_id": pause.json()["data"]["pause_id"]})).raise_for_status()
         await asyncio.to_thread(replay.acknowledged, resumed, phase, 45)
         running = await receipt("4")
         assert running["job_id"] and "继续检查内容" in json.dumps(case.request(resumed)["messages"], ensure_ascii=False)

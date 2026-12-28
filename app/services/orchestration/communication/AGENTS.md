@@ -7,7 +7,7 @@
 ```text
 communication/
 ├── service.py                 发送、Thread 活动、引导／撤回与生命周期入口
-├── inbox_admission_worker.py  target_accepted Inbox 的恢复、受理及执行对账
+├── inbox_admission_worker.py  恢复未结算收件、核对 Thread 输入回执并结清租约
 ├── reply_obligation.py        按原通信身份生成回复说明及校验成功回执
 ├── observation_service.py      冷读分页、wait deadline、目标观察与清理恢复编排
 ├── observation_cursor.py       冷观察游标的认证编码、结构校验与期限检查
@@ -18,8 +18,8 @@ communication/
 
 # 可修改内容
 
-- 唯一 InboxAdmissionWorker 的异步消费、启动/关闭、claim 恢复和收件 lease 结算。
-- binder 通过 RuntimeSourceDispatcher 将普通发送和引导提交给同一个 Thread 输入 owner。
+- 通信服务持有消费任务和 Session 锁。InboxAdmissionWorker 按原 claim 恢复，逐条交付收件结算结果，轮末汇总失败。
+- `SessionCommunicationService._submit_inbox` 通过 RuntimeSourceDispatcher 将普通发送和引导提交给同一个 Thread 输入 owner。
 - 冷读 binding lookup 与 durable observation 的编排；acceptance 事件和 backend startup 驱动同一 worker。
 - observation/page 的冻结、同调用重试、ordinal 冲突、期限清理以及生产删除 drain/隔离原记录恢复接线；持久读写仍委托原 store owner，删除定位仍委托原 catalog journal。
 
@@ -34,5 +34,5 @@ communication/
 
 - 短 claim → 释放 Session gate → 提交 Thread 输入 → 以原回执结算收件 lease。不得锁内重入准入 owner，也不得同时持有 source 与 target 两个 Session gate。
 - claim 由 store 单事务闸门保证。跨库阶段按原 admission 和 payload hash 恢复。失败保留 target_accepted 可恢复事实并显式上报。
-- binder 输入只携带冻结 inbox 投影，其中 admission_id 和 payload_hash 是 Thread 幂等对账的依据。
+- 直接提交冻结的 inbox 投影，以 admission_id 和 payload_hash 核对回执。收件受理时可以尚无 Job，实际执行归属从 Thread 队列读取。
 - 首次观察、重试、删除终结和期限清理使用同一冻结身份；过期明确返回原错误闭集，cursor 认证失败的 API/工具结果不披露内部解析细节。恢复不派生新观察或打开目标 runtime。

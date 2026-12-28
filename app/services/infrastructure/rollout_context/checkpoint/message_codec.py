@@ -1,4 +1,4 @@
-"""LangChain 消息与 v2 canonical item 的唯一适配器。
+"""LangChain 消息与 canonical item 的唯一适配器。
 
 存储层只依赖 ``MessageCodec`` 端口；本模块是 checkpoint/integration 边界，
 负责把 LangChain 的临时消息 view 转成 domain item，或从 item 恢复临时消息。
@@ -8,7 +8,7 @@
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import replace
 from functools import cache
 
@@ -28,14 +28,17 @@ from app.domain.itemized.enums import (
     SemanticKind,
     TurnScope,
 )
-from app.domain.itemized.hashing import canonical_json_bytes, content_hash
+from app.domain.itemized.hashing import canonical_json_bytes
 from app.domain.itemized.identity.item_projection import (
     ItemProjectionIdentity,
     ItemProvenanceRelation,
     ItemSourceManifest,
     ProjectionPartRef,
 )
-from app.domain.itemized.identity.tool_call_identity import provider_tool_call_id
+from app.domain.itemized.identity.tool_call_identity import (
+    provider_tool_call_id,
+    scoped_tool_call_id,
+)
 from app.domain.itemized.records import (
     CanonicalItemRecord,
     InternalDisplayPart,
@@ -265,6 +268,12 @@ class LangChainMessageCodec:
             return message_id.removeprefix("lc_run--") or None
         return None
 
+    def _declared_tool_ids(self, message: object, identity: ItemProjectionIdentity) -> frozenset[str]:
+        return frozenset(
+            provider_tool_call_id(identity, call_id)
+            for call_id in self.tool_call_ids(message) if call_id is not None
+        )
+
     def tool_message_model_call_resolver(
         self, messages: Sequence[object],
     ) -> Callable[[int], str | None]:
@@ -281,10 +290,7 @@ class LangChainMessageCodec:
                 model_call_id = model_call(index)
                 if model_call_id is not None:
                     identity = ItemProjectionIdentity(model_call_id=model_call_id)
-                    call_ids = frozenset(
-                        provider_tool_call_id(identity, call_id)
-                        for call_id in self.tool_call_ids(messages[index]) if call_id is not None
-                    )
+                    call_ids = self._declared_tool_ids(messages[index], identity)
                     if call_ids:
                         declarations[index] = (index, identity, call_ids)
                         break
@@ -314,21 +320,75 @@ class LangChainMessageCodec:
 
         return resolve
 
-    def tool_result_call_ids(self, messages: Sequence[object]) -> tuple[str, ...]:
-        """从真实 ToolMessage 与其 emitting assistant 取得结果的 scoped identity。"""
-        call_ids = []
-        resolve_model_call = self.tool_message_model_call_resolver(messages)
-        for index, message in enumerate(messages):
-            if not isinstance(message, ToolMessage):
+    def _reverse_graph_group(
+        self, messages: Sequence[object], *, checkpoint: bool,
+    ) -> Iterator[BaseMessage]:
+        """只沿当前组逆读。同次调用可分多条相邻消息声明工具，不能借用更早调用。"""
+        source = None
+        for index in range(len(messages) - 1, -1, -1):
+            message = messages[index]
+            if source is not None:
+                if not isinstance(message, AIMessage) or not message.tool_calls or self.model_call_id(message) != source:
+                    return
+                yield message
                 continue
-            model_call_id = resolve_model_call(index)
+            # 首次保存完整 Turn 时，同一快照可在工具结果之后带最终回复。
+            if checkpoint and index == len(messages) - 1 and isinstance(message, AIMessage) and not message.tool_calls:
+                continue
+            if not isinstance(message, BaseMessage):
+                raise TypeError("图消息必须是 LangChain BaseMessage")
+            yield message
+            if isinstance(message, AIMessage):
+                source = self.model_call_id(message) if message.tool_calls else None
+                if source is None:
+                    return
+            elif isinstance(message, HumanMessage) and not self.is_internal(message):
+                return
+
+    def latest_graph_group(self, messages: Sequence[object]) -> list[BaseMessage]:
+        """图节点只提交末组。已闭合的前缀由 Saver 按当前视图选取。"""
+        group = list(self._reverse_graph_group(messages, checkpoint=False))
+        group.reverse()
+        return group
+
+    def latest_tool_results(
+        self, messages: Sequence[object], *, checkpoint: bool = False,
+    ) -> dict[str, tuple[ToolMessage, str | None]]:
+        """图必须闭合当前工具组才能再次请求。只核对此组，不跨声明借用旧调用的身份。"""
+        group = self._reverse_graph_group(messages, checkpoint=checkpoint)
+        pending = []
+        source = None
+        declared: set[str] = set()
+        for message in group:
+            if isinstance(message, ToolMessage):
+                pending.append(message)
+            elif isinstance(message, AIMessage):
+                source = self.model_call_id(message)
+                if source is not None:
+                    declared.update(self._declared_tool_ids(message, ItemProjectionIdentity(model_call_id=source)))
+                break
+        if not pending:
+            return {}
+        results: dict[str, tuple[ToolMessage, str | None]] = {}
+        for message in reversed(pending):
+            model_call_id = self.model_call_id(message) or source
             identity = ItemProjectionIdentity(model_call_id=model_call_id)
-            raw_call_id = provider_tool_call_id(identity, message.tool_call_id)
-            call_ids.append(
-                f"{model_call_id}:tool-call:{raw_call_id}"
-                if model_call_id is not None else raw_call_id
-            )
-        return tuple(dict.fromkeys(call_ids))
+            raw = provider_tool_call_id(identity, message.tool_call_id)
+            if source is not None and model_call_id == source and raw not in declared:
+                for sibling in group:
+                    declared.update(self._declared_tool_ids(sibling, identity))
+                    if raw in declared:
+                        break
+            if source is not None and (model_call_id != source or raw not in declared):
+                raise RuntimeError(f"source-mismatch: 工具结果与当前模型调用声明不一致: {message.tool_call_id}")
+            key = scoped_tool_call_id(model_call_id, raw) if model_call_id is not None else raw
+            previous, _ = results.setdefault(key, (message, model_call_id))
+            if previous is not message and (
+                previous.content != message.content or previous.status != message.status
+                or previous.artifact != message.artifact or previous.name != message.name
+            ):
+                raise RuntimeError(f"source-mismatch: 同一工具调用的结果冲突: {key}")
+        return results
 
     def items_for_message(
         self,
@@ -397,11 +457,9 @@ class LangChainMessageCodec:
             raw_relations = metadata.get("provenance_relations", [])
             if not isinstance(raw_relations, list) or tuple(ItemProvenanceRelation.from_dict(entry) for entry in raw_relations) != stored.provenance_relations:
                 raise ValueError("compaction summary 的来源关系发生变化")
-            payload = {**stored.payload, "summary": data_mapping.get("content")}
-            group = (replace(stored, item_sequence=item_sequence, payload=payload,
-                             content_hash=content_hash(PayloadKind.SUMMARY, payload)),)
-            validate_group(group)
-            return group
+            if data_mapping.get("content") != stored.summary_text:
+                raise ValueError("compaction summary 不得改写已确认的派生正文")
+            return (stored,)
         role = self.message_role(message)
         internal = self.is_internal(message)
         content = data_mapping.get("content")

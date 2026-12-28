@@ -1,4 +1,4 @@
-"""ConfigAgentsMixin：ConfigService 的 agent 身份解析、默认值与 agent-runtime 配置方法族（纯搬迁）。"""
+"""解析工作区 Agent 身份、默认方案和执行配置。"""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ from app.services.infrastructure.config.state import (
     new_config_id,
 )
 from configs.inheritance import ConfigGraph
-from configs.inheritance.values import ResolvedNode, json_pointer
+from configs.inheritance.values import ResolvedNode, json_pointer, thaw
 
 if TYPE_CHECKING:
     from app.services.infrastructure.config_service import ConfigService
@@ -187,6 +187,7 @@ class ConfigAgentsMixin:
                         _validate_derived_task_references(graph, node, agent_id)
             providers = workspace.get("llm", {}).get("providers", {})
             source_graph = None
+            recipes = {}
             for plan_id, plan in llm.get("model_plans", {}).items():
                 declarations = []
                 if "primary" in plan:
@@ -202,11 +203,17 @@ class ConfigAgentsMixin:
                             continue
                         if source_graph is None:
                             source_graph = graph.at_scope(node)
-                        source_graph.resolve_provider(ref.provider_id)
                         if validate:
+                            key = (ref.provider_id, ref.model_id)
+                            if key not in recipes:
+                                source_graph.resolve_provider(ref.provider_id)
+                                recipes[key] = service._llm_resolution.resolve_model_reference(
+                                    source_graph, ref, expand_credentials=False,
+                                )
                             parameters = value.get("request_options", {}).get("parameters", {})
-                            service._llm_resolution.resolve_plan_member(source_graph, ref, parameters)
+                            LlmResolution.apply_plan_member_parameters(recipes[key], parameters)
                         else:
+                            source_graph.resolve_provider(ref.provider_id)
                             source_graph.resolve_model(ref.provider_id, ref.model_id)
                     except (ValueError, TypeError) as error:
                         raise ValueError(f"模型方案成员无效: source={source}, field={path}, {error}") from error
@@ -316,8 +323,7 @@ class ConfigAgentsMixin:
         return resolved_agent_id
 
     def list_agents(self) -> dict[str, dict[str, Any]]:
-        config = self._get_effective_config()
-        agents = config.get("agents", {})
+        agents = thaw(self.get_snapshot().read_only.get("agents", {}))
         if not isinstance(agents, dict):
             raise ValueError("agents 配置必须是对象")
         return agents
@@ -376,15 +382,11 @@ class ConfigAgentsMixin:
             agent_id = self.validate_agent_id(agent_id)
             plan_id = (self.get_workspace_default_model_plan_id(agent_id) if model_plan_id is None
                        else self.resolve_agent_model_plan_id(agent_id, model_plan_id))
-            members = LlmResolution.plan_members(snapshot.read_only, plan_id)
-            if preferred_only:
-                members = members[:1]
             return {
                 "model_plan_id": plan_id,
                 "config_revision": snapshot.revision,
                 "model_plan_name": snapshot.read_only["llm"]["model_plans"][plan_id]["name"],
-                "models": [service._llm_resolution.resolve_plan_member(snapshot.graph, ref, parameters)
-                           for ref, parameters in members],
+                "models": service._llm_resolution.plan_models(snapshot.graph, plan_id, preferred_only=preferred_only),
             }
 
     def get_agent_runtime_config(

@@ -9,6 +9,12 @@
       }
     },
     "gateway": {
+      "user_data": {
+        "shared_source": { "gateway_id": null, "connection_id": null },
+        "memory": { "enabled": true },
+        "skills": { "enabled": true },
+        "instructions": { "enabled": true }
+      },
       "plugins": {
         "sharing": {
           "entries": []

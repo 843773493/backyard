@@ -19,12 +19,11 @@ WITH origins AS MATERIALIZED (
 )
 INSERT INTO frozen.compaction_history_range_index(
     checkpoint_ns,line_start,line_count,adopted_control_sequence,item_sequence,source_session_id,source_thread_id,
-    detached_item_id,detached_revision,detached_hash
+    detached_item_id,detached_item_sequence
 )
 SELECT range.checkpoint_ns,range.line_start,range.line_count,range.adopted_control_sequence,
     item.item_sequence,range.source_session_id,range.source_thread_id,
     CASE WHEN item.item_sequence IS NULL THEN range.item_id END,
-    CASE WHEN item.item_sequence IS NULL THEN range.source_revision END,
-    CASE WHEN item.item_sequence IS NULL THEN range.content_hash END
+    CASE WHEN item.item_sequence IS NULL THEN range.item_sequence END
 FROM selected CROSS JOIN main.compaction_history_ranges range USING(checkpoint_ns,line_start)
-LEFT JOIN frozen.item_catalog item USING(item_id,source_revision,content_hash);
+LEFT JOIN frozen.item_catalog item USING(item_id,item_sequence);

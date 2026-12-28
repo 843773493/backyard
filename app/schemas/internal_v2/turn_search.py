@@ -69,7 +69,7 @@ class TurnMessageReferenceDTO(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     item_id: str = Field(min_length=1, max_length=256)
-    content_hash: str = Field(min_length=1, max_length=256)
+    item_sequence: int = Field(ge=1)
     start_codepoint: int = Field(ge=0)
     end_codepoint: int = Field(ge=1)
     category: Literal["message", "tool_result"] = "message"
@@ -176,7 +176,6 @@ class ExecutionOutputContentReference(DerivedItemReferenceDTO):
     kind: Literal["execution_output"] = "execution_output"
     execution_id: str = Field(min_length=1, max_length=256)
     item_id: str = Field(min_length=1, max_length=256)
-    content_hash: str = Field(min_length=1, max_length=256)
 
 
 ContextContentReference = Annotated[
@@ -213,7 +212,6 @@ class ThreadItemLocationDTO(BaseModel):
     model_call_id: str | None = None
     message_id: str | None = None
     semantic_kind: str
-    content_hash: str
     byte_length: int = Field(ge=0)
     turn_scope: str | None = None
 

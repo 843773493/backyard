@@ -5,11 +5,13 @@ from __future__ import annotations
 import json
 import sqlite3
 from contextlib import closing
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 from app.core.session_catalog_resolver import SessionCatalogPathResolver
 from app.core.session_catalog_store import SessionCreationRecord
+from app.core.shielded_cleanup import run_sync_shielded
 from app.domain.itemized.hashing import sha256_jcs
 from app.schemas.internal_v2.goal import (
     GoalControlOrigin,
@@ -19,10 +21,14 @@ from app.schemas.internal_v2.goal import (
     SessionGoalStateDTO,
     goal_public_view,
 )
+from app.schemas.internal_v2.task_usage import TaskJobAccountingDTO
 from app.services.infrastructure.workspace_state_store import WorkspaceStateStore
 
 if TYPE_CHECKING:
     from contextlib import AbstractContextManager
+    from threading import RLock
+
+    from cachetools import LRUCache
 
 _COMMON_FIELDS = {"goal_id", "session_id", "thread_id", "created_at", "updated_at", "objective", "token_budget"}
 
@@ -32,9 +38,17 @@ class GoalOperationReplayError(RuntimeError):
         self.result = result
 
 
+@dataclass(slots=True)
+class _GoalModelSlot:
+    state: GoalModelState | None
+    published_thread_id: str | None = None
+
+
 class TaskGoals:
     _store: WorkspaceStateStore
     _paths: SessionCatalogPathResolver | None
+    input_publication_lock: RLock
+    _goal_model_states: LRUCache[str, _GoalModelSlot]
     workspace_id: str
 
     def _transaction(self) -> AbstractContextManager[sqlite3.Connection]:
@@ -164,15 +178,55 @@ class TaskGoals:
                 dict(zip(("goal_id", "lifecycle", "status", "control_revision"), row, strict=True)))
 
     def goal_model_state(self, session_id: str) -> GoalModelState | None:
-        """只读槽位最新控制事实，不加载定义历史或逐 Job 账户。"""
+        """首读和控制写入共用发布锁，空槽位也只核对一次。逐 Job 账户不在此复用。"""
+        with self.input_publication_lock:
+            if session_id not in self._goal_model_states:
+                self._goal_model_states[session_id] = _GoalModelSlot(self._read_goal_model_state(session_id))
+            state = self._goal_model_states[session_id].state
+            return state.model_copy() if state is not None else None
+
+    async def goal_model_input(self, session_id: str, thread_id: str) -> tuple[GoalModelState | None, bool]:
+        """热读不排线程池；冷读或写入竞争后在事件循环重新确认本次控制版本。"""
+        while True:
+            if self.input_publication_lock.acquire(blocking=False):
+                try:
+                    slot = self._goal_model_states.get(session_id)
+                    if slot is not None:
+                        state = slot.state.model_copy() if slot.state is not None else None
+                        return state, slot.published_thread_id == thread_id
+                finally:
+                    self.input_publication_lock.release()
+            await run_sync_shielded(self.goal_model_state, session_id)
+
+    def confirm_goal_publication(self, session_id: str, thread_id: str, state: GoalModelState) -> bool:
+        """只复用当前版本在本 Thread 的发布事实，工具授权仍逐次核对模型实际消费。"""
+        with self.input_publication_lock:
+            slot = self._goal_model_states.get(session_id)
+            if slot is None or slot.state != state:
+                return False
+            slot.published_thread_id = thread_id
+            return True
+
+    def goal_job_accounting(self, goal_id: str, job_id: str) -> TaskJobAccountingDTO | None:
+        """只读取当前 Job 的计量水位和执行引用，完整账本由提交记账的事务读取。"""
+        with closing(self._store.connection()) as connection:
+            row = connection.execute(
+                "SELECT job.value FROM persistent_tasks t, json_each(t.application_json,'$.accounted_jobs') job "
+                "WHERE t.workspace_id=? AND t.task_id=? AND t.application_type='goal' "
+                "AND t.retired_at IS NULL AND job.key=?",
+                (self.workspace_id, goal_id, job_id),
+            ).fetchone()
+        return TaskJobAccountingDTO.model_validate_json(row[0]) if row is not None else None
+
+    def _read_goal_model_state(self, session_id: str) -> GoalModelState | None:
         with closing(self._store.connection()) as connection:
             row = connection.execute(
                 "SELECT t.task_id,json_extract(t.application_json,'$.control_revision'),"
                 "COALESCE(json_extract(t.application_json,'$.control_origin'),'unknown'),"
                 "CASE WHEN t.retired_at IS NULL THEN json_extract(t.application_json,'$.status') ELSE 'cleared' END,"
                 "CASE WHEN t.retired_at IS NULL THEN json_extract(d.configuration_json,'$.objective') END,"
-                "CASE WHEN t.retired_at IS NULL THEN json_extract(d.configuration_json,'$.token_budget') END "
-                "FROM persistent_tasks t JOIN persistent_task_definitions d "
+                "CASE WHEN t.retired_at IS NULL THEN json_extract(d.configuration_json,'$.token_budget') END,d.task_id "
+                "FROM persistent_tasks t LEFT JOIN persistent_task_definitions d "
                 "ON d.task_id=t.task_id AND d.definition_revision=t.definition_revision "
                 "WHERE t.workspace_id=? AND t.owner_session_id=? AND t.application_type='goal' "
                 "ORDER BY t.retired_at IS NOT NULL, CAST(json_extract(t.application_json,'$.control_revision') AS INTEGER) DESC LIMIT 1",
@@ -180,7 +234,9 @@ class TaskGoals:
             ).fetchone()
         if row is None:
             return None
-        goal_id, revision, origin, status, objective, budget = row
+        goal_id, revision, origin, status, objective, budget, definition = row
+        if definition is None:
+            raise RuntimeError("Goal 当前任务缺少不可变定义")
         return GoalModelState(goal_id=goal_id, control_revision=revision, control_origin=origin,
                               status=status, objective=objective, token_budget=budget)
 
@@ -207,14 +263,21 @@ class TaskGoals:
                  lifecycle, goal.created_at.isoformat(), goal.updated_at.isoformat(), goal.session_id, state_json),
             )
             revision = 1
+            invalidate = True
         else:
             if row["owner_session_id"] != goal.session_id:
                 raise RuntimeError("Goal 任务身份属于其它 Session")
             revision = row["definition_revision"] + (row["configuration_json"] != definition_json)
-            control_changed = (json.loads(row["application_json"]).get("control_revision", 0) != goal.control_revision
+            previous = json.loads(row["application_json"])
+            control_changed = (previous.get("control_revision", 0) != goal.control_revision
                                or row["configuration_json"] != definition_json or row["lifecycle"] != lifecycle)
+            invalidate = (control_changed or previous["status"] != goal.status
+                          or previous.get("control_origin", "unknown") != goal.control_origin)
             connection.execute("UPDATE persistent_tasks SET revision=revision+?,definition_revision=?,lifecycle=?,application_json=?,updated_at=? WHERE task_id=?",
                                (int(control_changed), revision, lifecycle, state_json, goal.updated_at.isoformat(), goal.goal_id))
+        # 事务退出前失效，回滚时下次冷读原值。单纯结算用量不改变控制投影。
+        if invalidate:
+            self._goal_model_states.pop(goal.session_id, None)
         if row is None or revision != row["definition_revision"]:
             connection.execute("INSERT INTO persistent_task_definitions VALUES (?,?,?)", (goal.goal_id, revision, definition_json))
 
@@ -314,6 +377,7 @@ class TaskGoals:
             state["control_revision"] = actual + 1
             state["control_origin"] = origin
             state["sync_version"] = self._slot_sync_version(connection, self.workspace_id, session_id) + 1
+            self._goal_model_states.pop(session_id, None)
             connection.execute(
                 "UPDATE persistent_tasks SET retired_at=?,application_json=?,updated_at=? WHERE task_id=?",
                 (datetime.now(UTC).isoformat(), json.dumps(state, ensure_ascii=False),
@@ -336,6 +400,9 @@ class TaskGoals:
         return self.goal_clear_versioned(session_id, expected)[0]
 
     def goal_list(self) -> list[SessionGoalStateDTO]:
+        # worker 启动恢复时，停机期间的写入不在本实例的发布范围内。
+        with self.input_publication_lock:
+            self._goal_model_states.clear()
         # 发布可见性归原 catalog；preparing、aborted、deleting 均不能被恢复调度。
         active = {node.node_id: node.main_thread_id for node in self._goal_paths().list_nodes(kind="session")
                   if node.state == "active"}

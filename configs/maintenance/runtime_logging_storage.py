@@ -80,13 +80,12 @@ from configs.migrations.workspace.v6_sqlite_to_v7_sqlite import (
 from configs.migrations.workspace.v7_jsonc_to_v7_jsonc import without_legacy_team
 from configs.migrations.workspace.v7_sqlite_to_v7_sqlite import (
     has_dev_request_log_snapshot,
+    has_insiders_memory_default,
     has_legacy_naming_snapshot,
     has_legacy_team_snapshot,
-    # backyard.migrations:workspace.config:7:7
-    # backyard.plan:runtime-config
-    # backyard.artifact:sqlite-snapshot
     migrate_v7_request_log_snapshot,
     migrate_v7_workspace_snapshot,
+    verified_snapshot_revision,
 )
 from configs.runtime import require_current_workspace_config
 
@@ -202,13 +201,20 @@ def prepare_workspace_v7_snapshot(
     )
 
 
+# backyard.migrations:workspace.config:7:7
+# backyard.plan:runtime-config
+# backyard.artifact:sqlite-snapshot
 def prepare_workspace_v7_maintenance_snapshot(
     plan: RuntimeLoggingMigrationPlan, source_path: Path,
-    payload: dict[str, object], baseline: dict[str, object], *, project_root: Path | None,
+    payload: dict[str, object], baseline: dict[str, object], expected_digest: str | None, *, project_root: Path | None,
     file_digests: dict[str | None, str | None] | None = None,
 ) -> tuple[dict[str, object], dict[str, object], str]:
     user = next(item.path for item in plan.inputs if item.domain == "workspace" and item.kind == "file"
                 and item.key == "workspace.jsonc")
+    if has_insiders_memory_default(baseline) and verified_snapshot_revision(
+        payload, baseline, workspace_root=source_path.parents[2], user=user, project_root=project_root,
+    ) != expected_digest:
+        raise ValueError(f"Workspace 1.0.23 原快照摘要不一致，保留原件: {source_path}")
     convert = migrate_v7_request_log_snapshot if has_dev_request_log_snapshot(baseline) else migrate_v7_workspace_snapshot
     return convert(
         payload, baseline, workspace_root=source_path.parents[2], user=user, project_root=project_root,
@@ -250,9 +256,9 @@ def migrate_database(
     workspace_v6_upgrade = domain == "workspace" and any(
         item.path == source_path and item.config_version == 6 for item in plan.inputs
     )
-    workspace_v7_maintenance = domain == "workspace" and any(
-        item.path == source_path and (item.upgrades_dev_request_logs or item.retires_workspace_team
-                                     or item.retires_workspace_naming) for item in plan.inputs
+    # 私有输入先独立提交已核验的引用，启动流程重读计划后才转换内置策略。
+    workspace_v7_maintenance = not private_inputs and domain == "workspace" and any(
+        item.path == source_path and item.maintains_workspace_v7 for item in plan.inputs
     )
     if not private_inputs and domain == "workspace" and not (workspace_upgrade or workspace_v6_upgrade or workspace_v7_maintenance):
         return
@@ -354,7 +360,7 @@ def migrate_database(
     converting_workspace = convert_workspace_snapshot is not None and payload.get("config_version") == 6
     converting_v7 = convert_v7_snapshot is not None and payload.get("config_version") == 7 and (
         has_dev_request_log_snapshot(baseline) or has_legacy_team_snapshot(payload, baseline)
-        or has_legacy_naming_snapshot(payload, baseline)
+        or has_legacy_naming_snapshot(payload, baseline) or has_insiders_memory_default(baseline)
     )
     projected = private_inputs.get(("active", domain)) if private_inputs else None
     if (projected is None and not converting_workspace and not converting_v7 and not retiring_gateway_fields and payload == changed and not references
@@ -383,7 +389,7 @@ def migrate_database(
         changed, baseline, effective_digest = convert_workspace_snapshot(payload, baseline)
         digests.update({key: detail["layer_digest"] for key, detail in baseline.items() if isinstance(detail, dict)})
     if convert_v7_snapshot is not None and converting_v7:
-        changed, baseline, effective_digest = convert_v7_snapshot(payload, baseline)
+        changed, baseline, effective_digest = convert_v7_snapshot(payload, baseline, old["effective_digest"])
         digests.update({key: detail["layer_digest"] for key, detail in baseline.items() if isinstance(detail, dict)})
     if retiring_gateway_fields:
         migrate_gateway_v6_baseline(
@@ -431,7 +437,7 @@ def _migrate_pending(
         [dict[str, object], dict[str, object]], tuple[dict[str, object], dict[str, object], str]
     ] | None = None,
     convert_v7_snapshot: Callable[
-        [dict[str, object], dict[str, object]], tuple[dict[str, object], dict[str, object], str]
+        [dict[str, object], dict[str, object], str], tuple[dict[str, object], dict[str, object], str]
     ] | None = None,
     active_digest_change: tuple[str, str] | None = None,
     private_inputs: dict[tuple[str, str], LoggingMigrationInput] | None = None,
@@ -464,10 +470,10 @@ def _migrate_pending(
             payload, baseline, digest = convert_workspace_snapshot(original, baseline)
         converting_v7 = convert_v7_snapshot is not None and original.get("config_version") == 7 and (
             has_dev_request_log_snapshot(baseline) or has_legacy_team_snapshot(original, baseline)
-            or has_legacy_naming_snapshot(original, baseline)
+            or has_legacy_naming_snapshot(original, baseline) or has_insiders_memory_default(baseline)
         )
         if convert_v7_snapshot is not None and converting_v7:
-            payload, baseline, digest = convert_v7_snapshot(original, baseline)
+            payload, baseline, digest = convert_v7_snapshot(original, baseline, row["effective_digest"])
         if domain == "gateway" and original.get("config_version") == 6:
             migrate_gateway_v6_baseline(
                 baseline, project_root=project_root, file_digests=dict(file_digests.values()),

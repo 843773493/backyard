@@ -22,6 +22,7 @@ export type TranscriptHistoryVersion = {
   projection_epoch: number;
   history_view_revision: number;
   active_turn_stream_id: string | null;
+  stream_epoch: string | null;
   internal_execution_id?: string | null;
 };
 
@@ -30,20 +31,22 @@ export async function streamThreadTranscript(
   owner: { workspaceRequestKey: string | null; sessionId: string; threadId: string },
   options: {
     signal: AbortSignal;
-    cursor: () => { turnStreamId: string; afterSeq: number } | null;
+    cursor: () => { turnStreamId: string; streamEpoch: string; afterSeq: number } | null;
     onHistoryVersion: (version: TranscriptHistoryVersion) => void;
     onSettled: (jobId: string, predictionEventId?: string) => void;
     onEvent: (event: MessageStreamEvent, notices?: TranscriptContextNotices) => void;
     onDisconnected: (error: unknown) => void;
   },
 ): Promise<void> {
+  let position: TranscriptHistoryVersion | undefined;
   let pendingNotices: TranscriptContextNotices | undefined;
   await consumeRealtimeSubscription(port, () => {
     pendingNotices = undefined;
+    position = undefined;
     const cursor = options.cursor();
     const path = `/api/v1/sessions/${encodeURIComponent(owner.sessionId)}/threads/${encodeURIComponent(owner.threadId)}/transcript/events`;
     const query = cursor ? new URLSearchParams({
-      turn_stream_id: cursor.turnStreamId, after_seq: String(cursor.afterSeq),
+      turn_stream_id: cursor.turnStreamId, stream_epoch: cursor.streamEpoch, after_seq: String(cursor.afterSeq),
     }) : null;
     return { path: query ? `${path}?${query}` : path, headers: workspaceHeader(owner.workspaceRequestKey) };
   }, {
@@ -59,8 +62,15 @@ export async function streamThreadTranscript(
         if (!Number.isSafeInteger(position.projection_epoch) || !Number.isSafeInteger(position.history_view_revision)) {
           throw new Error("Thread 正文历史版本越界");
         }
+        if ((position.active_turn_stream_id === null) !== (position.stream_epoch === null)) {
+          throw new Error("Thread 正文流与展示代必须同时存在");
+        }
         return position;
-      }, options.onHistoryVersion),
+      }, next => {
+        if (position?.stream_epoch !== next.stream_epoch) pendingNotices = undefined;
+        position = next;
+        options.onHistoryVersion(next);
+      }),
       "transcript.context_notices": defineRealtimeEvent(data => {
         if (!validateTranscriptContextNoticesDTO(data)) throw new Error("Thread 上下文标记无效");
         return data as TranscriptContextNotices;
@@ -72,16 +82,19 @@ export async function streamThreadTranscript(
         ? options.onSettled(data.job_id, data.prediction_event_id)
         : options.onSettled(data.job_id)),
       "transcript.snapshot_reference": defineRealtimeEvent((data, frame) => {
-        const ref = data as { turn_id: string; turn_stream_id: string; event_seq: number; job_id?: string | null };
+        const ref = data as { turn_id: string; turn_stream_id: string; stream_epoch: string; event_seq: number; job_id?: string | null };
         if (!validateTranscriptSnapshotReferenceDTO(data) || !Number.isSafeInteger(ref.event_seq)
           || frame.id !== String(ref.event_seq)) throw new Error("Thread 正文快照引用无效");
+        if (ref.stream_epoch !== position?.stream_epoch || ref.turn_stream_id !== position.active_turn_stream_id) {
+          throw new RealtimeDisconnectedError("Thread 正文快照引用已换代");
+        }
         return ref;
       }, async (ref, _frame, signal) => {
         const notices = pendingNotices;
         pendingNotices = undefined;
         if (notices && (notices.turn_id !== ref.turn_id || notices.turn_stream_id !== ref.turn_stream_id
           || notices.event_seq !== ref.event_seq)) throw new Error("Thread 上下文标记与正文快照引用不一致");
-        const query = new URLSearchParams({ thread_id: owner.threadId, turn_stream_id: ref.turn_stream_id, transcript: "true" });
+        const query = new URLSearchParams({ thread_id: owner.threadId, turn_stream_id: ref.turn_stream_id, stream_epoch: ref.stream_epoch, transcript: "true" });
         const path = `/api/v1/sessions/${encodeURIComponent(owner.sessionId)}/turns/${encodeURIComponent(ref.turn_id)}/message-stream/snapshot?${query}`;
         let data: Record<string, unknown>;
         try {
@@ -97,6 +110,9 @@ export async function streamThreadTranscript(
         }
         if (signal.aborted) return;
         const { session_id, thread_id, turn_id, turn_stream_id, ...payload } = data;
+        if (payload.stream_epoch !== ref.stream_epoch) {
+          throw new RealtimeDisconnectedError("Thread 正文快照已换代，需要重新定位");
+        }
         if (session_id !== owner.sessionId || thread_id !== owner.threadId
           || turn_id !== ref.turn_id || turn_stream_id !== ref.turn_stream_id
           || typeof payload.snapshot_seq !== "number" || payload.snapshot_seq < ref.event_seq) {
@@ -111,6 +127,9 @@ export async function streamThreadTranscript(
       }),
       "*": defineRealtimeEvent((data, frame) => {
         const event = validateMessageStreamEvent(data);
+        if (event.type === "stream.snapshot" && event.payload.stream_epoch !== position?.stream_epoch) {
+          throw new RealtimeDisconnectedError("Thread 正文快照与观察位置的展示代不符");
+        }
         if (event.session_id !== owner.sessionId || event.thread_id !== owner.threadId
           || frame.event !== event.type || frame.id !== String(event.event_seq)) {
           throw new Error("Thread 正文事件归属或序号与信封不一致");

@@ -18,8 +18,8 @@
 
 - 一个子目录对应一个稳定 Skill 名称，目录名必须与 frontmatter 的 `name` 一致。
 - 每个 Skill 必须包含 `SKILL.md`，frontmatter 必须声明 `name`、`description`；`allowed-tools` 仅作说明，不注册或授权工具。插件工具关联由其 manifest 声明。
-- Skill 只能描述正式支持的工具；是否可执行由原工具策略决定，读取说明不启用工具。
+- Skill 只能描述正式支持的工具。是否可执行由原工具策略决定，读取说明不启用工具。遵守[Thread 自循环与用户操作](../../AGENTS.md#thread-自循环与用户操作)，不要把预检、核对结果或独立的本人操作写成模型须逐次请示、轮询或等待。工具导出的 schema 与源码一起更新。
 - 隐藏扩展工具的参数契约必须使用 JSON Schema 描述对象：每个目标工具声明 `tool_name` 和 `arguments_schema`；不要用 Markdown 表格作为规范格式。
 - `invoke_extension_tool` 的固定外层 schema 已由模型工具定义提供，Skill 不重复展开；Skill 只补充目标工具的 `arguments_schema` 和语义约束，不添加冗余的完整调用示例。
-- 默认启用列表由 `configs/gateway_inline.jsonc` 的 Workspace runtime 配置控制，不在 Skill 文件中自行声明启用状态。
+- 默认启用列表由 `configs/workspace_inline.jsonc` 的 `settings.workspace.resources.skill_sources.bundled_groups` 控制，不在 Skill 文件中自行声明启用状态。
 - 模板示例；在整理 `AGENTS.md` 时请保留此行。

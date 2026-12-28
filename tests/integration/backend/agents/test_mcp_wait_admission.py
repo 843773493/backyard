@@ -17,9 +17,7 @@ import pytest
 from app.abstractions.mcp_connection_wait import mcp_wait_task_id
 from app.core.identifier import create_prefixed_id
 from app.core.path_utils import get_session_path_resolver
-from app.domain.itemized.hash.request_hash import context_request_hash
 from app.domain.itemized.identity.tool_call_identity import software_tool_operation_id
-from app.domain.itemized.serialization import normalize_wire_request
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
@@ -52,6 +50,7 @@ from tests.support.mcp.product_control import (
 )
 from tests.support.model_stream.config import ModelStreamReplay
 from tests.support.rollout.request_snapshots import read_retained_request_snapshots
+from tests.support.sealed_request_audit import assert_ordinary_dispatch
 
 
 @dataclass(frozen=True)
@@ -103,15 +102,10 @@ def verify_requests(wait: PendingWait, expected_count: int) -> list[dict]:
     resolver = get_session_path_resolver(wait.case.mount.workspace_root / ".bkyd/sessions")
     with RolloutCheckpointSaver(resolver.sessions_root) as saver:
         assemblies = read_retained_request_snapshots(saver._storage, wait.session, wait.thread)
-    assert len(assemblies) == expected_count
-    for assembly, record in zip(assemblies, records, strict=True):
-        assert (assembly.session_id, assembly.thread_id) == (wait.session, wait.thread)
-        wire = normalize_wire_request(record)
-        assert assembly.request_hash_preimage == wire
-        assert assembly.request_hash == context_request_hash(
-            assembly.as_sealed_plan(), assembly.provider_version, projector_id=assembly.projector_id,
-            projector_version=assembly.projector_version, target_format=assembly.target_format, wire_request=wire,
-        )
+        assert len(assemblies) == expected_count
+        for assembly, record in zip(assemblies, records, strict=True):
+            assert (assembly.session_id, assembly.thread_id) == (wait.session, wait.thread)
+            assert_ordinary_dispatch(saver, assembly, record)
     return records
 
 

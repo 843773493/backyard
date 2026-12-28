@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import sqlite3
 import subprocess
@@ -13,6 +12,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import httpx
+import pytest
 
 from app.core.path_utils import get_session_path_resolver
 from app.core.resource_uri import resource_display_uri
@@ -55,7 +55,14 @@ from tests.e2e.system.agent.context.test_provider_provenance import (
 from tests.e2e.system.agent.context.test_provider_provenance import (
     provenance_gateway as provenance_gateway,  # noqa: PLC0414
 )
-from tests.support.api_helpers import patch_main_thread_selection, with_message_run_operation_id
+from tests.support.api_helpers import (
+    patch_main_thread_selection,
+    with_message_run_operation_id,
+)
+from tests.support.model_stream.config import ModelStreamReplay
+from tests.support.model_stream.config import (
+    fixed_provider as fixed_provider,  # noqa: PLC0414
+)
 from tests.support.processes.workspace import terminate_process
 
 
@@ -102,8 +109,7 @@ def _canonical_pairs(
         assert tool_result.response_metadata["tool_outcome"] == "success"
         assert tool_result.tool_call_id == provider_tool_call_id(call.projection_identity, call.tool_call_id)
         assert isinstance(tool_result.content, str)
-        assert all(line in tool_result.content for line in body.splitlines())
-        assert f"sha256:{hashlib.sha256(body.encode()).hexdigest()}" in tool_result.content
+        assert tool_result.content == f"     1\t{body.rstrip()}"
         raw_carriers = [item for item in raw_items
                         if item.projection_identity is not None
                         and item.projection_identity.model_call_id == model_call_id]
@@ -166,9 +172,11 @@ def _wire_pairs(snapshot: ContextAssemblySnapshot, pairs: list[dict]) -> None:
     assert order == [entry for pair in pairs for entry in (("call", pair["wire_id"]), ("result", pair["wire_id"]))]
 
 
+@pytest.mark.upstream("model", model_plan="backup-3")
 async def test_real_provider_follows_tool_results_and_preserves_cold_history(
     client: httpx.AsyncClient, e2e_workspace_root_path: str, e2e_backend_process: subprocess.Popen[str],
     provenance_backend_start: Callable[[str], subprocess.Popen[str]], provenance_artifacts: Path,
+    fixed_provider: ModelStreamReplay | None,
 ) -> None:
     artifacts = provenance_artifacts
     workspace = Path(e2e_workspace_root_path)
@@ -191,8 +199,14 @@ async def test_real_provider_follows_tool_results_and_preserves_cold_history(
     _save(artifacts / "input-chain.json", {"uris": uris, "bodies": bodies, "marker": marker, "prompt": prompt})
     session = _response(await client.post("/api/v1/sessions", json={"title": "真实 Provider 多次工具循环"}), artifacts / "created-session.json")["data"]
     session_id, thread_id = session["session_id"], session["thread_id"]
-    session = _response(await patch_main_thread_selection(client, session_id, model_plan_id="backup-3"), artifacts / "selected-model.json")["data"]
-    assert session["model_plan_id"] == "backup-3"
+    selection = _response(await patch_main_thread_selection(client, session_id, model_plan_id="backup-3"), artifacts / "selected-model.json")["data"]
+    assert selection["model_plan_id"] == "backup-3" and selection["thread_id"] == thread_id
+    if fixed_provider:
+        fixed_provider.plan_responses(session_id, thread_id, [
+            *[[{"type": "function_call", "name": "read_file", "id": f"fc-file-{i}", "call_id": f"call-file-{i}",
+                "arguments": json.dumps({"path": uri}), "status": "completed"}] for i, uri in enumerate(uris)],
+            marker, marker,
+        ])
     desired = ToolSelectionStore(backyard_root=workspace / ".bkyd").snapshot("default")
     sent = _response(await client.post(f"/api/v1/sessions/{session_id}/messages", json=with_message_run_operation_id({
         "message": {"content": prompt}, "run": {"mode": "single_agent", "agent_id": "default"},
@@ -218,7 +232,7 @@ async def test_real_provider_follows_tool_results_and_preserves_cold_history(
         for attempt_index, attempt in enumerate(attempts):
             snapshot, receipt = _audit_attempt(log, attempt, thread_node,
                 session_id=session_id, thread_id=thread_id, desired_revision=desired.revision,
-                artifacts=artifacts, ordinal=f"{ordinal + 1}-attempt-{attempt_index + 1}")
+                replay=fixed_provider, artifacts=artifacts, ordinal=f"{ordinal + 1}-attempt-{attempt_index + 1}")
             assert snapshot.turn_id == pairs[0]["turn_id"]
             _wire_pairs(snapshot, pairs[:ordinal])
             if ordinal < 3:
@@ -285,7 +299,7 @@ async def test_real_provider_follows_tool_results_and_preserves_cold_history(
     continued_job = await _terminal_job(client, continued["job_id"], artifacts / "continued-job.json")
     assert continued_job["status"] in {"completed", "succeeded"}, continued_job
     continued_calls = _audit_calls(session_node, thread_node, session_id=session_id, thread_id=thread_id,
-        job_id=continued["job_id"], desired_revision=desired.revision, artifacts=artifacts, ordinal=2, succeeded=True)
+        job_id=continued["job_id"], desired_revision=desired.revision, artifacts=artifacts, replay=fixed_provider, ordinal=2, succeeded=True)
     for snapshot, receipt in continued_calls:
         assert snapshot.turn_id != successful[-1].turn_id
         _wire_pairs(snapshot, pairs)
@@ -306,5 +320,6 @@ async def test_real_provider_follows_tool_results_and_preserves_cold_history(
         "status": "passed", "session_id": session_id, "thread_id": thread_id, "job_id": sent["job_id"],
         "marker": marker, "pairs": pairs, "calls": [receipt for _, receipt in audited],
         "continued_job_id": continued["job_id"], "continued_calls": [receipt for _, receipt in continued_calls],
-        "boundary": "real_gateway_backend_external_provider_async_execution_safe_restart",
+        "boundary": "real_gateway_backend_async_execution_safe_restart",
+        "model_source": "handwritten" if fixed_provider else "provider",
     })

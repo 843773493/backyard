@@ -24,7 +24,7 @@ def test_activation_payload_read_reuses_its_snapshot_and_verified_digest(
     sealed = read_retained_request_snapshots(saver._storage, session, thread)[-1]
     activation = saver.load_sealed_resource_activation(
         session, thread_id=thread, assembly_id=sealed.assembly_id,
-        plan_hash=sealed.plan_hash, request_hash=sealed.request_hash,
+        model_call_id=sealed.model_call_id,
     )
     binding = next(binding for binding in activation.bindings
                    if binding.resource_kind == "skill" and binding.facet == "activation")

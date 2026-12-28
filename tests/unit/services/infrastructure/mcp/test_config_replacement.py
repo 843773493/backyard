@@ -511,6 +511,18 @@ async def test_plugin_disable_freezes_new_qualification_without_waiting_for_old_
         await owner.shutdown()
 
 
+def test_approval_edit_cannot_dispatch_one_call_on_two_connections(replacement_case):
+    case = replacement_case
+    original, use = case.reserve()
+    edited = case.owner.binding_snapshot().resolve("mcp__beta__echo")
+    assert original.connection_ref != edited.connection_ref
+    with case.owner.execution_handles.execution_target(edited, use) as execution:
+        execution.started = True
+        with pytest.raises(ExtensionTargetResolutionError), case.owner.execution_handles.execution_target(original, use):
+            pytest.fail("同一审批调用已按编辑后的目标派发，不能并发派给原目标")
+        execution.result_confirmed = True
+
+
 async def test_turn_inherits_original_qualification_without_granting_another_execution(replacement_case):
     case = replacement_case
     scope = LifetimeScope("original-execution")
@@ -531,9 +543,8 @@ async def test_turn_inherits_original_qualification_without_granting_another_exe
         binding, session_id="session", thread_id="thread", model_call_id="next-model",
         execution_id="original-execution", execution_scope=scope,
     ) as retain:
-        prepared, = [lease for lease in owner._leases.leases_for_resource(original.resource_id)
-                     if lease.lease_id.startswith("mcp-prepared:")]
-        assert prepared.expires_at == original.expires_at
+        retained, = owner._leases.leases_for_resource(original.resource_id)
+        assert retained == original
         retain([])
     other_scope = LifetimeScope("other-execution")
     case.scopes.append(other_scope)
@@ -561,8 +572,17 @@ async def test_expired_execution_can_finish_model_response_without_renewing_tool
         execution_id="expired-execution", execution_scope=scope,
     ) as retain:
         retain([])
+    with owner.execution_handles.reserve_model_call(
+        binding, session_id="session", thread_id="thread", model_call_id="approval",
+        execution_id="expired-execution", execution_scope=scope,
+    ) as retain:
+        retain([{"name": "invoke_extension_tool", "id": "pending", "args": {"tool_name": target.target_id}}])
     qualification, = owner._leases.leases_for_resource(target.connection_ref)
     await asyncio.sleep(1.1)
+    pending = McpResourceUse("holder", software_tool_operation_id("mcp_call", "session", "thread", "approval", "pending"),
+                             "session", "thread", "approval")
+    with pytest.raises(ExtensionTargetResolutionError, match="资格已到期"), owner.execution_handles.execution_target(target, pending):
+        pytest.fail("迟到的审批不能对已到期的目标发起调用")
     assert owner._leases.get_lease(qualification.lease_id).status == "released"
     with owner.execution_handles.reserve_model_call(
         binding, session_id="session", thread_id="thread", model_call_id="after-expiry",

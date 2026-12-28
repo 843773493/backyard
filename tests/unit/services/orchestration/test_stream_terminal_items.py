@@ -137,7 +137,7 @@ async def test_unknown_tool_terminal_paths_keep_registered_provider_identity(
     assert runtime.writer is not None
     terminal_events = [
         call.args[1]
-        for call in runtime.writer.commit.await_args_list
+        for call in runtime.writer.emit.await_args_list
         if call.args[0] == "tool.completed"
     ]
     assert len(terminal_events) == 1
@@ -200,7 +200,7 @@ async def test_sinkless_display_tool_completion(stream_writer) -> None:
         result="展示结果",
     )
 
-    event_type, payload = writer.commit.await_args.args
+    event_type, payload = writer.emit.await_args.args
     assert event_type == "tool.completed"
     assert payload["tool_name"] == "shell"
     assert payload["result"] == "展示结果"
@@ -322,25 +322,25 @@ async def test_tool_result_completion_is_serialized_across_tool_end_and_provider
     assert completion.tool_outcome == "success"
     assert [
         call.args[0]
-        for call in writer.commit.await_args_list
+        for call in writer.emit.await_args_list
         if call.args[0] in {"tool_call.completed", "tool.started", "tool.completed"}
     ] == ["tool_call.completed", "tool.started", "tool.completed"]
     tool_call_completion = next(
         call.args[1]
-        for call in writer.commit.await_args_list
+        for call in writer.emit.await_args_list
         if call.args[0] == "tool_call.completed"
     )
     assert tool_call_completion["completion_reason"] == "tool_started"
     tool_completion = next(
         call.args[1]
-        for call in writer.commit.await_args_list
+        for call in writer.emit.await_args_list
         if call.args[0] == "tool.completed"
     )
     assert tool_completion["tool_execution_id"] == "exec_1"
     assert tool_completion["completion_reason"] == "tool_completed"
     assert [
         call.args[0]
-        for call in writer.commit.await_args_list
+        for call in writer.emit.await_args_list
         if call.args[0] == "tool.completed"
     ] == ["tool.completed"]
 
@@ -496,7 +496,7 @@ async def test_late_provider_delta_does_not_enter_next_model_call(
     )
     assert [
         (call.kwargs["model_call_id"], call.args[1]["text"])
-        for call in runtime.writer.commit.await_args_list
+        for call in runtime.writer.emit.await_args_list
         if call.args[0] == "block.delta"
     ] == [("model_1", "第一轮"), ("model_2", "第二轮第一段"), ("model_2", "第二轮第二段")]
 
@@ -585,7 +585,7 @@ async def test_split_tool_call_keeps_id_when_model_start_event_is_late(stream_wr
 
     tool_deltas = [
         call.args[1]
-        for call in writer.commit.await_args_list
+        for call in writer.emit.await_args_list
         if call.args[0] == "tool_call.delta"
     ]
     assert [payload["tool_call_id"] for payload in tool_deltas] == [
@@ -616,7 +616,7 @@ async def test_interrupt_mirrors_owner_result_instead_of_overwriting_with_unknow
     await runtime.finalize_interruption_facts()
     tool_result_sink.assert_awaited_once()
     assert tool_result_sink.await_args.args[0].tool_outcome == "unknown"
-    completed = [call.args[1] for call in runtime.writer.commit.await_args_list if call.args[0] == "tool.completed"]
+    completed = [call.args[1] for call in runtime.writer.emit.await_args_list if call.args[0] == "tool.completed"]
     assert len(completed) == 1
     assert completed[0]["tool_call_id"] == active_scoped_tool_call_id
     assert completed[0]["result"] == "owner 已提交的原始正文"

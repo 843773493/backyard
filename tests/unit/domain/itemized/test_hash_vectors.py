@@ -11,14 +11,17 @@ from types import MappingProxyType
 
 import pytest
 
+from app.domain.itemized.enums import SemanticKind
 from app.domain.itemized.errors import ItemSchemaError
 from app.domain.itemized.hash import plan_hash, request_hash
+from app.domain.itemized.hash.hash_projection import FrozenRefEvidence
 from app.domain.itemized.hashing import (
     _ensure_json_value,
     canonical_json_bytes,
     canonical_json_bytes_and_hash,
     content_hash,
     contribution_content_hash,
+    freeze_item_value,
     payload_content_length,
     sha256_jcs,
 )
@@ -115,7 +118,23 @@ def test_shared_hash_preimages(
         assert captured == [row["canonical"].encode("utf-8")]
 
 
-def test_item_recovery_keeps_the_same_content_preimage(
+def test_verified_insiders_v2_hashes(hash_vectors: dict[str, object], golden_plan: ContextRequestPlan) -> None:
+    # 1.0.23-insiders d35ea6a01 的固定向量，不能用当前实现重新生成预期。
+    scenario = hash_vectors["scenario"]
+    digest = "sha256:jcs:v1:7a68a44392da1a58cf8ed60acf2d239e55b0fe96225817b64358259a87571b59"
+    proof = FrozenRefEvidence(
+        "thread-golden-jcs", "item-golden-jcs", "revision-golden", digest, "revision-golden", digest,
+    )
+    plan = replace(golden_plan, v2_evidence=(proof,))
+    assert plan.plan_hash() == "sha256:jcs:v1:9d8dc913fa9bc86784180c1b11341b5a8069ad0b98bb3bb5de100da6326ef9ff"
+    assert request_hash.context_request_hash(
+        plan, scenario["provider"], projector_id=scenario["projector_id"],
+        projector_version=scenario["projector_version"], target_format=scenario["target_format"],
+        wire_request=scenario["wire_request"],
+    ) == "sha256:jcs:v1:188a67129dab96a766c489bf6d1f225e7514ff554e61a4dba1633bb96b80c201"
+
+
+def test_item_recovery_keeps_content_without_a_generic_digest(
     hash_vectors: dict[str, object],
 ) -> None:
     item = CanonicalItemRecord.from_dict(hash_vectors["scenario"]["item"])
@@ -132,7 +151,13 @@ def test_item_recovery_keeps_the_same_content_preimage(
         extensions={"backyard.test.annotations": {"extension_version": "1", "protection": "public", "value": {'other': "metadata"}}},
         producer_ref={"producer_kind": "user", "producer_id": "other-ingress"},
     )
-    assert changed_envelope.content_hash == item.content_hash
+    assert changed_envelope.content_hash is item.content_hash is None
+    assert "content_hash" not in restored.to_dict()
+
+
+def test_jcs_enum_has_the_same_bytes_in_both_key_orders() -> None:
+    for key in ("kind", "类型"):
+        assert canonical_json_bytes({key: SemanticKind.TOOL_CALL}) == canonical_json_bytes({key: "tool_call"})
 
 
 def test_jcs_bytes_and_hash_freeze_same_input_without_caching() -> None:
@@ -182,6 +207,18 @@ def test_jcs_keeps_nested_mapping_subclass_logical_items() -> None:
     assert source["physical"] == "private"
 
 
+def test_jcs_sorts_nested_keys_before_escaping_and_preserves_number_boundaries() -> None:
+    value = {"z": ({"A": True, "\n": None, '"': "中文", "\x00": [-(2**53 - 1), 2**53 - 1]},)}
+    assert canonical_json_bytes(value) == (
+        r'{"z":[{"\u0000":[-9007199254740991,9007199254740991],"\n":null,"\"":"中文","A":true}]}'
+    ).encode()
+    value["z"][0]["nested"] = {"\uffff": -0.0, "\U00010000": 1e-7}
+    assert canonical_json_bytes(value) == (
+        r'{"z":[{"\u0000":[-9007199254740991,9007199254740991],"\n":null,"\"":"中文","A":true,'
+        r'"nested":{"𐀀":1e-7,"￿":0}}]}'
+    ).encode()
+
+
 @pytest.mark.parametrize(
     ("value", "message"),
     [
@@ -197,6 +234,8 @@ def test_jcs_keeps_nested_mapping_subclass_logical_items() -> None:
 def test_jcs_keeps_nested_validation_paths_and_error_precedence(
     value: object, message: str,
 ) -> None:
+    with pytest.raises(ItemSchemaError):
+        freeze_item_value(value)
     with pytest.raises(ItemSchemaError, match=re.escape(message)):
         canonical_json_bytes(value)
     with pytest.raises(ItemSchemaError, match=re.escape(message)):

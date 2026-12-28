@@ -38,7 +38,7 @@ from tests.support.communication.federation import (
 from tests.support.communication.workspace import prepare_communication_workspace
 from tests.support.model_stream.config import ModelStreamReplay, model_stream_replay
 from tests.support.ports import integration_ports_for_file
-from tests.support.processes.workspace import start_backend_process
+from tests.support.processes.workspace import server_pid, start_backend_process
 
 SKILL_NAME = "owner-proof"
 OBSERVATION_APP = "tests.support.skill_gateway_observations:app"
@@ -92,7 +92,7 @@ class SkillGatewayCase:
         transport_url = row["url"]
         assert isinstance(transport_url, str)
         assert transport_url.startswith(f"http://127.0.0.1:{self.nodes['a'].gateway.port}/")
-        assert row["pid"] == node.backend.process.pid
+        assert row["pid"] == server_pid(node.backend)
         returned_id = row["response_request_id"]
         assert isinstance(returned_id, str) and returned_id.strip()
         if request_id is not None:
@@ -109,7 +109,7 @@ class SkillGatewayCase:
         assert owner["request_gateway_id"] == owner["result_gateway_id"] == node.gateway_id
         assert owner["request_workspace_id"] == owner["result_workspace_id"] == node.workspace_id
         assert owner["result_request_id"] == returned_id and owner["status"] == row["status"]
-        assert owner["pid"] == node.gateway.process.pid and owner["if_none_match"] == row["if_none_match"]
+        assert owner["pid"] == server_pid(node.gateway) and owner["if_none_match"] == row["if_none_match"]
         if kind == "snapshot":
             assert owner["etag"] == row["etag"]
 
@@ -123,7 +123,7 @@ class SkillGatewayCase:
         row, = matches()
         self.assert_exchange(row, gateway, request_id)
 
-    async def send(self, gateway: str, session_id: str, content: str, request_id: str) -> dict[str, object]:
+    async def submit(self, gateway: str, session_id: str, content: str, request_id: str) -> dict[str, object]:
         response = await self.nodes[gateway].client.post(
             f"/api/v1/sessions/{session_id}/messages", headers={"X-Request-ID": request_id},
             json=with_message_run_operation_id({"message": {"content": content}, "run": {"mode": "single_agent", "agent_id": "default"}}),
@@ -131,6 +131,10 @@ class SkillGatewayCase:
         assert response.status_code == 200, response.text
         assert response.headers["X-Request-ID"] == response.json()["request_id"] == request_id
         return response.json()["data"]
+
+    async def send(self, gateway: str, session_id: str, content: str, request_id: str) -> dict:
+        receipt = await self.submit(gateway, session_id, content, request_id)
+        return await wait_for_opened_message(self.nodes[gateway].client, receipt)
 
     async def assert_created_owner(self, session_id: str, job_id: str, gateway: str, request_id: str) -> None:
         response = await self.nodes["a"].client.get(f"/api/v1/sessions/{session_id}/traces", params={"limit": 200})
@@ -143,6 +147,7 @@ class SkillGatewayCase:
         source, peer = self.nodes["a"], self.nodes["b"]
         previous = source.backend
         assert previous is peer.backend
+        previous_pid = server_pid(previous)
         await asyncio.to_thread(source.restart_backend, "kill")
         backend = await asyncio.to_thread(
             start_backend_process, workspace_root=str(source.workspace), port=previous.port,
@@ -158,7 +163,7 @@ class SkillGatewayCase:
         )
         source.backend = peer.backend = backend
         assert backend.process.pid != previous.process.pid
-        return {"before_pid": previous.process.pid, "after_pid": backend.process.pid}
+        return {"before_pid": previous_pid, "after_pid": server_pid(backend)}
 
     async def plan(self, gateway: str, session_id: str, responses: list[dict[str, object]]) -> list[str]:
         main = await self.nodes[gateway].client.get(f"/api/v1/sessions/{session_id}/main-thread")
@@ -234,6 +239,7 @@ async def skill_gateways(request: pytest.FixtureRequest):
                 skill.parent.mkdir(parents=True)
                 skill.write_text(
                     f"---\nname: {SKILL_NAME}\ndescription: skill-gateway-owner-{name}\n---\nprivate-skill-owner-{name}\n",
+                    encoding="utf-8", newline="\n",
                 )
                 async with asyncio.timeout(10):
                     while True:
@@ -241,7 +247,7 @@ async def skill_gateways(request: pytest.FixtureRequest):
                         assert response.status_code == 200, response.text
                         snapshot = response.json()["data"]
                         if snapshot["entries"]:
-                            assert snapshot["entries"][0]["content"] == skill.read_text()
+                            assert snapshot["entries"][0]["content"] == skill.read_bytes().decode("utf-8")
                             snapshots[name] = snapshot
                             break
                         await asyncio.sleep(0.02)
@@ -252,8 +258,8 @@ async def skill_gateways(request: pytest.FixtureRequest):
             finally:
                 case.record("provider-requests", [json.loads(path.read_text()) for path in sorted(replay.artifacts.glob("*.json"))])
                 case.record("topology", {name: {
-                    "gateway_id": node.gateway_id, "gateway_pid": node.gateway.process.pid,
-                    "backend_pid": node.backend.process.pid, "workspace_id": node.workspace_id,
+                    "gateway_id": node.gateway_id, "gateway_pid": server_pid(node.gateway),
+                    "backend_pid": server_pid(node.backend), "workspace_id": node.workspace_id,
                     "gateway_home": str(node.gateway_home), "channels": node.channels(),
                 } for name, node in nodes.items()})
 
@@ -311,10 +317,10 @@ async def test_shared_backend_routes_snapshot_navigation_and_concurrent_messages
         _tool("skill_load", {"name": SKILL_NAME, "mode": "snapshot"}, "call_owner_" + name),
         {"content": "Skill owner " + name + " 已验证"},
     ]) for name, session in sessions.items()}
-    accepted = await asyncio.gather(*(case.send(name, sessions[name], "owner-run-" + name, "req-owner-run-" + name) for name in case.nodes))
-    completed = await asyncio.gather(*(_completed(case.nodes[name].client, job["job_id"]) for name, job in zip(case.nodes, accepted, strict=True)))
+    opened = await asyncio.gather(*(case.send(name, sessions[name], "owner-run-" + name, "req-owner-run-" + name) for name in case.nodes))
+    completed = await asyncio.gather(*(_completed(case.nodes[name].client, job["job_id"]) for name, job in zip(case.nodes, opened, strict=True)))
     assert len({job["job_id"] for job in completed}) == 2
-    for name, job in zip(case.nodes, accepted, strict=True):
+    for name, job in zip(case.nodes, opened, strict=True):
         case.assert_skill_calls(name, calls[name])
         await case.assert_created_owner(sessions[name], job["job_id"], name, "req-owner-run-" + name)
         await case.assert_first_snapshot(name, "req-owner-run-" + name)
@@ -370,9 +376,9 @@ async def test_remote_skill_navigation_is_lightweight_encoded_and_fixed_to_owner
         (root / "references/deep").mkdir(parents=True)
         (root / ".notes").mkdir()
         (root / "scripts").mkdir()
-        (root / "references/deep/中文 文档.v2.md").write_text(f"多层正文 owner-{name} Ω\n")
-        (root / ".notes/100%.txt").write_text(f"点号目录 owner-{name}\n")
-        (root / "%2e%2e.txt").write_text(f"字面百分号 owner-{name}\n")
+        (root / "references/deep/中文 文档.v2.md").write_text(f"多层正文 owner-{name} Ω\n", encoding="utf-8", newline="\n")
+        (root / ".notes/100%.txt").write_text(f"点号目录 owner-{name}\n", encoding="utf-8", newline="\n")
+        (root / "%2e%2e.txt").write_text(f"字面百分号 owner-{name}\n", encoding="utf-8", newline="\n")
         (root / "scripts/non-text.bin").write_bytes(b"\xff")
         (root / "scripts/media %.PNG").write_bytes(b"\xff" + f"media-owner-{name}".encode() * 300)
         (root / "scripts/read-range.txt").write_bytes(b"\xef\xbb\xbfalpha\r\nbeta\r\ngamma\n")
@@ -381,7 +387,7 @@ async def test_remote_skill_navigation_is_lightweight_encoded_and_fixed_to_owner
         for filename in ("hidden.txt", "visible.txt"):
             (root / "ignore-scope" / filename).write_text(f"remoteignore owner-{name}\n")
         for index in range(257):
-            (root / f"references/deep/bulk-needle-{index:03}.txt").write_text(f"未追踪 owner-{name}\n")
+            (root / f"references/deep/bulk-needle-{index:03}.txt").write_text(f"未追踪 owner-{name}\n", encoding="utf-8", newline="\n")
 
     connected_path = f"/api/gateway/skill-source-connections/{target.gateway_id}/workspaces/{target.workspace_id}"
     product_path = f"/api/v1/workspaces/{target.workspace_id}/resources/navigation"
@@ -417,7 +423,7 @@ async def test_remote_skill_navigation_is_lightweight_encoded_and_fixed_to_owner
             assert body["request_id"] == request_id
             owner, = [row for row in case.observations()
                       if row["event"] == "owner_receipt" and row["request_id"] == request_id and row["kind"] == "navigation"]
-            assert owner["pid"] == target.gateway.process.pid
+            assert owner["pid"] == server_pid(target.gateway)
             assert owner["owner_gateway_id"] == owner["request_gateway_id"] == owner["result_gateway_id"] == target.gateway_id
             assert owner["request_workspace_id"] == owner["result_workspace_id"] == target.workspace_id
             assert owner["result_request_id"] == request_id and owner["status"] == status
@@ -430,11 +436,13 @@ async def test_remote_skill_navigation_is_lightweight_encoded_and_fixed_to_owner
             return body
         data = body["data"]
         assert set(data) == {"node", "entries", "content", "truncated", "next_cursor", "truncation_reason", "view",
-                             "content_encoding", "media_type", "mime_type", "line_offset", "matches", "content_hash", "contexts"}
+                             "coverage", "counts", "skip_counts", "skip_examples", "effective_depth",
+                             "content_encoding", "media_type", "mime_type", "line_offset", "matches", "contexts"}
         assert data["view"] == "live"
         assert data["node"]["uri"] == parse_resource_uri(uri, local_gateway_id=target.gateway_id).display_uri
         for node in (data["node"], *data["entries"]):
-            assert set(node) == {"uri", "resource_shape", "operations", "child_path", "stat"}
+            assert set(node) == {"uri", "canonical_uri", "resource_shape", "operations", "child_path", "stat"}
+            assert node["canonical_uri"] is None
             assert node["uri"].startswith(root_uri)
         if route == "workspace":
             row, = [row for row in case.observations()
@@ -446,7 +454,7 @@ async def test_remote_skill_navigation_is_lightweight_encoded_and_fixed_to_owner
         root = await navigate(root_uri, "describe", route=route)
         assert root["node"]["stat"]["size"] >= 0
         assert set(root["node"]["stat"]) == {"size", "modified_at_ms", "changed_at_ms"}
-        assert root["node"] == {"uri": root_uri, "resource_shape": "directory", "operations": ["describe", "list", "search"],
+        assert root["node"] == {"uri": root_uri, "canonical_uri": None, "resource_shape": "directory", "operations": ["describe", "list", "search"],
                                 "child_path": "file_segments", "stat": root["node"]["stat"]}
         listed = await navigate(root_uri, "list", route=route)
         entries = {node["uri"].rsplit("/", 1)[1]: node for node in listed["entries"]}
@@ -504,7 +512,7 @@ async def test_remote_skill_navigation_is_lightweight_encoded_and_fixed_to_owner
             root_uri + "/ignore-scope/hidden.txt", root_uri + "/ignore-scope/visible.txt",
         }
         bulk = await navigate(root_uri, "search", route=route, query="bulk-needle", limit=7)
-        assert len(bulk["entries"]) == 7 and bulk["truncated"]
+        assert len(bulk["entries"]) == 7 and bulk["truncated"] and bulk["coverage"] == "partial"
         assert all(node["resource_shape"] == "file" for node in bulk["entries"])
         assert (await navigate(bulk["entries"][0]["uri"], "read", route=route))["content"] == "未追踪 owner-b\n"
 
@@ -540,10 +548,10 @@ async def test_remote_skill_navigation_is_lightweight_encoded_and_fixed_to_owner
     assert not list(case.replay.artifacts.glob("*.json"))
     assert not case.source_responses("a") and not case.source_responses("b")
     case.record("remote-navigation-lightweight", {"before": before, "after": after, "publication": current.json(),
-                                                  "backend_pid": target.backend.process.pid, "owner_pid": target.gateway.process.pid})
+                                                  "backend_pid": server_pid(target.backend), "owner_pid": server_pid(target.gateway)})
 
 
-async def test_model_ls_read_and_search_gateway_skill_children_without_activation(skill_gateways: SkillGatewayCase):
+async def test_model_glob_read_and_search_gateway_skill_children_without_activation(skill_gateways: SkillGatewayCase):
     case = skill_gateways
     target = case.nodes["b"]
     for name, node in case.nodes.items():
@@ -557,33 +565,32 @@ async def test_model_ls_read_and_search_gateway_skill_children_without_activatio
     root_uri = resource_display_uri(scope="gateway", scope_id=target.gateway_id,
                                     kind="skills", tail_segments=(SKILL_NAME,))
     session = await create_session(target.client, "模型目录导航")
-    before = None
-    listed = []
+    request_id = "req-model-glob-navigation"
+    resolver = get_session_path_resolver(target.workspace / ".bkyd/sessions")
 
     def tracking_facts():
         counts = _tracking_counts(case.context.workspace_root)
         # 每次真实模型请求都会保存 assembly binding；核其仍指向原 activation，而非禁止正常装配记录。
         counts = {key: value for key, value in counts.items() if not key.endswith(":resource_activation_assembly_bindings")}
-        assembly_owners, control_states = {}, {}
-        for database in case.context.workspace_root.rglob("index.sqlite"):
-            with closing(sqlite3.connect(f"file:{database}?mode=ro", uri=True)) as connection:
-                owners = connection.execute("""SELECT DISTINCT activation_snapshot_id, bindings_hash,
-                    activation_provenance_hash FROM resource_activation_assembly_bindings
-                    JOIN resource_activation_snapshot_headers USING(session_id,thread_id,activation_snapshot_id)
-                    ORDER BY activation_snapshot_id, bindings_hash, activation_provenance_hash""").fetchall()
-                control_states[str(database.relative_to(case.context.workspace_root))] = connection.execute(
-                    "SELECT * FROM context_source_control_states ORDER BY session_id,thread_id,source_id",
-                ).fetchall()
-            assembly_owners[str(database.relative_to(case.context.workspace_root))] = owners
-        return {"counts": counts, "assembly_owners": assembly_owners, "control_states": control_states}
+        database = resolver.resolve_thread_node(session, resolver.main_thread_id(session)) / "rollout/index.sqlite"
+        with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as connection:
+            owners = connection.execute("""SELECT DISTINCT activation_snapshot_id, bindings_hash,
+                activation_provenance_hash FROM resource_activation_assembly_bindings
+                JOIN resource_activation_snapshot_headers USING(session_id,thread_id,activation_snapshot_id)
+                ORDER BY activation_snapshot_id, bindings_hash, activation_provenance_hash""").fetchall()
+            control_states = connection.execute(
+                "SELECT * FROM context_source_control_states ORDER BY session_id,thread_id,source_id",
+            ).fetchall()
+        assert owners
+        return {"counts": counts, "assembly_owners": owners, "control_states": control_states}
 
     scripts_uri = root_uri + "/references/scripts"
     child_uri = scripts_uri + "/owner-b-%E4%B8%AD%E6%96%87%20%25.txt"
     calls = await case.plan("b", session, [
-        _tool("ls", {"path": root_uri}, "call_model_ls_root"),
+        _tool("glob", {"path": root_uri}, "call_model_overview_root"),
         _tool("read_file", {"path": root_uri + "/SKILL.md"}, "call_model_read_skill"),
-        _tool("ls", {"path": root_uri + "/references"}, "call_model_ls_references"),
-        _tool("ls", {"path": scripts_uri}, "call_model_ls_scripts"),
+        _tool("glob", {"path": root_uri + "/references"}, "call_model_overview_references"),
+        _tool("glob", {"path": scripts_uri}, "call_model_overview_scripts"),
         _tool("glob", {"path": scripts_uri, "pattern": "owner-b-*.txt"}, "call_model_glob"),
         _tool("grep", {"path": child_uri, "pattern": "read-body-owner-b", "output_mode": "content"}, "call_model_grep"),
         _tool("read_file", {"path": child_uri}, "call_model_read_child"),
@@ -592,23 +599,23 @@ async def test_model_ls_read_and_search_gateway_skill_children_without_activatio
     phase = "model.response_ready"
     case.replay.control.arm(calls[0], phase)
     try:
-        accepted = await case.send("b", session, "浏览目标 Skill 目录", "req-model-ls-navigation")
+        opened = await case.send("b", session, "浏览目标 Skill 目录", request_id)
         await asyncio.to_thread(case.replay.control.acknowledged, calls[0], phase)
         # 请求已封存、工具尚未执行；保留原测试对真实 preparation 后状态的观察点。
         before = tracking_facts()
     finally:
         case.replay.control.release(calls[0], phase)
-    await _completed(target.client, accepted["job_id"])
+    await _completed(target.client, opened["job_id"])
     for call in calls:
         case.request(call)
     payload = case.request(calls[-1])
     tools = {message["tool_call_id"]: message for message in payload["messages"] if message["role"] == "tool"}
     assert set(tools) == {
-        "call_model_ls_root", "call_model_read_skill", "call_model_ls_references", "call_model_ls_scripts",
+        "call_model_overview_root", "call_model_read_skill", "call_model_overview_references", "call_model_overview_scripts",
         "call_model_glob", "call_model_grep", "call_model_read_child",
     }
     listed = [json.loads(tools[name]["content"]) for name in (
-        "call_model_ls_root", "call_model_ls_references", "call_model_ls_scripts",
+        "call_model_overview_root", "call_model_overview_references", "call_model_overview_scripts",
     )]
     assert [result["node"]["uri"] for result in listed] == [root_uri, root_uri + "/references", scripts_uri]
     for result in listed:
@@ -626,26 +633,25 @@ async def test_model_ls_read_and_search_gateway_skill_children_without_activatio
     wire = json.dumps(payload, ensure_ascii=False)
     assert "owner-a-" not in wire and "private-skill-owner-a" not in wire
     rows = [row for row in case.observations() if row["event"] == "workspace_response"
-            and row["method"] == "POST" and row["sent_request_id"] == "req-model-ls-navigation"]
+            and row["method"] == "POST" and row["sent_request_id"] == request_id]
     assert len(rows) == 7
     for row in rows:
-        assert row["sent_request_id"] == row["context_request_id"] == row["response_request_id"] == row["envelope_request_id"] == "req-model-ls-navigation"
-        assert row["status"] == 200 and row["pid"] == target.backend.process.pid
+        assert row["sent_request_id"] == row["context_request_id"] == row["response_request_id"] == row["envelope_request_id"] == request_id
+        assert row["status"] == 200 and row["pid"] == server_pid(target.backend)
     assert {row["uri"] for row in rows} == {result["node"]["uri"] for result in listed} | {
         root_uri + "/references/scripts/owner-b-%E4%B8%AD%E6%96%87%20%25.txt", root_uri + "/SKILL.md",
     }
     owners = [row for row in case.observations() if row["event"] == "owner_receipt"
-              and row["request_id"] == "req-model-ls-navigation" and row["kind"] == "navigation"]
+              and row["request_id"] == request_id and row["kind"] == "navigation"]
     assert len(owners) == 7
     for row in owners:
-        assert row["pid"] == target.gateway.process.pid
+        assert row["pid"] == server_pid(target.gateway)
         assert row["owner_gateway_id"] == row["request_gateway_id"] == row["result_gateway_id"] == target.gateway_id
         assert row["request_workspace_id"] == row["result_workspace_id"] == target.workspace_id
-        assert row["result_request_id"] == "req-model-ls-navigation" and row["status"] == 200
+        assert row["result_request_id"] == request_id and row["status"] == 200
     after = tracking_facts()
-    assert before is not None
     assert before == after
-    case.record("model-ls-navigation", {"results": listed, "before": before, "after": after, "receipts": rows})
+    case.record("model-glob-navigation", {"results": listed, "before": before, "after": after, "receipts": rows})
 
 
 async def test_read_skill_does_not_replace_call_frozen_activation(skill_gateways: SkillGatewayCase):
@@ -666,7 +672,7 @@ async def test_read_skill_does_not_replace_call_frozen_activation(skill_gateways
     phase = "model.response_ready"
     case.replay.control.arm(calls[1], phase)
     try:
-        accepted = await case.send("b", session, "先读取再激活 Skill", "req-read-then-frozen-load")
+        opened = await case.send("b", session, "先读取再激活 Skill", "req-read-then-frozen-load")
         await asyncio.to_thread(case.replay.control.acknowledged, calls[1], phase)
         reached, = [event for event in case.replay.control.events if event["operation_id"] == calls[1] and event["phase"] == phase]
         async with asyncio.timeout_at(reached["at"] + 15):
@@ -674,7 +680,7 @@ async def test_read_skill_does_not_replace_call_frozen_activation(skill_gateways
             read, = [message for message in frozen_request["messages"] if message["role"] == "tool"]
             assert "5\tprivate-skill-owner-b" in read["content"]
             # 发起 skill_load 的请求已封存；仍由真实 Gateway watcher 发布新版来源。
-            skill_file.write_text(updated)
+            skill_file.write_text(updated, encoding="utf-8", newline="\n")
             raw_path = f"/api/gateway/skill-sources/{target.gateway_id}/workspaces/{target.workspace_id}"
             async with asyncio.timeout(10):
                 while True:
@@ -688,7 +694,7 @@ async def test_read_skill_does_not_replace_call_frozen_activation(skill_gateways
                     await asyncio.sleep(0.02)
     finally:
         case.replay.control.release(calls[1], phase)
-    await _completed(target.client, accepted["job_id"])
+    await _completed(target.client, opened["job_id"])
     payload = case.request(calls[-1])
     receipts = [json.loads(message["content"]) for message in payload["messages"]
                 if message["role"] == "tool" and message.get("name") == "skill_load"]
@@ -717,7 +723,7 @@ async def test_queued_job_cold_restore_keeps_frozen_gateway_and_request_id(skill
                 _tool("skill_load", {"name": SKILL_NAME, "mode": "snapshot"}, "call_pending_owner_b"),
                 {"content": "Skill owner b 已验证"},
             ])
-            pending = await case.send("b", session_id, "owner-pending-b", "req-owner-pending-b")
+            pending = await case.submit("b", session_id, "owner-pending-b", "req-owner-pending-b")
             queued = await case.nodes["a"].client.get(f"/api/v1/sessions/{session_id}/pending-requests")
             assert queued.status_code == 200, queued.text
             entry, = queued.json()["data"]["requests"]
@@ -725,6 +731,7 @@ async def test_queued_job_cold_restore_keeps_frozen_gateway_and_request_id(skill
             assert entry["job_id"] is pending["job_id"] is None
             assert (entry["gateway_id"], entry["request_id"]) == (case.nodes["b"].gateway_id, "req-owner-pending-b")
             # 原 active 在后端停止后才解除；待处理输入仍由真实队列 owner 恢复。
+            previous_pid = server_pid(case.nodes["a"].backend)
             await asyncio.to_thread(case.nodes["a"].restart_backend, "kill")
         case.replay.control.release(active, phase)
         previous = case.nodes["a"].backend
@@ -737,14 +744,14 @@ async def test_queued_job_cold_restore_keeps_frozen_gateway_and_request_id(skill
         job = await _completed(case.nodes["a"].client, opened["job_id"])
         case.assert_skill_calls("b", calls, allow_history=True)
         await case.assert_created_owner(session_id, opened["job_id"], "b", "req-owner-pending-b")
-        await case.assert_first_snapshot("b", "req-owner-pending-b", backend_pid=backend.process.pid)
-        case.record("pending-cold-owner", {"queued": queued.json(), "job": job, "old_pid": previous.process.pid, "new_pid": backend.process.pid})
+        await case.assert_first_snapshot("b", "req-owner-pending-b", backend_pid=server_pid(backend))
+        case.record("pending-cold-owner", {"queued": queued.json(), "job": job, "old_pid": previous_pid, "new_pid": server_pid(backend)})
     finally:
         case.replay.control.release(active, phase)
 
 
-@pytest.mark.parametrize("skill_gateways", ["after_wakeup"], indirect=True)
-async def test_runtime_wakeup_cold_restore_uses_frozen_owner_without_request_context(skill_gateways):
+@pytest.mark.parametrize("skill_gateways", ["after_input"], indirect=True)
+async def test_collaboration_input_cold_restore_uses_frozen_owner_without_request_context(skill_gateways):
     case = skill_gateways
     source, target = case.nodes["a"], case.nodes["b"]
     source_session = await create_session(source.client, "来源 A")
@@ -754,38 +761,44 @@ async def test_runtime_wakeup_cold_restore_uses_frozen_owner_without_request_con
     source_calls = await case.plan("a", source_session, [
         _tool("send_message_to_thread", {
             "target_thread_uri": thread_resource_uri(target.workspace_id, target_session, target_thread, gateway_authority=target.gateway_id),
-            "content": "owner-wakeup-b",
+            "delivery": "queue", "content": "owner-input-b",
         }, "call_owner_source_send"),
         {"content": "来源发送已接受"},
     ])
     target_calls = await case.plan("b", target_session, [
-        _tool("skill_load", {"name": SKILL_NAME, "mode": "snapshot"}, "call_wakeup_owner_b"),
+        _tool("skill_load", {"name": SKILL_NAME, "mode": "snapshot"}, "call_input_owner_b"),
         {"content": "Skill owner b 已验证"},
     ])
-    source_job = await case.send("a", source_session, "owner-send-to-b", "req-owner-wakeup-source")
-    marker = case.context.artifacts_dir / "barrier-after_wakeup.json"
-    await _until(marker.exists)
-    frozen = json.loads(marker.read_text())["wakeup"]
-    assert frozen["gateway_id"] == target.gateway_id
-    assert frozen["request_id"] == "req-owner-wakeup-source"
-    resolver = get_session_path_resolver(target.workspace / ".bkyd/sessions")
-    target_node = resolver.resolve_thread_node(target_session, resolver.main_thread_id(target_session))
-    database = target_node / "rollout/index.sqlite"
-
-    def row():
-        with sqlite3.connect(database.as_uri() + "?mode=ro", uri=True) as connection:
-            return connection.execute(
-                "SELECT job_id,gateway_id,request_id,state FROM runtime_execution_wakeups",
-            ).fetchone()
-
-    assert row() == (frozen["job_id"], target.gateway_id, frozen["request_id"], "pending")
+    request_id = "req-owner-input-source"
+    source_job = await case.send("a", source_session, "owner-send-to-b", request_id)
     await _completed(source.client, source_job["job_id"])
-    for call in source_calls:
-        case.request(call)
+    receipt, = [json.loads(message["content"]) for message in case.request(source_calls[-1])["messages"]
+                if message["role"] == "tool" and message.get("name") == "send_message_to_thread"]
+    marker = case.context.artifacts_dir / "barrier-after_input.json"
+    await _until(marker.exists)
+    assert json.loads(marker.read_text())["communication_id"] == receipt["communication_id"]
+    queued = await target.client.get(f"/api/v1/sessions/{target_session}/pending-requests")
+    frozen, = queued.raise_for_status().json()["data"]["requests"]
+    assert frozen["operation_id"] == receipt["admission_id"]
+    assert (frozen["gateway_id"], frozen["request_id"]) == (target.gateway_id, request_id)
+    assert frozen["job_id"] is frozen["execution_binding"] is None
+
     restart = await case.restart_backend()
-    completed = await _completed(source.client, frozen["job_id"])
+    activity = (await source.client.post("/api/gateway/federation/relay", json={
+        "operation": "thread_activity", "target": receipt["target"],
+        "body": {"source": receipt["source"], "target": receipt["target"], "communication_id": receipt["communication_id"]},
+    })).raise_for_status().json()["data"]
+    completed = await _completed(source.client, activity["job_id"])
     case.assert_skill_calls("b", target_calls)
-    await case.assert_created_owner(target_session, frozen["job_id"], "b", frozen["request_id"])
-    await case.assert_first_snapshot("b", frozen["request_id"], backend_pid=restart["after_pid"])
-    assert row() == (frozen["job_id"], target.gateway_id, frozen["request_id"], "dispatched")
-    case.record("runtime-wakeup-cold-owner", {"frozen": frozen, "recovered": row(), "restart": restart, "job": completed})
+    await case.assert_created_owner(target_session, activity["job_id"], "b", request_id)
+    await case.assert_first_snapshot("b", request_id, backend_pid=restart["after_pid"])
+    database = get_session_path_resolver(target.workspace / ".bkyd/sessions").resolve_thread_node(
+        target_session, target_thread,
+    ) / "rollout/index.sqlite"
+    with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as connection:
+        assert connection.execute(
+            "SELECT job_id, execution_id, phase FROM execution_queue WHERE composer_operation_id=?",
+            (receipt["admission_id"],),
+        ).fetchall() == [(activity["job_id"], activity["execution_id"], "terminal")]
+        assert connection.execute("SELECT COUNT(*) FROM runtime_execution_wakeups").fetchone() == (0,)
+    case.record("collaboration-input-cold-owner", {"frozen": frozen, "activity": activity, "restart": restart, "job": completed})

@@ -470,16 +470,17 @@ try {
   await expect(narrowSources).not.toContainText(/sha256|source-full:|instruction:/);
   expect(await narrowSources.evaluate(element => element.scrollWidth === element.clientWidth)).toBe(true);
   expect(result.reads).toHaveLength(readsBeforeTheme);
-  await page.screenshot({ path: join(artifacts, '05-narrow-themed.png') });
   result.narrowThemeMenu = { width: 720, dark: await dark(), extraContentReads: 0 };
   const [cdpPort] = (await readFile(join(profile, 'DevToolsActivePort'), 'utf8')).split('\n');
   const checkSourceContrast = async () => {
     await expect(narrowSources).toBeVisible();
+    const theme = await dark() ? 'dark' : 'light';
+    await page.screenshot({ path: join(artifacts, `05-narrow-${theme}.png`) });
     const { stdout, stderr } = await promisify(execFile)('bun', [
       'run', 'check:theme-contrast', '--', page.url(), '--cdp', `http://127.0.0.1:${cdpPort}`,
       '--selector', '.backyard-react-surface >> .chat-context-source',
     ], { timeout: 25_000 });
-    await writeFile(join(artifacts, `context-sources-contrast-${await dark() ? 'dark' : 'light'}.log`), stdout + stderr);
+    await writeFile(join(artifacts, `context-sources-contrast-${theme}.log`), stdout + stderr);
   };
   await checkSourceContrast();
   await command('workbench.action.toggleLightDarkThemes');
@@ -509,11 +510,13 @@ try {
   await testControl({ action: 'acknowledged', operation_id: planned[3], phase: 'model.response_ready' });
   const runPath = `${tasks}/${task.task_id}/runs/${run.run_id}`;
   await expect.poll(async () => (await api(runPath, { headers })).run.phase).toBe('delivered');
-  const active = (await api(runPath, { headers })).run.delivery;
-  expect(active.state).toBe('accepted');
-  expect(active.item_id).toBeTruthy();
+  const { run: delivered, input_receipt: active, consumption } = await api(runPath, { headers });
+  expect(delivered.delivery.state).toBe('accepted');
+  expect(active.message_id).toBeTruthy();
+  expect(active.job_id).toBeTruthy();
+  expect(consumption.model_call_id).toBe(active.model_call_id);
   const liveTaskPage = await history({ direction: 'tail', turns: 1 });
-  const taskMarkersIn = historyPage => markers(historyPage).filter(part => part.source.item_id === active.item_id);
+  const taskMarkersIn = historyPage => markers(historyPage).filter(part => part.source.item_id === `item-${active.message_id}`);
   const taskMarkers = taskMarkersIn(liveTaskPage);
   expect(taskMarkers).toHaveLength(1);
   const [taskMarker] = taskMarkers;
@@ -527,7 +530,7 @@ try {
   await expect(taskTurn.getByText('持久任务触发', { exact: true })).toBeVisible();
   expect(result.reads).toHaveLength(readsBeforeTask);
   await post(`/api/v1/jobs/control?session_id=${session.session_id}&thread_id=${session.thread_id}`, {
-    action: 'interrupt', expected_execution_id: active.execution_id,
+    action: 'interrupt', operation_id: crypto.randomUUID().replaceAll('-', ''),
   });
   await expect.poll(async () => (await api(`/api/v1/jobs/${active.job_id}`, { headers })).status).toBe('cancelled');
   await release(planned[3]);

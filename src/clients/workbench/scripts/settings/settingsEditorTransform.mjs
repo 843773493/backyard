@@ -302,6 +302,13 @@ export class SettingsEditor2 extends EditorPane {`);
         };
         this._setOptions(options);
       },
+      async () => {
+        if (await this.settingsNavigation.openImportDestination()) {
+          if (!this.entityView) throw new Error(t('configuration.sync.changed'));
+          await this.entityView.importDefinitions();
+        }
+      },
+      (category: SettingsCategory) => this.settingsNavigation.openCategory(category),
       () => { if (this.dimension) this.layoutSplitView(this.dimension); }));`);
     contents = replaceOnce(contents, '\t\t\t\tthis.settingsTree.layout(height, width);', `
         const controls = this.settingsTreeContainer.querySelector<HTMLElement>('.settings-target-container');

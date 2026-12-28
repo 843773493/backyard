@@ -20,6 +20,7 @@ import psutil
 import pytest
 
 from app.core.resource_uri import resource_display_uri
+from app.gateway.credentials import FederationCredentialStore
 from app.services.infrastructure.file_transfers.up2k import wire_chunk_hash
 from tests.harness.python.run_context import TestRunContext
 from tests.support.api_helpers import create_session
@@ -54,6 +55,8 @@ async def test_attachment_transfer_over_ssh_rechecks_target_policy() -> None:
     ) as nodes:
         source, target, other = (nodes[name] for name in ("a", "b", "c"))
         local = target.client
+        local.headers.update({"X-Backyard-Target-Gateway-Id": target.gateway_id,
+                              "X-Backyard-Workspace-Id": target.workspace_id})
         via = source.client
         destination = {"X-Backyard-Target-Gateway-Id": target.gateway_id, "X-Backyard-Workspace-Id": target.workspace_id}
         via.headers.update(destination)
@@ -148,6 +151,32 @@ async def test_attachment_transfer_over_ssh_rechecks_target_policy() -> None:
         assert server_receipt["state"] == "committed", server_receipt
         assert (target.workspace / server_file.name).read_bytes() == server_file.read_bytes() == server_bytes
 
+        # 第二次上传在目标已收到分片、草稿尚无引用时撤销原配对。原结果保留且不能重复交付。
+        pending = {**intent, "operation_id": "op_" + uuid4().hex, "result_key": uuid4().hex}
+        pending_path = TRANSFER + "/" + pending["operation_id"]
+        await post(TRANSFER + "/attachments", json=pending)
+        pending_sender = {"X-Backyard-Upload-Sender": (await post(pending_path + "/claim", json=claim))["sender"]}
+        part = pending_path + "/parts/0/"
+        missing = (await post(part + "handshake", headers=pending_sender))["missing"]
+        for chunk, value in zip(CHUNKS, hashes, strict=True):
+            if value in missing:
+                await post(part + "chunk", content=chunk, headers={**pending_sender, "X-Backyard-Upload-Hash": value})
+        key = {"X-Backyard-Attachment-Result-Key": pending["result_key"]}
+        uncommitted = (await via.get(pending_path, headers=key)).raise_for_status().json()["data"]
+        assert uncommitted["state"] == "receiving" and uncommitted["result"] is None
+        credentials = FederationCredentialStore(storage_path=target.gateway_root / "credentials/federation.json")
+        issued = [item for item in credentials.list_valid()
+                  if item.peer_gateway_id == source.gateway_id and item.issued_via_ssh_pairing]
+        assert issued
+        for credential in issued:
+            credentials.remove(credential.connection_id)
+        denied = await via.post(pending_path + "/complete", headers=pending_sender)
+        assert denied.status_code in (401, 403), denied.text
+        cancelled = (await local.post(pending_path + "/cancel")).raise_for_status().json()["data"]
+        assert cancelled["state"] == "cancelled" and cancelled["result"] is None
+        assert (await local.get(task, headers=private)).raise_for_status().json()["data"]["result"]["file_id"] == reference
+        assert (target.workspace / server_file.name).read_bytes() == server_bytes
+
         shutdown = {}
         if sys.platform == "linux":
             assert target.gateway is not None and source.gateway is not None
@@ -179,6 +208,7 @@ async def test_attachment_transfer_over_ssh_rechecks_target_policy() -> None:
             "target": destination, "operation_id": operation_id, "confirmed_after_restart": remaining,
             "bytes": len(content.content), "sha256": hashlib.sha256(content.content).hexdigest(),
             "request_id": content.headers["X-Request-ID"],
+            "cancelled_operation": pending["operation_id"], "denied_completion": denied.status_code,
             "shutdown": shutdown,
         }), encoding="utf-8")
 

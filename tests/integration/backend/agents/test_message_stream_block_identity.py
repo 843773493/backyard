@@ -1,4 +1,4 @@
-"""真实 Gateway/Agent 工具循环的块身份跨 HTTP、SSE 与 Backend 重启保持一致。"""
+"""真实工具循环的临时块归属与重启后权威历史的模型调用身份一致。"""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from tests.support.communication.cases import (
 )
 
 
-async def test_product_snapshots_keep_original_block_model_calls_after_restart(
+async def test_product_stream_hands_block_model_calls_to_history_after_restart(
     communication_case: CommunicationCase,
 ) -> None:
     case = communication_case
@@ -52,23 +52,49 @@ async def test_product_snapshots_keep_original_block_model_calls_after_restart(
         assert response.status_code == 200, response.text
         snapshot = response.json()["data"]
         assert response.headers["X-Request-ID"] == response.json()["request_id"]
-        assert {block["block_id"]: block["model_call_id"] for block in snapshot["blocks"]} == block_owners
-        assert snapshot["current_model_call_id"] == calls[-1]
-        assert {block["text"] for block in snapshot["blocks"]} == {"identity-before-tool", "identity-after-tool"}
+        if cold:
+            assert snapshot["blocks"] == []
+            assert snapshot["stream_epoch"] != snapshots[0]["stream_epoch"]
+            assert snapshot["snapshot_seq"] < snapshots[0]["snapshot_seq"]
+            stale = await case.client.get(base + "/events", params={
+                "stream_epoch": snapshots[0]["stream_epoch"], "after_seq": snapshots[0]["snapshot_seq"],
+            })
+            assert stale.status_code == 410 and stale.json()["detail"]["code"] == "message_stream_epoch_gone"
+        else:
+            assert {block["block_id"]: block["model_call_id"] for block in snapshot["blocks"]} == block_owners
+            assert snapshot["current_model_call_id"] == calls[-1]
+            assert {block["text"] for block in snapshot["blocks"]} == {"identity-before-tool", "identity-after-tool"}
+        assert snapshot["stream_status"] == "completed"
+        page = await case.client.post(f"/api/v1/sessions/{session}/history", json={
+            "turn_ids": [result["turn_id"]], "include": ["assistant_text", "final_response"],
+        })
+        assert page.status_code == 200, page.text
+        turn, = page.json()["data"]["items"]
+        assert [(part["kind"], part["text"], part["source"]["model_call_id"])
+                for part in turn["response_items"] if part["kind"] in {"text", "final_text"}] == [
+            ("text", "identity-before-tool", calls[0]), ("final_text", "identity-after-tool", calls[1]),
+        ]
         traces = await case.client.get(f"/api/v1/sessions/{session}/traces")
         assert traces.status_code == 200, traces.text
-        completed, = [event for event in traces.json()["data"]["items"] if event["type"] == "job_completed"]
+        records = traces.json()["data"]["items"]
+        assert not any(event["type"] == "text_delta" for event in records)
+        assert [event["raw"]["payload"]["text"] for event in records if event["type"] == "text_end"] == [
+            "identity-before-tool", "identity-after-tool",
+        ]
+        completed, = [event for event in records if event["type"] == "job_completed"]
         assert completed["job_id"] == result["job_id"]
         assert completed["raw"]["payload"]["result"] == "identity-after-tool"
         # 已收到全部事件的客户端以高水位重连，服务端返回终态快照控制帧。
-        stream = await case.client.get(base, params={"after_seq": snapshot["snapshot_seq"]})
+        stream = await case.client.get(base, params={"after_seq": snapshot["snapshot_seq"], "stream_epoch": snapshot["stream_epoch"]})
         assert stream.status_code == 200, stream.text
-        frames = [json.loads(line.removeprefix("data:")) for line in stream.text.splitlines() if line.startswith("data:")]
+        assert stream.headers["X-Message-Stream-Epoch"] == snapshot["stream_epoch"]
+        frames = [frame["data"] for frame in map(json.loads, stream.text.splitlines()) if frame["type"] == "event"]
         control, = [frame for frame in frames if frame["type"] == "stream.snapshot"]
         core = {key: value for key, value in snapshot.items() if key not in {"session_id", "thread_id", "turn_id", "turn_stream_id"}}
         assert control["payload"] == core
         assert canonical.read_bytes() == original
         snapshots.append(snapshot)
-    assert snapshots[1] == snapshots[0]
+    for key in ("turn_stream_id", "turn_id", "terminal_commit_id", "terminal_outcome"):
+        assert snapshots[1][key] == snapshots[0][key]
     case.record("block-model-call-publication", {"calls": calls, "events": events, "snapshots": snapshots,
         "requests": [case.request(call) for call in calls], "tool_result": tool_result})

@@ -14,6 +14,7 @@ import portalocker
 import pytest
 
 from app.services.infrastructure.rollout_context.storage.primitives import (
+    ExecutionConnections,
     _RolloutFileLock,
     _RolloutOperationLock,
 )
@@ -92,6 +93,34 @@ async def test_local_timeout_withdraws_waiter_and_keeps_original_holder(
         holder.result(timeout=1)
     await _acquire(lock, asynchronous)
     lock.release()
+
+
+def test_append_owner_cannot_release_file_until_last_snapshot_closes(tmp_path: Path) -> None:
+    path = tmp_path / "lock"
+    execution = ExecutionConnections("session", "thread")
+    reader = _RolloutFileLock(path, exclusive=False, timeout_seconds=0.1)
+    other = _RolloutFileLock(path, exclusive=False, timeout_seconds=0.02)
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        with _RolloutOperationLock(path) as writer:
+            with pytest.raises(TimeoutError):
+                executor.submit(other.acquire, execution=execution).result(timeout=1)
+            writer.share_append(execution)
+            with pytest.raises(TimeoutError):
+                executor.submit(other.acquire, execution=ExecutionConnections(*execution.owner)).result(timeout=1)
+            executor.submit(reader.acquire, execution=execution).result(timeout=1)
+        try:
+            with path.open("r+b") as external, pytest.raises(portalocker.exceptions.LockException):
+                portalocker.lock(external, portalocker.LOCK_EX | portalocker.LOCK_NB)
+            with pytest.raises(TimeoutError, match="stage=local_admission"):
+                other.acquire()
+            with pytest.raises(TimeoutError):
+                _RolloutOperationLock(path, timeout_seconds=0.02).acquire()
+        finally:
+            executor.submit(reader.release).result(timeout=1)
+    other.acquire()
+    other.release()
+    with _RolloutOperationLock(path, timeout_seconds=0.1):
+        pass
 
 
 async def test_thread_migration_does_not_consume_sync_or_async_admission_budget(tmp_path: Path) -> None:

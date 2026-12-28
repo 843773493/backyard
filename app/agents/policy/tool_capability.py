@@ -1,11 +1,15 @@
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from langchain_core.tools import BaseTool
 
+from app.agents.policy.custom_tool_spec import (
+    ParsedCustomToolSpec,
+    parse_custom_tool_spec,
+)
 from app.agents.policy.tool_groups import (
     catalog_group_for_custom_tool,
     catalog_group_for_tool,
@@ -13,7 +17,7 @@ from app.agents.policy.tool_groups import (
 from app.agents.tool_identity import ToolDefinitionLike, tool_definition_name
 
 if TYPE_CHECKING:
-    from app.agents.policy.custom_tool_spec import ParsedCustomToolSpec
+    from app.abstractions.tool_selection import ToolSelectionSnapshot
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,6 +88,15 @@ class ToolPolicyResolver:
         self._defaults = dict(policy_defaults)
         self._rules = dict(policy_rules)
         self._restrictions = dict(restrictions)
+
+    def allows_custom_tool(
+        self, tool_id: str | ParsedCustomToolSpec, *, enabled: Collection[str], selection: ToolSelectionSnapshot,
+    ) -> bool:
+        """在当前声明范围内复核执行权。显式选择可改变默认值，不能解除硬限制。"""
+        spec = parse_custom_tool_spec({"tool_id": tool_id}) if isinstance(tool_id, str) else tool_id
+        return spec.name in enabled and self.resolve(
+            metadata_for_custom_tool(spec), execution_override=selection.execution_overrides.get(spec.name),
+        ).execution_enabled
 
     def resolve(
         self,

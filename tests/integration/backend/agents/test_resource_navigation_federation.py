@@ -21,6 +21,7 @@ from tests.integration.backend.agents.test_resource_navigation import _tracking_
 from tests.support.api_helpers import (
     create_session,
     read_job_trace,
+    wait_for_opened_message,
     with_message_run_operation_id,
 )
 from tests.support.communication.cases import (
@@ -45,17 +46,6 @@ async def test_navigation_uses_original_star_channels_and_fixed_owner(communicat
         with closing(sqlite3.connect(f"file:{target.gateway_root / 'gateway.sqlite'}?mode=ro", uri=True)) as database:
             return database.execute("SELECT * FROM gateway_workspace_registry ORDER BY workspace_id").fetchall()
 
-    # Gateway 的控制面健康检查早于默认工作区启动结算。
-    async with asyncio.timeout(30):
-        while True:
-            ready = await target.client.get(f"/api/v1/workspaces/{target.workspace_id}/health")
-            if ready.status_code != 503:
-                ready.raise_for_status()
-                break
-            detail = ready.json().get("detail")
-            if not isinstance(detail, dict) or detail.get("code") != "workspace_starting":
-                ready.raise_for_status()
-            await asyncio.sleep(0.1)
     registered_before = registry_snapshot()
     references = await target.client.post("/api/v1/workspace/files/references", json={"paths": [str(external)]})
     assert references.status_code == 200, references.text
@@ -249,7 +239,7 @@ async def test_model_file_tools_execute_on_fixed_federated_owner(communication_t
     session = await create_session(source.client, "模型远端文件导航")
     before = _tracking_counts(target.workspace / ".bkyd")
     calls = await case.plan(source, session, [
-        _tool("glob", {"path": root}, "call_remote_ls"),
+        _tool("glob", {"path": root}, "call_remote_overview"),
         _tool("glob", {"path": root, "pattern": "remote-model.txt"}, "call_remote_glob"),
         _tool("grep", {"path": file_uri, "pattern": "needle", "output_mode": "content"}, "call_remote_grep"),
         _tool("read_file", {"path": file_uri}, "call_remote_read"),
@@ -261,7 +251,8 @@ async def test_model_file_tools_execute_on_fixed_federated_owner(communication_t
         "message": {"content": "federated-file-trigger"}, "run": {"mode": "single_agent", "agent_id": "default"},
     }), headers={"X-Request-ID": "req-model-federated-files"})
     assert accepted.status_code == 200, accepted.text
-    await _completed(source.client, accepted.json()["data"]["job_id"])
+    opened = await wait_for_opened_message(source.client, accepted.json()["data"])
+    await _completed(source.client, opened["job_id"])
     wire_messages = case.request(calls[-1])["messages"]
     assert any(message["role"] == "user" and "federated-file-trigger" in str(message["content"]) for message in wire_messages)
     tool_results = [message for message in wire_messages if message["role"] == "tool"]
@@ -312,14 +303,14 @@ async def test_model_conditional_patch_shows_current_git_diff_without_snapshots(
     ])
     control = case.replay.control
     read_delete = read_calls[-1] + ":tool-call:call_patch_read_delete"
-    control.arm(read_delete, "test.tool_result.committed")
+    control.arm(read_delete, "test.tool_result.accepted")
     accepted = await source.client.post(f"/api/v1/sessions/{session}/messages", json=with_message_run_operation_id({
         "message": {"content": "conditional-patch-trigger"}, "run": {"mode": "single_agent", "agent_id": "default"},
     }), headers={"X-Request-ID": "req-model-conditional-patch"})
     assert accepted.status_code == 200, accepted.text
     async with asyncio.timeout(60):
         try:
-            await asyncio.to_thread(control.acknowledged, read_delete, "test.tool_result.committed", 30)
+            await asyncio.to_thread(control.acknowledged, read_delete, "test.tool_result.accepted", 30)
             for call, tool in zip(read_calls, ("call_patch_read_source", "call_patch_read_delete"), strict=True):
                 assert "sha256:" not in case.tool_result(session, call + ":tool-call:" + tool)["content"]
             patch_calls = await case.plan(source, session, [
@@ -327,11 +318,11 @@ async def test_model_conditional_patch_shows_current_git_diff_without_snapshots(
                 _tool("read_file", {"path": root + "/patch-created.txt"}, "call_edit_read"),
             ])
             edit_read = patch_calls[-1] + ":tool-call:call_edit_read"
-            control.arm(edit_read, "test.tool_result.committed")
+            control.arm(edit_read, "test.tool_result.accepted")
         finally:
-            control.release(read_delete, "test.tool_result.committed")
+            control.release(read_delete, "test.tool_result.accepted")
         try:
-            await asyncio.to_thread(control.acknowledged, edit_read, "test.tool_result.committed", 30)
+            await asyncio.to_thread(control.acknowledged, edit_read, "test.tool_result.accepted", 30)
             receipt = json.loads(case.tool_result(session, patch_calls[0] + ":tool-call:call_conditional_patch")["content"])
             assert receipt["status"] == "success" and receipt["effect"] == "completed", receipt
             assert all(item["state"] == "published" for item in receipt["files"])
@@ -344,8 +335,9 @@ async def test_model_conditional_patch_shows_current_git_diff_without_snapshots(
                 {"content": "已核实条件补丁、精确编辑和创建的统一发布回执"},
             ])
         finally:
-            control.release(edit_read, "test.tool_result.committed")
-        await _completed(source.client, accepted.json()["data"]["job_id"])
+            control.release(edit_read, "test.tool_result.accepted")
+        opened = await wait_for_opened_message(source.client, accepted.json()["data"])
+        await _completed(source.client, opened["job_id"])
     results = [message for message in case.request(following[-1])["messages"] if message["role"] == "tool"]
     assert len(results) == 6
     edited, written = (json.loads(message["content"]) for message in results[4:])
@@ -369,7 +361,7 @@ async def test_model_conditional_patch_shows_current_git_diff_without_snapshots(
     })
     assert detail.status_code == 200, detail.text
     assert detail.json()["data"]["modified"] == "USER CURRENT\n"
-    events = await read_job_trace(source.client, session, accepted.json()["data"]["job_id"])
+    events = await read_job_trace(source.client, session, opened["job_id"])
     edits = [edit for event in events for edit in event["payload"].get("file_edits", [])]
     assert {edit["file_path"] for edit in edits} == {root + "/" + name for name in expected_names}
     from app.core.path_utils import get_session_path_resolver
@@ -412,25 +404,25 @@ async def test_model_remote_text_mutations_preserve_owner_versions_and_source_ch
     ])
     control = case.replay.control
     read_call = first_call + ":tool-call:call_remote_text_read"
-    control.arm(read_call, "test.tool_result.committed")
+    control.arm(read_call, "test.tool_result.accepted")
     accepted = await source.client.post(f"/api/v1/sessions/{session}/messages", json=with_message_run_operation_id({
         "message": {"content": "remote-text-mutation-trigger"}, "run": {"mode": "single_agent", "agent_id": "default"},
     }), headers={"X-Request-ID": "req-model-remote-text"})
     assert accepted.status_code == 200, accepted.text
     async with asyncio.timeout(60):
         try:
-            await asyncio.to_thread(control.acknowledged, read_call, "test.tool_result.committed", 30)
+            await asyncio.to_thread(control.acknowledged, read_call, "test.tool_result.accepted", 30)
             assert "old" in case.tool_result(session, read_call)["content"]
             edit_calls = await case.plan(source, session, [
                 _tool("edit_file", {"file_path": root + "/remote-edit.txt", "old_string": "old", "new_string": "edited"}, "call_remote_text_edit"),
                 _tool("read_file", {"path": root + "/remote-delete.txt"}, "call_remote_text_delete_read"),
             ])
             delete_read = edit_calls[-1] + ":tool-call:call_remote_text_delete_read"
-            control.arm(delete_read, "test.tool_result.committed")
+            control.arm(delete_read, "test.tool_result.accepted")
         finally:
-            control.release(read_call, "test.tool_result.committed")
+            control.release(read_call, "test.tool_result.accepted")
         try:
-            await asyncio.to_thread(control.acknowledged, delete_read, "test.tool_result.committed", 30)
+            await asyncio.to_thread(control.acknowledged, delete_read, "test.tool_result.accepted", 30)
             edited = json.loads(case.tool_result(session, edit_calls[0] + ":tool-call:call_remote_text_edit")["content"])
             assert edited["status"] == "success" and edited["effect"] == "completed", edited
             assert edited["files"][0]["path"] == root + "/remote-edit.txt"
@@ -442,8 +434,9 @@ async def test_model_remote_text_mutations_preserve_owner_versions_and_source_ch
                 {"content": "远端条件写入完成"},
             ])
         finally:
-            control.release(delete_read, "test.tool_result.committed")
-        await _completed(source.client, accepted.json()["data"]["job_id"])
+            control.release(delete_read, "test.tool_result.accepted")
+        opened = await wait_for_opened_message(source.client, accepted.json()["data"])
+        await _completed(source.client, opened["job_id"])
     results = [message for message in case.request(following[-1])["messages"] if message["role"] == "tool"]
     patched, written = (json.loads(message["content"]) for message in results[3:5])
     assert patched["status"] == "success" and patched["effect"] == "completed", patched
@@ -498,7 +491,7 @@ async def test_model_attachment_uri_reads_media_through_original_owner(communica
 
     from PIL import Image
 
-    from app.core.resource_uri import parse_session_artifact_uri
+    from app.core.resource_uri import file_uri_child, parse_attachment_uri
     from tests.support.session_navigation.http_operations import (
         submit_navigation_operation,
     )
@@ -522,33 +515,48 @@ async def test_model_attachment_uri_reads_media_through_original_owner(communica
     async with asyncio.timeout(60):
         try:
             await asyncio.to_thread(control.acknowledged_match, "attachment-ready")
+            opened = await wait_for_opened_message(source.client, accepted.json()["data"])
             history = await source.client.post(f"/api/v1/sessions/{session}/history", json={
-                "turn_ids": [accepted.json()["data"]["turn_id"]],
+                "turn_ids": [opened["turn_id"]],
             })
             assert history.status_code == 200, history.text
             accepted_turn, = history.json()["data"]["items"]
-            assert accepted_turn["turn_id"] == accepted.json()["data"]["turn_id"]
+            assert accepted_turn["turn_id"] == opened["turn_id"]
             accepted_message, = accepted_turn["user_messages"]
             attachment, = accepted_message["attachments"]
             file_id = attachment["file_id"]
-            parsed = parse_session_artifact_uri(file_id)
-            assert (parsed.scope_id, parsed.tail_segments[:2], parsed.gateway_authority) == (
-                source.workspace_id, (session, "attachments"), source.gateway_id,
+            parsed = parse_attachment_uri(file_id, require_file=True)
+            assert (parsed.scope_id, parsed.kind, parsed.gateway_authority) == (
+                source.workspace_id, "attachments", source.gateway_id,
             )
+            assert file_id == file_uri_child(attachment["directory_uri"], "original", "content")
             calls = await case.plan(source, session, [
                 _tool("read_file", {"path": file_id}, "call_attachment_media"),
                 {"content": "附件原件经原 owner 读取并完整投影给支持图像的 Provider。"},
             ])
         finally:
             control_request(json.loads(control.environment["BACKYARD_E2E_TEST_CONTROL"]), {"action": "release_match", "barrier_id": "attachment-ready"})
-        await _completed(source.client, accepted.json()["data"]["job_id"])
+        await _completed(source.client, opened["job_id"])
     first_wire = json.dumps(case.request(calls[0])["messages"], ensure_ascii=False)
     assert "artifact-media-trigger" in first_wire and file_id in first_wire
-    replies = [message for message in case.request(calls[-1])["messages"] if message["role"] == "tool"]
-    assert len(replies) == 1
-    wire = json.dumps(replies, ensure_ascii=False)
-    assert base64.b64encode(original).decode() in wire and "image/png" in wire, wire
-    assert "invalid_encoding" not in wire
+    messages = case.request(calls[-1])["messages"]
+    reply, = [message for message in messages if message["role"] == "tool"]
+    assert reply["tool_call_id"] == "call_attachment_media"
+    text, = reply["content"]
+    local_uri = parse_attachment_uri(file_id, local_gateway_id=source.gateway_id, require_file=True).display_uri
+    assert text["type"] == "text" and local_uri in text["text"] and "invalid_encoding" not in text["text"]
+    media = messages[-1]
+    assert messages[-2] == reply and media["role"] == "user"
+    label, preview = media["content"]
+    assert label["type"] == "text" and reply["tool_call_id"] in label["text"]
+    assert preview["type"] == "image_url"
+    media_type, encoded = preview["image_url"]["url"].split(",", 1)
+    assert media_type == "data:image/webp;base64"
+    with Image.open(BytesIO(base64.b64decode(encoded, validate=True))) as decoded:
+        assert decoded.format == "WEBP" and decoded.size == (900, 600)
+        red, green, blue = decoded.convert("RGB").getpixel((450, 300))
+        assert max(red, green, abs(blue - 128)) <= 5
+    assert base64.b64encode(original).decode() not in json.dumps(messages)
     await asyncio.to_thread(source.restart_backend)
     receipts = []
     for variant in ("original", "thumbnail"):
@@ -576,5 +584,5 @@ async def test_model_attachment_uri_reads_media_through_original_owner(communica
     missing = await source.client.get(f"/api/v1/sessions/{session}/attachments/content", params={"file_id": file_id, "variant": "original"})
     assert missing.status_code == 404, missing.text
     assert missing.json()["detail"] == f"Session {session} not found"
-    (artifacts / "model-attachment-uri.json").write_text(json.dumps({"uri": file_id, "media": replies, "variants": receipts,
+    (artifacts / "model-attachment-uri.json").write_text(json.dumps({"uri": file_id, "tool": reply, "media": media, "variants": receipts,
         "deletion": deleted, "after_delete": missing.json()}, ensure_ascii=False, indent=2) + "\n")

@@ -14,11 +14,15 @@ from langgraph.checkpoint.base import (
     CheckpointMetadata,
     CheckpointTuple,
     DeltaChannelHistory,
+    get_checkpoint_id,
 )
 
 from app.core.session_thread_context import require_current_session_thread_owner
 from app.core.shielded_cleanup import run_sync_shielded
 from app.domain.itemized.compaction import ApplyCompactionCandidateIntent
+from app.services.infrastructure.rollout_context.checkpoint.runtime.langgraph_api import (
+    _checkpoint_identity,
+)
 from app.services.infrastructure.rollout_context.storage.primitives import (
     RolloutTurnAnchor,
 )
@@ -27,15 +31,61 @@ from app.services.infrastructure.rollout_context.storage.primitives import (
 class RolloutLangGraphAsyncMixin:
     """异步等待 Saver port 的真实准入，不复制 checkpoint 业务规则。"""
 
+    def _graph_writes(self, config: RunnableConfig, *, for_write: bool = False):
+        queue = self.active_writes()
+        if queue is None:
+            return None
+        thread_id, namespace = _checkpoint_identity(config, for_write=for_write)
+        if namespace or "history_view_id" in config["configurable"]:
+            return None
+        owner = require_current_session_thread_owner(langgraph_thread_id=thread_id)
+        if queue.owner != (owner.session_id, thread_id):
+            raise RuntimeError("活动图与 SessionThread owner 不一致")
+        return queue
+
     async def aget_tuple(self, config: RunnableConfig) -> CheckpointTuple | None:
-        return await run_sync_shielded(self.get_tuple, config)
+        queue = self._graph_writes(config)
+        if queue is None:
+            return await run_sync_shielded(self.get_tuple, config)
+        async with queue.graph_lock:
+            if (value := queue.graph.read(get_checkpoint_id(config))) is not None:
+                return value
+            if queue.graph.checkpoint_id is None:
+                return await queue.graph.load(config)
+            await queue.flush()
+            return await run_sync_shielded(self.get_tuple, config)
+
+    async def wait_for_compaction_parent(self, config: RunnableConfig) -> None:
+        """采用只依赖图的父检查点。其后的独立槽位仍由原队列结清。"""
+        queue = self._graph_writes(config)
+        if queue is not None:
+            queue.check()
+            await queue.flush(queue.graph.checkpoint_position)
 
     async def aadopt_candidate(self, config: RunnableConfig, intent: ApplyCompactionCandidateIntent) -> CheckpointTuple:
-        return await run_sync_shielded(self.adopt_candidate, config, intent)
+        await self.wait_for_compaction_parent(config)
+        result = await run_sync_shielded(self.adopt_candidate, config, intent)
+        self.accept_adopted_checkpoint(config, result)
+        return result
+
+    def accept_adopted_checkpoint(self, config: RunnableConfig, adopted: CheckpointTuple) -> None:
+        """同步授权采用和异步采用均在原提交成功后更新活动基准。"""
+        if (queue := self._graph_writes(config)) is not None:
+            if (self._graph_writes(adopted.config) is not queue or adopted.parent_config is None
+                    or get_checkpoint_id(config) != get_checkpoint_id(adopted.parent_config)):
+                raise RuntimeError("压缩采用与活动 checkpoint 的归属或父链不一致")
+            queue.graph.adopt(config, adopted)
 
     async def aget_delta_channel_history(
         self, *, config: RunnableConfig, channels: Sequence[str],
     ) -> dict[str, DeltaChannelHistory]:
+        if (queue := self._graph_writes(config)) is not None:
+            if set(channels) == {"messages"} and (head := queue.graph.read(get_checkpoint_id(config))) is not None:
+                history: DeltaChannelHistory = {"writes": []}
+                if "messages" in head.checkpoint["channel_values"]:
+                    history["seed"] = head.checkpoint["channel_values"]["messages"]
+                return {"messages": history}
+            await queue.flush()
         return await run_sync_shielded(self.get_delta_channel_history, config=config, channels=channels)
 
     async def alist(
@@ -72,9 +122,13 @@ class RolloutLangGraphAsyncMixin:
         metadata: CheckpointMetadata,
         new_versions: ChannelVersions,
     ) -> RunnableConfig:
-        return await asyncio.to_thread(
-            self.put, config, checkpoint, metadata, new_versions
-        )
+        queue = self._graph_writes(config, for_write=True)
+        if queue is None:
+            return await run_sync_shielded(self.put, config, checkpoint, metadata, new_versions)
+        async with queue.graph_lock:
+            if queue.graph.checkpoint_id is None and get_checkpoint_id(config):
+                await queue.graph.load(config)
+            return await queue.graph.put(config, checkpoint, metadata, new_versions)
 
     async def aput_writes(
         self,
@@ -83,7 +137,17 @@ class RolloutLangGraphAsyncMixin:
         task_id: str,
         task_path: str = "",
     ) -> None:
-        await asyncio.to_thread(self.put_writes, config, writes, task_id, task_path)
+        queue = self._graph_writes(config, for_write=True)
+        if queue is None:
+            await run_sync_shielded(self.put_writes, config, writes, task_id, task_path)
+            return
+        checkpoint_id = get_checkpoint_id(config)
+        if not checkpoint_id:
+            raise ValueError("put_writes 缺少 checkpoint_id")
+        async with queue.graph_lock:
+            if queue.graph.checkpoint_id is None:
+                await queue.graph.load(config)
+            await queue.graph.put_writes(checkpoint_id, writes, task_id, task_path)
 
     async def adelete_thread(self, thread_id: str) -> None:
         owner = require_current_session_thread_owner(langgraph_thread_id=thread_id)

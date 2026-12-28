@@ -10,7 +10,8 @@ from backyard_plugin_sdk.http import get_request_id
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse
 from google.protobuf import json_format
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
+from pydantic_core import to_json
 
 from app.abstractions.job_service import JobServiceProtocol
 from app.abstractions.state_conflict import ClientStateConflictError
@@ -30,6 +31,11 @@ from app.api.errors import (
 from app.core.exceptions import NotFoundError
 from app.core.phase_observer import observe_phase
 from app.core.session_lifecycle_gate import SessionDeletionPendingError
+from app.domain.message_stream.projection import (
+    SnapshotPart,
+    SnapshotTextPositions,
+    uncommitted_projection,
+)
 from app.protocol.codecs.message_stream import (
     message_stream_to_json,
     message_stream_to_proto,
@@ -58,7 +64,9 @@ from app.services.business.derived_execution_service import DerivedExecutionServ
 from app.services.business.session_service import SessionService
 from app.services.business.session_turn_history import SessionTurnHistoryService
 from app.services.infrastructure.message_stream_store import (
+    MESSAGE_STREAM_DELIVERY_BYTES,
     ComposerPredictionEvent,
+    MessageStreamCapacityError,
     MessageStreamCursorAheadError,
     MessageStreamCursorGoneError,
     MessageStreamError,
@@ -115,12 +123,17 @@ async def observe_composer_prediction(
 
 async def _admit_read(
     session_id: str, thread_id: str | None, service: SessionService, store: MessageStreamStore, read: MessageStreamRead,
+    *, live: bool = False,
 ) -> str:
     try:
         if thread_id is None:
             thread_id = await service.resolve_main_thread(session_id)
         await store.admit_public_read(session_id, thread_id, read, admission=service.session_read_admission(session_id))
+        if live:
+            store.require_display_capacity(session_id, thread_id)
         return thread_id
+    except MessageStreamCapacityError as error:
+        raise HTTPException(503, detail={"code": "message_stream_read_capacity", "message": str(error)}) from error
     except (KeyError, NotFoundError) as error:
         raise not_found_http_error(error) from error
     except ClientStateConflictError as error:
@@ -148,6 +161,13 @@ def _expired_response(error: MessageStreamExpiredError) -> HTTPException:
     })
 
 
+def _epoch_gone(stream_id: str) -> HTTPException:
+    return HTTPException(410, detail={
+        "code": "message_stream_epoch_gone", "turn_stream_id": stream_id,
+        "message": "消息流展示已重建，请重新获取快照",
+    })
+
+
 def _parse_after_seq(after_seq: int | None, last_event_id: str | None) -> int:
     if last_event_id is None:
         return max(after_seq or 0, 0)
@@ -169,31 +189,19 @@ def _event_frame(event: MessageStreamEventRecord) -> str:
 
 
 def _bounded_snapshot_frame(event: MessageStreamEventRecord) -> bytes:
-    frame = _event_frame({**event, "payload": _transcript_snapshot_payload(event["payload"])}).encode("utf-8")
+    frame = _event_frame({**event, "payload": uncommitted_projection(event["payload"])}).encode("utf-8")
     # 长度含换行，原 Gateway 要求去掉换行后的 NDJSON 行严格小于上限。
-    if len(frame) <= REALTIME_MAX_LINE_BYTES:
+    if len(frame) <= min(REALTIME_MAX_LINE_BYTES, MESSAGE_STREAM_DELIVERY_BYTES):
         return frame
-    reference = TranscriptSnapshotReferenceDTO.model_validate({
-        key: event[key] for key in ("turn_id", "turn_stream_id", "event_seq", "job_id") if key in event
-    })
+    return _snapshot_reference_frame(event)
+
+
+def _snapshot_reference_frame(event: MessageStreamEventRecord) -> bytes:
+    reference = TranscriptSnapshotReferenceDTO(
+        turn_id=event["turn_id"], turn_stream_id=event["turn_stream_id"], event_seq=event["event_seq"],
+        job_id=event.get("job_id"), stream_epoch=event["payload"]["stream_epoch"],
+    )
     return encode_event("transcript.snapshot_reference", reference, id=str(reference.event_seq)).encode("utf-8")
-
-
-def _transcript_snapshot_payload(snapshot: Mapping[str, object]) -> dict[str, object]:
-    """正文观察只传未交接正文与定位。原诊断快照仍暴露其完整流投影。"""
-    calls = snapshot.get("tool_calls", ())
-    result_ids = {call["tool_call_id"] for call in calls if call.get("result_anchor")}
-    return {
-        **snapshot,
-        "blocks": [{key: value for key, value in block.items() if key not in {"text", "items"}}
-                   if block.get("history_anchor") else block for block in snapshot.get("blocks", ())],
-        "tool_calls": [{key: value for key, value in call.items() if key != "arguments"}
-                       if call.get("arguments_anchor") else call for call in calls],
-        "tool_executions": [{key: value for key, value in execution.items() if key not in {"result", "error"}}
-                            if execution["tool_call_id"] in result_ids and execution["status"] != "running"
-                            and execution["tool_name"] != "workspace_file_transfer" else execution
-                            for execution in snapshot.get("tool_executions", ())],
-    }
 
 
 def _public_event_json(event: MessageStreamEventRecord) -> dict[str, object]:
@@ -269,6 +277,55 @@ def _public_snapshot(
     return _snapshot_projection(event)
 
 
+_snapshot_json = TypeAdapter(MessageStreamSnapshotDTO)
+
+
+def _encode_snapshot(
+    snapshot: dict[str, object], text_positions: SnapshotTextPositions,
+) -> tuple[SnapshotPart, ...]:
+    project = partial(
+        _public_snapshot, session_id=snapshot["session_id"], turn_id=snapshot["turn_id"],
+        turn_stream_id=snapshot["turn_stream_id"],
+    )
+    # Protobuf、JSON 和 DTO 同时保留实体副本。按原数组顺序分批经过相同的公共投影。
+    batch_size = 32
+    arrays = {key: values for key, values in snapshot.items()
+              if isinstance(values, list) and (key in text_positions or len(values) > batch_size)}
+    if not arrays:
+        return (_snapshot_json.dump_json(project(snapshot=snapshot), exclude_none=True),)
+    header = {key: value for key, value in snapshot.items() if key not in arrays}
+    encoded = _snapshot_json.dump_json(project(snapshot=header), exclude_none=True, exclude=set(arrays))
+    parts: list[SnapshotPart] = [encoded[:-1]]
+    # 只在已知的对象和数组边界拆分，禁止按正文内容搜索替换。
+    for collection, values in arrays.items():
+        positions = text_positions.get(collection, {})
+        parts.append(b',' + to_json(collection) + b':[')
+        for start in range(0, len(values), batch_size):
+            batch = values[start:start + batch_size]
+            items = getattr(project(snapshot={**header, collection: batch}), collection)
+            if len(items) != len(batch):
+                raise MessageStreamError("消息流快照文本与投影数量不符")
+            for index, item in enumerate(items, start):
+                if index:
+                    parts.append(b",")
+                entry = to_json(item, exclude_none=True)
+                if index not in positions:
+                    parts.append(entry)
+                    continue
+                identity = "block_id" if collection == "blocks" else "tool_execution_id"
+                if getattr(item, identity) != values[index][identity]:
+                    raise MessageStreamError("消息流快照文本与投影位置不符")
+                parts.append(entry[:-1])
+                for field in positions[index]:
+                    if getattr(item, field) is not None:
+                        raise MessageStreamError("消息流快照文本已存在")
+                    parts.extend((b',' + to_json(field) + b':"', (collection, index, field), b'"'))
+                parts.append(b"}")
+        parts.append(b"]")
+    parts.append(b"}")
+    return tuple(parts)
+
+
 async def _stream_message_events(
     records: AsyncIterator[MessageStreamEventRecord | TranscriptPositionDTO | TranscriptSettledDTO | TranscriptContextNoticesDTO],
     *,
@@ -299,7 +356,9 @@ async def _stream_message_events(
                 yield encode_event("transcript.settled", item.model_dump(mode="json", exclude_none=True))
                 continue
             # 恢复快照包含整轮正文，严格协议投影不能占住事件循环。
-            if item.get("type") == "stream.snapshot":
+            if item.get("type") == "transcript.snapshot_reference":
+                yield _snapshot_reference_frame(item)
+            elif item.get("type") == "stream.snapshot":
                 yield await asyncio.to_thread(_bounded_snapshot_frame if bounded_transcript else _event_frame, item)
             else:
                 yield _event_frame(item)
@@ -324,15 +383,16 @@ async def thread_transcript_events(
     read_scope: MessageStreamReadScope,
     turn_stream_id: Annotated[str | None, Query(max_length=64)] = None,
     after_seq: Annotated[int, Query(ge=0)] = 0,
+    stream_epoch: Annotated[str | None, Query(min_length=1, max_length=64)] = None,
 ) -> StreamingResponse:
-    await _admit_read(session_id, thread_id, service, store, read_scope)
-    if after_seq and not turn_stream_id:
+    await _admit_read(session_id, thread_id, service, store, read_scope, live=True)
+    if (after_seq or stream_epoch) and not turn_stream_id:
         raise HTTPException(400, detail="Thread 正文续点需要 turn_stream_id")
 
     return StreamingResponse(
         _stream_message_events(read_scope.observe(store.thread_records(
             session_id=session_id, thread_id=thread_id, turn_stream_id=turn_stream_id, after_seq=after_seq,
-            read_history_version=partial(history.transcript_version, session_id, thread_id),
+            stream_epoch=stream_epoch, read_history_version=partial(history.transcript_version, session_id, thread_id),
             read_context_notices=partial(history.transcript_context_notices, session_id, thread_id),
         )), request=request, bounded_transcript=True),
         media_type="application/x-ndjson",
@@ -382,6 +442,7 @@ async def stream_message_events(
     read_scope: MessageStreamReadScope,
     turn_stream_id: str | None = Query(default=None),
     execution_id: str | None = Query(default=None),
+    stream_epoch: str | None = Query(default=None, min_length=1, max_length=64),
     after_seq: int | None = Query(default=None, ge=0),
     last_event_id: str | None = Header(default=None, alias="Last-Event-ID"),
     _: str = Depends(verify_local_token),
@@ -411,11 +472,17 @@ async def stream_message_events(
                     "code": "message_stream_not_ready", "message": "已受理执行的消息流尚未建立",
                 }) from error
         raise HTTPException(404, detail=str(error)) from error
+    except MessageStreamCapacityError as error:
+        raise HTTPException(503, detail={"code": "message_stream_read_capacity", "message": str(error)}) from error
     except MessageStreamExpiredError as error:
         raise _expired_response(error) from error
     except (MessageStreamError, FileNotFoundError) as error:
         raise HTTPException(status_code=404, detail=str(error)) from error
 
+    epoch = store.stream_epoch(writer.turn_stream_id)
+    rebuild = stream_epoch != epoch and (stream_epoch is not None or cursor > 0)
+    if rebuild:
+        cursor = 0
     try:
         # 越界游标必须在建流前 fail-closed：异常一旦落到 StreamingResponse 内部就
         # 会变成裸 500，客户端拿不到明确的 400 就只会带着同一个坏游标重连。
@@ -440,7 +507,7 @@ async def stream_message_events(
             read_scope.observe(store.stream_records(
                 session_id=session_id,
                 turn_stream_id=writer.turn_stream_id,
-                after_seq=cursor,
+                after_seq=cursor, replay_budget=0 if rebuild else None, expected_epoch=epoch,
             )),
             request=request,
             heartbeat_interval_seconds=EVENT_HEARTBEAT_INTERVAL_SECONDS,
@@ -449,6 +516,7 @@ async def stream_message_events(
         headers={
             **EVENT_NO_CACHE_HEADERS,
             "X-Message-Stream-ID": writer.turn_stream_id,
+            "X-Message-Stream-Epoch": epoch,
             "X-Request-ID": request_id,
         },
     )
@@ -467,6 +535,7 @@ async def get_message_stream_snapshot(
     read_scope: MessageStreamReadScope,
     turn_stream_id: str | None = Query(default=None),
     execution_id: str | None = Query(default=None),
+    stream_epoch: str | None = Query(default=None, min_length=1, max_length=64),
     transcript: bool = Query(default=False),
     _: str = Depends(verify_local_token),
     request_id: str = Depends(get_request_id),
@@ -480,7 +549,13 @@ async def get_message_stream_snapshot(
             thread_id=thread_id,
             turn_stream_id=turn_stream_id, execution_id=execution_id, read_scope=read_scope.scope,
         )
-        snapshot = await store.get_state(writer.turn_stream_id)
+        if stream_epoch is not None and stream_epoch != store.stream_epoch(writer.turn_stream_id):
+            raise _epoch_gone(writer.turn_stream_id)
+        body = await store.encode_snapshot(
+            writer.turn_stream_id, transcript=transcript, read_scope=read_scope.scope, encode=_encode_snapshot,
+        )
+    except MessageStreamCapacityError as error:
+        raise HTTPException(503, detail={"code": "message_stream_snapshot_capacity", "message": str(error)}) from error
     except (KeyError, NotFoundError) as error:
         # 会话不存在由 catalog 解析器抛 KeyError，不能落成无上下文 500。
         raise not_found_http_error(error) from error
@@ -488,16 +563,17 @@ async def get_message_stream_snapshot(
         raise _expired_response(error) from error
     except (MessageStreamError, FileNotFoundError) as error:
         raise HTTPException(status_code=404, detail=str(error)) from error
-    return APIResponse(
-        data=await asyncio.to_thread(
-            _public_snapshot,
-            session_id=session_id,
-            turn_id=turn_id,
-            turn_stream_id=writer.turn_stream_id,
-            snapshot=_transcript_snapshot_payload(snapshot) if transcript else snapshot,
-        ),
-        request_id=request_id,
-    )
+    # 只有信封携带本次请求身份。直接分段发送共享正文，避免为每个客户端拼接完整 JSON。
+    envelope = APIResponse(request_id=request_id).model_dump_json(exclude_none=True).encode("utf-8")
+
+    async def chunks() -> AsyncIterator[bytes | memoryview]:
+        yield envelope[:-1] + b',"data":'
+        for part in body:
+            # 交付方已按转义上界分段，去掉每段独立的 JSON 引号。
+            yield memoryview(to_json(part))[1:-1] if isinstance(part, str) else memoryview(part)
+        yield b"}"
+
+    return StreamingResponse(chunks(), media_type="application/json")
 
 
 @router.get(
@@ -507,11 +583,13 @@ async def get_message_stream_snapshot(
     responses={410: {"description": "消息流原始过程已过期（message_stream_expired）或事件游标已裁剪（message_stream_cursor_gone）"}},
 )
 async def list_message_stream_events(
+    response: Response,
     session_id: CanonicalSessionId,
     turn_id: str,
     read_scope: MessageStreamReadScope,
     turn_stream_id: str | None = Query(default=None),
     execution_id: str | None = Query(default=None),
+    stream_epoch: str | None = Query(default=None, min_length=1, max_length=64),
     after_seq: int = Query(default=0, ge=0),
     limit: int = Query(default=1000, ge=1, le=5000),
     _: str = Depends(verify_local_token),
@@ -528,12 +606,20 @@ async def list_message_stream_events(
             execution_id=execution_id,
             read_scope=read_scope.scope,
         )
+        epoch = store.stream_epoch(writer.turn_stream_id)
+        if (stream_epoch is not None or after_seq) and stream_epoch != epoch:
+            raise _epoch_gone(writer.turn_stream_id)
+        response.headers["X-Message-Stream-Epoch"] = epoch
         events = await store.list_events(
             session_id=session_id,
             turn_stream_id=writer.turn_stream_id,
             after_seq=after_seq,
             limit=limit,
         )
+        if store.stream_epoch(writer.turn_stream_id) != epoch:
+            raise _epoch_gone(writer.turn_stream_id)
+    except MessageStreamCapacityError as error:
+        raise HTTPException(503, detail={"code": "message_stream_read_capacity", "message": str(error)}) from error
     except MessageStreamExpiredError as error:
         raise _expired_response(error) from error
     except MessageStreamCursorGoneError as error:

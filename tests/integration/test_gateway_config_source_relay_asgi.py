@@ -35,7 +35,11 @@ from app.gateway.routes import health_config, workspaces_lifecycle
 from app.gateway.routes._shared import get_gateway_config_reload_service
 from app.gateway.runtime.workspace import WorkspaceRuntime
 from app.protocol.event_stream import EVENT_HEARTBEAT, encode_event
-from app.protocol.gateway_http import TARGET_GATEWAY_ID_HEADER
+from app.protocol.gateway_http import (
+    ENTRY_GATEWAY_ID_HEADER,
+    GATEWAY_REGISTRATION_ID_HEADER,
+    TARGET_GATEWAY_ID_HEADER,
+)
 from app.schemas.gateway.config import (
     GatewayConfigEventsDTO,
     GatewayConfigPendingDiscardRequest,
@@ -280,6 +284,31 @@ async def test_invalid_target_never_sends(
     response = await relay_case.client.get(ENDPOINT, headers=headers, params=params)
     assert response.status_code == status, response.text
     assert not relay_case.reply.requests
+
+
+async def test_relay_binds_original_registration_until_admission(relay_case: RelayCase) -> None:
+    case = relay_case
+    registered = case.registry.remote_gateway_connection(CONNECTION)
+    headers = {TARGET_GATEWAY_ID_HEADER: REMOTE, ENTRY_GATEWAY_ID_HEADER: LOCAL,
+               GATEWAY_REGISTRATION_ID_HEADER: registered.registration_id}
+    params = {"gateway_connection_id": CONNECTION}
+    case.registry.upsert_remote_gateway(replace(registered, name="改名后重拨"), runtime=WorkspaceRuntime(
+        service_urls={"workspace_api": "http://new-tunnel.test"},
+    ))
+    assert (await case.client.get(ENDPOINT, headers=headers, params=params)).status_code == 200
+    sent, = case.reply.requests
+    assert sent.url.host == "new-tunnel.test"
+    assert ENTRY_GATEWAY_ID_HEADER not in sent.headers and GATEWAY_REGISTRATION_ID_HEADER not in sent.headers
+    wrong_entry = await case.client.get(ENDPOINT, headers={**headers, ENTRY_GATEWAY_ID_HEADER: OTHER}, params=params)
+    assert wrong_entry.status_code == 404
+    case.registry.remove_remote_gateway(CONNECTION)
+    case.registry.upsert_remote_gateway(registered, runtime=WorkspaceRuntime(service_urls={"workspace_api": "http://replacement.test"}))
+    case.store.issue(connection_id=CONNECTION, peer_gateway_id=LOCAL)
+    rejected = await case.client.put(ENDPOINT, headers={**headers, "Content-Type": "application/json"}, params=params, content=case.body)
+    assert rejected.status_code == 404 and "登记已失效" in rejected.text
+    assert len(case.reply.requests) == 1
+    fresh = await case.client.get(ENDPOINT, headers={TARGET_GATEWAY_ID_HEADER: REMOTE}, params=params)
+    assert fresh.status_code == 200 and case.reply.requests[1].url.host == "replacement.test"
 
 
 async def test_multiple_connections_require_explicit_locator(relay_case: RelayCase) -> None:
@@ -598,6 +627,7 @@ async def test_stream_protocol_rejection_closes_without_reading_body(relay_case:
 
 async def test_remote_config_watch_stops_on_disable_and_preserves_metadata_rename(relay_case: RelayCase) -> None:
     case = relay_case
+    original_observers = set(case.registry._directory_observers)
     stream = case.reply.stream = RelayStream(close_events=case.reply.close_events)
 
     async def send(_: Message) -> None:
@@ -612,7 +642,7 @@ async def test_remote_config_watch_stops_on_disable_and_preserves_metadata_renam
         case.registry.disable_remote_gateway(CONNECTION, case.registry.remote_connection_revision(CONNECTION))
         await asyncio.wait_for(task, 2)
         assert stream.closed and case.process.closed
-        assert case.registry._remote_gateway_reference_counts == {} and case.registry._commit_observers == []
+        assert case.registry._remote_gateway_reference_counts == {} and case.registry._directory_observers == original_observers
         assert stream.close_calls == 1
     finally:
         task.cancel()

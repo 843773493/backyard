@@ -66,7 +66,7 @@ export class ConfigurationEntityView extends Disposable {
   private readonly secretsAction = this._register(new Action('settings.definition.secrets', t('settings.secrets.manage'), ThemeIcon.asClassName(Codicon.key), true,
     () => this.run(() => manageSecrets(this.source.location, this.quick, this.dialogs, this.storage))));
   private readonly openSourceAction = this._register(new Action('settings.definition.source', t('configuration.entities.openJsonc'), '', true, () => this.run(() => this.openSource())));
-  private readonly syncAction = this._register(new Action('settings.definition.sync', t('configuration.sync.action'), '', false, () => this.run(() => this.sync())));
+  private readonly syncAction = this._register(new Action('settings.definition.sync', t('configuration.sync.action'), '', false, () => this.run(() => this.importDefinitions(this.kind))));
   private readonly sessionAction = this._register(new Action('settings.definition.session', t('configuration.entities.openSessionSelection'), '', true, () => this.run(() => this.openSessionSelection())));
   private toolbarMode?: string;
   private readonly lifetime = this._register(createManagementTargetLifecycle(t('workbench.settings.reopenSource')));
@@ -153,14 +153,14 @@ export class ConfigurationEntityView extends Disposable {
     try { this.check(); Promise.resolve(action()).catch(report); } catch (error) { report(error); }
   }
   private check(): void { this.lifetime.signal.throwIfAborted(); this.lifetime.check(); }
-  private async sync(): Promise<void> {
+  async importDefinitions(preferred?: SettingsDefinitionKind): Promise<void> {
     const kind = this.kind;
-    if (kind === 'voice') return;
+    if (kind === 'voice' || preferred === 'voice') return;
     this.cancelSync();
     const sync = this.syncing = createManagementTargetLifecycle(t('configuration.sync.changed'),
       this.lifetime.entryGatewayId, this.source.location, this.lifetime.signal);
     try {
-      if (await syncDefinitions(this.source, kind === 'modelPlans' ? 'model_plans' : kind,
+      if (await syncDefinitions(this.source, preferred === 'modelPlans' ? 'model_plans' : preferred,
         this.quick, this.dialogs, sync, () => {
           sync.signal.throwIfAborted();
           sync.check();

@@ -21,7 +21,7 @@ import type {
 } from "./types";
 
 /** 与正文快照一致：已有权威定位的已结束结果可按需读取。 */
-function releaseToolResult(execution: MessageStreamToolExecution): MessageStreamToolExecution {
+export function releaseToolResult(execution: MessageStreamToolExecution): MessageStreamToolExecution {
   if (execution.status === "running" || execution.tool_name === "workspace_file_transfer"
     || (execution.result === undefined && execution.error === undefined)) return execution;
   const { result: _result, error: _error, ...metadata } = execution;
@@ -41,7 +41,7 @@ export function commitToolItems(state: MessageStreamState, payload: Record<strin
       calls[item.tool_call_id] = { ...call, result_anchor: anchor };
       committedResults.add(item.tool_call_id);
     } else {
-      const { arguments: _arguments, ...metadata } = call;
+      const { arguments: _arguments, argumentsTruncated: _truncated, ...metadata } = call;
       calls[item.tool_call_id] = { ...metadata, arguments_anchor: anchor };
     }
   }
@@ -165,7 +165,20 @@ export function mergeToolCall(
     && hasArguments(previous.arguments) && !hasArguments(merged.arguments)) {
     merged.arguments = previous.arguments;
   }
-  if (committedToolAnchor(previous, "arguments_anchor")) delete merged.arguments;
+  if (committedToolAnchor(merged, "arguments_anchor")) {
+    delete merged.arguments;
+    delete merged.argumentsTruncated;
+    return merged;
+  }
+  // 完整替换可以结束截断状态。仅收到闭合信号时，已省略的原文仍然不可用。
+  if (incoming.arguments !== undefined && merged.arguments === incoming.arguments) delete merged.argumentsTruncated;
+  const args = merged.arguments;
+  if (isRecord(args) && typeof args.raw === "string" && Object.keys(args).length === 1
+    && args.raw.length > MESSAGE_STREAM_TOOL_TEXT_MAX_CHARS) {
+    merged.arguments = { raw: boundedMessageStreamText(args.raw, MESSAGE_STREAM_TOOL_TEXT_MAX_CHARS) };
+    merged.argumentsTruncated = true;
+  }
+  if (merged.argumentsTruncated) merged.arguments_complete = false;
   return merged;
 }
 

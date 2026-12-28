@@ -12,7 +12,10 @@ from typing import TYPE_CHECKING, Literal
 from langchain_core.messages import HumanMessage
 
 from app.abstractions.internal_message import PreparedInternalMessage
-from app.abstractions.turn_terminal_status import ToolResultCompletion
+from app.abstractions.turn_terminal_status import (
+    ToolResultCompletion,
+    ToolResultRecovery,
+)
 from app.core.resource_uri import parse_message_attachment_uri
 from app.core.session_control_primitives import CONTROL_DATABASE_NAME
 from app.core.session_control_store import SessionControlStore
@@ -25,6 +28,7 @@ from app.domain.itemized.execution_admission import (
     InternalExecutionIntent,
     TaskTrigger,
     TurnExecutionIdentity,
+    TurnExecutionInterrupt,
 )
 from app.domain.itemized.execution_queue import (
     ComposerAdmissionDelivery,
@@ -64,6 +68,7 @@ from app.domain.itemized.runtime_wakeup import (
     runtime_source_operation_digest,
 )
 from app.domain.model_plan import ExecutionModelPlanBinding
+from app.domain.session_stop import ThreadInterruptBinding
 from app.prompting import internal_message_factory
 from app.prompting.validation import validate_internal_message
 from app.schemas.internal_v2.pending_request import PendingRequestSummaryListDTO
@@ -87,9 +92,6 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.models 
 from app.services.infrastructure.rollout_context.runtime.context_sources.runtime_state import (
     runtime_context_decision,
 )
-from app.services.infrastructure.rollout_context.storage.catalog.history_scope import (
-    require_historical_scope,
-)
 from app.services.infrastructure.rollout_context.storage.primitives import (
     RolloutNotMaterializedError,
     RolloutReadSnapshot,
@@ -100,6 +102,8 @@ from app.services.mapping.itemized.thread_seed import (
 )
 
 if TYPE_CHECKING:
+    import sqlite3
+
     from app.services.infrastructure.rollout_context.execution.composer_queue import (
         BackgroundInputGuard,
         CollaborationAdoption,
@@ -238,9 +242,9 @@ class RuntimeExecutionOwnerMixin:
         return self._storage.executions.execution_queue_pause(session_id, thread_id)
 
     def bind_thread_interrupt(self, session_id: str, thread_id: str, *,
-                              operation_id: str, execution_id: str | None) -> str | None:
+                              operation_id: str, binding: ThreadInterruptBinding) -> ThreadInterruptBinding:
         return self._storage.executions.bind_thread_interrupt(
-            session_id, thread_id, operation_id=operation_id, execution_id=execution_id,
+            session_id, thread_id, operation_id=operation_id, binding=binding,
         )
 
     def pause_execution_queue(
@@ -348,14 +352,16 @@ class RuntimeExecutionOwnerMixin:
         _admission, item = self._storage.executions.accepted_user_input(session_id, thread_id=thread_id, job_id=job_id)
         return item
 
-    def open_user_input_snapshot(self, session_id: str, thread_id: str, job_id: str) -> RolloutReadSnapshot:
-        """一次用户 Job 准入共用原存储快照；尚未物化仍按原缺失准入报告。"""
+    def open_job_input_snapshot(
+        self, session_id: str, thread_id: str, job_id: str, *, checkpoint_ns: str = "",
+    ) -> RolloutReadSnapshot:
+        """一次 Job 准入共用原存储快照；尚未物化仍按原缺失准入报告。"""
         try:
-            return self._storage.storage.open_read_snapshot(session_id, thread_id)
+            return self._storage.storage.open_read_snapshot(session_id, thread_id, checkpoint_ns)
         except RolloutNotMaterializedError as error:
             raise KeyError(
                 f"Job execution admission 不存在: session_id={session_id!r}, thread_id={thread_id!r}, "
-                f"job_id={job_id!r}, checkpoint_ns=''"
+                f"job_id={job_id!r}, checkpoint_ns={checkpoint_ns!r}"
             ) from error
 
     def execution_completions(self, session_id: str, thread_id: str, *,
@@ -414,6 +420,12 @@ class RuntimeExecutionOwnerMixin:
 
     def execution_queue_dispatch(self, session_id: str, thread_id: str, job_id: str) -> ExecutionQueueDispatch:
         return self._storage.executions.execution_queue_dispatch(session_id, thread_id, job_id)
+
+    def turn_execution_interrupt(self, admission: ExecutionAdmission) -> TurnExecutionInterrupt | None:
+        return self._storage.executions.turn_execution_interrupt(admission)
+
+    def request_turn_execution_interrupt(self, request: TurnExecutionInterrupt) -> TurnExecutionInterrupt | str:
+        return self._storage.executions.request_turn_execution_interrupt(request)
 
     def execution_queue_record(
         self, session_id: str, thread_id: str, job_id: str, *, snapshot: RolloutReadSnapshot | None = None,
@@ -592,51 +604,37 @@ class RuntimeExecutionOwnerMixin:
         """聊天输入只从 notice 或 seed 准入投影；摘要不伪造 HumanMessage。"""
         if intent.derived_reference is not None:
             raise ValueError("摘要派生 execution 不是普通 Agent 聊天输入")
-        admission = self._storage.executions.execution_admission_for_job(
-            session_id, thread_id=thread_id, job_id=job_id, checkpoint_ns=checkpoint_ns,
-        )
-        if (admission.execution_origin != "internal" or admission.execution_id != intent.execution_id
-                or admission.admission_idempotency_key != intent.admission_idempotency_key
-                or message_id != intent.message_id):
-            raise ValueError("内部输入 reader 必须绑定同一完整 internal identity")
-        request_input = self._storage.executions.internal_execution_request_input(
-            session_id, thread_id, admission.execution_id,
-        )
+        with self.open_job_input_snapshot(session_id, thread_id, job_id, checkpoint_ns=checkpoint_ns) as snapshot:
+            admission = self._storage.executions.execution_admission_for_job(
+                session_id, thread_id=thread_id, job_id=job_id, checkpoint_ns=checkpoint_ns, snapshot=snapshot,
+            )
+            if (admission.execution_origin != "internal" or admission.execution_id != intent.execution_id
+                    or admission.admission_idempotency_key != intent.admission_idempotency_key
+                    or message_id != intent.message_id):
+                raise ValueError("内部输入 reader 必须绑定同一完整 internal identity")
+            frozen = self._storage.executions.read_internal_admission(
+                snapshot.connection, execution_id=admission.execution_id, checkpoint_ns=checkpoint_ns,
+                current_owner=(session_id, thread_id),
+            )
+        request_input = frozen.preimage["input"]
         if request_input["kind"] == "derived_reference":
             raise ValueError("摘要派生 execution 不是普通 Agent 聊天输入")
         supplied_reference = json.loads(intent.input_reference_json) if intent.input_reference_json is not None else None
         if supplied_reference != request_input.get("reference"):
             raise ValueError("内部输入 reader 的 seed/reference 与已接受 preimage 不一致")
-        with self._storage.storage.read_connection(session_id, thread_id, checkpoint_ns) as connection:
-            created_at = connection.execute(
-                "SELECT created_at FROM executions WHERE execution_id=?", (admission.execution_id,),
-            ).fetchone()[0]
-            if request_input["kind"] == "runtime_notice":
-                rows = connection.execute(
-                    "SELECT item.item_id FROM item_catalog AS item JOIN storage_commits AS commit_record "
-                    "ON commit_record.commit_id=item.commit_id WHERE item.execution_id=? "
-                    "AND commit_record.commit_kind='execution_admission' AND commit_record.subject_id=?",
-                    (admission.execution_id, admission.execution_id),
-                ).fetchall()
-                if len(rows) != 1:
-                    raise RuntimeError("内部输入缺少唯一 admission notice")
-                item = self._storage.storage.read_items(
-                    session_id, thread_id, checkpoint_ns=checkpoint_ns,
-                    item_ids=(rows[0][0],), connection=connection,
-                )[0]
-                codec = self._storage.storage._codec()
-                human = codec.from_dict(codec.project_message((item,)))
-                if not isinstance(human, HumanMessage) or human.id != message_id:
-                    raise TypeError("已接受 notice 未投影为同 ID 的 HumanMessage")
-                return admission, human.model_copy(update={"response_metadata": {
-                    **human.response_metadata, "message_id": message_id,
-                    "created_at": item.created_at, "updated_at": item.created_at,
-                }})
-        source = self.internal_seed_source(session_id, thread_id, admission.execution_id)
-        if source is None:
-            raise RuntimeError("已接受 seed/reference 缺少冻结输入")
-        return admission, HumanMessage(id=message_id, content=source.content, response_metadata={
-            "message_id": message_id, "created_at": created_at, "updated_at": created_at,
+        if frozen.notice is not None:
+            item = frozen.notice
+            codec = self._storage.storage._codec()
+            human = codec.from_dict(codec.project_message((item,)))
+            if not isinstance(human, HumanMessage) or human.id != message_id:
+                raise TypeError("已接受 notice 未投影为同 ID 的 HumanMessage")
+            return admission, human.model_copy(update={"response_metadata": {
+                **human.response_metadata, "message_id": message_id,
+                "created_at": item.created_at, "updated_at": item.created_at,
+            }})
+        content = self._local_seed_content(session_id, thread_id, request_input["reference"])
+        return admission, HumanMessage(id=message_id, content=content, response_metadata={
+            "message_id": message_id, "created_at": frozen.created_at, "updated_at": frozen.created_at,
             "message_metadata": internal_message_factory.metadata_for(
                 kind="delegated_task", display_content=THREAD_SEED_DISPLAY_CONTENT,
             ),
@@ -778,6 +776,10 @@ class RuntimeExecutionOwnerMixin:
             if lease.state not in {"settling", "completed"}:
                 raise RuntimeError("execution pending source lease 已失效")
             self.consume_mutation_intent(decision)
+            # 通知可能在本次模型仍有输出时提交。保留正在配对的工具和追加位置，
+            # 只让下一次准备失去复用前缀的资格。
+            if (writes := self.active_writes()) is not None and writes.owner == (owner.session_id, owner.thread_id):
+                writes.selection.origin = None
             if lease.state == "settling":
                 control.settle_lease(lease_id=lease.lease_id, expected_fencing_token=lease.fencing_token, outcome="completed")
 
@@ -801,20 +803,30 @@ class RuntimeExecutionOwnerMixin:
         )
         self.submit_execution_pending_source(decision)
 
+    def _local_seed_content(self, session_id: str, thread_id: str, reference: Mapping[str, object]) -> str:
+        with closing(SessionControlStore(
+            self._storage.storage._path_resolver.resolve_session_node(session_id) / CONTROL_DATABASE_NAME,
+        )) as control:
+            record = control.get_thread_creation_record(reference["creation_idempotency_key"])
+            if record.child_thread_id != thread_id:
+                raise RuntimeError("seed reference 与当前 child thread 不一致")
+            frozen = frozen_thread_seed(record)
+            if frozen.reference != reference:
+                raise RuntimeError("seed reference 与冻结 creation preimage 不一致")
+            return frozen.message.content
+
     def internal_seed_source(self, session_id: str, thread_id: str, execution_id: str) -> ContextSourceSnapshot | None:
-        request = self._storage.executions.internal_execution_request_input(session_id, thread_id, execution_id)
-        if request["kind"] != "seed_reference":
-            return None
-        reference = request["reference"]
-        source_id = f"thread-seed:{reference['creation_idempotency_key']}"
-        revision = sha256_jcs(reference)
         with self._storage.storage.open_read_snapshot(session_id, thread_id) as snapshot:
-            execution_owner = snapshot.connection.execute(
-                "SELECT session_id,thread_id FROM executions WHERE execution_id=?", (execution_id,),
-            ).fetchone()
-            if execution_owner is None:
-                raise KeyError(f"internal execution 不存在: {execution_id}")
-            require_historical_scope(snapshot.connection, *execution_owner, current_owner=(session_id, thread_id))
+            frozen = self._storage.executions.read_internal_admission(
+                snapshot.connection, execution_id=execution_id, current_owner=(session_id, thread_id),
+            )
+            request = frozen.preimage["input"]
+            if request["kind"] != "seed_reference":
+                return None
+            reference = request["reference"]
+            source_id = f"thread-seed:{reference['creation_idempotency_key']}"
+            revision = sha256_jcs(reference)
+            execution_owner = (frozen.preimage["session_id"], frozen.preimage["thread_id"])
             imported = execution_owner != (session_id, thread_id)
             if imported:
                 row = snapshot.connection.execute(
@@ -834,24 +846,13 @@ class RuntimeExecutionOwnerMixin:
                                  if entry.included and entry.contribution_id in seed_ids)
                 if len(selected) != 1 or selected[0].detail_ref is None:
                     raise RuntimeError("source-mismatch: fork seed 与冻结 reference selection 不一致")
-                detail_ref = selected[0].detail_ref
-        if imported:
-            content = self.read_context_plan_detail(
-                session_id, thread_id, detail_ref=detail_ref,
-            )["detail"]
-            if not isinstance(content, str):
-                raise TypeError("fork seed detail 必须是冻结文本")
-        else:
-            with closing(SessionControlStore(
-                self._storage.storage._path_resolver.resolve_session_node(session_id) / CONTROL_DATABASE_NAME,
-            )) as control:
-                record = control.get_thread_creation_record(reference["creation_idempotency_key"])
-                if record.child_thread_id != thread_id:
-                    raise RuntimeError("seed reference 与当前 child thread 不一致")
-                frozen = frozen_thread_seed(record)
-                if frozen.reference != reference:
-                    raise RuntimeError("seed reference 与冻结 creation preimage 不一致")
-                content = frozen.message.content
+                content = self.read_context_plan_detail(
+                    session_id, thread_id, detail_ref=selected[0].detail_ref, snapshot=snapshot,
+                )["detail"]
+                if not isinstance(content, str):
+                    raise TypeError("fork seed detail 必须是冻结文本")
+        if not imported:
+            content = self._local_seed_content(session_id, thread_id, reference)
         return ContextSourceSnapshot(
             descriptor=ContextSourceDescriptor(
                 source_id=source_id,
@@ -981,9 +982,9 @@ class RuntimeExecutionOwnerMixin:
 
     def commit_tool_result(
         self, *, session_id: str, thread_id: str, job_id: str,
-        completion: ToolResultCompletion, recovery: bool = False,
+        completion: ToolResultCompletion, recovery: ToolResultRecovery | None = None,
         checkpoint_ns: str = "",
-    ) -> CanonicalItemRecord:
+    ) -> CanonicalItemRecord | None:
         """工具终态始终解析原 Job 的 durable admission，不借用后继请求上下文。"""
         if checkpoint_ns:
             raise ValueError(f"canonical 工具终态不接受非空 checkpoint_ns: {checkpoint_ns!r}")
@@ -1072,8 +1073,9 @@ class RuntimeExecutionOwnerMixin:
         assembly_id: str | None = None,
         dispatch_state: str = "ready",
         checkpoint_ns: str = "",
-    ) -> None:
-        self._storage.executions.register_model_call(
+        writer_connection: sqlite3.Connection | None = None,
+    ) -> bool | None:
+        return self._storage.executions.register_model_call(
             session_id,
             thread_id=thread_id,
             execution_id=execution_id,
@@ -1084,7 +1086,7 @@ class RuntimeExecutionOwnerMixin:
             retry_of_model_call_id=retry_of_model_call_id,
             assembly_id=assembly_id,
             dispatch_state=dispatch_state,
-            checkpoint_ns=checkpoint_ns,
+            checkpoint_ns=checkpoint_ns, writer_connection=writer_connection,
         )
 
     def update_model_call_outcome(
@@ -1095,8 +1097,10 @@ class RuntimeExecutionOwnerMixin:
         model_call_id: str,
         outcome: str,
         dispatch_state: str | None = None,
+        provider_received: bool | None = None,
         checkpoint_ns: str = "",
         exclude_output: bool = False,
+        writer_connection: sqlite3.Connection | None = None,
     ) -> None:
         self._storage.executions.update_model_call_outcome(
             session_id,
@@ -1104,7 +1108,8 @@ class RuntimeExecutionOwnerMixin:
             model_call_id=model_call_id,
             outcome=outcome,
             dispatch_state=dispatch_state,
-            checkpoint_ns=checkpoint_ns,
+            provider_received=provider_received,
+            checkpoint_ns=checkpoint_ns, writer_connection=writer_connection,
             exclude_output=exclude_output,
         )
 

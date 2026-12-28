@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+import zipfile
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -21,8 +22,12 @@ from app.testing.model_stream import build_cassette, chat_completion_frames
 from tests.harness.python.run_context import TestRunContext
 from tests.support.api_helpers import with_message_run_operation_id
 from tests.support.e2e_control.harness import E2ETestControlHarness
+from tests.support.mcp.approvals import (
+    read_approvals as read_approvals,  # noqa: PLC0414 - 原 Job 审批入口
+)
 from tests.support.model_stream.config import model_stream_replay
-from tests.support.plugin_package import install_plugin_async
+from tests.support.model_stream.debug_tool_calls import _tool_call
+from tests.support.plugin_package import install_plugin_async, native_plugin_target
 from tests.support.ports import integration_ports_for_file
 from tests.support.processes.gateway import (
     LOCAL_TOKEN_HEADERS,
@@ -42,13 +47,14 @@ from tests.support.skill_sources.plugin_source import (
     _published,
 )
 from tests.support.trace import get_trace_payload
+from tests.support.workspace_plugin_probe import HOOK_PLUGIN
 from tests.support.workspaces import (
     install_test_workspace_config,
     prepare_default_test_workspace,
 )
 
 MODEL = "plugin-skill-model"
-ENDPOINT = "https://opencode.ai/zen/v1"
+ENDPOINT = "https://provider.invalid/v1"
 
 
 @dataclass
@@ -60,8 +66,10 @@ class ModelCase:
 
     def plan(self, session_id: str, thread_id: str, *, load: bool, tool_id: str | None = None,
              mode: Literal["snapshot", "tracked", "untrack"] = "snapshot",
-             skill_call_id: str = "call_plugin_skill") -> list[str]:
+             skill_call_id: str = "call_plugin_skill", batch: list[dict[str, object]] | None = None) -> list[str]:
         replies: list[tuple[dict[str, object], str]] = [({"role": "assistant", "content": "PLUGIN_SKILL_OK"}, "stop")]
+        if batch:
+            replies.insert(0, ({"role": "assistant", "tool_calls": [{"index": i, **call} for i, call in enumerate(batch)]}, "tool_calls"))
         if tool_id is not None:
             replies.insert(0, ({"role": "assistant", "tool_calls": [{
                 "index": 0, "id": "call_plugin_tool", "type": "function",
@@ -85,11 +93,14 @@ class ModelCase:
         self.calls.extend(calls)
         return calls
 
+    def request(self, call_id: str) -> dict:
+        return json.loads((self.artifacts / f"{call_id}.json").read_text())["request"]
+
     def request_text(self, call_id: str) -> str:
-        return json.dumps(json.loads((self.artifacts / f"{call_id}.json").read_text())["request"], ensure_ascii=False)
+        return json.dumps(self.request(call_id), ensure_ascii=False)
 
     def skill_receipt(self, call_id: str, tool_call_id: str = "call_plugin_skill") -> dict:
-        messages = json.loads((self.artifacts / f"{call_id}.json").read_text())["request"]["messages"]
+        messages = self.request(call_id)["messages"]
         result, = [message for message in messages if message.get("role") == "tool"
                    and message.get("tool_call_id") == tool_call_id]
         return json.loads(result["content"])
@@ -97,14 +108,14 @@ class ModelCase:
 
 @pytest.fixture
 def plugin_model(request: pytest.FixtureRequest) -> Iterator[ModelCase]:
-    context = TestRunContext.from_test_file(Path(request.node.path))
+    context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     with model_stream_replay(context.artifacts_dir,
         runtime_root=context.runtime_root_for_node(request.node.nodeid), business_assertion="plugin-skill-source-flow",
     ) as replay:
         yield ModelCase(replay.control, replay.environment, replay.artifacts)
 
 
-def _configure_model(path: Path, gateway_url: str) -> None:
+def _configure_model(path: Path, gateway_url: str, *, confirm_write: bool = False) -> None:
     config = commentjson.loads(path.read_text())
     workspace_settings = config["settings"]["workspace"]
     workspace_settings["llm"]["providers"] = {
@@ -132,6 +143,8 @@ def _configure_model(path: Path, gateway_url: str) -> None:
     workspace_settings["llm"]["model_plans"] = {"default": {
         "name": "默认方案", "primary": {"provider_id": "plugin-skill", "model_id": "default"}, "fallbacks": [],
     }}
+    if confirm_write:
+        workspace_settings["agents"]["default"]["tools"]["confirmation_required"] = ["write_file"]
     workspace_settings["agents"]["default"]["tools"]["custom"] = [{"tool_id": "test_tool_2", "skills": [NAME]}]
     workspace_settings.setdefault("runtime", {}).setdefault("gateway", {})["connection"] = {
         "url": gateway_url, "timeout_seconds": 5,
@@ -313,23 +326,28 @@ async def test_plugin_skill_install_binding_navigation_frozen_call_and_uninstall
         close_gateway_process(gateway)
 
 
-async def test_plugin_skill_tracked_version_switch_untrack_and_cold_uninstalled_history(
-    request: pytest.FixtureRequest, integration_workspace_root_path: str,
-    plugin_model: ModelCase,
-) -> None:
-    context = TestRunContext.from_test_file(Path(request.node.path))
-    artifacts = context.artifacts_dir
+def _plugin_project(context: TestRunContext, root: Path, *, confirm_write: bool = False) -> tuple[Path, int, str]:
     workspace = prepare_default_test_workspace(
-        workspace_root=Path(integration_workspace_root_path) / "tracked-project",
+        workspace_root=root,
         template_root=Path.cwd() / "tests/fixtures/workspaces/default_test_workspace", fresh_identity=True,
     )
     configuration = install_test_workspace_config(
         workspace_root=workspace, config_path=Path.cwd() / "configs/tests/workspace/default.jsonc",
         schema_path=Path.cwd() / "configs/workspace_schema.jsonc",
     )
-    port = integration_ports_for_file(Path(request.node.path)).port(15)
+    port = integration_ports_for_file(context.test_file).port(15)
     base_url = f"http://127.0.0.1:{port}"
-    _configure_model(configuration, base_url)
+    _configure_model(configuration, base_url, confirm_write=confirm_write)
+    return workspace, port, base_url
+
+
+async def test_plugin_skill_tracked_version_switch_untrack_and_cold_uninstalled_history(
+    request: pytest.FixtureRequest, integration_workspace_root_path: str,
+    plugin_model: ModelCase,
+) -> None:
+    context = TestRunContext.from_test_file(Path(request.node.path))
+    artifacts = context.artifacts_dir
+    workspace, port, base_url = _plugin_project(context, Path(integration_workspace_root_path) / "tracked-project")
     home = context.backyard_home_for_node(request.node.nodeid)
 
     def start(label: str):
@@ -456,5 +474,110 @@ async def test_plugin_skill_tracked_version_switch_untrack_and_cold_uninstalled_
                 "withdrawn_source_error": rejected["error_message"], "untrack": frozen_receipt,
                 "cold_model_call_id": retained[0], "uninstalled_versions": list(BODIES),
             }, ensure_ascii=False, indent=2) + "\n")
+    finally:
+        close_gateway_process(gateway)
+
+
+@pytest.mark.parametrize("confirm_write", [False, True], ids=["default", "explicit"])
+async def test_setup_skill_and_plugin_check_follow_original_approval_policy(
+    request: pytest.FixtureRequest, integration_workspace_root_path: str, plugin_model: ModelCase,
+    read_approvals, confirm_write: bool,
+) -> None:
+    """真实插件检查、配置 Skill 和异步留言。仅模型回复由固定协议帧驱动。"""
+    context = TestRunContext.from_test_file(Path(request.node.path))
+    workspace, port, url = _plugin_project(
+        context, Path(integration_workspace_root_path) / f"hook-{confirm_write}", confirm_write=confirm_write,
+    )
+    version = "1.0.0"
+    hooks = [{"id": name, "service_id": "checks", "version": 1, "event": "tool.before",
+              "purpose": "检查写入", "tool_ids": ["write_file"]}
+             for name in (["allow"] if confirm_write else ["allow", "deny", "wait", "timeout"])]
+    archive = context.artifacts_dir / "setup-hook.zip"
+    guide = "PLUGIN_SETUP_PROOF 请等待用户确认后再继续配置。"
+    with zipfile.ZipFile(archive, "w") as package:
+        package.writestr("plugin.jsonc", json.dumps({
+            "package_id": PACKAGE, "version": version, "name": "Plugin setup", "target": native_plugin_target("python"),
+            "plugins": [{"id": PLUGIN, "name": "Plugin setup", "instance_scope": "workspace", "runtime": "python",
+                "entrypoint": ["entry.py"], "management_protocol_version": 1,
+                "requires": [{"extension_point": key, "version": 1} for key in ("services", "hooks", "skills", "presentation")],
+                "contributes": {"services": [{"service_id": "checks", "service_type": "hook", "protocol": "http"}],
+                                "hooks": hooks, "skills": [{"id": "guide", "path": "guide"}],
+                                "presentation": {"setup_skill_id": "guide"}}}],
+        }))
+        package.writestr("entry.py", HOOK_PLUGIN)
+        package.writestr("guide/SKILL.md", f"---\nname: {NAME}\ndescription: Plugin setup\n---\n{guide}\n")
+    gateway = start_gateway_process(
+        workspace_root=workspace, default_backend_url=None, port=port,
+        backyard_home=context.backyard_home_for_node(request.node.nodeid), artifacts_dir=context.artifacts_dir / "gateway",
+        asgi_app="tests.support.e2e_control.gateway_app:app", extra_env=plugin_model.environment,
+    )
+    try:
+        async with httpx.AsyncClient(base_url=url, headers=LOCAL_TOKEN_HEADERS, timeout=75, trust_env=False) as client:
+            gateway_id = (await _data(await client.get("/api/gateway/health")))["gateway_id"]
+            workspace_id = await _wait_workspace(gateway, workspace)
+            receipt = await install_plugin_async(lambda path, payload: client.post(path, json=payload),
+                                                 gateway_id=gateway_id, path=str(archive.resolve()))
+            await _bind(client, gateway_id, workspace_id, version)
+            await _published(client, gateway_id, workspace_id, version)
+            identity = {"package_id": PACKAGE, "plugin_id": PLUGIN, "package_version": version,
+                        "package_digest": receipt.artifact.digest.removeprefix("sha256:")}
+            async with asyncio.timeout(30):
+                while True:
+                    status = await _data(await client.post("/api/gateway/service-plugins/status", json={"gateway_id": gateway_id}))
+                    if any(row["binding"]["package_id"] == PACKAGE and row["state"] == "ready" for row in status["plugins"]):
+                        break
+                    await asyncio.sleep(0.1)
+            client.headers["X-Backyard-Workspace-Id"] = workspace_id
+            skill = await _data(await client.post("/api/v1/resources/composer-skills/setup",
+                json={**identity, "workspace_id": workspace_id, "contribution_id": "guide"}))
+            for hook in hooks:
+                grant = {**identity, "hook": hook}
+                await _data(await client.post("/api/v1/plugin-hooks", json={**grant, "state": "enabled"}))
+                mode = hook["id"]
+                session, thread = await _session(client, workspace_id)
+                target = workspace / f"{mode}.txt"
+                rejected = workspace / "rejected.txt"
+                batch = [_tool_call(call_index=0, name="write_file", arguments={"file_path": target.name, "content": mode}),
+                         _tool_call(call_index=1, name="ask_user_async", arguments={"markdown": "请登录后继续配置。"})]
+                if confirm_write:
+                    batch.append(_tool_call(call_index=2, name="write_file",
+                                            arguments={"file_path": rejected.name, "content": "不要写入"}))
+                first, following = plugin_model.plan(session, thread, load=False, batch=batch)
+                accepted = await _data(await client.post(f"/api/v1/sessions/{session}/messages",
+                    json=with_message_run_operation_id({
+                        "message": {"content": "使用配置引导", "skill_selection": {"skill_refs": [skill["id"]]}},
+                        "run": {"mode": "single_agent", "agent_id": "default"},
+                    })))
+                job = accepted["job_id"]
+                if confirm_write:
+                    approval, = await read_approvals(client, job)
+                    assert [item["tool_call_id"] for item in approval["actions"]] == [batch[0]["id"], batch[2]["id"]]
+                    assert not target.exists() and not rejected.exists()
+                    await _data(await client.post(f"/api/v1/jobs/{job}/approvals", json={
+                        "command_id": "confirm-write", "checkpoint_id": approval["checkpoint_id"],
+                        "responses": [{"approval_id": approval["approval_id"], "decisions": [
+                            {"tool_call_id": batch[0]["id"], "type": "approve"},
+                            {"tool_call_id": batch[2]["id"], "type": "reject", "message": "用户拒绝第二次写入"},
+                        ]}],
+                    }))
+                await _completed(client, workspace_id, job)
+                assert await _data(await client.get(f"/api/v1/jobs/{job}/approvals")) == []
+                assert guide in plugin_model.request_text(first)
+                messages = plugin_model.request(following)["messages"]
+                results = [item for item in messages if item["role"] == "tool"]
+                assert [item["tool_call_id"] for item in results] == [call["id"] for call in batch]
+                assert json.loads(results[1]["content"])["status"] == "saved"
+                assert not rejected.exists()
+                if confirm_write:
+                    assert "用户拒绝第二次写入" in results[2]["content"]
+                if mode == "allow":
+                    assert target.read_text() == mode
+                else:
+                    assert not target.exists()
+                    assert {"deny": "策略禁止此次写入", "wait": "ValidationError", "timeout": "TimeoutError"}[mode] in results[0]["content"]
+                await _data(await client.post("/api/v1/plugin-hooks", json={**grant, "state": "revoked"}))
+            observed = await client.get(f"/api/gateway/service-plugins/{PACKAGE}/{PLUGIN}/services/checks/observed",
+                params={"workspace_id": workspace_id, "package_version": version})
+            assert [event["hook_id"] for event in observed.raise_for_status().json()] == [hook["id"] for hook in hooks]
     finally:
         close_gateway_process(gateway)

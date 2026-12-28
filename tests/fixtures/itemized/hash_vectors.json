@@ -297,7 +297,7 @@
     "session_id": "session-golden-jcs",
     "thread_id": "thread-golden-jcs",
     "item": {
-      "format_version": 2,
+      "format_version": 5,
       "record_type": "item",
       "item_sequence": 1,
       "item_id": "item-golden-jcs",
@@ -331,8 +331,7 @@
         "protection": "public"
       },
       "turn_id": "turn-golden",
-      "turn_scope": "turn_root",
-      "content_hash": "sha256:jcs:v1:7a68a44392da1a58cf8ed60acf2d239e55b0fe96225817b64358259a87571b59"
+      "turn_scope": "turn_root"
     },
     "plan_id": "plan-golden-jcs",
     "assembly_id": "assembly-golden-jcs",
@@ -401,7 +400,7 @@
         "schema": "context-plan-hash:v2",
         "session_id": "session-order",
         "thread_id": "thread-1",
-        "format_version": 2,
+        "format_version": 3,
         "active_view_id": null,
         "history_view_revision": 0,
         "source_overlay_epoch": 0,
@@ -441,8 +440,8 @@
           }
         ]
       },
-      "canonical": "{\"active_view_id\":null,\"compiler_version\":\"itemized-context-v1\",\"contributions\":[{\"content_hash\":\"sha256:jcs:v1:b875e018b742fcfca3eda2b51cc6885cd0f64f9b848c6f3b83c4568fd6c4050f\",\"content_length\":8,\"contribution_id\":\"zzz\",\"contribution_kind\":\"prompt\",\"contribution_ordinal\":null,\"protection\":\"public\",\"request_only\":true,\"root_placement\":\"tail_only\",\"source_kind\":\"workspace\",\"source_ordinal\":0,\"source_revision\":\"rev-1\",\"visibility\":\"internal\"},{\"content_hash\":\"sha256:jcs:v1:2365d06c1efcef95b199478dd3ca01fb7fb92fcbc02f087a5dcb3bba65da9ef4\",\"content_length\":7,\"contribution_id\":\"aaa\",\"contribution_kind\":\"prompt\",\"contribution_ordinal\":null,\"protection\":\"public\",\"request_only\":true,\"root_placement\":\"tail_only\",\"source_kind\":\"workspace\",\"source_ordinal\":1,\"source_revision\":\"rev-1\",\"visibility\":\"internal\"}],\"format_version\":2,\"history_view_revision\":0,\"refs\":[],\"schema\":\"context-plan-hash:v2\",\"selection\":[],\"selection_policy\":\"active_view\",\"session_id\":\"session-order\",\"source_overlay_epoch\":0,\"thread_id\":\"thread-1\",\"tool_set_refs\":[]}",
-      "hash": "sha256:jcs:v1:ced2c666af6ab5e42d07419a03e6745f4dfc106a1c0b90b1025352e941b15764"
+      "canonical": "{\"active_view_id\":null,\"compiler_version\":\"itemized-context-v1\",\"contributions\":[{\"content_hash\":\"sha256:jcs:v1:b875e018b742fcfca3eda2b51cc6885cd0f64f9b848c6f3b83c4568fd6c4050f\",\"content_length\":8,\"contribution_id\":\"zzz\",\"contribution_kind\":\"prompt\",\"contribution_ordinal\":null,\"protection\":\"public\",\"request_only\":true,\"root_placement\":\"tail_only\",\"source_kind\":\"workspace\",\"source_ordinal\":0,\"source_revision\":\"rev-1\",\"visibility\":\"internal\"},{\"content_hash\":\"sha256:jcs:v1:2365d06c1efcef95b199478dd3ca01fb7fb92fcbc02f087a5dcb3bba65da9ef4\",\"content_length\":7,\"contribution_id\":\"aaa\",\"contribution_kind\":\"prompt\",\"contribution_ordinal\":null,\"protection\":\"public\",\"request_only\":true,\"root_placement\":\"tail_only\",\"source_kind\":\"workspace\",\"source_ordinal\":1,\"source_revision\":\"rev-1\",\"visibility\":\"internal\"}],\"format_version\":3,\"history_view_revision\":0,\"refs\":[],\"schema\":\"context-plan-hash:v2\",\"selection\":[],\"selection_policy\":\"active_view\",\"session_id\":\"session-order\",\"source_overlay_epoch\":0,\"thread_id\":\"thread-1\",\"tool_set_refs\":[]}",
+      "hash": "sha256:jcs:v1:951f9148b2f076c48ddae2fa7e025b7c96a1be498af377d8e7a6ad2582e962f3"
     },
     {
       "id": "content",
@@ -536,12 +535,11 @@
         "active_view_id": "view-golden",
         "compiler_version": "itemized-context-v1",
         "contributions": [],
-        "format_version": 2,
+        "format_version": 3,
         "history_view_revision": 3,
         "refs": [
           {
             "base_delta_role": "none",
-            "content_hash": "sha256:jcs:v1:7a68a44392da1a58cf8ed60acf2d239e55b0fe96225817b64358259a87571b59",
             "content_length": 137,
             "item_sequence": 1,
             "overlay_diff_hash": null,
@@ -563,7 +561,6 @@
           {
             "availability": "available",
             "base_delta_role": "none",
-            "content_hash": "sha256:jcs:v1:7a68a44392da1a58cf8ed60acf2d239e55b0fe96225817b64358259a87571b59",
             "content_length": 137,
             "contribution_id": null,
             "contribution_ordinal": null,
@@ -576,7 +573,6 @@
             "plan_ordinal": 0,
             "protection": "public",
             "ref": {
-              "content_hash": "sha256:jcs:v1:7a68a44392da1a58cf8ed60acf2d239e55b0fe96225817b64358259a87571b59",
               "content_length": 137,
               "overlay_diff_hash": null,
               "overlay_from_revision": null,
@@ -650,21 +646,20 @@
           }
         ]
       },
-      "canonical": "{\"active_view_id\":\"view-golden\",\"compiler_version\":\"itemized-context-v1\",\"contributions\":[],\"format_version\":2,\"history_view_revision\":3,\"refs\":[{\"base_delta_role\":\"none\",\"content_hash\":\"sha256:jcs:v1:7a68a44392da1a58cf8ed60acf2d239e55b0fe96225817b64358259a87571b59\",\"content_length\":137,\"item_sequence\":1,\"overlay_diff_hash\":null,\"overlay_from_revision\":null,\"overlay_to_revision\":null,\"payload_kind\":\"structured_content\",\"ref_id\":\"item-golden-jcs\",\"ref_type\":\"canonical_item\",\"semantic_kind\":\"user_input\",\"session_id\":\"session-golden-jcs\",\"source_overlay_epoch\":null,\"source_revision\":\"revision-golden\",\"status\":\"completed\",\"thread_id\":\"thread-golden-jcs\"}],\"schema\":\"context-plan-hash:v2\",\"selection\":[{\"availability\":\"available\",\"base_delta_role\":\"none\",\"content_hash\":\"sha256:jcs:v1:7a68a44392da1a58cf8ed60acf2d239e55b0fe96225817b64358259a87571b59\",\"content_length\":137,\"contribution_id\":null,\"contribution_ordinal\":null,\"included\":true,\"loss\":[],\"omission_reason\":null,\"overlay_diff_hash\":null,\"overlay_from_revision\":null,\"overlay_to_revision\":null,\"plan_ordinal\":0,\"protection\":\"public\",\"ref\":{\"content_hash\":\"sha256:jcs:v1:7a68a44392da1a58cf8ed60acf2d239e55b0fe96225817b64358259a87571b59\",\"content_length\":137,\"overlay_diff_hash\":null,\"overlay_from_revision\":null,\"overlay_to_revision\":null,\"ref_id\":\"item-golden-jcs\",\"ref_type\":\"canonical_item\",\"session_id\":\"session-golden-jcs\",\"source_revision\":\"revision-golden\",\"thread_id\":\"thread-golden-jcs\"},\"selection_kind\":\"canonical_history\",\"source_overlay_epoch\":null,\"source_revision\":\"revision-golden\",\"visibility\":\"internal\"},{\"availability\":\"available\",\"base_delta_role\":\"none\",\"content_hash\":\"sha256:jcs:v1:5eec064d27d088f5797244b60cf85a3464598f5a37e56c97b835dbd328a29d2f\",\"content_length\":309,\"contribution_id\":null,\"contribution_ordinal\":null,\"included\":true,\"loss\":[],\"omission_reason\":null,\"overlay_diff_hash\":null,\"overlay_from_revision\":null,\"overlay_to_revision\":null,\"plan_ordinal\":1,\"protection\":\"public\",\"ref\":{\"content_hash\":\"sha256:jcs:v1:5eec064d27d088f5797244b60cf85a3464598f5a37e56c97b835dbd328a29d2f\",\"content_length\":309,\"overlay_diff_hash\":null,\"overlay_from_revision\":null,\"overlay_to_revision\":null,\"ref_id\":\"tools-golden\",\"ref_type\":\"tool_set\",\"session_id\":\"session-golden-jcs\",\"source_revision\":\"tools-rev-golden\",\"thread_id\":\"thread-golden-jcs\"},\"selection_kind\":\"tool_set\",\"source_overlay_epoch\":null,\"source_revision\":\"tools-rev-golden\",\"visibility\":\"internal\"}],\"selection_policy\":\"active_view\",\"session_id\":\"session-golden-jcs\",\"source_overlay_epoch\":0,\"thread_id\":\"thread-golden-jcs\",\"tool_set_refs\":[{\"content_hash\":\"sha256:jcs:v1:5eec064d27d088f5797244b60cf85a3464598f5a37e56c97b835dbd328a29d2f\",\"content_length\":309,\"session_id\":\"session-golden-jcs\",\"source_revision\":\"tools-rev-golden\",\"thread_id\":\"thread-golden-jcs\",\"tool_policy\":{\"mode\":\"allow\",\"wire_tool_order\":[\"read_file\",\"write_file\"]},\"tool_policy_version\":\"v1\",\"tool_set_schema\":\"example.tools\",\"tool_set_schema_version\":\"v1\",\"tool_set_snapshot_id\":\"tools-golden\"}]}",
-      "hash": "sha256:jcs:v1:9d8dc913fa9bc86784180c1b11341b5a8069ad0b98bb3bb5de100da6326ef9ff"
+      "canonical": "{\"active_view_id\":\"view-golden\",\"compiler_version\":\"itemized-context-v1\",\"contributions\":[],\"format_version\":3,\"history_view_revision\":3,\"refs\":[{\"base_delta_role\":\"none\",\"content_length\":137,\"item_sequence\":1,\"overlay_diff_hash\":null,\"overlay_from_revision\":null,\"overlay_to_revision\":null,\"payload_kind\":\"structured_content\",\"ref_id\":\"item-golden-jcs\",\"ref_type\":\"canonical_item\",\"semantic_kind\":\"user_input\",\"session_id\":\"session-golden-jcs\",\"source_overlay_epoch\":null,\"source_revision\":\"revision-golden\",\"status\":\"completed\",\"thread_id\":\"thread-golden-jcs\"}],\"schema\":\"context-plan-hash:v2\",\"selection\":[{\"availability\":\"available\",\"base_delta_role\":\"none\",\"content_length\":137,\"contribution_id\":null,\"contribution_ordinal\":null,\"included\":true,\"loss\":[],\"omission_reason\":null,\"overlay_diff_hash\":null,\"overlay_from_revision\":null,\"overlay_to_revision\":null,\"plan_ordinal\":0,\"protection\":\"public\",\"ref\":{\"content_length\":137,\"overlay_diff_hash\":null,\"overlay_from_revision\":null,\"overlay_to_revision\":null,\"ref_id\":\"item-golden-jcs\",\"ref_type\":\"canonical_item\",\"session_id\":\"session-golden-jcs\",\"source_revision\":\"revision-golden\",\"thread_id\":\"thread-golden-jcs\"},\"selection_kind\":\"canonical_history\",\"source_overlay_epoch\":null,\"source_revision\":\"revision-golden\",\"visibility\":\"internal\"},{\"availability\":\"available\",\"base_delta_role\":\"none\",\"content_hash\":\"sha256:jcs:v1:5eec064d27d088f5797244b60cf85a3464598f5a37e56c97b835dbd328a29d2f\",\"content_length\":309,\"contribution_id\":null,\"contribution_ordinal\":null,\"included\":true,\"loss\":[],\"omission_reason\":null,\"overlay_diff_hash\":null,\"overlay_from_revision\":null,\"overlay_to_revision\":null,\"plan_ordinal\":1,\"protection\":\"public\",\"ref\":{\"content_hash\":\"sha256:jcs:v1:5eec064d27d088f5797244b60cf85a3464598f5a37e56c97b835dbd328a29d2f\",\"content_length\":309,\"overlay_diff_hash\":null,\"overlay_from_revision\":null,\"overlay_to_revision\":null,\"ref_id\":\"tools-golden\",\"ref_type\":\"tool_set\",\"session_id\":\"session-golden-jcs\",\"source_revision\":\"tools-rev-golden\",\"thread_id\":\"thread-golden-jcs\"},\"selection_kind\":\"tool_set\",\"source_overlay_epoch\":null,\"source_revision\":\"tools-rev-golden\",\"visibility\":\"internal\"}],\"selection_policy\":\"active_view\",\"session_id\":\"session-golden-jcs\",\"source_overlay_epoch\":0,\"thread_id\":\"thread-golden-jcs\",\"tool_set_refs\":[{\"content_hash\":\"sha256:jcs:v1:5eec064d27d088f5797244b60cf85a3464598f5a37e56c97b835dbd328a29d2f\",\"content_length\":309,\"session_id\":\"session-golden-jcs\",\"source_revision\":\"tools-rev-golden\",\"thread_id\":\"thread-golden-jcs\",\"tool_policy\":{\"mode\":\"allow\",\"wire_tool_order\":[\"read_file\",\"write_file\"]},\"tool_policy_version\":\"v1\",\"tool_set_schema\":\"example.tools\",\"tool_set_schema_version\":\"v1\",\"tool_set_snapshot_id\":\"tools-golden\"}]}",
+      "hash": "sha256:jcs:v1:cdf7d53f8d9897979e1bb773f7ae121465615d3dce1cecf3a9a7f523d9f4619d"
     },
     {
       "id": "request",
       "preimage": {
         "contributions": [],
-        "plan_hash": "sha256:jcs:v1:9d8dc913fa9bc86784180c1b11341b5a8069ad0b98bb3bb5de100da6326ef9ff",
+        "plan_hash": "sha256:jcs:v1:cdf7d53f8d9897979e1bb773f7ae121465615d3dce1cecf3a9a7f523d9f4619d",
         "projector_id": "golden-projector",
         "projector_version": "v1",
         "provider": "provider-golden",
         "refs": [
           {
             "base_delta_role": "none",
-            "content_hash": "sha256:jcs:v1:7a68a44392da1a58cf8ed60acf2d239e55b0fe96225817b64358259a87571b59",
             "content_length": 137,
             "overlay_diff_hash": null,
             "overlay_from_revision": null,
@@ -684,7 +679,6 @@
           {
             "availability": "available",
             "base_delta_role": "none",
-            "content_hash": "sha256:jcs:v1:7a68a44392da1a58cf8ed60acf2d239e55b0fe96225817b64358259a87571b59",
             "content_length": 137,
             "contribution_id": null,
             "contribution_ordinal": null,
@@ -697,7 +691,6 @@
             "plan_ordinal": 0,
             "protection": "public",
             "ref": {
-              "content_hash": "sha256:jcs:v1:7a68a44392da1a58cf8ed60acf2d239e55b0fe96225817b64358259a87571b59",
               "content_length": 137,
               "ref_id": "item-golden-jcs",
               "ref_type": "canonical_item",
@@ -793,8 +786,8 @@
           ]
         }
       },
-      "canonical": "{\"contributions\":[],\"plan_hash\":\"sha256:jcs:v1:9d8dc913fa9bc86784180c1b11341b5a8069ad0b98bb3bb5de100da6326ef9ff\",\"projector_id\":\"golden-projector\",\"projector_version\":\"v1\",\"provider\":\"provider-golden\",\"refs\":[{\"base_delta_role\":\"none\",\"content_hash\":\"sha256:jcs:v1:7a68a44392da1a58cf8ed60acf2d239e55b0fe96225817b64358259a87571b59\",\"content_length\":137,\"overlay_diff_hash\":null,\"overlay_from_revision\":null,\"overlay_to_revision\":null,\"payload_kind\":\"structured_content\",\"ref_id\":\"item-golden-jcs\",\"ref_type\":\"canonical_item\",\"semantic_kind\":\"user_input\",\"session_id\":\"session-golden-jcs\",\"source_overlay_epoch\":null,\"source_revision\":\"revision-golden\",\"status\":\"completed\",\"thread_id\":\"thread-golden-jcs\"}],\"selection\":[{\"availability\":\"available\",\"base_delta_role\":\"none\",\"content_hash\":\"sha256:jcs:v1:7a68a44392da1a58cf8ed60acf2d239e55b0fe96225817b64358259a87571b59\",\"content_length\":137,\"contribution_id\":null,\"contribution_ordinal\":null,\"included\":true,\"loss\":[],\"omission_reason\":null,\"overlay_diff_hash\":null,\"overlay_from_revision\":null,\"overlay_to_revision\":null,\"plan_ordinal\":0,\"protection\":\"public\",\"ref\":{\"content_hash\":\"sha256:jcs:v1:7a68a44392da1a58cf8ed60acf2d239e55b0fe96225817b64358259a87571b59\",\"content_length\":137,\"ref_id\":\"item-golden-jcs\",\"ref_type\":\"canonical_item\",\"session_id\":\"session-golden-jcs\",\"source_revision\":\"revision-golden\",\"thread_id\":\"thread-golden-jcs\"},\"selection_kind\":\"canonical_history\",\"source_overlay_epoch\":null,\"source_revision\":\"revision-golden\",\"visibility\":\"internal\"},{\"availability\":\"available\",\"base_delta_role\":\"none\",\"content_hash\":\"sha256:jcs:v1:5eec064d27d088f5797244b60cf85a3464598f5a37e56c97b835dbd328a29d2f\",\"content_length\":309,\"contribution_id\":null,\"contribution_ordinal\":null,\"included\":true,\"loss\":[],\"omission_reason\":null,\"overlay_diff_hash\":null,\"overlay_from_revision\":null,\"overlay_to_revision\":null,\"plan_ordinal\":1,\"protection\":\"public\",\"ref\":{\"content_hash\":\"sha256:jcs:v1:5eec064d27d088f5797244b60cf85a3464598f5a37e56c97b835dbd328a29d2f\",\"content_length\":309,\"ref_id\":\"tools-golden\",\"ref_type\":\"tool_set\",\"session_id\":\"session-golden-jcs\",\"source_revision\":\"tools-rev-golden\",\"thread_id\":\"thread-golden-jcs\"},\"selection_kind\":\"tool_set\",\"source_overlay_epoch\":null,\"source_revision\":\"tools-rev-golden\",\"visibility\":\"internal\"}],\"target_format\":\"native\",\"tool_set_refs\":[{\"content_hash\":\"sha256:jcs:v1:5eec064d27d088f5797244b60cf85a3464598f5a37e56c97b835dbd328a29d2f\",\"content_length\":309,\"source_revision\":\"tools-rev-golden\",\"tool_policy\":{\"mode\":\"allow\",\"wire_tool_order\":[\"read_file\",\"write_file\"]},\"tool_policy_version\":\"v1\",\"tool_set_schema\":\"example.tools\",\"tool_set_schema_version\":\"v1\",\"tool_set_snapshot_id\":\"tools-golden\"}],\"tool_snapshot\":[],\"wire_request\":{\"messages\":[{\"content\":{\"numbers\":[333333333.3333333,1e+21,100000000000000000000],\"parts\":[{\"ordinal\":0,\"text\":\" é é 中文 😀 \\r\\n\"}],\"𐀀\":1e-7,\"￿\":0},\"role\":\"user\"}],\"model\":\"model-golden\",\"sampling\":{\"temperature\":0.1},\"tools\":[{\"name\":\"read_file\",\"type\":\"function\"}]}}",
-      "hash": "sha256:jcs:v1:188a67129dab96a766c489bf6d1f225e7514ff554e61a4dba1633bb96b80c201"
+      "canonical": "{\"contributions\":[],\"plan_hash\":\"sha256:jcs:v1:cdf7d53f8d9897979e1bb773f7ae121465615d3dce1cecf3a9a7f523d9f4619d\",\"projector_id\":\"golden-projector\",\"projector_version\":\"v1\",\"provider\":\"provider-golden\",\"refs\":[{\"base_delta_role\":\"none\",\"content_length\":137,\"overlay_diff_hash\":null,\"overlay_from_revision\":null,\"overlay_to_revision\":null,\"payload_kind\":\"structured_content\",\"ref_id\":\"item-golden-jcs\",\"ref_type\":\"canonical_item\",\"semantic_kind\":\"user_input\",\"session_id\":\"session-golden-jcs\",\"source_overlay_epoch\":null,\"source_revision\":\"revision-golden\",\"status\":\"completed\",\"thread_id\":\"thread-golden-jcs\"}],\"selection\":[{\"availability\":\"available\",\"base_delta_role\":\"none\",\"content_length\":137,\"contribution_id\":null,\"contribution_ordinal\":null,\"included\":true,\"loss\":[],\"omission_reason\":null,\"overlay_diff_hash\":null,\"overlay_from_revision\":null,\"overlay_to_revision\":null,\"plan_ordinal\":0,\"protection\":\"public\",\"ref\":{\"content_length\":137,\"ref_id\":\"item-golden-jcs\",\"ref_type\":\"canonical_item\",\"session_id\":\"session-golden-jcs\",\"source_revision\":\"revision-golden\",\"thread_id\":\"thread-golden-jcs\"},\"selection_kind\":\"canonical_history\",\"source_overlay_epoch\":null,\"source_revision\":\"revision-golden\",\"visibility\":\"internal\"},{\"availability\":\"available\",\"base_delta_role\":\"none\",\"content_hash\":\"sha256:jcs:v1:5eec064d27d088f5797244b60cf85a3464598f5a37e56c97b835dbd328a29d2f\",\"content_length\":309,\"contribution_id\":null,\"contribution_ordinal\":null,\"included\":true,\"loss\":[],\"omission_reason\":null,\"overlay_diff_hash\":null,\"overlay_from_revision\":null,\"overlay_to_revision\":null,\"plan_ordinal\":1,\"protection\":\"public\",\"ref\":{\"content_hash\":\"sha256:jcs:v1:5eec064d27d088f5797244b60cf85a3464598f5a37e56c97b835dbd328a29d2f\",\"content_length\":309,\"ref_id\":\"tools-golden\",\"ref_type\":\"tool_set\",\"session_id\":\"session-golden-jcs\",\"source_revision\":\"tools-rev-golden\",\"thread_id\":\"thread-golden-jcs\"},\"selection_kind\":\"tool_set\",\"source_overlay_epoch\":null,\"source_revision\":\"tools-rev-golden\",\"visibility\":\"internal\"}],\"target_format\":\"native\",\"tool_set_refs\":[{\"content_hash\":\"sha256:jcs:v1:5eec064d27d088f5797244b60cf85a3464598f5a37e56c97b835dbd328a29d2f\",\"content_length\":309,\"source_revision\":\"tools-rev-golden\",\"tool_policy\":{\"mode\":\"allow\",\"wire_tool_order\":[\"read_file\",\"write_file\"]},\"tool_policy_version\":\"v1\",\"tool_set_schema\":\"example.tools\",\"tool_set_schema_version\":\"v1\",\"tool_set_snapshot_id\":\"tools-golden\"}],\"tool_snapshot\":[],\"wire_request\":{\"messages\":[{\"content\":{\"numbers\":[333333333.3333333,1e+21,100000000000000000000],\"parts\":[{\"ordinal\":0,\"text\":\" é é 中文 😀 \\r\\n\"}],\"𐀀\":1e-7,\"￿\":0},\"role\":\"user\"}],\"model\":\"model-golden\",\"sampling\":{\"temperature\":0.1},\"tools\":[{\"name\":\"read_file\",\"type\":\"function\"}]}}",
+      "hash": "sha256:jcs:v1:69a9f4e8d8d87623f868fdfa1aaa32ffabf1b22a038d0d6d792cf952e262d18c"
     },
     {
       "id": "idempotency",
@@ -869,7 +862,7 @@
       "id": "core-plan",
       "preimage": {
         "schema": "context-plan-hash:v2",
-        "format_version": 2,
+        "format_version": 3,
         "active_view_id": null,
         "history_view_revision": 0,
         "source_overlay_epoch": 0,
@@ -882,7 +875,6 @@
             "payload_kind": "text",
             "status": "completed",
             "item_sequence": 1,
-            "content_hash": "sha256:jcs:v1:d199eed53b25cf22cd795f059ab78ace33d1c85fb9f488f198643d5c929e1491",
             "content_length": 12,
             "source_revision": "rev-golden",
             "base_delta_role": "none",
@@ -906,7 +898,6 @@
             "availability": "available",
             "source_revision": "rev-golden",
             "content_length": 12,
-            "content_hash": "sha256:jcs:v1:d199eed53b25cf22cd795f059ab78ace33d1c85fb9f488f198643d5c929e1491",
             "base_delta_role": "none",
             "source_overlay_epoch": null,
             "overlay_from_revision": null,
@@ -919,7 +910,6 @@
               "ref_id": "item-golden-1",
               "source_revision": "rev-golden",
               "content_length": 12,
-              "content_hash": "sha256:jcs:v1:d199eed53b25cf22cd795f059ab78ace33d1c85fb9f488f198643d5c929e1491",
               "overlay_from_revision": null,
               "overlay_to_revision": null,
               "overlay_diff_hash": null,
@@ -934,13 +924,13 @@
         "session_id": "session-golden",
         "thread_id": "thread-1"
       },
-      "canonical": "{\"active_view_id\":null,\"compiler_version\":\"itemized-context-v1\",\"contributions\":[],\"format_version\":2,\"history_view_revision\":0,\"refs\":[{\"base_delta_role\":\"none\",\"content_hash\":\"sha256:jcs:v1:d199eed53b25cf22cd795f059ab78ace33d1c85fb9f488f198643d5c929e1491\",\"content_length\":12,\"item_sequence\":1,\"overlay_diff_hash\":null,\"overlay_from_revision\":null,\"overlay_to_revision\":null,\"payload_kind\":\"text\",\"ref_id\":\"item-golden-1\",\"ref_type\":\"canonical_item\",\"semantic_kind\":\"user_input\",\"session_id\":\"session-golden\",\"source_overlay_epoch\":null,\"source_revision\":\"rev-golden\",\"status\":\"completed\",\"thread_id\":\"thread-1\"}],\"schema\":\"context-plan-hash:v2\",\"selection\":[{\"availability\":\"available\",\"base_delta_role\":\"none\",\"content_hash\":\"sha256:jcs:v1:d199eed53b25cf22cd795f059ab78ace33d1c85fb9f488f198643d5c929e1491\",\"content_length\":12,\"contribution_id\":null,\"contribution_ordinal\":null,\"included\":true,\"loss\":[],\"omission_reason\":null,\"overlay_diff_hash\":null,\"overlay_from_revision\":null,\"overlay_to_revision\":null,\"plan_ordinal\":0,\"protection\":\"public\",\"ref\":{\"content_hash\":\"sha256:jcs:v1:d199eed53b25cf22cd795f059ab78ace33d1c85fb9f488f198643d5c929e1491\",\"content_length\":12,\"overlay_diff_hash\":null,\"overlay_from_revision\":null,\"overlay_to_revision\":null,\"ref_id\":\"item-golden-1\",\"ref_type\":\"canonical_item\",\"session_id\":\"session-golden\",\"source_revision\":\"rev-golden\",\"thread_id\":\"thread-1\"},\"selection_kind\":\"canonical_history\",\"source_overlay_epoch\":null,\"source_revision\":\"rev-golden\",\"visibility\":\"internal\"}],\"selection_policy\":\"active_view\",\"session_id\":\"session-golden\",\"source_overlay_epoch\":0,\"thread_id\":\"thread-1\",\"tool_set_refs\":[]}",
-      "hash": "sha256:jcs:v1:f64f3eb55160ee00d1bd164f24a76e4339048866ea3194d0187322dd77dc2b8c"
+      "canonical": "{\"active_view_id\":null,\"compiler_version\":\"itemized-context-v1\",\"contributions\":[],\"format_version\":3,\"history_view_revision\":0,\"refs\":[{\"base_delta_role\":\"none\",\"content_length\":12,\"item_sequence\":1,\"overlay_diff_hash\":null,\"overlay_from_revision\":null,\"overlay_to_revision\":null,\"payload_kind\":\"text\",\"ref_id\":\"item-golden-1\",\"ref_type\":\"canonical_item\",\"semantic_kind\":\"user_input\",\"session_id\":\"session-golden\",\"source_overlay_epoch\":null,\"source_revision\":\"rev-golden\",\"status\":\"completed\",\"thread_id\":\"thread-1\"}],\"schema\":\"context-plan-hash:v2\",\"selection\":[{\"availability\":\"available\",\"base_delta_role\":\"none\",\"content_length\":12,\"contribution_id\":null,\"contribution_ordinal\":null,\"included\":true,\"loss\":[],\"omission_reason\":null,\"overlay_diff_hash\":null,\"overlay_from_revision\":null,\"overlay_to_revision\":null,\"plan_ordinal\":0,\"protection\":\"public\",\"ref\":{\"content_length\":12,\"overlay_diff_hash\":null,\"overlay_from_revision\":null,\"overlay_to_revision\":null,\"ref_id\":\"item-golden-1\",\"ref_type\":\"canonical_item\",\"session_id\":\"session-golden\",\"source_revision\":\"rev-golden\",\"thread_id\":\"thread-1\"},\"selection_kind\":\"canonical_history\",\"source_overlay_epoch\":null,\"source_revision\":\"rev-golden\",\"visibility\":\"internal\"}],\"selection_policy\":\"active_view\",\"session_id\":\"session-golden\",\"source_overlay_epoch\":0,\"thread_id\":\"thread-1\",\"tool_set_refs\":[]}",
+      "hash": "sha256:jcs:v1:94ee017630ce67d3498be945f65806ab34bee126e230a42788c989f85289d471"
     },
     {
       "id": "core-request",
       "preimage": {
-        "plan_hash": "sha256:jcs:v1:f64f3eb55160ee00d1bd164f24a76e4339048866ea3194d0187322dd77dc2b8c",
+        "plan_hash": "sha256:jcs:v1:94ee017630ce67d3498be945f65806ab34bee126e230a42788c989f85289d471",
         "provider": "provider-golden",
         "projector_id": "itemized-context-provider",
         "projector_version": "v1",
@@ -952,7 +942,6 @@
             "semantic_kind": "user_input",
             "payload_kind": "text",
             "status": "completed",
-            "content_hash": "sha256:jcs:v1:d199eed53b25cf22cd795f059ab78ace33d1c85fb9f488f198643d5c929e1491",
             "content_length": 12,
             "source_revision": "rev-golden",
             "base_delta_role": "none",
@@ -978,7 +967,6 @@
             "availability": "available",
             "source_revision": "rev-golden",
             "content_length": 12,
-            "content_hash": "sha256:jcs:v1:d199eed53b25cf22cd795f059ab78ace33d1c85fb9f488f198643d5c929e1491",
             "base_delta_role": "none",
             "source_overlay_epoch": null,
             "overlay_from_revision": null,
@@ -991,7 +979,6 @@
               "ref_id": "item-golden-1",
               "source_revision": "rev-golden",
               "content_length": 12,
-              "content_hash": "sha256:jcs:v1:d199eed53b25cf22cd795f059ab78ace33d1c85fb9f488f198643d5c929e1491",
               "session_id": "session-golden",
               "thread_id": "thread-1"
             }
@@ -1009,7 +996,6 @@
               "loss": [],
               "source_revision": "rev-golden",
               "content_length": 12,
-              "content_hash": "sha256:jcs:v1:d199eed53b25cf22cd795f059ab78ace33d1c85fb9f488f198643d5c929e1491",
               "base_delta_role": "none",
               "source_overlay_epoch": null,
               "overlay_from_revision": null,
@@ -1023,8 +1009,8 @@
           ]
         }
       },
-      "canonical": "{\"contributions\":[],\"plan_hash\":\"sha256:jcs:v1:f64f3eb55160ee00d1bd164f24a76e4339048866ea3194d0187322dd77dc2b8c\",\"projector_id\":\"itemized-context-provider\",\"projector_version\":\"v1\",\"provider\":\"provider-golden\",\"refs\":[{\"base_delta_role\":\"none\",\"content_hash\":\"sha256:jcs:v1:d199eed53b25cf22cd795f059ab78ace33d1c85fb9f488f198643d5c929e1491\",\"content_length\":12,\"overlay_diff_hash\":null,\"overlay_from_revision\":null,\"overlay_to_revision\":null,\"payload_kind\":\"text\",\"ref_id\":\"item-golden-1\",\"ref_type\":\"canonical_item\",\"semantic_kind\":\"user_input\",\"session_id\":\"session-golden\",\"source_overlay_epoch\":null,\"source_revision\":\"rev-golden\",\"status\":\"completed\",\"thread_id\":\"thread-1\"}],\"selection\":[{\"availability\":\"available\",\"base_delta_role\":\"none\",\"content_hash\":\"sha256:jcs:v1:d199eed53b25cf22cd795f059ab78ace33d1c85fb9f488f198643d5c929e1491\",\"content_length\":12,\"contribution_id\":null,\"contribution_ordinal\":null,\"included\":true,\"loss\":[],\"omission_reason\":null,\"overlay_diff_hash\":null,\"overlay_from_revision\":null,\"overlay_to_revision\":null,\"plan_ordinal\":0,\"protection\":\"public\",\"ref\":{\"content_hash\":\"sha256:jcs:v1:d199eed53b25cf22cd795f059ab78ace33d1c85fb9f488f198643d5c929e1491\",\"content_length\":12,\"ref_id\":\"item-golden-1\",\"ref_type\":\"canonical_item\",\"session_id\":\"session-golden\",\"source_revision\":\"rev-golden\",\"thread_id\":\"thread-1\"},\"selection_kind\":\"canonical_history\",\"source_overlay_epoch\":null,\"source_revision\":\"rev-golden\",\"visibility\":\"internal\"}],\"target_format\":\"native\",\"tool_set_refs\":[],\"tool_snapshot\":[],\"wire_request\":{\"selection\":[{\"base_delta_role\":\"none\",\"content_hash\":\"sha256:jcs:v1:d199eed53b25cf22cd795f059ab78ace33d1c85fb9f488f198643d5c929e1491\",\"content_length\":12,\"contribution_id\":null,\"contribution_ordinal\":null,\"included\":true,\"loss\":[],\"omission_reason\":null,\"overlay_diff_hash\":null,\"overlay_from_revision\":null,\"overlay_to_revision\":null,\"plan_ordinal\":0,\"ref_id\":\"item-golden-1\",\"ref_type\":\"canonical_item\",\"selection_kind\":\"canonical_history\",\"source_overlay_epoch\":null,\"source_revision\":\"rev-golden\"}],\"target_format\":\"native\"}}",
-      "hash": "sha256:jcs:v1:6cf0e42d699e8279d3b4e4d8d46985f104639a225baf56b3a89c01bebc0a1619"
+      "canonical": "{\"contributions\":[],\"plan_hash\":\"sha256:jcs:v1:94ee017630ce67d3498be945f65806ab34bee126e230a42788c989f85289d471\",\"projector_id\":\"itemized-context-provider\",\"projector_version\":\"v1\",\"provider\":\"provider-golden\",\"refs\":[{\"base_delta_role\":\"none\",\"content_length\":12,\"overlay_diff_hash\":null,\"overlay_from_revision\":null,\"overlay_to_revision\":null,\"payload_kind\":\"text\",\"ref_id\":\"item-golden-1\",\"ref_type\":\"canonical_item\",\"semantic_kind\":\"user_input\",\"session_id\":\"session-golden\",\"source_overlay_epoch\":null,\"source_revision\":\"rev-golden\",\"status\":\"completed\",\"thread_id\":\"thread-1\"}],\"selection\":[{\"availability\":\"available\",\"base_delta_role\":\"none\",\"content_length\":12,\"contribution_id\":null,\"contribution_ordinal\":null,\"included\":true,\"loss\":[],\"omission_reason\":null,\"overlay_diff_hash\":null,\"overlay_from_revision\":null,\"overlay_to_revision\":null,\"plan_ordinal\":0,\"protection\":\"public\",\"ref\":{\"content_length\":12,\"ref_id\":\"item-golden-1\",\"ref_type\":\"canonical_item\",\"session_id\":\"session-golden\",\"source_revision\":\"rev-golden\",\"thread_id\":\"thread-1\"},\"selection_kind\":\"canonical_history\",\"source_overlay_epoch\":null,\"source_revision\":\"rev-golden\",\"visibility\":\"internal\"}],\"target_format\":\"native\",\"tool_set_refs\":[],\"tool_snapshot\":[],\"wire_request\":{\"selection\":[{\"base_delta_role\":\"none\",\"content_length\":12,\"contribution_id\":null,\"contribution_ordinal\":null,\"included\":true,\"loss\":[],\"omission_reason\":null,\"overlay_diff_hash\":null,\"overlay_from_revision\":null,\"overlay_to_revision\":null,\"plan_ordinal\":0,\"ref_id\":\"item-golden-1\",\"ref_type\":\"canonical_item\",\"selection_kind\":\"canonical_history\",\"source_overlay_epoch\":null,\"source_revision\":\"rev-golden\"}],\"target_format\":\"native\"}}",
+      "hash": "sha256:jcs:v1:144170d02da67e7f83e3a8b5d540b85629bdda822efc646caa233f32f675f144"
     }
   ],
   "idempotency": {

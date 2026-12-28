@@ -44,7 +44,7 @@ class ModelStreamTransportController:
     @classmethod
     def configure(cls, config: ModelStreamConfig) -> ModelStreamTransportController | None:
         global _configured_controller
-        if config.transport.mode == "off":
+        if config.transport.mode == "off" and config.transport.replay_policy != "semantic":
             return None
         if config.transport.scenario_id is None:
             raise ModelStreamError("启用 model stream transport 时缺少 scenario_id")
@@ -71,6 +71,7 @@ class ModelStreamTransportController:
                 matching_policy=self.config.transport.matching_policy,
                 replay_policy=self.config.transport.replay_policy,
                 artifact_root=self.config.transport.artifact_root,
+                purpose=self.config.transport.purpose,
             )
 
     async def aclose(self) -> None:
@@ -97,6 +98,8 @@ def configure_model_stream_from_environment(
     config = load_model_stream_config_from_environment(project_root=project_root)
     if config is None:
         return None
+    if config.transport.mode != "replay" and config.transport.replay_policy != "semantic":
+        raise ModelStreamError("测试配置未声明受控上游范围")
     return ModelStreamTransportController.configure(config)
 
 
@@ -119,10 +122,6 @@ class _RecordingRoute(httpx.AsyncBaseTransport):
         self._recorder, self._live = recorder, live
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
-        from app.agents.sealed_assembly_dispatch import current_composer_prediction_call
-
-        if current_composer_prediction_call() is not None:
-            return await self._live.handle_async_request(request)
         return await self._recorder.handle_async_request(request, live_transport=self._live)
 
     async def aclose(self) -> None:
@@ -134,10 +133,6 @@ class _SyncRecordingRoute(httpx.BaseTransport):
         self._recorder, self._live = recorder, live
 
     def handle_request(self, request: httpx.Request) -> httpx.Response:
-        from app.agents.sealed_assembly_dispatch import current_composer_prediction_call
-
-        if current_composer_prediction_call() is not None:
-            return self._live.handle_request(request)
         return self._recorder.handle_request(request, live_transport=self._live)
 
     def close(self) -> None:
@@ -151,7 +146,7 @@ def model_stream_sync_transport(
     if controller is None:
         return live_factory()
     controller.ensure_installed()
-    if controller.config.transport.mode == "record":
+    if controller.config.transport.mode != "replay":
         return _SyncRecordingRoute(controller.transport, live_factory())
     return httpx.MockTransport(controller.transport.handle_request)
 
@@ -164,6 +159,6 @@ def model_stream_async_transport(
     if controller is None:
         return live_factory()
     controller.ensure_installed()
-    if controller.config.transport.mode == "record":
+    if controller.config.transport.mode != "replay":
         return _RecordingRoute(controller.transport, live_factory())
     return httpx.MockTransport(controller.transport.handle_async_request)

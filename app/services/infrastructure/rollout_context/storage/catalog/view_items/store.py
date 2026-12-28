@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from collections.abc import Iterable
 from hashlib import sha256
@@ -60,10 +61,10 @@ def read_members(
             "ORDER BY refs.block_ordinal,member.member_index",
             (view_id, prefix.block_ordinal, prefix.last_included_ordinal),
         )]
-    return [tuple(row) for row in connection.execute(
-        f"SELECT {COLUMNS} FROM context_view_items WHERE view_id=? ORDER BY logical_item_ordinal,item_id",
-        (view_id,),
-    )]
+    return [tuple(row) for row in json.loads(connection.execute(
+        f"SELECT json_group_array(json_array({COLUMNS}) ORDER BY logical_item_ordinal,item_id) "
+        "FROM context_view_items WHERE view_id=?", (view_id,),
+    ).fetchone()[0])]
 
 
 def find_selected_member(
@@ -321,7 +322,9 @@ def insert_ordered_members(
     )
 
 
-def append_members(connection: sqlite3.Connection, view_id: str, members: Iterable[Member]) -> None:
+def append_members(
+    connection: sqlite3.Connection, view_id: str, members: Iterable[Member], *, inherit_roots: bool = False,
+) -> None:
     """追加 active view owner 已查重、分配好递增坐标的新成员。"""
     if not connection.in_transaction:
         raise RuntimeError("view members 追加必须位于原事务内")
@@ -331,12 +334,14 @@ def append_members(connection: sqlite3.Connection, view_id: str, members: Iterab
     if not rows:
         return
     tail = connection.execute(
-        "SELECT entry.block_ordinal,entry.block_id FROM context_views view "
+        "SELECT entry.block_ordinal,entry.block_id,entry.rewind_root_headers_json,"
+        "entry.rewind_root_headers_control_sequence FROM context_views view "
         "CROSS JOIN context_block_page_refs tail ON tail.owner_set=view.block_set_sequence "
         "CROSS JOIN context_block_page_entries entry ON entry.page_id=tail.page_id "
         "WHERE view.view_id=? ORDER BY entry.block_ordinal DESC LIMIT 1", (view_id,),
     ).fetchone()
     start = 0
+    headers = None
     if tail is not None:
         start = tail[0]
         previous = [tuple(row) for row in connection.execute(
@@ -349,9 +354,26 @@ def append_members(connection: sqlite3.Connection, view_id: str, members: Iterab
             start += 1
         else:
             rows = previous + rows
+            if inherit_roots:
+                # 新项全部属于原 Turn。尾块重写后旧块号失效，须从原 owner 解出根边界。
+                headers = tail[2]
+                if tail[3] is not None:
+                    source = connection.execute(
+                        "SELECT entry.rewind_root_headers_json FROM checkpoint_channel_bindings channel "
+                        "CROSS JOIN context_views source ON source.creation_sequence=channel.view_sequence "
+                        "CROSS JOIN context_block_page_entries entry ON entry.block_id=? "
+                        "WHERE channel.checkpoint_sequence=? AND channel.channel_name='messages' "
+                        f"AND {page_in_set_sql('entry', 'source.block_set_sequence')}",
+                        (tail[1], tail[3]),
+                    ).fetchone()
+                    if source is None or source[0] is None:
+                        raise RuntimeError(f"checkpoint 继承的回退边界缺失: {view_id}/{tail[1]}")
+                    headers = source[0]
     blocks = [store_block(connection, rows[index:index + BLOCK_SIZE]) for index in range(0, len(rows), BLOCK_SIZE)]
     sequence = make_members_writable(connection, view_id)
-    update_block_pages(connection, sequence, ((start + i, block, None, None) for i, block in enumerate(blocks)))
+    update_block_pages(connection, sequence, (
+        (start + i, block, headers if i == 0 else None, None) for i, block in enumerate(blocks)
+    ))
 
 
 def clone_members(connection: sqlite3.Connection, source_view: str, target_view: str) -> None:
@@ -447,12 +469,12 @@ def dispatched_reminder_anchors(
         "SELECT item_id,root_id,plan_ordinal FROM ("
         "SELECT selected.ref_id AS item_id,turn.root_input_item_id AS root_id,selected.plan_ordinal,"
         "ROW_NUMBER() OVER (PARTITION BY selected.ref_id ORDER BY call.rowid) AS first_dispatch "
-        "FROM json_each(?) notice CROSS JOIN context_assembly_selections selected "
+        "FROM json_each(?) notice CROSS JOIN context_assembly_explicit_selections selected "
         "ON selected.ref_type='canonical_item' AND selected.ref_id=notice.value AND selected.included=1 "
         "CROSS JOIN model_calls call ON call.assembly_id=selected.assembly_id "
         "CROSS JOIN executions execution ON execution.execution_id=call.execution_id "
         "CROSS JOIN turn_records turn ON turn.turn_id=execution.turn_id "
-        "JOIN context_assembly_selections root ON root.assembly_id=selected.assembly_id "
+        "JOIN context_assembly_explicit_selections root ON root.assembly_id=selected.assembly_id "
         "AND root.ref_type='canonical_item' AND root.ref_id=turn.root_input_item_id AND root.included=1 "
         "AND root.plan_ordinal>selected.plan_ordinal "
         "WHERE call.dispatch_state IN ('dispatched','completed','failed') "

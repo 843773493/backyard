@@ -50,7 +50,8 @@ def test_saver_restores_only_target_membership_as_checkpoint_chain_grows(epoch_c
 @pytest.fixture
 def ancestry_case(epoch_case):
     case = epoch_case
-    _put_counter(case, 1)
+    # 只改计数器会复用父选集。先实际追加一条消息，确保能破坏独立的父边。
+    case.checkpoint("with-answer", messages=[case.user, AIMessage(id="answer", content="新消息")])
     view = case.connection.execute(
         "SELECT context_view_id FROM checkpoint_channels WHERE checkpoint_id=? AND channel_name='messages'",
         (case.config["configurable"]["checkpoint_id"],),
@@ -87,11 +88,15 @@ def test_deep_owner_created_view_chain_does_not_recurse_in_python(epoch_case):
     storage = case.saver._storage.storage
     branch = case.connection.execute("SELECT branch_id FROM context_views WHERE view_id=?", (case.active_view(),)).fetchone()[0]
     view = None
+    views = set()
     with case.connection:
         for _ in range(1024):
             view = storage._create_view(
                 case.connection, branch, view, (), utc_now_text(), view_kind="checkpoint_messages",
+                ordered_context_item_ids=(),
             )
+            views.add(view)
+    assert len(views) == 1024
     assert case.saver._storage.checkpoints.materialize_messages(
         case.owner.session_id, case.owner.thread_id, "", 0, context_ranges=((view, 0, 0),),
     ) == []

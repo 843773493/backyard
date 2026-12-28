@@ -13,7 +13,7 @@ import zipfile
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from typing import BinaryIO, Literal
+from typing import Literal
 from uuid import uuid4
 
 import commentjson
@@ -55,6 +55,11 @@ from configs.plugin_versions import TEAM_PLUGIN_PACKAGE
 _MAX_ARCHIVE_BYTES = 256 * 1024 * 1024
 _MAX_EXPANDED_BYTES = 512 * 1024 * 1024
 _MAX_FILES = 20_000
+_NATIVE_SIGNATURES = {
+    "linux": (b"\x7fELF",),
+    "windows": (b"MZ",),
+    "macos": (b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf"),
+}
 _PACKAGE_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _VERSION_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.+_-]{0,127}$")
 _WINDOWS_RESERVED_NAMES = frozenset({"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$", "CLOCK$"})
@@ -141,7 +146,7 @@ class PluginPackageStore:
                 raise ValueError("插件 ZIP 解压大小超过 512 MiB")
             manifest = _parse_manifest(archive.read(manifest_info))
             files = {name for name, info in entries.items() if not info.is_dir()}
-            _validate_package_files(manifest, files, lambda relative: archive.open(entries[relative]))
+            _validate_package_files(manifest, files, archive)
         return manifest, digest
 
     def inspect_directory(self, path: Path) -> tuple[PluginPackageManifest, str]:
@@ -157,7 +162,7 @@ class PluginPackageStore:
         if "plugin.jsonc" not in entries:
             raise ValueError("插件目录根目录必须包含 plugin.jsonc")
         manifest = _parse_manifest((source / "plugin.jsonc").read_bytes())
-        _validate_package_files(manifest, entries, lambda relative: (source / relative).open("rb"))
+        _validate_package_files(manifest, entries, source)
         return manifest, _directory_digest(source, entries)
 
     def install_zip(
@@ -190,7 +195,7 @@ class PluginPackageStore:
                 package_version=expected_package_version, target=expected_target,
             )
             files = {name for name, info in entries.items() if not info.is_dir()}
-            _validate_package_files(manifest, files, lambda relative: archive.open(entries[relative]))
+            _validate_package_files(manifest, files, archive)
             with portalocker.Lock(self._lock_path, mode="a+b", timeout=30):
                 def prepare(destination: Path) -> None:
                     _extract(archive, entries, destination)
@@ -225,7 +230,7 @@ class PluginPackageStore:
             manifest, package_id=expected_package_id,
             package_version=expected_package_version, target=expected_target,
         )
-        _validate_package_files(manifest, entries, lambda relative: (source / relative).open("rb"))
+        _validate_package_files(manifest, entries, source)
         digest = _directory_digest(source, entries)
         if expected_digest is not None and expected_digest.lower().removeprefix("sha256:") != digest:
             raise ValueError("插件目录摘要与受理时冻结的摘要不匹配")
@@ -407,13 +412,16 @@ class PluginPackageStore:
             staged_manifest = _parse_manifest((staging / "plugin.jsonc").read_bytes())
             if staged_manifest != manifest:
                 raise RuntimeError("发布副本中的 plugin.jsonc 与已校验版本不同")
-            _validate_package_files(
-                staged_manifest, staged_entries,
-                lambda relative: (staging / relative).open("rb"),
-            )
+            _validate_package_files(staged_manifest, staged_entries, staging)
             runtimes = {plugin.runtime for plugin in staged_manifest.plugins if plugin.runtime is not None}
             validate_prebuilt_dependencies(staging, runtimes=runtimes, digest=digest)
             validate_gateway_runtime_target(staged_manifest.target, runtimes=runtimes)
+            for name in staged_manifest.executables:
+                program = staging / name
+                if os.name == "posix":
+                    program.chmod(stat.S_IRUSR | stat.S_IXUSR)
+                if not os.access(program, os.X_OK):
+                    raise PermissionError(f"插件原生程序没有执行权限: {name}")
             bundled_at_ns = time.time_ns() if bundled else None
             metadata = {"digest": digest, "manifest": manifest.model_dump(mode="json")}
             if bundled_at_ns is not None:
@@ -516,6 +524,8 @@ def _zip_entries(archive: zipfile.ZipFile) -> dict[str, zipfile.ZipInfo]:
         if stat.S_ISLNK(mode):
             raise ValueError(f"插件 ZIP 不允许符号链接: {name}")
         file_type = stat.S_IFMT(mode)
+        if file_type == stat.S_IFDIR and not info.is_dir():
+            raise ValueError(f"插件 ZIP 目录条目必须以 / 结尾: {name}")
         if file_type not in {0, stat.S_IFREG, stat.S_IFDIR}:
             raise ValueError(f"插件 ZIP 含不支持的文件类型: {name}")
         if info.flag_bits & 0x1:
@@ -535,13 +545,14 @@ def _directory_entries(source: Path, *, installed: bool = False) -> tuple[str, .
         root_name = relative.split("/", 1)[0].casefold()
         if root_name == ".venv" or relative.rsplit("/", 1)[-1].casefold() == ".npmrc":
             raise ValueError(f"开发插件不能携带 Python 虚拟环境或 npm 凭据配置: {relative}")
-        if item.is_symlink():
+        metadata = item.lstat()
+        if stat.S_ISLNK(metadata.st_mode) or getattr(metadata, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
             raise ValueError(f"插件目录不允许符号链接: {relative}")
-        if installed and relative == ".backyard-plugin.json" and item.is_file():
-            continue
-        if item.is_file():
+        if stat.S_ISREG(metadata.st_mode):
+            if installed and relative == ".backyard-plugin.json":
+                continue
             entries.append(relative)
-        elif not item.is_dir():
+        elif not stat.S_ISDIR(metadata.st_mode):
             raise ValueError(f"插件目录含不支持的文件类型: {relative}")
     if len(entries) > _MAX_FILES:
         raise ValueError("插件目录文件数量超过限制")
@@ -575,12 +586,23 @@ def _presentation_media_type(image: str, content: bytes) -> str:
     return media_type
 
 
-def _validate_package_files(manifest: PluginPackageManifest, names: Iterable[str], open_file: Callable[[str], BinaryIO]) -> None:
+def _validate_package_files(
+    manifest: PluginPackageManifest, names: Iterable[str], source: Path | zipfile.ZipFile,
+) -> None:
     available = set(names)
 
     def read_file(path: str, limit: int = -1) -> bytes:
-        with open_file(path) as file:
+        with (source.open(path) if isinstance(source, zipfile.ZipFile) else (source / path).open("rb")) as file:
             return file.read(limit)
+
+    for name in manifest.executables:
+        if _declared_file(name, available, "插件原生程序") is None:
+            raise ValueError(f"插件原生程序文件不存在: {name}")
+        if isinstance(source, Path) and (source / name).stat().st_nlink != 1:
+            raise ValueError(f"插件原生程序不能是硬链接: {name}")
+        # 安装时只识别目标程序的文件头，不试运行包内代码。
+        if manifest.target is None or not read_file(name, 4).startswith(_NATIVE_SIGNATURES[manifest.target.os]):
+            raise ValueError(f"插件原生程序文件头与目标系统不符: {name}")
 
     for plugin in manifest.plugins:
         _validate_contribution_schemas(plugin)

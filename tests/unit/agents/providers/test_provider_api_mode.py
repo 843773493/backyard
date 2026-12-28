@@ -30,11 +30,10 @@ from app.agents.providers.wire_finalize import (
     responses_wire_params,
     wire_request_params,
 )
-from app.agents.upstream_request_trace import (
-    apply_upstream_call_details,
-    begin_upstream_capture,
-    end_upstream_capture,
-    record_upstream_request,
+from app.agents.upstream_attempts import (
+    begin_upstream_attempts,
+    end_upstream_attempts,
+    record_upstream_attempt,
     record_upstream_response,
 )
 from app.core.failures import is_provider_failure, public_error
@@ -1597,7 +1596,7 @@ async def test_responses_empty_function_call_arguments_remain_incomplete_after_m
     assert chunk is not None
 
     writer = MagicMock()
-    writer.commit = AsyncMock()
+    writer.emit = AsyncMock()
     runtime = MessageStreamRuntime(writer)
     await runtime.start_model("model_empty_arguments", "gpt-test")
     await runtime.accept_message_chunk(chunk.message)
@@ -1606,7 +1605,7 @@ async def test_responses_empty_function_call_arguments_remain_incomplete_after_m
     call_id = "model_empty_arguments:tool-call:call_empty"
     delta = next(
         call.args[1]
-        for call in writer.commit.await_args_list
+        for call in writer.emit.await_args_list
         if call.args[0] == "tool_call.delta"
     )
     assert delta["arguments"] == {}
@@ -1614,81 +1613,34 @@ async def test_responses_empty_function_call_arguments_remain_incomplete_after_m
     assert runtime.pending_tool_calls() == ((call_id, "read_file", False),)
 
 
-def _fake_llm_stream(model_call_details: dict[str, object]) -> SimpleNamespace:
-    """构造只带 LiteLLM 调用细节的最小流对象。"""
-    return SimpleNamespace(
-        logging_obj=SimpleNamespace(model_call_details=model_call_details)
-    )
+def test_responses_attempt_never_expands_sdk_payload_or_echoed_inputs():
+    class Response:
+        id = "resp_stream"
+        input = instructions = output = "private"
 
-
-def test_responses_upstream_trace_uses_final_payload_when_litellm_input_is_empty():
-    token = begin_upstream_capture()
-    record_upstream_request(
-        request={
-            "model": "gpt-5.6-luna",
-            "input": [{"type": "message", "role": "user", "content": "hello"}],
-            "include": ["reasoning.encrypted_content"],
-            "store": False,
-            "api_key": "secret",
-        },
-        model="gpt-5.6-luna",
-        provider="openai",
-        api_base="https://example.com/v1",
-        call_type="aresponses",
-        dispatch_ref=None,
-    )
-    apply_upstream_call_details(
-        _fake_llm_stream(
-            {
-                "call_type": "aresponses",
-                "custom_llm_provider": "openai",
-                "model": "gpt-5.6-luna",
-                "additional_args": {"complete_input_dict": {}},
+        def __init__(self):
+            self.usage = {
+                "input_tokens": 3, "output_tokens": 4, "total_tokens": 7, "input": "private",
+                "input_tokens_details": {"cached_tokens": 2, "extra": "private"},
             }
-        )
+
+        def model_dump(self, **_kwargs):
+            raise AssertionError("诊断不得展开 SDK 原始对象")
+
+    token = begin_upstream_attempts()
+    record_upstream_attempt(
+        model="gpt-6-luna", provider="openai",
+        api_base="https://user:private@example.com/v1?token=private",
+        call_type="aresponses", dispatch_ref=None,
     )
-    attempts = end_upstream_capture(token)
-
-    assert attempts[0]["request"]["input"][0]["role"] == "user"
-    assert attempts[0]["request"]["include"] == ["reasoning.encrypted_content"]
-    assert attempts[0]["request"]["api_key"] == "[REDACTED]"
-
-
-def test_responses_stream_terminal_event_records_complete_upstream_response():
-    token = begin_upstream_capture()
-    record_upstream_request(
-        request={
-            "model": "gpt-5.6-luna",
-            "input": [{"type": "message", "role": "user"}],
+    record_upstream_response(Response())
+    attempt, = end_upstream_attempts(token)
+    assert "request" not in attempt and "private" not in json.dumps(attempt)
+    assert attempt["response"] == {
+        "id": "resp_stream", "usage": {
+            "input_tokens": 3, "output_tokens": 4, "total_tokens": 7, "input_tokens_details": {"cached_tokens": 2},
         },
-        model="gpt-5.6-luna",
-        provider="openai",
-        api_base="https://example.com/v1",
-        call_type="aresponses",
-        dispatch_ref=None,
-    )
-    apply_upstream_call_details(
-        _fake_llm_stream(
-            {
-                "call_type": "aresponses",
-                "custom_llm_provider": "openai",
-                "model": "gpt-5.6-luna",
-                "additional_args": {
-                    "api_base": "https://example.com/v1/responses",
-                    "complete_input_dict": {
-                        "model": "gpt-5.6-luna",
-                        "input": [{"type": "message", "role": "user"}],
-                    },
-                },
-            }
-        )
-    )
-
-    record_upstream_response({"id": "resp_stream", "output": []})
-    attempts = end_upstream_capture(token)
-
-    assert attempts[0]["api_base"] == "https://example.com/v1/responses"
-    assert attempts[0]["response"] == {"id": "resp_stream", "output": []}
+    }
 
 
 @pytest.mark.parametrize("event_type", ["response.failed", "error"])

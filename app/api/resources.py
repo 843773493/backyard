@@ -27,6 +27,7 @@ from app.abstractions.terminal.resources import (
     TerminalPluginDisabled,
     TerminalRequestError,
 )
+from app.abstractions.workspace_resources import ResourceAdmissionTimeout
 from app.api.browser_preview import preview_callback
 from app.api.deps import (
     get_browser_resource_owner,
@@ -405,6 +406,12 @@ def _owner_errors(*, creating: bool = False) -> Iterator[None]:
         raise HTTPException(error.status, detail=public_error(error)) from error
     except (ConnectionError, TimeoutError, URLError) as error:
         if creating:
+            if isinstance(error, ResourceAdmissionTimeout):
+                public_error(error, stage="admission", label="资源创建准入超时")
+                raise HTTPException(503, detail={
+                    "code": "resource_admission_timeout", "stage": "create", "outcome": "not_created",
+                    "message": "等待工作区资源超时，未创建新资源。请稍后重试。",
+                }) from error
             public_error(error)
             raise HTTPException(503, detail={
                 "code": "resource_creation_unknown", "stage": "create", "outcome": "unknown",

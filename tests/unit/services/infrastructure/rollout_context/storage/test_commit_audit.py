@@ -34,7 +34,7 @@ def audit_rollout(tmp_path: Path, session_bundle_factory):
         storage._lock(thread_id, "", session_id=session_id),
         storage._connect(thread_id, session_id=session_id) as connection,
     ):
-        storage._append_v2_records_transaction(
+        storage._append_records_transaction(
             connection, thread_id, "", items, session_id=session_id,
             commit_kind="item_convergence",
         )
@@ -113,7 +113,7 @@ def commit_history_factory(tmp_path: Path, session_bundle_factory):
                         semantic_kind="user_input", payload_kind="text", status="completed", payload="audit",
                         producer_ref={"producer_kind": "user", "producer_id": "audit-input"},
                     ),)
-                storage._append_v2_records_transaction(
+                storage._append_records_transaction(
                     connection, thread_id, "", items, session_id=session_id,
                     commit_kind="item_convergence" if items else "assembly_sealed",
                     commit_mode="item_bearing" if items else "metadata_only",
@@ -233,3 +233,55 @@ def test_snapshot_rejects_current_boundary_corruption_without_touching_tail(comm
     ):
         pytest.fail("普通 snapshot 必须检查当前边界")
     assert jsonl.read_bytes() == before
+
+
+@pytest.mark.parametrize("fail_at", [0, 1, 2, None])
+def test_two_appends_and_empty_seal_share_one_commit_boundary(tmp_path, session_bundle_factory, fail_at):
+    sessions = tmp_path / ".bkyd/sessions"
+    session = f"ses_{create_uuid_hex()}"
+    session_bundle_factory(sessions, session)
+    storage = RolloutContextStore(sessions).storage
+    thread = storage.main_thread_id(session)
+    storage.initialize(session, thread_id=thread)
+    path = storage.jsonl_path(session, thread_id=thread)
+    items = tuple(CanonicalItemRecord.create(
+        item_sequence=i, item_id=f"mixed-{i}", semantic_kind="user_input", payload_kind="text",
+        status="completed", payload="正文" * i, producer_ref={"producer_kind": "user", "producer_id": f"user-{i}"},
+    ) for i in (1, 2))
+
+    def publish():
+        with storage.write_connection(session, thread) as connection:
+            for index, members in enumerate(((items[0],), (), (items[1],))):
+                storage._append_records_transaction(
+                    connection, thread, "", members, session_id=session,
+                    commit_kind="item_convergence" if members else "assembly_sealed",
+                    idempotency_key=f"mixed-{index}", begin_transaction=index == 0,
+                )
+                if index == fail_at:
+                    raise OSError("批内中断")
+            storage._commit_connection(connection)
+
+    if fail_at is None:
+        publish()
+    else:
+        with pytest.raises(OSError, match="批内中断"):
+            publish()
+        assert path.read_bytes() == b""
+        with storage.read_connection(session, thread) as connection:
+            assert not connection.execute("SELECT 1 FROM storage_commits").fetchall()
+            assert not connection.execute("SELECT 1 FROM item_catalog").fetchall()
+            assert connection.execute("SELECT committed_jsonl_offset FROM database_meta").fetchone() == (0,)
+        return
+
+    first, second = path.read_bytes().splitlines(keepends=True)
+    middle, end = len(first), len(first) + len(second)
+    with storage.open_read_snapshot(session, thread, validate_integrity=True) as snapshot:
+        connection = snapshot.connection
+        rows = connection.execute(
+            "SELECT commit_id,jsonl_start_offset,jsonl_end_offset,jsonl_record_count FROM storage_commits ORDER BY commit_id"
+        ).fetchall()
+        assert [row[1:] for row in rows] == [(0, middle, 1), (middle, middle, 0), (middle, end, 1)]
+        assert connection.execute(
+            "SELECT commit_id,jsonl_offset,jsonl_length FROM item_catalog ORDER BY item_sequence"
+        ).fetchall() == [(rows[0][0], 0, middle), (rows[2][0], middle, len(second))]
+        assert connection.execute("SELECT committed_jsonl_offset FROM database_meta").fetchone() == (end,)

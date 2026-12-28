@@ -31,6 +31,8 @@ _EXPECTED_GATEWAY_DROPPED_HEADERS = frozenset(
         "x-backyard-navigation-actor",
         "x-backyard-resource-owner",
         "x-backyard-gateway-connection-id",
+        "x-backyard-entry-gateway-id",
+        "x-backyard-gateway-registration-id",
         "x-backyard-extension-client-id",
         "x-backyard-error-context",
     }
@@ -169,6 +171,8 @@ def test_gateway_proxy_dropped_header_set_is_exactly_the_shared_contract() -> No
         "x-backyard-backend-workspace-id",
         "x-backyard-communication-origin",
         "x-backyard-memory-actor",
+        "x-backyard-memory-workspace-id",
+        "x-backyard-backend-generation",
         "x-backyard-internal-upload-url",
         "x-backyard-internal-upload-password",
         "cookie",

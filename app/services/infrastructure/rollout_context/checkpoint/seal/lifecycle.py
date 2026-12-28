@@ -179,15 +179,14 @@ def seal_registered_plan(
                 request_only_content=request_only_content,
             )
             # detail_refs 绑定 included request_only 的真实正文；整体 assembly 审计详情是可选的，可以为空。
-            snapshot = owner._composer_for(
-                session_id, thread_id, checkpoint_ns
-            ).assembly(
+            snapshot = owner._context_plan_composer.assembly(
                 plan=bound,
                 assembly_id=assembly_id,
                 session_id=session_id,
                 thread_id=thread_id,
                 request_detail_refs=detail_refs,
                 request_input_hash=request_input_hash,
+                wire_request=prepared_request.wire_request if prepared_request is not None else None,
                 seal_binding=(
                     context_preparation.bind(assembly_id)
                     if context_preparation is not None else None

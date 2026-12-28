@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
-from app.domain.itemized.hash.hash_projection import hash_scope_for_plan
+from app.domain.itemized.hash.hash_projection import (
+    hash_scope_for_plan,
+    original_preimage,
+)
 from app.domain.itemized.hashing import sha256_jcs
-from app.domain.itemized.identity.refs import selection_ref_identity
+from app.domain.itemized.identity.refs import selection_ref_identity, source_fields
 from app.domain.itemized.plans.request import ContextRequestPlan
 from app.domain.itemized.serialization import (
     _contribution_order_key,
@@ -30,7 +33,7 @@ def context_request_hash_preimage(
         projector_id=projector_id,
         projector_version=projector_version,
         target_format=target_format,
-        wire_request=wire_request,
+        normalized_wire_request=normalize_wire_request(wire_request),
     )
 
 
@@ -41,7 +44,7 @@ def _context_request_hash_preimage(
     projector_id: str,
     projector_version: str,
     target_format: str,
-    wire_request: object | None,
+    normalized_wire_request: object | None,
     recomputed_plan_hash: str | None = None,
 ) -> dict[str, object]:
     """仅复用同次组装或校验中，对相同 hash scope 刚计算的摘要。
@@ -60,8 +63,8 @@ def _context_request_hash_preimage(
         plan
     )
 
-    normalized_wire_request = wire_request
-    if normalized_wire_request is None:
+    generated_wire = normalized_wire_request is None
+    if generated_wire:
         normalized_wire_request = {
             "target_format": target_format,
             "selection": [
@@ -71,9 +74,8 @@ def _context_request_hash_preimage(
                     "included": entry.included,
                     "ref_type": entry.ref.ref_type,
                     "ref_id": entry.ref.ref_id,
-                    "source_revision": entry.source_revision,
+                    **source_fields(entry.ref.ref_type, entry.source_revision, entry.content_hash),
                     "content_length": entry.content_length,
-                    "content_hash": entry.content_hash,
                     "base_delta_role": entry.base_delta_role,
                     "source_overlay_epoch": entry.source_overlay_epoch,
                     "overlay_from_revision": entry.overlay_from_revision,
@@ -97,9 +99,8 @@ def _context_request_hash_preimage(
             "visibility": entry.visibility,
             "protection": entry.protection,
             "availability": entry.availability,
-            "source_revision": entry.source_revision,
+            **source_fields(entry.ref.ref_type, entry.source_revision, entry.content_hash),
             "content_length": entry.content_length,
-            "content_hash": entry.content_hash,
             "base_delta_role": entry.base_delta_role,
             "source_overlay_epoch": entry.source_overlay_epoch,
             "overlay_from_revision": entry.overlay_from_revision,
@@ -112,14 +113,13 @@ def _context_request_hash_preimage(
                 "ref_id": entry.ref.ref_id,
                 "session_id": entry.ref.session_id,
                 "thread_id": entry.ref.thread_id,
-                "source_revision": entry.ref.source_revision,
+                **source_fields(entry.ref.ref_type, entry.ref.source_revision, entry.ref.content_hash),
                 "content_length": entry.ref.content_length,
-                "content_hash": entry.ref.content_hash,
             },
         }
         for entry in plan.selection
     ]
-    return {
+    preimage = {
         "plan_hash": (
             plan.plan_hash() if recomputed_plan_hash is None else recomputed_plan_hash
         ),
@@ -136,9 +136,8 @@ def _context_request_hash_preimage(
                 "semantic_kind": ref.semantic_kind,
                 "payload_kind": ref.payload_kind,
                 "status": ref.status,
-                "source_revision": ref.source_revision,
+                **source_fields(ref.ref_type, ref.source_revision, ref.content_hash),
                 "content_length": ref.content_length,
-                "content_hash": ref.content_hash,
                 "overlay_from_revision": ref.overlay_from_revision,
                 "overlay_to_revision": ref.overlay_to_revision,
                 "overlay_diff_hash": ref.overlay_diff_hash,
@@ -166,9 +165,8 @@ def _context_request_hash_preimage(
         "tool_set_refs": [
             {
                 "tool_set_snapshot_id": ref.ref_id,
-                "source_revision": ref.source_revision,
+                **source_fields(ref.ref_type, ref.source_revision, ref.content_hash),
                 "content_length": ref.content_length,
-                "content_hash": ref.content_hash,
                 "tool_set_schema": ref.tool_set_schema,
                 "tool_set_schema_version": ref.tool_set_schema_version,
                 "tool_policy_version": ref.tool_policy_version,
@@ -186,8 +184,9 @@ def _context_request_hash_preimage(
             if plan.plan_state != "sealed"
             else []
         ),
-        "wire_request": normalize_wire_request(normalized_wire_request),
+        "wire_request": normalized_wire_request,
     }
+    return original_preimage(preimage, plan.v2_evidence, generated_wire=generated_wire)
 
 
 def context_request_hash(

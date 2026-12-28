@@ -8,9 +8,22 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from app.agents.tool_invocation_context import ThreadRuntimeBinding, ToolInvocationContext
+from app.agents.tool_invocation_context import (
+    ThreadRuntimeBinding,
+    ToolInvocationContext,
+)
 from app.domain.itemized.identity.item_projection import ItemProjectionIdentity
-from tests.support.communication.probe import SOURCE_SESSION, SOURCE_THREAD, CommunicationProbe
+from app.domain.model_plan import agent_request_overrides
+from app.schemas.internal_v2.model_reference import ModelReferenceDTO
+from app.services.infrastructure.config_service import ConfigService
+from tests.harness.python.run_context import TestRunContext
+from tests.harness.python.upstream import UpstreamSelection
+from tests.support.communication.probe import (
+    SOURCE_SESSION,
+    SOURCE_THREAD,
+    CommunicationProbe,
+)
+from tests.support.workspaces import install_test_workspace_config
 
 if TYPE_CHECKING:
     from deepagents.middleware.filesystem import FilesystemMiddleware
@@ -22,6 +35,35 @@ if TYPE_CHECKING:
     from app.services.infrastructure.workspace_files.paths import (
         AttachmentDirectoryPaths,
     )
+
+
+@pytest.fixture(scope="module")
+async def live_newapi_config(request: pytest.FixtureRequest, module_upstream: UpstreamSelection):
+    """缓存、流式推理和参数专项与 E2E 共用服务配置和凭据来源。"""
+    key = "HYF_NEW_API_KEY"
+    credentials = module_upstream.credentials("model", key)
+    root = Path.cwd() / "configs"
+    workspace = TestRunContext.from_test_file(request.node.path).runtime_root_for_node(request.node.nodeid) / "workspace"
+    install_test_workspace_config(
+        workspace_root=workspace, config_path=root / "tests/workspace/live.jsonc",
+        schema_path=root / "workspace_schema.jsonc",
+    )
+    service = ConfigService(config_dir=root, workspace_root=workspace)
+
+    async def resolve(plan_id: str):
+        runtime = service.get_agent_runtime_config("default", model_plan_id=plan_id)
+        selected, = runtime["models"]
+        with pytest.MonkeyPatch.context() as environment:
+            environment.setenv(key, credentials[key])
+            provider = await service.resolve_llm_model(ModelReferenceDTO(
+                provider_id=selected["provider_id"], model_id=selected["model_id"],
+            ))
+        return provider, agent_request_overrides(runtime)
+
+    try:
+        yield resolve
+    finally:
+        await service.close()
 
 
 @pytest.fixture

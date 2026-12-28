@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
+from app.domain.itemized.execution_admission import EXECUTION_LOST_MESSAGE
 from app.schemas.internal_v2.trace import TraceEventDTO
 
 _DISPLAYED_TRACE_EVENT_TYPES: frozenset[str] = frozenset({
@@ -159,8 +160,7 @@ def _trace_display_fields(event_type: str, payload: dict[str, Any]) -> tuple[str
             return (
                 "session",
                 "执行丢失",
-                payload.get("message")
-                or "工作区后端重启，无法安全续接原 AgentLoop 执行",
+                payload.get("message") or EXECUTION_LOST_MESSAGE,
                 "failed",
                 tool_name,
             )

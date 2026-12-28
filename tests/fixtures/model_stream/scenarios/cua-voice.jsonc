@@ -1,0 +1,5 @@
+{
+  "scenario_id": "cua-voice",
+  "asset": "handwritten/openai_chat/cua-voice.json",
+  "business_assertion": "basic-text-visible-output"
+}

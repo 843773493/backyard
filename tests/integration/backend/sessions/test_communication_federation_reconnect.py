@@ -25,12 +25,11 @@ from tests.support.communication.cases import (
     communication_triad as communication_triad,  # noqa: PLC0414 - 跨文件复用正式进程 fixture
 )
 from tests.support.communication.federation import CommunicationNode
-from tests.support.e2e_control.harness import control_request
 
 
 def _channel(node: CommunicationNode, peer_gateway_id: str) -> tuple[str, int] | None:
     database = node.gateway_root / "federation/control.sqlite"
-    with sqlite3.connect(database.as_uri() + "?mode=ro", uri=True) as connection:
+    with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as connection:
         rows = connection.execute(
             "SELECT channel_instance_id,channel_epoch FROM federation_channel_registry WHERE peer_gateway_id=?",
             (peer_gateway_id,),
@@ -51,8 +50,6 @@ async def test_pinned_outbox_recovers_after_channel_epoch_without_discovery(
     assert main.status_code == 200, main.text
     source_thread = main.json()["data"]["thread_id"]
     control = case.replay.control
-    target_barrier = "reconnect-target-runtime"
-    control.arm_match(target_barrier, "thread.runtime.acquired", {"session_id": target_session})
     target_call, = await case.plan(target, target_session, [{"content": "reconnect-target-completed"}])
     target_uri = thread_resource_uri(target.workspace_id, target_session, case.planned_calls[target_call]["thread_id"], gateway_authority=target.gateway_id)
     source_call, = await case.plan(source, source_session, [_tool("send_message_to_thread", {
@@ -62,6 +59,8 @@ async def test_pinned_outbox_recovers_after_channel_epoch_without_discovery(
         "send", source_session, source_thread, source_call, "call_reconnect_send",
     )
     phase = "communication.source.receipt_received"
+    # 目标已进入模型调用后再持有响应，通道重连和来源重启不占用目标 Job 的启动期限。
+    control.arm(target_call, "model.response_ready")
     control.arm(operation_id, phase)
     accepted = await source.client.post(f"/api/v1/sessions/{source_session}/messages", json=with_message_run_operation_id({
         "message": {"content": "Send once, then recover the pinned outbox."},
@@ -80,25 +79,17 @@ async def test_pinned_outbox_recovers_after_channel_epoch_without_discovery(
         assert (original.target_gateway_id, original.target_workspace_id, original.target_session_id) == (
             target.gateway_id, target.workspace_id, target_session,
         )
-        async with asyncio.timeout(30):
-            while True:
-                with closing(SessionControlStore(target_node / CONTROL_DATABASE_NAME)) as store:
-                    inbox = store.get_communication_inbox(original.communication_id)
-                if inbox.state == "execution_bound":
-                    break
-                assert inbox.state == "target_accepted", inbox
-                await asyncio.sleep(0.05)
+        await asyncio.to_thread(control.acknowledged, target_call, "model.response_ready", 30)
+        acquired, = [event["details"] for event in control.events
+                     if event["phase"] == "thread.runtime.acquired" and event["details"]["session_id"] == target_session]
+        with closing(SessionControlStore(target_node / CONTROL_DATABASE_NAME)) as store:
+            inbox = store.get_communication_inbox(original.communication_id)
+        assert inbox.state == "target_accepted" and inbox.target_thread_id == acquired["thread_id"]
+        assert inbox.job_id is inbox.execution_id is inbox.turn_id is None
 
         before = _channel(hub, target.gateway_id)
         assert before is not None
-        workspaces = await hub.client.get("/api/gateway/workspaces")
-        assert workspaces.status_code == 200, workspaces.text
-        remote, = [item for item in workspaces.json()["data"]["items"]
-                   if (item["gateway_id"], item["workspace_id"]) == (target.gateway_id, target.workspace_id)]
-        reconnected = await hub.client.post(f"/api/gateway/workspaces/{remote['workspace_id']}/reconnect", headers={
-            "X-Backyard-Target-Gateway-Id": target.gateway_id, "X-Backyard-Workspace-Id": target.workspace_id,
-        })
-        assert reconnected.status_code == 200, reconnected.text
+        hub.interrupt_tunnel_to(target)
         async with asyncio.timeout(20):
             while True:
                 after = _channel(hub, target.gateway_id)
@@ -134,7 +125,7 @@ async def test_pinned_outbox_recovers_after_channel_epoch_without_discovery(
         with closing(SessionControlStore(target_node / CONTROL_DATABASE_NAME)) as store:
             assert store.get_communication_inbox(original.communication_id) == inbox
         for node, table in ((source_node, "communication_outbox"), (target_node, "communication_inbox")):
-            with sqlite3.connect((node / CONTROL_DATABASE_NAME).as_uri() + "?mode=ro", uri=True) as connection:
+            with closing(sqlite3.connect((node / CONTROL_DATABASE_NAME).as_uri() + "?mode=ro", uri=True)) as connection:
                 assert connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 1
         (case.artifacts / "reconnect-actual.json").write_text(json.dumps({
             "outbox_before": asdict(original), "outbox_after": asdict(recovered), "inbox": asdict(inbox),
@@ -144,18 +135,17 @@ async def test_pinned_outbox_recovers_after_channel_epoch_without_discovery(
         }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     finally:
         control.release(operation_id, phase)
-        control_request(json.loads(control.environment["BACKYARD_E2E_TEST_CONTROL"]), {
-            "action": "release_match", "barrier_id": target_barrier,
-        })
-    await _completed(target.client, inbox.job_id)
+        control.release(target_call, "model.response_ready")
+    await _completed(target.client, acquired["job_id"])
     assert "reconnect-pinned-message" in json.dumps(case.request(target_call)["messages"], ensure_ascii=False)
     database = get_session_path_resolver(target.workspace / ".bkyd/sessions").resolve_thread_node(
         target_session, inbox.target_thread_id,
     ) / "rollout/index.sqlite"
-    with sqlite3.connect(database.as_uri() + "?mode=ro", uri=True) as connection:
-        assert connection.execute("SELECT execution_id,outcome FROM executions").fetchall() == [
-            (inbox.execution_id, "completed"),
+    with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as connection:
+        assert connection.execute("SELECT execution_id,turn_id,outcome FROM executions").fetchall() == [
+            (acquired["execution_id"], acquired["turn_id"], "completed"),
         ]
-        assert connection.execute("SELECT source_id,job_id FROM runtime_execution_wakeups").fetchall() == [
-            (inbox.communication_id, inbox.job_id),
+        assert connection.execute("SELECT count(*) FROM runtime_execution_wakeups").fetchone() == (0,)
+        assert connection.execute("SELECT composer_operation_id,job_id,composer_result,phase FROM execution_queue").fetchall() == [
+            (inbox.admission_id, acquired["job_id"], "opened", "terminal"),
         ]

@@ -5,17 +5,16 @@ import inspect
 import json
 import time
 from collections.abc import Awaitable, Callable, Mapping
-from contextlib import AbstractAsyncContextManager, nullcontext
+from contextlib import AbstractAsyncContextManager, AsyncExitStack, nullcontext
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING
 
 from backyard_plugin_sdk.lifecycle import LifetimeHandle, LifetimeScope
 
 from app.core.failures import failure_detail
 from app.core.filesystem import atomic_write
-from app.core.phase_observer import observe_phase
 from app.core.shielded_cleanup import run_sync_shielded
 
 if TYPE_CHECKING:
@@ -73,14 +72,14 @@ class CancellationSignal:
         self._hooks: dict[int, CancellationHook] = {}
         self._next_hook_id = 0
         self._parent = parent
-        self._parent_hook_id: int | None = None
+        self._children: set[CancellationSignal] = set()
         if parent is not None:
             if parent.is_cancelled:
                 self._cancelled = True
                 self._reason = parent.reason or "parent_cancelled"
                 self._event.set()
             else:
-                self._parent_hook_id = parent.add_hook(self._cascade_from_parent)
+                parent._children.add(self)
 
     @property
     def is_cancelled(self) -> bool:
@@ -105,28 +104,47 @@ class CancellationSignal:
     def remove_hook(self, hook_id: int) -> None:
         self._hooks.pop(hook_id, None)
 
-    def detach_parent(self) -> None:
-        """关闭 child 时解除父取消信号引用，避免已关闭 child 被继续调用。"""
-        if self._parent is not None and self._parent_hook_id is not None:
-            self._parent.remove_hook(self._parent_hook_id)
-            self._parent_hook_id = None
+    def close(self) -> None:
+        """解除父取消信号引用，避免已关闭 child 被继续调用。"""
+        if self._parent is not None:
+            self._parent._children.discard(self)
+            self._parent = None
+        self._hooks.clear()
+
+    def _broadcast(self, reason: str, hooks: list[CancellationHook]) -> None:
+        if self._cancelled:
+            return
+        self._cancelled = True
+        self._reason = reason
+        self._event.set()
+        hooks.extend(self._hooks.values())
+        for child in self._children:
+            child._broadcast(reason, hooks)
 
     async def cancel(self, reason: str) -> bool:
         if self._cancelled:
             return False
         if not reason:
             raise ValueError("CancellationSignal.cancel 缺少取消原因")
-        self._cancelled = True
-        self._reason = reason
-        self._event.set()
+        # 先同步传播到所有子 scope，再等待异步收尾，不能由首个工具阻塞同批取消。
+        hooks: list[CancellationHook] = []
+        self._broadcast(reason, hooks)
+        pending: list[Awaitable[None]] = []
         errors: list[Exception] = []
-        for hook in tuple(self._hooks.values()):
+        for hook in hooks:
             try:
                 result = hook(reason)
                 if inspect.isawaitable(result):
-                    await result
+                    pending.append(result)
             except Exception as error:  # noqa: BLE001
                 errors.append(error)
+
+        if pending:
+            for outcome in await asyncio.gather(*pending, return_exceptions=True):
+                if isinstance(outcome, asyncio.CancelledError):
+                    raise outcome
+                if isinstance(outcome, Exception):
+                    errors.append(outcome)
         if errors:
             raise ExceptionGroup("取消 hook 执行失败", errors)
         return True
@@ -140,11 +158,8 @@ class CancellationSignal:
         await self._event.wait()
         return self._reason or "cancelled"
 
-    async def _cascade_from_parent(self, reason: str) -> None:
-        await self.cancel(reason)
 
-
-MODEL_CALL_ENDED_FOR_STEERING_EVENT = "backyard_model_call_ended_for_steering"
+MODEL_CALL_REPLACED_EVENT = "backyard_model_call_replaced"
 
 
 @dataclass(slots=True)
@@ -173,8 +188,6 @@ class TurnExecutionScope:
     model_response_boundary: ModelResponseBoundary | None = field(default=None, init=False)
     cancellation_signal: CancellationSignal = field(init=False)
     _lifetime_scope: LifetimeScope = field(init=False)
-    _abort_hooks: dict[int, CancellationHook] = field(default_factory=dict, init=False)
-    _next_abort_hook_id: int = field(default=0, init=False)
     _active_operation: TurnExecutionScope | None = field(default=None, init=False)
     _deadline_handle: asyncio.TimerHandle | None = field(default=None, init=False)
 
@@ -187,7 +200,6 @@ class TurnExecutionScope:
         self.cancellation_signal = CancellationSignal(
             parent_signal, lifetime_scope=self._lifetime_scope,
         )
-        self.cancellation_signal.add_hook(self._run_abort_hooks)
         self._lifetime_scope.register(self._release_process_state, label="turn-state")
         if self.deadline is not None:
             try:
@@ -250,19 +262,10 @@ class TurnExecutionScope:
             self._active_operation = None
 
     def register_abort(self, hook: CancellationHook) -> int:
-        if self._lifetime_scope.state != "open":
-            raise RuntimeError("已关闭的 TurnExecutionScope 不能注册 abort hook")
-        hook_id = self._next_abort_hook_id
-        self._next_abort_hook_id += 1
-        self._abort_hooks[hook_id] = hook
-        if self.cancellation_signal.is_cancelled:
-            result = hook(self.cancellation_signal.reason or "cancelled")
-            if inspect.isawaitable(result):
-                self._lifetime_scope.start_task(lambda: result, label="late-abort-hook")
-        return hook_id
+        return self.cancellation_signal.add_hook(hook)
 
     def remove_abort(self, hook_id: int) -> None:
-        self._abort_hooks.pop(hook_id, None)
+        self.cancellation_signal.remove_hook(hook_id)
 
     def register_cleanup(self, hook: CleanupHook) -> LifetimeHandle:
         """登记 Turn 清理回调，返回可撤销句柄（OpenSpec 3.9）。
@@ -291,18 +294,6 @@ class TurnExecutionScope:
         if self.effective_scope.deadline_expired:
             raise ScopeDeadlineExceededError("scope_deadline_exceeded")
 
-    async def _run_abort_hooks(self, reason: str) -> None:
-        errors: list[Exception] = []
-        for hook in tuple(self._abort_hooks.values()):
-            try:
-                result = hook(reason)
-                if inspect.isawaitable(result):
-                    await result
-            except Exception as error:  # noqa: BLE001
-                errors.append(error)
-        if errors:
-            raise ExceptionGroup("scope abort hook 执行失败", errors)
-
     def _schedule_deadline_cancel(self) -> None:
         if self._lifetime_scope.state == "open" and not self.cancellation_signal.is_cancelled:
             self._lifetime_scope.start_task(
@@ -314,11 +305,10 @@ class TurnExecutionScope:
 
     def _release_process_state(self) -> None:
         """父 scope 直接关闭子 lifetime 时也走同一释放登记。"""
-        self.cancellation_signal.detach_parent()
+        self.cancellation_signal.close()
         if self._deadline_handle is not None:
             self._deadline_handle.cancel()
             self._deadline_handle = None
-        self._abort_hooks.clear()
         self._active_operation = None
 
 
@@ -435,6 +425,7 @@ class AgentControlInbox:
         kind: str,
         idempotency_key: str,
         payload: dict[str, object] | None = None,
+        enqueue: bool = True,
     ) -> AgentControlCommand:
         async with self._write_lock:
             self._require_open()
@@ -461,7 +452,7 @@ class AgentControlInbox:
                 control_seq=self._next_seq + 1,
             )
             # 控制日志落盘后才发布内存；写入失败仍可按原幂等键重试。
-            await self._commit(command, enqueue=True)
+            await self._commit(command, enqueue=enqueue)
             return command
 
     async def next(self) -> AgentControlCommand:
@@ -548,7 +539,7 @@ class AgentControlInbox:
             f"turn_stream_id={self.turn_stream_id}"
         )
         return type(error)(failure_detail(
-            error, stage="turn-control-load", label=f"{reason}; artifact=turn_control_state",
+            error, stage="turn-control-load", label=f"{reason}; artifact=turn_control_state", include_reason=False,
         ))
 
     def _load(self) -> None:
@@ -611,16 +602,7 @@ class AgentControlInbox:
         )
 
 
-class MessageStreamCommitter(Protocol):
-    async def get_event(self, event_id: str) -> dict[str, object] | None: ...
-
-    async def commit(
-        self,
-        event_type: str,
-        payload: Mapping[str, object],
-        *,
-        event_id: str | None = None,
-    ) -> dict[str, object]: ...
+InterruptDecision = Callable[[AgentControlCommand, Callable[[], None]], Awaitable[dict[str, object]]]
 
 
 @dataclass(slots=True)
@@ -629,7 +611,7 @@ class TurnControlCoordinator:
 
     scope: TurnExecutionScope
     inbox: AgentControlInbox
-    writer: MessageStreamCommitter
+    decide: InterruptDecision
 
     async def submit_interrupt(
         self,
@@ -648,47 +630,33 @@ class TurnControlCoordinator:
                     "type": "interrupt.rejected", "status": "rejected",
                     "command_id": command_id, "reason": "turn_not_active",
                 }
-            async with admission if admission is not None else nullcontext():
+            async with AsyncExitStack() as settlement, admission if admission is not None else nullcontext():
                 payload = {"reason": reason, **({"source": dict(source)} if source is not None else {})}
                 command = await self.inbox.accept(
                     command_id=command_id,
                     kind="interrupt",
                     idempotency_key=idempotency_key,
                     payload=payload,
+                    # 有原 Job 的直接提交由调用方结算，失败不能由无授权上下文的 loop 重放。
+                    enqueue=on_accepted is None,
                 )
                 if command.status != "accepted":
                     return {"status": command.status, "command_id": command.command_id}
-                stopped = self.scope.is_closed or self.scope.cancellation_signal.is_cancelled
-                if stopped and await self.writer.get_event(command.command_id) is None:
-                    await self.inbox.mark(command.command_id, "rejected")
-                    return {
-                        "type": "interrupt.rejected", "status": "rejected",
-                        "command_id": command.command_id, "reason": "turn_not_active",
-                    }
-                event = await self.writer.commit(
-                    "interrupt.requested",
-                    {"interrupt_request_id": command.command_id, **payload},
-                    event_id=command.command_id,
-                )
-            if event["type"] == "interrupt.rejected":
+                if command.payload != payload:
+                    raise ValueError("重复打断命令内容与原请求不一致")
+
+                def cancel() -> None:
+                    # 原 owner 持久受理后同步关闭派发，释放提交准入再等待取消 hook。
+                    settlement.push_async_callback(self.inbox.mark, command.command_id, "consumed")
+                    if not self.scope.is_closed and not self.scope.cancellation_signal.is_cancelled:
+                        settlement.push_async_callback(self.scope.cancel, reason)
+                        if on_accepted is not None:
+                            on_accepted()
+
+                result = await self.decide(command, cancel)
+            if result["type"] == "interrupt.rejected":
                 await self.inbox.mark(command.command_id, "rejected")
-                return {**event, "command_id": command.command_id}
-            if stopped:
-                # 原中断已提交并完成取消，只补控制日志终态，不重放 owner 副作用。
-                await self.inbox.mark(command.command_id, "consumed")
-                return {**event, "command_id": command.command_id}
-            if source is not None:
-                await observe_phase(command.command_id, "communication.interrupt.accepted", details=source)
-            # 接受事实已提交；发布或 hook 失败也必须完成取消，并保留原始异常。
-            try:
-                if on_accepted is not None:
-                    on_accepted()
-            finally:
-                try:
-                    await self.scope.cancel(reason)
-                finally:
-                    await self.inbox.mark(command.command_id, "consumed")
-            return {**event, "command_id": command.command_id}
+            return {**result, "command_id": command.command_id}
 
 
 @dataclass(slots=True)
@@ -697,16 +665,16 @@ class AgentLoopControlCoordinator:
 
     scope: TurnExecutionScope
     inbox: AgentControlInbox
-    writer: MessageStreamCommitter | None
+    interrupt_decision: InterruptDecision | None = None
     command_handlers: Mapping[str, Callable[[AgentControlCommand], Awaitable[dict[str, object]]]] = field(default_factory=dict)
 
     async def process(self, command: AgentControlCommand) -> dict[str, object]:
-        if command.kind == "interrupt" and self.writer is not None:
+        if command.kind == "interrupt" and self.interrupt_decision is not None:
             source = command.payload.get("source")
             return await TurnControlCoordinator(
                 scope=self.scope,
                 inbox=self.inbox,
-                writer=self.writer,
+                decide=self.interrupt_decision,
             ).submit_interrupt(
                 command_id=command.command_id,
                 idempotency_key=command.idempotency_key,

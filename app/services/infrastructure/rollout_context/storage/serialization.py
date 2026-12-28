@@ -25,7 +25,7 @@ def canonical_json_text(value: object) -> str:
 
 
 def canonical_json_line(value: object) -> bytes:
-    """编码一条不可变 v2 JSONL record，并保留唯一换行符。"""
+    """编码一条不可变 JSONL 记录，并保留唯一换行符。"""
     from app.domain.itemized.hashing import canonical_json_bytes
 
     return canonical_json_bytes(value) + b"\n"
@@ -44,7 +44,7 @@ def _strict_text(value: object, *, field: str) -> str:
 
 
 class RolloutSerializationMixin:
-    """typed checkpoint value 与 v2 runtime dispatch 的唯一 owner。"""
+    """typed checkpoint value 与现行运行时格式分派 的唯一 owner。"""
 
     def _encode(self, value: object) -> tuple[str, bytes, int, str]:
         serde = self._serde
@@ -106,15 +106,16 @@ class RolloutSerializationMixin:
 
     @staticmethod
     def _rollout_format(connection: sqlite3.Connection) -> int:
-        if connection.execute(
-            "SELECT 1 FROM pragma_table_info('database_meta') WHERE name='rollout_format_version'"
-        ).fetchone() is None:
+        try:
+            row = connection.execute(
+                "SELECT rollout_format_version FROM database_meta WHERE singleton_id = 1"
+            ).fetchone()
+        except sqlite3.OperationalError as error:
+            if str(error) not in {"no such table: database_meta", "no such column: rollout_format_version"}:
+                raise
             raise FormatDispatchError(
                 "unsupported_legacy_rollout: 缺少 rollout_format_version；原件保留"
-            )
-        row = connection.execute(
-            "SELECT rollout_format_version FROM database_meta WHERE singleton_id = 1"
-        ).fetchone()
+            ) from error
         if row is None:
             raise RuntimeError("rollout database_meta 缺失")
         return _strict_non_negative_int(

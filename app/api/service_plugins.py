@@ -213,7 +213,7 @@ async def initialize_workspace_plugins(
     gateway_id = require_current_gateway_id("Workspace 创建默认插件")
     service = container.config_service
     source_key = "workspace_root_mutable_override"
-    document = service.get_source_document(source_key=source_key, gateway_id=gateway_id,
+    document = await run_sync_shielded(service.get_source_document, source_key=source_key, gateway_id=gateway_id,
         idempotency_key=payload.intent_id)
     if document.edit is not None:
         if document.edit.state == "active":

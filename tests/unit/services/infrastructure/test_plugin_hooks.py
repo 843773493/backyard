@@ -20,6 +20,10 @@ from app.schemas.gateway.plugin_hooks import (
 )
 from app.schemas.gateway.service_plugin import ServicePluginManifest
 from app.services.infrastructure import plugin_hooks
+from app.services.infrastructure.gateway_client_common import (
+    GatewayRequests,
+    GatewayTransportConnection,
+)
 from app.services.infrastructure.plugin_hooks import WorkspacePluginHooks
 
 WORKSPACE = "12345678-1234-5678-1234-567812345678"
@@ -35,12 +39,11 @@ def grant(name="review", event="tool.before", state="enabled"):
 
 
 @pytest.fixture
-async def runtime(tmp_path, monkeypatch):
+async def runtime(tmp_path):
     config = Mock()
-    config.get_active_snapshot.return_value.to_dict.return_value = {
+    config.get_active_snapshot.return_value.read_only = {
         "plugins": {"runtime": {"entries": [{**PLUGIN, "enabled": True}]}},
     }
-    config.get_gateway_connection_url.return_value = "http://gateway.invalid"
     config.get_workspace_plugin_schemas = AsyncMock(return_value=Mock(plugins=[Mock(package_digest="a" * 64, hooks=[
         grant().hook, grant("alpha").hook, grant("observe", "tool.finished").hook,
         grant("compress", "compaction.finished").hook,
@@ -56,15 +59,17 @@ async def runtime(tmp_path, monkeypatch):
         return httpx.Response(200, json=data, headers={"X-Backyard-Plugin-Instance-Id": "instance",
                                                       "X-Backyard-Plugin-Gateway-Id": "gateway"})
 
-    client = httpx.AsyncClient
-    monkeypatch.setattr(plugin_hooks.httpx, "AsyncClient", lambda **kw: client(transport=httpx.MockTransport(dispatch), **kw))
-    monkeypatch.setattr(plugin_hooks, "plugin_headers", lambda binding: {})
+    config.gateway_requests = GatewayRequests(
+        GatewayTransportConnection(gateway_url="http://gateway.invalid"),
+        httpx.AsyncClient(transport=httpx.MockTransport(dispatch)), lambda: "test-token",
+    )
     hooks = WorkspacePluginHooks(WORKSPACE, tmp_path, config)
     hooks.start()
     try:
         yield hooks, config, events, response
     finally:
         await hooks.close()
+        await config.gateway_requests.client.aclose()
 
 
 @pytest.fixture
@@ -175,7 +180,7 @@ async def test_late_reply_never_resumes_or_blocks_unrelated_tools(runtime, invok
         await hooks.update(grant(state="disabled"))
     elif change == "version":
         config.get_active_snapshot.return_value = Mock()
-        config.get_active_snapshot.return_value.to_dict.return_value = {
+        config.get_active_snapshot.return_value.read_only = {
             "plugins": {"runtime": {"entries": [{**PLUGIN, "package_version": "2", "enabled": True}]}},
         }
     else:

@@ -48,7 +48,38 @@ async def register_failure_calls(case):
     await case.runtime.finish_model()
     case.sink.reset_mock()
     case.tool_result_sink.reset_mock()
-    case.writer.commit.reset_mock()
+    case.writer.emit.reset_mock()
+
+
+async def test_unparseable_call_closes_only_its_display_block(tool_failure_runtime_case):
+    case = tool_failure_runtime_case
+    await register_failure_calls(case)
+    with pytest.raises(RuntimeError, match="缺少原模型调用"):
+        await case.runtime.reject_invalid_tool_call("other-model", "target", "参数错误")
+    await case.runtime.reject_invalid_tool_call("original-model", "target", "参数错误")
+    assert case.runtime.unsettled_tool_calls_for_model("original-model") == {"sibling"}
+    assert [name for _, name, _ in case.runtime.pending_tool_calls()] == ["wait_for_thread"]
+    case.tool_result_sink.assert_not_awaited()
+    event, = case.writer.emit.await_args_list
+    assert event.args[0] == "tool_call.completed"
+    assert event.args[1]["completion_reason"] == "invalid_tool_call"
+    assert event.kwargs["model_call_id"] == "original-model"
+
+
+@pytest.mark.parametrize("reason", ["user_approval", "policy_denied", "plugin_denied", "invalid_tool_call"])
+async def test_refusal_without_sdk_callback_settles_original_call_once(tool_failure_runtime_case, reason):
+    case = tool_failure_runtime_case
+    await register_failure_calls(case)
+    message = ToolMessage(content="拒绝执行", status="error", tool_call_id="target")
+    await case.runtime.complete_tool_without_execution(message, model_call_id="original-model", reason=reason)
+    async with asyncio.timeout(1):
+        await case.runtime.complete_tool_from_message(message, model_call_id="original-model")
+    case.tool_result_sink.assert_awaited_once()
+    completion, = case.tool_result_sink.await_args.args
+    assert (completion.model_call_id, completion.tool_name, completion.tool_outcome) == ("original-model", "read_context", "failure")
+    assert case.runtime.unsettled_tool_calls_for_model("original-model") == {"sibling"}
+    terminal, = [call.args[1] for call in case.writer.emit.await_args_list if call.args[0] == "tool.completed"]
+    assert terminal["completion_reason"] == reason and terminal["result"] == message.content
 
 
 @pytest.mark.parametrize("request_first", [False, True])
@@ -77,7 +108,7 @@ async def test_mcp_unknown_is_preserved_by_both_result_carriers(tool_failure_run
     case.tool_result_sink.assert_awaited_once()
     completion, = case.tool_result_sink.await_args.args
     assert completion.tool_outcome == "unknown" and completion.artifact == message.artifact
-    terminal = [entry.args[1] for entry in case.writer.commit.await_args_list if entry.args[0] == "tool.completed"]
+    terminal = [entry.args[1] for entry in case.writer.emit.await_args_list if entry.args[0] == "tool.completed"]
     assert len(terminal) == 1 and terminal[0]["outcome"] == "outcome_unknown"
 
 
@@ -112,7 +143,7 @@ async def test_tool_completion_preserves_blocks_and_artifact_but_stream_keeps_te
     completion, = case.tool_result_sink.await_args.args
     assert completion.content == message.content and completion.artifact == message.artifact
     assert completion.tool_outcome == ("success" if status == "success" else "failure")
-    completed = [call.args[1] for call in case.writer.commit.await_args_list if call.args[0] == "tool.completed"]
+    completed = [call.args[1] for call in case.writer.emit.await_args_list if call.args[0] == "tool.completed"]
     assert len(completed) == 1 and completed[0]["result"] == "媒体回执"
 
 
@@ -139,7 +170,7 @@ async def test_failure_commits_exact_active_attempt_once_before_return(tool_fail
     ))
     await asyncio.wait_for(commit_started.wait(), 1)
     assert not task.done()
-    assert not [call for call in case.writer.commit.await_args_list if call.args[0] == "tool.completed"]
+    assert not [call for call in case.writer.emit.await_args_list if call.args[0] == "tool.completed"]
     release_commit.set()
     await task
     await case.runtime.fail_tool_invocation("original-model", "target", error="target-deleted")
@@ -155,7 +186,7 @@ async def test_failure_commits_exact_active_attempt_once_before_return(tool_fail
     assert completion.tool_outcome == "unknown"
     target_events = [
         call
-        for call in case.writer.commit.await_args_list
+        for call in case.writer.emit.await_args_list
         if call.args[0] == "tool.completed"
         and call.args[1]["tool_call_id"] == target
     ]
@@ -189,7 +220,7 @@ async def test_failure_commits_exact_active_attempt_once_before_return(tool_fail
     assert sibling_completion.tool_outcome == "success"
     completed_events = [
         call
-        for call in case.writer.commit.await_args_list
+        for call in case.writer.emit.await_args_list
         if call.args[0] == "tool.completed"
     ]
     assert len(completed_events) == 2
@@ -215,7 +246,7 @@ async def test_failure_without_active_attempt_does_not_wait_or_create_result(
     await case.runtime.start_tool(
         tool_execution_id="native-sibling", tool_call_id=sibling, tool_name="wait_for_thread",
     )
-    case.writer.commit.reset_mock()
+    case.writer.emit.reset_mock()
 
     await asyncio.wait_for(case.runtime.fail_tool_invocation(
         "original-model", provider_id, error="工具开始回调拒绝",
@@ -228,7 +259,7 @@ async def test_failure_without_active_attempt_does_not_wait_or_create_result(
     }
     case.tool_result_sink.assert_not_awaited()
     case.sink.assert_not_awaited()
-    case.writer.commit.assert_not_awaited()
+    case.writer.emit.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -240,7 +271,7 @@ async def test_failure_rejects_multiple_active_attempts(tool_failure_runtime_cas
         await case.runtime.start_tool(
             tool_execution_id=execution_id, tool_call_id=target, tool_name="read_context",
         )
-    case.writer.commit.reset_mock()
+    case.writer.emit.reset_mock()
 
     with pytest.raises(RuntimeError, match="多个 active attempt"):
         await case.runtime.fail_tool_invocation(
@@ -249,7 +280,7 @@ async def test_failure_rejects_multiple_active_attempts(tool_failure_runtime_cas
 
     assert case.runtime._pending_tool_starts == {}
     case.tool_result_sink.assert_not_awaited()
-    case.writer.commit.assert_not_awaited()
+    case.writer.emit.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -264,11 +295,11 @@ async def test_canonical_commit_failure_leaves_completion_unpublished(tool_failu
               "tool_name": "read_context", "status": status, "result": "原结果"}
     with pytest.raises(RuntimeError, match="原 canonical 提交失败"):
         await case.runtime.complete_tool(**values)
-    assert not [call for call in case.writer.commit.await_args_list if call.args[0] == "tool.completed"]
+    assert not [call for call in case.writer.emit.await_args_list if call.args[0] == "tool.completed"]
     case.tool_result_sink.side_effect = None
     await case.runtime.complete_tool(**values)
     await case.runtime.complete_tool(**values)
-    assert len([call for call in case.writer.commit.await_args_list if call.args[0] == "tool.completed"]) == 1
+    assert len([call for call in case.writer.emit.await_args_list if call.args[0] == "tool.completed"]) == 1
     completions = [call.args[0] for call in case.tool_result_sink.await_args_list]
     assert all(isinstance(completion, ToolResultCompletion) for completion in completions)
     assert [completion.item_id for completion in completions] == [
@@ -298,7 +329,7 @@ async def test_model_registration_failure_does_not_publish_unregistered_lifecycl
 
     assert runtime.current_model_call_id is None
     assert runtime.current_attempt == 0
-    writer.commit.assert_not_awaited()
+    writer.emit.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -363,7 +394,7 @@ async def test_complete_call_can_start_while_sibling_arguments_are_incomplete(st
     await asyncio.wait_for(runtime.start_tool(
         tool_execution_id="attempt-b", tool_call_id=call, tool_name="read",
     ), 1)
-    started = [event.args[1] for event in writer.commit.await_args_list if event.args[0] == "tool.started"]
+    started = [event.args[1] for event in writer.emit.await_args_list if event.args[0] == "tool.started"]
     assert len(started) == 1 and started[0]["tool_call_id"] == b.tool_call_id
     assert runtime.pending_tool_calls() == ((a.tool_call_id, "read", False),)
 
@@ -381,14 +412,14 @@ async def test_next_model_attempt_does_not_duplicate_completed_model_call(stream
     await runtime.retrying("AgentLoop 校验未通过")
     await runtime.start_model("model_2", "primary")
 
-    committed_types = [call.args[0] for call in writer.commit.await_args_list]
+    committed_types = [call.args[0] for call in writer.emit.await_args_list]
     assert committed_types == [
         "model.started",
         "model.completed",
         "model.retrying",
         "model.started",
     ]
-    completed_payload = writer.commit.await_args_list[1].args[1]
+    completed_payload = writer.emit.await_args_list[1].args[1]
     assert completed_payload["model_call_id"] == "model_1"
     assert completed_payload["outcome"] == "validation_failed"
     assert runtime.current_model_call_id == "model_2"
@@ -407,7 +438,7 @@ async def test_provider_fallback_marks_previous_model_attempt_failed(stream_writ
     )
     await runtime.start_model("model_2", "backup_4")
 
-    events = [call.args for call in writer.commit.await_args_list]
+    events = [call.args for call in writer.emit.await_args_list]
     assert [event[0] for event in events] == [
         "model.started",
         "model.failed",
@@ -532,14 +563,14 @@ async def test_tool_call_delta_keeps_identity_and_can_be_claimed_by_tool_executi
         )
     )
 
-    first_payload = writer.commit.await_args_list[1].args[1]
-    second_payload = writer.commit.await_args_list[2].args[1]
+    first_payload = writer.emit.await_args_list[1].args[1]
+    second_payload = writer.emit.await_args_list[2].args[1]
     assert first_payload["tool_name"] == "invoke_extension_tool"
     assert second_payload["tool_call_id"] == "model_1:tool-call:call_1"
     assert second_payload["tool_name"] == "invoke_extension_tool"
     assert second_payload["arguments"] == {"tool_name": "unknown_tool"}
     assert second_payload["arguments_complete"] is True
-    second_event = writer.commit.await_args_list[2]
+    second_event = writer.emit.await_args_list[2]
     assert second_event.kwargs["tool_call_id"] == "model_1:tool-call:call_1"
     assert second_event.kwargs["tool_invocation_id"] == (
         "tool-invocation:model_1:call_1"
@@ -603,7 +634,7 @@ async def test_tool_call_argument_completeness_requires_a_received_object(
     call_id = "model_arguments:tool-call:call_arguments"
     delta = next(
         call.args[1]
-        for call in writer.commit.await_args_list
+        for call in writer.emit.await_args_list
         if call.args[0] == "tool_call.delta"
     )
     projected = apply_event({}, {"type": "tool_call.delta", "event_seq": 1, "payload": delta})
@@ -658,7 +689,7 @@ async def test_parallel_tool_calls_with_reused_provider_index_get_distinct_ident
     ]
     deltas = [
         call.args[1]
-        for call in writer.commit.await_args_list
+        for call in writer.emit.await_args_list
         if call.args[0] == "tool_call.delta"
     ]
     assert [delta["tool_call_id"] for delta in deltas] == runtime._tool_call_order
@@ -730,7 +761,7 @@ async def test_next_model_start_preserves_late_tool_start_correlation(stream_wri
     assert runtime.pending_tool_calls() == ()
     tool_events = [
         call
-        for call in writer.commit.await_args_list
+        for call in writer.emit.await_args_list
         if call.args[0] in {"tool_call.completed", "tool.started"}
     ]
     assert [call.kwargs["model_call_id"] for call in tool_events] == [
@@ -771,7 +802,7 @@ async def test_pending_failure_keeps_emitting_owner_after_next_model(stream_writ
     )
 
     completion = next(
-        call for call in writer.commit.await_args_list
+        call for call in writer.emit.await_args_list
         if call.args[0] == "tool_call.completed"
     )
     assert completion.kwargs["model_call_id"] == "model_1"
@@ -814,7 +845,7 @@ async def test_registered_missing_tool_owner_is_not_replaced_by_current_model(st
 
     tool_events = [
         call
-        for call in writer.commit.await_args_list
+        for call in writer.emit.await_args_list
         if call.args[0] in {"tool_call.completed", "tool.started", "tool.completed"}
     ]
     assert [call.kwargs["model_call_id"] for call in tool_events] == [
@@ -857,7 +888,7 @@ async def test_interrupt_closes_calls_under_emitting_model_owner(stream_writer) 
 
     closures = {
         call.kwargs["tool_call_id"]: call
-        for call in writer.commit.await_args_list
+        for call in writer.emit.await_args_list
         if call.args[0] == "tool_call.completed"
         and call.args[1].get("completion_reason") == "user_interrupt"
     }
@@ -951,7 +982,7 @@ async def test_historical_tool_message_does_not_complete_reused_call_in_next_mod
             for key, value in runtime._active_tool_executions.items()} == {
         "execution_2": ("model_2:tool-call:call_reused", "read_file"),
     }
-    completed = [call.args[1] for call in writer.commit.await_args_list if call.args[0] == "tool.completed"]
+    completed = [call.args[1] for call in writer.emit.await_args_list if call.args[0] == "tool.completed"]
     assert [(event["tool_call_id"], event["result"]) for event in completed] == [
         ("model_1:tool-call:call_reused", "旧调用结果"),
     ]
@@ -1044,7 +1075,7 @@ async def test_tool_message_waits_for_real_start_before_persisting_terminal_even
     assert result_completion.tool_outcome == canonical_outcome
     tool_call_completions = [
         call.args[1]
-        for call in writer.commit.await_args_list
+        for call in writer.emit.await_args_list
         if call.args[0] == "tool_call.completed"
     ]
     assert len(tool_call_completions) == 1
@@ -1053,7 +1084,7 @@ async def test_tool_message_waits_for_real_start_before_persisting_terminal_even
     assert tool_call_completions[0]["arguments_complete"] is True
     completion_events = [
         call.args[1]
-        for call in writer.commit.await_args_list
+        for call in writer.emit.await_args_list
         if call.args[0] == "tool.completed"
     ]
     assert len(completion_events) == 1
@@ -1080,7 +1111,7 @@ async def test_tool_message_waits_for_real_start_before_persisting_terminal_even
     assert public_event["payload"]["outcome"] == stream_outcome
     assert [
         call.args[0]
-        for call in writer.commit.await_args_list
+        for call in writer.emit.await_args_list
         if call.args[0] in {"tool_call.completed", "tool.started", "tool.completed"}
     ] == ["tool_call.completed", "tool.started", "tool.completed"]
 
@@ -1174,7 +1205,7 @@ async def test_cancelled_tool_message_waiter_preserves_shared_start_for_remainin
     assert completion.tool_outcome == "success"
     assert [
         call.args[0]
-        for call in writer.commit.await_args_list
+        for call in writer.emit.await_args_list
         if call.args[0] in {"tool_call.completed", "tool.started", "tool.completed"}
     ] == ["tool_call.completed", "tool.started", "tool.completed"]
 
@@ -1223,7 +1254,7 @@ async def test_tool_message_closes_call_without_inventing_complete_arguments(str
 
     closures = [
         call.args[1]
-        for call in writer.commit.await_args_list
+        for call in writer.emit.await_args_list
         if call.args[0] == "tool_call.completed"
     ]
     assert len(closures) == 1
@@ -1322,7 +1353,7 @@ async def test_tool_message_waits_for_its_start_before_claiming_same_argument_ca
     assert runtime.pending_tool_calls() == ()
     starts = [
         call.args[1]
-        for call in writer.commit.await_args_list
+        for call in writer.emit.await_args_list
         if call.args[0] == "tool.started"
     ]
     assert [(event["tool_execution_id"], event["tool_call_id"]) for event in starts] == [
@@ -1342,7 +1373,7 @@ async def test_tool_message_waits_for_its_start_before_claiming_same_argument_ca
     }
     tool_call_completions = [
         call
-        for call in writer.commit.await_args_list
+        for call in writer.emit.await_args_list
         if call.args[0] == "tool_call.completed"
     ]
     assert len(tool_call_completions) == 1
@@ -1351,7 +1382,7 @@ async def test_tool_message_waits_for_its_start_before_claiming_same_argument_ca
     assert tool_call_completions[0].args[1]["completion_reason"] == "tool_started"
     completed = [
         call
-        for call in writer.commit.await_args_list
+        for call in writer.emit.await_args_list
         if call.args[0] == "tool.completed"
     ]
     assert len(completed) == 1
@@ -1365,7 +1396,7 @@ async def test_tool_message_waits_for_its_start_before_claiming_same_argument_ca
     assert completed[0].args[1]["result"] == "第一次结果"
     assert [
         call.args[0]
-        for call in writer.commit.await_args_list
+        for call in writer.emit.await_args_list
         if call.args[0] in {"tool_call.completed", "tool.started", "tool.completed"}
     ] == ["tool_call.completed", "tool.started", "tool.completed"]
 
@@ -1382,7 +1413,7 @@ async def test_steer_closes_only_original_call_and_rejects_late_output(stream_wr
     await runtime.accept_message_chunk(AIMessageChunk(content="", tool_call_chunks=[
         {"index": 0, "id": "call", "name": "shell", "args": '{"command":'},
     ]), model_call_id="old")
-    await runtime.finalize_model_call_replaced_by_steering("old")
+    await runtime.finalize_replaced_model_call("old", reason="steer")
     await runtime.start_model("new", "primary")
     await runtime.accept_message_chunk(AIMessageChunk(content="旧调用迟到内容"), model_call_id="old")
     await runtime.accept_message_chunk(AIMessageChunk(content="新的回答"), model_call_id="new")
@@ -1393,7 +1424,7 @@ async def test_steer_closes_only_original_call_and_rejects_late_output(stream_wr
     assert "迟到" not in str([item.payload for item in canonical])
     outcomes.assert_awaited_once_with("old", "interrupted", completion_reason="steer")
     state = {"stream_status": "open"}
-    for sequence, call in enumerate(writer.commit.await_args_list, 1):
+    for sequence, call in enumerate(writer.emit.await_args_list, 1):
         event_type, payload = call.args
         raw = {"type": event_type, "payload": payload, "event_seq": sequence, **call.kwargs}
         state = apply_event(state, raw)
@@ -1500,7 +1531,7 @@ async def test_normalized_blocks_drive_message_stream_and_trace_projection_once(
     await runtime.finish_model()
 
     assert runtime.normalized_final_text() == "前半后半"
-    committed_types = [call.args[0] for call in writer.commit.await_args_list]
+    committed_types = [call.args[0] for call in writer.emit.await_args_list]
     assert committed_types == [
         "model.started",
         "block.started",
@@ -1515,19 +1546,16 @@ async def test_normalized_blocks_drive_message_stream_and_trace_projection_once(
     ]
     assert [event_type for event_type, _ in trace_events] == [
         EventType.TEXT_START,
-        EventType.TEXT_DELTA,
         EventType.TEXT_END,
         EventType.TEXT_START,
-        EventType.TEXT_DELTA,
         EventType.TEXT_END,
         EventType.TEXT_START,
-        EventType.TEXT_DELTA,
         EventType.TEXT_END,
     ]
     assert [
         (payload["text"], payload["kind"])
         for event_type, payload in trace_events
-        if event_type == EventType.TEXT_DELTA
+        if event_type == EventType.TEXT_END
     ] == [
         ("前半", "markdown"),
         ("思考", "reasoning"),
@@ -1566,12 +1594,12 @@ async def test_nested_reasoning_content_is_projected_to_message_stream_and_trace
     )
     await runtime.finish_model()
 
-    delta_payloads = [
+    end_payloads = [
         payload
         for event_type, payload in trace_events
-        if event_type == EventType.TEXT_DELTA
+        if event_type == EventType.TEXT_END
     ]
-    assert [payload["text"] for payload in delta_payloads] == ["先读取 README"]
+    assert [payload["text"] for payload in end_payloads] == ["先读取 README"]
     assert runtime.normalized_final_text() == ""
 
 
@@ -1604,7 +1632,7 @@ async def test_interruption_finalizes_partial_blocks_calls_and_unknown_tool_resu
     )
     await runtime.finalize_interruption_facts()
 
-    calls = [call.args for call in writer.commit.await_args_list]
+    calls = [call.args for call in writer.emit.await_args_list]
     assert [call[0] for call in calls] == [
         "model.started",
         "block.started",
@@ -1639,7 +1667,7 @@ async def test_interruption_finalizes_partial_blocks_calls_and_unknown_tool_resu
     await partial_runtime.finalize_interruption_facts()
     partial_completed = [
         call.args[1]
-        for call in partial_writer.commit.await_args_list
+        for call in partial_writer.emit.await_args_list
         if call.args[0] == "block.completed"
     ]
     assert partial_completed[0]["partial"] is True
@@ -1681,7 +1709,7 @@ async def test_callback_ui_and_real_start_flow_through_original_attempt(stream_w
     binding = await runtime.tool_binding_for_callback("callback")
     await runtime.start_tool(tool_execution_id="attempt", tool_call_id=binding.tool_call_id,
                              tool_name="read_file", started_at=binding.started_at, ui=binding.ui)
-    event = runtime.writer.commit.call_args
+    event = runtime.writer.emit.call_args
     assert event.args[0] == "tool.started"
     assert event.args[1]["ui"] == ui.model_dump(mode="json", exclude_none=True)
     assert datetime.fromisoformat(event.args[1]["started_at"]) <= datetime.now(UTC)
@@ -1762,4 +1790,4 @@ async def test_target_ui_uses_claimed_callback_without_another_attempt(stream_wr
     assert active.ui == ui
     assert active.evidence.started_at == original_start
     assert len(runtime._claimed_tool_call_ids) == 1
-    assert [call.args[0] for call in runtime.writer.commit.call_args_list].count("tool.started") == 1
+    assert [call.args[0] for call in runtime.writer.emit.call_args_list].count("tool.started") == 1

@@ -22,6 +22,7 @@ class TeamTaskControlRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     expected_execution_id: str | None
+    expected_pause_id: str | None = Field(default=None, min_length=1)
 
 
 TeamTaskExecutionState = Literal["queued", "running", "paused", "finished"]
@@ -124,6 +125,7 @@ class TeamTaskSummaryDTO(BaseModel):
     assigned_turn_id: str | None = None
     execution_id: str | None = None
     execution_state: TeamTaskExecutionState | None = None
+    pause_id: str | None = None
     cancellable: bool = False
 
 

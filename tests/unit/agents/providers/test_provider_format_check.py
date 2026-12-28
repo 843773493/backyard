@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from app.runtime.network_proxy import ProxyRoutes
 import pytest
 from langchain_core.messages import AIMessage, AIMessageChunk
 from langchain_core.outputs import ChatGenerationChunk
@@ -18,6 +17,7 @@ from app.agents.providers._format_check import (
     check_tool_call_chunks_have_required_fields,
 )
 from app.agents.providers.litellm_chat import BackyardLiteLLMChatModel
+from app.runtime.network_proxy import ProxyRoutes
 
 
 def _chunk(
@@ -38,7 +38,7 @@ def _chunk(
 @pytest.fixture
 def litellm_chat_provider() -> BackyardLiteLLMChatModel:
     return BackyardLiteLLMChatModel(
-        model="openai/big-pickle",
+        model="openai/fixture-chat",
         api_key="test-key",
         api_base="https://example.com/v1",
         proxy_routes=ProxyRoutes(()),

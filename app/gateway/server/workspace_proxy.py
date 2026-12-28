@@ -71,16 +71,22 @@ from app.gateway.registry.owners import workspace_owner
 from app.gateway.registry.remote import RemoteGatewayUnavailable
 from app.gateway.registry.routes import WorkspaceQueryRoute
 from app.gateway.routes._shared import get_registry
+from app.gateway.routes.agent_memory import memory_actor
 from app.gateway.runtime.managed_backend import ManagedBackendUnavailableError
 from app.gateway.server.file_transfer_proxy import (
     RECEIVER_HEADERS,
     file_transfer_policy,
 )
 from app.gateway.server.file_transfer_proxy import router as file_transfer_router
+from app.gateway.server.management_routes import wait_for_remote_read
 from app.protocol.event_stream import EVENT_MEDIA_TYPE, encode_event
 from app.protocol.federation import FederationError
 from app.protocol.gateway_http import (
+    DISPATCH_STAGE_HEADER,
+    ENTRY_GATEWAY_ID_HEADER,
+    GATEWAY_REGISTRATION_ID_HEADER,
     MEMORY_ACTOR_HEADER,
+    MEMORY_WORKSPACE_HEADER,
     NAVIGATION_ACTOR_HEADER,
     TARGET_GATEWAY_ID_HEADER,
 )
@@ -97,7 +103,7 @@ from app.schemas.canonical_params import (
     CanonicalWorkspaceId,
 )
 from app.schemas.gateway.federation_targets import ContextGrantTarget
-from app.schemas.internal_v2.agent_memory import MemoryTarget
+from app.schemas.internal_v2.agent_memory import MemoryRoute, MemoryTarget
 from app.schemas.internal_v2.common import APIResponse
 from app.schemas.internal_v2.communication import ContextQueryRequest
 from app.schemas.internal_v2.session_context import (
@@ -121,6 +127,8 @@ PROXY_ONLY_DROPPED_HEADERS = GATEWAY_PROXY_DROPPED_HEADERS | {
     "x-backyard-backend-workspace-id",
     "x-backyard-communication-origin",
     MEMORY_ACTOR_HEADER.lower(),
+    MEMORY_WORKSPACE_HEADER.lower(),
+    "x-backyard-backend-generation",
     "cookie",
     *RECEIVER_HEADERS,
 }
@@ -208,7 +216,9 @@ def _proxy_headers(
 
 
 def _response_headers(response: httpx.Response) -> dict[str, str]:
-    return filter_hop_by_hop_headers(response.headers.items())
+    return filter_hop_by_hop_headers(
+        (name, value) for name, value in response.headers.items() if name.lower() != DISPATCH_STAGE_HEADER.lower()
+    )
 
 
 def _set_authoritative_header(
@@ -328,12 +338,33 @@ async def _proxy_workspace_request(
         raise HTTPException(status_code=400, detail="旧 Backend 工作区身份头已失效，请使用同一工作区 UUID")
     requested_gateway_id = parse_target_gateway_id(request.headers.get(TARGET_GATEWAY_ID_HEADER))
     registry = get_registry(request)
+    if request.headers.get(ENTRY_GATEWAY_ID_HEADER, registry.gateway_id) != registry.gateway_id:
+        raise HTTPException(404, "原入口 Gateway 已更换")
     local_gateway_id = load_proxy_gateway_id()
     header_workspace_id = request.headers.get("X-Backyard-Workspace-Id")
     path_workspace_id = path.split("/", 2)[1] if path.startswith("workspaces/") else None
     if path_workspace_id is not None and header_workspace_id is not None and path_workspace_id != header_workspace_id:
         raise HTTPException(status_code=400, detail="路径与请求头的工作区 UUID 不一致")
     requested_workspace_id = path_workspace_id if path_workspace_id is not None else header_workspace_id
+    segments = _workspace_path_segments(path)
+    history_evidence = (
+        request.method == "POST" and (
+            segments == ["sessions", "history", "evidence", "sources"]
+            or segments[:4:2] == ["sessions", "threads"]
+            and segments[4:] in (["history", "evidence"], ["history", "evidence", "validate"])
+        )
+    )
+    if (history_evidence and auth is not None and auth.kind == "local"
+            and requested_gateway_id and requested_gateway_id != registry.gateway_id
+            and (original := request.headers.get("X-Backyard-Gateway-Connection-Id"))):
+        # 只有本跳登记 owner 确认原连接已不存在或改属时才能终结取材。
+        try:
+            registry.connection_for_gateway(requested_gateway_id, connection_id=original)
+        except LookupError as error:
+            raise HTTPException(404, detail={
+                "owner": "gateway_registry", "code": "connection_retired", "connection_id": original,
+                "gateway_id": requested_gateway_id,
+            }, headers={DISPATCH_STAGE_HEADER: "before_send"}) from error
     try:
         if target_workspace_id is not None:
             target = registry.resolve(target_workspace_id)
@@ -370,25 +401,31 @@ async def _proxy_workspace_request(
 
     def acquire_route_reference() -> WorkspaceRouteLease:
         try:
-            return registry.acquire_route_reference(target.key, streaming=False, gateway_connection_id=connection_id)
+            return registry.acquire_route_reference(
+                target.key, streaming=False, gateway_connection_id=connection_id,
+                expected_registration_id=request.headers.get(GATEWAY_REGISTRATION_ID_HEADER),
+            )
         except RemoteGatewayUnavailable as error:
             raise HTTPException(503, detail=f"工作区连接不可用: workspace_id={target.workspace_id}, {error}") from error
         except LookupError as error:
             raise HTTPException(404, detail=str(error)) from error
 
-    segments = _workspace_path_segments(path)
     memory_request = segments[:1] == ["agent-memory"]
     if memory_request and (auth is None or requested_gateway_id is None or requested_workspace_id is None):
         raise HTTPException(400, "记忆代理需要明确的 Gateway 和工作区")
+    if (auth is not None and auth.kind == "local" and target.connection_kind == "remote_gateway"
+            and (history_evidence or memory_request and (request.method == "GET" or segments == ["agent-memory", "read"]))):
+        try:
+            await wait_for_remote_read(
+                request, gateway_id=target.gateway_id, workspace_id=target.workspace_id, connection_id=connection_id,
+            )
+            target = registry.resolve(target.key)
+        except RemoteGatewayUnavailable as error:
+            raise HTTPException(503, "远端 Gateway 连接不可用") from error
+        except LookupError as error:
+            raise HTTPException(404, "原工作区连接已失效") from error
     private_input_request = request.method == "POST" and segments == ["mcp", "private-headers"]
     configuration_request = (bool(segments) and segments[0] == "config") or private_input_request
-    history_evidence = (
-        request.method == "POST" and (
-            segments == ["sessions", "history", "evidence", "sources"]
-            or segments[:4:2] == ["sessions", "threads"]
-            and segments[4:] in (["history", "evidence"], ["history", "evidence", "validate"])
-        )
-    )
     file_download = segments in (["workspace", "files", "download"], ["resources", "browser-captures", "download"]) or (
         len(segments) == 4 and segments[0] == "sessions" and segments[2:] == ["attachments", "download"]
     )
@@ -511,9 +548,13 @@ async def _proxy_workspace_request(
             navigation_actor=navigation_actor,
             gateway_connection_id=connection_id,
         )
-        if memory_request and target.connection_kind == "local":
+        if memory_request:
             assert auth is not None
-            headers[MEMORY_ACTOR_HEADER] = auth.peer_gateway_id or local_gateway_id
+            actor = memory_actor(request, auth)
+            if target.connection_kind == "local":
+                headers[MEMORY_ACTOR_HEADER] = actor
+            elif "/" in actor:
+                headers[MEMORY_WORKSPACE_HEADER] = actor.split("/", 1)[1]
         if transfer is not None and target.connection_kind == "local":
             headers = await transfer.native_headers(request, target, headers)
         if request_body is not None:
@@ -869,20 +910,30 @@ def resolve_agent_memory_route(
     request: Request,
     _: Annotated[str, Depends(verify_gateway_token)],
     request_id: Annotated[str, Depends(get_request_id)],
-) -> APIResponse[MemoryTarget]:
+) -> APIResponse[MemoryRoute]:
     registry = get_registry(request)
+    registration_id = None
     try:
-        target = registry.resolve_request_target(payload.workspace_id, payload.gateway_id)
-        if target.connection_kind == "remote_gateway":
-            connection = registry.remote_connection_for_target(target, connection_id=payload.connection_id)
+        if payload.workspace_id is not None:
+            target = registry.resolve_request_target(payload.workspace_id, payload.gateway_id)
+        if payload.gateway_id != registry.gateway_id:
+            connection = (
+                registry.connection_for_gateway(payload.gateway_id, connection_id=payload.connection_id)
+                if payload.workspace_id is None
+                else registry.remote_connection_for_target(target, connection_id=payload.connection_id)
+            )
             payload = payload.model_copy(update={"connection_id": connection.connection_id})
+            registration_id = connection.registration_id
         elif payload.connection_id is not None:
-            raise ValueError("本地工作区不接受远端 Gateway 连接")
+            raise ValueError("本地记忆库不接受远端 Gateway 连接")
     except LookupError as error:
         raise HTTPException(404, detail=str(error)) from error
     except ValueError as error:
         raise HTTPException(400, detail=str(error)) from error
-    return APIResponse(data=payload, request_id=request_id)
+    return APIResponse(
+        data=MemoryRoute(target=payload, entry_gateway_id=registry.gateway_id, registration_id=registration_id),
+        request_id=request_id,
+    )
 
 
 @router.websocket("/api/v1/debug/node/runs/{run_id}/dap")
@@ -933,8 +984,11 @@ async def proxy_node_debug_dap(
         ):
             raise HTTPException(400, "明确 Gateway 连接只允许本机请求选择已关联的远端工作区")
         _require_workspace_startup_settled(registry, target)
+        if websocket.headers.get(ENTRY_GATEWAY_ID_HEADER, registry.gateway_id) != registry.gateway_id:
+            raise LookupError("原入口 Gateway 已更换")
         route_lease = registry.acquire_route_reference(
             target.key, streaming=True, gateway_connection_id=connection_id,
+            expected_registration_id=websocket.headers.get(GATEWAY_REGISTRATION_ID_HEADER),
         )
         if target.connection_kind == "remote_gateway":
             if route_lease.remote is None:

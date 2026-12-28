@@ -80,13 +80,15 @@ describe("消息流响应投影排序", () => {
     send("tool.items_committed", { ...view, items: anchors.map(anchor => ({ ...anchor, is_result: true })) });
     const restored = applySnapshotState(initial, {
       snapshot_seq: sequence, stream_status: "open", agent_loop_status: "running", current_attempt: 1,
-      blocks: [], tool_executions: state.toolExecutions, activities: [], model_calls: [], resource_refs: [], resumable: true,
+      blocks: [], tool_executions: state.toolExecutions.map(tool => ({ ...tool, result: "历史已接管" })),
+      activities: [], model_calls: [], resource_refs: [], resumable: true,
       tool_calls: anchors.map(({ tool_call_id, ...anchor }) => ({
         tool_call_id, tool_name: "read_file", model_call_id: "m", provider_call_index: ["first", "second", "text"].indexOf(tool_call_id),
         result_anchor: { ...view, ...anchor },
       })),
     }, identity);
     for (const projection of [state, restored]) {
+      expect(projection.toolExecutions.every(tool => tool.result === undefined)).toBe(true);
       const tools = responseItemsToTimelineItems(messageStreamToResponseItems(projection))
         .filter(item => item.kind === "aggregated_tool");
       expect(tools).toHaveLength(3);

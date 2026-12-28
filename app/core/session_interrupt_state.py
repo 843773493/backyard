@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import ClassVar, Final
@@ -15,6 +16,7 @@ class JobInterrupt:
 
     request_id: str | None = None
     reminder_persisted: bool = False
+    persist_reminder: Callable[[], Awaitable[None]] | None = None
 
 
 current_job_interrupt: ContextVar[JobInterrupt | None] = ContextVar("current_job_interrupt", default=None)

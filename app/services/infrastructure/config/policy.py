@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import cache
 from typing import Literal
 
 from app.services.infrastructure.config.state import changed_json_paths
@@ -258,6 +259,7 @@ def _patterns_overlap(left: str, right: str) -> bool:
     )
 
 
+@cache
 def workspace_config_policy() -> ConfigPolicyRegistry:
     return ConfigPolicyRegistry(
         domain="workspace",
@@ -332,6 +334,7 @@ def workspace_config_policy() -> ConfigPolicyRegistry:
     )
 
 
+@cache
 def gateway_config_policy() -> ConfigPolicyRegistry:
     return ConfigPolicyRegistry(
         domain="gateway",
@@ -341,6 +344,8 @@ def gateway_config_policy() -> ConfigPolicyRegistry:
             ConfigPolicyRule("/auxiliary_windows/**", "immediate_read", "current"),
             ConfigPolicyRule("/network", "immediate_read", "current"),
             ConfigPolicyRule("/network/**", "immediate_read", "current"),
+            ConfigPolicyRule("/user_data", "immediate_read", "current"),
+            ConfigPolicyRule("/user_data/**", "immediate_read", "current"),
             ConfigPolicyRule("/resources", "immediate_read", "current"),
             ConfigPolicyRule("/resources/skill_sources", "immediate_read", "current"),
             ConfigPolicyRule("/resources/skill_sources/local_updates", "immediate_read", "current"),

@@ -78,12 +78,24 @@ class McpConnectionOperationDTO(BaseModel):
         return self.status in {"succeeded", "failed", "expired", "cancelled"}
 
 
+class McpServiceRouteDTO(BaseModel):
+    """仅在当前连接中固定用户选择的入口登记和目标运行实例。"""
+
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+
+    gateway_connection_id: str = Field(min_length=1)
+    registration_id: str = Field(pattern=r"^[0-9a-f]{32}$")
+    instance_id: str = Field(min_length=1)
+    reverse_channel_id: str | None = Field(default=None, pattern=r"^chan_[0-9a-f]{24}$")
+
+
 class McpConnectionRequestDTO(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     operation_id: str = Field(min_length=1, max_length=128, pattern=r"^[a-zA-Z0-9_:-]+$")
     server_id: str = Field(min_length=1, max_length=64)
     action: Literal["connect", "disconnect"]
+    service_route: McpServiceRouteDTO | None = None
 
 
 class McpAuthorizationDTO(BaseModel):
@@ -185,6 +197,7 @@ class McpRegistrationRequestDTO(BaseModel):
     persistent: bool | None = None
     definition: McpServerDefinitionDTO | None = None
     preview_id: str | None = None
+    service_route: McpServiceRouteDTO | None = None
 
 
 class McpRegistrationDTO(BaseModel):

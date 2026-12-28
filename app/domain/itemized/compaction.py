@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import itertools
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from html import escape
 
 from app.domain.itemized.dispatch_ref import SealedContextDispatchRef
 from app.domain.itemized.epoch.tool_set import ToolSetSnapshot
@@ -13,7 +15,11 @@ from app.domain.itemized.identity.detail_ref import DetailRef
 from app.domain.itemized.identity.refs import ContextRef
 from app.domain.itemized.plans.contributions import ContextContribution
 from app.domain.itemized.records import CanonicalItemRecord
-from app.domain.itemized.serde.registry import parse_context_ref, parse_contribution
+from app.domain.itemized.serde.registry import (
+    parse_context_ref,
+    parse_contribution,
+    parse_frozen_context_ref,
+)
 from app.domain.itemized.validation import _non_empty_string
 
 IDLE_COMPACTION_CANDIDATE_PREFIX = "compaction-idle-"
@@ -46,7 +52,37 @@ class CanonicalTextRange:
     def from_dict(cls, value: object) -> CanonicalTextRange:
         if not isinstance(value, Mapping) or set(value) != {"ref", "start", "end", "text_length"}:
             raise ValueError("compaction-text-range-invalid: 文本范围字段非法")
-        return cls(parse_context_ref(value["ref"]), value["start"], value["end"], value["text_length"])
+        return cls(parse_frozen_context_ref(value["ref"]), value["start"], value["end"], value["text_length"])
+
+
+def summary_output_refs(item: CanonicalItemRecord) -> tuple[ContextRef, ...]:
+    """只认正式摘要冻结的有序输出，覆盖关系和前序摘要不参与正文拼接。"""
+    body = item.payload["summary"]
+    if isinstance(body, str):
+        return ()
+    raw = body["output_refs"]
+    if not isinstance(raw, (list, tuple)) or not raw or not all(isinstance(ref, Mapping) for ref in raw):
+        raise ValueError("source-mismatch: 正式摘要缺少有序输出")
+    refs = tuple(parse_context_ref(ref) for ref in raw)
+    dependencies = tuple(
+        (rel.target_id, rel.target_session_id, rel.target_thread_id, rel.target_model_call_id)
+        for rel in item.provenance_relations if rel.relation == "derived_from"
+        and rel.target_kind == "canonical_item" and rel.target_model_call_id is not None
+    )
+    if (dependencies != tuple((ref.ref_id, ref.session_id, ref.thread_id, body["model_call_id"]) for ref in refs)
+            or any(ref.ref_type != "canonical_item" or ref.semantic_kind != "assistant_output"
+                   or ref.status != "completed" or ref.availability != "available" for ref in refs)
+            or any(a.item_sequence >= b.item_sequence for a, b in itertools.pairwise(refs))
+            or refs[-1].item_sequence >= item.item_sequence):
+        raise ValueError("source-mismatch: 正式摘要输出身份、类型或顺序不一致")
+    return refs
+
+
+def render_summary(body: Mapping[str, object], text: str) -> str:
+    """采用、预算和冷读均使用冻结包装，不重新调用当前提示模板。"""
+    if body["codec"] != "concat_html_text_v1" or not text.strip():
+        raise ValueError("压缩摘要缺少有效正文或编码")
+    return body["prefix"] + escape(text, quote=False) + body["suffix"]
 
 
 def summary_output_text(item: CanonicalItemRecord) -> str:
@@ -167,7 +203,7 @@ class FrozenCompactionRange:
             session_id=value["session_id"], thread_id=value["thread_id"],
             checkpoint_ns=value["checkpoint_ns"], source_view_id=value["source_view_id"],
             source_branch_id=value["source_branch_id"], model_config_hash=value["model_config_hash"],
-            refs=tuple(parse_context_ref(ref) for ref in value["refs"]),
+            refs=tuple(parse_frozen_context_ref(ref) for ref in value["refs"]),
             source_versions=tuple(tuple(pair) for pair in value["source_versions"]), source_assembly_id=value["source_assembly_id"],
             predecessor=None if value["predecessor"] is None else CompactionPredecessor.from_dict(value["predecessor"]),
             target_constraint_hash=value["target_constraint_hash"],

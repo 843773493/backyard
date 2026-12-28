@@ -66,7 +66,7 @@ def test_private_reasoning_seal_retry_and_cold_projection(source_seal_case, froz
         arguments = {
             "turn_id": admission.turn_id, "execution_id": admission.execution_id,
             "plan_creation_idempotency_key": "model-source:create", "seal_idempotency_key": "model-source:seal",
-            "context_source_manager": manager,
+            "context_source_manager": manager, "exact_replay": True,
             "tool_set_supplier": lambda: ToolSetSnapshot(selection_revision=sha256_jcs({}), tools=()),
             "provider_version": profile.identity(), "wire_profile": profile,
             "wire_params": {"model": "upstream-model", "stream": True}, "target_format": "responses",
@@ -78,15 +78,17 @@ def test_private_reasoning_seal_retry_and_cold_projection(source_seal_case, froz
                 "provider_version", "wire_profile", "wire_params", "target_format",
             )}
             prepared = frozen_summary_prepare(saver, owner.session_id, owner.thread_id,
-                                              key="model-source", items=items, wire_arguments=wire_arguments)
+                                              key="model-source", items=items, wire_arguments=wire_arguments, exact_replay=True)
             retry = frozen_summary_prepare(saver, owner.session_id, owner.thread_id,
-                                           key="model-source", items=items, wire_arguments=wire_arguments)
+                                           key="model-source", items=items, wire_arguments=wire_arguments, exact_replay=True)
         else:
             prepared = saver.prepare_context_for_provider(owner.session_id, owner.thread_id, **arguments)
             retry = saver.prepare_context_for_provider(owner.session_id, owner.thread_id, **arguments)
         assert retry["snapshot"] == prepared["snapshot"]
         assert retry["native_projection"] == prepared["native_projection"]
+    assert prepared["snapshot"].request_hash is not None
     body = prepared["snapshot"].request_hash_preimage
+    assert body == prepared["wire_request"] == retry["wire_request"]
     assert ("private-sealed-content" in repr(body)) is (source_state == "same")
     assert "保留摘要" in repr(body) and "保留回答" in repr(body)
     if source_state != "same":

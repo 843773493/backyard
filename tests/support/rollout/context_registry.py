@@ -2,21 +2,52 @@
 
 import json
 import sqlite3
+from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
-from zlib import decompress
+from zlib import compress, decompress
 
 import pytest
 
 from app.core.identifier import create_uuid_hex
 from app.core.sqlite_state import load_sql
-from app.domain.itemized.hashing import canonical_json_bytes
+from app.domain.itemized.assembly_snapshot import ContextAssemblySnapshot
+from app.domain.itemized.hash.hash_projection import (
+    FrozenRefEvidence,
+    original_preimage,
+)
+from app.domain.itemized.hash.request_hash import context_request_hash
+from app.domain.itemized.hashing import canonical_json_bytes, content_hash, sha256_jcs
 from app.domain.itemized.records import CanonicalItemRecord
+from app.domain.itemized.serde.plan import unsealed_context_plan_from_dict
 from app.services.infrastructure.rollout_context.assembly.content_store import (
     load_snapshot,
+    pack_snapshot_manifest,
+    snapshot_manifest,
+)
+from app.services.infrastructure.rollout_context.assembly.plans.manifest import (
+    _creation_hash_manifest,
+    persisted_runtime_seal_hash,
+)
+from app.services.infrastructure.rollout_context.checkpoint.durable.context_source_control import (
+    ContextSourceControlStorageMixin,
+)
+from app.services.infrastructure.rollout_context.checkpoint.message_codec import (
+    LangChainMessageCodec,
 )
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
+)
+from app.services.infrastructure.rollout_context.runtime.context_sources.context_source_control_state import (
+    ContextSourceControlMutation,
+    ContextSourceControlReceipt,
+    ContextSourceControlStatePort,
+)
+from app.services.infrastructure.rollout_context.storage.catalog.item_reader import (
+    RolloutCanonicalReadMixin,
+)
+from app.services.infrastructure.rollout_context.storage.catalog.message_groups import (
+    read_message_group,
 )
 from app.services.infrastructure.rollout_context.storage.catalog.projections import (
     CANONICAL_PROJECTION_BODY,
@@ -26,6 +57,9 @@ from app.services.infrastructure.rollout_context.storage.catalog.projections imp
 from app.services.infrastructure.rollout_context.storage.migrations.assembly import (
     content_dag_through_v56,
 )
+from app.services.infrastructure.rollout_context.storage.migrations.v4_jsonl_to_v5_jsonl import (
+    convert_v4_envelope,
+)
 from app.services.infrastructure.rollout_context.storage.schema import (
     ASSEMBLY_CONTENT_SCHEMA_SQL,
     ASSEMBLY_REF_SCHEMA_SQL,
@@ -33,6 +67,17 @@ from app.services.infrastructure.rollout_context.storage.schema import (
     ROLLOUT_SCHEMA_VERSION,
 )
 from tests.harness.python.run_context import TestRunContext
+
+
+def commit_source_control(
+    port: ContextSourceControlStatePort | ContextSourceControlStorageMixin, mutation: ContextSourceControlMutation,
+) -> ContextSourceControlReceipt:
+    """在真实控制事务中提交测试预设的 CAS 候选。"""
+    ids = {mutation.state.source_id}
+    if mutation.replaced_state is not None:
+        ids.add(mutation.replaced_state.source_id)
+    with port.context_source_control_batch(mutation.state.owner, frozenset(ids)) as batch:
+        return batch.apply(mutation)
 
 
 def restore_assembly_content_v56(connection: sqlite3.Connection) -> None:
@@ -181,11 +226,205 @@ def mutate_seal_projection(
     return result
 
 
+def read_assembly_v2_signatures(connection: sqlite3.Connection) -> dict[str, tuple]:
+    """逐计划观察原始签名，迁移前后均不重新计算。"""
+    return {plan: tuple(signatures) for plan, *signatures in connection.execute(
+        "SELECT p.plan_id,p.creation_hash,p.draft_hash,p.seal_hash,a.plan_hash,a.request_hash "
+        "FROM context_plans p LEFT JOIN context_assemblies a ON a.assembly_id=p.assembly_id",
+    )}
+
+
+def _restore_assembly_v2(connection: sqlite3.Connection) -> None:
+    """用正式提交的来源和请求还原旧版精确清单，供完整升级链核对原签名。"""
+    def evidence(plan):
+        included = {(entry.ref.thread_id, entry.ref.ref_id) for entry in plan.selection if entry.included}
+        for ref in plan.refs:
+            if ref.ref_type != "canonical_item":
+                continue
+            revision, digest = connection.execute(
+                "SELECT source_revision,content_hash FROM item_catalog WHERE item_sequence=? AND item_id=?",
+                (ref.item_sequence, ref.ref_id),
+            ).fetchone()
+            key = ref.thread_id, ref.ref_id
+            selection = (revision, digest) if key in included else (None, None)
+            yield FrozenRefEvidence(*key, revision, digest, *selection)
+
+    def draft(raw):
+        plan = unsealed_context_plan_from_dict(json.loads(decompress(raw)))
+        original = replace(plan, v2_evidence=tuple(evidence(plan)))
+        return original_preimage(original.to_dict(include_contribution_bodies=False), original.v2_evidence)
+
+    for plan_id, current, initial, assembly_id, seal_input in connection.execute(
+        "SELECT plan_id,draft_manifest,creation_manifest,assembly_id,seal_input_hash FROM context_plans",
+    ):
+        value = draft(current)
+        creation = draft(initial) if initial else value
+        connection.execute(
+            "UPDATE context_plans SET draft_manifest=?,draft_hash=?,creation_manifest=?,creation_hash=? WHERE plan_id=?",
+            (compress(canonical_json_bytes(value), level=1), sha256_jcs(value),
+             compress(canonical_json_bytes(creation), level=1) if initial else initial,
+             _creation_hash_manifest(creation), plan_id),
+        )
+        if assembly_id is None:
+            continue
+        raw, detail = connection.execute(
+            "SELECT snapshot_json,detail_ref FROM context_assemblies WHERE assembly_id=?", (assembly_id,),
+        ).fetchone()
+        snapshot = ContextAssemblySnapshot.from_dict(load_snapshot(connection, raw))
+        sealed = replace(snapshot.as_sealed_plan(), v2_evidence=tuple(evidence(snapshot)))
+        plan_hash = sealed.plan_hash()
+        request_hash = context_request_hash(
+            sealed, snapshot.provider_version, projector_id=snapshot.projector_id,
+            projector_version=snapshot.projector_version, target_format=snapshot.target_format,
+            wire_request=snapshot.request_hash_preimage,
+        )
+        exact = original_preimage(
+            {**snapshot.to_dict(), "plan_hash": plan_hash, "request_hash": request_hash}, sealed.v2_evidence,
+        )
+        connection.execute(
+            "UPDATE context_assemblies SET snapshot_json=?,plan_hash=?,request_hash=? WHERE assembly_id=?",
+            (pack_snapshot_manifest(snapshot_manifest(exact)), plan_hash, request_hash, assembly_id),
+        )
+        connection.execute(
+            "UPDATE context_plans SET seal_hash=? WHERE plan_id=?",
+            (persisted_runtime_seal_hash(canonical_json_bytes(exact).decode(), detail, seal_input), plan_id),
+        )
+    connection.execute(
+        "UPDATE context_assembly_selection_descriptions AS ref SET source_revision=item.source_revision,"
+        "content_hash=item.content_hash FROM item_catalog item WHERE ref.ref_type='canonical_item' "
+        "AND ref.ref_item_sequence=item.item_sequence AND ref.ref_id=item.item_id",
+    )
+
+
+def restore_rollout_v86(connection: sqlite3.Connection, *, preserve_jsonl: bool = False) -> None:
+    """将正式入口生成的 Item 还原为 v4 行和对应物理坐标，供历史版本装具降版。"""
+    if connection.execute("SELECT 1 FROM pragma_table_info('item_catalog') WHERE name='source_revision_override'").fetchone():
+        return
+    package = "app.services.infrastructure.rollout_context.storage"
+    if connection.execute("SELECT 1 FROM sqlite_schema WHERE name='context_assembly_ranges'").fetchone():
+        # 用原显式条目还原旧结构，不能把新范围和接收证据带回旧版。
+        for name, in connection.execute(
+            "SELECT name FROM sqlite_schema WHERE type='trigger' AND name GLOB 'invalidate_selection_*'",
+        ).fetchall():
+            connection.execute(f"DROP TRIGGER {name}")
+        original = load_sql(package, "migrations/v63_sqlite_to_v64_sqlite.sql")
+        connection.executescript("""
+            CREATE TEMP TABLE fixture_members AS SELECT * FROM context_assembly_selections;
+            DROP VIEW context_assembly_selections;
+            DROP VIEW context_assembly_range_members;
+            DROP VIEW context_assembly_explicit_selections;
+            DROP TRIGGER release_retired_selection_ranges;
+            DROP VIEW IF EXISTS context_assembly_all_ranges;
+            DROP TRIGGER IF EXISTS retire_range_root;
+            DROP TABLE IF EXISTS context_range_roots;
+            DROP TABLE IF EXISTS context_range_segments;
+            DROP TABLE context_assembly_ranges;
+            DROP INDEX context_assembly_frozen_view;
+            DELETE FROM context_assembly_selection_uses;
+            ALTER TABLE database_meta DROP COLUMN selection_revision;
+            ALTER TABLE model_calls DROP COLUMN provider_received;
+        """ + original[original.index("CREATE VIEW context_assembly_selections AS"):] + """
+            INSERT INTO context_assembly_selections SELECT * FROM fixture_members;
+            DROP TABLE fixture_members;
+        """)
+    # 老库只包含精确草稿与封存记录，复用其原始 DDL 恢复约束。
+    plans = load_sql(package, "migrations/assembly/plan_registry.sql").split("CREATE TABLE IF NOT EXISTS context_plan_contributions")[0]
+    connection.executescript(
+        "ALTER TABLE context_plans RENAME TO current_plans;" + plans
+        + load_sql(package, "migrations/v48_sqlite_to_v49_sqlite.sql")
+        + "INSERT INTO context_plans SELECT * FROM current_plans; DROP TABLE current_plans;"
+    )
+    assert connection.execute("SELECT 1 FROM compaction_history_ranges LIMIT 1").fetchone() is None
+    index = Path(connection.execute("PRAGMA database_list").fetchone()[2])
+    jsonl = index.with_name("rollout.jsonl")
+    # 旧版展示摘要由当时的消息正文产生。先按当前原文坐标投影，再改写旧版行。
+    connection.executescript("""
+        ALTER TABLE messages ADD COLUMN content_length INTEGER;
+        ALTER TABLE messages ADD COLUMN content_hash TEXT;
+        ALTER TABLE tool_calls ADD COLUMN argument_length INTEGER;
+        ALTER TABLE tool_calls ADD COLUMN argument_hash TEXT;
+        ALTER TABLE tool_calls ADD COLUMN result_length INTEGER;
+        ALTER TABLE tool_calls ADD COLUMN result_hash TEXT;
+    """)
+    codec = LangChainMessageCodec()
+    with jsonl.open("rb") as stream:
+        for sequence, offset, length in connection.execute("SELECT message_sequence,jsonl_offset,jsonl_length FROM messages"):
+            group = read_message_group(connection, stream, offset=offset, length=length, read_item=RolloutCanonicalReadMixin._read_item_at)
+            data = codec.project_message(group)["data"]
+            body = canonical_json_bytes(data["content"])
+            facts = len(body), sha256(body).hexdigest(), sequence
+            connection.execute("UPDATE messages SET content_length=?,content_hash=? WHERE message_sequence=?", facts)
+            connection.execute("UPDATE tool_calls SET result_length=?,result_hash=? WHERE result_message_sequence=?", facts)
+            for ordinal, call in enumerate(data.get("tool_calls", ())):
+                args = canonical_json_bytes(call["args"])
+                connection.execute(
+                    "UPDATE tool_calls SET argument_length=?,argument_hash=? WHERE assistant_message_sequence=? AND call_index=?",
+                    (len(args), sha256(args).hexdigest(), sequence, ordinal),
+                )
+    connection.executescript("""
+        DROP VIEW compaction_history_ranges;
+        DROP TABLE compaction_history_lines;
+        DROP TABLE compaction_history_range_index;
+        DROP INDEX item_catalog_runtime_state_locator;
+        DROP INDEX source_selection_revision;
+        DROP INDEX resource_payload_revision;
+        ALTER TABLE item_catalog RENAME COLUMN source_revision TO source_revision_override;
+        ALTER TABLE item_catalog ADD COLUMN content_hash TEXT NOT NULL DEFAULT '';
+        ALTER TABLE item_catalog ADD COLUMN source_revision TEXT GENERATED ALWAYS AS (
+            COALESCE(source_revision_override,'canonical:'||item_id||':'||content_hash)
+        ) VIRTUAL;
+    """)
+    ddl = load_sql(package, "migrations/v74_sqlite_to_v75_sqlite.sql")
+    connection.executescript(
+        ddl[ddl.index("CREATE TABLE compaction_history_range_index"):ddl.index("INSERT INTO compaction_history_range_index")]
+        + ddl[ddl.index("CREATE VIEW compaction_history_ranges"):ddl.index("INSERT INTO compaction_history_lines")]
+        + load_sql(package, "migrations/catalog/runtime_state_locator_index.sql")
+    )
+    offsets = {}
+    legacy = bytearray()
+    with jsonl.open("rb") as source:
+        for row in source:
+            item = json.loads(row)
+            item["format_version"] = 4
+            digest = item["content_hash"] = content_hash(item["payload_kind"], item["payload"])
+            if preserve_jsonl:
+                connection.execute("UPDATE item_catalog SET content_hash=? WHERE item_sequence=?", (digest, item["item_sequence"]))
+                continue
+            encoded = canonical_json_bytes(item) + b"\n"
+            old = source.tell() - len(row)
+            offsets[old] = len(legacy)
+            connection.execute(
+                "UPDATE item_catalog SET content_hash=?,jsonl_offset=?,jsonl_length=? WHERE item_sequence=?",
+                (digest, len(legacy), len(encoded), item["item_sequence"]),
+            )
+            legacy.extend(encoded)
+    if preserve_jsonl:
+        return
+    _restore_assembly_v2(connection)
+    offsets[jsonl.stat().st_size] = len(legacy)
+    jsonl.write_bytes(legacy)
+    connection.create_function("old_offset", 1, offsets.__getitem__)
+    connection.execute(
+        "UPDATE messages SET jsonl_length=old_offset(jsonl_offset+jsonl_length)-old_offset(jsonl_offset),"
+        "jsonl_offset=old_offset(jsonl_offset)"
+    )
+    connection.execute(
+        "UPDATE storage_commits SET jsonl_start_offset=old_offset(jsonl_start_offset),"
+        "jsonl_end_offset=old_offset(jsonl_end_offset)"
+    )
+    connection.execute("UPDATE database_meta SET rollout_format_version=4,schema_version=86,committed_jsonl_offset=?", (len(legacy),))
+    connection.execute(
+        "UPDATE schema_migrations SET to_version=86,migration_name='rollout_sqlite_v86',migration_checksum=?",
+        (sha256(b"rollout_sqlite_v86").hexdigest(),),
+    )
+
+
 def restore_rollout_v49(connection: sqlite3.Connection) -> None:
     """以当前成员、正文边界和跳转事实生成旧版文本键结构。"""
     if connection.execute("SELECT 1 FROM sqlite_schema WHERE name='context_view_blocks'").fetchone() is None:
         return
 
+    restore_rollout_v86(connection, preserve_jsonl=True)
     connection.execute("DROP TABLE IF EXISTS item_tool_output_refs")
     if connection.execute("SELECT 1 FROM sqlite_schema WHERE name='checkpoint_channel_bindings'").fetchone():
         connection.executescript("""
@@ -311,13 +550,26 @@ def restore_rollout_v49(connection: sqlite3.Connection) -> None:
     connection.execute(old_entries)
     assert connection.execute("SELECT 1 FROM compaction_history_ranges LIMIT 1").fetchone() is None
     restore_flat_seal_relations(connection)
+    # v72 之前带预检坐标的提交同时携带原封存身份，按已还原的旧清单恢复 JCS 回执。
+    for commit_id, raw, session, thread, assembly, plan_hash, request_hash in connection.execute(
+        "SELECT c.commit_id,c.metadata_json,a.session_id,a.thread_id,a.assembly_id,a.plan_hash,a.request_hash "
+        "FROM storage_commits c JOIN context_assemblies a ON c.subject_id=a.assembly_id "
+        "WHERE c.commit_kind='assembly_sealed' AND json_type(c.metadata_json,'$.provider_preflight_tail') IS NOT NULL"
+    ).fetchall():
+        metadata = json.loads(raw)
+        metadata.update(session_id=session, thread_id=thread, assembly_id=assembly,
+                        plan_hash=plan_hash, request_hash=request_hash)
+        connection.execute("UPDATE storage_commits SET metadata_json=? WHERE commit_id=?",
+                           (canonical_json_bytes(metadata).decode(), commit_id))
     connection.executescript("""
         DROP VIEW compaction_history_ranges;
         DROP TABLE compaction_history_lines;
         DROP TABLE compaction_history_range_index;
         DROP INDEX item_catalog_runtime_state_locator;
-        ALTER TABLE item_catalog ADD COLUMN fixture_source_revision TEXT NOT NULL DEFAULT '';
-        UPDATE item_catalog SET fixture_source_revision=source_revision;
+        ALTER TABLE item_catalog ADD COLUMN fixture_source_revision TEXT;
+        UPDATE item_catalog SET fixture_source_revision=CASE
+            WHEN (SELECT rollout_format_version FROM database_meta)=4 THEN source_revision
+            ELSE source_revision_override END;
         ALTER TABLE item_catalog DROP COLUMN source_revision;
         ALTER TABLE item_catalog DROP COLUMN source_revision_override;
         ALTER TABLE item_catalog RENAME COLUMN fixture_source_revision TO source_revision;
@@ -438,7 +690,9 @@ def restore_rollout_v49(connection: sqlite3.Connection) -> None:
                 content = row[10]
                 if content == CANONICAL_PROJECTION_BODY:
                     stream.seek(offset)
-                    content = canonical_projection_content(CanonicalItemRecord.from_dict(json.loads(stream.read(length))))
+                    raw = json.loads(stream.read(length))
+                    item = convert_v4_envelope(raw) if raw["format_version"] == 4 else CanonicalItemRecord.from_dict(raw)
+                    content = canonical_projection_content(item)
                 values.append((*row[:10], unpack_projection_text(content), *row[11:]))
         connection.executemany(
             "INSERT INTO item_projections VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", values,
@@ -685,6 +939,7 @@ def _remove_thread_steering_schema(connection: sqlite3.Connection) -> None:
 
 
 def restore_rollout_v82(connection: sqlite3.Connection) -> None:
+    restore_rollout_v86(connection)
     _remove_thread_steering_schema(connection)
     connection.execute("ALTER TABLE context_plan_details DROP COLUMN payload")
     connection.execute("DROP TABLE item_tool_output_refs")
@@ -696,6 +951,7 @@ def restore_rollout_v82(connection: sqlite3.Connection) -> None:
 
 
 def restore_rollout_v42(connection: sqlite3.Connection) -> None:
+    restore_rollout_v86(connection)
     restore_rollout_v44(connection)
     restore_v42_plan_storage(connection)
     _remove_thread_steering_schema(connection)

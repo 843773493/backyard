@@ -17,9 +17,6 @@ from app.domain.itemized.runtime_wakeup import (
     RuntimeExecutionProgress,
     RuntimeExecutionWakeup,
 )
-from app.services.infrastructure.rollout_context.storage.catalog.history_scope import (
-    require_historical_scope,
-)
 from app.services.infrastructure.rollout_context.storage.primitives import (
     RolloutNotMaterializedError,
     RolloutReadSnapshot,
@@ -163,23 +160,6 @@ class RuntimeWakeupStorageMixin:
                 connection, session_id=wakeup.session_id, thread_id=wakeup.thread_id,
                 checkpoint_ns="", item_id=wakeup.source_item_id,
             )
-
-    def internal_execution_request_input(self, session_id: str, thread_id: str, execution_id: str) -> dict[str, object]:
-        with self._storage.read_connection(session_id, thread_id, "") as connection:
-            row = connection.execute(
-                "SELECT session_id,thread_id,job_id,admission_idempotency_key,admission_payload_hash FROM executions "
-                "WHERE execution_id=? "
-                "AND execution_origin='internal' AND turn_id IS NULL",
-                (execution_id,),
-            ).fetchone()
-            if row is None:
-                raise KeyError(f"internal execution 不存在: {execution_id}")
-            require_historical_scope(connection, row[0], row[1], current_owner=(session_id, thread_id))
-            preimage = self.internal_execution_admission_preimage(
-                connection, session_id=row[0], thread_id=row[1], checkpoint_ns="",
-                execution_id=execution_id, job_id=row[2], admission_key=row[3], admission_hash=row[4],
-            )
-            return dict(preimage["input"])
 
     def execution_output(self, session_id: str, thread_id: str, execution_id: str, *, final_only: bool = False) -> tuple[str, InternalDisplayProvenance]:
         with self._storage.read_connection(session_id, thread_id, "") as connection:

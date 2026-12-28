@@ -16,6 +16,14 @@ if (process.isMainFrame) {
       },
     });
   }
+  // 导航目标只留在原页面。主进程只能回传本次通知的随机标识。
+  /** @type {Map<string, () => void>} */
+  const notificationClicks = new Map();
+  ipcRenderer.on('backyard:session-notification-click', (_event, id) => {
+    const open = notificationClicks.get(id);
+    notificationClicks.delete(id);
+    open?.();
+  });
   contextBridge.exposeInMainWorld('backyardThreadAttention', {
     /** @param {number} count @param {string} description */
     setUnreadSessions(count, description) {
@@ -25,9 +33,15 @@ if (process.isMainFrame) {
       ...(process.platform === 'win32' ? {
         openWindowsNotificationSettings: () => ipcRenderer.invoke('backyard:open-notification-settings'),
       } : {}),
-      /** @param {string} title @param {string} body @param {boolean} sound */
-      notifyUnreadSession(title, body, sound) {
-        ipcRenderer.send('backyard:unread-session-notification', title, body, sound);
+      /** @param {string} title @param {string} body @param {boolean} sound @param {() => void} onClick */
+      notifyUnreadSession(title, body, sound, onClick) {
+        const id = crypto.randomUUID();
+        notificationClicks.set(id, onClick);
+        if (notificationClicks.size > 128) {
+          const oldest = notificationClicks.keys().next();
+          if (!oldest.done) notificationClicks.delete(oldest.value);
+        }
+        ipcRenderer.send('backyard:unread-session-notification', title, body, sound, id);
       },
     } : {}),
   });

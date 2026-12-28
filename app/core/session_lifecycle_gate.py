@@ -73,6 +73,8 @@ _SESSION_GATE_DIRECTORY_NAME = "session-lifecycle-gates"
 _TOPOLOGY_LOCK_FILE_NAME = "topology.lock"
 _NAVIGATION_QUEUE_OWNER_LOCK_FILE_NAME = "mutation-queue-owner.lock"
 _LOCK_RETRY_SECONDS = 0.05
+# 仅登记正在等待的调用。通知只用于提前重试，锁资格始终由 OS 裁决。
+_RELEASE_WAITERS: dict[tuple[asyncio.AbstractEventLoop, Path], set[asyncio.Event]] = {}
 
 # 通用 operation lease 状态闭集（design.md §544）。
 SESSION_OPERATION_LEASE_STATES = (
@@ -169,6 +171,22 @@ class _CrossProcessFileLock:
         """非阻塞探测是否已取得 OS 锁；成功持锁才可证明旧 holder 停止。"""
         return self._fd is not None
 
+    async def wait_for_release(self) -> None:
+        loop = asyncio.get_running_loop()
+        key = (loop, self._path)
+        waiters = _RELEASE_WAITERS.setdefault(key, set())
+        released = asyncio.Event()
+        waiters.add(released)
+        # 其他进程或线程释放时没有本地通知，仍按原间隔探测。
+        retry = loop.call_later(_LOCK_RETRY_SECONDS, released.set)
+        try:
+            await released.wait()
+        finally:
+            retry.cancel()
+            waiters.remove(released)
+            if not waiters:
+                del _RELEASE_WAITERS[key]
+
     async def __aenter__(self) -> Self:
         self._path.parent.mkdir(parents=True, exist_ok=True)
         fd = os.open(self._path, os.O_RDWR | os.O_CREAT, 0o600)
@@ -181,7 +199,7 @@ class _CrossProcessFileLock:
                     if not self._wait:
                         os.close(fd)
                         return self
-                    await asyncio.sleep(_LOCK_RETRY_SECONDS)
+                    await self.wait_for_release()
                 else:
                     break
         except BaseException:
@@ -198,6 +216,8 @@ class _CrossProcessFileLock:
                 portalocker.unlock(fd)
             finally:
                 os.close(fd)
+            for released in _RELEASE_WAITERS.get((asyncio.get_running_loop(), self._path), ()):
+                released.set()
 
 
 class SessionReadGuard(_CrossProcessFileLock):
@@ -348,4 +368,4 @@ class SessionLifecycleGate:
                     yield
                     return
             # 某个 Session 的读取仍在进行时，其排队 writer 不阻塞其它会话的拓扑操作。
-            await asyncio.sleep(_LOCK_RETRY_SECONDS)
+            await guard.wait_for_release()

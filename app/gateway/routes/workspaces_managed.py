@@ -367,10 +367,12 @@ async def reconnect_gateway_connection(
     _: Annotated[str, Depends(verify_gateway_token)],
     request_id: Annotated[str, Depends(get_request_id)],
     registry: Annotated[GatewayWorkspaceRegistry, Depends(get_registry)],
+    re_pair_revision: Annotated[str | None, Query(pattern=r"^[0-9a-f]{64}$")] = None,
 ):
     config = request.app.state.gateway_config
     try:
         await reconnect_remote_gateway(
+            re_pair_revision=re_pair_revision,
             registry=registry, connection_id=connection_id, log_dir=get_runtime_log_root(),
             health_request_timeout_seconds=config.gateway_process_health_request_timeout_seconds,
             health_poll_interval_seconds=config.gateway_process_health_poll_interval_seconds,

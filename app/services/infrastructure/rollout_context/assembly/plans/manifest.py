@@ -3,14 +3,14 @@
 from __future__ import annotations
 
 import re
-from dataclasses import fields, replace
+from dataclasses import fields
 from hashlib import sha256
 from typing import cast
 
 from app.domain.itemized.assembly_snapshot import ContextAssemblySnapshot
+from app.domain.itemized.hash.hash_projection import original_preimage
 from app.domain.itemized.hashing import (
     canonical_json_bytes,
-    canonical_json_bytes_and_hash,
     sha256_jcs,
 )
 from app.domain.itemized.identity.refs import (
@@ -28,6 +28,9 @@ def draft_manifest(plan: ContextRequestPlan) -> dict[str, object]:
         raise ValueError("plan-order-integrity: plan registry 只接收 unsealed draft")
     if not plan.plan_creation_idempotency_key:
         raise ValueError("plan-idempotency-conflict: 创建 draft 必须有显式幂等键")
+    if plan.v2_evidence is not None:
+        # 注册、修订和重试比较只消费当前业务输入，旧证明留在原封存记录。
+        plan = plan.with_same_tool_snapshot(v2_evidence=None)
     # registry 不消费正文，直接生成无正文投影，不随正文规模做无效深拷贝。
     return plan.to_dict(include_contribution_bodies=False)
 
@@ -70,12 +73,12 @@ def validate_sealed_plan(
     }
     # snapshot 已通过完整 domain 校验；逐字段比较同一份 sealed manifest，
     # 不再为比较重建多个相同 plan/snapshot 并重复计算完整 ToolSet hash。
-    # creation key 只属于 draft 生命周期；format_version 在两侧固定为 2。
+    # creation key 只属于草稿，版本和旧签名证据已由各自 parser 核对。
     for field in fields(ContextRequestPlan):
-        if field.name in {"selection", "tool_snapshot", "plan_creation_idempotency_key"}:
+        if not field.compare or field.name in {"selection", "tool_snapshot", "plan_creation_idempotency_key", "format_version", "v2_evidence"}:
             continue
         expected_value = getattr(expected, field.name)
-        actual_value = 2 if field.name == "format_version" else getattr(snapshot, field.name)
+        actual_value = getattr(snapshot, field.name)
         if field.name == "tool_set_refs":
             actual_value = tuple(sorted(
                 (ref for ref in snapshot.tool_set_refs
@@ -157,7 +160,7 @@ def _included_tool_draft(
     # 工具身份及顺序未变时复用已校验的不可变 draft，避免重建后再次遍历工具正文。
     if list(sources) == included:
         return draft
-    return replace(draft, tool_set_refs=tuple(sources[key] for key in included))
+    return draft.with_same_tool_snapshot(tool_set_refs=tuple(sources[key] for key in included))
 
 
 def _require_seal_input_hash(input_hash: str) -> None:
@@ -180,17 +183,18 @@ def seal_snapshot_prefix(detail_key: str | None) -> bytes:
     })[:-1] + b',"snapshot":'
 
 
-def runtime_seal_bytes_and_hash(
-    snapshot: ContextAssemblySnapshot, detail_key: str | None, input_hash: str
-) -> tuple[bytes, str]:
-    """writer 编码一次完整 envelope，持久正文与摘要共用本次字节。"""
+def runtime_seal_projection(
+    snapshot: ContextAssemblySnapshot, detail_key: str | None, input_hash: str,
+) -> tuple[dict[str, object], str]:
+    """同一事务的摘要与 AC05 写入共用一次隔离投影，不把整份 JSON 解析回对象。"""
     _require_seal_input_hash(input_hash)
-    sealed_bytes, sealed_hash = canonical_json_bytes_and_hash({
+    value = snapshot.to_dict()
+    sealed_hash = sha256_jcs({
         "schema": "context-plan-seal:v1",
-        "snapshot": snapshot.to_dict(),
+        "snapshot": original_preimage(value, snapshot.v2_evidence),
         "detail_ref": detail_key,
     })
-    return sealed_bytes, _runtime_seal_hash(sealed_hash, input_hash)
+    return value, _runtime_seal_hash(sealed_hash, input_hash)
 
 
 def persisted_runtime_seal_hash(

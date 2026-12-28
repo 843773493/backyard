@@ -32,12 +32,19 @@ async def test_main_agent_leaves_question_without_waiting_and_child_has_no_tool(
 
     case.response_chunks = reply
     service = case.runner.container.user_question_service
+    activity = case.runner.container.workspace_activity_service
+    cursor = activity.latest_cursor()
     channel = service.channel(session, thread)
     subscription = channel.subscribe(label="async-user-questions-test")
     await runner._complete_job(case, session, thread, timeout_seconds=20)
     assert (await subscription.next()).event is True
     page = await service.page(session, thread, before=None, limit=20)
     assert page.count == 1 and "**需要确认**" in page.items[0].markdown
+    records = activity.list(after=cursor)
+    created, = [row for row in records if row.status == "question_created"]
+    assert (created.session_id, created.thread_id, created.job_id) == (session, thread, None)
+    assert created.event_id.endswith(page.items[0].question_id) and "部署" not in created.summary
+    assert created.event_seq < next(row.event_seq for row in records if row.status == "reply_ready")
     # 普通消息不绑定答案，也不清除留言。
     await runner._complete_job(case, session, thread, timeout_seconds=20)
     assert (await service.summary(session, thread)).count == 1
@@ -59,5 +66,6 @@ async def test_main_agent_leaves_question_without_waiting_and_child_has_no_tool(
     channel.unsubscribe(subscription)
     service.events.remove_channel_if_unused(channel.name)
     assert (await service.summary(session, thread)).count == 0
+    assert [row for row in activity.list(after=cursor) if row.status == "question_created"] == [created]
     results = [message for message in case.model_requests[1]["messages"] if message.get("role") == "tool"]
     assert json.loads(results[-1]["content"])["status"] == "saved"

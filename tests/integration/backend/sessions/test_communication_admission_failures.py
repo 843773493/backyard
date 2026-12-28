@@ -14,12 +14,11 @@ import pytest
 from pydantic import ValidationError
 
 from app.abstractions.state_conflict import SessionArchiveConflictError
-from app.core.session_control_store import SessionControlStore
+from app.core.session_control_store import CommunicationInboxRecord, SessionControlStore
 from app.domain.itemized.execution_queue import ComposerQueueReceipt
 from app.services.business.communication.errors import CommunicationContractError
 from app.services.orchestration.communication.inbox_admission_worker import (
     InboxAdmissionError,
-    InboxAdmissionTarget,
 )
 from tests.integration.backend.sessions.test_communication_observation_lifecycle import (
     _AdmissionProbe,
@@ -42,14 +41,14 @@ def native_path(request: pytest.FixtureRequest) -> str:
 
 
 @pytest.fixture(params=["runtime", "os", "sqlite"])
-def binding_failure(request: pytest.FixtureRequest, native_path: str) -> Exception:
+def submission_failure(request: pytest.FixtureRequest, native_path: str) -> Exception:
     if request.param == "os":
-        return OSError(errno.EACCES, "原生绑定失败", native_path)
+        return OSError(errno.EACCES, "原生提交失败", native_path)
     if request.param == "sqlite":
         error = sqlite3.OperationalError("原生数据库失败: " + native_path)
         error.sqlite_errorcode = sqlite3.SQLITE_IOERR
         return error
-    return RuntimeError("原生绑定失败: " + native_path)
+    return RuntimeError("原生提交失败: " + native_path)
 
 
 @pytest.fixture(params=[None, RuntimeError, KeyError, OSError, sqlite3.OperationalError])
@@ -58,19 +57,19 @@ def record_failure(request: pytest.FixtureRequest, native_path: str) -> Exceptio
 
 
 async def test_send_failure_keeps_safe_diagnostics_and_original_inbox_restart(
-    admission_case: tuple[_Case, _AdmissionProbe], binding_failure: Exception,
+    admission_case: tuple[_Case, _AdmissionProbe], submission_failure: Exception,
     record_failure: Exception | None, native_path: str,
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
 ) -> None:
     case, _probe = admission_case
-    calls: list[InboxAdmissionTarget] = []
+    calls: list[CommunicationInboxRecord] = []
     record_messages: list[str] = []
 
-    async def fail_bind(target: InboxAdmissionTarget) -> ComposerQueueReceipt:
-        calls.append(target)
-        raise binding_failure
+    async def fail_submit(inbox: CommunicationInboxRecord) -> ComposerQueueReceipt:
+        calls.append(inbox)
+        raise submission_failure
 
-    monkeypatch.setattr(case.service, "_bind", fail_bind)
+    monkeypatch.setattr(case.service, "_submit_inbox", fail_submit)
     with monkeypatch.context() as record_patch:
         if record_failure is not None:
             def fail_record(_store, *args, **kwargs):
@@ -78,7 +77,7 @@ async def test_send_failure_keeps_safe_diagnostics_and_original_inbox_restart(
                 raise record_failure
 
             record_patch.setattr(SessionControlStore, "update_communication_inbox_admission_error", fail_record)
-        receipt = await case.send("cop_failed_binding_recovery")
+        receipt = await case.send("cop_failed_submission_recovery")
         async with asyncio.timeout(5):
             while case.service._failure is None:
                 await asyncio.sleep(0)
@@ -89,10 +88,10 @@ async def test_send_failure_keeps_safe_diagnostics_and_original_inbox_restart(
     public = str(stopped.value)
     detail = (
         f"inbox admission 失败: session_id={case.target}, communication_id={receipt.communication_id}, "
-        f"stage=execution_binding, error_type={type(binding_failure).__name__}"
+        f"stage=thread_input_admission, error_type={type(submission_failure).__name__}"
     )
     for name in ("errno", "winerror", "sqlite_errorcode"):
-        if isinstance(value := getattr(binding_failure, name, None), int):
+        if isinstance(value := getattr(submission_failure, name, None), int):
             detail += f", {name}={value}"
     assert "private" not in public and native_path not in public
     assert detail in public
@@ -105,13 +104,13 @@ async def test_send_failure_keeps_safe_diagnostics_and_original_inbox_restart(
         assert original.state == "target_accepted" and lease.state == "settling"
         assert original.last_error == (detail if record_failure is None else None)
         assert "private" not in json.dumps(asdict(original))
-    assert len(calls) == 1 and calls[0].inbox.communication_id == receipt.communication_id
-    for error in (binding_failure, record_failure):
+    assert len(calls) == 1 and calls[0].communication_id == receipt.communication_id
+    for error in (submission_failure, record_failure):
         if error is not None:
             assert any(record.exc_info and record.exc_info[1] is error for record in caplog.records)
     case.restore()
     recovered_probe = _AdmissionProbe(case.sessions)
-    monkeypatch.setattr(case.service, "_bind", recovered_probe)
+    monkeypatch.setattr(case.service, "_submit_inbox", recovered_probe)
     await case.service.start()
     with closing(case.service._store(case.target)) as store:
         recovered = store.get_communication_inbox(receipt.communication_id)
@@ -123,9 +122,9 @@ async def test_send_failure_keeps_safe_diagnostics_and_original_inbox_restart(
         assert recovered.state == "target_accepted" and recovered.last_error is None
         assert recovered.admission_claim_generation > original.admission_claim_generation
         assert store.get_lease(lease.lease_id).state == "completed"
-    assert list(recovered_probe.bindings) == [receipt.communication_id]
-    binding = recovered_probe.bindings[receipt.communication_id]
-    assert (binding.operation_id, binding.submission_hash) == (recovered.admission_id, recovered.payload_hash)
+    assert list(recovered_probe.receipts) == [receipt.communication_id]
+    input_receipt = recovered_probe.receipts[receipt.communication_id]
+    assert (input_receipt.operation_id, input_receipt.submission_hash) == (recovered.admission_id, recovered.payload_hash)
     assert recovered.job_id is recovered.execution_id is recovered.turn_id is None
     assert len(calls) == 1
 
@@ -261,7 +260,7 @@ async def test_invalid_target_receipt_keeps_original_send_retry_identity(
                     inbox = store.get_communication_inbox(communication_id)
                     break
             await asyncio.sleep(0)
-    assert list(probe.bindings) == [communication_id]
+    assert list(probe.receipts) == [communication_id]
     rejected = False
     retry = await case.send(operation_id)
     assert retry.model_dump(mode="json") == received[0] == received[1]
@@ -278,4 +277,4 @@ async def test_invalid_target_receipt_keeps_original_send_retry_identity(
         assert store.get_lease(lease.lease_id).state == "completed"
     with closing(case.service._store(case.target)) as store:
         assert store.get_communication_inbox(communication_id) == inbox
-    assert list(probe.bindings) == [communication_id] and case.service._failure is None
+    assert list(probe.receipts) == [communication_id] and case.service._failure is None

@@ -10,14 +10,15 @@ import asyncio
 import logging
 import os
 import sqlite3
+import stat
 import threading
 import time
 from collections import deque
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import BinaryIO, Protocol, Self, TypeVar
+from typing import TYPE_CHECKING, BinaryIO, Protocol, Self, TypeVar
 from weakref import WeakValueDictionary
 
 import portalocker
@@ -34,6 +35,11 @@ from app.services.infrastructure.rollout_context.storage.guards import (
     pop_jsonl_guard,
     truncate_uncommitted_tail,
 )
+
+if TYPE_CHECKING:
+    from app.services.infrastructure.rollout_context.storage.catalog.item_recovery import (
+        ItemReadGap,
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -198,6 +204,7 @@ class InternalExecutionHistoryEntry:
     created_at: str
     updated_at: str
     item: CanonicalItemRecord | None
+    gap: ItemReadGap | None = None
     failure: dict[str, object] | None = None
     activity: dict[str, object] | None = None
     coordinates: dict[str, object] | None = None
@@ -282,6 +289,7 @@ class _RolloutLockHold:
     exclusive: bool
     depth: int = 1
     handle: BinaryIO | None = None
+    append_execution: ExecutionConnections | None = None
 
 
 @dataclass(eq=False, slots=True)
@@ -290,6 +298,7 @@ class _RolloutLockWaiter:
     exclusive: bool
     loop: asyncio.AbstractEventLoop | None = None
     ready: asyncio.Event | None = None
+    execution: ExecutionConnections | None = None
 
 
 class _RolloutPathLock:
@@ -313,18 +322,31 @@ class _RolloutPathLock:
         return held
 
     def _admit(self, ticket: _RolloutLockWaiter) -> _RolloutLockHold | None:
-        if self._queue[0] is not ticket or (
-            self._holders
-            and (
-                ticket.exclusive or os.name == "nt"
-                or any(holder.exclusive for holder in self._holders.values())
-            )
-        ):
+        if self._queue[0] is not ticket:
             return None
-        self._queue.popleft()
         held = _RolloutLockHold(ticket.owner, ticket.exclusive)
+        if self._holders:
+            if ticket.exclusive:
+                return None
+            writer = next((h for h in self._holders.values() if h.exclusive), None)
+            if writer is not None:
+                # 同一执行可在只追加事务中取独立 WAL 快照。借用原跨进程锁直至最后一份快照关闭。
+                if ticket.execution is None or writer.append_execution is not ticket.execution or not writer.depth:
+                    return None
+                held.handle = writer.handle
+                held.append_execution = ticket.execution
+            elif os.name == "nt" or any(h.append_execution is not None for h in self._holders.values()):
+                # 原写入方先退出时，读者仍持有独占文件句柄，后续准入继续在本地排队。
+                return None
+        self._queue.popleft()
         self._holders[ticket.owner] = held
         return held
+
+    def share_append(self, held: _RolloutLockHold, execution: ExecutionConnections) -> None:
+        with self._condition:
+            if held.depth == 1:
+                held.append_execution = execution
+                self._notify()
 
     def _notify(self) -> None:
         self._condition.notify_all()
@@ -378,14 +400,14 @@ class _RolloutPathLock:
 
     def acquire(
         self, *, owner: _RolloutLockOwner, path: Path, exclusive: bool,
-        timeout: float,
+        timeout: float, execution: ExecutionConnections | None = None,
     ) -> tuple[_RolloutLockHold, float]:
         with self._condition:
             held = self._reenter(owner, path=path, exclusive=exclusive)
             if held is not None:
                 return held, timeout
             deadline = self._wait_clock() + timeout
-            ticket = _RolloutLockWaiter(owner, exclusive)
+            ticket = _RolloutLockWaiter(owner, exclusive, execution=execution)
             self._queue.append(ticket)
             try:
                 while True:
@@ -438,6 +460,12 @@ class _RolloutPathLock:
         with self._condition:
             held.depth -= 1
             if held.depth:
+                return
+            if held.append_execution is not None and any(
+                other is not held and other.handle is held.handle for other in self._holders.values()
+            ):
+                del self._holders[held.owner]
+                self._notify()
                 return
         handle = held.handle
         try:
@@ -492,11 +520,11 @@ class _RolloutFileLock:
         self._held: _RolloutLockHold | None = None
         self._depth = 0
 
-    def acquire(self) -> None:
+    def acquire(self, *, execution: ExecutionConnections | None = None) -> None:
         admission = _rollout_path_lock(self._path)
         held, remaining = admission.acquire(
             owner=_rollout_lock_owner(), path=self._path, exclusive=self._exclusive,
-            timeout=self._timeout_seconds,
+            timeout=self._timeout_seconds, execution=execution,
         )
         try:
             self._bind_hold(admission, held)
@@ -627,6 +655,10 @@ class _RolloutOperationLock(_RolloutFileLock):
     ) -> None:
         super().__init__(path, exclusive=True, timeout_seconds=timeout_seconds)
 
+    def share_append(self, execution: ExecutionConnections) -> None:
+        assert self._admission is not None and self._held is not None
+        self._admission.share_append(self._held, execution)
+
     def __enter__(self) -> Self:
         self.acquire()
         return self
@@ -644,26 +676,109 @@ class _RolloutOperationLock(_RolloutFileLock):
                 yield
 
 
+class ExecutionConnections:
+    """一次图执行最多保留一个空闲读连接和一个空闲写连接，不持有事务或文件锁。"""
+
+    def __init__(self, session_id: str, thread_id: str) -> None:
+        self.owner = session_id, thread_id
+        self.selection_layout = None
+        self.completed_assembly_id: str | None = None
+        self._idle: dict[bool, _RolloutSQLiteConnection] = {}
+        self._lock = threading.Lock()
+        self._closed = False
+
+    def take(self, read_only: bool, identity: tuple[Path, int, int]) -> _RolloutSQLiteConnection | None:
+        with self._lock:
+            connection = self._idle.pop(read_only, None)
+        if connection is not None and connection.identity != identity:
+            connection.close()
+            return None
+        return connection
+
+    def put(self, connection: _RolloutSQLiteConnection) -> None:
+        with self._lock:
+            if not self._closed and connection.read_only not in self._idle:
+                self._idle[connection.read_only] = connection
+                return
+        connection.close()
+
+    def close(self) -> None:
+        with self._lock:
+            self._closed = True
+            idle, self._idle = self._idle, {}
+        # 先关只读连接，让最后的写连接按 SQLite 规则结清 WAL。
+        try:
+            if reader := idle.get(True):
+                reader.close()
+        finally:
+            if writer := idle.get(False):
+                writer.close()
+
+
+@dataclass(frozen=True, slots=True)
+class ViewTail:
+    """已核验的冻结视图末端。只在同一写入窗口内沿精确父链使用。"""
+
+    view_id: str
+    turn_id: str | None
+    next_logical: int
+    next_context: int
+    head_sequence: int
+    # messages 可能只采用当前 Turn 的部分消息。视图头仍指向最后一个完整 Turn。
+    incomplete_turn_id: str | None = None
+
+
+@dataclass(slots=True)
+class CheckpointCursor:
+    """由同一执行复用的写连接推进。stream 只保留尚未被图接纳的增量坐标。"""
+
+    history: ViewTail | None = None
+    messages: ViewTail | None = None
+    stream: tuple[tuple[str, int | None], ...] = ()
+
+
+def _path_status(path: Path) -> os.stat_result | None:
+    try:
+        return path.lstat()
+    except FileNotFoundError:
+        return None
+
+
 class _RolloutSQLiteConnection(sqlite3.Connection):
     """让 ``with connection`` 同时负责事务和连接生命周期。"""
+
+    execution: ExecutionConnections | None = None
+    checkpoint_cursor: CheckpointCursor | None = None
+    sessions_root: Path | None = None
+    identity: tuple[Path, int, int]
+    read_only: bool
 
     @classmethod
     def open(
         cls, index_path: Path, *, read_only: bool, frozen_source: bool,
-    ) -> sqlite3.Connection:
+        execution: ExecutionConnections | None = None,
+    ) -> Self:
         """打开唯一 rollout 连接，文件形态与 SQLite 初始化由连接类型持有。"""
-        validate_sqlite_path_budget(index_path)
         rollout_root = native_io_path(index_path.parent)
         physical_index = native_io_path(index_path)
         with _storage_io(index_path, "rollout index 路径校验失败", "path_validation", artifact="rollout_index"):
-            if rollout_root.is_symlink():
+            root = _path_status(rollout_root)
+            if root is not None and stat.S_ISLNK(root.st_mode):
                 raise _storage_failure(rollout_root, RuntimeError("rollout 目录不能是符号链接"), "path_validation", artifact="rollout_index")
-            if rollout_root.exists() and not rollout_root.is_dir():
+            if root is not None and not stat.S_ISDIR(root.st_mode):
                 raise _storage_failure(rollout_root, RuntimeError("rollout 路径必须是普通目录"), "path_validation", artifact="rollout_index")
-            if physical_index.is_symlink():
+            index = _path_status(physical_index)
+            if index is not None and stat.S_ISLNK(index.st_mode):
                 raise _storage_failure(index_path, RuntimeError("rollout index.sqlite 不能是符号链接"), "path_validation", artifact="rollout_index")
-            if physical_index.exists() and not physical_index.is_file():
+            if index is not None and not stat.S_ISREG(index.st_mode):
                 raise _storage_failure(index_path, RuntimeError("rollout index.sqlite 必须是普通文件"), "path_validation", artifact="rollout_index")
+            identity = None
+            if execution is not None and not frozen_source and index is not None and index.st_ino:
+                identity = index_path, index.st_dev, index.st_ino
+                idle = execution.take(read_only, identity)
+                if idle is not None:
+                    return idle
+        validate_sqlite_path_budget(index_path)
         # 不能裸 open/read/close 数据库文件：POSIX close 会释放同进程
         # 其它 SQLite 连接的文件锁。格式校验由下方 SQLite schema 查询完成。
         # 在线只读连接仍读已提交 WAL；仅冻结快照使用 immutable。
@@ -674,6 +789,8 @@ class _RolloutSQLiteConnection(sqlite3.Connection):
             timeout=30,
             check_same_thread=False,
             factory=cls,
+            # 图执行的写连接交替写入检查点、选集及派发。默认 128 条放不下一轮，会反复编译同一批 SQL。
+            cached_statements=192 if identity is not None and not read_only else 128,
         )
         try:
             # 先做只读 schema 探测，避免对损坏的 index.sqlite 直接执行
@@ -686,29 +803,51 @@ class _RolloutSQLiteConnection(sqlite3.Connection):
                     storage_version.configure_rollout_pages(connection)
                 connection.execute("PRAGMA journal_mode = WAL")
             connection.execute("PRAGMA foreign_keys = ON")
-            connection.execute("PRAGMA busy_timeout = 30000")
+            if identity is not None:
+                connection.execution = execution
+                if not read_only:
+                    connection.checkpoint_cursor = CheckpointCursor()
+                connection.identity = identity
+                connection.read_only = read_only
         except BaseException:
             connection.close()
             raise
         return connection
 
+    def release(self) -> None:
+        # Fork 可能为私有输出打开 TEMP 与 ATTACH，这些连接随操作关闭。
+        if self.execution is None:
+            self.close()
+            return
+        try:
+            reusable = not self.in_transaction and (
+                not self.read_only or self.execute("PRAGMA query_only").fetchone() == (1,)
+            )
+        except BaseException:
+            self.close()
+            raise
+        if reusable:
+            self.execution.put(self)
+        else:
+            self.close()
+
     def __exit__(self, *args: object) -> bool | None:
         error = args[0] if args else None
         had_transaction = self.in_transaction
         guard = pop_jsonl_guard(self)
+        settled = False
         try:
             result = super().__exit__(*args)
+            settled = True
         finally:
             try:
-                if (
-                    error is not None
-                    and guard is not None
-                    and not guard.commit_attempted
-                    and had_transaction
-                ):
+                if error is not None and guard is not None and not guard.commit_attempted and had_transaction:
                     truncate_uncommitted_tail(guard)
             finally:
-                self.close()
+                if error is not None or not settled:
+                    self.close()
+        if error is None:
+            self.release()
         return result
 
 
@@ -718,13 +857,20 @@ class RolloutReadSnapshot:
     thread_id: str
     checkpoint_ns: str
     manifest: RolloutManifest
-    connection: sqlite3.Connection
+    _connection: _RolloutSQLiteConnection
     file_lock: _RolloutFileLock
     # 本次快照建立时已由 catalog 解析的物理节点；关闭后不得借用于 detail 读取。
     thread_node: Path
     sessions_root: Path
     frozen_copy: bool = False
     _closed: bool = False
+    activation_schema_verified: bool = field(default=False, init=False, repr=False)
+
+    @property
+    def connection(self) -> _RolloutSQLiteConnection:
+        if self._closed:
+            raise RuntimeError("rollout read snapshot 已关闭")
+        return self._connection
 
     @property
     def jsonl_path(self) -> Path:
@@ -749,8 +895,12 @@ class RolloutReadSnapshot:
         # 逆序释放；任一步失败仍执行其余释放，并保留完整异常链。
         with ExitStack() as cleanup:
             cleanup.callback(self.file_lock.release)
-            cleanup.callback(self.connection.close)
-            self.connection.rollback()
+            try:
+                self._connection.rollback()
+            except BaseException:
+                self._connection.close()
+                raise
+            self._connection.release()
 
     def __enter__(self) -> Self:
         if self._closed:

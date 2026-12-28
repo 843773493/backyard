@@ -21,8 +21,16 @@ from app.services.infrastructure.rollout_context.storage.catalog.history_scope i
     read_local_scopes,
     require_historical_scope,
 )
+from app.services.infrastructure.rollout_context.storage.catalog.integrity import (
+    validate_catalog_projection,
+)
 from app.services.infrastructure.rollout_context.storage.catalog.item_reader import (
-    RolloutCanonicalReadMixin,
+    CATALOG_READ_COLUMNS,
+    CATALOG_READ_JOINS,
+    validate_catalog_read_boundary,
+)
+from app.services.infrastructure.rollout_context.storage.migrations.v4_jsonl_to_v5_jsonl import (
+    read_v4_item,
 )
 from app.services.infrastructure.rollout_context.storage.serialization import (
     canonical_json_text,
@@ -31,23 +39,6 @@ from app.services.infrastructure.rollout_context.storage.serialization import (
 _FIELDS = ("request_hash_preimage", "tool_snapshot", "tool_set_refs", "seal_binding")
 _FORMAT = "assembly_content_v2"
 _PACKED_FIELDS = ("selection", "refs", "contributions")
-
-
-def _canonical_item_locator(
-    connection: sqlite3.Connection, item_id: str, owner: tuple[str, str],
-) -> tuple[int, int, int]:
-    locator = connection.execute(
-        "SELECT i.item_sequence,i.jsonl_offset,i.jsonl_length,e.session_id,e.thread_id,"
-        "i.execution_id,i.turn_scope,i.turn_id "
-        "FROM item_catalog i LEFT JOIN executions e ON e.execution_id=i.execution_id WHERE i.item_id=?",
-        (item_id,),
-    ).fetchone()
-    # 没有 execution 的环境事件仍须属于本地已验证范围。
-    if locator is None or (locator[5] is not None and locator[3:5] != owner) or (
-        locator[5] is None and locator[6:] != ("ambient", None)
-    ):
-        raise ValueError(f"source-mismatch: assembly canonical owner/locator 不一致: {item_id}")
-    return locator[:3]
 
 
 class _AssemblyContentStore(ExitStack):
@@ -76,7 +67,21 @@ class _AssemblyContentStore(ExitStack):
         if historical_owner not in self._validated_scopes:
             require_historical_scope(self.connection, *historical_owner)
             self._validated_scopes.add(historical_owner)
-        locator = _canonical_item_locator(self.connection, canonical_item_id, historical_owner)
+        locator = self.connection.execute(
+            "SELECT item.item_sequence,item.jsonl_offset,item.jsonl_length,item.content_hash,item.payload_length,"
+            "item.source_revision,item.projection_manifest_json,item.tool_call_id,"
+            + CATALOG_READ_COLUMNS + CATALOG_READ_JOINS
+            + "WHERE item.item_id=? AND ((execution.session_id=? AND execution.thread_id=?) OR "
+            "(item.execution_id IS NULL AND item.turn_scope='ambient' AND item.turn_id IS NULL))",
+            (canonical_item_id, *historical_owner),
+        ).fetchone()
+        if locator is None:
+            raise ValueError(f"source-mismatch: assembly canonical owner/locator 不一致: {canonical_item_id}")
+        sequence, offset, length, digest, payload_length, revision, manifest, tool, *boundary = locator
+        validate_catalog_read_boundary(
+            self.connection, boundary, item_id=canonical_item_id, offset=offset, length=length,
+            validated_commits=self._validated_commits, validated_scopes=self._validated_scopes,
+        )
         stream = self._canonical_stream
         if stream is None:
             # 单次内容构建/恢复共用一个句柄；ExitStack 保证成功或异常退出都关闭。
@@ -86,16 +91,19 @@ class _AssemblyContentStore(ExitStack):
                 self.jsonl = Path(database_path).with_name("rollout.jsonl")
             stream = self.enter_context(self.jsonl.open("rb"))
             self._canonical_stream = stream
-        item = RolloutCanonicalReadMixin._read_item_at(
-            self.connection, stream, sequence=locator[0], offset=locator[1], length=locator[2],
-            validated_commits=self._validated_commits,
-            validated_scopes=self._validated_scopes,
+        stream.seek(offset)
+        item = read_v4_item(
+            stream.read(length), sequence=sequence, item_id=canonical_item_id, catalog_hash=digest,
+            payload_length=payload_length, source_revision=revision,
+        )
+        validate_catalog_projection(
+            item, connection=self.connection, projection_manifest_json=manifest, tool_call_id=tool,
             encode_manifest=lambda item: canonical_json_text(item.projection_manifest()),
-            relation_query=(
+            relation_rows=self.connection.execute(
                 "SELECT canonical_relation_ordinal,relation,target_ref FROM item_relations "
-                "WHERE canonical_item_id=(SELECT item_id FROM item_catalog WHERE item_sequence=?) "
-                "AND source_ref=canonical_item_id ORDER BY canonical_relation_ordinal"
-            ),
+                "WHERE canonical_item_id=? AND source_ref=canonical_item_id ORDER BY canonical_relation_ordinal",
+                (canonical_item_id,),
+            ).fetchall(),
         )
         self.canonical_payloads[canonical_identity] = item.payload
         return item.payload

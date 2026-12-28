@@ -10,12 +10,6 @@ import pytest
 from langgraph.checkpoint.base import empty_checkpoint
 
 from app.agents.model_capability_routing import ProviderModelCandidate
-from app.agents.providers.wire_finalize import (
-    chat_wire_params,
-    chat_wire_profile,
-    responses_wire_params,
-    responses_wire_profile,
-)
 from app.agents.summarization.generation import CompactionGenerator, SummaryCallBudget
 from app.core.checkpoint_config import build_checkpoint_config
 from app.core.execution_admission_context import execution_admission_scope
@@ -41,6 +35,9 @@ from tests.integration.backend.sessions.rollout_context.test_compaction_generati
 )
 from tests.integration.backend.sessions.rollout_context.test_context_production_prefix import (
     production_context as production_context,  # noqa: PLC0414
+)
+from tests.integration.backend.sessions.rollout_context.test_derived_summary_request import (
+    dispatched_wires as dispatched_wires,  # noqa: PLC0414
 )
 from tests.integration.backend.sessions.rollout_context.test_derived_summary_request import (
     summary_model as summary_model,  # noqa: PLC0414
@@ -103,8 +100,8 @@ async def test_simulated_candidate_matches_final_frozen_request_without_early_se
         assert simulated.wire_request == actual.request.wire_request
         assert connection.execute("SELECT COUNT(*) FROM context_assemblies").fetchone() == before
         receipt = saver.seal_context_for_provider(actual)
-        assert receipt["snapshot"].request_hash_preimage == simulated.wire_request
-        assert "保留本次新输入" in str(receipt["snapshot"].request_hash_preimage)
+        assert receipt["wire_request"] == simulated.wire_request
+        assert "保留本次新输入" in str(receipt["wire_request"])
         assert controller.transport.hit_counts == {0: 1}
 
 
@@ -136,7 +133,7 @@ async def model_preparation_case(generation_case, compaction_runtime_case, produ
     saver, session, thread, connection, model, controller, activation, _freeze = generation_case
     compactor, registry, _handler, recipe, _preparations = compaction_runtime_case
     workload = getattr(request, "param", None)
-    media_mode = workload if workload in {"old-media", "new-media"} else None
+    media_mode = workload in {"old-media", "new-media", "exact-media"}
     if media_mode:
         model.image_input_replay = True
     # 先接受旧内容再接受新目标；摘要只能替换最新用户输入以前的闭合范围。
@@ -146,7 +143,7 @@ async def model_preparation_case(generation_case, compaction_runtime_case, produ
     for label, text in (("large-history", "需要保留的旧约束。" * history_size), ("current-goal", current_goal)):
         payload = ([{"type": "text", "text": text},
                     {"type": "image_url", "image_url": {"url": "data:image/png;base64,eA=="}}]
-                   if media_mode and (label == "large-history" or media_mode == "new-media") else text)
+                   if media_mode and (label == "large-history" or workload != "old-media") else text)
         accepted = saver.accept_turn(
             session, thread_id=thread, accepted_ingress_id=label, acceptance_idempotency_key=f"accept:{label}",
             job_id=f"job:{label}", admission_idempotency_key=f"admit:{label}", payload=payload,
@@ -176,7 +173,7 @@ async def model_preparation_case(generation_case, compaction_runtime_case, produ
         context_source_manager=production_context[4], tool_set_producer=producer,
         resource_activation=activation, context_read_admission=nullcontext,
         context_control_admission=lambda *_args: nullcontext(), compaction_runtime=compactor,
-        agent_id="default",
+        agent_id="default", exact_replay=workload == "exact-media",
     )
     create_model_call_agent(model, execution=execution, tools=[])
     with (session_thread_owner_scope(MutationIntentOwner(session, thread), langgraph_thread_id=thread),
@@ -198,7 +195,7 @@ async def model_preparation_case(generation_case, compaction_runtime_case, produ
                 ))
             model.profile = {**(model.profile or {}), "max_input_tokens": 1000000, "context_window": None}
             baseline = await execution._aprepare(incoming("baseline"))
-            tokens = estimate_wire_input(baseline["snapshot"].request_hash_preimage).known_tokens
+            tokens = estimate_wire_input(baseline["wire_request"]).known_tokens
             assert tokens is not None and tokens > 1000
             assert not controller.installed
             yield execution, incoming, model, tokens, enabled, compactor, registry, connection, controller, session, thread
@@ -210,7 +207,7 @@ async def model_preparation_case(generation_case, compaction_runtime_case, produ
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("automatic", [False, True])
-async def test_manual_ready_candidate_is_adopted_below_auto_threshold(model_preparation_case, automatic):
+async def test_manual_ready_candidate_is_adopted_below_auto_threshold(model_preparation_case, automatic, monkeypatch):
     from contextlib import asynccontextmanager
     from types import SimpleNamespace
 
@@ -265,10 +262,24 @@ async def test_manual_ready_candidate_is_adopted_below_auto_threshold(model_prep
     cold = RolloutCompactionCandidates(execution._checkpointer._storage)
     ready = cold.latest_ready(session, thread, include_automatic=False)
     assert ready.frozen == frozen and ready.result == result and ready.apply_on_next_request
-    with execution.graph_request_scope() as adopted:
-        prepared = await execution._aprepare(incoming("manual-next-request"))
-        assert adopted() is not None
-    wire = str(prepared["snapshot"].request_hash_preimage)
+    store = execution._checkpointer._storage.compactions
+    latest = store.latest_ready
+    shared_reads = []
+
+    def read_selection(*args, **kwargs):
+        snapshot = kwargs["snapshot"]
+        assert snapshot.connection.in_transaction
+        assert (snapshot.session_id, snapshot.thread_id) == (session, thread)
+        shared_reads.append(kwargs["include_automatic"])
+        return latest(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "latest_ready", read_selection)
+        with execution.graph_request_scope() as adopted:
+            prepared = await execution._aprepare(incoming("manual-next-request"))
+            assert adopted() is not None
+    assert shared_reads == [automatic]
+    wire = str(prepared["wire_request"])
     assert "保留新的最终目标" in wire
     assert "需要保留的旧约束。" * 10 not in wire
     assert compactor.ready(owner, include_automatic=False) is None
@@ -326,7 +337,7 @@ async def test_background_successor_inherits_unconsumed_manual_intent_before_nex
     with execution.graph_request_scope() as adopted:
         prepared = await execution._aprepare(incoming("manual-successor-next-request"))
         assert adopted() is not None
-    wire = str(prepared["snapshot"].request_hash_preimage)
+    wire = str(prepared["wire_request"])
     assert "保留新的最终目标" in wire and "需要保留的旧约束。" * 10 not in wire
     assert connection.execute("SELECT candidate_id FROM context_compaction_candidates WHERE applied_view_id IS NOT NULL").fetchall() == [(frozen.candidate_id,)]
     assert connection.execute("SELECT discarded_reason FROM context_compaction_candidates WHERE candidate_id=?",
@@ -338,7 +349,7 @@ async def test_background_successor_inherits_unconsumed_manual_intent_before_nex
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("observation_failure", [False, True], ids=["normal", "observation-failure"])
-async def test_model_preparation_starts_background_then_adopts_ready_without_second_summary(model_preparation_case, monkeypatch, observation_failure):
+async def test_model_preparation_starts_background_then_adopts_ready_without_second_summary(model_preparation_case, monkeypatch, observation_failure, dispatched_wires):
     import math
 
     from app.agents import model_call_execution
@@ -375,7 +386,7 @@ async def test_model_preparation_starts_background_then_adopts_ready_without_sec
     with execution.graph_request_scope() as adopted:
         ready_to_send = await execution._aprepare(incoming("prepare-threshold"))
         assert adopted() is None
-    assert "保留新的最终目标" in str(ready_to_send["snapshot"].request_hash_preimage)
+    assert "保留新的最终目标" in str(ready_to_send["wire_request"])
     handles = registry.list_handles(session)
     assert len(handles) == 1
     assert connection.execute("SELECT applied_view_id FROM context_compaction_candidates WHERE task_id=?", (handles[0].task_id,)).fetchone() == (None,)
@@ -388,11 +399,7 @@ async def test_model_preparation_starts_background_then_adopts_ready_without_sec
     ref, namespace, _deadline = CompactionTaskHandler.descriptor_input(handles[0].descriptor)
     with RolloutCheckpointSaver(saver._storage.storage.sessions_dir) as cold:
         task_input = cold._storage.compactions.read_task_input(session, _thread, ref, checkpoint_ns=namespace)
-        instruction = str(cold.read_context_for_dispatch(
-            summary.dispatch_ref,
-            wire_profile=responses_wire_profile(model) if summary.dispatch_ref.target_format == "responses" else chat_wire_profile(model),
-            wire_params=responses_wire_params(model, kwargs={}) if summary.dispatch_ref.target_format == "responses" else chat_wire_params(model, stop=None, kwargs={}, stream=True),
-        )["snapshot"].request_hash_preimage["messages"][-1]["content"])
+    instruction = str(dispatched_wires[summary.dispatch_ref.assembly_id]["messages"][-1]["content"])
     target = task_input.target_constraint
     assert target["capacity"] == prepared.capacity.model_dump(mode="json")
     assert target["retained_input_tokens"] == retained.estimate.input_tokens
@@ -419,8 +426,8 @@ async def test_model_preparation_starts_background_then_adopts_ready_without_sec
         assert adopted() is not None
     # ready 后低于最晚位置仍采用；同一控制准入只做采用前与最终 seal 两次投影。
     assert len(preparations) == 2
-    assert "保留新的最终目标" in str(compacted["snapshot"].request_hash_preimage)
-    assert "需要保留的旧约束。" * 10 not in str(compacted["snapshot"].request_hash_preimage)
+    assert "保留新的最终目标" in str(compacted["wire_request"])
+    assert "需要保留的旧约束。" * 10 not in str(compacted["wire_request"])
     # 比较两份真实 seal 的同一保留尾部，不能以相同正文替代来源身份。
     excluded = frozenset(ref.ref_id for ref in frozen.refs)
     before_evidence = sealed_canonical_token_evidence(ready_to_send["snapshot"], excluded_item_ids=excluded)
@@ -467,7 +474,7 @@ async def test_optional_ready_capability_rejection_preserves_sendable_original_r
                 await execution._aprepare(incoming("capability-required"))
         else:
             result = await execution._aprepare(incoming("capability-optional"))
-            assert "需要保留的旧约束。" * 10 in str(result["snapshot"].request_hash_preimage)
+            assert "需要保留的旧约束。" * 10 in str(result["wire_request"])
         assert adopted() is None
     assert connection.execute("SELECT applied_view_id FROM context_compaction_candidates WHERE candidate_id=?",
                               (frozen.candidate_id,)).fetchone() == (None,)
@@ -486,7 +493,7 @@ async def test_model_preparation_auto_disabled_preserves_capacity_boundary(model
     with execution.graph_request_scope() as adopted:
         if allowed:
             result = await execution._aprepare(incoming("disabled"))
-            assert "保留新的最终目标" in str(result["snapshot"].request_hash_preimage)
+            assert "保留新的最终目标" in str(result["wire_request"])
         else:
             with pytest.raises(ContextCapacityError):
                 await execution._aprepare(incoming("disabled-overflow"))
@@ -556,7 +563,7 @@ async def test_actual_background_model_wait_keeps_policy_without_qualified_cycle
             async with asyncio.timeout(30):
                 result = await task
             assert adopted() is not None
-        assert "工具循环结束后的详细回复。" in str(result["snapshot"].request_hash_preimage)
+        assert "工具循环结束后的详细回复。" in str(result["wire_request"])
         status = compactor.status(owner)
         assert status["policy"]["prepare_fraction"] == 0.80
         assert status["effective_prepare_fraction"] == 0.80
@@ -609,7 +616,7 @@ async def test_ready_old_media_summary_allows_text_model_but_new_media_still_req
             else:
                 prepared = await execution._aprepare(incoming("old-media-replaced"))
                 assert adopted() is not None
-                wire = prepared["snapshot"].request_hash_preimage
+                wire = prepared["wire_request"]
                 assert "image_url" not in str(wire)
                 assert "保留新的最终目标" in str(wire)
         assert controller.transport.hit_counts == {0: 1}
@@ -618,7 +625,7 @@ async def test_ready_old_media_summary_allows_text_model_but_new_media_still_req
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("model_preparation_case", ["new-media"], indirect=True)
+@pytest.mark.parametrize("model_preparation_case", ["exact-media"], indirect=True)
 async def test_sealed_retry_rechecks_actual_model_capabilities_without_resealing(model_preparation_case):
     from app.agents.model_capability_routing import (
         _SELECTED_PROVIDER,
@@ -629,7 +636,8 @@ async def test_sealed_retry_rechecks_actual_model_capabilities_without_resealing
     execution, incoming, model, _tokens, _enabled, _compactor, _registry, connection, controller, _session, _thread = model_preparation_case
     with execution.graph_request_scope():
         first = await execution._aprepare(incoming("sealed-media-retry"))
-    assert "image_url" in str(first["snapshot"].request_hash_preimage)
+    assert "image_url" in str(first["wire_request"])
+    assert first["snapshot"].request_hash is not None and first["snapshot"].request_hash_preimage == first["wire_request"]
     before = connection.execute("SELECT assembly_id,request_hash FROM context_assemblies ORDER BY rowid").fetchall()
     selected = _SELECTED_PROVIDER.set(ProviderModelCandidate("summary", "summary", model, frozenset({"text_input"})))
     try:
@@ -665,8 +673,8 @@ async def test_insufficient_ready_candidate_is_only_simulated_before_one_complet
     with execution.graph_request_scope() as adopted:
         result = await execution._aprepare(incoming("complete-successor"))
         assert adopted() is not None
-    assert "保留新的最终目标" in str(result["snapshot"].request_hash_preimage)
-    assert "需要保留的旧约束。" * 10 not in str(result["snapshot"].request_hash_preimage)
+    assert "保留新的最终目标" in str(result["wire_request"])
+    assert "需要保留的旧约束。" * 10 not in str(result["wire_request"])
     assert connection.execute("SELECT applied_view_id FROM context_compaction_candidates WHERE candidate_id=?",
                               (first.candidate_id,)).fetchone() == (None,)
     applied = connection.execute(
@@ -756,8 +764,8 @@ async def test_inflight_old_prefix_gets_one_successor_with_shared_deadline_and_o
         assert adoptions == [second.task_id]
         assert applied == [(second.task_id, first.task_id)]
         assert connection.execute("SELECT head_view_id FROM branches WHERE status='active'").fetchall() != before
-        assert "保留新的最终目标" in str(result["snapshot"].request_hash_preimage)
-        assert "需要保留的旧约束。" * 10 not in str(result["snapshot"].request_hash_preimage)
+        assert "保留新的最终目标" in str(result["wire_request"])
+        assert "需要保留的旧约束。" * 10 not in str(result["wire_request"])
     finally:
         release.set()
         if task is not None and not task.done():
@@ -796,9 +804,9 @@ async def test_real_400k_to_200k_routing_reprepares_and_compacts_only_for_actual
     monkeypatch.setattr("app.agents.model_capability_routing.dispatch_custom_event", lambda name, payload: events.append((name, payload)))
     project = execution._project_prepared
 
-    def record_projection(request, prepared):
-        receipts.append(prepared["snapshot"])
-        return project(request, prepared)
+    def record_projection(prepared):
+        receipts.append(prepared)
+        return project(prepared)
 
     monkeypatch.setattr(execution, "_project_prepared", record_projection)
     controller.ensure_installed()
@@ -807,7 +815,11 @@ async def test_real_400k_to_200k_routing_reprepares_and_compacts_only_for_actual
     def first_failure(request):
         requests.append(json.loads(request.content))
         if len(requests) == 1:
-            assert connection.execute("SELECT COUNT(*) FROM context_compaction_candidates WHERE applied_view_id IS NOT NULL").fetchone() == (0,)
+            # 同步派发在工作线程运行，观察点须就地打开只读事务。
+            with execution._checkpointer._storage.storage.read_connection(session, thread, "") as reader:
+                assert reader.execute(
+                    "SELECT COUNT(*) FROM context_compaction_candidates WHERE applied_view_id IS NOT NULL"
+                ).fetchone() == (0,)
             return httpx.Response(401, json={"error": {"message": "首选 Provider 拒绝本次凭据", "type": "authentication_error"}}, request=request)
 
     async def fail_then_replay(request, **kwargs):
@@ -828,14 +840,14 @@ async def test_real_400k_to_200k_routing_reprepares_and_compacts_only_for_actual
                   await asyncio.to_thread(routing.wrap_model_call, incoming("actual-fallback"), execution.execute))
         assert adopted() is not None, {"requests": len(requests), "events": events, "receipts": len(receipts), "response": result}
     assert result.result[0].text
-    assert len(receipts) == 2 and receipts[0].provider_version != receipts[1].provider_version
-    assert receipts[0].request_hash != receipts[1].request_hash
-    assert "需要保留的旧约束。" * 10 in str(receipts[0].request_hash_preimage)
-    assert "需要保留的旧约束。" * 10 not in str(receipts[1].request_hash_preimage)
-    assert "保留新的最终目标" in str(receipts[1].request_hash_preimage)
+    assert len(receipts) == 2 and receipts[0]["snapshot"].provider_version != receipts[1]["snapshot"].provider_version
+    assert receipts[0]["assembly_id"] != receipts[1]["assembly_id"]
+    assert "需要保留的旧约束。" * 10 in str(receipts[0]["wire_request"])
+    assert "需要保留的旧约束。" * 10 not in str(receipts[1]["wire_request"])
+    assert "保留新的最终目标" in str(receipts[1]["wire_request"])
     assert len(requests) == 3
-    assert receipts[0].request_hash_preimage["messages"] == requests[0]["messages"]
-    assert receipts[1].request_hash_preimage["messages"] == requests[-1]["messages"]
+    assert receipts[0]["wire_request"]["messages"] == requests[0]["messages"]
+    assert receipts[1]["wire_request"]["messages"] == requests[-1]["messages"]
     assert connection.execute("SELECT COUNT(*) FROM context_compaction_candidates WHERE applied_view_id IS NOT NULL").fetchone() == (1,)
     assert len(events) == 1 and events[0][1]["provider_id"] == "summary"
     assert controller.transport.hit_counts == {0: 2}
@@ -848,7 +860,7 @@ async def test_real_400k_to_200k_routing_reprepares_and_compacts_only_for_actual
     (False, True, False), (True, True, False), (True, True, True), (True, False, False),
 ])
 async def test_sdk_overflow_compacts_once_and_preserves_failed_request(
-    model_preparation_case, monkeypatch, known_capacity, automatic, repeated_overflow, asynchronous,
+    model_preparation_case, monkeypatch, known_capacity, automatic, repeated_overflow, asynchronous, dispatched_wires,
 ):
     import json
 
@@ -912,13 +924,13 @@ async def test_sdk_overflow_compacts_once_and_preserves_failed_request(
     first = execution._checkpointer._storage.assemblies.read_context_assembly(
         session, thread, assembly_id=snapshots[0][0], checkpoint_ns="",
     )[0]
-    assert first.request_hash_preimage["messages"] == requests[0]["messages"]
+    assert dispatched_wires[first.assembly_id]["messages"] == requests[0]["messages"]
     if automatic:
         final = execution._checkpointer._storage.assemblies.read_context_assembly(
             session, thread, assembly_id=snapshots[-1][0], checkpoint_ns="",
         )[0]
-        assert first.request_hash != final.request_hash
-        assert final.request_hash_preimage["messages"] == requests[-1]["messages"]
+        assert first.assembly_id != final.assembly_id
+        assert dispatched_wires[final.assembly_id]["messages"] == requests[-1]["messages"]
         assert "保留新的最终目标" in str(requests[-1])
         assert "需要保留的旧约束。" * 10 not in str(requests[-1])
         assert model.profile["max_input_tokens"] == expected_capacity and model.profile["context_window"] is None
@@ -951,9 +963,9 @@ async def test_all_models_reject_irreducible_latest_input_without_adopting_insuf
 
     project = execution._project_prepared
 
-    def record(request, prepared):
+    def record(prepared):
         main_sends.append(prepared["snapshot"])
-        return project(request, prepared)
+        return project(prepared)
 
     monkeypatch.setattr("app.agents.model_capability_routing.adispatch_custom_event", report)
     monkeypatch.setattr(execution, "_project_prepared", record)

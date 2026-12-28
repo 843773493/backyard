@@ -4,7 +4,8 @@ import copy
 import json
 import re
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from hashlib import sha256
 from pathlib import Path
 from typing import Literal, cast
 
@@ -69,6 +70,7 @@ class ModelStreamCassette:
     interactions: tuple[Interaction, ...]
     path: Path | None
     raw: dict[str, object]
+    source_digest: bytes | None = field(default=None, repr=False, compare=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -200,12 +202,17 @@ def _interaction(
     )
 
 
-def load_cassette(path: Path | str) -> ModelStreamCassette:
+def load_cassette(path: Path | str, *, previous: ModelStreamCassette | None = None) -> ModelStreamCassette:
     resolved_path = Path(path).expanduser().resolve()
     if not resolved_path.is_file():
         raise FileNotFoundError(f"模型 stream asset 不存在: {resolved_path}")
+    # 控制端会在运行中追加计划或替换响应。核对实际内容，摘要和校验始终使用同一次读取。
+    data = resolved_path.read_bytes()
+    digest = sha256(data).digest()
+    if previous is not None and previous.path == resolved_path and previous.source_digest == digest:
+        return previous
     try:
-        parsed: object = json.loads(resolved_path.read_text(encoding="utf-8"))
+        parsed: object = json.loads(data.decode("utf-8"))
     except json.JSONDecodeError as error:
         raise ModelStreamAssetError(
             f"模型 stream asset 不是合法 JSON: path={resolved_path}"
@@ -264,6 +271,7 @@ def load_cassette(path: Path | str) -> ModelStreamCassette:
         interactions=interactions,
         path=resolved_path,
         raw=raw,
+        source_digest=digest,
     )
 
 

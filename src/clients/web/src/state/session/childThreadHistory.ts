@@ -1,7 +1,6 @@
 import type { TurnHistoryPage } from "../../types/protocol";
 import { mergeInternalExecutions, type InternalExecutionRecord } from "./internalExecutionHistory";
-import { mergeCanonicalItems } from "../timeline/responseItems";
-import { keepActivityWindow, type ActivityOutline, type ActivityPageDirection } from "./turnBodyRetention";
+import { keepActivityWindow, mergeTurnFragment, type ActivityOutline, type ActivityPageDirection } from "./turnBodyRetention";
 
 export type ChildThreadHistoryPage = Omit<TurnHistoryPage, "internal_executions" | "items"> & {
   internal_executions?: InternalExecutionRecord[];
@@ -24,10 +23,7 @@ export function mergeChildThreadHistory(previous: ChildThreadHistoryPage | null,
   for (const turn of page.items) {
     const current = turns.get(turn.turn_id);
     if (fragment && current && (committedAt === undefined || current.execution_id && current.execution_id === turn.execution_id)) {
-      const parts = turn.response_items ?? [];
-      const combined = mergeCanonicalItems(current.response_items ?? [], parts);
-      turns.set(turn.turn_id, {...current, ...(direction ? keepActivityWindow(current.activityOutline, page, direction, parts, combined)
-        : { response_items: combined })});
+      turns.set(turn.turn_id, { ...current, ...mergeTurnFragment(current, turn, page, direction) });
     }
     else if (!fragment) turns.set(turn.turn_id, turn);
   }
@@ -38,7 +34,7 @@ export function mergeChildThreadHistory(previous: ChildThreadHistoryPage | null,
       .map(execution => {
         const incoming = direction && page.internal_executions?.find(item => item.execution_id === execution.execution_id);
         return direction && incoming ? { ...execution, ...keepActivityWindow(execution.activityOutline, page, direction,
-          incoming.response_items, execution.response_items) } : execution;
+          incoming, execution.response_items) } : execution;
       })
       .sort((left, right) => left.created_at.localeCompare(right.created_at)),
   };

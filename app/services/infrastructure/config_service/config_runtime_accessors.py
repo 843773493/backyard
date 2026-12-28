@@ -1,9 +1,9 @@
-"""ConfigRuntimeAccessorsMixin：ConfigService 的事件游标、agent-runtime 与标量访问器方法族（纯搬迁）。"""
+"""读取配置事件游标、Agent 运行参数与工作区配置项。"""
 
 from __future__ import annotations
 
 import os
-from collections.abc import Callable
+from collections.abc import Mapping
 from typing import Any, Literal
 
 from app.domain.context_compaction import CompactionPolicy
@@ -15,11 +15,10 @@ from app.services.infrastructure.compaction_policy.models import (
 from app.services.infrastructure.resource_platform.observation.source_update_policy import (
     SourceUpdatePolicy,
 )
+from configs.inheritance.values import thaw
 
 
 class ConfigRuntimeAccessorsMixin:
-    _get_effective_config: Callable[[], dict[str, Any]]
-
     def get_llm_request_log_limits(self, task_type: str | None) -> tuple[int, int]:
         active = self.get_active_snapshot()
         retention = active.read_only.get("logging", {}).get("llm_requests", {}).get("retention", {})
@@ -76,7 +75,7 @@ class ConfigRuntimeAccessorsMixin:
 
     def get_source_message_grouping(self) -> Literal["aggregate", "separate"]:
         """读取本次准备使用的分组；sealed assembly 不读取当前配置。"""
-        value = self._get_effective_config()["context"]["source_messages"]["grouping"]
+        value = self.get_active_snapshot().read_only["context"]["source_messages"]["grouping"]
         if value not in {"aggregate", "separate"}:
             raise ValueError("context.source_messages.grouping 必须是 aggregate 或 separate")
         return value
@@ -86,13 +85,13 @@ class ConfigRuntimeAccessorsMixin:
         return CompactionPolicy.from_override(self.get_compaction_apply_override())
 
     def get_browser_recording_max_bytes(self) -> int:
-        value = self._read_runtime_value(("browser", "recording_max_bytes"))
+        value = self.get_active_snapshot().read_only["runtime"]["browser"]["recording_max_bytes"]
         if type(value) is not int:
             raise ValueError("runtime.browser.recording_max_bytes 必须是整数")
         return value
 
     def get_compaction_apply_override(self) -> float | None:
-        return self._get_effective_config()["context"].get("compaction", {}).get("apply_fraction")
+        return self.get_snapshot().read_only["context"].get("compaction", {}).get("apply_fraction")
 
     def get_compaction_trusted_catalog_sources(
         self,
@@ -100,17 +99,17 @@ class ConfigRuntimeAccessorsMixin:
         raw_sources = self._read_runtime_value(
             ("compaction", "catalog", "trusted_sources")
         )
-        return parse_trusted_catalog_sources(raw_sources)
+        return parse_trusted_catalog_sources(thaw(raw_sources))
 
     def is_automatic_compaction_enabled(self) -> bool:
-        return self._get_effective_config()["ui"]["auto_summarize"]
+        return self.get_snapshot().read_only["ui"]["auto_summarize"]
 
     def get_bundled_skill_groups(self) -> tuple[str, ...]:
-        return tuple(self._get_effective_config()["resources"]["skill_sources"]["bundled_groups"])
+        return self.get_snapshot().read_only["resources"]["skill_sources"]["bundled_groups"]
 
     def get_gateway_skill_update_policy(self) -> SourceUpdatePolicy:
         return SourceUpdatePolicy.model_validate(
-            self._get_effective_config()["resources"]["skill_sources"]["gateway_updates"]
+            self.get_active_snapshot().read_only["resources"]["skill_sources"]["gateway_updates"]
         )
 
     def get_agent_run_timeout_seconds(self) -> float:
@@ -127,15 +126,15 @@ class ConfigRuntimeAccessorsMixin:
         return float(value)
 
     def get_session_stop_policy(self, profile: Literal["interrupt", "stop"]) -> SessionStopPolicy:
-        policy = SessionStopPolicy.model_validate(self._read_runtime_value(("session_stop", profile)))
+        policy = SessionStopPolicy.model_validate(self.get_active_snapshot().read_only["runtime"]["session_stop"][profile])
         if profile == "stop" and policy.jobs == "interrupt":
             raise ValueError("stop 策略的 jobs 必须是 cancel 或 delete")
         return policy
 
     def _read_runtime_value(self, path: tuple[str, ...]) -> object:
-        current: object = self._get_effective_config().get("runtime", {})
+        current = self.get_snapshot().read_only.get("runtime", {})
         for key in path:
-            if not isinstance(current, dict):
+            if not isinstance(current, Mapping):
                 raise ValueError(
                     f"运行时配置路径不是对象: runtime.{'.'.join(path)}"
                 )
@@ -148,13 +147,13 @@ class ConfigRuntimeAccessorsMixin:
 
     def get_debug_runtime_config(self) -> dict[str, Any]:
         """返回经过边界校验的源码调试运行时配置。"""
-        runtime = self._get_effective_config().get("runtime", {})
+        runtime = self.get_snapshot().read_only.get("runtime", {})
         if runtime is None:
             runtime = {}
-        if not isinstance(runtime, dict):
+        if not isinstance(runtime, Mapping):
             raise ValueError("runtime 配置必须是对象")
 
-        raw_debug = runtime.get("debug", {})
+        raw_debug = thaw(runtime.get("debug", {}))
         if raw_debug is None:
             raw_debug = {}
         if not isinstance(raw_debug, dict):

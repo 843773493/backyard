@@ -15,7 +15,10 @@ from app.core.identifier import create_prefixed_id
 from app.core.job_event_bus import EventType, JobEventBus
 from app.core.path_utils import workspace_context
 from app.core.workspace_identity import load_or_create_workspace_id
-from app.domain.itemized.execution_admission import InternalExecutionIntent
+from app.domain.itemized.execution_admission import (
+    InternalExecutionIntent,
+    TurnExecutionInterrupt,
+)
 from app.domain.itemized.execution_queue import (
     ExecutionQueueInput,
     QueueOrderConflictError,
@@ -341,7 +344,7 @@ async def test_stopped_background_request_is_cancelled_before_executor_and_queue
     queue_case: QueueCase, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     case = queue_case
-    await case.jobs.control_thread_advancement(case.session_id, case.thread_id, action="pause", expected_execution_id=None)
+    paused = await case.jobs.control_thread_advancement(case.session_id, case.thread_id, action="pause")
     obsolete = case.accept_internal("已经关闭的持续任务", background=True)
     following = case.accept_internal("另一个有效任务", background=True)
     obsolete_id = obsolete.cursor.admission.job_id
@@ -352,7 +355,7 @@ async def test_stopped_background_request_is_cancelled_before_executor_and_queue
     monkeypatch.setattr(case.jobs, "_dispatch_guard", dispatch_guard)
     await case.jobs.list_pending(case.session_id)
     assert case.executor.started.empty()
-    await case.jobs.control_thread_advancement(case.session_id, case.thread_id, action="resume", expected_execution_id=None)
+    await case.jobs.control_thread_advancement(case.session_id, case.thread_id, action="resume", expected_pause_id=paused.pause_id)
     assert await asyncio.wait_for(case.executor.started.get(), 5) == following_id
     frozen = case.saver.execution_queue_record(case.session_id, case.thread_id, obsolete_id)
     assert (frozen.phase, frozen.outcome) == ("terminal", "cancelled")
@@ -422,7 +425,8 @@ async def test_started_event_failure_commits_terminal_before_next_job(queue_case
     record = case.saver.execution_queue_record(case.session_id, case.thread_id, job_id)
     assert (record.phase, record.outcome) == ("terminal", "failed")
     terminal = case.saver.execution_terminal_result(record.cursor.admission)
-    assert "启动事件持久化失败" in terminal.failure["message"]
+    assert "执行系统 I/O 失败" in terminal.failure["message"] and "OSError" in terminal.failure["message"]
+    assert "启动事件持久化失败" not in terminal.failure["message"]
 
     next_message = case.accept("启动失败后的下一条")
     await case.start(*next_message)
@@ -513,6 +517,11 @@ async def test_startup_does_not_resume_interrupted_execution_before_first_model(
         job_id=identity.job_id, execution_id=admission.execution_id, started_at=record.turn_started_at,
     )
     interrupt_id = create_prefixed_id("intr")
+    request = TurnExecutionInterrupt(
+        admission, interrupt_id, "user_requested", "正在停止原执行",
+        {"checkpoint_event_id": interrupt_id, "source": "user_interrupt", "user_initiated": True},
+    )
+    assert case.messages.request_turn_execution_interrupt(request) == request
     await stream.commit(
         "interrupt.requested", {"interrupt_request_id": interrupt_id, "reason": "user_requested"},
         event_id=interrupt_id,
@@ -535,12 +544,15 @@ async def test_startup_does_not_resume_interrupted_execution_before_first_model(
         await case.jobs.start_restored_executions()
 
     assert case.executor.started.empty() and case.jobs._thread_current_job == {}
-    assert case.saver.execution_terminal_result(admission).outcome == "cancelled"
+    outcome = case.saver.execution_terminal_result(admission)
+    assert outcome.outcome == "execution_lost" and outcome.after_interrupt_requested
+    assert outcome.interrupt_request_id == interrupt_id
     events = await cold_streams.list_events(session_id=case.session_id, turn_stream_id=stream.turn_stream_id)
     terminal, = (event for event in events if event["type"] in {"stream.failed", "stream.interrupted"})
-    assert terminal["type"] == "stream.interrupted"
-    assert terminal["payload"]["interrupt_request_id"] == interrupt_id
-    assert terminal["payload"]["terminal_outcome"] == "cancelled"
+    assert terminal["type"] == "stream.failed"
+    assert terminal["payload"]["after_interrupt_requested"] and not terminal["payload"]["resumable"]
+    assert terminal["payload"]["terminal_outcome"] == "execution_lost"
+    assert [event["payload"]["interrupt_request_id"] for event in events if event["type"] == "interrupt.requested"] == [interrupt_id]
 
 
 @pytest.mark.asyncio
@@ -675,7 +687,7 @@ async def test_stop_keeps_user_input_but_cancels_accepted_internal_continuation(
     pending = cold.execution_queue_snapshot(case.session_id, case.thread_id)
     assert [row.cursor.admission.job_id for row in pending.records] == [user.job_id]
     assert pending.pause is not None and pending.pause.execution_id is None
-    await case.jobs.control_thread_advancement(case.session_id, case.thread_id, action="resume", expected_execution_id=None)
+    await case.jobs.control_thread_advancement(case.session_id, case.thread_id, action="resume", expected_pause_id=pending.pause.pause_id)
     assert await asyncio.wait_for(case.executor.started.get(), 5) == user.job_id
     assert case.executor.started.empty()
 

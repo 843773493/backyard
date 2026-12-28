@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import sqlite3
+from dataclasses import replace
 
 from app.core.sqlite_state import utc_now_text as _now
 from app.domain.itemized.assembly_snapshot import ContextAssemblySnapshot
 from app.domain.itemized.errors import ItemSchemaError
+from app.services.infrastructure.rollout_context.assembly.replay_retention import (
+    CLOSED_UNSENT_REQUEST,
+)
 from app.services.infrastructure.rollout_context.checkpoint.durable.context_source_control import (
     _SELECT_COLUMNS,
     _TABLE_NAME,
@@ -15,12 +19,44 @@ from app.services.infrastructure.rollout_context.checkpoint.durable.context_sour
 
 
 class ContextSourceActivationMixin:
+    def discard_unconfirmed_sources(
+        self, connection: sqlite3.Connection, snapshot: ContextAssemblySnapshot,
+    ) -> None:
+        """关闭确定未发送的最后一次采用，只撤销其可见基准，保留后来的观察与模式。"""
+        binding = snapshot.seal_binding
+        if binding is None or not binding.source_revisions:
+            return
+        if not connection.in_transaction:
+            raise RuntimeError("关闭未发送来源需要原派发事务")
+        if not connection.execute(
+            "SELECT 1 FROM context_assemblies assembly WHERE assembly.assembly_id=? "
+            "AND assembly.session_id=? AND assembly.thread_id=? "
+            f"AND ({CLOSED_UNSENT_REQUEST}) AND NOT EXISTS ("
+            "SELECT 1 FROM context_assemblies newer WHERE newer.seal_sequence>assembly.seal_sequence "
+            "AND newer.snapshot_selection_policy<>'derived_request' AND newer.session_id=assembly.session_id "
+            "AND newer.thread_id=assembly.thread_id)",
+            (snapshot.assembly_id, snapshot.session_id, snapshot.thread_id),
+        ).fetchone():
+            raise RuntimeError("context-source-seal-conflict: 仅能撤销已确认未发的末次来源应用")
+        for source in binding.source_revisions:
+            cursor = connection.execute(
+                f"UPDATE {_TABLE_NAME} SET latest_visible_committed_revision=?, "
+                "latest_visible_selection_sequence=CASE WHEN ? IS NULL THEN 0 ELSE latest_visible_selection_sequence END, "
+                "state_revision=state_revision+1, updated_at=? "
+                "WHERE session_id=? AND thread_id=? AND source_id=? AND latest_visible_committed_revision=?",
+                (source.previous_revision, source.previous_revision, _now(), snapshot.session_id, snapshot.thread_id,
+                 source.source_id, source.revision),
+            )
+            if cursor.rowcount != 1:
+                raise RuntimeError("context-source-seal-conflict: 未发送来源的应用已变化: " + source.source_id)
+
     def _apply_sealed_context_sources(
         self,
         connection: sqlite3.Connection,
         snapshot: ContextAssemblySnapshot,
         *,
         previous: ContextAssemblySnapshot | None,
+        deferred_observations: frozenset[str],
     ) -> None:
         """由唯一 assembly_sealed 事务确认 source-applied 与 prefix predecessor。
 
@@ -126,6 +162,16 @@ class ContextSourceActivationMixin:
                     ) for kind in ("activation", "delta", "rebuild"))
                 ):
                     raise ItemSchemaError("skill-selection-conflict: 选择次序与封存来源 item 不一致")
+            if source.source_id in deferred_observations:
+                # 只允许从紧邻的已采用前驱接续。先提交本次观察，再走原 seal 的精确 CAS。
+                if (rebuilding_source or stored.tracking_status != "tracked"
+                        or stored.latest_revision != stored.latest_visible_committed_revision
+                        or stored.latest_visible_committed_revision != source.previous_revision
+                        or stored.state_revision + 1 != source.expected_control_revision):
+                    raise RuntimeError("context-source-seal-conflict: 在途观察的来源前驱已变化: " + source.source_id)
+                stored = self._write_context_source_control_transaction(
+                    connection, replace(stored, latest_revision=source.revision), stored,
+                )
             if rebuilding_source and source.expected_control_revision is None:
                 raise ItemSchemaError(
                     "context-source-seal-conflict: rebuild 缺少冻结 control CAS"

@@ -1,15 +1,11 @@
-"""C7-B2 focused：tool protocol boundary preflight。
-
-唯一公共 validator（tool_protocol_boundary）接入 create_context_boundary
-chokepoint；rewind（含 replay 使用的 arewind/arewind_to_turn）经由同一
-入口验证冲突零副作用与闭合边界成功。
-"""
+"""工具协议边界的模型准入、回退与重放验证。"""
 
 from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Iterator
 from pathlib import Path
+from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
@@ -23,6 +19,10 @@ from app.core.session_thread_context import session_thread_owner_scope
 from app.domain.itemized.enums import SemanticKind
 from app.domain.itemized.epoch.tool_set import ToolSetSnapshot
 from app.domain.itemized.hashing import sha256_jcs
+from app.domain.itemized.identity.item_projection import (
+    ItemProjectionIdentity,
+    ToolResultEvidence,
+)
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.domain.itemized.records import CanonicalItemRecord, InternalDisplayProvenance
 from app.prompting.factory import PromptSection, internal_message_factory
@@ -47,7 +47,6 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.context
     ContextSourceDescriptor,
     ContextSourceManager,
 )
-from app.services.infrastructure.rollout_context.storage.catalog import integrity
 from app.services.infrastructure.rollout_context.storage.catalog.view_items.store import (
     read_members,
     replace_members,
@@ -349,19 +348,22 @@ def test_model_boundary_validates_each_body_once_and_releases_after_return(
         "messages": messages,
     }
     saver.ensure_request_items(SESSION_ID, thread, **arguments)
-    original_line = integrity.canonical_json_line
+    decode = CanonicalItemRecord.from_dict
     validations = Counter()
 
     def observe(value):
         validations[value["item_id"]] += 1
-        return original_line(value)
+        return decode(value)
 
-    monkeypatch.setattr(integrity, "canonical_json_line", observe)
+    monkeypatch.setattr(CanonicalItemRecord, "from_dict", staticmethod(observe))
     for attempt in range(2):
         validations.clear()
-        conflict, predecessor = saver.prepare_model_call_boundary(
-            SESSION_ID, thread, **arguments, validated_predecessors={},
-        )
+        with patch.object(storage.storage, "_connect", wraps=storage.storage._connect) as opened:
+            conflict, predecessor = saver.prepare_model_call_boundary(
+                SESSION_ID, thread, **arguments, validated_predecessors={},
+            )
+        # 先核实 Turn 根和工具组，再用提交后的独立快照检查闭合。
+        assert [call.kwargs.get("read_only", False) for call in opened.call_args_list] == [False, True]
         assert (conflict is None) is closed
         assert predecessor is None
         expected_items = 1 + len(messages)
@@ -455,7 +457,7 @@ def test_model_boundary_rechecks_changed_bytes_and_projection(
         damaged = before.replace("读取配置".encode(), "篡改配置".encode())
         assert damaged != before and len(damaged) == len(before)
         path.write_bytes(damaged)
-        match = "schema/content 非法"
+        match = "已接受的任务根输入与 Turn/acceptance 不一致"
     else:
         with storage.storage._connect(thread, "", session_id=SESSION_ID) as connection:
             connection.execute("UPDATE item_catalog SET tool_call_id='forged' WHERE item_id='item-user-1'")
@@ -474,17 +476,78 @@ def test_model_boundary_rechecks_changed_bytes_and_projection(
             ).fetchone() == ("forged",)
             connection.execute("UPDATE item_catalog SET tool_call_id=NULL WHERE item_id='item-user-1'")
             connection.commit()
-    original_line = integrity.canonical_json_line
+    decode = CanonicalItemRecord.from_dict
     validations = []
 
     def observe(value):
         validations.append(value["item_id"])
-        return original_line(value)
+        return decode(value)
 
-    monkeypatch.setattr(integrity, "canonical_json_line", observe)
+    monkeypatch.setattr(CanonicalItemRecord, "from_dict", staticmethod(observe))
     for _ in range(2):
         assert len(storage.storage.read_items(SESSION_ID, thread)) == 1
     assert validations == ["item-user-1", "item-user-1"]
+
+
+def test_history_receipts_keep_unknown_result_scoped_to_original_model_call(protocol_case) -> None:
+    saver, storage, thread, accepted = protocol_case
+    messages = []
+    for model_call, outcome in (("first", "unknown"), ("second", "success")):
+        messages.extend((
+            AIMessage(
+                id=f"call-{model_call}", content="", response_metadata={"model_call_id": model_call},
+                tool_calls=[{"id": "same-id", "name": "write_file", "args": {"path": model_call}}],
+            ),
+            ToolMessage(
+                id=f"result-{model_call}", tool_call_id="same-id", name="write_file", content=outcome,
+                status="error" if outcome == "unknown" else "success",
+                response_metadata={"model_call_id": model_call, "tool_outcome": outcome},
+            ),
+        ))
+    saver.ensure_request_items(
+        SESSION_ID, thread, turn_id=accepted["turn_id"], execution_id=accepted["initial_execution_id"],
+        messages=messages,
+    )
+    with storage.storage.open_read_snapshot(SESSION_ID, thread) as snapshot:
+        items = storage.storage.read_items(SESSION_ID, thread, snapshot=snapshot)
+        _, first, unknown, second, success = items
+        validate = storage.checkpoints.validate_selected_tool_boundary
+        selected = tuple(item.item_id for item in items if item != unknown)
+        assert validate(snapshot, item_ids=selected, history_gaps={unknown.item_id}) == {
+            first.item_id: {"call_item_id": first.item_id, "result_item_id": unknown.item_id, "outcome": "unknown"},
+        }
+        with pytest.raises(ToolProtocolBoundaryConflict):
+            validate(snapshot, item_ids=selected, history_gaps={success.item_id})
+        assert storage.checkpoints._unpaired_history_results(
+            snapshot.connection, {first.item_id}, (unknown, second, success),
+        ) == {unknown.item_id}
+        assert not validate(snapshot, item_ids=tuple(item.item_id for item in items), history_gaps={unknown.item_id})
+
+
+def test_history_receipt_checks_confirmed_text_result_evidence(protocol_case) -> None:
+    saver, storage, thread, accepted = protocol_case
+    saver.ensure_request_items(
+        SESSION_ID, thread, turn_id=accepted["turn_id"], execution_id=accepted["initial_execution_id"],
+        messages=[AIMessage(
+            id="call-text", content="", response_metadata={"model_call_id": "text-model"},
+            tool_calls=[{"id": "read", "name": "read_file", "args": {}}],
+        )],
+    )
+    result = CanonicalItemRecord.create(
+        item_sequence=1, item_id="text-result", semantic_kind="tool_result", wire_role="tool",
+        payload_kind="text", status="completed", payload="原始工具正文",
+        producer_ref={"producer_kind": "tool", "producer_id": "text-execution"},
+        tool_result_evidence=ToolResultEvidence("text-model:tool-call:read", "text-result", True),
+        projection_identity=ItemProjectionIdentity(model_call_id="text-model"),
+        turn_id=accepted["turn_id"], turn_scope="turn_member", message_group_id="text-message",
+    )
+    storage.executions.append_items(SESSION_ID, thread, (result,), execution_id=accepted["initial_execution_id"])
+    with storage.storage.open_read_snapshot(SESSION_ID, thread) as snapshot:
+        root, call, saved = storage.storage.read_items(SESSION_ID, thread, snapshot=snapshot)
+        assert saved.tool_result_evidence == result.tool_result_evidence
+        assert storage.checkpoints.validate_selected_tool_boundary(
+            snapshot, item_ids=(root.item_id, call.item_id), history_gaps={saved.item_id},
+        ) == {call.item_id: {"call_item_id": call.item_id, "result_item_id": saved.item_id, "outcome": "success"}}
 
 
 def test_rewind_conflict_keeps_old_view_zero_side_effects(protocol_case) -> None:

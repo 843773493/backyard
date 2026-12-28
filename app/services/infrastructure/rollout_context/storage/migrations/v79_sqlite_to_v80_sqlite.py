@@ -96,6 +96,8 @@ def upgrade_rollout_v79(connection: sqlite3.Connection, *, jsonl: Path) -> None:
             "AND retired_plan_creation_key IS NULL LIMIT 1",
         ).fetchone():
             raise ValueError("退役请求缺少原封存登记，无法升级到 v80")
+        # v80 的每一项均为显式选择。仅在旧候选的退役事务中提供该关系。
+        connection.execute("CREATE TEMP VIEW context_assembly_explicit_selections AS SELECT * FROM main.context_assembly_selections")
         for assembly, raw in connection.execute(
             "SELECT assembly_id,snapshot_json FROM context_assemblies "
             "WHERE replay_retired_at IS NOT NULL",
@@ -109,4 +111,5 @@ def upgrade_rollout_v79(connection: sqlite3.Connection, *, jsonl: Path) -> None:
             connection.execute(
                 "UPDATE context_assemblies SET snapshot_json=? WHERE assembly_id=?", (compact, assembly),
             )
+        connection.execute("DROP VIEW temp.context_assembly_explicit_selections")
         collect_unreferenced_assembly_descriptions(connection)

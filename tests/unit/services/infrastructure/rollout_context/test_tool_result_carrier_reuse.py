@@ -6,7 +6,7 @@
 执行侧 live item（无该身份），且不产生新 commit；随后投影层把 live tool_result
 判为 shadow 且没有替代 carrier，provider wire 缺失尾部 ToolMessage。
 
-本文件用真实 ``RolloutContextStore``（tmp_path 会话 bundle）固化三类行为：
+本文件用真实 ``RolloutContextStore``（tmp_path 会话 bundle）固化四类行为：
 
 1. request 侧 carrier 与等价 live item 任意顺序到达 → 两个 item 都持久化；
 2. 双方都无 ``projection_message_id`` 的等价 tool_result → 维持既有复用；
@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import base64
 import sqlite3
 from collections.abc import Iterator
 from contextlib import closing, nullcontext
@@ -43,15 +44,19 @@ from app.domain.itemized.enums import (
 )
 from app.domain.itemized.epoch.tool_set import ToolSetSnapshot
 from app.domain.itemized.errors import ItemSchemaError
-from app.domain.itemized.hashing import content_hash, sha256_jcs
+from app.domain.itemized.hashing import sha256_jcs
 from app.domain.itemized.identity.item_projection import (
     ItemProjectionIdentity,
+    ToolExecutionEvidence,
 )
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.domain.itemized.records import CanonicalItemRecord
 from app.schemas.internal_v2.mcp import McpInvocationReceipt
 from app.schemas.internal_v2.turn import TurnHistoryLoadRequest
 from app.schemas.internal_v2.turn_search import TurnMessageSearchRequest
+from app.services.infrastructure.rollout_context.checkpoint.active_selection import (
+    ActiveSelection,
+)
 from app.services.infrastructure.rollout_context.checkpoint.boundary.tool_protocol_boundary import (
     CONFLICT_CODE,
     ToolProtocolBoundary,
@@ -62,6 +67,9 @@ from app.services.infrastructure.rollout_context.checkpoint.message_codec import
 )
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
+)
+from app.services.infrastructure.rollout_context.execution.terminal_helpers import (
+    interrupted_tool_receipt,
 )
 from app.services.infrastructure.rollout_context.fork.prefix_artifact import (
     capture_prefix_artifact,
@@ -76,6 +84,9 @@ from app.services.infrastructure.rollout_context.store import (
     RolloutContextStore,
 )
 from app.services.mapping.itemized.canonical_langchain import project_tool_result
+from app.services.mapping.itemized.provider_request import (
+    project_responses_tool_content,
+)
 
 SESSION_ID = "ses_019c3c97527e707e8dc56fca3f021b97"
 TURN_ID = "turn-delegated-turn2"
@@ -177,6 +188,32 @@ def _request_carrier(
     )
 
 
+@pytest.mark.parametrize("live_first", [False, True])
+def test_active_selection_uses_one_graph_result_before_commit(live_first):
+    selection = ActiveSelection()
+    selection.item_sequence = 12
+    call, = LangChainMessageCodec().items_for_message(
+        AIMessage(content="", id="request-call", response_metadata={"model_call_id": MODEL_CALL_ID},
+                  tool_calls=[{"id": PROVIDER_TOOL_CALL_ID, "name": "task", "args": {}}]),
+        item_sequence=1, message_id="request-call", turn_id=TURN_ID,
+        execution_id=MODEL_CALL_ID, timestamp="2026-10-26T00:00:00Z",
+    )
+    selection.append((call,))
+    with pytest.raises(ToolProtocolBoundaryConflict):
+        selection.selected_items(SESSION_ID)
+    live = _live_tool_result(1)
+    projected = _request_carrier(1, message_id="result")
+    first, last = (live, projected) if live_first else (projected, live)
+    accepted, = selection.append((first,))
+    with pytest.raises(ItemSchemaError, match="正文发生变化"):
+        selection.append((replace(last, payload={**last.payload, "content": "不同正文"}),))
+    assert selection.item_sequence == 14
+    selection.append((last,))
+    original, = selection.append((first,))
+    assert original is accepted and selection.item_sequence == 15
+    assert [item.item_id for item in selection.selected_items(SESSION_ID)] == [call.item_id, projected.item_id]
+
+
 @pytest.fixture
 def storage(tmp_path: Path, session_bundle_factory) -> RolloutContextStore:
     sessions_dir = tmp_path / "sessions"
@@ -256,13 +293,13 @@ def test_same_visible_text_does_not_hide_media_or_artifact_conflict(storage: Rol
     content = [{"type": "text", "text": "相同可见文本"}, {"type": "image", "base64": "b3JpZ2luYWw=", "mime_type": "image/png"}]
     artifact = {"structured_content": {"version": 1}}
     live_payload = {**live.payload, "content": content, "artifact": artifact}
-    live = replace(live, payload=live_payload, content_hash=content_hash(live.payload_kind, live_payload))
+    live = replace(live, payload=live_payload)
     carrier_payload = {
         **carrier.payload,
         "content": [content[0], {**content[1], "base64": "Y2hhbmdlZA=="}] if changed == "media" else content,
         "artifact": {"structured_content": {"version": 2}} if changed == "artifact" else artifact,
     }
-    carrier = replace(carrier, payload=carrier_payload, content_hash=content_hash(carrier.payload_kind, carrier_payload))
+    carrier = replace(carrier, payload=carrier_payload)
     thread = storage.storage.main_thread_id(SESSION_ID)
     storage.executions.append_items(SESSION_ID, thread, (live,), execution_id=MODEL_CALL_ID)
     original = storage.storage.jsonl_path(SESSION_ID, thread_id=thread).read_bytes()
@@ -455,6 +492,34 @@ def registered_carrier_model_call(
     return thread_id
 
 
+async def test_model_outcome_and_following_registration_roll_back_together(
+    storage, carrier_saver, registered_carrier_model_call, monkeypatch,
+):
+    from app.services.infrastructure.rollout_context.checkpoint import write_queue
+    from app.services.orchestration.execution_step.model_call import (
+        StepModelCallAdapter,
+    )
+
+    thread = registered_carrier_model_call
+    adapter = StepModelCallAdapter(
+        checkpointer=carrier_saver, session_id=SESSION_ID, thread_id=thread, job_id="job", checkpoint_ns="",
+    )
+    # 两项已经一起排队。后继登记失败不得提前提交前项，或向观察者发出登记回执。
+    monkeypatch.setattr(write_queue, "_BATCH_INTERVAL_SECONDS", 60)
+    with pytest.raises(KeyError, match="sealed assembly 不存在"):
+        async with carrier_saver.execution_connections(SESSION_ID, thread):
+            await adapter.update_outcome(MODEL_CALL_ID, "completed")
+            await adapter._write_call(
+                "register_model_call", "following", execution_id=MODEL_CALL_ID, attempt=2,
+                provider="terminal-owner", assembly_id="missing", dispatch_state="dispatched",
+            )
+            await adapter.wait_registration("following")
+    with storage.storage.read_connection(SESSION_ID, thread) as connection:
+        assert connection.execute(
+            "SELECT model_call_id,outcome,dispatch_state FROM model_calls",
+        ).fetchall() == [(MODEL_CALL_ID, "unknown", "dispatched")]
+
+
 @pytest.fixture
 def tool_result_owner(storage: RolloutContextStore, registered_carrier_model_call: str) -> tuple[str, ToolResultCompletion]:
     thread_id = registered_carrier_model_call
@@ -467,13 +532,49 @@ def tool_result_owner(storage: RolloutContextStore, registered_carrier_model_cal
     )
 
 
-def test_tool_result_owner_retries_only_exact_original_attempt(
+def test_tool_result_handoff_freezes_media_before_commit(
     storage: RolloutContextStore, carrier_saver: RolloutCheckpointSaver, tool_result_owner,
 ) -> None:
+    thread, original = tool_result_owner
+    buffer = bytearray(b"image")
+    image = {"type": "image", "base64": base64.b64encode(buffer).decode("ascii"), "mime_type": "image/png"}
+    blocks = [{"type": "text", "text": "截图"}, image]
+    artifact = {"metadata": {"labels": ["原件"]}}
+    completion = replace(original, content=blocks, artifact=artifact)
+    buffer[:] = b"other"
+    image["base64"] = base64.b64encode(buffer).decode("ascii")
+    blocks.clear()
+    artifact["metadata"]["labels"].clear()
+    result = carrier_saver.commit_tool_result(
+        session_id=SESSION_ID, thread_id=thread, job_id="carrier-job", completion=completion,
+    )
+    with RolloutCheckpointSaver(storage.storage.sessions_dir) as cold:
+        saved, = cold._storage.storage.read_items(SESSION_ID, thread, item_ids=(result.item_id,))
+        assert saved.payload == result.payload
+        message = project_tool_result(saved)
+        assert message.artifact == {"metadata": {"labels": ["原件"]}}
+        assert project_responses_tool_content(message.content, image_input=True) == [
+            {"type": "input_text", "text": "截图"},
+            {"type": "input_image", "image_url": "data:image/png;base64,aW1hZ2U="},
+        ]
+
+
+def test_tool_result_owner_retries_only_exact_original_attempt(
+    storage: RolloutContextStore, carrier_saver: RolloutCheckpointSaver, tool_result_owner, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     thread_id, completion = tool_result_owner
+    connections = []
+    connect = storage.storage._connect
+
+    def count_open(*args, **kwargs):
+        connections.append(kwargs.get("read_only", False))
+        return connect(*args, **kwargs)
+
+    monkeypatch.setattr(storage.storage, "_connect", count_open)
     first = carrier_saver.commit_tool_result(
         session_id=SESSION_ID, thread_id=thread_id, job_id="carrier-job", completion=completion,
     )
+    assert connections == [True, False]  # 定位原 Job，随后写锁内复核、发布和回读。
     committed_bytes = storage.storage.jsonl_path(SESSION_ID, thread_id=thread_id).read_bytes()
     second = carrier_saver.commit_tool_result(
         session_id=SESSION_ID, thread_id=thread_id, job_id="carrier-job", completion=completion,
@@ -545,7 +646,7 @@ def test_tool_result_owner_keeps_request_projection_and_original_attempt(
     committed_bytes = storage.storage.jsonl_path(SESSION_ID, thread_id=thread_id).read_bytes()
     recovered = carrier_saver.commit_tool_result(
         session_id=SESSION_ID, thread_id=thread_id, job_id="carrier-job",
-        completion=replace(completion, content="冷恢复未知通知", tool_outcome="unknown"), recovery=True,
+        completion=replace(completion, content="冷恢复未知通知", tool_outcome="unknown"), recovery="restart",
     )
     assert recovered.to_dict() == first.to_dict()
     prepare_request()
@@ -612,6 +713,48 @@ def test_tool_result_owner_rejects_same_attempt_identity_or_payload_changes(
     assert storage.storage.jsonl_path(SESSION_ID, thread_id=thread_id).read_bytes() == committed_bytes
 
 
+@pytest.mark.parametrize("approval,expected", [
+    (None, "interrupted"),
+    (("other-model", PROVIDER_TOOL_CALL_ID), "interrupted"),
+    ((MODEL_CALL_ID, "other-call"), "interrupted"),
+    ((MODEL_CALL_ID, PROVIDER_TOOL_CALL_ID), "not_executed"),
+])
+def test_late_result_supersedes_only_future_interruption_receipts(
+    storage: RolloutContextStore, carrier_saver: RolloutCheckpointSaver, tool_result_owner,
+    approval, expected,
+) -> None:
+    thread_id, completion = tool_result_owner
+    call = "item-live-call"
+    validate = storage.checkpoints.validate_selected_tool_boundary
+    with (
+        carrier_saver._context_reader.open_snapshot(SESSION_ID, thread_id) as snapshot,
+        pytest.raises(ToolProtocolBoundaryConflict),
+    ):
+        validate(snapshot, item_ids=(call,), history_gaps=set())
+    carrier_saver.mark_job_terminal_status(
+        session_id=SESSION_ID, thread_id=thread_id, job_id="carrier-job", status="execution_lost",
+        failure=None if approval is None else {
+            "code": "execution_lost", "message": "原审批等待失效",
+            "details": {"undispatched_approval": {
+                "checkpoint_id": "original", "model_call_id": approval[0], "tool_call_ids": [approval[1]],
+            }},
+        },
+    )
+    with carrier_saver._context_reader.open_snapshot(SESSION_ID, thread_id) as snapshot:
+        receipt = validate(snapshot, item_ids=(call,), history_gaps=set())[call]
+        assert receipt["outcome"] == expected
+        terminal = int(receipt["terminal_commit_id"])
+    assert _catalog_tool_result_ids(storage) == []
+    result = carrier_saver.commit_tool_result(
+        session_id=SESSION_ID, thread_id=thread_id, job_id="carrier-job", completion=completion,
+    )
+    with carrier_saver._context_reader.open_snapshot(SESSION_ID, thread_id) as snapshot:
+        assert validate(snapshot, item_ids=(call, result.item_id), history_gaps=set()) == {}
+        with pytest.raises(ToolProtocolBoundaryConflict):
+            validate(snapshot, item_ids=(call,), history_gaps=set())
+        assert interrupted_tool_receipt(snapshot.connection, call, through_commit=terminal) == receipt
+
+
 def test_tool_result_owner_never_reattributes_old_model_to_followup_admission(
     storage: RolloutContextStore, carrier_saver: RolloutCheckpointSaver, tool_result_owner,
 ) -> None:
@@ -638,7 +781,7 @@ def test_tool_result_owner_never_reattributes_old_model_to_followup_admission(
     ):
         recovered = carrier_saver.commit_tool_result(
             session_id=SESSION_ID, thread_id=thread_id, job_id="carrier-job",
-            completion=replace(completion, tool_outcome="unknown", content="重启未知通知"), recovery=True,
+            completion=replace(completion, tool_outcome="unknown", content="重启未知通知"), recovery="restart",
         )
         assert recovered.to_dict() == first.to_dict()
         with pytest.raises(RuntimeError, match="ModelCall 不属于原 execution"):
@@ -646,6 +789,40 @@ def test_tool_result_owner_never_reattributes_old_model_to_followup_admission(
                 session_id=SESSION_ID, thread_id=thread_id, job_id=following.job_id, completion=completion,
             )
     assert storage.storage.jsonl_path(SESSION_ID, thread_id=thread_id).read_bytes() == committed_bytes
+
+
+def test_restart_does_not_recreate_uncommitted_tool_attempt(
+    storage: RolloutContextStore, carrier_saver: RolloutCheckpointSaver,
+) -> None:
+    thread = storage.storage.main_thread_id(SESSION_ID)
+    evidence = ToolExecutionEvidence(
+        session_id=SESSION_ID, thread_id=thread, turn_stream_id="stream",
+        tool_invocation_id=f"tool-invocation:{MODEL_CALL_ID}:{PROVIDER_TOOL_CALL_ID}",
+        tool_execution_id=LIVE_EXECUTION_ID, tool_attempt_id=LIVE_EXECUTION_ID,
+        started_seq=4, started_at="2026-12-27T00:00:00Z", status="failed", outcome="outcome_unknown",
+    )
+    completion = ToolResultCompletion(
+        model_call_id=MODEL_CALL_ID, tool_call_id=SCOPED_TOOL_CALL_ID,
+        tool_invocation_id=evidence.tool_invocation_id, tool_attempt_id=LIVE_EXECUTION_ID,
+        tool_name="read_file", content="未知", tool_outcome="unknown", tool_execution=evidence,
+    )
+    path = storage.storage.jsonl_path(SESSION_ID, thread_id=thread)
+    before = path.read_bytes()
+    scope = {"session_id": SESSION_ID, "thread_id": thread, "job_id": "carrier-job"}
+    assert carrier_saver.commit_tool_result(**scope, completion=completion, recovery="restart") is None
+    with pytest.raises(RuntimeError, match="ModelCall 不属于原 execution"):
+        carrier_saver.commit_tool_result(**scope, completion=completion, recovery="observation")
+    with pytest.raises(RuntimeError, match="ModelCall 不属于原 execution"):
+        carrier_saver.commit_tool_result(
+            **scope, completion=replace(completion, tool_execution=replace(evidence, thread_id="other")), recovery="restart",
+        )
+    assert path.read_bytes() == before
+    _persist_tool_declarations(storage)
+    before = path.read_bytes()
+    with pytest.raises(RuntimeError, match="ModelCall 不属于原 execution"):
+        carrier_saver.commit_tool_result(**scope, completion=completion, recovery="restart")
+    assert path.read_bytes() == before
+    assert _catalog_tool_result_ids(storage) == []
 
 
 def test_tool_result_owner_requires_registered_original_model(
@@ -659,7 +836,7 @@ def test_tool_result_owner_requires_registered_original_model(
     committed_bytes = storage.storage.jsonl_path(SESSION_ID, thread_id=tool_declarations).read_bytes()
     with pytest.raises(RuntimeError, match="ModelCall 不属于原 execution"):
         carrier_saver.commit_tool_result(
-            session_id=SESSION_ID, thread_id=tool_declarations, job_id="carrier-job", completion=completion, recovery=True,
+            session_id=SESSION_ID, thread_id=tool_declarations, job_id="carrier-job", completion=completion, recovery="restart",
         )
     assert _catalog_tool_result_ids(storage) == []
     assert storage.storage.jsonl_path(SESSION_ID, thread_id=tool_declarations).read_bytes() == committed_bytes
@@ -770,10 +947,10 @@ async def test_exact_fork_keeps_stream_result_when_checkpoint_retargets_pairing(
     appended = await point(original.source_view_id)
     assert (appended.source_view_id, appended.anchor_item_id) == (original.source_view_id, stream_result.item_id)
 
-    # 模拟后到索引拥有不同的派生摘要，冻结只能取选中的消息投影字段。
+    # 后到的索引指向另一条结果，冻结只能取选中的消息和提交时间。
     with closing(sqlite3.connect(storage.storage.index_path(SESSION_ID, thread_id=thread))) as connection, connection:
         assert connection.execute(
-            "UPDATE tool_calls SET result_length=0, result_hash=NULL WHERE result_message_sequence="
+            "UPDATE tool_calls SET completed_at=NULL WHERE result_message_sequence="
             "(SELECT message_sequence FROM messages WHERE message_id='late-checkpoint-result')",
         ).rowcount == 1
     source = carrier_saver.forks.source
@@ -791,10 +968,9 @@ async def test_exact_fork_keeps_stream_result_when_checkpoint_retargets_pairing(
         )
     with closing(sqlite3.connect(artifact.captured_root / "rollout/index.sqlite")) as frozen:
         assert frozen.execute(
-            "SELECT result.message_id, call.result_length=result.content_length, "
-            "call.result_hash=result.content_hash, call.completed_at=result.created_at "
+            "SELECT result.message_id, call.completed_at=result.created_at "
             "FROM tool_calls call JOIN messages result ON result.message_sequence=call.result_message_sequence",
-        ).fetchall() == [(stream_result.item_id.removeprefix("item-"), 1, 1, 1)]
+        ).fetchall() == [(stream_result.item_id.removeprefix("item-"), 1)]
 
 
 @pytest.mark.parametrize("source_order", ["hidden_actual_call", "result_before_call", "pending_call"])

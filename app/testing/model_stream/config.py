@@ -15,7 +15,7 @@ from .errors import ModelStreamConfigError
 
 ModelStreamMode = Literal["off", "record", "replay"]
 MatchingPolicy = Literal["strict"]
-ReplayPolicy = Literal["request_reusable", "call_identity"]
+ReplayPolicy = Literal["request_reusable", "call_identity", "semantic"]
 TimingMode = Literal["none"]
 
 MODEL_STREAM_CONFIG_ENV = "BACKYARD_TEST_MODEL_STREAM_CONFIG"
@@ -32,6 +32,7 @@ class ModelStreamTransportConfig:
     replay_policy: ReplayPolicy
     timing_mode: TimingMode
     artifact_root: Path
+    purpose: str = "agent"
 
 
 @dataclass(frozen=True, slots=True)
@@ -182,6 +183,7 @@ def load_model_stream_config(
             replay_policy=replay_policy,
             timing_mode=timing_mode,
             artifact_root=artifact_root,
+            purpose=cast(str, replay.get("purpose", "agent")),
         ),
     )
 

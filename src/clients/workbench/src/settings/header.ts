@@ -13,7 +13,8 @@ import { ReactSurface } from '../react/surface.js';
 import { ICommandService } from '../../upstream/src/vs/platform/commands/common/commands.js';
 import { ILogService } from '../../upstream/src/vs/platform/log/common/log.js';
 import { errorSummary } from '../../../web/src/utils/errorMessage.js';
-import TooltipButton from '../../../web/src/components/overlays/TooltipButton.js';
+import { SourceInheritance } from './sources/sourceTree.js';
+import treeStyles from './sources/sourceTree.css?text';
 import configurationStyles from '../../../web/src/components/settings/configurationEntities.css?text';
 
 /** 原设置树之外只补充业务来源与保存状态；窗口设置不渲染此区域。 */
@@ -50,7 +51,7 @@ export class SettingsContextHeader extends Disposable {
       status.append(summary, this.statusDetail, this.warning);
       const inheritance = document.createElement('div');
       status.append(inheritance);
-      this.inheritance = this._register(new ReactSurface(inheritance, [configurationStyles], diagnostic => this.log.error(diagnostic)));
+      this.inheritance = this._register(new ReactSurface(inheritance, [configurationStyles, treeStyles], diagnostic => this.log.error(diagnostic)));
       const location = { ...source.location };
       this._register(this.instantiation.createInstance(Link, status, { label: t('settings.editor.sourceLocations'), href: '#' }, {
         opener: () => this.run(async () => {
@@ -96,23 +97,11 @@ export class SettingsContextHeader extends Disposable {
       this.layout(); return;
     }
     const writable = source.document.writable;
-    const nodes = source.document.nodes;
-    const children = new Map<string | undefined, typeof nodes>();
-    for (const node of nodes) {
-      const parent = node.parent_id ?? undefined;
-      const siblings = children.get(parent);
-      if (siblings) siblings.push(node); else children.set(parent, [node]);
-    }
-    const tree = (parentId: string | undefined): ReturnType<typeof createElement> => createElement('ul', {},
-      ...(children.get(parentId) ?? []).map(node => createElement('li', { key: node.node_id },
-        createElement(TooltipButton, { type: 'button', disabled: !node.source_uri, tooltip: node.reference,
-          'aria-current': node.source_key === source.location.source_key ? 'true' : undefined,
-          onClick: () => this.run(() => this.commands.executeCommand('backyard.settings.openSource', {
-            location: { ...source.location, source_key: node.source_key }, definitionPath: node.definition_path,
-          })) }, node.source_key + node.definition_path),
-        children.has(node.node_id) ? tree(node.node_id) : null)));
     this.inheritance?.render(createElement('div', { className: 'configuration-source-inheritance' },
-      createElement('details', { onToggle: () => this.layout() }, createElement('summary', {}, t('configuration.node.tree')), tree(undefined)),
+      createElement(SourceInheritance, { doc: source.document, layout: this.layout,
+        open: node => this.run(() => this.commands.executeCommand('backyard.settings.openSource', {
+          location: { ...source.location, source_key: node.source_key }, definitionPath: node.definition_path,
+        })) }),
       createElement('label', { className: 'configuration-entity-field' }, t('configuration.node.parent'),
         createElement('input', { value: typeof draft.extends === 'string' ? draft.extends : '', disabled: !writable,
           onChange: (event: ChangeEvent<HTMLInputElement>) => source.editDocumentPaths([

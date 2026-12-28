@@ -24,6 +24,7 @@ from app.schemas.internal_v2.execution_control import (
     ThreadControlRequest,
     ThreadExecutionControlDTO,
     ThreadInterruptReceiptDTO,
+    ThreadResumeControlRequest,
 )
 from app.schemas.internal_v2.session import (
     SessionControlResultDTO,
@@ -81,7 +82,8 @@ class SessionStopService:
             async with self._jobs.thread_input_admission(session_id, thread_id):
                 result = await self._jobs.control_thread_advancement(
                     session_id, thread_id, action=payload.action,
-                    expected_execution_id=None if isinstance(payload, ThreadActivityControlRequest) else payload.expected_execution_id,
+                    expected_execution_id=payload.expected_execution_id if isinstance(payload, ThreadResumeControlRequest) else None,
+                    expected_pause_id=payload.expected_pause_id if isinstance(payload, ThreadResumeControlRequest) else None,
                     operation_id=payload.operation_id if isinstance(payload, ThreadActivityControlRequest) else None,
                     resume_execution=self._resume_execution,
                 )
@@ -99,14 +101,17 @@ class SessionStopService:
     async def _interrupt_current_thread(
         self, session_id: str, thread_id: str, operation_id: str,
     ) -> ThreadInterruptReceiptDTO:
-        policy = self._policy("interrupt").model_copy(update={"scope": "thread", "collaboration": "keep"})
-        result: SessionInterruptResultDTO | None = None
+        continue_execution: str | None = None
 
         async def run() -> ThreadInterruptReceiptDTO:
-            nonlocal result
+            nonlocal continue_execution
             async with self._sessions.session_write_admission(session_id):
                 self._sessions.assert_stop_scope_open(session_id, thread_id)
-            execution_id = await self._jobs.bind_thread_interrupt(session_id, thread_id, operation_id)
+            binding = await self._jobs.bind_thread_interrupt(
+                session_id, thread_id, operation_id,
+                policy=self._policy("interrupt").model_copy(update={"scope": "thread", "collaboration": "keep"}),
+            )
+            execution_id = binding.execution_id
             receipt = ThreadInterruptReceiptDTO(operation_id=operation_id, execution_id=execution_id)
             if execution_id is None:
                 return receipt
@@ -121,13 +126,15 @@ class SessionStopService:
                     raise
                 return receipt
             if result.status in {"cancelling", "cancelled"}:
-                await self._settle_work(session_id, thread_id, policy)
+                await self._settle_work(session_id, thread_id, binding.policy)
+                if binding.policy.pending_messages == "continue":
+                    continue_execution = execution_id
             return receipt
 
         receipt = await self._run_control(session_id, thread_id, run)
-        if policy.pending_messages == "continue" and result is not None and result.status in {"cancelling", "cancelled"}:
+        if continue_execution is not None:
             await self._jobs.notify_execution_boundary(
-                session_id, "execution_interrupted", thread_id=thread_id, execution_id=result.execution_id,
+                session_id, "execution_interrupted", thread_id=thread_id, execution_id=continue_execution,
             )
         return receipt
 

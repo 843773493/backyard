@@ -14,6 +14,7 @@ from app.services.infrastructure.config.state import (
     redact_config_payload,
     restore_environment_secret_references,
 )
+from configs.inheritance.values import freeze
 
 SECRET_ID = "sec_00000000000040008000000000000001"
 
@@ -36,6 +37,18 @@ def test_reference_roundtrip_stays_visible_but_never_resolves_into_snapshots(con
     assert redact_config_payload(config) == redact_source_payload(config) == config
     bindings = build_secret_binding_summary(config, resolve_environment=True)
     assert bindings["/profiles/shared/settings/model_options/api_key"]["secret_ref"] == "secret:" + SECRET_ID
+
+
+def test_frozen_source_redacts_nested_arrays_without_exposing_secret_values(config: dict) -> None:
+    config["entries"] = [{"token": "private-value", "password": "env:DB_PASSWORD"}]
+    frozen = freeze(config)
+    source = redact_source_payload(frozen)
+    assert source == redact_source_payload(config)
+    assert source["entries"] == [{"token": "backyard-redacted:/entries/0/token", "password": "env:DB_PASSWORD"}]
+    diagnostic = redact_config_payload(frozen)
+    assert diagnostic == redact_config_payload(config)
+    assert diagnostic["entries"][0]["token"].startswith("literal-sha256:")
+    assert frozen["entries"][0]["token"] == "private-value"
 
 
 def test_two_providers_share_scoped_value_and_rotation_does_not_mutate_config(config: dict, workspace_config_schema: dict, model_graph_factory) -> None:

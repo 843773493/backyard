@@ -24,7 +24,10 @@ from app.schemas.internal_v2.text_mutation import (
     PatchText,
     TextMutationRequest,
 )
-from app.services.infrastructure.gateway_client_common import GatewayTransportConnection
+from app.services.infrastructure.gateway_client_common import (
+    GatewayRequests,
+    GatewayTransportConnection,
+)
 from app.services.infrastructure.workspace_files.gateway_text_mutation import (
     GatewayTextMutation,
 )
@@ -68,9 +71,12 @@ async def mutation_case(request, mutation_model):
         backend_asgi_app="tests.integration.backend.agents.resource_text_mutation_fault_backend:app",
         backend_environment={**mutation_model.environment, "BACKYARD_TEST_MUTATION_ARTIFACTS": str(artifacts)}) as nodes:
         source, target = nodes["b"], nodes["c"]
-        gateway = GatewayTextMutation(workspace_id=source.workspace_id,
-            connection=GatewayTransportConnection(gateway_url=str(source.client.base_url).rstrip("/")),
-            local_token_supplier=lambda: LOCAL_TOKEN_HEADERS["X-Local-Token"])
+        requests = GatewayRequests(
+            GatewayTransportConnection(gateway_url=str(source.client.base_url).rstrip("/")),
+            source.client, lambda: LOCAL_TOKEN_HEADERS["X-Local-Token"],
+        )
+        requests.bind_workspace_loop()
+        gateway = GatewayTextMutation(workspace_id=source.workspace_id, requests=requests)
         owner = WorkspaceTextMutationOwner(paths=WorkspaceFilePaths(workspace=source.workspace,
             workspace_id=source.workspace_id, bindings=None), gateway=gateway)
         gateway_token = set_current_gateway_id(source.gateway_id)

@@ -1,13 +1,16 @@
-"""plan 草稿与 sealed assembly 共用的 v2 registry 解析；不创建 selection binding。"""
+"""plan 草稿与 sealed assembly 共用的 registry 解析；不创建 selection binding。"""
 
 from __future__ import annotations
 
 from collections.abc import Mapping
 
 from app.domain.itemized.errors import FormatDispatchError, ItemSchemaError
+from app.domain.itemized.hash.hash_projection import FrozenRefEvidence
+from app.domain.itemized.hashing import validate_hash_token
 from app.domain.itemized.identity.detail_ref import DetailRef
 from app.domain.itemized.identity.refs import ContextRef, ToolSetRef
 from app.domain.itemized.plans.contributions import ContextContribution, SourceBinding
+from app.domain.itemized.selection import ContextSelectionEntry
 
 # 非空字符串校验只有 validation.py 一份定义；此处沿用既有单一 owner，不再复制实现。
 from app.domain.itemized.validation import _non_empty_string as _required_string
@@ -53,10 +56,20 @@ def _required_bool(value: object, field_name: str) -> bool:
     return value
 
 
+def required_source_fields(raw: Mapping[str, object], ref_type: object) -> set[str]:
+    fields = {"source_revision", "content_hash"}
+    if ref_type != "canonical_item":
+        return fields
+    for key in fields & raw.keys():
+        if raw[key] is None:
+            raise ItemSchemaError(f"canonical 引用未声明 {key} 时必须省略该字段")
+    return fields & raw.keys()
+
+
 def parse_context_ref(raw: Mapping[str, object]) -> ContextRef:
     if "ref_kind" in raw or "request_only" in raw:
         raise FormatDispatchError(
-            "v2 ContextRef 不得持久化 ref_kind/request_only alias"
+            "ContextRef 不得持久化 ref_kind/request_only alias"
         )
     if "ref_type" not in raw:
         raise ItemSchemaError("ContextRef 缺少 ref_type")
@@ -73,7 +86,7 @@ def parse_context_ref(raw: Mapping[str, object]) -> ContextRef:
         "payload_kind",
         "status",
         "item_sequence",
-        "source_revision",
+        *required_source_fields(raw, ref_type),
         "content_length",
         "source_ref",
         "base_delta_role",
@@ -81,7 +94,6 @@ def parse_context_ref(raw: Mapping[str, object]) -> ContextRef:
         "overlay_from_revision",
         "overlay_to_revision",
         "overlay_diff_hash",
-        "content_hash",
         "visibility",
         "protection",
         "availability",
@@ -93,21 +105,6 @@ def parse_context_ref(raw: Mapping[str, object]) -> ContextRef:
         )
     if set(raw) - required_ref_fields:
         raise ItemSchemaError("ContextRef 含未知或不属于 ref 的字段")
-    content_hash_value = raw.get("content_hash")
-    availability_value = raw["availability"]
-    if not isinstance(availability_value, str):
-        raise ItemSchemaError("ContextRef.availability 必须是字符串")
-    available = availability_value == "available"
-    if available and content_hash_value is None:
-        raise ItemSchemaError(
-            "ContextAssemblySnapshot ContextRef 必须恰好包含一个 hash token"
-        )
-    if available and (
-        raw.get("source_revision") is None or raw.get("content_length") is None
-    ):
-        raise ItemSchemaError(
-            "ContextAssemblySnapshot ContextRef 缺少 source manifest"
-        )
     return ContextRef(
         session_id=_required_string(raw["session_id"], "ContextRef.session_id"),
         thread_id=_required_string(raw["thread_id"], "ContextRef.thread_id"),
@@ -152,6 +149,65 @@ def parse_context_ref(raw: Mapping[str, object]) -> ContextRef:
             raw["availability"], "ContextRef.availability"
         ),
     )
+
+
+# TODO(1.0.23-insiders): 已升级历史不再引用旧的签名正文后移除此证明提取。
+def parse_frozen_context_ref(raw: Mapping[str, object]) -> ContextRef:
+    """只用于已签名且不能改写的历史正文。新计划和新选集直接调用 parse_context_ref。"""
+    if raw.get("ref_type") != "canonical_item" or "content_hash" not in raw:
+        return parse_context_ref(raw)
+    current = dict(raw)
+    digest = current.pop("content_hash")
+    if digest is not None or raw.get("availability") == "available":
+        validate_hash_token(digest, "冻结 ContextRef.content_hash")
+    if raw.get("source_revision") in (None, f"canonical:{raw['ref_id']}:{digest}"):
+        current.pop("source_revision", None)
+    if raw.get("semantic_kind") == "runtime_notice" and digest is not None:
+        current["content_hash"] = digest
+    return parse_context_ref(current)
+
+
+def parse_v2_evidence(
+    value: Mapping[str, object], refs: tuple[ContextRef, ...],
+    selection: tuple[ContextSelectionEntry, ...] = (),
+) -> tuple[FrozenRefEvidence, ...] | None:
+    """迁移前的签名证据必须与现在可用的引用一一吻合，不能覆盖新字段。"""
+    if "v2_evidence" not in value:
+        return None
+    rows = value["v2_evidence"]
+    canonical = tuple(ref for ref in refs if ref.ref_type == "canonical_item")
+    if not isinstance(rows, list) or len(rows) != len(canonical):
+        raise ItemSchemaError("source-mismatch: 原封存引用证据数量不一致")
+    selected = {(entry.ref.thread_id, entry.ref.ref_id): entry for entry in selection
+                if entry.ref.ref_type == "canonical_item"}
+    result = []
+    for ref, row in zip(canonical, rows, strict=True):
+        if not isinstance(row, list) or len(row) != len(FrozenRefEvidence._fields):
+            raise ItemSchemaError("source-mismatch: 原封存引用证据字段不完整")
+        proof = FrozenRefEvidence(*row)
+        if (proof.thread_id, proof.ref_id) != (ref.thread_id, ref.ref_id):
+            raise ItemSchemaError("source-mismatch: 原封存引用证据归属不符")
+        if proof.digest is not None or ref.availability == "available":
+            validate_hash_token(proof.digest, "原封存引用摘要")
+        if ref.availability == "available":
+            _required_string(proof.revision, "原封存引用版本")
+        derived = f"canonical:{ref.ref_id}:{proof.digest}"
+        if (ref.source_revision != (None if proof.revision == derived else proof.revision)
+                or ref.content_hash is not None and ref.content_hash != proof.digest):
+            raise ItemSchemaError("source-mismatch: 原封存来源证据不一致")
+        entry = selected.get((proof.thread_id, proof.ref_id))
+        if (proof.selected_revision not in (None, proof.revision)
+                or proof.selected_digest not in (None, proof.digest)
+                or entry is None and (proof.selected_revision is not None or proof.selected_digest is not None)
+                or entry is not None and (
+                    entry.source_revision != (None if proof.selected_revision == derived else proof.selected_revision)
+                    or entry.content_hash is not None and entry.content_hash != proof.selected_digest
+                    or entry.included and (proof.selected_revision, proof.selected_digest) != (proof.revision, proof.digest)
+                )):
+            raise ItemSchemaError("source-mismatch: 原封存选集证据不一致")
+        result.append(proof)
+    return tuple(result)
+
 
 def parse_contribution(raw: object, *, sealed: bool = True) -> ContextContribution:
     if not isinstance(raw, Mapping):

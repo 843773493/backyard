@@ -27,7 +27,7 @@ from app.core.execution_identity import (
     set_current_gateway_id,
 )
 from app.core.resource_uri import parse_resource_uri, thread_resource_uri
-from app.core.session_control_store import SessionControlStore
+from app.core.session_control_store import CommunicationInboxRecord, SessionControlStore
 from app.core.session_lifecycle_gate import SessionDeletionPendingError
 from app.domain.communication_observation import RemoteObservationError
 from app.domain.itemized.execution_queue import ComposerQueueReceipt
@@ -54,6 +54,10 @@ from app.services.business.session_context_query.workspace import (
 )
 from app.services.business.session_service import SessionService
 from app.services.infrastructure.config_service import ConfigService
+from app.services.infrastructure.gateway_client_common import (
+    GatewayRequests,
+    GatewayTransportConnection,
+)
 from app.services.infrastructure.gateway_communication_client import (
     GatewayCommunicationClient,
 )
@@ -62,9 +66,6 @@ from app.services.infrastructure.resource_platform.virtual_resources.session_con
     session_resource_uri,
 )
 from app.services.infrastructure.session_trace.store import TraceEventStore
-from app.services.orchestration.communication.inbox_admission_worker import (
-    InboxAdmissionTarget,
-)
 from app.services.orchestration.communication.observation_persistence import (
     _observation_page_identity,
 )
@@ -329,11 +330,11 @@ async def lifecycle_case(request: pytest.FixtureRequest) -> AsyncIterator[_Case]
 
 @dataclass
 class _AdmissionProbe:
-    """typed binder 输入桩；catalog、Session 准入、worker 和删除均使用真实 owner。"""
+    """Thread 输入提交桩；catalog、Session 准入、worker 和删除均使用真实 owner。"""
 
     sessions: SessionService
     barriers: dict[str, tuple[asyncio.Event, asyncio.Event]] = field(default_factory=dict)
-    bindings: dict[str, ComposerQueueReceipt] = field(default_factory=dict)
+    receipts: dict[str, ComposerQueueReceipt] = field(default_factory=dict)
     fail_next: bool = False
 
     def arm(self, phase: str) -> tuple[asyncio.Event, asyncio.Event]:
@@ -347,18 +348,17 @@ class _AdmissionProbe:
             entered.set()
             await release.wait()
 
-    async def __call__(self, target: InboxAdmissionTarget) -> ComposerQueueReceipt:
+    async def __call__(self, inbox: CommunicationInboxRecord) -> ComposerQueueReceipt:
         if self.fail_next:
             self.fail_next = False
-            raise RuntimeError("原 binder 故障")
-        inbox = target.inbox
+            raise RuntimeError("原输入提交故障")
         async with self.sessions.session_write_admission(inbox.session_id):
-            if inbox.communication_id not in self.bindings:
-                self.bindings[inbox.communication_id] = ComposerQueueReceipt(
+            if inbox.communication_id not in self.receipts:
+                self.receipts[inbox.communication_id] = ComposerQueueReceipt(
                     inbox.admission_id, f"rmsg_{inbox.communication_id}", 1, inbox.payload_hash,
                     "after_execution", "queued", None, None, None, None, 1,
                 )
-            return self.bindings[inbox.communication_id]
+            return self.receipts[inbox.communication_id]
 
 
 @pytest.fixture
@@ -367,7 +367,7 @@ async def admission_case(
 ) -> AsyncIterator[tuple[_Case, _AdmissionProbe]]:
     case = lifecycle_case
     probe = _AdmissionProbe(case.sessions)
-    monkeypatch.setattr(case.service, "_bind", probe)
+    monkeypatch.setattr(case.service, "_submit_inbox", probe)
     monkeypatch.setattr("app.services.orchestration.communication.service.observe_phase", probe.observe)
     monkeypatch.setattr("app.services.orchestration.communication.inbox_admission_worker.observe_phase", probe.observe)
     await case.service.start()
@@ -394,9 +394,9 @@ async def test_accepted_inbox_delete_settles_original_and_next_session_can_send(
     entered, release = probe.arm("communication." + phase)
     if phase == "target.accepted":
         # 回执与领取并行。测试接受后、建立执行前删除时，先固定 worker 的领取边界。
-        _claimed, binding_release = probe.arm("communication.inbox.claimed")
+        _claimed, submission_release = probe.arm("communication.inbox.claimed")
     else:
-        binding_release = release
+        submission_release = release
     operation_id = "cop_delete_" + phase
     communication_id = "comm_" + hashlib.sha256(("communication\0" + operation_id).encode()).hexdigest()[:32]
     send = asyncio.create_task(case.send(operation_id))
@@ -414,7 +414,7 @@ async def test_accepted_inbox_delete_settles_original_and_next_session_can_send(
         async with case.sessions.session_write_admission(case.target):
             pytest.fail("deleting 不得准入新业务")
     release.set()
-    binding_release.set()
+    submission_release.set()
     receipt = await asyncio.wait_for(send, 5)
     await asyncio.wait_for(deleting, 5)
     isolated = case.workspace.resolver.resolve_operation_replay_node(case.target, now=case.clock.now)
@@ -442,7 +442,7 @@ async def test_accepted_inbox_delete_settles_original_and_next_session_can_send(
                 if store.find_lease_by_operation("communication-target|" + next_receipt.communication_id).state == "completed":
                     break
             await asyncio.sleep(0)
-    assert len(probe.bindings) == (2 if phase == "inbox.before_ack" else 1)
+    assert len(probe.receipts) == (2 if phase == "inbox.before_ack" else 1)
     assert case.service._failure is None
 
 
@@ -484,7 +484,7 @@ async def test_source_receipt_and_target_delete_do_not_block_each_other(
                 assert outbox.latest_receipt == receipt.model_dump_json()
             if session_id == target:
                 assert store.get_communication_inbox(receipt.communication_id).state == "cancelled"
-    assert probe.bindings == {} and case.service._failure is None
+    assert probe.receipts == {} and case.service._failure is None
 
 
 async def test_shutdown_preserves_claim_for_same_inbox_startup_recovery(
@@ -505,7 +505,7 @@ async def test_shutdown_preserves_claim_for_same_inbox_startup_recovery(
     probe.barriers.clear()
     case.restore()
     recovered_probe = _AdmissionProbe(case.sessions)
-    monkeypatch.setattr(case.service, "_bind", recovered_probe)
+    monkeypatch.setattr(case.service, "_submit_inbox", recovered_probe)
     await case.service.start()
     with closing(case.service._store(case.target)) as store:
         recovered = store.get_communication_inbox(receipt.communication_id)
@@ -514,10 +514,10 @@ async def test_shutdown_preserves_claim_for_same_inbox_startup_recovery(
         )
         assert recovered.state == "target_accepted" and recovered.admission_claim_generation > original.admission_claim_generation
         assert store.get_lease(original_lease.lease_id).state == "completed"
-    assert len(recovered_probe.bindings) == 1 and case.service._failure is None
+    assert len(recovered_probe.receipts) == 1 and case.service._failure is None
 
 
-async def test_binder_failure_is_durable_and_restart_uses_original_admission(
+async def test_submission_failure_is_durable_and_restart_uses_original_admission(
     admission_case: tuple[_Case, _AdmissionProbe], monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     case, probe = admission_case
@@ -528,12 +528,12 @@ async def test_binder_failure_is_durable_and_restart_uses_original_admission(
             await asyncio.sleep(0)
     with closing(case.service._store(case.target)) as store:
         original = store.get_communication_inbox(receipt.communication_id)
-        assert original.state == "target_accepted" and "stage=execution_binding, error_type=RuntimeError" in original.last_error
-    with pytest.raises(RuntimeError, match="stage=execution_binding, error_type=RuntimeError"):
+        assert original.state == "target_accepted" and "stage=thread_input_admission, error_type=RuntimeError" in original.last_error
+    with pytest.raises(RuntimeError, match="stage=thread_input_admission, error_type=RuntimeError"):
         await case.service.stop()
     case.restore()
     recovered_probe = _AdmissionProbe(case.sessions)
-    monkeypatch.setattr(case.service, "_bind", recovered_probe)
+    monkeypatch.setattr(case.service, "_submit_inbox", recovered_probe)
     await case.service.start()
     with closing(case.service._store(case.target)) as store:
         recovered = store.get_communication_inbox(receipt.communication_id)
@@ -541,7 +541,7 @@ async def test_binder_failure_is_durable_and_restart_uses_original_admission(
             original.admission_id, original.payload_hash, original.wakeup_key,
         )
         assert recovered.state == "target_accepted" and recovered.last_error is None
-    assert len(recovered_probe.bindings) == 1
+    assert len(recovered_probe.receipts) == 1
 
 
 async def test_original_settlement_rejects_stale_fencing_token_and_hash(
@@ -652,7 +652,7 @@ async def test_real_pending_wait_delete_terminalizes_before_isolation(lifecycle_
         await case.service.observations.observe(request)
 
 async def test_real_http_cursor_errors_gateway_source_and_deleted_page(
-    communication_case: CommunicationCase, monkeypatch: pytest.MonkeyPatch,
+    communication_case: CommunicationCase,
 ) -> None:
     """真实 Workspace/Gateway HTTP；只用受控 Provider 写入目标可读记录。"""
     case = communication_case
@@ -701,8 +701,8 @@ async def test_real_http_cursor_errors_gateway_source_and_deleted_page(
     assert relayed.json()["detail"]["code"] == FEDERATION_TARGET_OWNER_REJECTED
     assert relayed.json()["detail"]["detail"] == {**invalid, "workspace_status": 409}
     assert relayed.headers["X-Request-ID"] == relayed.json()["request_id"]
-    monkeypatch.setattr("app.services.infrastructure.gateway_communication_client.get_gateway_local_token", lambda: case.client.headers["X-Local-Token"])
-    source_client = GatewayCommunicationClient(gateway_url=f"http://127.0.0.1:{case.gateway.port}", timeout_seconds=10)
+    connection = GatewayTransportConnection(gateway_url=f"http://127.0.0.1:{case.gateway.port}", timeout_seconds=10)
+    source_client = GatewayCommunicationClient(GatewayRequests(connection, case.client, lambda: case.client.headers["X-Local-Token"]))
     token = set_current_request_id("req_source_cursor_error")
     try:
         with pytest.raises(RemoteObservationError, match="^read-snapshot-invalid$"):

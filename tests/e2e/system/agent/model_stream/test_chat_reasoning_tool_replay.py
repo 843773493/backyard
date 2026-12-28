@@ -2,22 +2,21 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
 
-from app.testing.model_stream import load_scenario
-from tests.support.api_helpers import patch_main_thread_selection
+from app.testing.model_stream import StreamScenario, load_scenario
+from tests.harness.python.run_context import TestRunContext
 from tests.support.api_helpers import (
+    patch_main_thread_selection,
     read_llm_request_logs,
-    with_message_run_operation_id,
 )
 from tests.support.api_waiters import wait_for_job_done
 from tests.support.messages import last_assistant_message
-from tests.harness.python.run_context import TestRunContext
-from tests.support.sse import read_sse_events_until
 from tests.support.trace import get_trace_payload
 
 FIXTURE_ROOT = Path.cwd() / "tests" / "fixtures" / "model_stream"
@@ -27,15 +26,15 @@ EXPECTED_SECOND_FINISH_REASON = "stop"
 MODEL_STREAM_CONFIG_NAME = "model_stream_chat_tool.jsonc"
 
 
-def _load_and_validate_recorded_data() -> dict[str, object]:
-    scenario = load_scenario(FIXTURE_ROOT, SCENARIO_ID)
+def _load_and_validate_recorded_data(scenario: StreamScenario) -> dict[str, object]:
     assert scenario.cassette.metadata["protocol"] == "openai_chat_sse"
     assert len(scenario.cassette.interactions) == 2
 
     first, second = scenario.cassette.interactions
-    assert first.request.match["message_roles"] == ["system", "user"]
+    assert first.request.match["message_roles"] == ["system", "user", "user"]
     assert second.request.match["message_roles"] == [
         "system",
+        "user",
         "user",
         "assistant",
         "tool",
@@ -82,7 +81,7 @@ def _load_and_validate_recorded_data() -> dict[str, object]:
         "cassette": scenario.cassette.raw,
         "checks": {
             "message_role_matching": True,
-            "reasoning_deltas": True,
+            "reasoning_blocks": True,
             "tool_call_arguments": True,
             "tool_result": True,
             "final_text_deltas": True,
@@ -118,10 +117,13 @@ def _message_roles(request: Any) -> list[str]:
 
 @pytest.mark.asyncio
 async def test_chat_replay_records_reasoning_and_tool_call_loop(
-    client: httpx.AsyncClient,
-    is_debug: bool,
+    gateway_client: httpx.AsyncClient,
+    chat_tool_run: Callable[[str], Awaitable[tuple[str, list[dict]]]],
+    received_requests: Callable[[StreamScenario, list[dict]], list[dict]],
 ) -> None:
-    review = _load_and_validate_recorded_data()
+    client = gateway_client
+    scenario = load_scenario(FIXTURE_ROOT, SCENARIO_ID)
+    review = _load_and_validate_recorded_data(scenario)
 
     create_response = await client.post(
         "/api/v1/sessions",
@@ -134,41 +136,14 @@ async def test_chat_replay_records_reasoning_and_tool_call_loop(
     assert provider_response.status_code == 200, provider_response.text
     assert provider_response.json()["data"]["model_plan_id"] == "default"
 
-    async with client.stream(
-        "GET",
-        f"/api/v1/sessions/{session_id}/traces/stream",
-        timeout=None,
-    ) as stream_response:
-        assert stream_response.status_code == 200, await stream_response.aread()
-        message_response = await client.post(
-            f"/api/v1/sessions/{session_id}/messages",
-            json=with_message_run_operation_id({
-                "message": {
-                    "content": (
-                        "请先读取当前工作区的 README.md，然后只回复工具调用完成，"
-                        "不要补充其它解释。"
-                    )
-                },
-                "run": {
-                    "mode": "single_agent",
-                    "agent_id": "default",
-                },
-            }),
-        )
-        assert message_response.status_code == 200, message_response.text
-        job_id = message_response.json()["data"]["job_id"]
-        events = await read_sse_events_until(
-            stream_response,
-            lambda event: event.get("type") == "agent_end",
-            timeout_seconds=100000 if is_debug else 60,
-        )
-
+    job_id, events = await chat_tool_run(session_id)
     job = await wait_for_job_done(client, job_id)
     assert job["status"] in {"completed", "succeeded"}
     event_types = [event.get("type") for event in events]
     assert "tool_call_start" in event_types
     assert "tool_call_end" in event_types
-    assert "text_delta" in event_types
+    assert "text_delta" not in event_types
+    assert "text_end" in event_types
     assert "agent_end" in event_types
 
     tool_start = next(event for event in events if event.get("type") == "tool_call_start")
@@ -190,8 +165,6 @@ async def test_chat_replay_records_reasoning_and_tool_call_loop(
     assistant_message = next(
         message for message in reversed(messages) if message.get("role") == "assistant"
     )
-    assert assistant_message["metadata"]["provider_id"] == "primary"
-    assert assistant_message["metadata"]["custom_llm_provider"] == "openai"
 
     agent_state_response = await client.get(
         f"/api/v1/sessions/{session_id}/agent-state/messages"
@@ -199,13 +172,13 @@ async def test_chat_replay_records_reasoning_and_tool_call_loop(
     assert agent_state_response.status_code == 200, agent_state_response.text
     agent_state_jsonl = agent_state_response.json()["data"]["jsonl"]
     assert "Chat Completions 先确认要读取的文件，再检查工具返回的证据，" in agent_state_jsonl
-    reasoning_deltas = [
+    reasoning_blocks = [
         get_trace_payload(event).get("text", "")
         for event in events
-        if event.get("type") == "text_delta"
+        if event.get("type") == "text_end"
         and get_trace_payload(event).get("kind") == "reasoning"
     ]
-    assert "".join(str(text) for text in reasoning_deltas) == (
+    assert "".join(str(text) for text in reasoning_blocks) == (
         "Chat Completions 先确认要读取的文件，再检查工具返回的证据，"
         "确认内容和当前问题一致后，再发起一次明确的 Chat Completions 工具调用。"
         "Chat Completions 工具已经返回，我先核对文件内容，确认结果和请求目标相符，"
@@ -224,31 +197,35 @@ async def test_chat_replay_records_reasoning_and_tool_call_loop(
         "acompletion",
     ]
     assert all(attempt["provider"] == "openai" for attempt in upstream_attempts)
-    assert all(attempt["model"] == "big-pickle" for attempt in upstream_attempts)
+    assert all(attempt["model"] == "fixture-chat" for attempt in upstream_attempts)
     assert all(
-        attempt["api_base"] == "https://opencode.ai/zen/v1"
+        attempt["api_base"] == "https://provider.invalid/v1"
         for attempt in upstream_attempts
     )
 
-    first_request = upstream_attempts[0]["request"]
-    second_request = upstream_attempts[1]["request"]
-    assert _message_roles(first_request) == ["system", "user"]
-    assert _message_roles(second_request) == ["system", "user", "assistant", "tool"]
+    first_request, second_request = received_requests(scenario, upstream_attempts)
+    assert _message_roles(first_request) == ["system", "user", "user"]
+    assert _message_roles(second_request) == ["system", "user", "user", "assistant", "tool"]
 
-    first_response = upstream_attempts[0]["response"]
-    second_response = upstream_attempts[1]["response"]
-    assert first_response["choices"][0]["message"]["tool_calls"][0]["function"]["name"] == "read_file"
-    assert first_response["choices"][0]["message"]["reasoning_content"] == (
-        "Chat Completions 先确认要读取的文件，再检查工具返回的证据，"
-        "确认内容和当前问题一致后，再发起一次明确的 Chat Completions 工具调用。"
-    )
-    assert second_response["choices"][0]["message"]["reasoning_content"] == (
-        "Chat Completions 工具已经返回，我先核对文件内容，确认结果和请求目标相符，"
-        "再整理一份 Chat Completions 可复查的最终答复。"
-    )
-    assert second_response["choices"][0]["message"]["content"] == (
-        "Chat Completions 会说明检查结果，再给出 Chat Completions 可复查结论。"
-    )
+    reasons = []
+    for attempt, interaction in zip(upstream_attempts, scenario.cassette.interactions, strict=True):
+        frames = interaction.response.frames
+        assert attempt["response"]["finish_reason"] == frames[-2].payload["choices"][0]["finish_reason"]
+        reasons.append("".join(
+            frame.payload["choices"][0]["delta"].get("reasoning_content", "")
+            for frame in frames[:-1]
+        ))
+    assert "".join(reasons) == "".join(reasoning_blocks)
+    assistant = second_request["messages"][-2]
+    assert assistant["tool_calls"][0]["function"]["name"] == "read_file"
+    assert assistant["reasoning_content"] == reasons[0]
+    assert "# 统一测试工作区" in str(second_request["messages"][-1]["content"])
+    results = [log["response"]["result"][0] for log in logs]
+    assert all(result["response_metadata"]["provider_id"] == "primary" for result in results)
+    assert all(result["response_metadata"]["custom_llm_provider"] == "openai" for result in results)
+    assert [result["content"][0]["reasoning_content"] for result in results] == reasons
+    assert results[0]["tool_calls"][0]["name"] == "read_file"
+    assert results[1]["content"][1]["text"] == last_assistant_message(messages)
 
     review["observed"] = {
         "session_id": session_id,
@@ -266,28 +243,19 @@ async def test_chat_replay_records_reasoning_and_tool_call_loop(
             "Chat Completions 先确认要读取的文件，再检查工具返回的证据，"
             in agent_state_jsonl
         ),
-        "trace_reasoning": "".join(str(text) for text in reasoning_deltas),
+        "trace_reasoning": "".join(str(text) for text in reasoning_blocks),
         "upstream": [
             {
                 "call_type": attempt["call_type"],
                 "provider": attempt["provider"],
                 "model": attempt["model"],
                 "api_base": attempt["api_base"],
-                "message_roles": _message_roles(attempt["request"]),
-                "response_reasoning": attempt["response"]["choices"][0]["message"][
-                    "reasoning_content"
-                ],
-                "response_tool_names": [
-                    item["function"]["name"]
-                    for item in attempt["response"]["choices"][0]["message"].get(
-                        "tool_calls", []
-                    )
-                ],
-                "response_text": attempt["response"]["choices"][0]["message"].get(
-                    "content"
-                ),
+                "message_roles": _message_roles(body),
+                "response_reasoning": result["content"][0]["reasoning_content"],
+                "response_tool_names": [tool["name"] for tool in result["tool_calls"]],
+                "response_text": next((part["text"] for part in result["content"] if part["type"] == "text"), None),
             }
-            for attempt in upstream_attempts
+            for attempt, body, result in zip(upstream_attempts, (first_request, second_request), results, strict=True)
         ],
     }
     review_path = _write_review_artifact(review)

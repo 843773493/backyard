@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 import httpx
@@ -12,7 +13,6 @@ from tests.harness.python.run_context import TestRunContext
 from tests.support.api_helpers import (
     patch_main_thread_selection,
     read_llm_request_logs,
-    with_message_run_operation_id,
 )
 from tests.support.api_waiters import wait_for_job_done
 from tests.support.messages import last_assistant_message
@@ -162,6 +162,8 @@ def _write_review_artifact(review: dict[str, object]) -> Path:
 @pytest.mark.asyncio
 async def test_responses_replay_records_reasoning_and_tool_call_loop(
     gateway_client: httpx.AsyncClient,
+    responses_tool_run: Callable[[str, str], Awaitable[tuple[str, list[dict]]]],
+    received_requests: Callable[[StreamScenario, list[dict]], list[dict]],
 ) -> None:
     client = gateway_client
     scenario = load_scenario(FIXTURE_ROOT, SCENARIO_ID)
@@ -178,28 +180,13 @@ async def test_responses_replay_records_reasoning_and_tool_call_loop(
     assert provider_response.status_code == 200, provider_response.text
     assert provider_response.json()["data"]["model_plan_id"] == "backup-3"
 
-    message_response = await client.post(
-        f"/api/v1/sessions/{session_id}/messages",
-        json=with_message_run_operation_id({
-            "message": {
-                "content": (
-                    "请先读取当前工作区的 README.md，然后只回复最终结论，"
-                    "不要补充其它解释。"
-                )
-            },
-            "run": {"mode": "single_agent", "agent_id": "default"},
-        }),
+    job_id, events = await responses_tool_run(
+        session_id,
+        "请先读取当前工作区的 README.md，然后只回复最终结论，"
+        "不要补充其它解释。",
     )
-    assert message_response.status_code == 200, message_response.text
-    accepted = message_response.json()["data"]
-    job_id, turn_id = accepted["job_id"], accepted["turn_id"]
     job = await wait_for_job_done(client, job_id)
     assert job["status"] in {"completed", "succeeded"}
-    stream_response = await client.get(
-        f"/api/v1/sessions/{session_id}/turns/{turn_id}/message-stream/events",
-    )
-    assert stream_response.status_code == 200, stream_response.text
-    events = stream_response.json()["data"]
     event_types = [event.get("type") for event in events]
     assert event_types[-1] == "stream.completed"
     assert events[-1]["payload"]["terminal_outcome"] == "completed"
@@ -212,23 +199,23 @@ async def test_responses_replay_records_reasoning_and_tool_call_loop(
     assert tool_end_payload["tool_name"] == "read_file"
     assert tool_end_payload["status"] == "completed"
     assert "# 统一测试工作区" in str(tool_end_payload["result"])
-    reasoning_trace_texts = [
+    reasoning_stream_texts = [
         event["payload"]["text"]
         for event in events
         if event["type"] == "block.delta"
         and event["payload"]["carrier_type"] == "reasoning"
         and event["payload"]["operation"] == "append"
     ]
-    reasoning_trace_text = "".join(reasoning_trace_texts)
+    reasoning_stream_text = "".join(reasoning_stream_texts)
     assert (
         "OpenAI Responses 先确认待读取的文件，再检查工具返回的证据，"
         "确认内容和当前问题一致后，再发起一次明确的 OpenAI Responses 工具调用。"
-        in reasoning_trace_text
+        in reasoning_stream_text
     )
     assert (
         "OpenAI Responses 先核对工具结果，确认它和请求目标相符，"
         "再整理一份 OpenAI Responses 最终答复。"
-        in reasoning_trace_text
+        in reasoning_stream_text
     )
 
     messages_response = await client.get(f"/api/v1/sessions/{session_id}/messages")
@@ -249,45 +236,54 @@ async def test_responses_replay_records_reasoning_and_tool_call_loop(
     ]
     assert all(attempt["provider"] == "openai" for attempt in upstream_attempts)
     cassette = scenario.cassette
-    for attempt, interaction in zip(upstream_attempts, cassette.interactions, strict=True):
+    for log, attempt, interaction in zip(logs, upstream_attempts, cassette.interactions, strict=True):
         assert attempt["model"] == interaction.request.match["model"]
-        assert attempt["api_base"] == interaction.request.url
-    assert upstream_attempts[0]["request"]["input"][-1]["role"] == "user"
-    assert upstream_attempts[1]["request"]["input"][-1]["type"] == "function_call_output"
-    assert "# 统一测试工作区" in str(upstream_attempts[1]["request"]["input"][-1]["output"])
-    assert upstream_attempts[0]["response"]["output"][0]["type"] == "reasoning"
-    assert upstream_attempts[0]["response"]["output"][1]["type"] == "function_call"
-    assert upstream_attempts[0]["response"]["output"][1]["name"] == "read_file"
-    assert upstream_attempts[0]["response"]["output"][1]["arguments"] == (
+        assert attempt["api_base"] == interaction.request.url.removesuffix("/responses")
+        terminal = interaction.response.frames[-1].payload["response"]
+        assert attempt["response"]["usage"] == terminal["usage"]
+        assert attempt["response"]["status"] == terminal["status"]
+        result = log["response"]["result"][0]
+        assert attempt["response"]["id"] == result["response_metadata"]["id"]
+        reasoning = result["content"][0]["reasoning_items"][0]
+        assert reasoning["encrypted_content"] == terminal["output"][0]["encrypted_content"]
+    requests = received_requests(scenario, upstream_attempts)
+    outputs = [interaction.response.frames[-1].payload["response"]["output"] for interaction in cassette.interactions]
+    assert requests[0]["input"][-1]["role"] == "user"
+    assert requests[1]["input"][-1]["type"] == "function_call_output"
+    assert "# 统一测试工作区" in str(requests[1]["input"][-1]["output"])
+    assert outputs[0][0]["type"] == "reasoning"
+    assert outputs[0][1]["type"] == "function_call"
+    assert outputs[0][1]["name"] == "read_file"
+    assert outputs[0][1]["arguments"] == (
         "{\"path\":\"README.md\"}"
     )
-    assert upstream_attempts[1]["response"]["output"][1]["type"] == "message"
-    assert upstream_attempts[1]["response"]["output"][1]["content"][0]["text"] == (
+    assert outputs[1][1]["type"] == "message"
+    assert outputs[1][1]["content"][0]["text"] == (
         EXPECTED_FINAL_TEXT
     )
-    assert upstream_attempts[1]["response"]["output"][0]["type"] == "reasoning"
-    assert upstream_attempts[1]["response"]["output"][0]["summary"][0]["text"] == (
+    assert outputs[1][0]["type"] == "reasoning"
+    assert outputs[1][0]["summary"][0]["text"] == (
         "OpenAI Responses 工具已经返回，我核对了 OpenAI Responses 文件内容，"
         "现在整理一份 OpenAI Responses 可复查的最终答复。"
     )
-    assert upstream_attempts[1]["response"]["output"][0]["encrypted_content"] == (
+    assert outputs[1][0]["encrypted_content"] == (
         "encrypted-reasoning-tool-2"
     )
     assert [
-        item.get("type", "message") for item in upstream_attempts[1]["request"]["input"]
+        item.get("type", "message") for item in requests[1]["input"]
     ] == cassette.interactions[1].request.match["input_types"]
     replayed_reasoning = next(
-        item for item in upstream_attempts[1]["request"]["input"] if item.get("type") == "reasoning"
+        item for item in requests[1]["input"] if item.get("type") == "reasoning"
     )
-    first_reasoning = upstream_attempts[0]["response"]["output"][0]
+    first_reasoning = outputs[0][0]
     assert replayed_reasoning["summary"] == first_reasoning["summary"]
 
     review["observed"] = {
         "session_id": session_id,
         "job_id": job_id,
         "job_status": job["status"],
-        "trace_event_types": event_types,
-        "trace_reasoning": reasoning_trace_texts,
+        "stream_event_types": event_types,
+        "stream_reasoning": reasoning_stream_texts,
         "assistant_text": last_assistant_message(messages),
         "tool_call_start": tool_start_payload,
         "tool_call_end": {
@@ -296,10 +292,10 @@ async def test_responses_replay_records_reasoning_and_tool_call_loop(
             "result_preview": str(tool_end_payload["result"])[:120],
         },
         "upstream_tool_result_preview": str(
-            upstream_attempts[1]["request"]["input"][-1]["output"]
+            requests[1]["input"][-1]["output"]
         )[:120],
         "replayed_summary": replayed_reasoning["summary"],
-        "trace_contains_tool_call": (
+        "stream_contains_tool_call": (
             "tool.started" in event_types and "tool.completed" in event_types
         ),
         "llm_request_log_count": len(logs),
@@ -309,15 +305,15 @@ async def test_responses_replay_records_reasoning_and_tool_call_loop(
                 "provider": attempt["provider"],
                 "model": attempt["model"],
                 "api_base": attempt["api_base"],
-                "input_last_type": attempt["request"]["input"][-1].get("type", "message"),
+                "input_last_type": body["input"][-1].get("type", "message"),
                 "response_output_types": [
-                    item["type"] for item in attempt["response"]["output"]
+                    item["type"] for item in output
                 ],
-                "reasoning_summary": attempt["response"]["output"][0]["summary"][0][
+                "reasoning_summary": output[0]["summary"][0][
                     "text"
                 ],
             }
-            for attempt in upstream_attempts
+            for attempt, body, output in zip(upstream_attempts, requests, outputs, strict=True)
         ],
     }
     review_path = _write_review_artifact(review)

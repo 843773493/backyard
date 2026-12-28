@@ -26,7 +26,7 @@ def derived_api():
     snapshot = DerivedExecutionDTO(task_id="derived-task", session_id=session_id, thread_id=thread_id,
         status="pending", created_at=datetime.now(UTC), source_view_id="view-frozen",
         source_last_ref=DerivedItemReferenceDTO(session_id=session_id, thread_id=thread_id,
-            item_id="item-frozen", content_hash="frozen-hash"))
+            item_id="item-frozen", item_sequence=7))
 
     async def submit(payload):
         calls.append(("submit", payload))

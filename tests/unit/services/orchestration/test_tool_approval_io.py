@@ -207,3 +207,49 @@ async def test_concurrent_approval_submission_rechecks_original_checkpoint_after
         inbox.finish.set()
         waiting.cancel()
         await asyncio.gather(waiting, first, second, return_exceptions=True)
+
+
+async def test_failed_checkpoint_never_exposes_approval(approval_snapshot, approval_inbox, monkeypatch):
+    async def fail():
+        raise OSError("中断检查点未提交")
+
+    monkeypatch.setattr("app.services.orchestration.execution_step.approval.flush_execution_writes", fail)
+    changes = []
+    service = ToolApprovalService(lambda *identity: changes.append(identity))
+    with pytest.raises(OSError, match="中断检查点未提交"):
+        await service.wait(approval_snapshot, job_id="job", session_id="session", thread_id="thread", inbox=approval_inbox)
+    assert not changes and not service.list("job")
+
+
+async def test_late_decision_does_not_interrupt_the_next_waiter(
+    approval_inbox: ControlledInbox, approval_snapshot: StateSnapshot,
+    approval_request: ToolApprovalSubmitRequest,
+) -> None:
+    service = ToolApprovalService()
+    inbox = approval_inbox
+    inbox.finish.set()
+    original = asyncio.create_task(service.wait(
+        approval_snapshot, job_id="job", session_id="session", thread_id="thread", inbox=inbox,
+    ))
+    await asyncio.sleep(0)
+    await service.submit("job", approval_request)
+    late = await inbox.next()
+    original.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await original
+    following = asyncio.create_task(service.wait(
+        approval_snapshot._replace(config={"configurable": {"checkpoint_id": "following"}}),
+        job_id="job", session_id="session", thread_id="thread", inbox=inbox,
+    ))
+    try:
+        await asyncio.sleep(0)
+        assert await service.process(late) == {"status": "rejected", "reason": "approval_not_active"}
+        with pytest.raises(ValueError, match="检查点已变化"):
+            await service.submit("job", approval_request)
+        assert not following.done()
+        await service.submit("job", approval_request.model_copy(update={"command_id": "new", "checkpoint_id": "following"}))
+        assert await service.process(await inbox.next()) == {"status": "consumed"}
+        assert (await following).resume == {"approval": {"decisions": [{"type": "approve"}]}}
+    finally:
+        following.cancel()
+        await asyncio.gather(following, return_exceptions=True)

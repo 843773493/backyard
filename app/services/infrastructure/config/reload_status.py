@@ -21,10 +21,11 @@ class ReloadStatusCoordinator:
         self._config_domain = config_domain
         self._snapshot_status_provider = snapshot_status_provider
 
-    def get_reload_status(self) -> ConfigReloadStatus:
+    def read_with_active_digest(self) -> tuple[ConfigReloadStatus, str | None]:
+        """同次查询返回已落库摘要，避免来源文档另读整份 active 或混用两次修订。"""
         status = self._snapshot_status_provider()
         if self._store is None:
-            return status
+            return status, None
         active = self._store.get_active_config_snapshot(
             self._config_domain
         )
@@ -32,7 +33,7 @@ class ReloadStatusCoordinator:
             config_domain=self._config_domain
         )
         if active is None and pending is None:
-            return status
+            return status, None
         event = self._store.latest_config_attempt_event(
             config_domain=self._config_domain, candidate_id=pending.candidate_id,
             attempt_id=pending.last_attempt_id,
@@ -69,4 +70,4 @@ class ReloadStatusCoordinator:
                 if pending is not None and pending.last_error is not None
                 else status.last_error
             ),
-        )
+        ), active.effective_digest if active is not None else None

@@ -192,7 +192,9 @@ class TestSessionService:
         )
         assert set(data) == {"session_id", "workspace_id", "created_at"}
         node = self.path_resolver.catalog_store.get_node(session.session_id)
-        assert await self.service.thread_selection(session.session_id, node.main_thread_id) == initial
+        assert await self.service.thread_selection(session.session_id, node.main_thread_id) == initial.model_copy(
+            update={"session_node_revision": node.revision, "thread_catalog_revision": 1},
+        )
         assert not self.saver._storage.storage.root(
             session.session_id, thread_id=node.main_thread_id,
         ).exists(), "创建Session不得在execution admission之前物化rollout"
@@ -346,7 +348,9 @@ class TestSessionService:
 
         assert existing.initial_thread_selection.agent_id == "default"
         assert existing.initial_thread_selection.model_plan_id == PRIMARY_PLAN
-        assert (await service.thread_selection(existing.session_id, existing.initial_thread_selection.thread_id)) == existing.initial_thread_selection
+        initial = existing.initial_thread_selection
+        current = await service.thread_selection(existing.session_id, initial.thread_id)
+        assert current == initial.model_copy(update={"session_node_revision": 1, "thread_catalog_revision": 1})
         assert created_after_change.initial_thread_selection.agent_id == "coder"
         assert created_after_change.initial_thread_selection.model_plan_id == BACKUP_PLAN
 

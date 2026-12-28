@@ -9,6 +9,8 @@ from dataclasses import dataclass
 from langchain_core.messages import AIMessage
 from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.base import CheckpointTuple
+from langgraph.checkpoint.serde.types import INTERRUPT, RESUME
+from langgraph.types import Interrupt
 
 from app.agents.graph_binding import (
     GRAPH_FACTORY_REGISTRY,
@@ -21,6 +23,7 @@ from app.domain.itemized.errors import ItemSchemaError
 from app.domain.itemized.execution_admission import ExecutionAdmission
 from app.domain.itemized.runtime import ModelCallRecord
 from app.services.infrastructure.rollout_context.checkpoint.codec.message_channel import (
+    MessageWindow,
     acheckpoint_messages,
 )
 from app.services.infrastructure.rollout_context.checkpoint.message_codec import (
@@ -30,6 +33,7 @@ from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
 from app.services.orchestration.event_stream.contracts import AgentEventSource
+from app.services.orchestration.execution_step.approval import approval_actions
 
 GRAPH_EXECUTION_METADATA = "backyard_graph_execution"
 GRAPH_RECOVERY_SHAPE_METADATA = "backyard_graph_recovery_shape"
@@ -40,6 +44,14 @@ RECOVERABLE_EXTENSION_TOOLS = frozenset({"read_context", "send_channel_message"}
 
 class CheckpointRecoveryRejectedError(RuntimeError):
     """原 execution 缺少完整恢复证据，只能明确收敛为 execution_lost。"""
+
+
+class UndispatchedApproval(CheckpointRecoveryRejectedError):
+    """原检查点仍在等待决定，只有逐一核对过的调用能确认为未执行。"""
+
+    def __init__(self, checkpoint_id: str, model_call_id: str, call_ids: list[str]) -> None:
+        super().__init__("工作区后端重启，原检查点待审批的工具未执行，旧决定已失效")
+        self.evidence = {"checkpoint_id": checkpoint_id, "model_call_id": model_call_id, "tool_call_ids": call_ids}
 
 
 @dataclass(frozen=True, slots=True)
@@ -82,7 +94,7 @@ def pending_tool_assistant(
     messages: object, *, extension_tools: tuple[str, ...] | frozenset[str] = RECOVERABLE_EXTENSION_TOOLS,
 ) -> AIMessage | None:
     """只接受整个冻结 batch 都可沿同一调用幂等恢复的 completed carrier。"""
-    if not isinstance(messages, list) or not messages or not isinstance(messages[-1], AIMessage):
+    if not isinstance(messages, (list, MessageWindow)) or not messages or not isinstance(messages[-1], AIMessage):
         return None
     assistant = messages[-1]
     if not assistant.tool_calls or assistant.invalid_tool_calls:
@@ -110,12 +122,36 @@ async def persisted_pending_tool_candidate(
     frozen = await checkpointer.aget_tuple(latest.config)
     if frozen is None:
         raise RuntimeError("恢复预检的固定 checkpoint 已消失")
-    assistant = pending_tool_assistant(await acheckpoint_messages(checkpointer, frozen))
+    messages = await acheckpoint_messages(checkpointer, frozen)
+    writes = frozen.pending_writes or ()
+    interrupts = ()
+    if any(channel in {INTERRUPT, RESUME} for _, channel, _ in writes):
+        # 只认原图的派发前审批节点。工具内部抛出的同形中断不能证明没有副作用。
+        if (len(writes) != 1 or writes[0][1] != INTERRUPT or not messages
+                or "branch:to:ToolConfirmationMiddleware.after_model" not in frozen.checkpoint["channel_values"]
+                or not isinstance(messages[-1], AIMessage)):
+            return None
+        assistant = messages[-1]
+        interrupts = writes[0][2]
+        if not isinstance(interrupts, (list, tuple)) or not interrupts or not all(isinstance(i, Interrupt) for i in interrupts):
+            return None
+    else:
+        assistant = pending_tool_assistant(messages)
     if assistant is None:
         return None
     candidate = await _registered_candidate(checkpointer, admission, assistant, frozen.config)
-    if candidate is not None:
-        checkpoint_graph_recovery(frozen, admission)
+    if candidate is None:
+        return None
+    checkpoint_graph_recovery(frozen, admission)
+    if interrupts:
+        try:
+            approvals = approval_actions(candidate.assistant, interrupts)
+        except (ValueError, RuntimeError) as error:
+            raise CheckpointRecoveryRejectedError("原检查点的审批无法核对工具调用身份") from error
+        raise UndispatchedApproval(
+            candidate.checkpoint_id, candidate.model_call.model_call_id,
+            [action.tool_call_id for _, actions in approvals for action in actions],
+        )
     return candidate
 
 

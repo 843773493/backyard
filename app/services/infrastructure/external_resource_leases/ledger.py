@@ -291,6 +291,7 @@ class ExternalResourceLeaseLedger:
         observed_status: Mapping[str, str],
         *,
         kind: str | None = None,
+        can_release_active: Callable[[ResourceLease], bool] | None = None,
     ) -> list[ResourceRecord]:
         """用外部资源清单对崩溃后的 record/lease 做保守对账。
 
@@ -315,7 +316,14 @@ class ExternalResourceLeaseLedger:
             for lease in self._leases.values():
                 record = self._require_record(lease.resource_id)
                 if lease.status in {"active", "dispatching"} and (kind is None or record.kind == kind):
-                    changed_leases.append(replace(lease, status="reconcile_required", updated_at=self._now()))
+                    # 仅原 owner 能证明旧进程没有待核实派发；未核实资源和 dispatching 继续保留。
+                    release = (
+                        lease.status == "active" and observed_status.get(lease.resource_id) in {"running", "stopped"}
+                        and can_release_active is not None and can_release_active(lease)
+                    )
+                    changed_leases.append(replace(
+                        lease, status="released" if release else "reconcile_required", updated_at=self._now(),
+                    ))
             self._commit(records=reconciled, leases=changed_leases)
             notifications: list[tuple[str, str]] = []
             for record in reconciled:
@@ -389,6 +397,7 @@ class ExternalResourceLeaseLedger:
             summary = failure_detail(
                 error, stage="resource-state-notify",
                 label=f"resource.state 事件发布失败: resource_id={resource_id}, state={state}",
+                include_reason=False,
             )
             self._notification_errors.append(summary)
 
@@ -504,7 +513,10 @@ class ExternalResourceLeaseLedger:
             yield
         except (OSError, sqlite3.Error) as error:
             error.add_note(f"资源账本位置: {self._state_path}")
-            detail = failure_detail(error, stage=stage, label="资源账本文件访问失败: artifact=external_resource_leases")
+            detail = failure_detail(
+                error, stage=stage, label="资源账本文件访问失败: artifact=external_resource_leases",
+                include_reason=False,
+            )
             if isinstance(error, OSError):
                 raise type(error)(error.errno, detail, None, getattr(error, "winerror", None)) from error
             projected = type(error)(detail)

@@ -27,6 +27,7 @@ from app.services.infrastructure.config.state import (
     dump_json,
     load_json_object,
     validate_state_transition,
+    verify_inline_refresh,
 )
 
 if TYPE_CHECKING:
@@ -255,7 +256,8 @@ class ConfigActiveSnapshotMixin:
                    secret_bindings_json, source_edit_json
             FROM config_pending_candidate
             """ + (
-            "WHERE config_domain = ? ORDER BY pending_revision DESC LIMIT 1"
+            "WHERE config_domain = ? AND NOT (state = 'active' AND source_edit_json IS NULL "
+            "AND idempotency_key GLOB 'installed-upgrade:*') ORDER BY pending_revision DESC LIMIT 1"
             if value is None
             else f"WHERE config_domain = ? AND {field} = ?"
         )
@@ -500,6 +502,7 @@ class ConfigActiveSnapshotMixin:
         expected_source_baseline: dict[str, object],
         source_generation: int, layer_revisions: dict[str, int],
         layer_digests: dict[str, str | None], candidate_id: str | None = None,
+        inline_refresh: bool = False,
     ) -> None:
         """有效值不变时刷新来源；沿原 outbox 通知读者，不提升业务 revision。"""
         connection = cast("GatewayStateStore", self)._database.connection()
@@ -516,7 +519,12 @@ class ConfigActiveSnapshotMixin:
                 expected_active_revision, effective_digest, dump_json(expected_source_baseline),
             ):
                 raise ConfigConflictError("配置来源更新的 active CAS 冲突")
-            self._assert_config_source_baseline(connection, source_baseline)
+            if inline_refresh:
+                if candidate_id is not None:
+                    raise ConfigConflictError("Gateway 内置更新不能提交用户编辑")
+                verify_inline_refresh(expected_source_baseline, source_baseline)
+            else:
+                self._assert_config_source_baseline(connection, source_baseline)
             if candidate_id is not None:
                 row = connection.execute(
                     "SELECT candidate_digest, base_active_revision, source_edit_json, source_baseline_json "
@@ -541,6 +549,9 @@ class ConfigActiveSnapshotMixin:
                 "layer_revisions_json=?, layer_digests_json=? WHERE config_domain=?",
                 (dump_json(source_baseline), source_generation, dump_json(layer_revisions), dump_json(layer_digests), config_domain),
             )
+            if inline_refresh:
+                connection.commit()
+                return
             self._insert_config_event(connection, ConfigEventInput(
                 event_id=f"config:sources:{config_revision(source_baseline)}", config_domain=config_domain,
                 candidate_id=candidate_id, attempt_id=None, apply_id=None, idempotency_key=None,

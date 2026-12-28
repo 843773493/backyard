@@ -132,7 +132,8 @@ async def test_internal_attachment_admission_cold_read_and_provider_request(
     assert payload.prompt == prepared.content
     assert private not in canonical_json_bytes(payload.attachment_blocks).decode()
     assert notice.turn_id is None and notice.turn_scope == "pending_next_turn"
-    assert notice.content_hash == content_hash("structured_content", notice.payload)
+    expected_hash = content_hash("structured_content", notice.payload) if kind == "generated_session_result" else None
+    assert notice.content_hash == expected_hash
     assert payload.attachments == tuple(a.model_dump(exclude_none=True) for a in message.attachments)
     with case.saver._storage.storage.read_connection(owner.session_id, owner.thread_id) as connection:
         assert connection.execute("SELECT item_id,reference_ordinal,resource_uri FROM item_resource_references").fetchall() == [
@@ -212,7 +213,8 @@ async def test_internal_attachment_admission_cold_read_and_provider_request(
         for carrier in result["messages"]:
             if carrier.response_metadata.get("attachments"):
                 assert "attachment_blocks" not in carrier.response_metadata
-        assert len(selected) == 1 and selected[0].content_hash == notice.content_hash
+        assert len(selected) == 1 and selected[0].ref.item_sequence == notice.item_sequence
+        assert selected[0].content_hash == expected_hash
         preimage = result["snapshot"].request_hash_preimage
         wire = preimage["input" if target_format == "responses" else "messages"]
         candidates = [

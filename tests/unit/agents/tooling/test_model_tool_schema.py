@@ -336,3 +336,88 @@ def test_local_allow_does_not_grant_access_to_injected_arguments() -> None:
     assert validate_model_tool_arguments(local, {"value": "ok", "extra": 1}) == {"value": "ok", "extra": 1}
     with pytest.raises(ValueError, match="后端注入参数不得由模型提供"):
         validate_model_tool_arguments(local, {"value": "ok", "runtime": {"privilege": "forged"}})
+
+
+@pytest.mark.parametrize("extra,error", [
+    ({"properties": {"value": {"type": "unknown"}}}, SchemaError),
+    ({"patternProperties": {"[": {"type": "integer"}}}, SchemaError),
+    ({"$dynamicRef": "#/$defs/missing"}, ValueError),
+    ({"$dynamicRef": "https://offline.invalid/schema"}, ValueError),
+])
+def test_generated_schema_validates_nested_keywords_and_local_refs(extra, error) -> None:
+    class InvalidSchema(BaseModel):
+        model_config = ConfigDict(json_schema_extra=extra)
+
+    class CustomTool(StructuredTool):
+        @property
+        def tool_call_schema(self) -> type[BaseModel]:
+            return InvalidSchema
+
+    tool = CustomTool(name="invalid", description="动态工具", args_schema=InvalidSchema)
+    with pytest.raises(error):
+        export_model_tool_json_schema(tool)
+
+
+def test_generated_schema_receipt_does_not_replace_dictionary_validation(schema_checks) -> None:
+    class Input(BaseModel):
+        query: str
+
+    target = StructuredTool(name="query", description="查询", args_schema=Input)
+    schema = export_model_tool_json_schema(target)
+    assert not schema_checks
+    model_tool_schema_validator(schema)
+    assert schema_checks == [schema]
+
+
+@pytest.mark.parametrize("extra", ["forbid", "ignore", "allow"])
+def test_frozen_schema_matches_independent_langchain_declaration(extra) -> None:
+    from app.domain.itemized.hashing import canonical_json_bytes
+
+    class Input(BaseModel):
+        model_config = ConfigDict(extra=extra, arbitrary_types_allowed=True)
+        runtime: ToolRuntime
+        count: int = Field(ge=1, description="次数")
+        tags: list[str] = Field(default_factory=list)
+
+    tool = StructuredTool(name="freeze", description="完整契约", args_schema=Input)
+    reference = StructuredTool(name=tool.name, description=tool.description, args_schema=Input)
+    expected = dict(reference.tool_call_schema.model_json_schema())
+    if extra != "ignore":
+        expected["additionalProperties"] = extra == "allow"
+    schema, encoded = model_tool_schema.freeze_model_tool_schema(tool)
+    assert encoded == canonical_json_bytes(expected)
+    assert schema == expected
+    assert "runtime" not in schema["properties"]
+    schema["properties"]["count"].clear()
+    assert export_model_tool_json_schema(tool) == expected
+
+
+def test_freeze_does_not_construct_registry_without_references(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Input(BaseModel):
+        value: str
+
+    def forbidden_registry():
+        pytest.fail("无引用声明导出时不需要构造注册表")
+
+    monkeypatch.setattr(model_tool_schema, "Registry", forbidden_registry)
+    target = StructuredTool(name="no_refs", description="普通字段", args_schema=Input)
+    assert export_model_tool_json_schema(target)["properties"]["value"]["type"] == "string"
+    target.args_schema = {"type": "object", "properties": {"value": {"type": "invalid"}}}
+    with pytest.raises(SchemaError):
+        export_model_tool_json_schema(target)
+
+
+def test_frozen_dictionary_rechecks_nested_reference_and_isolates_bytes() -> None:
+    from app.domain.itemized.hashing import canonical_json_bytes
+
+    schema = {
+        "type": "object", "$defs": {"名字": {"type": "string"}},
+        "properties": {"v": {"anyOf": [{"$ref": "#/$defs/名字"}, {"type": "null"}]}},
+    }
+    target = StructuredTool(name="nested_refs", description="嵌套引用", args_schema=schema)
+    public, encoded = model_tool_schema.freeze_model_tool_schema(target)
+    assert encoded == canonical_json_bytes({**schema, "description": target.description})
+    target.args_schema["properties"]["v"]["anyOf"][0]["$ref"] = "#/$defs/missing"
+    with pytest.raises(ValueError, match="本地引用无法解析"):
+        model_tool_schema.freeze_model_tool_schema(target)
+    assert canonical_json_bytes(public) == encoded

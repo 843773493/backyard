@@ -36,6 +36,7 @@ from langchain_core.outputs import (
     LLMResult,
 )
 from langchain_core.runnables.config import RunnableConfig, ensure_config
+from openai import AsyncStream
 from pydantic import Field, PrivateAttr
 
 from app.agents.model_retry_policy import (
@@ -65,7 +66,6 @@ from app.agents.providers.litellm_stream_types import (
     _close_sync_stream,
     _create_usage_metadata,
     _message_chunk_token,
-    _StreamedResponsePayloadBuilder,
     _StreamPartState,
 )
 from app.agents.providers.output_normalization import (
@@ -75,6 +75,7 @@ from app.agents.providers.output_normalization import (
 from app.agents.providers.provider_http_client import (
     build_provider_http_handler,
     build_provider_openai_client,
+    sdk_delivery,
 )
 from app.agents.providers.response_normalization import canonicalize_ai_message
 from app.agents.providers.stream_normalization import message_chunk_has_semantic_delta
@@ -92,10 +93,9 @@ from app.agents.sealed_assembly_dispatch import (
     read_sealed_provider_request,
     validate_composer_prediction_messages,
 )
-from app.agents.upstream_request_trace import (
-    apply_upstream_call_details,
+from app.agents.upstream_attempts import (
+    record_upstream_attempt,
     record_upstream_error,
-    record_upstream_request,
     record_upstream_response,
 )
 from app.core.cancelable_stream import CancelableStream, close_async_stream
@@ -372,20 +372,16 @@ class BackyardLiteLLMChatModel(LiteLLMHistoryProjectionMixin, ChatLiteLLM):
             kwargs["caching"] = False
         return binding
 
-    def _record_completion(self, kwargs: dict[str, Any], *, asynchronous: bool,
+    def _record_completion_attempt(self, *, asynchronous: bool,
                            binding: SealedAssemblyDispatch | None, model_call_id: str | None) -> None:
-        record_upstream_request(
-            request=kwargs.get("_anthropic_request", {
-                key: value for key, value in kwargs.items()
-                if key not in {"client", "max_retries", "num_retries", "litellm_session_id"}
-            }),
+        record_upstream_attempt(
             model=self.model_name or self.model,
             provider=self.custom_llm_provider,
             api_base=self.api_base,
             call_type="acompletion" if asynchronous else "completion",
             dispatch_ref=binding.reference if binding is not None else None,
             model_call_id=model_call_id,
-            resource_refs=binding.resource_refs if binding is not None else (),
+            diagnostic_resources=binding.diagnostic_resources if binding is not None else None,
         )
 
     def _record_completion_error(self, error: Exception) -> None:
@@ -403,7 +399,7 @@ class BackyardLiteLLMChatModel(LiteLLMHistoryProjectionMixin, ChatLiteLLM):
         binding = self._prepare_completion(kwargs, asynchronous=False)
 
         def send() -> Any:
-            self._record_completion(kwargs, asynchronous=False, binding=binding,
+            self._record_completion_attempt(asynchronous=False, binding=binding,
                                     model_call_id=str(run_manager.run_id) if run_manager is not None else None)
             try:
                 if self.custom_llm_provider == "anthropic":
@@ -433,7 +429,7 @@ class BackyardLiteLLMChatModel(LiteLLMHistoryProjectionMixin, ChatLiteLLM):
         binding = self._prepare_completion(kwargs, asynchronous=True)
 
         async def send() -> Any:
-            self._record_completion(kwargs, asynchronous=True, binding=binding,
+            self._record_completion_attempt(asynchronous=True, binding=binding,
                                     model_call_id=str(run_manager.run_id) if run_manager is not None else None)
             try:
                 if self.custom_llm_provider == "anthropic":
@@ -446,7 +442,8 @@ class BackyardLiteLLMChatModel(LiteLLMHistoryProjectionMixin, ChatLiteLLM):
                     return await complete_anthropic_messages(
                         body, params=params, client=params["client"], asynchronous=True,
                     )
-                return await self.client.acompletion(**kwargs)
+                with sdk_delivery(kwargs, "messages") as payload:
+                    return await self.client.acompletion(**payload)
             except ScopeCancelledError:
                 raise
             except Exception as error:
@@ -474,6 +471,24 @@ class BackyardLiteLLMChatModel(LiteLLMHistoryProjectionMixin, ChatLiteLLM):
             or getattr(raw_stream, "intermittent_finish_reason", None)
         )
 
+    @staticmethod
+    def _delivered_final_usage(stream: object, chunk: object) -> bool:
+        # LiteLLM 1.115.1 在上游耗尽后交付合成用量，下一次读取会再次组装整条流。
+        # 只省去已关闭的 OpenAI 流的空日志收尾，回调和限时检查仍由 SDK 驱动。
+        if type(stream) is not litellm.CustomStreamWrapper or not stream.sent_stream_usage:
+            return False
+        upstream = stream.completion_stream
+        log = stream.logging_obj
+        return (
+            getattr(chunk, "usage", None) is not None
+            and type(upstream) is AsyncStream and upstream.response.is_closed
+            and litellm.constants.LITELLM_MAX_STREAMING_DURATION_SECONDS is None
+            and not litellm.logging_callback_manager.get_all_callbacks()
+            and not log.dynamic_success_callbacks
+            and not log.dynamic_async_success_callbacks
+            and getattr(log, "_on_deferred_stream_complete", None) is None
+        )
+
     def _incomplete_stream_error(self, attempts: int) -> RuntimeError:
         provider = self.provider_id or self.custom_llm_provider or "<unknown>"
         model = self.model_name or self.model
@@ -497,6 +512,7 @@ class BackyardLiteLLMChatModel(LiteLLMHistoryProjectionMixin, ChatLiteLLM):
         stop: list[str] | None,
         *,
         stream: bool = False,
+        frozen_history: bool = False,
         **kwargs: Any,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         """Chat 真实消息与参数由唯一 finalize 实现产生；adapter 不再本地复制。
@@ -513,6 +529,7 @@ class BackyardLiteLLMChatModel(LiteLLMHistoryProjectionMixin, ChatLiteLLM):
         sealed = read_sealed_provider_request(
             invocation_purpose=self.invocation_purpose, profile=profile,
             params=chat_wire_request_params(self, params),
+            frozen_history=frozen_history,
         )
         if self.custom_llm_provider == "anthropic":
             if sealed is None:
@@ -526,6 +543,9 @@ class BackyardLiteLLMChatModel(LiteLLMHistoryProjectionMixin, ChatLiteLLM):
             # Native body 与 SDK 响应解码参数一起交给原生发送入口，不再走 Chat 转换。
             params["_anthropic_request"] = sealed
         if sealed is not None:
+            if self.custom_llm_provider != "anthropic" and "tools" in sealed:
+                # 参数已与封存内容核对。SDK 可能改写 schema，每次交付独立的工具定义。
+                params["tools"] = sealed["tools"]
             return cast(list[dict[str, Any]], sealed["messages"]), params
         return finalize_chat_messages(messages, profile=profile), params
 
@@ -719,14 +739,12 @@ class BackyardLiteLLMChatModel(LiteLLMHistoryProjectionMixin, ChatLiteLLM):
                 first_chunk_yielded = False
                 part_state = _StreamPartState()
                 semantic_delta_seen = False
-                response_payload = _StreamedResponsePayloadBuilder()
                 with meter.sending():
                     raw_stream = self.completion_with_retry(
                         messages=message_dicts,
                         run_manager=run_manager,
                         **params,
                     )
-                apply_upstream_call_details(raw_stream)
                 scope = get_current_turn_execution_scope()
                 hook_id = None
                 if scope is not None:
@@ -760,7 +778,6 @@ class BackyardLiteLLMChatModel(LiteLLMHistoryProjectionMixin, ChatLiteLLM):
                             first_chunk_yielded=first_chunk_yielded,
                             part_state=part_state,
                         ):
-                            response_payload.add(cg_chunk.message)
                             if message_chunk_has_semantic_delta(cg_chunk.message):
                                 semantic_delta_seen = True
                                 if delta_sink is not None:
@@ -783,7 +800,7 @@ class BackyardLiteLLMChatModel(LiteLLMHistoryProjectionMixin, ChatLiteLLM):
                 if scope is not None:
                     scope.raise_if_cancelled()
                 if self._has_real_stream_termination(raw_stream):
-                    record_upstream_response(response_payload.build())
+                    record_upstream_response(part_state.response_metadata)
                     return
                 error = self._incomplete_stream_error(attempt)
                 record_upstream_error(error)
@@ -800,7 +817,7 @@ class BackyardLiteLLMChatModel(LiteLLMHistoryProjectionMixin, ChatLiteLLM):
         **kwargs: Any,
     ) -> AsyncIterator[ChatGenerationChunk]:
         message_dicts, params = self._create_message_dicts(
-            messages, stop, stream=True, **kwargs,
+            messages, stop, stream=True, frozen_history=self.custom_llm_provider == "openai", **kwargs,
         )
         delta_sink = get_current_model_delta_sink()
         model_call_id = resolve_model_run_id(delta_sink, run_manager)
@@ -810,14 +827,12 @@ class BackyardLiteLLMChatModel(LiteLLMHistoryProjectionMixin, ChatLiteLLM):
                 first_chunk_yielded = False
                 part_state = _StreamPartState()
                 semantic_delta_seen = False
-                response_payload = _StreamedResponsePayloadBuilder()
                 with meter.sending():
                     raw_stream = await self.acompletion_with_retry(
                         messages=message_dicts,
                         run_manager=run_manager,
                         **params,
                     )
-                apply_upstream_call_details(raw_stream)
                 scope = get_current_turn_execution_scope()
                 signal = scope.effective_cancellation_signal if scope else None
                 try:
@@ -851,7 +866,6 @@ class BackyardLiteLLMChatModel(LiteLLMHistoryProjectionMixin, ChatLiteLLM):
                             first_chunk_yielded=first_chunk_yielded,
                             part_state=part_state,
                         ):
-                            response_payload.add(cg_chunk.message)
                             if message_chunk_has_semantic_delta(cg_chunk.message):
                                 semantic_delta_seen = True
                                 if delta_sink is not None:
@@ -873,10 +887,12 @@ class BackyardLiteLLMChatModel(LiteLLMHistoryProjectionMixin, ChatLiteLLM):
                                     chunk=cg_chunk,
                                 )
                             yield cg_chunk
+                        if self._delivered_final_usage(raw_stream, raw_chunk):
+                            break
                 if scope is not None:
                     scope.raise_if_cancelled()
                 if self._has_real_stream_termination(raw_stream):
-                    record_upstream_response(response_payload.build())
+                    record_upstream_response(part_state.response_metadata)
                     return
                 error = self._incomplete_stream_error(attempt)
                 record_upstream_error(error)
@@ -895,6 +911,7 @@ class BackyardLiteLLMChatModel(LiteLLMHistoryProjectionMixin, ChatLiteLLM):
         chunk = _as_mapping(raw_chunk)
         usage_metadata = None
         if chunk.get("usage"):
+            part_state.response_metadata["usage"] = chunk["usage"]
             usage_metadata = _create_usage_metadata(chunk["usage"])
 
         choices = chunk.get("choices") or []
@@ -943,6 +960,7 @@ class BackyardLiteLLMChatModel(LiteLLMHistoryProjectionMixin, ChatLiteLLM):
             # 终止原因即使与空 delta 同帧也必须参与 LangChain 聚合，不能丢掉截断证据。
             if not result:
                 result.append(ChatGenerationChunk(message=AIMessageChunk(content="")))
+            part_state.response_metadata["finish_reason"] = choice["finish_reason"]
             result[-1].generation_info = {"finish_reason": choice["finish_reason"]}
         return result
 
@@ -1026,7 +1044,7 @@ class BackyardLiteLLMChatModel(LiteLLMHistoryProjectionMixin, ChatLiteLLM):
         with capture(self._usage_target) as meter, meter.sending():
             response = self.completion_with_retry(messages=message_dicts, run_manager=run_manager, **params)
             meter.observe(response)
-        record_upstream_response(_as_dict(response))
+        record_upstream_response(response)
         result = self._create_chat_result(response)
         return self._canonicalize_chat_result(result)
 
@@ -1050,7 +1068,7 @@ class BackyardLiteLLMChatModel(LiteLLMHistoryProjectionMixin, ChatLiteLLM):
                 self.acompletion_with_retry(messages=message_dicts, run_manager=run_manager, **params),
             )
             meter.observe(response)
-        record_upstream_response(_as_dict(response))
+        record_upstream_response(response)
         result = self._create_chat_result(response)
         result = self._canonicalize_chat_result(result)
         await self._publish_nonstream_result(result, run_manager)

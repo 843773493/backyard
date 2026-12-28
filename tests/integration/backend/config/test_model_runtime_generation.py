@@ -18,6 +18,9 @@ from app.domain.itemized.execution_admission import ExecutionAdmission
 from app.runtime.agent_runtime import prepare_agent_model
 from app.schemas.gateway.secrets import ResolvedSecret
 from app.services.infrastructure.config.source_owner import WorkspaceSourceOwner
+from app.services.infrastructure.config.state import (
+    restore_environment_secret_references,
+)
 from app.services.infrastructure.config_service import ConfigService
 from app.services.infrastructure.gateway_secrets.client import GatewaySecretsClient
 from app.services.infrastructure.workspace_state_store import WorkspaceStateStore
@@ -98,6 +101,7 @@ async def runtime_case(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         config = ConfigService(config_dir=config_root, config_path=source, workspace_root=workspace,
             workspace_state_store=store, source_owner=source_owner,
             source_owner_workspace_id=load_or_create_workspace_id(workspace))
+        config.bind_gateway_requests(MagicMock())
         config.validate_workspace_config()
         dependencies = MagicMock()
         executor = AgentExecutionService(
@@ -143,7 +147,7 @@ def acquire_runtime(runtime_case: RuntimeCase):
                 execution_id=f"execution-{sequence}", job_id=f"job-{sequence}",
                 admission_idempotency_key=f"admission-{sequence}", execution_origin="turn", turn_id=f"turn-{sequence}"),
             agent_id="default", execution_overrides={}, model_visibility_overrides={},
-            model_plan=apply_queued_reasoning_effort(binding, reasoning_effort),
+            model_plan=restore_environment_secret_references(apply_queued_reasoning_effort(binding, reasoning_effort)),
         )
         leases.append(lease)
         return lease
@@ -331,3 +335,92 @@ async def test_model_and_background_recipe_remain_on_one_snapshot_during_reload(
         if task is not None:
             await asyncio.gather(task, return_exceptions=True)
         await scope.close()
+
+
+async def test_only_captured_graph_inputs_replace_resident_model(runtime_case, acquire_runtime, monkeypatch):
+    case = runtime_case
+    config = case.config
+    original = config.get_snapshot()
+    old_binding = config.freeze_model_plan_binding("default", "default")
+    first = await acquire_runtime(model_plan=old_binding)
+    model = first.runtime.agent
+    original_client = model._owned_async_client
+    first.release()
+    workspace = case.document["settings"]["workspace"]
+    workspace.update({
+        "logging": {"llm_requests": {"retention": {"max_records": 4}}},
+        "session_history": {"loading": {"initial": {"turns": 4}}},
+        "context": {"source_messages": {"grouping": "separate"}, "compaction": {"apply_fraction": 0.86}},
+        "ui": {"auto_summarize": False},
+    })
+    case.source.write_text(json.dumps(case.document), encoding="utf-8")
+    assert await config.reload()
+    current_binding = config.freeze_model_plan_binding("default", "default")
+    assert current_binding["config_revision"] != old_binding["config_revision"]
+    with config.use_snapshot(original):
+        assert config.get_source_message_grouping() == "separate"
+        assert config.is_automatic_compaction_enabled()
+        assert config.freeze_model_plan_binding("default", "default") == old_binding
+    assert not config.is_automatic_compaction_enabled()
+    assert await config.reload() is False
+    async with await acquire_runtime() as same:
+        assert same.runtime.agent is model
+    with monkeypatch.context() as guard:
+        def unexpected(*args, **kwargs):
+            pytest.fail("原配置的暖读不应重新解析方案或物化整份配置")
+
+        guard.setattr(type(config.get_snapshot()), "to_dict", unexpected)
+        guard.setattr(config._llm_resolution, "resolve_plan_member", unexpected)
+        config.require_instruction_sources_available("default")
+        config.get_agent_tool_config("default")
+        config.get_tool_policy_resolver("default")
+        async with await acquire_runtime() as same:
+            assert same.runtime.agent is model
+    assert case.built_models == [model] and not original_client.is_closed()
+
+    workspace["agents"]["default"]["instructions"] = {"system_prompt": "下一次请求采用新指令"}
+    case.source.write_text(json.dumps(case.document), encoding="utf-8")
+    assert await config.reload()
+    async with await acquire_runtime(model_plan=old_binding) as restored:
+        assert restored.runtime.agent is model
+    async with await acquire_runtime() as updated:
+        updated_model = updated.runtime.agent
+        assert updated_model is not model and original_client.is_closed()
+    workspace["agents"]["default"]["tools"] = {"confirmation_required": ["task"]}
+    case.source.write_text(json.dumps(case.document), encoding="utf-8")
+    assert await config.reload()
+    async with await acquire_runtime() as tools:
+        assert tools.runtime.agent is not updated_model
+    assert len(case.built_models) == 3
+
+
+async def test_plugin_declaration_and_environment_credential_have_independent_lifetimes(
+    runtime_case, acquire_runtime, monkeypatch,
+):
+    from dataclasses import replace
+
+    from app.agents.policy.custom_tool_spec import ParsedCustomToolSpec
+
+    case = runtime_case
+    monkeypatch.setenv("TEST_RUNTIME_MODEL_KEY", "test-one")
+    case.document["profiles"]["primary"]["settings"]["model_options"]["api_key"] = "${TEST_RUNTIME_MODEL_KEY}"
+    case.source.write_text(json.dumps(case.document), encoding="utf-8")
+    assert await case.config.reload()
+    declarations = case.executor._dependency_provider.get_contribution_tool_specs
+    tool = ParsedCustomToolSpec(name="plugin_test", factory_path="example:tool", options={"mode": "first"},
+                                workspace_registration="workspace-1")
+    declarations.return_value = (tool,)
+    async with await acquire_runtime() as first:
+        generation = first.generation
+    monkeypatch.setenv("TEST_RUNTIME_MODEL_KEY", "test-two")
+    async with await acquire_runtime() as rotated:
+        assert rotated.generation > generation
+        generation = rotated.generation
+    declarations.return_value = (replace(tool, options={"mode": "second"}),)
+    async with await acquire_runtime() as changed:
+        assert changed.generation > generation
+        generation = changed.generation
+    declarations.return_value = (replace(tool, options={"mode": "second"}),)
+    async with await acquire_runtime() as same:
+        assert same.generation == generation
+    assert len(case.built_models) == 3

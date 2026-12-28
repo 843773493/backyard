@@ -1,7 +1,10 @@
+import { getWindow } from '../../upstream/src/vs/base/browser/dom.js';
 import { Action2, MenuId, registerAction2 } from '../../upstream/src/vs/platform/actions/common/actions.js';
 import { IContextKeyService, RawContextKey } from '../../upstream/src/vs/platform/contextkey/common/contextkey.js';
+import type { ServicesAccessor } from '../../upstream/src/vs/platform/instantiation/common/instantiation.js';
 import { INotificationService } from '../../upstream/src/vs/platform/notification/common/notification.js';
 import { registerWorkbenchContribution2, WorkbenchPhase } from '../../upstream/src/vs/workbench/common/contributions.js';
+import { IWorkbenchLayoutService } from '../../upstream/src/vs/workbench/services/layout/browser/layoutService.js';
 import { t } from '../../../shared/core/i18n/index.js';
 import { requestJson, unwrapApiData } from '../../../web/src/api/http.js';
 import { consumeRealtimeSubscription } from '../../../web/src/api/stream/realtime.js';
@@ -70,14 +73,15 @@ registerAction2(class extends Action2 {
       f1: true, menu: { id: MenuId.MenubarHelpMenu, group: '5_update', when: available },
     });
   }
-  async run(): Promise<void> {
-    const dialog = document.createElement('dialog');
+  async run(accessor: ServicesAccessor): Promise<void> {
+    const container = accessor.get(IWorkbenchLayoutService).activeContainer;
+    const window = getWindow(container);
+    const dialog = container.ownerDocument.createElement('dialog');
     dialog.setAttribute('aria-label', t('installationUpdate.title'));
-    dialog.style.cssText = 'max-width:min(90vw,620px);max-height:90vh;padding:0;border:0;background:transparent;color:inherit;overflow:auto';
-    const content = document.createElement('div'); dialog.append(content);
-    document.body.append(dialog);
+    dialog.style.cssText = 'max-width:none;max-height:none;padding:0;border:0;background:transparent;color:inherit;overflow:visible';
+    container.append(dialog);
     const bridge = updateBridge();
-    const view = mountInstallationUpdate(content, bridge ? desktopHost() : webHost,
+    const view = mountInstallationUpdate(dialog, bridge ? desktopHost() : webHost,
       { close: () => dialog.close(), stream: true, desktop: Boolean(bridge) });
     const controller = new AbortController();
     const onFocus = () => { void view.refresh(); };

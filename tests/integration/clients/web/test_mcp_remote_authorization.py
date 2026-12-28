@@ -55,7 +55,7 @@ def product_case(request: pytest.FixtureRequest):
             }}}
             payload["profiles"]["provider.control-replay"] = {
                 "extends": "context:workspace",
-                "settings": {"model_options": {"endpoint": "https://opencode.ai/zen/v1", "api_key": "",
+                "settings": {"model_options": {"endpoint": "https://provider.invalid/v1", "api_key": "",
                     "custom_llm_provider": "openai",
                     "api_mode": {"protocol": "chat_completions", "model_info": {"supports_function_calling": True},
                                  "supports_reasoning": {"reasoning_content": False}}}},

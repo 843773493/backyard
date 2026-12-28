@@ -5,11 +5,11 @@ import { apiSuccessResponse, installGatewayFetch, restoreGatewayTestEnvironment 
 
 afterEach(restoreGatewayTestEnvironment);
 
-test("暂停和打断按 Thread 提交，继续核对原执行", async () => {
+test("暂停和打断按 Thread 提交，继续同时核对原执行和暂停身份", async () => {
   const owner = { gatewayId: "gateway-control", workspaceId: "00000000-0000-4000-8000-000000000039" };
   const workspace = gatewayWorkspaceKey(owner);
   const snapshot = { session_id: "session/控制", thread_id: "thread/控制", job_id: null,
-    execution_id: "execution-original", state: "paused" as const, advancement_paused: true, can_resume: true };
+    execution_id: "execution-original", pause_id: "pause-original", state: "paused" as const, advancement_paused: true, can_resume: true };
   const bodies: unknown[] = [];
   let wrongOwner = false;
   installGatewayFetch(({ path, url, method, init }) => {
@@ -32,8 +32,8 @@ test("暂停和打断按 Thread 提交，继续核对原执行", async () => {
   expect(bodies).toEqual([
     { action: "pause", operation_id: expect.stringMatching(/^[0-9a-f]{32}$/) },
     { action: "interrupt", operation_id: expect.stringMatching(/^[0-9a-f]{32}$/) },
-    { action: "resume", expected_execution_id: "execution-original" },
-    { action: "resume", expected_execution_id: null },
+    { action: "resume", expected_pause_id: "pause-original", expected_execution_id: "execution-original" },
+    { action: "resume", expected_pause_id: "pause-original", expected_execution_id: null },
   ]);
   wrongOwner = true;
   await expect(getThreadExecutionControl(0, workspace, snapshot.session_id, snapshot.thread_id)).rejects.toThrow("执行控制响应归属不匹配");

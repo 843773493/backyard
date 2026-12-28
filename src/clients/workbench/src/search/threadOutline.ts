@@ -1,5 +1,7 @@
 import { errorSummary } from '../../../web/src/utils/errorMessage.js';
 import { formatNumber, t } from '../../../shared/core/i18n/index.js';
+import { HoverPosition } from '../../upstream/src/vs/base/browser/ui/hover/hoverWidget.js';
+import { IHoverService } from '../../upstream/src/vs/platform/hover/browser/hover.js';
 import { CancellationToken } from '../../upstream/src/vs/base/common/cancellation.js';
 import { Emitter } from '../../upstream/src/vs/base/common/event.js';
 import { escapeIcons } from '../../upstream/src/vs/base/common/iconLabels.js';
@@ -8,6 +10,7 @@ import type { ITreeRenderer } from '../../upstream/src/vs/base/browser/ui/tree/t
 import type { FuzzyScore } from '../../upstream/src/vs/base/common/filters.js';
 import type { IEditorPane } from '../../upstream/src/vs/workbench/common/editor.js';
 import { IOutlineService, type IOutline, type IOutlineCreator, type IOutlineListConfig, type OutlineChangeEvent, OutlineTarget } from '../../upstream/src/vs/workbench/services/outline/browser/outline.js';
+import { workspaceRequestKey } from '../../../web/src/api/workspaceIdentity.js';
 import { loadSessionHistory } from '../../../web/src/api/session/sessionTurnHistory.js';
 import { ThreadPane } from '../sessions/threadPane.js';
 
@@ -79,16 +82,18 @@ class ThreadOutline extends Disposable implements IOutline<ThreadOutlineEntry> {
   private refreshPending = false;
   private reading?: string;
   private filtered = false;
+  private canPreview = false;
   private readonly target: NonNullable<ThreadPane['threadTarget']>;
   readonly config: IOutlineListConfig<ThreadOutlineEntry>;
 
-  constructor(private readonly pane: ThreadPane, token: CancellationToken, mode: OutlineTarget, storage: IStorageService) {
+  constructor(private readonly pane: ThreadPane, token: CancellationToken, mode: OutlineTarget, storage: IStorageService, hover: IHoverService) {
     super();
     const target = pane.threadTarget;
     if (!target) throw new Error(t('quickAccess.outline.editorNotReady'));
     this.target = target;
     this._register(toDisposable(() => this.controller.abort()));
     this._register(token.onCancellationRequested(() => this.dispose()));
+    this._register(ThreadInput.onDidChangeRoute(input => { if (input === target.input) this.dispose(); }));
     if (mode === OutlineTarget.OutlinePane) {
       this.filtered = storage.getBoolean(onlyMine.key, StorageScope.PROFILE, false);
       this._register(storage.onDidChangeValue(StorageScope.PROFILE, onlyMine.key, this._store)(() => {
@@ -108,7 +113,7 @@ class ThreadOutline extends Disposable implements IOutline<ThreadOutlineEntry> {
       }));
     }
     const compare = (a: ThreadOutlineEntry, b: ThreadOutlineEntry) => a.ordinal - b.ordinal;
-    const renderer: ITreeRenderer<ThreadOutlineEntry, FuzzyScore, { row: HTMLElement; release?: () => void }> = {
+    const renderer: ITreeRenderer<ThreadOutlineEntry, FuzzyScore, { row: HTMLElement; hover?: IDisposable }> = {
       templateId: 'backyard-thread-outline',
       renderTemplate: container => {
         const row = container.ownerDocument.createElement('div');
@@ -117,7 +122,8 @@ class ThreadOutline extends Disposable implements IOutline<ThreadOutlineEntry> {
         return { row };
       },
       renderElement: ({ element: entry }, _index, template) => {
-        template.release?.();
+        template.hover?.dispose();
+        template.hover = undefined;
         const { row } = template;
         row.replaceChildren();
         row.classList.toggle('reading', !!entry.turnId && (this.reading === 'latest'
@@ -129,18 +135,29 @@ class ThreadOutline extends Disposable implements IOutline<ThreadOutlineEntry> {
           icon.className = 'codicon codicon-' + entry.icon;
           icon.setAttribute('aria-hidden', 'true');
           row.append(number, icon);
-          template.release = target.conversation.bindOutlineHover(row, entry.label, formatLocalTimestamp(entry.turn.created_at));
+          const { turn } = entry;
+          template.hover = hover.setupDelayedHover(row, () => {
+            const content = row.ownerDocument.createElement('div');
+            content.className = 'backyard-outline-hover';
+            const heading = row.ownerDocument.createElement('div');
+            heading.textContent = t('quickAccess.outline.turn', formatNumber(entry.ordinal), formatLocalTimestamp(turn.created_at));
+            const body = row.ownerDocument.createElement('div');
+            body.textContent = entry.title ?? '';
+            content.append(heading, body);
+            return { content, position: { hoverPosition: HoverPosition.RIGHT } };
+          });
         }
         const text = row.ownerDocument.createElement('span');
         text.textContent = entry.title ?? this.moreLabel;
         row.append(text);
       },
-      disposeTemplate: template => template.release?.(),
+      disposeTemplate: template => template.hover?.dispose(),
     };
     this.config = {
       delegate: { getHeight: () => 22, getTemplateId: () => renderer.templateId }, renderers: [renderer],
       comparator: { compareByPosition: compare, compareByType: compare, compareByName: (a, b) => a.label.localeCompare(b.label) },
       options: { multipleSelectionSupport: false, identityProvider: { getId: entry => entry.turnId ?? 'continue' },
+        twistieAdditionalCssClass: () => 'backyard-outline-leaf',
         accessibilityProvider: { getAriaLabel: entry => entry.label, getWidgetAriaLabel: () => t('quickAccess.outline.ariaLabel') },
         keyboardNavigationLabelProvider: { getKeyboardNavigationLabel: entry => entry.label } },
       treeDataSource: { getChildren: element => element === this ? this.visibleEntries : [] },
@@ -183,7 +200,7 @@ class ThreadOutline extends Disposable implements IOutline<ThreadOutlineEntry> {
       const cursor = this.restart || refresh ? undefined : this.cursor;
       const page = await loadSessionHistory(0, owner.sessionId, {
         direction: cursor ? 'before' : 'tail', cursor, turns: PAGE_TURNS, include: ['input_preview'],
-      }, owner.workspaceKey, this.controller.signal, owner.threadId);
+      }, workspaceRequestKey(owner), this.controller.signal, owner.threadId);
       if (!this.isCurrent()) return;
       if (page.thread_id !== owner.threadId) throw new Error(t('quickAccess.outline.ownerMismatch'));
       const next = (page.summaries ?? []).map(outlineEntry);
@@ -221,14 +238,19 @@ class ThreadOutline extends Disposable implements IOutline<ThreadOutlineEntry> {
     this.target.conversation.revealTurn(entry.turnId);
   }
   preview(entry: ThreadOutlineEntry): IDisposable {
-    return this.isCurrent() && entry.turnId ? this.target.conversation.revealTurn(entry.turnId, true) : Disposable.None;
+    return this.canPreview && this.isCurrent() && entry.turnId ? this.target.conversation.revealTurn(entry.turnId, true) : Disposable.None;
   }
-  captureViewState(): IDisposable { return this.target.conversation.captureViewState(); }
+  captureViewState(): IDisposable {
+    // 首屏可能先取得大纲、后挂载正文。缺少可恢复的起点时只允许明确接受，不移动阅读位置。
+    const state = this.target.conversation.captureViewState();
+    this.canPreview = !!state;
+    return state ?? Disposable.None;
+  }
 }
 
 export class ThreadOutlineCreator extends Disposable implements IOutlineCreator<ThreadPane, ThreadOutlineEntry> {
   constructor(@IOutlineService outline: IOutlineService, @IStorageService private readonly storage: IStorageService,
-    @IContextKeyService context: IContextKeyService) {
+    @IContextKeyService context: IContextKeyService, @IHoverService private readonly hover: IHoverService) {
     super();
     const enabled = onlyMine.bindTo(context);
     const sync = () => enabled.set(storage.getBoolean(onlyMine.key, StorageScope.PROFILE, false));
@@ -240,7 +262,7 @@ export class ThreadOutlineCreator extends Disposable implements IOutlineCreator<
   async createOutline(editor: ThreadPane, _target: OutlineTarget, token: CancellationToken): Promise<IOutline<ThreadOutlineEntry> | undefined> {
     const target = editor.threadTarget;
     if (!target || token.isCancellationRequested) return undefined;
-    const outline = new ThreadOutline(editor, token, _target, this.storage);
+    const outline = new ThreadOutline(editor, token, _target, this.storage, this.hover);
     await outline.load();
     if (token.isCancellationRequested || editor.threadTarget?.conversation !== target.conversation) { outline.dispose(); return undefined; }
     return outline;

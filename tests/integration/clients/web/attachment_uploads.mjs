@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash, randomUUID } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { chromium } from "playwright";
@@ -154,6 +155,61 @@ try {
   result.stage = "first-upload-completion";
   const first = await firstUpload;
   await expect(panel.locator(".transfer-row").filter({ hasText: longName })).toContainText("已完成");
+  result.stage = "expanded-batch";
+  // 实际清单超过列表单项预算，展开一次后每个进度事件只更新已确认字节。
+  const transferApi = async (path, data, headers = {}) => {
+    const response = await context.request.fetch(new URL(path, process.env.BACKYARD_BROWSER_BASE_URL).href, {
+      method: data === undefined ? "GET" : "POST", headers: { ...ownerHeaders, ...headers }, data,
+    });
+    assert.ok(response.ok(), await response.text());
+    return (await response.json()).data;
+  };
+  const listing = await transferApi("/api/v1/workspace/files");
+  const batch = "op_" + randomUUID().replaceAll("-", "");
+  const operation = transferRoot + "/" + batch;
+  const clientId = await page.evaluate(() => sessionStorage.getItem("backyard.file-transfer-client"));
+  const directory = "progress-batch/" + ("a".repeat(170) + "/").repeat(4);
+  const chunksByIndex = Array.from({ length: 100 }, (_, i) => Buffer.from([i]));
+  const manifest = { client_id: clientId, files: chunksByIndex.map((chunk, i) => ({
+    path: directory + i + ".txt", size: chunk.length,
+    hashes: [createHash("sha512").update(chunk).digest().subarray(0, 33).toString("base64url")],
+  })) };
+  await transferApi(transferRoot, { ...manifest, intent: {
+    client_operation_id: batch, client_sequence: 1, directory_key: listing.directory_key,
+    expected_directory_revision: listing.directory_revision,
+  } });
+  const sender = (await transferApi(operation + "/claim", manifest)).sender;
+  const batchRow = panel.locator(".transfer-entry").filter({ hasText: "progress-batch" });
+  const detailReads = () => transferRequests.filter(path => path === "GET " + operation + "/details").length;
+  await batchRow.locator("button.transfer-file").click();
+  await expect(batchRow.locator(".transfer-detail-item").first()).toBeVisible();
+  assert.equal(detailReads(), 1);
+  const senderHeaders = { "X-Backyard-Upload-Sender": sender };
+  for (const index of [0, 1, 2]) {
+    const part = operation + "/parts/" + index;
+    const handshake = await transferApi(part + "/handshake", {}, senderHeaders);
+    assert.deepEqual(handshake.missing, manifest.files[index].hashes);
+    await transferApi(part + "/chunk", chunksByIndex[index], {
+      ...senderHeaders, "X-Backyard-Upload-Hash": handshake.missing[0], "Content-Type": "application/octet-stream",
+    });
+    await expect(batchRow.locator("progress")).toHaveAttribute("value", String(index + 1));
+    await expect(batchRow.locator(".transfer-detail-item").nth(index)).not.toContainText("0 B /");
+    assert.equal(detailReads(), 1);
+  }
+  result.progress = { batch, detailReads: detailReads(), confirmed: 3 };
+  await panel.screenshot({ path: join(screenshotDir, "expanded-batch.png") });
+  assert.equal((await transferApi(operation + "/cancel", {})).state, "cancelled");
+  await expect(batchRow.locator(".transfer-status")).toHaveText("已取消");
+  await expect(batchRow.locator(".transfer-detail-item").first()).toBeVisible();
+  assert.equal(detailReads(), 2, "终态须按原操作补读一次明细");
+  const otherId = "op_" + randomUUID().replaceAll("-", "");
+  await transferApi(transferRoot, { client_id: clientId, files: [{ path: "separate.txt", size: 0, hashes: [] }],
+    intent: { client_operation_id: otherId, client_sequence: 2, directory_key: listing.directory_key,
+      expected_directory_revision: listing.directory_revision } });
+  assert.equal((await transferApi(transferRoot + "/" + otherId + "/cancel", {})).state, "cancelled");
+  await expect(panel.locator(".transfer-row").filter({ hasText: "separate.txt" })).toContainText("已取消");
+  assert.equal(detailReads(), 2, "其他任务的变化不得重复读取已结算明细");
+  await batchRow.locator("button.transfer-file").click();
   const beforeIdle = transferRequests.length;
   await new Promise(resolve => setTimeout(resolve, 2500));
   assert.deepEqual(transferRequests.slice(beforeIdle), [], "稳定空闲不发送业务 HTTP");

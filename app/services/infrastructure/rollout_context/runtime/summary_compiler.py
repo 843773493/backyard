@@ -34,9 +34,12 @@ from app.services.mapping.itemized.canonical_langchain import (
 )
 
 
-def compaction_history_items(items: Sequence[CanonicalItemRecord]) -> tuple[CanonicalItemRecord, ...]:
+def compaction_history_items(
+    items: Sequence[CanonicalItemRecord], *, last_input: int | None = None,
+) -> tuple[CanonicalItemRecord, ...]:
     """最新用户输入以前的闭合历史；冻结范围和保留输入预算共用此切点。"""
-    last_input = max((index for index, item in enumerate(items) if item.semantic_kind == "user_input"), default=len(items))
+    if last_input is None:
+        last_input = next((i for i in reversed(range(len(items))) if items[i].semantic_kind == "user_input"), len(items))
     historical = items[:last_input]
     ends = closed_source_boundaries(historical)
     return tuple(historical[:ends[-1]]) if ends else ()

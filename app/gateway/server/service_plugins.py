@@ -58,6 +58,7 @@ from app.protocol.event_stream import (
     encode_event,
     stream_events_with_heartbeat,
 )
+from app.protocol.federation import FederationError
 from app.protocol.gateway_http import TARGET_GATEWAY_ID_HEADER
 from app.schemas.canonical_params import CanonicalWorkspaceId
 from app.schemas.gateway.plugin_installation import (
@@ -96,6 +97,9 @@ from app.schemas.gateway.service_plugin import (
     PluginUninstallResultDTO,
     PluginVersionRequest,
     RestartPluginRequest,
+    ReverseDesktopBindingDTO,
+    ReverseDesktopChannelDTO,
+    ReverseDesktopDirectoryDTO,
     WorkspacePluginConfigurationDTO,
     WorkspacePluginRefreshRequest,
 )
@@ -116,6 +120,35 @@ from configs.plugin_versions import is_workspace_host_plugin
 router = APIRouter()
 logger = logging.getLogger(__name__)
 WORKSPACE_PLUGIN_REFRESH_PATH = "/api/internal/service-plugins/workspaces/{workspace_id}/refresh"
+
+
+@router.get("/api/gateway/service-plugins/reverse-desktops", dependencies=[Depends(verify_gateway_token)])
+async def reverse_desktops(request: Request) -> APIResponse[ReverseDesktopDirectoryDTO]:
+    items = request.app.state.federation_rpc_service.desktop_sources()
+    return APIResponse(data=ReverseDesktopDirectoryDTO(items=items), request_id=get_request_id(request))
+
+
+@router.post("/api/gateway/service-plugins/reverse-desktop", dependencies=[Depends(verify_gateway_token)])
+async def reverse_desktop(payload: ReverseDesktopChannelDTO, request: Request) -> APIResponse[ReverseDesktopBindingDTO]:
+    rpc = request.app.state.federation_rpc_service
+    request_id = get_request_id(request)
+    try:
+        session = rpc.desktop_channel(payload)
+        async with asyncio.timeout(30):
+            response = await session.desktop.open({"method": "DISCOVER", "request_id": request_id})
+            try:
+                await response.aread()
+                if response.status_code != 200:
+                    raise HTTPException(409, "目标 Gateway 的桌面插件尚未就绪")
+                binding = ReverseDesktopBindingDTO(channel=payload, **response.json())
+            finally:
+                await response.aclose()
+        rpc.desktop_channel(payload)
+    except (LookupError, FederationError, httpx.HTTPError) as error:
+        raise HTTPException(409, str(error)) from error
+    except TimeoutError as error:
+        raise HTTPException(504, "反向桌面服务发现超时") from error
+    return APIResponse(data=binding, request_id=request_id)
 
 
 @router.post("/api/internal/service-plugins/workspaces/{workspace_id}/schemas", include_in_schema=False,
@@ -209,7 +242,10 @@ async def apply_workspace_candidate(workspace_id: CanonicalWorkspaceId, candidat
     except WorkspacePluginPrepareUnknown as error:
         raise HTTPException(503, str(error)) from error
     except (ValueError, LookupError, RuntimeError, FileNotFoundError) as error:
-        raise HTTPException(409, str(error)) from error
+        raise HTTPException(409, detail={
+            "code": "workspace_plugin_candidate_rejected", "operation": operation.model_dump(mode="json"),
+            "message": str(error),
+        }) from error
     if result is None:
         raise HTTPException(503, "同一插件候选的准备结果待核实")
     return APIResponse(data=result, request_id=get_request_id(request))

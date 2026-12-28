@@ -108,6 +108,7 @@ export async function checkConnections({ pages, first, second, owner, result, ap
     await measure('degraded');
     result.manual = (await responses).map(({ status, requestId, ms }) => ({ status, requestId, ms }));
     assert(result.manual.some(item => item.status !== 200));
+    result.background = await control('background');
   } finally {
     await control('resume');
   }
@@ -132,6 +133,7 @@ export async function checkConnections({ pages, first, second, owner, result, ap
   const startup = await timed(() => control('restart'));
   result.restart = { ...startup.value, ms: startup.ms };
   assert.notEqual(startup.value.before, startup.value.after);
+  result.continuation = await control('continuation');
   for (const page of pages) {
     const crash = page.locator('.app-fatal-error');
     assert.equal(await crash.count(), 0, (await crash.allTextContents()).join('\n'));

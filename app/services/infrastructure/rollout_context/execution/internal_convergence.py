@@ -23,10 +23,10 @@ from app.domain.itemized.records import (
 from app.services.infrastructure.rollout_context.storage.transaction import (
     load_committed_idempotency_commit,
     load_committed_storage_commit,
-    read_committed_item_identities,
     strict_non_negative_int,
     strict_optional_text,
     strict_text,
+    validate_committed_item_replay,
 )
 
 
@@ -192,20 +192,10 @@ class RolloutInternalConvergenceMixin:
             item_count=len(items),
         )
         if committed is not None:
-            committed_items = tuple(
-                (item_id, content_hash)
-                for item_id, content_hash, _sequence in read_committed_item_identities(
-                    connection,
-                    commit_id=committed.commit_id,
-                )
+            validate_committed_item_replay(
+                connection, self._storage.jsonl_path(session_id, checkpoint_ns, thread_id=thread_id),
+                commit=committed, items=items, compare_sequence=False,
             )
-            requested_items = tuple(
-                (item.item_id, item.content_hash) for item in items
-            )
-            if committed_items != requested_items:
-                raise ValueError(
-                    "internal terminal 幂等键冲突：item identity/content 不一致"
-                )
             return committed.commit_id
         if completion_deadline is not None and datetime.now(UTC) >= completion_deadline:
             raise TimeoutError("derived-deadline-exceeded: 派生结果在写入前已超过绝对期限")
@@ -286,7 +276,7 @@ class RolloutInternalConvergenceMixin:
             replace(item, item_sequence=last_item_sequence + index + 1)
             for index, item in enumerate(items)
         )
-        commit_id, _offset = self._storage._append_v2_records_transaction(
+        commit_id, _offset = self._storage._append_records_transaction(
             connection,
             thread_id,
             checkpoint_ns,
@@ -370,5 +360,5 @@ class RolloutInternalConvergenceMixin:
             )
         if completion_deadline is not None and datetime.now(UTC) >= completion_deadline:
             raise TimeoutError("derived-deadline-exceeded: 派生结果在提交前已超过绝对期限")
-        self.commit_execution(connection, session_id, thread_id)
+        self.commit_execution(connection, session_id, thread_id, settling=True)
         return commit_id

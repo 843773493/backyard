@@ -11,6 +11,7 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.context
     ContextSourceOwnerKey,
 )
 from tests.integration.backend.sessions.rollout_context.test_agent_production_context import (
+    exact_factory,
     factory_context,
     registry_db,
 )
@@ -19,7 +20,7 @@ from tests.support.rollout.workspace import (
     prepare_rollout_workspace,
 )
 
-__all__ = ["factory_context", "registry_db"]
+__all__ = ["exact_factory", "factory_context", "registry_db"]
 
 
 @pytest.fixture(autouse=True)
@@ -36,7 +37,7 @@ def isolated_policy_workspace(request: pytest.FixtureRequest) -> None:
         ),
         pytest.param(
             "instruction:filesystem-rules", "filesystem_rules",
-            ("ls", "read_file", "write_file", "edit_file", "glob", "grep"), id="R06",
+            ("read_file", "write_file", "edit_file", "glob", "grep"), id="R06",
         ),
         pytest.param(
             "instruction:compact-tool-usage", "compact_conversation",
@@ -45,6 +46,7 @@ def isolated_policy_workspace(request: pytest.FixtureRequest) -> None:
     ],
 )
 @pytest.mark.parametrize("disabled_selection", [(True, False), (False, False)], ids=["hidden", "disabled"])
+@pytest.mark.usefixtures("exact_factory")
 def test_conditional_source_follows_visible_tool_policy_and_preserves_sealed_retry(
     factory_context,
     source_id: str,

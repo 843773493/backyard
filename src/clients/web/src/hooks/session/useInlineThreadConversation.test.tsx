@@ -226,7 +226,7 @@ test("历史变化通知先确认版本，失败恢复和手动刷新读取完�
   const notifyChanged = async () => {
     await act(async () => {
       events.enqueue(new TextEncoder().encode(JSON.stringify({ type: "event", event: "transcript.history_version",
-        id: null, data: { projection_epoch: historyEpoch, history_view_revision: historyRevision, active_turn_stream_id: null },
+        id: null, data: { projection_epoch: historyEpoch, history_view_revision: historyRevision, active_turn_stream_id: null, stream_epoch: null },
       }) + "\n"));
       await drainMicrotasks();
       jest.advanceTimersByTime(120);

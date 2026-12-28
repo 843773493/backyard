@@ -24,6 +24,7 @@ async def test_retirement_preserves_history_and_notices(chat_backend, chat_backe
         chat_backend, chat_backend_backyard_home, chat_loop_web_assets, request, "composer_status_notices", retirement=True,
     )
     retirement = result["retirement"]
-    assert retirement["batch"]["released_bytes"] > 0
+    assert retirement["batch"]["expired"] >= 1
+    assert retirement["batch"]["released_bytes"] == 0
     assert retirement["reconnectMilliseconds"] <= 2000
     assert retirement["warmP95"] <= 500 and retirement["warmMax"] <= 1500

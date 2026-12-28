@@ -7,8 +7,9 @@
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Iterable
-from hashlib import sha256
+from collections.abc import Iterable, Mapping
+from contextlib import nullcontext
+from functools import partial
 from typing import TYPE_CHECKING
 
 from langgraph.checkpoint.base import WRITES_IDX_MAP, PendingWrite
@@ -19,7 +20,9 @@ from app.services.infrastructure.rollout_context.checkpoint.codec.pending_messag
 )
 from app.services.infrastructure.rollout_context.checkpoint.durable.message_writes import (
     PendingMessageReferences,
+    insert_message_write,
     original_write_fingerprint,
+    validate_pending_write,
 )
 from app.services.infrastructure.rollout_context.storage.checkpoint_state_values import (
     collect_unreferenced_checkpoint_state_values,
@@ -31,74 +34,15 @@ from app.services.infrastructure.rollout_context.storage.serialization import (
     canonical_json_text,
 )
 from app.services.infrastructure.rollout_context.storage.transaction import (
-    strict_non_negative_int,
     strict_text,
 )
 
 if TYPE_CHECKING:
+    from app.services.infrastructure.rollout_context.checkpoint.message_commit.prepare import (
+        PreparedMessage,
+    )
     from app.services.infrastructure.rollout_context.storage.primitives import (
         RolloutReadSnapshot,
-    )
-
-
-def _pending_write_row(
-    row: tuple[object, ...],
-) -> tuple[str, str, int, str, str, bytes, int, str, str, str]:
-    """严格解码 pending_writes，防止复制或读取时吞掉损坏行。"""
-    if len(row) != 10:
-        raise RuntimeError(f"pending_writes 行字段数非法: {len(row)}")
-    (
-        task_id,
-        task_path,
-        write_index,
-        channel,
-        serializer,
-        value_blob,
-        value_length,
-        value_hash,
-        status,
-        created_at,
-    ) = row
-    task_id = strict_text(task_id, field="pending_writes.task_id")
-    task_path = strict_text(task_path, field="pending_writes.task_path")
-    channel = strict_text(channel, field="pending_writes.channel")
-    if not isinstance(write_index, int) or isinstance(write_index, bool):
-        raise TypeError("pending_writes.write_index 必须是整数")
-    if write_index < 0 and WRITES_IDX_MAP.get(channel) != write_index:
-        raise ValueError("pending_writes 负索引必须匹配 LangGraph 控制通道")
-    serializer = strict_text(serializer, field="pending_writes.serializer_name")
-    if not isinstance(value_blob, (bytes, bytearray)):
-        raise TypeError("pending_writes.value_blob 必须是 bytes")
-    value_blob = bytes(value_blob)
-    value_length = strict_non_negative_int(
-        value_length, field="pending_writes.value_length"
-    )
-    if value_length != len(value_blob):
-        raise RuntimeError(
-            "pending_writes.value_length 与 value_blob 长度不一致: "
-            f"task={task_id}, path={task_path}, index={write_index}"
-        )
-    value_hash = strict_text(value_hash, field="pending_writes.value_hash")
-    if value_hash != sha256(value_blob).hexdigest():
-        raise RuntimeError(
-            "pending_writes.value_hash 与 value_blob 不一致: "
-            f"task={task_id}, path={task_path}, index={write_index}"
-        )
-    status = strict_text(status, field="pending_writes.status")
-    if status != "pending":
-        raise RuntimeError(f"pending_writes.status 非法: {status}")
-    created_at = strict_text(created_at, field="pending_writes.created_at")
-    return (
-        task_id,
-        task_path,
-        write_index,
-        channel,
-        serializer,
-        value_blob,
-        value_length,
-        value_hash,
-        status,
-        created_at,
     )
 
 
@@ -328,6 +272,7 @@ class RolloutWriteMixin:
         *,
         snapshot: RolloutReadSnapshot | None = None,
         requested_channels: frozenset[str] | None = None,
+        slot_keys: list[tuple[str, str, int]] | None = None,
     ) -> list[PendingWrite]:
         strict_text(session_id, field="pending_writes.session_id")
         strict_text(thread_id, field="pending_writes.thread_id")
@@ -347,12 +292,17 @@ class RolloutWriteMixin:
                 channel_filter = f" AND channel IN ({','.join('?' for _ in selected)})"
                 parameters += tuple(selected)
             rows = connection.execute(
-                "SELECT task_id, task_path, write_index, channel, serializer_name, value_blob, value_length, value_hash, status, created_at FROM pending_writes WHERE checkpoint_id = ? AND status = 'pending'" + channel_filter + " ORDER BY task_path, task_id, write_index",
+                "SELECT task_id,task_path,write_index,channel,serializer_name,value_blob,value_length,value_hash,"
+                "pending.status,pending.created_at,checkpoint.checkpoint_ns FROM pending_writes pending "
+                "LEFT JOIN checkpoints checkpoint USING(checkpoint_id) WHERE checkpoint_id=? "
+                "AND pending.status='pending'" + channel_filter + " ORDER BY task_path,task_id,write_index",
                 parameters,
             ).fetchall()
             result: list[PendingWrite] = []
             references: PendingMessageReferences | None = None
             for raw_row in rows:
+                if raw_row[-1] is not None and raw_row[-1] != checkpoint_ns:
+                    raise ValueError(f"pending_writes checkpoint namespace 不一致: {checkpoint_id}")
                 (
                     task_id,
                     _task_path,
@@ -364,7 +314,7 @@ class RolloutWriteMixin:
                     _value_hash,
                     _status,
                     _created_at,
-                ) = _pending_write_row(tuple(raw_row))
+                ) = validate_pending_write(tuple(raw_row[:-1]))
                 if serializer.startswith(MESSAGE_REFERENCE_SERIALIZER):
                     # 同一读取事务只定位一次 JSONL；每条引用仍完整核对归属、版本与正文。
                     # 没有 canonical 引用的暂存/控制写入无需解析路径。
@@ -376,6 +326,8 @@ class RolloutWriteMixin:
                     value = references.restore(serializer, blob)
                 else:
                     value = self._storage.decode_value((serializer, blob))
+                if slot_keys is not None:
+                    slot_keys.append((_task_path, task_id, _write_index))
                 result.append((task_id, channel, value))
             return result
 
@@ -395,6 +347,7 @@ class RolloutWriteMixin:
         writes: Iterable[tuple[str, object]],
         task_id: str,
         task_path: str,
+        writer_connection: sqlite3.Connection | None = None,
     ) -> None:
         strict_text(session_id, field="append_writes.session_id")
         strict_text(thread_id, field="append_writes.thread_id")
@@ -406,68 +359,78 @@ class RolloutWriteMixin:
         strict_text(checkpoint_id, field="append_writes.checkpoint_id")
         strict_text(task_id, field="append_writes.task_id")
         strict_text(task_path, field="append_writes.task_path")
-        with self._storage.write_connection(session_id, thread_id, checkpoint_ns) as connection:
-            if connection.execute(
-                "SELECT 1 FROM checkpoints checkpoint WHERE checkpoint_id=? "
-                "AND NOT EXISTS (SELECT 1 FROM checkpoint_runtime runtime WHERE runtime.checkpoint_id=checkpoint.checkpoint_id) "
+        with (self._storage.write_connection(session_id, thread_id, checkpoint_ns)
+              if writer_connection is None else nullcontext(writer_connection)) as connection:
+            checkpoint = connection.execute(
+                "SELECT checkpoint_ns, NOT EXISTS (SELECT 1 FROM checkpoint_runtime runtime WHERE runtime.checkpoint_id=checkpoint.checkpoint_id) "
                 "AND NOT EXISTS (SELECT 1 FROM branches WHERE status='active' "
-                "AND head_checkpoint_id=checkpoint.checkpoint_id)",
+                "AND head_checkpoint_id=checkpoint.checkpoint_id) "
+                "FROM checkpoints checkpoint WHERE checkpoint_id=?",
                 (checkpoint_id,),
-            ).fetchone() is not None:
+            ).fetchone()
+            if checkpoint is not None and checkpoint[0] != checkpoint_ns:
+                raise ValueError(f"pending_writes checkpoint namespace 不一致: {checkpoint_id}")
+            if checkpoint is not None and checkpoint[1]:
                 raise ValueError(f"checkpoint-runtime-retired: {checkpoint_id}")
             for index, (channel, value) in enumerate(writes):
-                serializer, blob, length, digest = self._storage._encode(value)
                 channel = strict_text(channel, field="pending_writes.channel")
                 # 官方控制槽可更新，且不能与恢复后节点的普通第零项互相占用。
                 # 普通业务写入仍保持原有的不可变重试核对。
                 index = WRITES_IDX_MAP.get(channel, index)
-                expected = _pending_write_row(
-                    (
-                        task_id,
-                        task_path,
-                        index,
-                        channel,
-                        strict_text(
-                            serializer, field="pending_writes.serializer_name"
-                        ),
-                        bytes(blob),
-                        strict_non_negative_int(
-                            length, field="pending_writes.value_length"
-                        ),
-                        strict_text(digest, field="pending_writes.value_hash"),
-                        "pending",
-                        _now(),
+                identity = task_id, task_path, index, channel
+                if channel == "messages":
+                    references = PendingMessageReferences(
+                        self._storage, connection, session_id=session_id,
+                        thread_id=thread_id, checkpoint_ns=checkpoint_ns,
                     )
-                )
-                existing = connection.execute(
-                    "SELECT task_id, task_path, write_index, channel, serializer_name, value_blob, value_length, value_hash, status, created_at FROM pending_writes WHERE checkpoint_id = ? AND task_id = ? AND task_path = ? AND write_index = ?",
-                    (checkpoint_id, task_id, task_path, index),
-                ).fetchone()
-                if existing is not None:
-                    stored = _pending_write_row(tuple(existing))
-                    if index < 0:
-                        if stored[:4] != expected[:4]:
-                            raise RuntimeError("pending_writes 控制槽身份冲突")
-                        cursor = connection.execute(
-                            "UPDATE pending_writes SET serializer_name=?, value_blob=?, value_length=?, value_hash=? "
-                            "WHERE checkpoint_id=? AND task_id=? AND task_path=? AND write_index=?",
-                            (*expected[4:8], checkpoint_id, task_id, task_path, index),
-                        )
-                        _assert_one_row(cursor, context="更新 pending_writes 控制槽")
-                        continue
-                    if (stored[:4] != expected[:4] or stored[8] != expected[8]
-                            or original_write_fingerprint(*stored[4:8], storage=self._storage) != original_write_fingerprint(*expected[4:8], storage=self._storage)):
-                        raise RuntimeError(
-                            "pending_writes 重试内容不一致: "
-                            f"task={task_id}, path={task_path}, index={index}"
-                        )
-                    continue
-                cursor = connection.execute(
-                    "INSERT INTO pending_writes(checkpoint_id, task_id, task_path, write_index, channel, serializer_name, value_blob, value_length, value_hash, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)",
-                    (
-                        checkpoint_id,
-                        *expected[:8],
-                        expected[9],
-                    ),
-                )
-                _assert_one_row(cursor, context="追加 pending_writes")
+                    insert_message_write(references, checkpoint_id, partial(
+                        self._insert_slot, connection, checkpoint_id, identity, value, references,
+                    ))
+                else:
+                    self._insert_slot(connection, checkpoint_id, identity, value, None, {})
+
+    def _insert_slot(
+        self, connection: sqlite3.Connection, checkpoint_id: str,
+        identity: tuple[str, str, int, str], value: object, references: PendingMessageReferences | None,
+        sources: Mapping[str, str | PreparedMessage],
+    ) -> None:
+        task_id, task_path, index, _channel = identity
+        original = self._storage._encode(value)
+        serializer, _, length, digest = original
+        strict_text(serializer, field="pending_writes.serializer_name")
+        encoded = references.encode_reference(original, sources) if references is not None else None
+        # 新槽由主键一次判定。只有重试和控制槽替换才需要读回并核验原正文。
+        inserted = connection.execute(
+            "INSERT INTO pending_writes(checkpoint_id,task_id,task_path,write_index,channel,"
+            "serializer_name,value_blob,value_length,value_hash,status,created_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?,'pending',?) "
+            "ON CONFLICT(checkpoint_id,task_id,task_path,write_index) DO NOTHING",
+            (checkpoint_id, *identity, *(encoded or original), _now()),
+        )
+        if inserted.rowcount == 1:
+            return
+        existing = connection.execute(
+            "SELECT task_id,task_path,write_index,channel,serializer_name,value_blob,value_length,"
+            "value_hash,status,created_at FROM pending_writes "
+            "WHERE checkpoint_id=? AND task_id=? AND task_path=? AND write_index=?",
+            (checkpoint_id, task_id, task_path, index),
+        ).fetchone()
+        if existing is None:
+            raise RuntimeError(f"pending_writes 冲突槽缺失: {checkpoint_id}/{task_id}/{task_path}/{index}")
+        stored = validate_pending_write(tuple(existing))
+        if index < 0:
+            if stored[:4] != identity:
+                raise RuntimeError("pending_writes 控制槽身份冲突")
+            cursor = connection.execute(
+                "UPDATE pending_writes SET serializer_name=?, value_blob=?, value_length=?, value_hash=? "
+                "WHERE checkpoint_id=? AND task_id=? AND task_path=? AND write_index=?",
+                (*original, checkpoint_id, task_id, task_path, index),
+            )
+            _assert_one_row(cursor, context="更新 pending_writes 控制槽")
+        elif stored[:4] != identity or original_write_fingerprint(
+            *stored[4:8], storage=self._storage,
+        ) != (serializer, length, digest):
+            raise RuntimeError(
+                "pending_writes 重试内容不一致: "
+                f"task={task_id}, path={task_path}, index={index}"
+            )

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Iterable, Sequence
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal
 
 from app.core.identifier import create_uuid_hex
@@ -15,14 +16,22 @@ from app.services.infrastructure.rollout_context.storage.catalog.turn_coordinate
 from app.services.infrastructure.rollout_context.storage.catalog.view_ancestry import (
     store_view_lineage,
 )
+from app.services.infrastructure.rollout_context.storage.catalog.view_items.block_pages import (
+    page_in_set_sql,
+)
 from app.services.infrastructure.rollout_context.storage.catalog.view_items.store import (
+    BLOCK_SIZE,
+    Member,
     append_members,
     clone_members,
     read_members,
     replace_members,
 )
 from app.services.infrastructure.rollout_context.storage.primitives import (
+    CheckpointCursor,
     RolloutViewPrefix,
+    ViewTail,
+    _RolloutSQLiteConnection,
 )
 from app.services.infrastructure.rollout_context.storage.transaction import (
     strict_non_negative_int,
@@ -32,8 +41,22 @@ from app.services.infrastructure.rollout_context.storage.transaction import (
 )
 
 
+@dataclass(slots=True)
+class ViewCatalog:
+    """同一提交内两个 view 共用的定位结果，不共享其成员资格或排序。"""
+
+    messages: dict[int, tuple[str | None, str]] = field(default_factory=dict)
+    items: dict[str, tuple[int, str, str | None, str | None, str | None, str | None]] = field(default_factory=dict)
+    turns: dict[str, tuple[str, int, int, int | None, int | None, str | None]] = field(default_factory=dict)
+    cursor: CheckpointCursor | None = None
+
+
 class RolloutViewMembershipMixin:
     """集中维护 view-local item ordinal，避免各写入入口各自分配顺序。"""
+
+    @staticmethod
+    def checkpoint_cursor(connection: sqlite3.Connection) -> CheckpointCursor | None:
+        return connection.checkpoint_cursor if isinstance(connection, _RolloutSQLiteConnection) else None
 
     if TYPE_CHECKING:
         def _view_message_sequences_from_connection(
@@ -58,24 +81,16 @@ class RolloutViewMembershipMixin:
             if branch_id is not None
             else None
         )
-        if branch_id is None:
-            branch_row = connection.execute(
-                "SELECT active_branch_id FROM checkpoint_namespace_state WHERE checkpoint_ns = ?",
-                (checkpoint_ns,),
-            ).fetchone()
-            if branch_row is None:
-                return None
-            branch_id = strict_text(
-                branch_row[0],
-                field="checkpoint_namespace_state.active_branch_id",
-            )
-        view_row = connection.execute(
-            "SELECT head_view_id FROM branches WHERE branch_id = ? AND status = 'active'",
-            (branch_id,),
+        row = connection.execute(
+            "SELECT target.branch_id,branch.head_view_id FROM (SELECT COALESCE(?,"
+            "(SELECT active_branch_id FROM checkpoint_namespace_state WHERE checkpoint_ns=?)) AS branch_id) target "
+            "LEFT JOIN branches branch ON branch.branch_id=target.branch_id AND branch.status='active'",
+            (branch_id, checkpoint_ns),
         ).fetchone()
-        if view_row is None or view_row[0] is None:
+        if row[0] is None:
             return None
-        return strict_text(view_row[0], field="branches.head_view_id")
+        strict_text(row[0], field="checkpoint_namespace_state.active_branch_id")
+        return strict_optional_text(row[1], field="branches.head_view_id")
 
     def _writable_active_context_view_id(
         self,
@@ -90,8 +105,10 @@ class RolloutViewMembershipMixin:
         pinned = connection.execute(
             "SELECT 1 FROM checkpoints WHERE view_id = ? UNION ALL "
             "SELECT 1 FROM checkpoint_channel_bindings WHERE view_sequence = "
-            "(SELECT creation_sequence FROM context_views WHERE view_id = ?) LIMIT 1",
-            (view_id, view_id),
+            "(SELECT creation_sequence FROM context_views WHERE view_id = ?) UNION ALL "
+            "SELECT 1 FROM context_assemblies a JOIN context_assembly_ranges r USING(seal_sequence) "
+            "WHERE a.snapshot_view_id=? LIMIT 1",
+            (view_id, view_id, view_id),
         ).fetchone()
         if pinned is None and not self._shared_fork_retains_view(connection, view_id):
             return view_id
@@ -213,8 +230,9 @@ class RolloutViewMembershipMixin:
                     f"turn_scope={turn_scope}"
                 )
             existing = connection.execute(
-                "SELECT logical_item_ordinal, visible, source_kind FROM context_view_items "
-                "WHERE view_id = ? AND item_id = ?",
+                "SELECT member.logical_item_ordinal,member.visible,member.source_kind FROM context_views view "
+                "CROSS JOIN context_membership_item_ids member CROSS JOIN context_block_page_entries entry USING(block_id) "
+                f"WHERE view.view_id=? AND member.item_id=? AND {page_in_set_sql('entry', 'view.block_set_sequence')}",
                 (view_id, item_id),
             ).fetchone()
             if existing is not None:
@@ -237,16 +255,22 @@ class RolloutViewMembershipMixin:
             pending.append(item_id)
         if not pending:
             return False
+        cursor = self.checkpoint_cursor(connection)
+        frozen = cursor.history if cursor else None
+        source_view = view_id
         view_id = self._writable_active_context_view_id(
             connection, checkpoint_ns, branch_id
         )
-        # 两套坐标共享一次 metadata 聚合，不再为同一次追加扫描两遍 view。
-        # context 顺序可按 selection 独立重排；末块的 context 坐标不能代表全局最大值。
-        next_ordinal, next_context = connection.execute(
-            "SELECT COALESCE(MAX(logical_item_ordinal), -1) + 1, "
-            "COALESCE(MAX(context_ordinal), -1) + 1 FROM context_view_items WHERE view_id=?",
-            (view_id,),
-        ).fetchone()
+        if frozen and frozen.view_id == source_view and view_id != source_view:
+            # 首次写入的 successor 刚从同一冻结选集克隆，沿用完整选集计算过的两套坐标。
+            next_ordinal, next_context = frozen.next_logical, frozen.next_context
+        else:
+            # context 顺序可按 selection 独立重排；末块的 context 坐标不能代表全局最大值。
+            next_ordinal, next_context = connection.execute(
+                "SELECT COALESCE(MAX(logical_item_ordinal), -1) + 1, "
+                "COALESCE(MAX(context_ordinal), -1) + 1 FROM context_view_items WHERE view_id=?",
+                (view_id,),
+            ).fetchone()
         next_ordinal = strict_non_negative_int(
             next_ordinal,
             field="context_view_items.logical_item_ordinal",
@@ -260,6 +284,100 @@ class RolloutViewMembershipMixin:
         ))
         return True
 
+    @staticmethod
+    def _stream_checkpoint_tail(
+        connection: sqlite3.Connection, cursor: CheckpointCursor, active_view_id: str,
+    ) -> bool:
+        """同一 Turn 的 stream 可先于图消息提交。前缀目录必须相同，只对照发生变化的尾块。"""
+        tail = cursor.history
+        pages = connection.execute(
+            "SELECT old.page_id,new.page_id,dst.set_sequence,old.page_ordinal FROM context_views parent "
+            "JOIN context_views active ON active.parent_view_id=parent.view_id "
+            "JOIN context_block_sets src ON src.set_sequence=parent.block_set_sequence "
+            "JOIN context_block_sets dst ON dst.set_sequence=active.block_set_sequence "
+            "JOIN context_block_page_refs old ON old.owner_set=src.set_sequence "
+            "JOIN context_block_set_pages new ON new.set_sequence=dst.set_sequence "
+            "WHERE parent.view_id=? AND active.view_id=? AND active.view_kind='active' "
+            "AND active.turn_set_sequence=parent.turn_set_sequence AND active.head_turn_id=parent.head_turn_id "
+            "AND (src.prefix_end=0 OR src.directory_id=dst.directory_id) AND src.prefix_end<=dst.prefix_end "
+            "AND old.page_ordinal=new.page_ordinal", (tail.view_id, active_view_id),
+        ).fetchone()
+        if not pages:
+            return False
+        previous, current = (
+            connection.execute(
+                "SELECT block_ordinal,block_id FROM context_block_page_entries WHERE page_id=? ORDER BY block_ordinal",
+                (page,),
+            ).fetchall() for page in pages[:2]
+        )
+        if not previous or previous[:-1] != current[:len(previous) - 1]:
+            return False
+        # 末块可能不足一块，已有成员的展示、选择和顺序均不可改变。
+        old_tail = connection.execute(
+            "SELECT item_sequence,logical_item_ordinal,visible,source_kind,context_selected,context_ordinal "
+            "FROM context_membership_items WHERE block_id=? ORDER BY member_index", (previous[-1][1],),
+        ).fetchall()
+        rows = connection.execute(
+            "SELECT member.item_sequence,logical_item_ordinal,visible,member.source_kind,context_selected,context_ordinal,"
+            "item.turn_id,item.turn_scope,item.semantic_kind,item.item_id,message.message_sequence,"
+            "CASE WHEN message.message_sequence IS NULL THEN "
+            "json_extract(item.projection_manifest_json,'$.projection_group.ordinal')+1 "
+            "< json_extract(item.projection_manifest_json,'$.projection_group.size') END "
+            "FROM context_block_set_pages pages CROSS JOIN context_block_page_entries entry USING(page_id) "
+            "CROSS JOIN context_membership_items member USING(block_id) CROSS JOIN item_catalog item USING(item_sequence) "
+            "LEFT JOIN messages message ON message.jsonl_offset=item.jsonl_offset AND message.jsonl_length=item.jsonl_length "
+            "WHERE pages.set_sequence=? AND pages.page_ordinal>=? AND entry.block_ordinal>=? "
+            "ORDER BY entry.block_ordinal,member.member_index", (pages[2], pages[3], previous[-1][0]),
+        ).fetchall()
+        if [row[:6] for row in rows[:len(old_tail)]] != old_tail:
+            return False
+        logical, context = tail.next_logical, tail.next_context
+        added = rows[len(old_tail):]
+        head = tail.head_sequence
+        for _, ordinal, visible, source, selected, position, turn, scope, kind, _, sequence, companion in added:
+            if (not visible or source != "canonical" or ordinal != logical or selected and position != context
+                    or turn != tail.turn_id or scope != "turn_member"
+                    or kind not in {"assistant_output", "reasoning", "tool_call", "tool_result"}
+                    or sequence is None and kind != "reasoning" and not companion
+                    or sequence is not None and sequence <= head):
+                return False
+            if sequence is not None:
+                head = sequence
+            logical += 1
+            context += selected
+        cursor.stream += tuple(row[-3:-1] for row in added)
+        cursor.history = ViewTail(active_view_id, tail.turn_id, logical, context, tail.head_sequence)
+        return True
+
+    @staticmethod
+    def _append_checkpoint_view(
+        connection: sqlite3.Connection, tail: ViewTail, item_ids: Sequence[str],
+        head_sequence: int, timestamp: str, *, messages: bool,
+    ) -> ViewTail:
+        """同一在途 Turn 的新组不改变任何旧坐标，仅复制页引用并写尾块。"""
+        if not item_ids and head_sequence == tail.head_sequence:
+            return tail
+        view_id = "view-" + create_uuid_hex()
+        header = connection.execute(
+            "INSERT INTO context_views(view_id,branch_id,parent_view_id,view_kind,head_turn_id,"
+            "head_message_sequence,logical_turn_count,created_at,turn_set_sequence) "
+            "SELECT ?,branch_id,?,?,head_turn_id,?,logical_turn_count,?,turn_set_sequence "
+            "FROM context_views WHERE view_id=? AND head_turn_id IS ?",
+            (view_id, None if messages else tail.view_id, "checkpoint_messages" if messages else "checkpoint",
+             head_sequence, timestamp, tail.view_id, tail.turn_id),
+        )
+        if header.rowcount != 1:
+            raise RuntimeError(f"checkpoint 追加的父视图已变化: {tail.view_id}")
+        if not messages:
+            store_view_lineage(connection, view_id)
+        clone_members(connection, tail.view_id, view_id)
+        append_members(connection, view_id, (
+            (item_id, tail.next_logical + offset, 1, "canonical", 1, tail.next_context + offset)
+            for offset, item_id in enumerate(item_ids)
+        ), inherit_roots=messages)
+        return ViewTail(view_id, tail.turn_id, tail.next_logical + len(item_ids),
+                        tail.next_context + len(item_ids), head_sequence, tail.incomplete_turn_id)
+
     def _create_view(
         self,
         connection: sqlite3.Connection,
@@ -271,6 +389,9 @@ class RolloutViewMembershipMixin:
         view_kind: str = "checkpoint",
         ordered_context_item_ids: Sequence[str] | None = None,
         parent_prefix: RolloutViewPrefix | None = None,
+        previous_messages_view: str | None = None,
+        history_members: list[Member] | None = None,
+        catalog: ViewCatalog | None = None,
     ) -> str:
         branch_id = strict_text(branch_id, field="context_views.branch_id")
         parent_view_id = strict_optional_text(
@@ -288,7 +409,8 @@ class RolloutViewMembershipMixin:
         if any(value == 0 for value in sequence_values):
             raise ValueError("messages.message_sequence 必须为正数")
         parent_sequences: tuple[int, ...] = ()
-        if parent_view_id and view_kind in {"checkpoint", "checkpoint_messages", "compaction"}:
+        inherits_members = parent_view_id is not None and view_kind in {"checkpoint", "checkpoint_messages", "compaction"}
+        if inherits_members:
             parent_sequences = tuple(self._view_message_sequences_from_connection(connection, parent_view_id))
         if view_kind == "active" and (parent_view_id is None or sequence_values):
             raise ValueError("active successor 必须严格复制一个既有 parent view")
@@ -317,8 +439,11 @@ class RolloutViewMembershipMixin:
         materialized_sequences = tuple(dict.fromkeys((*parent_sequences, *sequence_values)))
         # 同批元数据交给 SQLite 一次编码、Python 一次解码；避免多个 checkpoint
         # worker 为每一行反复切换 GIL，长时间占用各自 Thread 的写锁。
-        message_rows = (
-            json.loads(connection.execute(
+        if catalog is None:
+            catalog = ViewCatalog()
+        missing = [sequence for sequence in materialized_sequences if sequence not in catalog.messages]
+        if missing:
+            found = json.loads(connection.execute(
                 # 一次取回 Turn 与 canonical locator，避免再遍历消息并逐条查 catalog。
                 # 按消息聚合仍区分 locator 缺失和重复，不能用任意一条匹配掩盖损坏。
                 "SELECT json_group_array(json_array(message_sequence,turn_id,message_id,item_id,item_count)) FROM ("
@@ -326,23 +451,26 @@ class RolloutViewMembershipMixin:
                 "FROM messages m LEFT JOIN item_catalog item "
                 "ON item.jsonl_offset=m.jsonl_offset AND item.jsonl_length=m.jsonl_length "
                 "WHERE m.message_sequence IN ("
-                + ",".join("?" for _ in materialized_sequences)
+                + ",".join("?" for _ in missing)
                 + ") GROUP BY m.message_sequence ORDER BY m.message_sequence)",
-                materialized_sequences,
+                missing,
             ).fetchone()[0])
-            if materialized_sequences
-            else []
-        )
-        if len(message_rows) != len(materialized_sequences):
-            raise RuntimeError(
-                f"context view 引用了不存在的 message: view_id={view_id}"
-            )
-        turn_by_sequence = {
-            strict_non_negative_int(sequence, field="messages.message_sequence"): strict_optional_text(
-                turn_id, field="messages.turn_id"
-            )
-            for sequence, turn_id, _message_id, _item_id, _item_count in message_rows
-        }
+            if len(found) != len(missing):
+                raise RuntimeError(f"context view 引用了不存在的 message: view_id={view_id}")
+            for sequence, turn_id, message_id, item_id, item_count in found:
+                message_id = strict_text(message_id, field="messages.message_id")
+                if item_count == 0:
+                    raise RuntimeError(f"message projection 缺少 canonical item: {message_id}")
+                if item_count != 1:
+                    raise RuntimeError(
+                        f"message projection 对应多个 canonical item: message_id={message_id}, count={item_count}"
+                    )
+                catalog.messages[sequence] = (turn_id, strict_text(item_id, field="item_catalog.item_id"))
+        selected_turns: dict[str, None] = {}
+        for sequence in materialized_sequences:
+            turn_id = strict_optional_text(catalog.messages[sequence][0], field="messages.turn_id")
+            if turn_id is not None:
+                selected_turns[turn_id] = None
         # 先按父 view 定位选集页。逐 Turn LEFT JOIN 展开的选集会反复物化整库坐标。
         parent_turns = connection.execute(
             "SELECT turn.turn_id,coordinate.logical_turn_ordinal,coordinate.user_message_sequence,"
@@ -358,30 +486,49 @@ class RolloutViewMembershipMixin:
         rows: list[tuple[str, int, int, int | None, str | None]] = []
         sequence_set = set(materialized_sequences)
         parent_turn_sequences: dict[str, set[int]] = {}
-        if parent_view_id is not None and parent_prefix is None:
+        if history_members is not None:
+            # 历史 view 的 parent_sequences 已覆盖所有可见消息。messages 通道只含选中项，
+            # 其余分支仍须按父 view 的全部可见消息核验 Turn 是否完整。
+            for sequence in parent_sequences:
+                turn = catalog.messages[sequence][0]
+                if turn is not None:
+                    parent_turn_sequences.setdefault(turn, set()).add(sequence)
+        elif parent_view_id is not None and parent_prefix is None:
             # 只按冻结父 view 读一次；不能逐 Turn 扫 view，也不能从全物理 Turn
             # 读完所有已被 rewind 排除的消息后才回头核 membership。
-            for turn, sequence in connection.execute(
-                "SELECT message.turn_id,message.message_sequence FROM context_view_items member "
+            for turn, sequence in json.loads(connection.execute(
+                "SELECT json_group_array(json_array(message.turn_id,message.message_sequence)) "
+                "FROM context_view_items member "
                 "CROSS JOIN item_catalog item ON item.item_id=member.item_id "
                 "CROSS JOIN messages message ON message.jsonl_offset=item.jsonl_offset "
                 "AND message.jsonl_length=item.jsonl_length "
                 "WHERE member.view_id=? AND member.visible=1 AND message.turn_id IS NOT NULL",
                 (parent_view_id,),
-            ):
+            ).fetchone()[0]):
                 parent_turn_sequences.setdefault(strict_text(turn, field="messages.turn_id"), set()).add(
                     strict_non_negative_int(sequence, field="messages.message_sequence"),
                 )
-        # 完整性只取决于本次选集；每个 Turn 核一次，不能对未完整选入的 Turn 逐消息重扫。
-        for value in dict.fromkeys(turn_by_sequence.get(sequence) for sequence in materialized_sequences):
-            if value is None:
-                continue
-            row = connection.execute(
-                "SELECT turn.turn_kind,turn.first_message_sequence,turn.last_message_sequence,"
+        # 同次提交只共享 Turn 的物理坐标。是否完整、可见及其顺序由每个 view 独立判断。
+        missing_turns = [turn for turn in selected_turns if turn not in catalog.turns]
+        if missing_turns:
+            for turn_row in connection.execute(
+                "SELECT turn.turn_id,turn.turn_kind,turn.first_message_sequence,turn.last_message_sequence,"
                 "turn.user_message_sequence,turn.final_message_sequence,record.root_input_item_id "
-                "FROM turns turn LEFT JOIN turn_records record ON record.turn_id=turn.turn_id WHERE turn.turn_id=?",
-                (value,),
-            ).fetchone()
+                "FROM turns turn LEFT JOIN turn_records record ON record.turn_id=turn.turn_id "
+                "WHERE turn.turn_id IN (SELECT value FROM json_each(?))", (json.dumps(missing_turns),),
+            ):
+                catalog.turns[turn_row[0]] = turn_row[1:]
+        # 未继承的 Turn 至少有一条已定位的消息。按 Turn 索引只找首个未选序号，
+        # 不展开被排除的尾部，也不能用连续范围推断并发消息是否完整。
+        new_turns = [turn for turn in selected_turns if turn not in parent_turn_by_id]
+        omitted_messages = dict(connection.execute(
+            "SELECT requested.value,(SELECT message_sequence FROM messages WHERE turn_id=requested.value "
+            "AND message_sequence NOT IN (SELECT value FROM json_each(?)) ORDER BY message_sequence LIMIT 1) "
+            "FROM json_each(?) requested",
+            (json.dumps(materialized_sequences), json.dumps(new_turns)),
+        )) if new_turns else {}
+        for value in selected_turns:
+            row = catalog.turns.get(value)
             if row is None:
                 raise RuntimeError(f"message Turn projection 缺失: {value}")
             turn_kind = strict_text(row[0], field=f"turns.turn_kind: {value}")
@@ -422,17 +569,13 @@ class RolloutViewMembershipMixin:
                 ).fetchone()
                 if user_sequence not in sequence_set or omitted is not None:
                     continue
-            else:
-                turn_sequences = iter(parent_turn_sequences.get(value, ())) if inherited_turn is not None else (
-                    strict_non_negative_int(message_row[0], field=f"messages.message_sequence: {value}")
-                    for message_row in connection.execute("SELECT message_sequence FROM messages WHERE turn_id=?", (value,))
-                )
-                # 只需一个未选序号就能证明不完整，不物化被排除的整个物理 Turn。
-                first_selected_sequence = next(turn_sequences, None)
-                if first_selected_sequence is None or first_selected_sequence not in sequence_set or any(
-                    sequence not in sequence_set for sequence in turn_sequences
-                ):
+            elif inherited_turn is not None:
+                turn_sequences = parent_turn_sequences.get(value)
+                if not turn_sequences or not turn_sequences.issubset(sequence_set):
                     continue
+            elif (missing_sequence := omitted_messages[value]) is not None:
+                strict_non_negative_int(missing_sequence, field=f"messages.message_sequence: {value}")
+                continue
             # 复用同一查询中已校验的 Turn 坐标与 root，不再逐 Turn 回读、重复解码。
             # 前缀 fork 的隐藏 final 仍按父 view 判断；本来没有 final 时无需查父指针。
             if final_sequence is not None and final_sequence not in sequence_set:
@@ -449,31 +592,17 @@ class RolloutViewMembershipMixin:
             ))
         turn_ids = [row[0] for row in rows]
         members = []
-        candidate_item_ids: set[str] = set()
+        # 两种 view 的选集独立。历史还含未进入 messages 的 stream 组，消息只取其真实 anchor。
+        candidate_item_ids = {catalog.messages[sequence][1] for sequence in materialized_sequences}
         if ordered_context_item_ids is not None:
             candidate_item_ids.update(ordered_context_item_ids)
-        for _sequence, _turn_id, message_id, item_id, item_count in message_rows:
-            message_id = strict_text(message_id, field="messages.message_id")
-            if item_count == 0:
-                raise RuntimeError(
-                    f"message projection 缺少 canonical item: {message_id}"
-                )
-            if item_count != 1:
-                raise RuntimeError(
-                    "message projection 对应多个 canonical item: "
-                    f"message_id={message_id}, count={item_count}"
-                )
-            candidate_item_ids.add(
-                strict_text(
-                    item_id, field="item_catalog.item_id"
-                )
-            )
         # provider block item 没有独立的 message_sequence；它们仍属于同一
         # Turn 的 active context view。message mirror 与 block item 必须先合并，
         # 再按 canonical item_sequence 排序，不能把 block item 盲目追加到旧
         # LangChain message 顺序之后；否则 assistant tool_call 会落到 tool
         # result 之后，provider/history projector 得到非法因果顺序。
-        if turn_ids and view_kind != "checkpoint_messages" and parent_prefix is None:
+        # 完整继承时，下方的父成员查询已包含该 Turn 的所有可见 block。
+        if turn_ids and not inherits_members and view_kind != "checkpoint_messages" and parent_prefix is None:
             placeholders = ",".join("?" for _ in turn_ids)
             block_items = connection.execute(
                 "SELECT item.item_id FROM item_catalog item "
@@ -493,6 +622,7 @@ class RolloutViewMembershipMixin:
         parent_context_order: list[str] = []
         inherited_members: dict[str, tuple[str, int, int, str, int, int | None]] = {}
         backing_only_ids: set[str] = set()
+        parent_members = []
         if parent_prefix is not None:
             parent_members = [
                 member for member in read_members(connection, parent_prefix.view_id, prefix=parent_prefix)
@@ -502,58 +632,53 @@ class RolloutViewMembershipMixin:
             parent_item_order = list(inherited_members)
             parent_context_order = parent_item_order
             candidate_item_ids.update(parent_item_order)
-        elif parent_view_id is not None and view_kind in {"checkpoint", "checkpoint_messages", "compaction"}:
-            parent_members = [tuple(row) for row in json.loads(connection.execute(
-                "SELECT json_group_array(json_array(item_id,logical_item_ordinal,visible,source_kind,context_selected,context_ordinal)) FROM ("
-                "SELECT item_id,logical_item_ordinal,visible,source_kind,context_selected,context_ordinal "
-                "FROM context_view_items WHERE view_id=? ORDER BY logical_item_ordinal)",
-                (parent_view_id,),
-            ).fetchone()[0])]
+        elif inherits_members:
+            parent_members = history_members if history_members is not None else read_members(connection, parent_view_id)
             inherited_members = {row[0]: row for row in parent_members}
             backing_only_ids = {row[0] for row in parent_members if row[2] == 0}
             parent_item_order = [row[0] for row in parent_members]
-            parent_context_order = [row[0] for row in sorted(
-                (row for row in parent_members if row[2] == 1 and row[4] == 1),
-                key=lambda row: strict_non_negative_int(row[5], field="context_view_items.context_ordinal"),
-            )]
+            if ordered_context_item_ids is None:
+                parent_context_order = [row[0] for row in sorted(
+                    (row for row in parent_members if row[2] == 1 and row[4] == 1),
+                    key=lambda row: strict_non_negative_int(row[5], field="context_view_items.context_ordinal"),
+                )]
             candidate_item_ids.update(parent_item_order)
             display_only_item_ids = {
                 strict_text(row[0], field="context_view_items.item_id")
                 for row in parent_members if row[3] == "display_only"
             }
-            candidate_item_ids.update(display_only_item_ids)
         if candidate_item_ids:
-            placeholders = ",".join("?" for _ in candidate_item_ids)
-            ordered_item_rows = json.loads(connection.execute(
-                "SELECT json_group_array(json_array(item_id,semantic_kind,turn_id,turn_scope,execution_id)) FROM ("
-                "SELECT item_id,semantic_kind,turn_id,turn_scope,execution_id "
-                f"FROM item_catalog WHERE item_id IN ({placeholders}) ORDER BY item_sequence,item_id)",
-                tuple(candidate_item_ids),
-            ).fetchone()[0])
-            # 派生 view 继承父 view 已确定的逻辑相对顺序；新成员才按本次
-            # canonical 物理坐标追加，不能用 item_sequence 重排既有成员。
-            item_rows_by_id = {row[0]: row for row in ordered_item_rows}
-            inherited_ids = [item_id for item_id in parent_item_order if item_id in item_rows_by_id]
-            inherited_set = set(inherited_ids)
-            ordered_item_rows = [item_rows_by_id[item_id] for item_id in inherited_ids] + [
-                row for row in ordered_item_rows if row[0] not in inherited_set
-            ]
-            # 复用已算出的继承集合；逐项重建父集合会让默认 context 排序退化为 O(n²)。
-            context_order = (
-                list(ordered_context_item_ids) if ordered_context_item_ids is not None
-                else [item_id for item_id in parent_context_order if item_id in item_rows_by_id]
-                + [row[0] for row in ordered_item_rows if row[0] not in inherited_set]
+            missing_items = candidate_item_ids.difference(catalog.items)
+            if missing_items:
+                placeholders = ",".join("?" for _ in missing_items)
+                found = json.loads(connection.execute(
+                    "SELECT json_group_array(json_array(i.item_id,i.item_sequence,i.semantic_kind,i.turn_id,i.turn_scope,"
+                    "i.execution_id,s.status)) FROM item_catalog i LEFT JOIN execution_steers s ON s.item_id=i.item_id "
+                    f"WHERE i.item_id IN ({placeholders})", tuple(missing_items),
+                ).fetchone()[0])
+                catalog.items.update((row[0], tuple(row[1:])) for row in found)
+            # 展示坐标沿用父视图并按物理位置追加。消息通道的摘要可能先于更早落盘的尾部。
+            candidate_item_ids.intersection_update(catalog.items)
+            appended = sorted(
+                candidate_item_ids.difference(inherited_members), key=lambda key: (catalog.items[key][0], key),
             )
-            if len(context_order) != len(set(context_order)) or set(context_order) - set(item_rows_by_id):
+            ordered_items = [key for key in parent_item_order if key in candidate_item_ids] + appended
+            if ordered_context_item_ids is not None:
+                context_order = list(ordered_context_item_ids)
+            elif view_kind == "checkpoint_messages" and not inherits_members:
+                context_order = [catalog.messages[sequence][1] for sequence in sequence_values]
+            else:
+                context_order = [key for key in parent_context_order if key in candidate_item_ids] + appended
+            if len(context_order) != len(set(context_order)) or set(context_order) - candidate_item_ids:
                 raise ValueError("context selection 含重复或不属于该历史 view 的 item")
-            context_order = [item_id for item_id in context_order if item_id not in backing_only_ids]
             # 显式 checkpoint/compaction 选集也不能把未应用补充输入重新提升为模型输入。
-            unapplied_steers = {row[0] for row in connection.execute(
-                f"SELECT item_id FROM execution_steers WHERE item_id IN ({placeholders}) AND status<>'applied'",
-                tuple(candidate_item_ids),
-            )}
-            context_order = [item_id for item_id in context_order if item_id not in unapplied_steers]
-            if parent_view_id is not None:
+            context_order = [
+                key for key in context_order if key not in backing_only_ids and catalog.items[key][5] in (None, "applied")
+            ]
+            if parent_view_id is not None and (history_members is None or any(
+                item_id in inherited_members and not inherited_members[item_id][4] for item_id in context_order
+            )):
+                placeholders = ",".join("?" for _ in candidate_item_ids)
                 # 重建选集不能重新采用来源 view 已排除的失败或截断模型输出。
                 excluded_outputs = {row[0] for row in connection.execute(
                     "SELECT member.item_id FROM context_view_items member "
@@ -568,7 +693,8 @@ class RolloutViewMembershipMixin:
             # 展示坐标跨普通 checkpoint 保持稳定；不可见 backing 也保留原行，
             # 使连续空 checkpoint 不丢失高水位，且不会因 raw message 候选而复活。
             next_logical_item_ordinal = max((row[1] for row in inherited_members.values()), default=-1) + 1
-            for item_id, semantic_kind, turn_id, turn_scope, execution_id in ordered_item_rows:
+            for item_id in ordered_items:
+                _, semantic_kind, turn_id, turn_scope, execution_id, _ = catalog.items[item_id]
                 if item_id in backing_only_ids:
                     members.append(inherited_members[item_id])
                     continue
@@ -637,9 +763,16 @@ class RolloutViewMembershipMixin:
         head_message_sequence = (
             max(materialized_sequences) if materialized_sequences else 0
         )
+        # 完整 messages 快照独立选择成员。只借用原检查点的物理块，不继承其选集语义。
+        block_source = None
+        if parent_prefix is None and view_kind in {"checkpoint", "compaction"}:
+            block_source = parent_view_id
+        elif view_kind == "checkpoint_messages" and previous_messages_view and len(members) > BLOCK_SIZE:
+            block_source = previous_messages_view
+            parent_members = read_members(connection, block_source)
+        keeps_parent = block_source is not None and members[:len(parent_members)] == parent_members
         if (
-            parent_view_id is not None and parent_prefix is None and view_kind == "checkpoint"
-            and members == list(inherited_members.values())
+            keeps_parent and view_kind == "checkpoint" and len(members) == len(parent_members)
             and connection.execute(
                 "SELECT branch_id,head_turn_id,head_message_sequence,logical_turn_count "
                 "FROM context_views WHERE view_id=?",
@@ -647,7 +780,31 @@ class RolloutViewMembershipMixin:
             ).fetchone() == (branch_id, head_turn, head_message_sequence, len(rows))
             and parent_turns == rows
         ):
-            return parent_view_id
+            view_id = parent_view_id
+        if catalog.cursor is not None and members:
+            # 展示可以含独立的 stream 成员和隐藏项。消息视图必须逐个对应本次提交的 anchor，
+            # 才能在后续纯追加中连同重试区间一起继承。
+            open_turn = head_turn if rows and rows[-1][3] is None else None
+            history = catalog.cursor.history
+            if view_kind == "checkpoint" and open_turn is not None:
+                next_context = max((row[5] for row in members if row[5] is not None), default=-1) + 1
+                catalog.cursor.history = ViewTail(view_id, head_turn, members[-1][1] + 1, next_context, head_message_sequence)
+            elif view_kind == "checkpoint_messages" and history and len(members) == len(sequence_values) and all(
+                member == (catalog.messages[sequence][1], index, 1, "canonical", 1, index)
+                for index, (member, sequence) in enumerate(zip(members, sequence_values, strict=True))
+            ):
+                # 当前 Turn 已跳过一个独立 stream anchor，且缺口在冻结前缀内。
+                # 只有新序号才能走追加，无法补回该缺口；继续共享原有完整 Turn 坐标。
+                omitted = omitted_messages.get(history.turn_id)
+                if open_turn == history.turn_id or (
+                    omitted is not None and omitted < head_message_sequence <= history.head_sequence
+                ):
+                    catalog.cursor.messages = ViewTail(
+                        view_id, head_turn, len(members), len(members), head_message_sequence,
+                        history.turn_id if omitted is not None else None,
+                    )
+        if view_id == parent_view_id:
+            return view_id
         view_cursor = connection.execute(
             "INSERT INTO context_views(view_id, branch_id, parent_view_id, view_kind, head_turn_id, head_message_sequence, logical_turn_count, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             (
@@ -666,11 +823,11 @@ class RolloutViewMembershipMixin:
         if parent_view_id:
             store_view_lineage(connection, view_id)
         freeze_turn_coordinates(connection, view_id, rows)
-        if (
-            parent_view_id is not None and parent_prefix is None and view_kind in {"checkpoint", "compaction"}
-            and members == list(inherited_members.values())
-        ):
-            clone_members(connection, parent_view_id, view_id)
+        if keeps_parent:
+            # 逐坐标相同的前缀直接共用不可变页，仅为新增成员重写尾块。
+            clone_members(connection, block_source, view_id)
+            if len(members) > len(parent_members):
+                append_members(connection, view_id, members[len(parent_members):])
         elif candidate_item_ids:
             prefix_source = None
             if view_kind in {"rewind", "history_replay"}:
@@ -680,4 +837,4 @@ class RolloutViewMembershipMixin:
 
 
 
-__all__ = ["RolloutViewMembershipMixin"]
+__all__ = ["RolloutViewMembershipMixin", "ViewCatalog"]

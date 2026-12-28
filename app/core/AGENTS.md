@@ -22,6 +22,7 @@ app/core/
 │   └── session_interrupt_state.py / history_loading.py / checkpoint_config.py
 ├── 标识、内容与协议基础
 │   ├── identifier.py / hashing.py / bounded_json.py / fuzzy.py
+│   ├── secret_values.py（识别常见凭据正文，调试和配置导入各自决定展示或拒绝）
 │   ├── resource_uri.py
 │   └── exceptions.py / failures.py
 ├── 并发、生命周期与后台工作

@@ -78,8 +78,7 @@ async function inputSecret(purpose: string, title: string, prompt: string, quick
 }
 
 async function createSecret(client: SecretsClient, target: GatewayRequestTarget, nameOfTarget: string,
-  quick: IQuickInputService, lifetime: Lifetime, storage: IStorageService, purpose: string, bindings: SecretBinding[],
-  beforeWrite?: () => Promise<void>): Promise<string | undefined> {
+  quick: IQuickInputService, lifetime: Lifetime, storage: IStorageService, purpose: string, bindings: SecretBinding[]): Promise<string | undefined> {
   const title = [t('settings.secrets.create'), t(`settings.secrets.${purpose}`), ...bindings.map(bindingLabel)].join(' · ');
   const name = await quick.input({ title, prompt: t('settings.secrets.name'),
     validateInput: async value => value.trim() && value.length <= 128 ? undefined : t('configuration.entities.required') }, lifetime.token);
@@ -87,8 +86,6 @@ async function createSecret(client: SecretsClient, target: GatewayRequestTarget,
   let password = await inputSecret(purpose, title, t('settings.secrets.target', nameOfTarget), quick, lifetime);
   try {
     lifetime.check(); if (password === undefined) return;
-    await beforeWrite?.();
-    lifetime.check();
     const id = 'sec_' + generateUuid().replaceAll('-', '');
     // 展示存储只留原路由和 ID；密码、摘要及请求正文不进入恢复记录。
     writeCreations(storage, target, [...pendingCreations(storage, target), { kind: 'create', id }]);
@@ -125,7 +122,7 @@ export type CredentialUse = { purpose: 'model'; target: string; provider_id: str
 
 /** 选择前展示精确目的地；复用到新目的地时须单独确认，不能凭现有引用扩权。 */
 export async function chooseCredential(target: GatewayRequestTarget, quick: IQuickInputService, parent: Lifetime,
-  storage: IStorageService, binding: CredentialUse, options: { beforeWrite?: () => Promise<void>; vaultOnly?: boolean } = {}): Promise<string | undefined> {
+  storage: IStorageService, binding: CredentialUse): Promise<string | undefined> {
   const lifetime = createManagementTargetLifecycle(t('workbench.settings.reopenSource'), parent.entryGatewayId, target, parent.signal);
   try {
     const client = new SecretsClient(target, lifetime.signal);
@@ -138,7 +135,7 @@ export async function chooseCredential(target: GatewayRequestTarget, quick: IQui
         .map(item => ({ label: t('settings.secrets.queryCreation'), description: item.id, action: 'recover:' + item.id })),
       ...candidates.map(item => ({ label: `$(key) ${item.name}`, description: reference(item), detail: credentialDetails(item), action: reference(item) })),
       { label: t('settings.secrets.create'), detail: destination, action: 'create' },
-      ...(binding.purpose === 'model' && !options.vaultOnly ? [
+      ...(binding.purpose === 'model' ? [
         { label: t('settings.secrets.environment'), action: 'environment' },
         { label: t('configuration.entities.noAuthentication'), action: 'none' },
       ] : []),
@@ -153,7 +150,7 @@ export async function chooseCredential(target: GatewayRequestTarget, quick: IQui
       return '${' + value.trim().replace(/^env:/, '').replace(/^\$\{(.+)\}$/, '$1') + '}';
     }
     if (!binding.target.trim() || (binding.purpose === 'proxy' && !binding.username.trim())) throw new Error(t('settings.secrets.destinationRequired'));
-    if (selected.action === 'create') return await createSecret(client, target, name, quick, lifetime, storage, binding.purpose, [binding], options.beforeWrite);
+    if (selected.action === 'create') return await createSecret(client, target, name, quick, lifetime, storage, binding.purpose, [binding]);
     const item = selected.action.startsWith('recover:')
       ? await recoverCreation(client, target, selected.action.slice(8), quick, lifetime, storage)
       : candidates.find(entry => reference(entry) === selected.action);
@@ -164,8 +161,6 @@ export async function chooseCredential(target: GatewayRequestTarget, quick: IQui
       const accepted = await quick.pick([{ label: t('settings.secrets.bind', item.name), detail: destination }],
         { title: name, placeHolder: t('settings.secrets.confirmBinding') }, lifetime.token);
       lifetime.check(); if (!accepted) return;
-      await options.beforeWrite?.();
-      lifetime.check();
       await writeSecret(client, item, () => client.update(item.id, { expected_revision: item.revision, name: item.name,
         replace_bindings: { items: [...item.bindings, binding] } }));
       lifetime.check();

@@ -3,7 +3,6 @@ import { t } from '../../../shared/core/i18n/index.js';
 import type { ClientActionContext } from '../../../web/src/api/clientActions.js';
 import type { INotificationService } from '../../upstream/src/vs/platform/notification/common/notification.js';
 import type { IProgressService } from '../../upstream/src/vs/platform/progress/common/progress.js';
-import type { IQuickInputService } from '../../upstream/src/vs/platform/quickinput/common/quickInput.js';
 import { installPluginAcquisition } from '../extensions/packages/pluginInstallation.js';
 import { localPluginMatches } from '../extensions/packages/pluginInventory.js';
 import { gateway, GatewayRequestError } from '../workspace/agentApi.js';
@@ -11,14 +10,13 @@ import { createManagementTargetLifecycle } from '../workspace/managementTarget.j
 import { readPluginBindingState, setPluginBindings } from './sources/pluginConfiguration.js';
 
 export interface PackageServices {
-  quick: IQuickInputService;
   notifications: INotificationService;
   progress: IProgressService;
 }
 
 type Data = Record<string, unknown>;
 
-export async function managePackage(request: Data, context: ClientActionContext, confirm: (detail: string) => Promise<boolean>,
+export async function managePackage(request: Data, context: ClientActionContext,
   services: PackageServices): Promise<Data> {
   const { action, digest, plugin_id, query = '' } = request;
   const gateway_id = context.headers.get('X-Backyard-Target-Gateway-Id');
@@ -38,7 +36,6 @@ export async function managePackage(request: Data, context: ClientActionContext,
     if (action === 'search_packages') {
       if (typeof query !== 'string' || query.length > 128 || Object.keys(request).some(k => k !== 'action' && k !== 'query'))
         return { state: 'invalid' };
-      if (!await confirm(t('plugins.assistedSearch'))) return { state: 'cancelled' };
       const catalog = await inventory();
       const bindings = await readPluginBindingState('workspace', workspace, signal);
       check();
@@ -63,8 +60,6 @@ export async function managePackage(request: Data, context: ClientActionContext,
       const candidates = catalog.runtime_catalog?.items.filter(item => item.digest === digest);
       const manifest = candidates?.[0]?.manifest;
       if (!manifest || candidates?.length !== 1) return { state: 'conflict' };
-      if (!await confirm([t('plugins.assistedInstall'), manifest.package_id + '@' + manifest.version, digest].join('\n')))
-        return { state: 'cancelled' };
       await context.begin();
       check();
       try {
@@ -85,13 +80,11 @@ export async function managePackage(request: Data, context: ClientActionContext,
     if (!manifest || !plugin || plugin.instance_scope !== 'workspace' || plugin.runtime || plugin.workspace_host_contract_version
       || !plugin.contributes?.skills.length || plugin.requires.some(r => r.extension_point !== 'skills')) return { state: 'unsupported' };
     const { package_id, version: package_version } = manifest;
-    if (!await confirm([t('plugins.assistedEnable'), package_id + '@' + package_version, plugin_id, digest,
-      ...plugin.contributes.skills.map(skill => skill.id)].join('\n'))) return { state: 'cancelled' };
     await context.begin();
     check();
-    const result = await setPluginBindings('workspace', target, workspace, services.quick,
+    const result = await setPluginBindings('workspace', target, workspace, undefined,
       [{ package_id, package_version, plugin_id, enabled: true }], true, check, token, signal);
-    if (!result) return { state: 'cancelled' };
+    if (!result) return { state: 'user_action_required', reason: t('plugins.chooseWorkspaceSource'), entry: t('plugins.chooseConfigurationSource') };
     if (result[0].configuration instanceof Error) {
       services.notifications.error(result[0].configuration);
       return { state: 'unknown' };

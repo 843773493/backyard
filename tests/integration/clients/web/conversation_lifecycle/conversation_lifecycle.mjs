@@ -1872,9 +1872,10 @@ async function waitForCompletedTurn(owner, prompt, finalText, expectedReasoning,
   assert.match(durationLabel, activityDurationLabel);
   const originalViewport = page.viewportSize();
   await page.setViewportSize({ width: 640, height: 900 });
-  assert.equal(await activityPreviewElement.isVisible(), true, "窄窗口优先保留可信耗时");
+  await expect(activityPreviewElement, "窄窗口优先保留可信耗时").toBeVisible();
   if (originalViewport) await page.setViewportSize(originalViewport);
-  assert.equal(await thinking.locator(".chat-activity-items").innerText(), `Item ${itemCount} 项`);
+  const itemLabel = await thinking.locator(".chat-activity-items").innerText();
+  assert.equal(itemLabel, `Item ${itemCount} 项`);
   assert.equal(itemCount, 4, "固定工具循环每轮必须投影 2 个 reasoning、1 个 tool call 和 1 个 tool result");
   assert.ok((await thinkingToggle.getAttribute("aria-description")).includes(`Item ${itemCount} 项`));
   await expect(thinkingToggle).toHaveAttribute("aria-expanded", String(restoreExpanded));
@@ -1908,7 +1909,7 @@ async function waitForCompletedTurn(owner, prompt, finalText, expectedReasoning,
     "工具调用出现失败、未知或未完成状态",
   );
   return {
-    activityPreview,
+    activityPreview: [durationLabel, itemLabel],
     durationMs,
     itemCount,
     activityOrder,
@@ -2043,7 +2044,7 @@ async function runBasicChat(surface) {
   assert.equal(contexts.length, 4);
   assert.deepEqual(contexts[0].sources.map(source => [source.source_kind, source.source_identity, source.name,
     source.root_placement, source.source_tracking_at_seal]), [
-    ["mcp_tool_catalog", "mcp-tool-guidance:v1", "MCP 工具指引", "tail_only", "untracked"],
+    ["mcp_tool_catalog", "mcp-tool-guidance:v1", "MCP 工具指引", "tail_only", "tracked"],
   ]);
   for (const context of contexts) {
     assert.equal(context.protocol, "backyard-context-sources:v4");
@@ -2052,7 +2053,7 @@ async function runBasicChat(surface) {
     const [mcpGuidance] = context.sources;
     assert.ok(mcpGuidance.body.length > 0, "实际 MCP 导航指引不得丢失");
     assert.deepEqual(JSON.parse(mcpGuidance.body).navigation.map(group => group.group),
-      ["agent-collaboration", "debugging", "extension:browser", "extension:resource_search", "extension:terminal", "extension:testing", "extension:web"]);
+      ["agent-collaboration", "debugging", "extension:browser", "extension:resource_search", "extension:session_history", "extension:skill_creation", "extension:terminal", "extension:testing"]);
     assert.equal(mcpGuidance.operation, "activate");
     assert.equal(mcpGuidance.representation, "full");
     assert.equal(mcpGuidance.base_revision, undefined);
@@ -2113,19 +2114,24 @@ async function loadPersistedEvidence(owner) {
       coordinates,
     };
   });
-  const upstreamAttempts = logItems
-    .map((item) => item?.upstream?.attempts?.[0])
-    .filter((attempt) => attempt);
+  const received = await Promise.all(logItems.map(async item => {
+    assert.equal(item.upstream.attempts.length, 1);
+    const [attempt] = item.upstream.attempts;
+    assert.ok(!Object.hasOwn(attempt, "request"));
+    const model_call_id = attempt.sealed_dispatch.callback_model_call_id;
+    const capture = await modelRequest(model_call_id);
+    assert.deepEqual(capture.identity, { session_id: sessionId, thread_id: threadId, model_call_id });
+    return capture.request.messages;
+  }));
   return {
     messageCount: items.length,
     userMessages: items.filter((item) => item.role === "user").map((item) => item.content),
     assistantMessages: items.filter((item) => item.role === "assistant").map((item) => item.content),
     llmRequestCount: logItems.length,
-    upstreamMessageRoles: upstreamAttempts.map((attempt) =>
-      (attempt.request?.messages ?? []).map((message) => message.role)),
-    upstreamContexts: upstreamAttempts.map(attempt => parseTaggedContextSources(attempt.request.messages[2].content)),
-    upstreamUserInputs: upstreamAttempts.map(attempt => attempt.request.messages
-      .filter((message, index) => message.role === "user" && index !== 2).map(message => message.content)),
+    upstreamMessageRoles: received.map(messages => messages.map(message => message.role)),
+    upstreamContexts: received.map(messages => parseTaggedContextSources(messages[1].content)),
+    upstreamUserInputs: received.map(messages => messages
+      .filter((message, index) => message.role === "user" && index !== 1).map(message => message.content)),
     agentStateJsonl: agentState?.data?.jsonl ?? "",
     canonicalActivity,
   };
@@ -3323,6 +3329,12 @@ async function readRollout(owner, query, parameters = []) {
 
 async function readFrozenRollout(owner, node, query, parameters = []) {
   return testControl({ action: "read_sql", name: owner.name, relative_path: await threadRolloutLocator(owner, node), query, parameters });
+}
+
+async function readCanonicalItems(owner, items) {
+  return testControl({ action: "read_canonical_items", name: owner.name,
+    relative_path: await threadRolloutLocator(owner, await sessionCatalogNode(owner)),
+    item_ids: items.map(item => item.item_id) });
 }
 
 async function readRolloutDirectory(owner) {
@@ -5143,7 +5155,7 @@ async function runNavigationDates(surfaces) {
       await openOwner(owner);
       const sent = await sendOwnerPrompt(owner, `${label}：读取 README.md，移动目录不改变本轮身份。`);
       await testControl({ action: "acknowledged", ...barrier });
-      const items = await readRollout(owner, "SELECT item_id,content_hash,item_sequence,execution_id,turn_id FROM item_catalog ORDER BY item_sequence");
+      const items = await readRollout(owner, "SELECT item_id,item_sequence,payload_length,execution_id,turn_id FROM item_catalog ORDER BY item_sequence");
       const assemblies = await readRollout(owner, "SELECT assembly_id,request_hash,plan_hash,status FROM context_assemblies ORDER BY assembly_id");
       active.push({ owner, calls, sent, barrier, items, assemblies, binding: await graphBinding(owner),
         sealed: await mcpAssemblies(owner, [calls[0]]), request: await modelRequest(calls[0]) });
@@ -5173,7 +5185,7 @@ async function runNavigationDates(surfaces) {
     assert.equal(forkLineage.kind, fork.owner.dto.kind);
     assert.equal(forkLineage.context_source_session_id, first.sessionId);
     for (const execution of active) {
-      assert.deepEqual(await readRollout(execution.owner, "SELECT item_id,content_hash,item_sequence,execution_id,turn_id FROM item_catalog ORDER BY item_sequence"), execution.items);
+      assert.deepEqual(await readRollout(execution.owner, "SELECT item_id,item_sequence,payload_length,execution_id,turn_id FROM item_catalog ORDER BY item_sequence"), execution.items);
       assert.deepEqual(await readRollout(execution.owner, "SELECT assembly_id,request_hash,plan_hash,status FROM context_assemblies ORDER BY assembly_id"), execution.assemblies);
       assert.deepEqual(await graphBinding(execution.owner), execution.binding);
       assert.deepEqual(await mcpAssemblies(execution.owner, [execution.calls[0]]), execution.sealed,
@@ -5988,9 +6000,7 @@ async function forkHistoryEvidence(owner) {
     "SELECT t.turn_id,t.root_input_item_id,m.logical_item_ordinal FROM context_view_turns t JOIN context_view_items m ON m.view_id=t.view_id AND m.item_id=t.root_input_item_id WHERE t.view_id=? AND m.source_kind='canonical'", [frozenView[0].view_id]);
   const turns = await readRollout(owner,
     "SELECT tr.turn_id,tr.root_input_item_id,tr.initial_execution_id,tr.last_execution_id,tr.status,tr.final_item_id,tr.created_at,tr.updated_at,t.created_at AS projection_start,t.updated_at AS projection_end FROM turn_records tr JOIN turns t USING(turn_id) ORDER BY tr.turn_ordinal");
-  const node = await sessionCatalogNode(owner);
-  const canonicalItems = freezeForkCanonicalItems(await testControl({ action: "read_canonical_items", name: owner.name,
-    relative_path: await threadRolloutLocator(owner, node), item_ids: members.map(member => member.item_id) }),
+  const canonicalItems = freezeForkCanonicalItems(await readCanonicalItems(owner, members),
     members, frozenView[0].rollout_format_version);
   assert.deepEqual(await readRollout(owner, viewQuery), frozenView, "canonical 原件必须与 history 使用同一冻结 view/revision");
   const inheritedExecutionOwners = freezeInternalExecutionOwners(history.internal_executions);
@@ -8795,7 +8805,7 @@ async function runRuntimeSharedResources(surface) {
     await testControl({ action: "acknowledged", ...hold });
     const historyBefore = await loadThreadHistory(child);
     const bindingBefore = await graphBinding(child);
-    const itemsBefore = await readRollout(child, "SELECT item_id,content_hash FROM item_catalog ORDER BY item_sequence");
+    const itemsBefore = await readRollout(child, "SELECT item_id,item_sequence FROM item_catalog ORDER BY item_sequence");
     const epochsBefore = await readRollout(child, "SELECT * FROM context_epoch_transitions ORDER BY transition_id");
     const idle = await waitForIdleChildRuntime(child);
     await testControl({ action: "advance_residency", seconds: 1799 });
@@ -8811,7 +8821,7 @@ async function runRuntimeSharedResources(surface) {
     const coldHistory = await loadThreadHistory(child);
     assert.deepEqual(coldHistory.items, historyBefore.items, "刷新及 cold history 不改写持久历史");
     assert.deepEqual(coldHistory.internal_executions, historyBefore.internal_executions);
-    assert.deepEqual(await readRollout(child, "SELECT item_id,content_hash FROM item_catalog ORDER BY item_sequence"), itemsBefore);
+    assert.deepEqual(await readRollout(child, "SELECT item_id,item_sequence FROM item_catalog ORDER BY item_sequence"), itemsBefore);
     assert.deepEqual(await readRollout(child, "SELECT * FROM context_epoch_transitions ORDER BY transition_id"), epochsBefore, "卸载不能创建上下文 epoch");
     assert.deepEqual(await graphBinding(child), bindingBefore);
     assert.equal((await browserRun("return await page.evaluate(() => window.__scopeMarker);")).result, marker, "workspace 浏览器的原页面内存必须跨 scope 关闭保留");
@@ -9219,10 +9229,10 @@ async function executionProof(owner, jobId) {
   assert.ok(proof.request_hash && proof.plan_hash);
   const terminal = await readRollout(owner, "SELECT commit_id FROM storage_commits WHERE commit_kind='terminal_convergence' AND subject_id IN (?,?)", [proof.execution_id, proof.turn_id]);
   assert.equal(terminal.length, 0);
-  const carrier = await readRollout(owner, "SELECT item_id,semantic_kind,status,execution_id,turn_id,content_hash,projection_manifest_json FROM item_catalog WHERE json_extract(projection_manifest_json,'$.projection_identity.model_call_id')=? AND semantic_kind IN ('reasoning','assistant_output','tool_call') ORDER BY item_sequence", [proof.model_call_id]);
+  const carrier = await readRollout(owner, "SELECT item_id,semantic_kind,status,execution_id,turn_id,item_sequence,projection_manifest_json FROM item_catalog WHERE json_extract(projection_manifest_json,'$.projection_identity.model_call_id')=? AND semantic_kind IN ('reasoning','assistant_output','tool_call') ORDER BY item_sequence", [proof.model_call_id]);
   assert.ok(carrier.length > 0 && carrier.some((item) => item.semantic_kind === "tool_call"));
   assert.ok(carrier.every((item) => item.status === "completed" && item.execution_id === proof.execution_id && item.turn_id === proof.turn_id));
-  return { proof, carrier, binding: await graphBinding(owner) };
+  return { proof, carrier, canonical: await readCanonicalItems(owner, carrier), binding: await graphBinding(owner) };
 }
 
 async function replaceNodePage(surface, owners, restartWindow = null) {
@@ -9263,8 +9273,9 @@ async function assertRecoveredExecution(owner, sent, before, calls, { expectedJo
   assert.deepEqual(rows, [{ execution_id: before.proof.execution_id, turn_id: sent.turnId, job_id: sent.jobId, admission_idempotency_key: before.proof.admission_idempotency_key, outcome: expectedExecutionOutcome }]);
   const modelCalls = await readRollout(owner, "SELECT model_call_id FROM model_calls WHERE execution_id=? ORDER BY attempt", [before.proof.execution_id]);
   assert.deepEqual(modelCalls.map((item) => item.model_call_id), calls, "恢复不能重发原 Provider 或另建原 ModelCall");
-  const original = await readRollout(owner, "SELECT item_id,content_hash FROM item_catalog WHERE json_extract(projection_manifest_json,'$.projection_identity.model_call_id')=? AND semantic_kind IN ('reasoning','assistant_output','tool_call') ORDER BY item_sequence", [before.proof.model_call_id]);
-  assert.deepEqual(original, before.carrier.map(({ item_id, content_hash }) => ({ item_id, content_hash })), "恢复不得改写原 sealed output bytes");
+  const original = await readRollout(owner, "SELECT item_id,item_sequence FROM item_catalog WHERE json_extract(projection_manifest_json,'$.projection_identity.model_call_id')=? AND semantic_kind IN ('reasoning','assistant_output','tool_call') ORDER BY item_sequence", [before.proof.model_call_id]);
+  assert.deepEqual(original, before.carrier.map(({ item_id, item_sequence }) => ({ item_id, item_sequence })));
+  assert.deepEqual(await readCanonicalItems(owner, original), before.canonical, "恢复不得改写原 sealed output bytes");
   const requests = await Promise.all(calls.map(modelRequest));
   const prefixes = requests.map((entry) => entry.request.messages.filter((message) => message.role === "system"));
   assert.ok(prefixes.every((prefix) => JSON.stringify(prefix) === JSON.stringify(prefixes[0])), "重启不能改变 stable prefix bytes");
@@ -9894,7 +9905,7 @@ async function runInitialAdmissionRecovery(surfaces) {
   assert.equal(parentToolCompletion.payload.completion_reason, "execution_lost");
   assert.equal(typeof parentToolCompletion.payload.result, "string");
   const canonicalToolResults = await readRollout(owner,
-    "SELECT item_id,semantic_kind,payload_kind,status,execution_id,turn_id,tool_call_id,content_hash,projection_manifest_json FROM item_catalog WHERE turn_id=? AND execution_id=? AND semantic_kind='tool_result' AND json_extract(projection_manifest_json,'$.projection_identity.model_call_id')=? ORDER BY item_sequence",
+    "SELECT item_id,semantic_kind,payload_kind,status,execution_id,turn_id,tool_call_id,item_sequence,projection_manifest_json FROM item_catalog WHERE turn_id=? AND execution_id=? AND semantic_kind='tool_result' AND json_extract(projection_manifest_json,'$.projection_identity.model_call_id')=? ORDER BY item_sequence",
     [sent.turnId, parentTurn[0].execution_id, parentCalls[0]]);
   assert.equal(canonicalToolResults.length, 1, "initial admission 崩溃前没有 task ToolMessage，恢复必须只提交原 attempt 的 A result");
   const canonicalToolAttemptId = parentToolStart.payload.tool_attempt_id;
@@ -9939,12 +9950,12 @@ async function runInitialAdmissionRecovery(surfaces) {
     tool_outcome: "unknown",
     execution_confirmed: false,
   };
-  const orderedResultPayload = Object.fromEntries(Object.keys(canonicalResultPayload).sort()
-    .map((field) => [field, canonicalResultPayload[field]]));
-  const canonicalResultHashInput = { payload: orderedResultPayload, payload_kind: "tool_result" };
-  assert.equal(canonicalToolResult.content_hash,
-    `sha256:jcs:v1:${createHash("sha256").update(JSON.stringify(canonicalResultHashInput)).digest("hex")}`,
-    "A content hash 必须绑定原 typed invocation/attempt、完整正文及 unknown/unconfirmed 语义");
+  const [resultRow] = await readCanonicalItems(owner, canonicalToolResults);
+  const resultItem = JSON.parse(resultRow.bytes);
+  assert.deepEqual([resultItem.item_id, resultItem.item_sequence, resultItem.payload_kind, resultItem.payload],
+    [attemptCarrierId, canonicalToolResult.item_sequence, "tool_result", canonicalResultPayload],
+    "A 必须绑定原 typed invocation/attempt、完整正文及 unknown/unconfirmed 语义");
+  assert.equal(Object.hasOwn(resultItem, "content_hash"), false);
   const reportRequest = await modelRequest(reportCalls[0]);
   const providerMessages = reportRequest.request.messages;
   const providerToolMessageIndexes = providerMessages.flatMap((message, index) =>
@@ -11079,7 +11090,7 @@ async function runForkSuccessorRewind(surfaces) {
   const sourceSealed = await mcpAssemblies(source, sourceCalls);
   const sourceByCall = new Map(sourceSealed.map(row => [row.call, row]));
   const sourceItems = await readRollout(source,
-    "SELECT item_id,item_sequence,semantic_kind,payload_length,source_revision,content_hash,message_group_id FROM item_catalog ORDER BY item_sequence");
+    "SELECT item_id,item_sequence,semantic_kind,payload_length,source_revision,message_group_id FROM item_catalog ORDER BY item_sequence");
   const sourceByItem = new Map(sourceItems.map(row => [row.item_id, row]));
   const sourceTurns = await readRollout(source,
     "SELECT turn_id,root_input_item_id,final_item_id FROM turn_records WHERE turn_id IN (?,?) ORDER BY turn_ordinal",
@@ -11176,8 +11187,8 @@ async function runForkSuccessorRewind(surfaces) {
     for (const ref of refs) {
       assert.deepEqual([ref.session_id, ref.thread_id], [owner.sessionId, owner.threadId]);
       const original = sourceByItem.get(ref.ref_id);
-      if (original) assert.deepEqual([ref.item_sequence, ref.semantic_kind, ref.content_length, ref.source_revision, ref.content_hash],
-        [original.item_sequence, original.semantic_kind, original.payload_length, original.source_revision, original.content_hash],
+      if (original) assert.deepEqual([ref.item_sequence, ref.semantic_kind, ref.content_length, ref.source_revision ?? null],
+        [original.item_sequence, original.semantic_kind, original.payload_length, original.source_revision],
         "新目标 ref 只改变请求归属，原 canonical ID、manifest 和 bytes 身份保持");
     }
     assert.equal(ids.filter(id => id === execution[0].root_input_item_id).length, 1);

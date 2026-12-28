@@ -76,7 +76,7 @@ def creation_wait(
         staging = source / record.staging_locator
         pending, get = SessionControlStore.list_pending_thread_creations, SessionControlStore.get_thread_creation_record
         abort = SessionControlStore.abort_thread_creation_record
-        read, remove, barrier = Path.read_bytes, creation.shutil.rmtree, creation._fsync_directory
+        open_file, remove, barrier = Path.open, creation.shutil.rmtree, creation._fsync_directory
 
         def pause(current_stage: str) -> None:
             if stage == current_stage and not probe.step.calls:
@@ -92,10 +92,10 @@ def creation_wait(
                 pause("record")
             return get(control, key)
 
-        def read_bytes(path: Path) -> bytes:
-            if path == staging / "thread.json":
+        def open_manifest(path: Path, mode="r", *args, **kwargs):
+            if path == staging / "thread.json" and mode == "rb":
                 pause("verify")
-            return read(path)
+            return open_file(path, mode, *args, **kwargs)
 
         def rmtree(path: Path) -> None:
             if path == staging:
@@ -120,7 +120,7 @@ def creation_wait(
         monkeypatch.setattr(SessionControlStore, "list_pending_thread_creations", list_pending)
         monkeypatch.setattr(SessionControlStore, "get_thread_creation_record", get_record)
         monkeypatch.setattr(SessionControlStore, "abort_thread_creation_record", abort_record)
-        monkeypatch.setattr(Path, "read_bytes", read_bytes)
+        monkeypatch.setattr(Path, "open", open_manifest)
         monkeypatch.setattr(creation.shutil, "rmtree", rmtree)
         monkeypatch.setattr(creation, "_fsync_directory", fsync)
         return probe

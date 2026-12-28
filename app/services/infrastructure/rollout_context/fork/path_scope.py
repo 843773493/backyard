@@ -179,9 +179,12 @@ class ForkPathScope:
                     f"captured_root={snapshot_node}, thread_id={thread_id}"
                 )
         except (OSError, RuntimeError) as error:
-            detail = failure_detail(error, stage="fork_source_snapshot", label=(
-                f"source-mismatch: fork 私有来源校验失败: session_id={session_id}, thread_id={thread_id}"
-            ))
+            detail = failure_detail(
+                error,
+                stage="fork_source_snapshot",
+                label=f"source-mismatch: fork 私有来源校验失败: session_id={session_id}, thread_id={thread_id}",
+                include_reason=False,
+            )
             if isinstance(error, OSError):
                 raise type(error)(error.errno, detail, None, getattr(error, "winerror", None)) from error
             raise RuntimeError(detail) from error

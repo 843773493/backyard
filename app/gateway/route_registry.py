@@ -10,6 +10,7 @@ from app.gateway.control.router import router as gateway_control_router
 from app.gateway.device_connections import router as device_connections_router
 from app.gateway.federation.router import router as federation_router
 from app.gateway.routes import (
+    agent_memory,
     channels,
     diagnostic_history,
     diagnostic_logs,
@@ -24,6 +25,7 @@ from app.gateway.routes import (
     secrets,
     skill_sources,
     ui_assets,
+    user_data,
     website_fill,
     workspace_migration,
     workspaces,
@@ -52,12 +54,14 @@ from app.gateway.server.workspace_proxy import (
 
 # Gateway 自有路由组保持拆分前的定义顺序，避免 openapi 路径与路由匹配顺序漂移。
 ROUTE_MODULES = (
+    agent_memory,
     health_config,
     workspaces,
     workspace_migration,
     federation,
     workspaces_managed,
     ui_assets,
+    user_data,
     workspaces_lifecycle,
     remote_connections,
     skill_sources,

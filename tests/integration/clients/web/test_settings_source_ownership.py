@@ -64,7 +64,7 @@ def test_settings_remote_owner_and_shared_source_stale_draft(
         assert {"user", "user_local", "workspace", "inline", "source"} <= {item["layer"] for item in directory["sources"]}
         entry, = [item for item in directory["sources"] if item["layer"] == "source"]
         document = client.get(f"/api/v1/config/sources/{entry['source_key']}").raise_for_status().json()["data"]
-        assert document["jsonc"] == shared.read_text(encoding="utf-8")
+        assert document["jsonc"].encode("utf-8") == shared.read_bytes()
         initial_documents.append(document)
     assert initial_documents[0]["source_key"] == initial_documents[1]["source_key"]
     assert initial_documents[0]["file_digest"] == initial_documents[1]["file_digest"]
@@ -83,9 +83,9 @@ def test_settings_remote_owner_and_shared_source_stale_draft(
     main_digest = hashlib.sha256((assets / "out/main.js").read_bytes()).hexdigest()
     result_path = context.artifacts_dir / "source-ownership-result.json"
     command = [*bounded_command_args(context.project_root), "--memory-limit-kb", "4194304", "--timeout-seconds", "180",
-        "--", "bun", "tests/integration/clients/web/settings_source_ownership.mjs"]
+        "--", "node", "tests/integration/clients/web/settings_source_ownership.mjs"]
     with chromium_temporary_environment(context.runtime_root_for_node("browser") / "chromium-tmp") as temporary:
-        run = subprocess.run(command, cwd=context.project_root, capture_output=True, text=True, check=False,
+        run = subprocess.run(command, cwd=context.project_root, capture_output=True, check=False,
             timeout=195, env=os.environ | temporary | {
                 "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": executable,
                 "BACKYARD_SOURCE_OWNERSHIP_FIXTURE": json.dumps({"baseUrl": str(network.clients[0].base_url),
@@ -93,17 +93,20 @@ def test_settings_remote_owner_and_shared_source_stale_draft(
                     "remoteName": remote_name, "connectionId": connection["gateway_connection_id"],
                     "artifacts": str(context.artifacts_dir), "resultPath": str(result_path)}),
             })
-    (context.artifacts_dir / "browser.stdout.raw").write_text(run.stdout, encoding="utf-8")
-    (context.artifacts_dir / "browser.stderr.raw").write_text(run.stderr, encoding="utf-8")
+    (context.artifacts_dir / "browser.stdout.raw").write_bytes(run.stdout)
+    (context.artifacts_dir / "browser.stderr.raw").write_bytes(run.stderr)
     (context.artifacts_dir / "browser-process.json").write_text(json.dumps({"command": command,
         "exit_code": run.returncode, "assets": str(assets), "main_sha256": main_digest,
         "boundary": topology["transport_boundary"], "shared_source": str(shared)}, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     assert hashlib.sha256((assets / "out/main.js").read_bytes()).hexdigest() == main_digest
-    assert run.returncode == 0, f"{run.stdout}\n{run.stderr}\n{result_path}"
+    assert run.returncode == 0, f"{run.stderr.decode('utf-8', errors='replace')}\n{result_path}"
     result = json.loads(result_path.read_text(encoding="utf-8"))
     assert result["phase"] == "complete" and result["pageErrors"] == []
     assert result["remoteOwner"]["gateway_id"] == gateway_b
     assert result["remoteOwner"]["navigation_gateway_id"] == gateway_a
     assert result["conflict"]["status"] == 409 and result["conflict"]["draft_preserved"]
     assert all(result["definitionSync"].values())
-    assert shared.read_text(encoding="utf-8") == result["conflict"]["committed_jsonc"]
+    # 保存后入口已解绑定，从原来源直接核验未被写回。
+    remote = network.clients[1].get("/api/v1/config/sources/workspace_root_mutable_override").raise_for_status()
+    assert remote.json()["data"]["jsonc"] == result["remoteOwner"]["saved_jsonc"]
+    assert shared.read_bytes() == result["conflict"]["committed_jsonc"].encode("utf-8")

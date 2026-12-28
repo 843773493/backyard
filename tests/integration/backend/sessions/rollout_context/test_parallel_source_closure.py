@@ -13,6 +13,7 @@ from app.agents import agent_factory
 from app.agents.model_call_execution import ModelCallExecution
 from app.agents.tool_invocation_context import ToolInvocationContextMiddleware
 from app.schemas.internal_v2.common import JobStatus
+from app.schemas.internal_v2.session import SessionForkCreationKind
 from app.schemas.internal_v2.turn import TurnHistoryLoadRequest
 from app.services.business.resource_derivations.team import (
     team_facet_id,
@@ -23,17 +24,32 @@ from app.services.infrastructure.rollout_context.checkpoint.reader import (
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
+from app.services.infrastructure.rollout_context.checkpoint.seal import preparation
+from app.services.infrastructure.rollout_context.checkpoint.write_queue import (
+    flush_execution_writes,
+)
+from app.services.infrastructure.rollout_context.runtime.context_sources.activation_context import (
+    sealed_resource_source_ids,
+)
 from app.services.infrastructure.rollout_context.runtime.context_sources.context_source_control_state import (
     ContextSourceOwnerKey,
 )
 from app.services.infrastructure.rollout_history.reader import RolloutHistoryReader
 from app.services.orchestration.execution_step.stream_bindings import CanonicalItemSink
 from configs.runtime import read_jsonc_object
+from tests.integration.backend.sessions.test_rollout_fork_modes import (
+    _fork_request,
+    _production_fork_context,
+)
 from tests.integration.backend.sessions.test_thread_runtime_runner import (
     RuntimeCase,
+    _complete_job,
     _session,
     _start_job,
+    gateway_skill_publication,
     runner_case,
+    runner_compaction_gateway_context,
+    runner_gateway_context,
     runtime_case,
 )
 from tests.support.rollout.request_snapshots import read_retained_request_snapshots
@@ -41,7 +57,75 @@ from tests.support.rollout.request_snapshots import read_retained_request_snapsh
 pytestmark = pytest.mark.usefixtures("bundled_workspace_team")
 
 
-__all__ = ["runner_case", "runtime_case"]
+__all__ = ["gateway_skill_publication", "runner_case", "runner_compaction_gateway_context",
+           "runner_gateway_context", "runtime_case"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("creation_kind", "confirmed", "failed_prefix"), [
+    ("new_session_main", True, False), ("new_child_thread", True, False),
+    ("new_session_main", False, False), ("new_session_main", False, True),
+])
+async def test_fork_keeps_confirmed_team_history_without_membership(
+    runtime_case: RuntimeCase, creation_kind: SessionForkCreationKind,
+    confirmed: bool, failed_prefix: bool, monkeypatch: pytest.MonkeyPatch,
+    runner_compaction_gateway_context: None, gateway_skill_publication,
+) -> None:
+    case = runtime_case
+    container = case.runner.container
+    session, thread = await _session(case.runner)
+    boards = [await container.team_service.create_team(
+        requester_session_id=session, requester_thread_id=thread, name=name,
+    ) for name in ("原团队甲", "原团队乙")]
+    await container.team_plugin.fanout.reconcile(session)
+    await _complete_job(case, session, thread, timeout_seconds=25)
+    original = case.model_dispatches[-1].snapshot
+    assert sum(c.source_kind == "team_state" for c in original.contributions) == 4
+    storage = case.runner.saver._storage.storage
+    with storage.write_connection(session, thread) as connection:
+        # 旧版本没有实际接收回执，成功终态也不能推断为已接收。
+        assert connection.execute(
+            "SELECT provider_received FROM model_calls WHERE assembly_id=?", (original.assembly_id,),
+        ).fetchall() == [(1,)]
+        if not confirmed:
+            connection.execute("UPDATE model_calls SET provider_received=NULL WHERE assembly_id=?", (original.assembly_id,))
+    fork = await container.session_context_fork_service.fork(await _fork_request(
+        _production_fork_context(container), session, thread_id=thread, creation_kind=creation_kind,
+    ))
+    target = fork.session.session_id, fork.thread_id
+    with storage.read_connection(*target) as connection:
+        assert connection.execute(
+            "SELECT provider_received FROM model_calls WHERE assembly_id=?", (original.assembly_id,),
+        ).fetchall() == [(1 if confirmed else None,)]
+    if failed_prefix:
+        # 注入旧组装遗漏，仍须在传输前拒绝，且后续不沿用失败请求的私有内容。
+        with monkeypatch.context() as patch:
+            patch.setattr(preparation, "contributed_resource_ids", lambda *_: frozenset())
+            failed = await _start_job(case.runner, "user", *target)
+            await asyncio.wait_for(asyncio.shield(failed.task), 25)
+        assert failed.status == JobStatus.failed and "resource-source-withdrawn" in failed.error_message
+        assert len(case.model_requests) == 1
+        previous = read_retained_request_snapshots(case.runner.saver._storage, *target)[-1]
+        assert sum(c.source_kind == "team_state" for c in previous.contributions) == 4
+    for iteration in range(4 if creation_kind == "new_child_thread" else 2):
+        if iteration == 2:
+            # 再次 Fork 已经结清的历史，保留旧说明，不重新读取已停用的资源。
+            fork = await container.session_context_fork_service.fork(await _fork_request(
+                _production_fork_context(container), target[0], thread_id=target[1], creation_kind="new_session_main",
+            ))
+            target = fork.session.session_id, fork.thread_id
+        await _complete_job(case, *target, timeout_seconds=25)
+        assert len(case.model_requests) == iteration + 2
+        wire = json.dumps(case.model_requests[-1]["messages"], ensure_ascii=False)
+        assert wire.count("真实准入输入") == iteration + 2 + int(failed_prefix)
+        assert all((board.team_id in wire) == confirmed for board in boards)
+        assert wire.count("此来源已停止生效") == (4 if confirmed else 0)
+        snapshot = case.model_dispatches[-1].snapshot
+        if failed_prefix:
+            assert snapshot.seal_binding.prefix.state.epoch.reason.value == "initial"
+            assert snapshot.seal_binding.previous_assembly_id != previous.assembly_id
+        assert not sealed_resource_source_ids(snapshot, frozenset({"team_state"}))
+        assert not container.team_plugin.fanout.capture_sources(*target).snapshots
 
 
 @pytest.mark.asyncio
@@ -88,16 +172,30 @@ async def test_team_disable_rechecks_sealed_resource_at_transport(
     finally:
         release.set()
     await asyncio.wait_for(asyncio.shield(job.task), 25)
-    assert job.status == JobStatus.failed and "resource-source-withdrawn" in job.error_message
-    assert len(case.model_requests) == int(retry)
-    sealed, = read_retained_request_snapshots(case.runner.saver._storage, session_id, thread_id)
+    # 已送达的请求不得在撤权后原样重试。首次发送前失效则沿同一执行重新准备。
+    assert len(case.model_requests) == 1
+    delivered, = case.model_dispatches
+    wire = json.dumps(case.model_requests[0]["messages"], ensure_ascii=False)
+    if retry:
+        assert job.status == JobStatus.failed and "resource-source-withdrawn" in job.error_message
+        assert delivered.snapshot.assembly_id == old_snapshot.assembly_id
+        assert "封存后停用" in wire
+    else:
+        assert job.status == JobStatus.completed
+        assert delivered.snapshot.assembly_id != old_snapshot.assembly_id
+        assert delivered.snapshot.execution_id == old_snapshot.execution_id
+        assert not any(source.source_kind == "team_state" for source in delivered.snapshot.contributions)
+        assert "封存后停用" not in wire
+    sealed = case.runner.saver.get_context_assembly(session_id, thread_id, assembly_id=old_snapshot.assembly_id)
     assert sealed.to_dict() == old_snapshot.to_dict()
 
     case.before_model_reply = None
     next_job = await _start_job(case.runner, "普通用户继续发送", session_id, thread_id)
     await asyncio.wait_for(asyncio.shield(next_job.task), 25)
     assert next_job.status == JobStatus.completed
-    assert len(case.model_requests) == int(retry) + 1
+    assert len(case.model_requests) == 2
+    if not retry:
+        assert "封存后停用" not in json.dumps(case.model_requests[-1]["messages"], ensure_ascii=False)
 
 
 @pytest.mark.asyncio
@@ -154,6 +252,8 @@ async def test_parallel_skill_and_team_sources_wait_for_all_paired_results(
     async def record_result(sink, completion):
         item = await complete_result(sink, completion)
         if completion.tool_call_id.endswith(":tool-call:" + provider_ids[1]):
+            # 结果接纳可以领先于 SQLite 提交。这里只等已接纳的第二项，再核对物理顺序。
+            await flush_execution_writes()
             second_committed.set()
         return item
 
@@ -293,7 +393,7 @@ async def test_parallel_skill_and_team_sources_wait_for_all_paired_results(
 
     frozen = saver.load_sealed_resource_activation(
         session, thread_id=thread, assembly_id=final_snapshot.assembly_id,
-        plan_hash=final_snapshot.plan_hash, request_hash=final_snapshot.request_hash,
+        model_call_id=final_snapshot.model_call_id,
     )
     # 扩展目录还承载产品自带工具。此场景只要求没有 MCP 服务成员。
     assert not any(member.member_kind == "mcp" for binding in frozen.bindings for member in binding.members)

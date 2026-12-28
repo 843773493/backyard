@@ -10,7 +10,7 @@ from jsonschema import Draft202012Validator
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.core.config_sources import config_revision
-from app.schemas.internal_v2.config import ConfigSourceDocumentDTO
+from app.schemas.internal_v2.config import ConfigSourceDocumentDTO, ConfigSourceValues
 from app.services.infrastructure.config.state import ConfigConflictError
 from app.services.infrastructure.config.workspace_plugins import (
     gateway_workspace_bindings,
@@ -59,7 +59,7 @@ def _fields(schema: dict) -> dict[str, dict]:
     }
 
 
-async def plugin_fields(service: ConfigService, document: ConfigSourceDocumentDTO,
+async def plugin_fields(service: ConfigService, document: ConfigSourceValues,
                         identity: str | None = None) -> dict[str, PluginFields]:
     active, _ = service.get_workspace_plugin_binding_snapshot()
     bindings = [binding for binding in gateway_workspace_bindings(active)

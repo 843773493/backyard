@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 
 from app.domain.itemized.assembly_snapshot import ContextAssemblySnapshot
+from app.domain.itemized.hash.hash_projection import original_preimage
 from app.domain.itemized.hashing import canonical_json_bytes, sha256_jcs
 from app.domain.itemized.identity.refs import selection_ref_identity
 from app.domain.itemized.plans.request import ContextRequestPlan
@@ -83,6 +84,11 @@ def require_registered_draft(
         raise ValueError(
             "assembly-idempotency-conflict: seal 输入与当前注册 draft 不一致"
         )
+    if registered.sealed_snapshot is not None and registered.sealed_snapshot.v2_evidence is not None:
+        # 原 seal 输入覆盖旧草稿的 plan_hash，必须从已核验的原草稿还原。
+        registered_manifest = original_preimage(
+            registered.draft.to_dict(include_contribution_bodies=False), registered.draft.v2_evidence,
+        )
     return registered, registered_manifest
 
 
@@ -123,9 +129,7 @@ def committed_retry(
         retry_options = dict(assembly_options)
         # 重试只读取已提交 wire 事实，不以当前参数或能力重新猜封存正文。
         retry_options["wire_request"] = committed.request_hash_preimage
-        candidate = owner._composer_for(
-            session_id, thread_id, checkpoint_ns
-        ).assembly(
+        candidate = owner._context_plan_composer.assembly(
             plan=draft,
             assembly_id=committed.assembly_id,
             session_id=draft.session_id,
@@ -139,9 +143,15 @@ def committed_retry(
         raise ValueError(
             "assembly-idempotency-conflict: 重试 selection/preimage 不一致"
         ) from error
-    if canonical_json_bytes(candidate.to_dict()) != canonical_json_bytes(
-        committed.to_dict()
-    ):
+    expected = committed.to_dict()
+    candidate_value = candidate.to_dict()
+    if committed.v2_evidence is not None:
+        # 原摘要已由读取方按旧证明复核。跨版本时比较完整业务内容，排除版本派生的两个摘要。
+        expected.pop("v2_evidence")
+        for key in ("plan_hash", "request_hash"):
+            expected.pop(key)
+            candidate_value.pop(key)
+    if canonical_json_bytes(candidate_value) != canonical_json_bytes(expected):
         raise ValueError("assembly-idempotency-conflict: 重试请求 preimage 不一致")
     included_body_keys = {
         key

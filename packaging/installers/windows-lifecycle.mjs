@@ -9,6 +9,16 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 
+// 在线更新在原互斥内完成结算与清理，直接打开已选版本。不能让桌面等待仍在等本 worker 退出的启动器。
+/** @param {string} root @param {boolean} idle */
+export async function launchInstalledDesktop(root, idle) {
+  const launcher = path.join(root, 'Backyard.exe');
+  const args = ['--desktop', '--installed-tray', ...(idle ? [] : ['--show-client'])];
+  // 通过交互桌面 Shell 恢复用户环境，避免正式桌面继承更新进程的受限 PATH。
+  await promisify(execFile)(launcher, ['--installer-launch', launcher, args.join(' ')],
+    { cwd: root, windowsHide: true, timeout: 15_000 });
+}
+
 // Windows PowerShell 默认用系统代码页输出，两个安装入口统一按 UTF-8 交换路径。
 /** @param {string} script */
 export function queryWindows(script) {

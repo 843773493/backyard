@@ -4,12 +4,26 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync, existsSync, realpathSync, symlinkSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { stopInstalledWindowsLauncher } from './windows-lifecycle.mjs';
+import { launchInstalledDesktop, stopInstalledWindowsLauncher } from './windows-lifecycle.mjs';
 
 const output = path.resolve('out/tests/packaging/installers/windows-lifecycle');
 const runId = randomUUID();
 const helper = path.resolve('packaging/installers/windows-lifecycle.mjs');
 const lockOwner = pathToFileURL(path.resolve('packages/launcher/src/instance-lock.mjs')).href;
+
+test.skipIf(process.platform === 'win32')('在线切换完成后通过桌面 Shell 打开已选版本，不重复等待安装锁', async () => {
+  const root = path.join(output, 'workspace', runId, '更新后打开');
+  mkdirSync(root, { recursive: true });
+  const launcher = path.join(root, 'Backyard.exe');
+  const args = launcher + '.args';
+  writeFileSync(launcher, '#!/bin/sh\nprintf "%s\\n" "$@" > "$0.args"\n', { mode: 0o755 });
+  for (const idle of [true, false]) {
+    await launchInstalledDesktop(root, idle);
+    expect(readFileSync(args, 'utf8').trim().split('\n')).toEqual([
+      '--installer-launch', launcher, idle ? '--desktop --installed-tray' : '--desktop --installed-tray --show-client',
+    ]);
+  }
+});
 
 test('安装器从中文路径只读取已提交代的摘要，拒绝复用旧回执', () => {
   const root = path.join(output, 'workspace', runId, '中文 安装目录');

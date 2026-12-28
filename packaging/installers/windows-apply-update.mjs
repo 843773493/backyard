@@ -1,10 +1,9 @@
 import { verifyUpgrade } from '../../packages/launcher/src/config-bootstrap.mjs';
-import { execFile, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { copyFile, lstat, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { promisify } from 'node:util';
 import { checkWindowsUpdateSpace, readWindowsComponentInstallation, validateWindowsUpdate } from '../../packages/launcher/src/configuration/windows-component-plan.mjs';
 import { prepareWindowsGeneration, readComponentUpdateSource } from '../../packages/launcher/src/configuration/component-installation.mjs';
 import { sha256File } from '../../packages/launcher/src/configuration/component-files.mjs';
@@ -12,7 +11,7 @@ import { sha256 } from '../../packages/launcher/src/configuration/component-mani
 import { beginWindowsSwitch, cleanWindowsVersions, readWindowsInstallation, settleWindowsSwitch,
   readWindowsVersionManifest, verifyWindowsVersion, windowsVersionRoot } from '../../packages/launcher/src/configuration/windows-installation.mjs';
 import { readWindowsInstalledHome } from '../../packages/launcher/src/configuration/windows-trial.mjs';
-import { closeInstalledDesktop, matchesWindowsProcess, queryWindows, stopInstalledWindowsLauncher, versionOccupants } from './windows-lifecycle.mjs';
+import { closeInstalledDesktop, launchInstalledDesktop, matchesWindowsProcess, queryWindows, stopInstalledWindowsLauncher, versionOccupants } from './windows-lifecycle.mjs';
 import { productEdition } from '../../packages/launcher/src/configuration/product-edition.mjs';
 import { loadRuntimeManifest } from '../../packages/launcher/src/configuration/runtime-manifest.mjs';
 import { verifyRollback } from '../../packages/launcher/src/rollback.mjs';
@@ -145,14 +144,6 @@ function assertReleased(versionRoot) {
   if (occupied) throw new Error(`旧安装代仍被进程占用：${occupied}`);
 }
 
-async function launchInstalledDesktop(root, idle) {
-  const launcher = path.join(root, 'Backyard.exe');
-  const args = ['--desktop-after-switch', '--installed-tray', ...(idle ? [] : ['--show-client'])];
-  // 通过交互桌面 Shell 恢复用户环境，避免正式桌面继承更新进程的受限 PATH。
-  await promisify(execFile)(launcher, ['--installer-launch', launcher, args.join(' ')],
-    { cwd: root, windowsHide: true, timeout: 15_000 });
-}
-
 async function switchVersion(context, idle, rollback = false) {
   const { root, home, id, runRoot } = context;
   const ready = JSON.parse(await readFile(path.join(runRoot, 'receipt-plan.json'), 'utf8'));
@@ -183,7 +174,7 @@ async function switchVersion(context, idle, rollback = false) {
   const accepted = rollback ? state : { ...state, accepted: { sequence: plan.index.sequence, digest: plan.index.digest } };
   const pending = await beginWindowsSwitch(root, accepted, target, { id, indexDigest: ready.indexDigest, rollback });
   const targetExe = path.join(windowsVersionRoot(root, target), 'runtime', 'desktop', 'backyard.exe');
-  let committed = false;
+  let failure;
   let attempted = false;
   let closed = false;
   try {
@@ -205,28 +196,23 @@ async function switchVersion(context, idle, rollback = false) {
     const receipt = await waitForTrial(pending, targetExe, child);
     const selected = await readWindowsInstallation(root);
     await settleWindowsSwitch(root, selected, pending, receipt, { accepted: true });
-    committed = true;
-    await launchInstalledDesktop(root, idle);
   } catch (error) {
-    if (!committed) {
-      if (attempted) await closeInstalledDesktop(root, home, id, true);
-      const current = await readWindowsInstallation(root);
-      await settleWindowsSwitch(root, current, pending, null, { accepted: false, attempted,
-        failure: error.message });
-      if (!closed) throw error;
-      await launchInstalledDesktop(root, idle);
-    }
-    throw error;
-  } finally {
-    // 保存否决或后台忙时保留已准备的程序，下一次可以直接重试。
-    if (attempted) {
-      try {
-        await cleanWindowsVersions(root, await readWindowsInstallation(root), async candidate => Boolean(versionOccupants(candidate)));
-      } catch (error) {
-        console.error('Windows 安装事务结束后的版本清理失败', error);
-      }
+    if (attempted) await closeInstalledDesktop(root, home, id, true);
+    const current = await readWindowsInstallation(root);
+    await settleWindowsSwitch(root, current, pending, null, { accepted: false, attempted,
+      failure: error.message });
+    failure = error;
+  }
+  // 保存否决或后台忙时保留已准备的程序，下一次可以直接重试。
+  if (attempted) {
+    try {
+      await cleanWindowsVersions(root, await readWindowsInstallation(root), async candidate => Boolean(versionOccupants(candidate)));
+    } catch (error) {
+      console.error('Windows 安装事务结束后的版本清理失败', error);
     }
   }
+  if (closed) await launchInstalledDesktop(root, idle);
+  if (failure) throw failure;
 }
 
 async function readTrialState(root, id) {

@@ -19,6 +19,8 @@
 
 ## Agent 排查入口
 
+会话并发压测按[会话与 Thread 极端负载](../../../docs/architecture/testing-and-verification.md#会话与-thread-极端负载)区分前台查看与持续写入，单 Thread 历史规模单独记录。
+
 优先只调用一次 `bun run test:matrix -- --suite=integration-performance-core`：真实接受入口造两种历史规模，报告快照读取、完整初始化、造数、闸门等待、模型回放及资源成本。先根据终端摘要归因；仅在需要原始样本时再调用 `uv run --no-sync python -m tests.harness.performance.report show <性能运行目录> --stage rollout.snapshot_read --json`。不为已有阶段重写探针，不为取更好数字重跑。
 
 - 普通 suite 自动 basic；`--perf=core` 开启已有核心观察。浏览器使用 `bun run test:matrix -- --suite=e2e-web-interactive-latency --perf=core`，发送/流式输出使用已有 `integration-web-chat-tool-loop`。共享构建、闸门等待不等于业务耗时，原预算不放宽。

@@ -151,7 +151,7 @@
 }
 
 /* 整页背景覆盖正文和居中的留白；原生编辑器容器的行内底色不能另画一层。 */
-.monaco-workbench .editor-container:has(> .editor-instance > :is(.settings-editor.backyard-settings, .service-plugin-editor)) {
+.monaco-workbench .editor-container:has(> .editor-instance > :is(.settings-editor.backyard-settings, .service-plugin-editor, .provider-usage-editor)) {
   background-color: var(--bkyd-reading-page-wallpaper-background, var(--bkyd-reading-background)) !important;
   color: var(--bkyd-reading-foreground);
 }
@@ -167,12 +167,15 @@
   --vscode-editor-background: transparent;
   --vscode-foreground: var(--bkyd-reading-foreground);
   --vscode-input-placeholderForeground: var(--bkyd-input-placeholder);
+}
+
+:is(.settings-editor.backyard-settings, .provider-usage-editor) {
   --bkyd-text-body: var(--bkyd-reading-foreground);
   --bkyd-text-primary: var(--bkyd-reading-foreground);
   --bkyd-text-muted: var(--bkyd-reading-muted);
 }
 
-.settings-editor.backyard-settings .backyard-react-surface {
+:is(.settings-editor.backyard-settings, .provider-usage-editor) .backyard-react-surface {
   background: transparent;
 }
 

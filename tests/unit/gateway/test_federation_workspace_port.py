@@ -179,10 +179,10 @@ def read_body() -> dict[str, object]:
 async def test_main_http_uses_backend_uuid_and_preserves_request_identity(
     http_context: _HTTPContext,
 ) -> None:
-    main = await http_context.port.discover_local_sessions(
+    main = await http_context.port.lookup_main_thread(
         gateway_id="gateway_3097a8378d6e2c98a52a687e4a004769", workspace_id=WORKSPACE_ID, session_id=TARGET_SESSION
     )
-    assert main == {WORKSPACE_ID: TARGET_THREAD}
+    assert main == TARGET_THREAD
     request = http_context.requests[0]
     assert request.url.path == f"/api/internal/workspaces/{WORKSPACE_ID}/session-catalog/discovery/{TARGET_SESSION}"
     assert request.headers["X-Backyard-Workspace-Id"] == WORKSPACE_ID
@@ -220,7 +220,7 @@ async def test_main_http_rejects_untrusted_response(
     else:
         http_context.status = 503
     with pytest.raises(FederationError) as error:
-        await http_context.port.discover_local_sessions(
+        await http_context.port.lookup_main_thread(
             gateway_id="gateway_3097a8378d6e2c98a52a687e4a004769",
             workspace_id=WORKSPACE_ID,
             session_id=TARGET_SESSION,
@@ -291,9 +291,9 @@ async def test_main_http_pool_keeps_concurrent_identity_and_current_projection(
         async def resolve(workspace_id: str, request_id: str, origin: str) -> str:
             token = set_current_request_id(request_id)
             try:
-                return (await port.discover_local_sessions(
+                return await port.lookup_main_thread(
                     gateway_id=origin, workspace_id=workspace_id, session_id=TARGET_SESSION,
-                ))[workspace_id]
+                )
             finally:
                 reset_current_request_id(token)
 
@@ -348,10 +348,10 @@ async def test_discovery_requests_only_explicit_workspace(
     http_context.data = {"request_id": REQUEST_ID, "data": {
         "workspace_id": WORKSPACE_ID, "session_id": TARGET_SESSION, "main_thread_id": main_thread_id,
     }}
-    matches = await http_context.port.discover_local_sessions(
+    matches = await http_context.port.lookup_main_thread(
         gateway_id="gateway_origin", session_id=TARGET_SESSION, workspace_id=WORKSPACE_ID,
     )
-    assert matches == ({WORKSPACE_ID: TARGET_THREAD} if main_thread_id else {})
+    assert matches == main_thread_id
     request, = http_context.requests
     assert request.url.host == "workspace.test"
     assert request.url.path == f"/api/internal/workspaces/{WORKSPACE_ID}/session-catalog/discovery/{TARGET_SESSION}"
@@ -371,8 +371,8 @@ async def test_discovery_invalid_candidate_cannot_count_as_a_miss(
         **change,
     }}
     with pytest.raises(FederationError) as error:
-        await http_context.port.discover_local_sessions(
-            gateway_id="gateway_origin", session_id=TARGET_SESSION, workspace_id=None,
+        await http_context.port.lookup_main_thread(
+            gateway_id="gateway_origin", session_id=TARGET_SESSION, workspace_id=WORKSPACE_ID,
         )
     assert error.value.code == FEDERATION_SESSION_MAIN_UNAVAILABLE
 

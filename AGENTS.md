@@ -118,6 +118,7 @@
 
 ### 测试、验证与交付
 
+- 会话容量估算、资源预算和并发方案比较统一使用[会话与 Thread 极端负载](docs/architecture/testing-and-verification.md#会话与-thread-极端负载)，区分实测与外推。
 - 变更先迁齐生产入口和消费者再集中验证。每批代码做相关静态分析，浏览器前端必须做真实类型检查、`bun run --cwd src/clients/web build` 和下文要求的主题对比度检查。
 - 涉及交互时走实际客户端、Gateway 和工作区。按影响选择验证，保留命令、源码版本、输出和退出码，报告未通过与未验证的范围。详细验收规则见[测试与验证约定](docs/architecture/testing-and-verification.md#测试验证与交付)。
 

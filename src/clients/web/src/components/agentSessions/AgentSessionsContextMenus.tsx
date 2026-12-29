@@ -1,9 +1,6 @@
 import { t } from '../../../../shared/core/i18n/index.js';
-import { extractSessionIdFromClipboardText } from "../../state/session/sessionInformation";
-import {
-  copyTextToClipboard,
-  readTextFromClipboard,
-} from "../../utils/clipboard";
+import { catalogResourceUri, workspaceOwnerFromKey, workspaceResourceUri } from "../../api/workspaceIdentity";
+import { copyTextToClipboard } from "../../utils/clipboard";
 import AnchoredOverlay from "../overlays/AnchoredOverlay";
 import TooltipButton from "../overlays/TooltipButton";
 import { errorMessage, isErrorReported } from "../../utils/errorMessage";
@@ -41,11 +38,6 @@ interface AgentSessionsContextMenusProps {
   onRenameSession: (sessionId: string, title: string, workspaceId: string) => void;
   onDeleteSession: (sessionId: string, title: string, workspaceId: string) => void;
   onUnbindSession: (sessionId: string, workspaceId: string) => void;
-  onBindClipboardSession: (
-    sessionId: string,
-    parentSessionId: string,
-    workspaceId: string,
-  ) => Promise<void>;
   onForkSessionContext: (
     workspaceId: string,
     sourceSessionId: string,
@@ -82,7 +74,6 @@ export default function AgentSessionsContextMenus({
   onRenameSession,
   onDeleteSession,
   onUnbindSession,
-  onBindClipboardSession,
   onForkSessionContext,
   onBindChannel,
   onCreateCatalogSession,
@@ -100,46 +91,22 @@ export default function AgentSessionsContextMenus({
   onError,
 }: AgentSessionsContextMenusProps) {
 
-  const handleCopySessionId = () => {
-    if (!sessionMenu) {
-      return;
-    }
-    const target = sessionMenu;
-    onCloseSessionMenu();
-    void copyTextToClipboard(target.sessionId)
-      .then(() => {
-        onStatusChange(t('navigation.clipboard.sessionIdCopied', target.sessionId));
-      })
-      .catch((error: unknown) => {
-        if (isErrorReported(error)) return;
-        const message = errorMessage(error);
-        onError(t('navigation.clipboard.sessionIdFailed', target.workspaceId, target.sessionId, message));
-      });
-  };
-
-  const handleBindClipboardSession = () => {
-    if (!sessionMenu) {
-      return;
-    }
-    const target = sessionMenu;
-    onCloseSessionMenu();
-    void readTextFromClipboard()
-      .then((clipboardText) => {
-        const childSessionId = extractSessionIdFromClipboardText(clipboardText);
-        return onBindClipboardSession(
-          childSessionId,
-          target.sessionId,
-          target.workspaceId,
-        ).then(() => childSessionId);
-      })
-      .then((childSessionId) => {
-        onStatusChange(t('navigation.sessions.bound', childSessionId, target.sessionId));
-      })
-      .catch((error: unknown) => {
-        if (isErrorReported(error)) return;
-        const message = errorMessage(error);
-        onError(t('navigation.clipboard.bindSessionFailed', target.workspaceId, target.sessionId, message));
-      });
+  const copyUriItem = (target: SessionContextMenu | WorkspaceContextMenu) => {
+    const session = "sessionId" in target;
+    const owner = workspaceOwnerFromKey(target.workspaceId);
+    const uri = session ? catalogResourceUri(owner, "session", target.sessionId) : workspaceResourceUri(owner);
+    return <button type="button" role="menuitem" onClick={() => {
+      if (session) onCloseSessionMenu();
+      else onCloseWorkspaceMenu();
+      void copyTextToClipboard(uri)
+        .then(() => onStatusChange(t("navigation.clipboard.uriCopied", uri)))
+        .catch((error: unknown) => {
+          if (!isErrorReported(error)) onError(t("navigation.clipboard.uriFailed", uri, errorMessage(error)));
+        });
+    }}>
+      <span className="codicon codicon-copy agent-sessions-menu-item-icon" aria-hidden="true" />
+      <span className="agent-sessions-menu-item-label">{t("navigation.clipboard.copyUri")}</span>
+    </button>;
   };
 
   const handleCopySessionInformation = () => {
@@ -231,10 +198,7 @@ export default function AgentSessionsContextMenus({
             <span className="codicon codicon-new-folder agent-sessions-menu-item-icon" aria-hidden="true" />
             <span className="agent-sessions-menu-item-label">{t('navigation.folder.newSessionFolder')}</span>
           </button>
-          <button type="button" role="menuitem" title={t('navigation.clipboard.copySessionIdHint')} onClick={handleCopySessionId}>
-            <span className="codicon codicon-copy agent-sessions-menu-item-icon" aria-hidden="true" />
-            <span className="agent-sessions-menu-item-label">{t('navigation.clipboard.copyId')}</span>
-          </button>
+          {copyUriItem(sessionMenu)}
           <button
             type="button"
             role="menuitem"
@@ -243,10 +207,6 @@ export default function AgentSessionsContextMenus({
           >
             <span className="codicon codicon-info agent-sessions-menu-item-icon" aria-hidden="true" />
             <span className="agent-sessions-menu-item-label">{t('navigation.clipboard.copySession')}</span>
-          </button>
-          <button type="button" role="menuitem" title={t('navigation.clipboard.bindSessionHint')} onClick={handleBindClipboardSession}>
-            <span className="codicon codicon-clippy agent-sessions-menu-item-icon" aria-hidden="true" />
-            <span className="agent-sessions-menu-item-label">{t('navigation.sessions.bindChild')}</span>
           </button>
           {onBindChannel ? <button type="button" role="menuitem" onClick={() => {
             const target = sessionMenu;
@@ -422,6 +382,7 @@ export default function AgentSessionsContextMenus({
             <span className="codicon codicon-edit agent-sessions-menu-item-icon" aria-hidden="true" />
             <span className="agent-sessions-menu-item-label">{t('navigation.rename')}</span>
           </button>
+          {copyUriItem(workspaceMenu)}
           <button
             type="button"
             role="menuitem"

@@ -26,7 +26,7 @@ from app.core.execution_identity import (
     reset_current_gateway_id,
     set_current_gateway_id,
 )
-from app.core.resource_uri import parse_resource_uri, thread_resource_uri
+from app.core.resource_uri import thread_resource_uri
 from app.core.session_control_store import CommunicationInboxRecord, SessionControlStore
 from app.core.session_lifecycle_gate import SessionDeletionPendingError
 from app.domain.communication_observation import RemoteObservationError
@@ -227,15 +227,8 @@ class _Transport:
         self.lose_next_response = False
         self.denied = False
 
-    async def resolve_main(self, *, source: GlobalThreadAddress, session_id: str, workspace_id: str | None) -> ResolvedMainTargetBinding:
-        # 与真实 Gateway transport 一致，URI 通过中央 grammar 取得 catalog 稳定 ID。
-        if session_id.startswith("backyard://"):
-            parsed = parse_resource_uri(session_id, local_gateway_id=source.gateway_id)
-            if parsed.scope != "workspace" or parsed.kind != "session" or len(parsed.tail_segments) != 1 or parsed.tail_segments == ("inventory",):
-                raise ValueError("通信 target URI 必须指向单个 workspace Session")
-            if workspace_id is not None and workspace_id != parsed.scope_id:
-                raise ValueError("通信 target URI 与 workspace_id 冲突")
-            session_id = parsed.tail_segments[0]
+    async def resolve_main(self, *, source: GlobalThreadAddress, gateway_id: str, session_id: str, workspace_id: str) -> ResolvedMainTargetBinding:
+        assert (gateway_id, workspace_id) == (GATEWAY, self.sessions.workspace_id)
         thread = await self.sessions.resolve_main_thread(session_id)
         target = GlobalThreadAddress(GATEWAY, self.sessions.workspace_id, session_id, thread)
         return ResolvedMainTargetBinding(session_id, thread, target)

@@ -94,6 +94,8 @@ async def test_failed_parallel_result_keeps_skill_pending_until_complete_group(
     saver: RolloutCheckpointSaver = case.container.checkpointer
     reused = []
     selected = ActiveSelection.selected_items
+    inherit = ActiveSelection.inherit
+    inherited = []
     freeze = saver.freeze_context_for_provider
     read_groups = saver._storage.storage.read_request_groups
     materialize = saver._storage.checkpoints.committed_context_items
@@ -163,6 +165,12 @@ async def test_failed_parallel_result_keeps_skill_pending_until_complete_group(
                       "request_bytes": len(request.content), "status": response.status_code})
         return response
 
+    def observe_inherit(selection, prefix, tail):
+        items = inherit(selection, prefix, tail)
+        if items is not None:
+            inherited.append((prefix.snapshot.assembly_id, tuple(item.item_id for item in tail)))
+        return items
+
     def observe_selected(selection, thread_id):
         items = selected(selection, thread_id)
         if thread_id == thread and selection.previous is not None:
@@ -170,6 +178,7 @@ async def test_failed_parallel_result_keeps_skill_pending_until_complete_group(
         return items
 
     monkeypatch.setattr(ActiveSelection, "selected_items", observe_selected)
+    monkeypatch.setattr(ActiveSelection, "inherit", observe_inherit)
     monkeypatch.setattr(saver, "freeze_context_for_provider", observe_freeze)
     monkeypatch.setattr(saver._storage.storage, "read_request_groups", observe_graph_groups)
     monkeypatch.setattr(saver._storage.checkpoints, "committed_context_items", observe_materialization)
@@ -185,9 +194,8 @@ async def test_failed_parallel_result_keeps_skill_pending_until_complete_group(
         {"index": 1, "id": provider_ids[1], "type": "function", "function": {
             "name": "invoke_extension_tool", "arguments": json.dumps({
                 "tool_name": "read_context", "arguments": {
-                    "resource_identity": "/private/rejected-identity",
+                    "assembly_ref": "/private/rejected-identity",
                     "uri": workspace_session_inventory_uri(case.container.workspace_id),
-                    "scope": "workspace", "view": "inventory",
                 },
             }),
         }},
@@ -286,14 +294,18 @@ async def test_failed_parallel_result_keeps_skill_pending_until_complete_group(
     assert reused == [initial.assembly_id], reused
     # 同轮续跑直接采用内存选集。跨轮准备可能因后台提交重做，逐次核对前驱和增量范围。
     continuations = [read for read in materializations if read["previous"] is not None]
-    assert continuations and all(read["bounded_selection"] and read["previous"] == snapshots[-1].assembly_id
-                                 for read in continuations), materializations
+    assert inherited or continuations, materializations
+    prefix_ids = {entry.ref.ref_id for entry in snapshots[-1].selection if entry.included and entry.ref.ref_type == "canonical_item"}
+    for previous, tail_ids in inherited:
+        assert previous == snapshots[-1].assembly_id and tail_ids and prefix_ids.isdisjoint(tail_ids)
+    assert all(read["bounded_selection"] and read["previous"] == snapshots[-1].assembly_id
+               for read in continuations), materializations
     assert len(set(message_request_ids)) == 2
     case.write_actual("warm-provider-request", {
         "request_id": response.headers["X-Request-ID"], "upstream_requests": requests,
         "message_request_ids": message_request_ids,
         "sdk_transport": sends, "provider_preparation": preparations, "graph_carrier_validation": graph_reads,
-        "provider_materialization": materializations, "reused_assemblies": reused,
+        "inherited_tails": inherited, "provider_materialization": materializations, "reused_assemblies": reused,
     })
     with RolloutCheckpointSaver(case.workspace / ".bkyd/sessions") as cold:
         assert cold.load_context_source_control_states(owner) == saver.load_context_source_control_states(owner)

@@ -8,6 +8,7 @@ import {
   SESSION_ID,
   TARGET_FOLDER_ID,
   clickMenuButton,
+  getClipboardText,
   installClipboard,
   renderFolderMenu,
   setClipboardText,
@@ -18,13 +19,16 @@ afterEach(async () => {
   await act(async () => { for (const tree of errorTrees.splice(0)) tree.unmount(); });
 });
 
-describe("会话「复制 ID → 粘贴移动」真实链路", () => {
-  test("复制 canonical 会话 ID 后，将剪贴板会话移动到此处把该 ID 交给 assignSessionFolder", async () => {
+const workspaceId = JSON.stringify(["gw_origin", "ws", "connection"]);
+const uri = "backyard://gw_origin/workspace/ws/resources/session/";
+
+describe("会话「复制 URI → 粘贴移动」真实链路", () => {
+  test("粘贴会话 URI 时只把同工作区会话交给 assignSessionFolder", async () => {
     installClipboard();
-    setClipboardText(SESSION_ID);
+    setClipboardText(uri + SESSION_ID);
 
     const target = await renderFolderMenu({
-      workspaceId: "gw_1",
+      workspaceId,
       folderId: TARGET_FOLDER_ID,
       parentNodeId: null,
       name: "目标文件夹",
@@ -33,17 +37,15 @@ describe("会话「复制 ID → 粘贴移动」真实链路", () => {
 
     expect(target.errors).toEqual([]);
     expect(target.assignSessionFolderCalls).toEqual([
-      ["gw_1", SESSION_ID, TARGET_FOLDER_ID],
+      [workspaceId, SESSION_ID, TARGET_FOLDER_ID],
     ]);
     expect(target.statuses).toEqual([
       "会话 " + SESSION_ID + " 移入 目标文件夹 的变更已保存本地，等待提交",
     ]);
   });
 
-  test("会话右键菜单「绑定为子会话」把剪贴板 canonical 会话 ID 交给绑定回调", async () => {
+  test("右键保留复制会话 URI，绑定改用拖放或剪切粘贴", async () => {
     installClipboard();
-    setClipboardText(SESSION_ID);
-    const bindCalls: unknown[][] = [];
     const statuses: string[] = [];
     let tree!: ReactTestRenderer;
     await act(async () => {
@@ -52,7 +54,7 @@ describe("会话「复制 ID → 粘贴移动」真实链路", () => {
           <AgentSessionsContextMenus
             sessionMenu={{
               sessionId: PARENT_SESSION_ID,
-              workspaceId: "gw_1",
+              workspaceId,
               title: "父会话",
               parentSessionId: null,
               x: 10,
@@ -64,9 +66,6 @@ describe("会话「复制 ID → 粘贴移动」真实链路", () => {
             onRenameSession={() => undefined}
             onDeleteSession={() => undefined}
             onUnbindSession={() => undefined}
-            onBindClipboardSession={async (...args) => {
-              bindCalls.push(args);
-            }}
             onForkSessionContext={async () => undefined}
             canCreateChildSession
             onCreateCatalogSession={() => undefined}
@@ -85,24 +84,32 @@ describe("会话「复制 ID → 粘贴移动」真实链路", () => {
       await new Promise<void>((resolve) => setTimeout(resolve, 0));
     });
 
-    await clickMenuButton(tree, "绑定为子会话");
+    errorTrees.push(tree);
+    expect(JSON.stringify(tree.toJSON())).not.toContain("绑定为子会话");
+    await clickMenuButton(tree, "复制 URI");
+    expect(getClipboardText()).toBe(uri + PARENT_SESSION_ID);
+  });
 
-    expect(bindCalls).toEqual([[SESSION_ID, PARENT_SESSION_ID, "gw_1"]]);
-    expect(statuses).toEqual([
-      "已将 " + SESSION_ID + " 绑定到 " + PARENT_SESSION_ID,
-    ]);
+  test.each(["backyard://other/workspace/ws", "backyard://gw_origin/workspace/other"])("拒绝跨归属移动 %s", async root => {
+    installClipboard();
+    setClipboardText(root + "/resources/session/" + SESSION_ID);
+    const target = await renderFolderMenu({ workspaceId, folderId: TARGET_FOLDER_ID, parentNodeId: null, name: "目标" });
+    errorTrees.push(target.tree);
+    await clickMenuButton(target.tree, "将剪贴板会话移动到此处");
+    expect(target.assignSessionFolderCalls).toEqual([]);
+    expect(target.errors[0]).toContain("同一 Gateway");
   });
 
   test.each([
-    ["复制 ID", "session", "ready"],
-    ["绑定为子会话", "session", "ready"],
+    ["复制 URI", "session", "ready"],
+    ["复制 URI", "workspace", "offline"],
     ["复制会话信息", "session", "ready"],
     ["从上下文创建分支", "session", "ready"],
     ["复制工作区信息", "workspace", "ready"],
     ["管理后端", "workspace", "offline"],
   ] as const)("%s 失败交给显式错误出口并保留发起身份", async (label, kind, status) => {
     installClipboard();
-    setClipboardText(SESSION_ID);
+    setClipboardText(uri + SESSION_ID);
     const reject = async () => { throw new Error("fixture-operation-rejected"); };
     Object.defineProperty(navigator.clipboard, "writeText", { value: reject });
     const errors: string[] = [];
@@ -110,12 +117,12 @@ describe("会话「复制 ID → 粘贴移动」真实链路", () => {
     let tree!: ReactTestRenderer;
     await act(async () => {
       tree = create(<WarmConfirmProvider><AgentSessionsContextMenus
-        sessionMenu={kind === "session" ? { sessionId: PARENT_SESSION_ID, workspaceId: "gw_origin", title: "发起会话", parentSessionId: null, x: 10, y: 10 } : null}
-        workspaceMenu={kind === "workspace" ? { workspaceId: "gw_origin", name: "发起工作区",
+        sessionMenu={kind === "session" ? { sessionId: PARENT_SESSION_ID, workspaceId, title: "发起会话", parentSessionId: null, x: 10, y: 10 } : null}
+        workspaceMenu={kind === "workspace" ? { workspaceId, name: "发起工作区",
           removable: true, canManageBackend: true, status, x: 10, y: 10 } : null}
         onCloseSessionMenu={() => undefined} onCloseWorkspaceMenu={() => undefined}
         onRenameSession={() => undefined} onDeleteSession={() => undefined} onUnbindSession={() => undefined}
-        onBindClipboardSession={reject} onForkSessionContext={reject} canCreateChildSession onCreateCatalogSession={() => undefined}
+        onForkSessionContext={reject} canCreateChildSession onCreateCatalogSession={() => undefined}
         onRequestCreateSessionFolder={() => undefined} onCopySessionInformation={reject}
         onRenameWorkspace={() => undefined} onOpenWorkspaceDetails={async () => undefined} onCopyWorkspaceInformation={reject} onRemoveWorkspace={() => undefined}
         onManageBackend={reject}

@@ -1,5 +1,5 @@
 import { t } from '../../../../shared/core/i18n/index.js';
-import { useMemo, useRef, useState, type DragEvent } from "react";
+import { useMemo, useRef, useState, type DragEvent, type KeyboardEvent } from "react";
 import type { WorkspaceNavigationNode } from "../../types/backend";
 import type { SessionResourceExplorerController } from "../../hooks/session/useSessionResourceExplorer";
 import {
@@ -7,6 +7,7 @@ import {
   sessionResourceDropTargetKey,
   workspaceDropZoneForPointer,
   type SessionResourceDragItem,
+  type SessionResourceDropAction,
   type SessionResourceDropTarget,
   type SessionResourceDropZone,
   type WorkspaceNavigationPlacement,
@@ -14,6 +15,7 @@ import {
 import { errorMessage } from "../../utils/errorMessage";
 
 interface SessionResourceTreeNavigationOptions {
+  canStillMove: (source: SessionResourceDragItem) => boolean;
   explorer: SessionResourceExplorerController;
   navigationNodes: WorkspaceNavigationNode[];
   handleError: (prefix: string, error: unknown) => void;
@@ -29,6 +31,7 @@ interface SessionResourceTreeNavigationOptions {
  * 两条链的状态机共享，但提交动作与失败回滚各自独立，互不渗透。
  */
 export function useSessionResourceTreeNavigation({
+  canStillMove,
   explorer,
   navigationNodes,
   handleError,
@@ -37,6 +40,7 @@ export function useSessionResourceTreeNavigation({
   onStatusChange,
   onSelectSession,
 }: SessionResourceTreeNavigationOptions) {
+  const [cut, setCut] = useState<SessionResourceDragItem | null>(null);
   const [dragItem, setDragItem] = useState<SessionResourceDragItem | null>(null);
   const [dropTargetKey, setDropTargetKey] = useState<string | null>(null);
   const [dropTargetZone, setDropTargetZone] = useState<SessionResourceDropZone | null>(null);
@@ -45,9 +49,7 @@ export function useSessionResourceTreeNavigation({
     requestSequence: number;
     sessionKey: string;
   } | null>(null);
-  // 同一次拖放可能在同一 tick 内投递多次 drop（重复事件 / 快速双击）。
-  // 首次 drop 会同步 clearDrag，但该次渲染闭包里的 dragItem 仍非空，
-  // 因此必须用 ref 阻断重复提交，保证一次拖放只发一次移动请求。
+  // 拖放与键盘粘贴共用提交边界，阻止同一帧中的重复移动。
   const dropInFlightRef = useRef(false);
 
   const navigationChildren = useMemo(() => {
@@ -82,6 +84,7 @@ export function useSessionResourceTreeNavigation({
     event: DragEvent<HTMLElement>,
     item: SessionResourceDragItem,
   ) => {
+    setCut(null);
     setDragItem(item);
     setDropTargetKey(null);
     setDropTargetZone(null);
@@ -180,21 +183,14 @@ export function useSessionResourceTreeNavigation({
 
   const performWorkspaceDrop = async (
     source: Extract<SessionResourceDragItem, { kind: "workspace" | "workspace_folder" }>,
-    target: SessionResourceDropTarget,
+    action: SessionResourceDropAction,
     zone: SessionResourceDropZone,
   ) => {
-    const decision = decideSessionResourceDrop(source, target, zone);
-    if (!decision.allowed) {
-      throw new Error(decision.reason);
-    }
-    if (decision.action.kind === "move_workspace_navigation") {
-      if (source.kind !== "workspace" && source.kind !== "workspace_folder") {
-        throw new Error(t('navigation.drag.workspaceOrFolderRequired'));
-      }
+    if (action.kind === "move_workspace_navigation") {
       const rollbackPlacement = await moveWorkspaceNavigation(
         source,
-        decision.action.parentNodeId,
-        decision.action.placement,
+        action.parentNodeId,
+        action.placement,
       );
       if (source.kind === "workspace" && source.parentWorkspaceId !== null) {
         try {
@@ -210,18 +206,18 @@ export function useSessionResourceTreeNavigation({
       );
       return;
     }
-    if (decision.action.kind === "set_workspace_parent") {
+    if (action.kind === "set_workspace_parent") {
       if (source.kind !== "workspace") {
         throw new Error(t('navigation.drag.workspaceRequired'));
       }
       const rollbackPlacement = await moveWorkspaceNavigation(
         source,
-        decision.action.navigationParentNodeId,
-        decision.action.placement,
+        action.navigationParentNodeId,
+        action.placement,
       );
-      if (source.parentWorkspaceId !== decision.action.parentWorkspaceId) {
+      if (source.parentWorkspaceId !== action.parentWorkspaceId) {
         try {
-          await onSetWorkspaceParent(source.workspaceId, decision.action.parentWorkspaceId);
+          await onSetWorkspaceParent(source.workspaceId, action.parentWorkspaceId);
         } catch (error) {
           await restoreNavigationPlacement(source, error, rollbackPlacement);
         }
@@ -234,22 +230,17 @@ export function useSessionResourceTreeNavigation({
 
   const performSessionDrop = async (
     source: Extract<SessionResourceDragItem, { kind: "session" | "session_folder" }>,
-    target: SessionResourceDropTarget,
-    zone: SessionResourceDropZone,
+    action: SessionResourceDropAction,
   ) => {
-    const decision = decideSessionResourceDrop(source, target, zone);
-    if (!decision.allowed) {
-      throw new Error(decision.reason);
-    }
     // 会话来源的决策只会产出 move_catalog_node；此处守卫同时满足 TS 判别联合收窄，
     // 并在决策契约一旦被改坏时立刻抛出而不是静默什么都不做。
-    if (decision.action.kind !== "move_catalog_node") {
+    if (action.kind !== "move_catalog_node") {
       throw new Error(t('navigation.drag.catalogMoveRequired'));
     }
     await explorer.moveCatalogNode(
       source.workspaceId,
       source.nodeId,
-      decision.action.parentNodeId,
+      action.parentNodeId,
       source.parentNodeId,
     );
     onStatusChange(source.kind === "session"
@@ -263,41 +254,80 @@ export function useSessionResourceTreeNavigation({
     }
   };
 
-  const performDrop = async (
+  const submitMove = (
     source: SessionResourceDragItem,
     target: SessionResourceDropTarget,
-    zone: SessionResourceDropZone,
+    event?: DragEvent<HTMLElement>,
   ) => {
-    if (source.kind === "session" || source.kind === "session_folder") {
-      return performSessionDrop(source, target, zone);
-    }
-    return performWorkspaceDrop(source, target, zone);
-  };
-
-  const handleDrop = (
-    event: DragEvent<HTMLElement>,
-    target: SessionResourceDropTarget,
-  ) => {
-    if (!dragItem || dropInFlightRef.current) {
-      return;
-    }
-    event.stopPropagation();
-    const source = dragItem;
-    const zone = dropZoneForEvent(event, target);
+    if (dropInFlightRef.current) return false;
+    event?.stopPropagation();
+    const zone = event ? dropZoneForEvent(event, target) : "inside";
+    clearDrag();
     const decision = decideSessionResourceDrop(source, target, zone);
     if (!decision.allowed) {
-      clearDrag();
-      handleError(t('navigation.drag.unavailable'), new Error(decision.reason));
-      return;
+      handleError(t(event ? 'navigation.drag.unavailable' : 'navigation.clipboard.moveFailed'), new Error(decision.reason));
+      return false;
     }
-    event.preventDefault();
-    clearDrag();
+    event?.preventDefault();
     dropInFlightRef.current = true;
-    void performDrop(source, target, zone)
-      .catch((error) => handleError(t('navigation.drag.failed'), error))
+    const move = source.kind === "session" || source.kind === "session_folder"
+      ? performSessionDrop(source, decision.action)
+      : performWorkspaceDrop(source, decision.action, zone);
+    void move.catch((error) => handleError(t(event ? 'navigation.drag.failed' : 'navigation.clipboard.moveFailed'), error))
       .finally(() => {
         dropInFlightRef.current = false;
       });
+    return true;
+  };
+
+  const handleDrop = (event: DragEvent<HTMLElement>, target: SessionResourceDropTarget) => {
+    if (dragItem) submitMove(dragItem, target, event);
+  };
+
+  const moveKey = (event: KeyboardEvent<HTMLElement>, target: SessionResourceDropTarget, source?: SessionResourceDragItem) => {
+    if (event.defaultPrevented || event.nativeEvent.isComposing || event.altKey || event.shiftKey) return;
+    if (event.target !== event.currentTarget && !(event.target as Element).closest("button")) return;
+    const command = event.ctrlKey || event.metaKey;
+    const key = event.key.toLowerCase();
+    const cancel = key === "escape" && !command && cut;
+    const cutting = command && key === "x" && source;
+    const pasting = command && key === "v" && cut;
+    if (!cancel && !cutting && !pasting) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.repeat) return;
+    if (cancel) {
+      setCut(null);
+    } else if (cutting) {
+      setCut(cutting);
+    } else if (pasting) {
+      if (!canStillMove(pasting)) {
+        setCut(null);
+        handleError(t('navigation.clipboard.moveFailed'), new Error(t('navigation.clipboard.cutUnavailable')));
+      } else if (submitMove(pasting, target)) {
+        setCut(null);
+      }
+    }
+  };
+
+  const cutKey = cut && sessionResourceDropTargetKey(cut);
+  const moveRow = (item: SessionResourceDragItem, enabled: boolean) => {
+    const target = item.kind === "workspace" ? { ...item, navigationParentNodeId: item.parentNodeId } : item;
+    return {
+      draggable: enabled,
+      tabIndex: -1,
+      "data-cut": cutKey === sessionResourceDropTargetKey(item) || undefined,
+      "aria-keyshortcuts": enabled ? "Control+X Control+V Meta+X Meta+V" : undefined,
+      onKeyDown: (event: KeyboardEvent<HTMLElement>) => { if (enabled) moveKey(event, target, item); },
+      onDragStart: (event: DragEvent<HTMLElement>) => startDrag(event, item),
+      onDragOver: (event: DragEvent<HTMLElement>) => handleDragOver(event, target),
+      onDragEnter: (event: DragEvent<HTMLElement>) => handleDragOver(event, target),
+      onDragLeave: (event: DragEvent<HTMLElement>) => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) clearDropTarget();
+      },
+      onDrop: (event: DragEvent<HTMLElement>) => handleDrop(event, target),
+      onDragEnd: clearDrag,
+    };
   };
 
   /**
@@ -329,6 +359,8 @@ export function useSessionResourceTreeNavigation({
     clearDrag,
     handleDragOver,
     handleDrop,
+    moveRow,
+    moveKey,
     openingSession,
     openSessionNode,
   };

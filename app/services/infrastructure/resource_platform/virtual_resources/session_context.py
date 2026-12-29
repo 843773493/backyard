@@ -5,7 +5,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal
 
+from app.core.identifier import validate_session_id
 from app.core.resource_uri import (
+    ParsedResourceUri,
     parse_resource_uri,
     resource_display_uri,
 )
@@ -34,14 +36,33 @@ class ParsedSessionContextResource:
 
     def identity_matches_uri(self) -> bool:
         """核对稳定身份与 URI，目标归属和访问权限由调用入口确认。"""
-        if self.scope == "workspace":
-            if self.session_id is not None:
-                return self.resource_identity == session_resource_identity(self.scope_id, self.session_id)
-            if self.kind == "workspace_sessions":
-                return self.resource_identity == workspace_session_inventory_identity(self.scope_id)
-        if self.scope == "gateway" and self.kind == "workspace_sessions":
-            return self.resource_identity == gateway_session_inventory_identity(self.scope_id)
-        return False
+        return self.resource_identity == _context_identity(self.scope, self.scope_id, self.kind, self.session_id)
+
+
+def _context_identity(scope: str, scope_id: str, kind: str, session_id: str | None) -> ResourceIdentity | None:
+    if scope == "workspace" and session_id is not None:
+        return session_resource_identity(scope_id, session_id)
+    if kind == "workspace_sessions":
+        if scope == "workspace":
+            return workspace_session_inventory_identity(scope_id)
+        if scope == "gateway":
+            return gateway_session_inventory_identity(scope_id)
+    return None
+
+
+def resolve_session_context_uri(uri: str, *, local_gateway_id: str | None = None) -> ParsedSessionContextResource:
+    """模型只提供地址。工作区容器在上下文工具中指定该工作区的会话集合。"""
+    parsed = parse_resource_uri(uri, local_gateway_id=local_gateway_id)
+    if parsed.kind == "workspace":
+        parsed = parse_resource_uri(workspace_session_inventory_uri(
+            parsed.scope_id, gateway_authority=parsed.gateway_authority,
+        ))
+    resource = _context_resource(parsed)
+    if resource.session_id is not None:
+        validate_session_id(resource.session_id)
+    if resource.scope == "gateway" and (resource.gateway_authority or local_gateway_id) != resource.scope_id:
+        raise ValueError("Gateway inventory 的 authority 与目标 Gateway 不一致")
+    return resource
 
 
 def parse_session_context_ref(
@@ -58,7 +79,10 @@ def parse_session_context_ref(
             "scope_mismatch",
             f"上下文 scope 与 URI 不一致: scope={scope!r}, uri_scope={parsed.scope!r}",
         )
-    identity = validate_resource_identity(resource_identity)
+    return _context_resource(parsed, validate_resource_identity(resource_identity))
+
+
+def _context_resource(parsed: ParsedResourceUri, identity: ResourceIdentity | None = None) -> ParsedSessionContextResource:
     if parsed.kind != "session":
         kind: Literal["session", "workspace_sessions", "other"] = "other"
         session_id = None
@@ -75,6 +99,10 @@ def parse_session_context_ref(
         raise ValueError(
             "session URI 必须指向 Workspace Session 集合根、单个 session_id 或 Gateway inventory"
         )
+    if identity is None:
+        identity = _context_identity(parsed.scope, parsed.scope_id, kind, session_id)
+        if identity is None:
+            raise ValueError("上下文 URI 必须指向工作区、会话、工作区会话集合或 Gateway inventory")
     return ParsedSessionContextResource(
         resource_identity=identity,
         uri=parsed.display_uri,

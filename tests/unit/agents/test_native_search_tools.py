@@ -246,6 +246,35 @@ async def test_denied_file_is_not_given_to_matcher(native_case, monkeypatch):
     assert all(Path(file).name != 'secret.txt' for file in seen)
 
 
+@pytest.mark.parametrize("denied", ["private", "link"])
+async def test_directory_alias_keeps_target_read_rules(native_case, denied):
+    root, owner, middleware, tools = native_case
+    (root / 'private').mkdir()
+    (root / 'private/secret.txt').write_text('needle')
+    (root / 'private/public.txt').write_text('needle')
+    (root / 'link').symlink_to(root / 'private', target_is_directory=True)
+    middleware._permissions = [FilesystemPermission(operations=['read'], paths=[f'/{denied}/secret.txt'], mode='deny')]
+    directory = owner.input_uri('.') + '/link'
+    for path in ('link', 'private/../link', str(root / 'link'), directory):
+        for name, args in [('glob', {}), ('glob', {'pattern': '*.txt'}), ('grep', {'pattern': 'needle'})]:
+            result = await call(tools, name, path=path, **args)
+            assert [entry['uri'] for entry in result['entries']] == [directory + '/public.txt']
+
+
+async def test_cursor_cannot_cross_a_read_rule_change(native_case):
+    root, _owner, middleware, tools = native_case
+    for name in ("a.txt", "b.txt"):
+        (root / name).write_text("needle")
+    first = await call(tools, "grep", pattern="needle", limit=1)
+    assert first["next_cursor"]
+    middleware._permissions = [FilesystemPermission(operations=["read"], paths=["/b.txt"], mode="deny")]
+    resumed = await tools["grep"].coroutine(pattern="needle", cursor=first["next_cursor"],
+                                            runtime=SimpleNamespace(tool_call_id="changed_rules"))
+    assert resumed.status == "error" and json.loads(resumed.content)["reason"] == "invalid_cursor"
+    fresh = await call(tools, "grep", pattern="needle")
+    assert [item["uri"].rsplit("/", 1)[1] for item in fresh["entries"]] == ["a.txt"]
+
+
 async def test_skips_are_visible_and_zero_partial_is_not_no_match(native_case):
     root, owner, _middleware, tools = native_case
     (root / 'oversized.txt').write_bytes(b'x' * (10 * 1024 * 1024 + 1))
@@ -264,6 +293,23 @@ async def test_empty_directory_still_rejects_invalid_regex(native_case):
     result = await tools['grep'].coroutine(pattern='[', is_regex=True, runtime=SimpleNamespace(tool_call_id='bad_regex'))
     assert result.status == 'error'
     assert 'ripgrep' in result.content
+
+
+async def test_native_supervisor_without_receipt_reports_structured_failure(native_case, monkeypatch):
+    import shutil
+
+    from app.services.infrastructure.resource_platform.sources import resource_ripgrep
+
+    _root, _owner, _middleware, tools = native_case
+    executable = shutil.which("true")
+    if executable is None:
+        pytest.skip("需要一个直接退出、不发送启动回执的程序")
+    monkeypatch.setattr(resource_ripgrep, "process_supervisor_path", lambda _: Path(executable))
+    message = await tools["grep"].coroutine(pattern="needle", runtime=SimpleNamespace(tool_call_id="no_receipt"))
+    assert message.status == "error"
+    failure = json.loads(message.content)
+    assert failure["code"] == "execution_failed" and failure["reason"] == "native_search"
+    assert "启动" in failure["message"]
 
 
 @pytest.mark.parametrize('artifact', ['missing', 'not_executable', 'invalid_executable'])

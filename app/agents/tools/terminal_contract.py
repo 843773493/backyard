@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import os
-import re
 from secrets import token_hex
 from typing import Any
 
@@ -15,67 +14,9 @@ DEFAULT_MAX_OUTPUT_TOKENS = 2_000
 APPROX_BYTES_PER_TOKEN = 4
 PORT_IN_USE_MARKERS = ("Address already in use", "EADDRINUSE", "Errno 98")
 
-def _normalize_terminal_lines(output: str) -> str:
-    # 控制序列由终端服务在消费游标处跨次读取解析；这里仅整理回执行边界。
-    return output.replace("\r\n", "\n").replace("\r", "\n")
 
-
-def extract_command_output(
-    *,
-    buffer: str,
-    start_marker: str,
-    done_marker: str,
-) -> tuple[str, int | None]:
-    normalized_output = _normalize_terminal_lines(buffer)
-    done_matches = list(
-        re.finditer(
-            rf"{re.escape(done_marker)}:(\d+)",
-            normalized_output,
-        )
-    )
-    if not done_matches:
-        start_matches = list(
-            re.finditer(
-                re.escape(start_marker),
-                normalized_output,
-            )
-        )
-        if start_matches:
-            return normalized_output[start_matches[-1].end() :].strip(), None
-        return normalized_output, None
-
-    done_match = done_matches[-1]
-    start_matches = list(
-        re.finditer(
-            re.escape(start_marker),
-            normalized_output[: done_match.start()],
-        )
-    )
-    if start_matches:
-        output = normalized_output[start_matches[-1].end() : done_match.start()]
-    else:
-        output = normalized_output[: done_match.start()]
-    return output.strip(), int(done_match.group(1))
-
-
-def contains_command_completion_marker(output_window: str, done_marker: str) -> bool:
-    """在当前增量及其前缀重叠区中检查命令完成标记。"""
-    return re.search(rf"{re.escape(done_marker)}:(\d+)", output_window) is not None
-
-
-def clean_terminal_delta(output: str, terminal: dict[str, Any]) -> str:
-    normalized = _normalize_terminal_lines(output)
-    for marker_field in ("last_command_start_marker", "last_command_done_marker"):
-        marker = terminal.get(marker_field)
-        if not isinstance(marker, str) or not marker:
-            continue
-        normalized = re.sub(
-            rf"^{re.escape(marker)}(?::\d+)?\s*$",
-            "",
-            normalized,
-            flags=re.MULTILINE,
-        )
-    return normalized.strip()
+def clean_terminal_delta(output: str) -> str:
+    return output.replace("\r\n", "\n").replace("\r", "\n").strip()
 
 
 def truncate_output(
@@ -172,9 +113,7 @@ __all__ = [
     "DEFAULT_MAX_OUTPUT_TOKENS",
     "DEFAULT_WRITE_STDIN_YIELD_TIME_MS",
     "clean_terminal_delta",
-    "contains_command_completion_marker",
     "effective_yield_time_ms",
-    "extract_command_output",
     "tool_output",
     "truncate_output",
 ]

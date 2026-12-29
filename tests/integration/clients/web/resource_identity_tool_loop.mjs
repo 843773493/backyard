@@ -24,7 +24,7 @@ let actual = { owner, phase: "setup", pageErrors: [] };
 async function inspectTurn(thread, turnId) {
   const turn = thread.locator(`.chat-turn[data-turn-id="${turnId}"]`);
   await expect(turn.getByText(final, { exact: true })).toBeVisible({ timeout: 45_000 });
-  const expand = turn.locator(".chat-turn-activity > .chat-thinking-toggle");
+  const expand = turn.locator(".chat-turn-activity > .chat-process-header > .chat-thinking-toggle");
   await expect(expand).toBeVisible();
   // 正文可先于终态到达；等真实终态后再展开，避免误点仍自动展开的live过程。
   await expect(expand.locator(":scope > .codicon-check")).toBeVisible();
@@ -90,7 +90,9 @@ async function inspectTurn(thread, turnId) {
       await expect(output).toHaveText(safeError);
       results.push((await output.innerText()).trim());
     } else {
-      assert.equal(JSON.parse(await output.innerText()).scope, "workspace");
+      const result = JSON.parse(await output.innerText());
+      assert.equal(result.uri, `backyard://${owner.gatewayId}/workspace/${owner.workspaceId}/resources/session`);
+      assert.ok(!("resource_identity" in result || "scope" in result));
     }
   }
   assert(sources.every(part => typeof part.id === "string" && part.id === part.source.item_id));

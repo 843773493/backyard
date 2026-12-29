@@ -3,11 +3,11 @@ import ListFeedback from '../feedback/ListFeedback.js';
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { t } from "../../../../shared/core/i18n/index.js";
 import { listSessionCatalogChildren } from "../../api/session/sessionCatalog";
-import { workspaceRequestKey, type GatewayWorkspaceRequestTarget } from "../../api/workspaceIdentity";
+import { catalogResourceUri, gatewayWorkspaceOwner, workspaceRequestKey, workspaceResourceUri, type GatewayWorkspaceRequestTarget } from "../../api/workspaceIdentity";
 import type { GatewayWorkspace, SessionCatalogNode, SessionForkCreationKind } from "../../types/backend";
 import { errorMessage } from "../../utils/errorMessage";
 
-type Folder = Pick<SessionCatalogNode, "kind" | "node_id" | "name" | "session_id">;
+type Folder = Pick<SessionCatalogNode, "kind" | "node_id" | "name">;
 
 type DestinationWorkspace = GatewayWorkspace & GatewayWorkspaceRequestTarget;
 export type ShowForkWorkspaceMenu = (anchor: HTMLButtonElement, options: {
@@ -35,7 +35,7 @@ export function SessionForkDestination({ workspaces, workspace, creationKind, di
   const [error, setError] = useState<string>();
   const [attempt, setAttempt] = useState(0);
   const parent = folders.at(-1);
-  const root = (target: GatewayWorkspace) => `backyard://${target.gateway_id}/workspace/${target.workspace_id}/resources`;
+  const root = (target: GatewayWorkspace) => `${workspaceResourceUri(gatewayWorkspaceOwner(target))}/resources`;
 
   useEffect(() => {
     const abort = new AbortController();
@@ -85,8 +85,7 @@ export function SessionForkDestination({ workspaces, workspace, creationKind, di
       </button>}
       <span title={folders.map(folder => folder.name).join(" / ")}>{parent?.name ?? workspace.name}</span>
       {creationKind === "new_session_main" && <button type="button" disabled={disabled} onClick={() => onChange(
-        parent?.kind === "folder" ? `${root(workspace)}/folder/${parent.node_id}`
-          : `${root(workspace)}/session${parent?.session_id ? `/${parent.session_id}` : ""}`,
+        parent ? catalogResourceUri(gatewayWorkspaceOwner(workspace), parent.kind, parent.node_id) : `${root(workspace)}/session`,
         parent ? `${workspace.name} / ${folders.map(folder => folder.name).join(" / ")}` : workspace.name,
       )}>{t("navigation.fork.useFolder")}</button>}
     </div>
@@ -95,7 +94,7 @@ export function SessionForkDestination({ workspaces, workspace, creationKind, di
         {page.items.filter(item => item.state === "active").map(item => <div key={item.node_id}>
           <button type="button" disabled={disabled} title={item.name} onClick={() => {
             if (item.kind === "folder") navigate([...folders, item]);
-            else onChange(`${root(workspace)}/session/${item.session_id}`, `${workspace.name} / ${item.name}`);
+            else onChange(catalogResourceUri(gatewayWorkspaceOwner(workspace), item.kind, item.node_id), `${workspace.name} / ${item.name}`);
           }}>
             <span className={`codicon codicon-${item.kind === "folder" ? "folder" : "comment-discussion"}`} aria-hidden="true" />
             <span>{item.name}</span>

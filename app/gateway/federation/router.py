@@ -89,8 +89,7 @@ async def discover_communication_target(payload: CommunicationDiscoveryRequest, 
     service = request.app.state.federation_rpc_service
     try:
         service.session_main.require_local_source(service.gateway_id, asdict(payload.source))
-        workspace = payload.workspace_id
-        result = await service.resolve_session_target(session_id=payload.session_id, workspace_id=workspace, gateway_id=payload.gateway_id)
+        result = await service.resolve_session_target(session_id=payload.session_id, workspace_id=payload.workspace_id, gateway_id=payload.gateway_id)
     except FederationError as error:
         raise HTTPException(status_code=409, detail=error.to_wire()) from error
     return APIResponse(data={"target": {key: result[key] for key in ("gateway_id", "workspace_id", "session_id", "thread_id")}, "main_thread_id": result["main_thread_id"]}, request_id=require_current_request_id("discovery response"))

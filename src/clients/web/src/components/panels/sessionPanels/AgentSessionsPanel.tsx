@@ -504,9 +504,6 @@ export default function AgentSessionsPanel({
               },
             );
           }}
-          onBindClipboardSession={(sessionId, parentSessionId, workspaceId) =>
-            onSetSessionParent(workspaceId, sessionId, parentSessionId)
-          }
           onForkSessionContext={onForkSessionContext}
           onBindChannel={onBindChannel}
           onArchiveSession={onArchiveSession} onOpenArchivedSessions={onOpenArchivedSessions}

@@ -114,7 +114,7 @@ async def test_glob_overview_pages_and_cursor_bindings_are_enforced_at_tool_entr
         message, page = await _list(tool, owner.input_uri("."), synchronous=synchronous, limit=1, cursor=page["next_cursor"])
         assert message.status == "success"
         seen.extend(page["entries"])
-    assert len(seen) == len({entry["uri"] for entry in seen}) == 4
+    assert sorted(entry["uri"].rsplit("/", 1)[-1] for entry in seen) == [".bkyd", "a.txt", "b.txt", "c.txt", "sub"]
 
 
 @pytest.mark.asyncio

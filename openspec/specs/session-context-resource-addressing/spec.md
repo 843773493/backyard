@@ -11,7 +11,7 @@
 本 capability 的 `resource_identity` 与 `assembly_ref` 均复用该 owner 定义的 `ResourceIdentity`，MUST NOT 另建会话局部 identity 或专用 assembly ref 类型。
 
 #### Scenario: 持久化资源关联使用 URI
-- **WHEN** 任意会话上下文资源被写入持久化记录或返回给模型
+- **WHEN** 任意会话上下文资源被写入持久化记录
 - **THEN** 记录中的资源关联使用身份与 URI（以及独立 revision）；正文与诊断可以包含原生路径，不能成为第二权威定位关系
 
 #### Scenario: 资源身份不随激活工作区变化
@@ -59,6 +59,13 @@
 会话上下文资源的位置 MUST 只由 URI 表达。`revision`、视图选择与分页游标 MUST 作为与 URI **并列的结构化字段**传递，MUST NOT 被编码进 URI 字符串。
 
 系统 MUST 同时满足：(a) URI 不编码 revision/hash；(b) 调用方可获得**可重读的修订绑定 locator**，即同一请求能声明期望 revision 并在不匹配时显式失败、且分页可在固定修订上继续。
+
+#### Scenario: 工具按 URI 定位和续查
+
+- **WHEN** 模型使用工作台复制或查询命中的工作区、会话 URI 调用 `read_context` 或 `search_context`
+- **THEN** 定位只需 `uri`，工具从中推导稳定身份和作用域，拒绝额外的 `resource_identity`、`scope` 及裸 ID。工作区容器定位其会话清单，单会话只查指定工作区。模型可直接复用命中 URI，业务视图、修订与游标独立传递。
+- **WHEN** 模型用 `discover_workspaces` 返回的 URI 在 `search_resources` 或 Gateway 上下文中选择多个工作区，再续查一个分支
+- **THEN** 选择集及冻结范围用 `uris`，续查原样交还冻结范围与该分支的键和游标，不要求从 URI 拆解工作区或 Gateway。会话和分组使用各自资源类型。目录搜索使用根 URI，只有 Gateway 挂载目录另需指定执行搜索的工作区 URI。原传输身份、授权和结果归属校验保持有效。
 
 #### Scenario: 修订不进入 URI
 - **WHEN** 调用方按指定 revision 请求某会话上下文资源

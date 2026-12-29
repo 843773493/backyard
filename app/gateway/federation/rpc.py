@@ -10,12 +10,8 @@
 - ``local_role="hub"`` 的入站请求来自直接 spoke；hub 从 channel 绑定取得真实
   origin 并拒绝冒充，再按最新 transit policy 为每个目标 spoke 另签 grant。
 
-裸 ``session_id`` 的全拓扑解析是有界 exact-ID discovery（携带 visited set、
-``max_transit_gateways=1``、``max_gateway_hops=2`` 与总 deadline）：source 查询
-自己的 local workspace；spoke source 再请求明确目标入口或唯一 hub，由 hub 查询自身 local
-workspace 及其它 active spoke。未授权存在与不存在统一返回
-``target_not_resolvable``，多个已授权候选只返回不含 locator 的
-``target_ambiguous`` 与候选数。所有错误显式失败，零 workspace 副作用。
+会话 URI 固定 Gateway、工作区和 Session。仅目标工作区查询主 Thread，
+中继不得查询自己的目录或向其它目标扩展范围。
 """
 
 from __future__ import annotations
@@ -70,7 +66,6 @@ from app.gateway.federation.grants import (
 from app.gateway.federation.messages import (
     FEDERATION_DEADLINE_SECONDS,
     assert_hop_budget,
-    discovery_response,
     grant_preimage,
     remaining_deadline,
     require_discovery_scope,
@@ -405,90 +400,38 @@ class FederationRpcService:
     # --- hub 侧：来自直接 spoke 的 origin 请求 ------------------------------
 
     async def resolve_session_target(
-        self, *, session_id: str, workspace_id: str | None = None,
-        gateway_id: str | None = None, deadline_at: float | None = None,
+        self, *, session_id: str, workspace_id: str, gateway_id: str, deadline_at: float | None = None,
     ) -> dict[str, object]:
-        """有界 exact-ID discovery：本地查询 + （必要时）经唯一 hub 的一次 fan-out。
-
-        返回唯一命中或 ``target_not_resolvable``/``target_ambiguous``；
-        命中只含稳定身份（gateway/workspace/session），不含 locator。
-        """
-
-        require_str({"session_id": session_id}, "session_id")
-        if gateway_id is not None:
-            require_str({"gateway_id": gateway_id}, "gateway_id")
+        """沿 URI 指定的唯一归属读取主 Thread，未命中时结束查询。"""
         if deadline_at is None:
             deadline_at = time.time() + FEDERATION_DEADLINE_SECONDS
-        remaining_deadline(deadline_at)
-        visited: tuple[str, ...] = (self.gateway_id,)
-        matches = await self._local_matches(session_id, workspace_id=workspace_id, deadline_at=deadline_at) if gateway_id in {None, self.gateway_id} else []
         if gateway_id == self.gateway_id:
-            pass
-        elif self.local_role == "hub" and not any(peer == gateway_id for peer, _ in self._hub_channels):
-            # 本地即 hub：直接向其它 active spoke fan-out 一次。
-            remaining_deadline(deadline_at)
-            matches.extend(
-                await self._fan_out_discovery(
-                    session_id=session_id,
-                    workspace_id=workspace_id,
-                    gateway_id=gateway_id,
-                    origin=self.gateway_id,
-                    origin_channel=None,
-                    path=visited,
-                    deadline_at=deadline_at,
-                )
+            return await self._local_target(session_id, workspace_id=workspace_id, deadline_at=deadline_at)
+        address = {"gateway_id": gateway_id, "workspace_id": workspace_id, "session_id": session_id}
+        if self.local_role == "hub" and not any(peer == gateway_id for peer, _ in self._hub_channels):
+            result = await self._query_spoke_main(
+                gateway_id=gateway_id, workspace_id=workspace_id, session_id=session_id,
+                origin=self.gateway_id, path=(self.gateway_id,), deadline_at=deadline_at,
             )
-        elif (channel := self._hub_channel_for(gateway_id)) is not None:
-            remaining = remaining_deadline(deadline_at)
+        else:
+            channel = self._hub_channel_for(gateway_id)
+            if channel is None:
+                code = FEDERATION_CHANNEL_CLOSED if self.credential_store.list_all() else FEDERATION_UNKNOWN_PEER
+                raise FederationError(code, "当前 Gateway 没有可用的唯一 hub channel")
             self._check_channel(channel)
             result = await channel.request(
                 method=METHOD_DISCOVERY,
                 request={
-                    "session_id": session_id,
-                    "workspace_id": workspace_id,
-                    "gateway_id": gateway_id,
-                    "request_id": require_current_request_id("联邦 discovery"),
-                    "nonce": new_origin_nonce(),
-                    "visited": list(visited),
-                    "max_transit_gateways": MAX_TRANSIT_GATEWAYS,
-                    "max_gateway_hops": MAX_GATEWAY_HOPS,
+                    **address, "request_id": require_current_request_id("联邦 discovery"),
+                    "nonce": new_origin_nonce(), "visited": [self.gateway_id],
+                    "max_transit_gateways": MAX_TRANSIT_GATEWAYS, "max_gateway_hops": MAX_GATEWAY_HOPS,
                 },
-                timeout=remaining,
-                deadline_at=deadline_at,
+                timeout=remaining_deadline(deadline_at), deadline_at=deadline_at,
             )
             self._check_channel(channel)
-            raw_matches = result.get("matches")
-            if not isinstance(raw_matches, list):
-                raise FederationError(
-                    FEDERATION_TARGET_NOT_RESOLVABLE,
-                    "hub discovery 响应缺少 matches 数组",
-                )
-            for item in raw_matches:
-                if not isinstance(item, dict):
-                    raise FederationError(
-                        FEDERATION_TARGET_NOT_RESOLVABLE,
-                        "hub discovery 候选项必须是对象",
-                    )
-                matches.append(item)
-        elif gateway_id is not None:
-            code = FEDERATION_CHANNEL_CLOSED if self.credential_store.list_all() else FEDERATION_UNKNOWN_PEER
-            raise FederationError(code, "当前 Gateway 没有可用的唯一 hub channel")
-        if gateway_id is not None:
-            matches = [item for item in matches if item.get("gateway_id") == gateway_id]
-        if workspace_id is not None:
-            matches = [item for item in matches if item.get("workspace_id") == workspace_id]
-        if not matches:
-            raise FederationError(
-                FEDERATION_TARGET_NOT_RESOLVABLE,
-                f"目标 Session 在指定 Gateway/workspace 范围内不可解析: {session_id}",
-            )
-        if len(matches) > 1:
-            raise FederationError(
-                FEDERATION_TARGET_AMBIGUOUS,
-                "裸 session id 命中多个已授权候选，请使用 qualified link",
-                detail={"candidate_count": len(matches)},
-            )
-        return matches[0]
+        if any(result.get(key) != value for key, value in address.items()) or require_str(result, "thread_id") != result.get("main_thread_id"):
+            raise FederationError(FEDERATION_TARGET_NOT_RESOLVABLE, "目标工作区主 Thread 回执与请求不一致")
+        return result
 
     async def relay_operation(
         self,
@@ -593,50 +536,29 @@ class FederationRpcService:
         session: FederationChannelSession,
         deadline_at: float | None,
     ) -> dict[str, object]:
-        """hub 查询自身 local workspace 并向其它 active spoke fan-out 一次。"""
-
+        """入口只访问指定工作区，转发前与回程均复核中继授权。"""
         origin = self._channel_bound_origin(session)
-        session_id = require_str(request, "session_id")
-        self._record_origin_first_use(
-            request=request, session=session, grant_kind="origin_discovery"
-        )
-        visited, max_transit, max_hops = require_discovery_scope(
-            request, local_gateway_id=self.gateway_id
-        )
-        del max_transit, max_hops
+        self._record_origin_first_use(request=request, session=session, grant_kind="origin_discovery")
+        visited, _, _ = require_discovery_scope(request, local_gateway_id=self.gateway_id)
         if visited != (origin,):
             raise FederationError(FEDERATION_TRANSIT_LIMIT_EXCEEDED, "origin discovery visited 与认证 channel 不一致")
         path = (*visited, self.gateway_id)
         assert_hop_budget(path)
-        remaining_deadline(deadline_at)
         self._check_channel(session)
-        gateway_id = request.get("gateway_id")
-        workspace_id = request.get("workspace_id")
-        if gateway_id is not None:
-            gateway_id = require_str(request, "gateway_id")
-        if workspace_id is not None:
-            workspace_id = require_str(request, "workspace_id")
-        # 未指定目标时，只有单独授予中继权限才向其它 Gateway 查找。
-        transit = gateway_id != self.gateway_id and (gateway_id is not None or self._transit_allowed(origin))
-        if transit:
+        gateway_id = require_str(request, "gateway_id")
+        workspace_id = require_str(request, "workspace_id")
+        session_id = require_str(request, "session_id")
+        if gateway_id == self.gateway_id:
+            result = await self._local_target(session_id, workspace_id=workspace_id, deadline_at=deadline_at)
+            self._check_channel(session)
+        else:
             self._require_transit(origin, session)
-        matches = await self._local_matches(session_id, workspace_id=workspace_id, deadline_at=deadline_at) if gateway_id in {None, self.gateway_id} else []
-        if transit:
-            matches.extend(
-                await self._fan_out_discovery(
-                    session_id=session_id,
-                    workspace_id=workspace_id,
-                    gateway_id=gateway_id,
-                    origin=origin,
-                    origin_channel=session,
-                    path=path,
-                    deadline_at=deadline_at,
-                )
+            result = await self._query_spoke_main(
+                gateway_id=gateway_id, workspace_id=workspace_id, session_id=session_id,
+                origin=origin, path=path, deadline_at=deadline_at,
             )
-        self._check_channel(session)
-        if transit:
             self._require_transit(origin, session)
-        return discovery_response(self.gateway_id, matches)
+        return result
 
     async def _serve_relay_as_hub(
         self,
@@ -714,93 +636,32 @@ class FederationRpcService:
             "result": inner,
         }
 
-    async def _fan_out_discovery(
-        self,
-        *,
-        session_id: str,
-        workspace_id: str | None,
-        gateway_id: str | None,
-        origin: str,
-        origin_channel: FederationChannelSession | None,
-        path: tuple[str, ...],
-        deadline_at: float | None,
-    ) -> list[dict[str, object]]:
-        directory = self.spoke_directory
-        spokes = () if directory is None else directory.active_spokes()
-        if gateway_id is not None:
-            spokes = tuple(spoke for spoke in spokes if spoke.gateway_id == gateway_id)
-            if not spokes:
-                raise FederationError(FEDERATION_UNKNOWN_PEER, "authority 指向未登记的直接 spoke")
-        principal = principal_ref_for_gateway(origin)
-        eligible_spokes: dict[str, None] = {}
-        for spoke in spokes:
-            if spoke.gateway_id in path:
-                if gateway_id is not None:
-                    raise FederationError(FEDERATION_TRANSIT_LIMIT_EXCEEDED, "discovery authority 指向已访问 Gateway")
-                continue
-
-            eligible_spokes[spoke.gateway_id] = None
-
-        async def query_spoke(peer_gateway_id: str) -> list[dict[str, object]]:
-            if origin_channel is not None:
-                self._require_transit(origin, origin_channel)
-            remaining = remaining_deadline(deadline_at)
-            channel = self.channel_to(peer_gateway_id, qualified=gateway_id is not None)
-            target_path = (*path, peer_gateway_id)
-            assert_hop_budget(target_path)
-            forwarded = {
-                "request_id": require_current_request_id("联邦 discovery"), "session_id": session_id,
-                "workspace_id": workspace_id, "gateway_id": gateway_id,
-                "visited": list(path), "max_transit_gateways": MAX_TRANSIT_GATEWAYS,
-                "max_gateway_hops": MAX_GATEWAY_HOPS,
-            }
-            grant = self._sign_grant(
-                grant_kind="discovery",
-                origin_gateway_id=origin,
-                audience_gateway_id=peer_gateway_id,
-                transit_path=target_path,
-                principal_ref=principal,
-                lifetime=min(DISCOVERY_GRANT_LIFETIME_SECONDS, remaining),
-                request_preimage=forwarded,
-            )
-            result = await channel.request(
-                method=METHOD_DISCOVERY,
-                request={**forwarded, "grant": grant.encode()},
-                timeout=remaining,
-                deadline_at=deadline_at,
-            )
-            self._check_channel(channel)
-            if origin_channel is not None:
-                self._require_transit(origin, origin_channel)
-            raw_matches = result.get("matches")
-            if not isinstance(raw_matches, list):
-                raise FederationError(
-                    FEDERATION_TARGET_NOT_RESOLVABLE,
-                    "spoke discovery 响应缺少 matches 数组",
-                )
-            matches: list[dict[str, object]] = []
-            for item in raw_matches:
-                if not isinstance(item, dict):
-                    raise FederationError(
-                        FEDERATION_TARGET_NOT_RESOLVABLE,
-                        "spoke discovery 候选项必须是对象",
-                    )
-                matches.append(item)
-            return matches
-
-        tasks: list[asyncio.Task[list[dict[str, object]]]] = []
-        try:
-            tasks.extend(
-                asyncio.create_task(query_spoke(spoke)) for spoke in eligible_spokes
-            )
-            results = await asyncio.gather(*tasks)
-        except BaseException:
-            for task in tasks:
-                if not task.done():
-                    task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
-            raise
-        return [match for spoke_matches in results for match in spoke_matches]
+    async def _query_spoke_main(
+        self, *, session_id: str, workspace_id: str, gateway_id: str, origin: str,
+        path: tuple[str, ...], deadline_at: float | None,
+    ) -> dict[str, object]:
+        if gateway_id in path:
+            raise FederationError(FEDERATION_TRANSIT_LIMIT_EXCEEDED, "discovery authority 指向已访问 Gateway")
+        target_path = (*path, gateway_id)
+        assert_hop_budget(target_path)
+        remaining = remaining_deadline(deadline_at)
+        channel = self.channel_to(gateway_id, qualified=True)
+        forwarded = {
+            "request_id": require_current_request_id("联邦 discovery"), "session_id": session_id,
+            "workspace_id": workspace_id, "gateway_id": gateway_id,
+            "visited": list(path), "max_transit_gateways": MAX_TRANSIT_GATEWAYS, "max_gateway_hops": MAX_GATEWAY_HOPS,
+        }
+        grant = self._sign_grant(
+            grant_kind="discovery", origin_gateway_id=origin, audience_gateway_id=gateway_id,
+            transit_path=target_path, principal_ref=principal_ref_for_gateway(origin),
+            lifetime=min(DISCOVERY_GRANT_LIFETIME_SECONDS, remaining), request_preimage=forwarded,
+        )
+        result = await channel.request(
+            method=METHOD_DISCOVERY, request={**forwarded, "grant": grant.encode()},
+            timeout=remaining, deadline_at=deadline_at,
+        )
+        self._check_channel(channel)
+        return result
 
     # --- spoke 侧：来自受信 hub 的 granted 请求 ----------------------------
 
@@ -831,16 +692,12 @@ class FederationRpcService:
                 detail={"path": list(path), "grant": list(grant.transit_path)},
             )
         remaining_deadline(deadline_at)
-        gateway_id = request.get("gateway_id")
-        if gateway_id is not None and gateway_id != self.gateway_id:
+        if require_str(request, "gateway_id") != self.gateway_id:
             raise FederationError(FEDERATION_UNKNOWN_PEER, "spoke 不得解析其它 Gateway authority")
-        workspace_id = request.get("workspace_id")
-        if workspace_id is not None:
-            workspace_id = require_str(request, "workspace_id")
-        matches = await self._local_matches(session_id, workspace_id=workspace_id, deadline_at=deadline_at)
+        result = await self._local_target(session_id, workspace_id=require_str(request, "workspace_id"), deadline_at=deadline_at)
         self._reverify_grant_binding(grant, request, session)
         self._check_channel(session)
-        return discovery_response(self.gateway_id, matches)
+        return result
 
     async def _serve_relay_as_spoke(
         self,
@@ -1025,23 +882,20 @@ class FederationRpcService:
             ),
         )
 
-    async def _local_matches(
-        self, session_id: str, *, workspace_id: str | None, deadline_at: float | None,
-    ) -> list[dict[str, object]]:
+    async def _local_target(
+        self, session_id: str, *, workspace_id: str, deadline_at: float | None,
+    ) -> dict[str, object]:
         try:
             async with asyncio.timeout(remaining_deadline(deadline_at)):
-                matches = await self.session_main.discover_local_sessions(
+                main = await self.session_main.lookup_main_thread(
                     gateway_id=self.gateway_id, session_id=session_id, workspace_id=workspace_id,
                 )
         except TimeoutError as error:
-            raise FederationError(
-                FEDERATION_DEADLINE_EXCEEDED, "联邦目录发现已超过总期限",
-            ) from error
-        return [
-            {"gateway_id": self.gateway_id, "workspace_id": candidate, "session_id": session_id,
-             "thread_id": main, "main_thread_id": main}
-            for candidate, main in matches.items()
-        ]
+            raise FederationError(FEDERATION_DEADLINE_EXCEEDED, "联邦目录发现已超过总期限") from error
+        if main is None:
+            raise FederationError(FEDERATION_TARGET_NOT_RESOLVABLE, f"目标 Session 在指定 Gateway/workspace 范围内不可解析: {session_id}")
+        return {"gateway_id": self.gateway_id, "workspace_id": workspace_id, "session_id": session_id,
+                "thread_id": main, "main_thread_id": main}
 
     def _transit_allowed(self, origin: str) -> bool:
         return self.policy_store.snapshot.allows_transit(

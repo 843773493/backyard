@@ -10,6 +10,7 @@ from backyard.terminal.v1.terminal_pb2 import TerminalReadCursor
 
 from app.abstractions.terminal.resources import (
     IndependentTerminalCommand,
+    ManagedTerminalCommand,
     TerminalSnapshot,
 )
 from app.abstractions.workspace_resources import (
@@ -39,7 +40,7 @@ class TerminalOperations(ResourceOperations):
         self, *, retention_scope: RetentionScope, title: str,
         agent_id: str | None = None, cwd: str | None = None,
         cols: int = 100, rows: int = 30,
-        shell_argv: tuple[str, ...] | None = None,
+        managed: ManagedTerminalCommand | None = None,
         independent: IndependentTerminalCommand | None = None,
     ) -> TerminalSnapshot:
         self._assert_open()
@@ -47,9 +48,13 @@ class TerminalOperations(ResourceOperations):
             raise ValueError(f"Terminal 保留范围无效: {retention_scope}")
         if independent is not None and retention_scope != "workspace":
             raise ResourceRequestNotDispatched("独立后台命令必须使用工作区保留范围")
+        if managed is not None and "finish_within_ms" in managed and (
+            retention_scope != "thread" or managed["tty"] or self._thread is None
+        ):
+            raise ResourceRequestNotDispatched("只有来源 Thread 的临时管道命令可以在创建时回收")
         terminal = await self._owner._create(
             operation=self, retention_scope=retention_scope, title=title,
-            agent_id=agent_id, cwd=cwd, cols=cols, rows=rows, shell_argv=shell_argv, independent=independent,
+            agent_id=agent_id, cwd=cwd, cols=cols, rows=rows, managed=managed, independent=independent,
         )
         return self._owner.tool_workdir(terminal)
 
@@ -69,7 +74,7 @@ class TerminalOperations(ResourceOperations):
         observe_wait: Callable[[float], AbstractContextManager[None]] | None = None,
     ) -> TerminalSnapshot:
         transport = self._owner._transport
-        # 一次读取可在轮询窗口边界返回，准入和消费输出的请求各有原预算。
+        # 一次读取可在等待窗口边界返回，准入和消费输出的请求各有原预算。
         registration = (
             observe_wait(OPERATION_ADMISSION_WAIT_SECONDS + transport.request_timeout_seconds)
             if observe_wait is not None else nullcontext()
@@ -91,13 +96,15 @@ class TerminalOperations(ResourceOperations):
                 return {**result, "can_complete": source and self._thread in record.thread_associations}
 
     async def write_terminal(
-        self, *, terminal_id: str, data: str, source: str = "agent", command: str | None = None,
+        self, *, terminal_id: str, data: str, source: str = "agent",
     ) -> TerminalSnapshot:
         return await self._call(terminal_id, lambda: self._owner._transport.write_terminal(
-            terminal_id=terminal_id, data=data, source=source, command=command,
+            terminal_id=terminal_id, data=data, source=source,
         ))
 
     async def mark_terminal_backgrounded(self, terminal_id: str) -> TerminalSnapshot:
+        # 先恢复后台观察，交接提交的通知可能早于 HTTP 回执。
+        self._owner._foreground_commands.discard(terminal_id)
         return await self._call(terminal_id, lambda: self._owner._transport.mark_terminal_backgrounded(
             terminal_id, source_execution_id=self.source_execution_id,
         ), source_only=True)

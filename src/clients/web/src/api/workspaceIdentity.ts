@@ -20,6 +20,15 @@ export interface WorkspaceOwner {
   workspaceId: string;
 }
 
+/** 跨会话复制的地址始终带所属 Gateway，不包含临时连接。 */
+export function workspaceResourceUri(owner: WorkspaceOwner): string {
+  return `backyard://${owner.gatewayId}/workspace/${owner.workspaceId}`;
+}
+
+export function catalogResourceUri(owner: WorkspaceOwner, kind: "session" | "folder", id: string): string {
+  return `${workspaceResourceUri(owner)}/resources/${kind}/${id}`;
+}
+
 export type WorkspaceRouteOwner = WorkspaceOwner & { gatewayConnectionId?: string };
 
 /** 请求范围可携临时连接，资源 URI、持久状态和导航仍使用稳定 owner。 */

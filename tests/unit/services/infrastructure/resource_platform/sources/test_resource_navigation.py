@@ -165,6 +165,49 @@ def navigation_case(tmp_path: Path) -> tuple[ResourceNavigation, Path, str]:
     return owner, workspace, uri
 
 
+@pytest.mark.parametrize("mode", ["path", "fuzzy"])
+async def test_file_search_omits_denied_names_and_link_targets(navigation_case, mode):
+    owner, workspace, uri = navigation_case
+    (workspace / "secret.txt").write_text("private")
+    (workspace / "alias.txt").symlink_to(workspace / "secret.txt")
+    (workspace / "public.txt").write_text("public")
+    request = ResourceNavigationRequest(
+        uri=uri, operation="search", search_mode=mode, query="txt",
+        read_rules=(ResourceNavigationReadRule(mode="deny", paths=("/secret.txt",)),),
+    )
+    result = await owner.navigate(request, local_gateway_id=GATEWAY_ID)
+    assert [item.uri for item in result.entries] == [uri + "/public.txt"]
+
+
+async def test_local_skill_read_preserves_qualified_uri_rule(navigation_case):
+    owner, workspace, _ = navigation_case
+    skill = workspace / ".bkyd/skills/demo/SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("restricted")
+    uri = resource_display_uri(scope="workspace", scope_id=WORKSPACE_ID, kind="skills",
+                               tail_segments=("demo", "SKILL.md"), gateway_authority=GATEWAY_ID)
+    request = ResourceNavigationRequest(uri=uri, operation="read",
+        read_rules=(ResourceNavigationReadRule(mode="deny", paths=(uri,)),))
+    with pytest.raises(ResourceUriResolveError, match="拒绝"):
+        await owner.navigate(request, local_gateway_id=GATEWAY_ID)
+
+
+async def test_local_read_rechecks_bound_root_after_symlink_replacement(navigation_case, tmp_path):
+    owner, workspace, uri = navigation_case
+    request = ResourceNavigationRequest(uri=uri + "/example.txt", operation="read")
+    (workspace / "example.txt").write_text("original")
+    assert (await owner.navigate(request, local_gateway_id=GATEWAY_ID)).content == "original"
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "example.txt").write_text("outside")
+    workspace.rename(tmp_path / "previous")
+    workspace.symlink_to(outside, target_is_directory=True)
+    with pytest.raises(ResourceUriResolveError) as failure:
+        await owner.navigate(request, local_gateway_id=GATEWAY_ID)
+    assert failure.value.reason_code == "capability_denied"
+
+
 @pytest.mark.parametrize("operation", ["describe", "read", "list"])
 @pytest.mark.parametrize("directory", ["", ".bkyd/"])
 async def test_missing_registered_file_is_file_operation_not_resolver_rejection(navigation_case, operation, directory):

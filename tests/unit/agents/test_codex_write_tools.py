@@ -211,3 +211,62 @@ async def test_all_text_tools_reject_same_write_permission_before_any_publicatio
     else:
         assert blocked.read_bytes() == b"old\r\n"
     assert not (root / ".bkyd/cache/text_mutations").exists()
+
+
+@pytest.mark.parametrize("kind", ["relative", "absolute", "uri"])
+@pytest.mark.parametrize("name", ["write_file", "edit_file"])
+async def test_text_tool_never_reinterprets_workspace_root_as_child_file(write_tools, kind, name):
+    root, tools, runtime = write_tools
+    uri = resource_display_uri(scope="workspace", scope_id=read_workspace_id(root), kind="files", tail_segments=("root",))
+    target = {"relative": ".", "absolute": str(root), "uri": uri}[kind]
+    child = root / root.name
+    if name == "edit_file":
+        child.write_text("old")
+    args = {"content": "new"} if name == "write_file" else {"old_string": "old", "new_string": "new"}
+    result = json.loads((await _invoke(tools, name, runtime, file_path=target, **args)).content)
+    assert result["effect"] == "not_executed" and result["code"] == "capability_denied"
+    if name == "write_file":
+        assert not child.exists()
+    else:
+        assert child.read_text() == "old"
+
+
+@pytest.mark.parametrize("kind", ["relative", "absolute", "uri"])
+@pytest.mark.parametrize("blocked", ["logical", "actual", "native"])
+async def test_write_checks_directory_alias_and_real_path(
+    empty_workspace_scope, configure_filesystem_tools, kind, blocked,
+):
+    root = empty_workspace_scope[1]
+    (root / "real/nested").mkdir(parents=True)
+    (root / "alias").symlink_to("real", target_is_directory=True)
+    actual = root / "real/nested/note.txt"
+    logical = "alias/nested/note.txt"
+    uri = resource_display_uri(scope="workspace", scope_id=read_workspace_id(root), kind="files",
+                               tail_segments=("root", "alias", "nested", "note.txt"))
+    denied = {"logical": "/" + logical, "actual": "/real/nested/note.txt", "native": actual.as_posix()}[blocked]
+    middleware = FilesystemMiddleware(backend=build_workspace_backend(root), _permissions=[
+        FilesystemPermission(operations=["write"], paths=[denied], mode="deny")])
+    configure_filesystem_tools(middleware, workspace_root=root)
+    tools = {tool.name: tool for tool in middleware.tools}
+    runtime = SimpleNamespace(tool_call_id="alias_write")
+    target = {"relative": logical, "absolute": str(root / logical), "uri": uri}[kind]
+    result = json.loads((await _invoke(tools, "write_file", runtime, file_path=target, content="new")).content)
+    assert result["effect"] == "not_executed" and result["code"] == "capability_denied", result
+    assert not actual.exists()
+
+
+async def test_allowed_local_alias_preserves_file_uri_across_writers(write_tools, text_mutations_factory):
+    root, tools, runtime = write_tools
+    (root / "real").mkdir()
+    (root / "alias").symlink_to("real", target_is_directory=True)
+    uri = resource_display_uri(scope="workspace", scope_id=read_workspace_id(root), kind="files",
+                               tail_segments=("root", "alias", "note.txt"))
+    created = await _invoke(tools, "write_file", runtime, file_path="alias/note.txt", content="old")
+    edited = await _invoke(tools, "edit_file", runtime, file_path=uri, old_string="old", new_string="new")
+    patch = create_apply_patch_tool(text_mutations=text_mutations_factory(root))
+    patched = await patch.ainvoke({"input": "*** Begin Patch\n*** Update File: alias/note.txt\n@@\n-new\n+final\n*** End Patch",
+                                  "explanation": "沿同一目录入口编辑"})
+    for receipt in (created.content, edited.content, patched):
+        result = json.loads(receipt)
+        assert result["effect"] == "completed" and result["files"][0]["path"] == uri
+    assert (root / "real/note.txt").read_text() == "final"

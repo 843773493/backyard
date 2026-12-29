@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -190,3 +191,77 @@ async def test_target_receipt_budget_does_not_include_file_contents(transfer_cas
         reset_current_gateway_id(token)
     assert transfer.receipt.effect == "completed"
     assert (case.target / "file.txt").read_text() == "large" * 2048
+
+
+@pytest.mark.parametrize("operation", ["create", "patch", "move"])
+async def test_remote_write_rejects_redirect_before_any_publication(transfer_case, operation):
+    case = transfer_case
+    (case.target / "real/nested").mkdir(parents=True)
+    (case.target / "alias").symlink_to("real", target_is_directory=True)
+    (case.target / "source.txt").write_text("old")
+    if operation == "create":
+        command = CreateText(target=case.target_uri + "/alias/nested/note.txt", content="new")
+    else:
+        edit = ("*** Add File: alias/nested/note.txt\n+new" if operation == "patch" else
+                "*** Update File: source.txt\n*** Move to: alias/nested/note.txt\n@@\n-old\n+new")
+        command = PatchText(target=case.target_uri, explanation="只允许声明的路径",
+            input=f"*** Begin Patch\n*** Add File: first.txt\n+ok\n{edit}\n*** End Patch")
+    result = await case.owner.execute_async(command)
+    assert result["effect"] == "not_executed" and result["code"] == "capability_denied", result
+    assert not (case.target / "real/nested/note.txt").exists() and not (case.target / "first.txt").exists()
+    assert (case.target / "source.txt").read_text() == "old"
+
+
+async def test_transfer_only_authorizes_and_accounts_for_parsed_patch_sections(transfer_case):
+    case = transfer_case
+    command = PatchText(target=case.target_uri, explanation="按补丁边界结算",
+        input="*** Begin Patch\n*** Add File: note.txt\n+ok\n*** End Patch\n*** Add File: extra.txt\n+extra")
+    declared = []
+    result = await case.owner.execute_async(command, authorize=lambda uri, _: declared.append(uri))
+    assert declared == [case.target_uri + "/note.txt"]
+    assert result["effect"] == "completed" and [item["path"] for item in result["files"]] == declared
+    assert not (case.target / "extra.txt").exists()
+
+
+@pytest.mark.parametrize("operation", ["edit", "patch"])
+async def test_transfer_rejects_canonical_name_drift_before_publication(transfer_case, monkeypatch, operation):
+    case = transfer_case
+    (case.target / "Docs").mkdir()
+    note = case.target / "Docs/note.txt"
+    note.write_text("old")
+    resolve = WorkspaceFilePaths.resolve
+
+    def resolve_case(self, value, **kwargs):
+        # 模拟大小写不敏感的目标机返回磁盘现存拼写。
+        return resolve(self, value.replace("/docs", "/Docs"), **kwargs)
+
+    monkeypatch.setattr(WorkspaceFilePaths, "resolve", resolve_case)
+    if operation == "edit":
+        command = EditText(target=case.target_uri + "/docs/note.txt", old_string="old", new_string="new")
+    else:
+        command = PatchText(target=case.target_uri + "/docs", explanation="核验目标目录",
+                            input="*** Begin Patch\n*** Add File: extra.txt\n+new\n*** End Patch")
+    result = await case.owner.execute_async(command)
+    assert result["effect"] == "not_executed" and result["code"] == "capability_denied", result
+    assert note.read_text() == "old" and not (note.parent / "extra.txt").exists()
+
+
+async def test_remote_patch_rejects_root_filename_before_transport(transfer_case):
+    case = transfer_case
+    command = PatchText(target=case.target_uri, explanation="只接受文件",
+                        input="*** Begin Patch\n*** Add File: .\n+bad\n*** End Patch")
+    with pytest.raises(ValueError, match="相对"):
+        await case.owner.execute_async(command)
+    assert not case.requests
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX 原生文件名允许冒号")
+async def test_patch_recognizes_scheme_only_at_start_of_path(transfer_case):
+    case = transfer_case
+    for owner, target in ((case.source, "."), (case.target, case.target_uri)):
+        command = PatchText(target=target, explanation="普通相对文件名",
+                            input="*** Begin Patch\n*** Add File: ./build://debug/test.txt\n+ok\n*** End Patch")
+        result = await case.owner.execute_async(command)
+        assert result["effect"] == "completed", result
+        assert result["files"][0]["path"].endswith("/build%3A/debug/test.txt")
+        assert (owner / "build:/debug/test.txt").read_text() == "ok"

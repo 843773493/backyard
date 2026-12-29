@@ -16,7 +16,6 @@ from app.core.session_control_store import SessionControlStore
 from app.protocol.federation import (
     FEDERATION_AUTHORIZATION_REVOKED,
     FEDERATION_SESSION_MAIN_UNAVAILABLE,
-    FEDERATION_TARGET_AMBIGUOUS,
     FEDERATION_TARGET_NOT_RESOLVABLE,
 )
 from app.services.infrastructure.resource_platform.virtual_resources.session_context import (
@@ -168,7 +167,7 @@ async def test_a04_remote_session_inventory_search_and_durable_read(communicatio
 
     calls = await case.plan(source, source_session, [
         _tool("invoke_extension_tool", {"tool_name": "read_context", "arguments": {
-            "resource_identity": str(refs[0][0]), "uri": session_uri, "scope": "workspace", "view": "information",
+            "uri": session_uri, "view": "information",
         }}, "call_a04_remote_read"), {"content": "a04-uri-completed"},
     ])
     response = await source.client.post(f"/api/v1/sessions/{source_session}/messages", json=with_message_run_operation_id({
@@ -238,9 +237,9 @@ async def test_federated_discovery_fences_the_target_workspace(communication_tri
         assert response.headers["X-Request-ID"] == response.json()["request_id"] == request_id
         return response
 
-    ambiguous = await discover("ambiguous")
-    assert ambiguous.status_code == 409, ambiguous.text
-    assert ambiguous.json()["detail"]["code"] == FEDERATION_TARGET_AMBIGUOUS
+    incomplete = await discover("incomplete")
+    assert incomplete.status_code == 422, incomplete.text
+    assert {issue["loc"][-1] for issue in incomplete.json()["detail"]} == {"gateway_id", "workspace_id"}
 
     missing = await discover("missing", gateway_id=target.gateway_id,
                              workspace_id=target.workspace_id, session_id=source_session)
@@ -261,7 +260,7 @@ async def test_federated_discovery_fences_the_target_workspace(communication_tri
     assert qualified.json()["data"]["main_thread_id"] == expected_main
     assert qualified.json()["data"]["target"]["workspace_id"] == target.workspace_id
 
-    unavailable = await discover("candidate_failed", gateway_id=target.gateway_id)
+    unavailable = await discover("unavailable", gateway_id=target.gateway_id, workspace_id=hub.workspace_id)
     assert unavailable.status_code == 409, unavailable.text
     assert unavailable.json()["detail"]["code"] == FEDERATION_SESSION_MAIN_UNAVAILABLE
 
@@ -284,7 +283,7 @@ async def test_federated_discovery_fences_the_target_workspace(communication_tri
 @pytest.mark.parametrize("communication_triad", [{
     "shared_session_ids": (AMBIGUOUS_SESSION,),
 }], indirect=True)
-async def test_a06_bare_and_uri_send_wait_read_share_frozen_target_across_activation_reconnect(communication_triad):
+async def test_a06_uri_send_wait_read_share_frozen_target_across_activation_reconnect(communication_triad):
     case = communication_triad
     nodes, artifacts = case.nodes, case.artifacts
     source, target, hub = nodes["b"], nodes["c"], nodes["a"]
@@ -333,12 +332,13 @@ async def test_a06_bare_and_uri_send_wait_read_share_frozen_target_across_activa
     assert cold_materialization_counts(cold_thread_node) == before
     rejected = await source.client.post("/api/v1/context/read", json={**read_request, "scope": "gateway"}, headers=target_headers)
     assert rejected.status_code == 400 and rejected.json()["detail"]["code"] == "scope_mismatch", rejected.text
-    ambiguity = await source.client.post("/api/gateway/federation/discovery", json={
+    incomplete = await source.client.post("/api/gateway/federation/discovery", json={
         "source": source_address, "session_id": AMBIGUOUS_SESSION,
     })
-    assert ambiguity.status_code == 409 and ambiguity.json()["detail"]["code"] == "target_ambiguous", ambiguity.text
+    assert incomplete.status_code == 422, incomplete.text
     unreachable = await source.client.post("/api/gateway/federation/discovery", json={
         "source": source_address, "session_id": "ses_019c390d6a707c858709afddc785bf94", "gateway_id": "gateway_unknown",
+        "workspace_id": target.workspace_id,
     })
     assert unreachable.status_code == 409, unreachable.text
     assert unreachable.json()["detail"]["code"] in {"federation-unknown-peer", "target_not_resolvable"}
@@ -399,8 +399,7 @@ async def test_a06_bare_and_uri_send_wait_read_share_frozen_target_across_activa
                 _tool("wait_for_thread", {"target_thread_uri": thread_uri,
                       "communication_id": second_receipt["communication_id"], "timeout_seconds": 30}, "call_a06_wait_1"),
                 _tool("invoke_extension_tool", {"tool_name": "read_context", "arguments": {
-                    "resource_identity": str(session_resource_identity(target.workspace_id, target_session)),
-                    "uri": uri, "scope": "workspace", "view": "messages"}}, "call_a06_read"),
+                    "uri": uri, "view": "messages"}}, "call_a06_read"),
                 {"content": "a06-source-completed"},
             ])
         finally:
@@ -442,7 +441,7 @@ async def test_a06_bare_and_uri_send_wait_read_share_frozen_target_across_activa
         evidence = {"address": address, "tools": results, "inboxes": [asdict(value) for value in inboxes],
                     "frozen_observations": [value.request for value in observations], "cold_before": before,
                     "cold_after": cold_materialization_counts(cold_thread_node),
-                    "ambiguity": ambiguity.json(), "unreachable": unreachable.json()}
+                    "incomplete": incomplete.json(), "unreachable": unreachable.json()}
     assert evidence["cold_after"] == before
     serialized = json.dumps(evidence, ensure_ascii=False, indent=2)
     assert str(source.workspace) not in serialized and str(target.workspace) not in serialized

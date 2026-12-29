@@ -188,13 +188,27 @@ try {
     await writeFile(join(dirname(output), `workspace-folder-contrast-${themeClass}.log`), stdout + stderr);
     await folderDialog.getByRole('button', { name: '取消', exact: true }).click();
     await expect(folderDialog).toBeHidden();
+    await rowB.locator('.session-resource-main-action').press('Control+x');
+    await expect(rowB).toHaveAttribute('data-cut', 'true');
+    const check = await promisify(execFile)('bun', ['run', 'check:theme-contrast', '--', page.url(),
+      '--cdp', `http://127.0.0.1:${debugPort}`, '--selector', '.backyard-react-surface >> .session-resource-explorer'], { timeout: 20_000 });
+    await writeFile(join(dirname(output), `tree-cut-${themeClass}.log`), check.stdout + check.stderr);
+    await page.screenshot({ path: join(dirname(output), `tree-cut-${themeClass}.png`) });
+    await page.keyboard.press('Escape');
+    await expect(rowB).not.toHaveAttribute('data-cut', 'true');
   }
   await openFolderDialog();
   const folderName = 'Inactive workspace folder';
+  const nameField = folderDialog.getByLabel('分组名称');
+  await nameField.fill(folderName);
+  await nameField.press('Control+a');
+  await nameField.press('Control+x');
+  await expect(nameField).toHaveValue('');
+  await nameField.press('Control+v');
+  await expect(nameField).toHaveValue(folderName);
   const enqueue = page.waitForResponse(response =>
     decodeURIComponent(new URL(response.url()).pathname) === '/api/v1/session-catalog/operations:enqueue'
     && response.request().method() === 'POST');
-  await folderDialog.getByLabel('分组名称').fill(folderName);
   await folderDialog.getByRole('button', { name: '创建', exact: true }).click();
   const accepted = await enqueue;
   expect(accepted.status()).toBe(202);
@@ -233,6 +247,60 @@ try {
   expect(phaseWrites(result.phase)).toEqual([expect.objectContaining({ path: `/api/gateway/workspaces/${ownerA.workspace_id}/activate`, owner: ownerA })]);
   expect((await api('/api/v1/workspace')).workspace_id).toBe(ownerA.workspace_id);
   result.originalMenu = true;
+
+  await checkpoint('tree-keyboard-moves');
+  const child = await api('/api/v1/sessions', ownerB, { title: 'Keyboard child' });
+  const parent = await api('/api/v1/sessions', ownerB, { title: 'Keyboard parent' });
+  const folder = (await folders(ownerB))[0];
+  const navigationPath = '/api/gateway/workspace-navigation';
+  const makeGroup = async name => (await api(navigationPath + '/folders', undefined, { name })).nodes.find(node => node.name === name);
+  const group = await makeGroup('Target group'), nested = await makeGroup('Nested group');
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  const tree = page.getByTestId('workspace-navigation-root-drop-target');
+  const expand = async row => {
+    const toggle = row.locator('.session-resource-expand-toggle');
+    await expect(toggle).toBeVisible({ timeout: 20000 });
+    if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
+  };
+  await expand(rowB);
+  const catalog = id => tree.getByTestId(`catalog-node-${key(ownerB)}-${id}`);
+  const childRow = catalog(child.session_id), parentRow = catalog(parent.session_id);
+  const groupRow = id => tree.getByTestId('workspace-folder-node-' + id);
+  await childRow.click({ button: 'right' });
+  await expect(page.getByRole('menuitem', { name: '复制 URI' })).toBeVisible();
+  await expect(page.getByRole('menuitem', { name: '绑定为子会话' })).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await childRow.locator('.session-resource-main-action').click();
+  await expect(page.locator('.tabs-container .tab.active')).toContainText('Keyboard child');
+  const clipboard = await page.evaluate(() => navigator.clipboard.readText());
+  await page.keyboard.press('Control+x');
+  await expect(childRow).toHaveAttribute('data-cut', 'true');
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(clipboard);
+  await parentRow.locator('.session-resource-main-action').click();
+  await expect(page.locator('.tabs-container .tab.active')).toContainText('Keyboard parent');
+  await page.keyboard.press('Control+v');
+  await expect.poll(async () => (await api('/api/v1/sessions/' + child.session_id, ownerB)).parent_session_id).toBe(parent.session_id);
+  const move = async (from, to) => {
+    await from.locator('button').first().press('Control+x');
+    await expect(from).toHaveAttribute('data-cut', 'true');
+    await to.press('Control+v');
+    await expect(tree.locator('[data-cut]')).toHaveCount(0);
+  };
+  await move(catalog(folder.node_id), parentRow);
+  await expand(parentRow);
+  await expect(parentRow.locator('..').getByTestId(`catalog-node-${key(ownerB)}-${folder.node_id}`)).toBeVisible();
+  const navigationParent = async id => (await api(navigationPath)).nodes.find(node => node.node_id === id).parent_node_id;
+  await move(groupRow(nested.node_id), groupRow(group.node_id));
+  await expect.poll(() => navigationParent(nested.node_id)).toBe(group.node_id);
+  await expand(groupRow(group.node_id));
+  await move(groupRow(nested.node_id), tree);
+  await expect.poll(() => navigationParent(nested.node_id)).toBeNull();
+  const ref = (await api(navigationPath)).nodes.find(node => node.workspace?.workspace_id === ownerB.workspace_id);
+  await move(rowB, groupRow(group.node_id));
+  await expect.poll(() => navigationParent(ref.node_id)).toBe(group.node_id);
+  await move(rowB, rowA);
+  await expect.poll(async () => (await current()).items.find(item => key(item) === key(ownerB)).parent_workspace).toEqual(ownerA);
+  result.keyboardMoves = true;
   await Promise.all(responseReads);
   expect(responseErrors).toEqual([]);
   for (const receipt of result.receipts) {

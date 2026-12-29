@@ -21,9 +21,9 @@ class FederationSpokeDirectoryPort(Protocol):
 class FederationSessionMainPort(Protocol):
     """发现 Session 和转交精确目标操作的工作区端口。"""
 
-    async def discover_local_sessions(
-        self, *, gateway_id: str, session_id: str, workspace_id: str | None,
-    ) -> dict[str, str]: ...
+    async def lookup_main_thread(
+        self, *, gateway_id: str, session_id: str, workspace_id: str,
+    ) -> str | None: ...
 
     async def execute(self, *, operation: str, target: dict[str, object], body: dict[str, object], origin: str, timeout: float) -> dict[str, object]: ...
 

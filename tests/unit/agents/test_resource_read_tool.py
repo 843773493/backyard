@@ -15,6 +15,7 @@ from PIL import Image
 
 from app.agents.providers.litellm_chat import BackyardLiteLLMChatModel
 from app.agents.workspace_backend import build_workspace_backend
+from app.core.execution_identity import require_current_gateway_id
 from app.core.resource_uri import resource_display_uri
 from app.core.workspace_identity import load_or_create_workspace_id
 from app.schemas.internal_v2.message import AttachmentRef
@@ -63,9 +64,22 @@ async def test_three_read_inputs_share_fixed_owner_and_preserve_bytes(read_case,
     (relay / target.name).write_text("RELAY DECOY")
     monkeypatch.chdir(relay)
     uri = owner.input_uri(target.name)
-    results = [await _read(tools, value, synchronous) for value in (target.name, str(target), uri)]
+    qualified = resource_display_uri(
+        scope="workspace", scope_id=load_or_create_workspace_id(workspace), kind="files",
+        tail_segments=("root", target.name), gateway_authority=require_current_gateway_id("read_file"),
+    )
+    original = owner._file_paths.resolve
+    resolved = []
+
+    def observe(value, **kwargs):
+        resolved.append(value)
+        return original(value, **kwargs)
+
+    monkeypatch.setattr(owner._file_paths, "resolve", observe)
+    results = [await _read(tools, value, synchronous) for value in (target.name, str(target), uri, qualified)]
+    assert resolved == [target.name, str(target)], "普通文件读取不应再通过根 URI 反查工作区"
     assert all(message.status == "success" for message in results)
-    assert results[0] == results[1] == results[2]
+    assert results[0] == results[1] == results[2] == results[3]
     assert "\ufeffline one\r" in results[0].content and "line two" in results[0].content
     assert results[0].additional_kwargs["resource_navigation"]["node"]["uri"] == uri
     assert "content_hash" not in results[0].additional_kwargs["resource_navigation"]
@@ -283,18 +297,23 @@ async def test_read_includes_dot_directory_and_alias_but_rejects_escaping_symlin
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("synchronous", [False, True])
+@pytest.mark.parametrize("native", [False, True])
 async def test_existing_workspace_read_permission_applies_to_all_three_inputs(
+    native,
     configure_filesystem_tools,
     empty_workspace_scope: tuple[str, Path],
     synchronous,
 ):
     workspace = empty_workspace_scope[1]
     (workspace / "secret.txt").write_text("DO NOT READ")
+    denied = (workspace / "secret.txt").as_posix() if native else "/secret.txt"
     middleware = FilesystemMiddleware(backend=build_workspace_backend(workspace),
-        _permissions=[FilesystemPermission(operations=["read"], paths=["/secret.txt"], mode="deny")])
+        _permissions=[FilesystemPermission(operations=["read"], paths=[denied], mode="deny")])
     owner = configure_filesystem_tools(middleware, workspace_root=workspace)
     tools = {tool.name: tool for tool in middleware.tools}
-    for path in ("secret.txt", str(workspace / "secret.txt"), owner.input_uri("secret.txt")):
+    (workspace / "alias.txt").symlink_to(workspace / "secret.txt")
+    for path in ("secret.txt", str(workspace / "secret.txt"), owner.input_uri("secret.txt"),
+                 "alias.txt", str(workspace / "alias.txt"), owner.input_uri(".") + "/alias.txt"):
         result = await _read(tools, path, synchronous)
         assert result.status == "error" and json.loads(result.content)["code"] == "capability_denied"
         assert "DO NOT READ" not in result.content

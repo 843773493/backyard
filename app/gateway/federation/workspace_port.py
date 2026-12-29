@@ -221,37 +221,31 @@ class WorkspaceSessionMainPort:
         )
         return SessionContextSearchResultDTO.model_validate(data)
 
-    async def discover_local_sessions(
-        self, *, gateway_id: str, session_id: str, workspace_id: str | None,
-    ) -> dict[str, str]:
+    async def lookup_main_thread(
+        self, *, gateway_id: str, session_id: str, workspace_id: str,
+    ) -> str | None:
         from app.core.identifier import validate_session_id
 
         validate_session_id(session_id)
-        candidates = (
-            sorted(self._backend_urls) if workspace_id is None
-            else [workspace_id] if workspace_id in self._backend_urls else []
-        )
-        matches: dict[str, str] = {}
-        for candidate in candidates:
-            try:
-                data = await self._request(
-                    workspace_id=candidate, method="GET", origin=gateway_id,
-                    path=f"/api/internal/workspaces/{candidate}/session-catalog/discovery/{session_id}",
-                )
-                result = SessionCatalogDiscoveryDTO.model_validate(data)
-            except (httpx.RequestError, ValidationError) as error:
-                raise FederationError(
-                    FEDERATION_SESSION_MAIN_UNAVAILABLE, "工作区目录发现未返回有效结果",
-                    detail={"workspace_id": candidate},
-                ) from error
-            if result.workspace_id != candidate or result.session_id != session_id:
-                raise FederationError(
-                    FEDERATION_SESSION_MAIN_UNAVAILABLE, "工作区目录发现响应身份不一致",
-                    detail={"workspace_id": candidate},
-                )
-            if result.main_thread_id is not None:
-                matches[candidate] = result.main_thread_id
-        return matches
+        if workspace_id not in self._backend_urls:
+            return None
+        try:
+            data = await self._request(
+                workspace_id=workspace_id, method="GET", origin=gateway_id,
+                path=f"/api/internal/workspaces/{workspace_id}/session-catalog/discovery/{session_id}",
+            )
+            result = SessionCatalogDiscoveryDTO.model_validate(data)
+        except (httpx.RequestError, ValidationError) as error:
+            raise FederationError(
+                FEDERATION_SESSION_MAIN_UNAVAILABLE, "工作区目录发现未返回有效结果",
+                detail={"workspace_id": workspace_id},
+            ) from error
+        if result.workspace_id != workspace_id or result.session_id != session_id:
+            raise FederationError(
+                FEDERATION_SESSION_MAIN_UNAVAILABLE, "工作区目录发现响应身份不一致",
+                detail={"workspace_id": workspace_id},
+            )
+        return result.main_thread_id
 
     async def execute(self, *, operation: str, target: dict[str, object], body: dict[str, object], origin: str, timeout: float) -> dict[str, object]:
         try:

@@ -139,6 +139,8 @@ class ResourceNavigation:
         self._workspace_id = workspace_id
         if workspace_root is not None and file_paths is None:
             raise ValueError("Workspace 导航必须复用已装配的文件路径 owner")
+        if file_paths is not None and (file_paths.workspace_id != workspace_id or _resolve_path(file_paths.workspace) != self._workspace_root):
+            raise ValueError("文件路径与导航必须绑定同一工作区及目录")
         self._file_paths = file_paths
         self._project_root = _resolve_path(project_root or Path.cwd())
         self._gateway_sources = gateway_sources
@@ -216,11 +218,11 @@ class ResourceNavigation:
         if self._file_paths is None:
             raise ResourceUriResolveError("capability_denied", "此 owner 不接受原生文件路径")
         try:
-            return self._file_paths.resolve(value, allow_empty=False)[1]
+            return self._file_paths.resolve(value, allow_empty=False, preserve_workspace_entry=True)[1]
         except ForbiddenError as error:
             raise ResourceUriResolveError("capability_denied", "原生文件目标越出固定目录能力") from error
 
-    def workspace_text_uri(self, value: str) -> str | None:
+    def workspace_text_target(self, value: str, gateway_id: str) -> ParsedResourceUri | None:
         """提前解析不得绑定外部目录、物化附件或访问远端。"""
         if self._file_paths is None:
             return None
@@ -231,59 +233,107 @@ class ResourceNavigation:
             if native.is_absolute() and not native.is_relative_to(self._file_paths.workspace):
                 return None
             try:
-                _, uri = self._file_paths.resolve(value, allow_empty=False, allow_external=False)
+                _, uri = self._file_paths.resolve(
+                    value, allow_empty=False, allow_external=False, preserve_workspace_entry=True,
+                )
             except ForbiddenError:
                 return None
-        parsed = parse_resource_uri(uri)
-        if (parsed.gateway_authority is not None or parsed.scope != "workspace"
-                or parsed.scope_id != self._workspace_id or parsed.kind != "files"
-                or Path(parsed.tail_segments[-1]).suffix.lower() in _MEDIA_EXTENSIONS):
-            return None
-        return uri
+        parsed = parse_resource_uri(uri, local_gateway_id=gateway_id)
+        return parsed if self._is_workspace_text(parsed) else None
+
+    def _is_workspace_text(self, parsed: ParsedResourceUri) -> bool:
+        return (parsed.gateway_authority is None and parsed.scope == "workspace"
+                and parsed.scope_id == self._workspace_id and parsed.kind == "files"
+                and Path(parsed.tail_segments[-1]).suffix.lower() not in _MEDIA_EXTENSIONS)
 
     def workspace_read_version(
-        self, request: ResourceNavigationRequest, gateway_id: str, *, inline_limit: int,
+        self, parsed: ParsedResourceUri, request: ResourceNavigationRequest, *, inline_limit: int,
     ) -> tuple[int, ...] | None:
         """同一固定根的普通文本才有可复核的本地版本；命中时重开核权，不重读正文。"""
-        if self.workspace_text_uri(request.uri) is None:
+        if not self._is_workspace_text(parsed):
             return None
-        parsed = self._parse_target(request, gateway_id)
+        self._require_read(request, parsed)
         root, children = self._root(parsed)
         path = self._contained(root, children, parsed)
-        if not stat.S_ISREG(path.stat().st_mode):
+        self._require_read(request, parsed, resolved=(root, path))
+        if path.suffix.lower() in _MEDIA_EXTENSIONS or not stat.S_ISREG(path.stat().st_mode):
             return None
         metadata = self._opened_stat(path)
         if metadata.st_size > min(inline_limit, request.max_bytes, request.max_response_bytes):
             return None
         return self._version(metadata)
 
-    def _parse_target(self, request: ResourceNavigationRequest, gateway_id: str) -> ParsedResourceUri:
+    def _read_allowed(
+        self, request: ResourceNavigationRequest, parsed: ParsedResourceUri, *,
+        resolved: tuple[Path, Path] | None = None, original_uri: str | None = None,
+    ) -> bool:
+        # 先核对输入，目标机解析链接后只补查不同的实际路径。会话产物由精确 capability 核权。
+        if not request.read_rules or parsed.session_artifact_kind is not None:
+            return True
+        if resolved is not None:
+            if parsed.kind != "files":
+                return True
+            root, path = resolved
+            # 无论目录绑定从哪一级开始，都检查原生绝对路径和所属工作区路径。
+            entry = root.joinpath(*parsed.tail_segments[1:])
+            values = []
+            for candidate in (entry,) if entry == path else (entry, path):
+                values.append(candidate.as_posix())
+                if parsed.scope == "workspace" and candidate == entry:
+                    continue  # 输入阶段已核对工作区相对路径。
+                if self._workspace_root is not None and candidate.is_relative_to(self._workspace_root):
+                    values.append("/" + "/".join(candidate.relative_to(self._workspace_root).parts))
+        elif parsed.scope == "workspace" and parsed.kind == "files":
+            values = ["/" + "/".join(parsed.tail_segments[1:])]
+        else:
+            values = [parsed.display_uri]
+            if original_uri is not None and original_uri != parsed.display_uri:
+                values.append(original_uri)
+        for value in values:
+            for rule in request.read_rules:
+                if any(wcglob.globmatch(value, pattern, flags=wcglob.GLOBSTAR | wcglob.BRACE) for pattern in rule.paths):
+                    if rule.mode == "deny":
+                        return False
+                    break
+        return True
+
+    def _require_read(
+        self, request: ResourceNavigationRequest, parsed: ParsedResourceUri, *,
+        resolved: tuple[Path, Path] | None = None,
+    ) -> None:
+        if not self._read_allowed(request, parsed, resolved=resolved, original_uri=request.uri):
+            raise ResourceUriResolveError("capability_denied", "文件目标被当前工具读取规则拒绝")
+
+    def _target(
+        self, request: ResourceNavigationRequest, gateway_id: str,
+        artifact_reader: ResourceFileReader | None,
+    ) -> ParsedResourceUri | ResourceNavigationRequest:
+        """本地直接交付已核权地址。只有跨工作区或 Gateway 才构造转发请求。"""
         parsed = parse_resource_uri(request.uri, local_gateway_id=gateway_id)
+        self._require_read(request, parsed)
+        # 精确 SessionThread capability 只能由调用方的产物读取入口消费。
+        private = parsed.session_artifact_kind is not None and artifact_reader is not None
+        other_workspace = parsed.scope == "workspace" and parsed.scope_id != self._workspace_id
+        if not private and (parsed.gateway_authority is not None or other_workspace):
+            if self._gateway_navigation is None:
+                raise ResourceUriResolveError("scope_mismatch", "此文件 owner 未装配目标 Gateway 路由")
+            authority = parsed.gateway_authority or gateway_id
+            uri = parsed.display_uri if parsed.gateway_authority else resource_display_uri(
+                scope=parsed.scope, scope_id=parsed.scope_id, kind=parsed.kind,
+                tail_segments=parsed.tail_segments, gateway_authority=authority,
+            )
+            # 非文件的单次读取已在来源端核权，目标只需要其自身的访问能力。
+            return request.model_copy(update={
+                "response_uri_prefix_bytes": len(authority) + 1, "uri": uri,
+                "read_rules": () if request.operation == "read" and parsed.kind != "files" else request.read_rules,
+            })
         if self._gateway_id is not None and gateway_id != self._gateway_id:
             raise ResourceUriResolveError("scope_mismatch", "Gateway Skill 导航 owner 身份不一致")
-        distribution_id = load_distribution_id() if parsed.scope == "inline" else None
         require_scope_binding(parsed.scope, parsed.scope_id, ResolutionContext(
             workspace_id=self._workspace_id, gateway_id=gateway_id,
-            distribution_id=distribution_id,
+            distribution_id=load_distribution_id() if parsed.scope == "inline" else None,
         ))
         return parsed
-
-    def _routed_request(self, request: ResourceNavigationRequest, gateway_id: str,
-                        artifact_reader: ResourceFileReader | None = None) -> ResourceNavigationRequest | None:
-        parsed = parse_resource_uri(request.uri, local_gateway_id=gateway_id)
-        if parsed.session_artifact_kind is not None and artifact_reader is not None:
-            # 模型的精确 SessionThread capability 必须在源端检查，不能经 read relay 绕过。
-            return None
-        if parsed.gateway_authority is None and not (
-            parsed.scope == "workspace" and parsed.scope_id != self._workspace_id
-        ):
-            return None
-        if self._gateway_navigation is None:
-            raise ResourceUriResolveError("scope_mismatch", "此文件 owner 未装配目标 Gateway 路由")
-        return request.model_copy(update={"response_uri_prefix_bytes": len(parsed.gateway_authority or gateway_id) + 1, "uri": resource_display_uri(
-            scope=parsed.scope, scope_id=parsed.scope_id, kind=parsed.kind,
-            tail_segments=parsed.tail_segments, gateway_authority=parsed.gateway_authority or gateway_id,
-        )})
 
     def navigate_sync(
         self, request: ResourceNavigationRequest, *, local_gateway_id: str, artifact_reader: ResourceFileReader | None = None,
@@ -291,11 +341,10 @@ class ResourceNavigation:
     ) -> ResourceNavigationResultDTO:
         """同步工具复用同一解析与文件执行；HTTP 传输不借用异步观察连接。"""
         deadline = navigation_deadline(request, deadline=deadline)
-        routed = self._routed_request(request, local_gateway_id, artifact_reader)
-        if routed is not None:
-            result = self._gateway_navigation.navigate_sync(routed, deadline=deadline)
+        parsed = self._target(request, local_gateway_id, artifact_reader)
+        if isinstance(parsed, ResourceNavigationRequest):
+            result = self._gateway_navigation.navigate_sync(parsed, deadline=deadline)
             return self._response(result, request, deadline)
-        parsed = self._parse_target(request, local_gateway_id)
         if parsed.scope == "gateway" and parsed.kind == "skills" and self._workspace_root is not None:
             if self._gateway_sources is None:
                 raise ResourceUriResolveError("unknown_resource", "没有对应的 Gateway 文件 owner")
@@ -307,16 +356,15 @@ class ResourceNavigation:
 
     async def navigate(
         self, request: ResourceNavigationRequest, *, local_gateway_id: str, artifact_reader: ResourceFileReader | None = None,
-        deadline: float | None = None,
+        deadline: float | None = None, pre_read_version: tuple[int, ...] | None = None,
     ) -> ResourceNavigationResultDTO:
         deadline = navigation_deadline(request, deadline=deadline)
         try:
             async with asyncio.timeout(max(0, deadline - time.monotonic())):
-                routed = self._routed_request(request, local_gateway_id, artifact_reader)
-                if routed is not None:
-                    result = await self._gateway_navigation.navigate(routed, deadline=deadline)
+                parsed = self._target(request, local_gateway_id, artifact_reader)
+                if isinstance(parsed, ResourceNavigationRequest):
+                    result = await self._gateway_navigation.navigate(parsed, deadline=deadline)
                     return self._response(result, request, deadline)
-                parsed = self._parse_target(request, local_gateway_id)
                 if parsed.scope == "gateway" and parsed.kind == "skills" and self._workspace_root is not None:
                     if self._gateway_sources is None:
                         raise ResourceUriResolveError("unknown_resource", "没有对应的 Gateway 文件 owner")
@@ -329,7 +377,9 @@ class ResourceNavigation:
                 token = _navigation_cancelled.set(cancelled)
                 try:
                     if request.operation != "search" or request.search_mode not in {"glob", "content"}:
-                        return await asyncio.to_thread(self._navigate_local, parsed, request, local_gateway_id, deadline, artifact_reader)
+                        return await asyncio.to_thread(
+                            self._navigate_local, parsed, request, local_gateway_id, deadline, artifact_reader, pre_read_version,
+                        )
                     worker = asyncio.create_task(asyncio.to_thread(self._navigate_local, parsed, request, local_gateway_id, deadline, artifact_reader))
                     try:
                         return await asyncio.shield(worker)
@@ -347,7 +397,7 @@ class ResourceNavigation:
     def _navigate_local(
         self, parsed: ParsedResourceUri, request: ResourceNavigationRequest,
         gateway_id: str, deadline: float,
-        artifact_reader: ResourceFileReader | None = None,
+        artifact_reader: ResourceFileReader | None = None, pre_read_version: tuple[int, ...] | None = None,
     ) -> ResourceNavigationResultDTO:
         check_navigation_deadline(deadline)
         options = request.search_options or _DEFAULT_SEARCH_OPTIONS
@@ -364,10 +414,7 @@ class ResourceNavigation:
             return self._navigate_owned_file(parsed, request, gateway_id, deadline, self._artifact_reader, owner_id=self._workspace_id)
         root, children = self._root(parsed)
         path = self._contained(root, children, parsed)
-        excluded = self._excluded_resources(parsed, options.excluded_resource_uris, gateway_id, root, path, deadline)
-        subtrees = self._excluded_resources(parsed, options.excluded_subtree_uris, gateway_id, root, path, deadline)
-        if _entry_identity(root.joinpath(*children), path) in subtrees:
-            raise ResourceUriResolveError("scope_mismatch", "独立查询子树必须严格位于当前查询根以内")
+        self._require_read(request, parsed, resolved=(root, path))
         canonical_uri = (self._file_paths.canonical_uri(parsed, root)
                          if parsed.kind == "files" and self._file_paths is not None else None)
         node = self._node(parsed, path, include_stat=request.operation == "describe", canonical_uri=canonical_uri)
@@ -382,7 +429,11 @@ class ResourceNavigation:
                 # 原件无扩展名；MIME 与完整性仍由附件 owner 决定，正文投影复用原读取链。
                 # 工作区附件按工作区权限访问；Session 私有产物才消费调用者的精确 capability。
                 return self._navigate_owned_file(parsed, request, gateway_id, deadline, self._artifact_reader, owner_id=self._workspace_id)
-            return self._read(path, node, request, deadline)
+            return self._read(path, parsed.tail_segments[-1], node, request, deadline, pre_read_version)
+        excluded = self._excluded_resources(parsed, options.excluded_resource_uris, gateway_id, root, path, deadline)
+        subtrees = self._excluded_resources(parsed, options.excluded_subtree_uris, gateway_id, root, path, deadline)
+        if subtrees and _entry_identity(root.joinpath(*children), path) in subtrees:
+            raise ResourceUriResolveError("scope_mismatch", "独立查询子树必须严格位于当前查询根以内")
         if request.operation == "list" or request.search_mode in {"glob", "content"}:
             from app.services.infrastructure.resource_platform.sources.resource_file_query import (
                 execute_query,
@@ -479,6 +530,8 @@ class ResourceNavigation:
     @staticmethod
     def _excluded_resources(parsed: ParsedResourceUri, uris: tuple[str, ...], gateway_id: str,
                             root: Path, query_path: Path, deadline: float) -> frozenset[FileEntryIdentity]:
+        if not uris:
+            return frozenset()
         query_parts, query_entry = _entry_identity(root.joinpath(*parsed.tail_segments[1:]), query_path)
         excluded: set[FileEntryIdentity] = set()
         for uri in uris:
@@ -552,19 +605,25 @@ class ResourceNavigation:
         return metadata.st_dev, metadata.st_ino, metadata.st_mode, metadata.st_size, metadata.st_mtime_ns, metadata.st_ctime_ns
 
     def _read(
-        self, path: Path, node: ResourceNavigationNodeDTO,
-        request: ResourceNavigationRequest, deadline: float,
+        self, path: Path, filename: str, node: ResourceNavigationNodeDTO,
+        request: ResourceNavigationRequest, deadline: float, pre_read_version: tuple[int, ...] | None,
     ) -> ResourceNavigationResultDTO:
         # 字节预算覆盖跳过的行；不为读取登记身份、快照或 activation。
-        data = self._read_bytes(path, request.max_bytes, deadline)
-        filename = parse_resource_uri(node.uri).tail_segments[-1]
+        data = self._read_bytes(path, request.max_bytes, deadline, pre_read_version=pre_read_version)
         media_type = _MEDIA_EXTENSIONS.get(Path(filename).suffix.lower()) if request.read_format == "auto" else None
         mime_type = mimetypes.guess_type("file" + Path(filename).suffix)[0] or "application/octet-stream"
         return self._read_content(data, node, request, deadline, media_type=media_type, mime_type=mime_type)
 
-    def _read_bytes(self, path: Path, maximum: int, deadline: float, *, before: tuple[int, ...] | None = None) -> bytes:
-        with path.open("rb") as stream:
+    def _read_bytes(
+        self, path: Path, maximum: int, deadline: float, *,
+        before: tuple[int, ...] | None = None, pre_read_version: tuple[int, ...] | None = None,
+    ) -> bytes:
+        with native_io_path(path).open("rb") as stream:
             observed = self._version(os.fstat(stream.fileno()))
+            # 链接可能在预检后切换又在采用前切回，版本必须属于真正读取正文的句柄。
+            if pre_read_version is not None and observed != pre_read_version:
+                raise ResourceFileOperationError("execution_failed", "预读目标已改变", reason="file_changed")
+            check_navigation_deadline(deadline)
             data = stream.read(maximum + 1)
         check_navigation_deadline(deadline)
         # Windows 的路径 stat 可能以创建时间代替变更时间，同长度改写后恢复 mtime 仍须识别。
@@ -709,6 +768,9 @@ class ResourceNavigation:
                     raise ResourceUriResolveError("capability_denied", "资源只公布普通文件与目录")
                 # 构造器已校验 URI；保留已知文件段，后续筛选不再反复解析同一地址。
                 child_uri = replace(parsed, display_uri=uri, tail_segments=(parsed.tail_segments[0], *child_parts))
+                if request.read_rules and not (self._read_allowed(request, child_uri)
+                                               and self._read_allowed(request, child_uri, resolved=(root, child_path))):
+                    continue
                 # 仅校验续页前缀的可变视图，不作为文件内容 hash 或历史 revision。
                 yield child_uri, child_path, FileObservation(metadata, scope.version if scope is not None else ()), _entry_identity(entry_path, child_path)
                 if stat.S_ISDIR(metadata[2]):
@@ -752,6 +814,9 @@ class ResourceNavigation:
         return SearchPosition(value["offset"], value["matches"], value["prefix"])
 
     def _root(self, parsed: ParsedResourceUri) -> tuple[Path, tuple[str, ...]]:
+        if parsed.kind == "files" and parsed.scope == "workspace" and self._workspace_root is not None:
+            # 固定根已在装配时绑定；_contained 仍在每次访问时复核根和链接。
+            return self._workspace_root, parsed.tail_segments[1:]
         if parsed.kind in {"files", "attachments"} and self._file_paths is not None:
             root_uri = resource_display_uri(scope=parsed.scope, scope_id=parsed.scope_id, kind=parsed.kind,
                                             tail_segments=parsed.tail_segments[:1])

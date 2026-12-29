@@ -22,7 +22,7 @@ from app.agents.tools.testing import (
 from app.core.checkpoint_config import build_checkpoint_config
 from app.core.mounted_workspaces import MountedWorkspace
 from app.core.path_utils import get_session_path_resolver
-from app.core.resource_uri import parse_session_artifact_uri
+from app.core.resource_uri import parse_resource_uri, parse_session_artifact_uri
 from app.core.workspace_identity import load_or_create_workspace_id, read_workspace_id
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
@@ -501,7 +501,7 @@ async def test_custom_tool_reads_searches_and_expands_another_session_context(
     assert source_session_response.status_code == 200
     source_session_data = source_session_response.json()["data"]
     source_session_id = source_session_data["session_id"]
-    source_ref = {key: source_session_data[key] for key in ("resource_identity", "uri", "scope")}
+    source_uri = source_session_data["uri"]
 
     source_marker = "SOURCE_SESSION_HISTORY_ALPHA"
     await _write_source_session_checkpoint(
@@ -527,10 +527,10 @@ async def test_custom_tool_reads_searches_and_expands_another_session_context(
     prompt = (
         f"先调用 skill_load，参数只能是 name={GATEWAY_CONTEXT_SKILL_NAME}；它不计入下面的业务步骤。"
         "随后严格完成以下三个业务调用，不要改写资源地址，也不要使用 backyard://gateway："
-        f"第一步调用 read_context，原样使用这些资源字段 {json.dumps(source_ref)}，view=overview。"
-        "第二步调用 search_context，原样使用同一组 resource_identity、uri、scope，"
+        f"第一步调用 read_context，使用 uri={source_uri}，view=overview。"
+        "第二步调用 search_context，原样使用同一 uri，"
         f"query 原样使用 {source_marker}；将第一步响应的 revision 原样复制到第二步的 revision。"
-        "第三步调用 read_context；resource_identity、uri、scope 使用第二步响应 matches[0] 的同名字段，"
+        "第三步调用 read_context；uri 使用第二步响应 matches[0].uri，"
         "view=records，record_index 使用 matches[0].record_index，"
         "并将 matches[0].revision 原样复制到 revision。"
         "三个业务调用全部成功后才回复完成，不要抄写工具返回的大段 JSON。"
@@ -577,9 +577,11 @@ async def test_custom_tool_reads_searches_and_expands_another_session_context(
     assert search_result["revision"] == overview_result["revision"]
     assert search_result["matches"]
     matched = search_result["matches"][0]
-    assert {key: matched[key] for key in source_ref} == source_ref
+    parsed = parse_resource_uri(matched["uri"])
+    assert parsed.scope_id == source_session_data["workspace_id"] and parsed.tail_segments == (source_session_id,)
+    assert not {"resource_identity", "scope"} & matched.keys()
     assert matched["record_index"] is not None
-    assert {key: expanded_result[key] for key in source_ref} == source_ref
+    assert expanded_result["uri"] == matched["uri"] == overview_result["uri"]
     assert expanded_result["record_index"] == matched["record_index"]
     assert expanded_result["revision"] == search_result["matches"][0]["revision"]
     assert source_marker in json.dumps(expanded_result, ensure_ascii=False)

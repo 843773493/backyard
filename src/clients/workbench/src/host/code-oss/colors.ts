@@ -24,6 +24,9 @@ const panelTextColors = [
 
 registerThemingParticipant((theme, collector) => {
   collector.addRule(`.monaco-workbench { --bkyd-color-scheme: ${isDark(theme.type) ? 'dark' : 'light'}; }`);
+  // 壁纸主题可单独改变表单配色，原生日历图标要与输入文字保持相同明暗。
+  const inputText = theme.getColor('settings.textInputForeground') ?? theme.getColor('input.foreground');
+  if (inputText) collector.addRule(`.monaco-workbench { --bkyd-settings-input-color-scheme: ${inputText.isLighter() ? 'dark' : 'light'}; }`);
   const errorFill = theme.getColor(errorBackground, false);
   const errorText = theme.getColor(errorForeground, false);
   if (!isHighContrast(theme.type) && errorFill?.isOpaque() && errorText?.isOpaque() && errorFill.getContrastRatio(errorText) >= 4.5) {

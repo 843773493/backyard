@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 
 from backyard_plugin_sdk.lifecycle import run_cleanup_shielded
 
+from app.abstractions.terminal.resources import completed_on_create
 from app.abstractions.workspace_resources import (
     ResourceRequestError,
     ResourceRequestNotDispatched,
@@ -137,7 +138,12 @@ async def reconcile_terminal_creation(
     if runtime is None:
         return False
     started = runtime.get("status") == "running" or (
-        runtime.get("status") == "completed" and runtime.get("lifetime") == "independent"
+        record.retention_scope == "thread" and completed_on_create(runtime)
+    ) or (
+        runtime.get("status") == "completed" and (
+            runtime.get("lifetime") == "independent"
+            or (runtime.get("last_command_status") == "completed" and type(runtime.get("last_command_exit_code")) is int)
+        )
     )
     if (lease_id is None or record.owner_revision != 1 or record.status not in {"creating", "running"}
             or not started or runtime.get("creation_receipt") is not True

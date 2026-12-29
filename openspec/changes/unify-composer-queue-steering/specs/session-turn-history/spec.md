@@ -60,10 +60,10 @@
 - **WHEN** target已冻结远端read page或无selector wait baseline，而source在保存response/tool result前重启；期间目标新增Turn或Job
 - **THEN** source以同一source call/operation invocation和新grant恢复原RemoteObservationRecord/PageRecord，page、selector集合、baseline及terminal envelope不变，该调用方DOM/history只出现一个tool result；read下一页使用新source call但仍属cursor绑定的同一observation/read series，record过期明确失败，不把目标新状态静默混入。原 AgentLoop checkpoint 的自动续接沿 itemized identity requirement 的全部证明条件；已终态/lost 执行只能按显式 resume 合同处理
 
-#### Scenario: 远端裸 ID discovery 不泄露或递归
+#### Scenario: 会话 URI 只查询指定工作区的主 Thread
 
-- **WHEN**用户消息只包含远端裸Session ID，或该ID有多个已授权候选、只存在未授权候选，并在wait期间撤销权限
-- **THEN**真实Gateway trace证明source只查询local workspace并经唯一hub对其它spoke做一次有界fan-out，`max_transit_gateways=1`且`max_gateway_hops=2`；workspace未知时hub transit discovery grant只能执行target spoke本地exact lookup，唯一授权目标确定后才另发绑定完整target、origin和path的operation grant。歧义只返回候选数并要求qualified link，未授权与不存在不可区分；nonce在hub/target重启后重放仍被持久registry拒绝。重连轮换channel epoch/route revision时，已提交outbox仍绑定原GlobalThreadAddress和communication/preimage且不重新裸ID选路。默认无规则时核心能力可用；registry故障、wait grant寿命不足或中途撤权均明确失败，恢复权限后下一次实际调用立即生效；cursor/selector不能绕过最新授权，所有拒绝均无目标context副作用
+- **WHEN** 多个工作区有相同 Session ID，调用方只提供裸 ID、遗漏目标归属，或按完整 URI 读取其中一个会话
+- **THEN** 缺少归属的请求在分发前拒绝。完整地址只查询指定 Gateway 下的目标工作区，不检索其它工作区或对端。目标缺失、不可访问或主 Thread 回执归属不符时明确失败。中继仍受 `max_transit_gateways=1`、`max_gateway_hops=2`、原授权和总期限约束，派发与返回前复核权限。重连不改变已冻结的 GlobalThreadAddress，nonce 重放仍被拒绝，wait 期间撤权或授权寿命不足时失败，cursor 与 selector 不绕过现行授权，拒绝不写入目标上下文。
 
 #### Scenario: 物理交错与真实压缩都按逻辑 Item 投影
 

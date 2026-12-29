@@ -16,7 +16,6 @@ from app.abstractions.state_conflict import (
     ARCHIVE_ADMISSION_CODES,
     SessionArchiveConflictError,
 )
-from app.core.resource_uri import parse_resource_uri
 from app.domain.communication_observation import (
     RemoteObservationError,
     observation_error_code,
@@ -186,25 +185,17 @@ class GatewayCommunicationClient:
         return data["data"]
 
     async def resolve_main(
-        self, *, source: GlobalThreadAddress, session_id: str,
-        workspace_id: str | None = None,
+        self, *, source: GlobalThreadAddress, gateway_id: str, workspace_id: str, session_id: str,
     ) -> ResolvedMainTargetBinding:
-        gateway_id = None
-        if session_id.startswith("backyard://"):
-            parsed = parse_resource_uri(session_id, local_gateway_id=source.gateway_id)
-            if parsed.scope != "workspace" or parsed.kind != "session" or len(parsed.tail_segments) != 1 or parsed.tail_segments == ("inventory",):
-                raise ValueError("通信 target URI 必须指向单个 workspace Session")
-            if workspace_id is not None and workspace_id != parsed.scope_id:
-                raise ValueError("通信 target URI 与 workspace_id 冲突")
-            gateway_id = parsed.gateway_authority or source.gateway_id
-            session_id, workspace_id = parsed.tail_segments[0], parsed.scope_id
         data = await self._request(GatewayCall.QUERY, "/api/gateway/federation/discovery", {
             "source": asdict(source), "session_id": session_id, "workspace_id": workspace_id,
             "gateway_id": gateway_id,
         })
         try:
             target = GlobalThreadAddress(**data["target"])
-            return ResolvedMainTargetBinding(target.session_id, data["main_thread_id"], target)
+            if (target.gateway_id, target.workspace_id) != (gateway_id, workspace_id):
+                raise CommunicationContractError("communication-target-not-main", "主 Thread 回执与请求的工作区归属不一致")
+            return ResolvedMainTargetBinding(session_id, data["main_thread_id"], target)
         except (KeyError, TypeError, ValueError, CommunicationContractError) as error:
             detail = (
                 "Gateway 通信发现回执无效: path=/api/gateway/federation/discovery, "

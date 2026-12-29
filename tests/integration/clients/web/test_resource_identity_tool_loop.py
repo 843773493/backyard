@@ -14,7 +14,6 @@ import httpx
 import pytest
 
 from app.services.infrastructure.resource_platform.virtual_resources.session_context import (
-    workspace_session_inventory_identity,
     workspace_session_inventory_uri,
 )
 from app.testing.model_stream import build_cassette, chat_completion_frames
@@ -74,21 +73,20 @@ async def test_rejected_identity_and_correction_survive_workbench_refresh(
             assert main.status_code == 200, main.text
             thread_id = main.json()["data"]["thread_id"]
             owner = {"gatewayId": active_owner["gateway_id"], "workspaceId": session["workspace_id"], "sessionId": session_id, "threadId": thread_id}
-            valid = {"resource_identity": str(workspace_session_inventory_identity(session["workspace_id"])),
-                     "uri": workspace_session_inventory_uri(session["workspace_id"]), "scope": "workspace", "view": "inventory"}
+            uri = f"backyard://{active_owner['gateway_id']}/workspace/{session['workspace_id']}"
             locations = ["/private/web-identity", r"C:\private\web-identity", r"\\target\private\web-identity"]
 
-            def tool_delta(identities: list[str], prefix: str) -> dict[str, object]:
+            def tool_delta(identities: list[str | None], prefix: str) -> dict[str, object]:
                 return {"role": "assistant", "tool_calls": [
                     {"index": index, "id": f"{prefix}-{index}", "type": "function", "function": {
                         "name": "invoke_extension_tool", "arguments": json.dumps({
-                            "tool_name": "read_context", "arguments": {**valid, "resource_identity": identity},
+                            "tool_name": "read_context", "arguments": {"uri": uri, "assembly_ref": identity} if identity else {"uri": uri},
                         }, ensure_ascii=False),
                     }} for index, identity in enumerate(identities)
                 ]}
 
             final = "工作台资源身份已纠正，读取完成。"
-            responses = [tool_delta(locations, "rejected"), tool_delta([valid["resource_identity"]], "corrected"),
+            responses = [tool_delta(locations, "rejected"), tool_delta([None], "corrected"),
                          {"role": "assistant", "content": final}]
             interactions = [build_cassette(
                 asset_id="workbench-resource-identity", model="browser-chat-tool-loop-stub",
@@ -135,7 +133,10 @@ async def test_rejected_identity_and_correction_survive_workbench_refresh(
             tools = [message for message in recorded[-1]["request"]["messages"] if message["role"] == "tool"]
             assert [message["tool_call_id"] for message in tools] == ["rejected-0", "rejected-1", "rejected-2", "corrected-0"]
             assert [message["content"] for message in tools[:3]] == actual["live"]["results"]
-            assert json.loads(tools[-1]["content"])["resource_identity"] == valid["resource_identity"]
+            result_payload = json.loads(tools[-1]["content"])
+            assert not {"resource_identity", "scope"} & result_payload.keys()
+            assert result_payload["uri"] == workspace_session_inventory_uri(session["workspace_id"], gateway_authority=active_owner["gateway_id"])
+            assert result_payload["view"] == "inventory"
             assert "private" not in json.dumps(tools, ensure_ascii=False)
             with replay.control._condition:
                 assert replay.control._counters[f"model_call/{session_id}/{thread_id}"] == 3

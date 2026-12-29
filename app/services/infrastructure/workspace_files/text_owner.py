@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from pathlib import Path
 
 import httpx
 
@@ -66,7 +67,7 @@ class WorkspaceTextMutationOwner:
     def execute(self, request: TextMutation, *, authorize: TextWriteAuthorization | None = None) -> dict[str, object]:
         routed = self._routed_command(request)
         if routed is None:
-            return self._execute_local(request, authorize=authorize)
+            return self._execute_local(request, *resolve_text_target(self._paths, request.target), authorize=authorize)
         # 源端只核声明 URI 和本次工具规则；绝不以本机路径参与对端解析。
         for uri in mutation_file_uris(routed):
             if authorize is not None:
@@ -88,6 +89,8 @@ class WorkspaceTextMutationOwner:
             return None
         if parsed.scope != "workspace" or parsed.kind not in {"files", "attachments"} or self._gateway is None:
             raise ResourceUriResolveError("capability_denied", "此目标尚无已授权的文本写入 owner")
+        if not isinstance(request, PatchText):
+            _require_file_name(parsed.tail_segments)
         return request.model_copy(update={"target": resource_display_uri(
             scope=parsed.scope, scope_id=parsed.scope_id, kind=parsed.kind, tail_segments=parsed.tail_segments,
             gateway_authority=parsed.gateway_authority or require_current_gateway_id("文本修改目标"),
@@ -100,7 +103,12 @@ class WorkspaceTextMutationOwner:
             result = text_mutation_failure(TextMutationOutputLimitError("文本修改请求超过目标预算，尚未发布"))
         else:
             try:
-                result = self._execute_local(command, max_receipt_bytes=payload.max_response_bytes)
+                actual, uri = resolve_text_target(self._paths, command.target)
+                declared = parse_resource_uri(command.target, local_gateway_id=get_current_gateway_id())
+                if uri != declared.display_uri:
+                    raise ResourceUriResolveError("capability_denied", "目标路径拼写与声明不符，请使用目标机返回的规范 URI")
+                result = self._execute_local(command, actual, uri, authorize=self._require_transfer_target,
+                                             max_receipt_bytes=payload.max_response_bytes)
             except (OSError, RuntimeError, ValueError) as error:
                 result = text_mutation_failure(error)
         transfer = TextMutationTransferDTO(receipt=TextMutationReceiptDTO.model_validate(result))
@@ -109,13 +117,19 @@ class WorkspaceTextMutationOwner:
                 unconfirmed_text_mutation(command, TextMutationOutputLimitError("逐路径回执超过传输预算"))))
         return transfer
 
-    def _execute_local(self, request: TextMutation, *, authorize: TextWriteAuthorization | None = None,
+    def _require_transfer_target(self, uri: str, native_path: str | None) -> None:
+        # 来源仅能核准声明的工作区文件，目标不能借目录链接改写其它路径后再报告回执漂移。
+        parsed = parse_resource_uri(uri)
+        if parsed.kind == "files" and self._paths.workspace.joinpath(*parsed.tail_segments[1:]).as_posix() != native_path:
+            raise ResourceUriResolveError("capability_denied", "跨端写入路径经链接指向未声明的文件")
+
+    def _execute_local(self, request: TextMutation, actual: Path, uri: str, *, authorize: TextWriteAuthorization | None,
                        max_receipt_bytes: int | None = None) -> dict[str, object]:
         if isinstance(request, PatchText):
             preparation = PatchPreparation(request.input)
             try:
                 result = execute_text_mutation(
-                    paths=self._paths, target=request.target, edits=preparation.edits, patch=True,
+                    paths=self._paths, root=actual, root_uri=uri, edits=preparation.edits, patch=True,
                     explanation=request.explanation, authorize=authorize, max_receipt_bytes=max_receipt_bytes,
                 )
             except ValueError as error:
@@ -125,16 +139,15 @@ class WorkspaceTextMutationOwner:
                 raise
             result["fuzz"] = preparation.fuzz
             return result
-        actual, uri = resolve_text_target(self._paths, request.target)
-        relative = actual.name
         parsed = parse_resource_uri(uri)
+        relative = _require_file_name(parsed.tail_segments)
         parent_uri = file_uri_child(file_uri_root(uri), *parsed.tail_segments[1:-1])
 
         def prepare(before: FilePreimage | None) -> bytes:
             return request.content.encode("utf-8") if isinstance(request, CreateText) else _edit(request, before)
 
         result = execute_text_mutation(
-            paths=self._paths, target=parent_uri, authorize=authorize, max_receipt_bytes=max_receipt_bytes,
+            paths=self._paths, root=actual.parent, root_uri=parent_uri, authorize=authorize, max_receipt_bytes=max_receipt_bytes,
             edits=[TextEdit(relative, "add" if isinstance(request, CreateText) else "update", prepare)],
         )
         result["target"] = uri
@@ -153,6 +166,12 @@ class WorkspaceTextMutationOwner:
             receipt.update(code="cancellation_requested", error="文件调用等待已取消，目标尚未确认停止")
             # 保留标准 CancelledError，asyncio.timeout 才能正确收敛自身的超时。
             raise asyncio.CancelledError(TextMutationReceiptDTO.model_validate(receipt)) from error
+
+
+def _require_file_name(segments: tuple[str, ...]) -> str:
+    if len(segments) == 1:
+        raise ResourceUriResolveError("capability_denied", "文本写入必须指定具体文件，不能把目录根当成文件")
+    return segments[-1]
 
 
 def _edit(request: EditText, before: FilePreimage | None) -> bytes:

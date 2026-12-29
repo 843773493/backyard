@@ -35,6 +35,7 @@ import {
 import { sessionScopeKey } from "../../state/session/sessionScope";
 import {
   sessionResourceDropTargetKey,
+  type SessionResourceDragItem,
   type SessionResourceDropTarget,
 } from "./sessionResourceDrag";
 import SessionResourceOverlays, {
@@ -293,13 +294,14 @@ export default function SessionResourceExplorer({
     dragItem,
     dropTargetClass,
     clearDropTarget,
-    startDrag,
-    clearDrag,
+    moveRow,
+    moveKey,
     handleDragOver,
     handleDrop,
     openingSession,
     openSessionNode,
   } = useSessionResourceTreeNavigation({
+    canStillMove,
     explorer,
     navigationNodes,
     handleError,
@@ -429,6 +431,23 @@ export default function SessionResourceExplorer({
 
   const catalogBranch = (workspaceId: string, parentNodeId: string | null) =>
     explorer.branches.get(`${workspaceId}:${parentNodeId ?? "root"}`);
+
+  // 剪切只保存当前树中的移动意图。来源即使已经折叠，也按最新目录复核位置。
+  function canStillMove(source: SessionResourceDragItem): boolean {
+    if (source.kind === "workspace_folder") {
+      return !!navigationChildren.get(source.parentNodeId)?.some(node =>
+        node.kind === "workspace_folder" && node.node_id === source.nodeId);
+    }
+    const workspace = workspacesById.get(source.workspaceId);
+    if (!workspace || removingWorkspaceIds.has(source.workspaceId)) return false;
+    if (source.kind === "workspace") {
+      const node = workspaceRefsByWorkspaceId.get(source.workspaceId);
+      return !workspaceSwitching && node?.node_id === source.nodeId && node.parent_node_id === source.parentNodeId
+        && nullableGatewayWorkspaceKey(workspace.parent_workspace) === source.parentWorkspaceId;
+    }
+    return !!catalogBranch(source.workspaceId, source.parentNodeId)?.items.some(node =>
+      node.node_id === source.nodeId && node.state !== "deleting" && node.parent_node_id === source.parentNodeId);
+  }
 
   const isCatalogBranchLoading = (workspaceId: string, parentNodeId: string | null) => {
     const branch = catalogBranch(workspaceId, parentNodeId);
@@ -631,14 +650,10 @@ export default function SessionResourceExplorer({
     const pinNode = node.session_id && onPinSession
       ? () => onPinSession(workspaceId, node.session_id!)
       : undefined;
-    const target: SessionResourceDropTarget = isFolder
-      ? { kind: "session_folder", nodeId: node.node_id, workspaceId }
-      : {
-          kind: "session",
-          nodeId: node.node_id,
-          sessionId: node.session_id as string,
-          workspaceId,
-        };
+    const location = { nodeId: node.node_id, workspaceId, parentNodeId: node.parent_node_id ?? null };
+    const target = isFolder
+      ? { ...location, kind: "session_folder" as const }
+      : { ...location, kind: "session" as const, sessionId: node.session_id as string };
     const targetKey = sessionResourceDropTargetKey(target);
     return (
       <li key={node.node_id} role="treeitem" aria-selected={isSelected} aria-expanded={canExpand ? expanded : undefined}>
@@ -646,35 +661,9 @@ export default function SessionResourceExplorer({
           className={`session-resource-row row-with-actions${isSelected ? " current-session" : ""}${dropTargetClass(targetKey)}${dragItem?.nodeId === node.node_id ? " dragging" : ""}`}
           aria-current={isCurrent ? "true" : undefined}
           aria-grabbed={dragItem?.nodeId === node.node_id}
-          draggable={node.state !== "deleting" && (isFolder ? node.folder_id !== null : true)}
+          {...moveRow(target, available && (isFolder ? !!node.folder_id : !!node.session_id))}
           style={{ paddingLeft: `${depth * 12 + 4}px` }}
           data-testid={`catalog-node-${workspaceId}-${node.node_id}`}
-          onDragStart={(event) => startDrag(
-            event,
-            isFolder
-              ? {
-                  kind: "session_folder",
-                  nodeId: node.node_id,
-                  workspaceId,
-                  parentNodeId: node.parent_node_id ?? null,
-                }
-              : {
-                  kind: "session",
-                  nodeId: node.node_id,
-                  sessionId: node.session_id as string,
-                  workspaceId,
-                  parentNodeId: node.parent_node_id ?? null,
-                },
-          )}
-          onDragOver={(event) => handleDragOver(event, target)}
-          onDragEnter={(event) => handleDragOver(event, target)}
-          onDragLeave={(event) => {
-            if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
-              clearDropTarget();
-            }
-          }}
-          onDrop={(event) => handleDrop(event, target)}
-          onDragEnd={clearDrag}
           onContextMenu={(event) => {
             event.preventDefault();
             setWorkspaceFolderMenu(null);
@@ -813,11 +802,11 @@ export default function SessionResourceExplorer({
     const hoverTitle = [[...parents, workspace ? workspaceHoverTitle(workspace) : node.name].join(" › "), host, status?.title]
       .filter(Boolean).join('\n');
     const unavailable = !workspace;
-    const target: SessionResourceDropTarget = {
-      kind: "workspace",
+    const target = {
+      kind: "workspace" as const,
       nodeId: node.node_id,
       workspaceId,
-      navigationParentNodeId: node.parent_node_id ?? null,
+      parentNodeId: node.parent_node_id ?? null,
       parentWorkspaceId: nullableGatewayWorkspaceKey(workspace?.parent_workspace),
     };
     const targetKey = sessionResourceDropTargetKey(target);
@@ -832,20 +821,9 @@ export default function SessionResourceExplorer({
           className={`session-resource-row row-with-actions workspace${ready ? " ready" : ""}${active ? " active-workspace" : ""}${removing ? " removing" : ""}${dropTargetClass(targetKey)}${dragItem?.nodeId === node.node_id ? " dragging" : ""}`}
           aria-current={active ? "location" : undefined}
           aria-grabbed={dragItem?.nodeId === node.node_id}
-          draggable={!workspaceSwitching && !unavailable && !removing}
+          {...moveRow(target, !workspaceSwitching && !unavailable && !removing)}
           style={{ paddingLeft: `${depth * 12 + 4}px` }}
           data-testid={`workspace-node-${workspaceId}`}
-          onDragStart={(event) => startDrag(event, {
-            kind: "workspace",
-            nodeId: node.node_id,
-            workspaceId,
-            parentWorkspaceId: nullableGatewayWorkspaceKey(workspace?.parent_workspace),
-            parentNodeId: node.parent_node_id ?? null,
-          })}
-          onDragOver={(event) => handleDragOver(event, target)}
-          onDragEnter={(event) => handleDragOver(event, target)}
-          onDrop={(event) => handleDrop(event, target)}
-          onDragEnd={clearDrag}
           onContextMenu={(event) => {
             event.preventDefault();
             if (removing) {
@@ -924,18 +902,9 @@ export default function SessionResourceExplorer({
         <div
           className={`session-resource-row row-with-actions workspace-folder${dropTargetClass(targetKey)}${dragItem?.nodeId === node.node_id ? " dragging" : ""}`}
           aria-grabbed={dragItem?.nodeId === node.node_id}
-          draggable={!activeEditor}
+          {...moveRow(target, !activeEditor)}
           data-testid={`workspace-folder-node-${node.node_id}`}
           style={{ paddingLeft: `${depth * 12 + 4}px` }}
-          onDragStart={(event) => startDrag(event, {
-            kind: "workspace_folder",
-            nodeId: node.node_id,
-            parentNodeId: node.parent_node_id ?? null,
-          })}
-          onDragOver={(event) => handleDragOver(event, target)}
-          onDragEnter={(event) => handleDragOver(event, target)}
-          onDrop={(event) => handleDrop(event, target)}
-          onDragEnd={clearDrag}
           onContextMenu={(event) => {
             event.preventDefault();
             event.stopPropagation();
@@ -1127,7 +1096,9 @@ export default function SessionResourceExplorer({
         aria-label={t('navigation.workspace.root')}
         data-testid="workspace-navigation-root-drop-target"
         onKeyDown={event => {
-          if (event.target !== event.currentTarget || (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10'))) return;
+          if (event.target !== event.currentTarget) return;
+          moveKey(event, { kind: "navigation_root" });
+          if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return;
           event.preventDefault();
           const rect = event.currentTarget.getBoundingClientRect();
           setFolderMenu(null);

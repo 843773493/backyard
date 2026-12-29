@@ -15,12 +15,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import unquote
 
-from wcmatch import glob as wcglob
-
 from app.core.resource_uri import (
     ParsedResourceUri,
     file_uri_child,
-    parse_resource_uri,
     resource_display_uri,
 )
 from app.schemas.internal_v2.resource_navigation import (
@@ -100,12 +97,14 @@ def execute_query(owner: ResourceNavigation, parsed: ParsedResourceUri, node: Re
     )
     from app.services.infrastructure.resource_platform.sources.resource_navigation import (
         _MEDIA_EXTENSIONS,
+        _entry_identity,
     )
 
     options = request.search_options
     mode = options.content_output if options is not None else "content"
     content = request.operation == "search" and request.search_mode == "content"
-    exclude_workspace_data = content and parsed.scope == "workspace" and parsed.kind == "files" and parsed.tail_segments == ("root",)
+    # 绑定目录与工作区 URI 可指向同一根，按实际搜索目录决定是否剪掉运行数据。
+    exclude_workspace_data = content and parsed.kind == "files" and path == owner._workspace_root
     binding_fields = {**request.model_dump(exclude={
         "uri", "cursor", "limit", "max_response_bytes", "response_envelope_bytes", "response_uri_prefix_bytes"}),
         "uri": parsed.display_uri, "gateway_id": gateway_id, "engine": "rg-v1"}
@@ -178,17 +177,6 @@ def execute_query(owner: ResourceNavigation, parsed: ParsedResourceUri, node: Re
                 examples.pop()
         response_bytes += skip_size() - before
 
-    def permitted(uri: str) -> bool:
-        if not request.read_rules:
-            return True
-        ref = parse_resource_uri(uri)
-        value = ('/' + '/'.join(ref.tail_segments[1:]) if ref.scope == 'workspace' and ref.kind == 'files'
-                 else uri)
-        for rule in request.read_rules:
-            if any(wcglob.globmatch(value, pattern, flags=wcglob.GLOBSTAR | wcglob.BRACE) for pattern in rule.paths):
-                return rule.mode == 'allow'
-        return True
-
     def position_before(candidate: Candidate, matches: int) -> tuple[int, int, str, str]:
         return candidate.index - 1, matches, candidate.prefix, candidate.version if matches else ''
 
@@ -227,6 +215,7 @@ def execute_query(owner: ResourceNavigation, parsed: ParsedResourceUri, node: Re
 
     def candidates() -> Iterator[Candidate]:
         nonlocal checked, scan_limit_cursor
+        directory_excludes = []
         if path is None or node.resource_shape == 'file':
             paths = (item for item in (path,))
         elif request.operation == 'list':
@@ -244,11 +233,20 @@ def execute_query(owner: ResourceNavigation, parsed: ParsedResourceUri, node: Re
                 patterns = options.include_globs
             excludes = []
             if options is not None:
-                excludes.extend('**/' + pattern.lstrip('/') for pattern in options.exclude_globs)
-            for resolved, _logical in subtrees:
-                child = Path(*resolved)
+                # 复杂模式由原 owner 匹配。rg 只列文件，还须排除被目录模式命中的整棵子树。
+                for pattern in options.exclude_globs:
+                    if any(char in pattern for char in "{["):
+                        directory_excludes.append(owner._glob_pattern(pattern.rstrip("/") + "/**"))
+                    else:
+                        excludes.append('**/' + pattern.lstrip('/'))
+            for identity in subtrees:
+                child = Path(*identity[0])
                 if child.is_relative_to(path):
-                    relative = child.relative_to(path).as_posix()
+                    suffix = child.relative_to(path)
+                    # 排除链接入口不能同时排除它指向的独立目录项。
+                    if _entry_identity(root.joinpath(*parsed.tail_segments[1:]) / suffix, child) != identity:
+                        continue
+                    relative = suffix.as_posix()
                     escaped = ''.join('\\' + char if char in '*?[]{}!\\' else char for char in relative)
                     excludes.append('/' + escaped)
             ignore = options.ignore_mode if options is not None else 'default'
@@ -279,6 +277,8 @@ def execute_query(owner: ResourceNavigation, parsed: ParsedResourceUri, node: Re
                 after = prefix.hexdigest()
                 if index <= resume['offset']:
                     continue
+                if directory_excludes and any(pattern.match(name) for pattern in directory_excludes):
+                    continue
                 if file is None:
                     child = parsed
                     directory = False
@@ -292,18 +292,24 @@ def execute_query(owner: ResourceNavigation, parsed: ParsedResourceUri, node: Re
                            if node.resource_shape == "directory" and parsed.kind in {"files", "attachments"}
                            else resource_display_uri(scope=parsed.scope, scope_id=parsed.scope_id, kind=parsed.kind,
                                tail_segments=parts, gateway_authority=parsed.gateway_authority))
-                    if not permitted(uri):
+                    child = replace(parsed, display_uri=uri, tail_segments=parts)
+                    if request.read_rules and not owner._read_allowed(request, child):
                         continue
                     info = file.lstat()
                     if stat.S_ISLNK(info.st_mode) or getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
-                        file = owner._contained(root, (*parts[1:],), parsed)
+                        file = owner._contained(root, parts[1:], parsed)
                         info = file.stat()
                         if request.operation != 'list' and stat.S_ISDIR(info.st_mode):
                             continue
-                    if any(file.parts[:len(identity[0])] == identity[0] for identity in subtrees):
+                    if request.read_rules and not owner._read_allowed(request, child, resolved=(root, file)):
                         continue
-                    if (file.parts, tuple(os.path.normcase(part) for part in file.parts)) in excluded:
-                        continue
+                    if excluded or subtrees:
+                        identity = _entry_identity(root.joinpath(*parts[1:]), file)
+                        if identity in excluded or any(
+                            identity[0][:len(real)] == real and identity[1][:len(entry)] == entry
+                            for real, entry in subtrees
+                        ):
+                            continue
                     if not (stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode)):
                         continue
                     if request.operation != 'list':
@@ -319,7 +325,6 @@ def execute_query(owner: ResourceNavigation, parsed: ParsedResourceUri, node: Re
                             skip(uri, 'file_byte_limit')
                             continue
                     version_source = info
-                    child = replace(parsed, display_uri=uri, tail_segments=parts)
                     directory = stat.S_ISDIR(info.st_mode)
                     canonical_uri = node.canonical_uri + uri[len(node.uri):] if node.canonical_uri is not None else None
                 candidate = Candidate(child, directory, canonical_uri, file, index, before, after, version_source)
@@ -515,4 +520,4 @@ def execute_query(owner: ResourceNavigation, parsed: ParsedResourceUri, node: Re
                         next_cursor=(scan_limit_cursor if stopped.reason == 'scan_limit' else
                                      encode(*last_position) if last_position is not None else None))
     except RipgrepError as error:
-        raise ResourceFileOperationError('execution_failed', str(error), reason='native_search') from error
+        raise ResourceFileOperationError('execution_failed', str(error), reason=error.reason) from error

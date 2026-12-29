@@ -223,7 +223,7 @@ test("Skill 加载工具由明确工具名分类，错误回执保留原结果",
 test("悬停参数来自完整调用输入并保留 JSON 结构", () => {
   const item = newProtocolToolItem(
     "invoke_extension_tool",
-    { tool_name: "read_context", arguments: { scope: "workspace", view: "overview" } },
+    { tool_name: "read_context", arguments: { uri: "backyard://workspace/ws" } },
     {},
   );
   const display = deriveToolRowDisplay(item, false);

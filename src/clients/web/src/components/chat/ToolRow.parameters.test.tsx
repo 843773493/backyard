@@ -14,7 +14,7 @@ const item: ToolItem = {
   toolName: "invoke_extension_tool",
   inputText: JSON.stringify({
     tool_name: "read_context",
-    arguments: { resource_identity: "thread:thr_01a26608ba", scope: "workspace", view: "overview" },
+    arguments: { uri: "backyard://workspace/ws/resources/session/ses_1/threads/thr_01a26608ba", view: "overview" },
   }),
   resultText: JSON.stringify({ error: { message: "session URI 必须指向 Workspace Session 集合根" } }),
   timestamp: null,
@@ -57,7 +57,7 @@ test("悬停折叠的工具行显示完整调用参数", async () => {
     expect(hoverCard(renderer)).toHaveLength(1);
     const body = renderer.root.find(node => node.props.className === "chat-tool-parameter-body");
     expect(body.props.children).toContain('"tool_name": "read_context"');
-    expect(body.props.children).toContain('"resource_identity": "thread:thr_01a26608ba"');
+    expect(body.props.children).toContain('"uri": "backyard://workspace/ws/resources/session/ses_1/threads/thr_01a26608ba"');
   } finally {
     act(() => renderer.unmount());
   }

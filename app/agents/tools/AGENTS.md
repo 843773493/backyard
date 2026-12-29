@@ -6,12 +6,11 @@
 
 ```text
 app/agents/tools/
-├── terminal.py          Agent 工具入口、PTY 生命周期和输出收集
-├── terminal_command.py  POSIX、cmd 和 PowerShell 的终端输入构造
+├── terminal.py          Agent 工具入口、命令提交和输出收集
 └── terminal_contract.py 终端参数、结果结构与输出整理
 ```
 
-平台 shell 的输入格式留在 `terminal_command.py`；`terminal.py` 负责把构造结果写入当前 PTY 并解释返回状态。
+`exec_command` 在创建终端时提交命令，默认使用管道，显式 `tty=true` 使用 PTY。目标终端插件负责选择解释器、构造启动参数和确认退出。工具只消费执行回执，`write_stdin` 沿原身份续读或输入。临时管道命令若在创建回执中已交付输出、退出码和回收证明，直接消费该回执。其余命令扣除已用的短等待窗口，先订阅工作区 owner 的变化再读取，按终端 ID 唤醒并核实原生退出码；等待窗口到期补读，禁止定时轮询命令状态。
 
 # 可修改内容
 

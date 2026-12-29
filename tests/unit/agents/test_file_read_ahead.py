@@ -22,12 +22,15 @@ from app.agents.tool_invocation_context import (
 )
 from app.agents.tool_node_adapter import adapt_agent_tool_node
 from app.agents.workspace_backend import build_workspace_backend
+from app.core.execution_identity import require_current_gateway_id
 from app.core.execution_pause import ExecutionPause, bind_execution_pause
+from app.core.resource_uri import resource_display_uri
 from app.core.turn_execution_scope import (
     TurnExecutionScope,
     reset_current_turn_execution_scope,
     set_current_turn_execution_scope,
 )
+from app.core.workspace_identity import load_or_create_workspace_id
 from app.runtime.network_proxy import ProxyRoutes
 
 
@@ -100,6 +103,78 @@ async def file_case(configure_filesystem_tools, empty_workspace_scope, monkeypat
 
 def _call(index=0, path="a.txt"):
     return ToolCall(id=f"call-{index}", name="read_file", args={"path": path}, type="tool_call")
+
+
+async def test_qualified_local_uri_shares_read_ahead_but_remote_never_starts(file_case):
+    case = file_case
+    local = require_current_gateway_id("read_file")
+    for gateway in ("gateway_other", local):
+        path = resource_display_uri(
+            scope="workspace", scope_id=load_or_create_workspace_id(case.workspace), kind="files",
+            tail_segments=("root", "a.txt"), gateway_authority=gateway,
+        )
+        case.state = _StreamPartState()
+        async with case.attempt() as attempt:
+            case.send("output_item.added", path=path)
+            case.send("output_item.done", path=path)
+            prepared = await attempt.reads["call-0"].task
+            if gateway != local:
+                assert prepared is None and not case.reads
+                continue
+            assert prepared is not None and case.reads == ["a.txt"]
+            attempt.accept([_call(path=path)])
+        result, = await case.invoke(_call(path=path))
+        assert "old" in result.content and case.reads == ["a.txt"]
+
+
+async def test_read_ahead_does_not_pair_another_files_bytes_with_original_version(file_case, monkeypatch):
+    case = file_case
+    link = case.workspace / "link.txt"
+    link.symlink_to("a.txt")
+    navigate = case.navigation.navigate
+
+    async def switch_for_read(*args, **kwargs):
+        link.unlink()
+        link.symlink_to("b.txt")
+        try:
+            return await navigate(*args, **kwargs)
+        finally:
+            link.unlink()
+            link.symlink_to("a.txt")
+
+    async with case.attempt() as attempt:
+        with monkeypatch.context() as patch:
+            patch.setattr(case.navigation, "navigate", switch_for_read)
+            case.send("output_item.added", path=link.name)
+            case.send("output_item.done", path=link.name)
+            await attempt.reads["call-0"].task
+        attempt.accept([_call(path=link.name)])
+    result, = await case.invoke(_call(path=link.name))
+    assert result.status == "success" and "old" in result.content and "other" not in result.content
+
+
+@pytest.mark.parametrize("revoke_at", ["prepare", "adopt"])
+async def test_rule_change_during_version_check_discards_read(file_case, monkeypatch, revoke_at):
+    case = file_case
+    version = case.navigation.workspace_read_version
+
+    def revoke(*args, **kwargs):
+        checked = version(*args, **kwargs)
+        case.middleware._permissions = [FilesystemPermission(operations=["read"], paths=["/a.txt"], mode="deny")]
+        return checked
+
+    async with case.attempt() as attempt:
+        if revoke_at == "prepare":
+            monkeypatch.setattr(case.navigation, "workspace_read_version", revoke)
+        case.send("output_item.added")
+        case.send("output_item.done")
+        await attempt.reads["call-0"].task
+        assert case.reads == ([] if revoke_at == "prepare" else ["a.txt"])
+        attempt.accept([_call()])
+    if revoke_at == "adopt":
+        monkeypatch.setattr(case.navigation, "workspace_read_version", revoke)
+    result, = await case.invoke(_call())
+    assert result.status == "error" and "old" not in result.content and "拒绝" in result.content
 
 
 @pytest.mark.parametrize("inflight", [True, False])
@@ -275,7 +350,7 @@ async def test_failed_read_is_not_retried(file_case, monkeypatch, error):
     assert ("deadline" if error is TimeoutError else "filesystem") in message.content
 
 
-@pytest.mark.parametrize("kind", ["external", "media", "large", "directory", "denied"])
+@pytest.mark.parametrize("kind", ["external", "media", "media_alias", "large", "directory", "denied", "denied_alias"])
 async def test_preparation_never_reads_unqualified_targets(file_case, kind, tmp_path):
     case = file_case
     path = "a.txt"
@@ -283,20 +358,26 @@ async def test_preparation_never_reads_unqualified_targets(file_case, kind, tmp_
         target = tmp_path / "not-in-workspace.txt"
         target.write_text("external")
         path = str(target)
-    elif kind == "media":
+    elif kind in {"media", "media_alias"}:
         path = "media.png"
         (case.workspace / path).write_bytes(b"image")
+        if kind == "media_alias":
+            (case.workspace / "image.txt").symlink_to(path)
+            path = "image.txt"
     elif kind == "large":
         (case.workspace / path).write_bytes(b"x" * (51 * 1024))
     elif kind == "directory":
         path = "."
     else:
-        case.middleware._permissions = [FilesystemPermission(operations=["read"], paths=["/**"], mode="deny")]
+        if kind == "denied_alias":
+            (case.workspace / "alias.txt").symlink_to(case.workspace / "a.txt")
+            path = case.navigation.input_uri(".") + "/alias.txt"
+        case.middleware._permissions = [FilesystemPermission(operations=["read"], paths=["/a.txt"], mode="deny")]
     async with case.attempt() as attempt:
         case.send("output_item.added", path=path)
         case.send("output_item.done", path=path)
         task = attempt.reads["call-0"].task
-        if kind == "denied":
+        if kind in {"denied", "denied_alias"}:
             with pytest.raises(RuntimeError, match="拒绝"):
                 await task
         else:

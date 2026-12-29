@@ -5,6 +5,7 @@ import { loadPluginProcessRuntime } from "../../../processRuntime.js";
 
 export class IsolatedPtyProcess {
   process = null;
+  tty = true;
   processIdentity = null;
   shutdownPromise = null;
   outputHandler = null;
@@ -26,17 +27,31 @@ export class IsolatedPtyProcess {
     if (this.exited) void this.exited.then(handler);
   }
 
-  async start({ command, args, options }) {
+  async start({ command, args, options, launch }) {
     const spawnOwned = await loadPluginProcessRuntime().catch(error => {
       throw Object.assign(error, { creationSettled: true });
     });
     const { cols, rows, cwd, env } = options;
-    const child = await spawnOwned([command, ...args], { cwd, env, pty: { cols, rows }, stderr: "ignore" });
+    this.tty = launch?.tty ?? true;
+    const child = await spawnOwned(launch?.argv ?? [command, ...args], {
+      cwd, env: launch?.env ? { ...env, ...launch.env } : env,
+      windowsVerbatimArguments: launch?.windowsVerbatimArguments,
+      ...(this.tty ? { pty: { cols, rows }, stderr: "ignore" }
+        : { requireProcessTree: process.platform === "linux" }),
+    });
     this.process = child;
     this.cols = cols;
     this.rows = rows;
-    child.stdout.setEncoding("utf8");
-    child.stdout.on("data", data => this.outputHandler?.(data, this.cols, this.rows));
+    // 两条管道独立解码，等待最后一个 UTF-8 片段交付后才发布退出状态。
+    const streams = child.stderr ? [child.stdout, child.stderr] : [child.stdout];
+    const drains = streams.map(stream => {
+      stream.setEncoding("utf8");
+      stream.on("data", data => this.outputHandler?.(data, this.cols, this.rows));
+      return finished(stream, { writable: false, cleanup: true }).catch(error => {
+        child.closeOwner();
+        return error;
+      });
+    });
     let inputError;
     child.stdin.on("error", error => {
       if (error.code !== "EPIPE" && error.code !== "ECONNRESET") {
@@ -44,18 +59,14 @@ export class IsolatedPtyProcess {
         child.closeOwner();
       }
     });
-    const outputEnd = finished(child.stdout, { writable: false, cleanup: true }).catch(error => {
-      child.closeOwner();
-      return error;
-    });
-    this.exited = Promise.all([child.exited, outputEnd]).then(([exit, outputError]) => {
+    this.exited = Promise.all([child.exited, ...drains]).then(([exit, ...errors]) => {
       child.closeOwner();
       child.stdin.destroy();
       return {
         exitCode: exit.code ?? null,
         signal: exit.signal ?? 0,
         cleanupResult: exit.error ? "cleanup_failed" : "terminated",
-        error: exit.error ?? outputError ?? inputError,
+        error: exit.error ?? errors.find(Boolean) ?? inputError,
       };
     });
     const identity = await readProcessStat(child.pid);
@@ -67,7 +78,7 @@ export class IsolatedPtyProcess {
   }
 
   resize(cols, rows) {
-    this.process.resize(cols, rows);
+    if (this.tty) this.process.resize(cols, rows);
     this.cols = cols;
     this.rows = rows;
   }

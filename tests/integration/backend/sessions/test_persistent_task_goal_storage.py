@@ -18,12 +18,10 @@ from app.agents.checkpoint_recovery import GRAPH_EXECUTION_METADATA
 from app.core.path_utils import get_session_path_resolver
 from app.core.session_control_primitives import CONTROL_DATABASE_NAME
 from app.gateway.credentials import load_or_create_gateway_id
-from app.schemas.internal_v2.session_context import SessionContextReadResultDTO
 from app.services.business.session_context_fork_service import SessionContextForkService
 from app.services.infrastructure.persistent_tasks.store import PersistentTaskStore
 from app.services.infrastructure.resource_platform.virtual_resources.session_context import (
-    session_resource_identity,
-    workspace_session_inventory_identity,
+    session_resource_uri,
     workspace_session_inventory_uri,
 )
 from tests.integration.backend.sessions.test_persistent_tasks import (
@@ -727,10 +725,9 @@ async def test_goal_pending_read_checkpoint_resumes_the_original_execution_witho
     case = restart_source_case
     session_id, thread_id, _ = await _target(case)
     workspace_id = case.backends[-1].workspace_id
-    identity = workspace_session_inventory_identity(workspace_id)
     uri = workspace_session_inventory_uri(workspace_id)
     read_response = _tool_reply("invoke_extension_tool", {"tool_name": "read_context", "arguments": {
-        "resource_identity": str(identity), "uri": uri, "scope": "workspace", "view": "inventory",
+        "uri": uri, "view": "inventory",
     }}, "call_goal_pending_read")
     following_responses = [{"content": "旧执行结算后仍可发消息"}] if legacy_checkpoint else [
         _tool_reply("manage_task", {"kind": "goal", "action": "complete"}, "call_goal_resumed_complete"),
@@ -752,7 +749,7 @@ async def test_goal_pending_read_checkpoint_resumes_the_original_execution_witho
             field = "$." + GRAPH_EXECUTION_METADATA
             with closing(sqlite3.connect(database)) as connection, connection:
                 removed = connection.execute(
-                    "UPDATE checkpoints SET metadata_json=json_remove(metadata_json,?) "
+                    "UPDATE checkpoint_runtime SET metadata_json=json_remove(metadata_json,?) "
                     "WHERE json_type(metadata_json,?) IS NOT NULL", (field, field),
                 )
                 assert removed.rowcount > 0
@@ -813,10 +810,12 @@ async def test_goal_pending_read_checkpoint_resumes_the_original_execution_witho
         assert _sql(case.workspace, session_id, thread_id,
                     "SELECT assembly_id,request_hash FROM context_assemblies ORDER BY created_at")[0] == assembly
         read_result = case.tool_result(read_tool)
-        read = SessionContextReadResultDTO.model_validate(read_result)
-        assert str(read.resource_identity) == str(identity) and read.uri == uri
-        assert read.scope == "workspace" and read.view == "inventory" and read.partial_errors == []
-        assert {item.resource_identity for item in read.items} == {session_resource_identity(workspace_id, session_id)}
+        gateway_id = case.client.headers.get("X-Backyard-Gateway-Id")
+        assert read_result["uri"] == workspace_session_inventory_uri(workspace_id, gateway_authority=gateway_id)
+        assert read_result["view"] == "inventory" and read_result["partial_errors"] == []
+        assert not {"resource_identity", "scope"} & read_result.keys()
+        item, = read_result["items"]
+        assert item["uri"] == session_resource_uri(workspace_id, session_id, gateway_authority=gateway_id)
         # 后继模型确实消费原工具结果，不能仅靠最终 Goal 状态证明恢复。
         messages = case.request(complete_call)["messages"]
         carrier, = [message for message in messages if message.get("tool_calls")]

@@ -17,7 +17,7 @@ export class TerminalPtyLifecycle {
     this.releasePromise = null;
   }
 
-  async start() {
+  async start(launch) {
     if (this.ptyProcess) {
       return;
     }
@@ -32,6 +32,7 @@ export class TerminalPtyLifecycle {
       await isolatedPty.start({
         command: this.session.command,
         args: this.session.args,
+        launch,
         options: {
           cwd: resolvedCwd,
           cols: this.session.cols,
@@ -51,6 +52,10 @@ export class TerminalPtyLifecycle {
     }
     this.session.status = "running";
     this.session.startedAt = this.session.startedAt || nowIso();
+    if (launch) {
+      this.session.lastCommandStartedAt = this.session.startedAt;
+      this.session.lastCommandStatus = "running";
+    }
     this.capturePtyIdentity(isolatedPty);
     this.session.markReconciliationStatus("verified");
     this.session.touch();
@@ -69,9 +74,9 @@ export class TerminalPtyLifecycle {
     this.session.markReconciliationStatus(released ? "verified" : "unknown");
     if (error) this.session.releaseReason = "pty_exit_cleanup_failed";
     if (this.session.lastCommandStatus === "running") {
-      // Windows 命令可直接退出其 PTY Shell，来不及打印结束标记。先核实命令确实开始。
-      if (process.platform === "win32" && released && !error && !signal && this.session.exitCode !== null
-          && this.session.commandStartObserved) {
+      // 仅受管命令在启动时设置 running；原生回执和所有输出均已收齐。
+      if (released && !error && !signal && this.session.exitCode !== null) {
+        this.session.status = "completed";
         this.session.finishManagedCommand(this.session.exitCode, this.session.endedAt);
       } else {
         this.session.lastCommandStatus = "exited";
@@ -203,7 +208,7 @@ export class TerminalPtyLifecycle {
     const identity = isolatedPty.processIdentity;
     const group = identity?.processGroupId ?? this.session.processGroupId ?? pid;
     const session = identity?.processSessionId ?? this.session.processSessionId
-      ?? (process.platform === "linux" ? isolatedPty.workerPid : null);
+      ?? (process.platform === "linux" ? (isolatedPty.tty ? isolatedPty.workerPid : pid) : null);
     const started = identity?.processStartTime ?? this.session.processStartTime;
     const changed = this.session.osPid !== pid || this.session.processGroupId !== group
       || this.session.processSessionId !== session || this.session.processStartTime !== started;

@@ -13,7 +13,6 @@ import pytest
 from app.core.session_control_primitives import CONTROL_DATABASE_NAME
 from app.core.session_control_store import SessionControlStore
 from app.services.infrastructure.resource_platform.virtual_resources.session_context import (
-    session_resource_identity,
     session_resource_uri,
 )
 from tests.support.api_helpers import create_session, with_message_run_operation_id
@@ -68,9 +67,8 @@ async def test_management_rotation_expires_cursor_and_restart_preserves_snapshot
     await case.plan(target, [{"content": "rotation-original-answer"}])
     await _message(case, target, "rotation-original-question")
     arguments = {
-        "resource_identity": str(session_resource_identity(case.backend.workspace_id, target)),
         "uri": session_resource_uri(case.backend.workspace_id, target),
-        "scope": "workspace", "view": "messages", "limit": 1,
+        "view": "messages", "limit": 1,
     }
     first = json.loads(await _read(case, source, arguments, "rotation-first"))
     assert first["has_more"] is True and first["next_cursor"].startswith("rc2.")

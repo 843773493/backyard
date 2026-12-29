@@ -36,7 +36,7 @@ from tests.unit.gateway.test_federation_workspace_port import (
 )
 
 
-@pytest.fixture(params=["catalog", "fixed_catalog", "read", "send"])
+@pytest.fixture(params=["catalog", "read", "send"])
 def entrypoint(request: pytest.FixtureRequest) -> str:
     return request.param
 
@@ -50,12 +50,12 @@ def native_path(request: pytest.FixtureRequest) -> str:
 def http_invocation(
     entrypoint: str, http_context: _HTTPContext, read_body: dict[str, object], monkeypatch: pytest.MonkeyPatch,
 ) -> Callable[[], Awaitable[object]]:
-    if entrypoint in {"catalog", "fixed_catalog"}:
+    if entrypoint == "catalog":
         http_context.data = {"request_id": REQUEST_ID, "data": {
             "workspace_id": WORKSPACE_ID, "session_id": TARGET_SESSION, "main_thread_id": TARGET_THREAD,
         }}
-        return lambda: http_context.port.discover_local_sessions(
-            gateway_id="gateway_source", workspace_id=WORKSPACE_ID if entrypoint == "fixed_catalog" else None,
+        return lambda: http_context.port.lookup_main_thread(
+            gateway_id="gateway_source", workspace_id=WORKSPACE_ID,
             session_id=TARGET_SESSION,
         )
     # 固定两轮调用的本地耗时，仍逐字段比较实际发出的请求及剩余超时。
@@ -111,18 +111,18 @@ async def test_workspace_connection_error_preserves_type_cause_and_original_retr
         return await original(client, method, url, **kwargs)
 
     monkeypatch.setattr(httpx.AsyncClient, "request", request)
-    expected_type = FederationError if entrypoint in {"catalog", "fixed_catalog", "send"} else failure_type
+    expected_type = FederationError if entrypoint in {"catalog", "send"} else failure_type
     with pytest.raises(expected_type) as caught:
         await http_invocation()
     assert len(failures) == 1
-    projected = caught.value.__cause__ if entrypoint in {"catalog", "fixed_catalog", "send"} else caught.value
+    projected = caught.value.__cause__ if entrypoint in {"catalog", "send"} else caught.value
     assert projected is not None and projected.__cause__ is failures[0]
     assert native_path in str(failures[0])
     public = str(projected)
     assert native_path not in public and "private" not in public
     assert f"request_id={REQUEST_ID}" in public and f"error_type={failure_type.__name__}" in public
     assert any(record.exc_info and record.exc_info[1] is failures[0] for record in caplog.records)
-    if entrypoint in {"catalog", "fixed_catalog"}:
+    if entrypoint == "catalog":
         assert caught.value.code == FEDERATION_SESSION_MAIN_UNAVAILABLE
         assert "stage=connection" in public and "private" not in json.dumps(caught.value.to_wire())
     else:

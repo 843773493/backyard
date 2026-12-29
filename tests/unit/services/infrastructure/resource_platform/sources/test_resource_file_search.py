@@ -19,6 +19,9 @@ from app.services.infrastructure.resource_platform.navigation_contract import (
 from app.services.infrastructure.resource_platform.sources.resource_navigation import (
     ResourceNavigation,
 )
+from app.services.infrastructure.resource_platform.sources.resource_ripgrep import (
+    Ripgrep,
+)
 from app.services.infrastructure.resource_platform.virtual_resources.resolver import (
     ResourceUriResolveError,
 )
@@ -32,6 +35,20 @@ from tests.unit.services.infrastructure.resource_platform.sources.test_resource_
 from tests.unit.services.infrastructure.resource_platform.sources.test_resource_navigation import (
     navigation_case as navigation_case,  # noqa: PLC0414 - 复用隔离文件owner装配
 )
+
+
+@pytest.fixture
+def matcher_inputs(monkeypatch):
+    """记录交给真实 rg 的文件，区分批次候选与实际返回的命中。"""
+    paths = []
+    search = Ripgrep.search
+
+    def observe(self, files, request, cwd, *, data=None):
+        paths.extend(cwd / name for name in files)
+        yield from search(self, files, request, cwd, data=data)
+
+    monkeypatch.setattr(Ripgrep, "search", observe)
+    return paths
 
 
 @pytest.mark.parametrize("ignore_mode", ["default", "respect", "none"])
@@ -64,32 +81,24 @@ async def test_workspace_root_content_search_prunes_runtime_data_before_scan_bud
 
 
 @pytest.mark.parametrize("synchronous", [False, True])
-async def test_content_cursor_skips_completed_file_bodies(navigation_case, monkeypatch, request, synchronous):
+async def test_content_cursor_skips_completed_file_bodies(navigation_case, matcher_inputs, request, synchronous):
     owner, workspace, uri = navigation_case
     count = 64
     body = "unchanged filler\n" * 4095 + "needle\n"
     names = [f"{index:03}.txt" for index in range(count)]
     for name in names:
         (workspace / name).write_bytes(body.encode("utf-8"))
-    reads = Counter()
-    read_bytes = 0
-    read = owner._read_bytes
-
-    def observed(path, *args, **kwargs):
-        nonlocal read_bytes
-        data = read(path, *args, **kwargs)
-        reads[path.name] += 1
-        read_bytes += len(data)
-        return data
-
-    monkeypatch.setattr(owner, "_read_bytes", observed)
     query = ResourceNavigationRequest(uri=uri, operation="search", search_mode="content", query="needle", limit=1, max_bytes=128 * 1024)
     seen, durations, cursor = [], [], None
     for _ in range(count + 1):
+        prior = len(matcher_inputs)
         started = time.perf_counter()
         payload = query.model_copy(update={"cursor": cursor})
         page = owner.navigate_sync(payload, local_gateway_id=GATEWAY_ID) if synchronous else await owner.navigate(payload, local_gateway_id=GATEWAY_ID)
         durations.append(time.perf_counter() - started)
+        submitted = matcher_inputs[prior:]
+        assert submitted and submitted[0].name == names[len(seen)]
+        assert not {item.name for item in submitted}.intersection(names[:len(seen)])
         seen.extend(hit.uri for hit in page.matches)
         assert len(page.matches) == 1
         cursor = page.next_cursor
@@ -99,25 +108,22 @@ async def test_content_cursor_skips_completed_file_bodies(navigation_case, monke
         assert cursor and page.truncation_reason == "entry_limit"
     else:
         pytest.fail("文件正文分页未收敛")
+    submissions = Counter(path.name for path in matcher_inputs)
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     (context.artifacts_dir / "pagination-measurement.json").write_text(json.dumps({
         "synchronous": synchronous, "files": count, "file_bytes": len(body.encode()), "pages": len(durations),
-        "body_reads": reads.total(), "body_bytes": read_bytes, "page_seconds": durations,
-        "elapsed_seconds": sum(durations), "per_file_reads": dict(reads),
+        "matcher_inputs": len(matcher_inputs), "page_seconds": durations,
+        "elapsed_seconds": sum(durations), "per_file_submissions": dict(submissions),
     }, indent=2), encoding="utf-8")
     assert seen == [uri + "/" + name for name in names]
-    # 下一页可重读自己的锚点，不能再读此前已完成文件的正文。
-    assert reads.total() == count * 2 - 1
-    assert reads[names[0]] == 1 and all(reads[name] == 2 for name in names[1:])
-    assert read_bytes == len(body.encode()) * (count * 2 - 1)
 
 
 @pytest.mark.parametrize("synchronous", [False, True])
 @pytest.mark.skipif(os.name == "nt", reason="此用例验证 POSIX 修改 ctime；Windows ctime 仍可能表示创建时间")
-async def test_consumed_body_change_rejects_cursor_before_any_body_read(navigation_case, monkeypatch, synchronous):
+async def test_current_file_change_rejects_cursor_before_any_body_read(navigation_case, matcher_inputs, synchronous):
     owner, workspace, uri = navigation_case
     first = workspace / "a.txt"
-    first.write_text("needle first")
+    first.write_text("needle first\nneedle next")
     (workspace / "b.txt").write_text("needle second")
     query = ResourceNavigationRequest(uri=uri, operation="search", search_mode="content", query="needle", limit=1)
 
@@ -127,19 +133,18 @@ async def test_consumed_body_change_rejects_cursor_before_any_body_read(navigati
     page = await search(query)
     assert page.next_cursor and [hit.uri for hit in page.matches] == [uri + "/a.txt"]
     before = first.stat()
-    first.write_text("needle other")
+    first.write_text("needle other\nneedle next")
     os.utime(first, ns=(before.st_atime_ns, before.st_mtime_ns))
     assert first.stat().st_size == before.st_size
     assert first.stat().st_ctime_ns != before.st_ctime_ns
-    reads = []
-    monkeypatch.setattr(owner, "_read_bytes", lambda *args, **kwargs: reads.append(args))
+    matcher_inputs.clear()
     with pytest.raises(ResourceFileOperationError) as failure:
         await search(query.model_copy(update={"cursor": page.next_cursor}))
-    assert failure.value.reason == "stale_cursor" and not reads
+    assert failure.value.reason == "stale_cursor" and not matcher_inputs
 
 
 @pytest.mark.parametrize("synchronous", [False, True])
-async def test_unconsumed_body_change_is_visible_without_rereading_prefix(navigation_case, monkeypatch, synchronous):
+async def test_unconsumed_body_change_is_visible_without_rereading_prefix(navigation_case, matcher_inputs, synchronous):
     owner, workspace, uri = navigation_case
     for name in ("a.txt", "b.txt", "c.txt"):
         (workspace / name).write_text("needle old")
@@ -151,17 +156,10 @@ async def test_unconsumed_body_change_is_visible_without_rereading_prefix(naviga
     first = await search(query)
     assert first.next_cursor
     (workspace / "b.txt").write_text("needle updated")
-    reads = []
-    read = owner._read_bytes
-
-    def observed(path, *args, **kwargs):
-        reads.append(path.name)
-        return read(path, *args, **kwargs)
-
-    monkeypatch.setattr(owner, "_read_bytes", observed)
+    matcher_inputs.clear()
     second = await search(query.model_copy(update={"cursor": first.next_cursor}))
     assert [(hit.uri, hit.text) for hit in second.matches] == [(uri + "/b.txt", "needle updated")]
-    assert "a.txt" not in reads and "b.txt" in reads
+    assert workspace / "a.txt" not in matcher_inputs and workspace / "b.txt" in matcher_inputs
 
 
 @pytest.mark.parametrize("synchronous", [False, True])
@@ -191,8 +189,22 @@ async def test_fresh_owner_resumes_file_and_match_position(navigation_case, sync
         for line, column, utf16 in ((1, 3, 4), (1, 10, 11), (2, 1, 1))]
 
 
+async def test_directory_alias_excludes_editor_file_by_logical_uri(navigation_case, symbolic_link):
+    owner, workspace, uri = navigation_case
+    directory = workspace / "real"
+    directory.mkdir()
+    (directory / "edited.txt").write_text("needle disk")
+    (directory / "other.txt").write_text("needle other")
+    symbolic_link(directory, workspace / "alias")
+    root = uri + "/alias"
+    request = ResourceNavigationRequest(uri=root, operation="search", search_mode="content", query="needle",
+        search_options=ResourceNavigationSearchOptions(excluded_resource_uris=(root + "/edited.txt",)))
+    page = await owner.navigate(request, local_gateway_id=GATEWAY_ID)
+    assert [hit.uri for hit in page.matches] == [root + "/other.txt"]
+
+
 @pytest.mark.parametrize("synchronous", [False, True])
-async def test_model_coverage_excludes_body_before_read_count_and_cursor(navigation_case, monkeypatch, synchronous):
+async def test_model_coverage_excludes_body_before_read_count_and_cursor(navigation_case, matcher_inputs, synchronous):
     owner, workspace, uri = navigation_case
     directory = workspace / "model-coverage"
     directory.mkdir()
@@ -201,14 +213,6 @@ async def test_model_coverage_excludes_body_before_read_count_and_cursor(navigat
     for name in ("b.txt", "c.txt"):
         (directory / name).write_text("needle\ncontext")
     root = uri + "/model-coverage"
-    reads = []
-    read = owner._read_bytes
-
-    def observed(path, *args, **kwargs):
-        reads.append(path)
-        return read(path, *args, **kwargs)
-
-    monkeypatch.setattr(owner, "_read_bytes", observed)
     request = ResourceNavigationRequest(uri=root, operation="search", search_mode="content", query="needle", limit=1,
         search_options={"excluded_resource_uris": [root + "/a.txt"], "context_lines": 1})
 
@@ -218,25 +222,25 @@ async def test_model_coverage_excludes_body_before_read_count_and_cursor(navigat
     first = await search(request)
     assert [hit.uri for hit in first.matches] == [root + "/b.txt"]
     assert first.truncated and first.next_cursor and first.truncation_reason == "entry_limit"
-    assert excluded not in reads
+    assert excluded not in matcher_inputs
     assert {line.uri for line in first.contexts} == {root + "/b.txt"}
     # 覆盖文件的磁盘正文改变不应成为这份正文续页的前缀依赖。
     excluded.write_text("needle now exists on disk")
     following = await search(request.model_copy(update={"cursor": first.next_cursor}))
     assert [hit.uri for hit in following.matches] == [root + "/c.txt"]
-    assert not following.truncated and following.next_cursor is None and excluded not in reads
+    assert not following.truncated and following.next_cursor is None and excluded not in matcher_inputs
     changed = ResourceNavigationRequest(**{**request.model_dump(), "cursor": first.next_cursor, "search_options": {}})
     with pytest.raises(ResourceFileOperationError) as failure:
         await search(changed)
     assert failure.value.reason == "invalid_cursor"
-    reads.clear()
+    matcher_inputs.clear()
     exact = await search(request.model_copy(update={"uri": root + "/a.txt"}))
-    assert not exact.matches and not exact.entries and not reads
+    assert not exact.matches and not exact.entries and not matcher_inputs
 
 
 @pytest.mark.parametrize("synchronous", [False, True])
 @pytest.mark.parametrize("mode,query", [("content", "needle"), ("glob", "**/*")])
-async def test_independent_subtree_is_pruned_before_rules_bodies_and_pagination(navigation_case, monkeypatch, synchronous, mode, query):
+async def test_independent_subtree_is_pruned_before_rules_bodies_and_pagination(navigation_case, matcher_inputs, synchronous, mode, query):
     owner, workspace, uri = navigation_case
     directory = workspace / "partition"
     excluded = directory / "a[child]"
@@ -246,14 +250,6 @@ async def test_independent_subtree_is_pruned_before_rules_bodies_and_pagination(
     for name in ("b.txt", "c.txt"):
         (directory / name).write_text("needle", encoding="utf-8")
     root = uri + "/partition"
-    reads = []
-    original = owner._read_bytes
-
-    def observed(path, *args, **kwargs):
-        reads.append(path)
-        return original(path, *args, **kwargs)
-
-    monkeypatch.setattr(owner, "_read_bytes", observed)
     payload = ResourceNavigationRequest(uri=root, operation="search", search_mode=mode, query=query, limit=1,
         search_options=ResourceNavigationSearchOptions(ignore_mode="respect", files_only=True,
             excluded_subtree_uris=(root + "/a%5Bchild%5D",)))
@@ -268,7 +264,7 @@ async def test_independent_subtree_is_pruned_before_rules_bodies_and_pagination(
     second = await search(payload.model_copy(update={"cursor": first.next_cursor}))
     assert [node.uri for node in second.entries] == [root + "/c.txt"]
     assert not second.truncated and second.next_cursor is None
-    assert not any(path.is_relative_to(excluded) for path in reads)
+    assert not any(path.is_relative_to(excluded) for path in matcher_inputs)
     changed = ResourceNavigationRequest(**{**payload.model_dump(), "cursor": first.next_cursor, "search_options": {"files_only": True}})
     with pytest.raises(ResourceFileOperationError) as failure:
         await search(changed)
@@ -281,17 +277,15 @@ async def test_independent_subtree_is_pruned_before_rules_bodies_and_pagination(
     "backyard://another-gateway/workspace/{workspace}/resources/files/root/a.txt",
     "backyard://workspace/{workspace}/resources/files/root/outside.txt",
 ])
-async def test_coverage_rejects_foreign_owner_or_root_before_body_read(navigation_case, monkeypatch, foreign, field):
+async def test_coverage_rejects_foreign_owner_or_root_before_body_read(navigation_case, matcher_inputs, foreign, field):
     owner, workspace, uri = navigation_case
     (workspace / "coverage-root").mkdir()
     (workspace / "coverage-root/a.txt").write_text("needle")
-    reads = []
-    monkeypatch.setattr(owner, "_read_bytes", lambda *args, **kwargs: reads.append(args))
     request = ResourceNavigationRequest(uri=uri + "/coverage-root", operation="search", search_mode="content", query="needle",
         search_options=ResourceNavigationSearchOptions.model_validate({field: [foreign.format(workspace=owner._workspace_id)]}))
     with pytest.raises(ResourceUriResolveError) as failure:
         await owner.navigate(request, local_gateway_id=GATEWAY_ID)
-    assert failure.value.reason_code == "scope_mismatch" and not reads
+    assert failure.value.reason_code == "scope_mismatch" and not matcher_inputs
 
 
 async def test_subtree_cannot_exclude_the_query_root(navigation_case):
@@ -303,7 +297,7 @@ async def test_subtree_cannot_exclude_the_query_root(navigation_case):
 
 @pytest.mark.parametrize("synchronous", [False, True])
 @pytest.mark.parametrize("subtree", [False, True], ids=["model-file", "independent-subtree"])
-async def test_coverage_uses_the_target_filesystem_casing(navigation_case, monkeypatch, synchronous, subtree):
+async def test_coverage_uses_the_target_filesystem_casing(navigation_case, matcher_inputs, synchronous, subtree):
     owner, workspace, uri = navigation_case
     excluded = workspace / "Mixed"
     if subtree:
@@ -318,14 +312,6 @@ async def test_coverage_uses_the_target_filesystem_casing(navigation_case, monke
     field = "excluded_subtree_uris" if subtree else "excluded_resource_uris"
     payload = ResourceNavigationRequest(uri=uri, operation="search", search_mode="content", query="needle", limit=1,
         search_options=ResourceNavigationSearchOptions.model_validate({field: [uri + "/mIXED"], "files_only": True}))
-    reads = []
-    original = owner._read_bytes
-
-    def observed(path, *args, **kwargs):
-        reads.append(path)
-        return original(path, *args, **kwargs)
-
-    monkeypatch.setattr(owner, "_read_bytes", observed)
     seen, cursor = [], None
     for _ in range(4):
         request = payload.model_copy(update={"cursor": cursor})
@@ -343,7 +329,7 @@ async def test_coverage_uses_the_target_filesystem_casing(navigation_case, monke
     assert set(seen) == {uri + "/next.txt", uri + "/tail.txt"} | (set() if aliases_same_file else {covered_uri})
     assert len(seen) == len(set(seen))
     if aliases_same_file:
-        assert not any(path == excluded or path.is_relative_to(excluded) for path in reads)
+        assert not any(path == excluded or path.is_relative_to(excluded) for path in matcher_inputs)
     print(f"native coverage: subtree={subtree}, alias_exists={aliases_same_file}, pages={len(seen)}")
 
 
@@ -534,6 +520,20 @@ async def test_path_filters_prune_excluded_subtree_and_skip_nonincluded_binary(n
     assert [entry.uri for entry in page.entries] == [uri + "/src/main.txt"]
 
 
+@pytest.mark.parametrize("mode,query", [("content", "needle"), ("glob", "*.txt"), ("fuzzy", "txt")])
+async def test_complex_directory_filters_exclude_descendants(navigation_case, matcher_inputs, mode, query):
+    owner, workspace, uri = navigation_case
+    for directory in ("build1", "cache2", "keep"):
+        folder = workspace / "src" / directory / "nested"
+        folder.mkdir(parents=True)
+        (folder / "note.txt").write_text("needle")
+    page = await owner.navigate(ResourceNavigationRequest(uri=uri, operation="search", search_mode=mode, query=query,
+        search_options={"exclude_globs": ["build{1..3}/", "cache[12]"]}), local_gateway_id=GATEWAY_ID)
+    assert [entry.uri for entry in page.entries] == [uri + "/src/keep/nested/note.txt"]
+    if mode == "content":
+        assert matcher_inputs == [workspace / "src/keep/nested/note.txt"]
+
+
 async def test_ignore_mode_preserves_default_and_explicit_none(navigation_case):
     owner, workspace, uri = navigation_case
     (workspace / "node_modules").mkdir()
@@ -578,26 +578,15 @@ def test_unimplemented_or_invalid_options_are_not_silently_dropped(extra):
 
 @pytest.mark.parametrize("synchronous", [False, True])
 @pytest.mark.parametrize("context_lines", [0, 1, 100])
-async def test_context_lines_share_read_and_deduplicate_overlapping_windows(navigation_case, monkeypatch, synchronous, context_lines):
+async def test_context_lines_share_read_and_deduplicate_overlapping_windows(navigation_case, matcher_inputs, synchronous, context_lines):
     owner, workspace, uri = navigation_case
     file = workspace / "text.txt"
     file.write_bytes("🧪before\r\nhit hit\r\nbetween\r\nhit\r\nafter".encode())
-    reads = []
-    read = type(file).open
-
-    def observe(path, *args, **kwargs):
-        if path == file:
-            reads.append(args)
-        return read(path, *args, **kwargs)
-
-    monkeypatch.setattr(type(file), "open", observe)
     request = ResourceNavigationRequest(uri=uri, operation="search", search_mode="content", query="hit",
         search_options={"all_matches": True, "context_lines": context_lines})
     page = owner.navigate_sync(request, local_gateway_id=GATEWAY_ID) if synchronous else await owner.navigate(request, local_gateway_id=GATEWAY_ID)
-    assert len(reads) == 1 and len(page.matches) == 3
+    assert matcher_inputs == [file] and len(page.matches) == 3
     expected = [] if context_lines == 0 else [(1, "🧪before"), (3, "between"), (5, "after")]
-    if context_lines == 100:
-        expected = [(1, "🧪before"), (3, "between"), (4, "hit"), (5, "after"), (2, "hit hit")]
     assert [(line.line, line.text) for line in page.contexts] == expected
     assert all(line.uri == uri + "/text.txt" and not line.truncated for line in page.contexts)
 
@@ -637,12 +626,11 @@ async def test_context_pagination_budget_and_cursor_options(navigation_case, syn
     assert failure.value.reason == "invalid_cursor"
     (workspace / "text.txt").write_text("a" * 3000 + "\nhit\n" + "b" * 3000)
     bounded = request.model_copy(update={"max_response_bytes": 2000})
-    with pytest.raises(ResourceFileOperationError) as failure:
-        if synchronous:
-            owner.navigate_sync(bounded, local_gateway_id=GATEWAY_ID)
-        else:
-            await owner.navigate(bounded, local_gateway_id=GATEWAY_ID)
-    assert failure.value.reason == "response_byte_limit"
+    limited = (owner.navigate_sync(bounded, local_gateway_id=GATEWAY_ID) if synchronous
+               else await owner.navigate(bounded, local_gateway_id=GATEWAY_ID))
+    assert limited.coverage == "partial" and limited.truncation_reason == "response_byte_limit"
+    assert limited.truncated and not limited.matches and limited.next_cursor is None
+    assert len(limited.model_dump_json().encode()) <= bounded.max_response_bytes
 
 
 @pytest.mark.parametrize("options,mode", [({"context_lines": -1}, "content"), ({"context_lines": 101}, "content"),

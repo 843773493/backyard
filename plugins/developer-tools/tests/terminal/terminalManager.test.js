@@ -112,6 +112,40 @@ test("取消证明不被终端历史配额回收，已有created意图不能取�
   assert.equal(manager.get(id), present);
 });
 
+test("短命令等待退出时放开创建锁，已发传输票据不能直接回收", async (t) => {
+  const manager = createManager({ workspaceRoot: createTerminalTestWorkspace(), workspaceId: "00000000-0000-4000-8000-000000000001" });
+  const waiting = Promise.withResolvers();
+  const exit = Promise.withResolvers();
+  t.mock.method(TerminalPtyLifecycle.prototype, "start", async function (launch) {
+    this.session.status = "running";
+    this.session.markReconciliationStatus("verified");
+    if (!launch) return;
+    this.session.lastCommandStatus = "running";
+    this.ptyProcess = { waitForExit: async () => {
+      waiting.resolve();
+      await exit.promise;
+      await this.handlePtyExit({ exitCode: 0, cleanupResult: "terminated" });
+    } };
+  });
+  const options = { workspaceId: manager.workspaceId, ownerRevision: 1 };
+  const terminalId = `term_${randomUUID().replaceAll("-", "")}`;
+  const creating = manager.create({ ...options, terminalId,
+    managed: { command: "pwd", login: false, shell: null, tty: false, finish_within_ms: 200 } });
+  await waiting.promise;
+  try {
+    const second = await manager.create({ ...options, terminalId: `term_${randomUUID().replaceAll("-", "")}` });
+    assert.equal(second.status, "running");
+    const grant = manager.issueTransportGrant(terminalId, { ownerRevision: 1, association: null });
+    manager.consumeTransportGrant(terminalId, grant.grant_token);
+  } finally {
+    exit.resolve();
+  }
+  const result = await creating;
+  assert.equal(result.status, "completed");
+  assert.equal(result.completion_observed_by_model, false);
+  assert.equal(result.completed_output, undefined);
+});
+
 test("原生创建之前必须等待同一unknown意图发布", async (t) => {
   const manager = createManager({ workspaceRoot: createTerminalTestWorkspace(), workspaceId: "00000000-0000-4000-8000-000000000001" });
   const terminalId = `term_${randomUUID().replaceAll("-", "")}`;

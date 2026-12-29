@@ -116,7 +116,7 @@ class TerminalTransportFake:
     async def read_terminal(self, terminal_id: str, **kwargs) -> dict[str, object]:
         return {"terminal": dict(self.records[terminal_id]), "output": "", "sequence": 0, "decoder_state": "text"}
 
-    async def write_terminal(self, *, terminal_id: str, data: str, source: str, command: str | None) -> dict[str, object]:
+    async def write_terminal(self, *, terminal_id: str, data: str, source: str) -> dict[str, object]:
         self.records[terminal_id]["buffer"] = data
         return dict(self.records[terminal_id])
 

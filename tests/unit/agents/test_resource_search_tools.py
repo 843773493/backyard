@@ -133,15 +133,22 @@ async def test_skill_search_is_encoded_bounded_and_does_not_write_sources(search
 @pytest.mark.parametrize("synchronous", [False, True])
 async def test_search_limits_and_runtime_media_exclusions_are_explicit(search_case, synchronous):
     workspace, _, tools = search_case
-    for directory in (".git", "node_modules", ".bkyd"):
+    for directory in (".git", "node_modules"):
         (workspace / "src" / directory).mkdir()
         (workspace / "src" / directory / "hidden.txt").write_text("needle HIDDEN")
+    # 根直属 .bkyd 属于运行数据；普通子目录中的同名文件夹仍可搜索。
+    (workspace / ".bkyd/hidden.txt").write_text("needle HIDDEN")
+    (workspace / "src/.bkyd").mkdir()
+    (workspace / "src/.bkyd/nested.txt").write_text("needle nested")
     (workspace / "src/.ignore").write_text(".git/\nnode_modules/\n")
     (workspace / "src/media.png").write_bytes(b"\xffneedle")
     (workspace / "src/binary.bin").write_bytes(b"\0needle")
     (workspace / "src/file.txt").write_text("needle\n")
     result = await _search(tools, "grep", "src", "needle", synchronous, output_mode="content")
     assert result.status == "success" and "file.txt" in result.content and "HIDDEN" not in result.content
+    assert "/src/.bkyd/nested.txt" in result.content
+    root = await _search(tools, "grep", ".", "needle", synchronous, output_mode="content")
+    assert root.status == "success" and "/src/.bkyd/nested.txt" in root.content and "HIDDEN" not in root.content
     assert all(not entry["uri"].endswith(("/media.png", "/binary.bin")) for entry in json.loads(result.content)["entries"])
     assert json.loads(result.content)["coverage"] == "partial"
     # 模型不再暴露内部预算；有界原导航的预算行为由owner测试覆盖。

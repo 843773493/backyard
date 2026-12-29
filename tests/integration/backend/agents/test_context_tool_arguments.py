@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 
 from app.services.infrastructure.resource_platform.virtual_resources.session_context import (
-    workspace_session_inventory_identity,
+    session_resource_uri,
     workspace_session_inventory_uri,
 )
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
@@ -36,12 +36,9 @@ async def test_context_tools_publish_closed_schema_and_pair_argument_errors(
     assert response.status_code == 200, response.text
     thread = response.json()["data"]["thread_id"]
     workspace_id = case.container.session_context_query_service.workspace_id
-    identity = {
-        "resource_identity": str(workspace_session_inventory_identity(workspace_id)),
-        "uri": workspace_session_inventory_uri(workspace_id), "scope": "workspace",
-    }
-    valid_read = {**identity, "view": "inventory", "limit": "7"}
-    valid_search = {**identity, "query": marker, "sources": ["session_catalog"], "max_results": "7"}
+    uri = f"backyard://workspace/{workspace_id}"
+    valid_read = {"uri": uri, "limit": "7"}
+    valid_search = {"uri": uri, "query": marker, "sources": ["session_catalog"], "max_results": "7"}
     unknown_key = "/private/context/argument.json"
     operations = [
         ("search_tools", {"tool_ids": ["read_context", "search_context"]}),
@@ -75,6 +72,7 @@ async def test_context_tools_publish_closed_schema_and_pair_argument_errors(
     for definition in definitions:
         assert definition["schema_state"] == "inline_complete"
         assert definition["input_schema"]["additionalProperties"] is False
+        assert not {"scope", "resource_identity"} & definition["input_schema"]["properties"].keys()
     for index in (1, 3):
         error = results[index]["content"]
         assert "参数校验失败" in error and "stage=extension-tool-arguments" in error
@@ -83,11 +81,17 @@ async def test_context_tools_publish_closed_schema_and_pair_argument_errors(
         ]
         assert "private" not in error and "argument.json" not in error
     read_result = json.loads(results[2]["content"])
-    assert read_result["uri"] == identity["uri"] and read_result["view"] == "inventory"
-    assert any(item["data"]["session_id"] == target_session for item in read_result["items"])
+    inventory = workspace_session_inventory_uri(workspace_id, gateway_authority=case.gateway_id)
+    target_uri = session_resource_uri(workspace_id, target_session, gateway_authority=case.gateway_id)
+    assert read_result["uri"] == inventory and read_result["view"] == "inventory"
+    item, = [item for item in read_result["items"] if item["uri"] == target_uri]
+    assert not {"session_id", "workspace_id"} & item["data"].keys()
     search_result = json.loads(results[4]["content"])
-    assert search_result["uri"] == identity["uri"] and search_result["query"] == marker
-    assert any(marker in match["preview"] for match in search_result["matches"])
+    assert search_result["uri"] == inventory and search_result["query"] == marker
+    match, = [match for match in search_result["matches"] if marker in match["preview"]]
+    assert match["uri"] == item["uri"]
+    for reference in (read_result, item, search_result, match):
+        assert not {"resource_identity", "scope"} & reference.keys()
 
     # 只冷读产品实际生成的 canonical 与 assembly，不替产品补建执行状态。
     with RolloutCheckpointSaver(case.workspace / ".bkyd/sessions") as cold:

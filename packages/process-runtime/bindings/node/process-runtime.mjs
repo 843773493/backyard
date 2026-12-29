@@ -21,7 +21,7 @@ async function collectStream(stream, limit) {
 
 export async function spawnOwnedProcess(executable, command, {
   cwd, env, stdin = 'pipe', stdout = 'pipe', stderr = 'pipe', startupTimeout = 10_000, pty,
-  requireProcessTree = false, allowWindowsBreakaway = false, extraPipes = false,
+  requireProcessTree = false, allowWindowsBreakaway = false, extraPipes = false, windowsVerbatimArguments = false,
 } = {}) {
   if (!command.length) throw new TypeError('受管进程命令不能为空');
   const ptyFlags = pty ? ['--pty', ...ptyDimensions(pty.cols, pty.rows).map(String)] : [];
@@ -35,6 +35,9 @@ export async function spawnOwnedProcess(executable, command, {
   const startedAt = performance.now();
   const process = spawn(executable, [String(controlFd), String(controlFd + 1), ...isolationFlags,
     ...(extraPipes ? ['--extra-pipes'] : []), ...ptyFlags, '--', ...command], {
+    // 原样传递调用方已编码的 Windows 命令行时，监督器自身的路径仍需单独引用。
+    ...(windowsVerbatimArguments && globalThis.process.platform === 'win32'
+      ? { windowsVerbatimArguments: true, argv0: `"${executable}"` } : {}),
     cwd, env, detached: true, windowsHide: true, stdio: [stdin, stdout, stderr, ...extra, 'pipe', 'pipe'],
   });
   const owner = process.stdio[controlFd];

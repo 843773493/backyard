@@ -1,9 +1,7 @@
 import { t } from '../../../../shared/core/i18n/index.js';
 import type { Dispatch, ReactNode, SetStateAction } from "react";
-import {
-  extractSessionIdFromClipboardText,
-  isSessionId,
-} from "../../state/session/sessionInformation";
+import { catalogResourceUri, workspaceOwnerFromKey } from "../../api/workspaceIdentity";
+import { catalogIdFromClipboard } from "../../state/session/sessionInformation";
 import { copyTextToClipboard, readTextFromClipboard } from "../../utils/clipboard";
 import AnchoredOverlay from "../overlays/AnchoredOverlay";
 import WarmActionDialog from "../overlays/WarmActionDialog";
@@ -47,20 +45,6 @@ export type SessionResourceDialog =
       nodeId: string;
       name: string;
     };
-
-function extractFolderIdFromClipboardText(text: string): string {
-  const match = text.trim().match(
-    // 后端 canonical：folder 与 session 同表、id 一律 ses_ + 32 位小写 hex
-    // （app/core/session_catalog_store.py:create_folder 调 validate_session_id），
-    // 后端从不产出任何其它文件夹专用前缀。这里收敛到 ses_ 并复用唯一校验器
-    // isSessionId，不再自持文件夹专用正则。
-    /(?:^|[^A-Za-z0-9_-])(ses_[0-9a-f]{32})(?:$|[^A-Za-z0-9_-])/,
-  );
-  if (!match || !isSessionId(match[1])) {
-    throw new Error(t('navigation.clipboard.folderIdRequired'));
-  }
-  return match[1];
-}
 
 interface SessionResourceOverlaysProps {
   workspaceFolderMenu: WorkspaceFolderContextMenu | null;
@@ -243,18 +227,19 @@ export default function SessionResourceOverlays({
           {canonicalFolderMenu ? <button type="button" role="menuitem" onClick={() => {
             const target = canonicalFolderMenu;
             setFolderMenu(null);
-            void copyTextToClipboard(target.folderId)
-              .then(() => onStatusChange(t('navigation.clipboard.sessionFolderIdCopied', target.folderId)))
-              .catch((error) => handleError(t('navigation.clipboard.folderIdFailed'), error));
+            const uri = catalogResourceUri(workspaceOwnerFromKey(target.workspaceId), "folder", target.folderId);
+            void copyTextToClipboard(uri)
+              .then(() => onStatusChange(t("navigation.clipboard.uriCopied", uri)))
+              .catch((error) => handleError(t("navigation.clipboard.folderUriFailed"), error));
           }}>
             <span className="codicon codicon-copy agent-sessions-menu-item-icon" aria-hidden="true" />
-            <span className="agent-sessions-menu-item-label">{t('navigation.clipboard.copyFolderId')}</span>
+            <span className="agent-sessions-menu-item-label">{t('navigation.clipboard.copyUri')}</span>
           </button> : null}
           <button type="button" role="menuitem" title={t('navigation.clipboard.moveSessionHint')} onClick={() => {
             const target = folderMenu;
             setFolderMenu(null);
             void readTextFromClipboard()
-              .then(extractSessionIdFromClipboardText)
+              .then(text => catalogIdFromClipboard(text, target.workspaceId, "session"))
               .then((sessionId) => explorer.assignSessionFolder(
                 target.workspaceId,
                 sessionId,
@@ -271,7 +256,7 @@ export default function SessionResourceOverlays({
             const target = canonicalFolderMenu;
             setFolderMenu(null);
             void readTextFromClipboard()
-              .then(extractFolderIdFromClipboardText)
+              .then(text => catalogIdFromClipboard(text, target.workspaceId, "folder"))
               .then((targetFolderId) => explorer.moveSessionFolder(
                 target.workspaceId,
                 target.folderId,

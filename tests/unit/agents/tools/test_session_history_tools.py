@@ -59,8 +59,14 @@ REMOTE_WORKSPACE = "33333333-3333-4333-8333-333333333333"
 
 
 def _session_input(workspace_id: str = WORKSPACE_ID) -> dict[str, str]:
-    return {"resource_identity": str(session_resource_identity(workspace_id, TARGET_SESSION)),
-            "uri": session_resource_uri(workspace_id, TARGET_SESSION), "scope": "workspace"}
+    return {"uri": session_resource_uri(workspace_id, TARGET_SESSION)}
+
+
+def _session_result() -> SessionContextReadResultDTO:
+    return SessionContextReadResultDTO(
+        resource_identity=session_resource_identity(WORKSPACE_ID, TARGET_SESSION),
+        uri=session_resource_uri(WORKSPACE_ID, TARGET_SESSION), scope="workspace", view="overview", revision="frozen",
+    )
 
 
 class QueryProbe:
@@ -110,7 +116,7 @@ def history_context(communication_probe, communication_invocation):
 
 async def test_session_read_uses_durable_communication_owner(history_context, communication_probe):
     arguments = _session_input()
-    communication_probe.read_result = SessionContextReadResultDTO.model_validate({**arguments, "view": "overview", "revision": "frozen"})
+    communication_probe.read_result = _session_result()
     result = json.loads(await create_read_context_tool(history_context).ainvoke(arguments))
     assert result["revision"] == "frozen"
     operation, call = communication_probe.calls[0]
@@ -126,7 +132,7 @@ async def test_search_preserves_resource_identity_without_gateway_route_mapping(
     assert result["revision"] == "remote-search" and result["uri"] == arguments["uri"]
     route, request = history_context.workspace_session_context_client.calls[0]
     assert route == "resource-search" and request.uri == arguments["uri"]
-    assert request.resource_identity == arguments["resource_identity"]
+    assert request.resource_identity == session_resource_identity(REMOTE_WORKSPACE, TARGET_SESSION)
 
 
 async def test_local_search_keeps_current_workspace_query(history_context):
@@ -171,8 +177,7 @@ async def test_cursor_tool_error_keeps_original_reason_and_request(history_conte
     monkeypatch.setattr(service, f"{operation}_resource_context" if remote else f"{operation}_context", query)
     tool = create_read_context_tool(history_context) if operation == "read" else create_search_context_tool(history_context)
     workspace_id = REMOTE_WORKSPACE if remote else WORKSPACE_ID
-    arguments = {"resource_identity": str(workspace_session_inventory_identity(workspace_id)),
-                 "uri": workspace_session_inventory_uri(workspace_id), "scope": "workspace", "cursor": "old"}
+    arguments = {"uri": workspace_session_inventory_uri(workspace_id), "cursor": "old"}
     arguments.update({"view": "inventory"} if operation == "read" else {"query": "needle"})
     token = set_current_request_id("req_invalid_context_cursor")
     try:
@@ -187,8 +192,7 @@ async def test_cursor_tool_error_keeps_original_reason_and_request(history_conte
 async def test_gateway_inventory_requires_current_gateway_identity(history_context):
     token = set_current_gateway_id("gateway_4d6aaa9a55e0dcf999456634e90e0f67")
     try:
-        arguments = {"resource_identity": str(gateway_session_inventory_identity("gateway_4d6aaa9a55e0dcf999456634e90e0f67")),
-                     "uri": gateway_session_inventory_uri("gateway_4d6aaa9a55e0dcf999456634e90e0f67"), "scope": "gateway", "view": "inventory"}
+        arguments = {"uri": gateway_session_inventory_uri("gateway_4d6aaa9a55e0dcf999456634e90e0f67")}
         result = json.loads(await create_read_context_tool(history_context).ainvoke(arguments))
         assert result["revision"] == "gateway-read"
         assert history_context.workspace_session_context_client.calls[0][0] == "gateway-read"
@@ -197,10 +201,9 @@ async def test_gateway_inventory_requires_current_gateway_identity(history_conte
 
 
 async def test_workspace_inventory_keeps_cold_query(history_context):
-    arguments = {"resource_identity": str(workspace_session_inventory_identity(WORKSPACE_ID)),
-                 "uri": workspace_session_inventory_uri(WORKSPACE_ID), "scope": "workspace", "view": "inventory"}
+    arguments = {"uri": workspace_session_inventory_uri(WORKSPACE_ID)}
     result = json.loads(await create_read_context_tool(history_context).ainvoke(arguments))
-    assert result["revision"] == "local-read"
+    assert result["revision"] == "local-read" and result["view"] == "inventory"
     assert history_context.session_context_query_service.calls[0][0] == "read"
 
 
@@ -215,21 +218,18 @@ async def test_read_rejects_non_backyard_resource_as_tool_error(history_context)
 @pytest.mark.parametrize("identity", [
     "/private/context/resource-id", r"C:\private\context\resource-id", r"\\target\private\context\resource-id",
 ])
-@pytest.mark.parametrize("operation", ["read", "search"])
 @pytest.mark.parametrize("enveloped", [False, True])
 async def test_context_identity_rejection_keeps_path_out_of_model_result_and_allows_correction(
     history_context, communication_probe, caplog: pytest.LogCaptureFixture,
-    identity: str, operation: str, enveloped: bool,
+    identity: str, enveloped: bool,
 ):
     valid = _session_input()
-    communication_probe.read_result = SessionContextReadResultDTO.model_validate({**valid, "view": "overview", "revision": "frozen"})
-    if operation == "search":
-        valid["query"] = "needle"
-    target = (create_read_context_tool if operation == "read" else create_search_context_tool)(history_context)
+    communication_probe.read_result = _session_result()
+    target = create_read_context_tool(history_context)
     tool = create_extension_tool_invoker_tool(
         [target], catalog_binding_resolver=create_extension_catalog_resolver_from_tools([target]),
     ) if enveloped else target
-    invalid = {**valid, "resource_identity": identity}
+    invalid = {**valid, "assembly_ref": identity}
     call = {"type": "tool_call", "id": "invalid-resource-identity", "name": tool.name,
             "args": {"tool_name": target.name, "arguments": invalid} if enveloped else invalid}
     result = await tool.ainvoke(call)
@@ -239,7 +239,7 @@ async def test_context_identity_rejection_keeps_path_out_of_model_result_and_all
     assert identity not in result.text and "private" not in result.model_dump_json()
     assert communication_probe.calls == history_context.session_context_query_service.calls == []
     assert history_context.workspace_session_context_client.calls == []
-    assert invalid == {**valid, "resource_identity": identity}
+    assert invalid == {**valid, "assembly_ref": identity}
     diagnostic, = [record.getMessage() for record in caplog.records if record.name == failures.logger.name]
     assert "ValueError: ResourceIdentity resource_identity 不得携带路径/URI/credential 形态" in diagnostic
     assert f"被拒绝的 ResourceIdentity resource_identity: {identity!r}" in diagnostic
@@ -249,8 +249,8 @@ async def test_context_identity_rejection_keeps_path_out_of_model_result_and_all
     corrected = await tool.ainvoke(call)
     assert isinstance(corrected, ToolMessage) and corrected.status == "success"
     assert (corrected.name, corrected.tool_call_id) == (tool.name, call["id"])
-    assert json.loads(corrected.text)["resource_identity"] == valid["resource_identity"]
-    assert len(communication_probe.calls if operation == "read" else history_context.session_context_query_service.calls) == 1
+    assert json.loads(corrected.text)["uri"] == _session_input()["uri"]
+    assert len(communication_probe.calls) == 1
 
 
 async def test_identity_diagnostic_write_failure_preserves_rejection_and_next_call(
@@ -267,10 +267,10 @@ async def test_identity_diagnostic_write_failure_preserves_rejection_and_next_ca
 
     monkeypatch.setattr(failures.logger, "error", blocked_sink)
     valid = _session_input()
-    communication_probe.read_result = SessionContextReadResultDTO.model_validate({**valid, "view": "overview", "revision": "frozen"})
+    communication_probe.read_result = _session_result()
     tool = create_read_context_tool(history_context)
     result = await tool.ainvoke({"type": "tool_call", "id": "diagnostic-failed", "name": tool.name,
-                                "args": {**valid, "resource_identity": "/private/context/resource-id"}})
+                                "args": {**valid, "assembly_ref": "/private/context/resource-id"}})
     assert isinstance(result, ToolMessage) and result.status == "error"
     assert result.text == (
         "ResourceIdentity resource_identity 不得携带路径/URI/credential 形态, diagnostic_sink_error=NotADirectoryError"
@@ -308,14 +308,14 @@ async def test_custom_invoker_exposes_observation_snapshot_error(history_context
 @pytest.mark.parametrize("operation", ["read", "search"])
 @pytest.mark.parametrize("enveloped", [False, True])
 @pytest.mark.parametrize("unknown_key", [
-    "unexpected", "/private/context/argument.json", r"C:\private\context\argument.json",
+    "resource_identity", "scope", "unexpected", "/private/context/argument.json", r"C:\private\context\argument.json",
     r"\\server\context\argument.json",
 ])
 async def test_context_tools_reject_unknown_arguments_before_owner_and_allow_correction(
     history_context, communication_probe, operation: str, enveloped: bool, unknown_key: str,
 ):
     identity = _session_input()
-    communication_probe.read_result = SessionContextReadResultDTO.model_validate({**identity, "view": "overview", "revision": "frozen"})
+    communication_probe.read_result = _session_result()
     target = (create_read_context_tool if operation == "read" else create_search_context_tool)(history_context)
     tool = create_extension_tool_invoker_tool(
         [target], catalog_binding_resolver=create_extension_catalog_resolver_from_tools([target]),
@@ -367,7 +367,8 @@ async def test_session_read_without_owner_fails_loudly(history_context):
 
 def test_read_schema_contains_only_business_parameters(history_context):
     schema = export_model_tool_json_schema(create_read_context_tool(history_context))["properties"]
-    assert {"resource_identity", "uri", "scope", "cursor", "revision"} <= schema.keys()
+    assert {"uri", "cursor", "revision"} <= schema.keys()
+    assert not {"resource_identity", "scope"} & schema.keys()
     assert not {"resource", "workspace_id", "source_call_id", "thread_id", "observation_id"} & schema.keys()
 
 
@@ -375,9 +376,7 @@ def test_read_schema_contains_only_business_parameters(history_context):
 @pytest.mark.parametrize("operation", ["read", "search"])
 async def test_remote_workspace_inventory_uses_resource_relay(history_context, authority, operation):
     arguments = {
-        "resource_identity": str(workspace_session_inventory_identity(REMOTE_WORKSPACE)),
         "uri": workspace_session_inventory_uri(REMOTE_WORKSPACE, gateway_authority=authority),
-        "scope": "workspace",
     }
     if operation == "search":
         arguments["query"] = "ALPHA"
@@ -390,7 +389,7 @@ async def test_remote_workspace_inventory_uses_resource_relay(history_context, a
     name, request = history_context.workspace_session_context_client.calls[0]
     assert name == f"resource-{operation}"
     assert request.uri == arguments["uri"]
-    assert request.resource_identity == arguments["resource_identity"]
+    assert request.resource_identity == workspace_session_inventory_identity(REMOTE_WORKSPACE)
     assert history_context.session_context_query_service.calls == []
 
 
@@ -401,7 +400,7 @@ async def test_gateway_context_search_uses_shared_query_and_preserves_target(his
     try:
         uri = gateway_session_inventory_uri(target, gateway_authority=target if remote else None)
         result = json.loads(await create_search_context_tool(history_context).ainvoke({
-            "resource_identity": str(gateway_session_inventory_identity(target)), "uri": uri, "scope": "gateway",
+            "uri": uri,
             "query": "needle", "sources": ["session_information"], "match_mode": "regex",
             "case_sensitive": True, "max_results": 3, "max_chars": 2048,
         }))
@@ -412,6 +411,7 @@ async def test_gateway_context_search_uses_shared_query_and_preserves_target(his
     assert operation == "gateway-search"
     assert query.source_gateway_id == origin and query.resource_target.gateway_id == target
     assert query.resource_target.uri == uri
+    assert query.resource_target.resource_identity == gateway_session_inventory_identity(target)
     assert query.resource_search.scope.mode == "all" and query.resource_search.max_results == 3
     domain, = query.resource_search.queries
     assert (domain.category, domain.operation, domain.match_mode, domain.limit) == ("context", "content", "regex", 3)
@@ -424,8 +424,41 @@ async def test_gateway_context_search_rejects_global_paging(history_context, fie
     tool = create_search_context_tool(history_context)
     token = set_current_gateway_id("gateway_" + "a" * 32)
     try:
-        result = await tool.ainvoke({"resource_identity": str(gateway_session_inventory_identity("gateway_" + "a" * 32)),
-            "uri": gateway_session_inventory_uri("gateway_" + "a" * 32), "scope": "gateway", "query": "needle", field: value})
+        result = await tool.ainvoke({"uri": gateway_session_inventory_uri("gateway_" + "a" * 32), "query": "needle", field: value})
     finally:
         reset_current_gateway_id(token)
     assert "continuations" in result and history_context.workspace_session_context_client.calls == []
+
+
+@pytest.mark.parametrize("remote", [False, True])
+async def test_workspace_uri_keeps_gateway_for_same_workspace_id(history_context, remote):
+    local = "gateway_" + "a" * 32
+    target = "gateway_" + "b" * 32 if remote else local
+    token = set_current_gateway_id(local)
+    try:
+        uri = f"backyard://{target}/workspace/{WORKSPACE_ID}"
+        read = json.loads(await create_read_context_tool(history_context).ainvoke({"uri": uri}))
+        search = json.loads(await create_search_context_tool(history_context).ainvoke({"uri": uri, "query": "test"}))
+        assert read["view"] == "inventory"
+        for result in (read, search):
+            assert result["uri"] == workspace_session_inventory_uri(WORKSPACE_ID, gateway_authority=target)
+            assert not {"resource_identity", "scope"} & result.keys()
+        assert len(history_context.workspace_session_context_client.calls) == (2 if remote else 0)
+        assert len(history_context.session_context_query_service.calls) == (0 if remote else 2)
+    finally:
+        reset_current_gateway_id(token)
+
+
+@pytest.mark.parametrize("uri", [
+    f"backyard://workspace/{WORKSPACE_ID}/resources/files/root",
+    f"backyard://workspace/{WORKSPACE_ID}/resources/session/inventory",
+    f"backyard://workspace/{WORKSPACE_ID}/resources/session/{TARGET_SESSION}/threads/thr_1",
+    "backyard://gateway_other/gateway/gateway_target/resources/session/inventory",
+    "backyard://user/user_local/resources/session/example",
+])
+async def test_context_uri_rejects_wrong_resource_before_routing(history_context, communication_probe, uri):
+    for tool, args in [(create_read_context_tool(history_context), {}), (create_search_context_tool(history_context), {"query": "x"})]:
+        result = await tool.ainvoke({"type": "tool_call", "id": "bad", "name": tool.name, "args": {"uri": uri, **args}})
+        assert isinstance(result, ToolMessage) and result.status == "error"
+    assert communication_probe.calls == history_context.session_context_query_service.calls == []
+    assert history_context.workspace_session_context_client.calls == []

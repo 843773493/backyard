@@ -322,6 +322,43 @@ async def test_partial_change_only_dispatches_selected_completion_without_orphan
 
 
 @pytest.mark.asyncio
+async def test_scan_conflict_retries_without_disconnect(
+    terminal_client: _FakeTerminalClient,
+    terminal_completion_notification_service: TerminalCompletionNotificationService,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service = terminal_completion_notification_service
+    connections = 0
+    calls = []
+    reconciled = asyncio.Event()
+
+    async def changes():
+        nonlocal connections
+        connections += 1
+        yield None
+        yield frozenset({"next"})
+        await asyncio.Event().wait()
+
+    async def scan(resource_ids=None):
+        calls.append(resource_ids)
+        if len(calls) == 1:
+            raise steering_module.ResourceConflict("列表已变化")
+        if resource_ids is None:
+            reconciled.set()
+
+    monkeypatch.setattr(terminal_client, "runtime_changes", changes)
+    monkeypatch.setattr(service, "scan_once", scan)
+    service._reconnect_delay_seconds = 0.05
+    await service.start()
+    try:
+        await asyncio.wait_for(reconciled.wait(), 1)
+        assert connections == 1
+        assert calls == [None, frozenset({"next"}), None]
+    finally:
+        await service.shutdown()
+
+
+@pytest.mark.asyncio
 async def test_continuous_partial_events_do_not_postpone_periodic_full_reconciliation(
     terminal_client: _FakeTerminalClient,
     terminal_completion_notification_service: TerminalCompletionNotificationService,

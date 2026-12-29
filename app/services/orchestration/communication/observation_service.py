@@ -331,7 +331,11 @@ class CommunicationObservationService:
                     elif isinstance(destination, str):
                         target = await service._resolve_operation_target(source, None, None, destination)
                     else:
-                        target = (await service.resolve_main(source, destination.uri, destination.scope_id)).target
+                        assert destination.session_id is not None
+                        target = (await service._transport.resolve_main(
+                            source=source, gateway_id=destination.gateway_authority or source.gateway_id,
+                            workspace_id=destination.scope_id, session_id=destination.session_id,
+                        )).target
                 except _DELETED as error:
                     raise RemoteObservationError("target-deleted") from error
                 frozen_query = {"read": {**query, "resource_identity": session_resource_identity(target.workspace_id, target.session_id), "uri": session_resource_uri(target.workspace_id, target.session_id, gateway_authority=None if target.gateway_id == source.gateway_id else target.gateway_id), "cursor": None}} if operation == "read" else {**query, "deadline": asdict(freeze_wait_deadline(clock=self._clock, timeout_seconds=cast(int, query["timeout_seconds"])))}

@@ -27,6 +27,7 @@ interface HarnessHandle {
 }
 
 function createHarness(options: {
+  canStillMove?: () => boolean;
   navigationNodes: WorkspaceNavigationNode[];
   explorer: Partial<SessionResourceExplorerController>;
   handleError: (prefix: string, error: unknown) => void;
@@ -38,6 +39,7 @@ function createHarness(options: {
   const handle: HarnessHandle = { navigation: null as never };
   function Harness(): React.ReactNode {
     handle.navigation = useSessionResourceTreeNavigation({
+      canStillMove: options.canStillMove ?? (() => true),
       explorer: options.explorer as SessionResourceExplorerController,
       navigationNodes: options.navigationNodes,
       handleError: options.handleError,
@@ -77,6 +79,49 @@ function dragEvent(clientY = 0): FakeDragEvent {
     preventDefault: () => undefined,
   };
 }
+
+describe("导航树剪切粘贴", () => {
+  test("文本编辑不接管；跨工作区粘贴保留来源，失效后拒绝提交，重新剪切只移动一次", async () => {
+    const moves: unknown[][] = [];
+    const errors: string[] = [];
+    let current = true;
+    const { handle, renderer } = createHarness({
+      navigationNodes: [],
+      canStillMove: () => current,
+      explorer: { moveCatalogNode: async (...args) => { moves.push(args); } },
+      handleError: (_, error) => errors.push(errorMessage(error)),
+    });
+    const source = { kind: "session" as const, nodeId: "same", sessionId: "same", workspaceId: "A", parentNodeId: null };
+    const row = (workspaceId: string, nodeId: string) => handle.navigation.moveRow({ ...source, workspaceId, nodeId, sessionId: nodeId }, true);
+    const key = (value: string, editing = false) => {
+      const target = { closest: () => null };
+      return { key: value, ctrlKey: true, target, currentTarget: editing ? {} : target, nativeEvent: {},
+        stopPropagation() {}, preventDefault() { if (editing) throw new Error("输入框快捷键被拦截"); } } as unknown as React.KeyboardEvent<HTMLElement>;
+    };
+    act(() => row("A", "same").onKeyDown(key("x")));
+    expect(row("A", "same")["data-cut"]).toBe(true);
+    expect(row("B", "same")["data-cut"]).toBeUndefined();
+    act(() => row("A", "parent").onKeyDown(key("v", true)));
+    act(() => row("B", "parent").onKeyDown(key("v")));
+    expect(errors).toHaveLength(1);
+    expect(row("A", "same")["data-cut"]).toBe(true);
+    current = false;
+    act(() => row("A", "parent").onKeyDown(key("v")));
+    expect(errors).toHaveLength(2);
+    expect(row("A", "same")["data-cut"]).toBeUndefined();
+    expect(moves).toEqual([]);
+    current = true;
+    act(() => row("A", "same").onKeyDown(key("x")));
+    await act(async () => {
+      const paste = row("A", "parent").onKeyDown;
+      paste(key("v"));
+      paste(key("v"));
+    });
+    expect(moves).toEqual([["A", "same", "parent", null]]);
+    expect(row("A", "same")["data-cut"]).toBeUndefined();
+    act(() => renderer.unmount());
+  });
+});
 
 describe("useSessionResourceTreeNavigation 导航层级派生", () => {
   test("按父节点分组并按 position、name 排序", () => {

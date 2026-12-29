@@ -153,6 +153,22 @@ try {
     await expect(providers.locator('.configuration-connection-section')).not.toContainText('正在预检');
     await shot('settings-alpine', settings);
     await contrast('settings-alpine', '.settings-editor.backyard-settings');
+    const readingPage = element => {
+      const pane = getComputedStyle(element.closest('.editor-container'));
+      return { background: pane.backgroundColor, color: pane.color };
+    };
+    const expected = await settings.evaluate(readingPage);
+    await command('backyard.gateway.providerUsage');
+    const usage = page.locator('.provider-usage-editor:visible');
+    const panel = usage.locator('.provider-usage');
+    await expect(panel.locator('h3').first()).toBeVisible();
+    assert.deepEqual(await usage.evaluate(readingPage), expected);
+    await expect(usage.locator('.backyard-react-surface')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+    await expect(panel.locator('h2')).toHaveCSS('color', expected.color);
+    await expect(panel.locator('input[type=date]').first()).toHaveCSS('color-scheme', 'dark');
+    await shot('usage-alpine', panel);
+    await contrast('usage-alpine', '.provider-usage-editor .backyard-react-surface >> .provider-usage');
+    await command('workbench.action.closeActiveEditor');
     await command('backyard.gateway.runtime', fixture.gatewayId, fixture.workspaceId);
     await expect(runtime.locator('[aria-current=true]')).toBeVisible();
     await shot('runtime-alpine', runtime);

@@ -255,10 +255,11 @@ async def test_history_evidence_uses_the_selected_route(
     selected = (await entrance.client.post("/api/v1/sessions", json={
         "title": "记忆助手按选定连接取材", "agent_id": "memory",
     })).raise_for_status().json()["data"]["session_id"]
+    target_uri = f"backyard://{target.gateway_id}/workspace/{target.workspace_id}"
     discover, search, evidence, _ = await case.plan(entrance, selected, [
         _tool("invoke_extension_tool", {"tool_name": "discover_workspaces", "arguments": {}}, "discover-target"),
         _tool("invoke_extension_tool", {"tool_name": "search_resources", "arguments": {
-            "scope": {"mode": "selected", "owners": [owner]},
+            "scope": {"mode": "selected", "uris": [target_uri]},
             "queries": [{"category": "thread", "query": "历史证据"}, {
                 "category": "message", "operation": "content", "query": dialogues[0][1], "match_mode": "literal",
             }],
@@ -274,14 +275,14 @@ async def test_history_evidence_uses_the_selected_route(
     }))
     await _completed(entrance.client, ran.raise_for_status().json()["data"]["job_id"])
     found = json.loads(case.tool_result(selected, f"{discover}:tool-call:discover-target")["content"])
-    assert owner in [item["owner"] for item in found["items"]]
+    assert target_uri in [item["uri"] for item in found["items"]]
     searched = json.loads(case.tool_result(selected, f"{search}:tool-call:search-target")["content"])
     page_events = [event for event in searched if event["type"] == "page"]
-    assert len(page_events) == 2 and all(event["branch"]["branch"]["owner"] == owner for event in page_events)
+    assert len(page_events) == 2 and all(event["branch"]["branch"]["uri"] == target_uri for event in page_events)
     pages = [event["page"] for event in page_events]
     [matching] = [item for page in pages if page.get("threads") for item in page["threads"]["items"]
                   if item["thread_uri"] == thread_uri]
-    assert matching["session_id"] == session
+    assert not {"workspace_id", "session_id", "thread_id"} & matching.keys()
     [message] = [item for page in pages if page.get("messages") for item in page["messages"]["items"]]
     assert message["thread"]["thread_uri"] == thread_uri and dialogues[0][1] in message["match"]["preview"]
     selected_read = json.loads(case.tool_result(selected, f"{evidence}:tool-call:read-target")["content"])

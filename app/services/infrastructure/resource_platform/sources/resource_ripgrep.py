@@ -28,6 +28,10 @@ class SearchStopped(Exception):
 class RipgrepError(ValueError):
     """真实进程或协议故障，不能投影为正常部分结果。"""
 
+    def __init__(self, message: str, *, reason: str = "native_search") -> None:
+        super().__init__(message)
+        self.reason = reason
+
 
 class Ripgrep:
     def __init__(self, project_root: Path, deadline: float, check: Callable[[], None]) -> None:
@@ -54,6 +58,8 @@ class Ripgrep:
             )
         except TimeoutError as error:
             raise SearchStopped("work_budget") from error
+        except RuntimeError as error:
+            raise RipgrepError(f"ripgrep 启动失败: {error}") from error
         stdout, stderr, stdin = process.stdout, process.stderr, process.stdin
         assert stdout is not None and stderr is not None
         stopped = threading.Event()
@@ -153,7 +159,10 @@ class Ripgrep:
             if stderr_overflow.is_set():
                 raise RipgrepError("ripgrep 错误输出超过 64KiB: " + bounded_failure_text(errors.decode("utf-8", errors="replace"), max_bytes=1024))
             if returncode not in (0, 1) or errors:
-                raise RipgrepError(f"ripgrep 执行失败: exit={returncode}, stderr={bounded_failure_text(errors.decode('utf-8', errors='replace'), max_bytes=1024)}")
+                detail = bounded_failure_text(errors.decode("utf-8", errors="replace"), max_bytes=1024)
+                if returncode == 2 and errors.startswith(b"rg: PCRE2: error compiling pattern"):
+                    raise RipgrepError(f"ripgrep 正则编译失败: {detail}", reason="invalid_search_pattern")
+                raise RipgrepError(f"ripgrep 执行失败: exit={returncode}, stderr={detail}")
         finally:
             stopped.set()
             end = time.monotonic() + 1
@@ -186,8 +195,7 @@ class Ripgrep:
             for pattern in patterns:
                 arguments.extend(("--glob", "**/" + pattern.lstrip("/")))
         for pattern in excludes:
-            if not any(char in pattern for char in "{["):
-                arguments.extend(("--glob", "!" + pattern))
+            arguments.extend(("--glob", "!" + pattern))
         arguments.extend(("--", "."))
         with closing(self.frames(arguments, cwd=root, separator=b"\0")) as frames:
             for frame in frames:

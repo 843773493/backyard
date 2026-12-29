@@ -60,7 +60,6 @@ from app.schemas.internal_v2.session_context import (
 )
 from app.services.business.communication.addresses import (
     GlobalThreadAddress,
-    ResolvedMainTargetBinding,
     TeamCommunicationScope,
     exact_thread_address,
 )
@@ -222,23 +221,6 @@ class SessionCommunicationService:
     def source_address(self, session_id: str, thread_id: str) -> GlobalThreadAddress:
         self._sessions.path_resolver.resolve_thread_node(session_id, thread_id)
         return GlobalThreadAddress(require_current_gateway_id("通信 source"), self._sessions.workspace_id, session_id, thread_id)
-
-    async def resolve_main(
-        self, source: GlobalThreadAddress, target_session_id: str, target_workspace_id: str | None,
-    ) -> ResolvedMainTargetBinding:
-        if target_session_id.startswith("backyard://"):
-            from app.core.resource_uri import (
-                parse_resource_uri,
-            )
-            parsed = parse_resource_uri(target_session_id, local_gateway_id=source.gateway_id)
-            if parsed.scope != "workspace" or parsed.kind != "session" or len(parsed.tail_segments) != 1 or parsed.tail_segments == ("inventory",):
-                raise ValueError("通信 target URI 必须指向单个 workspace Session")
-            if target_workspace_id is not None and target_workspace_id != parsed.scope_id:
-                raise ValueError("通信 target URI 与 target_workspace_id 冲突")
-            target_session_id, target_workspace_id = parsed.display_uri, parsed.scope_id
-        return await self._transport.resolve_main(
-            source=source, session_id=target_session_id, workspace_id=target_workspace_id,
-        )
 
     async def inspect_thread(
         self, *, session_id: str, thread_id: str, target_thread_id: str | None = None,

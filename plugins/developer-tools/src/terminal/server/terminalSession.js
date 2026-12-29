@@ -11,12 +11,7 @@ import { TerminalOutputMultiplexer } from "./output/terminalOutputMultiplexer.js
 import { TerminalPlainText } from "./output/terminalPlainText.js";
 import { incompleteUtf8TailLength, splitTerminalOutputChunks, trimTerminalBuffer } from "./output/terminalUtf8Output.js";
 import { displayOutputSnapshot, recordOutputDimensions } from "./output/terminalReplayDimensions.js";
-import {
-  commandStartWasPrinted,
-  commandMarkersFromInput,
-  lastNonEmptyInputLine,
-  latestCommandExitCode,
-} from "./commandText.js";
+import { lastNonEmptyInputLine } from "./commandText.js";
 
 const logger = createRuntimeLogger("terminal", "terminal.terminalSession");
 
@@ -77,6 +72,8 @@ export class TerminalSession {
     this.transportOwnerRevision = record.transport_owner_revision;
     /** @type {Map<object, import("./terminalManager.js").TerminalTransportGrant>} */
     this.transports = new Map();
+    // 仅用于本次创建，票据从消费到 attach 之间仍可能在等待尺寸持久化。
+    this.transportGrantIssued = false;
     this.reconciliationStatus = record.reconciliation_status;
     this.ownerAgentId = record.owner_agent_id || null;
     this.title = record.title || "Persistent Terminal";
@@ -124,9 +121,6 @@ export class TerminalSession {
     this.lastCommandExitCode = record.last_command_exit_code ?? null;
     this.lastCommandStartedAt = record.last_command_started_at || null;
     this.lastCommandCompletedAt = record.last_command_completed_at || null;
-    this.lastCommandStartMarker = record.last_command_start_marker || null;
-    this.lastCommandDoneMarker = record.last_command_done_marker || null;
-    this.commandStartObserved = false;
     const inferredLastInput = record.last_input;
     this.lastInput = inferredLastInput || null;
     this.lastInputSource = record.last_input_source || (inferredLastInput ? "interactive" : null);
@@ -151,13 +145,6 @@ export class TerminalSession {
       getSequence: () => this.outputSequence,
       getSnapshot: () => this.snapshot(),
     });
-    if (this.lastCommand && this.lastCommandStatus === null) {
-      const exitCode = latestCommandExitCode(this.buffer, this.lastCommandDoneMarker);
-      if (exitCode !== null) {
-        this.lastCommandStatus = "completed";
-        this.lastCommandExitCode = exitCode;
-      }
-    }
   }
 
   handlePtyOutput(data, cols, rows) {
@@ -175,26 +162,6 @@ export class TerminalSession {
         sequence: this.outputSequence,
         data: chunk,
         timestamp: outputReceivedAt,
-      });
-    }
-    const managedCommandRunning = this.independent === null && this.lastCommandStatus === "running";
-    if (process.platform === "win32" && managedCommandRunning && !this.commandStartObserved) {
-      this.commandStartObserved = commandStartWasPrinted(this.buffer, this.lastCommandStartMarker);
-    }
-    const exitCode = managedCommandRunning
-      ? latestCommandExitCode(this.buffer, this.lastCommandDoneMarker)
-      : null;
-    if (exitCode !== null) {
-      this.finishManagedCommand(exitCode, nowIso());
-      void this.lifecycle.terminateForRelease({
-        status: "completed",
-        commandStatus: "completed",
-        reason: "command_completed",
-      }).catch((error) => {
-        logger.error(
-          `[terminal-session] 命令完成后释放隐藏 PTY 失败: terminal_id=${this.id}`,
-          error,
-        );
       });
     }
     this.touch();
@@ -353,18 +320,22 @@ export class TerminalSession {
 
   async readModelOutput({ cursor, observeCompletion }) {
     if (this.independent) await this.refreshIndependent();
-    const after = cursor?.sequence ?? 0;
-    const read = this.outputMultiplexer.readAfter(after);
-    // 缺口回放从快照重新开始，不把上次未结束的序列套到历史正文前。
-    const decoder = new TerminalPlainText(read.replayMode === "snapshot" ? "text" : cursor?.decoderState);
-    const output = decoder.push(read.output);
+    const result = this.modelOutput(cursor);
     if (observeCompletion && this.lastCommandStatus === "completed" && !this.completionObservedByModel) {
       this.completionObservedByModel = true;
       this.touch();
       await this.manager.persist();
     }
+    return { terminal: this.snapshot(), ...result };
+  }
+
+  modelOutput(cursor) {
+    const after = cursor?.sequence ?? 0;
+    const read = this.outputMultiplexer.readAfter(after);
+    // 缺口回放从快照重新开始，不把上次未结束的序列套到历史正文前。
+    const decoder = new TerminalPlainText(read.replayMode === "snapshot" ? "text" : cursor?.decoderState);
+    const output = decoder.push(read.output);
     return {
-      terminal: this.snapshot(),
       output,
       after_sequence: after,
       sequence: read.sequence,
@@ -374,7 +345,7 @@ export class TerminalSession {
     };
   }
 
-  write(data, { source = "user", command = null } = {}) {
+  write(data, { source = "user" } = {}) {
     if (this.independent) {
       throw Object.assign(new Error("独立后台命令只支持读取输出，不能写入输入"), {
         code: "terminal_independent_input_not_allowed", statusCode: 409,
@@ -386,30 +357,11 @@ export class TerminalSession {
         code: "terminal_input_not_accepted", statusCode: 409,
       });
     }
-    if (command) {
-      const markers = commandMarkersFromInput(data);
-      this.commandOutputBaselineSequence = this.outputSequence;
-      this.lastCommand = command;
-      this.lastCommandStatus = "running";
-      this.lastCommandExitCode = null;
-      this.lastCommandStartedAt = nowIso();
-      this.lastCommandCompletedAt = null;
-      this.lastCommandStartMarker = markers.startMarker;
-      this.lastCommandDoneMarker = markers.doneMarker;
-      this.commandStartObserved = false;
-      this.modelBackgrounded = false;
-      this.backgroundSourceExecutionId = null;
-      this.completionObservedByModel = false;
-      this.completionNotificationDispatching = false;
-      this.completionNotificationDispatched = false;
-      this.completionEventId = null;
-    } else {
-      const label = lastNonEmptyInputLine(data);
-      if (label) {
-        this.lastInput = label;
-        this.lastInputSource = source;
-        this.lastInputAt = nowIso();
-      }
+    const label = lastNonEmptyInputLine(data);
+    if (label) {
+      this.lastInput = label;
+      this.lastInputSource = source;
+      this.lastInputAt = nowIso();
     }
     this.lifecycle.ptyProcess.write(data);
     this.touchUsage();
@@ -527,11 +479,15 @@ export class TerminalSession {
       reason: "terminal_delete",
     });
     if (this.status === "deleted" && this.reconciliationStatus === "verified") return;
+    this.markDeleted("terminal_delete");
+  }
+
+  markDeleted(reason) {
     this.assertPtyConnected("delete");
     this.status = "deleted";
     this.closeTransports("terminal deleted");
     this.endedAt = nowIso();
-    this.releaseReason = "terminal_delete";
+    this.releaseReason = reason;
     if (this.lastCommandStatus === "running") {
       this.lastCommandStatus = "deleted";
       this.lastCommandCompletedAt = this.endedAt;
@@ -695,8 +651,6 @@ export class TerminalSession {
       last_command_exit_code: this.lastCommandExitCode,
       last_command_started_at: this.lastCommandStartedAt,
       last_command_completed_at: this.lastCommandCompletedAt,
-      last_command_start_marker: this.lastCommandStartMarker,
-      last_command_done_marker: this.lastCommandDoneMarker,
       last_input: this.lastInput,
       last_input_source: this.lastInputSource,
       last_input_at: this.lastInputAt,

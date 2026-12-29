@@ -22,22 +22,22 @@ def deadline_tools(configure_filesystem_tools, tmp_path: Path, monkeypatch):
     time = SimpleNamespace(monotonic=lambda: clock[0])
     monkeypatch.setattr(workspace_filesystem_tools, "time", time)
     monkeypatch.setattr(resource_navigation, "time", time)
-    original_input, original_parse = owner.input_uri, owner._parse_target
+    original_input, original_parse = owner.input_uri, owner._target
 
     def resolve_input(value):
         clock[0] += 4
         return original_input(value)
 
-    def parse_target(request, gateway_id):
+    def parse_target(request, gateway_id, *args):
         assert request.timeout_ms == 10000, "执行预算不能改写分页查询合同"
         clock[0] += 7
-        return original_parse(request, gateway_id)
+        return original_parse(request, gateway_id, *args)
 
     def forbidden_root(*args, **kwargs):
         pytest.fail("总期限已耗尽，不得重新取得预算后执行文件操作")
 
     monkeypatch.setattr(owner, "input_uri", resolve_input)
-    monkeypatch.setattr(owner, "_parse_target", parse_target)
+    monkeypatch.setattr(owner, "_target", parse_target)
     monkeypatch.setattr(owner, "_root", forbidden_root)
     return {tool.name: tool for tool in middleware.tools}
 

@@ -1686,9 +1686,7 @@ async def test_failed_tool_message_publishes_failed_tool_call_end(
                 "input": {
                     "tool_name": "read_context",
                     "arguments": {
-                        "resource_identity": "11111111-1111-5111-8111-111111111111",
-                        "uri": "backyard://workspace/11111111-1111-4111-8111-111111111111/resources/session/ses_target",
-                        "scope": "workspace",
+                        "uri": "backyard://workspace/11111111-1111-4111-8111-111111111111/resources/session/ses_0190f2a3b4c570008000000000000001",
                     },
                 }
             },

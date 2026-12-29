@@ -69,6 +69,11 @@
   opacity: 0.45;
 }
 
+.session-resource-row[data-cut] {
+  outline: 1px dashed var(--bkyd-focus-border);
+  outline-offset: -1px;
+}
+
 .session-resource-row.drop-inside,
 .session-resource-list.navigation-root.drop-inside {
   background: color-mix(

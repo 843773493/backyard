@@ -132,8 +132,9 @@ async def test_independent_command_survives_terminal_plugin_restart(independent_
             await stop(rid)
 
 
-async def test_lost_independent_creation_receipt_recovers_completed_command(
-    independent_workspace, monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("lifetime", ["independent", "managed"])
+async def test_lost_creation_receipt_recovers_completed_command(
+    independent_workspace, monkeypatch: pytest.MonkeyPatch, lifetime: str,
 ) -> None:
     (container, session_id, context), gateway = independent_workspace
     owner = container.terminal_resource_owner
@@ -143,18 +144,17 @@ async def test_lost_independent_creation_receipt_recovers_completed_command(
 
     async def lose_receipt(client, method, url, **kwargs):
         response = await request(client, method, url, **kwargs)
-        if method == "POST" and str(url).endswith("/terminal/services/http/api/terminals"):
+        if method == "POST" and response.request.url.path.endswith("/services/http/api/terminals"):
             response.raise_for_status()
             receipts.append(response.json()["data"]["terminal_id"])
-            await asyncio.Event().wait()
+            raise httpx.ReadTimeout("已收到创建回执，模拟响应丢失", request=response.request)
         return response
 
     with monkeypatch.context() as patch:
         patch.setattr(httpx.AsyncClient, "request", lose_receipt)
-        patch.setattr("app.services.infrastructure.terminal_plugin_client.DEFAULT_TERMINAL_REQUEST_TIMEOUT_SECONDS", 4)
         result = json.loads(await execute.ainvoke({
             "cmd": "printf 'started\n' >> launch-receipt; printf 'recorded\n'; exit 37",
-            "lifetime": "independent", "login": False,
+            "lifetime": lifetime, "retention_scope": "workspace", "login": False,
         }))
     assert result["submission"] == "unknown" and result["operation_id"] == "workspace-real-tool"
     rid, = receipts

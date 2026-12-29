@@ -254,9 +254,18 @@ class TerminalCompletionNotificationService:
                     # 连续变化不推迟全量对账；平时仅处理变化的摘要，不扫描其它终端或孤儿。
                     if loop.time() >= reconcile_at:
                         resource_ids = None
-                    await self.scan_once(resource_ids)
-                    if resource_ids is None:
-                        reconcile_at = loop.time() + self._reconcile_interval_seconds
+                    try:
+                        await self.scan_once(resource_ids)
+                    except ResourceConflict as error:
+                        if self._stop_requested:
+                            raise
+                        # 对账时目录发生变化不影响插件连接，保留前台命令的完成唤醒。
+                        logger.warning("终端状态已变化，将重新对账: %s", error)
+                        retry_at = loop.time() + self._reconnect_delay_seconds
+                        reconcile_at = retry_at if resource_ids is None else min(reconcile_at, retry_at)
+                    else:
+                        if resource_ids is None:
+                            reconcile_at = loop.time() + self._reconcile_interval_seconds
             finally:
                 pending.cancel()
                 await run_cleanup_shielded(lambda: asyncio.gather(pending, return_exceptions=True))

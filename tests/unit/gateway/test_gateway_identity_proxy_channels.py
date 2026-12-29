@@ -100,12 +100,12 @@ async def test_workspace_discovery_injects_authoritative_gateway_id(
         port.project_workspaces(
             (("00000000-0000-4000-8000-000000000001", "http://127.0.0.1:41100"),)
         )
-        workspaces = await port.discover_local_sessions(
+        main = await port.lookup_main_thread(
             gateway_id="gateway_origin", session_id="ses_019b9dffc29a779e8564d196f78bb0a6",
-            workspace_id=None,
+            workspace_id="00000000-0000-4000-8000-000000000001",
         )
 
-    assert workspaces == {"00000000-0000-4000-8000-000000000001": "thr_019b9dffc29a779e8564d196f78bb0a6"}
+    assert main == "thr_019b9dffc29a779e8564d196f78bb0a6"
     assert len(captured) == 1
     # httpx 头部名统一小写；断言线上可见的真实权威值。
     assert captured[0]["x-backyard-gateway-id"] == _gateway_id(tmp_path)

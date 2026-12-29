@@ -7,26 +7,26 @@ import {
   getClipboardText,
   installClipboard,
   renderFolderMenu,
+  setClipboardText,
 } from "./sessionFolderClipboardHarness";
 
-describe("会话分组「复制分组 ID → 移至剪贴板指定的分组」真实链路", () => {
-  test("复制 canonical 文件夹 ID 后，移至剪贴板指定的分组把该 ID 交给 moveSessionFolder", async () => {
+const workspaceId = JSON.stringify(["gw_origin", "ws", "connection"]);
+const root = "backyard://gw_origin/workspace/ws/resources";
+
+describe("会话分组「复制 URI → 移至剪贴板指定的分组」真实链路", () => {
+  test("复制分组 URI 后，移动只提交同工作区分组 ID", async () => {
     installClipboard();
-    // 第一步：右键源文件夹 →「复制分组 ID」，剪贴板写入后端 canonical 的
-    // ses_ 形态 folder id（folder 与 session 同表同形态）。
     const source = await renderFolderMenu({
-      workspaceId: "gw_1",
+      workspaceId,
       folderId: FOLDER_ID,
       parentNodeId: null,
       name: "源文件夹",
     });
-    await clickMenuButton(source.tree, "复制分组 ID");
-    expect(getClipboardText()).toBe(FOLDER_ID);
+    await clickMenuButton(source.tree, "复制 URI");
+    expect(getClipboardText()).toBe(`${root}/folder/${FOLDER_ID}`);
 
-    // 第二步：右键目标文件夹 →「移至剪贴板指定的分组」，必须把剪贴板里的
-    // ses_ folder id 作为目标父目录提交，而不是报「没有有效的会话分组 ID」。
     const target = await renderFolderMenu({
-      workspaceId: "gw_1",
+      workspaceId,
       folderId: TARGET_FOLDER_ID,
       parentNodeId: null,
       name: "目标文件夹",
@@ -35,8 +35,21 @@ describe("会话分组「复制分组 ID → 移至剪贴板指定的分组」�
 
     expect(target.errors).toEqual([]);
     expect(target.moveSessionFolderCalls).toEqual([
-      ["gw_1", TARGET_FOLDER_ID, FOLDER_ID, null],
+      [workspaceId, TARGET_FOLDER_ID, FOLDER_ID, null],
     ]);
     expect(target.statuses).toEqual(["分组 目标文件夹 的移动变更已保存本地，等待提交"]);
   });
+
+  test.each([FOLDER_ID, `${root}/session/${SESSION_ID}`, `backyard://other/workspace/ws/resources/folder/${FOLDER_ID}`])(
+    "拒绝用作分组地址 %s", async text => {
+      installClipboard();
+      setClipboardText(text);
+      const target = await renderFolderMenu({
+        workspaceId, folderId: TARGET_FOLDER_ID, parentNodeId: null, name: "目标文件夹",
+      });
+      await clickMenuButton(target.tree, "移至剪贴板指定的分组");
+      expect(target.moveSessionFolderCalls).toEqual([]);
+      expect(target.errors).toHaveLength(1);
+    },
+  );
 });

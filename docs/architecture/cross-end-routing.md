@@ -75,6 +75,14 @@
 
 [计价](../../app/runtime/provider_pricing.py)只在官方 OpenAI 端点、实际返回模型和本地 LiteLLM 目录条件可核实的情况下给出 USD 参考值。上游费用仅识别 OpenRouter 官方端点在原响应中报告的请求 USD 金额。兼容代理、缺失分项或未核实的其他计费协议不据此推算真实扣款。行为与验收见 [计量合同](../../openspec/changes/add-provider-usage-metering/specs/provider-usage-metering/spec.md)。
 
+## 会话定位与查询
+
+工作台复制的工作区、会话和会话分组 URI 都带来源 Gateway。会话移动、分组移动和绑定先核对资源类型与工作区归属。复制信息仅用于诊断。
+
+[上下文工具](../../app/agents/tools/session_history.py)从 URI 推导稳定身份。单会话读只向指定工作区的目录查询主 Thread，发起端和中继不按裸 ID 遍历其它工作区。新观察将精确目标冻结，续页沿用原绑定。查不到或授权失效时结束本次操作。
+
+[资源搜索](../../app/agents/tools/resource_search.py)在已选范围内按名称或正文查询，结果地址可直接交给后续工具。分支续查传回冻结范围、分支和游标。普通文件目录的 URI 确定工作区，Gateway 挂载目录另需指定执行查询的工作区 URI。
+
 ## Thread 通信
 
 通用通信以同一 Session 的 Thread ID 或精确 Thread URI 寻址。Workspace 通信服务冻结发件方、收件方、操作身份和实际投递结果。跨 Gateway 时由联邦端点校验连接、原发件方及精确 Thread 归属，回执对账继续使用原收件事实。委派结果沿原发起 Thread 返回。[Workspace 通信服务](../../app/services/orchestration/communication/service.py) · [联邦 Workspace 端口](../../app/gateway/federation/workspace_port.py)

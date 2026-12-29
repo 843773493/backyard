@@ -171,6 +171,7 @@ async function main() {
           command: payload.command,
           args: payload.args,
           independent: payload.independent,
+          managed: payload.managed,
         });
         sendJson(response, 200, { data: terminal });
         return;
@@ -223,12 +224,14 @@ async function main() {
 
         if (request.method === "POST" && action === "write") {
           const payload = await readJson(request);
+          if (payload.command != null) {
+            throw Object.assign(new Error("续写只接受输入，命令必须随终端创建提交"), { statusCode: 400 });
+          }
           if (typeof payload.data !== "string" || payload.data.length === 0) {
             throw new Error("data 不能为空");
           }
           const terminal = await manager.write(terminalId, payload.data, {
             source: payload.source || "agent",
-            command: typeof payload.command === "string" ? payload.command : null,
           });
           sendJson(response, 200, { data: terminal });
           return;

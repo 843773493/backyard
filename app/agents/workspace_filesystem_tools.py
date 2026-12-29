@@ -39,6 +39,7 @@ from app.core.failures import (
     mark_public_failure,
     report_failure,
 )
+from app.core.path_utils import is_resource_uri_input
 from app.core.resource_uri import (
     ParsedResourceUri,
     ResourceUriGrammarError,
@@ -85,7 +86,7 @@ def require_workspace_file_write_permission(
 ) -> None:
     # 目录绑定可以从不同层级开始，不能借更短的 URI 后缀绕过原生绝对路径拒绝规则。
     paths = ["/" + "/".join(target.tail_segments[1:])]
-    if native_path is not None and target.scope == "gateway":
+    if native_path is not None and target.kind == "files":
         paths.append(native_path)
     if any(_check_fs_permission(permissions or [], "write", path) == "deny" for path in paths):
         raise ResourceUriResolveError("capability_denied", "文件目标被当前工具写入规则拒绝")
@@ -288,27 +289,14 @@ def configure_workspace_filesystem_tools(
             return _path_error("read_file", runtime, error)
 
 
-    def require_read_permission(
-        uri: str,
-        parsed_resource_uri: ParsedResourceUri,
-    ) -> None:
-        if parsed_resource_uri.session_artifact_kind is not None:
-            # 会话产物沿原 owner 的精确 capability，不套用普通工作区路径规则。
-            return
-        permission_path = (
-            "/" + "/".join(parsed_resource_uri.tail_segments[1:])
-            if parsed_resource_uri.scope == "workspace"
-            and parsed_resource_uri.kind == "files"
-            else uri
-        )
-        if _check_fs_permission(middleware._permissions, "read", permission_path) == "deny":
-            raise ResourceUriResolveError("capability_denied", "文件目标被当前工具读取规则拒绝")
+    def read_rules() -> tuple[ResourceNavigationReadRule, ...]:
+        return tuple(ResourceNavigationReadRule(paths=tuple(rule.paths), mode=rule.mode)
+                     for rule in middleware._permissions if "read" in rule.operations)
 
     def read_request(uri: str, line_offset: int, max_lines: int | None, max_bytes: int,
                      max_response_bytes: int, timeout_ms: int) -> ResourceNavigationRequest:
-        require_read_permission(uri, parse_resource_uri(uri))
         return ResourceNavigationRequest(
-            uri=uri, operation="read", read_format="auto", line_offset=line_offset,
+            uri=uri, operation="read", read_format="auto", line_offset=line_offset, read_rules=read_rules(),
             max_lines=max_lines or DEFAULT_MAX_LINES, max_bytes=max_bytes,
             max_response_bytes=max_response_bytes, timeout_ms=timeout_ms,
         )
@@ -329,20 +317,22 @@ def configure_workspace_filesystem_tools(
             deadline = min(deadline, tool_deadline)
         gateway_id = require_current_gateway_id("read_file")
         async with tool_execution_boundary(tool), asyncio.timeout(max(0, deadline - time.monotonic())):
-            uri = await asyncio.to_thread(resource_navigation.workspace_text_uri, options.path)
-            if uri is None:
+            parsed = await asyncio.to_thread(resource_navigation.workspace_text_target, options.path, gateway_id)
+            if parsed is None:
                 return None
-            request = read_request(uri, options.line_offset, options.max_lines, options.max_bytes,
+            request = read_request(parsed.display_uri, options.line_offset, options.max_lines, options.max_bytes,
                                    options.max_response_bytes, options.timeout_ms)
             version = await asyncio.to_thread(
-                resource_navigation.workspace_read_version, request, gateway_id, inline_limit=response_byte_limit,
+                resource_navigation.workspace_read_version, parsed, request, inline_limit=response_byte_limit,
             )
-            if version is None or not permitted() or pause and pause.requested:
+            if version is None or not permitted() or pause and pause.requested or request.read_rules != read_rules():
                 return None
             if scope := get_current_turn_execution_scope():
                 scope.raise_if_cancelled()
             try:
-                result = await resource_navigation.navigate(request, local_gateway_id=gateway_id, deadline=deadline)
+                result = await resource_navigation.navigate(
+                    request, local_gateway_id=gateway_id, deadline=deadline, pre_read_version=version,
+                )
             except ResourceFileOperationError as error:
                 if error.reason != "file_changed":
                     raise
@@ -360,25 +350,31 @@ def configure_workspace_filesystem_tools(
         try:
             gateway_id = require_current_gateway_id("read_file")
             async with asyncio.timeout(max(0, deadline - time.monotonic())):
-                uri = await asyncio.to_thread(resource_navigation.input_uri, path)
-                request = read_request(uri, line_offset, max_lines, max_bytes, max_response_bytes, timeout_ms)
-                result = None
-                if (task := current_file_read.get()) is not None and (prepared := await task) is not None:
+                task = current_file_read.get()
+                prepared = await task if task is not None else None
+                if prepared is not None:
                     deadline = min(deadline, prepared.deadline)
                     await recheck_execution_pause()
                     if scope := get_current_turn_execution_scope():
                         scope.raise_if_cancelled()
-                    parsed = parse_resource_uri(uri)
-                    require_read_permission(uri, parsed)
+                # 等待预读或暂停期间，路径、链接和读取规则都可能改变。
+                uri = path if is_resource_uri_input(path) else await asyncio.to_thread(resource_navigation.input_uri, path)
+                request = read_request(uri, line_offset, max_lines, max_bytes, max_response_bytes, timeout_ms)
+                result = None
+                if prepared is not None:
+                    parsed = parse_resource_uri(uri, local_gateway_id=gateway_id)
                     if prepared.result is not None and prepared.result.node.uri == parsed.display_uri:
                         version = await asyncio.to_thread(
-                            resource_navigation.workspace_read_version, request, gateway_id,
-                            inline_limit=response_byte_limit,
+                            resource_navigation.workspace_read_version, parsed, request, inline_limit=response_byte_limit,
                         )
                         if version == prepared.version:
                             result = prepared.result
                     if not prepared.permitted():
                         raise ResourceUriResolveError("capability_denied", "文件工具权限或检查策略已变化")
+                    # 版本核验在线程池执行，期间若规则变动，让正式读取按新规则重新准入。
+                    if request.read_rules != (current_rules := read_rules()):
+                        request = request.model_copy(update={"read_rules": current_rules})
+                        result = None
                 if result is None:
                     result = await resource_navigation.navigate(
                         request, local_gateway_id=gateway_id, artifact_reader=artifact_reader, deadline=deadline,
@@ -448,18 +444,15 @@ def configure_workspace_filesystem_tools(
         if tool_name == "glob" and pattern is not None:
             _validate_glob_pattern(pattern)
         uri = resource_navigation.input_uri(path or ".")
-        require_read_permission(uri, parse_resource_uri(uri))
         overview = tool_name == "glob" and pattern is None
         empty = ToolMessage(content="", name=tool_name, tool_call_id=runtime.tool_call_id, status="success")
-        read_rules = tuple(ResourceNavigationReadRule(paths=tuple(rule.paths), mode=rule.mode)
-            for rule in middleware._permissions if "read" in rule.operations)
         return ResourceNavigationRequest(
             uri=uri, operation="list" if overview else "search", query=pattern,
             search_mode="path" if overview else "glob" if tool_name == "glob" else "content",
             file_glob=glob, limit=limit, cursor=cursor, timeout_ms=10000, scan_limit=50000,
             max_response_bytes=search_byte_limit, max_bytes=10 * 1024 * 1024, max_snippet_bytes=512,
             response_envelope_bytes=len(empty.model_dump_json().encode()) - 2,
-            read_rules=read_rules,
+            read_rules=read_rules(),
             search_options=None if overview else ResourceNavigationSearchOptions(
                 ignore_mode=ignore_mode, content_output=output_mode if tool_name == "grep" else "content",
                 is_regex=is_regex, case_mode=case_mode, context_lines=context_lines),

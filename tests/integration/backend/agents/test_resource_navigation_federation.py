@@ -236,6 +236,18 @@ async def test_model_file_tools_execute_on_fixed_federated_owner(communication_t
     root = resource_display_uri(scope="workspace", scope_id=target.workspace_id, kind="files",
         tail_segments=("root", "src"), gateway_authority=target.gateway_id)
     file_uri, missing_uri = root + "/remote-model.txt", root + "/missing-remote.txt"
+    # 来源只看得到允许的链接名，实际目标的拒绝规则必须穿过两跳交给目标执行。
+    (target.workspace / "src/alias.txt").symlink_to("remote-model.txt")
+    alias = {"uri": root + "/alias.txt", "operation": "read"}
+    allowed = await source.client.post("/api/v1/resources/navigation", json=alias)
+    assert allowed.status_code == 200 and "TARGET OWNER" in allowed.json()["data"]["content"]
+    denied = await source.client.post("/api/v1/resources/navigation", json={
+        **alias, "read_rules": [{"paths": ["/src/remote-model.txt"], "mode": "deny"}],
+    })
+    # 目标拒绝不向联邦调用方披露资源存在性。
+    assert denied.status_code == 409, denied.text
+    assert denied.json()["detail"]["code"] == "target_not_resolvable"
+    assert "TARGET OWNER" not in denied.text and "remote-model.txt" not in denied.text
     session = await create_session(source.client, "模型远端文件导航")
     before = _tracking_counts(target.workspace / ".bkyd")
     calls = await case.plan(source, session, [

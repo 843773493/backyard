@@ -3,16 +3,18 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from pathlib import Path, PureWindowsPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from app.core.exceptions import ForbiddenError
 from app.core.execution_identity import get_current_gateway_id
 from app.core.failures import file_access_error_detail, mark_public_failure
+from app.core.filesystem import native_io_path
 from app.core.hashing import sha256_hex
-from app.core.path_utils import is_resource_uri_input, resolve_native_file_path
+from app.core.path_utils import is_resource_uri_input, safe_join
 from app.core.resource_uri import (
     ResourceUriGrammarError,
     file_uri_child,
+    file_uri_root,
     parse_resource_uri,
 )
 from app.services.infrastructure.resource_platform.virtual_resources.resolver import (
@@ -78,27 +80,32 @@ def resolve_text_target(paths: WorkspaceFilePaths, target: str) -> tuple[Path, s
         elif parsed.scope_id != paths.workspace_id:
             raise ResourceUriResolveError("unknown_resource", "不是本次固定工作区目标")
     try:
-        path, uri = paths.resolve(target, reject_symlink=True, for_write=True)
+        path, uri = paths.resolve(target, reject_symlink=True, for_write=True, preserve_workspace_entry=True)
     except ForbiddenError as error:
         raise ResourceUriResolveError("capability_denied", str(error)) from error
     return path, uri
 
 
-def execute_text_mutation(*, paths: WorkspaceFilePaths, target: str, edits: list[TextEdit],
+def execute_text_mutation(*, paths: WorkspaceFilePaths, root: Path, root_uri: str, edits: list[TextEdit],
                           authorize: TextWriteAuthorization | None = None, patch: bool = False,
                           explanation: str = "", max_receipt_bytes: int | None = None) -> dict[str, object]:
     workspace = paths.workspace
-    root, root_uri = resolve_text_target(paths, target)
+    parsed = parse_resource_uri(root_uri)
+    # Gateway 的根绑定查询在写锁外完成，整批复用。
+    base = None
+    if parsed.kind == "files" and authorize is not None:
+        base = workspace
+        if parsed.scope == "gateway":
+            base = root if len(parsed.tail_segments) == 1 else paths.native(file_uri_root(root_uri))
     result: dict[str, object] | None = None
     read_limit = _MAX_FILE_BYTES
     try:
-        with paths.access(target, for_write=True), workspace_file_mutation_lock(workspace):
+        with paths.access(root_uri, for_write=True), workspace_file_mutation_lock(workspace):
             if not root.is_dir():
                 error = NotADirectoryError("文本修改目标必须是已存在的目录根")
                 raise mark_public_failure(error, str(error))
             names = [name for edit in edits for name in edit.names]
-            validate_text_paths(names, root)
-            targets = _resolve_targets(names, root, root_uri, paths, authorize)
+            targets = _resolve_targets(names, root, root_uri, paths, authorize, base)
 
             # 多文件先整批匹配。执行时每个补丁段再读源文件并重新定位；精确编辑直接使用这次读取。
             planned = []
@@ -139,18 +146,31 @@ def execute_text_mutation(*, paths: WorkspaceFilePaths, target: str, edits: list
 
 
 def _resolve_targets(names: list[str], root: Path, root_uri: str, paths: WorkspaceFilePaths,
-                     authorize: TextWriteAuthorization | None) -> dict[str, TextTarget]:
+                     authorize: TextWriteAuthorization | None, base: Path | None) -> dict[str, TextTarget]:
+    parts = [text_file_parts(name) for name in names]
+    resolved = [_resolve_workspace_file(child, root) for child in parts]
+    _validate_text_paths(resolved, root)
+    parsed = parse_resource_uri(root_uri)
+    entry_root = base.joinpath(*parsed.tail_segments[1:]) if base is not None else root
     targets = {}
-    for name in names:
-        path = _resolve_workspace_file(name, root)
+    for name, child, path in zip(names, parts, resolved, strict=True):
         try:
             paths.require_access(path, root_uri=root_uri, for_write=True)
-            # 沿固定根派生回执，不能为每个外部子目录重新绑定根并丢掉权限匹配前缀。
-            uri = file_uri_child(root_uri, *path.relative_to(root).parts)
+            uri = file_uri_child(root_uri, *child)
         except ForbiddenError as error:
             raise ResourceUriResolveError("capability_denied", str(error)) from error
         if authorize is not None:
             authorize(uri, path.as_posix())
+            if base is not None:
+                # 核对链接入口、原绑定内的真实路径，以及较窄的 Gateway 绑定所覆盖的工作区路径。
+                entry = entry_root / name
+                if entry != path:
+                    authorize(uri, entry.as_posix())
+                    authorize(file_uri_child(file_uri_root(root_uri), *path.relative_to(base).parts), path.as_posix())
+                if parsed.scope == "gateway":
+                    for candidate in (path,) if entry == path else (entry, path):
+                        if candidate.is_relative_to(paths.workspace):
+                            authorize(paths.reference(candidate), candidate.as_posix())
         targets[name] = TextTarget(uri, path)
     return targets
 
@@ -231,8 +251,7 @@ def _delete_unchanged(step: TextPublication, limit: int) -> bool:
     return current is not None and step.before is not None and current.content == step.before.content
 
 
-def validate_text_paths(paths: list[str], workspace_root: Path) -> None:
-    targets = [_resolve_workspace_file(path, workspace_root) for path in paths]
+def _validate_text_paths(targets: list[Path], workspace_root: Path) -> None:
     if len(targets) != len(set(targets)):
         raise ValueError("补丁中的多个路径指向同一文件")
     target_set = set(targets)
@@ -246,13 +265,21 @@ def validate_text_paths(paths: list[str], workspace_root: Path) -> None:
             parent = parent.parent
 
 
-def _resolve_workspace_file(file_path: str, workspace_root: Path) -> Path:
-    if "://" in file_path or Path(file_path).is_absolute() or PureWindowsPath(file_path).drive:
+def text_file_parts(name: str, *, for_transfer: bool = False) -> tuple[str, ...]:
+    # 跨端声明只用 URI 的分隔符，不按来源机器的盘符和当前目录解释文件名。
+    path = PurePosixPath(name) if for_transfer else Path(name)
+    if is_resource_uri_input(name) or path.anchor or PureWindowsPath(name).drive:
         raise ValueError("apply_patch 文件路径无效: 补丁内文件名必须相对固定根，禁止绝对路径和 URI")
-    if not file_path or ".." in Path(file_path).parts or "\x00" in file_path:
+    if not path.parts or ".." in path.parts or "\x00" in name:
         raise ValueError("文本文件相对路径无效: 文件名不能为空、包含空字符或上级目录段")
+    return path.parts
+
+
+def _resolve_workspace_file(parts: tuple[str, ...], workspace_root: Path) -> Path:
+    if native_io_path(workspace_root.joinpath(*parts)).is_symlink():
+        raise ValueError("不允许通过补丁编辑符号链接")
     try:
-        path = resolve_native_file_path(workspace_root, file_path)
+        path = safe_join(workspace_root, *parts)
     except ForbiddenError as error:
         raise ValueError("文本文件路径越出固定根") from error
     if path == workspace_root or not path.is_relative_to(workspace_root):

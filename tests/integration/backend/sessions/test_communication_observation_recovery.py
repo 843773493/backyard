@@ -18,7 +18,6 @@ from app.core.session_control_primitives import CONTROL_DATABASE_NAME
 from app.core.session_control_store import SessionControlStore
 from app.domain.itemized.identity.tool_call_identity import software_tool_operation_id
 from app.services.infrastructure.resource_platform.virtual_resources.session_context import (
-    session_resource_identity,
     session_resource_uri,
 )
 from tests.support.api_helpers import create_session, with_message_run_operation_id
@@ -66,9 +65,8 @@ async def test_hard_restart_replays_original_observation_and_one_tool_result(
     if operation == "read":
         tool_name = "invoke_extension_tool"
         arguments = {"tool_name": "read_context", "arguments": {
-            "resource_identity": str(session_resource_identity(case.backend.workspace_id, target)),
             "uri": session_resource_uri(case.backend.workspace_id, target),
-            "scope": "workspace", "view": "messages",
+            "view": "messages",
         }}
     else:
         tool_name = "wait_for_thread"
@@ -135,7 +133,14 @@ async def test_hard_restart_replays_original_observation_and_one_tool_result(
     request = case.request(final)
     result, = [message for message in request["messages"] if message["role"] == "tool"]
     assert result["tool_call_id"] == provider_call and result["name"] == tool_name
-    assert json.loads(result["content"]) == recovered_page.result
+    payload = json.loads(result["content"])
+    if operation == "read":
+        assert payload["uri"] == session_resource_uri(case.backend.workspace_id, target, gateway_authority=case.gateway_id)
+        assert not {"resource_identity", "scope"} & payload.keys()
+        assert payload["revision"] == recovered_page.result["revision"]
+        assert [item["text"] for item in payload["items"]] == [item["text"] for item in recovered_page.result["items"]]
+    else:
+        assert payload == recovered_page.result
     assert "冻结后不应混入的目标结果" not in result["content"]
     canonical, = _tool_results(database, scoped_call)
     assert canonical[1] == "completed"

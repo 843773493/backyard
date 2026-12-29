@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { t } from "../../../../shared/core/i18n/index.js";
-import { gatewayWorkspaceKey, workspaceOwnerFromKey } from "../../api/workspaceIdentity";
+import { gatewayWorkspaceKey, workspaceOwnerFromKey, workspaceResourceUri } from "../../api/workspaceIdentity";
 import { getWorkspace } from "../../api/workspace";
 import type { GatewayWorkspace } from "../../types/backend";
 import { errorDiagnostic, errorSummary } from "../../utils/errorMessage";
@@ -34,6 +34,7 @@ export default function WorkspaceDetailsDialog({ target, workspaces, onClose, on
   const currentTarget = useRef({ key: target.workspaceKey });
   if (currentTarget.current.key !== target.workspaceKey) currentTarget.current = { key: target.workspaceKey };
   const owner = workspaceOwnerFromKey(target.workspaceKey);
+  const uri = workspaceResourceUri(owner);
   const workspace = workspaces.find(item => gatewayWorkspaceKey(item) === target.workspaceKey);
   const [storage, setStorage] = useState<{ workspaceKey: string; directory?: string; error?: unknown }>();
   useEffect(() => { setError(undefined); setPending(undefined); }, [target.workspaceKey]);
@@ -77,6 +78,10 @@ export default function WorkspaceDetailsDialog({ target, workspaces, onClose, on
           <div><dt>{t("gateway.workspaceDetails.entryGateway")}</dt><dd><code>{target.entryGatewayId}</code></dd></div>
           <div><dt>{t("gateway.workspaceDetails.targetGateway")}</dt><dd><code>{owner.gatewayId}</code></dd></div>
           <div className="workspace-dialog-wide"><dt>{t("gateway.workspaceDetails.id")}</dt><dd><code>{owner.workspaceId}</code></dd></div>
+          <div className="workspace-dialog-wide"><dt>{t("gateway.workspaceDetails.uri")}</dt><dd className="workspace-storage-path">
+            <code>{uri}</code>
+            <CopyButton iconOnly className="workspace-dialog-icon-button" label={t("navigation.clipboard.copyUri")} text={uri} />
+          </dd></div>
           {workspace ? <>
             <div><dt>{t("gateway.workspaceDetails.status")}</dt><dd>{t(workspace.status === "ready" ? "gateway.control.available" : "gateway.runtime.offlineOrError")}</dd></div>
             <div><dt>{t("gateway.workspaceDetails.backend")}</dt><dd><code>{workspace.backend_id ?? t("gateway.workspaceDetails.unassigned")}</code></dd></div>

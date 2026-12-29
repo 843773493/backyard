@@ -20,7 +20,7 @@ from app.core.path_utils import get_workspace_root
 from app.core.resource_uri import parse_resource_uri
 from app.core.workspace_identity import load_or_create_workspace_id
 from app.schemas.internal_v2.text_mutation import CreateText, EditText, PatchText
-from app.services.infrastructure.workspace_files import text_mutation
+from app.services.infrastructure.workspace_files import mutation_lock, text_mutation
 from app.services.infrastructure.workspace_files.paths import WorkspaceFilePaths
 from app.services.infrastructure.workspace_files.text_owner import (
     WorkspaceTextMutationOwner,
@@ -715,21 +715,18 @@ def test_patch_context_mismatch_rejects_entire_batch(empty_workspace_scope):
 
 
 def test_lock_release_failure_does_not_erase_confirmed_publication(empty_workspace_scope, monkeypatch):
-    from contextlib import contextmanager
+    original = mutation_lock.portalocker.unlock
 
-    original = text_mutation.workspace_file_mutation_lock
-
-    @contextmanager
-    def failed_release(root):
-        with original(root):
-            yield
+    def failed_release(file):
+        original(file)
         raise OSError("lock release failed after publication")
 
-    monkeypatch.setattr(text_mutation, "workspace_file_mutation_lock", failed_release)
+    monkeypatch.setattr(mutation_lock.portalocker, "unlock", failed_release)
     result = _apply("*** Begin Patch\n*** Add File: confirmed.txt\n+published\n*** End Patch")
     assert result["status"] == "error" and result["effect"] == "completed"
     assert result["files"][0]["state"] == "published"
-    assert "lock release failed" in result["lock_release_error"]
+    assert "artifact=workspace_file_lock, stage=release" in result["lock_release_error"]
+    assert "lock release failed" not in result["lock_release_error"]
     assert (empty_workspace_scope[1] / "confirmed.txt").read_bytes() == b"published"
 
 
@@ -742,3 +739,25 @@ def test_patch_invalid_root_fails_before_publication(text_mutations_factory, emp
     assert result["status"] == "error" and result["effect"] == "not_executed"
     assert not (root / "forbidden.txt").exists()
     assert result["owner"] in {"resource_uri_grammar", "resource_uri_resolver"}
+
+
+@pytest.mark.parametrize("action", ["Delete File", "Update File", "Move to"])
+def test_patch_never_redirects_a_leaf_link_to_its_target(empty_workspace_scope, action):
+    root = empty_workspace_scope[1]
+    (root / "real.txt").write_text("before\n")
+    (root / "link.txt").symlink_to("real.txt")
+    (root / "source.txt").write_text("before\n")
+    step = ("*** Update File: source.txt\n" if action == "Move to" else "") + f"*** {action}: link.txt\n"
+    if action != "Delete File":
+        step += "@@\n-before\n+after\n"
+    with pytest.raises(ValueError, match="符号链接"):
+        _apply("*** Begin Patch\n*** Add File: first.txt\n+ok\n" + step + "*** End Patch")
+    assert (root / "real.txt").read_text() == (root / "source.txt").read_text() == "before\n"
+    assert (root / "link.txt").is_symlink() and not (root / "first.txt").exists()
+
+
+def test_patch_tilde_is_a_literal_relative_directory(empty_workspace_scope):
+    root = empty_workspace_scope[1]
+    result = _apply("*** Begin Patch\n*** Add File: ~/note.txt\n+literal\n*** End Patch")
+    assert (root / "~/note.txt").read_text() == "literal"
+    assert result["files"][0]["path"] == result["target"] + "/~/note.txt"

@@ -392,23 +392,29 @@ async def test_context_search_keeps_original_source_and_cursor_after_backend_res
         case.client = original_client
         assert isinstance(tool_execution["job_id"], str)
         await _job(case, tool_execution["job_id"])
-        tool_events = TypeAdapter(list[FederatedSearchEventDTO]).validate_python(
-            case.tool_result(calls[0] + ":tool-call:call_context_resources"),
-        )
-        assert tool_events[0].scope is not None
-        assert [item.model_dump(mode="json") for item in tool_events[0].scope.scope.owners] == [owner]
-        tool_page, = [event.page for event in tool_events if event.type == "page"]
-        assert tool_page is not None and tool_page.context is not None and tool_page.provider_id == "session-context"
-        assert any(match.uri == hit.uri and match.source == "effective_context" for match in tool_page.context.matches)
-        assert tool_events[-1].summary is not None and tool_events[-1].summary.state == "complete"
+        expected_uri = session_resource_uri(owner["workspace_id"], session_id, gateway_authority=gateway_id)
+
+        def check_tool_events(events):
+            assert events[0]["scope"]["scope"]["uris"] == [f"backyard://{gateway_id}/workspace/{owner['workspace_id']}"]
+            page, = [event["page"] for event in events if event["type"] == "page"]
+            assert page["provider_id"] == "session-context"
+            context = page["context"]
+            assert not {"resource_identity", "scope"} & context.keys()
+            match, = [item for item in context["matches"] if item["uri"] == expected_uri]
+            assert not {"resource_identity", "scope"} & match.keys()
+            assert match["source"] == "effective_context" and match["record_index"] is not None
+            assert events[-1]["summary"]["state"] == "complete"
+
+        tool_events = case.tool_result(calls[0] + ":tool-call:call_context_resources")
+        check_tool_events(tool_events)
         final_wire = case.request(calls[1])
         messages = final_wire["messages"]
         assert isinstance(messages, list)
         tool_messages = [message for message in messages if message["role"] == "tool"]
         assert len(tool_messages) == 1 and tool_messages[0]["name"] == "invoke_extension_tool"
-        assert hit.uri in tool_messages[0]["content"] and "effective_context" in tool_messages[0]["content"]
+        assert expected_uri in tool_messages[0]["content"] and "effective_context" in tool_messages[0]["content"]
         assert len(case.requests()) == 3
-        actual["tool_events"] = [event.model_dump(mode="json") for event in tool_events]
+        actual["tool_events"] = tool_events
         actual["tool_final_wire"] = final_wire
         # 同一执行入口验证 search_context 的 Gateway inventory，不让测试手工写工具结果。
         async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{gateway.port}", headers=LOCAL_TOKEN_HEADERS, timeout=30) as ui:
@@ -419,8 +425,7 @@ async def test_context_search_keeps_original_source_and_cursor_after_backend_res
             gateway_caller = await create_session(ui, "Gateway Context Tool Caller")
             gateway_calls = await case.plan(gateway_caller, [
                 _tool_reply("invoke_extension_tool", {"tool_name": "search_context", "arguments": {
-                    "resource_identity": str(gateway_session_inventory_identity(gateway_id)),
-                    "uri": gateway_session_inventory_uri(gateway_id), "scope": "gateway",
+                    "uri": gateway_session_inventory_uri(gateway_id),
                     "query": "assistant scope-proof🧪 done",
                 }}, "call_gateway_context"),
                 {"content": "GATEWAY_CONTEXT_COMPLETE"},
@@ -430,18 +435,14 @@ async def test_context_search_keeps_original_source_and_cursor_after_backend_res
         case.client = original_client
         assert isinstance(gateway_execution["job_id"], str)
         await _job(case, gateway_execution["job_id"])
-        gateway_tool = GatewayContextSearchResultDTO.model_validate(case.tool_result(gateway_calls[0] + ":tool-call:call_gateway_context"))
-        assert gateway_tool.events[0].scope is not None and gateway_tool.events[-1].summary is not None
-        assert [item.model_dump(mode="json") for item in gateway_tool.events[0].scope.scope.owners] == [owner]
-        assert gateway_tool.events[-1].summary.state == "complete"
-        assert any(match.uri == hit.uri and match.source == "effective_context" for event in gateway_tool.events
-                   if event.page is not None and event.page.context is not None for match in event.page.context.matches)
+        gateway_tool = case.tool_result(gateway_calls[0] + ":tool-call:call_gateway_context")
+        check_tool_events(gateway_tool["events"])
         gateway_wire = case.request(gateway_calls[1])
         gateway_messages = gateway_wire["messages"]
         assert isinstance(gateway_messages, list)
-        assert any(isinstance(message, dict) and message["role"] == "tool" and hit.uri in message["content"] for message in gateway_messages)
+        assert any(isinstance(message, dict) and message["role"] == "tool" and expected_uri in message["content"] for message in gateway_messages)
         assert len(case.requests()) == 5
-        actual["gateway_tool"] = gateway_tool.model_dump(mode="json")
+        actual["gateway_tool"] = gateway_tool
         actual["gateway_final_wire"] = gateway_wire
 
         # 精确资源经真实工具入口走 relay，原拒绝不能升级为 Agent 内部失败。
@@ -449,7 +450,7 @@ async def test_context_search_keeps_original_source_and_cursor_after_backend_res
             ui.headers.update({"X-Backyard-Workspace-Id": owner["workspace_id"], "X-Backyard-Target-Gateway-Id": owner["gateway_id"]})
             invalid_caller = await create_session(ui, "Invalid Context Regex Caller")
             invalid_calls = await case.plan(invalid_caller, [
-                _tool_reply("invoke_extension_tool", {"tool_name": "search_context", "arguments": exact_request}, "call_invalid_context_regex"),
+                _tool_reply("invoke_extension_tool", {"tool_name": "search_context", "arguments": {key: value for key, value in exact_request.items() if key not in {"scope", "resource_identity"}}}, "call_invalid_context_regex"),
                 {"content": "CONTEXT_REGEX_REJECTED"},
             ])
             case.client = ui

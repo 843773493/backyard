@@ -28,7 +28,7 @@ from tests.unit.services.infrastructure.gateway_clients.test_gateway_communicati
     "/private/discovery/workspace", r"C:\private\discovery\workspace",
     r"\\server\private\discovery\workspace",
 ])
-@pytest.mark.parametrize("damage", ["extra_field", "session_id", "thread_id", "main_pointer"])
+@pytest.mark.parametrize("damage", ["extra_field", "session_id", "thread_id", "main_pointer", "wrong_workspace"])
 async def test_discovery_response_error_keeps_contract_cause_and_same_request_retry(
     ready_responses, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
     native_path: str, damage: str,
@@ -39,6 +39,9 @@ async def test_discovery_response_error_keeps_contract_cause_and_same_request_re
     if damage == "extra_field":
         damaged["target"][native_path] = "unexpected"
         expected_type = TypeError
+    elif damage == "wrong_workspace":
+        damaged["target"]["workspace_id"] = "11111111-1111-4111-8111-111111111111"
+        expected_type = CommunicationContractError
     elif damage == "main_pointer":
         damaged["main_thread_id"] = native_path
         expected_type = CommunicationContractError
@@ -61,7 +64,7 @@ async def test_discovery_response_error_keeps_contract_cause_and_same_request_re
     monkeypatch.setattr(httpx.AsyncClient, "request", respond)
     client = ready_responses.client()
     with pytest.raises(expected_type) as caught:
-        await client.resolve_main(source=source, session_id=SOURCE_SESSION)
+        await client.resolve_main(source=source, gateway_id=GATEWAY_ID, workspace_id=WORKSPACE_ID, session_id=SOURCE_SESSION)
     public = str(caught.value)
     assert native_path not in public and "private" not in public
     assert f"request_id={REQUEST_ID}" in public
@@ -69,11 +72,14 @@ async def test_discovery_response_error_keeps_contract_cause_and_same_request_re
     assert "/api/gateway/federation/discovery" in public
     original = caught.value.__cause__
     assert type(original) is expected_type
-    assert (native_path if damage == "extra_field" else repr(native_path)) in str(original)
+    if damage == "wrong_workspace":
+        assert "归属不一致" in str(original)
+    else:
+        assert (native_path if damage == "extra_field" else repr(native_path)) in str(original)
     if isinstance(caught.value, CommunicationContractError):
         assert caught.value.code == original.code == "communication-target-not-main"
     assert any(record.exc_info and record.exc_info[1] is original for record in caplog.records)
     rejected = False
-    binding = await client.resolve_main(source=source, session_id=SOURCE_SESSION)
+    binding = await client.resolve_main(source=source, gateway_id=GATEWAY_ID, workspace_id=WORKSPACE_ID, session_id=SOURCE_SESSION)
     assert binding.target == source and binding.target_main_thread_id == SOURCE_THREAD
     assert requests[0] == requests[1]

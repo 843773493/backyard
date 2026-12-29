@@ -13,6 +13,7 @@ from backyard.terminal.v1.terminal_pb2 import TerminalReadCursor
 
 from app.abstractions.terminal.resources import (
     IndependentTerminalCommand,
+    ManagedTerminalCommand,
     TerminalSnapshot,
     TerminalTransport,
     TerminalWorkingDirectories,
@@ -91,6 +92,7 @@ class TerminalResourceOwner(WorkspaceResourceOwner):
         )
         self._file_paths = file_paths
         self._working_directories = working_directories
+        self._foreground_commands: set[str] = set()
         self._readers: dict[str, dict[ThreadRef, TerminalReadCursor]] = {}
 
     async def _apply_resource_cleanup(
@@ -117,6 +119,11 @@ class TerminalResourceOwner(WorkspaceResourceOwner):
                 async for resource_ids in changes:
                     connected = True
                     self.notify_changed(resource_ids)
+                    if resource_ids is not None:
+                        # 前台工具会沿原游标读结果，后台扫描无需与它争用同一记录。
+                        resource_ids = resource_ids.difference(self._foreground_commands)
+                        if not resource_ids:
+                            continue
                     yield resource_ids
         finally:
             # 只使真正断开的观察失效；停用或尚未建连的重试不是资源变化。
@@ -207,7 +214,7 @@ class TerminalResourceOwner(WorkspaceResourceOwner):
         cwd: str | None,
         cols: int,
         rows: int,
-        shell_argv: tuple[str, ...] | None,
+        managed: ManagedTerminalCommand | None,
         independent: IndependentTerminalCommand | None,
     ) -> TerminalSnapshot:
         # 原生路径及目录 URI 都可能等待文件系统或同机 Gateway；原 holder 覆盖 worker 结算。
@@ -215,6 +222,9 @@ class TerminalResourceOwner(WorkspaceResourceOwner):
         resolved_cwd = await run_sync_shielded(self._resolve_workdir, cwd)
 
         async def prepare(record: OwnedResourceRecord) -> None:
+            if managed is not None or independent is not None:
+                self._foreground_commands.add(record.resource_id)
+                operation._admission.callback(self._foreground_commands.discard, record.resource_id)
             if self._working_directories is not None:
                 async with self._working_directories.admit_working_directory(Path(resolved_cwd)) as uri:
                     if uri is not None:
@@ -240,7 +250,7 @@ class TerminalResourceOwner(WorkspaceResourceOwner):
             create=lambda record: self._transport.create_terminal(
                 terminal_id=record.resource_id, owner_revision=record.owner_revision,
                 title=title, agent_id=agent_id, cwd=resolved_cwd, cols=cols, rows=rows,
-                **({"shell_argv": shell_argv} if shell_argv is not None else {}),
+                **({"managed": managed} if managed is not None else {}),
                 **({"independent": independent} if independent is not None else {}),
             ),
         )

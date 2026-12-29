@@ -1,10 +1,8 @@
 import { expect, test } from "bun:test";
 import {
   buildWorkspaceInformationDump,
-  extractWorkspaceSelectionFromClipboardText,
   formatWorkspaceInformationDump,
 } from "./workspaceInformation";
-import { gatewayWorkspaceKey } from "../api/workspaceIdentity";
 import type { GatewayWorkspace } from "../types/backend";
 
 const parentId = "00000000-0000-4000-8000-000000000001";
@@ -29,12 +27,5 @@ test("工作区信息只按完整 owner 收集子节点，JSON 保留原生 UUID
   expect(dump.schema_version).toBe(2);
   expect(dump.workspace).toMatchObject({ gateway_id: "gateway-a", workspace_id: parentId,
     child_workspaces: [{ gateway_id: "gateway-a", workspace_id: childId }], remote_gateways: [] });
-  expect(extractWorkspaceSelectionFromClipboardText(formatWorkspaceInformationDump(dump))).toBe(gatewayWorkspaceKey(parent));
-  expect(extractWorkspaceSelectionFromClipboardText(gatewayWorkspaceKey(otherParent))).toBe(gatewayWorkspaceKey(otherParent));
+  expect(JSON.parse(formatWorkspaceInformationDump(dump))).toEqual(dump);
 });
-
-test.each([parentId, "gw_parent", '{"kind":"backyard_workspace_information","workspace":{"workspace_id":"uuid"}}'])(
-  "缺少 Gateway 的剪贴板内容不补当前工作区：%s", text => {
-    expect(() => extractWorkspaceSelectionFromClipboardText(text)).toThrow("Gateway／UUID");
-  },
-);

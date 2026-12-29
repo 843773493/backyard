@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   buildSessionInformationDump,
-  extractSessionIdFromClipboardText,
+  catalogIdFromClipboard,
   formatSessionInformationDump,
   isSessionId,
   SESSION_INFORMATION_KIND,
@@ -78,6 +78,8 @@ function gatewayWorkspace(
   };
 }
 
+const workspaceKey = JSON.stringify(["gateway-test", "ws_local"]);
+
 describe("通用会话信息", () => {
   test("本地工作区生成纯 JSON，且不输出 SSH 字段", () => {
     const dump = buildSessionInformationDump(
@@ -138,30 +140,14 @@ describe("通用会话信息", () => {
     );
   });
 
-  test("粘贴纯会话 ID 时直接返回 ID", () => {
-    expect(extractSessionIdFromClipboardText(" ses_0190f2a3b4c570008000000000000001 ")).toBe(
-      "ses_0190f2a3b4c570008000000000000001",
-    );
-    // 非 canonical 形态（宽松旧 ID）在 UI 入口同样拒绝，不留旧 ID 别名。
-    expect(() =>
-      extractSessionIdFromClipboardText(" ses_direct_123 "),
-    ).toThrow("既不是会话 ID");
-  });
-
-  test("粘贴通用会话信息时提取 session.id", () => {
-    const text = formatSessionInformationDump(
-      buildSessionInformationDump(information(), gatewayWorkspace("local")),
-    );
-    expect(extractSessionIdFromClipboardText(text)).toBe("ses_0190f2a3b4c570008000000000000001");
-    expect(extractSessionIdFromClipboardText(`\`\`\`json\n${text}\n\`\`\``)).toBe(
-      "ses_0190f2a3b4c570008000000000000001",
-    );
-  });
-
-  test("不接受没有协议 kind 的任意 JSON", () => {
-    expect(() =>
-      extractSessionIdFromClipboardText('{"session":{"id":"ses_0190f2a3b4c570008000000000000001"}}'),
-    ).toThrow("既不是会话 ID，也不是有效的通用会话信息 JSON");
+  test("只从同一工作区的完整会话 URI 提取会话 ID", () => {
+    const id = information().session.session_id;
+    const uri = `backyard://gateway-test/workspace/ws_local/resources/session/${id}`;
+    expect(catalogIdFromClipboard(` ${uri} `, workspaceKey, "session")).toBe(id);
+    const dump = formatSessionInformationDump(buildSessionInformationDump(information(), gatewayWorkspace("local")));
+    for (const text of [id, dump, "```json\n" + dump + "\n```", `${uri}/threads/abc`, `${uri}?q=1`, ""]) {
+      expect(() => catalogIdFromClipboard(text, workspaceKey, "session")).toThrow("会话 URI");
+    }
   });
 
   test("canonical 校验器只认后端 UUIDv7 位 profile，拒绝 v4 与非法 variant", () => {

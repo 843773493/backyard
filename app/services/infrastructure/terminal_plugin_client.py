@@ -13,9 +13,11 @@ from app.abstractions.terminal.resources import (
     TERMINAL_EXECUTION_CAPACITY_CODE,
     TERMINAL_INDEPENDENT_REJECTIONS,
     IndependentTerminalCommand,
+    ManagedTerminalCommand,
     TerminalCompletionSuperseded,
     TerminalPluginDisabled,
     TerminalRequestError,
+    completed_on_create,
 )
 from app.abstractions.workspace_resources import (
     ResourceChanges,
@@ -94,7 +96,7 @@ class TerminalPluginClient:
         agent_id: str | None = None,
         cols: int = 100,
         rows: int = 30,
-        shell_argv: tuple[str, ...] | None = None,
+        managed: ManagedTerminalCommand | None = None,
         independent: IndependentTerminalCommand | None = None,
     ) -> dict[str, object]:
         payload = {
@@ -106,11 +108,23 @@ class TerminalPluginClient:
             "cwd": cwd,
             "cols": cols,
             "rows": rows,
-            **({"command": shell_argv[0], "args": list(shell_argv[1:])} if shell_argv is not None else {}),
+            **({"managed": managed} if managed is not None else {}),
             **({"independent": independent} if independent is not None else {}),
         }
         response = await self._json_request(GatewayCall.WRITE, "/api/terminals", payload)
-        return self._require_normalized_terminal_record(response)
+        terminal = self._require_normalized_terminal_record(response)
+        if managed is not None and (
+            terminal.get("last_command") != managed["command"] or not terminal.get("last_command_status")
+        ):
+            raise ConnectionError(f"终端插件未确认受管命令，请核对插件版本和原终端: terminal_id={terminal_id}")
+        if (terminal.get("status") == "deleted" or "completed_output" in terminal) and (
+            managed is None or not managed.get("finish_within_ms") or managed["tty"]
+            or (terminal["terminal_id"], terminal["workspace_id"], terminal["transport_owner_revision"])
+            != (terminal_id, self._workspace_id, owner_revision)
+            or not completed_on_create(terminal) or not isinstance(terminal.get("completed_output"), str)
+        ):
+            raise ConnectionError(f"终端插件的创建完成回执无效，请核实原终端: terminal_id={terminal_id}")
+        return terminal
 
     async def get_resource(self, resource_id: str) -> dict[str, object]:
         response = await self._json_request(GatewayCall.READ, f"/api/terminals/{resource_id}")
@@ -224,7 +238,6 @@ class TerminalPluginClient:
         terminal_id: str,
         data: str,
         source: str = "agent",
-        command: str | None = None,
     ) -> dict[str, object]:
         response = await self._json_request(
             GatewayCall.WRITE,
@@ -232,7 +245,6 @@ class TerminalPluginClient:
             {
                 "data": data,
                 "source": source,
-                "command": command,
             },
         )
         return self._require_normalized_terminal_record(response)

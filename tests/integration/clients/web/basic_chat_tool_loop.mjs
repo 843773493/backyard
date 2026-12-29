@@ -228,12 +228,12 @@ async function verifyClipboardFailure(page, owner, composer, codeBlock) {
   }, detail);
   try {
     await sessionRow(page, owner).click({ button: "right" });
-    await page.getByRole("menuitem", { name: "复制 ID", exact: true }).click();
-    const message = `复制会话 ID 失败 (${workspaceSelectionKey(owner)}/${owner.sessionId}): Clipboard API 失败：${detail}；兼容复制失败：浏览器拒绝复制文本`;
+    await page.getByRole("menuitem", { name: "复制 URI", exact: true }).click();
+    const message = `复制 URI 失败 (backyard://${owner.gatewayId}/workspace/${owner.workspaceId}/resources/session/${owner.sessionId}): Clipboard API 失败：${detail}；兼容复制失败：浏览器拒绝复制文本`;
     const notice = page.locator(".notifications-toasts .notification-list-item")
       .filter({ hasText: owner.sessionId });
     await expect(notice).toBeVisible();
-    await expect(notice).toContainText(`复制会话 ID 失败 (${workspaceSelectionKey(owner)}/${owner.sessionId})`);
+    await expect(notice).toContainText(`复制 URI 失败 (backyard://${owner.gatewayId}/workspace/${owner.workspaceId}/resources/session/${owner.sessionId})`);
     const counts = await page.evaluate(() => ({ ...globalThis.clipboardFailureFixture.counts }));
     expect(counts).toEqual({ write: 1, fallback: 1 });
     const copy = codeBlock.getByRole("button", { name: "复制代码", exact: true });

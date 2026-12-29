@@ -58,6 +58,7 @@ class ProviderUsagePane extends EditorPane {
     @IEditorService private readonly editors: IEditorService) { super(ProviderUsagePane.ID, group, telemetry, themes, storage); }
   protected override createEditor(parent: HTMLElement) {
     this.container = parent.ownerDocument.createElement('section');
+    this.container.className = 'provider-usage-editor';
     parent.append(this.container);
   }
   override async setInput(input: ProviderUsageInput, options: IEditorOptions | undefined, context: IEditorOpenContext, token: CancellationToken) {

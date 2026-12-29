@@ -225,10 +225,13 @@ export function decideSessionResourceDrop(
 }
 
 export function sessionResourceDropTargetKey(
-  target: SessionResourceDropTarget,
+  target: SessionResourceDropTarget | SessionResourceDragItem,
 ): string {
   if (target.kind === "navigation_root") {
     return target.kind;
+  }
+  if (target.kind === "session" || target.kind === "session_folder") {
+    return `${target.kind}:${target.workspaceId}:${target.nodeId}`;
   }
   return `${target.kind}:${target.nodeId}`;
 }

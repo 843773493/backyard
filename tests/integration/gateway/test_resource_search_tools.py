@@ -10,9 +10,7 @@ from pathlib import Path
 import httpx
 import psutil
 import pytest
-from pydantic import TypeAdapter
 
-from app.schemas.gateway.search import GatewayWorkspaceDiscoveryResultsDTO
 from app.schemas.search_federation import (
     FederatedSearchEventDTO,
     FederatedSearchRequest,
@@ -256,6 +254,9 @@ async def test_model_execution_invokes_discovery_and_resource_search_through_gat
                 targets.append(target)
                 main_threads.append(main.json()["data"]["thread_id"])
 
+            session_folder = await submit_navigation_operation(ui, "create_folder", name="Agent Search Target🧪 Group")
+            assert session_folder["state"] == "committed"
+
             # 唯一正文由 B 的原消息入口执行并提交 canonical，不手工写执行状态。
             word = "message-body-only-b-🧪"
             assert all(word not in item["name"] for item in listing["items"])
@@ -281,11 +282,18 @@ async def test_model_execution_invokes_discovery_and_resource_search_through_gat
             })
             assert created.is_success, created.text
             caller = created.json()["data"]["session_id"]
+            uris = [f"backyard://{owner['gateway_id']}/workspace/{owner['workspace_id']}" for owner in owners[:2]]
+            directory = uris[1] + "/resources/files/root/search-one"
+            stopped_uri = f"backyard://{owners[2]['gateway_id']}/workspace/{owners[2]['workspace_id']}"
             calls = await case.plan(caller, [
                 _tool_reply("invoke_extension_tool", {"tool_name": "discover_workspaces", "arguments": {"query": group_name}}, "call_discover"),
                 _tool_reply("invoke_extension_tool", {"tool_name": "search_resources", "arguments": {
-                    "scope": {"mode": "selected", "owners": owners[:2]},
-                    "queries": [{"category": category, "query": "Agent Search Target🧪"} for category in ("catalog", "thread")],
+                    "scope": {"mode": "selected", "uris": uris},
+                    "queries": [
+                        {"category": "catalog", "query": "Agent Search Target🧪"},
+                        {"category": "thread", "query": "Agent Search Target🧪"},
+                        {"category": "file", "query": "needle-a.txt", "file_targets": [{"uri": directory}]},
+                    ],
                 }}, "call_resources"),
                 _tool_reply("invoke_extension_tool", {"tool_name": "search_resources", "arguments": {
                     "queries": [{"category": "catalog", "query": "Agent Search Target🧪"}],
@@ -301,43 +309,50 @@ async def test_model_execution_invokes_discovery_and_resource_search_through_gat
             await _job(case, accepted["job_id"])
             raw_results = {name: case.tool_result(calls[index] + ":tool-call:" + name)
                            for index, name in enumerate(("call_discover", "call_resources", "call_origin", "call_messages"))}
-            discovered = GatewayWorkspaceDiscoveryResultsDTO.model_validate(raw_results["call_discover"])
-            assert discovered.query == group_name and discovered.complete
-            assert [item.owner.model_dump() for item in discovered.items] == owners[:2]
-            assert all(item.breadcrumb_names[0] == group_name for item in discovered.items)
-            events = TypeAdapter(list[FederatedSearchEventDTO]).validate_python(raw_results["call_resources"])
-            assert events[0].scope is not None and events[0].scope.scope.mode == "selected"
-            assert [item.model_dump() for item in events[0].scope.scope.owners] == [item.owner.model_dump() for item in discovered.items]
-            pages = [event.page for event in events if event.type == "page"]
-            assert len(pages) == 4 and events[-1].summary is not None and events[-1].summary.state == "complete"
-            for owner, target, thread in zip(owners[:2], targets, main_threads, strict=True):
-                catalog, = [page.catalog for page in pages if page is not None and page.workspace_id == owner["workspace_id"] and page.catalog]
-                threads, = [page.threads for page in pages if page is not None and page.workspace_id == owner["workspace_id"] and page.threads]
-                assert [item.node.session_id for item in catalog.items] == [target]
-                hit, = threads.items
-                assert (hit.workspace_id, hit.session_id, hit.thread_id, hit.kind) == (owner["workspace_id"], target, thread, "main")
-                assert hit.thread_uri.startswith(f"backyard://{federated_search_network.gateway_id}/") and thread in hit.thread_uri
+            discovered = raw_results["call_discover"]
+            assert discovered["query"] == group_name and discovered["complete"]
+            assert [item["uri"] for item in discovered["items"]] == uris
+            assert all(item["breadcrumb_names"][0] == group_name and "owner" not in item for item in discovered["items"])
+            events = raw_results["call_resources"]
+            assert events[0]["scope"]["scope"]["mode"] == "selected"
+            assert events[0]["scope"]["scope"]["uris"] == uris
+            assert [item["uri"] for item in events[0]["scope"]["branches"]] == uris
+            pages = [event for event in events if event["type"] == "page"]
+            assert len(pages) == 5 and events[-1]["summary"]["state"] == "complete"
+            file_page, = [event for event in pages if event["page"]["category"] == "file"]
+            assert file_page["branch"]["branch"] == {"category": "file", "operation": "name", "uri": directory}
+            entry, = file_page["page"]["files"]["entries"]
+            assert entry["uri"] == directory + "/needle-a.txt"
+            for uri, target, thread in zip(uris, targets, main_threads, strict=True):
+                results = {event["page"]["category"]: event["page"] for event in pages if event["branch"]["branch"]["uri"] == uri}
+                items = results["catalog"]["catalog"]["items"]
+                item, = [hit for hit in items if hit["kind"] == "session"]
+                assert item["uri"] == f"{uri}/resources/session/{target}"
+                assert [hit["uri"] for hit in items if hit["kind"] == "folder"] == (
+                    [f"{uri}/resources/folder/{session_folder['created_node_id']}"] if uri == uris[1] else []
+                )
+                hit, = results["thread"]["threads"]["items"]
+                assert hit["kind"] == "main" and not {"workspace_id", "session_id", "thread_id"} & hit.keys()
+                assert hit["thread_uri"] == f"{item['uri']}/threads/{thread}"
 
-            origin = TypeAdapter(list[FederatedSearchEventDTO]).validate_python(raw_results["call_origin"])
-            assert origin[0].scope is not None and origin[0].scope.scope.mode == "origin"
-            assert [item.model_dump() for item in origin[0].scope.scope.owners] == owners[:1]
-            messages = TypeAdapter(list[FederatedSearchEventDTO]).validate_python(raw_results["call_messages"])
-            assert messages[0].scope is not None and messages[0].scope.scope.mode == "all"
-            assert [item.model_dump() for item in messages[0].scope.scope.owners] == [owners[2], *owners[:2]]
-            message_hits = [hit for event in messages if event.page is not None and event.page.messages is not None
-                            for hit in event.page.messages.items]
-            message, = message_hits
-            assert (message.thread.workspace_id, message.thread.session_id, message.thread.thread_id) == (
-                owners[1]["workspace_id"], targets[1], main_threads[1])
-            assert message.match.role == "assistant" and word in message.match.preview
-            assert message.match.reference.category == "message"
-            assert messages[-1].summary is not None
-            stopped, = [branch for branch in messages[-1].summary.branches if branch.branch.owner is not None
-                        and branch.branch.owner.model_dump() == owners[2]]
-            assert stopped.state == "failed" and stopped.code == "target_unavailable"
+            origin = raw_results["call_origin"]
+            assert origin[0]["scope"]["scope"]["mode"] == "origin"
+            assert origin[0]["scope"]["scope"]["uris"] == uris[:1]
+            messages = raw_results["call_messages"]
+            assert messages[0]["scope"]["scope"]["mode"] == "all"
+            assert messages[0]["scope"]["scope"]["uris"] == [stopped_uri, *uris]
+            message, = [hit for event in messages if event["page"] and event["page"]["messages"]
+                        for hit in event["page"]["messages"]["items"]]
+            assert message["thread"]["thread_uri"] == f"{uris[1]}/resources/session/{targets[1]}/threads/{main_threads[1]}"
+            assert not {"workspace_id", "session_id", "thread_id"} & message["thread"].keys()
+            match = message["match"]
+            assert match["role"] == "assistant" and word in match["preview"]
+            assert match["reference"]["category"] == "message"
+            stopped, = [branch for branch in messages[-1]["summary"]["branches"] if branch["branch"]["uri"] == stopped_uri]
+            assert stopped["state"] == "failed" and stopped["code"] == "target_unavailable"
             located = await ui.post(f"/api/v1/sessions/{targets[1]}/threads/{main_threads[1]}/history",
                 headers={"X-Backyard-Workspace-Id": owners[1]["workspace_id"]}, json={"direction": "around",
-                    "anchor_turn_id": message.match.turn_id, "anchor_message": message.match.reference.model_dump(mode="json")})
+                    "anchor_turn_id": match["turn_id"], "anchor_message": match["reference"]})
             located.raise_for_status()
             assert located.json()["data"]["located_message"]["content"] == word
 
@@ -351,7 +366,7 @@ async def test_model_execution_invokes_discovery_and_resource_search_through_gat
             assert case.call_count(targets[1], main_threads[1]) == 1
             assert not ui.cookies and not (federated_search_network.stopped / ".bkyd/sessions").exists()
             assert {process.pid for process in psutil.Process(gateway.process.pid).children(recursive=True)} == children_before
-            case.write_actual("agent-resource-search", {"discovery": discovered.model_dump(mode="json"), "events": raw_results["call_resources"],
+            case.write_actual("agent-resource-search", {"discovery": discovered, "events": raw_results["call_resources"],
                 "origin": raw_results["call_origin"], "all_messages": raw_results["call_messages"], "targets": targets,
                 "main_threads": main_threads, "owners": owners, "caller": caller, "source_job": source,
                 "message_location": located.json(), "discovery_wire": case.request(calls[1]), "final_wire": wire})
@@ -360,8 +375,8 @@ async def test_model_execution_invokes_discovery_and_resource_search_through_gat
     actual_requests = re.findall(r'request_id="([^"]+)".*"(?:GET /api/gateway/search/workspaces(?:\?[^ ]*)?|POST /api/gateway/search/agent) HTTP',
                                  (federated_search_network.artifacts / "gateway.stderr.log").read_text(encoding="utf-8"))
     assert len(actual_requests) == len(set(actual_requests)) == 4
-    assert actual_requests[1] == events[0].request_id
-    assert actual_requests[2:] == [origin[0].request_id, messages[0].request_id]
+    assert actual_requests[1] == events[0]["request_id"]
+    assert actual_requests[2:] == [origin[0]["request_id"], messages[0]["request_id"]]
     logs = [(federated_search_network.artifacts / f"backend-{index}.stderr.log").read_text(encoding="utf-8") for index in (0, 1)]
     dispatch = {request_id: [index for index, log in enumerate(logs) if any(
         f'request_id="{request_id}"' in line and "logger=uvicorn.access " in line and "POST /api/v1/search " in line

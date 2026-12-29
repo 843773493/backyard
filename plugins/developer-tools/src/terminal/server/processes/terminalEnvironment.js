@@ -52,6 +52,48 @@ export function shellArgs() {
   return ["-i"];
 }
 
+// 命令正文只保存在 last_command，启动参数不再落盘。
+export function managedShellLaunch({ shell, command, login, tty }) {
+  const executable = shell ?? resolveShell();
+  if (typeof executable !== "string" || !executable.trim() || executable.includes("\0")
+      || typeof command !== "string" || !command.trim() || command.includes("\0")
+      || typeof login !== "boolean" || typeof tty !== "boolean") {
+    throw new TypeError("受管命令或 Shell 参数无效");
+  }
+  if (process.platform !== "win32") {
+    const script = login ? 'export PATH="$BACKYARD_TERMINAL_TOOLS_DIR:$PATH"; ' + command : command;
+    return { executable, argv: [executable, login ? "-lc" : "-c", script], tty };
+  }
+  const name = path.win32.basename(executable).toLowerCase();
+  if (executable.includes('"')) throw new TypeError("Windows Shell 路径不能包含引号");
+  if (name === "cmd" || name === "cmd.exe") {
+    if (tty) {
+      // ConPTY 中 CMD 的 type 在进程启动时缓存代码页。先切换，再启动执行正文的 CMD。
+      // 仅在外层延迟展开整条命令行，让引号、%变量% 和重定向只由内层解析一次。
+      return {
+        executable, tty, windowsVerbatimArguments: true,
+        argv: [`"${executable}"`, "/d", "/v:on", "/s", "/c", '"chcp 65001 >nul && !BACKYARD_CMD_LINE!"'],
+        env: { BACKYARD_CMD_LINE: `"${executable}" /d /v:off /s /c "set "BACKYARD_CMD_LINE=" & ${command}"` },
+      };
+    }
+    // /s /c 只剥去首尾引号。内部引号和重定向由 CMD 解析，不能套用 CRT 转义。
+    return {
+      executable, tty, windowsVerbatimArguments: true,
+      argv: [`"${executable}"`, "/d", "/s", "/c", `"chcp 65001 >nul & ${command}"`],
+    };
+  }
+  if (!["powershell", "powershell.exe", "pwsh", "pwsh.exe"].includes(name)) {
+    throw new TypeError("Windows 终端仅支持 cmd、powershell 和 pwsh");
+  }
+  // 在原脚本内读取 $?，跨过 ScriptBlock 调用边界会丢失最后一条 cmdlet 的失败。
+  const payload = Buffer.from(command + "\nif ($?) { exit 0 }; if ($LASTEXITCODE) { exit $LASTEXITCODE }; exit 1", "utf8").toString("base64");
+  const script = "[Console]::InputEncoding = [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); "
+    + "$global:LASTEXITCODE = 0; "
+    + `& ([scriptblock]::Create([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${payload}')))); `
+    + "if (-not $? -and -not $LASTEXITCODE) { exit 1 }; exit $LASTEXITCODE";
+  return { executable, tty, argv: [executable, "-NoLogo", "-NoProfile", "-Command", script] };
+}
+
 export function terminalToolsDirectory() {
   const root = process.env.BACKYARD_PROJECT_ROOT;
   if (!root || !path.isAbsolute(root)) throw new Error("终端插件缺少本机产品运行时根目录");

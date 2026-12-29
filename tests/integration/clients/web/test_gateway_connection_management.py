@@ -72,8 +72,8 @@ async def test_reverse_ssh_access_requires_workbench_confirmation(request: pytes
                          "remoteToken": remote.client.headers["X-Local-Token"], "cdpPort": cdp_port,
                          "source": {"gateway_id": remote.gateway_id, "workspace_id": remote.workspace_id,
                                     "session_id": source_id, "thread_id": source_thread},
-                         "localTarget": {"gateway_id": entry.gateway_id, "session_id": entry_session},
-                         "transitTarget": {"gateway_id": third.gateway_id, "session_id": third_session},
+                         "localTarget": {"gateway_id": entry.gateway_id, "workspace_id": entry.workspace_id, "session_id": entry_session},
+                         "transitTarget": {"gateway_id": third.gateway_id, "workspace_id": third.workspace_id, "session_id": third_session},
                      })},
             )
         (context.artifacts_dir / "reverse-access-browser.log").write_text(completed.stdout + completed.stderr, encoding="utf-8")

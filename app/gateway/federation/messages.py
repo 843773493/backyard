@@ -37,16 +37,6 @@ def grant_preimage(request: dict[str, object]) -> dict[str, object]:
     return {key: value for key, value in request.items() if key != "grant"}
 
 
-def discovery_response(
-    gateway_id: str, matches: list[dict[str, object]]
-) -> dict[str, object]:
-    return {
-        "gateway_id": gateway_id,
-        "matches": matches,
-        "ambiguity_count": len(matches),
-    }
-
-
 def require_discovery_scope(
     request: dict[str, object], *, local_gateway_id: str
 ) -> tuple[tuple[str, ...], int, int]:
@@ -148,7 +138,6 @@ def remaining_deadline(deadline_at: float | None) -> float:
 __all__ = [
     "FEDERATION_DEADLINE_SECONDS",
     "assert_hop_budget",
-    "discovery_response",
     "grant_preimage",
     "remaining_deadline",
     "require_discovery_scope",

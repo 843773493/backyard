@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 from collections.abc import Awaitable
-from typing import Literal, TypeVar
 
 from backyard_plugin_sdk.request_context import get_current_request_id
 from langchain_core.tools import BaseTool, StructuredTool, ToolException, tool
@@ -16,6 +15,11 @@ from app.abstractions.session_context import (
     WorkspaceSessionContextAccessError,
 )
 from app.agents.custom_tools import CustomToolFactoryContext
+from app.agents.tools.resource_search import (
+    ToolContinuation,
+    ToolSearchScope,
+    context_result_json,
+)
 from app.core.execution_identity import (
     get_current_gateway_id,
     require_current_gateway_id,
@@ -30,38 +34,34 @@ from app.schemas.internal_v2.session_context import (
     SessionContextInclude,
     SessionContextMatchMode,
     SessionContextReadRequest,
+    SessionContextReadResultDTO,
     SessionContextSearchRequest,
+    SessionContextSearchResultDTO,
     SessionContextSearchSource,
+    SessionContextView,
 )
 from app.schemas.search_federation import (
-    FederatedSearchContinuationDTO,
     FederatedSearchQueryDTO,
     FederatedSearchRequest,
     GatewayContextSearchRequest,
+    GatewayContextSearchResultDTO,
 )
 from app.services.infrastructure.resource_platform.virtual_resources.session_context import (
     ParsedSessionContextResource,
-    gateway_session_inventory_uri,
-    parse_session_context_ref,
+    resolve_session_context_uri,
 )
 from app.services.infrastructure.resource_platform.virtual_resources.values import (
     validate_resource_identity,
 )
 
-ResultModel = TypeVar("ResultModel", bound=BaseModel)
+ResultModel = SessionContextReadResultDTO | SessionContextSearchResultDTO | GatewayContextSearchResultDTO
 
 
 class ReadContextInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    resource_identity: str = Field(description="目标上下文资源的稳定身份")
-    uri: str = Field(description="目标上下文资源的 URI 地址")
-    scope: Literal["workspace", "user", "gateway", "inline"] = Field(
-        description="与 URI 一致的资源作用域"
-    )
-    view: Literal[
-        "overview", "messages", "records", "information", "inventory", "assembly", "assemblies"
-    ] = Field(default="overview", description="读取视图；默认返回低成本概览。")
+    uri: str = Field(description="会话、工作区或会话清单的 backyard:// URI，跨端时保留所属 Gateway。")
+    view: SessionContextView | None = Field(default=None, description="单个会话默认 overview，工作区和清单默认 inventory。")
     record_index: int | None = Field(default=None, ge=0)
     assembly_ref: str | None = Field(default=None, description="冻结 assembly 的 ResourceIdentity")
     include: list[SessionContextInclude] = Field(
@@ -79,11 +79,7 @@ class ReadContextInput(BaseModel):
 class SearchContextInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    resource_identity: str = Field(description="搜索范围的稳定身份")
-    uri: str = Field(description="搜索范围的 URI 地址")
-    scope: Literal["workspace", "user", "gateway", "inline"] = Field(
-        description="与 URI 一致的资源作用域"
-    )
+    uri: str = Field(description="搜索范围的会话、工作区或会话清单 URI，跨端时保留所属 Gateway。")
     query: str = Field(min_length=1, description="要搜索的文本或正则表达式。")
     sources: list[SessionContextSearchSource] = Field(
         default_factory=lambda: ["effective_context"],
@@ -96,48 +92,17 @@ class SearchContextInput(BaseModel):
         "精确资源的结果字符预算；Gateway 范围为每个 owner 原上下文页的字符预算，总事件另受联邦输出上限约束。")
     cursor: str | None = None
     revision: str | None = None
-    search_scope: GatewaySearchScopeRequest | None = Field(default=None, description=
-        "仅 Gateway inventory：省略为该 Gateway 全部登记工作区；续查传回原冻结 scope。")
-    continuations: tuple[FederatedSearchContinuationDTO, ...] = Field(default=(), description=
+    search_scope: ToolSearchScope | None = Field(default=None, description=
+        "仅 Gateway inventory：省略查全部登记工作区，selected 的 uris 接受工作区 URI 列表；续查传回原冻结 scope。")
+    continuations: tuple[ToolContinuation, ...] = Field(default=(), description=
         "仅 Gateway inventory：明确续查／重试的原分支与独立 cursor，不使用全局 cursor 或 revision。")
 
 
-def _request_identity(
-    *, resource_identity: str, uri: str, scope: str
-) -> ParsedSessionContextResource:
+def _request_identity(uri: str) -> ParsedSessionContextResource:
     try:
-        resource = parse_session_context_ref(
-            resource_identity=resource_identity,
-            uri=uri,
-            scope=scope,
-            local_gateway_id=get_current_gateway_id(),
-        )
+        return resolve_session_context_uri(uri, local_gateway_id=get_current_gateway_id())
     except ValueError as error:
         raise ToolException(report_failure(error, detail=str(error))) from error
-    return resource
-
-
-def _validate_target_identity(
-    *,
-    resource_identity: str,
-    uri: str,
-    scope: str,
-    backend_workspace_id: str,
-    session_id: str,
-) -> None:
-    resource = parse_session_context_ref(
-        resource_identity=resource_identity, uri=uri, scope=scope,
-    )
-    if (
-        not resource.identity_matches_uri()
-        or resource.scope != "workspace"
-        or resource.scope_id != backend_workspace_id
-        or resource.session_id != session_id
-    ):
-        raise ToolException(
-            "会话上下文资源身份与当前 session/backend workspace 不一致: "
-            f"session_id={session_id!r}, backend_workspace_id={backend_workspace_id!r}"
-        )
 
 
 async def _result_json(operation: Awaitable[ResultModel]) -> str:
@@ -150,7 +115,7 @@ async def _result_json(operation: Awaitable[ResultModel]) -> str:
         raise ToolException(json.dumps(detail, ensure_ascii=False)) from error
     except (WorkspaceSessionContextAccessError, SessionContextRevisionChangedError, RemoteObservationError) as error:
         raise ToolException(str(error)) from error
-    return result.model_dump_json()
+    return context_result_json(result)
 
 
 def create_read_thread_evidence_tool(context: CustomToolFactoryContext) -> BaseTool:
@@ -187,12 +152,8 @@ def create_read_thread_evidence_tool(context: CustomToolFactoryContext) -> BaseT
 
 def create_read_context_tool(context: CustomToolFactoryContext) -> BaseTool:
     async def read_context(
-        resource_identity: str,
         uri: str,
-        scope: Literal["workspace", "user", "gateway", "inline"],
-        view: Literal[
-            "overview", "messages", "records", "information", "inventory", "assembly", "assemblies"
-        ] = "overview",
+        view: SessionContextView | None = None,
         record_index: int | None = None,
         assembly_ref: str | None = None,
         include: list[SessionContextInclude] | None = None,
@@ -203,19 +164,18 @@ def create_read_context_tool(context: CustomToolFactoryContext) -> BaseTool:
         max_chars: int = 16_384,
         revision: str | None = None,
     ) -> str:
-        resource = _request_identity(
-            resource_identity=resource_identity,
-            uri=uri,
-            scope=scope,
-        )
-        identity, canonical_uri, canonical_scope = resource.resource_identity, resource.uri, scope
+        resource = _request_identity(uri)
+        try:
+            assembly = validate_resource_identity(assembly_ref) if assembly_ref is not None else None
+        except ValueError as error:
+            raise ToolException(report_failure(error, detail=str(error))) from error
         request = SessionContextReadRequest(
-            resource_identity=identity,
-            uri=canonical_uri,
-            scope=canonical_scope,
-            view=view,
+            resource_identity=resource.resource_identity,
+            uri=resource.uri,
+            scope=resource.scope,
+            view=view or ("overview" if resource.kind == "session" else "inventory"),
             record_index=record_index,
-            assembly_ref=validate_resource_identity(assembly_ref) if assembly_ref is not None else None,
+            assembly_ref=assembly,
             include=include or ["visible_text", "tool_summary"],
             recent_rounds=recent_rounds,
             include_initial_goal=include_initial_goal,
@@ -225,41 +185,14 @@ def create_read_context_tool(context: CustomToolFactoryContext) -> BaseTool:
             revision=revision,
         )
 
-        if resource.gateway_authority is not None and resource.kind == "workspace_sessions":
-            return await _result_json(
-                context.workspace_session_context_client.read_resource_context(request)
-            )
-        if resource.scope == "gateway":
-            gateway_id = require_current_gateway_id("read_context")
-            expected_uri = gateway_session_inventory_uri(gateway_id)
-            if (
-                resource.kind != "workspace_sessions"
-                or not resource.identity_matches_uri()
-                or resource.uri != expected_uri
-            ):
-                raise ToolException("Gateway inventory URI 必须绑定当前真实 gateway_id")
-            return await _result_json(
-                context.workspace_session_context_client.read_gateway_context(request)
-            )
-
         if resource.kind == "workspace_sessions":
-            if resource.scope_id == context.session_context_query_service.workspace_id:
-                return await _result_json(
-                    context.session_context_query_service.read_context(request)
-                )
-            return await _result_json(
-                context.workspace_session_context_client.read_resource_context(request)
-            )
+            if resource.gateway_authority is None:
+                if resource.scope == "gateway":
+                    return await _result_json(context.workspace_session_context_client.read_gateway_context(request))
+                if resource.scope_id == context.session_context_query_service.workspace_id:
+                    return await _result_json(context.session_context_query_service.read_context(request))
+            return await _result_json(context.workspace_session_context_client.read_resource_context(request))
 
-        if resource.kind != "session" or resource.session_id is None:
-            raise ToolException(f"read_context 不支持该资源 kind: {resource.uri!r}")
-        _validate_target_identity(
-            resource_identity=identity,
-            uri=canonical_uri,
-            scope=canonical_scope,
-            backend_workspace_id=resource.scope_id,
-            session_id=resource.session_id,
-        )
         service = context.session_communication_service
         binding = context.invocation_context.thread_binding
         if service is None or binding is None:
@@ -274,7 +207,7 @@ def create_read_context_tool(context: CustomToolFactoryContext) -> BaseTool:
         coroutine=read_context,
         name="read_context",
         description=(
-            "像 read 一样读取由 resource_identity、URI 和 scope 指定的 Session、"
+            "用 URI 读取 Session、"
             "工作区 inventory 或 Gateway inventory。视图选择和 revision 均为独立字段。"
         ),
         args_schema=ReadContextInput,
@@ -284,9 +217,7 @@ def create_read_context_tool(context: CustomToolFactoryContext) -> BaseTool:
 
 def create_search_context_tool(context: CustomToolFactoryContext) -> BaseTool:
     async def search_context(
-        resource_identity: str,
         uri: str,
-        scope: Literal["workspace", "user", "gateway", "inline"],
         query: str,
         sources: list[SessionContextSearchSource] | None = None,
         match_mode: SessionContextMatchMode = "literal",
@@ -295,27 +226,18 @@ def create_search_context_tool(context: CustomToolFactoryContext) -> BaseTool:
         max_chars: int = 16_384,
         cursor: str | None = None,
         revision: str | None = None,
-        search_scope: GatewaySearchScopeRequest | None = None,
-        continuations: tuple[FederatedSearchContinuationDTO, ...] = (),
+        search_scope: ToolSearchScope | None = None,
+        continuations: tuple[ToolContinuation, ...] = (),
     ) -> str:
-        resource = _request_identity(
-            resource_identity=resource_identity,
-            uri=uri,
-            scope=scope,
-        )
+        resource = _request_identity(uri)
         if resource.scope == "gateway":
             if cursor is not None or revision is not None:
                 raise ToolException("Gateway 搜索使用原冻结 search_scope 和各 owner continuations，不接受全局 cursor/revision")
-            if resource.kind != "workspace_sessions" or not resource.identity_matches_uri():
-                raise ToolException("Gateway inventory URI 必须绑定目标真实 gateway_id")
             gateway_id = require_current_gateway_id("search_context")
-            target_gateway = resource.gateway_authority or gateway_id
-            if target_gateway != resource.scope_id:
-                raise ToolException("Gateway inventory 的 authority 与目标 Gateway 不一致")
             return await _result_json(context.workspace_session_context_client.search_gateway_context(
                 GatewayContextSearchRequest(
                     source_gateway_id=gateway_id,
-                    resource_target=ContextGrantTarget(gateway_id=target_gateway, resource_identity=str(resource.resource_identity),
+                    resource_target=ContextGrantTarget(gateway_id=resource.scope_id, resource_identity=str(resource.resource_identity),
                                                        uri=resource.uri, scope=resource.scope),
                     resource_search=FederatedSearchRequest(
                         scope=search_scope or GatewaySearchScopeRequest(mode="all"),
@@ -329,11 +251,10 @@ def create_search_context_tool(context: CustomToolFactoryContext) -> BaseTool:
             ))
         if search_scope is not None or continuations:
             raise ToolException("精确上下文查询使用原 cursor/revision，不接受 Gateway 搜索范围或分支续查")
-        identity, canonical_uri, canonical_scope = resource.resource_identity, resource.uri, scope
         request = SessionContextSearchRequest(
-            resource_identity=identity,
-            uri=canonical_uri,
-            scope=canonical_scope,
+            resource_identity=resource.resource_identity,
+            uri=resource.uri,
+            scope=resource.scope,
             query=query,
             sources=sources or ["effective_context"],
             match_mode=match_mode,
@@ -344,29 +265,7 @@ def create_search_context_tool(context: CustomToolFactoryContext) -> BaseTool:
             revision=revision,
         )
 
-        if resource.gateway_authority is not None:
-            return await _result_json(
-                context.workspace_session_context_client.search_resource_context(request)
-            )
-        if resource.kind == "workspace_sessions":
-            if resource.scope_id == context.session_context_query_service.workspace_id:
-                return await _result_json(
-                    context.session_context_query_service.search_context(request)
-                )
-            return await _result_json(
-                context.workspace_session_context_client.search_resource_context(request)
-            )
-
-        if resource.kind != "session" or resource.session_id is None:
-            raise ToolException(f"search_context 不支持该资源 kind: {resource.uri!r}")
-        _validate_target_identity(
-            resource_identity=identity,
-            uri=canonical_uri,
-            scope=canonical_scope,
-            backend_workspace_id=resource.scope_id,
-            session_id=resource.session_id,
-        )
-        if resource.scope_id == context.session_context_query_service.workspace_id:
+        if resource.gateway_authority is None and resource.scope_id == context.session_context_query_service.workspace_id:
             return await _result_json(
                 context.session_context_query_service.search_context(request)
             )
@@ -378,8 +277,8 @@ def create_search_context_tool(context: CustomToolFactoryContext) -> BaseTool:
         coroutine=search_context,
         name="search_context",
         description=(
-            "像 grep 一样搜索结构化资源范围；返回短预览和可供 read_context 再读取的身份、"
-            "URI、scope 与独立 revision。精确资源沿原 owner 分页；Gateway inventory 返回统一搜索的 "
+            "用 URI 指定会话、工作区或 Gateway inventory 并搜索；返回短预览和可供 read_context 展开的"
+            "URI 与独立 revision。精确资源沿原 owner 分页；Gateway inventory 返回统一搜索的 "
             "events（scope/page/branch/end），按 search_scope 与 continuations 独立续查，无全局版本或总数。"
         ),
         args_schema=SearchContextInput,

@@ -1,60 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { commandStartWasPrinted, lastNonEmptyInputLine, latestCommandExitCode } from "../../src/terminal/server/commandText.js";
+import { lastNonEmptyInputLine } from "../../src/terminal/server/commandText.js";
 import { stripCommandMarkerLines } from "@backyard/plugin-sdk/terminal-command-markers";
-
-test("退出码取最后完整匹配，尾部残缺或非法码不覆盖已有结果", () => {
-  const marker = "__BACKYARD_CMD_DONE_abc__";
-  const cases = [
-    ["", null],
-    [`正文🙂\r\n${marker}:`, null],
-    [`${marker}:-1\n${marker}:oops`, null],
-    [`${marker}:0\r\n${marker}:17\r${marker}:`, 17],
-    [`${marker}:17\n${marker}:-2\n${marker}:no`, 17],
-    [`${marker}:17\n${marker}:000`, 0],
-  ];
-  for (const [input, expected] of cases) assert.equal(latestCommandExitCode(input), expected);
-});
-
-test("指定命令隔离其他完成标记，恢复读取可取不同命令的最后退出码", () => {
-  const input = "__BACKYARD_CMD_DONE_abc__:7\n__BACKYARD_CMD_DONE_def__:9\n";
-  assert.equal(latestCommandExitCode(input, "__BACKYARD_CMD_DONE_abc__"), 7);
-  assert.equal(latestCommandExitCode(input, "__BACKYARD_CMD_DONE_fff__"), null);
-  assert.equal(latestCommandExitCode(input), 9);
-});
-
-test("退出码解析保留ANSI与换行处理，显式标记按字面量匹配", () => {
-  const marker = "__BACKYARD_CMD_DONE_a.b+[]()__";
-  const input = `标题\x1b]window\x07\r\n\x1b[31m${marker}\x1b[0m:12\r\x1b]other\x1b\\${marker}:23\n__BACKYARD_CMD_DONE_axbbb__:99`;
-  assert.equal(latestCommandExitCode(input, marker), 23);
-  assert.equal(latestCommandExitCode("__BACKYARD_CMD_DONE_axbbb__:99", marker), null);
-});
-
-test("多条OSC标题或超链接之间的完成标记不得被吞掉", () => {
-  const marker = "__BACKYARD_CMD_DONE_cafe__";
-  for (const firstEnd of ["\x07", "\x1b\\"]) {
-    for (const lastEnd of ["\x07", "\x1b\\"]) {
-      const input = `\x1b]0;标题🙂${firstEnd}\r\n${marker}:7\r\n\x1b]8;;https://example.test/${lastEnd}`;
-      assert.equal(latestCommandExitCode(input, marker), 7);
-      assert.equal(latestCommandExitCode(input), 7);
-    }
-  }
-});
-
-test("OSC元数据内的伪完成标记仍被忽略，真实退出码保留", () => {
-  const marker = "__BACKYARD_CMD_DONE_cafe__";
-  const input = `\x1b]0;${marker}:99\x1b\\${marker}:7\n\x1b]0;${marker}:88\x1b\\`;
-  assert.equal(latestCommandExitCode(input, marker), 7);
-  assert.equal(latestCommandExitCode(input), 7);
-});
-
-test("Shell 命令回显及标题不能证明实际开始，独立输出行才是执行证据", () => {
-  const marker = "__BACKYARD_CMD_START_cafe__";
-  const echo = `PS> Write-Output '${marker}'\r\n\x1b]0;${marker}\x07`;
-  assert.equal(commandStartWasPrinted(echo, marker), false);
-  assert.equal(commandStartWasPrinted(echo + `\x1b[m${marker}\r\n正文`, marker), true);
-});
 
 test("输入标签取最后非空CR或LF行，保留行内空白、ANSI及Unicode正文", () => {
   const cases = [

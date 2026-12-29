@@ -49,13 +49,13 @@ async def test_identity_errors_and_corrections_share_canonical_and_model_request
     case = source_case
     session_id, thread_id, _ = await _target(case)
     identity = str(workspace_session_inventory_identity(case.container.workspace_id))
-    common = {"resource_identity": identity, "uri": workspace_session_inventory_uri(case.container.workspace_id), "scope": "workspace"}
+    common = {"uri": workspace_session_inventory_uri(case.container.workspace_id)}
     valid: dict[str, dict[str, object]] = {
         "read_context": {**common, "view": "inventory"},
         "search_context": {**common, "query": "持久任务目标", "sources": ["session_catalog"]},
     }
     invalid_calls = [
-        (f"invalid-{name}-{index}", name, {**arguments, "resource_identity": location})
+        (f"invalid-{name}-{index}", name, {**arguments, ("assembly_ref" if name == "read_context" else "resource_identity"): location})
         for name, arguments in valid.items()
         for index, location in enumerate(("/private/context-identity", r"C:\private\context-identity", r"\\target\private\context-identity"))
     ]
@@ -90,7 +90,11 @@ async def test_identity_errors_and_corrections_share_canonical_and_model_request
     assert isinstance(after_invalid, list)
     rejected = [message for message in after_invalid if message["role"] == "tool"]
     assert [message["tool_call_id"] for message in rejected] == [entry[0] for entry in invalid_calls]
-    assert all(message["content"] == safe_error for message in rejected)
+    assert all(message["content"] == safe_error for message in rejected[:3])
+    for message in rejected[3:]:
+        assert json.loads(message["content"].split("issues=", 1)[1]) == [
+            {"parameter": "resource_identity", "depth": 1, "rule": "extra_forbidden"},
+        ]
     assistant, = [message for message in after_invalid if message["role"] == "assistant" and message.get("tool_calls")]
     # 历史模型输入逐字保留，禁止把错误输出修复变成对原调用输入的改写。
     assert [json.loads(call["function"]["arguments"]) for call in assistant["tool_calls"]] == [
@@ -102,7 +106,8 @@ async def test_identity_errors_and_corrections_share_canonical_and_model_request
     assert [message["tool_call_id"] for message in final_tools] == [entry[0] for entry in invalid_calls + valid_calls]
     for message in final_tools[-2:]:
         body = json.loads(message["content"])
-        assert (body["resource_identity"], body["uri"], body["scope"]) == (identity, common["uri"], "workspace")
+        assert body["uri"] == workspace_session_inventory_uri(case.container.workspace_id, gateway_authority=case.gateway_id)
+        assert not {"resource_identity", "scope"} & body.keys()
         assert body["items"] if message["tool_call_id"] == "corrected-read_context" else body["matches"]
     storage = case.container.checkpointer._storage.storage
     items = storage.read_items(session_id, thread_id)
@@ -147,12 +152,12 @@ async def test_identity_errors_and_corrections_share_canonical_and_model_request
     assert "private" not in json.dumps([item.payload for item in results], ensure_ascii=False)
     failures = [record for record in caplog.records if record.name == "app.core.failures"
                 and "被拒绝的 ResourceIdentity" in record.getMessage()]
-    assert len(failures) == len(invalid_calls)
+    assert len(failures) == 3
     assert all(record.exc_info is None for record in failures)
     assert sorted(line for record in failures for line in record.getMessage().splitlines()
                   if line.startswith("说明: 被拒绝的 ResourceIdentity")) == sorted(
-        f"说明: 被拒绝的 ResourceIdentity resource_identity: {arguments['resource_identity']!r}"
-        for _, _, arguments in invalid_calls
+        f"说明: 被拒绝的 ResourceIdentity resource_identity: {arguments['assembly_ref']!r}"
+        for _, _, arguments in invalid_calls if "assembly_ref" in arguments
     )
     assemblies = read_retained_request_snapshots(case.container.checkpointer._storage, session_id, thread_id)
     assert {assembly.model_call_id for assembly in assemblies} == set(calls)

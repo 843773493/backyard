@@ -419,18 +419,18 @@ async def test_two_entries_keep_direct_reads_and_lifecycles_independent(two_entr
 async def test_qualified_discovery_uses_named_entry_even_when_target_also_manages_peers(two_entry_case, monkeypatch):
     case, _, other = two_entry_case
     case.spoke.spoke_directory = case.directory
-    target = {"gateway_id": HUB, "workspace_id": WORKSPACE_ID, "session_id": "session", "thread_id": "thread"}
+    target = {"gateway_id": HUB, "workspace_id": WORKSPACE_ID, "session_id": "session", "thread_id": "thread", "main_thread_id": "thread"}
     requests = []
 
     async def reply(*, method, request, timeout, deadline_at):
         assert method == METHOD_DISCOVERY and timeout > 0
         requests.append(request)
-        return {"matches": [target]}
+        return target
 
     monkeypatch.setattr(case.inbound, "request", reply)
     token = set_current_request_id("named-entry-discovery")
     try:
-        result = await case.spoke.resolve_session_target(session_id="session", gateway_id=HUB)
+        result = await case.spoke.resolve_session_target(session_id="session", gateway_id=HUB, workspace_id=WORKSPACE_ID)
     finally:
         reset_current_request_id(token)
     assert result == target and len(requests) == 1

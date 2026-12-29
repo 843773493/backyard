@@ -3599,7 +3599,7 @@ async function runObservationDeletion(surfaces) {
           targetJob = await sendOwnerPrompt(target, "保持真实未终态任务，供最大 300 秒 wait 建立 baseline。");
           await testControl({ action: "acknowledged", ...targetBarrier });
         }
-        const query = { ...target.resource, view: "messages", recent_rounds: 50, limit: 10, max_chars: 16384 };
+        const query = { uri: target.resource.uri, view: "messages", recent_rounds: 50, limit: 10, max_chars: 16384 };
         const calls = await planChatCalls(source.sessionId, source.threadId, [
           operation === "read"
             ? toolResponse(label, "invoke_extension_tool", { tool_name: "read_context", arguments: query })
@@ -4034,7 +4034,7 @@ async function runLifecycleAdmissionDeletion(surfaces) {
       if (boundary === "deletion_first") {
         assert.deepEqual(after, []);
         assert.deepEqual(afterRollout, before, "删除先行不能注入 inbox/ambient/context/Job/root");
-        // 裸 ID 在 tombstone 后不再是 discovery 候选；沿原公开错误拒绝，不暴露被删除目标。
+        // 指定会话已删除时沿用原公开错误，不能改查其它工作区。
         const result = assertBoundToolResult(source, sent, history, calls[0], label, "send_message_to_thread");
         discoveryRejection = await assertDiscoveryRejection(source, sent, result, target.sessionId, label);
         assert.equal(job.error_message, discoveryRejection.message, "builtin send 必须保留原 discovery owner 异常");
@@ -9366,7 +9366,7 @@ async function runReadRecovery(surfaces, reportOwners) {
   const target = reportOwners?.target ?? await createProductSession(surfaces.c, "read 冻结上界目标");
   for (const text of ["冻结素材一", "冻结素材二"]) await completeOwnerTurn(target, text, [finalResponse(text, text)]);
   if (!reportOwners) await completeOwnerTurn(source, "载入上下文读取能力。", [toolResponse("recovery-load-context", "skill_load", { name: "gateway-context" }), finalResponse("recovery-context-ready", "上下文工具已载入。")]);
-  const args = { ...target.resource, view: "messages", recent_rounds: 50, limit: 2, max_chars: 16384 };
+  const args = { uri: target.resource.uri, view: "messages", recent_rounds: 50, limit: 2, max_chars: 16384 };
   const label = "recovery-read-first";
   const calls = await planChatCalls(source.sessionId, source.threadId, [toolResponse(label, "invoke_extension_tool", { tool_name: "read_context", arguments: args })]);
   const sourceCallId = softwareOperation("read", source, calls[0], label);
@@ -10050,9 +10050,9 @@ async function runWeeklyReport(surfaces) {
     toolResponse("weekly-send-remote", "send_message_to_thread", { target_thread_uri: `${implementation.resource.uri}/threads/${implementation.threadId}`, content: "请确认实施周报素材。", kind: "result" }),
     toolResponse("weekly-wait-remote", "wait_for_thread", { target_thread_uri: `${implementation.resource.uri}/threads/${implementation.threadId}`, communication_id: communicationId, until: "terminal", timeout_seconds: 60 }),
     toolResponse("weekly-load-context-skill", "skill_load", { name: "gateway-context" }),
-    toolResponse("weekly-read-local", "invoke_extension_tool", { tool_name: "read_context", arguments: { ...git.resource, view: "messages", recent_rounds: 50, limit: 20, max_chars: 16384 } }),
-    toolResponse("weekly-read-hub", "invoke_extension_tool", { tool_name: "read_context", arguments: { ...analysis.resource, view: "messages", recent_rounds: 50, limit: 20, max_chars: 16384 } }),
-    toolResponse("weekly-read-spoke", "invoke_extension_tool", { tool_name: "read_context", arguments: { ...implementation.resource, view: "messages", recent_rounds: 50, limit: 20, max_chars: 16384 } }),
+    toolResponse("weekly-read-local", "invoke_extension_tool", { tool_name: "read_context", arguments: { uri: git.resource.uri, view: "messages", recent_rounds: 50, limit: 20, max_chars: 16384 } }),
+    toolResponse("weekly-read-hub", "invoke_extension_tool", { tool_name: "read_context", arguments: { uri: analysis.resource.uri, view: "messages", recent_rounds: 50, limit: 20, max_chars: 16384 } }),
+    toolResponse("weekly-read-spoke", "invoke_extension_tool", { tool_name: "read_context", arguments: { uri: implementation.resource.uri, view: "messages", recent_rounds: 50, limit: 20, max_chars: 16384 } }),
     finalResponse("weekly-report", "本周周报\n\nGit：分支保持干净，README 已核对。\n分析：线程按逻辑顺序投影。\n实施：持久 owner 支持冷历史。"),
   ];
   const report = await completeOwnerTurn(weekly, `请把本地 ${git.sessionId}、远端裸 ID ${analysis.sessionId} 和链接 ${implementation.resource.uri} 汇总为周报；先发送并等待实施确认。`, responses);

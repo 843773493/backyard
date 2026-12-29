@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from contextlib import AbstractAsyncContextManager
 from pathlib import Path
-from typing import Protocol, TypedDict
+from typing import NotRequired, Protocol, TypedDict
 
 from backyard.terminal.v1.terminal_pb2 import TerminalReadCursor
 
@@ -29,6 +29,21 @@ class IndependentTerminalCommand(TypedDict):
     command: str
     shell: str | None
     login: bool
+
+
+class ManagedTerminalCommand(IndependentTerminalCommand):
+    tty: bool
+    finish_within_ms: NotRequired[int]
+
+
+def completed_on_create(terminal: TerminalSnapshot) -> bool:
+    """创建回执和断连后原 ID 清单共用同一份临时命令终态证明。"""
+    return (
+        terminal.get("status") == "deleted" and terminal.get("release_reason") == "completed_on_create"
+        and terminal.get("reconciliation_status") == "verified" and terminal.get("last_command_status") == "completed"
+        and type(terminal.get("last_command_exit_code")) is int
+        and terminal.get("completion_observed_by_model") is True and bool(terminal.get("completion_event_id"))
+    )
 
 
 class TerminalPluginDisabled(ResourceRequestNotDispatched):
@@ -89,7 +104,7 @@ class TerminalTransport(ResourceTransport, Protocol):
         self, *, terminal_id: str, owner_revision: int, title: str, cwd: str,
         agent_id: str | None = None,
         cols: int = 100, rows: int = 30,
-        shell_argv: tuple[str, ...] | None = None,
+        managed: ManagedTerminalCommand | None = None,
         independent: IndependentTerminalCommand | None = None,
     ) -> TerminalSnapshot: ...
 
@@ -99,7 +114,6 @@ class TerminalTransport(ResourceTransport, Protocol):
 
     async def write_terminal(
         self, *, terminal_id: str, data: str, source: str = "agent",
-        command: str | None = None,
     ) -> TerminalSnapshot: ...
 
     async def mark_terminal_backgrounded(

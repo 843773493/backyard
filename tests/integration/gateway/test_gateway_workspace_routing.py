@@ -63,7 +63,6 @@ from app.services.infrastructure.gateway_session_context_client import (
     GatewaySessionContextClient,
 )
 from app.services.infrastructure.resource_platform.virtual_resources.session_context import (
-    gateway_session_inventory_identity,
     gateway_session_inventory_uri,
     session_resource_identity,
     session_resource_uri,
@@ -649,11 +648,8 @@ async def test_session_context_tools_query_another_workspace_through_gateway(
             "uri": session_resource_uri(secondary_workspace_id, source_session_id),
             "scope": "workspace",
         }
-        gateway_ref = {
-            "resource_identity": str(gateway_session_inventory_identity(gateway_id)),
-            "uri": gateway_session_inventory_uri(gateway_id),
-            "scope": "gateway",
-        }
+        gateway_ref = {"uri": gateway_session_inventory_uri(gateway_id)}
+        copied_uri = session_resource_uri(secondary_workspace_id, source_session_id, gateway_authority=gateway_id)
 
         async with httpx.AsyncClient(base_url=gateway_url, timeout=30) as client:
             unauthenticated_response = await client.post(
@@ -666,7 +662,7 @@ async def test_session_context_tools_query_another_workspace_through_gateway(
         )
 
         overview_payload = json.loads(
-            await invoke(read_tool, resource_ref)
+            await invoke(read_tool, {"uri": copied_uri})
         )
         revision = overview_payload["revision"]
         assert overview_payload["view"] == "overview"
@@ -680,7 +676,7 @@ async def test_session_context_tools_query_another_workspace_through_gateway(
         detailed_payload = json.loads(
             await invoke(read_tool,
                 {
-                    **resource_ref,
+                    "uri": copied_uri,
                     "view": "records",
                     "include": [
                         "visible_text",
@@ -699,7 +695,7 @@ async def test_session_context_tools_query_another_workspace_through_gateway(
         search_payload = json.loads(
             await search_tool.ainvoke(
                 {
-                    **resource_ref,
+                    "uri": copied_uri,
                     "query": marker,
                     "revision": revision,
                 }
@@ -707,13 +703,13 @@ async def test_session_context_tools_query_another_workspace_through_gateway(
         )
         assert search_payload["total_matches"] == 2
         match = search_payload["matches"][0]
-        match_ref = {key: match[key] for key in ("resource_identity", "uri", "scope")}
-        assert match_ref == resource_ref
+        assert match["uri"] == copied_uri
+        assert not {"resource_identity", "scope"} & match.keys()
 
         read_payload = json.loads(
             await invoke(read_tool,
                 {
-                    **match_ref,
+                    "uri": match["uri"],
                     "view": "records",
                     "revision": match["revision"],
                 }
@@ -729,7 +725,12 @@ async def test_session_context_tools_query_another_workspace_through_gateway(
                 }
             )
         )
-        assert secondary_workspace_id in json.dumps(inventory_payload)
+        workspace_uri, = [item["uri"] for item in inventory_payload["items"] if secondary_workspace_id in item["uri"]]
+        assert workspace_uri == f"backyard://{gateway_id}/workspace/{secondary_workspace_id}"
+        sessions = json.loads(await invoke(read_tool, {"uri": workspace_uri}))
+        session_uri, = [item["uri"] for item in sessions["items"] if item["uri"] == copied_uri]
+        reread = json.loads(await invoke(read_tool, {"uri": session_uri}))
+        assert reread["uri"] == copied_uri and reread["revision"] == revision
 
         gateway_search_payload = json.loads(
             await search_tool.ainvoke(
@@ -765,7 +766,7 @@ async def test_session_context_tools_query_another_workspace_through_gateway(
                 "args": {
                     "tool_name": read_tool.name,
                     "arguments": {
-                        **match_ref,
+                        "uri": match["uri"],
                         "view": "records",
                         "revision": match["revision"],
                     },
@@ -784,9 +785,7 @@ async def test_session_context_tools_query_another_workspace_through_gateway(
                 "args": {
                     "tool_name": read_tool.name,
                     "arguments": {
-                        "resource_identity": str(session_resource_identity("00000000-0000-4000-8000-000000000099", source_session_id)),
                         "uri": session_resource_uri("00000000-0000-4000-8000-000000000099", source_session_id),
-                        "scope": "workspace",
                     },
                 },
             }
@@ -814,9 +813,8 @@ async def test_session_context_tools_query_another_workspace_through_gateway(
             )
         )
         branches = partial_gateway_search["events"][-1]["summary"]["branches"]
-        assert any(branch["state"] == "failed" and branch["branch"]["owner"] == {
-            "gateway_id": gateway_id, "workspace_id": secondary_workspace_id,
-        } for branch in branches)
+        secondary_uri = f"backyard://{gateway_id}/workspace/{secondary_workspace_id}"
+        assert any(branch["state"] == "failed" and branch["branch"]["uri"] == secondary_uri for branch in branches)
     finally:
         if context_transport is not None:
             await context_transport.aclose()

@@ -186,13 +186,10 @@ class _SessionMain:
         self.execute_delay_seconds = execute_delay_seconds
         self.execute_entered = asyncio.Event()
 
-    async def discover_local_sessions(
-        self, *, gateway_id: str, session_id: str, workspace_id: str | None,
-    ) -> dict[str, str]:
-        return {
-            workspace: main for (gateway, workspace, session), main in self.mapping.items()
-            if gateway == gateway_id and session == session_id and workspace_id in {None, workspace}
-        }
+    async def lookup_main_thread(
+        self, *, gateway_id: str, session_id: str, workspace_id: str,
+    ) -> str | None:
+        return self.mapping.get((gateway_id, workspace_id, session_id))
 
     async def execute(self, *, operation, target, body, origin, timeout):
         self.execute_entered.set()
@@ -457,6 +454,7 @@ def _discovery_request(
     request = {
         "request_id": "req_test",
         "session_id": session_id,
+        "gateway_id": audience, "workspace_id": "22222222-2222-4222-8222-222222222222",
         "nonce": nonce,
         # visited 是「已走过的完整路径」；receiver 侧再拼接自身后必须等于 grant path。
         "visited": list(visited),
@@ -524,16 +522,16 @@ async def test_native_handler_failure_and_recovery_over_real_websocket(
 ) -> None:
     workspace_id = "22222222-2222-4222-8222-222222222222"
     main = _SessionMain({("gateway_spoke", workspace_id, SOURCE_SESSION): TARGET_THREAD})
-    lookup = main.discover_local_sessions
+    lookup = main.lookup_main_thread
     error = PermissionError(13, "目录读取拒绝" + "诊断" * 100, location)
     should_fail = True
 
-    async def discover_local_sessions(**target) -> dict[str, str]:
+    async def lookup_main_thread(**target) -> str | None:
         if should_fail:
             raise error
         return await lookup(**target)
 
-    monkeypatch.setattr(main, "discover_local_sessions", discover_local_sessions)
+    monkeypatch.setattr(main, "lookup_main_thread", lookup_main_thread)
     async with _spoke_with_hub(
         tmp_path, session_main=main, role="spoke"
     ) as (spoke, hub, root):
@@ -579,16 +577,10 @@ async def test_native_handler_failure_and_recovery_over_real_websocket(
                             "ok": True,
                             "result": {
                                 "gateway_id": "gateway_spoke",
-                                "ambiguity_count": 1,
-                                "matches": [
-                                    {
-                                        "gateway_id": "gateway_spoke",
-                                        "workspace_id": workspace_id,
-                                        "session_id": SOURCE_SESSION,
-                                        "thread_id": TARGET_THREAD,
-                                        "main_thread_id": TARGET_THREAD,
-                                    }
-                                ],
+                                "workspace_id": workspace_id,
+                                "session_id": SOURCE_SESSION,
+                                "thread_id": TARGET_THREAD,
+                                "main_thread_id": TARGET_THREAD,
                             },
                         },
                     }
@@ -795,16 +787,13 @@ async def test_valid_grant_returns_bounded_discovery_match(tmp_path: Path) -> No
                 },
             )
             result = (await client.recv())["payload"]["result"]
-            assert result["matches"] == [
-                {
-                    "gateway_id": "gateway_spoke",
-                    "workspace_id": "22222222-2222-4222-8222-222222222222",
-                    "session_id": "ses_019b9dffc29a779e8564d196f78bb0a6",
-                    "thread_id": TARGET_THREAD,
-                    "main_thread_id": TARGET_THREAD,
-                }
-            ]
-            assert result["ambiguity_count"] == 1
+            assert result == {
+                "gateway_id": "gateway_spoke",
+                "workspace_id": "22222222-2222-4222-8222-222222222222",
+                "session_id": "ses_019b9dffc29a779e8564d196f78bb0a6",
+                "thread_id": TARGET_THREAD,
+                "main_thread_id": TARGET_THREAD,
+            }
 
 
 @pytest.mark.asyncio

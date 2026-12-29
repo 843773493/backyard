@@ -490,8 +490,10 @@ async def test_pending_cold_revision_keeps_original_pty_and_allows_other_pty_and
                     holder_id="request:cold-read", operation_id="cold-read",
                 ) as operation:
                     read = await asyncio.wait_for(operation.read_terminal(terminals[1]), 5)
-                # 模型增量游标由第一次Shell读取消费；完整运行快照仍保留原输出。
-                assert read["output"] == "" and "started" in read["terminal"]["buffer"]
+                    again = await asyncio.wait_for(operation.read_terminal(terminals[1]), 5)
+                # 新读者从保留输出开始，同一读者再次读取只拿增量。
+                assert read["output"].strip() == "started" and again["output"] == ""
+                assert "started" in read["terminal"]["buffer"]
                 assert read["terminal"]["resource_id"] == terminals[1]
                 assert await store.process_pending_directories() == ()
                 healthy = await owner.get_resource(terminals[1])

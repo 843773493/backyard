@@ -32,7 +32,7 @@ def diagnostic_sink(source, request: pytest.FixtureRequest):
     blocked.write_bytes(b"keep obstruction")
     class FailingHandler(logging.Handler):
         def emit(self, record: logging.LogRecord) -> None:
-            assert record.exc_info is not None and record.exc_info[1] is not None
+            assert record.exc_info is None and record.getMessage()
             with (blocked / "service.log").open("a", encoding="utf-8"):
                 pass
 
@@ -229,12 +229,15 @@ def test_known_file_access_keeps_reason_without_filename_and_preserves_existing_
         assert "diagnostic_sink_error=NotADirectoryError" in detail
 
 
-def test_provider_file_shaped_error_keeps_source_protection(source, diagnostic_sink):
+@pytest.mark.parametrize("field", ["filename", "filename2"])
+def test_provider_file_shaped_error_keeps_source_protection(source, diagnostic_sink, field):
     target, uri = source
-    original = failures.mark_provider_failure(PermissionError(errno.EACCES, "provider-key-secret", str(target)))
+    original = PermissionError(errno.EACCES, "provider-key-secret")
+    setattr(original, field, str(target))
+    failures.mark_provider_failure(original)
     with pytest.raises(PermissionError) as caught, failures.file_access(uri, "read"):
         raise original
-    assert caught.value is original and original.filename == str(target)
+    assert caught.value is original and getattr(original, field) == str(target)
     detail = failures.file_access_error_detail(original)
     assert "stage=execution-provider" in detail and "errno=13" in detail
     assert str(target) not in detail and "provider-key-secret" not in detail

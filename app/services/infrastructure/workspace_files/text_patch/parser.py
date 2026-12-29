@@ -201,14 +201,9 @@ class PatchFile:
 
 
 def identify_files_affected(text: str) -> list[str]:
-    prefixes = (*FILE_HEADERS, MOVE_FILE_TO_PREFIX)
-    result: dict[str, None] = {}
-    for line in text.strip().split("\n"):
-        for prefix in prefixes:
-            if line.startswith(prefix):
-                result.setdefault(line[len(prefix) :], None)
-                break
-    return list(result)
+    # 传输授权、回执与实际发布必须使用同一组补丁段和移动端点。
+    return [name for section in split_patch_files(text)
+            for name in (section.name, section.move_to) if name is not None]
 
 
 def split_patch_files(text: str) -> list[PatchFile]:

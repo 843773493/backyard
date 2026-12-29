@@ -98,7 +98,12 @@ def observe_resource(
     pending_creation = status == "created" or (
         record.status == "creating" and not creation_receipt and recovery != "verified"
     )
+    # 清单可能先于创建回执落盘看到已回收状态，保留原 intent 等待正式证明。
+    if record.pending_creation_lease_id is not None and not creation_receipt and status in {"completed", "deleted"}:
+        return
     record.status = "creating" if pending_creation else status
+    if creation_receipt and kind == "terminal" and status == "deleted" and recovery == "verified":
+        record.thread_associations.clear()
     # 已持久化的未知动作结果跨重启保留，存活快照不能证明旧动作是否执行。
     # 只有原创建回执能首次核实创建；普通清单不能替代丢失的回执。
     if record.reconciliation_status == "verified" or creation_receipt:

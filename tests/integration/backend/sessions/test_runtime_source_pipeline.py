@@ -5587,10 +5587,11 @@ async def test_e05_terminal_completion_rehydrates_exact_cold_child_owner(source_
     client = steering._terminal_client
     async with client.operation(session_id=session_id, thread_id=thread_id,
         holder_id="e05-cold-terminal", operation_id="e05-command") as operation:
-        created = await operation.create_terminal(retention_scope="workspace", title="E05 精确 cold child")
+        created = await operation.create_terminal(
+            retention_scope="workspace", title="E05 精确 cold child",
+            managed={"command": "printf E05-final", "shell": None, "login": True, "tty": False},
+        )
         terminal_id = created["terminal_id"]
-        await operation.write_terminal(terminal_id=terminal_id, source="agent", command="printf E05-final",
-            data="printf '\\n__BACKYARD_CMD_START_e05__\\n'; printf 'E05-final\\n'; printf '\\n__BACKYARD_CMD_DONE_e05__:0\\n'\r")
         await operation.mark_terminal_backgrounded(terminal_id)
     assert tracker.snapshot(session_id, thread_id).residency == "cold"
     async with asyncio.timeout(20):

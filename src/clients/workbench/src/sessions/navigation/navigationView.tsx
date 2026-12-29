@@ -80,7 +80,7 @@ function NavigationView({ onStale, editors, groups, notifications, storage, comm
     return input instanceof ThreadInput && input.owner.workspaceKey
       ? sessionScopeKey(input.owner.workspaceKey, input.owner.sessionId) : null;
   });
-  const gesture = useRef({ pinned: false, sideBySide: false });
+  const gesture = useRef<{ pinned: boolean; sideBySide: boolean; preserveFocus?: boolean }>({ pinned: false, sideBySide: false });
   const openRequests = useRef(new Map<number, symbol>());
   const created = useCallback(async (session: Session, workspaceKey: string | null) => {
     if (!workspaceKey || !session.thread_id) throw new Error(t('navigation.sessions.createdReceiptMissing'));
@@ -227,7 +227,7 @@ function NavigationView({ onStale, editors, groups, notifications, storage, comm
     // Session DTO 已携带 catalog 冻结的 main Thread，不再串行查询同一身份。
     if (session.session_id !== sessionId || !session.thread_id) throw new Error(t('workbench.session.mainThreadOwnerMismatch'));
     if (openRequests.current.get(group) !== request) return;
-    const editorOptions: ThreadEditorOptions = { pinned: options.pinned, sourceGroup: group, backyardSession: session };
+    const editorOptions: ThreadEditorOptions = { pinned: options.pinned, preserveFocus: options.preserveFocus, sourceGroup: group, backyardSession: session };
     const input = new ThreadInput({ ...workspaceContext.ownerFor(workspaceKey, session.workspace_id), gatewayConnectionId,
       sessionId, threadId: session.thread_id, title: session.title });
     const pane = await editors.openEditor(input, threadOpenOptions(gatewayConnectionId, editorOptions), preferredGroup);
@@ -324,7 +324,11 @@ function NavigationView({ onStale, editors, groups, notifications, storage, comm
     void commands.executeCommand(sessionActionCommands[action], { owner: sessionActionOwner(workspaceKey), sessionId })
       .catch(cause => reportError(String(cause)));
   };
-  return <div className="native-session-navigation" onClickCapture={event => { gesture.current = { pinned: event.detail > 1, sideBySide: event.altKey }; }}>
+  return <div className="native-session-navigation" onClickCapture={event => {
+    // 单击树行预览后保留键盘焦点，双击、回车和行尾打开按钮仍进入编辑器。
+    gesture.current = { pinned: event.detail > 1, sideBySide: event.altKey,
+      preserveFocus: event.detail === 1 && !event.altKey && (event.target as Element).closest('.session-resource-main-action') !== null };
+  }}>
     <AgentSessionsPanel onActionsChange={bindNavigationActions} catalogReveal={catalogReveal} apiPort={0} sessions={state.sessions} currentSessionId={state.currentSession?.session_id ?? ''}
       currentSessionWorkspaceId={state.currentSessionWorkspaceId}
       currentSessionConnectionId={currentSessionConnectionId}

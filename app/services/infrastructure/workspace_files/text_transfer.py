@@ -1,8 +1,6 @@
 """文本传输只核固定 URI 与目标观察，不定位 source 的实际文件。"""
 from __future__ import annotations
 
-from pathlib import PurePosixPath, PureWindowsPath
-
 from app.core.resource_uri import (
     file_uri_child,
     parse_resource_uri,
@@ -18,6 +16,7 @@ from app.schemas.internal_v2.text_mutation import (
 from app.services.infrastructure.resource_platform.virtual_resources.resolver import (
     ResourceUriResolveError,
 )
+from app.services.infrastructure.workspace_files.text_mutation import text_file_parts
 from app.services.infrastructure.workspace_files.text_patch.parser import (
     identify_files_affected,
 )
@@ -29,10 +28,7 @@ def mutation_file_uris(command: TextMutation) -> set[str]:
     names = identify_files_affected(command.input)
     result = set()
     for name in names:
-        path = PurePosixPath(name)
-        if not name or path.is_absolute() or PureWindowsPath(name).drive or ".." in path.parts or "://" in name:
-            raise ValueError("补丁内文件名必须相对固定根")
-        uri = file_uri_child(command.target, *path.parts)
+        uri = file_uri_child(command.target, *text_file_parts(name, for_transfer=True))
         if uri in result:
             raise ValueError("补丁中的多个路径指向同一文件")
         result.add(uri)

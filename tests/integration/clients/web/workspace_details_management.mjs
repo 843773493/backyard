@@ -13,7 +13,7 @@ const pending = new Set(), cleanupErrors = [];
 const key = (gatewayId, workspaceId) => JSON.stringify([gatewayId, workspaceId]);
 try {
   browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH, headless: true });
-  context = await browser.newContext({ viewport: { width: 1500, height: 1000 } });
+  context = await browser.newContext({ permissions: ['clipboard-read', 'clipboard-write'], viewport: { width: 1500, height: 1000 } });
   page = await context.newPage();
   page.setDefaultTimeout(20000);
   page.on('pageerror', error => result.pageErrors.push(error.message));
@@ -45,11 +45,18 @@ try {
     return payload.data;
   }, { url, gatewayId, workspaceId, method, body });
   const details = page.getByRole('dialog', { name: '工作区详情', exact: true });
+  const workspaceUri = (gatewayId, workspaceId) => `backyard://${gatewayId}/workspace/${workspaceId}`;
+  const clipboard = () => page.evaluate(() => navigator.clipboard.readText());
+  const copyFromMenu = async (row, uri) => {
+    await row.click({ button: 'right' });
+    await page.getByRole('menuitem', { name: '复制 URI', exact: true }).click();
+    await expect.poll(clipboard).toBe(uri);
+  };
   const showDetails = async (gatewayId, workspaceId) => {
     await command('backyard.workspace.details', { gatewayId, workspaceId });
     await expect(details).toBeVisible();
     await expect(details).toContainText(gatewayId);
-    await expect(details).toContainText(workspaceId);
+    await expect(details).toContainText(workspaceUri(gatewayId, workspaceId));
     // 等详情读取完成，再切换到重命名或设置，避免弹窗关闭时取消尚未读完的响应。
     await expect(details).toContainText(path.join(gatewayId === fixture.gatewayB ? fixture.remoteRoot : fixture.workspaceRoot, '.bkyd'));
   };
@@ -99,11 +106,14 @@ try {
   assert.equal(result.initialization.health.gateway_id, fixture.gatewayA);
   assert.equal(result.initialization.workspace.workspace_id, fixture.workspaceId);
 
+  await copyFromMenu(primaryRow, workspaceUri(fixture.gatewayA, fixture.workspaceId));
   result.phase = 'remote-details-owner';
   const firstStarted = performance.now();
   await showDetails(fixture.gatewayB, fixture.workspaceId);
   result.firstAvailableMs = performance.now() - firstStarted;
   assert(result.firstAvailableMs <= 3000);
+  await details.getByRole('button', { name: '复制 URI', exact: true }).click();
+  await expect.poll(clipboard).toBe(workspaceUri(fixture.gatewayB, fixture.workspaceId));
   const remote = result.initialization.workspaces.items.find(item => item.gateway_id === fixture.gatewayB);
   await expect(details).toContainText(fixture.gatewayA);
   await expect(details).toContainText(remote.backend_id ?? '未分配');
@@ -197,6 +207,23 @@ try {
   await row.getByRole('button', { name: '折叠工作区 详情注册工作区', exact: true }).click();
   const session = await api('/api/v1/sessions', { workspaceId: registered.workspace_id, method: 'POST', body: { title: '注销保留的会话' } });
   result.sessionId = session.session_id;
+  await copyFromMenu(row, workspaceUri(fixture.gatewayA, registered.workspace_id));
+  const toggle = row.locator('.session-resource-expand-toggle');
+  if (await toggle.getAttribute('aria-expanded') !== 'true') await toggle.click();
+  const sessionRow = page.getByTestId(`catalog-node-${key(fixture.gatewayA, registered.workspace_id)}-${session.session_id}`)
+    .locator(`button[data-session-id="${session.session_id}"]`);
+  await copyFromMenu(sessionRow, workspaceUri(fixture.gatewayA, registered.workspace_id) + '/resources/session/' + session.session_id);
+  result.phase = 'folder-uri';
+  const workspaceId = registered.workspace_id;
+  const snapshot = await api('/api/v1/session-catalog/snapshot', { workspaceId });
+  await api('/api/v1/session-catalog/operations:enqueue', { workspaceId, method: 'POST', body: { intents: [{
+    client_operation_id: 'op_' + crypto.randomUUID().replaceAll('-', ''), client_sequence: 1,
+    base_catalog_revision: snapshot.catalog_revision, kind: 'create_folder', name: '会话分组地址',
+  }] } });
+  const folderRow = page.locator('.session-resource-row').filter({ hasText: '会话分组地址' });
+  await expect(folderRow).toBeVisible();
+  const folderId = (await folderRow.getAttribute('data-testid')).slice(('catalog-node-' + key(fixture.gatewayA, workspaceId) + '-').length);
+  await copyFromMenu(folderRow.getByText('会话分组地址', { exact: true }), workspaceUri(fixture.gatewayA, workspaceId) + '/resources/folder/' + folderId);
   result.phase = 'remove-registration';
   const confirm = page.locator('dialog.workspace-action-dialog');
   await showDetails(fixture.gatewayA, registered.workspace_id);

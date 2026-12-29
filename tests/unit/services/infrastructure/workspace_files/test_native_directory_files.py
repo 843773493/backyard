@@ -38,6 +38,10 @@ from app.gateway.control.gateway_state import GatewayStateStore
 from app.gateway.registry import GatewayWorkspaceRegistry, WorkspaceTarget
 from app.gateway.routes import native_directories
 from app.gateway.routes._shared import get_registry
+from app.schemas.internal_v2.resource_navigation import (
+    ResourceNavigationReadRule,
+    ResourceNavigationRequest,
+)
 from app.schemas.internal_v2.workspace_file_operations import (
     WorkspaceFileMutationIntentDTO,
 )
@@ -53,6 +57,9 @@ from app.services.infrastructure.file_tree_shortcut_store import (
 from app.services.infrastructure.gateway_client_common import GatewayTransportConnection
 from app.services.infrastructure.resource_platform.sources.resource_navigation import (
     ResourceNavigation,
+)
+from app.services.infrastructure.resource_platform.virtual_resources.resolver import (
+    ResourceUriResolveError,
 )
 from app.services.infrastructure.workspace_files import paths as workspace_paths
 from app.services.infrastructure.workspace_files.paths import (
@@ -569,6 +576,35 @@ async def test_text_tools_and_html_preview_share_external_directory(native_case)
     assert rejected["effect"] == "not_executed" and not (case.external / "escaped.txt").exists()
 
 
+@pytest.mark.parametrize("denied", ["same.txt", "alias.txt"])
+async def test_gateway_directory_binding_keeps_workspace_read_rules(native_case, denied):
+    case = native_case
+    paths = case.service.file_paths
+    root = await asyncio.to_thread(paths.bindings.bind, case.workspace)
+    owner = ResourceNavigation(workspace_root=case.workspace, workspace_id=case.service.workspace_id, file_paths=paths)
+    (case.workspace / "alias.txt").symlink_to("same.txt")
+    request = ResourceNavigationRequest(uri=file_uri_child(root, "alias.txt"), operation="read",
+        read_rules=(ResourceNavigationReadRule(mode="deny", paths=("/" + denied,)),))
+    with pytest.raises(ResourceUriResolveError, match="拒绝"):
+        await owner.navigate(request, local_gateway_id=GATEWAY_ID)
+
+
+async def test_gateway_binding_of_workspace_root_prunes_only_implicit_runtime_data(native_case):
+    case = native_case
+    paths = case.service.file_paths
+    root = await asyncio.to_thread(paths.bindings.bind, case.workspace)
+    owner = ResourceNavigation(workspace_root=case.workspace, workspace_id=case.service.workspace_id, file_paths=paths)
+    (case.workspace / ".bkyd/navigation/note.txt").write_text("workspace")
+    request = ResourceNavigationRequest(uri=root, operation="search", search_mode="content", query="workspace",
+        search_options={"ignore_mode": "none", "include_globs": ["*.txt"]}, scan_limit=1)
+    page = await owner.navigate(request, local_gateway_id=GATEWAY_ID)
+    assert page.coverage == "complete" and [hit.uri for hit in page.matches] == [file_uri_child(root, "same.txt")]
+
+    explicit = file_uri_child(root, ".bkyd", "navigation")
+    page = await owner.navigate(request.model_copy(update={"uri": explicit}), local_gateway_id=GATEWAY_ID)
+    assert [hit.uri for hit in page.matches] == [file_uri_child(explicit, "note.txt")]
+
+
 async def test_three_inputs_same_file_and_external_absolute_never_redirected(native_case):
     case = native_case
     relative = await case.service.get_file_content(path="same.txt")
@@ -791,3 +827,56 @@ async def test_accepted_copy_rejects_source_replaced_by_symlink(native_case, mon
     assert owner.worker_state == "running"
     assert not (case.workspace / source.name).exists()
     assert replacement.read_text(encoding="utf-8") == "different source"
+
+
+async def test_gateway_subdirectory_binding_checks_workspace_write_rules(native_case):
+    case = native_case
+    nested = case.workspace / "protected"
+    nested.mkdir()
+    root = await asyncio.to_thread(case.service.file_paths.bindings.bind, nested)
+    patch = create_apply_patch_tool(text_mutations=WorkspaceTextMutationOwner(paths=case.service.file_paths),
+        permissions=[FilesystemPermission(operations=["write"], paths=["/protected/note.txt"], mode="deny")])
+    result = json.loads(await patch.ainvoke({"target": root, "explanation": "核对固定根内权限",
+        "input": "*** Begin Patch\n*** Add File: other.txt\n+ok\n*** Add File: note.txt\n+new\n*** End Patch"}))
+    assert result["effect"] == "not_executed" and result["code"] == "capability_denied", result
+    assert not list(nested.iterdir())
+
+
+async def test_bound_gateway_root_cannot_follow_a_replacement_link(native_case):
+    case = native_case
+    paths = case.service.file_paths
+    selected = case.external / "selected"
+    selected.mkdir()
+    uri = await asyncio.to_thread(paths.bindings.bind, selected)
+    other = case.external / "other"
+    (other / "nested").mkdir(parents=True)
+    (other / "private.txt").write_text("not selected")
+    selected.rename(case.external / "previous")
+    selected.symlink_to(other, target_is_directory=True)
+    patch = create_apply_patch_tool(text_mutations=WorkspaceTextMutationOwner(paths=paths))
+    result = json.loads(await patch.ainvoke({"target": file_uri_child(uri, "nested"), "explanation": "已登记根不可漂移",
+        "input": "*** Begin Patch\n*** Add File: note.txt\n+new\n*** End Patch"}))
+    assert result["effect"] == "not_executed" and result["code"] == "capability_denied", result
+    assert not (other / "nested/note.txt").exists()
+    navigation = ResourceNavigation(workspace_root=case.workspace, workspace_id=case.service.workspace_id, file_paths=paths)
+    with pytest.raises(ResourceUriResolveError) as denied:
+        await navigation.navigate(ResourceNavigationRequest(uri=file_uri_child(uri, "private.txt"), operation="read"),
+                                  local_gateway_id=GATEWAY_ID)
+    assert denied.value.reason_code == "capability_denied"
+
+
+async def test_absolute_workspace_alias_cannot_silently_bind_an_external_root(native_case):
+    case = native_case
+    paths = case.service.file_paths
+    alias = case.workspace / "alias"
+    alias.symlink_to(case.external, target_is_directory=True)
+    navigation = ResourceNavigation(workspace_root=case.workspace, workspace_id=case.service.workspace_id, file_paths=paths)
+    with pytest.raises(ResourceUriResolveError) as denied:
+        await asyncio.to_thread(navigation.input_uri, str(alias / "文件 %.txt"))
+    assert denied.value.reason_code == "capability_denied"
+    patch = create_apply_patch_tool(text_mutations=WorkspaceTextMutationOwner(paths=paths))
+    (case.external / "nested").mkdir()
+    result = json.loads(await patch.ainvoke({"target": str(alias / "nested"), "explanation": "拒绝工作区路径越界",
+        "input": "*** Begin Patch\n*** Add File: note.txt\n+new\n*** End Patch"}))
+    assert result["effect"] == "not_executed" and result["code"] == "capability_denied", result
+    assert not (case.external / "nested/note.txt").exists()

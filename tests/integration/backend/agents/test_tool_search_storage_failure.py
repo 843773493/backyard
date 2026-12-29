@@ -6,6 +6,7 @@ import errno
 import hashlib
 import json
 import logging
+import sys
 from pathlib import Path
 
 import pytest
@@ -26,7 +27,8 @@ from tests.support.api_helpers import create_session
 from tests.support.sealed_request_audit import audit_sealed_requests
 
 
-@pytest.mark.parametrize("source_case", [{"managed_gateway": True}], indirect=True)
+# 末尾逐次对账三轮、每轮两次模型请求。
+@pytest.mark.parametrize("source_case", [{"managed_gateway": True, "request_log_records": 6}], indirect=True)
 async def test_definition_write_and_log_failure_keep_pairing_and_same_session_recovery(
     source_case: RuntimeSourceCase,
     monkeypatch: pytest.MonkeyPatch,
@@ -54,8 +56,11 @@ async def test_definition_write_and_log_failure_keep_pairing_and_same_session_re
         capture(record)
         if record.name != "app.services.infrastructure.mcp.tool_search":
             return
-        assert record.exc_info is not None and record.exc_info[1] is not None
-        causes.append(record.exc_info[1])
+        # 统一诊断已把异常链写入有界文本，原异常仍在调用方的 except 作用域。
+        cause = sys.exception()
+        assert cause is not None and record.exc_info is None
+        assert "FileExistsError" in record.getMessage() and str(blocker) in record.getMessage()
+        causes.append(cause)
         try:
             destination.write_text(record.getMessage(), encoding="utf-8")
         except OSError as error:
@@ -128,7 +133,7 @@ async def test_definition_write_and_log_failure_keep_pairing_and_same_session_re
     document = json.loads(encoded)
     assert document["provenance"] == definition["provenance"]
     assert extension_schema_hash(document["input_schema"]) == definition["schema_hash"] == document["schema_hash"]
-    assert document["input_schema"]["required"] == ["resource_identity", "uri", "scope"]
+    assert document["input_schema"]["required"] == ["uri"]
     assert document["input_schema"]["additionalProperties"] is False
     _, read_call = await case.plan(session, [
         _tool_reply("read_file", {"path": definition["read_path"]}, "definition-read"),

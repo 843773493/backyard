@@ -27,7 +27,6 @@ from app.protocol.federation import (
     FEDERATION_TARGET_AMBIGUOUS,
 )
 from app.services.infrastructure.resource_platform.virtual_resources.session_context import (
-    session_resource_identity,
     session_resource_uri,
 )
 from tests.integration.backend.sessions.test_persistent_tasks import _configuration
@@ -869,8 +868,7 @@ async def test_c1_real_send_worker_wait_read(communication_case: CommunicationCa
             _tool("wait_for_thread", {"target_thread_uri": thread_resource_uri(case.backend.workspace_id, target_session, target_main),
                   "communication_id": receipt["communication_id"], "timeout_seconds": 30}, "call_c1_wait"),
             _tool("invoke_extension_tool", {"tool_name": "read_context", "arguments": {
-                "resource_identity": str(session_resource_identity(case.backend.workspace_id, target_session)),
-                "uri": session_resource_uri(case.backend.workspace_id, target_session), "scope": "workspace", "view": "messages",
+                "uri": session_resource_uri(case.backend.workspace_id, target_session), "view": "messages",
             }}, "call_c1_read"), {"content": "c1-source-completed"},
         ])
     finally:

@@ -22,7 +22,10 @@ from app.protocol.federation import (
     FEDERATION_TARGET_NOT_RESOLVABLE,
     FederationError,
 )
-from app.schemas.internal_v2.resource_navigation import ResourceNavigationRequest
+from app.schemas.internal_v2.resource_navigation import (
+    ResourceNavigationReadRule,
+    ResourceNavigationRequest,
+)
 from app.services.infrastructure.gateway_client_common import (
     GatewayRequests,
     GatewayTransportConnection,
@@ -42,6 +45,9 @@ from app.services.infrastructure.resource_platform.sources.gateway_resource_navi
 )
 from app.services.infrastructure.resource_platform.sources.resource_navigation import (
     ResourceNavigation,
+)
+from app.services.infrastructure.resource_platform.virtual_resources.resolver import (
+    ResourceUriResolveError,
 )
 from app.services.infrastructure.workspace_files.paths import WorkspaceFilePaths
 
@@ -107,6 +113,22 @@ async def test_remote_uri_uses_configured_gateway_and_keeps_target(routed_case, 
     assert str(workspace) not in outgoing.content.decode() and (workspace / "file.txt").read_text() == "SOURCE DECOY"
 
 
+async def test_remote_read_checks_source_then_forwards_ordered_file_rules(routed_case):
+    owner, uri, received, _, _ = routed_case
+    deny = ResourceNavigationReadRule(mode="deny", paths=("/**",))
+    allow = ResourceNavigationReadRule(mode="allow", paths=("/file.txt",))
+    request = ResourceNavigationRequest(uri=uri, operation="read", read_rules=(deny, allow))
+    with pytest.raises(ResourceUriResolveError, match="拒绝"):
+        await owner.navigate(request, local_gateway_id=SOURCE_GATEWAY)
+    assert not received
+    await owner.navigate(request.model_copy(update={"read_rules": (allow, deny)}), local_gateway_id=SOURCE_GATEWAY)
+    assert json.loads(received.pop().content)["read_rules"] == [rule.model_dump(mode="json") for rule in (allow, deny)]
+    skill = resource_display_uri(scope="workspace", scope_id=TARGET_WORKSPACE, kind="skills",
+                                 tail_segments=("demo", "SKILL.md"), gateway_authority=TARGET_GATEWAY)
+    await owner.navigate(request.model_copy(update={"uri": skill}), local_gateway_id=SOURCE_GATEWAY)
+    assert not json.loads(received.pop().content)["read_rules"]
+
+
 @pytest.fixture
 def navigation_clock(monkeypatch):
     clock = [50.0]
@@ -121,13 +143,13 @@ def navigation_clock(monkeypatch):
 @pytest.mark.parametrize("synchronous", [False, True])
 async def test_routing_consumes_budget_without_changing_query(routed_case, navigation_clock, monkeypatch, synchronous):
     owner, uri, received, _, _ = routed_case
-    route = owner._routed_request
+    route = owner._target
 
     def slow_route(*args):
         navigation_clock[0] += 0.5
         return route(*args)
 
-    monkeypatch.setattr(owner, "_routed_request", slow_route)
+    monkeypatch.setattr(owner, "_target", slow_route)
     request = ResourceNavigationRequest(uri=uri, operation="read", timeout_ms=1234)
     if synchronous:
         await asyncio.to_thread(owner.navigate_sync, request, local_gateway_id=SOURCE_GATEWAY)

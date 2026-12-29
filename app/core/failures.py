@@ -205,13 +205,16 @@ def _io_failure_message(error: OSError, *, include_filename: bool) -> str:
 def file_access_error_detail(error: BaseException) -> str:
     """消费原文件 owner 的说明；未登记错误只公开已知文件事实。"""
     if is_provider_failure(error):
+        # Provider 的系统错误不证明本地文件访问，不能把其路径和 strerror 当作文件诊断公开。
+        if isinstance(error, OSError) and (error.filename is not None or error.filename2 is not None):
+            return failure_detail(error, stage="execution-provider", label="模型执行失败", include_reason=False)
         return execution_failure_message(error)
     if (detail := public_failure_message(error)) is not None:
         return detail
     if isinstance(error, OSError):
         if error.errno is not None and error.filename is not None:
             return report_failure(error, detail=execution_failure_message(error))
-        return failure_detail(error, stage="file-access", label="目标文件系统访问失败")
+        return failure_detail(error, stage="file-access", label="目标文件系统访问失败", include_reason=False)
     return str(error)
 
 

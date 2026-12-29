@@ -1,5 +1,5 @@
 import { nowIso } from "./processes/terminalPtyLifecycle.js";
-import { resolveShell, resolveTerminalCwd, shellArgs } from "./processes/terminalEnvironment.js";
+import { managedShellLaunch, resolveShell, resolveTerminalCwd, shellArgs } from "./processes/terminalEnvironment.js";
 import { createRuntimeLogger } from "@backyard/plugin-sdk/logging";
 
 import path from "node:path";
@@ -202,8 +202,12 @@ export class TerminalManager {
         const summary = session.summary();
         const committed = this.stateStore.getCommittedRecord(session.id);
         // 只从已提交的原始启动记录补发回执；内存中的 running 可能尚未完成写入。
-        const confirmedStatus = summary.status === "running"
-          || (summary.status === "completed" && committed?.independent?.invocation_id);
+        const completed = committed?.independent ? committed.independent.invocation_id
+          : committed?.last_command_status === "completed" && Number.isInteger(committed.last_command_exit_code)
+            && committed.completion_event_id && committed.completion_event_id === summary.completion_event_id;
+        const releasedOnCreate = summary.status === "deleted" && committed?.release_reason === "completed_on_create"
+          && committed.completion_observed_by_model && !committed.independent;
+        const confirmedStatus = summary.status === "running" || ((summary.status === "completed" || releasedOnCreate) && completed);
         if (confirmedStatus && summary.reconciliation_status === "verified"
           && committed?.status === summary.status && committed.reconciliation_status === "verified"
           && committed.started_at && committed.transport_owner_revision === summary.transport_owner_revision) {
@@ -268,6 +272,7 @@ export class TerminalManager {
     command = resolveShell(),
     args = shellArgs(),
     independent,
+    managed,
   }) {
     this.assertCreationAdmission({ workspaceId, terminalId, ownerRevision });
     const previousLock = this.capacityLock;
@@ -276,8 +281,9 @@ export class TerminalManager {
       releaseLock = resolve;
     });
     await previousLock;
+    let session;
     try {
-      return await this.createWithCapacity({
+      session = await this.createWithCapacity({
         workspaceId,
         terminalId,
         ownerRevision,
@@ -289,10 +295,26 @@ export class TerminalManager {
         command,
         args,
         independent,
+        managed,
       });
     } finally {
       releaseLock();
     }
+
+    // 等待不占工作区创建名额锁。仅在原 owner 授权的创建请求内尝试一次，超时后不再自动回收。
+    if (managed?.finish_within_ms !== undefined) {
+      await session.lifecycle.ptyProcess?.waitForExit(managed.finish_within_ms);
+      if (session.status === "completed" && session.reconciliationStatus === "verified"
+        && session.transportOwnerRevision === ownerRevision && !session.modelBackgrounded
+        && !session.transportGrantIssued && !session.transports.size) {
+        const { output, omitted_before_sequence } = session.modelOutput(null);
+        session.completionObservedByModel = true;
+        session.markDeleted("completed_on_create");
+        await this.persist();
+        return { ...session.summary(), completed_output: output, omitted_before_sequence };
+      }
+    }
+    return session.snapshot();
   }
 
   async createWithCapacity({
@@ -307,13 +329,22 @@ export class TerminalManager {
     command,
     args,
     independent,
+    managed,
   }) {
     this.assertCreationAdmission({ workspaceId, terminalId, ownerRevision });
-    let resolvedCwd;
+    let resolvedCwd, launch;
     try {
       await this.pruneTerminalHistory();
       await this.ensureExecutionCapacity();
       resolvedCwd = await resolveTerminalCwd(this.workspaceRoot, cwd);
+      if (managed !== undefined) {
+        if (independent !== undefined) throw new TypeError("不能同时提交受管命令和独立命令");
+        launch = managedShellLaunch(managed);
+        const wait = managed.finish_within_ms;
+        if (wait !== undefined && (launch.tty || !Number.isInteger(wait) || wait < 1 || wait > 250)) {
+          throw new TypeError("创建时回收只允许管道命令等待 1 至 250 毫秒");
+        }
+      }
       if (independent !== undefined) {
         if (typeof independent?.command !== "string" || !independent.command.trim()
           || independent.command.includes("\0") || typeof independent.login !== "boolean"
@@ -343,8 +374,9 @@ export class TerminalManager {
         reconciliation_status: "unknown",
         owner_agent_id: agentId || null,
         title,
-        command,
-        args,
+        command: launch?.executable ?? command,
+        args: launch ? [] : args,
+        ...(launch && { last_command: managed.command, command_start_sequence: 0 }),
         cwd_relative: cwdRelative,
         cols,
         rows,
@@ -373,7 +405,7 @@ export class TerminalManager {
         if (session.reconciliationStatus !== "verified") throw new Error("无法核实独立后台命令已启动");
         session.observeIndependent();
       } else {
-        await session.lifecycle.start();
+        await session.lifecycle.start(launch);
       }
     } catch (error) {
       if (session.independent && startDispatched) {
@@ -386,12 +418,12 @@ export class TerminalManager {
       await session.lifecycle.failStartup(error, { notCreated: !startDispatched });
     }
     await this.persist();
-    return session.snapshot();
+    return session;
   }
 
-  async write(id, data, { source = "agent", command = null } = {}) {
+  async write(id, data, { source = "agent" } = {}) {
     const session = this.get(id);
-    session.write(data, { source, command });
+    session.write(data, { source });
     await this.persist();
     return session.snapshot();
   }
@@ -434,7 +466,7 @@ export class TerminalManager {
   issueTransportGrant(id, { ownerRevision, association }) {
     const terminal = this.get(id);
     terminal.assertPtyConnected("transport-grant");
-    if (terminal.transportOwnerRevision !== ownerRevision) {
+    if (terminal.status === "deleted" || terminal.transportOwnerRevision !== ownerRevision) {
       throw new Error(`Terminal transport revision 冲突: ${id}`);
     }
     // 只保存短期传输授权，Thread 关联的合法性已由 Python owner 核实。
@@ -443,6 +475,7 @@ export class TerminalManager {
     for (const [existing, grant] of this.transportGrants) {
       if (grant.expiresAtUnixMs <= Date.now()) this.transportGrants.delete(existing);
     }
+    terminal.transportGrantIssued = true;
     this.transportGrants.set(token, {
       terminalId: id, transportOwnerRevision: ownerRevision, association, expiresAtUnixMs,
     });

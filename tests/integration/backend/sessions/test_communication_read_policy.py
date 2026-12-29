@@ -19,7 +19,6 @@ from app.core.session_control_store import SessionControlStore
 from app.domain.itemized.identity.tool_call_identity import software_tool_operation_id
 from app.protocol.federation import FEDERATION_AUTHORIZATION_REVOKED
 from app.services.infrastructure.resource_platform.virtual_resources.session_context import (
-    session_resource_identity,
     session_resource_uri,
 )
 from tests.support.api_helpers import create_session, with_message_run_operation_id
@@ -84,9 +83,8 @@ async def test_read_cursor_rechecks_transit_and_keeps_original_snapshot(
     target_dispatch = await _message(target, target_session, "policy-frozen-question")
     await _completed(target.client, target_dispatch["job_id"])
     arguments = {
-        "resource_identity": str(session_resource_identity(target.workspace_id, target_session)),
         "uri": session_resource_uri(target.workspace_id, target_session, gateway_authority=target.gateway_id),
-        "scope": "workspace", "view": "messages", "limit": 1,
+        "view": "messages", "limit": 1,
     }
     first, = await case.plan(source, source_session, [
         _tool("invoke_extension_tool", {"tool_name": "read_context", "arguments": arguments}, "policy-page-0"),
@@ -111,7 +109,10 @@ async def test_read_cursor_rechecks_transit_and_keeps_original_snapshot(
         with closing(SessionControlStore(source_node / CONTROL_DATABASE_NAME)) as store:
             original, = store.list_remote_observations()
             first_page, = store.list_remote_pages(original.observation_id, side="source")
-            assert first_page.result == first_result
+            assert first_page.result["resource_identity"] and first_page.result["scope"] == "workspace"
+            assert first_page.result["uri"] == first_result["uri"] == arguments["uri"]
+            assert first_page.result["next_cursor"] == first_result["next_cursor"]
+            assert "resource_identity" not in first_result and "scope" not in first_result
         with closing(SessionControlStore(target_node / CONTROL_DATABASE_NAME)) as store:
             frozen = store.get_remote_observation(original.observation_id, side="target")
             target_page, = store.list_remote_pages(original.observation_id, side="target")
@@ -190,7 +191,9 @@ async def test_read_cursor_rechecks_transit_and_keeps_original_snapshot(
     with closing(SessionControlStore(source_node / CONTROL_DATABASE_NAME)) as store:
         assert store.get_remote_observation(original.observation_id, side="source") == original
         recovered0, recovered1 = store.list_remote_pages(original.observation_id, side="source")
-        assert recovered0 == first_page and recovered1.result == second_result
+        assert recovered0 == first_page and recovered1.result["revision"] == second_result["revision"]
+        assert recovered1.result["uri"] == second_result["uri"] == arguments["uri"]
+        assert recovered1.result["items"][0]["text"] == second_result["items"][0]["text"]
         assert recovered1.request == pending.request and recovered1.page_identity == pending.page_identity
         assert store.find_lease_by_operation("source-page|" + pending.page_identity).state == "completed"
     with closing(SessionControlStore(target_node / CONTROL_DATABASE_NAME)) as store:

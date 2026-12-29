@@ -7,7 +7,10 @@ from unittest.mock import Mock
 import httpx
 import pytest
 
-from app.abstractions.terminal.resources import TerminalRequestError
+from app.abstractions.terminal.resources import (
+    ManagedTerminalCommand,
+    TerminalRequestError,
+)
 from app.abstractions.workspace_resources import ResourceRequestNotDispatched
 from app.protocol.event_stream import encode_event
 from app.schemas.gateway.service_plugin import PluginBinding, PluginServiceReference
@@ -48,10 +51,10 @@ def _terminal_record(status: str = "running") -> dict[str, object]:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("shell_argv", [None, ("powershell.exe", "-NoLogo")])
-async def test_create_sends_only_owner_allocated_pty_identity_and_transport_revision(
+@pytest.mark.parametrize("managed", [None, {"shell": "powershell.exe", "login": True, "command": "pwd", "tty": False}])
+async def test_create_sends_owner_identity_and_optional_managed_command(
     terminal_plugin_client: TerminalPluginClient, monkeypatch: pytest.MonkeyPatch,
-    shell_argv: tuple[str, ...] | None,
+    managed: ManagedTerminalCommand | None,
 ) -> None:
     captured: dict[str, object] = {}
 
@@ -59,13 +62,13 @@ async def test_create_sends_only_owner_allocated_pty_identity_and_transport_revi
         assert (call.method, path) == ("POST", "/api/terminals")
         captured.update(payload)
         receipt = _terminal_record()
-        if shell_argv:
-            receipt["command"] = payload["command"]
+        if managed:
+            receipt.update(command=managed["shell"], last_command=managed["command"], last_command_status="running")
         return {"data": receipt}
 
     monkeypatch.setattr(terminal_plugin_client, "_json_request", request)
     result = await terminal_plugin_client.create_terminal(
-        terminal_id=TERMINAL_ID, owner_revision=3, title="用户终端", cwd="/workspace/app", shell_argv=shell_argv,
+        terminal_id=TERMINAL_ID, owner_revision=3, title="用户终端", cwd="/workspace/app", managed=managed,
     )
     assert captured["workspace_id"] == WORKSPACE_ID
     assert captured["terminal_id"] == TERMINAL_ID
@@ -74,11 +77,52 @@ async def test_create_sends_only_owner_allocated_pty_identity_and_transport_revi
     assert result["transport_owner_revision"] == 3
     assert isinstance(result["transport_owner_revision"], int)
     assert "cwd" not in result
-    if shell_argv:
-        assert captured["command"] == result["command"] == "powershell.exe"
-        assert captured["args"] == ["-NoLogo"]
+    if managed:
+        assert captured["managed"] == managed
+        assert result["command"] == "powershell.exe"
     else:
-        assert not {"command", "args"} & captured.keys()
+        assert not {"managed", "command", "args"} & captured.keys()
+
+
+@pytest.mark.asyncio
+async def test_plain_shell_is_not_a_managed_command_receipt(
+    terminal_plugin_client: TerminalPluginClient, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def request(call: GatewayCall, path: str, payload: object) -> dict[str, object]:
+        return {"data": _terminal_record()}
+
+    monkeypatch.setattr(terminal_plugin_client, "_json_request", request)
+    with pytest.raises(ConnectionError, match="未确认受管命令"):
+        await terminal_plugin_client.create_terminal(
+            terminal_id=TERMINAL_ID, owner_revision=3, title="命令", cwd=".",
+            managed={"command": "pwd", "shell": None, "login": True, "tty": False},
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("override", [
+    {}, {"completion_event_id": None}, {"transport_owner_revision": 4}, {"completed_output": None},
+    {"last_command_exit_code": None}, {"release_reason": "creation_cancelled"}, {"status": "running"},
+])
+async def test_create_requires_authorized_complete_receipt(
+    terminal_plugin_client: TerminalPluginClient, monkeypatch: pytest.MonkeyPatch, override: dict[str, object],
+) -> None:
+    async def request(call, path, payload):
+        return {"data": {
+            **_terminal_record("deleted"), "release_reason": "completed_on_create", "completed_output": "",
+            "last_command": "pwd", "last_command_exit_code": 0, "last_command_status": "completed",
+            "reconciliation_status": "verified", "completion_observed_by_model": True,
+            "completion_event_id": "event", **override,
+        }}
+
+    monkeypatch.setattr(terminal_plugin_client, "_json_request", request)
+    managed: ManagedTerminalCommand = {"command": "pwd", "shell": None, "login": False, "tty": False}
+    if override:
+        managed["finish_within_ms"] = 200
+    with pytest.raises(ConnectionError, match="创建完成回执无效"):
+        await terminal_plugin_client.create_terminal(
+            terminal_id=TERMINAL_ID, owner_revision=3, title="命令", cwd=".", managed=managed,
+        )
 
 
 @pytest.mark.asyncio

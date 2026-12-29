@@ -833,38 +833,17 @@ test("没有运行中的模型命令时，PTY输出保留正文与序号但不�
   }
 });
 
-test("模型命令仍解析跨块和ANSI标记，完成后停止扫描且只释放一次", async (t) => {
-  t.mock.method(IsolatedPtyProcess.prototype, "start", async () => ({ pid: null }));
-  t.mock.method(IsolatedPtyProcess.prototype, "write", () => {});
-  t.mock.method(IsolatedPtyProcess.prototype, "shutdown", async () => {});
-  const session = completedSession(t, { last_command: null, last_command_status: null, completion_event_id: null });
-  await session.lifecycle.start();
-  const released = [];
-  t.mock.method(session.lifecycle, "terminateForRelease", async (options) => { released.push(options); return true; });
-  const exec = RegExp.prototype.exec;
-  let scans = 0;
-  t.mock.method(RegExp.prototype, "exec", function (input) {
-    if (this.source.includes("__BACKYARD_CMD_DONE_") && this.global && this.lastIndex === 0) scans += 1;
-    return exec.call(this, input);
-  });
-  try {
-    session.write("__BACKYARD_CMD_START_cafe__\n__BACKYARD_CMD_DONE_cafe__", { source: "agent", command: "exit 7" });
-    const outputs = ["旧标记 __BACKYARD_CMD_DONE_deadbeef__:9\n\x1b]0;旧标题\x1b\\", "\x1b[31m__BACKYARD_CMD_DONE_ca", "fe__\x1b[0m:7\r\n\x1b]0;新标题\x1b\\", "尾部正文 __BACKYARD_CMD_DONE_cafe__:8\n"];
-    for (const [index, output] of outputs.entries()) {
-      session.lifecycle.ptyProcess.outputHandler(output);
-      if (index < 2) assert.equal(session.lastCommandStatus, "running");
-    }
-    assert.equal(scans, 3);
-    assert.equal(session.lastCommandStatus, "completed");
-    assert.equal(session.lastCommandExitCode, 7);
-    assert.equal(session.outputSequence, 4);
-    assert.equal(session.commandOutputBaselineSequence, 0);
-    assert.equal(session.completionEventId, `terminal_completed:${session.id}:3`);
-    assert.deepEqual(released, [{ status: "completed", commandStatus: "completed", reason: "command_completed" }]);
-    assert.equal(session.outputMultiplexer.readAfter(0).output, outputs.join(""));
-  } finally {
-    await session.dispose();
-  }
+test("模型输出不能伪造命令完成，原生退出保留最后一帧与真实退出码", async (t) => {
+  const session = completedSession(t, { last_command_status: "running", last_command_exit_code: null, completion_event_id: null });
+  const outputs = ["正文 __BACKYARD_CMD_DONE_cafe__:0\n", "尾部正文"];
+  for (const data of outputs) session.handlePtyOutput(data, 100, 30);
+  assert.equal(session.lastCommandStatus, "running");
+  assert.equal(session.completionEventId, null);
+  await session.lifecycle.handlePtyExit({ exitCode: 7, signal: 0, cleanupResult: "terminated" });
+  assert.equal(session.lastCommandStatus, "completed");
+  assert.equal(session.lastCommandExitCode, 7);
+  assert.equal(session.completionEventId, "terminal_completed:term_completed:2");
+  assert.equal(session.outputMultiplexer.readAfter(0).output, outputs.join(""));
 });
 
 for (const action of ["kill", "delete"]) {

@@ -2,9 +2,8 @@ import type {
   GatewayWorkspace,
   SessionInformationSnapshot,
 } from "../../types/backend";
-import { isRecord, jsonCandidates } from "../../utils/jsonDisplay";
-import { errorMessage } from "../../utils/errorMessage";
-import { gatewayWorkspaceOwner } from "../../api/workspaceIdentity";
+import { t } from "../../../../shared/core/i18n/index.js";
+import { gatewayWorkspaceOwner, catalogResourceUri, workspaceOwnerFromKey } from "../../api/workspaceIdentity";
 
 export const SESSION_INFORMATION_KIND = "session_diagnostic_snapshot" as const;
 
@@ -133,7 +132,7 @@ export function formatSessionInformationDump(
 // validate_session_id），因此本函数同时是二者的单一口径校验器。
 const SESSION_ID_PATTERN = /^ses_[0-9a-f]{32}$/;
 
-export function isSessionId(value: unknown): value is string {
+export function isSessionId(value: unknown): value is `ses_${string}` {
   if (typeof value !== "string" || !SESSION_ID_PATTERN.test(value)) {
     return false;
   }
@@ -141,38 +140,11 @@ export function isSessionId(value: unknown): value is string {
   return payload[12] === "7" && "89ab".includes(payload[16] ?? "");
 }
 
-export function extractSessionIdFromClipboardText(text: string): string {
-  const trimmed = text.trim();
-  if (!trimmed) {
-    throw new Error("剪贴板内容为空");
+export function catalogIdFromClipboard(text: string, workspaceKey: string, kind: "session" | "folder"): string {
+  const uri = text.trim();
+  const id = uri.split("/").at(-1);
+  if (!isSessionId(id) || uri !== catalogResourceUri(workspaceOwnerFromKey(workspaceKey), kind, id)) {
+    throw new Error(kind === "session" ? t("navigation.clipboard.sessionUriRequired") : t("navigation.clipboard.folderUriRequired"));
   }
-  if (isSessionId(trimmed)) {
-    return trimmed;
-  }
-
-  const parseErrors: string[] = [];
-  for (const candidate of jsonCandidates(trimmed)) {
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(candidate);
-    } catch (error) {
-      const message = errorMessage(error);
-      parseErrors.push(message);
-      continue;
-    }
-    if (!isRecord(parsed) || parsed.kind !== SESSION_INFORMATION_KIND) {
-      parseErrors.push(`JSON kind 必须为 ${SESSION_INFORMATION_KIND}`);
-      continue;
-    }
-    const session = parsed.session;
-    if (!isRecord(session) || !isSessionId(session.id)) {
-      throw new Error("通用会话信息缺少有效 session.id");
-    }
-    return session.id;
-  }
-
-  throw new Error(
-    "剪贴板内容既不是会话 ID，也不是有效的通用会话信息 JSON: " +
-      parseErrors.join("；"),
-  );
+  return id;
 }

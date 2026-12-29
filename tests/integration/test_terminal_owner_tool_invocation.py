@@ -205,6 +205,126 @@ async def test_real_terminal_startup_failure_preserves_identity_and_requires_sto
 
 
 @pytest.mark.asyncio
+@pytest.mark.skipif(sys.platform != "linux", reason="使用 Bash 校验短命令原生完成回执")
+@pytest.mark.parametrize("lost", [None, TimeoutError, ConnectionError])
+async def test_short_command_finishes_in_create(
+    terminal_runtime: WorkspaceToolRuntime, monkeypatch: pytest.MonkeyPatch, lost: type[OSError] | None,
+) -> None:
+    container, sid, context = terminal_runtime
+    owner = container.terminal_resource_owner
+    execute = create_exec_command_tool(sid, terminal_owner=owner, invocation_context=context)
+    original = owner._transport._json_request
+    requests = []
+    receipt = {}
+
+    async def track(call, path, *args, **kwargs):
+        response = await original(call, path, *args, **kwargs)
+        if call.method != "GET":
+            requests.append((call.method, path))
+        if lost is ConnectionError and call.method == "GET" and path == "/api/terminals" and receipt:
+            for item in response["data"]:
+                if item["terminal_id"] == receipt["terminal_id"] and not receipt.get("held"):
+                    item.pop("creation_receipt")
+                    receipt["held"] = True
+        if call.method == "POST" and path == "/api/terminals":
+            receipt.update(response["data"])
+            if lost:
+                raise lost("模拟创建完成后的回执丢失")
+        return response
+
+    monkeypatch.setattr(owner._transport, "_json_request", track)
+    marker = owner.workspace_root / "invocations"
+    result = await execute.ainvoke({"cmd": r"echo once >> invocations; printf '\033[31m尾部\033[0m'; exit 7"})
+    assert requests == [("POST", "/api/terminals")]
+    rid = receipt["terminal_id"]
+    assert "buffer" not in receipt and receipt["completed_output"] == "尾部"
+    if lost:
+        assert json.loads(result)["submission"] == "unknown"
+        assert owner._leases.leases_for_resource(rid)[0].status == "reconcile_required"
+        if lost is ConnectionError:
+            assert (await owner.get_resource(rid, include_output=False))["reconciliation_status"] == "unknown"
+            assert owner._leases.leases_for_resource(rid)[0].status == "reconcile_required"
+    else:
+        assert result["exit_code"] == 7 and result["output"] == "尾部" and "session_id" not in result
+        assert not owner._leases.leases_for_resource(rid)
+    terminal = await owner.get_resource(rid)
+    assert terminal["status"] == "deleted" and terminal["reconciliation_status"] == "verified"
+    assert terminal["thread_associations"] == [] and terminal["last_command_exit_code"] == 7
+    assert not owner._leases.leases_for_resource(rid)
+    assert marker.read_text().splitlines() == ["once"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(sys.platform != "linux", reason="通过 Shell 文件屏障控制命令退出时间")
+async def test_real_command_completion_wakes_pending_read(
+    terminal_runtime: WorkspaceToolRuntime, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    container, sid, context = terminal_runtime
+    owner = container.terminal_resource_owner
+    execute = create_exec_command_tool(sid, terminal_owner=owner, invocation_context=context)
+    first_read = asyncio.Event()
+    release = owner.workspace_root / f"release-{uuid4().hex}"
+    original = owner._transport.read_terminal
+    statuses = []
+
+    async def read(terminal_id, **kwargs):
+        result = await original(terminal_id, **kwargs)
+        statuses.append(result["terminal"]["last_command_status"])
+        first_read.set()
+        return result
+
+    monkeypatch.setattr(owner._transport, "read_terminal", read)
+    task = asyncio.create_task(execute.ainvoke({
+        "cmd": f"while [ ! -f {release.name} ]; do sleep 0.02; done; printf '最后输出'; exit 7",
+        "yield_time_ms": 30_000,
+    }))
+    try:
+        await asyncio.wait_for(first_read.wait(), 8)
+        await asyncio.sleep(0.3)  # 允许创建通知和初始快照交错。
+        before = len(statuses)
+        await asyncio.sleep(0.6)
+        assert len(statuses) == before and statuses[-1] == "running"
+        release.touch()
+        reply = await asyncio.wait_for(task, 4)
+        assert reply["exit_code"] == 7 and reply["output"] == "最后输出"
+        assert statuses[-1] == "completed"
+    finally:
+        release.touch()
+        if not task.done():
+            task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(sys.platform != "linux", reason="用 isatty 核实三条标准流及交互式 PTY")
+async def test_managed_shell_uses_pipes_by_default_and_native_exit(
+    terminal_runtime: WorkspaceToolRuntime,
+) -> None:
+    container, sid, context = terminal_runtime
+    owner = container.terminal_resource_owner
+    execute = create_exec_command_tool(sid, terminal_owner=owner, invocation_context=context)
+    write = create_write_stdin_tool(sid, terminal_owner=owner, invocation_context=context)
+    for tty in (False, True):
+        check = "test -t" if tty else "test ! -t"
+        started = await execute.ainvoke({
+            "cmd": (
+                f"for fd in 0 1 2; do {check} $fd || exit 51; done; "
+                "echo __BACKYARD_CMD_DONE_cafe__:0; echo err-line >&2; "
+                "read value; echo received-$value; printf '尾部' >&2; exit 7"
+            ),
+            "yield_time_ms": 500, **({"tty": True} if tty else {}),
+        })
+        assert started["status"] == "running" and "exit_code" not in started
+        rid = started["session_id"]
+        reply = await write.ainvoke({"session_id": rid, "chars": "input" + ("\r" if tty else "\n")})
+        output = started["output"] + reply["output"]
+        assert "__BACKYARD_CMD_DONE_cafe__:0" in output and "err-line" in output
+        assert "received-input" in output and "尾部" in output
+        assert reply["exit_code"] == 7
+        assert (await owner.get_resource(rid))["status"] == "deleted"
+
+
+@pytest.mark.asyncio
 async def test_real_terminal_tool_preserves_native_external_workdir(
     terminal_runtime: WorkspaceToolRuntime,
 ) -> None:
@@ -250,7 +370,7 @@ async def test_real_terminal_tool_projects_plain_text_without_changing_pty_snaps
     command = [node, "-e", f"process.stdout.write(Buffer.from('{payload}','base64'))"]
     result = await execute.ainvoke({
         "cmd": subprocess.list2cmdline(command) if os.name == "nt" else shlex.join(command),
-        "retention_scope": "workspace",
+        "retention_scope": "workspace", "tty": True,
     })
     assert result["exit_code"] == 0
     assert "中文输出" in result["output"]
@@ -388,7 +508,7 @@ async def test_real_tool_acceptance_owner_lease_pty_and_final_receipt(
                 "printf 'BACKYARD_STDIN:%s\\n' \"$value\"; "
                 f"printf '%016000d\\nBACKYARD_TAIL\\n' 0; exit {exit_code}"
             ),
-            "yield_time_ms": 1000,
+            "yield_time_ms": 1000, "tty": True,
         }
     )
     assert "exit_code" not in result
@@ -446,7 +566,7 @@ async def test_retained_command_keeps_same_pty_after_thread_idle_unload(
     release = owner.workspace_root / "terminal-finish"
     started = await execute.ainvoke({
         "cmd": "while [ ! -f terminal-finish ]; do sleep 0.1; done; printf 'UNLOAD_KEPT_PTY\\n'; exit 9",
-        "retention_scope": "workspace", "yield_time_ms": 250,
+        "retention_scope": "workspace", "yield_time_ms": 250, "tty": True,
     })
     rid = started["terminal_id"]
     assert started["session_id"] == rid and started["status"] == "running"
@@ -669,7 +789,7 @@ async def test_handoff_by_id_keeps_distinct_readers_and_source_cleanup(terminal_
     owner = container.terminal_resource_owner
     execute = create_exec_command_tool(sid, terminal_owner=owner, invocation_context=source)
     original = await execute.ainvoke({
-        "cmd": "echo HANDOFF_READY; read value; echo RECEIVED_$value; exit 7", "yield_time_ms": 250,
+        "cmd": "echo HANDOFF_READY; read value; echo RECEIVED_$value; exit 7", "yield_time_ms": 250, "tty": True,
     })
     rid = original["session_id"]
     read = create_write_stdin_tool(sid, terminal_owner=owner, invocation_context=source)

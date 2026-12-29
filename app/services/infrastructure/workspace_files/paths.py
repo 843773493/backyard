@@ -24,9 +24,9 @@ from app.core.execution_identity import get_current_gateway_id
 from app.core.failures import failure_detail, file_access
 from app.core.filesystem import native_io_path
 from app.core.path_utils import (
+    SafePathRoot,
     is_resource_uri_input,
     resolve_native_file_path,
-    safe_join,
 )
 from app.core.resource_uri import (
     ParsedResourceUri,
@@ -231,7 +231,8 @@ class WorkspaceFilePaths:
 
     def resolve(self, value: str, *, scope: str = "workspace", allow_empty: bool = True,
                 reject_symlink: bool = False, allow_external: bool = True, for_write: bool = False,
-                materialize: bool = True, external_directory_anchor: bool = False) -> tuple[Path, str]:
+                materialize: bool = True, external_directory_anchor: bool = False,
+                preserve_workspace_entry: bool = False) -> tuple[Path, str]:
         if is_resource_uri_input(value):
             parsed = parse_resource_uri(value, local_gateway_id=get_current_gateway_id())
             if parsed.kind == "attachments":
@@ -249,9 +250,12 @@ class WorkspaceFilePaths:
                     root = self.workspace
                 else:
                     root = self._bindings().resolve(parsed)
+                bound = SafePathRoot(root)
+                if bound.path != root:
+                    raise ForbiddenError("已绑定的文件根被链接重定向")
                 if reject_symlink and native_io_path(root.joinpath(*parsed.tail_segments[1:])).is_symlink():
                     raise ValueError(f"不允许编辑符号链接: {parsed.display_uri}")
-                target = safe_join(root, *parsed.tail_segments[1:])
+                target = bound.join(*parsed.tail_segments[1:])
                 return target, self.canonical_uri(parsed, root)
         if not value and not allow_empty:
             raise ValueError("文件路径不能为空")
@@ -266,6 +270,17 @@ class WorkspaceFilePaths:
                 target = Path(self.workspace.anchor)
             else:
                 target = resolve_native_file_path(self.workspace, value, allow_absolute_outside=allow_external and self.allow_external)
+            # 模型读写保留工作区内的逻辑入口，同时核对入口与实际目标。
+            if preserve_workspace_entry and unresolved != target:
+                # 只解析到最后一个 ..，保留其后的入口名。不能用字符串消除链接之后的 ..。
+                parts = unresolved.parts
+                if ".." in parts:
+                    end = len(parts) - parts[::-1].index("..")
+                    unresolved = Path(*parts[:end]).resolve().joinpath(*parts[end:])
+                if unresolved.is_relative_to(self.workspace):
+                    if not target.is_relative_to(self.workspace):
+                        raise ForbiddenError("工作区文件入口经链接越出固定目录")
+                    return target, self.reference(unresolved)
             return target, self.reference(target, external_directory_anchor=external_directory_anchor)
 
     def reference(self, target: Path, *, root_uri: str | None = None, external_directory_anchor: bool = False) -> str:

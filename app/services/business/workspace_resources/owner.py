@@ -1288,7 +1288,8 @@ class WorkspaceResourceOwner:
         # 丢弃未发布草稿，失败的关联、scope、版本与终态不能混入 unknown 回执。
         record = self._require_owned_resource_record(record.resource_id)
         record.reconciliation_status = "unknown"
-        if creating and self.kind == "terminal" and isinstance(error, TimeoutError) and record.status == "creating":
+        if (creating and self.kind == "terminal" and record.status == "creating"
+                and isinstance(error, (TimeoutError, ConnectionError, asyncio.CancelledError))):
             record.pending_creation_lease_id = lease_id
         record.error = public_error(
             error, stage="resource_operation_unknown",

@@ -38,7 +38,7 @@ def communication_invocation(
     client = ready_responses.client()
     target = GlobalThreadAddress(GATEWAY_ID, WORKSPACE_ID, SOURCE_SESSION, SOURCE_THREAD)
     if request.param == "discovery":
-        return (lambda: client.resolve_main(source=target, session_id=SOURCE_SESSION)), {
+        return (lambda: client.resolve_main(source=target, gateway_id=GATEWAY_ID, workspace_id=WORKSPACE_ID, session_id=SOURCE_SESSION)), {
             "target": asdict(target), "main_thread_id": SOURCE_THREAD,
         }
     return (lambda: client.operation(operation=request.param, target=target, body={"operation_id": "original-operation"})), {

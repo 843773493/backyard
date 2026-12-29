@@ -76,9 +76,10 @@ def test_context_input_rejection_keeps_same_owner_detail_on_both_routes(search_a
     response = client.post(endpoint, json=payload)
     assert response.status_code == (409 if isinstance(error, TimeoutError) else 400)
     assert response.headers["X-Request-ID"] == response.json()["request_id"] == "req-search-failure"
-    assert response.json()["detail"] == (
-        {"code": "deadline", "message": str(error)} if isinstance(error, TimeoutError) else error.detail()
-    )
+    expected = {"code": "deadline", "message": str(error)} if isinstance(error, TimeoutError) else error.detail()
+    if endpoint == "/api/v1/search" and isinstance(error, TimeoutError):
+        expected["retryable"] = True
+    assert response.json()["detail"] == expected
     query.assert_awaited_once()
 
 
@@ -114,7 +115,10 @@ def test_thread_cursor_rejections_keep_named_owner_on_both_routes(search_api, en
                 if endpoint == "/api/v1/search" else client.get(endpoint, params={"query": "needle"}))
     assert response.status_code == 409
     assert response.headers["X-Request-ID"] == "req-search-failure"
-    assert response.json()["detail"] == error.detail()
+    expected = error.detail()
+    if endpoint == "/api/v1/search":
+        expected["requery"] = True
+    assert response.json()["detail"] == expected
     query.assert_awaited_once()
 
 
@@ -133,7 +137,10 @@ def test_workspace_message_cursor_keeps_same_detail_on_both_routes(search_api, e
     response = client.post(endpoint, json=payload)
     assert response.status_code == status
     assert response.headers["X-Request-ID"] == response.json()["request_id"] == "req-search-failure"
-    assert response.json()["detail"] == error.detail()
+    expected = error.detail()
+    if endpoint == "/api/v1/search":
+        expected["requery"] = True
+    assert response.json()["detail"] == expected
     query.assert_awaited_once()
 
 

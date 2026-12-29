@@ -354,9 +354,9 @@ async def test_skill_navigation_consumes_original_federation_deadline(skill_rout
     original = owner._navigation._navigate_local
     seen = []
 
-    def inspect_deadline(parsed, query, gateway_id, deadline, artifact_reader=None):
+    def inspect_deadline(parsed, query, gateway_id, deadline, artifact_reader=None, pre_read_version=None):
         seen.append((query.timeout_ms, deadline - time.monotonic()))
-        return original(parsed, query, gateway_id, deadline, artifact_reader)
+        return original(parsed, query, gateway_id, deadline, artifact_reader, pre_read_version)
 
     monkeypatch.setattr(owner._navigation, "_navigate_local", inspect_deadline)
     result = await relay_gateway_skill_sources(case.hub, case.request(kind="navigation",

@@ -351,7 +351,7 @@ test("release 显式方案分开报告，有序库检查既有步骤，客户端
   expect(changed["test.ordered"]).toMatchObject({ status: "ordered-history-changed", changed_ordered_steps: [1], registered_path: null });
 }, 30000);
 
-test("配置复制拒绝覆盖目标且 tracked 模板只取 base-ref", async () => {
+test("固定 dev 跟随根 .env，其他私有覆盖仍受保护，tracked 模板只取 base-ref", async () => {
   const root = fixture("config-conflict");
   writeFileSync(path.join(root, ".env.example"), "committed template\n");
   git(root, ["add", "-f", ".env.example"]); git(root, ["commit", "-qm", "template"]);
@@ -360,8 +360,22 @@ test("配置复制拒绝覆盖目标且 tracked 模板只取 base-ref", async ()
   const { target } = await main(["create", "dev", "HEAD", "--no-setup"], root);
   expect(readFileSync(path.join(target, ".env.example"), "utf8")).toBe("committed template\n");
   writeFileSync(path.join(target, ".env"), "target local\n");
+  expect((await main(["setup", "dev", "--scopes="], root)).copied).toEqual([".env"]);
+  expect(readFileSync(path.join(target, ".env"), "utf8")).toBe("source local\n");
+  writeFileSync(path.join(root, ".env"), "HYF_API_KEY=fixture-rotated\r\n");
+  const result = await main(["sync", "dev", "tracked.txt"], target);
+  expect(result.changed).toBe(true);
+  expect(JSON.stringify(result)).not.toContain("fixture-rotated");
+  expect(readFileSync(path.join(target, ".env"))).toEqual(readFileSync(path.join(root, ".env")));
+  if (process.platform !== "win32") expect(statSync(path.join(target, ".env")).mode & 0o777).toBe(0o600);
+  writeFileSync(path.join(root, ".env.local"), "root local\n");
+  writeFileSync(path.join(target, ".env.local"), "target local\n");
   await expect(main(["setup", "dev", "--scopes="], root)).rejects.toThrow("内容不同");
-  expect(readFileSync(path.join(target, ".env"), "utf8")).toBe("target local\n");
+  expect(readFileSync(path.join(target, ".env.local"), "utf8")).toBe("target local\n");
+  rmSync(path.join(root, ".env"));
+  writeFileSync(path.join(root, "tracked.txt"), "pending\n");
+  await expect(main(["sync", "dev", "tracked.txt"], root)).rejects.toThrow(".env");
+  expect(readFileSync(path.join(target, "tracked.txt"), "utf8")).toBe("base\n");
 }, 30000);
 
 test("归档保留 staged/unstaged/untracked/ignored 全部数据，活动实例阻止归档", async () => {
@@ -421,6 +435,7 @@ test("按提交同步接管旧切片、快进 HEAD，并保留根草稿和目标
   writeFileSync(path.join(target, "package.json"), '{"name":"target-private"}\n');
   writeFileSync(path.join(target, "unrelated.txt"), "another task\n");
   writeFileSync(path.join(target, ".env"), "local fixture secret\n");
+  writeFileSync(path.join(root, ".env"), "root fixture secret\n");
   const homeFile = path.join(target, "out/development-runtime/backyard-home/retained");
   mkdirSync(path.dirname(homeFile), { recursive: true }); writeFileSync(homeFile, "existing business data\n");
   const result = await main(["sync", "dev", "--ref", "HEAD"], target);
@@ -436,7 +451,7 @@ test("按提交同步接管旧切片、快进 HEAD，并保留根草稿和目标
   expect(readFileSync(path.join(target, ".env.example"), "utf8")).toBe("public committed template\n");
   expect(readFileSync(path.join(target, "package.json"), "utf8")).toContain("target-private");
   expect(readFileSync(path.join(target, "unrelated.txt"), "utf8")).toBe("another task\n");
-  expect(readFileSync(path.join(target, ".env"), "utf8")).toBe("local fixture secret\n");
+  expect(readFileSync(path.join(target, ".env"), "utf8")).toBe("root fixture secret\n");
   expect(readFileSync(homeFile, "utf8")).toBe("existing business data\n");
   expect(readFileSync(path.join(root, ".git/index"))).toEqual(sourceIndex);
   expect(readFileSync(path.join(root, "tracked.txt"), "utf8")).toBe("later root draft\n");

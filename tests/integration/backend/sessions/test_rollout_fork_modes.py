@@ -161,7 +161,6 @@ from app.services.infrastructure.rollout_context.activation.common import (
 )
 from app.services.infrastructure.rollout_context.assembly.content_store import (
     ASSEMBLY_HEADER_FIELDS,
-    load_snapshot,
     pack_snapshot_manifest,
     read_snapshot_manifest,
 )
@@ -2060,12 +2059,15 @@ async def test_fork_uses_typed_source_observation_not_extension_controls(
             "value": adversarial_controls,
         }
     }
-    register_batch = saver.register_context_contributions
+    # 在真实来源进入登记和采用之前附加扩展，保证两者看到同一份不可变贡献。
+    from app.services.infrastructure.rollout_context.checkpoint.seal import preparation
+
+    produce = preparation.source_contributions
     injected_contributions: list[ContextContribution] = []
 
-    def register_with_opaque_extension(session_id, thread_id, entries, *, checkpoint_ns=""):
+    def produce_with_opaque_extension(batch, *, registered=None):
         modified = []
-        for contribution in entries:
+        for contribution in produce(batch, registered=registered):
             binding = contribution.source_binding
             if (
                 contribution.contribution_kind == "prompt"
@@ -2075,9 +2077,9 @@ async def test_fork_uses_typed_source_observation_not_extension_controls(
                 contribution = replace(contribution, extensions=extensions)
                 injected_contributions.append(contribution)
             modified.append(contribution)
-        register_batch(session_id, thread_id, tuple(modified), checkpoint_ns=checkpoint_ns)
+        return tuple(modified)
 
-    monkeypatch.setattr(saver, "register_context_contributions", register_with_opaque_extension)
+    monkeypatch.setattr(preparation, "source_contributions", produce_with_opaque_extension)
 
     prepared = fork_provider_prepare(
         fork_context,
@@ -2498,11 +2500,11 @@ async def test_fork_first_provider_recompiles_typed_root_without_rewriting_impor
     assert {row[0] for row in readable_bytes} == (
         {row[0] for row in source_bytes} if mode == "full_rollout_copy" else {second["assembly_id"]}
     )
-    for assembly_id, snapshot_json in readable_bytes:
+    # 磁盘允许使用帧索引。重开后与来源请求实际采用的完整快照独立比较。
+    original_snapshots = {request["assembly_id"]: request["snapshot"] for request in (first, second)}
+    for assembly_id, _ in readable_bytes:
         historical = cold._storage.assemblies.get_context_assembly(target.session_id, target_thread, assembly_id=assembly_id)
-        with sqlite3.connect(target_database) as connection:
-            restored = load_snapshot(connection, snapshot_json)
-        assert json.loads(json.dumps(historical.to_dict(), ensure_ascii=False)) == restored
+        assert historical.to_dict() == original_snapshots[assembly_id].to_dict()
         assert historical.session_id == source.session_id and historical.thread_id == source_thread
         assert cold.load_sealed_resource_activation(
             target.session_id, thread_id=target_thread, assembly_id=assembly_id,

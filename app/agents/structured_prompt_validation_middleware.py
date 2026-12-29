@@ -10,6 +10,9 @@ from langchain_core.messages import AIMessage
 from app.domain.itemized.epoch.source_protocol import parse_source_blocks
 from app.domain.itemized.records import RuntimeNoticePayload
 from app.prompting.validation import internal_prompt_metadata, validate_internal_message
+from app.services.infrastructure.rollout_context.checkpoint.codec.message_channel import (
+    MessageWindow,
+)
 
 
 class StructuredPromptValidationMiddleware(AgentMiddleware[Any, Any, Any]):
@@ -17,7 +20,10 @@ class StructuredPromptValidationMiddleware(AgentMiddleware[Any, Any, Any]):
 
     @staticmethod
     def _validate(request: ModelRequest[Any]) -> None:
-        for message in request.messages:
+        messages = request.messages
+        if isinstance(messages, MessageWindow):
+            messages = messages.middleware_inputs()
+        for message in messages:
             version = message.response_metadata.get("context_source_protocol")
             if version is not None:
                 parse_source_blocks(message.content, expected_version=version)

@@ -87,7 +87,7 @@ async def provider_case(
 ) -> AsyncIterator[ProviderCase]:
     credentials = (
         {**fixed_provider.environment, "TEST_REPLAY_API_KEY": "replay-test-key"} if fixed_provider
-        else upstream.credentials("model", "HYF_NEW_API_KEY")
+        else upstream.credentials("model", "HYF_API_KEY")
     )
     workspace = Path(integration_workspace_root_path)
     artifacts = TestRunContext.from_test_file(Path(request.node.path)).artifacts_dir

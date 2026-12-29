@@ -93,7 +93,7 @@ async def _run_configuration_live_proxy(request: pytest.FixtureRequest, prepared
         values = dotenv_values(source_env, interpolate=False)
     proxy = values.get("HTTPS_PROXY") or values.get("https_proxy")
     assert proxy, "验收来源必须显式提供标准 HTTPS 代理"
-    secret_name = os.getenv("BACKYARD_CONFIGURATION_LIVE_SECRET", "HYF_NEW_API_KEY")
+    secret_name = os.getenv("BACKYARD_CONFIGURATION_LIVE_SECRET", "HYF_API_KEY")
     if not shell_only:
         assert values.get(secret_name), "真实模型所需凭据在已授权来源中缺失"
     environment_digest = hashlib.sha256(json.dumps([[name, values.get(name)] for name in PROXY_VARIABLES],

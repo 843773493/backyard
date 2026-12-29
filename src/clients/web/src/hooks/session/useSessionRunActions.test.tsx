@@ -401,7 +401,13 @@ describe("发送消息状态更新", () => {
     expect(mounted.state().status).toBe("消息已接收");
     expect(mounted.state().sessionHistoryReloadNonce).toBe(0);
     expect(mounted.state().activeJobIdsByThreadScope.has(CACHE_KEY)).toBe(false);
-    expect(mounted.state().pendingConversations.get(CACHE_KEY)).toEqual([]);
+    const live = mounted.state().pendingConversations.get(CACHE_KEY);
+    expect(live).toHaveLength(1);
+    expect(live![0]).toMatchObject({
+      jobId: "job_regression", turnId: "turn_regression", executionId: "exec_regression",
+      userMessage: { message_id: "msg_send_regression", content: "请只回复：收到" },
+    });
+    expect(live![0].pendingSubmissionId).toBeUndefined();
   });
 
   test("重新生成成功后更新历史，等待原队列和执行观察收敛", async () => {

@@ -27,17 +27,21 @@ from app.abstractions.state_conflict import (
 )
 from app.agents.graph_binding import DEEP_AGENT_GRAPH_BINDING
 from app.core.exceptions import NotFoundError
+from app.core.execution_admission_context import require_current_execution_admission
 from app.core.execution_identity import require_current_gateway_id
 from app.core.failures import failure_detail
 from app.core.identifier import create_uuid_hex
 from app.core.key_lock_pool import KeyLockPool
 from app.core.phase_observer import observe_phase
 from app.core.session_catalog_resolver import (
-    SessionCatalogNodeProjection,
     SessionCatalogPathResolver,
     SessionCatalogSessionProjection,
 )
-from app.core.session_catalog_store import SessionCreationPurpose, SessionCreationRecord
+from app.core.session_catalog_store import (
+    SessionCatalogNode,
+    SessionCreationPurpose,
+    SessionCreationRecord,
+)
 from app.core.session_catalog_store.workspace_copy import CopyCatalogEntry
 from app.core.session_control_primitives import CONTROL_DATABASE_NAME
 from app.core.session_control_store import (
@@ -237,16 +241,15 @@ class SessionService:
             )
 
     def assert_session_active(self, session_id: str) -> None:
-        self._path_resolver.require_active_session(session_id)
+        self._path_resolver.assert_session_active(session_id)
 
     def assert_new_work(
         self, session_id: str, thread_id: str | None = None,
     ) -> None:
         """持原写准入调用，避免归档在校验与持久接收之间提交。"""
-        self._assert_new_work(self._path_resolver.get_node(session_id), thread_id)
+        self._assert_archive_open(self._path_resolver.session_for_admission(session_id), thread_id)
 
-    def _assert_new_work(self, node: SessionCatalogNodeProjection, thread_id: str | None) -> None:
-        node = self._path_resolver.require_active_session_node(node)
+    def _assert_archive_open(self, node: SessionCatalogNode, thread_id: str | None) -> None:
         session_id = node.node_id
         self._path_resolver.catalog_store.require_session_archive_open(session_id, node.archived_at, thread_id)
         if thread_id is not None:
@@ -282,7 +285,7 @@ class SessionService:
     @asynccontextmanager
     async def session_deletion_settlement(self, session_id: str) -> AsyncIterator[None]:
         """只有原停止参与者可在父节点也进入删除后结算已有工作。"""
-        async with self._session_write_scope(session_id):
+        async with self._session_write_scope(session_id, allow_deleting=True):
             yield
 
     @asynccontextmanager
@@ -305,21 +308,16 @@ class SessionService:
 
     @asynccontextmanager
     async def _session_write_scope(
-        self, session_id: str,
-    ) -> AsyncIterator[SessionCatalogNodeProjection]:
+        self, session_id: str, *, allow_deleting: bool = False,
+    ) -> AsyncIterator[SessionCatalogNode]:
         """共同短锁序；active 准入和原租约结算在各自入口裁决。"""
         async with AsyncExitStack() as session_gate:
             async with self._session_lifecycle_gate.admit(
                 self._navigation_topology_gate, session_gate, session_id, exclusive=True,
             ):
-                try:
-                    node = await run_sync_shielded(self._path_resolver.get_node, session_id)
-                except KeyError as error:
-                    raise NotFoundError(
-                        f"Session {session_id} not found"
-                    ) from error
-                if node.kind != "session":
-                    raise NotFoundError(f"Session {session_id} not found")
+                node = await run_sync_shielded(
+                    self._path_resolver.session_for_admission, session_id, allow_deleting=allow_deleting,
+                )
             yield node
 
     @asynccontextmanager
@@ -329,9 +327,7 @@ class SessionService:
         """短写核定生命周期；精确 Thread 新工作同时核对持久归档准入。"""
         async with self._session_write_scope(session_id) as node:
             if thread_id is not None:
-                self._assert_new_work(node, thread_id)
-            else:
-                self._path_resolver.require_active_session_node(node)
+                self._assert_archive_open(node, thread_id)
             if new_operation and self._job_service is not None:
                 self._job_service.assert_session_control_open(session_id)
             yield
@@ -345,7 +341,7 @@ class SessionService:
         catalog deleting 允许原 claim/回执/终态落库；身份、hash、token 与本端
         fence 必须保持。调用方不得凭此创建新 Job，后者仍走 active 准入。
         """
-        async with self._session_write_scope(session_id) as node:
+        async with self._session_write_scope(session_id, allow_deleting=True) as node:
             expected_path = self._path_resolver.resolve_session_node(session_id) / CONTROL_DATABASE_NAME
             if control.database_path != expected_path:
                 raise RuntimeError(f"原 lease 控制库不属于 Session: session_id={session_id}, path={control.database_path}")
@@ -354,20 +350,33 @@ class SessionService:
                 raise RuntimeError(f"原 lease 的 Session fence 已失效: session_id={session_id}, lease_id={lease.lease_id}")
             yield node.state == "active"
 
+    def _require_execution_open(self, session_id: str, thread_id: str) -> None:
+        self.assert_new_work(session_id, thread_id)
+        with self._path_resolver.read_session_control(session_id) as control:
+            self._path_resolver.resolve_thread_node(session_id, thread_id, control=control)
+            state, generation = control.get_fence()
+            if state != "active":
+                raise SessionDeletionPendingError(
+                    f"session_deletion_pending: Session fence 已关闭: session_id={session_id}, generation={generation}"
+                )
+
     @asynccontextmanager
     async def session_context_control_admission(
         self, session_id: str, thread_id: str, *, operation_id: str,
         payload: Mapping[str, object], recovery_ref: str,
     ) -> AsyncIterator[None]:
-        """独立 Skill/ToolSet 控制持久登记，当前执行的连续工具组沿用原执行准入。"""
-        if payload.get("kind") == "tool_continuation":
-            # 续跑属于现有执行，写入由原 Thread 的 Saver 串行提交。共享门允许并发展示读取，
+        """独立控制持久登记，已在图中接纳的请求沿用当前执行准入。"""
+        if payload.get("kind") == "execution_request":
+            execution = require_current_execution_admission(langgraph_thread_id=thread_id)
+            if execution.session_id != session_id or execution.execution_id != payload.get("execution_id"):
+                raise ValueError("模型请求与当前执行准入不一致")
+            # 写入由原 Thread 的 Saver 串行提交。共享门允许并发展示读取，
             # 仍与删除、归档及独立控制互斥，准入时复核原 Thread。
             async with AsyncExitStack() as admission:
                 async with self._session_lifecycle_gate.admit(
                     self._navigation_topology_gate, admission, session_id, exclusive=False,
                 ):
-                    await run_sync_shielded(self.assert_new_work, session_id, thread_id)
+                    await run_sync_shielded(self._require_execution_open, session_id, thread_id)
                 yield
             return
         details = {
@@ -388,9 +397,7 @@ class SessionService:
                         raise NotFoundError(
                             f"SessionThread 不存在: session_id={session_id}, thread_id={thread_id}"
                         ) from error
-                    control = admission.enter_context(closing(SessionControlStore(
-                        self._path_resolver.resolve_session_node(session_id) / CONTROL_DATABASE_NAME,
-                    )))
+                    control = admission.enter_context(self._path_resolver.control_access.open(session_id))
                     fence_state, generation = control.get_fence()
                     if fence_state != "active":
                         raise SessionDeletionPendingError(

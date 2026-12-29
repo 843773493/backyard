@@ -134,3 +134,20 @@ async def test_shutdown_keeps_both_owner_and_http_failures(server) -> None:
         await service.shutdown()
     assert caught.value.exceptions == (owner_error, drain_error)
     draining.assert_awaited_once_with(sockets=None)
+
+
+@pytest.mark.parametrize("standalone", [False, True])
+async def test_process_only_freezes_imports_before_lifespan(monkeypatch: pytest.MonkeyPatch, standalone: bool) -> None:
+    events = []
+    server = ManagedHTTPServer(uvicorn.Config("app.main:app"), freeze_imports=standalone)
+    server.lifespan = SimpleNamespace(state={})
+    monkeypatch.setattr("app.runtime.http_server.gc", SimpleNamespace(
+        collect=lambda: events.append("collect"), freeze=lambda: events.append("freeze"),
+    ))
+
+    async def startup(*args, **kwargs):
+        events.append("lifespan")
+
+    monkeypatch.setattr(uvicorn.Server, "startup", startup)
+    await server.startup()
+    assert events == (["collect", "freeze", "lifespan"] if standalone else ["lifespan"])

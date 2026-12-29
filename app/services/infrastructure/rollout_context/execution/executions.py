@@ -520,7 +520,10 @@ class RolloutExecutionsMixin:
                 item_ids=tuple(item.item_id for item in converged_items),
                 require_view=True,
             )
-            queued = connection.execute("SELECT phase FROM execution_queue WHERE execution_id=?", (execution_id,)).fetchone()
+            queued = connection.execute(
+                "SELECT phase FROM execution_queue WHERE checkpoint_ns=? AND execution_id=?",
+                (checkpoint_ns, execution_id),
+            ).fetchone()
             if queued == ("queued",) and turn[3] == execution_id:
                 admission = self._read_execution_admission_connection(connection, session_id=session_id,
                     thread_id=owner_thread_id, execution_id=execution_id, checkpoint_ns=checkpoint_ns)

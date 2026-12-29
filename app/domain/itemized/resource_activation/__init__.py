@@ -53,6 +53,11 @@ session/thread）与 captured_at 只作 typed relation，不进入任一内容 h
 
 from __future__ import annotations
 
+from app.domain.itemized.resource_activation.provenance import (
+    ResourceMemberBinding,
+    ResourceProvenanceRef,
+    resource_bindings_hash,
+)
 from app.domain.itemized.resource_activation.shared_contract import (
     ABSOLUTE_PATH_FIELDS,
     BOUNDARY_SINGULARITY_FIELDS,
@@ -68,15 +73,11 @@ from app.domain.itemized.resource_activation.shared_contract import (
     RESOURCE_PROVENANCE_FIELDS,
     SNAPSHOT_FIELD_ALIASES,
     SOURCE_LINEAGE_REF_FIELDS,
+    FrozenResourceBody,
     ResourceActivationBoundary,
     ResourceActivationContractError,
     ResourceActivationPolicySnapshot,
     SourceLineageRef,
-)
-from app.domain.itemized.resource_activation.provenance import (
-    ResourceMemberBinding,
-    ResourceProvenanceRef,
-    resource_bindings_hash,
 )
 from app.domain.itemized.resource_activation.snapshot import (
     ResourceActivationSnapshotRef,
@@ -98,6 +99,7 @@ __all__ = [
     "RESOURCE_PROVENANCE_FIELDS",
     "SNAPSHOT_FIELD_ALIASES",
     "SOURCE_LINEAGE_REF_FIELDS",
+    "FrozenResourceBody",
     "ResourceActivationBoundary",
     "ResourceActivationContractError",
     "ResourceActivationPolicySnapshot",

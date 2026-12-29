@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { installSessionApiFetchMock, unwrapSessionApiFetch } from "../../api/session/sessionApiFetchMock";
 import { MessageSubmissionRejectedError, MessageSubmissionUnknownError, reconcileMessageSubmissions, sendUserMessage, submitFrozenMessage } from "../../api/session/sessionMessages";
 import { gatewayWorkspaceKey } from "../../api/workspaceIdentity";
+import { acceptLocalTurn, hasLocalTurnText, localTurnInput, observedSubmissions, submissionConversation } from "./projection";
 import type { ComposerInputAccepted, MessageRunRequest } from "../../types/backend";
 import { installWindowWithTimers, restoreGlobalDescriptor } from "../../tests/testGlobals";
 import { openBrowserViewDatabase, readBrowserView, updateBrowserView } from "../browserViewStore";
@@ -432,4 +433,46 @@ test("回执属于另一Session或缺少队列水位时，不能释放唯一冻�
   invalid = { ...accepted, revision: undefined };
   await expect(submitFrozenMessage(PORT, record)).rejects.toBeInstanceOf(MessageSubmissionUnknownError);
   expect(await loadMessageSubmissions(owner)).toEqual([record]);
+});
+
+test("开轮回执和控制快照先后互换都保留唯一正文，临时身份不能充当提交回执", async () => {
+  const request = input();
+  request.message.attachments = [];
+  request.run.delivery = "after_execution";
+  const row = submissionConversation(await freezeMessageSubmission(owner, request))!;
+  const accepted: ComposerInputAccepted = { ...receipt(request.operation_id), disposition: "opened",
+    delivery: "after_execution", execution_id: "execution", job_id: "job", turn_id: "turn" };
+  const active = { ...row, jobId: "job", turnId: "turn", executionId: "execution",
+    queueOperationId: request.operation_id, activeJobOverlay: true };
+  expect(observedSubmissions([active], owner.sessionId, owner.threadId).size).toBe(0);
+  for (const original of [row, active]) {
+    const rows = acceptLocalTurn([original], accepted);
+    expect(rows).toHaveLength(1);
+    expect(localTurnInput(rows, request.operation_id, owner.sessionId, owner.threadId,
+      "turn", "job", "execution")?.userMessage?.content).toBe(request.message.content);
+    expect(localTurnInput(rows, request.operation_id, owner.sessionId, owner.threadId,
+      "turn", "job", "other")).toBeUndefined();
+    expect(observedSubmissions(rows, owner.sessionId, owner.threadId).get(request.operation_id)?.message_id)
+      .toBe(accepted.message_id);
+  }
+  expect(hasLocalTurnText({ ...row, pendingSteering: true })).toBe(false);
+  expect(hasLocalTurnText({ ...row, userMessage: { ...row.userMessage!, attachments: input().message.attachments ?? [] } })).toBe(false);
+});
+
+test("冻结普通输入与草稿交接同一事务完成，旧版本不覆盖新草稿", async () => {
+  const scope = owner.threadId;
+  await writeComposerDraft(scope, "刚刚编辑的新内容");
+  const request = input();
+  const submitted = {
+    id: "submitted", operationId: request.operation_id, content: request.message.content,
+    attachments: [], skills: [], state: "editing" as const, draftRevision: "old",
+  };
+  await expect(freezeMessageSubmission(owner, request, scope, { ...submitted, operationId: "op_other" }))
+    .rejects.toThrow("输入与消息不一致");
+  expect(await loadMessageSubmissions(owner)).toEqual([]);
+  expect((await readComposerInputs(scope)).entries).toEqual([]);
+  await freezeMessageSubmission(owner, request, scope, submitted);
+  expect((await readComposerInputs(scope)).entries).toEqual([{ ...submitted, state: "submitting" }]);
+  expect((await readComposerDraft(scope)).content).toBe("刚刚编辑的新内容");
+  expect((await loadMessageSubmissions(owner))[0].request).toEqual(request);
 });

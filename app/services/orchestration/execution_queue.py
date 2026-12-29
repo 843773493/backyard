@@ -27,6 +27,7 @@ from app.domain.itemized.execution_queue import (
     ExecutionQueuePause,
     ExecutionQueueRecord,
     ExecutionQueueSnapshot,
+    ExecutionQueueStart,
     QueueOrderConflictError,
     QueueWithdrawal,
     QueueWithdrawalScope,
@@ -43,6 +44,7 @@ from app.schemas.internal_v2.pending_request import (
     PendingRequestSummaryListDTO,
 )
 from app.services.business.message_display import project_message_for_display
+from app.services.mapping.message_content import accepted_message_to_dto
 from app.services.mapping.user_message_content_projection import (
     user_content_projection,
 )
@@ -52,30 +54,39 @@ class ExecutionQueueClaim:
     """持有精确 Thread 的 OS 执行权，直到所有写入与终态结算完成。"""
 
     def __init__(self, record: ExecutionQueueRecord, holder, owner: ExecutionQueueOwner,
-                 first_user_input: Callable[[str, str, str, str | None, tuple[str, int, str]], None] | None) -> None:
+                 first_user_input: Callable[[str, str, str, str | None, tuple[str, int, str]], None] | None,
+                 composer_input: PendingRequestDTO | None) -> None:
+        self._composer_input = composer_input
         self.record = record
         self._holder = holder
         self._owner = owner
         self._closed = False
         self._first_user_input = first_user_input
 
-    async def start(self, *, completed_execution_id: str | None = None) -> None:
+    def take_composer_input(self) -> PendingRequestDTO:
+        if self._composer_input is None:
+            raise RuntimeError("该领取不存在尚未消费的 Composer 输入")
+        value, self._composer_input = self._composer_input, None
+        return value
+
+    async def start(self, *, completed_execution_id: str | None = None) -> ExecutionQueueStart:
         if self._closed:
             raise RuntimeError("执行 holder 已释放")
         record = self.record
         admission = record.cursor.admission
-        first_input = await asyncio.to_thread(
+        started = await asyncio.to_thread(
             self._owner.start_execution_queue, admission.session_id, admission.thread_id,
             job_id=admission.job_id, claim_owner=record.claim_owner, claim_generation=record.claim_generation,
             completed_execution_id=completed_execution_id,
         )
-        if first_input is not None and self._first_user_input is not None:
+        if started.first_input is not None and self._first_user_input is not None:
             self._first_user_input(admission.session_id, admission.thread_id, record.input.agent_id,
-                                   record.input.gateway_id, first_input)
+                                   record.input.gateway_id, started.first_input)
         await observe_phase(admission.job_id, "execution.queue.started", details={
             "session_id": admission.session_id, "thread_id": admission.thread_id,
             "execution_id": admission.execution_id, "claim_generation": record.claim_generation,
         })
+        return started
 
     async def close(self) -> None:
         if not self._closed:
@@ -284,6 +295,10 @@ class ExecutionQueueService:
         reference = self._control(record, position=position, snapshot_version=snapshot_version)
         with self._access(reference.session_id, reference.thread_id, "project_input"):
             message = await run_sync_shielded(self._input_reader, reference)
+        return self._project_input(record, reference, message)
+
+    @staticmethod
+    def _project_input(record: ExecutionQueueRecord, reference: PendingRequestControl, message: MessageDTO) -> PendingRequestDTO:
         if (message.session_id, message.thread_id, message.message_id) != (
             reference.session_id, reference.thread_id, reference.message_id,
         ):
@@ -464,22 +479,30 @@ class ExecutionQueueService:
     ) -> ExecutionQueueClaim | None:
         if isinstance(record, ComposerPendingRecord):
             session_id, thread_id = record.session_id, record.thread_id
-            take = self._owner.claim_composer_root
-            identity = {"operation_id": record.operation_id}
         else:
             admission = record.cursor.admission
             session_id, thread_id = admission.session_id, admission.thread_id
-            take = self._owner.claim_execution_queue
-            identity = {"job_id": admission.job_id, "previous_generation": record.claim_generation}
         holder = self._holder.lock_for(session_id, thread_id)
         await holder.__aenter__()
         if not holder.acquired:
             return None
+        projected = None
         try:
-            claimed = await run_sync_shielded(
-                take, session_id, thread_id, **identity, claim_owner=self._claim_owner,
-                completed_execution_id=completed_execution_id,
-            )
+            if isinstance(record, ComposerPendingRecord):
+                claimed, message, revision = await run_sync_shielded(
+                    self._owner.claim_composer_root, session_id, thread_id, operation_id=record.operation_id,
+                    claim_owner=self._claim_owner, completed_execution_id=completed_execution_id,
+                )
+                projected = self._project_input(
+                    claimed, self._control(claimed, position=0, snapshot_version=revision),
+                    accepted_message_to_dto(session_id, thread_id, message, turn=True),
+                )
+            else:
+                claimed = await run_sync_shielded(
+                    self._owner.claim_execution_queue, session_id, thread_id, job_id=record.cursor.admission.job_id,
+                    previous_generation=record.claim_generation, claim_owner=self._claim_owner,
+                    completed_execution_id=completed_execution_id,
+                )
             admission = claimed.cursor.admission
             await observe_phase(admission.job_id, "execution.queue.claimed", details={
                 "session_id": session_id, "thread_id": thread_id,
@@ -491,7 +514,7 @@ class ExecutionQueueService:
         except BaseException:
             await holder.__aexit__(None, None, None)
             raise
-        return ExecutionQueueClaim(claimed, holder, self._owner, self._first_user_input)
+        return ExecutionQueueClaim(claimed, holder, self._owner, self._first_user_input, projected)
 
     async def migrate_schema(self, session_id: str, *, source_model_plan_id: str | None = None) -> None:
         """只接受已登记 v5 控制引用；逐 Thread 原子导入，全部成功才删除输入。"""

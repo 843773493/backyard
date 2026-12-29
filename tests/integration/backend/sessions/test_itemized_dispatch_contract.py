@@ -34,7 +34,7 @@ from langchain_core.callbacks import AsyncCallbackHandler
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.prompt_values import ChatPromptValue
 from langchain_core.runnables import RunnableConfig
-from langchain_core.tools import InjectedToolCallId, tool
+from langchain_core.tools import InjectedToolCallId, StructuredTool, tool
 from langgraph.runtime import ExecutionInfo, Runtime
 from pydantic import BaseModel
 
@@ -186,10 +186,17 @@ from tests.support.workspaces import (
 __all__ = ["dispatch_saver", "native_dispatch_workspace", "native_http_server"]
 
 
-@tool
-def inspect_file(path: str) -> str:
+def _inspect_file(path: str) -> str:
     """返回文件检查目标，用于验证工具调用合同。"""
     return f"inspected:{path}"
+
+
+async def _ainspect_file(path: str) -> str:
+    return _inspect_file(path)
+
+
+# 同一工具经真实同步和异步图入口执行。保留同步合同，同时让异步回调在执行循环登记。
+inspect_file = StructuredTool.from_function(_inspect_file, coroutine=_ainspect_file, name="inspect_file")
 
 
 @pytest.fixture
@@ -239,7 +246,7 @@ def emitting_identity_inspection():
     observations: list[tuple[str, str]] = []
 
     @tool("inspect_file")
-    def inspect_with_identity(path: str) -> str:
+    async def inspect_with_identity(path: str) -> str:
         """核验工具执行实际消费的 emitting model-call 身份。"""
         observations.append((context.require_tool_call_id(), context.require_model_call_id()))
         return f"inspected:{path}"
@@ -250,7 +257,7 @@ def emitting_identity_inspection():
 @pytest.fixture
 def media_inspection_tool():
     @tool("inspect_file")
-    def inspect_media(path: str, tool_call_id: Annotated[str, InjectedToolCallId]):
+    async def inspect_media(path: str, tool_call_id: Annotated[str, InjectedToolCallId]):
         """返回含媒体与资源引用的检查结果。"""
         blocks = [
             {"type": "text", "text": path},
@@ -1102,7 +1109,7 @@ async def test_steering_replaces_source_before_adoption(
     source = "instruction:native-contract"
 
     @tool("inspect_file")
-    def inspect(path: str) -> str:
+    async def inspect(path: str) -> str:
         """读取文件，同时收到第一次引导。"""
         manager.observe(source, "连续读取 B\n", revision="native-contract:2")
         steer("B")
@@ -1175,7 +1182,7 @@ async def _run_agents_graph(sessions, session, turn, endpoint, api_key, cut=None
     registry.publish(_agents_version("A" if cut else "C"))
 
     @tool("inspect_file")
-    def inspect(path: str) -> str:
+    async def inspect(path: str) -> str:
         """读取指定文件。"""
         registry.publish(_agents_version(next(versions)))
         return f"inspected:{path}"
@@ -2251,7 +2258,7 @@ def nonagent_tool_probe_service(native_http_server, native_dispatch_workspace, m
             )
 
             @tool
-            def inspect_file(path: str) -> str:
+            async def inspect_file(path: str) -> str:
                 """读取隔离探针工作区中的文本文件。"""
                 assert path == "README.md"
                 return (attempt_root / path).read_text(encoding="utf-8")
@@ -2443,13 +2450,13 @@ async def test_schema_named_credentials_and_timestamp_survive_real_provider_http
 
 
 @tool
-def inspect_folder(folder: str) -> str:
+async def inspect_folder(folder: str) -> str:
     """真实图注册目录的第二个工具。"""
     return f"folder:{folder}"
 
 
 @tool
-def search_notes(query: str) -> str:
+async def search_notes(query: str) -> str:
     """真实图注册目录的第三个工具。"""
     return f"notes:{query}"
 
@@ -3027,7 +3034,7 @@ def preparation_session_service(toolset_dispatch_case):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("target_format", ["chat_completions"])
-async def test_tool_continuation_shares_display_reads_but_blocks_lifecycle_writes(
+async def test_execution_request_shares_display_reads_but_blocks_lifecycle_writes(
     toolset_dispatch_case, preparation_session_service, target_format,
 ):
     case, service = toolset_dispatch_case, preparation_session_service
@@ -3038,11 +3045,21 @@ async def test_tool_continuation_shares_display_reads_but_blocks_lifecycle_write
         async with service.session_write_admission(case.session):
             return True
 
-    async with asyncio.timeout(5):
-        async with service.session_context_control_admission(
+    def request(execution_id):
+        return service.session_context_control_admission(
             case.session, case.thread, operation_id="current-tool-step",
-            payload={"kind": "tool_continuation"}, recovery_ref="current-tool-step",
-        ):
+            payload={"kind": "execution_request", "execution_id": execution_id}, recovery_ref="current-tool-step",
+        )
+
+    with pytest.raises(RuntimeError, match="缺少显式 execution admission"):
+        async with request("unbound"):
+            pytest.fail("无执行准入的请求不能取得共享门")
+    with dispatch_execution_scope(case.saver, case.session, case.turn):
+        admission = current_execution_admission(langgraph_thread_id=case.thread)
+        with pytest.raises(ValueError, match="当前执行准入不一致"):
+            async with request("another-execution"):
+                pytest.fail("不能借用其他执行的共享门")
+        async with asyncio.timeout(5), request(admission.execution_id):
             async with service.session_read_admission(case.session):
                 pass
             control_path = service.path_resolver.resolve_session_node(case.session) / "session-control.sqlite"

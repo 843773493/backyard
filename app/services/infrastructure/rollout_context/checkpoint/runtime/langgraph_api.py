@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import nullcontext
 from functools import partial
 from typing import Any
@@ -22,6 +22,7 @@ from langgraph.checkpoint.base import (
 )
 from langgraph.checkpoint.serde.types import ERROR, _DeltaSnapshot
 
+from app.core.execution_admission_context import require_current_execution_admission
 from app.core.failures import failure_detail
 from app.core.phase_observer import observe_phase_sync
 from app.core.session_thread_context import (
@@ -31,6 +32,10 @@ from app.core.session_thread_context import (
 from app.core.sqlite_state import utc_now_text
 from app.domain.itemized.compaction import ApplyCompactionCandidateIntent
 from app.domain.itemized.mutation_intents import MutationIntentOwner
+from app.domain.model_plan import ExecutionModelPlanBinding
+from app.services.infrastructure.rollout_context.checkpoint.active_selection import (
+    ChannelRead,
+)
 from app.services.infrastructure.rollout_context.checkpoint.codec.message_channel import (
     checkpoint_messages,
     message_snapshot,
@@ -49,6 +54,9 @@ from app.services.infrastructure.rollout_context.checkpoint.runtime.message_valu
 from app.services.infrastructure.rollout_context.storage.catalog.message_groups import (
     count_uncompacted_messages,
 )
+from app.services.infrastructure.rollout_context.storage.catalog.view_membership import (
+    InputAppend,
+)
 from app.services.infrastructure.rollout_context.storage.checkpoint_state_values import (
     MissingCheckpointState,
 )
@@ -57,6 +65,7 @@ from app.services.infrastructure.rollout_context.storage.fork_retention import (
 )
 from app.services.infrastructure.rollout_context.storage.primitives import (
     RolloutPruningPlan,
+    RolloutReadSnapshot,
     RolloutTurnAnchor,
 )
 from app.services.infrastructure.rollout_context.storage.serialization import (
@@ -90,9 +99,13 @@ class RolloutLangGraphCheckpointMixin:
     def get_tuple(self, config: RunnableConfig) -> CheckpointTuple | None:
         return self._load_tuple(config)[0]
 
-    def checkpoint_for_input(self, config: RunnableConfig, message_id: str) -> tuple[CheckpointTuple | None, bool]:
+    def checkpoint_for_input(
+        self, config: RunnableConfig, message_id: str, *, snapshot: RolloutReadSnapshot,
+    ) -> tuple[CheckpointTuple | None, bool, InputAppend | None]:
         """取得当前图状态及冻结通道是否已含本次输入，不为判断准入重读全部旧正文。"""
-        return self._load_tuple(config, message_id=message_id)
+        read = ChannelRead(input_only=True)
+        value, included = self._load_tuple(config, message_id=message_id, input_snapshot=snapshot, restore=read)
+        return value, included, read.root
 
     def get_delta_channel_history(
         self, *, config: RunnableConfig, channels: Sequence[str],
@@ -116,12 +129,18 @@ class RolloutLangGraphCheckpointMixin:
 
     def _load_tuple(
         self, config: RunnableConfig, *, message_id: str | None = None,
-        slot_keys: list[tuple[str, str, int]] | None = None,
+        restore: ChannelRead | None = None, input_snapshot: RolloutReadSnapshot | None = None,
     ) -> tuple[CheckpointTuple | None, bool]:
         thread_id, checkpoint_ns = _checkpoint_identity(config)
         owner = require_current_session_thread_owner(langgraph_thread_id=thread_id)
         session_id = owner.session_id
-        with self._context_reader.checkpoint_snapshot(session_id, thread_id, checkpoint_ns) as snapshot:
+        if input_snapshot is not None and (input_snapshot.session_id, input_snapshot.thread_id, input_snapshot.checkpoint_ns) != (
+            session_id, thread_id, checkpoint_ns,
+        ):
+            raise ValueError("输入检查点快照与当前 Thread 不一致")
+        with (nullcontext(input_snapshot) if input_snapshot is not None else self._context_reader.checkpoint_snapshot(
+            session_id, thread_id, checkpoint_ns,
+        )) as snapshot:
             if snapshot is None:
                 if "history_view_id" in config["configurable"]:
                     raise ValueError("history-projection-unavailable: 尚未物化的 owner 没有历史 view")
@@ -137,23 +156,50 @@ class RolloutLangGraphCheckpointMixin:
                 return None, False
             # 固定 checkpoint 只读冻结 messages；新执行还恢复已接受根输入
             # 与前序终态工具组，当前执行的未 checkpoint 输出仍保持隔离。
-            frozen_input = message_id is not None and self._storage.checkpoints.has_checkpoint_input(
-                snapshot, checkpoint_index.checkpoint_id, message_id,
-            )
             active = get_checkpoint_id(config) is None and history_view_id is None
+            predecessor = None
+            capture = restore
+            freeze_target = None
+            if active and not checkpoint_ns and snapshot.connection.execution is not None:
+                # 准入和建图都从当前读事务核对同一个已提交前驱。只借用冻结选集，执行栅栏仍重新计算。
+                queue = self.active_writes()
+                if queue is None:
+                    with self._prefix_lock:
+                        prefix = self._committed_prefixes.get((session_id, thread_id))
+                else:
+                    prefix = queue.predecessor
+                    if restore is None and queue.owner == (session_id, thread_id) and queue.selection.previous is not None:
+                        freeze_target = queue.selection
+                        capture = ChannelRead(freeze=True, private_prefix=freeze_target.channel)
+                if prefix is not None:
+                    assembly_id = self._storage.assemblies._latest_context_assembly_id_connection(
+                        snapshot.connection, session_id, thread_id, checkpoint_ns=checkpoint_ns,
+                    )
+                    if assembly_id is not None and prefix.matches(snapshot, assembly_id):
+                        predecessor = prefix
             rebuilt = False
             try:
                 checkpoint = self._storage.checkpoints.load_checkpoint(
                     session_id, thread_id, checkpoint_ns, checkpoint_index, snapshot=snapshot,
                     context_view_id_override=history_view_id, include_execution_context=active,
+                    committed=predecessor, capture=capture,
                 )
             except MissingCheckpointState:
-                if not active or message_id is None or frozen_input:
+                if not active or message_id is None or self._storage.checkpoints.has_checkpoint_input(
+                    snapshot, checkpoint_index.checkpoint_id, message_id,
+                ):
                     raise
                 checkpoint = self._storage.checkpoints.new_input_checkpoint(snapshot, checkpoint_index)
                 if checkpoint is None:
                     raise
                 rebuilt = True
+            # 旧检查点冻结后才追加的唯一新根不在旧通道中。没有直接后继证明时仍按原 ID 查冻结选集。
+            frozen_input = (
+                message_id is not None and not rebuilt and (restore is None or restore.root is None)
+                and self._storage.checkpoints.has_checkpoint_input(snapshot, checkpoint_index.checkpoint_id, message_id)
+            )
+            if freeze_target is not None and capture is not None:
+                freeze_target.channel = capture.channel
             return CheckpointTuple(
                 config={
                     "configurable": {
@@ -170,7 +216,7 @@ class RolloutLangGraphCheckpointMixin:
                     thread_id,
                     checkpoint_ns,
                     checkpoint_index.checkpoint_id,
-                    snapshot=snapshot, slot_keys=slot_keys,
+                    snapshot=snapshot, slot_keys=restore.slots if restore is not None else None,
                 ),
                 parent_config=(
                     {
@@ -257,6 +303,26 @@ class RolloutLangGraphCheckpointMixin:
     ) -> RunnableConfig:
         return self._put_checkpoint(config, checkpoint, metadata, new_versions)
 
+    def put_execution_input(
+        self, config: RunnableConfig, checkpoint: Checkpoint, metadata: CheckpointMetadata,
+        new_versions: ChannelVersions, *, restored_count: int, root: InputAppend | None,
+        freeze_plan: Callable[[], ExecutionModelPlanBinding] | None = None,
+    ) -> ExecutionModelPlanBinding | None:
+        """输入检查点与首次方案绑定同一事务提交，重开只能看到同一版输入和方案。"""
+        binding = None
+
+        def bind(connection: sqlite3.Connection) -> None:
+            nonlocal binding
+            if freeze_plan is not None:
+                admission = require_current_execution_admission(langgraph_thread_id=config["configurable"]["thread_id"])
+                binding = self._storage.executions.bind_execution_model_plan(connection, admission, freeze_plan)
+
+        self._put_checkpoint(
+            config, checkpoint, metadata, new_versions, delta=MessageDelta(restored_count, {}, root=root),
+            bind_input_plan=bind,
+        )
+        return binding
+
     def apply_compaction_candidate(
         self, config: RunnableConfig, checkpoint: Checkpoint, metadata: CheckpointMetadata,
         new_versions: ChannelVersions, *, intent: ApplyCompactionCandidateIntent,
@@ -339,6 +405,7 @@ class RolloutLangGraphCheckpointMixin:
         self, config: RunnableConfig, checkpoint: Checkpoint, metadata: CheckpointMetadata,
         new_versions: ChannelVersions, *, compaction_intent: ApplyCompactionCandidateIntent | None = None,
         writer_connection: sqlite3.Connection | None = None, delta: MessageDelta | None = None,
+        bind_input_plan: Callable[[sqlite3.Connection], None] | None = None,
     ) -> RunnableConfig:
         thread_id, checkpoint_ns = _checkpoint_identity(config, for_write=True)
         channel_values = checkpoint.get("channel_values", {})
@@ -364,6 +431,8 @@ class RolloutLangGraphCheckpointMixin:
         )
 
         def prepare(connection: sqlite3.Connection):
+            if bind_input_plan is not None:
+                bind_input_plan(connection)
             current_messages, messages_state, parent_channel_versions, parent_checkpoint_id = (
                 replay or messages(writer_connection=connection)
             )

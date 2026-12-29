@@ -841,6 +841,43 @@ async def test_thread_steering_replaces_sealed_request_until_response_is_accepte
 
 
 @pytest.mark.asyncio
+async def test_paused_steering_wakes_inflight_model_on_resume(source_case: RuntimeSourceCase) -> None:
+    case = source_case
+    session = await create_session(case.client, "暂停期间引导在恢复后替换在途模型")
+    thread = await case.container.session_service.resolve_main_thread(session)
+    first, following = await case.plan(session, [{"content": "过时回复"}, {"content": "已调整"}])
+    params = {"session_id": session, "thread_id": thread}
+    target = f"/api/v1/sessions/{session}/threads/{thread}"
+    phase = "model.response_frame/1"
+    case.control.arm(first, phase)
+    try:
+        original = await _send(case, session, "原始要求")
+        await asyncio.to_thread(case.control.acknowledged, first, phase, 20)
+        paused = (await case.client.post("/api/v1/jobs/control", params=params, json={
+            "action": "pause", "operation_id": uuid4().hex,
+        })).raise_for_status().json()["data"]
+        receipt = (await case.client.post(f"{target}/messages", json={
+            "operation_id": "paused-steer", "message": {"content": "恢复后改按新要求"},
+            "run": {"delivery": "start_or_steer_turn"},
+        })).raise_for_status().json()["data"]
+        assert receipt["disposition"] == "pending_steering"
+        assert not (case.model.artifacts / (following + ".json")).exists()
+        (await case.client.post("/api/v1/jobs/control", params=params, json={
+            "action": "resume", "expected_execution_id": paused["execution_id"],
+            "expected_pause_id": paused["pause_id"],
+        })).raise_for_status()
+        # 原响应始终不放行，只有恢复后真正抢占才会收到下一次请求。
+        await _wait_until(lambda: (case.model.artifacts / (following + ".json")).exists(), seconds=15)
+        await _job(case, original["job_id"])
+        applied = (await case.client.get(f"{target}/message-submissions/paused-steer")).raise_for_status().json()["data"]["accepted"]
+        assert applied["disposition"] == "applied" and applied["turn_id"] == original["turn_id"]
+        wire = _wire_text(case.request(following)["messages"])
+        assert wire.count("恢复后改按新要求") == 1 and "过时回复" not in wire
+    finally:
+        case.control.release(first, phase)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("source_case", [{"managed_gateway": True}], indirect=True)
 async def test_thread_steering_keeps_an_already_claimed_ordinary_slot(
     source_case: RuntimeSourceCase, monkeypatch: pytest.MonkeyPatch,
@@ -897,9 +934,11 @@ async def test_thread_steering_keeps_an_already_claimed_ordinary_slot(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("control_action", [None, "pause", "interrupt"])
+@pytest.mark.parametrize("control_action", [None, "pause", "pause_during_prepare", "interrupt"])
 @pytest.mark.parametrize("source_case", [{"managed_gateway": True, "idle_compaction": "next_activity"}], indirect=True)
-async def test_thread_steering_waits_for_entire_tool_batch(source_case: RuntimeSourceCase, control_action: str | None) -> None:
+async def test_thread_steering_waits_for_entire_tool_batch(
+    source_case: RuntimeSourceCase, control_action: str | None, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     case = source_case
     session_id = await create_session(case.client, "整批工具后引导")
     thread_id = await case.container.session_service.resolve_main_thread(session_id)
@@ -921,7 +960,9 @@ async def test_thread_steering_waits_for_entire_tool_batch(source_case: RuntimeS
     case.control.arm(fast_tool, "test.tool_result.accepted")
     case.control.arm(slow_tool, "agent.tool.before_invoke")
     case.control.arm(slow_tool, "canonical.tool_result.before_commit")
-    if control_action == "pause":
+    pausing = control_action in {"pause", "pause_during_prepare"}
+    preparing, proceed = asyncio.Event(), asyncio.Event()
+    if pausing:
         case.control.arm(following, "model.response_ready")
     accepted = await _send(case, session_id, "并发读取两次文件")
     try:
@@ -953,20 +994,37 @@ async def test_thread_steering_waits_for_entire_tool_batch(source_case: RuntimeS
                     await asyncio.sleep(0.05)
             rejected = await case.client.post(path, json={**payload, "operation_id": "after-interrupt"})
             assert rejected.status_code == 409, rejected.text
-        elif control_action == "pause":
+        elif pausing:
+            if control_action == "pause_during_prepare":
+                sessions = case.container.session_service
+                admit = sessions.session_context_control_admission
+
+                @asynccontextmanager
+                async def hold_admission(*args, **kwargs):
+                    # 排队等 Session 门时让暂停先提交，恢复也必须能取得同一把锁。
+                    if kwargs["payload"]["kind"] in {"tool_set", "execution_request"}:
+                        preparing.set()
+                        await asyncio.wait_for(proceed.wait(), 20)
+                    async with admit(*args, **kwargs):
+                        yield
+
+                monkeypatch.setattr(sessions, "session_context_control_admission", hold_admission)
+                case.control.release(slow_tool, "canonical.tool_result.before_commit")
+                await asyncio.wait_for(preparing.wait(), 20)
             stopped = await case.client.post("/api/v1/jobs/control", params=params,
-                json={"action": control_action, "operation_id": uuid4().hex})
+                json={"action": "pause", "operation_id": uuid4().hex})
             assert stopped.status_code == 200, stopped.text
         if control_action != "interrupt":
             pending = await case.client.get(receipt_path)
             assert pending.raise_for_status().json()["data"]["accepted"]["disposition"] == "pending_steering"
         assert idle_boundary() is None
         assert not (case.model.artifacts / (following + ".json")).exists()
+        proceed.set()
         case.control.release(slow_tool, "canonical.tool_result.before_commit")
         if stopping is not None:
             stopped = await asyncio.wait_for(stopping, 20)
             assert stopped.status_code == 200, stopped.text
-        if control_action == "pause":
+        if pausing:
             async with asyncio.timeout(20):
                 while True:
                     snapshot = (await case.client.get("/api/v1/jobs/control", params=params)).json()["data"]
@@ -977,6 +1035,7 @@ async def test_thread_steering_waits_for_entire_tool_batch(source_case: RuntimeS
                 json={"action": "resume", "expected_execution_id": execution_id, "expected_pause_id": snapshot["pause_id"]})
             assert resumed.status_code == 200, resumed.text
             await asyncio.to_thread(case.control.acknowledged, following, "model.response_ready", 20)
+            assert "必须等完整工具批次" in _wire_text(case.request(following)["messages"])
             assert idle_boundary() is None
             saver = case.container.checkpointer
             admission = saver.execution_admission_for_job(session_id, thread_id=thread_id, job_id=accepted["job_id"])
@@ -1020,14 +1079,15 @@ async def test_thread_steering_waits_for_entire_tool_batch(source_case: RuntimeS
                                if _wire_text(message.get("content", "")) == "必须等完整工具批次"]
             steer_position, = steer_positions
             assert wire_protocol[-1][0] < steer_position
-            if control_action == "pause":
+            if pausing:
                 assert recovered_protocol == expected
         case.write_actual(f"execution-steer-batch-{control_action}", {"accepted": accepted, "receipt": final})
     finally:
         case.control.release(fast_tool, "test.tool_result.accepted")
         case.control.release(slow_tool, "agent.tool.before_invoke")
         case.control.release(slow_tool, "canonical.tool_result.before_commit")
-        if control_action == "pause":
+        proceed.set()
+        if pausing:
             case.control.release(following, "model.response_ready")
 
 
@@ -1498,8 +1558,10 @@ async def test_composer_prediction_source_uses_latest_turn_and_authoritative_fin
         _tool_reply("read_file", {"path": "README.md"}, "prediction-read"),
         {"content": final_text},
     ])
-    phase = "model.response_frame/1"
-    case.control.arm(tool, phase)
+    # 工具已准入后再引导。模型尚在生成时提交会替换原请求，无法覆盖工具后的预测取材。
+    read_call = f"{tool}:tool-call:prediction-read"
+    phase = "agent.tool.before_invoke"
+    case.control.arm(read_call, phase)
     attachment = case.workspace / "prediction-attachment-only.txt"
     attachment.write_text("这个附件正文不进入预测", encoding="utf-8")
     try:
@@ -1508,7 +1570,7 @@ async def test_composer_prediction_source_uses_latest_turn_and_authoritative_fin
                 "message": {"content": root_text, "attachments": [{"file_id": attachment.name}]},
                 "run": {"mode": "single_agent", "agent_id": "default"},
             }))).raise_for_status().json()["data"]
-        await asyncio.to_thread(case.control.acknowledged, tool, phase, 20)
+        await asyncio.to_thread(case.control.acknowledged, read_call, phase, 20)
         operation_id = f"prediction-steer-{uuid4().hex}"
         receipt = (await case.client.post(
             f"/api/v1/sessions/{session}/threads/{thread}/messages",
@@ -1517,10 +1579,11 @@ async def test_composer_prediction_source_uses_latest_turn_and_authoritative_fin
         )).raise_for_status().json()["data"]
         assert receipt["disposition"] == "pending_steering"
     finally:
-        case.control.release(tool, phase)
+        case.control.release(read_call, phase)
     await _composer_job(case, third)
     assert case.request(tool)
-    assert any(message["role"] == "tool" for message in case.request(answer)["messages"])
+    assert [message["tool_call_id"] for message in case.request(answer)["messages"]
+            if message["role"] == "tool"] == ["prediction-read"]
     source = history.read_composer_prediction_source(
         session, thread, turn_id=third["turn_id"], job_id=third["job_id"],
     )
@@ -4976,6 +5039,21 @@ async def test_parallel_delegation_reports_share_one_model_boundary(
         "release_to_follow_up_claim_ms": queue_after_release_ms,
         "samples": samples,
     })
+
+
+@pytest.mark.asyncio
+async def test_development_tool_returns_result_to_next_model_request(source_case: RuntimeSourceCase) -> None:
+    case = source_case
+    session = await create_session(case.client, "开发工具调用")
+    _, following = await case.plan(session, [
+        _tool_reply("test_tool", {}, "call_dev_test"),
+        {"content": "工具测试完成"},
+    ])
+    accepted = await _send(case, session, "测试下你的工具")
+    await _job(case, accepted["job_id"])
+    messages = case.request(following)["messages"]
+    results = [(m["tool_call_id"], _wire_text(m["content"])) for m in messages if m["role"] == "tool"]
+    assert results == [("call_dev_test", "2333")]
 
 
 @pytest.mark.asyncio

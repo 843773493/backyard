@@ -256,8 +256,10 @@ class ContextSourceVersionsStorageMixin:
             ).fetchone()
             # Fork head 已按冻结 view 绑定导入的 assembly。首发尚未封存时只继承
             # 该已提交引用，不重扫历史；pending 边界的选择（包括空值）优先。
+            # 一个 rollout 只发布当前 owner 及显式导入的来源。按 rowid 从尾部命中即停，
+            # 走 owner 索引会为每个检查点把该 Thread 历次请求取出后重新排序。
             assembly = pending_assembly if pending_assembly is not None else connection.execute(
-                "SELECT COALESCE((SELECT assembly_id FROM context_assemblies WHERE session_id = ? AND thread_id = ? "
+                "SELECT COALESCE((SELECT assembly_id FROM context_assemblies NOT INDEXED WHERE session_id = ? AND thread_id = ? "
                 "AND status IN ('sealed','terminal') "
                 "AND snapshot_selection_policy <> 'derived_request' "
                 "ORDER BY rowid DESC LIMIT 1), "

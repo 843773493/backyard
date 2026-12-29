@@ -32,15 +32,14 @@ _REWIND_ROOT_CHANNEL_JOIN_SQL = (
     "ON header.key=member.item_id "
 )
 
-REWIND_ROOT_HEADERS_JOIN_SQL = (
-    "LEFT JOIN checkpoints header_checkpoint ON header_checkpoint.control_sequence=refs.rewind_root_headers_control_sequence "
-    "LEFT JOIN checkpoint_channel_bindings header_channel "
-    "ON header_channel.checkpoint_sequence=header_checkpoint.control_sequence AND header_channel.channel_name='messages' "
-    "LEFT JOIN context_views header_view ON header_view.creation_sequence=header_channel.view_sequence "
-    "LEFT JOIN context_view_item_blocks header_refs "
-    "ON header_refs.block_id=refs.block_id AND header_refs.view_id=header_view.view_id "
-    "LEFT JOIN json_each(COALESCE(refs.rewind_root_headers_json,header_refs.rewind_root_headers_json)) header "
-    "ON header.key=member.item_id "
+# 按 header owner 的冻结通道定点取原块。对整个块视图做 LEFT JOIN 会物化其它所有检查点。
+_REWIND_ROOT_HEADERS_JOIN_SQL = (
+    "LEFT JOIN json_each(COALESCE(refs.rewind_root_headers_json,("
+    "SELECT original.rewind_root_headers_json FROM checkpoint_channel_bindings channel "
+    "CROSS JOIN context_views source ON source.creation_sequence=channel.view_sequence "
+    "CROSS JOIN context_view_item_blocks original ON original.view_id=source.view_id "
+    "AND original.block_id=refs.block_id WHERE channel.checkpoint_sequence=refs.rewind_root_headers_control_sequence "
+    "AND channel.channel_name='messages'))) header ON header.key=member.item_id "
 )
 
 # v37→v38 的离线回填发生在运行检查点独立编号之前。
@@ -145,25 +144,25 @@ def write_checkpoint_rewind_index(
     # 块相同则沿实际父 checkpoint 复用根边界 owner。变动块只点查块内可见的 Turn 根。
     # 剪枝保留已提交的索引 owner，读取时按当前活动基点限界。
     boundaries_sql = (
-        "WITH boundaries AS MATERIALIZED ("
+        "WITH parent_blocks AS MATERIALIZED (SELECT view_id,block_id,rewind_root_headers_json,"
+        "rewind_root_headers_control_sequence FROM context_view_item_blocks WHERE view_id=?), "
+        "boundaries AS MATERIALIZED ("
         "SELECT current_refs.block_ordinal,current_refs.block_id, CASE WHEN same.view_id IS NULL THEN ("
         "SELECT NULLIF(json_group_object(current_member.item_id, json(COALESCE(("
         f"SELECT json_quote(header.value) FROM {members} member "
-        "CROSS JOIN context_view_item_blocks refs "
-        "ON refs.block_id=member.block_id AND refs.view_id=? "
-        + (REWIND_ROOT_HEADERS_JOIN_SQL if shared_members else _V38_REWIND_ROOT_HEADERS_JOIN_SQL)
+        "CROSS JOIN parent_blocks refs ON refs.block_id=member.block_id "
+        + (_REWIND_ROOT_HEADERS_JOIN_SQL if shared_members else _V38_REWIND_ROOT_HEADERS_JOIN_SQL)
         + "WHERE member.item_id=current_member.item_id AND member.visible=1), json_quote(?)))), '{}') "
         f"FROM {members} current_member CROSS JOIN item_catalog item USING(item_id) "
         "WHERE current_member.block_id=current_refs.block_id AND current_member.visible=1 AND item.turn_scope='turn_root'"
         ") END AS headers, CASE WHEN same.rewind_root_headers_json IS NOT NULL THEN ? "
         "ELSE same.rewind_root_headers_control_sequence END AS owner "
         "FROM context_view_item_blocks current_refs "
-        "LEFT JOIN context_view_item_blocks same "
-        "ON same.block_id=current_refs.block_id AND same.view_id=? WHERE current_refs.view_id=?"
+        "LEFT JOIN parent_blocks same ON same.block_id=current_refs.block_id WHERE current_refs.view_id=?"
         ") "
     )
     binding = (parent_view, parent_sequence if parent_id is not None else sequence,
-               parent_sequence, parent_view, messages_view, messages_view)
+               parent_sequence, messages_view, messages_view)
     predicate = ("view_id=? AND context_view_item_blocks.block_ordinal=boundaries.block_ordinal "
                  "AND (rewind_root_headers_json IS NOT boundaries.headers "
                  "OR rewind_root_headers_control_sequence IS NOT boundaries.owner)")

@@ -16,6 +16,7 @@ from app.domain.itemized.execution_queue import (
     ExecutionQueueInput,
     ExecutionQueuePause,
     ExecutionQueueRecord,
+    ExecutionQueueStart,
 )
 from app.schemas.internal_v2.message import MessageDTO
 from app.schemas.internal_v2.pending_request import (
@@ -126,6 +127,7 @@ def job_service_factory():
             handle = Mock(record=record)
             async def start(*, completed_execution_id=None):
                 records[identity] = replace(record, phase="started")
+                return ExecutionQueueStart(revision, None, None)
             handle.start = AsyncMock(side_effect=start)
             handle.close = AsyncMock()
             return handle

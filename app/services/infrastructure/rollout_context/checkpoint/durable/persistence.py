@@ -59,6 +59,9 @@ from app.services.infrastructure.rollout_context.storage.checkpoint_lineage impo
     require_checkpoint_messages_view,
     write_checkpoint_rewind_index,
 )
+from app.services.infrastructure.rollout_context.storage.primitives import (
+    CommittedInput,
+)
 from app.services.infrastructure.rollout_context.storage.serialization import (
     canonical_json_text as _json,
 )
@@ -255,7 +258,23 @@ class RolloutCheckpointPersistenceMixin:
                 delta and not repeated_checkpoint and compaction_intent is None
             ) else None
             prefix_ranges = None
-            if (cursor and cursor.history and cursor.messages and delta.verified_append
+            root = None
+            if (cursor and delta.root and parent and current_messages is not None and new_message_version
+                    and parent_checkpoint_id == parent.checkpoint_id and parent.branch_id == active_branch
+                    and frozen_parent_view == delta.root.messages_view and parent.message_count > 0
+                    and delta.prefix == len(current_messages) == parent.message_count + 1
+                    and admission and admission.turn_id and metadata.get("source") == "user_message_checkpoint"):
+                tails = self._storage._input_view_tails(
+                    connection, delta.root, branch=active_branch, checkpoint=parent.checkpoint_id,
+                    history=parent.view_id, turn=admission.turn_id, execution=admission.execution_id,
+                    count=parent.message_count,
+                )
+                if tails is not None:
+                    cursor.history, cursor.messages, prefix_ranges = tails
+                    cursor.stream = ()
+                    root = delta.root
+                    delta = MessageDelta(parent.message_count, {}, verified_append=True)
+            if (root is None and cursor and cursor.history and cursor.messages and delta.verified_append
                     and parent and parent_checkpoint_id == parent.checkpoint_id and parent.branch_id == active_branch
                     and parent.view_id == cursor.history.view_id and frozen_parent_view == cursor.messages.view_id
                     and delta.prefix == parent.message_count == cursor.messages.next_context
@@ -311,7 +330,11 @@ class RolloutCheckpointPersistenceMixin:
                     owner=(owner.session_id, owner.thread_id),
                 )
                 message_count = len(current_messages)
-                if prefix_ranges is not None and not batch.extends_turn(
+                if root is not None:
+                    if (batch.prepared or batch.visible_sequences != [root.sequence] or batch.item_ids != [root.item_id]
+                            or batch.display_only_item_ids):
+                        raise RuntimeError("图输入与已接受的唯一新根不一致")
+                elif prefix_ranges is not None and not batch.extends_turn(
                     admission.turn_id, cursor.stream, incomplete=cursor.messages.incomplete_turn_id is not None,
                 ):
                     # 旧 locator、其它 Turn 或非追加输入需要按完整选集重新判定归属。
@@ -599,7 +622,9 @@ class RolloutCheckpointPersistenceMixin:
             if inherits_head_view:
                 view_id = parent.view_id
             elif prefix_ranges is not None:
-                head = max((seq for _, seq in cursor.stream if seq is not None), default=cursor.history.head_sequence)
+                head = root.sequence if root else max(
+                    (seq for _, seq in cursor.stream if seq is not None), default=cursor.history.head_sequence,
+                )
                 cursor.history = self._storage._append_checkpoint_view(
                     connection, cursor.history, batch.item_ids if prepared else [],
                     last_sequence if prepared else head, timestamp, messages=False,
@@ -646,6 +671,7 @@ class RolloutCheckpointPersistenceMixin:
                     connection, cursor.messages,
                     [source if isinstance(source, str) else source[6][-1].item_id for source in batch.message_sources.values()],
                     max(visible_sequences, default=cursor.messages.head_sequence), timestamp, messages=True,
+                    new_turn=admission.turn_id if root else None,
                 )
                 cursor.stream = ()
                 messages_view_id = cursor.messages.view_id
@@ -720,7 +746,7 @@ class RolloutCheckpointPersistenceMixin:
                 "UPDATE context_views SET control_sequence=? WHERE view_id IN (?,?) AND control_sequence IS NULL",
                 (control_sequence, view_id, messages_view_id),
             )
-            write_checkpoint_rewind_index(connection, checkpoint_id, inherited_roots=prefix_ranges is not None)
+            write_checkpoint_rewind_index(connection, checkpoint_id, inherited_roots=prefix_ranges is not None and root is None)
             meta_cursor = connection.execute(
                 "UPDATE database_meta SET last_message_sequence = ?, last_control_sequence = ?, history_view_revision = history_view_revision + 1, updated_at = ? WHERE singleton_id = 1",
                 (
@@ -758,7 +784,15 @@ class RolloutCheckpointPersistenceMixin:
                         summary_item_id=summary_id,
                     )
             if writer_connection is None:
+                proof = None
+                if root is not None and connection.execution is not None:
+                    proof = CommittedInput(
+                        self._storage._manifest_from_connection(connection, checkpoint_ns),
+                        admission.execution_id, root.assembly_id, messages_view_id, view_id, root.sequence,
+                    )
                 self._storage._commit_connection(connection)
+                if proof is not None:
+                    connection.execution.input_checkpoint = proof
 
     @staticmethod
     def _checkpoint_row(

@@ -6,6 +6,7 @@ import sqlite3
 from dataclasses import dataclass
 
 from app.domain.itemized.hashing import sha256_jcs
+from app.services.infrastructure.rollout_context.storage.transaction import strict_text
 
 
 @dataclass(frozen=True, slots=True)
@@ -32,11 +33,13 @@ class HistoricalNamespaceBinding:
         }
 
 
-def current_scope(connection: sqlite3.Connection) -> tuple[str, str]:
+def current_scope(connection: sqlite3.Connection, *, require_published: bool = False) -> tuple[str, str]:
     row = connection.execute(
         "SELECT session_id, thread_id, database_state FROM database_meta "
         "WHERE singleton_id = 1"
     ).fetchone()
+    if require_published and (row is None or strict_text(row[2], field="database_meta.database_state") == "migrating"):
+        raise RuntimeError("rollout 尚未完成发布，暂不可建立业务 context snapshot；原件保留")
     if row is None or row[2] != "active":
         raise ValueError("source-mismatch: rollout 当前 owner 缺失或不是 active")
     if any(not isinstance(value, str) or not value for value in row[:2]):

@@ -99,20 +99,20 @@ async def test_default_model_selection(
 ) -> None:
     """按上游模式选择模板，凭据装配不得改写模型方案。"""
     root = Path.cwd() / "configs"
-    selection = UpstreamSelection(mode, frozenset({"model"}), _sources={"HYF_NEW_API_KEY": "synthetic-key"})
+    selection = UpstreamSelection(mode, frozenset({"model"}), _sources={"HYF_API_KEY": "synthetic-key"})
     path = Path(e2e_fixtures.e2e_workspace_config_path.__wrapped__(str(tmp_path), e2e_fixtures.e2e_config_path.__wrapped__(selection)))
     original = path.read_bytes()
     environment = e2e_fixtures.e2e_model_environment.__wrapped__(request, selection, str(path), None)
     assert path.read_bytes() == original
     if mode == "replay":
         assert not environment
-        assert b"HYF_NEW_API_KEY" not in original
+        assert b"HYF_API_KEY" not in original
         assert b"https://provider.invalid/v1" in original
         return
 
-    assert environment == {"HYF_NEW_API_KEY": "synthetic-key"}
+    assert environment == {"HYF_API_KEY": "synthetic-key"}
     assert b"synthetic-key" not in path.read_bytes()
-    monkeypatch.setenv("HYF_NEW_API_KEY", environment["HYF_NEW_API_KEY"])
+    monkeypatch.setenv("HYF_API_KEY", environment["HYF_API_KEY"])
     service = ConfigService(config_dir=root, config_path=path, workspace_root=tmp_path)
     try:
         model, = service.get_agent_runtime_config("default")["models"]

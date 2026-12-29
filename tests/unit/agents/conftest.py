@@ -40,7 +40,7 @@ if TYPE_CHECKING:
 @pytest.fixture(scope="module")
 async def live_newapi_config(request: pytest.FixtureRequest, module_upstream: UpstreamSelection):
     """缓存、流式推理和参数专项与 E2E 共用服务配置和凭据来源。"""
-    key = "HYF_NEW_API_KEY"
+    key = "HYF_API_KEY"
     credentials = module_upstream.credentials("model", key)
     root = Path.cwd() / "configs"
     workspace = TestRunContext.from_test_file(request.node.path).runtime_root_for_node(request.node.nodeid) / "workspace"

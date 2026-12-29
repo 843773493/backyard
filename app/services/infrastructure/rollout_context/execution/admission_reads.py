@@ -215,7 +215,8 @@ class RolloutExecutionAdmissionReadMixin:
         """一次核验准入游标与未来排除集，供上下文选择共用同一因果边界。"""
         cursor = self.execution_admission_cursor(admission, connection=connection, checkpoint_ns=checkpoint_ns)
         dispatch = connection.execute(
-            "SELECT dispatch_order FROM execution_queue WHERE execution_id=?", (admission.execution_id,),
+            "SELECT dispatch_order FROM execution_queue WHERE checkpoint_ns=? AND execution_id=?",
+            (checkpoint_ns, admission.execution_id),
         ).fetchone()
         excluded: set[str] = set()
         if dispatch is not None:
@@ -223,10 +224,15 @@ class RolloutExecutionAdmissionReadMixin:
                 raise RuntimeError("执行尚未领取，不能组装上下文")
             # 因果边界跟随实际领取顺序；尚未消费的早到输入也必须排除。
             rows = connection.execute(
-                "WITH future AS (SELECT execution_id FROM execution_queue WHERE checkpoint_ns=? AND dispatch_order IS NULL "
-                "UNION ALL SELECT execution_id FROM execution_queue WHERE checkpoint_ns=? AND dispatch_order>?) "
+                # 普通续聊的未来集为空。先按实际领取顺序做两次范围查找，避免按 namespace
+                # 对整段历史重复扫描。结果最终交给 set 去重。
+                "WITH future AS MATERIALIZED ("
+                "SELECT execution_id FROM execution_queue INDEXED BY execution_queue_dispatch_order "
+                "WHERE checkpoint_ns=? AND dispatch_order IS NULL "
+                "UNION ALL SELECT execution_id FROM execution_queue INDEXED BY execution_queue_dispatch_order "
+                "WHERE checkpoint_ns=? AND dispatch_order>?) "
                 "SELECT item.item_id FROM future f JOIN item_catalog item ON item.execution_id=f.execution_id "
-                "WHERE f.execution_id<>? UNION SELECT item.item_id FROM future f "
+                "WHERE f.execution_id<>? UNION ALL SELECT item.item_id FROM future f "
                 "JOIN executions e ON e.execution_id=f.execution_id JOIN item_catalog item ON item.turn_id=e.turn_id "
                 "WHERE f.execution_id<>? AND e.resumed_from_execution_id IS NULL",
                 (checkpoint_ns, checkpoint_ns, dispatch[0], admission.execution_id, admission.execution_id),
@@ -285,29 +291,32 @@ class RolloutExecutionAdmissionReadMixin:
                     connection, session_id=session_id, thread_id=thread_id,
                     job_id=job_id, checkpoint_ns=checkpoint_ns,
                 )
-                if admission.execution_origin != "turn" or admission.turn_id is None:
-                    raise ValueError("读取任务根输入必须提供已准入的任务 Turn")
-                root = connection.execute(
-                    "SELECT turn.root_input_item_id, acceptance.payload_hash "
-                    "FROM turn_records AS turn JOIN turn_acceptances AS acceptance "
-                    "ON acceptance.session_id=turn.session_id AND acceptance.thread_id=turn.thread_id "
-                    "AND acceptance.turn_id=turn.turn_id WHERE turn.session_id=? AND turn.thread_id=? AND turn.turn_id=?",
-                    (admission.session_id, admission.thread_id, admission.turn_id),
-                ).fetchone()
-                if root is None:
-                    raise RuntimeError("任务执行缺少同 owner 的 acceptance/root")
-                item = self._storage.read_items(
-                    admission.session_id, admission.thread_id, checkpoint_ns=checkpoint_ns,
-                    item_ids=(strict_text(root[0], field="turn_records.root_input_item_id"),),
-                    connection=connection,
-                )[0]
-                if (item.semantic_kind not in {SemanticKind.USER_INPUT, SemanticKind.TASK_INPUT} or item.turn_scope != TurnScope.TURN_ROOT
-                        or item.turn_id != admission.turn_id or content_hash(item.payload_kind, item.payload) != root[1]):
-                    raise RuntimeError("已接受的任务根输入与 Turn/acceptance 不一致")
-                return admission, item
+                return admission, self._accepted_root(connection, admission, checkpoint_ns)
         except RolloutNotMaterializedError as error:
             raise KeyError(f"Job execution admission 不存在: session_id={session_id!r}, thread_id={thread_id!r}, job_id={job_id!r}, checkpoint_ns={checkpoint_ns!r}") from error
 
+
+    def _accepted_root(self, connection: sqlite3.Connection, admission: ExecutionAdmission, checkpoint_ns: str) -> CanonicalItemRecord:
+        if admission.execution_origin != "turn" or admission.turn_id is None:
+            raise ValueError("读取任务根输入必须提供已准入的任务 Turn")
+        root = connection.execute(
+            "SELECT turn.root_input_item_id, acceptance.payload_hash "
+            "FROM turn_records AS turn JOIN turn_acceptances AS acceptance "
+            "ON acceptance.session_id=turn.session_id AND acceptance.thread_id=turn.thread_id "
+            "AND acceptance.turn_id=turn.turn_id WHERE turn.session_id=? AND turn.thread_id=? AND turn.turn_id=?",
+            (admission.session_id, admission.thread_id, admission.turn_id),
+        ).fetchone()
+        if root is None:
+            raise RuntimeError("任务执行缺少同 owner 的 acceptance/root")
+        item = self._storage.read_items(
+            admission.session_id, admission.thread_id, checkpoint_ns=checkpoint_ns,
+            item_ids=(strict_text(root[0], field="turn_records.root_input_item_id"),),
+            connection=connection,
+        )[0]
+        if (item.semantic_kind not in {SemanticKind.USER_INPUT, SemanticKind.TASK_INPUT} or item.turn_scope != TurnScope.TURN_ROOT
+                or item.turn_id != admission.turn_id or content_hash(item.payload_kind, item.payload) != root[1]):
+            raise RuntimeError("已接受的任务根输入与 Turn/acceptance 不一致")
+        return item
 
     def execution_admission_for_job(
         self,

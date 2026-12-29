@@ -13,7 +13,12 @@ from typing import Annotated, Any, Literal
 
 from app.core.config_migration_guard import require_settled_config_migration
 from app.core.filesystem import atomic_write, native_io_path
-from app.core.sqlite_state import SQLiteStateDatabase, load_sql, sqlite_file_uri
+from app.core.sqlite_state import (
+    IdleSQLiteConnection,
+    SQLiteStateDatabase,
+    load_sql,
+    sqlite_file_uri,
+)
 from app.schemas.internal_v2.thread_notices import (
     NOTICE_PAGE_SIZE,
     ThreadActivityNotice,
@@ -80,7 +85,8 @@ def _failed_activity_rows(state: Mapping[str, Any], activity_id: str | None = No
 
 
 class MessageStreamIndex:
-    def __init__(self, stream_dir: Path) -> None:
+    def __init__(self, stream_dir: Path, *, writer: IdleSQLiteConnection | None = None) -> None:
+        self._writer = writer
         self.path = stream_dir / "activity-index.sqlite"
         # 位于 Session 节点，整个过程文件目录丢失时也能识别权威索引缺失。
         self._required = native_io_path(stream_dir.parent / ".message-stream-index-v2")
@@ -122,10 +128,15 @@ class MessageStreamIndex:
             if required != ACTIVITY_INDEX_SCHEMA_VERSION:
                 atomic_write(self._required, f"{ACTIVITY_INDEX_SCHEMA_VERSION}\n")
 
+    def _connect(self, *, write: bool = False) -> sqlite3.Connection:
+        mode = "rw" if write else "ro"
+        return sqlite3.connect(sqlite_file_uri(self.path) + f"?mode={mode}", uri=True, check_same_thread=not write)
+
     @contextmanager
     def _connection(self, *, write: bool = False) -> Iterator[sqlite3.Connection]:
-        mode = "rw" if write else "ro"
-        with closing(sqlite3.connect(sqlite_file_uri(self.path) + f"?mode={mode}", uri=True)) as connection:
+        access = (self._writer.borrow(self.path, lambda: self._connect(write=True))
+                  if write and self._writer is not None else closing(self._connect(write=write)))
+        with access as connection:
             connection.execute("PRAGMA foreign_keys = ON")
             connection.execute("BEGIN IMMEDIATE" if write else "BEGIN")
             with connection:
@@ -324,7 +335,7 @@ class MessageStreamIndex:
         """交付者串行登记工具。各次提交独立，避免每次关闭最后一个连接都触发 WAL 回写。"""
         path = native_io_path(self.path)
         identity = path.stat()
-        with closing(sqlite3.connect(sqlite_file_uri(self.path) + "?mode=rw", uri=True, check_same_thread=False)) as connection:
+        with closing(self._connect(write=True)) as connection:
             connection.execute("PRAGMA foreign_keys = ON")
 
             def register(payload: Mapping[str, Any], sequence: int) -> None:

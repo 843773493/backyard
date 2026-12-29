@@ -232,7 +232,7 @@ class WorkspaceStateStore(
             require_current=require_current,
         )
         self.collaboration_maintenance = CollaborationMaintenance(self._database.connection)
-        self.thread_idle_periods = ThreadIdlePeriods(self._database.connection)
+        self.thread_idle_periods = ThreadIdlePeriods(self._database.borrow)
 
     @property
     def path(self) -> Path:

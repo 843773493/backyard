@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from contextlib import closing
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from sqlite3 import Connection
 from typing import Literal
@@ -45,12 +45,12 @@ class ThreadIdlePeriod:
 
 
 class ThreadIdlePeriods:
-    def __init__(self, connection: Callable[[], Connection]) -> None:
+    def __init__(self, connection: Callable[[], AbstractContextManager[Connection]]) -> None:
         self._connection = connection
 
     def register(self, period: ThreadIdlePeriod) -> None:
         """重复发布同一稳定边界不能复活已认领的周期。"""
-        with closing(self._connection()) as connection:
+        with self._connection() as connection:
             connection.execute(
                 f"""INSERT INTO thread_idle_periods ({_FIELDS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, ?)
                 ON CONFLICT(session_id, thread_id) DO UPDATE SET
@@ -70,7 +70,7 @@ class ThreadIdlePeriods:
         period: ThreadIdlePeriod | None,
     ) -> bool:
         """同一创建回执的参数与首个周期一次提交，恢复不复活已关闭的周期。"""
-        with closing(self._connection()) as connection:
+        with self._connection() as connection:
             connection.execute("BEGIN IMMEDIATE")
             inserted = connection.execute(
                 "INSERT INTO thread_fork_idle_timing VALUES (?, ?, ?, ?, ?) "
@@ -90,7 +90,7 @@ class ThreadIdlePeriods:
         return inserted and period is not None
 
     def fork_timing(self, session_id: str, thread_id: str) -> ThreadIdleTiming | None:
-        with closing(self._connection()) as connection:
+        with self._connection() as connection:
             row = connection.execute(
                 "SELECT quiet_seconds, trigger FROM thread_fork_idle_timing WHERE session_id=? AND thread_id=?",
                 (session_id, thread_id),
@@ -98,14 +98,14 @@ class ThreadIdlePeriods:
         return None if row is None or row[0] is None else ThreadIdleTiming(*row)
 
     def has_fork_receipt(self, session_id: str, thread_id: str, creation_id: str) -> bool:
-        with closing(self._connection()) as connection:
+        with self._connection() as connection:
             return connection.execute(
                 "SELECT 1 FROM thread_fork_idle_timing WHERE session_id=? AND thread_id=? AND creation_id=?",
                 (session_id, thread_id, creation_id),
             ).fetchone() is not None
 
     def restore_agent_timing(self, session_id: str, thread_id: str) -> None:
-        with closing(self._connection()) as connection:
+        with self._connection() as connection:
             connection.execute("BEGIN IMMEDIATE")
             if connection.execute(
                 "UPDATE thread_fork_idle_timing SET quiet_seconds=NULL, trigger=NULL "
@@ -117,14 +117,14 @@ class ThreadIdlePeriods:
             connection.commit()
 
     def enter(self, session_id: str, thread_id: str, execution_id: str) -> None:
-        with closing(self._connection()) as connection:
+        with self._connection() as connection:
             connection.execute(
                 "UPDATE thread_idle_periods SET entered_by=? WHERE session_id=? AND thread_id=? AND entered_by IS NULL",
                 (execution_id, session_id, thread_id),
             )
 
     def for_execution(self, session_id: str, thread_id: str, execution_id: str) -> ThreadIdlePeriod | None:
-        with closing(self._connection()) as connection:
+        with self._connection() as connection:
             row = connection.execute(
                 f"SELECT {_FIELDS} FROM thread_idle_periods WHERE session_id=? AND thread_id=? AND entered_by=?",
                 (session_id, thread_id, execution_id),
@@ -132,7 +132,7 @@ class ThreadIdlePeriods:
         return None if row is None else ThreadIdlePeriod(*row)
 
     def claimed(self, session_id: str, thread_id: str, boundary_id: str) -> ThreadIdlePeriod | None:
-        with closing(self._connection()) as connection:
+        with self._connection() as connection:
             row = connection.execute(
                 f"SELECT {_FIELDS} FROM thread_idle_periods WHERE session_id=? AND thread_id=? "
                 "AND boundary_id=? AND timer_consumed=1 AND NOT (trigger='at_deadline' AND request_checked=1)",
@@ -141,7 +141,7 @@ class ThreadIdlePeriods:
         return None if row is None else ThreadIdlePeriod(*row)
 
     def check_first_request(self, period: ThreadIdlePeriod, execution_id: str) -> bool:
-        with closing(self._connection()) as connection:
+        with self._connection() as connection:
             return connection.execute(
                 "UPDATE thread_idle_periods SET request_checked=1 WHERE session_id=? AND thread_id=? "
                 "AND boundary_id=? AND entered_by=? AND request_checked=0",
@@ -149,14 +149,14 @@ class ThreadIdlePeriods:
             ).rowcount == 1
 
     def next_deadline(self) -> float | None:
-        with closing(self._connection()) as connection:
+        with self._connection() as connection:
             row = connection.execute(
                 f"SELECT due_at FROM thread_idle_periods WHERE {_OPEN_TIMER} ORDER BY due_at LIMIT 1",
             ).fetchone()
         return None if row is None else row[0]
 
     def deadlines(self, now: float) -> tuple[ThreadIdlePeriod, ...]:
-        with closing(self._connection()) as connection:
+        with self._connection() as connection:
             return tuple(ThreadIdlePeriod(*row) for row in connection.execute(
                 f"SELECT {_FIELDS} FROM thread_idle_periods WHERE {_OPEN_TIMER} AND due_at <= ? "
                 "ORDER BY due_at, session_id, thread_id LIMIT 64", (now,),
@@ -164,7 +164,7 @@ class ThreadIdlePeriods:
 
     def claim(self, period: ThreadIdlePeriod, *, execution_id: str | None = None) -> bool:
         """到期线程和前台请求共享同一个消耗位。"""
-        with closing(self._connection()) as connection:
+        with self._connection() as connection:
             return connection.execute(
                 "UPDATE thread_idle_periods SET timer_consumed=1 WHERE session_id=? AND thread_id=? AND boundary_id=? "
                 "AND entered_by IS ? AND timer_consumed=0",
@@ -173,7 +173,7 @@ class ThreadIdlePeriods:
 
     def defer(self, period: ThreadIdlePeriod, *, until: float) -> None:
         """墙钟前跳时只调整唤醒点，原静默起点保持不变。"""
-        with closing(self._connection()) as connection:
+        with self._connection() as connection:
             connection.execute(
                 f"UPDATE thread_idle_periods SET due_at=? WHERE session_id=? AND thread_id=? "
                 f"AND boundary_id=? AND {_OPEN_TIMER}",
@@ -181,7 +181,7 @@ class ThreadIdlePeriods:
             )
 
     def clear(self, session_id: str, thread_id: str | None = None, *, deleted: bool = False) -> None:
-        with closing(self._connection()) as connection:
+        with self._connection() as connection:
             connection.execute("BEGIN IMMEDIATE")
             where, values = ("session_id=?", (session_id,)) if thread_id is None else (
                 "session_id=? AND thread_id=?", (session_id, thread_id),

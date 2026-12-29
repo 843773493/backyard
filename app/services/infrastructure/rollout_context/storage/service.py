@@ -70,6 +70,7 @@ from app.services.infrastructure.rollout_context.storage.catalog.view_sequences 
 from app.services.infrastructure.rollout_context.storage.guards import JsonlPrefix
 from app.services.infrastructure.rollout_context.storage.primitives import (
     ExecutionConnections,
+    IdleConnections,
     MessageCodec,
     RolloutCheckpointIndex,
     RolloutManifest,
@@ -141,6 +142,7 @@ class RolloutStorage(
         self._locks: dict[tuple[str, str], _RolloutOperationLock] = {}
         self._locks_guard = threading.Lock()
         self._jsonl_prefixes: WeakValueDictionary[Path, JsonlPrefix] = WeakValueDictionary()
+        self._resident: dict[tuple[str, str], IdleConnections] = {}
         self._execution_connections: ContextVar[ExecutionConnections | None] = ContextVar(
             "rollout_execution_connections", default=None,
         )
@@ -241,16 +243,30 @@ class RolloutStorage(
             prefix = self._jsonl_prefixes[path] = JsonlPrefix(status)
         return prefix
 
+    def bind_thread_runtime(self, session_id: str, thread_id: str, _token: str) -> None:
+        # 在原 runtime 取得和卸载回调中串行增删。每个工作区至多为四个 Thread 保留空闲句柄。
+        key = session_id, thread_id
+        if key not in self._resident and len(self._resident) < 4:
+            self._resident[key] = IdleConnections()
+            self._path_resolver.control_access.bind_runtime(session_id)
+
+    async def release_thread_runtime(self, session_id: str, thread_id: str, _generation: int) -> None:
+        if (resident := self._resident.pop((session_id, thread_id), None)) is not None:
+            try:
+                await self._path_resolver.control_access.release_runtime(session_id)
+            finally:
+                await run_sync_shielded(resident.close)
+
     @asynccontextmanager
     async def execution_connections(self, session_id: str, thread_id: str) -> AsyncIterator[ExecutionConnections]:
-        connections = ExecutionConnections(session_id, thread_id)
+        connections = ExecutionConnections(session_id, thread_id, self._resident.get((session_id, thread_id)))
         token = self._execution_connections.set(connections)
         try:
             async with self._path_resolver.execution_reader(session_id):
                 yield connections
         finally:
             self._execution_connections.reset(token)
-            await run_sync_shielded(connections.close)
+            await run_sync_shielded(connections.close, connections.resident)
 
     def _connect(
         self,
@@ -273,10 +289,15 @@ class RolloutStorage(
             session_id, checkpoint_ns, thread_id=owner_thread_id
         )
         execution = self._execution_connections.get()
+        if execution is not None and execution.owner != (session_id, owner_thread_id):
+            execution = None
         connection = _RolloutSQLiteConnection.open(
             index_path, read_only=read_only,
             frozen_source=frozen_source,
-            execution=execution if execution is not None and execution.owner == (session_id, owner_thread_id) else None,
+            execution=execution,
+            resident=execution.resident if execution is not None else (
+                self._resident.get((session_id, owner_thread_id)) if read_only else None
+            ),
         )
         if not read_only:
             try:
@@ -393,6 +414,9 @@ class RolloutStorage(
             if (index_status := _path_status(index)) is None or index_status.st_size == 0:
                 self.initialize(session_id, checkpoint_ns, thread_id=thread_id)
             with self._connect(thread_id, checkpoint_ns, session_id=session_id) as connection:
+                # 在同一快照核对格式、归属、提交边界和命名空间。下方原有提交释放读锁，
+                # 调用方仍自行开启写事务，避免逐条 SELECT 重新取得 WAL 读锁。
+                connection.execute("BEGIN")
                 self._require_current_rollout_format(connection)
                 self._maintenance_owner._validate_open_schema(connection, index)
                 meta = connection.execute(

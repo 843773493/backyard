@@ -192,7 +192,13 @@ class TurnProjectionReadMixin:
             "commit_cutoff": commit_cutoff,
             "include_final": include is None or bool(include & {"final_response", "assistant", "activity_outline"}),
         }
-        rows = () if input_preview else connection.execute(_ACTIVITY_COORDINATES_SQL, activity_params).fetchall()
+        # 控制事件到达后常只读本轮根输入。尚无其它 Item 时，活动坐标和统计必为空，
+        # 无需构建载体去重、工具分组和分页窗口。执行、用量与可见性仍按同一快照读取。
+        has_activity = not input_preview and (len(ids) != 1 or connection.execute(
+            "SELECT 1 FROM item_catalog WHERE turn_id=? AND semantic_kind NOT IN ('user_input','task_input') LIMIT 1",
+            ids,
+        ).fetchone() is not None)
+        rows = connection.execute(_ACTIVITY_COORDINATES_SQL, activity_params).fetchall() if has_activity else ()
         coordinates = [row for row in rows if row[0] is not None]
         has_more = len(coordinates) > page_limit
         coordinates = coordinates[:page_limit]

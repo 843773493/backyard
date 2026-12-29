@@ -936,6 +936,7 @@ def _build_app_container(
         read_memory_view=read_memory_view,
         read_user_instructions=read_user_instructions,
     )
+    construction.callback(rollout_checkpoint_runtime.close)
     checkpointer = rollout_checkpoint_runtime.saver
     executions = rollout_checkpoint_runtime.storage.executions
     executions.on_input_accepted = lambda sid, tid, op, source: plugin_hooks.notify(
@@ -1192,6 +1193,11 @@ def _build_app_container(
     thread_residency_tracker.add_unload_listener(summarization_compactor.release_thread)
     thread_residency_tracker.add_unload_listener(terminal_resource_owner.cleanup_resources_for_thread_unload)
     thread_residency_tracker.add_unload_listener(browser_resource_owner.cleanup_resources_for_thread_unload)
+    rollout_storage = rollout_checkpoint_runtime.storage.storage
+    thread_residency_tracker.add_acquire_listener(rollout_storage.bind_thread_runtime)
+    thread_residency_tracker.add_unload_listener(rollout_storage.release_thread_runtime)
+    thread_residency_tracker.add_acquire_listener(message_stream_store.bind_thread_runtime)
+    thread_residency_tracker.add_unload_listener(message_stream_store.release_thread_runtime)
     thread_residency_tracker.add_acquire_listener(attachment_blob_store.bind_thread_runtime)
 
     async def release_attachment_runtime(session_id: str, thread_id: str, generation: int) -> None:
@@ -1414,6 +1420,7 @@ def _build_app_container(
             scope.steering_input_available.set()
 
     session_orchestrator = SessionMessageOrchestrator(
+        preparation_connections=checkpointer.preparation_connections,
         client_actions=client_actions,
         attachment_holder=attachment_blob_store.deletion_holder,
         message_service=message_service,

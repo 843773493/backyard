@@ -36,6 +36,7 @@ from app.core.session_catalog_store.contracts import (
     _validate_workspace_id,
 )
 from app.core.session_catalog_store.validators import (
+    checked_session_path,
     validate_path_budget,
     validate_session_storage_identity,
     validate_storage_relative_locator,
@@ -244,8 +245,21 @@ class CatalogQueriesMixin:
         """返回节点投影；不存在抛 KeyError。"""
         if connection is not None:
             return self._node_from_row(self._require_node(connection, node_id))
-        with self.read_transaction() as reader:
-            return self._node_from_row(self._require_node(reader, node_id))
+        # 同一连接的写入由 total_changes 识别，其它连接的提交由 data_version 识别。
+        # 只保留最近一个不可变节点，事务内的读取始终走调用方的原快照。
+        with self._connection_lock:
+            self._ensure_open()
+            db = self._connection
+            if db.in_transaction:
+                raise sqlite3.OperationalError("目录连接已有事务，读取节点须传入原连接")
+            cached = self._last_node
+            version = db.execute("PRAGMA data_version").fetchone()[0]
+            if (cached is not None and cached[0] == db.total_changes and cached[1] == version
+                    and cached[2].node_id == node_id):
+                return cached[2]
+            node = self._node_from_row(self._require_node(db, node_id))
+            self._last_node = db.total_changes, version, node
+            return node
 
     def read_node_with_session_parent(
         self, node_id: str
@@ -600,8 +614,7 @@ class CatalogQueriesMixin:
         """解析 locator 为 sessions_root 下的绝对路径；先过形态与预算校验。"""
         validate_storage_relative_locator(locator)
         relative = locator[len(_LOCATOR_PREFIX):]
-        validate_path_budget(self.sessions_root, relative)
-        return self.sessions_root / relative
+        return checked_session_path(self.sessions_root, relative)
 
 def _session_list_created_us(created_at: str) -> int:
     """排序精度与 Python aware datetime 一致，不使用 SQLite 毫秒日期函数。"""

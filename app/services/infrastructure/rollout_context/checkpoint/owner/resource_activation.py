@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 from uuid import UUID
 
 from app.core.execution_admission_context import require_current_execution_admission
+from app.core.shielded_cleanup import run_sync_shielded
 from app.domain.itemized.execution_admission import ExecutionAdmission
 from app.domain.itemized.identity.detail_ref import DetailRef
 from app.domain.itemized.resource_activation import (
@@ -280,6 +281,9 @@ class ResourceActivationOwnerMixin:
         writes = self.active_writes() if not checkpoint_ns and not model_bound else None
         if writes is not None and writes.selection.activation is snapshot:
             return
+        if writes is not None:
+            self._activation_store().require_execution_snapshot(snapshot, checkpoint_ns=checkpoint_ns)
+            return
         frozen = self.read_resource_activation_snapshot(
             session_id, thread_id=thread_id,
             activation_snapshot_id=snapshot.activation_snapshot_id,
@@ -329,7 +333,7 @@ class ResourceActivationOwnerMixin:
             )
         store = self._activation_store()
         checkpoint_ns = self.context_owner_namespace(checkpoint_ns)
-        lineage_detail_ref = store.prepare_lineage(
+        lineage_detail_ref, _ = store.prepare_lineage(
             snapshot, checkpoint_ns=checkpoint_ns
         )
         return lineage_detail_ref, _ActivationBinding(
@@ -343,8 +347,8 @@ class ResourceActivationOwnerMixin:
     ) -> None:
         """独立事务保存；seal 路径应改用 prepare + 原子绑定。"""
 
-        self._activation_store().save_snapshot(
-            snapshot, checkpoint_ns=self.context_owner_namespace(checkpoint_ns),
+        await run_sync_shielded(
+            self._activation_store().save_snapshot, snapshot, checkpoint_ns=self.context_owner_namespace(checkpoint_ns),
         )
 
     def read_resource_activation_snapshot(

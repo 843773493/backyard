@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from contextlib import AbstractAsyncContextManager
 from dataclasses import asdict, dataclass
 
 from backyard_plugin_sdk.lifecycle import run_cleanup_shielded
@@ -43,6 +44,7 @@ class SessionMessageOrchestrator:
         self,
         *,
         message_service: MessageService,
+        preparation_connections: Callable[[str, str], AbstractAsyncContextManager[object]],
         session_service: SessionService,
         job_service: JobServiceProtocol,
         attachment_holder: OperationHolderGate,
@@ -51,6 +53,7 @@ class SessionMessageOrchestrator:
     ) -> None:
         self.client_actions = client_actions or ClientActions()
         self._message_service = message_service
+        self._preparation_connections = preparation_connections
         self._session_service = session_service
         self._job_service = job_service
         self._attachment_holder = attachment_holder
@@ -91,7 +94,6 @@ class SessionMessageOrchestrator:
 
         async def submit():
             nonlocal receipt_absent, admission_started
-            self._session_service.path_resolver.resolve_thread_node(session_id, target)
             async with (
                 self._attachment_holder.lock_for(session_id, exclusive=False),
                 self._job_service.thread_input_admission(session_id, target),
@@ -124,27 +126,34 @@ class SessionMessageOrchestrator:
                     self._wake_model_for_steering(session_id, target)
                 await self._job_service.dispatch_composer_input(session_id, target)
 
-        try:
-            receipt = await self._job_service.run_session_preparation(session_id, submit, thread_id=target)
-        except SessionArchiveConflictError as error:
-            async with self._session_service.session_read_admission(session_id):
-                await self._session_service.resolve_thread(session_id, target)
-                receipt = await original()
-                if receipt is None:
+        # 同一次提交的查重、入队、领取与回执查询复用空闲连接。事务和锁仍由各自操作持有。
+        async with self._preparation_connections(session_id, target):
+            try:
+                receipt = await self._job_service.run_session_preparation(session_id, submit, thread_id=target)
+            except SessionArchiveConflictError as error:
+                async with self._session_service.session_read_admission(session_id):
+                    await self._session_service.resolve_thread(session_id, target)
+                    receipt = await original()
+                    if receipt is None:
+                        return ComposerInputNotReceived(error)
+            except BaseException as error:
+                if admission_started:
+                    await run_cleanup_shielded(settle)
+                elif receipt_absent and isinstance(error, Exception):
                     return ComposerInputNotReceived(error)
-        except BaseException as error:
-            if admission_started:
-                await run_cleanup_shielded(settle)
-            elif receipt_absent and isinstance(error, Exception):
-                return ComposerInputNotReceived(error)
-            raise
-        else:
-            if receipt.disposition in {"queued", "pending_steering"}:
-                if receipt.disposition == "pending_steering":
-                    self._wake_model_for_steering(session_id, target)
-                await self._job_service.dispatch_composer_input(session_id, target)
-                receipt = await original() or receipt
-        return ComposerInputAccepted(session_id=session_id, thread_id=target, **asdict(receipt))
+                raise
+            else:
+                if receipt.disposition in {"queued", "pending_steering"}:
+                    if receipt.disposition == "pending_steering":
+                        self._wake_model_for_steering(session_id, target)
+                    opened = await self._job_service.dispatch_composer_input(session_id, target)
+                    # 只有本次提交恰好打开了自己的队首，才能沿用启动事务的回执。
+                    if (opened is not None and opened.operation_id == payload.operation_id
+                            and opened.submission_hash == submission_hash):
+                        receipt = opened
+                    else:
+                        receipt = await original() or receipt
+            return ComposerInputAccepted(session_id=session_id, thread_id=target, **asdict(receipt))
 
     async def steer_queued_input(
         self, session_id: str, thread_id: str, *, message_id: str, operation_id: str, expected_revision: int,

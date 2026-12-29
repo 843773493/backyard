@@ -10,6 +10,7 @@ e2e_control/
 ├── fork_transfer_backend_app.py  指定 Fork 分块响应中途断流的真实 Backend 组合
 ├── tool_observations.py   真实 canonical 工具结果接纳观测
 ├── tool_timing_backend_app.py / media_timing_backend_app.py / tool_timing.py  仅在计时进程观测实际工具函数，按原调用身份汇总
+├── warm_turn_seed.py / warm_turn_timing.py   热续聊诊断快照、模型请求核对和延迟判定
 ├── communication_backend_app.py  在同一受控 Backend 安装通信故障及工具结果接纳观测
 ├── voice_backend_app.py          单次语音录放的 HTTP 和双向事件观察组合
 ├── gateway_app.py         连接受控 Backend ASGI app 的真实 Gateway app

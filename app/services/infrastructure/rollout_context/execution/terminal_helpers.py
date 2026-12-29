@@ -159,6 +159,18 @@ def require_failed_turn_execution(
 class RolloutTerminalProjectionMixin:
     """只负责 terminal projection 所需的 durable item/view 辅助读取。"""
 
+    def job_settlement(
+        self, session_id: str, *, thread_id: str, job_id: str,
+    ) -> tuple[ExecutionAdmission, ExecutionTerminalResult | None]:
+        """恢复与回收按同一读事务核验 Job 准入和终态，避免两次快照间发生切换。"""
+        with self._storage.read_connection(session_id, thread_id, stable_metadata=True) as reader:
+            admission = self._read_execution_admission_for_job_connection(
+                reader, session_id=session_id, thread_id=thread_id, job_id=job_id, checkpoint_ns="",
+            )
+            return admission, read_terminal_result(
+                reader, execution_id=admission.execution_id, turn_id=admission.turn_id,
+            )
+
     def execution_terminal_result(
         self, admission: ExecutionAdmission, *, checkpoint_ns: str = "",
         connection: sqlite3.Connection | None = None,

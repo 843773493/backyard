@@ -192,7 +192,7 @@ def test_user_metadata_does_not_authorize_channel_context_and_preserves_user_tex
 
 @pytest.mark.asyncio
 async def test_checkpoint_accepted_execution_input_is_idempotent(
-    tmp_path,
+    tmp_path, monkeypatch,
     session_bundle_factory,
     accept_previous_message,
     accept_runtime_input,
@@ -247,7 +247,34 @@ async def test_checkpoint_accepted_execution_input_is_idempotent(
         assert resumed.checkpointed is False
         assert resumed.message == message
         assert saver.get_tuple(config) == before
-        consumed = checkpoint_accepted_execution_input(**arguments)
+        # 在同一事务内先写方案再触发检查点失败，重开时两项均不得泄漏。
+        plan = {
+            "model_plan_id": "default", "model_plan_name": "默认", "reasoning_effort": "high",
+            "models": [{"model": "test"}], "config_revision": "rev1", "system_prompt": "提示",
+            "runtime_identity_description": "", "require_delegated_report": False,
+        }
+
+        def freeze_plan(record):
+            assert record.input.model_plan_id == "default"
+            return plan
+
+
+        def reject_commit(connection):
+            assert connection.execute(
+                "SELECT model_plan_sequence FROM executions WHERE job_id=?", ("job_user_checkpoint",)
+            ).fetchone()[0] is not None
+            raise OSError("模拟输入提交失败")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(saver._storage.storage, "_commit_connection", reject_commit)
+            with pytest.raises(OSError, match="模拟输入提交失败"):
+                checkpoint_accepted_execution_input(**arguments, freeze_plan=freeze_plan)
+        assert saver.execution_model_plan_binding(resumed.admission) is None
+        assert saver.get_tuple(config) == before
+        consumed = checkpoint_accepted_execution_input(**arguments, freeze_plan=freeze_plan)
+        assert consumed.plan_binding == plan
+        assert saver.execution_model_plan_binding(consumed.admission) == plan
+        assert saver.execution_model_plan_binding(consumed.admission, freeze=lambda: pytest.fail("不应重选")) == plan
         assert consumed.checkpointed is True
         assert consumed.message == message
         repeated = checkpoint_accepted_execution_input(**arguments)

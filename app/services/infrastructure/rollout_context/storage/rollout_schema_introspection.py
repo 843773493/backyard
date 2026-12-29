@@ -239,20 +239,23 @@ class RolloutSchemaIntrospectionMixin:
         cookie = connection.execute("PRAGMA main.schema_version").fetchone()[0]
         identity = (index, stat.st_dev, stat.st_ino, cookie, version)
         if stat.st_ino and self._verified_layout == identity:
-            self._validate_schema_rows(connection, version)
+            self._validate_schema_rows(connection, version, check_removed_journal=False)
             self._validate_schema_history(connection, version)
             return
         self._validate_schema_state(connection, expected_version=version)
         self._host._validate_reasoning_projection_connection(connection)
-        self._verified_layout = identity
+        # DDL 不变时，无需对每次读取扫描 sqlite_master。若旧空表仍存在则必须继续核对内容。
+        legacy = connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='compaction_runs'").fetchone()
+        self._verified_layout = identity if legacy is None else None
 
     @staticmethod
-    def _validate_schema_rows(connection: sqlite3.Connection, expected_version: int) -> None:
+    def _validate_schema_rows(
+        connection: sqlite3.Connection, expected_version: int, *, check_removed_journal: bool = True,
+    ) -> None:
         # SQLite 的 schema cookie 不覆盖数据变更，版本、迁移记录及视图顺序仍逐次核实。
-        removed_journal = connection.execute(
+        if check_removed_journal and connection.execute(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'compaction_runs'"
-        ).fetchone()
-        if removed_journal is not None and connection.execute(
+        ).fetchone() is not None and connection.execute(
             "SELECT 1 FROM compaction_runs LIMIT 1"
         ).fetchone() is not None:
             raise RuntimeError(

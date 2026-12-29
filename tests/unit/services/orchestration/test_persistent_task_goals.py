@@ -148,6 +148,9 @@ class _Store:
 
 
 class _Jobs:
+    def is_persistent_task_root(self, job_id: str) -> bool:
+        return False
+
     def pending_thread_settlements(self):
         return {}
 
@@ -236,7 +239,7 @@ def session_orchestrator() -> _Orchestrator:
 @pytest.fixture
 async def goal_runtime(goal_service, job_service, session_orchestrator):
     saver = Mock()
-    saver.task_execution_owner.return_value = None
+    saver.task_execution_owner.side_effect = AssertionError("普通 Job 不应重新打开持久任务归属")
     store = goal_service._store
     runtime = PersistentTaskRuntime(
         store=store, dispatcher=session_orchestrator, sessions=_Sessions(),

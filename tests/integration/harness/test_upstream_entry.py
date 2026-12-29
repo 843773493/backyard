@@ -22,7 +22,7 @@ def upstream_project(tmp_path: Path, request: pytest.FixtureRequest):
     project = tmp_path / "project"
     (project / "tests/runner").mkdir(parents=True)
     (project / "tests/conftest.py").write_text('pytest_plugins = ["tests.harness.python.upstream"]\n')
-    (project / ".env").write_text("CCTQ_API_KEY=fixture-file\nKILO_API_KEY=unselected-provider\n")
+    (project / ".env").write_text("HYF_API_KEY=fixture-file\nKILO_API_KEY=unselected-provider\n")
     (project / "tests/test_cases.py").write_text('''
 import os
 import subprocess
@@ -33,7 +33,7 @@ import pytest
 
 def check_environment():
     assert all(name not in os.environ for name in (
-        "OPENAI_API_KEY", "CCTQ_API_KEY", "KILO_API_KEY", "CHATGPT_TOKEN_DIR",
+        "OPENAI_API_KEY", "HYF_API_KEY", "KILO_API_KEY", "CHATGPT_TOKEN_DIR",
     ))
     for name in ("BACKYARD_HOME", "CODEX_HOME"):
         assert Path(os.environ[name]).is_relative_to(Path.cwd() / "out/tests")
@@ -50,9 +50,9 @@ def test_selected(upstream):
         upstream.credentials("voice", "OPENAI_API_KEY")
     if mode == "replay":
         with pytest.raises(pytest.UsageError):
-            upstream.credentials("model", "CCTQ_API_KEY")
+            upstream.credentials("model", "HYF_API_KEY")
     else:
-        if upstream.credentials("model", "CCTQ_API_KEY") != {"CCTQ_API_KEY": "fixture-file"}:
+        if upstream.credentials("model", "HYF_API_KEY") != {"HYF_API_KEY": "fixture-file"}:
             pytest.fail("真实步骤没有使用隔离项目的合成凭据", pytrace=False)
     subprocess.run([sys.executable, "-c", "import os; assert not any(k.endswith('_API_KEY') for k in os.environ)"],
                    check=True, timeout=5)
@@ -151,10 +151,10 @@ def test_matrix_applies_only_current_selection_and_keeps_other_prerequisites(ups
     project, command, run = upstream_project
     builder = project / "sdk/node/build.mjs"
     builder.parent.mkdir(parents=True)
-    builder.write_text('if (process.env.OPENAI_API_KEY || process.env.CCTQ_API_KEY) throw Error("SDK 获得上游密钥")')
+    builder.write_text('if (process.env.OPENAI_API_KEY || process.env.HYF_API_KEY) throw Error("SDK 获得上游密钥")')
     matrix = project / "tests/runner/matrix.jsonc"
     suite = {"id": "isolated", "layer": "unit", "enabled": True, "command": command,
-             "requiredEnvironment": ["CCTQ_API_KEY", "FIXTURE_REQUIRED"], "timeoutMs": 20_000, "dataLimitKb": 4194304}
+             "requiredEnvironment": ["FIXTURE_REQUIRED"], "timeoutMs": 20_000, "dataLimitKb": 4194304}
 
     def execute(*args: str, **env):
         matrix.write_text(json.dumps({"schemaVersion": 1, "suites": [suite]}))
@@ -169,7 +169,7 @@ def test_matrix_applies_only_current_selection_and_keeps_other_prerequisites(ups
     (project / ".env").unlink()
     status, output = execute(FIXTURE_REQUIRED="1", OPENAI_API_KEY="")
     assert status == 0 and (project / "ran").read_text() == "replay", output
-    (project / ".env").write_text("CCTQ_API_KEY=fixture-file\n")
+    (project / ".env").write_text("HYF_API_KEY=fixture-file\n")
     status, output = execute("--upstream=live", mode="live", FIXTURE_REQUIRED="1")
     assert status == 0 and (project / "ran").read_text() == "live", output
     status, output = execute("--upstream=live", "--upstream=replay")

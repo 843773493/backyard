@@ -112,7 +112,7 @@ def test_workspace_initialization_resolves_the_written_chain_and_all_model_nodes
     assert {provider_id: provider["name"] for provider_id, provider in providers.items()} == {
         "backup_1": "Kilo Gateway",
         "backup_2": "OpenRouter",
-        "backup_3": "New API",
+        "hyf_newapi": "hyf_newapi",
         "backup_4": "Codex（ChatGPT 登录）",
         "DeepSeek-V4.1-Flash": "DeepSeek（内网）",
         "openai": "OpenAI",
@@ -126,23 +126,23 @@ def test_workspace_initialization_resolves_the_written_chain_and_all_model_nodes
         assert options["api_key"] == "${OPENAI_API_KEY}"
         assert options["mode"] == mode and options["supported_endpoints"] == (endpoint,)
         assert "protocol" not in options["api_mode"]
-    new_api = providers["backup_3"]
-    assert {model_id: node["model"] for model_id, node in new_api["models"].items()} == {
-        "default": "gpt-6-luna",
-        "deepseek-flash": "deepseek-flash",
-    }
-    luna = workspace_graph.resolve_model("backup_3", "default").settings["model_options"]
-    deepseek = workspace_graph.resolve_model("backup_3", "deepseek-flash").settings["model_options"]
+    new_api = providers["hyf_newapi"]
+    assert list(new_api["models"]) == ["deepseek-flash", "gpt-6-luna"]
+    assert all(node["model"] == model_id for model_id, node in new_api["models"].items())
+    provider = workspace_graph.resolve_provider("hyf_newapi").settings["model_options"]
+    assert provider["api_key"] == "${HYF_API_KEY}"
+    luna = workspace_graph.resolve_model("hyf_newapi", "gpt-6-luna").settings["model_options"]
+    deepseek = workspace_graph.resolve_model("hyf_newapi", "deepseek-flash").settings["model_options"]
     assert luna["endpoint"] == deepseek["endpoint"]
     assert luna["api_mode"]["protocol"] == "responses"
-    assert luna["api_key"] == "${CCTQ_API_KEY}"
+    assert luna["api_key"] == deepseek["api_key"] == provider["api_key"]
     assert luna["request_options"]["parameters"]["reasoning"]["effort"] == "max"
     assert deepseek["api_mode"]["protocol"] == "chat_completions"
-    assert deepseek["api_key"] == "${HYF_NEW_API_KEY}"
     assert deepseek["request_options"]["parameters"] == {"reasoning_effort": "xhigh"}
     plan = scope.settings["workspace"]["llm"]["model_plans"]["default"]
-    assert plan["primary"] == {"provider_id": "backup_3", "model_id": "deepseek-flash"}
+    assert plan["primary"] == {"provider_id": "hyf_newapi", "model_id": "deepseek-flash"}
     assert plan["primary"] not in plan["fallbacks"]
+    assert {"provider_id": "hyf_newapi", "model_id": "gpt-6-luna"} in plan["fallbacks"]
     assert workspace_graph.resolve_provider("DeepSeek-V4.1-Flash").settings["network"]["proxy"]["mode"] == "direct"
 
 

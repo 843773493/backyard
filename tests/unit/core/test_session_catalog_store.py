@@ -470,6 +470,21 @@ def test_create_session_node_roundtrip(store: SessionCatalogStore) -> None:
     assert store.get_node(node.node_id) == node
 
 
+def test_node_projection_follows_commits_on_both_connections(store: SessionCatalogStore) -> None:
+    node = create_session(store)
+    assert store.get_node(node.node_id) == node
+    with closing(SessionCatalogStore(store.database_path, store.sessions_root)) as other:
+        renamed = other.rename_node(node.node_id, "另一连接已提交")
+        assert store.get_node(node.node_id) == renamed
+        local = store.rename_node(node.node_id, "本连接已提交")
+        assert store.get_node(node.node_id) == local
+        with pytest.raises(RuntimeError, match="取消改名"), store.write_transaction() as connection:
+            connection.execute("UPDATE nodes SET display_name='未提交' WHERE node_id=?", (node.node_id,))
+            assert store.get_node(node.node_id, connection=connection).display_name == "未提交"
+            raise RuntimeError("取消改名")
+        assert store.get_node(node.node_id) == local
+
+
 def test_rename_node_bumps_revision(store: SessionCatalogStore) -> None:
     folder = store.create_folder(make_session_id(), WORKSPACE_ID, None, "旧名")
     renamed = store.rename_node(folder.node_id, "新名")
@@ -3976,15 +3991,15 @@ async def test_workspace_copy_publishes_archived_branch_with_original_receipts(
     owner = SessionCreationService(store=store, sessions_root=sessions_root, workspace_id=WORKSPACE_ID)
     source_parent, source_folder, source_child = [make_session_id() for _ in range(3)]
     existing = store.create_folder(make_session_id(), WORKSPACE_ID, None, "导入")
-    options = dict(
-        operation_id="catalog-copy", workspace_id=WORKSPACE_ID,
-        source_workspace_id=OTHER_WORKSPACE_ID, source_catalog_revision=12, source_scope_json="frozen",
-        folder_name="导入", nodes=[
+    options = {
+        "operation_id": "catalog-copy", "workspace_id": WORKSPACE_ID,
+        "source_workspace_id": OTHER_WORKSPACE_ID, "source_catalog_revision": 12, "source_scope_json": "frozen",
+        "folder_name": "导入", "nodes": [
             CopyDirectoryNode(source_parent, None, "同名会话", 1, make_thread_id(), JUNE_1),
             CopyDirectoryNode(source_folder, source_parent, "子目录", 1, None, None),
             CopyDirectoryNode(source_child, source_folder, "下一层", 1, make_thread_id(), JUNE_1),
         ],
-    )
+    }
     root = store.begin_workspace_copy(**options)
     assert root.catalog_revision is None
     root = store.publish_workspace_copy_folder(root.target_node_id, workspace_id=WORKSPACE_ID)

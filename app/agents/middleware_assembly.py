@@ -60,6 +60,9 @@ from app.services.infrastructure.resource_platform.sources.resource_navigation i
 from app.services.infrastructure.resource_platform.sources.workspace_file_resources import (
     WorkspaceFileResourceRegistry,
 )
+from app.services.infrastructure.rollout_context.checkpoint.codec.message_channel import (
+    MessageWindow,
+)
 from app.services.infrastructure.rollout_context.runtime.context_sources.context_source_manager import (
     ContextSourceManager,
 )
@@ -76,6 +79,11 @@ class _WorkspaceFilesystemMiddleware(FilesystemMiddleware):
     name = FilesystemMiddleware.__name__
     wrap_tool_call = AgentMiddleware.wrap_tool_call
     awrap_tool_call = AgentMiddleware.awrap_tool_call
+
+    def _check_eviction_needed(self, messages):
+        if isinstance(messages, MessageWindow):
+            messages = messages.middleware_inputs()
+        return super()._check_eviction_needed(messages)
 
     # 上游在判断前复制完整列表。只读判定沿用原方法，需要改写才让上游构造副本和命令。
     def _evict_and_truncate_messages(self, request):

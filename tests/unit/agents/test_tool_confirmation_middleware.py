@@ -313,7 +313,7 @@ def test_direct_and_extension_requests_preserve_order_and_allowed_decisions(monk
 
 @pytest.mark.parametrize("asynchronous", [True, False])
 @pytest.mark.parametrize("revoke", [False, True])
-async def test_edited_write_waits_for_original_commit_and_rechecks_pause(monkeypatch, asynchronous, revoke):
+async def test_edited_write_waits_for_original_commit_and_rechecks_pause(tmp_path, monkeypatch, asynchronous, revoke):
     import asyncio
     from threading import Event
 
@@ -322,9 +322,10 @@ async def test_edited_write_waits_for_original_commit_and_rechecks_pause(monkeyp
 
     from app.agents.tool_node_adapter import AgentToolNode
     from app.core.execution_pause import ExecutionPause, bind_execution_pause
-    from app.services.infrastructure.rollout_context.checkpoint.write_queue import (
-        ExecutionWriteMixin,
+    from app.services.infrastructure.rollout_context.checkpoint.saver import (
+        RolloutCheckpointSaver,
     )
+    from tests.support.catalog_session_bundle import seed_catalog_session_bundle
 
     pause = ExecutionPause()
     committed = asyncio.Event()
@@ -335,7 +336,10 @@ async def test_edited_write_waits_for_original_commit_and_rechecks_pause(monkeyp
         called.append(pause.state)
         return "完成"
 
-    target = StructuredTool.from_function(func=write, name="write", description="写入")
+    async def awrite():
+        return write()
+
+    target = StructuredTool.from_function(func=write, coroutine=awrite, name="write", description="写入")
     original = target.model_copy(update={"name": "read", "metadata": {"backyard_read_only": True}})
     builder = StateGraph(ToolApprovalState)
     disabled = set()
@@ -345,11 +349,11 @@ async def test_edited_write_waits_for_original_commit_and_rechecks_pause(monkeyp
     graph = builder.compile()
     state = _state(ToolCall(name="read", args={}, id="op", type="tool_call"))
     state["tool_approval_edits"] = {"op": ToolCall(name="write", args={}, id="op", type="tool_call")}
-    saver = ExecutionWriteMixin()
-    monkeypatch.setattr(saver, "_storage", MagicMock(), raising=False)
+    sessions = tmp_path / "sessions"
+    owner = seed_catalog_session_bundle(sessions, "ses_019bca51019973818b63e9d44c0e94f5")
     waiting = asyncio.Event()
-    with bind_execution_pause(pause):
-        async with saver.execution_connections("session", "thread"):
+    with bind_execution_pause(pause), RolloutCheckpointSaver(sessions) as saver:
+        async with saver.execution_connections(owner.session_id, owner.main_thread_id):
             queue = saver.active_writes()
             flush = queue.flush
 

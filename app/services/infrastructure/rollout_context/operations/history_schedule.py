@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -49,9 +48,12 @@ class RolloutHistorySchedule:
             allow_shared_processes=True,
         )
 
+    def close(self) -> None:
+        self._database.close()
+
     def register(self, session_id: str, thread_id: str) -> None:
         """原 Thread 写锁内先登记。待领取时只提前期限，已领取时撤销旧结算资格。"""
-        with closing(self._database.connection()) as connection:
+        with self._database.borrow() as connection:
             connection.execute(
                 "INSERT INTO history_prune_due VALUES (?, ?, ?, 'pending') "
                 "ON CONFLICT(session_id, thread_id) DO UPDATE SET "
@@ -62,7 +64,7 @@ class RolloutHistorySchedule:
 
     def claim_due(self, now: datetime) -> tuple[HistoryPruneDue, ...]:
         """领取时才写结算令牌。崩溃后仍按原期限重新领取，旧令牌不能结算。"""
-        with closing(self._database.connection()) as connection, connection:
+        with self._database.borrow() as connection, connection:
             connection.execute("BEGIN IMMEDIATE")
             batch = tuple(HistoryPruneDue(*row, uuid4().hex) for row in connection.execute(
                 "SELECT session_id, thread_id FROM history_prune_due WHERE due_at<=? "
@@ -77,7 +79,7 @@ class RolloutHistorySchedule:
 
     def settle(self, item: HistoryPruneDue, *, next_due: datetime | None = None) -> None:
         key = (item.session_id, item.thread_id, item.token)
-        with closing(self._database.connection()) as connection:
+        with self._database.borrow() as connection:
             if next_due is None:
                 connection.execute(
                     "DELETE FROM history_prune_due WHERE session_id=? AND thread_id=? AND token=?", key,
@@ -89,7 +91,7 @@ class RolloutHistorySchedule:
                 )
 
     def bootstrap_position(self) -> tuple[str, str] | None:
-        with closing(self._database.connection()) as connection:
+        with self._database.borrow() as connection:
             row = connection.execute("SELECT session_id, thread_id FROM history_prune_bootstrap").fetchone()
             return (row[0], row[1]) if row is not None else None
 
@@ -97,7 +99,7 @@ class RolloutHistorySchedule:
         self, position: tuple[str, str] | None, owners: Sequence[tuple[str, str]], *, now: datetime,
     ) -> None:
         """登记与游标同事务提交，重启从最后完成的小批继续。"""
-        with closing(self._database.connection()) as connection, connection:
+        with self._database.borrow() as connection, connection:
             connection.execute("BEGIN IMMEDIATE")
             connection.executemany(
                 "INSERT INTO history_prune_due VALUES (?, ?, ?, 'pending') ON CONFLICT DO NOTHING",

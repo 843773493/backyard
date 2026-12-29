@@ -40,6 +40,7 @@ from app.domain.itemized.plans.contributions import (
 from app.domain.itemized.plans.request import ContextRequestPlan
 from app.domain.itemized.records import CanonicalItemRecord
 from app.domain.itemized.resource_activation import ResourceActivationSnapshotRef
+from app.domain.itemized.selection import explicit_entries
 from app.domain.itemized.serde.assembly import parse_context_selection_entry
 from app.schemas.internal_v2.session_context import SessionContextResourceDTO
 from app.services.infrastructure.rollout_context.assembly.reader import (
@@ -424,7 +425,7 @@ class ContextProjectionOwnerMixin:
             result.update(explicit_content)
         selected_request_entries = {
             entry.ref.ref_id: entry
-            for entry in plan.selection
+            for entry in explicit_entries(plan.selection)
             if entry.included
             and isinstance(entry.ref, ContextRef)
             and entry.ref.ref_type == "request_only"
@@ -436,16 +437,12 @@ class ContextProjectionOwnerMixin:
         }
         # excluded/loss entry 只需保留 omission/loss，不应因为正文不可用而
         # 阻塞整个 plan；真正进入 wire 的 entry 才必须完成 source 校验。
-        refs = {
-            ref.ref_id: ref
-            for ref in plan.refs
-            if ref.ref_type == "request_only" and ref.ref_id in selected_request_entries
-        }
         with ExitStack() as reads:
             fork_call_ids: list[str] = []
             historical_receipts = {}
-            for ref_id, ref in refs.items():
-                selection_entry = selected_request_entries[ref_id]
+            # 计划构造已核对 entry.ref 与注册表。恢复来源不展开隐式历史成员。
+            for ref_id, selection_entry in selected_request_entries.items():
+                ref = selection_entry.ref
                 body_key = selection_entry.contribution_id or ref_id
                 if ref.availability != "available":
                     raise DetailUnavailableError(

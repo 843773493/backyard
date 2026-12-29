@@ -109,6 +109,7 @@ async def run(root: Path, mode: str, barrier: str) -> None:
             jobs._start_job_task = lambda _job: os._exit(83)
         identity, message = inputs[0]
         await jobs.start_job(session, message.content, thread_id=thread, execution_binding=identity,
+                             message_metadata={"backyard_model_plan_id": "default"},
                              message_id=message.message_id, message_created_at=message.created_at.isoformat())
     else:
         async def checkpoint(_job):

@@ -15,7 +15,7 @@ import { useExecutionControls } from "../../hooks/composer/useExecutionControls"
 import {
   composerDraftScopeKey,
   composerDraftExceedsLimit,
-  EMPTY_COMPOSER_DRAFT, upsertComposerInput, waitForComposerAttachments,
+  EMPTY_COMPOSER_DRAFT, waitForComposerAttachments,
   type ComposerInputEntry,
 } from "../../state/composerDrafts/storage";
 import { VIEW_OPTIONS } from "../../state/contentViews";
@@ -602,13 +602,11 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, 
   const waitingSend = useRef<string>();
   const [waitingSending, setWaitingSending] = useState(false);
   const [waitingFailure, setWaitingFailure] = useState<{ operationId: string; message: string }>();
-  const markStartingSubmission = useCallback((operationId: string) => {
+  const startsIdleThread = useCallback(() => {
     const execution = executionControls.snapshot;
-    if ((!execution || execution.state === "idle" && !execution.advancement_paused)
+    return (!execution || execution.state === "idle" && !execution.advancement_paused)
       && !sending.current.size && !observedConversations?.some(item => item.pending && item.pendingSubmissionId)
-      && !queuedThreadMessages(observedConversations ?? []).length) {
-      setStartingSubmissionId(operationId);
-    }
+      && !queuedThreadMessages(observedConversations ?? []).length;
   }, [executionControls.snapshot, observedConversations]);
   const showSubmission = useCallback((operationId: string) => {
     setStartingSubmissionId(id => id === operationId ? undefined : id);
@@ -618,7 +616,7 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, 
     if (!draft.ready || !inputHistory.ready || !draftScopeKey || !waitingInput?.waitingClientId || !operationId
       || backendBlocked || submitBlocked || selection.blocked || readOnly || accessDenied || historyReadBlocked
       || status?.active === false || waitingSend.current || waitingFailure?.operationId === operationId) return;
-    markStartingSubmission(operationId);
+    if (startsIdleThread()) setStartingSubmissionId(operationId);
     waitingSend.current = operationId;
     setWaitingSending(true);
     void sendMessage(waitingInput.content, waitingInput.attachments.map(composerAttachmentInput), "after_execution",
@@ -634,7 +632,7 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, 
     });
   }, [draft.ready, inputHistory.ready, draftScopeKey, waitingInput, waitingFailure, backendBlocked, submitBlocked,
     selection.blocked, readOnly, accessDenied, historyReadBlocked, status?.active, currentThreadScopeKey, sendMessage, waitingSending,
-    markStartingSubmission, showSubmission]);
+    startsIdleThread, showSubmission]);
 
   const withdrawWaitingInput = async (id: string) => {
     let removed: ComposerInputEntry | undefined;
@@ -695,9 +693,15 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, 
     if (sending.current.has(key)) return;
     prediction.close();
     const operationId = `op_${crypto.randomUUID().replaceAll("-", "")}`;
-    if (!waiting && delivery === "after_execution" && !waitingSend.current) markStartingSubmission(operationId);
+    // 同步保留点击时的队列状态，普通文本等草稿交接后与气泡一起展示。
+    const startsThread = !waiting && delivery === "after_execution" && !waitingSend.current && startsIdleThread();
+    const reveal = () => React.startTransition(() => {
+      if (startsThread) setStartingSubmissionId(operationId);
+      setQueueReveal({ scope: currentThreadScopeKey, operationId });
+    });
+    const revealOnFreeze = !waiting && !attachments.length && draftScopeKey;
+    if (!revealOnFreeze) reveal();
     sending.current.set(key, operationId);
-    setQueueReveal({ scope: currentThreadScopeKey, operationId });
     const submitted: ComposerInputEntry = {
       id: entry?.id ?? crypto.randomUUID(), content, attachments, skills, operationId, draftRevision: revision,
       state: "editing", createdAt: new Date().toISOString(),
@@ -715,12 +719,12 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, 
         else if (revision) draft.forgetFrozen(revision);
         return;
       }
-      await changeEntries(entries => upsertComposerInput(entries, submitted));
       return sendMessage(content, attachments.map(composerAttachmentInput), delivery, skills.map(skill => skill.id),
         operationId, draftScopeKey ?? undefined, () => {
+          if (revealOnFreeze) reveal();
           if (entry) inputHistory.leave(entry.id);
           else if (revision) draft.forgetFrozen(revision);
-        });
+        }, draftScopeKey ? submitted : undefined);
     }).then(receipt => {
       // 若回执确认等待、队列镜像还没到，本地冻结输入仍然可见。
       if (receipt?.disposition === "queued") showSubmission(operationId);

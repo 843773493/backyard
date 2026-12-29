@@ -15,6 +15,7 @@ from app.domain.itemized.execution_admission import ExecutionAdmission
 from app.domain.itemized.hashing import canonical_json_bytes, sha256_jcs
 from app.domain.itemized.identity.detail_ref import DetailRef
 from app.domain.itemized.resource_activation import (
+    FrozenResourceBody,
     ResourceActivationSnapshotRef,
     ResourceMemberBinding,
 )
@@ -101,13 +102,14 @@ class _FakeBodyStore:
         *,
         owner_session_id: str,
         owner_thread_id: str,
-        payloads: Sequence[object],
+        payloads: Sequence[FrozenResourceBody],
         checkpoint_ns: str,
     ) -> tuple[tuple[DetailRef, str, int], ...]:
         assert owner_session_id
         assert checkpoint_ns == "" or isinstance(checkpoint_ns, str)
         bodies = []
-        for payload in payloads:
+        for item in payloads:
+            payload = item.value
             assert payload is not None
             reference = DetailRef(
                 owner_session_id, owner_thread_id, "test-resource-bodies",
@@ -732,9 +734,11 @@ async def test_turn_definition_keeps_original_skill_and_requires_exact_binding(e
         admission=admission, policy=_policy(overrides={}), retain_payload=cold.retain_definition,
     )
     assert restored is root and cold.definition_payload(definition) is None
-    # 即使持有的发布正文被原地改写，也必须按原绑定拒绝。
+    # 冻结正文不可原地修改。读取端若返回篡改副本，仍须按原绑定拒绝。
     body = batch.definition_payload(definition)
     assert isinstance(body, dict)
-    body["skill_associations"] = []
+    with pytest.raises(TypeError):
+        body["skill_associations"] = []
+    changed = {**body, "skill_associations": []}
     with pytest.raises(ExtensionCatalogUnavailableError, match="正文或 schema 身份无效"):
-        dispatch.skill_names("lookup", lambda _, binding: batch.definition_payload(binding))
+        dispatch.skill_names("lookup", lambda _, binding: changed)

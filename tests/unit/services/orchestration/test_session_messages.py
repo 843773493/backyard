@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
+from dataclasses import replace
 from datetime import UTC, datetime
 from threading import Event
 from unittest.mock import MagicMock
@@ -143,6 +144,7 @@ def queued_composer(attachment_holder, wake_model_for_steering):
     jobs.run_session_preparation = run_preparation
     jobs.dispatch_composer_input = dispatch
     orchestrator = SessionMessageOrchestrator(
+        preparation_connections=lambda _session, _thread: nullcontext(),
         attachment_holder=attachment_holder,
         message_service=messages,
         session_service=_FakeSessionService("workspace-agent"),
@@ -223,6 +225,30 @@ async def test_composer_freezes_selection_and_delivery_without_reserving_executi
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("match", ["same", "other_operation", "other_hash"])
+async def test_composer_uses_only_its_own_started_receipt(queued_composer, match):
+    orchestrator, messages, jobs = queued_composer
+    request = MessageRunRequest(
+        operation_id=new_message_operation_id(), message=MessageCreateRequest(content="本次输入"), run=RunOptions(),
+    )
+
+    async def dispatch(_session_id, _thread_id):
+        return replace(
+            messages.receipt, disposition="opened", job_id="job_new", execution_id="exec_new", turn_id="turn_new",
+            revision=3, operation_id=new_message_operation_id() if match == "other_operation" else request.operation_id,
+            submission_hash="different" if match == "other_hash" else messages.receipt.submission_hash,
+        )
+
+    jobs.dispatch_composer_input = dispatch
+    result = await orchestrator.submit_user_message("ses_test", request)
+    assert result.operation_id == request.operation_id
+    if match == "same":
+        assert (result.job_id, result.revision, len(messages.reads)) == ("job_new", 3, 1)
+    else:
+        assert (result.job_id, result.revision, len(messages.reads)) == (None, 1, 2)
+
+
+@pytest.mark.asyncio
 async def test_composer_keeps_committed_receipt_when_dispatch_raises_value_error(queued_composer):
     orchestrator, messages, jobs = queued_composer
     request = MessageRunRequest(
@@ -258,6 +284,7 @@ async def test_orchestrator_rejects_reserved_internal_metadata_on_user_path(
     reserved_value: object,
 ):
     orchestrator = SessionMessageOrchestrator(
+        preparation_connections=lambda _session, _thread: nullcontext(),
         attachment_holder=attachment_holder,
         message_service=_FakeMessageService(),
         session_service=_FakeSessionService("default"),
@@ -283,6 +310,7 @@ async def test_orchestrator_fails_closed_when_session_lacks_main_thread(attachme
     """SessionDTO 缺权威 main thread 身份时必须显式失败，不得用 session_id 冒充。"""
 
     orchestrator = SessionMessageOrchestrator(
+        preparation_connections=lambda _session, _thread: nullcontext(),
         attachment_holder=attachment_holder,
         message_service=_FakeMessageService(),
         session_service=_FakeSessionService("default", thread_id=None),

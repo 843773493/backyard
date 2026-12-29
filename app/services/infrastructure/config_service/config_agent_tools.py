@@ -18,6 +18,7 @@ from app.agents.policy import (
     resolve_tool_selectors,
 )
 from app.agents.policy.custom_tool_spec import configured_custom_tool_names
+from app.agents.policy.tool_capability import metadata_for_custom_tool
 from app.schemas.gateway.service_plugin import PluginBinding, PluginBindingUi
 from app.schemas.internal_v2.config import McpCleanupDTO
 from configs.inheritance.values import thaw
@@ -85,6 +86,27 @@ class ConfigAgentToolsMixin:
     def get_agent_tool_config(self, agent_id: str | None = None) -> dict[str, Any]:
         _, selected, tools = self._tool_inputs(agent_id)
         return self._parse_agent_tool_config(tools, agent_id=selected)
+
+    _last_enabled_custom: tuple[tuple[str, str, frozenset[str] | None], frozenset[str]] | None = None
+
+    def enabled_custom_tool_names(self, agent_id: str) -> frozenset[str]:
+        """只复用静态策略命中的声明名。运行时禁用项与本次请求的实际可见工具另行裁决。"""
+        snapshot = self.get_snapshot()
+        key = snapshot.revision, agent_id, self._mcp_tool_names
+        cached = self._last_enabled_custom
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        with self.use_snapshot(snapshot):
+            tools = self.get_agent_tool_config(agent_id)
+            resolver = self.get_tool_policy_resolver(agent_id)
+            names = frozenset(
+                spec.name for spec in parse_custom_tool_specs(
+                    tools["custom"], context=f"agent {agent_id} 的 tools.custom",
+                )
+                if resolver.resolve(metadata_for_custom_tool(spec)).execution_enabled
+            )
+        self._last_enabled_custom = key, names
+        return names
 
     def get_tool_policy_resolver(
         self,

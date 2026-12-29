@@ -86,6 +86,7 @@ from app.services.mapping.itemized.message_reasoning_merge import (
 )
 from app.services.mapping.itemized.provider_history import public_message_record
 from app.services.mapping.message_content import (
+    accepted_message_to_dto,
     attachments_from_message_metadata,
     checkpoint_message_to_dto,
     is_user_visible_message,
@@ -277,7 +278,7 @@ class MessageService:
         ) if message_create.skill_selection is not None or retained_skill_content is not None else ()
         message_id = create_prefixed_id("msg")
         attachments = message_create.attachments
-        if self._attachment_store is not None:
+        if attachments and self._attachment_store is not None:
             attachments = await self._attachment_store.persist_inline(
                 session_id, attachments, thread_id=thread_id, message_id=message_id,
             )
@@ -358,7 +359,7 @@ class MessageService:
                 "text" if isinstance(payload, str) else "structured_content", extensions, reasoning_effort,
             ),
         )
-        if self._attachment_store is not None:
+        if message.attachments and self._attachment_store is not None:
             self._attachment_store.complete_message_ingests(
                 message.session_id, thread_id=message.thread_id, message_id=receipt.message_id, messages=saver,
             )
@@ -499,12 +500,9 @@ class MessageService:
         if (admission.admission_idempotency_key != binding.admission_idempotency_key
                 or admission.turn_id != reference.turn_id):
             raise ValueError("待处理队列引用与权威 admission 不一致")
-        dto = checkpoint_message_to_dto(reference.session_id, reference.thread_id, 0, human)
-        if isinstance(binding, TurnExecutionIdentity) and human.response_metadata.get("internal") is not True:
-            return dto
-        if not isinstance(human.content, str):
-            raise TypeError("冻结内部输入必须投影为文本")
-        return dto.model_copy(update={"content": human.content, "metadata": dict(human.response_metadata)})
+        return accepted_message_to_dto(
+            reference.session_id, reference.thread_id, human, turn=isinstance(binding, TurnExecutionIdentity),
+        )
 
     async def list_agent_state_records(
         self,

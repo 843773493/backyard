@@ -15,6 +15,7 @@ from typing import Protocol
 from app.domain.itemized.execution_admission import ExecutionAdmission
 from app.domain.itemized.identity.detail_ref import DetailRef
 from app.domain.itemized.resource_activation import (
+    FrozenResourceBody,
     ResourceActivationPolicySnapshot,
     ResourceActivationSnapshotRef,
 )
@@ -98,7 +99,7 @@ class ResourceActivationBodyStore(Protocol):
         *,
         owner_session_id: str,
         owner_thread_id: str,
-        payloads: Sequence[object],
+        payloads: Sequence[FrozenResourceBody],
         checkpoint_ns: str,
     ) -> tuple[tuple[DetailRef, str, int], ...]:
         """按输入顺序返回正文引用、实际持久正文的 hash 和长度。"""

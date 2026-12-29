@@ -145,7 +145,7 @@ Windows 切换先请求桌面保存退出，再按实例身份停止后台并核
 启动和 `bkyd config init` 沿同一实例准入执行适用的启动升级，然后创建缺失配置并刷新变更的 schema。正常启动与显式预检的关系见[启动升级与显式维护](worktree-and-release-policy.md#启动升级与显式维护)。
 
 - `bkyd config init --force` 显式重建 Home 的双域用户配置及本机覆盖层。`config init` 在同 Home 服务启动或运行期间拒绝修改，须先停止服务。
-- `bun run dev` 在启动进程前为 development Home 补齐源码 `.env` 和开发配置。已有文件沿原配置维护入口升级。
+- `bun run dev` 启动固定 dev 前将根工作树的 `.env` 同步到 dev checkout 和对应 Home 的 `config/.env`。运行中更换密钥后重启生效。实验实例及单独指定的后端保留各自已有的环境文件。
 - 各运行模式都从 `${BACKYARD_HOME}/config/.env` 加载环境配置。Gateway 默认从用户级 `gateway_local.jsonc` 解析，Workspace 从挂载工作区的 `.bkyd/workspace.jsonc` 解析。两者沿所选入口的 `extends` 父链读取各自配置，只有有效配置变化才产生对应的 reload revision。
 
 ## Runtime manifest

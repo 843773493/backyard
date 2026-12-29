@@ -2,6 +2,7 @@ import { useCallback, useEffect, type MutableRefObject } from "react";
 import type { AppState } from "../../types/frontend";
 import type { useSessionTurnHistory } from "../sessionTurnHistory/useSessionTurnHistory";
 import type { SetAppState } from "../contentViewLoaderTypes";
+import { hasLocalTurnText } from "../../state/messageSubmissions/projection";
 import { errorMessage } from "../../utils/errorMessage";
 
 /** getCurrentTurnTimeline 读 ref 取最新快照；currentTurnTimeline 读本次渲染的 state。 */
@@ -47,7 +48,7 @@ export function useSessionJobTurnLoader({
   const needsActiveTurn = Boolean(activeTurnId && timeline?.phase === "ready"
     && timeline.scopeKey === sessionCacheKey && !timeline.turnsById[activeTurnId]);
   // 模型调用的标记由原正文订阅交付；这里只补读尚未出现的根消息与附件身份。
-  const readTurnId = needsActiveTurn ? activeTurnId : undefined;
+  const readTurnId = needsActiveTurn && activePending && !hasLocalTurnText(activePending) ? activeTurnId : undefined;
   useEffect(() => {
     if (!readTurnId) return;
     let cancelled = false;

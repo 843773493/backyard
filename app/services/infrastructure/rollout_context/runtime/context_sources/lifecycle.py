@@ -410,8 +410,9 @@ class SourceLifecycleMixin:
                         + delta.source_id
                     )
             port, owner = self._control_state_port, self._owner
-            if committed and port is not None and owner is not None:
-                synchronized = set(applied) & set(frozen)
+            # 上面已逐条核对 delta。稳定追加没有来源变更时，提交事务也没有推进任何来源控制行。
+            if committed and applied and port is not None and owner is not None:
+                synchronized = applied.keys() & frozen.keys()
                 # receipt 校验与 CAS 基准同步消费同一批 durable truth，不重复打开读取快照。
                 persisted = {
                     state.source_id: state

@@ -310,6 +310,12 @@ async def test_composer_queue_reconciles_original_input_across_restart(
         await asyncio.to_thread(replay.acknowledged, call, provider_phase, 25)
         reached_barrier = time()
         opened, applied = await read_receipt(first["operation_id"]), await read_receipt(second["operation_id"])
+        if provider_phase == "model.response_ready":
+            # 实收和登记提交可以交叠。此窗口要在登记已提交、回复未返回时强退。
+            async with asyncio.timeout(10):
+                while opened["model_call_id"] is None or applied["model_call_id"] is None:
+                    await asyncio.sleep(0.02)
+                    opened, applied = await read_receipt(first["operation_id"]), await read_receipt(second["operation_id"])
         assert opened["disposition"] == "opened"
         assert (opened["job_id"], opened["execution_id"], opened["turn_id"]) == claimed[1:4]
         assert opened["message_id"] == queued_root["message_id"]

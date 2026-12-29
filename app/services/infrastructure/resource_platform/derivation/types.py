@@ -7,13 +7,16 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Protocol, runtime_checkable
 
 from app.core.resource_uri import (
     parse_resource_uri,
 )
-from app.domain.itemized.resource_activation import ResourceMemberBinding
+from app.domain.itemized.resource_activation import (
+    FrozenResourceBody,
+    ResourceMemberBinding,
+)
 from app.services.infrastructure.resource_platform.virtual_resources.values import (
     validate_resource_identity,
 )
@@ -126,6 +129,7 @@ class ResourceSnapshot:
     error_code: str | None = None
     retained_revision: str | None = None
     members: tuple[ResourceMemberBinding, ...] = ()
+    body: FrozenResourceBody | None = field(init=False, default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         validate_resource_identity(self.resource_id)
@@ -178,6 +182,9 @@ class ResourceSnapshot:
                 )
             if self.payload is None:
                 raise ValueError("available snapshot 的 payload 不得为 None")
+            body = FrozenResourceBody(self.payload)
+            object.__setattr__(self, "payload", body.value)
+            object.__setattr__(self, "body", body)
             return
         if self.payload is not None or self.error is None:
             raise ValueError("unavailable snapshot 必须置空 payload 并携带显式 error")

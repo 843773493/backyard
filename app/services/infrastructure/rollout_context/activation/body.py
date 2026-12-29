@@ -6,10 +6,12 @@ import json
 import sqlite3
 from collections.abc import Sequence
 from contextlib import nullcontext
+from functools import lru_cache
 from typing import TYPE_CHECKING
 
 from app.domain.itemized.identity.detail_ref import DetailRef
 from app.domain.itemized.resource_activation import (
+    FrozenResourceBody,
     ResourceActivationSnapshotRef,
     ResourceProvenanceRef,
 )
@@ -24,6 +26,9 @@ from app.services.infrastructure.rollout_context.activation.reads import (
     binding_assembly_id,
     require_activation_read_schema,
 )
+from app.services.infrastructure.rollout_context.assembly.detail_identity import (
+    detail_ref_key,
+)
 from app.services.infrastructure.rollout_context.runtime.detail_manifest import (
     RESOURCE_BODY_OWNER,
     DetailRecord,
@@ -34,6 +39,7 @@ from app.services.infrastructure.rollout_context.runtime.detail_store import (
     ContextPlanDetailStore,
 )
 from app.services.infrastructure.rollout_context.storage.primitives import (
+    RolloutNotMaterializedError,
     RolloutReadSnapshot,
 )
 
@@ -54,6 +60,13 @@ class MissingActivationBody(ResourceActivationStoreError):
     """冻结引用及其 owner 有效，但该版本的正文记录已丢失。"""
 
 
+@lru_cache(maxsize=512)
+def _body_identity(session_id: str, thread_id: str, namespace: str, revision: str) -> tuple[DetailRef, str]:
+    # 只缓存固定大小的内容寻址键。当前存储是否仍有这份正文，每次必须重新确认。
+    ref = DetailRef(session_id, thread_id, RESOURCE_BODY_OWNER, resource_body_detail_id(namespace, revision))
+    return ref, detail_ref_key(ref)
+
+
 class ResourceActivationBodyStore:
     """只管理 payload 正文；resource/ordinal/ref 关联仍由 activation catalog 持有。"""
 
@@ -68,20 +81,49 @@ class ResourceActivationBodyStore:
         *,
         owner_session_id: str,
         owner_thread_id: str,
-        payloads: Sequence[object],
+        payloads: Sequence[FrozenResourceBody],
         checkpoint_ns: str,
     ) -> tuple[tuple[DetailRef, str, int], ...]:
         """按当前 Thread、namespace 和正文摘要共享冻结正文。"""
-        prepared = tuple(
-            self._detail_store.prepare(
+        if not payloads:
+            return ()
+        # 共享正文按内容寻址。直接批查当前 catalog，避免回收后沿用旧的内存引用。
+        owner = owner_session_id, owner_thread_id
+        bodies = []
+        unique = {}
+        for payload in payloads:
+            ref, key = _body_identity(*owner, checkpoint_ns, payload.revision)
+            body = ref, payload.revision, payload.length
+            bodies.append(body)
+            unique[key] = body, payload.value
+        try:
+            with self._storage.storage.read_connection(*owner, checkpoint_ns) as connection:
+                existing = connection.execute(
+                    # 按本轮发布键逐个主键定位。IN 子查询会让 SQLite 从 owner 索引扫描所有旧请求正文。
+                    "SELECT detail_ref,source_revision,content_length FROM json_each(?) requested "
+                    "CROSS JOIN context_plan_details ON detail_ref=requested.value WHERE session_id=? AND thread_id=? "
+                    "AND checkpoint_ns=? AND status='available' AND availability='available' AND typeof(payload)='blob'",
+                    (json.dumps(list(unique)), *owner, checkpoint_ns),
+                ).fetchall()
+        except RolloutNotMaterializedError:
+            existing = ()
+        for key, revision, length in existing:
+            body, _ = unique.pop(key)
+            if body[1:] != (revision, length):
+                raise ResourceActivationStoreError(HASH_MISMATCH_CODE, "共享资源正文与已登记 manifest 不一致")
+        prepared = []
+        for body, payload in unique.values():
+            item = self._detail_store.prepare(
                 session_id=owner_session_id, thread_id=owner_thread_id, assembly_id=RESOURCE_BODY_OWNER,
                 detail_kind=PAYLOAD_DETAIL_KIND, retention_class=PAYLOAD_RETENTION_CLASS, visibility="internal",
                 detail=payload, required=True, sensitive=True, checkpoint_ns=checkpoint_ns,
             )
-            for payload in payloads
-        )
-        self._storage.assemblies.register_context_plan_details(prepared)
-        return tuple((item.record.detail_ref, item.record.source_revision, item.record.length) for item in prepared)
+            if (item.record.detail_ref, item.record.source_revision, item.record.length) != body:
+                raise ResourceActivationStoreError(HASH_MISMATCH_CODE, "资源正文在冻结期间发生变化")
+            prepared.append(item)
+        if prepared:
+            self._storage.assemblies.register_context_plan_details(prepared)
+        return tuple(bodies)
 
     def read_applied_sources(
         self, session_id: str, thread_id: str, *, checkpoint_ns: str, source_id: str,

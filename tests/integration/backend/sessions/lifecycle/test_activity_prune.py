@@ -8,7 +8,7 @@ import json
 import secrets
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import ExitStack, closing
 from contextvars import copy_context
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -356,7 +356,9 @@ async def test_rollout_prune_reopens_due_work_and_only_visits_registered_threads
         runtime = selected.rollout_checkpoint_runtime
         resolver = runtime._path_resolver
         tasks = selected.background_task_registry
-        with workspace_context(selected.workspace_id, selected.workspace_root, session_catalog=selected.session_catalog):
+        with ExitStack() as cleanup, workspace_context(
+            selected.workspace_id, selected.workspace_root, session_catalog=selected.session_catalog,
+        ):
             sessions = [await selected.session_service.create(SessionCreateRequest(title="空会话"))
                         for _ in range(HISTORY_PRUNE_BATCH + 1)]
             legacy, healthy, broken = sessions[:3]
@@ -405,11 +407,17 @@ async def test_rollout_prune_reopens_due_work_and_only_visits_registered_threads
             broken_payload = write_detail(broken.session_id, "缺失正文")
             healthy_payload = write_detail(healthy.session_id, "过期详情")
             schedule_path = selected.workspace_root / ".bkyd/state/rollout-history-prune.sqlite"
-            reopened = RolloutHistorySchedule(schedule_path)
+            reopened = cleanup.enter_context(closing(RolloutHistorySchedule(schedule_path)))
             with closing(sqlite3.connect(schedule_path)) as observer:
                 version = observer.execute("PRAGMA data_version").fetchone()
-                for _ in range(10):
-                    reopened.register(healthy.session_id, threads[healthy.session_id])
+                reopened.register(healthy.session_id, threads[healthy.session_id])
+                with monkeypatch.context() as patch:
+                    def reject_reopen():
+                        pytest.fail("重复登记不应重开清理调度库")
+
+                    patch.setattr(reopened._database, "_connect", reject_reopen)
+                    for _ in range(10):
+                        reopened.register(healthy.session_id, threads[healthy.session_id])
                 assert observer.execute("PRAGMA data_version").fetchone() == version
             due = reopened.claim_due(datetime.now(UTC))
             assert {(item.session_id, item.thread_id) for item in due} == {
@@ -420,7 +428,6 @@ async def test_rollout_prune_reopens_due_work_and_only_visits_registered_threads
             assert {item.token for item in reclaimed}.isdisjoint(item.token for item in due)
             for item in due:
                 reopened.settle(item)
-            monkeypatch.setattr(runtime, "_history_schedule", reopened)
             original_prune = runtime._prune_thread
             new_payload: list[DetailPayload] = []
 

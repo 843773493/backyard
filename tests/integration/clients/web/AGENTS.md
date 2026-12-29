@@ -44,6 +44,8 @@ web/
 
 ## 规范
 
+- `test_warm_thread_turn.py` 默认从头建立历史。迭代诊断可运行 `BACKYARD_WARM_TURN_FIXTURE=1 timeout 1100 bash -c 'ulimit -d 4194304; exec "$@"' bash uv run --no-sync pytest -q tests/integration/clients/web/test_warm_thread_turn.py -k 'long and immediate'`。首次由工作台完成 127 轮并在停机后保存 `out/tests/integration/clients/web/test_warm_thread_turn/history-seed.zip`。后续恢复独立副本，实际执行第 128 轮工具调用，从第 129 轮起计入 40 个样本。格式、配置或生成器变化时重建。带 `fixture-diagnostic` 标记的结果只用于诊断。正式四组验收用默认环境的 `bun run test:matrix -- --suite=integration-warm-thread-turn`。
+
 - 页面常驻事件使用 [Workbench 实时观察装具](../../../support/workbench/realtime.mjs)验证共享 WebSocket 上的逻辑订阅，按原 owner 核对字节、游标、错误及回收。直接验证领域常驻 HTTP 事件源时使用其 NDJSON 合同，有限搜索／模型测试仍验证各自的 HTTP 流。
 
 - 完整产品页面场景必须通过真实 Gateway 访问；局部组件 harness 必须明确标识为 Integration。

@@ -466,6 +466,25 @@ class TestReadMethods:
                     assert conflict.value.code == "archive_in_progress"
 
     @pytest.mark.asyncio
+    async def test_execution_reuses_only_idle_control_writer(self, resolver: SessionCatalogPathResolver) -> None:
+        session_id, _ = await allocated_session(resolver)
+        access = resolver.control_access
+        async with resolver.execution_reader(session_id):
+            with access.open(session_id) as first, access.open(session_id, read_only=True) as reader:
+                assert first is not reader
+                handle = first.connection
+            with access.open(session_id) as second:
+                assert second is first
+                second.connection.execute("BEGIN")
+            with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+                handle.execute("SELECT 1")
+            with access.open(session_id) as third:
+                assert third is not first
+                handle = third.connection
+        with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+            handle.execute("SELECT 1")
+
+    @pytest.mark.asyncio
     async def test_execution_reads_fresh_control_facts_and_releases_handles(
         self, resolver: SessionCatalogPathResolver,
     ) -> None:
@@ -477,8 +496,13 @@ class TestReadMethods:
                 resolver._open_published_threads(session_id, [main]) as (second, _),
             ):
                 assert first is not second
-            with resolver._open_published_threads(session_id, [main]) as (reader, _):
+            with (
+                resolver._open_published_threads(session_id, [main]) as (reader, _),
+                resolver._open_published_threads(session_id, [main]) as (observer, _),
+            ):
                 assert reader is second
+                assert observer is first
+                observer_handle = observer.connection
                 handle = reader.connection
             child = thread_id_at(JUNE_1)
             expected = publish_child_thread(directory, thread_id=child, created_at=JUNE_1)
@@ -487,6 +511,8 @@ class TestReadMethods:
                 writer.execute("PRAGMA user_version=123456")
             with pytest.raises(SessionControlSchemaVersionError):
                 resolver.resolve_thread_node(session_id, main)
+        with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+            observer_handle.execute("SELECT 1")
         with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
             handle.execute("SELECT 1")
 

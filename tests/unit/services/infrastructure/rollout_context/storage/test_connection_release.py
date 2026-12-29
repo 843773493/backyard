@@ -206,3 +206,47 @@ async def test_preparation_isolates_graph_writes_and_releases_inherited_connecti
         for closed in (first, nested, late):
             with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
                 closed.execute("SELECT 1")
+
+
+async def test_resident_thread_reuses_only_idle_handles_until_unload(source_seal_case):
+    saver = source_seal_case.saver
+    storage = saver._storage.storage
+    key = source_seal_case.owner.session_id, source_seal_case.owner.thread_id
+    storage.bind_thread_runtime(*key, "runtime-1")
+    async with storage.execution_connections(*key) as first:
+        with storage.write_connection(*key) as writer, storage.read_connection(*key) as reader:
+            cursor = writer.checkpoint_cursor
+            assert cursor is not None and writer.execution is first
+    assert writer.execution is reader.execution is writer.checkpoint_cursor is None
+    assert not writer.in_transaction and not reader.in_transaction
+    with storage.read_connection(*key) as observed:
+        assert observed is reader and observed.execution is None
+    async with storage.execution_connections(*key) as second:
+        with storage.write_connection(*key) as reused:
+            assert reused is writer and reused.execution is second and second is not first
+            assert reused.checkpoint_cursor is not cursor and reused.checkpoint_cursor is not None
+    with storage.read_connection(*key) as active:
+        assert active is reader
+        await storage.release_thread_runtime(*key, 1)
+        assert active.execute("SELECT 1").fetchone() == (1,)
+        with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+            writer.execute("SELECT 1")
+    with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+        reader.execute("SELECT 1")
+
+
+async def test_late_execution_cannot_seed_replacement_runtime(source_seal_case):
+    storage = source_seal_case.saver._storage.storage
+    key = source_seal_case.owner.session_id, source_seal_case.owner.thread_id
+    storage.bind_thread_runtime(*key, "runtime-1")
+    async with storage.execution_connections(*key):
+        with storage.write_connection(*key) as first:
+            pass
+        await storage.release_thread_runtime(*key, 1)
+        storage.bind_thread_runtime(*key, "runtime-2")
+        with storage.read_connection(*key) as late:
+            pass
+    for connection in (first, late):
+        with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+            connection.execute("SELECT 1")
+    await storage.release_thread_runtime(*key, 2)

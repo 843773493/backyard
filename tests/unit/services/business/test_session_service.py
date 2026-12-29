@@ -149,6 +149,17 @@ class TestSessionService:
         return receipt
 
     @pytest.mark.asyncio
+    async def test_new_work_does_not_load_navigation_ancestors(self, monkeypatch: pytest.MonkeyPatch):
+        session_id = (await self.service.create(SessionCreateRequest(title="新输入准入"))).session_id
+        thread_id = await self.service.resolve_main_thread(session_id)
+        monkeypatch.setattr(
+            self.path_resolver.catalog_store, "read_node_with_session_parent",
+            lambda *_: pytest.fail("新工作准入不应构造导航投影"),
+        )
+        async with self.service.session_write_admission(session_id, thread_id=thread_id):
+            self.service.assert_new_work(session_id, thread_id)
+
+    @pytest.mark.asyncio
     async def test_message_stream_retirement_allows_session_writes(self):
         session_id = (await self.service.create(SessionCreateRequest(title="过程回收"))).session_id
         holder = self.service.message_stream_retirement_holder

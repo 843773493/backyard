@@ -11,7 +11,8 @@ runtime 只打开当前 activation schema，否则 fail closed。
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import replace
 from functools import lru_cache
 
@@ -56,6 +57,7 @@ from app.services.infrastructure.rollout_context.activation.lineage import (
 from app.services.infrastructure.rollout_context.activation.reads import (
     ResourceActivationReadMixin,
     binding_assembly_id,
+    require_activation_read_schema,
 )
 from app.services.infrastructure.rollout_context.activation.schema import (
     require_resource_activation_schema,
@@ -154,8 +156,8 @@ class ResourceActivationStore(ResourceActivationReadMixin):
         snapshot: ResourceActivationSnapshotRef,
         *,
         checkpoint_ns: str = "",
-    ) -> DetailRef:
-        """先把受保护 lineage manifest 写入 body store，返回 typed DetailRef。
+    ) -> tuple[DetailRef, bool]:
+        """取得 lineage 正文引用及该快照是否已发布。
 
         正文是内容寻址的不可变文件；catalog 事务失败不会提交半绑定。parent 由独立冻结入口先提交。
         """
@@ -166,31 +168,44 @@ class ResourceActivationStore(ResourceActivationReadMixin):
         ), self._storage.storage._connect(
             thread_id, checkpoint_ns, session_id=session_id, read_only=True,
         ) as connection:
+            self._storage.storage._require_current_rollout_format(connection)
             self.require_schema(connection)
-            self._require_execution(connection, snapshot)
-            existing = self._select_existing(
-                connection, session_id=session_id, thread_id=thread_id,
-                activation_snapshot_id=snapshot.activation_snapshot_id,
-            )
+            existing = self._registered_lineage(connection, snapshot, checkpoint_ns)
             if existing is not None:
-                return self._reuse_existing(
-                    existing, snapshot=snapshot, digest=lineage_manifest_digest(snapshot),
-                )
-            # 同一 Thread 连续激活可共用原样相同的来源清单。只查最近一次，避免搜索历史。
-            previous = connection.execute(
-                "SELECT detail.detail_ref, facts.lineage_manifest_digest "
-                "FROM resource_activation_snapshots snapshot "
-                "JOIN resource_activation_snapshot_facts facts USING(facts_id) "
-                "JOIN context_plan_details detail ON detail.detail_ref=snapshot.lineage_detail_ref "
-                "WHERE snapshot.rowid=(SELECT rowid "
-                "FROM resource_activation_snapshots ORDER BY rowid DESC LIMIT 1) "
-                "AND snapshot.session_id=? AND snapshot.thread_id=? AND snapshot.payload_retired=0 "
-                "AND detail.checkpoint_ns=? AND detail.detail_kind=? "
-                "AND detail.source_revision=facts.lineage_manifest_digest AND detail.status='available'",
-                (session_id, thread_id, checkpoint_ns, LINEAGE_DETAIL_KIND),
-            ).fetchone()
-            if previous is not None and previous[1] == lineage_manifest_digest(snapshot):
-                return _detail_ref_from_key(previous[0], field="lineage_detail_ref")
+                return existing
+        return self._write_lineage(snapshot, checkpoint_ns), False
+
+    def _registered_lineage(
+        self, connection: sqlite3.Connection, snapshot: ResourceActivationSnapshotRef, checkpoint_ns: str,
+    ) -> tuple[DetailRef, bool] | None:
+        session_id, thread_id = snapshot.owner_session_id, snapshot.owner_thread_id
+        self._require_execution(connection, snapshot)
+        existing = self._select_existing(
+            connection, session_id=session_id, thread_id=thread_id,
+            activation_snapshot_id=snapshot.activation_snapshot_id,
+        )
+        if existing is not None:
+            return self._reuse_existing(
+                existing, snapshot=snapshot, digest=lineage_manifest_digest(snapshot),
+            ), True
+        # 同一 Thread 连续激活可共用原样相同的来源清单。只查最近一次，避免搜索历史。
+        previous = connection.execute(
+            "SELECT detail.detail_ref, facts.lineage_manifest_digest "
+            "FROM resource_activation_snapshots snapshot "
+            "JOIN resource_activation_snapshot_facts facts USING(facts_id) "
+            "JOIN context_plan_details detail ON detail.detail_ref=snapshot.lineage_detail_ref "
+            "WHERE snapshot.rowid=(SELECT rowid "
+            "FROM resource_activation_snapshots ORDER BY rowid DESC LIMIT 1) "
+            "AND snapshot.session_id=? AND snapshot.thread_id=? AND snapshot.payload_retired=0 "
+            "AND detail.checkpoint_ns=? AND detail.detail_kind=? "
+            "AND detail.source_revision=facts.lineage_manifest_digest AND detail.status='available'",
+            (session_id, thread_id, checkpoint_ns, LINEAGE_DETAIL_KIND),
+        ).fetchone()
+        if previous is not None and previous[1] == lineage_manifest_digest(snapshot):
+            return _detail_ref_from_key(previous[0], field="lineage_detail_ref"), False
+        return None
+
+    def _write_lineage(self, snapshot: ResourceActivationSnapshotRef, checkpoint_ns: str) -> DetailRef:
         body_ref = self._lineage_body.write_lineage_manifest(
             owner_session_id=snapshot.owner_session_id,
             owner_thread_id=snapshot.owner_thread_id,
@@ -309,50 +324,59 @@ class ResourceActivationStore(ResourceActivationReadMixin):
                 facts_id,
             ),
         )
-        for binding in snapshot.bindings:
-            connection.execute(
-                "INSERT INTO resource_activation_bindings "
-                f"({','.join(BINDING_COLUMNS)}) VALUES "
-                f"({','.join('?' for _ in BINDING_COLUMNS)})",
-                (
-                    snapshot.owner_session_id,
-                    snapshot.owner_thread_id,
-                    snapshot.activation_snapshot_id,
-                    binding.activation_ordinal,
-                    binding.resource_id,
-                    binding.display_uri,
-                    binding.resource_kind,
-                    binding.owner_scope,
-                    binding.facet,
-                    binding.revision,
-                    binding.availability,
-                    binding.content_length,
-                    binding.content_hash,
-                    binding.effective_boundary,
-                    binding.captured_registry_generation,
-                    binding.source_lineage_digest,
-                    (
-                        _detail_ref_key(binding.snapshot_ref, field="snapshot_ref")
-                        if binding.snapshot_ref is not None
-                        else None
-                    ),
-                    (
-                        _detail_ref_key(binding.detail_ref, field="detail_ref")
-                        if binding.detail_ref is not None
-                        else None
-                    ),
-                ),
-            )
+        connection.executemany(
+            "INSERT INTO resource_activation_bindings "
+            f"({','.join(BINDING_COLUMNS)}) VALUES ({','.join('?' for _ in BINDING_COLUMNS)})",
+            self._binding_rows(snapshot),
+        )
         if connection.execute(
             "SELECT 1 FROM resource_activation_bindings binding "
             "LEFT JOIN context_plan_details detail USING(detail_ref) "
             "WHERE binding.session_id=? AND binding.thread_id=? AND binding.activation_snapshot_id=? "
             "AND json_extract(binding.detail_ref,'$.assembly_id')=? "
             "AND (detail.status IS NOT 'available' OR detail.source_revision IS NOT binding.content_hash "
-            "OR detail.content_length IS NOT binding.content_length) LIMIT 1",
-            (snapshot.owner_session_id, snapshot.owner_thread_id, snapshot.activation_snapshot_id, RESOURCE_BODY_OWNER),
+            "OR detail.content_length IS NOT binding.content_length OR typeof(detail.payload)<>'blob' "
+            "OR detail.session_id<>binding.session_id OR detail.thread_id<>binding.thread_id "
+            "OR detail.checkpoint_ns IS NOT (SELECT checkpoint_ns FROM context_plan_details WHERE detail_ref=?) "
+            "OR detail.detail_kind<>'resource_activation_payload' "
+            "OR detail.protection<>'protected' OR detail.required<>1 OR detail.sensitive<>1) LIMIT 1",
+            (snapshot.owner_session_id, snapshot.owner_thread_id, snapshot.activation_snapshot_id, RESOURCE_BODY_OWNER, lineage_key),
         ).fetchone():
             raise ResourceActivationStoreError(HASH_MISMATCH_CODE, "共享资源正文缺失或与冻结 binding 不一致")
+
+    @staticmethod
+    def _binding_rows(snapshot: ResourceActivationSnapshotRef) -> tuple[tuple[object, ...], ...]:
+        return tuple((
+            snapshot.owner_session_id, snapshot.owner_thread_id, snapshot.activation_snapshot_id,
+            binding.activation_ordinal, binding.resource_id, binding.display_uri, binding.resource_kind,
+            binding.owner_scope, binding.facet, binding.revision, binding.availability, binding.content_length,
+            binding.content_hash, binding.effective_boundary, binding.captured_registry_generation,
+            binding.source_lineage_digest,
+            _detail_ref_key(binding.snapshot_ref, field="snapshot_ref") if binding.snapshot_ref else None,
+            _detail_ref_key(binding.detail_ref, field="detail_ref") if binding.detail_ref else None,
+        ) for binding in snapshot.bindings)
+
+    def require_execution_snapshot(self, expected: ResourceActivationSnapshotRef, *, checkpoint_ns: str) -> None:
+        """热执行已有完整的冻结对象，按写入时的同一行编码核对，不重建第二套对象。"""
+        owner = expected.owner_session_id, expected.owner_thread_id
+        with self._storage.storage.open_read_snapshot(*owner, checkpoint_ns) as read:
+            require_activation_read_schema(read)
+            raw = self._read_raw_snapshot(
+                read.connection, session_id=owner[0], thread_id=owner[1],
+                activation_snapshot_id=expected.activation_snapshot_id,
+            )
+            record = raw["record"]
+            assert isinstance(record, dict)
+            digest = lineage_manifest_digest(expected)
+            ref = self._reuse_existing(record, snapshot=expected, digest=digest)
+            ref.require_owner(*owner)
+            if raw["parent"] is not None or raw["binding_rows"] != self._binding_rows(expected):
+                raise ResourceActivationStoreError(SNAPSHOT_CONFLICT_CODE, "Provider snapshot 与已冻结的来源行不一致")
+            _, stored_digest = self._lineage_body.read_indexed_lineage(
+                detail_ref=ref, checkpoint_ns=checkpoint_ns, storage_owner=owner, snapshot=read,
+            )
+            if stored_digest != digest:
+                raise ResourceActivationStoreError(HASH_MISMATCH_CODE, "Provider snapshot 与已冻结的 lineage 不一致")
 
     def save_snapshot(
         self,
@@ -369,44 +393,48 @@ class ResourceActivationStore(ResourceActivationReadMixin):
 
         if not isinstance(snapshot, ResourceActivationSnapshotRef):
             raise TypeError("save_snapshot 只接受 domain ResourceActivationSnapshotRef")
-        session_id = snapshot.owner_session_id
-        thread_id = snapshot.owner_thread_id
-        with self._storage.storage._lock(
-            thread_id, checkpoint_ns, session_id=session_id
-        ), self._storage.storage._connect(
-            thread_id, checkpoint_ns, session_id=session_id
-        ) as connection:
-            self._storage.storage._require_current_rollout_format(connection)
-            self.require_schema(connection)
-            self._require_execution(connection, snapshot)
-            existing = self._select_existing(
-                connection,
-                session_id=session_id,
-                thread_id=thread_id,
-                activation_snapshot_id=snapshot.activation_snapshot_id,
-            )
-            if existing is not None:
-                return self._reuse_existing(
-                    existing,
-                    snapshot=snapshot,
-                    digest=lineage_manifest_digest(snapshot),
-                )
+        with self._storage.storage._path_resolver.thread_resolution_scope():
+            return self._save_resolved(snapshot, checkpoint_ns)
+
+    def _save_resolved(self, snapshot: ResourceActivationSnapshotRef, checkpoint_ns: str) -> DetailRef:
+        session_id, thread_id = snapshot.owner_session_id, snapshot.owner_thread_id
+        storage = self._storage.storage
+
+        @contextmanager
+        def transaction() -> Iterator[sqlite3.Connection]:
+            with (
+                storage._lock(thread_id, checkpoint_ns, session_id=session_id),
+                storage._connect(thread_id, checkpoint_ns, session_id=session_id) as connection,
+            ):
+                storage._require_current_rollout_format(connection)
+                self.require_schema(connection)
+                connection.execute("BEGIN IMMEDIATE")
+                yield connection
+
+        def publish(connection: sqlite3.Connection, body: DetailRef) -> DetailRef:
+            self.persist_snapshot(connection, snapshot, lineage_detail_ref=body)
+            connection.commit()
+            # 仅同一执行刚写入的不可变对象可直接交给图；冷恢复与重复登记仍需读库核对。
+            if (not checkpoint_ns and snapshot.snapshot_kind == "execution"
+                    and connection.execution is not None and connection.execution.owner == (session_id, thread_id)):
+                connection.execution.committed_activation = snapshot
+            return body
+
+        # 常规续聊在同一写事务核验并提交。重复登记子快照不重新发布其父快照。
+        with transaction() as connection:
+            registered = self._registered_lineage(connection, snapshot, checkpoint_ns)
+            if registered is not None:
+                body_ref, published = registered
+                if published:
+                    return body_ref
+                if snapshot.parent is None:
+                    return publish(connection, body_ref)
+        # 首次保存来源正文和父快照都必须在原锁外完成，重新取得事务后再核对身份。
         if snapshot.parent is not None:
             self.save_snapshot(snapshot.parent, checkpoint_ns=checkpoint_ns)
-        body_ref = self.prepare_lineage(snapshot, checkpoint_ns=checkpoint_ns)
-        with self._storage.storage._lock(
-            thread_id, checkpoint_ns, session_id=session_id
-        ), self._storage.storage._connect(
-            thread_id, checkpoint_ns, session_id=session_id
-        ) as connection:
-            self._storage.storage._require_current_rollout_format(connection)
-            self.require_schema(connection)
-            connection.execute("BEGIN IMMEDIATE")
-            self.persist_snapshot(
-                connection, snapshot, lineage_detail_ref=body_ref
-            )
-            connection.commit()
-        return body_ref
+        body_ref = registered[0] if registered is not None else self._write_lineage(snapshot, checkpoint_ns)
+        with transaction() as connection:
+            return publish(connection, body_ref)
 
     @staticmethod
     def _require_execution(

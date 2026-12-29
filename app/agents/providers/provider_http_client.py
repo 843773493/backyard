@@ -94,14 +94,15 @@ def _plain_json(body: object, field: str, *, large_only: bool) -> bool:
         nonlocal remaining, chars, large
         # 字符串的键和值都已按字符计入，只需覆盖两对引号、冒号和逗号。
         # 其它值保留 64 位整数、容器和分隔符的最坏开销。小批路径仍限制 4096 项。
-        remaining -= 16 if not large_only and type(value) is str else 32
+        kind = type(value)
+        remaining -= 16 if not large_only and kind is str else 32
         if remaining < 0 or depth > 24:
             return False
-        if type(value) is str:
+        if kind is str:
             chars += len(value)
             large |= len(value) >= _MIN_LARGE_TEXT
             return True
-        if isinstance(value, dict) and (type(value) is dict or is_frozen_json_container(value)):
+        if kind is dict or (isinstance(value, dict) and is_frozen_json_container(value)):
             for key, child in value.items():
                 if not large_only and key in {"cache_control", "prompt_cache_breakpoint", "file_id"}:
                     return False
@@ -109,10 +110,13 @@ def _plain_json(body: object, field: str, *, large_only: bool) -> bool:
                     return False
                 chars += len(key)
             return True
-        if isinstance(value, list) and (type(value) is list or is_frozen_json_container(value)):
-            return all(check(child, depth + 1) for child in value)
+        if kind is list or (isinstance(value, list) and is_frozen_json_container(value)):
+            for child in value:
+                if not check(child, depth + 1):
+                    return False
+            return True
         # 原 SDK 拒绝非有限数，有限浮点的指数写法也可能不同。
-        return value is None or type(value) is bool or (type(value) is int and -(2**63) <= value < 2**63)
+        return value is None or kind is bool or (kind is int and -(2**63) <= value < 2**63)
 
     # 消息短时跳过整个工具目录。其余值只检查 SDK 最终交付的一份容器。
     if not check(items, 1) or (large_only and not large):

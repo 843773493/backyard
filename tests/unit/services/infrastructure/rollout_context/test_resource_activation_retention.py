@@ -38,6 +38,7 @@ from app.domain.itemized.hashing import sha256_jcs
 from app.domain.itemized.identity.detail_ref import DetailRef
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.domain.itemized.resource_activation import (
+    FrozenResourceBody,
     ResourceActivationPolicySnapshot,
     ResourceActivationSnapshotRef,
     ResourceMemberBinding,
@@ -114,7 +115,7 @@ def _activation_snapshot(
     body_ref = ResourceActivationBodyStore(saver._storage, saver._detail_store).write_resource_bodies(
         owner_session_id=binding.session_id,
         owner_thread_id=binding.thread_id,
-        payloads=({'payload': 'resource-body'},),
+        payloads=(FrozenResourceBody({'payload': 'resource-body'}),),
         checkpoint_ns='',
     )[0][0]
     body_record = saver._storage.assemblies.get_context_plan_detail(

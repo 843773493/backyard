@@ -30,6 +30,7 @@ from app.services.infrastructure.rollout_context.storage.catalog.message_groups 
     read_message_group,
 )
 from app.services.infrastructure.rollout_context.storage.catalog.view_membership import (
+    InputAppend,
     ViewCatalog,
 )
 from app.services.infrastructure.rollout_context.storage.primitives import MessageCodec
@@ -57,6 +58,7 @@ class MessageDelta:
     prefix: int
     groups: Mapping[str, tuple[CanonicalItemRecord, ...]]
     verified_append: bool = False
+    root: InputAppend | None = None
 
 
 @dataclass
@@ -165,22 +167,28 @@ def prepare_messages(
         locator_sequences = read_locator_sequences()
         read_locator_sequences = None
         # 冷启动可能读入视图外的新消息。只对同一写入窗口已接纳、无替换的追加复用父组。
-        if len(locator_sequences) == delta.prefix:
-            if delta.verified_append:
-                start = delta.prefix
-            else:
-                parent_ids = json.loads(connection.execute(
-                    "SELECT json_group_array(message.message_id ORDER BY selected.key) FROM json_each(?) selected "
-                    "JOIN messages message ON message.message_sequence=selected.value",
-                    (canonical_json_text(locator_sequences),),
-                ).fetchone()[0])
-                if parent_ids == [codec.message_id(messages[i], i) for i in range(delta.prefix)]:
-                    start = delta.prefix
-            if start:
-                batch = inherit_message_selection(
-                    connection, sequences=list(locator_sequences), history_view_id=parent_history,
-                    next_item_sequence=next_item_sequence, last_message_sequence=last_message_sequence, owner=owner,
-                )
+        if delta.verified_append and len(locator_sequences) == delta.prefix:
+            start = delta.prefix
+        elif not delta.verified_append:
+            # 新执行可能补入已接收的根，或仅替换最后一条消息。核对冻结父视图的
+            # 精确 anchor 后继承公共前缀，同 ID 的另一版本不能借用旧引用。
+            candidates = locator_sequences[:delta.prefix]
+            rows = connection.execute(
+                "SELECT selected.key, message.message_id, item.item_id FROM json_each(?) selected "
+                "CROSS JOIN messages message ON message.message_sequence=selected.value "
+                "CROSS JOIN item_catalog item USING(jsonl_offset,jsonl_length) ORDER BY selected.key",
+                (canonical_json_text(candidates),),
+            )
+            for index, message_id, item_id in rows:
+                if (index != start or message_id != codec.message_id(messages[index], index)
+                        or canonical_message_anchor(messages[index]) != item_id):
+                    break
+                start += 1
+        if start:
+            batch = inherit_message_selection(
+                connection, sequences=list(locator_sequences[:start]), history_view_id=parent_history,
+                next_item_sequence=next_item_sequence, last_message_sequence=last_message_sequence, owner=owner,
+            )
     offset = start if delta and delta.verified_append else 0
     canonical_message_ids = [codec.message_id(messages[i], i) for i in range(offset, len(messages))]
     if len(set(canonical_message_ids)) != len(canonical_message_ids):

@@ -59,9 +59,8 @@ if TYPE_CHECKING:
 class RolloutCheckpointRuntime:
     """为一个工作区后端组装并持有唯一的 rollout 组件集合。
 
-    该对象不是会话级对象，也不是 SQLite connection 池。它只共享工作区级
-    的路径解析、storage 协调器、reader、writer 和 LangGraph saver；具体会话
-    的 SQLite connection 与读快照仍由调用期间按 session_id 创建和关闭。
+    工作区清理调度库只保留一个空闲连接，随工作区关闭。各 Thread 的连接
+    和读快照分别由其运行时和实际读取操作持有。
     """
 
     def __init__(
@@ -109,6 +108,9 @@ class RolloutCheckpointRuntime:
             read_memory_view=read_memory_view,
             read_user_instructions=read_user_instructions,
         )
+
+    def close(self) -> None:
+        self._history_schedule.close()
 
     async def prune_rollout_history_storage(self, *, background_tasks: BackgroundTaskRegistryProtocol) -> int:
         """尝试一批到期 Thread，单条故障不会妨碍其他候选。"""

@@ -51,13 +51,13 @@ bun run worktree artifact <task_name>
 bun run worktree archive dev <task_name> --checked-references
 ```
 
-`sync --ref` 在主 worktree 解析并冻结提交，不读取主树暂存或未提交内容；只允许快进，分叉、目标存在暂存改动或未完成的 merge/rebase/cherry-pick/revert 时，在写入前拒绝。dev 与实验 checkout 可接管有原同步记录且内容吻合的旧文件同步状态；目标未涉及的独有编辑、本地配置与 Home 保留。
+`sync --ref` 在主 worktree 解析并冻结提交，源码只取该提交，固定 dev 的未跟踪 `.env` 单独同步；只允许快进，分叉、目标存在暂存改动或未完成的 merge/rebase/cherry-pick/revert 时，在写入前拒绝。dev 与实验 checkout 可接管有原同步记录且内容吻合的旧文件同步状态；目标未涉及的独有编辑、其它本地配置与 Home 保留。
 
 固定 release 只接受 `sync --ref`。命令核验干净源码、detached HEAD 和子模块，在原路径快进，并按候选提交初始化或更新子模块。父树和子模块均核验成功后才登记发布候选 SHA。本地产物保留，移除或替换已存在的子模块路径需要单独处理原目录。子模块更新失败时，解决 Git 报错后可用同一候选重试；登记完成前发布检查会拒绝这个工作树。
 
-文件切片的路径相对主 worktree，支持新增、删除、二进制及普通文件模式；不接受目录、符号链接或未跟踪的忽略文件。未提交改动只从共享主 worktree 读取。`--files-from` 接受 JSON 字符串数组，与位置文件参数及 `--ref` 互斥；Git 路径清单在内部通过 NUL stdin 批量传递，不放入超长命令参数。同步回执只返回模式、来源／目标提交、选中文件数和是否变化，不输出全部路径或补丁，保持 CLI JSON 完整且有界；`file_count` 包括选中但内容已一致的文件，`changed` 表示工作文件或目标 HEAD 是否变化。
+文件切片的路径相对主 worktree，支持新增、删除、二进制及普通文件模式；不接受目录、符号链接或未跟踪的忽略文件。未提交改动只从共享主 worktree 读取。`--files-from` 接受 JSON 字符串数组，与位置文件参数及 `--ref` 互斥；Git 路径清单在内部通过 NUL stdin 批量传递，不放入超长命令参数。同步回执只返回模式、来源／目标提交、选中文件数和是否变化，不输出全部路径或补丁，保持 CLI JSON 完整且有界；`file_count` 包括选中但内容已一致的文件，`changed` 包括工作文件、固定 dev 的 `.env` 或目标 HEAD 的变化。
 
-`sync` 只同步源码，不安装依赖、不转换配置或数据库、不重启实例，也不读取依赖初始化配置；成功不代表运行数据已兼容或服务已就绪。`--scopes=` 仅供 create/setup 选择依赖初始化范围，`--no-setup` 仅供 create 跳过初始化且不跳过本地配置复制；其它命令拒绝这些选项。配置来自主树 `configs/worktree_inline.jsonc`，本机覆盖为忽略的 `configs/worktree_local.jsonc`，数组整体替换、对象递归合并并由 schema 校验。
+`sync` 同步源码，固定 dev 还会同步根 `.env`。它不安装依赖、不转换配置或数据库、不重启实例，也不读取依赖初始化配置；成功不代表运行数据已兼容或服务已就绪。`--scopes=` 仅供 create/setup 选择依赖初始化范围，`--no-setup` 仅供 create 跳过初始化且不跳过本地配置复制；其它命令拒绝这些选项。配置来自主树 `configs/worktree_inline.jsonc`，本机覆盖为忽略的 `configs/worktree_local.jsonc`，数组整体替换、对象递归合并并由 schema 校验。
 
 | 能力 | 约束 |
 | --- | --- |
@@ -78,7 +78,8 @@ bun run worktree archive dev <task_name> --checked-references
 本次约定已授权新建本机 dev/实验 worktree 时默认复制根 worktree 的必要本地配置，无需每次重新确认：
 
 - 默认清单为根 `.env`、`.env.*` 中未被 Git 跟踪的真实配置，以及 `configs/` 内的 `*_local.jsonc`；清单可在 worktree_local 中扩展这些命名的配置文件。Git 跟踪的模板与默认配置随 base ref 检出，不用根文件覆盖它们。
-- 复制采用独立普通文件，保留必要权限；只报告相对路径和复制结果，不打印值、不纳入补丁/提交。目标已有本地修改时拒绝覆盖。配置缺失不从真实用户 Home 猜测补齐。
+- 固定 dev 的 `.env` 以主工作树为准。create、setup、文件同步和提交同步都按原字节刷新独立副本，`workspace dev start` 在启动前同时刷新该副本和固定 dev Home 的 `config/.env`。只在根 `.env` 编辑，重启后生效。两个 checkout 都必须忽略该文件，密钥不进入 Git 或回执。status、stop、实验实例和 release 不执行这项刷新。
+- 其它配置采用独立普通文件，保留必要权限；只报告相对路径和复制结果，不打印值、不纳入补丁/提交。目标已有本地修改时拒绝覆盖。配置缺失不从真实用户 Home 猜测补齐。
 - 复制本地配置不复制运行状态。不得顺带复制用户或开发 Home、`.bkyd/`、会话、数据库、身份、授权账本、实例锁、进程记录或证书私钥；确需数据迁移时另按其授权与原生身份核验处理。
 - 复制配置中的 Home、工作区、端口与远程目标不能直接继承为启动选择；启动器必须显式核对并绑定本实例。release 不自动接收开发配置，使用部署账户的标准 Home 和明确部署配置。
 - 本机复制授权不扩展到 SSH、Docker 或其他机器；远端 `.env` 同步仍遵守跨平台目标的明确授权规则。

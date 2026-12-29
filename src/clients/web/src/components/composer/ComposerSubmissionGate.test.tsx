@@ -304,12 +304,12 @@ describe("Composer 提交闸门：同一次提交不得被重复触发", () => {
     installComposerEnvironment();
     const sent: string[] = [];
     const renderer = await mountComposer(appState(), baseActions({
-      sendMessage: async (content, _attachments, _policy, _skills, operationId, composerScope) => {
+      sendMessage: async (content, _attachments, _policy, _skills, operationId, composerScope, _onFrozen, source) => {
         sent.push(content);
         await freezeMessageSubmission({ workspaceKey: WORKSPACE_KEY, sessionId: SESSION_ID, threadId: THREAD_ID }, {
           operation_id: operationId!, message: { role: "user", content },
           run: { mode: "single_agent", response_mode: "stream", async: true, delivery: "after_execution" },
-        }, composerScope);
+        }, composerScope, source);
         throw new MessageSubmissionUnknownError(operationId!, new TypeError("连接在回执前中断"));
       },
     }));

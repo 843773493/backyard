@@ -63,7 +63,7 @@
           "default": {
             "name": "通用方案",
             "primary": {
-              "provider_id": "backup_3",
+              "provider_id": "hyf_newapi",
               "model_id": "deepseek-flash"
             },
             "fallbacks": [
@@ -76,8 +76,8 @@
                 "model_id": "default"
               },
               {
-                "provider_id": "backup_3",
-                "model_id": "default"
+                "provider_id": "hyf_newapi",
+                "model_id": "gpt-6-luna"
               },
               {
                 "provider_id": "backup_4",
@@ -125,19 +125,19 @@
             },
             "config_ref": "#/profiles/provider.backup_2"
           },
-          "backup_3": {
-            "name": "New API",
+          "hyf_newapi": {
+            "name": "hyf_newapi",
             "models": {
-              "default": {
-                "model": "gpt-6-luna",
-                "config_ref": "#/profiles/model.backup_3.default"
-              },
               "deepseek-flash": {
                 "model": "deepseek-flash",
-                "config_ref": "#/profiles/model.backup_3.deepseek-flash"
+                "config_ref": "#/profiles/model.hyf_newapi.deepseek-flash"
+              },
+              "gpt-6-luna": {
+                "model": "gpt-6-luna",
+                "config_ref": "#/profiles/model.hyf_newapi.gpt-6-luna"
               }
             },
-            "config_ref": "#/profiles/provider.backup_3"
+            "config_ref": "#/profiles/provider.hyf_newapi"
           },
           "backup_4": {
             "name": "Codex（ChatGPT 登录）",
@@ -344,24 +344,22 @@
         }
       }
     },
-    "provider.backup_3": {
+    "provider.hyf_newapi": {
       "extends": "context:workspace",
       "settings": {
         "model_options": {
           "endpoint": "https://newapi.hyf2333.top/v1",
           "custom_llm_provider": "openai",
-          "api_mode": {
-            "protocol": "responses"
-          },
-          "api_key": "${CCTQ_API_KEY}"
+          "api_key": "${HYF_API_KEY}"
         }
       }
     },
-    "model.backup_3.default": {
-      "extends": "context:provider/backup_3",
+    "model.hyf_newapi.gpt-6-luna": {
+      "extends": "context:provider/hyf_newapi",
       "settings": {
         "model_options": {
           "api_mode": {
+            "protocol": "responses",
             "model_info": {
               "supports_vision": true,
               "supports_function_calling": true,
@@ -429,8 +427,8 @@
         }
       }
     },
-    "model.backup_3.deepseek-flash": {
-      "extends": "context:provider/backup_3",
+    "model.hyf_newapi.deepseek-flash": {
+      "extends": "context:provider/hyf_newapi",
       "settings": {
         "model_options": {
           "api_mode": {
@@ -444,7 +442,6 @@
               "reasoning_content": true
             }
           },
-          "api_key": "${HYF_NEW_API_KEY}",
           "request_options": {
             "parameters": {
               "reasoning_effort": "xhigh"

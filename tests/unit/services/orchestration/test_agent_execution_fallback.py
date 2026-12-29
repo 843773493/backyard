@@ -7,6 +7,7 @@ from contextvars import ContextVar
 from dataclasses import replace
 from functools import partial
 from pathlib import Path
+from threading import Event
 from typing import ClassVar
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -50,6 +51,7 @@ from app.domain.itemized.hashing import canonical_json_bytes, sha256_jcs
 from app.domain.itemized.identity.detail_ref import DetailRef
 from app.domain.itemized.identity.item_projection import ItemProjectionIdentity
 from app.domain.itemized.records import CanonicalItemRecord
+from app.domain.itemized.resource_activation import FrozenResourceBody
 from app.schemas.gateway.secrets import ResolvedSecret
 from app.schemas.internal_v2.communication import ThreadMessageToolReceipt
 from app.services.business.communication.addresses import GlobalThreadAddress
@@ -261,11 +263,11 @@ class _ActivationBodyStore:
         *,
         owner_session_id: str,
         owner_thread_id: str,
-        payloads: Sequence[object],
+        payloads: Sequence[FrozenResourceBody],
         checkpoint_ns: str,
     ) -> tuple[tuple[DetailRef, str, int], ...]:
         expected = sorted(self._expected.items(), key=lambda item: item[1][0])
-        assert list(payloads) == [payload for _resource, (_ordinal, payload) in expected]
+        assert [item.value for item in payloads] == [payload for _resource, (_ordinal, payload) in expected]
         if not all((owner_session_id, owner_thread_id)):
             raise AssertionError("activation body 缺少完整 session/thread owner")
         if checkpoint_ns != "":
@@ -337,7 +339,7 @@ def agent_execution_dependencies(
     }
     config_service.get_agent_behavior.side_effect = lambda _agent: config_service.get_agent_runtime_config.return_value
     config_service.expand_llm_model.side_effect = lambda model: model
-    config_service.get_agent_tool_config.return_value = {"custom": [], "denylist": []}
+    config_service.enabled_custom_tool_names.return_value = frozenset()
     config_service.resolve_agent_tool_policy.return_value.enabled_names = frozenset(
         {"test_tool_2"}
     )
@@ -402,8 +404,8 @@ def agent_execution_dependencies(
     saver.execution_queue_record.return_value.input.model_plan_id = "default"
     saver.execution_queue_record.return_value.input.reasoning_effort = None
     saver.execution_queue_record.return_value.claim_generation = 1
-    saver.execution_model_plan_binding.side_effect = lambda _admission, *, checkpoint_ns, binding=None: (
-        binding if binding is not None else config_service.freeze_model_plan_binding("test_agent", "default")
+    saver.execution_model_plan_binding.side_effect = lambda _admission, *, checkpoint_ns, freeze=None: (
+        freeze() if freeze is not None else config_service.freeze_model_plan_binding("test_agent", "default")
     )
     saver.execution_admission.side_effect = read_execution_admission
     saver.internal_execution_interrupt.return_value = None
@@ -517,13 +519,16 @@ def agent_execution_dependencies(
         assert message_id
         on_finalize(AIMessage(id=message_id, content="已提交的原输出"))
 
-    monkeypatch.setattr(
-        "app.services.orchestration.execution_step.runner.checkpoint_accepted_execution_input",
-        MagicMock(side_effect=lambda **kwargs: AcceptedExecutionInput(
-            *saver.accepted_user_message(kwargs["session_id"], thread_id=kwargs["thread_id"], job_id=kwargs["job_id"], message_id=kwargs["message_id"]),
-            checkpointed=True,
-        )),
-    )
+    def consume_input(**kwargs):
+        admission, message = saver.accepted_user_message(
+            kwargs["session_id"], thread_id=kwargs["thread_id"], job_id=kwargs["job_id"], message_id=kwargs["message_id"],
+        )
+        record = saver.execution_queue_record.return_value
+        record.cursor.admission = admission
+        kwargs["on_queued"](record)
+        return AcceptedExecutionInput(admission, message, checkpointed=True)
+
+    monkeypatch.setattr("app.services.orchestration.execution_step.runner.checkpoint_accepted_execution_input", consume_input)
     monkeypatch.setattr(
         "app.services.orchestration.execution_step.runner.finalize_assistant_checkpoint",
         finalize_original,
@@ -1018,7 +1023,7 @@ async def test_cross_session_question_retries_until_correlated_tool_reply(
 
     assert result == "已通过会话工具回复"
     assert len(input_messages) == 2
-    assert input_messages[1] == []
+    assert input_messages == [[], []]
     retry = agent_execution_dependencies["dependency_provider"].get_checkpointer.return_value.register_execution_source.call_args.kwargs["message"]
     assert retry.metadata["source"] == "session_question_reply_retry"
 
@@ -1333,7 +1338,7 @@ async def test_reasoning_only_response_retries_with_system_reminder(stream_agent
 
     assert result == "OK"
     assert len(input_messages) == 2
-    assert input_messages[1] == []
+    assert input_messages == [[], []]
     retry = agent_execution_dependencies["dependency_provider"].get_checkpointer.return_value.register_execution_source.call_args.kwargs["message"]
     assert retry.metadata["source"] == "empty_response_retry"
 
@@ -1361,7 +1366,11 @@ async def test_requested_custom_tool_missing_result_retries_with_system_reminder
         "system_prompt": "test",
         "runtime_identity_description": "",
     }
-    deps["config_service"].get_agent_tool_config.return_value = {
+    config = deps["config_service"]
+    config._last_enabled_custom = None
+    config._mcp_tool_names = None
+    config.enabled_custom_tool_names.side_effect = lambda agent: ConfigService.enabled_custom_tool_names(config, agent)
+    config.get_agent_tool_config.return_value = {
         "denylist": [],
         "custom": [
             {
@@ -1448,7 +1457,7 @@ async def test_requested_custom_tool_missing_result_retries_with_system_reminder
 
     assert result == "4568"
     assert len(input_messages) == 2
-    assert input_messages[1] == []
+    assert input_messages == [[], []]
     retry = agent_execution_dependencies["dependency_provider"].get_checkpointer.return_value.register_execution_source.call_args.kwargs["message"]
     assert retry.metadata["source"] == "missing_custom_tool_retry"
     assert retry.metadata["missing_tools"] == ["read_context", "test_tool_2", "web_search"]
@@ -2235,6 +2244,40 @@ async def test_job_timeout_cancel_closes_stream_as_timed_out(
         agent_execution_dependencies, writer,
         code="job_timeout", message="Job 因长时间没有真实进展而停止",
     )
+
+
+@pytest.mark.asyncio
+async def test_checkpoint_failure_after_open_settles_stream_before_dispatch(agent_execution_dependencies, monkeypatch):
+    from app.services.orchestration.execution_step import runner
+
+    deps = agent_execution_dependencies
+    consume = runner.checkpoint_accepted_execution_input
+    opened = Event()
+    stream = deps["message_stream_store"].open
+
+    async def open_stream(**kwargs):
+        opened.set()
+        return stream.return_value
+
+    def fail_checkpoint(**kwargs):
+        consume(**kwargs)
+        assert opened.wait(5)
+        raise RuntimeError("输入检查点提交失败")
+
+    stream.side_effect = open_stream
+    monkeypatch.setattr(runner, "checkpoint_accepted_execution_input", fail_checkpoint)
+    with (
+        patch("app.services.orchestration.agent_execution_service.assemble_agent") as assemble,
+        pytest.raises(RuntimeError, match="输入检查点提交失败"),
+    ):
+        await _run_accepted_step(
+            _build_agent_execution_service(deps), deps,
+            session_id="test", thread_id="thr_test", agent_id="test_agent", message="测试",
+            job_id="job_test", execution_binding=_user_execution_binding("job_test"),
+            message_id="msg_test", message_created_at="2026-07-14T00:00:00+00:00",
+        )
+    assemble.assert_not_called()
+    _assert_terminal_failure(deps, stream.return_value, code="execution_error", message="输入检查点提交失败")
 
 
 @pytest.mark.asyncio

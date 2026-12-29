@@ -10,6 +10,7 @@ from typing import Any, Literal
 from langchain.agents.middleware import AgentMiddleware
 from langchain_core.messages import ToolCall, ToolMessage
 from langchain_core.runnables import RunnableConfig
+from langchain_core.tools import StructuredTool, Tool
 from langgraph.prebuilt.tool_node import ToolCallRequest, ToolNode, ToolRuntime
 from langgraph.types import Command
 
@@ -181,10 +182,12 @@ def adapt_agent_tool_node(
     """在 SDK 发出工具终态事件之前统一处理工具主动声明的业务失败。"""
     # BaseTool 只转换 ToolException，并沿原 on_tool_end 发布配对结果。
     # 在 ToolNode 捕获会晚于 on_tool_error，实时事件将看不到该工具结果。
-    tools = [
-        tool if tool.handle_tool_error else tool.model_copy(update={"handle_tool_error": True})
-        for tool in node.tools_by_name.values()
-    ]
+    tools = []
+    for tool in node.tools_by_name.values():
+        # 这两类工具缺少 coroutine 时，LangChain 会把整个 invoke 连同开始回调移到工作线程。
+        if isinstance(tool, (StructuredTool, Tool)) and tool.coroutine is None:
+            raise TypeError(f"直接工具 {tool.name!r} 缺少异步入口，请提供 coroutine 以在执行事件循环中登记工具回调")
+        tools.append(tool if tool.handle_tool_error else tool.model_copy(update={"handle_tool_error": True}))
     return AgentToolNode(
         tools, name=node.name, direct_tool_enabled=direct_tool_enabled,
         tags=list(node.tags) if node.tags is not None else None,

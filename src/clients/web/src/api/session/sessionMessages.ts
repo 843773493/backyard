@@ -454,14 +454,16 @@ export async function sendUserMessage(
   beforeWrite?: () => void,
   composerScope?: string,
   onFrozen?: () => void,
-  waitingClientId?: string,
+  submissionSource?: import("../../state/composerDrafts/storage").ComposerSubmissionSource,
 ): Promise<ComposerInputAccepted> {
   if (!workspaceId || !threadId) throw new Error("可靠消息提交缺少固定工作区或 Thread 身份");
   // 消息提交只冻结稳定引用；本机粘贴内容和可变文件先走同一原始字节上传入口。
-  if (waitingClientId && attachments.some(file => !file.directory_uri || file.data_url)) {
+  if (typeof submissionSource === "string" && attachments.some(file => !file.directory_uri || file.data_url)) {
     throw new Error("原等待输入缺少已提交的附件引用");
   }
-  const frozenAttachments = await prepareSessionAttachments(port, sessionId, threadId, workspaceId, attachments, beforeWrite);
+  const frozenAttachments = attachments.length
+    ? await prepareSessionAttachments(port, sessionId, threadId, workspaceId, attachments, beforeWrite)
+    : [];
   const payload: MessageRunRequest = {
     operation_id: operationId,
     selection_revision: selectionRevision,
@@ -472,7 +474,7 @@ export async function sendUserMessage(
   };
   beforeWrite?.();
   const frozen = await freezeMessageSubmission({ workspaceKey: workspaceId, sessionId, threadId }, payload,
-    composerScope, waitingClientId);
+    composerScope, submissionSource);
   onFrozen?.();
   try {
     beforeWrite?.();

@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import { parseArgs } from "node:util";
 import { parseDevelopmentPortOffset } from "./development/environment.mjs";
 import { repositoryContext, requireManaged } from "./worktree/repository.mjs";
+import { syncDevEnvironment } from "./worktree/configuration.mjs";
 
 function parseArguments(args) {
   const { values, positionals } = parseArgs({ args, allowPositionals: true,
@@ -77,6 +78,9 @@ export function resolveWorkspaceTarget({ target, experimentPath, homeOverride, b
 export function main(args = process.argv.slice(2), cwd = process.cwd(), environment = process.env, run = spawnSync) {
   const parsed = parseArguments(args);
   const selected = resolveWorkspaceTarget({ ...parsed, cwd, environment });
+  if (selected.role === "dev" && parsed.action === "start") {
+    syncDevEnvironment(selected.context, selected.checkout, { startup: true });
+  }
   const command = [
     process.execPath,
     path.join(selected.frontendRoot, "scripts/launch/dev.mjs"),

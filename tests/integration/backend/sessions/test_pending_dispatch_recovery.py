@@ -199,7 +199,7 @@ async def test_real_pending_queue_retries_without_replacing_or_replaying_sibling
     pending_recovery_case: PendingRecoveryCase, monkeypatch: pytest.MonkeyPatch, failure: str,
 ) -> None:
     case = pending_recovery_case
-    original_version = case.store.snapshot_version
+    original_snapshot = case.jobs._existing_dispatch_snapshot
     version_reads: list[str | None] = []
     original_load = case.jobs._load_pending_records
     original_start = case.jobs._start_job_task
@@ -208,14 +208,16 @@ async def test_real_pending_queue_retries_without_replacing_or_replaying_sibling
     target = 1 if failure == "sibling_dispatch_projection" else 0
     fail_task = failure == "sibling_task"
 
-    async def read_version(session_id: str, *, thread_id: str | None = None) -> int:
+    async def project(job, *, version):
         nonlocal fail_projection
+        session_id, thread_id = job.session_id, job.thread_id
+        assert version == await case.store.snapshot_version(session_id, thread_id=thread_id)
         version_reads.append(thread_id)
         if fail_projection and thread_id == case.threads[target]:
             assert case.jobs._thread_current_job[(session_id, thread_id)] == case.queued[target][0]
             fail_projection = False
             raise OSError("injected queue snapshot failure")
-        return await original_version(session_id, thread_id=thread_id)
+        return await original_snapshot(job, version=version)
 
     async def fail_load_once(*args, **kwargs):
         monkeypatch.setattr(case.jobs, "_load_pending_records", original_load)
@@ -229,7 +231,7 @@ async def test_real_pending_queue_retries_without_replacing_or_replaying_sibling
         starts.append(job.job_id)
         original_start(job)
 
-    monkeypatch.setattr(case.store, "snapshot_version", read_version)
+    monkeypatch.setattr(case.jobs, "_existing_dispatch_snapshot", project)
     if failure == "load_projection":
         monkeypatch.setattr(case.jobs, "_load_pending_records", fail_load_once)
     monkeypatch.setattr(case.jobs, "_start_job_task", start_once)
@@ -276,7 +278,7 @@ async def test_cancel_unstarted_recovery_commits_terminal_and_wakes_original_fif
     original_start = case.jobs._start_job_task
     starts: list[str] = []
 
-    async def fail_dispatch_projection(job):
+    async def fail_dispatch_projection(job, *, version):
         monkeypatch.setattr(case.jobs, "_existing_dispatch_snapshot", original_snapshot)
         raise OSError("injected dispatch snapshot failure")
 

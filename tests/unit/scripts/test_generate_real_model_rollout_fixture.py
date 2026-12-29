@@ -13,7 +13,7 @@ from scripts import generate_real_model_rollout_fixture as generator
     ["--upstream=live", "--upstream=live"],
 ])
 def test_export_rejects_implicit_or_ambiguous_selection(monkeypatch, tmp_path, arguments):
-    monkeypatch.setenv("HYF_NEW_API_KEY", "fixture")
+    monkeypatch.setenv("HYF_API_KEY", "fixture")
     monkeypatch.setenv("PYTEST_ADDOPTS", "--upstream=live")
     monkeypatch.setattr(sys, "argv", ["generator", "--workspace", str(tmp_path), *arguments])
     monkeypatch.setattr(generator, "generate", lambda *a, **kw: pytest.fail("未授权生成"))
@@ -35,7 +35,7 @@ def test_history_plan_uses_only_newapi_and_preserves_workspace(tmp_path: Path, m
     config = tmp_path / ".bkyd/workspace.jsonc"
     config.parent.mkdir()
     config.write_text("目标工作区的模型配置不应被读取或覆盖", encoding="utf-8")
-    monkeypatch.setenv("HYF_NEW_API_KEY", "synthetic-key")
+    monkeypatch.setenv("HYF_API_KEY", "synthetic-key")
     with generator._model_config(tmp_path, explicit_models=False) as service:
         service.validate_workspace_config()
         plan = service.get_agent_runtime_config("default", model_plan_id="history")

@@ -88,8 +88,7 @@ class WorkspaceActivityMixin:
         thread_id: str | None = None,
         job_id: str | None = None,
     ) -> WorkspaceActivityRecord:
-        connection = self._database.connection()
-        try:
+        with self._database.borrow() as connection:
             timestamp = occurred_at or utc_now_text()
             cursor = connection.execute(
                 """
@@ -123,8 +122,6 @@ class WorkspaceActivityMixin:
                 thread_id=thread_id,
                 job_id=job_id,
             )
-        finally:
-            connection.close()
 
     def read_activity_page(
         self,
@@ -134,8 +131,7 @@ class WorkspaceActivityMixin:
     ) -> WorkspaceActivityPage:
         if after < 0 or limit < 1 or limit > 2000:
             raise ValueError("Workspace 活动事件分页参数无效")
-        connection = self._database.connection()
-        try:
+        with self._database.borrow() as connection:
             rows = connection.execute(
                 """
                 WITH bounds AS (
@@ -174,8 +170,6 @@ class WorkspaceActivityMixin:
                 """,
                 (after, limit),
             ).fetchall()
-        finally:
-            connection.close()
         first_retained_seq = rows[0]["first_retained_seq"]
         last_allocated_seq = int(rows[0]["last_allocated_seq"])
         return WorkspaceActivityPage(
@@ -193,26 +187,20 @@ class WorkspaceActivityMixin:
         )
 
     def latest_activity_cursor(self) -> int:
-        connection = self._database.connection()
-        try:
+        with self._database.borrow() as connection:
             row = connection.execute("SELECT seq FROM sqlite_sequence WHERE name = 'workspace_activity'").fetchone()
             return int(row[0]) if row is not None else 0
-        finally:
-            connection.close()
 
     def prune_activity(self, *, retention_days: int = 30) -> int:
         if retention_days < 1:
             raise ValueError("Workspace 活动事件保留天数必须大于 0")
         cutoff = (datetime.now(UTC) - timedelta(days=retention_days)).isoformat()
-        connection = self._database.connection()
-        try:
+        with self._database.borrow() as connection:
             cursor = connection.execute(
                 "DELETE FROM workspace_activity WHERE occurred_at < ?",
                 (cutoff,),
             )
             return int(cursor.rowcount)
-        finally:
-            connection.close()
 
 
 def _activity_record_from_row(

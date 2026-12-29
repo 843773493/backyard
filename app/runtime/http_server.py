@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import gc
 import os
 import socket
 import sys
@@ -16,13 +17,16 @@ import uvicorn
 
 
 class ManagedHTTPServer(uvicorn.Server):
-    def __init__(self, config: uvicorn.Config, *, shutdown_on_stdin_eof: bool = False) -> None:
+    def __init__(
+        self, config: uvicorn.Config, *, shutdown_on_stdin_eof: bool = False, freeze_imports: bool = False,
+    ) -> None:
         super().__init__(config)
         self.shutdown_on_stdin_eof = shutdown_on_stdin_eof
         self.stopped_before_startup = False
         self.http_startup_error: BaseException | None = None
         self.http_startup_task: asyncio.Task[None] | None = None
         self._shutdown_wakeup: asyncio.Event | None = None
+        self._freeze_imports = freeze_imports
 
     async def startup(self, sockets: list[socket.socket] | None = None) -> None:
         # 应用导入是同步的，先交付期间已由 stdin 观察线程排入的退出回调。
@@ -32,6 +36,12 @@ class ManagedHTTPServer(uvicorn.Server):
         if self.should_exit:
             self.stopped_before_startup = True
             return
+        if self._freeze_imports:
+            # 路由、模型类型和 SDK 已导入，但应用 lifespan 还没创建工作区和会话。
+            # 只把这批进程常驻对象移出循环扫描，运行中的各代仍按正常策略回收。
+            gc.collect()
+            gc.freeze()
+            self._freeze_imports = False
         # 原 ASGI lifespan state 会由 Uvicorn 交给各请求，不另建服务注册或进程 owner。
         self.lifespan.state["request_process_shutdown"] = self.request_process_shutdown
         self.lifespan.state["process_shutdown_http_drain_seconds"] = self.config.timeout_graceful_shutdown
@@ -187,7 +197,8 @@ def main() -> None:
         reload=args.reload,
         lifespan="on",
     )
-    server = ManagedHTTPServer(config, shutdown_on_stdin_eof=args.shutdown_on_stdin_eof)
+    # 仅独立服务进程拥有解释器。嵌入其它宿主时不改动宿主的 GC。
+    server = ManagedHTTPServer(config, shutdown_on_stdin_eof=args.shutdown_on_stdin_eof, freeze_imports=True)
     if args.reload:
         from uvicorn.supervisors import ChangeReload
 

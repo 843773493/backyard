@@ -481,26 +481,36 @@ def prepare_context_or_reuse_seal(
                 )
                 if recheck_history:
                     queue.flush_sync()
-                if not continuing:
-                    conflict, previous = owner.prepare_model_call_boundary(
-                        session_id, thread_id, turn_id=turn_id, execution_id=execution_id,
-                        messages=request_messages,
-                        checkpoint_ns=checkpoint_ns,
-                        validated_predecessors=validated_predecessors,
-                        missing_tool_calls=missing_tool_calls,
-                    )
-                    if conflict is not None:
-                        raise conflict
-                # 只有新请求读取 desired；已 sealed/in-flight attempt 完全复用旧 binding。
-                tool_set = tool_set_supplier()
-                if not isinstance(tool_set, ToolSetSnapshot):
-                    raise TypeError("Tool producer 必须返回正向 ToolSetSnapshot")
-                # context-control gate 内先接受权威 tracking/CAS，再消费本次冻结来源。
-                # 控制行与 epoch 必须同代，避免后台提交夹在两次独立读取之间。
+                # 直接继承已提交根的普通新轮没有要登记的工具。先复核写入凭据，
+                # 只在下方真正选取历史时做一次工具闭合检查，避免打开空写事务。
                 active_prefix = continuing and not recheck_history
-                with owner._context_reader.open_snapshot(
-                    session_id, thread_id, checkpoint_ns, active_prefix=active_prefix,
-                ) as control_snapshot:
+                with ExitStack() as reads:
+                    control_snapshot = None
+                    verified_root = False
+                    if not continuing and queue is not None and queue.predecessor is not None:
+                        control_snapshot = reads.enter_context(owner._context_reader.open_snapshot(
+                            session_id, thread_id, checkpoint_ns,
+                        ))
+                        previous = owner._committed_user_predecessor(admission, request_messages, control_snapshot)
+                        verified_root = previous is not None
+                    if not continuing and not verified_root:
+                        # 需要补交 canonical 时先释放读锁。
+                        reads.close()
+                        control_snapshot = None
+                        conflict, previous = owner.prepare_model_call_boundary(
+                            session_id, thread_id, turn_id=turn_id, execution_id=execution_id,
+                            messages=request_messages,
+                            checkpoint_ns=checkpoint_ns,
+                            validated_predecessors=validated_predecessors,
+                            missing_tool_calls=missing_tool_calls,
+                        )
+                        if conflict is not None:
+                            raise conflict
+                    # 同一快照核对已提交根和来源控制代次，退出后才调用工具及来源提供者。
+                    if control_snapshot is None:
+                        control_snapshot = reads.enter_context(owner._context_reader.open_snapshot(
+                            session_id, thread_id, checkpoint_ns, active_prefix=active_prefix,
+                        ))
                     rebuild = owner.load_context_source_rebuild_state(
                         ContextSourceOwnerKey(session_id, thread_id), checkpoint_ns=checkpoint_ns,
                         validated_predecessors=validated_predecessors, snapshot=control_snapshot,
@@ -514,6 +524,10 @@ def prepare_context_or_reuse_seal(
                             and (previous.session_id, previous.thread_id) != (session_id, thread_id)
                             and owner.has_confirmed_dispatch(previous, control_snapshot)):
                         fork_history = previous
+                # 只有新请求读取 desired；已 sealed/in-flight attempt 完全复用旧 binding。
+                tool_set = tool_set_supplier()
+                if not isinstance(tool_set, ToolSetSnapshot):
+                    raise TypeError("Tool producer 必须返回正向 ToolSetSnapshot")
                 context_source_manager.refresh_control_states(controls)
                 context_source_manager.refresh_context_rebuild_state(rebuild)
 
@@ -564,10 +578,17 @@ def prepare_context_or_reuse_seal(
                         return payloads[key]
 
                     # 试算可以临时安装其他目录，只有已采用快照能证明目录属于当前冻结来源。
-                    frozen_skills = (
-                        selection.skill_catalog if continuing and selection.activation is activation_snapshot
-                        else skill_catalog_from_activation(activation_snapshot, read_source_payload)
-                    )
+                    prefix = queue.predecessor if queue is not None and not continuing and rebuild is None else None
+                    if continuing and selection.activation is activation_snapshot:
+                        frozen_skills = selection.skill_catalog
+                    elif (prefix is not None and prefix.snapshot is previous and prefix.skill_catalog is not None
+                          and prefix.skill_bindings == tuple(
+                              b for b in activation_snapshot.bindings if b.resource_kind == "skill"
+                          )):
+                        # 新执行仍冻结自己的来源。仅复用已核验前驱中完全相同的 Skill 目录及正文。
+                        frozen_skills = prefix.skill_catalog
+                    else:
+                        frozen_skills = skill_catalog_from_activation(activation_snapshot, read_source_payload)
                     agents_chain = read_frozen_agents_md_chain(activation_snapshot, read_source_payload)
                     guidance = MCP_GUIDANCE_CONTEXT_SOURCE.read(activation_snapshot, read_source_payload)
                     frozen_sources = ((MCP_GUIDANCE_CONTEXT_SOURCE, guidance),)
@@ -597,7 +618,8 @@ def prepare_context_or_reuse_seal(
                         include_instructions="skill_load" in tool_set.tool_names,
                         pending_catalog=pending_catalog, rebuild=rebuild,
                     )
-                if not continuing or rebuild is not None or context_source_manager.needs_runtime_source_restore():
+                if (rebuild is not None or context_source_manager.needs_runtime_source_restore()
+                        or (not continuing and any(state.source_kind == "runtime_state" for state in controls))):
                     owner.install_runtime_context_sources(session_id, thread_id, context_source_manager, rebuild=rebuild)
                 memory_view = owner.read_memory_view() if owner.read_memory_view is not None else None
                 if memory_view is not None:
@@ -723,7 +745,6 @@ def prepare_context_or_reuse_seal(
                         prior_receipt = previous is not None and any(
                             source.contribution_kind == "history_tool_receipt" for source in previous.contributions
                         )
-                        prefix = queue.predecessor if queue is not None and not continuing and rebuild is None else None
                         inherited_items = None
                         if prefix is not None and previous is prefix.snapshot:
                             if not prefix.matches(read_snapshot, latest_id):
@@ -792,7 +813,7 @@ def prepare_context_or_reuse_seal(
                         batch = replace(batch, sources=(*batch.sources, notice))
                     history_receipts = owner._storage.checkpoints.validate_selected_tool_boundary(
                         read_snapshot, item_ids=tuple(item.item_id for item in items), history_gaps=history_gaps,
-                    ) if history_gaps or missing_tool_calls or prior_receipt else {}
+                    ) if history_gaps or missing_tool_calls or prior_receipt or (verified_root and not reuse) else {}
                     missing_calls = frozenset() if reuse else owner._context_reader.frozen_missing_tool_calls(read_snapshot, tuple(
                         item.item_id for item in items if item.semantic_kind == "tool_call"
                     ))
@@ -1283,7 +1304,9 @@ def _adopt_request(owner, prepared: PreparedProviderContext, plan: ContextReques
         prefix_model_calls=queue.selection.prefix_model_calls(selected) if predecessor is not None else None,
     )
     validated = prepared.validated_predecessors if predecessor is None else None
-    checkpoint = queue.graph.checkpoint_id if predecessor is not None and prepared.inherited_snapshot is None else None
+    # 跨 Turn 的首次采用仍等持久提交。准备期间图可能只推进检查点版本，
+    # 绑定时也须由原写事务核对当前图头，否则下轮无法取得已闭合的前缀坐标。
+    checkpoint = queue.graph.checkpoint_id if predecessor is not None else None
     positions = queue.selection.provisional_positions() if predecessor is not None else None
     origin = prepared.selection_origin
     manager, batch = prepared.source_manager, prepared.source_batch
@@ -1309,10 +1332,17 @@ def _adopt_request(owner, prepared: PreparedProviderContext, plan: ContextReques
             manager.adopt_pending(batch, snapshot.seal_binding)
             queue.selection.publish(snapshot, prepared)
 
+        inherited = prepared.inherited_snapshot is not None
         queue.submit_sync(
-            commit, retained=(snapshot, registration, details, activation, batch, positions, predecessor), on_accepted=accept,
-            accepts_preceding_writes=True, on_committed=lambda: manager.confirm_adoption(batch, snapshot.seal_binding),
+            commit, wait_for_commit=inherited, retained=(snapshot, registration, details, activation, batch, positions, predecessor),
+            on_accepted=None if inherited else accept, accepts_preceding_writes=True,
+            on_committed=None if inherited else lambda: manager.confirm_adoption(batch, snapshot.seal_binding),
         )
+        if inherited:
+            # 首次采用与在途图检查点共用事务。提交成功前不确认来源，也不允许发出请求。
+            manager.acknowledge_sealed_pending(batch, snapshot.seal_binding)
+            queue.selection.publish(snapshot, prepared)
+            queue.predecessor = None
     else:
         if queue is not None:
             queue.flush_sync()

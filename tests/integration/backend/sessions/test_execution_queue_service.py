@@ -296,7 +296,7 @@ async def test_composer_receipt_has_no_execution_until_whole_queue_head_claim(qu
         owner.claim_execution_queue(*scope, job_id=later.cursor.admission.job_id, claim_owner="test-holder",
                                     previous_generation=0)
 
-    claimed = owner.claim_composer_root(*scope, operation_id=operation, claim_owner="test-holder",
+    claimed, root, revision = owner.claim_composer_root(*scope, operation_id=operation, claim_owner="test-holder",
                                        completed_execution_id=None)
     opened = owner.enqueue_composer_input(*scope, **submission)
     assert opened.message_id == message
@@ -309,7 +309,8 @@ async def test_composer_receipt_has_no_execution_until_whole_queue_head_claim(qu
     assert claimed.phase == "claimed"
     assert claimed.input.reasoning_effort == "high"
     pending = await case.store.read_input(claimed, position=0, snapshot_version=opened.revision)
-    assert pending.content == frozen.payload
+    assert pending.content == frozen.payload == root.payload
+    assert revision == opened.revision
     with case.saver._storage.storage.read_connection(*scope) as connection:
         assert connection.execute("SELECT count(*) FROM execution_queue").fetchone() == (2,)
         assert connection.execute("SELECT count(*) FROM composer_input_payloads").fetchone() == (0,)

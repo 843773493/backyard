@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { metadataPath } from "../worktree/repository.mjs";
@@ -37,7 +37,8 @@ function createRepository(role = "dev") {
   git(root, "config", "user.name", "Workspace Fixture");
   git(root, "config", "user.email", "workspace-fixture@example.invalid");
   writeFileSync(path.join(root, "README.md"), "fixture\n");
-  git(root, "add", "-f", "README.md");
+  writeFileSync(path.join(root, ".gitignore"), "out/\n.env\n");
+  git(root, "add", "-f", "README.md", ".gitignore");
   git(root, "commit", "-qm", "fixture");
   const dev = role === "dev" ? path.join(root, "out/worktrees/dev") : path.join(root, "out/worktrees/2026/11/05/experiment-case");
   mkdirSync(path.dirname(dev), { recursive: true });
@@ -49,6 +50,31 @@ function createRepository(role = "dev") {
 }
 
 describe("统一开发实例路由", () => {
+  test("仅固定 dev 启动同步整份根 .env 到 checkout 和实际读取的 Home", () => {
+    const { root, dev } = createRepository();
+    const source = path.join(root, ".env");
+    const checkout = path.join(dev, ".env");
+    const installed = path.join(dev, "out/development-runtime/backyard-home/config/.env");
+    mkdirSync(path.dirname(installed), { recursive: true });
+    writeFileSync(source, "HYF_API_KEY=fixture\nMULTILINE=\"one\ntwo\"\n");
+    for (const file of [checkout, installed]) writeFileSync(file, "OLD=1\n");
+    const invoke = action => workspaceMain(["dev", action], dev, {}, () => ({ status: 0 }));
+    invoke("status");
+    invoke("stop");
+    for (const file of [checkout, installed]) expect(readFileSync(file, "utf8")).toBe("OLD=1\n");
+    invoke("start");
+    for (const file of [checkout, installed]) expect(readFileSync(file)).toEqual(readFileSync(source));
+    rmSync(source);
+    expect(() => invoke("start")).toThrow(".env");
+    if (process.platform !== "win32") {
+      writeFileSync(source, "CHANGED=1\n");
+      rmSync(installed);
+      symlinkSync(checkout, installed);
+      expect(() => invoke("start")).toThrow("符号链接");
+      expect(readFileSync(checkout, "utf8")).toContain("HYF_API_KEY=fixture");
+    }
+  });
+
   test("root 强制绑定主 worktree，dev 固定绑定 checkout/Home/offset", () => {
     const { root, dev } = createRepository();
     const rootTarget = resolveWorkspaceTarget({ target: "root", cwd: dev, environment: {} });

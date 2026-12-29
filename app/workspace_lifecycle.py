@@ -265,6 +265,7 @@ class WorkspaceLifespan:
             ("trace_store.close", container.trace_event_store.close),
             ("mcp_connections.close", container.mcp_connection_service.close),
             ("activity.close", partial(run_sync_shielded, container.workspace_activity_service.close)),
+            ("rollout.close", partial(run_sync_shielded, container.rollout_checkpoint_runtime.close)),
             ("mcp_catalog.shutdown", container.mcp_catalog_owner.shutdown),
             ("workspace_service.stop", container.workspace_service.stop),
             ("context_transport.close", container.workspace_session_context_transport.aclose),

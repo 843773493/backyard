@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import Final, NamedTuple, Protocol
 
 from app.domain.itemized.errors import CodeCarryingError
@@ -17,6 +18,7 @@ from app.domain.itemized.resource_activation import (
     ResourceActivationContractError,
     ResourceActivationSnapshotRef,
     ResourceMemberBinding,
+    ResourceProvenanceRef,
     SourceLineageRef,
 )
 from app.services.infrastructure.rollout_context.assembly.detail_identity import (
@@ -149,7 +151,10 @@ def _detail_ref_from_key(value: object, *, field: str) -> DetailRef:
 
 def lineage_manifest(snapshot: ResourceActivationSnapshotRef) -> dict[str, object]:
     """来源 manifest 的受保护投影：source 向量、derivation 版本与 digest。"""
+    return _lineages(snapshot.bindings)
 
+
+def _lineages(bindings: tuple[ResourceProvenanceRef, ...]) -> dict[str, object]:
     return {
         "schema": LINEAGE_MANIFEST_SCHEMA,
         "lineages": [
@@ -160,7 +165,7 @@ def lineage_manifest(snapshot: ResourceActivationSnapshotRef) -> dict[str, objec
                 "source_lineage_digest": binding.source_lineage_digest,
                 "members": [member.to_dict() for member in binding.members],
             }
-            for binding in snapshot.bindings
+            for binding in bindings
         ],
     }
 
@@ -168,7 +173,13 @@ def lineage_manifest(snapshot: ResourceActivationSnapshotRef) -> dict[str, objec
 def lineage_manifest_digest(snapshot: ResourceActivationSnapshotRef) -> str:
     """由内存 snapshot 确定性导出 lineage manifest digest。"""
 
-    return sha256_jcs(lineage_manifest(snapshot))
+    return _lineage_digest(snapshot.bindings)
+
+
+@lru_cache(maxsize=4)
+def _lineage_digest(bindings: tuple[ResourceProvenanceRef, ...]) -> str:
+    # 仅复用完全一致的不可变绑定摘要。不保留正文、执行快照或当前授权。
+    return sha256_jcs(_lineages(bindings))
 
 
 class LineageEntry(NamedTuple):

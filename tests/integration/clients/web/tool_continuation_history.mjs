@@ -9,7 +9,7 @@ import { openWorkbench } from "./persistent_tasks/workbench.mjs";
 
 const artifact = name => join(process.env.BACKYARD_BROWSER_ARTIFACT_ROOT, name);
 const base = process.env.BACKYARD_BROWSER_BASE_URL;
-const { testFile, phase, turns, files, previous, prompt, reply } = JSON.parse(process.env.BACKYARD_HISTORY_PLAN);
+const { testFile, phase, turns, files, previous, prompt, reply, warm } = JSON.parse(process.env.BACKYARD_HISTORY_PLAN);
 const run = TestRunContext.fromTestFile(testFile);
 const evidence = { phase, cases: [], pageErrors: [] };
 const save = () => writeFile(artifact("browser-result.json"), JSON.stringify(evidence, null, 2));
@@ -58,7 +58,7 @@ try {
   const started = performance.now();
   for (let n = 0; n < turns; n++) {
     const reads = files.map((path, i) => ({
-      id: `read_${String(n).padStart(3, "0")}_${phase}_${i}`, name: "read_file", arguments: { path },
+      id: `read_${String(n + (warm?.priorTurns ?? 0)).padStart(3, "0")}_${phase}_${i}`, name: "read_file", arguments: { path },
     }));
     const calls = await planChatCalls(session_id, thread_id,
       [{ label: "read", calls: reads }, { label: "done", text: reply }],
@@ -86,6 +86,11 @@ try {
     entry.measurement = await testControl({ action: "process", name: "verify_turn",
       operation: JSON.stringify({ entry, session_id, thread_id }) });
     await save();
+  }
+  if (warm) {
+    evidence.historyMs = performance.now() - started;
+    const { measureWarmTurns } = await import("./warm_thread_turn.mjs");
+    await measureWarmTurns({ page, view, input, send, api, evidence, save, warm });
   }
   evidence.totalMs = performance.now() - started;
   assert.deepEqual(evidence.pageErrors, []);

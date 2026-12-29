@@ -19,6 +19,16 @@ from app.services.mapping.user_message_content_projection import (
 )
 
 
+def accepted_message_to_dto(session_id: str, thread_id: str, human: HumanMessage, *, turn: bool) -> MessageDTO:
+    """执行消费完整内部正文，展示投影只用于外部可见的普通消息。"""
+    dto = checkpoint_message_to_dto(session_id, thread_id, 0, human)
+    if turn and human.response_metadata.get("internal") is not True:
+        return dto
+    if not isinstance(human.content, str):
+        raise TypeError("冻结内部输入必须投影为文本")
+    return dto.model_copy(update={"content": human.content, "metadata": dict(human.response_metadata)})
+
+
 def checkpoint_message_to_dto(
     session_id: str,
     thread_id: str,

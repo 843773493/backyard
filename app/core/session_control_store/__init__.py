@@ -91,7 +91,7 @@ from app.core.sqlite_state import (
     SQLITE_BUSY_TIMEOUT_MS,
     sqlite_file_uri,
     sqlite_transaction,
-    validate_sqlite_path_budget,
+    validate_resolved_sqlite_path_budget,
 )
 
 __all__ = [
@@ -202,7 +202,7 @@ class SessionControlStore(
         try:
             self.database_path = database_path.expanduser().resolve()
             stage = "path_budget"
-            validate_sqlite_path_budget(self.database_path)
+            validate_resolved_sqlite_path_budget(self.database_path)
             if not read_only:
                 stage = "directory"
                 native_io_path(self.database_path.parent).mkdir(parents=True, exist_ok=True)
@@ -268,7 +268,7 @@ class SessionControlStore(
         self._collaboration_publication = callback
         self._publication_lock = publication_lock
 
-    def bind_collaboration_maintenance(self, register: Callable[[], None]) -> None:
+    def bind_collaboration_maintenance(self, register: Callable[[], None] | None) -> None:
         self._collaboration_maintenance = register
 
     def schedule_collaboration_maintenance(self) -> None:

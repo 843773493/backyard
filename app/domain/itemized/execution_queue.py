@@ -81,6 +81,15 @@ class ComposerQueueReceipt:
 
 
 @dataclass(frozen=True, slots=True)
+class ExecutionQueueStart:
+    """原启动事务中确认的队列版本、首条用户输入和 Composer 开轮回执。"""
+
+    revision: int
+    first_input: tuple[str, int, str] | None
+    receipt: ComposerQueueReceipt | None
+
+
+@dataclass(frozen=True, slots=True)
 class ComposerQueueInput:
     """待发项引用的冻结内容；调度状态由同一 Thread 的队列行持有。"""
 
@@ -202,6 +211,7 @@ class ExecutionQueueRecord:
     task_trigger: str | None = None
     reorderable: bool = False
     composer_operation_id: str | None = None
+    composer_source: ComposerInputSource | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.idle_eligible, bool):

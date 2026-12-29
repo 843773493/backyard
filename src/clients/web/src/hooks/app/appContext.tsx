@@ -44,7 +44,7 @@ export interface AppContextType {
     operationId?: string,
     composerScope?: string,
     onFrozen?: () => void,
-    waitingClientId?: string,
+    submissionSource?: import("../../state/composerDrafts/storage").ComposerSubmissionSource,
   ) => Promise<ComposerInputAccepted | void>;
   removePendingRequest: (messageId: string) => Promise<void>;
   withdrawPendingRequests: (targets: readonly import("../../pendingRequestsApi").PendingWithdrawalTarget[], forEdit?: boolean) => Promise<Record<string, string>>;

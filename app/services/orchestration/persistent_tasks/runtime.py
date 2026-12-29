@@ -265,8 +265,10 @@ class PersistentTaskRuntime:
                 goal_id, revision = owner
                 bind_execution(self, goal_id, session_id=event.payload.session_id, thread_id=event.payload.thread_id,
                                job_id=event.job_id, control_revision=revision)
-            task_owner = self._saver.task_execution_owner(event.payload.session_id, event.payload.thread_id, event.job_id)
-            if task_owner is not None:
+            if self.jobs.is_persistent_task_root(event.job_id):
+                task_owner = self._saver.task_execution_owner(event.payload.session_id, event.payload.thread_id, event.job_id)
+                if task_owner is None:
+                    raise RuntimeError(f"持久任务开轮缺少原任务归属: {event.job_id}")
                 task_id, run_id, revision = task_owner
                 bind_execution(self, task_id, session_id=event.payload.session_id, thread_id=event.payload.thread_id,
                                job_id=event.job_id, control_revision=revision, run_id=run_id)

@@ -408,3 +408,51 @@ def test_shared_generation_cannot_upgrade_existing_schema(tmp_path):
             first, "ALTER TABLE sample ADD COLUMN count INTEGER;",
         ), allow_shared_processes=True)
     assert not list(tmp_path.glob("*.bak"))
+
+
+def test_borrow_exclusively_reuses_only_clean_live_connections(tmp_path):
+    with SQLiteStateDatabase(path=tmp_path / "state.sqlite", schema_version=1,
+                             migrations=("CREATE TABLE sample (value TEXT);",)) as database:
+        with database.borrow() as first:
+            first.execute("INSERT INTO sample VALUES ('durable')")
+        with database.borrow() as outer:
+            assert outer is first
+            with database.borrow() as inner:
+                assert inner is not outer
+                assert inner.execute("SELECT * FROM sample").fetchone()[0] == "durable"
+        with pytest.raises(sqlite3.ProgrammingError):
+            outer.execute("SELECT 1")
+        with database.borrow() as unfinished:
+            assert unfinished is inner
+            unfinished.execute("BEGIN")
+            unfinished.execute("DELETE FROM sample")
+        with pytest.raises(sqlite3.ProgrammingError):
+            unfinished.execute("SELECT 1")
+        with pytest.raises(ValueError, match="取消操作"), database.borrow() as failed:
+            assert failed.execute("SELECT * FROM sample").fetchone()[0] == "durable"
+            raise ValueError("取消操作")
+        with pytest.raises(sqlite3.ProgrammingError):
+            failed.execute("SELECT 1")
+        with database.borrow() as last:
+            database.close()
+    with pytest.raises(sqlite3.ProgrammingError):
+        last.execute("SELECT 1")
+    with pytest.raises(RuntimeError, match="状态库已关闭"), database.borrow():
+        pytest.fail("关闭后不得接纳新借用")
+
+
+def test_borrow_discards_replaced_file_identity(tmp_path, monkeypatch):
+    path = tmp_path / "state.sqlite"
+    with SQLiteStateDatabase(path=path, schema_version=1,
+                             migrations=("CREATE TABLE sample (value TEXT);",)) as database:
+        with database.borrow() as original:
+            original.execute("SELECT 1")
+        # Windows 上不能直接换掉使用中的文件，模拟同一位置出现不同文件身份。
+        stat = Path.stat
+        other = tmp_path / "other"
+        other.touch()
+        monkeypatch.setattr(Path, "stat", lambda self, **kw: stat(other if self == path else self, **kw))
+        with database.borrow() as replacement:
+            assert replacement is not original
+            with pytest.raises(sqlite3.ProgrammingError):
+                original.execute("SELECT 1")

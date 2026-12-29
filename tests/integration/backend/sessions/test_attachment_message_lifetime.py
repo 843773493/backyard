@@ -195,7 +195,9 @@ async def test_internal_attachment_admission_cold_read_and_provider_request(
             await graph.compile(checkpointer=cold).ainvoke(
                 {"messages": [frozen]}, build_checkpoint_config(owner.thread_id),
             )
+            exact_replay = media_type == "image/png" and not vision
             request_args = dict(
+                exact_replay=exact_replay,
                 turn_id=None, execution_id=intent.execution_id,
                 plan_creation_idempotency_key=key, seal_idempotency_key="seal:" + key,
                 context_source_manager=manager,
@@ -204,9 +206,10 @@ async def test_internal_attachment_admission_cold_read_and_provider_request(
                 **frozen_provider_activation(cold, plan_creation_idempotency_key=key),
             )
             result = cold.prepare_context_for_provider(owner.session_id, owner.thread_id, **request_args)
-            if media_type == "image/png" and not vision:
+            if exact_replay:
                 retry = cold.prepare_context_for_provider(owner.session_id, owner.thread_id, **request_args)
                 assert retry["snapshot"].request_hash == result["snapshot"].request_hash
+                assert retry["wire_request"] == result["wire_request"]
                 assert retry["input_requirements"].sent == {"text_input"}
         selected = [entry for entry in result["snapshot"].selection if entry.included and entry.ref.ref_id == notice.item_id]
         StructuredPromptValidationMiddleware._validate(SimpleNamespace(messages=result["messages"]))
@@ -215,7 +218,8 @@ async def test_internal_attachment_admission_cold_read_and_provider_request(
                 assert "attachment_blocks" not in carrier.response_metadata
         assert len(selected) == 1 and selected[0].ref.item_sequence == notice.item_sequence
         assert selected[0].content_hash == expected_hash
-        preimage = result["snapshot"].request_hash_preimage
+        preimage = result["wire_request"]
+        assert result["snapshot"].request_hash_preimage == (preimage if exact_replay else None)
         wire = preimage["input" if target_format == "responses" else "messages"]
         candidates = [
             entry["content"] for entry in wire if isinstance(entry.get("content"), list)
@@ -238,7 +242,7 @@ async def test_internal_attachment_admission_cold_read_and_provider_request(
             messages=result["messages"], tools=result["tools"],
             native_request=None if native is None else native["request"],
             profile=wire_args["wire_profile"], params=wire_args["wire_params"],
-        )) == result["snapshot"].request_hash_preimage
+        )) == preimage
         history = RolloutHistoryReader(cold._context_reader).load(
             owner.session_id, owner.thread_id,
             TurnHistoryLoadRequest(execution_id=intent.execution_id, include=["internal"]),
@@ -314,6 +318,7 @@ def message_lifetime_case(integration_workspace_root_path, session_bundle_factor
             attachment_store=store, workspace_root=root,
         )
         orchestrator = SessionMessageOrchestrator(
+            preparation_connections=saver.preparation_connections,
             message_service=messages,
             session_service=SimpleNamespace(
                 resolve_thread_input_selection=resolve_input_selection,

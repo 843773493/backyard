@@ -90,15 +90,16 @@ def test_workspace_activity_list_reads_records_and_cursor_bounds_on_one_connecti
         summary="任务完成",
     )
     database = service.store._database
-    open_connection = database.connection
+    borrow = database.borrow
     connection_calls = 0
 
     def count_connection():
         nonlocal connection_calls
         connection_calls += 1
-        return open_connection()
+        return borrow()
 
-    monkeypatch.setattr(database, "connection", count_connection)
+    monkeypatch.setattr(database, "borrow", count_connection)
+    monkeypatch.setattr(database, "_connect", lambda: pytest.fail("列表应复用写入后空闲的活动库连接"))
 
     assert [record.event_id for record in service.list()] == ["event-1"]
     assert connection_calls == 1

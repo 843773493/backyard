@@ -44,6 +44,10 @@ def read_resource_activation_schema_version(connection: sqlite3.Connection) -> i
         "AND name = 'resource_activation_schema_state'"
     ).fetchone() is None:
         return None
+    return _activation_version(connection)
+
+
+def _activation_version(connection: sqlite3.Connection) -> int:
     row = connection.execute(
         "SELECT activation_schema_version FROM resource_activation_schema_state "
         "WHERE singleton_id = 1"
@@ -58,18 +62,20 @@ def read_resource_activation_schema_version(connection: sqlite3.Connection) -> i
 def require_resource_activation_schema(connection: sqlite3.Connection) -> None:
     """正常读写、rewind/compaction/fork 都要求当前 schema，绝不补建。"""
 
-    version = read_resource_activation_schema_version(connection)
+    present = {
+        row[0] for row in connection.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table' "
+            f"AND name IN ({','.join('?' for _ in RESOURCE_ACTIVATION_TABLES)})",
+            RESOURCE_ACTIVATION_TABLES,
+        )
+    }
+    version = _activation_version(connection) if "resource_activation_schema_state" in present else None
     if version != RESOURCE_ACTIVATION_SCHEMA_VERSION:
         raise ResourceActivationStoreError(
             SCHEMA_UNAVAILABLE_CODE,
             "activation schema 缺失或版本不受支持: "
             f"database={version}, supported={RESOURCE_ACTIVATION_SCHEMA_VERSION}",
         )
-    present = {
-        row[0] for row in connection.execute(
-            "SELECT name FROM sqlite_master WHERE type = 'table'"
-        )
-    }
     missing = set(RESOURCE_ACTIVATION_TABLES) - present
     if missing:
         raise ResourceActivationStoreError(

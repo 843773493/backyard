@@ -285,36 +285,41 @@ def validate_commit_boundary(
     allow_damaged_locator: bool = False,
 ) -> int:
     """普通读写共用末尾提交边界；未消费旧历史由恢复或显式全检报告。"""
-    meta = connection.execute(
-        "SELECT committed_jsonl_offset,last_commit_id,last_item_sequence "
-        f"FROM {database}.database_meta WHERE singleton_id=1"
+    # 用各自的主键末行验证三个独立水位。不能从 meta 给出的 ID 开始查，
+    # 否则会漏掉超出已公布边界的行。只取前一提交的末偏移，不加载它的正文。
+    row = connection.execute(
+        "SELECT m.committed_jsonl_offset,m.last_commit_id,m.last_item_sequence,"
+        "i.item_sequence,i.jsonl_offset,i.jsonl_length,c.jsonl_start_offset,"
+        f"(SELECT COALESCE(jsonl_end_offset,-1) FROM {database}.storage_commits "
+        "ORDER BY commit_id DESC LIMIT 1 OFFSET 1),"
+        + STORED_COMMIT_COLUMNS
+        + f"FROM {database}.database_meta m "
+        f"LEFT JOIN {database}.storage_commits commit_record ON commit_record.commit_id="
+        f"(SELECT MAX(commit_id) FROM {database}.storage_commits) "
+        f"LEFT JOIN {database}.item_catalog i ON i.item_sequence=(SELECT MAX(item_sequence) FROM {database}.item_catalog) "
+        f"LEFT JOIN {database}.storage_commits c ON c.commit_id=i.commit_id AND c.status='committed' "
+        "AND c.jsonl_record_count>0 AND c.jsonl_start_offset<c.jsonl_end_offset "
+        "AND c.jsonl_end_offset=m.committed_jsonl_offset WHERE m.singleton_id=1"
     ).fetchone()
-    if meta is None:
+    if row is None:
         raise RuntimeError("database_meta 缺少 committed_jsonl_offset")
+    meta = row[:3]
+    item = row[3:7] if row[3] is not None else None
+    previous, commit = row[7], row[8:]
     offset = strict_non_negative_int(meta[0], field="database_meta.committed_jsonl_offset")
     last_commit_id = strict_optional_non_negative_int(meta[1], field="database_meta.last_commit_id")
     last_sequence = strict_non_negative_int(meta[2], field="database_meta.last_item_sequence")
-    commits = connection.execute(
-        "SELECT " + STORED_COMMIT_COLUMNS
-        + f"FROM {database}.storage_commits commit_record ORDER BY commit_record.commit_id DESC LIMIT 2"
-    ).fetchall()
-    if commits:
-        commit_id, start, end, _count = validate_stored_commit(commits[0])
+    if commit[0] is not None:
+        commit_id, start, end, _count = validate_stored_commit(commit)
         if commit_id != last_commit_id:
             raise RuntimeError("database_meta.last_commit_id 与 storage_commits 不一致")
         previous_end = strict_non_negative_int(
-            commits[1][2], field="storage commit jsonl_end_offset",
-        ) if len(commits) == 2 else 0
+            previous, field="storage commit jsonl_end_offset",
+        ) if previous is not None else 0
         if start != previous_end or end != offset:
             raise RuntimeError("database_meta.committed_jsonl_offset 与末尾 storage commit 的 JSONL offset 链断裂")
     elif last_commit_id is not None or offset != 0:
         raise RuntimeError("database_meta.last_commit_id 或 committed_jsonl_offset 指向不存在的 storage commit")
-    item = connection.execute(
-        f"SELECT i.item_sequence,i.jsonl_offset,i.jsonl_length,c.jsonl_start_offset FROM {database}.item_catalog i "
-        f"LEFT JOIN {database}.storage_commits c ON c.commit_id=i.commit_id AND c.status='committed' "
-        "AND c.jsonl_record_count>0 AND c.jsonl_start_offset<c.jsonl_end_offset AND c.jsonl_end_offset=? "
-        "ORDER BY i.item_sequence DESC LIMIT 1", (offset,),
-    ).fetchone()
     if (item is None and (offset or last_sequence)) or (item is not None and item[0] != last_sequence):
         raise RuntimeError("database_meta 与 item catalog 末尾边界不一致")
     # 只读快照仍可按末条所属提交验证其实际坐标。写入和迁移必须先取得一致定位。

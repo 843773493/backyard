@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import (
     AbstractAsyncContextManager,
     AbstractContextManager,
+    asynccontextmanager,
     contextmanager,
     nullcontext,
 )
@@ -28,6 +29,7 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import (
     AIMessage,
     BaseMessage,
+    HumanMessage,
     ToolCall,
     ToolMessage,
 )
@@ -1051,6 +1053,23 @@ class ModelCallExecution:
         conflict, _predecessor = worker.result()
         return conflict, cancelled
 
+    @asynccontextmanager
+    async def _preparation_admission(
+        self, context: _ProviderPreparation, *, execution_bound: bool = False,
+    ) -> AsyncIterator[None]:
+        payload = {"kind": "execution_request" if execution_bound else "tool_set",
+                   "execution_id": context.admission.execution_id,
+                   "checkpoint_ns": context.checkpoint_ns, "seal_key": context.seal_key}
+        pause = current_execution_pause()
+        while True:
+            await recheck_execution_pause()
+            async with self._context_control_admission(context.creation_key, payload, context.seal_key):
+                # 暂停提交与取输入共用 Session 门。若排队等门时暂停先提交，先放门再等恢复。
+                if pause is not None and pause.requested:
+                    continue
+                yield
+                return
+
     async def _aprepare(self, request: ModelRequest[Any]) -> _PreparedModelCall:
         state = self._graph_request.get()
         adopted = None if state is None else state.messages
@@ -1065,7 +1084,7 @@ class ModelCallExecution:
         if activation is None:
             raise RuntimeError("resource-activation-unavailable: inspection graph 不得执行模型调用")
         callback_id = str(UUID(create_uuid_hex(namespace=f"model_call/{context.admission.session_id}/{context.admission.thread_id}")))
-        # 新工具组的图检查点在本次执行窗口内首次使用，不存在可恢复的旧请求。
+        # 图检查点只允许首次使用免查旧派发。首个请求仍核对静默压缩和完整控制准入。
         writes = self._checkpointer.active_writes() if state is not None else None
         if writes is not None:
             writes.close_provider_group()
@@ -1074,12 +1093,12 @@ class ModelCallExecution:
             await writes.flush()
         if writes is not None:
             await writes.graph.refresh_selection()
-        continuing = (
+        fresh = (
             writes is not None and not self._exact_replay and not context.checkpoint_ns and bool(request.messages)
-            and isinstance(request.messages[-1], ToolMessage)
-            and writes.graph.claim_tool_continuation(request.runtime.execution_info.checkpoint_id, context.admission.execution_id)
+            and writes.graph.claim_fresh_checkpoint(request.runtime.execution_info.checkpoint_id, context.admission.execution_id)
         )
-        if continuing:
+        continuing = fresh and writes.selection.previous is not None and isinstance(request.messages[-1], ToolMessage)
+        if fresh:
             sealed, frozen = None, require_current_execution_resource_activation(context.admission)
         else:
             async with self._context_read_admission():
@@ -1115,13 +1134,14 @@ class ModelCallExecution:
             )
         conflict, cancelled = None, None
         result = None
-        async with self._context_control_admission(
-            context.creation_key,
-            {"kind": "tool_continuation" if continuing and pending is None else "tool_set",
-             "execution_id": context.admission.execution_id,
-             "checkpoint_ns": context.checkpoint_ns, "seal_key": context.seal_key},
-            context.seal_key,
-        ):
+        # 已在本执行图中接纳且从已提交前驱恢复的根，与同执行的工具结果共用原准入。
+        # 首次请求仍检查静默压缩。重试、冷建和另有来源要提交时走独立控制事务。
+        bound_root = (
+            fresh and writes.selection.previous is None and writes.selection.channel is not None
+            and context.admission.execution_origin == "turn" and len(request.messages) == 1
+            and isinstance(request.messages[0], HumanMessage)
+        )
+        async with self._preparation_admission(context, execution_bound=(continuing or bound_root) and pending is None):
             if pending is not None:
                 # 等待来源时释放过 gate，提交 snapshot 前必须先核最新 canonical 边界。
                 conflict, cancelled = await self._settle_boundary(request, context)
@@ -1211,10 +1231,7 @@ class ModelCallExecution:
             raise RuntimeError("compaction-runtime-unavailable: 压缩裁决缺少原执行端口")
         if work.idle_period is not None:
             observed = await self._wait_idle_compaction(context, work)
-            async with self._context_control_admission(
-                context.creation_key, {"kind": "tool_set", "execution_id": context.admission.execution_id,
-                "checkpoint_ns": context.checkpoint_ns, "seal_key": context.seal_key}, context.seal_key,
-            ):
+            async with self._preparation_admission(context):
                 refreshed = await run_sync_shielded(
                     self._complete_preparation, request, context, None, activation, callback_id,
                     prepared_idle=work.idle_period if observed else None,
@@ -1240,10 +1257,7 @@ class ModelCallExecution:
             completed, _summary = await runtime.wait(handle, deadline=deadline)
             if work.manual_requested:
                 await runtime.request_application(handle)
-            async with self._context_control_admission(
-                context.creation_key, {"kind": "tool_set", "execution_id": context.admission.execution_id,
-                "checkpoint_ns": context.checkpoint_ns, "seal_key": context.seal_key}, context.seal_key,
-            ):
+            async with self._preparation_admission(context):
                 # 释放过 gate 后，统一重评一次来源／选集与完整候选；等待不保存旧模拟裁决。
                 refreshed = await run_sync_shielded(
                     self._complete_preparation, request, context, None, activation, callback_id,
@@ -1916,6 +1930,8 @@ class ModelCallExecution:
                     )
         attempt = 0
         while True:
+            # 工具收尾期间可能已暂停。恢复后再选取待采用输入，避免把暂停门下的空选集封存并发送。
+            await recheck_execution_pause()
             if (scope := get_current_turn_execution_scope()) is not None:
                 # 之前提交的输入由本次正常准备消费。只观察准备开始后新到的引导。
                 scope.steering_input_available.clear()
@@ -1977,24 +1993,32 @@ class ModelCallExecution:
         admission = scope.admission
         assert admission is not None
         changed = scope.steering_input_available
+        pause = current_execution_pause()
+
+        async def wait_for_steering() -> None:
+            await changed.wait()
+            # 在途调用仍可自然结束。暂停期间只挂起引导观察，不能清掉尚未裁决的通知。
+            while pause is not None and pause.requested:
+                await pause.wait_state_change(pause.state)
 
         async def replacement() -> str | None:
-            if not changed.is_set():
-                return None
-            changed.clear()
             async with self._context_read_admission():
+                if pause is not None and pause.requested:
+                    return None
+                changed.clear()
                 message_id = await run_sync_shielded(self._checkpointer.pending_steering_for_model_replacement, admission)
             scope.cancellation_signal.raise_if_cancelled()
-            pause = current_execution_pause()
-            return message_id if message_id != state.replacement_trigger_message_id and (pause is None or not pause.requested) else None
+            return message_id if message_id != state.replacement_trigger_message_id else None
 
-        if message_id := await replacement():
-            await run_sync_shielded(self._checkpointer.close_unsent_assembly, prepared["snapshot"])
-            state.replacement_trigger_message_id = message_id
-            raise ReplaceModelRequest()
+        while changed.is_set():
+            await recheck_execution_pause()
+            if message_id := await replacement():
+                await run_sync_shielded(self._checkpointer.close_unsent_assembly, prepared["snapshot"])
+                state.replacement_trigger_message_id = message_id
+                raise ReplaceModelRequest()
 
         invocation = asyncio.create_task(self._ainvoke(prepared, messages, tools))
-        wakeup = asyncio.create_task(changed.wait())
+        wakeup = asyncio.create_task(wait_for_steering())
         reason = None
         try:
             while not invocation.done():
@@ -2015,7 +2039,7 @@ class ModelCallExecution:
                     state.replacement_trigger_message_id = message_id
                     reason = "steer"
                     break
-                wakeup = asyncio.create_task(changed.wait())
+                wakeup = asyncio.create_task(wait_for_steering())
             if reason is None:
                 delivery = prepared["delivery"]
                 # 只替换本节点首次准备且确定未发的请求。旧封存重试、未知结果和再次失效都保留原错误。

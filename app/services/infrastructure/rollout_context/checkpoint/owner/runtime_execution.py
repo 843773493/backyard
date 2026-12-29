@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Collection, Mapping, Sequence
-from contextlib import AbstractContextManager, closing
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from contextlib import AbstractContextManager, closing, contextmanager, nullcontext
 from dataclasses import asdict
 from datetime import datetime
 from typing import TYPE_CHECKING, Literal
@@ -43,6 +43,7 @@ from app.domain.itemized.execution_queue import (
     ExecutionQueuePause,
     ExecutionQueueRecord,
     ExecutionQueueSnapshot,
+    ExecutionQueueStart,
     QueueWithdrawal,
     QueueWithdrawalScope,
     TurnExecutionState,
@@ -230,11 +231,14 @@ class RuntimeExecutionOwnerMixin:
 
     def claim_composer_root(
         self, session_id: str, thread_id: str, *, operation_id: str, claim_owner: str, completed_execution_id: str | None,
-    ) -> ExecutionQueueRecord:
-        return self._storage.executions.claim_composer_root(
+    ) -> tuple[ExecutionQueueRecord, HumanMessage, int]:
+        record, root, revision = self._storage.executions.claim_composer_root(
             session_id, thread_id, operation_id=operation_id, claim_owner=claim_owner,
             completed_execution_id=completed_execution_id,
         )
+
+        message = self._accepted_message(record.cursor.admission, root, record.input.message_id)
+        return record, message, revision
 
     _storage: RolloutContextStore
 
@@ -352,17 +356,22 @@ class RuntimeExecutionOwnerMixin:
         _admission, item = self._storage.executions.accepted_user_input(session_id, thread_id=thread_id, job_id=job_id)
         return item
 
+    @contextmanager
     def open_job_input_snapshot(
         self, session_id: str, thread_id: str, job_id: str, *, checkpoint_ns: str = "",
-    ) -> RolloutReadSnapshot:
-        """一次 Job 准入共用原存储快照；尚未物化仍按原缺失准入报告。"""
-        try:
-            return self._storage.storage.open_read_snapshot(session_id, thread_id, checkpoint_ns)
-        except RolloutNotMaterializedError as error:
-            raise KeyError(
-                f"Job execution admission 不存在: session_id={session_id!r}, thread_id={thread_id!r}, "
-                f"job_id={job_id!r}, checkpoint_ns={checkpoint_ns!r}"
-            ) from error
+    ) -> Iterator[RolloutReadSnapshot]:
+        """准入与图恢复在同一只读事务中复用已核验的目录和相同正文。"""
+        storage = self._storage.storage
+        with storage._path_resolver.thread_resolution_scope(), storage.catalog_body_validation_scope():
+            try:
+                snapshot = storage.open_read_snapshot(session_id, thread_id, checkpoint_ns, allow_damaged_locator=False)
+            except RolloutNotMaterializedError as error:
+                raise KeyError(
+                    f"Job execution admission 不存在: session_id={session_id!r}, thread_id={thread_id!r}, "
+                    f"job_id={job_id!r}, checkpoint_ns={checkpoint_ns!r}"
+                ) from error
+            with snapshot:
+                yield snapshot
 
     def execution_completions(self, session_id: str, thread_id: str, *,
                               after_commit_id: int | None) -> ExecutionCompletionPage:
@@ -434,9 +443,9 @@ class RuntimeExecutionOwnerMixin:
 
     def execution_model_plan_binding(
         self, admission: ExecutionAdmission, *, checkpoint_ns: str = "",
-        binding: ExecutionModelPlanBinding | None = None,
+        freeze: Callable[[], ExecutionModelPlanBinding] | None = None,
     ) -> ExecutionModelPlanBinding | None:
-        return self._storage.executions.execution_model_plan_binding(admission, checkpoint_ns=checkpoint_ns, binding=binding)
+        return self._storage.executions.execution_model_plan_binding(admission, checkpoint_ns=checkpoint_ns, freeze=freeze)
 
     def claim_execution_queue(self, session_id: str, thread_id: str, *, job_id: str,
                               claim_owner: str, previous_generation: int, completed_execution_id: str | None = None) -> ExecutionQueueRecord:
@@ -454,7 +463,7 @@ class RuntimeExecutionOwnerMixin:
         return self._storage.executions.reorder_execution_queue(session_id, thread_id, message_ids=message_ids, expected_revision=expected_revision)
 
     def start_execution_queue(self, session_id: str, thread_id: str, *, job_id: str,
-                              claim_owner: str, claim_generation: int, completed_execution_id: str | None = None) -> tuple[str, int, str] | None:
+                              claim_owner: str, claim_generation: int, completed_execution_id: str | None = None) -> ExecutionQueueStart:
         return self._storage.executions.start_execution_queue(
             session_id, thread_id, job_id=job_id, claim_owner=claim_owner,
             claim_generation=claim_generation,
@@ -569,17 +578,20 @@ class RuntimeExecutionOwnerMixin:
         admission, item = self._storage.executions.accepted_user_input(
             session_id, thread_id=thread_id, job_id=job_id, checkpoint_ns=checkpoint_ns, snapshot=snapshot,
         )
+        return admission, self._accepted_message(admission, item, message_id)
+
+    def _accepted_message(self, admission: ExecutionAdmission, item: CanonicalItemRecord, message_id: str) -> HumanMessage:
         if item.producer_ref["producer_id"] != message_id:
             raise ValueError("Job 消息身份与已接受的用户根输入不一致")
         codec = self._storage.storage._codec()
         message = codec.from_dict(codec.project_message((item,)))
         if not isinstance(message, HumanMessage) or message.id != message_id:
             raise TypeError("已接受用户根输入未投影为同 ID 的 HumanMessage")
-        return admission, message.model_copy(update={"response_metadata": {
+        return message.model_copy(update={"response_metadata": {
             **message.response_metadata,
             "message_id": message_id, "created_at": item.created_at, "updated_at": item.created_at,
             "message_metadata": {**message.response_metadata.get("message_metadata", {}),
-                                 "turn_id": admission.turn_id, "job_id": job_id},
+                                 "turn_id": admission.turn_id, "job_id": admission.job_id},
         }})
 
     def admit_internal_execution(
@@ -599,21 +611,23 @@ class RuntimeExecutionOwnerMixin:
     def accepted_internal_message(
         self, session_id: str, *, thread_id: str, job_id: str, message_id: str,
         intent: InternalExecutionIntent,
-        checkpoint_ns: str = "",
+        checkpoint_ns: str = "", snapshot: RolloutReadSnapshot | None = None,
     ) -> tuple[ExecutionAdmission, HumanMessage]:
         """聊天输入只从 notice 或 seed 准入投影；摘要不伪造 HumanMessage。"""
         if intent.derived_reference is not None:
             raise ValueError("摘要派生 execution 不是普通 Agent 聊天输入")
-        with self.open_job_input_snapshot(session_id, thread_id, job_id, checkpoint_ns=checkpoint_ns) as snapshot:
+        with (nullcontext(snapshot) if snapshot is not None else self.open_job_input_snapshot(
+            session_id, thread_id, job_id, checkpoint_ns=checkpoint_ns,
+        )) as read:
             admission = self._storage.executions.execution_admission_for_job(
-                session_id, thread_id=thread_id, job_id=job_id, checkpoint_ns=checkpoint_ns, snapshot=snapshot,
+                session_id, thread_id=thread_id, job_id=job_id, checkpoint_ns=checkpoint_ns, snapshot=read,
             )
             if (admission.execution_origin != "internal" or admission.execution_id != intent.execution_id
                     or admission.admission_idempotency_key != intent.admission_idempotency_key
                     or message_id != intent.message_id):
                 raise ValueError("内部输入 reader 必须绑定同一完整 internal identity")
             frozen = self._storage.executions.read_internal_admission(
-                snapshot.connection, execution_id=admission.execution_id, checkpoint_ns=checkpoint_ns,
+                read.connection, execution_id=admission.execution_id, checkpoint_ns=checkpoint_ns,
                 current_owner=(session_id, thread_id),
             )
         request_input = frozen.preimage["input"]
@@ -1112,6 +1126,11 @@ class RuntimeExecutionOwnerMixin:
             checkpoint_ns=checkpoint_ns, writer_connection=writer_connection,
             exclude_output=exclude_output,
         )
+
+    def job_settlement(
+        self, session_id: str, *, thread_id: str, job_id: str,
+    ) -> tuple[ExecutionAdmission, ExecutionTerminalResult | None]:
+        return self._storage.executions.job_settlement(session_id, thread_id=thread_id, job_id=job_id)
 
     def execution_terminal_result(
         self, admission: ExecutionAdmission, *, checkpoint_ns: str = "",

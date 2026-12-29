@@ -345,15 +345,17 @@ def test_source_state_checks_thread_locator_once_per_operation(
     thread_node = resolver.resolve_thread_node(owner.session_id, owner.thread_id)
     from app.core import session_catalog_resolver
 
-    open_control = session_catalog_resolver.SessionControlStore
+    control = session_catalog_resolver.SessionControlStore
+    verify_main = control.verify_matches_catalog_main_thread
     resolutions = []
 
-    def open_thread_catalog(path, **options):
-        resolutions.append(path)
-        return open_control(path, **options)
+    def verify_thread_catalog(reader, main_thread_id):
+        resolutions.append((reader.database_path, main_thread_id))
+        return verify_main(reader, main_thread_id)
 
-    # 观察真正读取 locator 的控制库，缓存命中的方法调用不等于重复磁盘检查。
-    monkeypatch.setattr(session_catalog_resolver, "SessionControlStore", open_thread_catalog)
+    # 控制库可复用空闲连接。按实际核对发布身份的次数计量，不能以构造连接替代定位。
+    monkeypatch.setattr(control, "verify_matches_catalog_main_thread", verify_thread_catalog)
+
     def perform():
         if operation == "register":
             return commit_source_control(control_state_port,
@@ -371,7 +373,7 @@ def test_source_state_checks_thread_locator_once_per_operation(
         assert states[0].latest_visible_committed_revision == states[0].latest_revision
     else:
         assert states is None
-    assert len(resolutions) == 1
+    assert len(resolutions) == 1 and resolutions[0][1] == owner.thread_id
 
     moved = thread_node.with_name(thread_node.name + ".moved")
     thread_node.rename(moved)

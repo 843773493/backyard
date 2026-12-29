@@ -169,8 +169,6 @@ function parseArguments(args) {
 
 function unmetPrerequisites(suite) {
   return (suite.requiredEnvironment ?? []).filter((name) => {
-    // 旧 MCP 套件曾把模型密钥列为整组前提。其它环境前提仍由矩阵检查。
-    if (name === "CCTQ_API_KEY" && suite.command.includes("pytest")) return false;
     const value = process.env[name];
     return !value || value === "0";
   });

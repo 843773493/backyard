@@ -176,32 +176,15 @@ class RolloutViewSequenceMixin:
             sequence for _, sequence, _, _ in suffix if sequence is not None
         ]
 
-    def _view_message_sequences(
-        self,
-        thread_id: str,
-        checkpoint_ns: str,
-        view_id: str,
-        *,
-        session_id: str | None = None,
-        connection: sqlite3.Connection | None = None,
-    ) -> list[int]:
-        if connection is None:
-            if session_id is None:
-                raise ValueError("读取 context view message sequences 必须显式提供 session_id")
-            with self.read_connection(session_id, thread_id, checkpoint_ns) as owned_connection:
-                return self._view_message_sequences_from_connection(
-                    owned_connection, view_id,
-                )
-        return self._view_message_sequences_from_connection(connection, view_id)
-
     def _view_message_sequences_from_connection(
-        self,
-        connection: sqlite3.Connection,
-        view_id: str,
-        *,
-        prefix: RolloutViewPrefix | None = None,
+        self, connection: sqlite3.Connection, view_id: str, *, prefix: RolloutViewPrefix | None = None,
     ) -> list[int]:
-        """仅按目标 canonical membership 选取消息。"""
+        return list(self.view_message_members(connection, view_id, prefix=prefix))
+
+    def view_message_members(
+        self, connection: sqlite3.Connection, view_id: str, *, prefix: RolloutViewPrefix | None = None,
+    ) -> dict[int, tuple[str, str]]:
+        """一次读取有序消息及其 anchor、展示资格，供恢复时按原执行栅栏过滤。"""
         view_id = strict_text(view_id, field="context_views.view_id")
         view = connection.execute("SELECT view_kind FROM context_views WHERE view_id = ?", (view_id,)).fetchone()
         if view is None:
@@ -218,7 +201,7 @@ class RolloutViewSequenceMixin:
         # 不再展开整份历史，也不把每个 anchor 的完整投影传回 Python。
         # 逐行取回会为每个旧 anchor 重新争用解释器。一次只交接本次请求的定位列。
         rows = json.loads(connection.execute(
-            "SELECT json_group_array(json_array(item.item_id, item.semantic_kind, "
+            "SELECT json_group_array(json_array(item.item_id, member.source_kind, item.semantic_kind, "
             "CASE WHEN message.message_sequence IS NULL THEN item.projection_manifest_json END, "
             "message.message_sequence, CASE WHEN ? AND message.message_sequence IS NOT NULL "
             "AND json_extract(item.projection_manifest_json,'$.projection_group') IS NOT NULL "
@@ -234,8 +217,8 @@ class RolloutViewSequenceMixin:
             + ("AND member.context_selected=1" if messages_view else ""),
             (messages_view, *coordinates),
         ).fetchone()[0])
-        sequences: list[int] = []
-        for item_id, semantic_kind, projection_manifest, sequence, incomplete_group in rows:
+        members: dict[int, tuple[str, str]] = {}
+        for item_id, source, semantic_kind, projection_manifest, sequence, incomplete_group in rows:
             if incomplete_group:
                 raise RuntimeError(f"继承消息 selection 缺少完整 canonical group: view={view_id}, item={item_id}")
             if sequence is None:
@@ -247,6 +230,7 @@ class RolloutViewSequenceMixin:
                 raise RuntimeError(
                     f"context view canonical item 缺少已提交 message projection: view={view_id}, item={item_id}"
                 )
-            sequences.append(strict_non_negative_int(sequence, field="messages.message_sequence"))
-        # 工具配对索引可以引用冻结选集之外的审计载体；恢复只消费已提交的成员。
-        return list(dict.fromkeys(sequences))
+            sequence = strict_non_negative_int(sequence, field="messages.message_sequence")
+            if members.setdefault(sequence, (item_id, source)) != (item_id, source):
+                raise RuntimeError(f"消息 anchor 对应多个冻结成员: view={view_id}, sequence={sequence}")
+        return members

@@ -9,7 +9,7 @@ from array import array
 from collections import deque
 from collections.abc import AsyncIterator, Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import asynccontextmanager
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from contextvars import Context, ContextVar, copy_context
 from dataclasses import dataclass, fields, is_dataclass
 from enum import Enum
@@ -27,11 +27,11 @@ from app.core.session_thread_context import current_session_thread_owner
 from app.core.turn_execution_scope import get_current_turn_execution_scope
 from app.domain.itemized.assembly_snapshot import ContextAssemblySnapshot
 from app.domain.itemized.epoch.prefix_epoch import PrefixEpochState
+from app.domain.itemized.hashing import is_frozen_json_container
 from app.domain.itemized.history_pages import HistoryPages, trie_bytes
 from app.domain.itemized.resource_activation import ResourceActivationSnapshotRef
 from app.domain.itemized.selection import (
     AdoptedSelection,
-    ContextSelectionEntry,
     LocalRefIndex,
 )
 from app.services.infrastructure.rollout_context.checkpoint.durable.message_writes import (
@@ -54,7 +54,6 @@ _workers = ThreadPoolExecutor(max_workers=4, thread_name_prefix="rollout-writer"
 _BATCH_INTERVAL_SECONDS = 0.1
 _LEAVES = (str, bytes, bytearray, int, float, Enum, type(None), type)
 _CONTAINERS = (tuple, list, set, frozenset, deque)
-_selection_values = attrgetter(*(field.name for field in fields(ContextSelectionEntry)))
 
 
 def retained_bytes(value: object, *, measured: tuple[object, int] | None = None) -> int:
@@ -63,9 +62,12 @@ def retained_bytes(value: object, *, measured: tuple[object, int] | None = None)
 
 
 @lru_cache(maxsize=128)
-def _dataclass_fields(cls: type) -> tuple[str, ...]:
-    # 只缓存类型的字段名。实际引用和占用仍在本次写入内核对。
-    return tuple(field.name for field in fields(cls))
+def _field_values(cls: type) -> Callable[[object], tuple[object, ...]]:
+    # 只缓存读取方式。覆盖属性访问的快照可能返回正文副本，必须直接读取真实字段。
+    names = tuple(field.name for field in fields(cls))
+    if len(names) > 1 and cls.__getattribute__ is object.__getattribute__:
+        return attrgetter(*names)
+    return lambda item: tuple(object.__getattribute__(item, name) for name in names)
 
 
 def _measure(
@@ -87,19 +89,21 @@ def _measure(
         if measured is not None and item is measured[0]:
             total += measured[1]
             continue
-        width = trie_bytes(item) if type(item) is Map else sys.getsizeof(item)
+        kind = type(item)
+        width = trie_bytes(item) if kind is Map else sys.getsizeof(item)
         total += width
         if record is not None:
             record[key] = width
-        if type(item) is ContextSelectionEntry:
-            # 显式选集条目按冻结槽位计量，仍按字段对象身份去重。
-            pending.extend(_selection_values(item))
-        elif type(item) is dict:
+        if kind is str or kind is int or item is None or kind is bool:
+            continue
+        if kind is tuple or kind is list:
+            pending.extend(item)
+        elif isinstance(item, dict):
             pending.extend(item)
             pending.extend(item.values())
         elif isinstance(item, _LEAVES):
             continue
-        elif type(item) in (tuple, list, HistoryPages):
+        elif isinstance(item, (tuple, list, HistoryPages)):
             pending.extend(item)
         elif isinstance(item, Mapping):
             pending.extend(item)
@@ -112,11 +116,9 @@ def _measure(
             if hasattr(item, "__dict__"):
                 pending.append(vars(item))
             if is_dataclass(item):
-                # 快照公开读取会复制正文。只量实际字段，避免临时副本释放后复用同一 id。
-                for name in _dataclass_fields(type(item)):
-                    pending.append(object.__getattribute__(item, name))
+                pending.extend(_field_values(kind)(item))
                 continue
-            for cls in type(item).__mro__:
+            for cls in kind.__mro__:
                 slots = cls.__dict__.get("__slots__", ())
                 for name in (slots,) if isinstance(slots, str) else slots:
                     if name not in {"__weakref__", "__dict__"}:
@@ -133,9 +135,9 @@ class _MeasuredObjects:
     total: int
 
     @classmethod
-    def capture(cls, items: list[object], seen: set[int] | BitMap64) -> _MeasuredObjects:
+    def capture(cls, items: list[object]) -> _MeasuredObjects:
         widths: dict[int, int] = {}
-        total = _measure(items, seen, record=widths)
+        total = _measure(items, set(), record=widths)
         keys = BitMap64(list(widths))
         return cls(keys, array("Q", (widths[key] for key in keys)), total)
 
@@ -361,13 +363,19 @@ class ExecutionWrites:
             if retained[-1] is previous:
                 inherited = old.position, old.snapshot_size
         elif self.predecessor is not None:
-            # 跨执行只继承冻结成员的总宽度。旧地址、排队位置和抵扣额度均不得进入新窗口。
+            # 历史只继承冻结成员的总宽度。排队位置和抵扣额度均不得进入新窗口。
             previous = self.predecessor.snapshot
             previous_seal = previous.seal_binding.prefix
             prior = previous.selection.local_index
             if sealed.extends_frames(previous_seal) and local.extends(prior):
                 frame_start, ref_start = len(previous_seal.state.frames), len(prior.canonical)
                 size = self.predecessor.history_bytes
+                # 目录的独立计量只覆盖这些仍由前驱强持有的冻结定义，交集按新窗口重新计算。
+                previous_tools = object.__getattribute__(previous, "tool_snapshot")
+                if len(tools) == len(previous_tools) and all(
+                    a is b and is_frozen_json_container(a) for a, b in zip(tools, previous_tools, strict=True)
+                ):
+                    tool_sizes = self.predecessor.tool_sizes
             else:
                 prior = None
         size += _measure([*frames[frame_start:], *sealed.state.frame_hashes[frame_start:],
@@ -376,10 +384,8 @@ class ExecutionWrites:
         addresses = seen.copy()
         # 工具目录和历史独立变化。即使单个工具被替换，也不重算所有消息的对象图。
         if tool_sizes is None:
-            tool_sizes = _MeasuredObjects.capture(list(tools), seen)
-            tool_size = tool_sizes.total
-        else:
-            tool_size = tool_sizes.include(seen)
+            tool_sizes = _MeasuredObjects.capture(list(tools))
+        tool_size = tool_sizes.include(seen)
         snapshot_size = size + tool_size + _history_containers(sealed.state, local, seen) + _measure([snapshot], seen)
         total = snapshot_size
         if prior is not None and retained[-1] is previous:
@@ -392,7 +398,7 @@ class ExecutionWrites:
                 if old is not None and old.activation is not None and old.activation[0]() is activation:
                     prefix.activation = old.activation
                 else:
-                    prefix.activation = ref(activation), _MeasuredObjects.capture([activation], set())
+                    prefix.activation = ref(activation), _MeasuredObjects.capture([activation])
                 total += prefix.activation[1].include(seen)
                 break
         total += _measure([retained], seen)
@@ -407,20 +413,25 @@ class ExecutionWrites:
     def submit_sync(
         self, operation: Callable[..., object], *, retained: object, accepts_preceding_writes: bool = False,
         on_accepted: Callable[[], None] | None = None,
-        on_committed: Callable[[], None] | None = None,
+        on_committed: Callable[[], None] | None = None, wait_for_commit: bool = False,
     ) -> int:
         if self._thread == get_ident():
             raise RuntimeError("事件循环内须使用 await queue.submit")
         # 同步生产者已冻结请求，在本线程计量；循环内仍按原顺序复核失败和容量。
         self.check()
         size, prefix_size, inherited = self._sync_size(retained)
-        return asyncio.run_coroutine_threadsafe(
-            self.submit(
+
+        async def enqueue() -> int:
+            position = await self.submit(
                 operation, retained=retained, measured=(retained, size),
                 prefix_size=prefix_size, inherited=inherited, accepts_preceding_writes=accepts_preceding_writes,
                 on_accepted=on_accepted, on_committed=on_committed,
-            ), self._loop,
-        ).result()
+            )
+            if wait_for_commit:
+                await self.flush(position)
+            return position
+
+        return asyncio.run_coroutine_threadsafe(enqueue(), self._loop).result()
 
     def _start_scheduled(self) -> None:
         if self._timer is not None:
@@ -556,7 +567,7 @@ class ExecutionWrites:
             if (connections is not None and size is not None and size.snapshot() is self.selection.previous
                     and connections.selection_layout is not None
                     and connections.completed_assembly_id == connections.selection_layout.assembly_id):
-                prefix = self.selection.detach(connections.selection_layout, size.snapshot_size, size.size)
+                prefix = self.selection.detach(connections.selection_layout, size.snapshot_size, size.size, size.tools)
                 if prefix is not None and prefix.size <= self._saver._committed_prefixes.maxsize:
                     with self._saver._prefix_lock:
                         self._saver._committed_prefixes[self.owner] = prefix
@@ -587,33 +598,40 @@ async def flush_execution_writes() -> None:
 
 class ExecutionWriteMixin:
     @asynccontextmanager
-    async def preparation_connections(self, session_id: str, thread_id: str) -> AsyncIterator[None]:
-        """准入和冻结各自使用短租约，不能借用外层图的待写状态。"""
+    async def preparation_connections(
+        self, session_id: str, thread_id: str,
+    ) -> AsyncIterator[AbstractAsyncContextManager[None]]:
+        """同一次执行只借用空闲连接。仅在实际进入图后才开放写入窗口。"""
         token = _active.set(None)
         try:
-            async with self._storage.storage.execution_connections(session_id, thread_id):
-                yield
+            async with self._storage.storage.execution_connections(session_id, thread_id) as connections:
+                yield self._graph_write_scope(connections)
         finally:
             _active.reset(token)
 
     @asynccontextmanager
     async def execution_connections(self, session_id: str, thread_id: str) -> AsyncIterator[None]:
+        async with self.preparation_connections(session_id, thread_id) as graph, graph:
+            yield
+
+    @asynccontextmanager
+    async def _graph_write_scope(self, connections: ExecutionConnections) -> AsyncIterator[None]:
         """在原连接与路径租约释放前结清同一执行已接纳的写入。"""
         from backyard_plugin_sdk.lifecycle import run_cleanup_shielded
 
-        async with self._storage.storage.execution_connections(session_id, thread_id) as connections:
-            writes = ExecutionWrites(self, session_id, thread_id)
-            with self._prefix_lock:
-                writes.predecessor = self._committed_prefixes.pop(writes.owner, None)
-            token = _active.set(writes)
-            completed = None
-            try:
-                yield
-                completed = connections
-            finally:
-                _active.reset(token)
-                await run_cleanup_shielded(lambda: writes.close(completed), propagate_cancel=True)
-
+        writes = ExecutionWrites(self, *connections.owner)
+        writes.selection.activation = connections.committed_activation
+        connections.committed_activation = None
+        with self._prefix_lock:
+            writes.predecessor = self._committed_prefixes.pop(writes.owner, None)
+        token = _active.set(writes)
+        completed = None
+        try:
+            yield
+            completed = connections
+        finally:
+            _active.reset(token)
+            await run_cleanup_shielded(lambda: writes.close(completed), propagate_cancel=True)
     def active_writes(self) -> ExecutionWrites | None:
         queue = _active.get()
         return queue if queue is not None and queue._saver is self else None

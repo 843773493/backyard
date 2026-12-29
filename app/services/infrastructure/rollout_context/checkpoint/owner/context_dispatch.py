@@ -624,6 +624,44 @@ class ContextDispatchOwnerMixin:
                 session_id, thread_id, groups=pending, execution_id=execution_id, checkpoint_ns=checkpoint_ns,
             )
 
+    def _committed_user_predecessor(
+        self, admission: ExecutionAdmission, messages: Sequence[object], snapshot: RolloutReadSnapshot,
+    ) -> ContextAssemblySnapshot | None:
+        """只读复核本执行已接收并提交到图的根。工具与历史闭合仍在选集快照中核验。"""
+        execution = snapshot.connection.execution
+        proof = execution.input_checkpoint if execution is not None else None
+        if (proof is None or proof.execution_id != admission.execution_id or proof.manifest != snapshot.manifest
+                or not admission.turn_id or len(messages) != 1
+                or self._storage.storage._codec().message_role(messages[0]) != "user"):
+            return None
+        writes = self.active_writes()
+        prefix = writes.predecessor if writes is not None else None
+        if prefix is None or prefix.snapshot.turn_id == admission.turn_id:
+            return None
+        assembly_id = self._storage.assemblies._latest_context_assembly_id_connection(
+            snapshot.connection, admission.session_id, admission.thread_id, checkpoint_ns=snapshot.checkpoint_ns,
+        )
+        if assembly_id != proof.assembly_id or not prefix.matches(snapshot, assembly_id):
+            return None
+        accepted, root = self._storage.executions.accepted_user_input(
+            admission.session_id, thread_id=admission.thread_id, job_id=admission.job_id,
+            checkpoint_ns=snapshot.checkpoint_ns, snapshot=snapshot,
+        )
+        if accepted != admission:
+            raise RuntimeError("model-call boundary 与受理的任务准入不一致")
+        # 图节点可替换输入。只有活动视图仍选中同一条已持久化的用户根才可免写。
+        message = snapshot.connection.execute(
+            "SELECT m.message_id FROM branches b JOIN context_view_items v ON v.view_id=b.head_view_id "
+            "JOIN item_catalog i ON i.item_id=v.item_id JOIN messages m USING(jsonl_offset,jsonl_length) "
+            "WHERE b.branch_id=? AND b.head_view_id=? AND v.item_id=? AND v.visible=1 AND v.context_selected=1 "
+            "AND v.source_kind='canonical' AND i.semantic_kind='user_input' AND m.message_sequence=? AND m.execution_id=?",
+            (snapshot.manifest.active_branch_id, proof.history_view, root.item_id, proof.sequence, admission.execution_id),
+        ).fetchone()
+        if (message != (self._storage.storage._codec().message_id(messages[0], 0),)
+                or canonical_message_anchor(messages[0]) not in (None, root.item_id)):
+            return None
+        return prefix.snapshot
+
     def prepare_model_call_boundary(
         self, session_id: str, thread_id: str, *, turn_id: str | None,
         execution_id: str, messages: Sequence[object], checkpoint_ns: str = "",

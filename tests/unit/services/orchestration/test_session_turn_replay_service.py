@@ -107,16 +107,14 @@ class RecordingDispatcher:
                 item.response_metadata.get("message_id", "") for item in messages
             ]
             self.dispatched_message_id = head.message_id
-            record = self.saver.claim_composer_root(
+            record, message, _revision = self.saver.claim_composer_root(
                 session_id, thread_id, operation_id=head.operation_id, claim_owner="replay-test",
                 completed_execution_id=None,
             )
             assert (record.input.agent_id, record.input.model_plan_id, record.input.reasoning_effort) == (
                 "reviewer", "review", "high",
             )
-            admission, message = self.saver.accepted_user_message(
-                session_id, thread_id=thread_id, job_id=record.input.execution_binding.job_id, message_id=head.message_id,
-            )
+            admission = record.cursor.admission
             checkpoint = deepcopy(checkpoint_tuple.checkpoint)
             values = dict(checkpoint["channel_values"])
             values["messages"] = [

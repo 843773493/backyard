@@ -15,7 +15,28 @@ from typing import Final, Literal
 from app.core.resource_uri import ResourceUriGrammarError, parse_resource_uri
 from app.domain.itemized.enums import DetailAvailability
 from app.domain.itemized.errors import CodeCarryingError, ItemSchemaError
-from app.domain.itemized.hashing import sha256_jcs
+from app.domain.itemized.hashing import (
+    canonical_json_bytes_and_hash,
+    freeze_item_value,
+    sha256_jcs,
+)
+
+
+@dataclass(frozen=True, slots=True)
+class FrozenResourceBody:
+    """发布时脱离可变输入。摘要和长度只来自这份实际正文，与语义版本分离。"""
+
+    value: object
+    revision: str = field(init=False)
+    length: int = field(init=False)
+
+    def __post_init__(self) -> None:
+        value = freeze_item_value(self.value)
+        encoded, digest = canonical_json_bytes_and_hash(value)
+        object.__setattr__(self, "value", value)
+        object.__setattr__(self, "revision", digest)
+        object.__setattr__(self, "length", len(encoded))
+
 
 ResourceActivationBoundary = Literal["turn", "model_call"]
 _BOUNDARIES: Final[frozenset[str]] = frozenset({"turn", "model_call"})

@@ -197,7 +197,9 @@ def _ensure_json_value(value: object, path: str = "value", allow_tuple: bool = T
 def _can_encode_jcs_directly(value: object) -> bool:
     """仅普通 JSON 容器、ASCII 键和安全整数可直接交给原生排序与编码。"""
     kind = type(value)
-    if kind in (dict, _FrozenObject):
+    if kind is str or value is None or kind is bool:
+        return True
+    if kind is dict or kind is _FrozenObject:
         for key, child in value.items():
             if type(key) is not str or not key.isascii():
                 return False
@@ -209,7 +211,7 @@ def _can_encode_jcs_directly(value: object) -> bool:
     if kind is int:
         return -(2**53 - 1) <= value <= 2**53 - 1
     # 领域枚举作为值时与普通字符串使用同一编码，不能让它拖慢整份工具清单。
-    return value is None or kind is str or kind is bool or isinstance(value, StrEnum)
+    return isinstance(value, StrEnum)
 
 
 def _jcs_input(value: object) -> object:

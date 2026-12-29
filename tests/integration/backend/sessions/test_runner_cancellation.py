@@ -921,7 +921,9 @@ async def test_restart_closes_original_tool_attempt_before_internal_prepare(
         turn_id=admission.turn_id, turn_stream_id=stream_id,
     )
     assert reopened.turn_stream_id == stream_id
-    assert await cold_streams.list_events(session_id=session_id, turn_stream_id=stream_id) == events
+    # 再次启动只恢复持久化的控制终态。工具完成展示属于原展示代，正文由下方冷读核验。
+    restored_terminal, = await cold_streams.list_events(session_id=session_id, turn_stream_id=stream_id)
+    assert restored_terminal == {**events[-1], "event_seq": 1}
 
     following = _admit(runner_case, session_id, thread_id, "internal")
     assert following.turn_id is None and following.execution_id != admission.execution_id
@@ -975,7 +977,7 @@ async def test_restart_closes_original_tool_attempt_before_internal_prepare(
             prepared = cold.prepare_context_for_provider(
                 session_id, thread_id, turn_id=None, execution_id=following.execution_id,
                 plan_creation_idempotency_key=prepare_key, seal_idempotency_key=f"seal:{prepare_key}",
-                request_messages=request_messages,
+                request_messages=request_messages, exact_replay=True,
                 context_source_manager=manager, tool_set_supplier=lambda: selected,
                 **provider_parameters, **activation,
             )

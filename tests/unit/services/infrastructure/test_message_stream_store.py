@@ -105,6 +105,32 @@ def sibling_thread(message_stream_store: MessageStreamStoreCase) -> str:
 
 
 @pytest.mark.asyncio
+async def test_stream_index_writer_released_with_last_resident_thread(
+    message_stream_store: MessageStreamStoreCase, sibling_thread: str,
+) -> None:
+    store, resolver, session_id = message_stream_store
+    main = resolver.main_thread_id(session_id)
+    store.bind_thread_runtime(session_id, main, "first")
+    store.bind_thread_runtime(session_id, sibling_thread, "second")
+    try:
+        writer = await store.open(session_id=session_id, thread_id=main, turn_id="one")
+        index = store._stream_index(session_id)
+        with index._connection(write=True) as first:
+            assert first.execute("PRAGMA synchronous").fetchone()[0] >= 2
+        await store.release_thread_runtime(session_id, main, 1)
+        with store._stream_index(session_id)._connection(write=True) as second:
+            assert second is first
+            assert second.execute("SELECT stream_id FROM activity_streams").fetchone() == (writer.turn_stream_id,)
+        with index._connection() as reader:
+            assert reader is not first
+    finally:
+        await store.release_thread_runtime(session_id, main, 1)
+        await store.release_thread_runtime(session_id, sibling_thread, 2)
+    with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+        first.execute("SELECT 1")
+
+
+@pytest.mark.asyncio
 async def test_same_local_turn_streams_are_isolated_by_thread_on_warm_and_cold_reads(
     message_stream_store: MessageStreamStoreCase, sibling_thread: str,
 ) -> None:

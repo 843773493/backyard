@@ -37,7 +37,6 @@ from contextlib import (
     contextmanager,
     nullcontext,
 )
-from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -67,7 +66,6 @@ from app.core.session_subtree_delete import (
     SessionSubtreeDeleteService,
     SubtreeDeleteResult,
 )
-from app.core.shielded_cleanup import run_sync_shielded
 from app.domain.session_catalog import SessionKind, SharedForkPrefix, SharedForkSegment
 
 __all__ = [
@@ -138,46 +136,6 @@ class _ThreadResolution(threading.local):
     nodes: dict[tuple[str, str], Path] | None = None
 
 
-class _ExecutionControlReader:
-    """执行期间只保留一个空闲定位连接，不保留路径查询结果或读事务。"""
-
-    def __init__(self, session_id: str) -> None:
-        self.session_id = session_id
-        self._lock = threading.Lock()
-        self._closed = False
-        self._idle: tuple[Path, int, int, SessionControlStore] | None = None
-
-    @contextmanager
-    def borrow(self, path: Path) -> Iterator[SessionControlStore]:
-        info = path.stat()
-        identity = path, info.st_dev, info.st_ino
-        with self._lock:
-            idle, self._idle = self._idle, None
-        if idle is not None and idle[:3] != identity:
-            idle[3].close()
-            idle = None
-        reader = idle[3] if idle else SessionControlStore(path, read_only=True)
-        try:
-            if idle:
-                reader.require_supported_schema()
-            yield reader
-        except BaseException:
-            reader.close()
-            raise
-        with self._lock:
-            if info.st_ino and not self._closed and self._idle is None:
-                self._idle = (*identity, reader)
-                return
-        reader.close()
-
-    def close(self) -> None:
-        with self._lock:
-            self._closed = True
-            idle, self._idle = self._idle, None
-        if idle:
-            idle[3].close()
-
-
 class SessionCatalogPathResolver:
     """以 SessionCatalogStore（SQLite catalog）为数据源的会话路径解析器。
 
@@ -220,9 +178,6 @@ class SessionCatalogPathResolver:
         self._session_gate = SessionLifecycleGate(self.sessions_root)
         self._consistency_verified = False
         self._thread_resolution = _ThreadResolution()
-        self._execution_reader: ContextVar[_ExecutionControlReader | None] = ContextVar(
-            "catalog_execution_reader", default=None,
-        )
 
     # ------------------------------------------------------------------
     # 公开装配属性
@@ -495,12 +450,16 @@ class SessionCatalogPathResolver:
     def require_active_session_node(node: SessionCatalogNodeProjection) -> SessionCatalogSessionProjection:
         if not isinstance(node, SessionCatalogSessionProjection):
             raise NotFoundError(f"Session {node.node_id} not found")
-        if node.state != "active":
+        SessionCatalogPathResolver._require_active_state(node.node_id, node.state)
+        return node
+
+    @staticmethod
+    def _require_active_state(session_id: str, state: str) -> None:
+        if state != "active":
             raise SessionDeletionPendingError(
                 "session_deletion_pending: catalog owner 正在删除，"
-                f"拒绝新业务准入: session_id={node.node_id!r}, state={node.state!r}"
+                f"拒绝新业务准入: session_id={session_id!r}, state={state!r}"
             )
-        return node
 
     def require_active_session(self, session_id: str) -> SessionCatalogSessionProjection:
         try:
@@ -508,6 +467,22 @@ class SessionCatalogPathResolver:
         except KeyError as error:
             raise NotFoundError(f"Session {session_id} not found") from error
         return self.require_active_session_node(node)
+
+    def assert_session_active(self, session_id: str) -> None:
+        self.session_for_admission(session_id)
+
+    def session_for_admission(self, session_id: str, *, allow_deleting: bool = False) -> SessionCatalogNode:
+        """准入只取当前节点，不读取导航父链。只有既有操作结算允许删除中。"""
+        self._ensure_consistency_verified()
+        try:
+            node = self._store.get_node(session_id)
+        except KeyError as error:
+            raise NotFoundError(f"Session {session_id} not found") from error
+        if node.kind != "session":
+            raise NotFoundError(f"Session {session_id} not found")
+        if not allow_deleting:
+            self._require_active_state(session_id, node.state)
+        return node
 
     @asynccontextmanager
     async def directory_write_admission(self, session_id: str) -> AsyncIterator[None]:
@@ -642,13 +617,8 @@ class SessionCatalogPathResolver:
 
     @asynccontextmanager
     async def execution_reader(self, session_id: str) -> AsyncIterator[None]:
-        reader = _ExecutionControlReader(session_id)
-        token = self._execution_reader.set(reader)
-        try:
+        async with self.control_access.execution_connections(session_id):
             yield
-        finally:
-            self._execution_reader.reset(token)
-            await run_sync_shielded(reader.close)
 
     @contextmanager
     def thread_resolution_scope(self) -> Iterator[None]:
@@ -698,10 +668,7 @@ class SessionCatalogPathResolver:
             return completion.shared_prefix
 
     def _control_reader(self, session_id: str, path: Path) -> AbstractContextManager[SessionControlStore]:
-        execution = self._execution_reader.get()
-        if execution is not None and execution.session_id == session_id:
-            return execution.borrow(path)
-        return closing(SessionControlStore(path, read_only=True))
+        return self.control_access.borrow(session_id, path, read_only=True)
 
     def read_session_control(self, session_id: str) -> AbstractContextManager[SessionControlStore]:
         """每次重新定位控制库，执行期间只复用空闲的只读连接。"""
@@ -750,7 +717,11 @@ class SessionCatalogPathResolver:
         node = self._store.get_node(session_id)
         session_dir = self._session_directory(node)
         control_path = session_dir / CONTROL_DATABASE_NAME
-        if not control_path.is_file() or control_path.is_symlink():
+        try:
+            control_mode = control_path.lstat().st_mode
+        except FileNotFoundError:
+            control_mode = 0
+        if not stat.S_ISREG(control_mode):
             raise RuntimeError(
                 "Session control 数据库缺失或不是普通文件，拒绝解析 "
                 f"thread（fail closed）: session_id={session_id}, "

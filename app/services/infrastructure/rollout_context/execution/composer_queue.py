@@ -6,7 +6,7 @@ import json
 import sqlite3
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import AbstractContextManager, ExitStack
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from typing import TYPE_CHECKING, Literal, Protocol
 
 from app.core.identifier import create_prefixed_id
@@ -32,7 +32,7 @@ from app.domain.itemized.execution_queue import (
     QueueWithdrawalOutcome,
     QueueWithdrawalScope,
 )
-from app.domain.itemized.hashing import sha256_jcs
+from app.domain.itemized.hashing import canonical_json_bytes_and_hash, sha256_jcs
 from app.domain.itemized.identity.item_projection import ItemProjectionIdentity
 from app.domain.itemized.records import CanonicalItemRecord
 from app.services.infrastructure.rollout_context.checkpoint.codec.metadata import (
@@ -44,9 +44,6 @@ from app.services.infrastructure.rollout_context.execution.queue import (
 from app.services.infrastructure.rollout_context.storage.primitives import (
     RolloutNotMaterializedError,
     RolloutReadSnapshot,
-)
-from app.services.infrastructure.rollout_context.storage.serialization import (
-    canonical_json_text,
 )
 
 if TYPE_CHECKING:
@@ -222,9 +219,10 @@ class RolloutComposerQueueMixin:
                  int(idle_eligible), operation_id, submission_hash, message_id, received,
                  result_batch, result_boundary_execution_id, received if start_or_steer_turn else None, source),
             )
+            encoded, digest = canonical_json_bytes_and_hash(body)
             connection.execute(
                 "INSERT INTO composer_input_payloads(received_commit_id,payload_json,payload_hash) VALUES(?,?,?)",
-                (received, canonical_json_text(body), sha256_jcs(body)),
+                (received, encoded.decode("utf-8"), digest),
             )
             receipt = self._composer_receipt(connection, operation_id)
             assert receipt is not None  # 与新插入的队列行处于同一写快照。
@@ -607,7 +605,7 @@ class RolloutComposerQueueMixin:
     def claim_composer_root(
         self, session_id: str, thread_id: str, *, operation_id: str, claim_owner: str,
         completed_execution_id: str | None,
-    ) -> ExecutionQueueRecord:
+    ) -> tuple[ExecutionQueueRecord, CanonicalItemRecord, int]:
         """已有 Thread holder 的调用方在一次写提交中提升队首并领取原执行。"""
 
         with self._storage.write_connection(session_id, thread_id) as connection, ExitStack() as admission:
@@ -660,11 +658,19 @@ class RolloutComposerQueueMixin:
                     (record.cursor.admission.execution_id, utc_now_text(), result_batch, _RESULTS_PER_BOUNDARY - 1),
                 )
             self._activate_queued_context(connection, record, checkpoint_ns="")
-            connection.execute(
+            # 准入正文和游标已在本事务内核验。只从实际更新行取回领取字段。
+            claimed = connection.execute(
                 "UPDATE execution_queue SET phase='claimed',claim_owner=?,claim_generation=1,updated_at=? "
-                "WHERE checkpoint_ns='' AND job_id=?",
+                "WHERE checkpoint_ns='' AND job_id=? AND phase='queued' "
+                "RETURNING phase,claim_owner,claim_generation,updated_at",
                 (claim_owner, utc_now_text(), binding.job_id),
-            )
-            claimed = self._execution_queue_record(connection, session_id, thread_id, "", binding.job_id)
+            ).fetchone()
+            if claimed is None:
+                raise QueueOrderConflictError("Composer 新执行未能领取原队首")
+            claimed = replace(record, phase=claimed[0], claim_owner=claimed[1],
+                              claim_generation=claimed[2], updated_at=claimed[3])
+            # 创建事件与运行态取自同一领取版本，不在提交后再打开快照拼装。
+            root = self._accepted_root(connection, claimed.cursor.admission, "")
+            revision = self._read_queue_revision(connection)
             self.commit_execution(connection, session_id, thread_id)
-        return claimed
+        return claimed, root, revision

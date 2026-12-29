@@ -10,6 +10,8 @@ from itertools import chain, islice
 from typing import TYPE_CHECKING
 from weakref import ref
 
+from langchain_core.messages import BaseMessage, HumanMessage
+
 from app.domain.itemized.assembly_snapshot import ContextAssemblySnapshot
 from app.domain.itemized.dispatch_ref import SealedContextDispatchRef
 from app.domain.itemized.errors import ItemSchemaError
@@ -21,6 +23,7 @@ from app.domain.itemized.resource_activation import (
     ResourceActivationSnapshotRef,
     ResourceProvenanceRef,
 )
+from app.prompting.validation import internal_prompt_metadata
 from app.services.infrastructure.rollout_context.assembly.seal_preflight import (
     canonical_tool_pairings,
 )
@@ -30,6 +33,9 @@ from app.services.infrastructure.rollout_context.assembly.selection_ranges impor
 )
 from app.services.infrastructure.rollout_context.checkpoint.boundary.tool_protocol_boundary import (
     ToolProtocolBoundaryConflict,
+)
+from app.services.infrastructure.rollout_context.checkpoint.codec.message_channel import (
+    MessageWindow,
 )
 from app.services.infrastructure.rollout_context.checkpoint.write_queue import (
     current_execution_writes,
@@ -50,9 +56,16 @@ if TYPE_CHECKING:
     from app.services.infrastructure.rollout_context.checkpoint.seal.preparation import (
         PreparedProviderContext,
     )
+    from app.services.infrastructure.rollout_context.checkpoint.write_queue import (
+        _MeasuredObjects,
+    )
     from app.services.infrastructure.rollout_context.runtime.context_sources.models import (
         SkillCatalogActivationSnapshot,
     )
+    from app.services.infrastructure.rollout_context.storage.catalog.view_membership import (
+        InputAppend,
+    )
+    from app.services.infrastructure.rollout_context.storage.guards import JsonlPrefix
     from app.services.infrastructure.rollout_context.storage.primitives import (
         RolloutReadSnapshot,
     )
@@ -106,6 +119,40 @@ class _SelectedHistory:
 
 
 @dataclass(frozen=True, slots=True)
+class FrozenChannel:
+    """已核验的通道。写窗口沿用私有消息，公开图按访问复制。"""
+
+    sequences: tuple[int, ...]
+    messages: tuple[BaseMessage, ...]
+    message_bytes: int
+    marked: tuple[int, ...]
+    jsonl_prefix: JsonlPrefix | None = None
+    # 只给本次完整、无过滤的冻结通道登记。允许下一轮证明旧根及工具已全部进入图。
+    checkpoint_id: str | None = None
+    last_sequence: int = 0
+
+    @classmethod
+    def freeze(cls, sequences: tuple[int, ...], suffix: tuple[BaseMessage, ...],
+               previous: FrozenChannel | None) -> FrozenChannel:
+        start = len(previous.messages) if previous else 0
+        marked = tuple(
+            i for i, message in enumerate(suffix, start)
+            if (isinstance(message, HumanMessage) and message.additional_kwargs.get("lc_evicted_to"))
+            or message.response_metadata.get("context_source_protocol") is not None
+            or internal_prompt_metadata(message.response_metadata) is not None
+        )
+        size = retained_bytes(suffix) - sys.getsizeof(suffix)
+        if previous is not None:
+            marked = previous.marked + marked
+            size += previous.message_bytes
+            suffix = previous.messages + suffix
+        return cls(sequences, suffix, size, marked)
+
+    def materialize(self, suffix: Sequence[BaseMessage] = ()) -> MessageWindow:
+        return MessageWindow([*self.messages, *suffix], frozen=self.messages, candidates=set(self.marked))
+
+
+@dataclass(frozen=True, slots=True)
 class CommittedPrefix:
     snapshot: ContextAssemblySnapshot
     layout: SelectionLayout
@@ -114,6 +161,11 @@ class CommittedPrefix:
     origin: tuple[str, int]
     history_bytes: int
     size: int
+    channel: FrozenChannel | None
+    skill_bindings: tuple[ResourceProvenanceRef, ...]
+    skill_catalog: SkillCatalogActivationSnapshot | None
+    contributions: dict[str, ContextContribution]
+    tool_sizes: _MeasuredObjects | None = None
 
     def matches(self, read: RolloutReadSnapshot, assembly_id: str) -> bool:
         prior = self.snapshot
@@ -141,10 +193,24 @@ class CommittedPrefix:
                 and (not self.layout.ranges and self.layout.root is None or page == self.layout.page))
 
 
+@dataclass(slots=True)
+class ChannelRead:
+    """单次读取的按序恢复证据。收尾时才冻结跨轮消息。"""
+
+    freeze: bool = False
+    input_only: bool = False
+    root: InputAppend | None = None
+    exact: bool = False
+    private_prefix: FrozenChannel | None = None
+    slots: list[tuple[str, str, int]] = field(default_factory=list)
+    channel: FrozenChannel | None = None
+
+
 class ActiveSelection:
     def __init__(self) -> None:
         self.projections = TargetProjections()
         self.previous: ContextAssemblySnapshot | None = None
+        self.channel: FrozenChannel | None = None
         self.confirmed_assembly_id: str | None = None
         self.origin: tuple[str, int] | None = None
         self.notice_sequence: int | None = None
@@ -277,7 +343,9 @@ class ActiveSelection:
         if prepared.boundary_inputs:
             self.item_sequence = prepared.boundary_inputs[-1].item_sequence
 
-    def detach(self, layout: SelectionLayout | None, snapshot_size: int, history_bytes: int) -> CommittedPrefix | None:
+    def detach(
+        self, layout: SelectionLayout | None, snapshot_size: int, history_bytes: int, tool_sizes: _MeasuredObjects,
+    ) -> CommittedPrefix | None:
         previous = self.previous
         if (previous is None or self.origin is None or layout is None or layout.assembly_id != previous.assembly_id
                 or not previous.turn_id or previous.request_hash is not None
@@ -290,10 +358,15 @@ class ActiveSelection:
         previous = previous.with_history_view(layout.page.view_id, layout.view_revision)
         history, self._history = self._history, _SelectedHistory()
         self.known_items_by_id = ChainMap({}, self._history.by_id)
+        skills = tuple(b for b in self.activation.bindings if b.resource_kind == "skill") if self.activation else ()
+        measured = (self.channel.messages, self.channel.message_bytes + sys.getsizeof(self.channel.messages)) if self.channel else None
         size = (snapshot_size + history.size + self.projections.retained_bytes + len(layout.snapshot_blob)
                 + sys.getsizeof(history.rows) + sys.getsizeof(history.by_id) + sys.getsizeof(history.messages)
-                + sys.getsizeof(history.model_calls) + retained_bytes((layout.exceptions, layout.frames)))
-        return CommittedPrefix(previous, layout, history, self.projections.detach(), self.origin, history_bytes, size)
+                + sys.getsizeof(history.model_calls)
+                + retained_bytes((layout.exceptions, layout.frames, self.channel, skills, self.skill_catalog, self.contributions), measured=measured))
+        size += sys.getsizeof(tool_sizes) + sys.getsizeof(tool_sizes.keys) + sys.getsizeof(tool_sizes.widths)
+        return CommittedPrefix(previous, layout, history, self.projections.detach(), self.origin, history_bytes,
+                               size, self.channel, skills, self.skill_catalog, self.contributions, tool_sizes)
 
     def inherit(self, prefix: CommittedPrefix, tail: tuple[CanonicalItemRecord, ...]) -> SelectedItems | None:
         """在新执行的准入与持久边界核验后接续。不继承队列、授权、工具组或旧派发身份。"""
@@ -304,6 +377,8 @@ class ActiveSelection:
         self.known_items_by_id = ChainMap({}, self._history.by_id)
         self.canonical_refs = prefix.layout.index.input_order
         self.projections = prefix.projections
+        # 仅在原前驱和当前尾部都已通过核验后提供给来源 producer，仍按本次来源与授权选用。
+        self.contributions = prefix.contributions
         return items
 
     def begin_encoding(

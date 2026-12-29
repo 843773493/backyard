@@ -12,6 +12,7 @@ from tests.integration.backend.sessions.test_runtime_source_pipeline import (
     RuntimeSourceCase,
     _job,
     _send,
+    _wait_until,
 )
 from tests.integration.backend.sessions.test_runtime_source_pipeline import (
     source_case as source_case,  # noqa: PLC0414 - 复用生产装配与 model_stream
@@ -113,13 +114,13 @@ async def test_replay_waits_for_composer_receipt_then_rejects_pending_input(
     replay_arrived = asyncio.Event()
     jobs = case.container.job_service
     replay_service = case.container.session_turn_replay_service
-    original_create = case.container.message_service.create
+    original_prepare = case.container.message_service.prepare_user_input
     original_dispatch = jobs.dispatch_composer_input
     original_resolve = case.container.session_service.resolve_main_thread
     replay = None
 
-    async def create(*args, **kwargs):
-        message = await original_create(*args, **kwargs)
+    async def prepare(*args, **kwargs):
+        message = await original_prepare(*args, **kwargs)
         if message.content == "先接受的并发输入":
             receiving.set()
             await release_receive.wait()
@@ -138,7 +139,7 @@ async def test_replay_waits_for_composer_receipt_then_rejects_pending_input(
     async def unexpected_replay(*_args):
         pytest.fail("活跃线程不得开始回退")
 
-    monkeypatch.setattr(case.container.message_service, "create", create)
+    monkeypatch.setattr(case.container.message_service, "prepare_user_input", prepare)
     monkeypatch.setattr(jobs, "dispatch_composer_input", dispatch)
     monkeypatch.setattr(case.container.session_service, "resolve_main_thread", resolve)
     monkeypatch.setattr(replay_service, "_replay_when_idle", unexpected_replay)
@@ -192,9 +193,8 @@ async def test_main_manual_compaction_allows_child_input_while_main_input_waits(
     assert response.status_code == 200, response.text
     child = response.json()["data"]["thread_id"]
     child_call, = await case.plan(session, [{"content": "child 在 main 摘要期间完成"}], thread_id=child)
-    summary_call, main_call = await case.plan(session, [
-        {"content": "共享问答"}, {"content": "main 等摘要退出后完成"},
-    ], thread_id=main)
+    # 手工摘要确认调度后即可释放准入。两个请求可交换顺序，按实收正文区分。
+    main_calls = await case.plan(session, [{"content": "共享问答"}] * 2, thread_id=main)
     loading = asyncio.Event()
     release = asyncio.Event()
     main_arrived = asyncio.Event()
@@ -247,11 +247,15 @@ async def test_main_manual_compaction_allows_child_input_while_main_input_waits(
     assert isinstance(successor, dict), successor
     await _job(case, str(successor["job_id"]))
     child_wire = json.dumps(case.request(child_call)["messages"], ensure_ascii=False)
-    main_wire = json.dumps(case.request(main_call)["messages"], ensure_ascii=False)
+    await _wait_until(lambda: set(main_calls) <= {
+        event["operation_id"] for event in case.control.events if event["phase"] == "model.response_ready"
+    }, seconds=15)
+    wires = [json.dumps(case.request(call)["messages"], ensure_ascii=False) for call in main_calls]
+    summary_wire, = [wire for wire in wires if "Summarize only the explicitly provided frozen historical material." in wire]
+    main_wire, = [wire for wire in wires if wire != summary_wire]
     assert "child 无需等待 main 摘要" in child_wire and "main 等待摘要的输入" not in child_wire
     assert "main 等待摘要的输入" in main_wire and "child 无需等待 main 摘要" not in main_wire
-    summary_wire = json.dumps(case.request(summary_call)["messages"], ensure_ascii=False)
-    assert "Summarize only the explicitly provided frozen historical material." in summary_wire
+    assert "main 等待摘要的输入" not in summary_wire
     assert "child 无需等待 main 摘要" not in summary_wire
     assert "双方共享的原输入" in summary_wire and "最近输入保留在摘要之外" not in summary_wire
     assert case.call_count(session, main) == 4 and case.call_count(session, child) == 1

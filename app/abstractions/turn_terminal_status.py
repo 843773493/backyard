@@ -70,6 +70,10 @@ class ToolResultCompletion:
 class TurnTerminalStatusWriter(Protocol):
     """把已准入 execution 的控制终态交给唯一 convergence owner。"""
 
+    def job_settlement(
+        self, session_id: str, *, thread_id: str, job_id: str,
+    ) -> tuple[ExecutionAdmission, ExecutionTerminalResult | None]: ...
+
     def execution_terminal_result(self, admission: ExecutionAdmission, *, checkpoint_ns: str = "") -> ExecutionTerminalResult | None: ...
 
     def execution_queue_record(self, session_id: str, thread_id: str, job_id: str) -> ExecutionQueueRecord: ...

@@ -4,6 +4,7 @@ import asyncio
 import copy
 import json
 import logging
+import re
 import sqlite3
 import sys
 from collections import OrderedDict, deque
@@ -36,7 +37,7 @@ from weakref import WeakValueDictionary, ref
 
 from backyard_plugin_sdk.lifecycle import run_cleanup_shielded
 from backyard_plugin_sdk.tool_ui import ToolUi
-from pydantic_core import from_json
+from pydantic_core import from_json, to_json
 
 from app.abstractions.turn_terminal_status import (
     ToolResultCompletion,
@@ -55,6 +56,7 @@ from app.core.key_lock_pool import KeyLockPool
 from app.core.session_catalog_resolver import SessionCatalogPathResolver
 from app.core.session_lifecycle_gate import SessionDeletionPendingError
 from app.core.shielded_cleanup import run_sync_shielded
+from app.core.sqlite_state import IdleSQLiteConnection
 from app.domain.itemized.execution_admission import (
     ExecutionAdmission,
     ExecutionTerminalResult,
@@ -800,6 +802,7 @@ class MessageStreamStore:
         self._locks: dict[str, _StreamLock] = {}
         self._deliveries: dict[str, MessageStreamWriter] = {}
         self._index_locks = KeyLockPool()
+        self._index_writers: dict[str, tuple[set[str], IdleSQLiteConnection]] = {}
         self._failed_activity_indexes: set[str] = set()
         # 只在受理与首次投影之间保留引用；恢复权威仍是原 execution 的控制事件。
         self._pending_interrupts: dict[tuple[str, str, str], TurnExecutionInterrupt] = {}
@@ -954,6 +957,8 @@ class MessageStreamStore:
             / "message_streams"
         )
 
+    _invalid_filename = re.compile(r"[/\\:\x00-\x1f\x7f]")
+
     @staticmethod
     def _validate_stream_id(turn_stream_id: str, *, context: str) -> None:
         """逻辑流标识只作单一文件名，不解释路径、不归一或回退。"""
@@ -961,8 +966,7 @@ class MessageStreamStore:
             not isinstance(turn_stream_id, str)
             or not turn_stream_id
             or turn_stream_id in {".", ".."}
-            or any(char in turn_stream_id for char in ("/", "\\", ":"))
-            or any(ord(char) < 32 or ord(char) == 127 for char in turn_stream_id)
+            or MessageStreamStore._invalid_filename.search(turn_stream_id)
         ):
             raise _report_read_failure(
                 MessageStreamError(f"消息流标识必须是单一不透明文件名: {context} field=turn_stream_id"),
@@ -980,13 +984,27 @@ class MessageStreamStore:
     def _index_path(self, session_id: str) -> Path:
         return self._stream_dir(session_id) / "index.json"
 
+    def bind_thread_runtime(self, session_id: str, thread_id: str, _token: str) -> None:
+        # 当前流索引归 Session。兄弟 Thread 共用一个空闲写连接，最多保留四个 Session。
+        if resident := self._index_writers.get(session_id):
+            resident[0].add(thread_id)
+        elif len(self._index_writers) < 4:
+            self._index_writers[session_id] = {thread_id}, IdleSQLiteConnection()
+
+    async def release_thread_runtime(self, session_id: str, thread_id: str, _generation: int) -> None:
+        if resident := self._index_writers.get(session_id):
+            resident[0].discard(thread_id)
+            if not resident[0]:
+                del self._index_writers[session_id]
+                await run_sync_shielded(resident[1].close)
+
     def _stream_index(self, session_id: str) -> MessageStreamIndex:
-        return MessageStreamIndex(self._stream_dir(session_id))
+        resident = self._index_writers.get(session_id)
+        return MessageStreamIndex(self._stream_dir(session_id), writer=resident[1] if resident else None)
 
     def _publish_current_stream(
-        self, session_id: str, mapping: Mapping[str, dict[str, str]], state: Mapping[str, Any],
+        self, session_id: str, mapping: Mapping[str, dict[str, str]], state: Mapping[str, Any], activities: MessageStreamIndex,
     ) -> None:
-        activities = self._stream_index(session_id)
         if not activities.available():
             activities.prepare()
         try:
@@ -1391,8 +1409,7 @@ class MessageStreamStore:
     def _write_index(self, session_id: str, mapping: Mapping[str, dict[str, str]]) -> None:
         atomic_write(
             self._index_path(session_id),
-            lambda stream: json.dump({"format_version": 2, "threads": dict(mapping)}, stream,
-                                     ensure_ascii=False, separators=(",", ":")),
+            to_json({"format_version": 2, "threads": dict(mapping)}),
             sync_directory=False,
         )
 
@@ -1413,7 +1430,7 @@ class MessageStreamStore:
             return {}
         raw = None
         try:
-            raw = json.loads(path.read_text(encoding="utf-8"))
+            raw = from_json(path.read_bytes(), cache_strings=False)
             if not isinstance(raw, dict) or raw.get("format_version") != 2:
                 raise MessageStreamError(f"消息流索引格式不兼容，需要显式 thread 索引: {context}")
             threads = raw.get("threads")
@@ -1571,6 +1588,18 @@ class MessageStreamStore:
         replay = {int(record.event["event_seq"]): record.applied_event or record.event for record in records}
         return state, {event["event_id"]: event for event in replay.values()}, replay
 
+    def _locate_stream(
+        self, session_id: str, thread_id: str, turn_id: str, execution_id: str | None,
+    ) -> tuple[dict[str, dict[str, str]], MessageStreamIndex, StreamRecord | None]:
+        # 同一次锁内定位只切换一次工作线程。指定流和按执行恢复仍分别核对原身份。
+        self._path_resolver.resolve_thread_node(session_id, thread_id)
+        index = self._read_index(session_id)
+        activities = self._stream_index(session_id)
+        exact = None
+        if execution_id is not None and activities.available():
+            exact = activities.execution_stream(thread_id, turn_id, execution_id)
+        return index, activities, exact
+
     async def open(
         self,
         *,
@@ -1583,15 +1612,12 @@ class MessageStreamStore:
         started_at: str | None = None,
     ) -> MessageStreamWriter:
         validate_thread_id(thread_id)
-        self._path_resolver.resolve_thread_node(session_id, thread_id)
         if turn_stream_id is not None:
             self._validate_stream_id(turn_stream_id, context=f"session_id={session_id} artifact=request")
         async with self._index_locks.lock_for(session_id):
-            index = await run_sync_shielded(self._read_index, session_id)
-            activities = self._stream_index(session_id)
-            exact = None
-            if execution_id is not None and turn_stream_id is None and activities.available():
-                exact = await run_sync_shielded(activities.execution_stream, thread_id, turn_id, execution_id)
+            index, activities, exact = await run_sync_shielded(
+                self._locate_stream, session_id, thread_id, turn_id, execution_id if turn_stream_id is None else None,
+            )
             resolved_stream_id = turn_stream_id or (exact.stream_id if exact else index.get(thread_id, {}).get(turn_id))
             if resolved_stream_id is not None:
                 async with self._lock_for(resolved_stream_id):
@@ -1638,7 +1664,9 @@ class MessageStreamStore:
                     opened["started_at"] = started_at
                 await writer.commit("stream.opened", opened)
                 index.setdefault(thread_id, {})[turn_id] = resolved_stream_id
-                await run_sync_shielded(self._publish_current_stream, session_id, index, self._cached_state(resolved_stream_id))
+                await run_sync_shielded(
+                    self._publish_current_stream, session_id, index, self._cached_state(resolved_stream_id), activities,
+                )
                 self._set_active_thread_stream(session_id, thread_id, resolved_stream_id)
                 return writer
             if not self._is_terminal_snapshot(previous):
@@ -2699,14 +2727,6 @@ class MessageStreamStore:
             self._require_process_files(session_id, stream_id, 1)
         return [(stream_id, retained.get(stream_id)) for stream_id in sorted((paths | retained.keys()) - expired)]
 
-    @staticmethod
-    def _canonical_settlement(
-        owner: TurnTerminalStatusWriter, session_id: str, thread_id: str, job_id: str,
-    ) -> tuple[ExecutionAdmission | None, ExecutionTerminalResult | None]:
-        admission = owner.execution_admission_for_job(session_id, thread_id=thread_id, job_id=job_id)
-        terminal = owner.execution_terminal_result(admission) if admission is not None else None
-        return admission, terminal
-
     async def reconcile_unfinished_streams(
         self, *, terminal_status_writer: TurnTerminalStatusWriter | None = None,
         resumed_job_ids: frozenset[str] | set[str] = frozenset(),
@@ -2742,7 +2762,7 @@ class MessageStreamStore:
                 if terminal_status_writer is not None and state.get("job_id"):
                     try:
                         admission, terminal = await run_sync_shielded(
-                            self._canonical_settlement, terminal_status_writer, session_id, state["thread_id"], state["job_id"],
+                            terminal_status_writer.job_settlement, session_id, thread_id=state["thread_id"], job_id=state["job_id"],
                         )
                     except KeyError:
                         if not closed:
@@ -2874,7 +2894,7 @@ class MessageStreamStore:
                 if record.job_id is None or record.execution_id is None or record.terminal_commit_id is None:
                     raise MessageStreamError("回收候选缺少精确的结算交接身份")
                 admission, terminal = await run_sync_shielded(
-                    self._canonical_settlement, owner, session_id, record.thread_id, record.job_id,
+                    owner.job_settlement, session_id, thread_id=record.thread_id, job_id=record.job_id,
                 )
                 if (admission is None or terminal is None or
                         (admission.session_id, admission.thread_id, admission.job_id, admission.turn_id, admission.execution_id)

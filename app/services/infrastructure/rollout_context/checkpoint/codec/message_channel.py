@@ -76,9 +76,14 @@ def replay_message_values(
 class MessageWindow(Sequence[BaseMessage]):
     """固定可见边界，共享只追加的消息数组。条件边的试读不发布新成员。"""
 
-    __slots__ = ("_ids", "_rows", "_stop", "_tail")
+    __slots__ = ("_candidates", "_frozen", "_ids", "_rows", "_stop", "_tail")
 
-    def __init__(self, rows: list[BaseMessage], ids: set[str | None] | None = None, tail: Sequence[BaseMessage] = ()) -> None:
+    def __init__(
+        self, rows: list[BaseMessage], ids: set[str | None] | None = None, tail: Sequence[BaseMessage] = (),
+        *, frozen: tuple[BaseMessage, ...] = (), candidates: set[int] | None = None,
+    ) -> None:
+        self._frozen = frozen
+        self._candidates = candidates
         self._rows = rows
         self._stop = len(rows)
         self._ids = {message.id for message in rows} if ids is None else ids
@@ -88,7 +93,14 @@ class MessageWindow(Sequence[BaseMessage]):
         return self._stop + len(self._tail)
 
     def __iter__(self):
+        if self._frozen:
+            return (self[i] for i in range(len(self)))
         return chain(islice(self._rows, self._stop), self._tail)
+
+    def matching(self, message_id: str) -> list[BaseMessage]:
+        # 核对整段的唯一性，只向收尾调用方公开匹配的独立消息。
+        return [self[i] for i, row in enumerate(chain(islice(self._rows, self._stop), self._tail))
+                if row.id == message_id]
 
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, (list, MessageWindow)):
@@ -99,7 +111,23 @@ class MessageWindow(Sequence[BaseMessage]):
         position = range(len(self))[index]
         if isinstance(position, range):
             return [self[i] for i in position]
-        return self._rows[position] if position < self._stop else self._tail[position - self._stop]
+        if position >= self._stop:
+            return self._tail[position - self._stop]
+        # 图、试读和发布共享本次执行独有的数组。首次读取才脱离 Saver 私有前缀。
+        if position < len(self._frozen) and self._rows[position] is self._frozen[position]:
+            self._rows[position] = deepcopy(self._rows[position])
+            if self._candidates is not None:
+                self._candidates.add(position)
+        return self._rows[position]
+
+    def middleware_inputs(self) -> Sequence[BaseMessage]:
+        # 用于内部结构验证和长输入转存检查。已公开的旧消息可能被节点改写，
+        # 须与冻结时带标记的成员、本轮增量和真实末条消息一同交回中间件。
+        if self._candidates is None or not self._frozen:
+            return self
+        start = min(len(self._frozen), len(self) - 1)
+        previous = [self[i] for i in sorted(self._candidates) if i < start]
+        return previous + self[start:]
 
     def retained_sizes(self) -> tuple[int, int]:
         # 消息和 ID 字符串已按正文计量。列表和索引随追加共享，尾部容器与可见边界独占。
@@ -126,14 +154,14 @@ class MessageWindow(Sequence[BaseMessage]):
         if freeze_ids:
             # 图节点仍持有其可变输出，不能让它随后改写已进入索引的 ID。Saver 已独立冻结写入。
             tail = [message.model_copy() for message in tail]
-        return MessageWindow(self._rows, self._ids, tail)
+        return MessageWindow(self._rows, self._ids, tail, frozen=self._frozen, candidates=self._candidates)
 
     def publish(self) -> MessageWindow:
         if len(self._rows) != self._stop:
             raise RuntimeError("图消息追加前驱已变化")
         self._rows.extend(self._tail)
         self._ids.update(message.id for message in self._tail)
-        return MessageWindow(self._rows, self._ids)
+        return MessageWindow(self._rows, self._ids, frozen=self._frozen, candidates=self._candidates)
 
 
 class MessagesDeltaChannel(DeltaChannel[list[AnyMessage]]):
@@ -192,7 +220,7 @@ class MessagesDeltaChannel(DeltaChannel[list[AnyMessage]]):
         self.value = replay_message_values(self.get(), [value for _, _, value in writes])
 
 
-def checkpoint_messages(saver: BaseCheckpointSaver, checkpoint: CheckpointTuple) -> list[AnyMessage]:
+def checkpoint_messages(saver: BaseCheckpointSaver, checkpoint: CheckpointTuple) -> list[AnyMessage] | MessageWindow:
     """业务读取和官方图共用基准/增量恢复，不能将省略值误读为空列表。"""
     channels, _ = channels_from_checkpoint(
         {"messages": MessagesDeltaChannel()}, checkpoint.checkpoint,
@@ -201,7 +229,7 @@ def checkpoint_messages(saver: BaseCheckpointSaver, checkpoint: CheckpointTuple)
     return channels["messages"].get()
 
 
-async def acheckpoint_messages(saver: BaseCheckpointSaver, checkpoint: CheckpointTuple) -> list[AnyMessage]:
+async def acheckpoint_messages(saver: BaseCheckpointSaver, checkpoint: CheckpointTuple) -> list[AnyMessage] | MessageWindow:
     channels, _ = await achannels_from_checkpoint(
         {"messages": MessagesDeltaChannel()}, checkpoint.checkpoint,
         saver=saver, config=checkpoint.config,

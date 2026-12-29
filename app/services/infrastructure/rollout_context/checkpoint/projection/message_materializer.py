@@ -304,24 +304,13 @@ class RolloutMessageMaterializerMixin:
         ) as connection:
             ranges = tuple(context_ranges or ())
             if ranges:
-                sequences = self._storage._view_message_sequences(
-                    thread_id,
-                    checkpoint_ns,
-                    ranges[-1][0],
-                    connection=connection,
-                )
+                view_id = ranges[-1][0]
             else:
                 row = self._checkpoint_row(connection, checkpoint_ns, None)
-                sequences = (
-                    self._storage._view_message_sequences(
-                        thread_id,
-                        checkpoint_ns,
-                        strict_text(row[6], field="checkpoints.view_id"),
-                        connection=connection,
-                    )
-                    if row
-                    else []
-                )
+                if row is None:
+                    return []
+                view_id = strict_text(row[6], field="checkpoints.view_id")
+            sequences = self._storage._view_message_sequences_from_connection(connection, view_id)
             return [
                 self._storage._codec().from_dict(value)
                 for value in self._read_messages(

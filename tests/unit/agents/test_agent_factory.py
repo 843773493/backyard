@@ -7,13 +7,18 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from langchain_core.language_models.fake_chat_models import FakeListChatModel
+from langchain_core.tools import StructuredTool, Tool
 from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.prebuilt.tool_node import ToolNode
 
 from app.agents import agent_factory
 from app.agents.instruction_producers import runtime_instruction_producers
 from app.agents.summarization.tool_middleware import CompactionToolsMiddleware
 from app.agents.tool_identity import EXTENSION_TOOL_INVOKER_NAME, TOOL_DISCOVERY_NAME
-from app.agents.tool_node_adapter import extract_agent_tools_by_name
+from app.agents.tool_node_adapter import (
+    adapt_agent_tool_node,
+    extract_agent_tools_by_name,
+)
 from app.core.path_utils import workspace_context
 from app.core.workspace_identity import load_or_create_workspace_id
 from app.domain.itemized.mutation_intents import MutationIntentOwner
@@ -65,6 +70,16 @@ def graph_observations(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, object
 
     monkeypatch.setattr(agent_factory, "observe_phase_sync", observe)
     return observations
+
+
+@pytest.mark.parametrize("tool_type", [Tool, StructuredTool])
+def test_direct_tool_requires_async_entry_before_dispatch(tool_type):
+    def sync_only(value: str) -> str:
+        raise AssertionError("注册检查不能执行工具")
+
+    tool = tool_type.from_function(func=sync_only, name="sync_only", description="仅同步入口")
+    with pytest.raises(TypeError, match="sync_only.*coroutine"):
+        adapt_agent_tool_node(ToolNode([tool]))
 
 
 def test_agent_factory_keeps_empty_extension_envelope_after_tool_filter(
@@ -342,8 +357,6 @@ def test_local_factory_error_precedes_model_construction_and_graph(local_factory
 
 
 def test_dynamic_factory_constructed_once_before_model_failure(local_factory_arguments, monkeypatch):
-    from langchain_core.tools import StructuredTool
-
     from app.agents import model_tool_schema
 
     built = []
@@ -382,8 +395,6 @@ def test_dynamic_factory_constructed_once_before_model_failure(local_factory_arg
 ])
 @pytest.mark.parametrize("hidden", [False, True])
 def test_builtin_collision_still_fails_before_model(local_factory_arguments, monkeypatch, tool_name, hidden):
-    from langchain_core.tools import StructuredTool
-
     from app.agents.policy import parse_custom_tool_specs
 
     local_factory_arguments["custom_tool_specs"] = parse_custom_tool_specs([
@@ -402,7 +413,6 @@ def test_builtin_collision_still_fails_before_model(local_factory_arguments, mon
 def test_runtime_middleware_tools_checked_before_model(local_factory_arguments, monkeypatch, conflict):
     from jsonschema.exceptions import SchemaError
     from langchain.agents.middleware.types import AgentMiddleware
-    from langchain_core.tools import StructuredTool
 
     item = AgentMiddleware()
     item.tools = [StructuredTool(

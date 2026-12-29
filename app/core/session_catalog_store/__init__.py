@@ -95,7 +95,7 @@ from app.core.sqlite_state import (
     SQLITE_BUSY_TIMEOUT_MS,
     sqlite_file_uri,
     sqlite_transaction,
-    validate_sqlite_path_budget,
+    validate_resolved_sqlite_path_budget,
 )
 
 __all__ = [
@@ -169,7 +169,7 @@ class SessionCatalogStore(
     def __init__(self, database_path: Path, sessions_root: Path, *, read_only: bool = False) -> None:
         self.database_path = database_path.expanduser().resolve()
         self.sessions_root = sessions_root.expanduser().resolve()
-        validate_sqlite_path_budget(self.database_path)
+        validate_resolved_sqlite_path_budget(self.database_path)
         self._read_only = read_only
         if not read_only:
             native_io_path(self.database_path.parent).mkdir(parents=True, exist_ok=True)
@@ -186,6 +186,7 @@ class SessionCatalogStore(
         # 单线程行为与此前逐行等价。SQLite 操作短，串行化代价可忽略。
         self._commit_listeners: set[tuple[asyncio.AbstractEventLoop, asyncio.Event]] = set()
         self._last_node_change: CatalogNodeChange | None = None
+        self._last_node: tuple[int, int, SessionCatalogNode] | None = None
         self._connection_lock = threading.RLock()
         self._connection = self._connect()
         try:

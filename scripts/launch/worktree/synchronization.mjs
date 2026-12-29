@@ -2,7 +2,7 @@ import { existsSync, lstatSync, readFileSync, rmSync } from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { assertNoLinkedParents, atomicJson, commitFor, git, gitText, metadataPath, relativeFile } from "./repository.mjs";
-import { assertCleanCheckout } from "./configuration.mjs";
+import { assertCleanCheckout, syncDevEnvironment } from "./configuration.mjs";
 
 function privateIndex(checkout, action) {
   const index = path.join(gitText(checkout, ["rev-parse", "--absolute-git-dir"]), `backyard-index-${randomUUID()}`);
@@ -40,7 +40,7 @@ function validateFiles(checkout, files, baseline, { committed = false } = {}) {
     // check-ignore 的 stdin 本来就是字面路径，不支持全局 literal pathspec magic。
     const ignored = git(checkout, ["--no-literal-pathspecs", "check-ignore", "--no-index", "--stdin", "-z"], { input: nulPaths(untracked), allowFailure: true });
     if (ignored.status !== 0 && ignored.status !== 1) throw new Error(`Git 忽略检查失败: ${ignored.stderr}`);
-    if (ignored.stdout.length) throw new Error(`拒绝同步忽略文件（本地配置使用创建时复制）: ${ignored.stdout.toString().split("\0")[0]}`);
+    if (ignored.stdout.length) throw new Error(`拒绝通过源码补丁同步忽略文件: ${ignored.stdout.toString().split("\0")[0]}`);
   }
 }
 
@@ -68,6 +68,9 @@ export function synchronize(context, target, metadata, inputFiles, { ref } = {})
   const targetHead = gitText(target, ["rev-parse", "HEAD"]);
   const sourceBase = entries(context.root, sourceHead);
   const targetBase = entries(target, targetHead);
+  if (metadata.role === "dev" && (sourceBase.has(".env") || targetBase.has(".env"))) {
+    throw new Error("固定 dev 不接受跟踪 .env 的源码");
+  }
   let files;
   if (committed) {
     const directory = gitText(target, ["rev-parse", "--absolute-git-dir"]);
@@ -141,6 +144,9 @@ export function synchronize(context, target, metadata, inputFiles, { ref } = {})
   }
   if (patch.length) {
     git(target, ["apply", "--check", "--binary", "--whitespace=nowarn", "-"], { input: patch });
+  }
+  const envUpdated = metadata.role === "dev" && syncDevEnvironment(context, target);
+  if (patch.length) {
     git(target, ["apply", "--binary", "--whitespace=nowarn", "-"], { input: patch });
   }
   if (committed) {
@@ -155,7 +161,7 @@ export function synchronize(context, target, metadata, inputFiles, { ref } = {})
   }
   return { target, mode: committed ? "commit" : "files", source_commit: sourceHead,
     target_commit: committed ? sourceHead : targetHead, file_count: files.length,
-    changed: patch.length > 0 || (committed && sourceHead !== targetHead) };
+    changed: envUpdated || patch.length > 0 || (committed && sourceHead !== targetHead) };
 }
 
 export function readSyncFiles(file) {

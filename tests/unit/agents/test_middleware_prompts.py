@@ -467,3 +467,42 @@ def test_build_runtime_injects_selected_provider_and_relative_workspace_scope(
     assert facts["workspace_root"] == "."
     assert facts["workspace_runtime_directory"] == ".bkyd/"
     assert facts["configured_candidates"][0] == {"provider_id": "backup_3", "model_id": "gpt-5.6-luna"}
+
+
+def test_graph_middleware_rechecks_only_marked_exposed_and_new_messages(tmp_path, monkeypatch):
+    from app.services.infrastructure.rollout_context.checkpoint.active_selection import (
+        FrozenChannel,
+    )
+    from app.services.infrastructure.rollout_context.checkpoint.codec import (
+        message_channel,
+    )
+
+    filesystem = _find_middleware(_build_middleware(tmp_path), FilesystemMiddleware)
+    previous = HumanMessage(id="old", content="历史输入")
+    output = AIMessage(id="output", content="旧回复")
+    base = FrozenChannel.freeze((1, 2), (previous, output), None)
+    latest = HumanMessage(id="root", content="继续")
+    messages = base.materialize((latest,))
+    request = ModelRequest(model=FakeListChatModel(responses=["ok"]), messages=messages)
+    validate = StructuredPromptValidationMiddleware()._validate
+    with monkeypatch.context() as patch:
+        patch.setattr(message_channel, "deepcopy", lambda _: pytest.fail("普通续聊不得为中间件读取未标记的旧消息"))
+        validate(request)
+        assert filesystem._evict_and_truncate_messages(request) is None
+    messages[0].additional_kwargs["lc_evicted_to"] = "/old"
+    processed, command = filesystem._evict_and_truncate_messages(request)
+    assert command is None and "/old" in processed[0].content
+    assert "lc_evicted_to" not in previous.additional_kwargs
+    messages[1].response_metadata["context_source_protocol"] = "invalid"
+    with pytest.raises(ValueError):
+        validate(request)
+    tagged = previous.model_copy(update={"additional_kwargs": {"lc_evicted_to": "/frozen"}})
+    invalid = output.model_copy(update={"response_metadata": {"context_source_protocol": "invalid"}})
+    frozen = FrozenChannel.freeze((1, 2, 3, 4), (tagged, invalid), base)
+    with_tags = request.override(messages=frozen.materialize((latest,)))
+    with pytest.raises(ValueError):
+        validate(with_tags)
+    processed, _ = filesystem._evict_and_truncate_messages(with_tags)
+    assert "/frozen" in processed[2].content
+    oversized = latest.model_copy(update={"content": "x" * 1_000_000})
+    assert filesystem._check_eviction_needed(base.materialize((oversized,))) == (False, True)

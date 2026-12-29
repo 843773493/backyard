@@ -19,7 +19,7 @@
 - worktree 角色与脚本目标契约见 [worktree 与发布迁移约定](../../docs/architecture/worktree-and-release-policy.md)：根共享开发，根验证优先，dev 集成次之，实验隔离最后；固定目录采用主 worktree 的 `out/worktrees/dev/`、`out/worktrees/release/`，实验目录按首次创建 UTC 日期归入 `out/worktrees/YYYY/MM/DD/<task_name>/`。
 - `workspace.mjs <root|dev|experiment> <start|stop|status> [experiment-path]` 是开发服务的统一实例路由。dev 使用根启动器和根 Vite，后端源码/Home/工作区/端口绑定到受管 dev；root 从根启动整组服务；experiment 从自己的 checkout 启动。dev/experiment 核对匹配 `primary_root` 的 metadata，归档 checkout 拒绝启动。root/dev 可用 `--backend-root <路径>` 显式选择后端源码，其 Home 默认属于选定后端并使用显式环境端口偏移；只有实验允许 `--home=<路径>`。入口拒绝冲突的继承 Home/workspace，不启动 release。
 - `worktree.mjs` 提供 create/setup/sync/list/artifact/archive：按 Git 注册定位主 worktree，保留源暂存/未暂存/新增改动；整批已提交源码使用 `sync --ref` 快进目标，未提交切片明确选择文件或 `--files-from`，目标冲突时拒绝覆盖；archive 保留 checkout 与完整脏状态。归档调用者必须完成进程与其他 Agent 引用检查并显式传 `--checked-references`；入口还会检查 ready、manager lock、Launcher lock 与同一布局的 systemd unit，活动/未知状态或 status 查询错误都会拒绝归档。此参数是检查确认，不是删除或停服授权。
-- 本机 dev/实验创建默认复制明确清单中的 `.env`、未跟踪 `.env.*` 与 `configs/*_local.jsonc`，不复制 Home/数据库/身份/运行账本；不得打印配置值，不把本机复制授权扩展为远端同步授权。初始化依赖使用各 checkout 自己的锁文件和依赖目录。
+- 固定 dev 在创建、setup、sync 和 `workspace dev start` 时按根工作树整份刷新 `.env`，启动时同时刷新固定 dev Home 的 `config/.env`。其它本地文件与实验实例沿[本地配置复制约定](../../docs/architecture/worktree-and-release-policy.md#未跟踪配置复制)处理。不得打印配置值或把本机复制授权扩展为远端同步授权。初始化依赖使用各 checkout 自己的锁文件和依赖目录。
 - 固定 dev 的 Workbench Vite、Terminal/Browser 前端取根源码，Launcher、Gateway、Workspace 与辅助后端、Python 环境、配置资源取 dev。`BACKYARD_PROJECT_ROOT` 是后端路径，`BACKYARD_FRONTEND_ROOT` 是前端路径，启动和状态均展示两者；development/ 下的内部启动器也接受 `--backend-root`。固定 dev 的 Home/工作区与端口独立，配置复制不能继承源实例运行身份；同步时核对协议。不得重启或清理另一任务正在使用的实例。
 - 完整浏览器前端只从 `src/clients/workbench` 启动 Vite；端口与 Gateway 路由由统一环境布局传入，不启动旧 React App 外壳。
 

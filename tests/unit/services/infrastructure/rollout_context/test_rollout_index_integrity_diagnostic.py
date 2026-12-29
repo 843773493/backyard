@@ -100,28 +100,18 @@ def test_integrity_failure_reports_owner_without_path_and_releases_handles(
             opened_connections.append(connection)
         return connection
 
-    read_locks: list[rollout_index_reads._RolloutFileLock] = []
     opened_lock_handles: list[BinaryIO] = []
     original_file_lock = rollout_index_reads._RolloutFileLock
     original_open_handle = original_file_lock._open_handle
 
     def track_lock_handle(lock: rollout_index_reads._RolloutFileLock) -> BinaryIO:
+        assert not lock._exclusive
         handle = original_open_handle(lock)
         opened_lock_handles.append(handle)
         return handle
 
-    def track_file_lock(
-        path: Path,
-        *,
-        exclusive: bool,
-    ) -> rollout_index_reads._RolloutFileLock:
-        file_lock = original_file_lock(path, exclusive=exclusive)
-        read_locks.append(file_lock)
-        return file_lock
-
     monkeypatch.setattr(storage.storage, "_connect", track_connection)
     monkeypatch.setattr(original_file_lock, "_open_handle", track_lock_handle)
-    monkeypatch.setattr(rollout_index_reads, "_RolloutFileLock", track_file_lock)
 
     with pytest.raises(RuntimeError, match="integrity_check 失败") as raised:
         storage.storage.validate_index(session_id, thread_id)
@@ -132,7 +122,6 @@ def test_integrity_failure_reports_owner_without_path_and_releases_handles(
     assert any(message in diagnostic for message in expected), diagnostic
     assert str(index_path) not in diagnostic
     assert len(opened_connections) == 1
-    assert len(read_locks) == 1
     assert len(opened_lock_handles) == 1
     assert opened_lock_handles[0].closed
     with pytest.raises(sqlite3.ProgrammingError, match="closed database"):

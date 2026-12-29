@@ -36,7 +36,7 @@
         },
         "providers": {
           "hyf_newapi": {
-            "name": "HYF New API",
+            "name": "hyf_newapi",
             "config_ref": "#/profiles/provider.hyf_newapi",
             "models": {
               "deepseek-flash": {
@@ -75,7 +75,7 @@
       "settings": {
         "model_options": {
           "endpoint": "https://newapi.hyf2333.top/v1",
-          "api_key": "${HYF_NEW_API_KEY}",
+          "api_key": "${HYF_API_KEY}",
           "custom_llm_provider": "openai"
         }
       }

@@ -8,6 +8,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Protocol
 
+from langchain_core.messages import HumanMessage
+
 from app.domain.itemized.execution_queue import (
     ComposerPendingRecord,
     ComposerQueueInput,
@@ -17,6 +19,7 @@ from app.domain.itemized.execution_queue import (
     ExecutionQueuePause,
     ExecutionQueueRecord,
     ExecutionQueueSnapshot,
+    ExecutionQueueStart,
     QueueWithdrawal,
     QueueWithdrawalScope,
 )
@@ -79,12 +82,12 @@ class ExecutionQueueOwner(Protocol):
         self, session_id: str, thread_id: str, message_ids: tuple[str, ...], *, for_edit: bool = False, scope: QueueWithdrawalScope = "owner",
     ) -> QueueWithdrawal: ...
     def claim_composer_root(self, session_id: str, thread_id: str, *, operation_id: str, claim_owner: str,
-                            completed_execution_id: str | None) -> ExecutionQueueRecord: ...
+                            completed_execution_id: str | None) -> tuple[ExecutionQueueRecord, HumanMessage, int]: ...
     def claim_execution_queue(self, session_id: str, thread_id: str, *, job_id: str,
                               claim_owner: str, previous_generation: int, completed_execution_id: str | None = None) -> ExecutionQueueRecord: ...
     def reorder_execution_queue(self, session_id: str, thread_id: str, *, message_ids: tuple[str, ...], expected_revision: int) -> ExecutionQueueSnapshot: ...
     def start_execution_queue(self, session_id: str, thread_id: str, *, job_id: str,
-                              claim_owner: str, claim_generation: int, completed_execution_id: str | None = None) -> tuple[str, int, str] | None: ...
+                              claim_owner: str, claim_generation: int, completed_execution_id: str | None = None) -> ExecutionQueueStart: ...
     def import_execution_queue(self, session_id: str, thread_id: str,
                                inputs: tuple[tuple[str, ExecutionQueueInput], ...]) -> None: ...
 
@@ -92,7 +95,9 @@ class ExecutionQueueOwner(Protocol):
 class ExecutionQueueClaimProtocol(Protocol):
     record: ExecutionQueueRecord
 
-    async def start(self, *, completed_execution_id: str | None = None) -> None: ...
+    def take_composer_input(self) -> PendingRequestDTO: ...
+
+    async def start(self, *, completed_execution_id: str | None = None) -> ExecutionQueueStart: ...
 
     async def close(self) -> None: ...
 

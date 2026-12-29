@@ -3,7 +3,7 @@ import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync
 import path from "node:path";
 import Ajv from "ajv";
 import { parse, printParseErrorCode } from "jsonc-parser";
-import { assertNoLinkedParents, git, gitText, relativeFile } from "./repository.mjs";
+import { assertNoLinkedParents, atomicPrivateFile, git, gitText, relativeFile } from "./repository.mjs";
 
 function readJsonc(file) {
   const errors = [];
@@ -30,11 +30,40 @@ export function loadWorktreeSettings(root) {
   return value.runtime.worktrees;
 }
 
+// 固定 dev 的 .env 由根工作树管理，不能经 Git 补丁或 JSON 重编码。
+export function syncDevEnvironment(context, target, { startup = false } = {}) {
+  if (target !== path.join(context.pool, "dev")) throw new Error("仅固定 dev 可同步根 .env");
+  const source = path.join(context.root, ".env");
+  assertNoLinkedParents(context.root, source);
+  if (!startup && !existsSync(source) && !lstatSync(path.join(target, ".env"), { throwIfNoEntry: false })) return false;
+  if (!lstatSync(source).isFile()) throw new Error("根 .env 必须是普通文件");
+  const destinations = [path.join(target, ".env")];
+  if (startup) destinations.push(path.join(target, "out/development-runtime/backyard-home/config/.env"));
+  for (const root of [context.root, target]) {
+    if (git(root, ["--no-literal-pathspecs", "check-ignore", "-q", "--", ".env"], { allowFailure: true }).status !== 0) {
+      throw new Error(`拒绝同步未被 Git 忽略的 .env: ${root}`);
+    }
+  }
+  const content = readFileSync(source);
+  const changed = destinations.filter(file => {
+    assertNoLinkedParents(context.root, file);
+    const entry = lstatSync(file, { throwIfNoEntry: false });
+    if (!entry) return true;
+    if (!entry.isFile()) throw new Error(`开发环境配置必须是普通文件: ${file}`);
+    return entry.nlink !== 1 || (process.platform !== "win32" && (entry.mode & 0o777) !== 0o600) ||
+      !readFileSync(file).equals(content);
+  });
+  for (const file of changed) atomicPrivateFile(file, content);
+  return changed.length > 0;
+}
+
 export function copyLocalConfiguration(context, target, settings) {
   const files = new Set();
   for (const pattern of settings.local_config_patterns) {
     for (const file of new Bun.Glob(pattern).scanSync({ cwd: context.root, dot: true, onlyFiles: true, followSymlinks: false })) files.add(file);
   }
+  const dev = target === path.join(context.pool, "dev");
+  if (dev) files.delete(".env");
   const selected = [];
   for (const file of [...files].sort()) {
     relativeFile(file);
@@ -52,12 +81,14 @@ export function copyLocalConfiguration(context, target, settings) {
     }
     selected.push({ file, source, destination });
   }
-  for (const { source, destination } of selected) {
+  const copied = dev && syncDevEnvironment(context, target) ? [".env"] : [];
+  for (const { file, source, destination } of selected) {
     mkdirSync(path.dirname(destination), { recursive: true });
     copyFileSync(source, destination, 1);
     chmodSync(destination, 0o600);
+    copied.push(file);
   }
-  return selected.map(({ file }) => file);
+  return copied;
 }
 
 export function setupWorktree(target, scopes, run = spawnSync, { frozen = false } = {}) {

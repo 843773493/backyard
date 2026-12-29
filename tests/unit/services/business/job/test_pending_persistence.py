@@ -826,12 +826,12 @@ async def test_restore_retries_hard_error_without_reloading_fifo(
     original_start = service._start_job_task
     snapshot_calls = 0
 
-    async def dispatch_snapshot(job):
+    async def dispatch_snapshot(job, *, version):
         nonlocal snapshot_calls
         snapshot_calls += 1
         if failure == "dispatch_projection" and snapshot_calls == 1:
             raise OSError("injected pending snapshot failure")
-        return await original_snapshot(job)
+        return await original_snapshot(job, version=version)
 
     async def fail_load_once(*args, **kwargs):
         monkeypatch.setattr(service, "_load_pending_records", original_load)
@@ -893,7 +893,7 @@ async def test_loaded_dispatch_retries_original_active_slot_once(
     original_snapshot = service._existing_dispatch_snapshot
     original_start = service._start_job_task
 
-    async def fail_snapshot_once(job):
+    async def fail_snapshot_once(job, *, version):
         monkeypatch.setattr(service, "_existing_dispatch_snapshot", original_snapshot)
         raise OSError("injected pending snapshot failure")
 

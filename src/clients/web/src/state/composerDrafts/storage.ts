@@ -149,8 +149,21 @@ export async function waitForComposerAttachments(scope: string, entry: ComposerI
   });
 }
 
+// 已在本机等待上传的输入按发起窗口领取，其余输入随提交在同一事务中写入。
+export type ComposerSubmissionSource = string | ComposerInputEntry;
+
 export function freezeComposerInput(list: ComposerInputList | undefined, rawDraft: unknown, request: MessageRunRequest,
-  waitingClientId?: string) {
+  source?: ComposerSubmissionSource) {
+  const waitingClientId = typeof source === "string" ? source : undefined;
+  if (typeof source === "object") {
+    if (source.operationId !== request.operation_id || source.content !== request.message.content
+        || source.state !== "editing") throw new Error("待冻结的输入与消息不一致");
+    const previous = list?.entries.find(item => item.id === source.id);
+    if (previous && previous.state !== "editing" && previous.state !== "recent") {
+      throw new Error("原输入已提交，请检查队列");
+    }
+    list = { version: 1, entries: upsertComposerInput(list?.entries ?? [], source), selected: list?.selected ?? null };
+  }
   const expected = waitingClientId ? "waiting_attachments" : "editing";
   const entry = list?.entries.find(item => item.operationId === request.operation_id && item.state === expected);
   const files = request.message.attachments ?? [];

@@ -38,8 +38,12 @@
 ### Requirement: 开发配置隔离
 源码开发启动 MUST（必须）在进程启动前将 `workspace_dev.jsonc` 安装或更新到 development `BACKYARD_HOME/config/`，新建的 Workspace 用户层显式继承该模板。初始化同时安装缺失的 `.env`、Gateway 用户层和当前 schema。仅本地模式使用普通 Gateway 模板，其它源码开发启动使用 `gateway_dev.jsonc` 初始化 Gateway 用户层。运行期 MUST NOT（不得）直接读取源码 `.env` 或源码开发模板，且不得修改正常安装使用的 `BACKYARD_HOME`。
 
-#### Scenario: 源码开发启动
-- **WHEN** development profile 启动
+#### Scenario: 固定 dev 同步与启动
+- **WHEN** 创建、初始化或同步本机固定 dev 工作树，或执行 `bun run workspace dev start`
+- **THEN** 固定 dev 的 `.env` 取根工作树的完整文件，启动前同时更新固定 dev Home 的 `config/.env`。已删除的变量不保留，密钥值不进入 Git、回执或日志。保留独立的用户 JSONC、工作区和实例端口选择。
+
+#### Scenario: 其它源码开发启动
+- **WHEN** 启动根源码、实验工作树或显式指定的独立后端
 - **THEN** 启动器原子发布变更的受管模板和 schema，保留已有的用户配置及 `.env`，再通过与安装发行相同的加载路径启动 Launcher
 
 #### Scenario: 仅本地模式源码开发启动

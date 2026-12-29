@@ -10,6 +10,7 @@ import json
 import sqlite3
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from langgraph.checkpoint.base import (
@@ -47,6 +48,9 @@ from app.services.infrastructure.rollout_context.storage.catalog.view_items.bloc
 from app.services.infrastructure.rollout_context.storage.catalog.view_items.store import (
     dispatched_reminder_anchors,
 )
+from app.services.infrastructure.rollout_context.storage.catalog.view_membership import (
+    InputAppend,
+)
 from app.services.infrastructure.rollout_context.storage.checkpoint_lineage import (
     CHECKPOINT_INDEX_COLUMNS,
     delta_history_path,
@@ -68,6 +72,10 @@ from app.services.mapping.itemized.carrier_dedup import select_item_carriers
 
 if TYPE_CHECKING:
     from app.domain.itemized.assembly_snapshot import ContextAssemblySnapshot
+    from app.services.infrastructure.rollout_context.checkpoint.active_selection import (
+        ChannelRead,
+        CommittedPrefix,
+    )
     from app.services.infrastructure.rollout_context.storage.catalog.view_sequences import (
         ProviderPreflightPrefix,
     )
@@ -151,21 +159,26 @@ class RolloutCheckpointQueriesMixin:
             return []
         outcomes = tuple(outcome.value for outcome in ControlOutcome)
         placeholders = ",".join("?" for _ in outcomes)
+        # 一个视图同时约束工具声明和结果。先展开一次冻结成员，避免对每个结果
+        # 再展开同一视图的范围、例外及分页索引。
         rows = connection.execute(
+            "WITH selected AS MATERIALIZED ("
+            "SELECT member.item_id,member.context_ordinal FROM checkpoint_namespace_state namespace "
+            "JOIN branches branch ON branch.branch_id=namespace.active_branch_id "
+            "JOIN context_view_items member ON member.view_id=branch.head_view_id "
+            "WHERE namespace.checkpoint_ns=? AND member.visible=1 AND member.context_selected=1) "
             "SELECT call.assistant_message_sequence, message.message_sequence, "
             "execution.session_id, execution.thread_id, emitting_execution.session_id, emitting_execution.thread_id "
-            "FROM checkpoint_namespace_state AS namespace "
-            "JOIN branches AS branch ON branch.branch_id=namespace.active_branch_id "
-            "JOIN context_view_items AS member ON member.view_id=branch.head_view_id AND member.visible=1 AND member.context_selected=1 "
-            "JOIN item_catalog AS item ON item.item_id=member.item_id "
-            "JOIN messages AS message ON message.jsonl_offset=item.jsonl_offset AND message.jsonl_length=item.jsonl_length "
+            "FROM tool_calls AS call "
+            "JOIN messages AS message ON call.result_message_sequence=message.message_sequence "
+            "JOIN item_catalog AS item ON message.jsonl_offset=item.jsonl_offset AND message.jsonl_length=item.jsonl_length "
+            "JOIN selected AS member ON item.item_id=member.item_id "
             "JOIN executions AS execution ON execution.execution_id=item.execution_id "
-            "JOIN tool_calls AS call ON call.result_message_sequence=message.message_sequence "
             "JOIN messages AS emitting ON emitting.message_sequence=call.assistant_message_sequence "
             "JOIN item_catalog AS emitting_item ON emitting_item.jsonl_offset=emitting.jsonl_offset AND emitting_item.jsonl_length=emitting.jsonl_length "
             "LEFT JOIN executions AS emitting_execution ON emitting_execution.execution_id=emitting_item.execution_id "
-            "JOIN context_view_items AS emitting_member ON emitting_member.view_id=branch.head_view_id AND emitting_member.item_id=emitting_item.item_id AND emitting_member.visible=1 AND emitting_member.context_selected=1 "
-            "WHERE namespace.checkpoint_ns=? AND item.semantic_kind='tool_result' AND item.status='completed' "
+            "JOIN selected AS emitting_member ON emitting_member.item_id=emitting_item.item_id "
+            "WHERE item.semantic_kind='tool_result' AND item.status='completed' "
             f"AND execution.outcome IN ({placeholders}) AND execution.execution_id<>? "
             "AND (? IS NULL OR item.turn_id IS NOT ?) "
             "ORDER BY member.context_ordinal, call.assistant_message_sequence",
@@ -173,12 +186,13 @@ class RolloutCheckpointQueriesMixin:
              admission.turn_id, admission.turn_id),
         ).fetchall()
         sequences: list[int] = []
+        scopes = set()
         for row in rows:
             if row[2:4] != row[4:6]:
                 raise RuntimeError("source-mismatch: 前序工具组与原执行 owner 不一致")
-            require_historical_scope(
-                connection, row[2], row[3], current_owner=(session_id, thread_id),
-            )
+            if row[2:4] not in scopes:
+                require_historical_scope(connection, row[2], row[3], current_owner=(session_id, thread_id))
+                scopes.add(row[2:4])
             sequences.extend(
                 strict_non_negative_int(sequence, field="preceding terminal tool message_sequence")
                 for sequence in row[:2]
@@ -504,8 +518,8 @@ class RolloutCheckpointQueriesMixin:
         # 提醒，可以越过 B 可能更早的 acceptance cursor。
         earlier = connection.execute(
             "SELECT queue.execution_id, execution.turn_id FROM execution_queue target "
-            "JOIN execution_queue queue ON queue.checkpoint_ns=target.checkpoint_ns "
-            "AND queue.dispatch_order<target.dispatch_order "
+            "CROSS JOIN execution_queue queue INDEXED BY execution_queue_dispatch_order "
+            "ON queue.checkpoint_ns=target.checkpoint_ns AND queue.dispatch_order<target.dispatch_order "
             "JOIN executions execution ON execution.execution_id=queue.execution_id "
             "WHERE target.checkpoint_ns=? AND target.execution_id=? "
             "ORDER BY queue.dispatch_order DESC LIMIT 1", (checkpoint_ns, admission.execution_id),
@@ -703,6 +717,8 @@ class RolloutCheckpointQueriesMixin:
         writer_connection: sqlite3.Connection | None = None,
         context_view_id_override: str | None = None,
         include_execution_context: bool = False,
+        committed: CommittedPrefix | None = None,
+        capture: ChannelRead | None = None,
         requested_channels: frozenset[str] | None = None,
         message_protocol: bool = False,
     ) -> dict[str, object]:
@@ -780,6 +796,72 @@ class RolloutCheckpointQueriesMixin:
                             # 其冻结 channel，不把 active view 的 stream 消息重新注入。
                             selection_view_id = execution_view_id
                     additional_sequences: set[int] = set()
+                    admission = current_execution_admission(langgraph_thread_id=thread_id) if include_execution_context else None
+                    # 仅复用本执行刚提交的普通根。此前已核对同 owner 的全部根和终态工具，
+                    # 期间有分支、正文、通知、执行栅栏或前驱变更时重新计算。
+                    proof = (snapshot.connection.execution.input_checkpoint
+                             if snapshot is not None and snapshot.connection.execution is not None else None)
+                    prior = committed.channel if committed is not None else None
+                    if (prior is not None and capture is not None and capture.input_only
+                            and snapshot is not None and admission is not None and admission.turn_id
+                            and prior.checkpoint_id == index.checkpoint_id == snapshot.manifest.latest_checkpoint_id
+                            and admission.turn_id != committed.snapshot.turn_id and selection_view_id is None
+                            and prior.last_sequence + 1 == snapshot.manifest.committed_sequence
+                            and prior.jsonl_prefix is not None and prior.jsonl_prefix.matches(snapshot.jsonl_path.stat())
+                            and context_view_id == view_id and not self._context.executions.execution_context_fence(
+                                admission, connection=connection, checkpoint_ns=checkpoint_ns,
+                            )[1]):
+                        # 冻结时已验证全部旧根、闭合工具和消息顺序。只接受同一检查点的直接
+                        # 后继及唯一的新用户根。控制输入、待结算操作和分支变化仍重新求选集。
+                        row = connection.execute(
+                            "SELECT item.item_id,m.message_sequence FROM context_views h "
+                            "JOIN turn_records t ON t.turn_id=h.head_turn_id "
+                            "JOIN turn_acceptances a USING(turn_id,session_id,thread_id) "
+                            "JOIN item_catalog item ON item.item_id=t.root_input_item_id "
+                            "JOIN messages m USING(jsonl_offset,jsonl_length) "
+                            "JOIN context_view_items v ON v.item_id=item.item_id AND v.view_id=h.view_id "
+                            "WHERE h.view_id=? AND h.parent_view_id=? AND h.view_kind='active' "
+                            "AND t.turn_id=? AND t.session_id=? AND t.thread_id=? AND item.turn_id=t.turn_id "
+                            "AND m.execution_id=? AND m.message_sequence=? AND item.semantic_kind='user_input' "
+                            "AND v.visible=1 AND v.context_selected=1 AND v.source_kind='canonical' "
+                            "AND v.context_ordinal=(SELECT MAX(member.context_ordinal) FROM context_view_item_blocks refs "
+                            "CROSS JOIN context_membership_items member USING(block_id) "
+                            "WHERE refs.view_id=h.view_id AND member.visible=1 AND member.context_selected=1) "
+                            "AND NOT EXISTS (SELECT 1 FROM executions WHERE execution_id<>? AND outcome='unknown')",
+                            (execution_view_id, index.view_id, admission.turn_id, session_id, thread_id,
+                             admission.execution_id, prior.last_sequence + 1, admission.execution_id),
+                        ).fetchone()
+                        if row is not None and row[0] not in committed.history.by_id:
+                            tail = self._read_messages(session_id, thread_id, checkpoint_ns, [row[1]],
+                                                       connection=connection, admission=admission)
+                            if len(tail) != 1:
+                                raise RuntimeError("已接受的输入未能恢复唯一新根")
+                            capture.root = InputAppend(view_id, execution_view_id, committed.layout.assembly_id, *row)
+                            restored = [*prior.messages, self._storage._codec().from_dict(tail[0])]
+                            values[channel] = _DeltaSnapshot(restored) if message_protocol and state in {"delta", "snapshot"} else restored
+                            continue
+                    if (proof is not None and committed is not None and committed.channel is not None
+                            and capture is not None and not capture.freeze and not capture.input_only
+                            and admission is not None and admission.execution_id == proof.execution_id
+                            and proof.manifest == snapshot.manifest and proof.assembly_id == committed.layout.assembly_id
+                            and index.checkpoint_id == proof.manifest.latest_checkpoint_id
+                            and proof.messages_view == context_view_id == view_id
+                            and proof.history_view == execution_view_id == index.view_id and selection_view_id is None
+                            and not self._context.executions.execution_context_fence(
+                                admission, connection=connection, checkpoint_ns=checkpoint_ns,
+                            )[1]):
+                        tail = self._read_messages(
+                            session_id, thread_id, checkpoint_ns, [proof.sequence],
+                            connection=connection, admission=admission,
+                        )
+                        if len(tail) != 1:
+                            raise RuntimeError("已提交的输入检查点未能恢复唯一新根")
+                        capture.private_prefix = committed.channel
+                        capture.exact = True
+                        codec = self._storage._codec()
+                        restored = committed.channel.materialize((codec.from_dict(tail[0]),))
+                        values[channel] = _DeltaSnapshot(restored) if message_protocol and state in {"delta", "snapshot"} else restored
+                        continue
                     if include_execution_context:
                         # 根输入由 acceptance 证明；只有前序已终态执行的真实
                         # 工具组可补入新执行，不混读当前执行尚未 checkpoint 的输出。
@@ -798,13 +880,14 @@ class RolloutCheckpointQueriesMixin:
                             "ORDER BY member.context_ordinal",
                             (checkpoint_ns,),
                         ).fetchall()
+                        scopes = set()
                         for root in roots:
                             if (root[4] is None or root[3] != root[4] or root[7] != root[4]
                                 or root[1:3] != root[5:7]):
                                 raise RuntimeError(f"最新 checkpoint 根输入缺少同 owner 的权威 acceptance: {root!r}")
-                            require_historical_scope(
-                                connection, root[1], root[2], current_owner=(session_id, thread_id),
-                            )
+                            if root[1:3] not in scopes:
+                                require_historical_scope(connection, root[1], root[2], current_owner=(session_id, thread_id))
+                                scopes.add(root[1:3])
                             additional_sequences.add(strict_non_negative_int(root[0], field="accepted input messages.message_sequence"))
                         additional_sequences.update(self._preceding_terminal_tool_sequences(
                             connection, session_id=session_id, thread_id=thread_id,
@@ -818,12 +901,26 @@ class RolloutCheckpointQueriesMixin:
                         connection=connection,
                         selection_view_id=selection_view_id,
                         execution_view_id=execution_view_id,
-                        additional_message_sequences=additional_sequences,
+                        additional_message_sequences=additional_sequences, committed=committed, capture=capture,
                         # 冷查询读取冻结历史；只有真实执行准入才能按其私有
                         # notice selection 过滤，不能把无准入当成空选集。
                         execution_fenced=(include_execution_context and
                             current_execution_admission(langgraph_thread_id=thread_id) is not None),
                     )
+                    if (capture is not None and capture.freeze and capture.exact and capture.channel is not None
+                            and capture.channel.jsonl_prefix is not None
+                            and snapshot is not None and admission is not None and admission.turn_id
+                            and index.view_id == execution_view_id and selection_view_id is None
+                            and index.checkpoint_id == snapshot.manifest.latest_checkpoint_id
+                            and not connection.execute(
+                                "SELECT 1 FROM executions WHERE execution_id<>? AND outcome='unknown' "
+                                "UNION ALL SELECT 1 FROM tool_calls t JOIN messages m "
+                                "ON m.message_sequence=t.assistant_message_sequence WHERE m.turn_id=? LIMIT 1",
+                                (admission.execution_id, admission.turn_id),
+                            ).fetchone()):
+                        # 本轮有工具时，终态可能补全新的配对，留给下次完整读取。
+                        capture.channel = replace(capture.channel, checkpoint_id=index.checkpoint_id,
+                                                  last_sequence=snapshot.manifest.committed_sequence)
                     if message_protocol and state in {"delta", "snapshot"}:
                         values[channel] = _DeltaSnapshot(values[channel])
                 elif state == "present":
@@ -899,6 +996,8 @@ class RolloutCheckpointQueriesMixin:
         snapshot: RolloutReadSnapshot | None = None,
         context_view_id_override: str | None = None,
         include_execution_context: bool = False,
+        committed: CommittedPrefix | None = None,
+        capture: ChannelRead | None = None,
     ) -> Checkpoint:
         session_id = strict_text(session_id, field="load_checkpoint.session_id")
         strict_text(thread_id, field="load_checkpoint.thread_id")
@@ -929,7 +1028,7 @@ class RolloutCheckpointQueriesMixin:
             index,
             snapshot=snapshot,
             context_view_id_override=context_view_id_override,
-            include_execution_context=include_execution_context,
+            include_execution_context=include_execution_context, committed=committed, capture=capture,
             message_protocol=True,
         )
         versions, updated, _ = self.checkpoint_versions(snapshot.connection, index.checkpoint_id)

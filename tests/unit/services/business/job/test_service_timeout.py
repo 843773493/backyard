@@ -295,7 +295,7 @@ async def test_job_timeout_marks_job_terminal_and_releases_session(job_service_f
     service._jobs[job.job_id] = job
     enqueue_job(service, job, "after_execution")
 
-    assert await service._dispatch_next_queued_execution(session_id, thread_id=job_fixture_thread_id(session_id)) is True
+    assert await service._dispatch_next_queued_execution(session_id, thread_id=job_fixture_thread_id(session_id)) is not None
     assert job.task is not None
     await job.task
 
@@ -352,7 +352,7 @@ async def test_job_timeout_provider_is_read_for_each_new_job(job_service_factory
     service._jobs[job.job_id] = job
     enqueue_job(service, job, "after_execution")
 
-    assert await service._dispatch_next_queued_execution(job.session_id, thread_id=job.thread_id) is True
+    assert await service._dispatch_next_queued_execution(job.session_id, thread_id=job.thread_id) is not None
     await job.task
 
     assert job.status == JobStatus.timed_out
@@ -390,7 +390,7 @@ async def test_job_timeout_does_not_wait_for_uncooperative_executor(job_service_
     service._jobs[job.job_id] = job
     enqueue_job(service, job, "after_execution")
 
-    assert await service._dispatch_next_queued_execution(job.session_id, thread_id=job.thread_id) is True
+    assert await service._dispatch_next_queued_execution(job.session_id, thread_id=job.thread_id) is not None
     assert job.task is not None
     await asyncio.wait_for(job.task, timeout=0.2)
 
@@ -427,7 +427,7 @@ async def test_job_startup_timeout_closes_job_without_agent_start(job_service_fa
     service._jobs[job.job_id] = job
     enqueue_job(service, job, "after_execution")
 
-    assert await service._dispatch_next_queued_execution(session_id, thread_id=job_fixture_thread_id(session_id)) is True
+    assert await service._dispatch_next_queued_execution(session_id, thread_id=job_fixture_thread_id(session_id)) is not None
     assert job.task is not None
     await job.task
 
@@ -477,7 +477,7 @@ async def test_agent_start_does_not_mask_first_model_or_tool_startup_timeout(job
     service._jobs[job.job_id] = job
     enqueue_job(service, job, "after_execution")
 
-    assert await service._dispatch_next_queued_execution(session_id, thread_id=job_fixture_thread_id(session_id)) is True
+    assert await service._dispatch_next_queued_execution(session_id, thread_id=job_fixture_thread_id(session_id)) is not None
     await asyncio.wait_for(executor.started.wait(), timeout=0.1)
     assert job.task is not None
     await job.task
@@ -514,7 +514,7 @@ async def test_job_failure_event_preserves_executor_error_code(job_service_facto
     service._jobs[job.job_id] = job
     enqueue_job(service, job, "after_execution")
 
-    assert await service._dispatch_next_queued_execution(session_id, thread_id=job_fixture_thread_id(session_id)) is True
+    assert await service._dispatch_next_queued_execution(session_id, thread_id=job_fixture_thread_id(session_id)) is not None
     assert job.task is not None
     await job.task
 
@@ -556,7 +556,7 @@ async def test_agent_loop_ready_uses_event_watchdog_not_startup_watchdog(job_ser
     service._jobs[job.job_id] = job
     enqueue_job(service, job, "after_execution")
 
-    assert await service._dispatch_next_queued_execution(session_id, thread_id=job_fixture_thread_id(session_id)) is True
+    assert await service._dispatch_next_queued_execution(session_id, thread_id=job_fixture_thread_id(session_id)) is not None
     await asyncio.wait_for(executor.started.wait(), timeout=0.1)
     assert job.task is not None
     await job.task
@@ -609,7 +609,7 @@ async def test_two_short_messages_start_and_converge_after_previous_turn(job_ser
         service._jobs[job.job_id] = job
         enqueue_job(service, job, "after_execution")
 
-    assert await service._dispatch_next_queued_execution(session_id, thread_id=thread_id) is True
+    assert await service._dispatch_next_queued_execution(session_id, thread_id=thread_id) is not None
     for job in jobs:
         assert job.task is not None
         await job.task
@@ -650,7 +650,7 @@ async def test_running_job_exposes_progress_and_current_step_before_executor_eve
     enqueue_job(service, job, "after_execution")
     queued_updated_at = job.updated_at
 
-    assert await service._dispatch_next_queued_execution(session_id, thread_id=job_fixture_thread_id(session_id)) is True
+    assert await service._dispatch_next_queued_execution(session_id, thread_id=job_fixture_thread_id(session_id)) is not None
     await asyncio.wait_for(executor.started.wait(), timeout=0.1)
 
     observed = await service.get(job.job_id)
@@ -695,7 +695,7 @@ async def test_tool_progress_refreshes_job_and_timeout_has_distinct_cancel_reaso
     service._jobs[job.job_id] = job
     enqueue_job(service, job, "after_execution")
 
-    assert await service._dispatch_next_queued_execution(session_id, thread_id=job_fixture_thread_id(session_id)) is True
+    assert await service._dispatch_next_queued_execution(session_id, thread_id=job_fixture_thread_id(session_id)) is not None
     await asyncio.wait_for(executor.started.wait(), timeout=0.1)
     assert job.progress >= 2
     assert job.current_step == "tool:apply_patch"
@@ -739,7 +739,7 @@ async def test_real_progress_resets_idle_timeout(job_service_factory,
     service._jobs[job.job_id] = job
     enqueue_job(service, job, "after_execution")
 
-    assert await service._dispatch_next_queued_execution(session_id, thread_id=job_fixture_thread_id(session_id)) is True
+    assert await service._dispatch_next_queued_execution(session_id, thread_id=job_fixture_thread_id(session_id)) is not None
     assert job.task is not None
     await asyncio.wait_for(job.task, timeout=2.0)
 
@@ -776,7 +776,7 @@ async def test_lifecycle_notifications_do_not_reset_idle_timeout(job_service_fac
     service._jobs[job.job_id] = job
     enqueue_job(service, job, "after_execution")
 
-    assert await service._dispatch_next_queued_execution(session_id, thread_id=job_fixture_thread_id(session_id)) is True
+    assert await service._dispatch_next_queued_execution(session_id, thread_id=job_fixture_thread_id(session_id)) is not None
     assert job.task is not None
     await asyncio.wait_for(job.task, timeout=2.0)
 
@@ -930,7 +930,7 @@ async def test_model_finalization_grace_preserves_response_after_idle_timeout(jo
     service._jobs[job.job_id] = job
     enqueue_job(service, job, "after_execution")
 
-    assert await service._dispatch_next_queued_execution(session_id, thread_id=job_fixture_thread_id(session_id)) is True
+    assert await service._dispatch_next_queued_execution(session_id, thread_id=job_fixture_thread_id(session_id)) is not None
     await asyncio.wait_for(executor.started.wait(), timeout=0.1)
     await asyncio.sleep(0.03)
     executor.release.set()
@@ -973,7 +973,7 @@ async def test_tool_finalization_grace_preserves_result_after_idle_timeout(job_s
     service._jobs[job.job_id] = job
     enqueue_job(service, job, "after_execution")
 
-    assert await service._dispatch_next_queued_execution(session_id, thread_id=job_fixture_thread_id(session_id)) is True
+    assert await service._dispatch_next_queued_execution(session_id, thread_id=job_fixture_thread_id(session_id)) is not None
     await asyncio.wait_for(executor.started.wait(), timeout=0.1)
     assert job.task is not None
     async with asyncio.timeout(2):
@@ -1026,7 +1026,7 @@ async def test_finalization_grace_does_not_require_fresh_step_projection(job_ser
     service._jobs[job.job_id] = job
     enqueue_job(service, job, "after_execution")
 
-    assert await service._dispatch_next_queued_execution(session_id, thread_id=job_fixture_thread_id(session_id)) is True
+    assert await service._dispatch_next_queued_execution(session_id, thread_id=job_fixture_thread_id(session_id)) is not None
     await asyncio.wait_for(executor.started.wait(), timeout=0.1)
     await asyncio.sleep(0.03)
     executor.release.set()
@@ -1183,7 +1183,7 @@ async def test_pending_dispatch_after_failure_starts_terminal_notification(job_s
         lambda job: started.append(job.job_id),
     )
 
-    assert await service._dispatch_next_queued_execution(session_id, thread_id=job_fixture_thread_id(session_id)) is True
+    assert await service._dispatch_next_queued_execution(session_id, thread_id=job_fixture_thread_id(session_id)) is not None
     assert followup.status == JobStatus.running
     assert started == [followup.job_id]
     assert service._pending_queue.queued_job_ids(session_id) == ()

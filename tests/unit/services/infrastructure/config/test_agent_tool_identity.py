@@ -92,3 +92,22 @@ def test_tool_policy_resolver_keeps_global_and_agent_rules(
 
     assert global_policy.model_visible is False
     assert agent_policy.execution_enabled is False
+
+
+def test_enabled_custom_tools_follow_policy_and_mcp_catalog(service, workspace_config_snapshots, monkeypatch):
+    config = service.get_snapshot().to_dict()
+    tools = config["agents"]["coder"]["tools"]
+    tools["custom"] = [{"name": "example_tool", "factory": "example.tools:create_tool"}]
+    original = workspace_config_snapshots.build(config)
+    with service.use_snapshot(original):
+        names = service.enabled_custom_tool_names("coder")
+        assert names == {"example_tool"}
+        with monkeypatch.context() as patch:
+            patch.setattr(service, "get_tool_policy_resolver", lambda _: pytest.fail("重复解析相同策略"))
+            assert service.enabled_custom_tool_names("coder") is names
+        service.set_mcp_tool_names(frozenset({"mcp__test__read"}))
+        assert service.enabled_custom_tool_names("coder") is not names
+        tools["denylist"].append("example_tool")
+        with service.use_snapshot(workspace_config_snapshots.build(config)):
+            assert service.enabled_custom_tool_names("coder") == frozenset()
+        assert service.enabled_custom_tool_names("coder") == names

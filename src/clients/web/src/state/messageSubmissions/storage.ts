@@ -2,7 +2,7 @@ import type { ComposerInputAccepted, MessageRunRequest } from "../../types/backe
 import { workspaceOwnerFromKey } from "../../api/workspaceIdentity";
 import { browserViewKey, readBrowserView, updateBrowserView, updateBrowserViews } from "../browserViewStore";
 import { acceptComposerInput, changeComposerSubmissionState, composerDraftKey, composerInputsKey, freezeComposerInput, replaceRejectedComposerSubmission,
-  type ComposerInputList } from "../composerDrafts/storage";
+  type ComposerInputList, type ComposerSubmissionSource } from "../composerDrafts/storage";
 
 export interface MessageSubmissionOwner {
   workspaceKey: string;
@@ -53,9 +53,9 @@ export function requestForFrozenSubmission(request: MessageRunRequest): MessageR
 
 /** 正文和内联附件一次冻结；列表只含未交接操作，不能当作消息历史缓存淘汰。 */
 export async function freezeMessageSubmission(owner: MessageSubmissionOwner, request: MessageRunRequest,
-  composerScope?: string, waitingClientId?: string): Promise<FrozenMessageSubmission> {
+  composerScope?: string, source?: ComposerSubmissionSource): Promise<FrozenMessageSubmission> {
   requireFrozenComposerDelivery(request);
-  if (waitingClientId && !composerScope) throw new Error("等待上传的消息缺少原草稿作用域");
+  if (source && !composerScope) throw new Error("提交消息缺少原草稿作用域");
   const frozen: FrozenMessageSubmission = {
     owner: { ...owner }, request: structuredClone(request), composerScope,
     createdAt: new Date().toISOString(), state: "unconfirmed",
@@ -75,7 +75,7 @@ export async function freezeMessageSubmission(owner: MessageSubmissionOwner, req
   if (composerScope) await updateBrowserViews([key, composerInputsKey(composerScope), composerDraftKey(composerScope)],
     ([submissions, list, draft]) => [
       add(submissions as FrozenMessageSubmission[] | undefined),
-      ...freezeComposerInput(list as ComposerInputList | undefined, draft, request, waitingClientId),
+      ...freezeComposerInput(list as ComposerInputList | undefined, draft, request, source),
     ]);
   else await updateBrowserView(key, add);
   return frozen;

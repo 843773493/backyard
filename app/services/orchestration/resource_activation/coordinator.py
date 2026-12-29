@@ -18,13 +18,17 @@ import asyncio
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
+from functools import lru_cache
 from typing import Final
 
 from app.domain.itemized.errors import CodeCarryingError
 from app.domain.itemized.execution_admission import ExecutionAdmission
 from app.domain.itemized.hashing import sha256_jcs
+from app.domain.itemized.identity.detail_ref import DetailRef
 from app.domain.itemized.resource_activation import (
+    ResourceActivationBoundary,
     ResourceActivationSnapshotRef,
+    ResourceMemberBinding,
     ResourceProvenanceRef,
     SourceLineageRef,
 )
@@ -101,6 +105,23 @@ class ResourceActivationContribution:
     authorize: Callable[[tuple[ResourceProvenanceRef, ...]], frozenset[str]]
 
 
+def _resource_binding(
+    resource_id: str, display_uri: str | None, resource_kind: str, facet: str, revision: str,
+    sources: tuple[tuple[str, str], ...], generation: int, members: tuple[ResourceMemberBinding, ...],
+    detail_ref: DetailRef, content_hash: str, length: int, ordinal: int, boundary: ResourceActivationBoundary,
+) -> ResourceProvenanceRef:
+    lineage = SourceLineageRef(
+        lineage_id=f"lineage:{resource_id}", derivation_version="resource-derivation:v1", sources=sources,
+    )
+    return ResourceProvenanceRef(
+        resource_id=resource_id, display_uri=display_uri, resource_kind=resource_kind,
+        owner_scope=ACTIVATION_OWNER_SCOPE, facet=facet, revision=revision, availability="available",
+        content_length=length, content_hash=content_hash, source_lineage_ref=lineage,
+        source_lineage_digest=lineage.digest, activation_ordinal=ordinal, effective_boundary=boundary,
+        captured_registry_generation=generation, detail_ref=detail_ref, members=members,
+    )
+
+
 class ResourceActivationCoordinator:
     """把 ResourceRegistry published snapshot 冻结成 domain activation snapshot。"""
 
@@ -115,6 +136,8 @@ class ResourceActivationCoordinator:
         poll_seconds: float = DEFAULT_ACTIVATION_POLL_SECONDS,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
+        # 每个工作区只复用已核验的不可变来源描述。正文、资格与本轮归属仍逐次从各自 owner 取得。
+        self._binding = lru_cache(maxsize=128, typed=True)(_resource_binding)
         self._registry = registry
         self._saver = saver
         self._body_store = body_store
@@ -338,46 +361,28 @@ class ResourceActivationCoordinator:
             item for item in sorted(snapshots, key=lambda entry: entry.resource_id)
             if policy.effective_boundary(item.resource_kind) == boundary
         )
+        payloads = []
         for item in selected:
-            if not item.available:
+            if item.body is None:
                 raise ResourceActivationError(
                     "resource-unavailable",
                     f"required resource 不可用: {item.resource_id}",
                 )
+            payloads.append(item.body)
         bodies = self._body_store.write_resource_bodies(
             owner_session_id=owner_session_id,
             owner_thread_id=owner_thread_id,
-            payloads=tuple(item.payload for item in selected),
+            payloads=payloads,
             checkpoint_ns=checkpoint_ns,
         )
         for ordinal, (item, (detail_ref, payload_hash, content_length)) in enumerate(
             zip(selected, bodies, strict=True), start=len(reuse_parent_bindings),
         ):
-            lineage = SourceLineageRef(
-                lineage_id=f"lineage:{item.resource_id}",
-                derivation_version="resource-derivation:v1",
-                sources=tuple(sorted(item.source_lineage)),
-            )
-            new_bindings.append(
-                ResourceProvenanceRef(
-                    resource_id=item.resource_id,
-                    display_uri=item.display_uri,
-                    resource_kind=item.resource_kind,
-                    owner_scope=ACTIVATION_OWNER_SCOPE,
-                    facet=item.facet,
-                    revision=item.revision,
-                    availability="available",
-                    content_length=content_length,
-                    content_hash=payload_hash,
-                    source_lineage_ref=lineage,
-                    source_lineage_digest=lineage.digest,
-                    activation_ordinal=ordinal,
-                    effective_boundary=boundary,
-                    captured_registry_generation=item.generation,
-                    detail_ref=detail_ref,
-                    members=item.members,
-                )
-            )
+            new_bindings.append(self._binding(
+                item.resource_id, item.display_uri, item.resource_kind, item.facet, item.revision,
+                tuple(sorted(item.source_lineage)), item.generation, item.members,
+                detail_ref, payload_hash, content_length, ordinal, boundary,
+            ))
             if retain_payload is not None:
                 retain_payload(new_bindings[-1], item.payload)
         return ResourceActivationSnapshotRef(

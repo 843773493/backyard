@@ -1,5 +1,7 @@
 # 目录用途
 
+`integration-warm-thread-turn` 用真实工作台、Gateway、Backend 和手工 SSE 回放，测短问答与 128 轮工具历史后的立即和间隔续发。四组各 40 次，分别核对完整回执与模型实收，限 5700 秒和 4 GiB。计时口径见[热启动新 Turn 验收](../../openspec/changes/optimize-warm-thread-turn-latency/specs/interactive-latency-budgets/spec.md)。
+
 `integration-fork-reader-locks` 保留源库读连接并用独立进程写入，分别核对预检和全量复制对 WAL 与读锁的影响，限 240 秒。`integration-fork-internal-admission` 核对三种 Fork 的内部准入损坏拒绝及二次 Fork 的本地证据，限 360 秒。两套均由正式矩阵启动，沿用 4 GiB 上限和 Fork 看门狗。
 
 `unit-upstream-replay` 验协议、匹配、敏感内容与缓存，`integration-upstream-replay` 验 pytest、xdist、矩阵和跨进程联合发布。两者使用受控出口。`e2e-web-voice` 运行真实工作台，默认需要同一测试路径已验收的录制。模式与证明边界见[测试上游选择](../../docs/architecture/testing-and-verification.md#测试上游选择)。
@@ -182,7 +184,7 @@ Quick Access 的 `contracts-search-publication`、`unit-search-federation` 和 `
 - `integration-fork-compacted-prefix` 经消息、HTTP压缩调度及后继模型执行生成真实摘要，再核对item-only／显式view、inclusive／before、有效上下文与展示顺序以及child首次请求，固定240秒/4GiB及原60秒fork预算。
 - `integration-fork-frozen-prefix-integrity` 经真实消息与工具循环核对未闭合前缀拒绝；捕获后中断并损坏原revision／manifest／正文hash，公开重试不得回源或发布目标。固定240秒/4GiB及原60秒fork预算。两套件业务HTTP使用ASGI transport，复用真实Gateway管理来源、Terminal/Browser及model_stream，不替代真实Gateway代理、进程重启或Web验收。
 
-- `integration-mcp-real-provider-discovery` 默认使用手写响应，显式加 `--upstream=live` 时通过 `HYF_NEW_API_KEY` 调用 New API 的 Luna。经 Gateway／Session／Agent 和受控 MCP 验证完整定义、两轮多调用、冷配对和请求 hash，固定 660 秒／4 GiB。现场缺少凭据时报告 `UNMET_PREREQUISITE`。定义 token 估算、实际用量和缓存命中分别记录。
+- `integration-mcp-real-provider-discovery` 默认使用手写响应，显式加 `--upstream=live` 时通过 `HYF_API_KEY` 调用 New API 的 Luna。经 Gateway／Session／Agent 和受控 MCP 验证完整定义、两轮多调用、冷配对和请求 hash，固定 660 秒／4 GiB。现场缺少凭据时报告 `UNMET_PREREQUISITE`。定义 token 估算、实际用量和缓存命中分别记录。
 
 - `integration-mcp-tool-approval`沿真实Gateway、Session消息、原图interrupt及HTTP MCP验证逐调用审批、直接工具编辑、同schema替换、期限、撤权与取消；完整9场景实测582秒，保护期限720秒/4GiB。`integration-web-tool-approval`经真实Chromium验证刷新后读取原检查点、编辑与拒绝，固定240秒/4GiB。均复用model_stream，不代表真实外部Provider或旧socket可恢复。
 

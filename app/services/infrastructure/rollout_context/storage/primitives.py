@@ -504,12 +504,15 @@ class _RolloutFileLock:
         *,
         exclusive: bool,
         timeout_seconds: float = _ROLLOUT_FILE_LOCK_TIMEOUT_SECONDS,
+        writer: _RolloutOperationLock | None = None,
     ) -> None:
         if isinstance(timeout_seconds, bool) or timeout_seconds <= 0:
             raise ValueError("rollout 文件锁 timeout_seconds 必须大于 0")
         with _storage_io(path, "rollout 文件锁 I/O 失败", "resolve", artifact="rollout_lock"):
             try:
-                resolved = path.resolve()
+                # 已核对读锁是普通文件。与本 Thread 写锁的规范路径完全相同时，
+                # 读写共用同一锁名，句柄和本次准入仍独立取得。别名路径仍由系统解析。
+                resolved = writer._path if writer is not None and writer._path == path else path.resolve()
             except RuntimeError as error:
                 # Python 3.12 的符号链接环以 RuntimeError 报错，仍属于原生解析失败。
                 raise _storage_failure(path, RuntimeError("rollout 文件锁路径解析失败"), "resolve", error, artifact="rollout_lock") from error
@@ -676,20 +679,20 @@ class _RolloutOperationLock(_RolloutFileLock):
                 yield
 
 
-class ExecutionConnections:
-    """一次图执行最多保留一个空闲读连接和一个空闲写连接，不持有事务或文件锁。"""
+class IdleConnections:
+    """只转交空闲句柄。执行身份、选集、游标和读事务不跨执行。"""
 
-    def __init__(self, session_id: str, thread_id: str) -> None:
-        self.owner = session_id, thread_id
-        self.selection_layout = None
-        self.completed_assembly_id: str | None = None
+    def __init__(self) -> None:
         self._idle: dict[bool, _RolloutSQLiteConnection] = {}
+        self._observer: _RolloutSQLiteConnection | None = None
         self._lock = threading.Lock()
         self._closed = False
 
     def take(self, read_only: bool, identity: tuple[Path, int, int]) -> _RolloutSQLiteConnection | None:
         with self._lock:
             connection = self._idle.pop(read_only, None)
+            if read_only and self._observer is not None:
+                self._idle[True], self._observer = self._observer, None
         if connection is not None and connection.identity != identity:
             connection.close()
             return None
@@ -700,19 +703,52 @@ class ExecutionConnections:
             if not self._closed and connection.read_only not in self._idle:
                 self._idle[connection.read_only] = connection
                 return
+            if not self._closed and connection.read_only and self._observer is None and connection.execution is None:
+                self._observer = connection
+                return
         connection.close()
 
-    def close(self) -> None:
+    def close(self, resident: IdleConnections | None = None) -> None:
         with self._lock:
             self._closed = True
             idle, self._idle = self._idle, {}
-        # 先关只读连接，让最后的写连接按 SQLite 规则结清 WAL。
-        try:
-            if reader := idle.get(True):
-                reader.close()
-        finally:
-            if writer := idle.get(False):
-                writer.close()
+            observer, self._observer = self._observer, None
+        # 无驻留使用者时先关读连接，让最后一个写连接结清 WAL。
+        with ExitStack() as cleanup:
+            for key in (False, True):
+                if (connection := idle.get(key)) is not None:
+                    if resident is None:
+                        cleanup.callback(connection.close)
+                    else:
+                        connection.execution = None
+                        connection.checkpoint_cursor = None
+                        connection.idle = resident
+                        cleanup.callback(resident.put, connection)
+            if observer is not None:
+                cleanup.callback(observer.close)
+
+
+@dataclass(frozen=True, slots=True)
+class CommittedInput:
+    """同一执行的输入检查点提交证明，离开执行窗口即释放。"""
+
+    manifest: RolloutManifest
+    execution_id: str
+    assembly_id: str
+    messages_view: str
+    history_view: str
+    sequence: int
+
+
+class ExecutionConnections(IdleConnections):
+    def __init__(self, session_id: str, thread_id: str, resident: IdleConnections | None = None) -> None:
+        super().__init__()
+        self.owner = session_id, thread_id
+        self.resident = resident
+        self.input_checkpoint: CommittedInput | None = None
+        self.committed_activation = None
+        self.selection_layout = None
+        self.completed_assembly_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -748,6 +784,7 @@ class _RolloutSQLiteConnection(sqlite3.Connection):
     """让 ``with connection`` 同时负责事务和连接生命周期。"""
 
     execution: ExecutionConnections | None = None
+    idle: IdleConnections | None = None
     checkpoint_cursor: CheckpointCursor | None = None
     sessions_root: Path | None = None
     identity: tuple[Path, int, int]
@@ -756,9 +793,11 @@ class _RolloutSQLiteConnection(sqlite3.Connection):
     @classmethod
     def open(
         cls, index_path: Path, *, read_only: bool, frozen_source: bool,
-        execution: ExecutionConnections | None = None,
+        execution: ExecutionConnections | None = None, resident: IdleConnections | None = None,
     ) -> Self:
         """打开唯一 rollout 连接，文件形态与 SQLite 初始化由连接类型持有。"""
+        # 读事务结束即可交给同一代 runtime 的历史查询。写入游标只随执行持有。
+        pool = resident if read_only and resident is not None else execution
         rollout_root = native_io_path(index_path.parent)
         physical_index = native_io_path(index_path)
         with _storage_io(index_path, "rollout index 路径校验失败", "path_validation", artifact="rollout_index"):
@@ -768,15 +807,22 @@ class _RolloutSQLiteConnection(sqlite3.Connection):
             if root is not None and not stat.S_ISDIR(root.st_mode):
                 raise _storage_failure(rollout_root, RuntimeError("rollout 路径必须是普通目录"), "path_validation", artifact="rollout_index")
             index = _path_status(physical_index)
+            if read_only and index is None:
+                raise RuntimeError(f"recovery_required: rollout 权威索引缺失；禁止读取时重建: {index_path}")
             if index is not None and stat.S_ISLNK(index.st_mode):
                 raise _storage_failure(index_path, RuntimeError("rollout index.sqlite 不能是符号链接"), "path_validation", artifact="rollout_index")
             if index is not None and not stat.S_ISREG(index.st_mode):
                 raise _storage_failure(index_path, RuntimeError("rollout index.sqlite 必须是普通文件"), "path_validation", artifact="rollout_index")
             identity = None
-            if execution is not None and not frozen_source and index is not None and index.st_ino:
+            if (execution is not None or resident is not None) and not frozen_source and index is not None and index.st_ino:
                 identity = index_path, index.st_dev, index.st_ino
-                idle = execution.take(read_only, identity)
-                if idle is not None:
+                if pool is execution and execution is not None and (idle := execution.take(read_only, identity)) is not None:
+                    return idle
+                if resident is not None and (idle := resident.take(read_only, identity)) is not None:
+                    idle.execution = execution
+                    idle.idle = pool
+                    if not read_only and execution is not None:
+                        idle.checkpoint_cursor = CheckpointCursor()
                     return idle
         validate_sqlite_path_budget(index_path)
         # 不能裸 open/read/close 数据库文件：POSIX close 会释放同进程
@@ -789,8 +835,8 @@ class _RolloutSQLiteConnection(sqlite3.Connection):
             timeout=30,
             check_same_thread=False,
             factory=cls,
-            # 图执行的写连接交替写入检查点、选集及派发。默认 128 条放不下一轮，会反复编译同一批 SQL。
-            cached_statements=192 if identity is not None and not read_only else 128,
+            # 驻留连接交替使用队列、检查点和上下文选集语句，避免每轮重新编译旧 SQL。
+            cached_statements=512 if identity is not None else 128,
         )
         try:
             # 先做只读 schema 探测，避免对损坏的 index.sqlite 直接执行
@@ -805,7 +851,8 @@ class _RolloutSQLiteConnection(sqlite3.Connection):
             connection.execute("PRAGMA foreign_keys = ON")
             if identity is not None:
                 connection.execution = execution
-                if not read_only:
+                connection.idle = pool
+                if not read_only and execution is not None:
                     connection.checkpoint_cursor = CheckpointCursor()
                 connection.identity = identity
                 connection.read_only = read_only
@@ -816,7 +863,7 @@ class _RolloutSQLiteConnection(sqlite3.Connection):
 
     def release(self) -> None:
         # Fork 可能为私有输出打开 TEMP 与 ATTACH，这些连接随操作关闭。
-        if self.execution is None:
+        if self.idle is None:
             self.close()
             return
         try:
@@ -827,7 +874,9 @@ class _RolloutSQLiteConnection(sqlite3.Connection):
             self.close()
             raise
         if reusable:
-            self.execution.put(self)
+            if self.read_only and self.idle is not self.execution:
+                self.execution = None
+            self.idle.put(self)
         else:
             self.close()
 

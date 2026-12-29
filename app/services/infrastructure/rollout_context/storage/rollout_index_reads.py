@@ -61,8 +61,7 @@ class RolloutIndexMixin:
         root = self._host.root(session_id, checkpoint_ns, thread_id=thread_id)
         return self._read_lock_at(root, session_id, thread_id)
 
-    @staticmethod
-    def _read_lock_at(root: Path, session_id: str, thread_id: str) -> _RolloutFileLock:
+    def _read_lock_at(self, root: Path, session_id: str, thread_id: str) -> _RolloutFileLock:
         lock_path = root.parent / ".rollout.write.lock"
         lock = _path_status(lock_path)
         if lock is None and _path_status(root) is None:
@@ -74,7 +73,9 @@ class RolloutIndexMixin:
                 "recovery_required: rollout 缺少既有普通写锁文件: "
                 f"session_id={session_id}, thread_id={thread_id}"
             )
-        return _RolloutFileLock(lock_path, exclusive=False)
+        with self._host._locks_guard:
+            writer = self._host._locks.get((session_id, thread_id))
+        return _RolloutFileLock(lock_path, exclusive=False, writer=writer)
 
     def open_read_snapshot(
         self, session_id: str, thread_id: str, checkpoint_ns: str | None = "", *,
@@ -117,26 +118,20 @@ class RolloutIndexMixin:
             file_lock.acquire(execution=execution)
             cleanup.callback(file_lock.release)
             try:
-                # lstat 同时核对存在性和文件种类。正文长度仍在 SQLite 读事务建立后取。
-                if not (
-                    (directory := _path_status(root)) and stat.S_ISDIR(directory.st_mode)
-                    and (body := _path_status(jsonl_path)) and stat.S_ISREG(body.st_mode)
-                    and (index := _path_status(index_path)) and stat.S_ISREG(index.st_mode)
-                ):
+                # 连接入口已检查目录和索引。正文的类型和长度须在同一次 lstat 中取得，
+                # 且必须晚于读事务的首次查询，否则并发追加可能使文件长度落后于提交位置。
+                connection = self._host._connect(
+                    thread_id, checkpoint_ns or "", session_id=session_id, read_only=True,
+                )
+                cleanup.callback(connection.close)
+                connection.execute("BEGIN")
+                deferred = self._host._deferred_rollout_version(connection)
+                body = _path_status(jsonl_path)
+                if body is None or not stat.S_ISREG(body.st_mode):
                     raise RuntimeError(
                         "recovery_required: rollout 权威文件缺失或路径非法；禁止读取时重建: "
                         f"session_id={session_id}, thread_id={thread_id}"
                     )
-                connection = self._host._connect(
-                    thread_id,
-                    checkpoint_ns or "",
-                    session_id=session_id,
-                    read_only=True,
-                )
-                cleanup.callback(connection.close)
-                connection.execute("BEGIN")
-                # 在事务入口校验一次格式，后续分页、投影与 checkpoint 共用同一快照。
-                deferred = self._host._deferred_rollout_version(connection)
                 if not stable_metadata and self._host.fork_paths.source_snapshot(session_id) is None and (
                     deferred is not None or self._host._has_thread_rollout_journal(index_path)
                 ):
@@ -154,17 +149,7 @@ class RolloutIndexMixin:
                     self._validate_open_schema(
                         connection, index_path, expected_version=deferred if stable_metadata else None,
                     )
-                database_state = connection.execute(
-                    "SELECT database_state FROM database_meta WHERE singleton_id = 1"
-                ).fetchone()
-                if database_state is None or (
-                    strict_text(database_state[0], field="database_meta.database_state")
-                    == "migrating"
-                ):
-                    raise RuntimeError(
-                        "rollout 尚未完成发布，暂不可建立业务 context snapshot；原件保留"
-                    )
-                actual_owner = current_scope(connection)
+                actual_owner = current_scope(connection, require_published=True)
                 expected_owner = (session_id, thread_id)
                 if actual_owner != expected_owner:
                     raise ValueError(
@@ -182,8 +167,11 @@ class RolloutIndexMixin:
                         )
 
                         jsonl_path = frozen_rollout_body(index_path)
+                        body = jsonl_path.lstat()
+                        if not stat.S_ISREG(body.st_mode):
+                            raise RuntimeError(f"rollout 升级原件不是安全普通文件: {jsonl_path}")
                     validate_commit_boundary(
-                        connection, jsonl_path.stat().st_size,
+                        connection, body.st_size,
                         allow_damaged_locator=allow_damaged_locator and not stable_metadata,
                     )
                 integrity = (

@@ -4,6 +4,7 @@ import { observeThreadExecution } from "../../api/jobs";
 import type { AppState } from "../../types/frontend";
 import { listThreadPendingRequests } from "../../pendingRequestsApi";
 import { writePendingSnapshot } from "../../state/conversations";
+import { localTurnInput } from "../../state/messageSubmissions/projection";
 import { cloneMaps } from "../../state/appStateMaps";
 import { errorMessage } from "../../utils/errorMessage";
 import type { SetAppState } from "../contentViewLoaderTypes";
@@ -57,6 +58,7 @@ export function useSessionExecutionSnapshot({ active, apiPort, currentSessionId,
   useEffect(() => {
     if (!active || !currentSessionId || !currentThreadId || !currentWorkspaceId || !currentThreadScopeKey) return;
     const controller = new AbortController();
+    let reconnecting = false;
     let activeExecutionId: string | null = null;
     let activeTurnId: string | undefined;
     let pendingRevision = -1;
@@ -78,25 +80,33 @@ export function useSessionExecutionSnapshot({ active, apiPort, currentSessionId,
         if (snapshot.job_id && nextTurnId && nextExecutionId && activeExecutionId !== nextExecutionId) {
           activeExecutionId = nextExecutionId;
           const jobId = snapshot.job_id;
+          // 已确认的本机输入可沿用发送时的预览。重新订阅仍需补齐断线期间的引导。
+          const local = !reconnecting && localTurnInput(
+            readState().pendingConversations.get(currentThreadScopeKey) ?? [], snapshot.composer_operation_id,
+            currentSessionId, currentThreadId, nextTurnId, jobId, nextExecutionId,
+          );
+          reconnecting = false;
           setState(previous => {
             if (controller.signal.aborted || ownerRef.current !== owner) return previous;
             const next = cloneMaps(previous);
             const pending = next.pendingConversations.get(currentThreadScopeKey) ?? [];
-            const row = pending.find(item => item.jobId === jobId);
+            const row = pending.find(item => item.jobId === jobId) ?? localTurnInput(
+              pending, snapshot.composer_operation_id, currentSessionId, currentThreadId, nextTurnId, jobId, nextExecutionId,
+            );
             next.activeJobIdsByThreadScope.set(currentThreadScopeKey, jobId);
-            next.pendingConversations.set(currentThreadScopeKey, [...pending.filter(item => item.turnId !== nextTurnId && item.jobId !== jobId), {
-              conversationId: nextTurnId, sessionId: currentSessionId, threadId: currentThreadId,
+            next.pendingConversations.set(currentThreadScopeKey, [...pending.filter(item => item !== row && item.turnId !== nextTurnId && item.jobId !== jobId), {
+              sessionId: currentSessionId, threadId: currentThreadId,
               displayMode: "live", userMessage: null, assistantMessages: [], events: [], source: "pending",
-              ...row, turnId: nextTurnId, jobId, executionId: nextExecutionId, status: "running",
+              ...row, conversationId: nextTurnId, turnId: nextTurnId, jobId, executionId: nextExecutionId, status: "running",
               queueOperationId: snapshot.composer_operation_id ?? row?.queueOperationId,
               activeJobOverlay: true, pending: true, pendingPosition: undefined,
             }]);
             return next;
           });
-          refreshInputs(nextTurnId);
+          if (!local || local.activeJobOverlay) refreshInputs(nextTurnId);
         }
       },
-      disconnected: () => { activeExecutionId = null; },
+      disconnected: () => { activeExecutionId = null; reconnecting = true; },
       pending: snapshot => {
         const revision = snapshot.thread_revision ?? snapshot.snapshot_version ?? 0;
         if (controller.signal.aborted || ownerRef.current !== owner || revision < pendingRevision) return;

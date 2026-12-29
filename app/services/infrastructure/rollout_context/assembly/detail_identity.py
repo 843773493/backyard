@@ -12,6 +12,15 @@ from app.domain.itemized.identity.detail_ref import DetailRef
 def detail_ref_key(ref: DetailRef) -> str:
     if not isinstance(ref, DetailRef):
         raise TypeError("detail_ref 必须是 DetailRef，不接受裸 ID 或物理路径")
+    if type(ref) is DetailRef and all(type(part) is str and len(part) <= 256 for part in (
+        ref.session_id, ref.thread_id, ref.assembly_id, ref.detail_id,
+    )):
+        return _encode_short_detail_ref_key(ref)
+    return canonical_json_bytes(ref.to_dict()).decode("utf-8")
+
+
+@lru_cache(maxsize=1024)
+def _encode_short_detail_ref_key(ref: DetailRef) -> str:
     return canonical_json_bytes(ref.to_dict()).decode("utf-8")
 
 

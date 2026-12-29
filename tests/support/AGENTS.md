@@ -68,6 +68,8 @@
 │   ├── e2e_control/backend_app.py            注入测试控制入口的Workspace ASGI
 │   ├── e2e_control/fork_transfer_backend_app.py   指定 Fork 分块响应中途断流的真实 Backend 组合
 │   ├── e2e_control/tool_timing_backend_app.py / media_timing_backend_app.py / tool_timing.py  工具业务区间观察与续跑计量
+│   ├── e2e_control/warm_turn_timing.py         热续聊模型实收检查及分位数判定
+│   ├── e2e_control/warm_turn_seed.py           热续聊诊断的长历史停机快照与独立恢复
 │   ├── e2e_control/tool_observations.py      真实 canonical 工具结果接纳观测
 │   ├── e2e_control/communication_backend_app.py  同一受控Backend的通信故障观测组合
 │   ├── e2e_control/voice_backend_app.py     独立语音用例进程的协议装配

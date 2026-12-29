@@ -1,10 +1,10 @@
 import { messageSelection } from "../../api/composerReferences";
 import { mergeThreadSelection } from "../../state/session/sessions";
 import { getThreadSelection } from "../../api/session/sessions";
-import { useCallback, useEffect, useRef } from "react";
+import { startTransition, useCallback, useEffect, useRef } from "react";
 import { MessageSubmissionUnknownError, ThreadSelectionChangedError, reconcileMessageSubmissions } from "../../api/session/sessionMessages";
 import { loadMessageSubmissions, messageSubmissionKey } from "../../state/messageSubmissions/storage";
-import { mergeSubmissionConversation, submissionConversation } from "../../state/messageSubmissions/projection";
+import { acceptLocalTurn, mergeSubmissionConversation, submissionConversation } from "../../state/messageSubmissions/projection";
 import { subscribeBrowserViews } from "../../state/browserViewStore";
 import { UnconfirmedPlanSelectionError, withPlanSelection } from "../../state/modelPlanState";
 import { createSnapshotReadCoordinator, SnapshotReadSupersededError } from "../../../../shared/core/syncState";
@@ -171,7 +171,7 @@ export function useSessionRunActions({
       pendingSubmissionId = `op_${crypto.randomUUID().replaceAll("-", "")}`,
       composerScope?: string,
       onFrozen?: () => void,
-      waitingClientId?: string,
+      submissionSource?: import("../../state/composerDrafts/storage").ComposerSubmissionSource,
     ) => {
       const activeSessionGatewayWorkspaceId = currentSessionGatewayWorkspaceId ??
         activeGatewayWorkspaceId ?? defaultGatewayWorkspaceId;
@@ -201,7 +201,8 @@ export function useSessionRunActions({
           ? currentThreadScopeKey
           : sessionScopeKey(activeSessionGatewayWorkspaceId, activeSession.session_id);
       const submittedAt = new Date().toISOString();
-      setState((prev) => {
+      // 普通文本在草稿事务提交时一次交接输入框和气泡。上传期间仍立即展示附件。
+      const showPending = () => startTransition(() => setState((prev) => {
         const next = {
           ...prev,
           pendingConversations: new Map(prev.pendingConversations),
@@ -223,6 +224,7 @@ export function useSessionRunActions({
             metadata: {
               source: "optimistic",
               pending_submission_id: pendingSubmissionId,
+              ...(skillRefs.length ? { skill_selection: messageSelection(skillRefs) } : {}),
             },
             attachments,
             created_at: submittedAt,
@@ -255,8 +257,10 @@ export function useSessionRunActions({
           next.contentView = prev.contentView === "agent" ? "default" : prev.contentView;
         }
         return next;
-      });
+      }));
 
+      const displayOnFreeze = !attachments.length && onFrozen && composerScope;
+      if (!displayOnFreeze) showPending();
       let accepted: ComposerInputAccepted;
       try {
         accepted = await apiSendMessage(
@@ -273,8 +277,8 @@ export function useSessionRunActions({
           skillRefs,
           requireThreadAction && (() => { requireThreadAction("submit"); }),
           composerScope,
-          onFrozen,
-          waitingClientId,
+          displayOnFreeze ? () => { showPending(); onFrozen(); } : onFrozen,
+          submissionSource,
         );
       } catch (error) {
         const message = errorMessage(error);
@@ -325,7 +329,7 @@ export function useSessionRunActions({
         return {
           ...prev,
           pendingConversations: new Map(prev.pendingConversations).set(activeSessionCacheKey,
-            pending.filter(item => item.pendingSubmissionId !== pendingSubmissionId)),
+            acceptLocalTurn(pending, accepted)),
           ...(current ? {
             contentView: prev.contentView === "agent" ? "default" : prev.contentView,
             status: accepted.disposition === "queued" ? "已加入待发队列" : "消息已接收",

@@ -81,7 +81,7 @@ async def test_real_tool_callbacks_keep_execution_intervals_when_consumer_is_del
         writer, canonical_item_sink=sink.append, tool_result_sink=sink.complete_tool_result,
         canonical_turn_id=accepted["turn_id"],
     )
-    b_started, release_b, b_returned = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    b_started, release_b = asyncio.Event(), asyncio.Event()
     a_completed, b_completed, c_started = asyncio.Event(), asyncio.Event(), asyncio.Event()
     body_times: dict[str, tuple[datetime, datetime]] = {}
 
@@ -105,8 +105,6 @@ async def test_real_tool_callbacks_keep_execution_intervals_when_consumer_is_del
                 b_started.set()
                 await asyncio.wait_for(release_b.wait(), 5)
         body_times[path] = (start, datetime.now(UTC))
-        if path == "b":
-            b_returned.set()
         return path.upper()
 
     class ToolAgent:
@@ -134,14 +132,17 @@ async def test_real_tool_callbacks_keep_execution_intervals_when_consumer_is_del
                 return [await invoke(path) for path in execution_order]
 
             async for event in RunnableLambda(invoke_all).astream_events(input_payload, config=config, version=version):
+                # 在消费者提交 A 的回执前拦住原始事件，等 B 的真实结束回调完成。
+                if parallel and event["event"] == "on_tool_end" and event["data"]["output"].tool_call_id == "a":
+                    release_b.set()
+                    await asyncio.wait_for(b_completed.wait(), 5)
                 yield event
 
     async def publish(kind, payload):
         if parallel and kind == EventType.TOOL_CALL_END and payload["tool_call_id"] == "a":
-            # A已返回，但消费者还未调用complete_tool。此时让B返回，证明
-            # A的结束不能被消费者的这段等待推迟到B之后。
-            release_b.set()
-            await asyncio.wait_for(b_returned.wait(), 5)
+            state = await store.get_state(writer.turn_stream_id)
+            assert any(entry["tool_call_id"].endswith(":a") and entry["completed_at"]
+                       for entry in state["tool_executions"])
 
     with execution_scope(saver, accepted), workspace_context(
         load_or_create_workspace_id(tmp_path), tmp_path,

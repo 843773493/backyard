@@ -5,8 +5,9 @@ import ctypes
 import os
 import re
 import sqlite3
+import threading
 from collections.abc import Callable, Iterator
-from contextlib import ExitStack, closing, contextmanager
+from contextlib import AbstractContextManager, ExitStack, closing, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import lru_cache
@@ -206,7 +207,7 @@ def validate_sqlite_path_budget(database_path: Path) -> None:
     if not isinstance(database_path, Path):
         raise TypeError("database_path 必须是 Path")
     try:
-        absolute_path = native_io_path(database_path.expanduser().resolve())
+        absolute_path = database_path.expanduser().resolve()
     except OSError as error:
         detail = _sqlite_runtime_failure(database_path, "SQLite 数据库路径解析失败", "path_resolve", error)
         winerror = getattr(error, "winerror", None)
@@ -217,6 +218,14 @@ def validate_sqlite_path_budget(database_path: Path) -> None:
         raise RuntimeError(_sqlite_runtime_failure(
             database_path, "SQLite 数据库路径解析失败", "path_resolve", error,
         )) from error
+    validate_resolved_sqlite_path_budget(absolute_path)
+
+
+def validate_resolved_sqlite_path_budget(resolved: Path) -> None:
+    """已完成路径解析的连接直接检查同一个 VFS 路径，避免重复遍历父目录。"""
+    if not resolved.is_absolute():
+        raise ValueError("SQLite 路径必须已解析为绝对路径")
+    absolute_path = native_io_path(resolved)
     maximum = sqlite_vfs_max_pathname()
     for suffix in ("", "-journal", "-wal", "-shm"):
         candidate = f"{absolute_path}{suffix}"
@@ -357,6 +366,46 @@ class SQLiteProcessOwnership:
                     self._locked = False
 
 
+class IdleSQLiteConnection:
+    """只留一个已结束事务的连接。并行调用独占各自的连接，归还时不排队。"""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._closed = False
+        self._idle: tuple[Path, int, int, sqlite3.Connection] | None = None
+
+    @contextmanager
+    def borrow(
+        self, path: Path, connect: Callable[[], sqlite3.Connection],
+        release: Callable[[sqlite3.Connection], None] = sqlite3.Connection.close,
+    ) -> Iterator[sqlite3.Connection]:
+        info = native_io_path(path).stat()
+        identity = path, info.st_dev, info.st_ino
+        with self._lock:
+            idle, self._idle = self._idle, None
+        if idle is not None and idle[:3] != identity:
+            release(idle[3])
+            idle = None
+        connection = idle[3] if idle else connect()
+        try:
+            yield connection
+        except BaseException:
+            release(connection)
+            raise
+        with self._lock:
+            if info.st_ino and not self._closed and self._idle is None and not connection.in_transaction:
+                self._idle = (*identity, connection)
+                return
+        release(connection)
+
+    def close(self, release: Callable[[sqlite3.Connection], None] = sqlite3.Connection.close) -> None:
+        with self._lock:
+            self._closed = True
+            idle, self._idle = self._idle, None
+        if idle is not None:
+            release(idle[3])
+
+
 class SQLiteStateDatabase:
     """提供带迁移、WAL、外键和诊断的本地 SQLite 基础设施。"""
 
@@ -379,6 +428,7 @@ class SQLiteStateDatabase:
         self._ownership = SQLiteProcessOwnership(self.path)
         self._allow_shared_processes = allow_shared_processes
         self._closed = False
+        self._idle = IdleSQLiteConnection()
         validate_sqlite_path_budget(self.path)
         with _sqlite_access(self.path, "database_directory"):
             native_io_path(self.path.parent).mkdir(parents=True, exist_ok=True)
@@ -589,6 +639,9 @@ class SQLiteStateDatabase:
     def connection(self) -> sqlite3.Connection:
         return self._connect()
 
+    def borrow(self) -> AbstractContextManager[sqlite3.Connection]:
+        return self._idle.borrow(self.path, self._connect, self._close_connection)
+
     def diagnostics(self) -> SQLiteDiagnostics:
         connection = self._connect()
         try:
@@ -610,7 +663,10 @@ class SQLiteStateDatabase:
 
     def close(self) -> None:
         self._closed = True
-        self._ownership.release()
+        try:
+            self._idle.close(self._close_connection)
+        finally:
+            self._ownership.release()
 
     def __enter__(self) -> Self:
         return self

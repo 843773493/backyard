@@ -10,7 +10,7 @@ from typing import Annotated, TypedDict
 from weakref import ref
 
 import pytest
-from langchain_core.messages import AIMessage, AnyMessage, ToolMessage
+from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, ToolMessage
 from langgraph._internal._constants import NULL_TASK_ID
 from langgraph.checkpoint.base import empty_checkpoint
 from langgraph.checkpoint.serde.types import SCHEDULED
@@ -833,7 +833,7 @@ async def test_graph_rewrite_invalidates_frozen_prefix_before_writer_catches_up(
         finally:
             release.set()
         await queue.graph.refresh_selection()
-        reusable = queue.graph.claim_tool_continuation(
+        reusable = queue.graph.claim_fresh_checkpoint(
             saved["configurable"]["checkpoint_id"], initial.execution_id,
         )
         assert reusable is not rewrite
@@ -1077,6 +1077,25 @@ async def test_seal_reuses_only_live_frozen_prefix_bytes(graph, frozen_graph_req
         assert id(object.__getattribute__(previous, "tool_snapshot")[0]) not in visited
         assert all(id(entry) not in visited for entry in previous.selection if entry.ref.ref_type == "canonical_item")
         assert id(current.seal_binding.prefix.state.frames[-1]) in visited
+        # 跨执行不继承在途额度。只有同一份深冻结工具定义可以省掉再次遍历。
+        from app.domain.itemized.hashing import freeze_item_value
+
+        frozen_tools = tuple(freeze_item_value(tool) for tool in tools.tools)
+        parent_snapshot = replace(previous, tool_snapshot=frozen_tools)
+        child_snapshot = replace(current, tool_snapshot=frozen_tools)
+        fresh = ExecutionWrites(saver, *owner)
+        _, measured, _ = fresh._sync_size((parent_snapshot,))
+        fresh.predecessor = SimpleNamespace(
+            snapshot=parent_snapshot, history_bytes=measured.size, tool_sizes=measured.tools,
+        )
+        visited.clear()
+        with monkeypatch.context() as patch:
+            patch.setattr(write_queue, "sys", SimpleNamespace(getsizeof=observe))
+            width, shared, inherited = fresh._sync_size((child_snapshot,))
+        assert inherited is None and shared.tools is measured.tools
+        assert id(frozen_tools[0]) not in visited
+        assert width == fresh._sync_size((replace(child_snapshot, tool_snapshot=child_snapshot.tool_snapshot),))[0]
+        await fresh.close()
         # 只沿仍存活的执行级激活复用；模型调用外壳、独立副本和新的引用都要重新计量。
         activation = replace(queue.selection.activation)
         call = replace(activation, snapshot_kind="model_call", parent=activation, model_call_id="new")
@@ -1550,3 +1569,56 @@ async def test_adopted_wire_budget_reuses_only_adopted_history(graph, frozen_gra
         saver.active_writes().selection.projections.clear()
         rebuilt = (await asyncio.to_thread(freeze, "rebuilt")).request
         assert rebuilt.input_estimate == next_request.input_estimate
+
+
+def test_frozen_channel_materializes_independent_messages_across_turns():
+    from app.services.infrastructure.rollout_context.checkpoint.active_selection import (
+        FrozenChannel,
+    )
+
+    call = AIMessage(content="", id="a", tool_calls=[{"name": "run", "args": {"value": [2**80]}, "id": "call"}])
+    tool = ToolMessage(content="ok", id="b", tool_call_id="call", response_metadata={"refs": [{"id": "original"}]})
+    previous = FrozenChannel.freeze((1,), (call,), None)
+    channel = FrozenChannel.freeze((1, 2), (tool,), previous)
+    first = channel.materialize()
+    first[0].tool_calls[0]["args"]["value"].clear()
+    first[1].response_metadata["refs"][0]["id"] = "changed"
+    assert channel.materialize() == [call, tool]
+    assert previous.materialize() == [call]
+    assert call.tool_calls[0]["args"]["value"] == [2**80]
+    assert tool.response_metadata["refs"][0]["id"] == "original"
+
+
+def test_frozen_graph_copies_only_observed_messages_and_preserves_visible_boundaries(monkeypatch):
+    from app.services.infrastructure.rollout_context.checkpoint.active_selection import (
+        FrozenChannel,
+    )
+    from app.services.infrastructure.rollout_context.checkpoint.codec import (
+        message_channel,
+    )
+
+    original = AIMessage(id="previous", content="old", response_metadata={"nested": ["private"]})
+    root = HumanMessage(id="root", content="new")
+    channel = FrozenChannel.freeze((1,), (original,), None)
+    copied = []
+    copy = message_channel.deepcopy
+
+    def observe(value):
+        copied.append(value.id)
+        return copy(value)
+
+    monkeypatch.setattr(message_channel, "deepcopy", observe)
+    first = channel.materialize((root,))
+    assert first[-1] is root
+    assert first.matching("root") == [root]
+    output = AIMessage(id="answer", content="done")
+    preview = first.preview([[output]])
+    assert preview is not None and preview[-1] is output
+    published = preview.publish()
+    assert published[1:] == [root, output]
+    assert len(first) == 2 and copied == []
+    published[0].response_metadata["nested"].clear()
+    assert next(iter(first)) is preview[0] is published[0]
+    assert copied == ["previous"]
+    assert channel.materialize()[0].response_metadata == {"nested": ["private"]}
+    assert copied == ["previous", "previous"]

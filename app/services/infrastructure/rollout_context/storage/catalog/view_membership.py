@@ -11,7 +11,9 @@ from typing import TYPE_CHECKING, Literal
 from app.core.identifier import create_uuid_hex
 from app.core.sqlite_state import utc_now_text
 from app.services.infrastructure.rollout_context.storage.catalog.turn_coordinates import (
+    add_turn_coordinate,
     freeze_turn_coordinates,
+    update_turn_coordinate,
 )
 from app.services.infrastructure.rollout_context.storage.catalog.view_ancestry import (
     store_view_lineage,
@@ -39,6 +41,17 @@ from app.services.infrastructure.rollout_context.storage.transaction import (
     strict_optional_text,
     strict_text,
 )
+
+
+@dataclass(frozen=True, slots=True)
+class InputAppend:
+    """同一读取快照见证的旧图消息和新根。写入前仍需复核活动分支及两份选集。"""
+
+    messages_view: str
+    active_view: str
+    assembly_id: str
+    item_id: str
+    sequence: int
 
 
 @dataclass(slots=True)
@@ -267,8 +280,9 @@ class RolloutViewMembershipMixin:
         else:
             # context 顺序可按 selection 独立重排；末块的 context 坐标不能代表全局最大值。
             next_ordinal, next_context = connection.execute(
-                "SELECT COALESCE(MAX(logical_item_ordinal), -1) + 1, "
-                "COALESCE(MAX(context_ordinal), -1) + 1 FROM context_view_items WHERE view_id=?",
+                "SELECT COALESCE(MAX(member.logical_item_ordinal), -1) + 1, "
+                "COALESCE(MAX(member.context_ordinal), -1) + 1 FROM context_view_item_blocks refs "
+                "CROSS JOIN context_membership_items member USING(block_id) WHERE refs.view_id=?",
                 (view_id,),
             ).fetchone()
         next_ordinal = strict_non_negative_int(
@@ -350,11 +364,55 @@ class RolloutViewMembershipMixin:
         return True
 
     @staticmethod
+    def _input_view_tails(
+        connection: sqlite3.Connection, root: InputAppend, *, branch: str, checkpoint: str,
+        history: str, turn: str, execution: str, count: int,
+    ) -> tuple[ViewTail, ViewTail, str] | None:
+        # 接纳已经复制原历史并发布根及其 Turn 坐标。只复用它的直接后继，不能把
+        # 未进入图的 stream 成员或历史的完整 Turn 数当成 messages 的坐标。
+        row = connection.execute(
+            "SELECT h.head_message_sequence,member.logical_item_ordinal,member.context_ordinal,"
+            "m.head_turn_id,m.head_message_sequence,runtime.submitted_message_ranges_json "
+            "FROM branches b JOIN context_views h ON h.view_id=b.head_view_id "
+            "JOIN checkpoint_runtime runtime ON runtime.checkpoint_id=b.head_checkpoint_id "
+            "JOIN context_views m ON m.view_id=? AND m.branch_id=b.branch_id "
+            "JOIN turns t ON t.turn_id=h.head_turn_id JOIN turn_records r USING(turn_id) "
+            "JOIN messages msg ON msg.message_sequence=t.user_message_sequence "
+            "JOIN context_view_items member ON member.view_id=h.view_id AND member.item_id=r.root_input_item_id "
+            "WHERE b.branch_id=? AND b.head_checkpoint_id=? AND h.view_id=? AND h.parent_view_id=? "
+            "AND h.view_kind='active' AND m.view_kind='checkpoint_messages' "
+            "AND t.turn_id=? AND t.first_message_sequence=t.last_message_sequence AND t.final_message_sequence IS NULL "
+            "AND NOT EXISTS (SELECT 1 FROM turns old WHERE old.turn_id=m.head_turn_id "
+            "AND old.final_message_sequence IS NOT NULL AND NOT EXISTS ("
+            "SELECT 1 FROM messages final JOIN item_catalog item USING(jsonl_offset,jsonl_length) "
+            "JOIN context_view_items v ON v.item_id=item.item_id AND v.view_id=m.view_id "
+            "WHERE final.message_sequence=old.final_message_sequence AND v.visible=1)) "
+            "AND msg.execution_id=? AND msg.message_sequence=? AND r.root_input_item_id=? "
+            "AND member.source_kind='canonical' AND member.visible=1 AND member.context_selected=1 "
+            "AND NOT EXISTS (SELECT 1 FROM messages other WHERE other.message_id=msg.message_id "
+            "AND other.message_sequence<>msg.message_sequence) "
+            "AND NOT EXISTS (SELECT 1 FROM context_view_items later WHERE later.view_id=h.view_id "
+            "AND later.logical_item_ordinal>member.logical_item_ordinal) "
+            # 消息视图的坐标可能独立于展示顺序。仅在同一次遍历同时证明数量和
+            # 所有成员的资格后才继承，直接读块内坐标，无需再关联每条历史的正文目录。
+            "AND (SELECT COUNT(*)=? AND COUNT(*)=COUNT(*) FILTER (WHERE old.visible=1 "
+            "AND old.source_kind='canonical' AND old.logical_item_ordinal=old.context_ordinal "
+            "AND old.context_selected=1) FROM context_view_item_blocks refs "
+            "CROSS JOIN context_membership_items old USING(block_id) WHERE refs.view_id=m.view_id)",
+            (root.messages_view, branch, checkpoint, root.active_view, history, turn, execution,
+             root.sequence, root.item_id, count),
+        ).fetchone()
+        if row is None or max(row[0], row[4]) >= root.sequence:
+            return None
+        return (ViewTail(root.active_view, turn, row[1] + 1, row[2] + 1, row[0]),
+                ViewTail(root.messages_view, row[3], count, count, row[4]), row[5])
+
+    @staticmethod
     def _append_checkpoint_view(
         connection: sqlite3.Connection, tail: ViewTail, item_ids: Sequence[str],
-        head_sequence: int, timestamp: str, *, messages: bool,
+        head_sequence: int, timestamp: str, *, messages: bool, new_turn: str | None = None,
     ) -> ViewTail:
-        """同一在途 Turn 的新组不改变任何旧坐标，仅复制页引用并写尾块。"""
+        """复制不可变页引用并写尾块。新根必须独立推进消息视图的 Turn 坐标。"""
         if not item_ids and head_sequence == tail.head_sequence:
             return tail
         view_id = "view-" + create_uuid_hex()
@@ -374,8 +432,23 @@ class RolloutViewMembershipMixin:
         append_members(connection, view_id, (
             (item_id, tail.next_logical + offset, 1, "canonical", 1, tail.next_context + offset)
             for offset, item_id in enumerate(item_ids)
-        ), inherit_roots=messages)
-        return ViewTail(view_id, tail.turn_id, tail.next_logical + len(item_ids),
+        ), inherit_roots=messages and new_turn is None)
+        if new_turn is not None:
+            # 上轮最终正文可能晚于其图检查点提交。只更新图中已有的上轮坐标，
+            # 历史中独有的、不完整的工具 Turn 保持缺席。
+            if tail.turn_id is not None:
+                user, final, root = connection.execute(
+                    "SELECT t.user_message_sequence,t.final_message_sequence,r.root_input_item_id "
+                    "FROM turns t JOIN turn_records r USING(turn_id) WHERE t.turn_id=?", (tail.turn_id,),
+                ).fetchone()
+                if final is not None:
+                    update_turn_coordinate(connection, view_id, tail.turn_id, user, final, root)
+            ordinal, = connection.execute(
+                "UPDATE context_views SET logical_turn_count=logical_turn_count+1,head_turn_id=? "
+                "WHERE view_id=? RETURNING logical_turn_count", (new_turn, view_id),
+            ).fetchone()
+            add_turn_coordinate(connection, view_id, (new_turn, ordinal, head_sequence, None, item_ids[0]))
+        return ViewTail(view_id, new_turn or tail.turn_id, tail.next_logical + len(item_ids),
                         tail.next_context + len(item_ids), head_sequence, tail.incomplete_turn_id)
 
     def _create_view(

@@ -27,6 +27,8 @@ from app.core.shielded_cleanup import run_sync_shielded
 from app.core.sqlite_state import utc_now_text
 from app.services.infrastructure.rollout_context.checkpoint.active_selection import (
     ActiveSelection,
+    ChannelRead,
+    FrozenChannel,
 )
 from app.services.infrastructure.rollout_context.checkpoint.codec.message_channel import (
     MessageWindow,
@@ -84,15 +86,26 @@ class GraphTail:
 
     async def load(self, config: RunnableConfig) -> CheckpointTuple | None:
         # 冷恢复只读一次原 pending 槽位。公开的 CheckpointTuple 不带路径，不能用枚举下标推断。
-        keys: list[tuple[str, str, int]] = []
-        value, _ = await run_sync_shielded(self._saver._load_tuple, config, slot_keys=keys)
-        self.seed(value, keys)
+        restore = ChannelRead()
+        value, _ = await run_sync_shielded(self._saver._load_tuple, config, restore=restore)
+        self.seed(value, restore.slots, private_prefix=restore.private_prefix)
+        self._queue.selection.channel = restore.private_prefix
+        self._frozen_parent = restore.exact
         return value
 
-    def seed(self, value: CheckpointTuple | None, keys: Sequence[tuple[str, str, int]] = ()) -> None:
+    def seed(
+        self, value: CheckpointTuple | None, keys: Sequence[tuple[str, str, int]] = (),
+        *, private_prefix: FrozenChannel | None = None,
+    ) -> None:
         self.checkpoint_position = 0
         self._fresh_checkpoint = None
-        head = deepcopy(value)
+        memo = None
+        if private_prefix is not None and value is not None:
+            restored = validated_messages(value.checkpoint["channel_values"]["messages"])
+            # 同次读取已核验前缀。写窗口只复制本轮尾部，不触碰公开图的延迟读取。
+            suffix = restored[len(private_prefix.messages):]
+            memo = {id(restored): [*private_prefix.messages, *deepcopy(suffix)]}
+        head = deepcopy(value, memo)
         self._slots = dict(zip(keys, head.pending_writes, strict=True)) if head else {}
         self._head = head._replace(pending_writes=[]) if head else None
         messages = head.checkpoint["channel_values"].get("messages") if head else None
@@ -100,7 +113,10 @@ class GraphTail:
         self._window = MessageWindow(list(body))
         # 最新投影可能包含冻结视图外的合法新增消息，首次提交仍需由 writer 对照选集。
         self._frozen_parent = False
-        self._message_bytes = retained_bytes(body) - sys.getsizeof(body)
+        suffix = body[len(private_prefix.messages):] if private_prefix is not None else body
+        self._message_bytes = retained_bytes(suffix) - sys.getsizeof(suffix)
+        if private_prefix is not None:
+            self._message_bytes += private_prefix.message_bytes
         self._window_bytes = 0
         self._message_position = 0
 
@@ -117,13 +133,20 @@ class GraphTail:
             await self._queue.flush()
             self._queue.selection = ActiveSelection()
 
-    def claim_tool_continuation(self, checkpoint_id: str, execution_id: str) -> bool:
+    def claim_fresh_checkpoint(self, checkpoint_id: str, execution_id: str) -> bool:
         """只有本次窗口刚接纳的检查点可免查旧派发。重试和冷恢复仍查原记录。"""
         previous = self._queue.selection.previous
-        if not checkpoint_id or checkpoint_id != self._fresh_checkpoint or previous is None:
+        if not checkpoint_id or checkpoint_id != self._fresh_checkpoint:
             return False
-        if previous.execution_id != execution_id:
-            raise RuntimeError("工具续跑的执行归属已变化")
+        if previous is None:
+            # 新 Turn 尚无本轮已采用的请求。只有沿已提交前驱启动的新图可用此证明。
+            if self._queue.predecessor is None:
+                return False
+            admission = require_current_execution_admission(langgraph_thread_id=self._queue.owner[1])
+            if admission.execution_id != execution_id or self._queue.predecessor.snapshot.execution_id == execution_id:
+                return False
+        elif previous.execution_id != execution_id:
+            raise RuntimeError("模型请求的执行归属已变化")
         self._fresh_checkpoint = None
         return True
 
@@ -135,15 +158,14 @@ class GraphTail:
         return deepcopy(head)
 
     def _delta(
-        self, messages: Sequence[BaseMessage], previous: Sequence[BaseMessage], *, appended: bool, verified_append: bool,
+        self, messages: Sequence[BaseMessage], previous: Sequence[BaseMessage], *, prefix: int, verified_append: bool,
     ) -> MessageDelta:
-        prefix = len(previous) if appended else 0
         groups = {}
         selection = self._queue.selection
-        if selection.item_sequence is not None:
+        if selection.item_sequence is not None and prefix < len(messages):
             codec = self._saver._storage.storage._codec()
             resolve_model = codec.tool_message_model_call_resolver(messages)
-            known = {message.id for message in previous} if not prefix else set()
+            known = {message.id for message in previous} if prefix < len(previous) else set()
             for index in range(prefix, len(messages)):
                 message = messages[index]
                 if not (isinstance(message, ToolMessage) or isinstance(message, AIMessage) and message.tool_calls):
@@ -192,14 +214,14 @@ class GraphTail:
         base = self._window if parent and self._window is not None else MessageWindow([])
         # 官方周期快照可能再次传入整段历史。仅已核实相同的前缀复用当前窗口私有值。
         memo = {}
-        appended = False
+        prefix = 0
         if base and "messages" in checkpoint["channel_values"]:
             supplied = validated_messages(checkpoint["channel_values"]["messages"])
             for frozen, candidate in zip(base, supplied):
                 if candidate != frozen:
                     break
                 memo[id(candidate)] = frozen
-            appended = len(memo) == len(base)
+                prefix += 1
         checkpoint, metadata, new_versions = deepcopy((
             checkpoint, get_checkpoint_metadata(config, metadata), new_versions,
         ), memo)
@@ -210,8 +232,15 @@ class GraphTail:
             # 写入和即时读取使用同一冻结结果，后台不再读取父正文或逐项解码 pending writes。
             changes = [value for _, channel, value in head.pending_writes if channel == "messages"]
             preview = base.preview(changes)
-            appended = preview is not None
             merged = preview if preview is not None else replay_message_values(list(base), changes)
+            if preview is not None:
+                prefix = len(base)
+            else:
+                # 同 ID 替换由官方 reducer 合并，复用其结果中未改动的前缀。
+                for frozen, candidate in zip(base, merged):
+                    if candidate is not frozen and candidate != frozen:
+                        break
+                    prefix += 1
             current = message_snapshot(merged)
             values["messages"] = current
         graph_only = parent is not None and current is None and "messages" not in new_versions
@@ -220,13 +249,14 @@ class GraphTail:
             delta = MessageDelta(len(base), {}, verified_append=True)
         if current is not None:
             body = validated_messages(current)
-            delta = self._delta(body, base, appended=appended, verified_append=preview is not None)
+            appended = prefix == len(base)
+            delta = self._delta(body, base, prefix=prefix, verified_append=preview is not None)
             before_transaction = partial(self._saver._observe_tool_results, body)
             # 前缀正文已在接纳时完整计量。按当前列表的实际长度加上新增成员，不递归重走旧图。
-            suffix = body[delta.prefix:] if delta.prefix else body
+            suffix = body[delta.prefix:] if appended and delta.prefix else body
             size = retained_bytes(suffix) - sys.getsizeof(suffix)
             window, private = preview.retained_sizes() if preview is not None else (0, sys.getsizeof(body))
-            if delta.prefix:
+            if appended and delta.prefix:
                 # 只转交前驱实际计入的容量。追加可能已扩容，完整快照则另有自己的列表。
                 inherited = self._message_position, self._message_bytes + (self._window_bytes if preview is not None else 0)
                 size += self._message_bytes

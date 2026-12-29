@@ -13,6 +13,7 @@ from app.domain.itemized.execution_admission import ExecutionAdmission
 from app.domain.itemized.hashing import canonical_json_bytes, sha256_jcs
 from app.domain.itemized.identity.detail_ref import DetailRef
 from app.domain.itemized.resource_activation import (
+    FrozenResourceBody,
     ResourceActivationContractError,
     ResourceActivationSnapshotRef,
     ResourceMemberBinding,
@@ -145,11 +146,17 @@ def test_payload_is_required_protected_and_uses_canonical_hash_and_length(
     storage, body_store, thread_id = activation_body_store
     payload = {"name": "demo", "content": ["first", "second"]}
 
+    body = FrozenResourceBody(payload)
+    payload["content"].append("late")
+    assert body.value == {"name": "demo", "content": ["first", "second"]}
+    with pytest.raises(TypeError):
+        body.value["content"].append("mutation")
+    payload = body.value
     detail_ref = body_store.write_resource_bodies(
         owner_session_id=SESSION_ID,
         owner_thread_id=thread_id,
         checkpoint_ns='',
-        payloads=(payload,),
+        payloads=(body,),
     )[0][0]
 
     record = storage.assemblies.get_context_plan_detail(SESSION_ID, thread_id, detail_ref=detail_ref)
@@ -179,7 +186,7 @@ def test_activation_payload_schema_checked_once_per_read_snapshot(activation_bod
     storage, body_store, thread_id = activation_body_store
     payloads = tuple({"skill": f"demo-{i}"} for i in range(2))
     refs = body_store.write_resource_bodies(
-        owner_session_id=SESSION_ID, owner_thread_id=thread_id, checkpoint_ns="", payloads=payloads,
+        owner_session_id=SESSION_ID, owner_thread_id=thread_id, checkpoint_ns="", payloads=tuple(map(FrozenResourceBody, payloads)),
     )
     bodies = [_snapshot_with_detail(ref[0], payload, thread_id) for ref, payload in zip(refs, payloads, strict=True)]
     owner = (SESSION_ID, thread_id)
@@ -204,7 +211,7 @@ def test_payload_read_rejects_resource_ordinal_and_hash_conflicts(
         owner_session_id=SESSION_ID,
         owner_thread_id=thread_id,
         checkpoint_ns='',
-        payloads=(payload,),
+        payloads=(FrozenResourceBody(payload),),
     )[0][0]
     record = storage.assemblies.get_context_plan_detail(SESSION_ID, thread_id, detail_ref=detail_ref)
     snapshot, binding = _snapshot_with_detail(record.detail_ref, payload, thread_id)
@@ -227,7 +234,7 @@ def test_resource_body_reuses_identical_payload_and_reclaims_unbound_versions(
 ) -> None:
     storage, body_store, thread_id = activation_body_store
     owner = {"owner_session_id": SESSION_ID, "owner_thread_id": thread_id, "checkpoint_ns": ""}
-    stable, original, changed = ({"skill": value} for value in ("stable", "original", "changed"))
+    stable, original, changed = (FrozenResourceBody({"skill": value}) for value in ("stable", "original", "changed"))
     first = body_store.write_resource_bodies(**owner, payloads=(stable, original))
     second = body_store.write_resource_bodies(**owner, payloads=(stable, changed, stable))
     assert second[0] == first[0] == second[2]
@@ -241,6 +248,8 @@ def test_resource_body_reuses_identical_payload_and_reclaims_unbound_versions(
         with pytest.raises(KeyError, match="detail-unavailable"):
             assemblies.get_context_plan_detail(SESSION_ID, thread_id, detail_ref=ref)
     assert body_store.write_resource_bodies(**owner, payloads=(stable,))[0] == first[0]
+    restored = assemblies.get_context_plan_detail(SESSION_ID, thread_id, detail_ref=first[0][0])
+    assert (restored.source_revision, restored.length, restored.availability) == (*first[0][1:], "available")
 
 
 def test_payload_read_rejects_wrong_owner_and_retention_tombstone(
@@ -252,7 +261,7 @@ def test_payload_read_rejects_wrong_owner_and_retention_tombstone(
         owner_session_id=SESSION_ID,
         owner_thread_id=thread_id,
         checkpoint_ns='',
-        payloads=(payload,),
+        payloads=(FrozenResourceBody(payload),),
     )[0][0]
     record = storage.assemblies.get_context_plan_detail(SESSION_ID, thread_id, detail_ref=detail_ref)
     snapshot, binding = _snapshot_with_detail(record.detail_ref, payload, thread_id)
@@ -319,7 +328,7 @@ def test_exact_sensitive_payload_persists_without_key_dependencies(body_workspac
         owner_session_id=SESSION_ID,
         owner_thread_id=bundle.main_thread_id,
         checkpoint_ns='',
-        payloads=(payload,),
+        payloads=(FrozenResourceBody(payload),),
     )[0][0]
     record = storage.assemblies.get_context_plan_detail(
         SESSION_ID, bundle.main_thread_id, detail_ref=ref,
@@ -443,7 +452,7 @@ def test_batch_failure_keeps_manifest_and_payload_in_same_transaction(
         body_store.write_resource_bodies(
             owner_session_id=SESSION_ID, owner_thread_id=thread_id,
             checkpoint_ns="",
-            payloads=({"new": 1}, {"new": 2}),
+            payloads=(FrozenResourceBody({"new": 1}), FrozenResourceBody({"new": 2})),
         )
     assert original_path.read() == original_bytes
     with sqlite3.connect(index_path) as connection:

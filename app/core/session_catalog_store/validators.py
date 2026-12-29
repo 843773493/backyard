@@ -11,7 +11,9 @@ state + generation CAS 原语。
 from __future__ import annotations
 
 import calendar
+import os
 from datetime import UTC, date, datetime, timedelta
+from functools import lru_cache
 from pathlib import Path
 
 from app.core.identifier import validate_session_id
@@ -65,6 +67,11 @@ def validate_storage_relative_locator(value: str) -> None:
     """
     if not isinstance(value, str):
         raise TypeError(f"storage_relative_locator 必须是字符串: {value!r}")
+    _validate_locator_text(value)
+
+
+@lru_cache(maxsize=128)
+def _validate_locator_text(value: str) -> None:
     match = _STORAGE_LOCATOR_PATTERN.fullmatch(value)
     if match is None:
         raise ValueError(f"storage_relative_locator 形态非法: {value!r}")
@@ -130,7 +137,35 @@ def validate_path_budget(base: Path, locator: str) -> None:
     每个路径组件不超过 255 bytes，完整路径不超过 4096 bytes；超限直接
     拒绝，不截断、不改写叶名或以 path hash 替代真实叶名。
     """
-    target = (base / locator).resolve()
+    _check_path_budget((base / locator).resolve())
+
+
+@lru_cache(maxsize=128)
+def _locator_components(root: Path, relative: str) -> tuple[Path, ...]:
+    # 只复用已验证 locator 的路径分量和字节预算，不缓存任何文件系统事实。
+    target = root / relative
+    return root, *reversed(target.parents[:3]), target
+
+
+def checked_session_path(sessions_root: Path, relative: str) -> Path:
+    """根目录在 catalog 打开时已解析。仅对已校验的日期桶和会话名使用此入口。"""
+    if os.name == "nt":
+        # Windows 的目录联接和重解析点由系统解析，保留路径的原始大小写。
+        target = sessions_root / relative
+        _check_path_budget(target.resolve())
+        return target
+    components = _locator_components(sessions_root, relative)
+    target = components[-1]
+    _posix_path_budget(target.resolve() if any(map(Path.is_symlink, components)) else target)
+    return target
+
+
+@lru_cache(maxsize=128)
+def _posix_path_budget(target: Path) -> None:
+    _check_path_budget(target)
+
+
+def _check_path_budget(target: Path) -> None:
     for part in target.parts:
         component_bytes = len(part.encode("utf-8"))
         if component_bytes > _MAX_PATH_COMPONENT_BYTES:

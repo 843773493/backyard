@@ -85,6 +85,7 @@ export const TerminalViewer = forwardRef<TerminalViewerHandle, TerminalViewerPro
   }, [entry?.resource_id, entry?.owner_revision, entry?.status, entry?.reconciliation_status, entry?.retention_scope, entry?.source_thread, entry?.thread_associations, stopped, threadTargetUnavailable, workspaceId]);
 
   const targetUrl = attach && "url" in attach ? attach.url : null;
+  const attachError = attach && "error" in attach ? attach.error : null;
   const resourceId = entry?.resource_id;
   // 连接操作直接交给当前页面，只有换目标或重试才重新生成启动地址。
   const frameUrl = useMemo(() => {
@@ -135,31 +136,14 @@ export const TerminalViewer = forwardRef<TerminalViewerHandle, TerminalViewerPro
         resourceWarning, terminalErrorMessage,
       ].filter(Boolean).join("\n")} />
     </div>}
-    {entry && stopped && workspaceId ? (
-        <TerminalSnapshotView
-          key={`${workspaceId}:${entry.resource_id}:${entry.owner_revision}:${outputReloadToken}`}
-          apiPort={apiPort} workspaceId={workspaceId} resourceId={entry.resource_id}
-        />
-    ) : entry ? (
+    {entry ? (
       <div className="terminal-panel-frame-host">
-        {frameUrl && <div className="terminal-panel-frame-slot" ref={attachSlot} />}
-        {frameStatus === "stalled" ? (
-          <div className="terminal-panel-frame-fallback" role="alert">
-            <strong>
-              {attach && "error" in attach
-                ? t("bottom.terminal.attach.unavailable")
-                : t("bottom.terminal.attach.timeout")}
-            </strong>
-            <span>
-              {attach && "error" in attach
-                ? attach.error
-                : t("bottom.terminal.attach.timeoutDetail")}
-            </span>
-            {attach && "error" in attach && workspaceId ? <TerminalSnapshotView
-              key={`${workspaceId}:${entry.resource_id}:${entry.owner_revision}:${outputReloadToken}`}
-              apiPort={apiPort} workspaceId={workspaceId} resourceId={entry.resource_id}
-            /> : null}
-            {attach && "error" in attach ? null : (
+        {frameUrl && <div className="terminal-panel-frame-slot" ref={attachSlot} aria-hidden={frameStatus === "stalled"} />}
+        {!stopped && frameStatus === "stalled" && (
+          <div className="terminal-panel-frame-fallback list-feedback" role="alert">
+            <strong>{t(attachError !== null ? "bottom.terminal.attach.unavailable" : "bottom.terminal.attach.timeout")}</strong>
+            <span>{attachError ?? t("bottom.terminal.attach.timeoutDetail")}</span>
+            {frameUrl && (
               <button
                 type="button"
                 className="bkyd-error-action"
@@ -169,7 +153,11 @@ export const TerminalViewer = forwardRef<TerminalViewerHandle, TerminalViewerPro
               </button>
             )}
           </div>
-        ) : null}
+        )}
+        {workspaceId && (stopped || attachError !== null) && <TerminalSnapshotView
+          key={`${workspaceId}:${entry.resource_id}:${entry.owner_revision}:${outputReloadToken}`}
+          apiPort={apiPort} workspaceId={workspaceId} resourceId={entry.resource_id}
+        />}
       </div>
     ) : children}
   </article>;

@@ -415,11 +415,14 @@ describe("TerminalContent 终端连接兜底", () => {
     act(() => renderer.unmount());
   });
 
-  test("运行中但身份未核实的终端仍拒绝连接", () => {
+  test("身份未核实的终端拒绝连接，历史输出独立于连接告警", () => {
     installWindow();
     const renderer = renderPanel([{ ...entry("workspace_test", "terminal_unknown"), reconciliation_status: "unknown" }]);
     expect(renderer.root.findAllByProps({ className: "terminal-panel-frame-slot" })).toHaveLength(0);
-    expect(textOf(findFrameFallback(renderer)!.props.children)).toContain("终端运行状态尚待核实");
+    const alert = findFrameFallback(renderer)!;
+    expect(textOf(alert.props.children)).toContain("终端运行状态尚待核实");
+    expect(alert.findAllByType(TerminalSnapshotView)).toHaveLength(0);
+    expect(renderer.root.findByType(TerminalSnapshotView).props.resourceId).toBe("terminal_unknown");
     act(() => renderer.unmount());
   });
   test("明确选择的终端消失后不连接清单中的其它终端", () => {
@@ -515,7 +518,7 @@ describe("TerminalContent 终端连接兜底", () => {
     expect(toolbar.findAll((node) => node.props.role === "alert")).toHaveLength(0);
     expect(errorSlot.parent?.props.className).toBe("terminal-panel-viewer");
     expect(textOf(alert.props.children)).toBe("终端运行状态尚待核实 · 刷新终端失败");
-    expect(renderer.root.findAllByProps({ className: "terminal-panel-frame-fallback" })).toHaveLength(0);
+    expect(findFrameFallback(renderer)).toBeUndefined();
     renderer.unmount();
   });
 

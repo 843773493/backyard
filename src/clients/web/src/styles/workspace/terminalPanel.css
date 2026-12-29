@@ -56,21 +56,6 @@
   color: var(--bkyd-text-primary);
 }
 
-.terminal-panel-frame-fallback button {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  min-height: 25px;
-  padding: 0 8px;
-  border: 1px solid var(--bkyd-input-border);
-  border-radius: var(--bkyd-radius-small);
-  background: transparent;
-  color: var(--bkyd-text-muted);
-  font: inherit;
-  font-size: var(--bkyd-font-size);
-  cursor: pointer;
-}
-
 .terminal-panel-content {
   display: flex;
   min-width: 0;
@@ -245,7 +230,6 @@
   border: 0;
 }
 
-/* iframe 长时间不就绪时的兜底层：叠在终端区域之上，给出明确说明与重试入口。 */
 .terminal-panel-frame-host {
   position: relative;
   display: flex;
@@ -254,20 +238,25 @@
   flex-direction: column;
 }
 
-.terminal-panel-frame-fallback {
+/* 超时后保留 iframe 的尺寸和就绪监听，让提示与只读输出使用面板本身的底色。 */
+.terminal-panel-frame-slot[aria-hidden="true"] {
   position: absolute;
   inset: 0;
-  display: flex;
-  align-items: center;
-  justify-content: flex-start;
-  flex-direction: column;
-  gap: 8px;
-  padding: 8px 12px;
+  visibility: hidden;
+}
+
+.terminal-panel-frame-fallback.list-feedback {
+  max-height: 50%;
+  margin: 4px 0;
+  padding: 4px 8px;
+  border-inline-start: 2px solid var(--bkyd-status-danger);
   overflow: auto;
-  background: var(--bkyd-error-background);
-  color: var(--bkyd-error-foreground);
-  font-size: var(--bkyd-font-size-small);
-  text-align: center;
+  overflow-wrap: anywhere;
+  color: var(--bkyd-text-primary);
+}
+
+.panel-corner-feedback + .terminal-panel-frame-host .terminal-panel-frame-fallback {
+  margin-inline-end: 40px;
 }
 
 .terminal-panel-frame-fallback strong {

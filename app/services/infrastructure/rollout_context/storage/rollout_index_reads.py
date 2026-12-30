@@ -13,7 +13,10 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from app.core.config_migration_guard import ROLLOUT_V91_MIGRATION_JOURNAL
+from app.core.config_migration_guard import (
+    ROLLOUT_V91_MIGRATION_JOURNAL,
+    ROLLOUT_V92_MIGRATION_JOURNAL,
+)
 from app.domain.itemized.errors import FormatDispatchError
 from app.domain.itemized.records import CanonicalItemRecord
 from app.services.infrastructure.rollout_context.storage.catalog.history_scope import (
@@ -26,6 +29,9 @@ from app.services.infrastructure.rollout_context.storage.primitives import (
     RolloutReadSnapshot,
     _path_status,
     _RolloutFileLock,
+)
+from app.services.infrastructure.rollout_context.storage.schema import (
+    rollout_index_body_version,
 )
 from app.services.infrastructure.rollout_context.storage.transaction import (
     ItemCommitCoordinator,
@@ -138,7 +144,7 @@ class RolloutIndexMixin:
                     raise DeferredRolloutUpgrade
                 if deferred is not None and stable_metadata:
                     # 已登记旧库仅允许读取与正文格式无关的控制事实。
-                    if self._host._rollout_format(connection) != 4:
+                    if self._host._rollout_format(connection) != rollout_index_body_version(deferred):
                         raise FormatDispatchError("旧 Rollout SQLite 与 JSONL 版本不一致，保留原件")
                 else:
                     self._host._require_current_rollout_format(connection)
@@ -160,13 +166,16 @@ class RolloutIndexMixin:
                     self._host._validate_commit_offsets(connection, jsonl_path)
                 else:
                     # 完整审计已核对同一末尾边界，只有普通读取需要单独检查。
-                    if stable_metadata and deferred is not None and index_path.with_name(ROLLOUT_V91_MIGRATION_JOURNAL).exists():
+                    frozen = next((entry for name in (ROLLOUT_V91_MIGRATION_JOURNAL, ROLLOUT_V92_MIGRATION_JOURNAL)
+                                   if stable_metadata and deferred is not None and deferred < 91
+                                   and (entry := index_path.with_name(name)).exists()), None)
+                    if frozen is not None:
                         # 正文可能已切换，旧索引只按本次计划的原件验证。读取控制事实不推进发布。
                         from configs.maintenance.session_history import (
                             frozen_rollout_body,
                         )
 
-                        jsonl_path = frozen_rollout_body(index_path)
+                        jsonl_path = frozen_rollout_body(index_path, frozen)
                         body = jsonl_path.lstat()
                         if not stat.S_ISREG(body.st_mode):
                             raise RuntimeError(f"rollout 升级原件不是安全普通文件: {jsonl_path}")

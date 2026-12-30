@@ -327,6 +327,7 @@ def restore_rollout_v86(connection: sqlite3.Connection, *, preserve_jsonl: bool 
             INSERT INTO context_assembly_selections SELECT * FROM fixture_members;
             DROP TABLE fixture_members;
         """)
+    connection.execute("DROP TABLE IF EXISTS derived_outputs")
     # 老库只包含精确草稿与封存记录，复用其原始 DDL 恢复约束。
     plans = load_sql(package, "migrations/assembly/plan_registry.sql").split("CREATE TABLE IF NOT EXISTS context_plan_contributions")[0]
     connection.executescript(

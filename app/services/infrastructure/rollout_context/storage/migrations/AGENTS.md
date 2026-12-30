@@ -71,8 +71,10 @@ migrations/
 - 按职责归组仅改变资源路径，不改变既有 SQL 名称、schema 版本、加载后的语句文本或有序迁移登记。
 - 修改后验证建库、冷重开、失败回滚及对应 fork/activation 入口。
 - v41→v42 沿原维护入口验证提交边界和候选完整性，确认表只保存对应 Thread 中已确认的发生身份。业务写入不改动原执行正文和消息流。
-- `ROLLOUT_STORAGE_UPGRADES` 统一登记 v42／v43／v82／v84／v85／v86 的来源提交与转换。Rollout owner 在首次实际访问时于同一候选合并适用步骤，v40／v41 先复用命名及提示转换。显式 `--rollout-storage` 保持 v42／v43／v82／v84／v85／v86 的离线处理，复用会话维护入口的备份与发布。恢复已冻结的 Fork 时，只在未发布的私有副本转换。v82 及更早的版本使旧游标失效并执行一次 `VACUUM`。历史标记投影从原派发和封存 view 补出，普通翻页直接定位已冻结序号。新建空库也复用这些 DDL，由 `initialize_rollout_schema` 在一次事务内建立当前结构。
-- v86 的独立来源为已明确支持的 1.0.23 Insiders。v87 仅用于转换中间步骤。候选统一由 `finish_rollout_upgrade` 转至 v91／JSONL v5，保留来源显式版本、受保护通知摘要和原请求签名。迁移计划备份原库和完整原文，按已提交前缀生成新正文，先发布正文再发布索引，中断沿同一份回执继续。
+- `ROLLOUT_STORAGE_UPGRADES` 统一登记 v42／v43／v82／v84／v85／v86／v91 的来源提交与转换。Rollout owner 在首次实际访问时于同一候选合并适用步骤，v40／v41 先复用命名及提示转换。显式 `--rollout-storage` 保持 v42／v43／v82／v84／v85／v86／v91 的离线处理，复用会话维护入口的备份与发布。恢复已冻结的 Fork 时，只在未发布的私有副本转换。v82 及更早的版本使旧游标失效并执行一次 `VACUUM`。历史标记投影从原派发和封存 view 补出，普通翻页直接定位已冻结序号。新建空库也复用这些 DDL，由 `initialize_rollout_schema` 在一次事务内建立当前结构。
+- v86 的独立来源为已明确支持的 1.0.23 Insiders。v87 仅用于转换中间步骤。早期候选由 `finish_rollout_upgrade` 转至当前 SQLite／JSONL v5，保留来源显式版本、受保护通知摘要和原请求签名。迁移计划备份原库和完整原文，按已提交前缀生成新正文，先发布正文再发布索引，中断沿同一份回执继续。
 - v29→v30 仅通过显式维护入口执行，复用原 owner 的停写锁、备份、事务与 codec；正常读取不自动转换开发数据，不能只更改版本号或填空轮廓。
 - v34→v35 仅供用户授权的固定 dev 来源：队列已终结、无唤醒记录；DDL 固定为原 v35 定义。可编辑调度列和冻结输入的投递字段分别转换，核验原 hash 后重算目标 hash，完整旧输入由原库备份保留，canonical JSONL 不改写。显式入口仍为 `configs.maintenance.session_history --queue-dispatch`。
 - v36 SQLite 和 v3 canonical JSONL 的固定 dev 来源由 `configs.maintenance.session_history --task-turns` 一起转换。复用 `execution/task_turns.sql` 初始化现行表，保留旧 Turn、execution、Item 和模型调用身份及 JSONL 定位。保留无待派发的历史唤醒；缺失的执行开始时间保持为空。
+
+- v91 来自 1.0.34 Insiders。v91→v92 只发布和备份索引，JSONL v5 原件保持原位。未结算的 v91 发布先沿该版本的冻结计划完成。

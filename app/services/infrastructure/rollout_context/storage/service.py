@@ -30,6 +30,7 @@ from app.core.config_migration_guard import (
     ROLLOUT_V85_MIGRATION_JOURNAL,
     ROLLOUT_V86_MIGRATION_JOURNAL,
     ROLLOUT_V91_MIGRATION_JOURNAL,
+    ROLLOUT_V92_MIGRATION_JOURNAL,
 )
 from app.core.path_utils import get_session_path_resolver
 from app.core.session_thread_context import require_current_session_thread_owner
@@ -359,7 +360,7 @@ class RolloutStorage(
     def _has_thread_rollout_journal(index: Path) -> bool:
         return any(index.with_name(name).exists() for name in (
             ROLLOUT_V84_MIGRATION_JOURNAL, ROLLOUT_V85_MIGRATION_JOURNAL, ROLLOUT_V86_MIGRATION_JOURNAL,
-            ROLLOUT_V91_MIGRATION_JOURNAL,
+            ROLLOUT_V91_MIGRATION_JOURNAL, ROLLOUT_V92_MIGRATION_JOURNAL,
         ))
 
     def _upgrade_thread_rollout(self, session_id: str, thread_id: str, checkpoint_ns: str = "") -> None:

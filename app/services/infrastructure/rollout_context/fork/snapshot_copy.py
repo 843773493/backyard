@@ -236,12 +236,13 @@ def prepare_target_snapshot(
             original = stage / "rollout.jsonl"
             candidate = stage / "rollout-v5.jsonl"
             upgrade(connection, jsonl=original)
-            finish_rollout_upgrade(connection, jsonl=original, destination=candidate)
-            candidate.replace(original)
-            synced_links.discard(original)
-            old_details = stage / "context-plan-details"
-            if old_details.exists():
-                shutil.rmtree(old_details)
+            if version < 91:
+                finish_rollout_upgrade(connection, jsonl=original, destination=candidate)
+                candidate.replace(original)
+                synced_links.discard(original)
+                old_details = stage / "context-plan-details"
+                if old_details.exists():
+                    shutil.rmtree(old_details)
         connection.execute(HISTORY_NAMESPACE_SCHEMA_SQL)
         if prefix and not snapshot.rollout.selected_prefix:
             # 旧冻结制品可能携带整库。当前前缀由 source owner 直接捕获选集。

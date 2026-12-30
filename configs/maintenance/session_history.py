@@ -18,11 +18,12 @@ from app.core.config_migration_guard import (
     ROLLOUT_V84_MIGRATION_JOURNAL,
     ROLLOUT_V85_MIGRATION_JOURNAL,
     ROLLOUT_V86_MIGRATION_JOURNAL,
+    ROLLOUT_V91_MIGRATION_JOURNAL,
     config_migration_marker,
     require_settled_config_migration,
 )
 from app.core.config_migration_guard import (
-    ROLLOUT_V91_MIGRATION_JOURNAL as ROLLOUT_STORAGE_JOURNAL,
+    ROLLOUT_V92_MIGRATION_JOURNAL as ROLLOUT_STORAGE_JOURNAL,
 )
 from app.core.filesystem import fsync_directory, rename_entry_exclusive
 from app.core.identifier import validate_thread_id
@@ -226,8 +227,8 @@ from app.services.infrastructure.rollout_context.storage.migrations.v86_sqlite_t
     finish_rollout_upgrade,
 )
 from app.services.infrastructure.rollout_context.storage.schema import (
-    ROLLOUT_FORMAT_VERSION,
     ROLLOUT_SCHEMA_VERSION,
+    rollout_index_body_version,
 )
 from app.services.infrastructure.session_trace.migrations.v1_jsonl_to_v3_sqlite import (
     LEGACY_FILES,
@@ -510,16 +511,16 @@ def _rollout_index_version(source: sqlite3.Connection, path: Path, session_id: s
         "FROM database_meta WHERE singleton_id=1",
     ).fetchone()
     if (owner is None or tuple(owner[:2]) != (session_id, thread_id) or owner[4] != "active"
-            or owner[3] != (ROLLOUT_FORMAT_VERSION if owner[2] == ROLLOUT_SCHEMA_VERSION else 4)):
+            or owner[3] != rollout_index_body_version(owner[2])):
         raise ValueError(f"rollout 版本或 owner 与登记不符，保留原件: {path}")
     if owner[2] == 86:
         validate_rollout_v86(source, jsonl=path.with_name("rollout.jsonl"))
     return int(owner[2])
 
 
-def frozen_rollout_body(index: Path) -> Path:
+def frozen_rollout_body(index: Path, journal_path: Path) -> Path:
     """旧索引仍在用时，只接受原计划中可核验的同一份正文。"""
-    journal = json.loads(index.with_name(ROLLOUT_STORAGE_JOURNAL).read_bytes())
+    journal = json.loads(journal_path.read_bytes())
     body = index.with_name("rollout.jsonl")
     files = [asset for asset in journal["assets"] if asset["kind"] == "file"]
     if journal["state"] not in {"prepared", "applying"} or [Path(asset["path"]) for asset in files] != [body, index]:
@@ -544,11 +545,15 @@ def validate_frozen_rollout_storage_target(
         ROLLOUT_V84_MIGRATION_JOURNAL: {84, 85, 86},
         ROLLOUT_V85_MIGRATION_JOURNAL: {85},
         ROLLOUT_V86_MIGRATION_JOURNAL: {86},
+        ROLLOUT_V91_MIGRATION_JOURNAL: {91},
     }.get(journal_path.name, {ROLLOUT_SCHEMA_VERSION})
     files = [asset for asset in journal["assets"] if asset["kind"] == "file"]
-    for ordinal, asset in enumerate(files):
+    verifies_body = journal_path.name in {ROLLOUT_V91_MIGRATION_JOURNAL, ROLLOUT_STORAGE_JOURNAL}
+    body_candidate = None
+    for asset in files:
         path = Path(asset["path"])
-        if path.name == "rollout.jsonl" and journal_path.name == ROLLOUT_STORAGE_JOURNAL and ordinal % 2 == 0:
+        if path.name == "rollout.jsonl" and verifies_body and body_candidate is None:
+            body_candidate = asset
             continue
         if path.name != "index.sqlite":
             raise UnsupportedHistorySchemaError(f"冻结的 Rollout 索引与正文候选顺序不符，保留原件: {journal_path}")
@@ -561,15 +566,25 @@ def validate_frozen_rollout_storage_target(
                     f"冻结的 Rollout v{version} 候选与迁移记录的目标版本不一致，"
                     f"保留原件和迁移记录: {journal_path}"
                 )
-            if version == ROLLOUT_SCHEMA_VERSION and (
-                body_format != ROLLOUT_FORMAT_VERSION or ordinal % 2 != 1
-                or Path(files[ordinal - 1]["path"]) != path.with_name("rollout.jsonl")
-                or Path(files[ordinal - 1]["after"]).stat().st_size != committed
-            ):
-                raise UnsupportedHistorySchemaError(f"冻结的 Rollout 索引与正文候选不匹配，保留原件: {journal_path}")
+            if verifies_body:
+                if body_candidate is not None:
+                    matches_body = (
+                        Path(body_candidate["path"]) == path.with_name("rollout.jsonl")
+                        and Path(body_candidate["after"]).stat().st_size == committed
+                    )
+                elif journal_path.name == ROLLOUT_STORAGE_JOURNAL:
+                    with closing(_readonly(Path(asset["before"]))) as original:
+                        matches_body = tuple(original.execute(
+                            "SELECT schema_version,rollout_format_version,committed_jsonl_offset FROM database_meta WHERE singleton_id=1",
+                        ).fetchone()) == (91, body_format, committed)
+                else:
+                    matches_body = False
+                if body_format != rollout_index_body_version(version) or not matches_body:
+                    raise UnsupportedHistorySchemaError(f"冻结的 Rollout 索引与正文候选不匹配，保留原件: {journal_path}")
+                body_candidate = None
             if version == 84 and journal["state"] != "completed":
                 require_settled_legacy_thread_inputs(candidate, jsonl=Path(asset["path"]).with_name("rollout.jsonl"))
-    if journal_path.name == ROLLOUT_STORAGE_JOURNAL and (not files or len(files) % 2):
+    if verifies_body and (not files or body_candidate is not None):
         raise UnsupportedHistorySchemaError(f"冻结的 Rollout 索引与正文候选不完整，保留原件: {journal_path}")
 
 
@@ -613,7 +628,7 @@ def preview_rollout_schema_upgrades(
         if journal["state"] != "completed":
             validate_frozen_rollout_storage_target(journal_path, journal)
     for session_id, thread_id, path in _registered_rollout_indexes(workspace):
-        journal_path = next((entry for name in (ROLLOUT_STORAGE_JOURNAL, ROLLOUT_V86_MIGRATION_JOURNAL, ROLLOUT_V85_MIGRATION_JOURNAL,
+        journal_path = next((entry for name in (ROLLOUT_STORAGE_JOURNAL, ROLLOUT_V91_MIGRATION_JOURNAL, ROLLOUT_V86_MIGRATION_JOURNAL, ROLLOUT_V85_MIGRATION_JOURNAL,
                                                ROLLOUT_V84_MIGRATION_JOURNAL)
                              if (entry := path.with_name(name)).exists()), None)
         if journal_path is not None:
@@ -980,11 +995,16 @@ def _prepare(plan: SessionHistoryPlan, journal_name: str) -> SessionHistoryJourn
     for index, (path, convert) in enumerate(plan.databases):
         _checkpoint(path)
         old_details = path.with_name("context-plan-details")
-        details_digest = _directory_digest(old_details) if journal_name == ROLLOUT_STORAGE_JOURNAL else None
+        convert_body = False
+        if journal_name == ROLLOUT_STORAGE_JOURNAL:
+            with closing(_readonly(path)) as original:
+                version, = original.execute("SELECT schema_version FROM database_meta WHERE singleton_id=1").fetchone()
+                convert_body = version < 91
+        details_digest = _directory_digest(old_details) if convert_body else None
         before, after = backup_root / f"db-{index}.before.sqlite", backup_root / f"db-{index}.after.sqlite"
         atomic_write(before, path.read_bytes(), 0o600)
         atomic_write(after, before.read_bytes(), 0o600)
-        if journal_name == ROLLOUT_STORAGE_JOURNAL:
+        if convert_body:
             jsonl = path.with_name("rollout.jsonl")
             jsonl_before = backup_root / f"db-{index}.before.jsonl"
             jsonl_after = backup_root / f"db-{index}.after.jsonl"
@@ -992,7 +1012,7 @@ def _prepare(plan: SessionHistoryPlan, journal_name: str) -> SessionHistoryJourn
         with closing(sqlite3.connect(after)) as candidate:
             candidate.row_factory = sqlite3.Row
             convert(candidate)
-            if journal_name == ROLLOUT_STORAGE_JOURNAL:
+            if convert_body:
                 finish_rollout_upgrade(candidate, jsonl=jsonl_before, destination=jsonl_after)
                 asset(jsonl, jsonl_before, jsonl_after)
         asset(path, before, after)
@@ -1144,19 +1164,20 @@ def migrate_thread_rollout(workspace: Path, index: Path, session_id: str, thread
         41: (_THREAD_NOTICES_SOURCE, upgrade_rollout_v41),
         **ROLLOUT_STORAGE_UPGRADES,
     }
-    for name in (ROLLOUT_V84_MIGRATION_JOURNAL, ROLLOUT_V85_MIGRATION_JOURNAL, ROLLOUT_V86_MIGRATION_JOURNAL, ROLLOUT_STORAGE_JOURNAL):
+    for name in (ROLLOUT_V84_MIGRATION_JOURNAL, ROLLOUT_V85_MIGRATION_JOURNAL, ROLLOUT_V86_MIGRATION_JOURNAL, ROLLOUT_V91_MIGRATION_JOURNAL, ROLLOUT_STORAGE_JOURNAL):
         journal_path = index.with_name(name)
         if not journal_path.exists():
             continue
         journal = cast(SessionHistoryJournal, json.loads(journal_path.read_bytes()))
         validate_frozen_rollout_storage_target(journal_path, journal)
         paths = [str(index)]
-        if name == ROLLOUT_STORAGE_JOURNAL:
+        journal_files = [entry["path"] for entry in journal["assets"] if entry["kind"] == "file"]
+        if name in {ROLLOUT_V91_MIGRATION_JOURNAL, ROLLOUT_STORAGE_JOURNAL} and len(journal_files) == 2:
             paths.insert(0, str(index.with_name("rollout.jsonl")))
         if (
             journal["format_version"] != 1 or journal["workspaces"] != [str(workspace)]
             or journal["source_commit"] not in {source for source, _ in sources.values()}
-            or [entry["path"] for entry in journal["assets"] if entry["kind"] == "file"] != paths
+            or journal_files != paths
             or journal["state"] not in {"prepared", "applying", "completed"}
         ):
             raise RuntimeError(f"Thread Rollout 升级记录与当前存储不符，保留原件: {journal_path}")
@@ -1289,7 +1310,7 @@ def migrate_session_history(
                     journal_path = previous_journal
                     resume_legacy_history = True
             if not resume_legacy_history:
-                for name in (ROLLOUT_V84_MIGRATION_JOURNAL, ROLLOUT_V85_MIGRATION_JOURNAL, ROLLOUT_V86_MIGRATION_JOURNAL):
+                for name in (ROLLOUT_V84_MIGRATION_JOURNAL, ROLLOUT_V85_MIGRATION_JOURNAL, ROLLOUT_V86_MIGRATION_JOURNAL, ROLLOUT_V91_MIGRATION_JOURNAL):
                     previous = journal_path.with_name(name)
                     if not previous.exists():
                         continue
@@ -1301,7 +1322,7 @@ def migrate_session_history(
                         if resumed_rollout["state"] == "restored":
                             return resumed_rollout
                 if restore and not journal_path.exists():
-                    for name in (ROLLOUT_V86_MIGRATION_JOURNAL, ROLLOUT_V85_MIGRATION_JOURNAL, ROLLOUT_V84_MIGRATION_JOURNAL):
+                    for name in (ROLLOUT_V91_MIGRATION_JOURNAL, ROLLOUT_V86_MIGRATION_JOURNAL, ROLLOUT_V85_MIGRATION_JOURNAL, ROLLOUT_V84_MIGRATION_JOURNAL):
                         previous = journal_path.with_name(name)
                         if previous.exists():
                             old = cast(SessionHistoryJournal, json.loads(previous.read_bytes()))
@@ -1335,6 +1356,7 @@ def _finish_session_history(
         raise ValueError("会话历史已显式回退，不自动反转原恢复方向")
     if journal_path.name in {
         ROLLOUT_STORAGE_JOURNAL, ROLLOUT_V84_MIGRATION_JOURNAL, ROLLOUT_V85_MIGRATION_JOURNAL, ROLLOUT_V86_MIGRATION_JOURNAL,
+        ROLLOUT_V91_MIGRATION_JOURNAL,
     } and not restore:
         validate_frozen_rollout_storage_target(journal_path, journal)
     if restore or journal["state"] != "completed":

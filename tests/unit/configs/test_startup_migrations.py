@@ -584,6 +584,54 @@ def test_initialize_accepts_current_rollout_without_migration(
     assert index.read_bytes() == before and startup_home.is_dir()
 
 
+def test_insiders_134_rollout_upgrades_index_on_history_access_without_replacing_body(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    workspace = tmp_path / "workspace"
+    sessions = workspace / ".bkyd/sessions"
+    session_id = session_id_at(datetime(2026, 11, 29, tzinfo=UTC))
+    thread_id = seed_catalog_session_bundle(sessions, session_id).main_thread_id
+    storage = RolloutContextStore(sessions).storage
+    storage.initialize(session_id, thread_id=thread_id)
+    index = storage.index_path(session_id, thread_id=thread_id)
+    body = index.with_name("rollout.jsonl")
+    with closing(sqlite3.connect(index)) as connection, connection:
+        connection.execute("DROP TABLE derived_outputs")
+        connection.execute("UPDATE database_meta SET schema_version=91")
+        connection.execute(
+            "UPDATE schema_migrations SET to_version=91,migration_name='rollout_sqlite_v91',migration_checksum=?",
+            (sha256(b"rollout_sqlite_v91").hexdigest(),),
+        )
+    body_identity = body.stat().st_ino, body.stat().st_mtime_ns
+    source = session_history.preview_rollout_schema_upgrades(workspace, startup_preview=True)
+    assert source.storage is not None and source.requires_upgrade
+    assert source.storage.source_commit == "40433e39f1abc4cb3ed06db6f67bd27edc1ea329"
+    with storage.read_connection(session_id, thread_id, stable_metadata=True) as connection:
+        assert connection.execute("SELECT schema_version FROM database_meta").fetchone() == (91,)
+    def interrupt(*args, **kwargs):
+        raise OSError("发布索引前中断")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(session_history, "_publish", interrupt)
+        with pytest.raises(OSError, match="发布索引前中断"), storage.read_connection(session_id, thread_id):
+            pass
+    journal_path = index.with_name(ROLLOUT_STORAGE_JOURNAL)
+    receipt = json.loads(journal_path.read_bytes())
+    assert [asset["path"] for asset in receipt["assets"]] == [str(index)]
+    with storage.read_connection(session_id, thread_id, stable_metadata=True) as connection:
+        assert connection.execute("SELECT schema_version FROM database_meta").fetchone() == (91,)
+    for _ in range(2):
+        with storage.read_connection(session_id, thread_id) as connection:
+            assert connection.execute("SELECT schema_version FROM database_meta").fetchone() == (ROLLOUT_SCHEMA_VERSION,)
+            assert connection.execute("SELECT COUNT(*) FROM derived_outputs").fetchone() == (0,)
+    backup = Path(receipt["backup_root"])
+    with closing(sqlite3.connect(backup / "db-0.before.sqlite")) as original:
+        assert original.execute("SELECT schema_version FROM database_meta").fetchone() == (91,)
+    assert not journal_path.exists()
+    assert list(backup.parent.iterdir()) == [backup]
+    assert (body.stat().st_ino, body.stat().st_mtime_ns) == body_identity
+
+
 @pytest.mark.parametrize(("scope", "target", "phase", "legacy"), [
     ("thread", 84, "prepared", False), ("workspace", 84, "prepared", False),
     ("workspace", 84, "completed", False),

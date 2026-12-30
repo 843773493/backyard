@@ -142,6 +142,10 @@ from app.services.infrastructure.rollout_context.storage.migrations.v86_sqlite_t
     ROLLOUT_V86_SOURCE_COMMIT,
     validate_rollout_v86,
 )
+from app.services.infrastructure.rollout_context.storage.migrations.v91_sqlite_to_v92_sqlite import (
+    ROLLOUT_V91_SOURCE_COMMIT,
+    upgrade_rollout_v91,
+)
 from app.services.infrastructure.rollout_context.storage.schema import (
     ROLLOUT_PAGE_SIZE,
     configure_rollout_pages,
@@ -247,4 +251,5 @@ ROLLOUT_STORAGE_UPGRADES = {
     84: (ROLLOUT_V84_SOURCE_COMMIT, upgrade_rollout_v84_to_v86),
     85: (ROLLOUT_V85_SOURCE_COMMIT, upgrade_rollout_v85),
     86: (ROLLOUT_V86_SOURCE_COMMIT, validate_rollout_v86),
+    91: (ROLLOUT_V91_SOURCE_COMMIT, upgrade_rollout_v91),
 }

@@ -3732,10 +3732,11 @@ async def test_interrupted_settings_uses_bound_owner_or_frozen_ack(message_strea
         return await recover_settings_receipt(service, key, ack)
 
     reopened = MessageStreamStore(path_resolver=resolver, settings_receipt=lookup)
-    result = await reopened._interrupted_program(session_id, stream_id, "a")
+    result = await reopened.interrupted_program(session_id, stream_id, "a")
     assert result is not None and "connection-key" not in result
     calls = json.loads(result)["calls"]
-    assert [entry["status"] for entry in calls] == ["succeeded", "succeeded", "unknown", "unknown"]
+    assert [entry["status"] for entry in calls] == ["success", "success", "error", "error"]
+    assert all(entry["error"]["code"] == "tool_outcome_unknown" for entry in calls[2:])
     assert [entry["receipt"]["operation_id"] for entry in calls] == [f"op-{index}" for index in range(4)]
     assert calls[1]["receipt"]["state"] == "uninstalled"
     assert calls[3]["receipt"]["lookup_error"] == "TimeoutError"

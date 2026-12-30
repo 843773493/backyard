@@ -52,8 +52,9 @@ def inspect_sources():
     skills = {}
     packages = {}
     defaults = {}
+    schemas = {}
     for domain in ("gateway", "workspace"):
-        schema = read_jsonc_object(Path.cwd() / f"configs/{domain}_schema.jsonc")
+        schema = schemas[domain] = read_jsonc_object(Path.cwd() / f"configs/{domain}_schema.jsonc")
         defaults[domain] = read_jsonc_object(Path.cwd() / f"configs/{domain}_inline.jsonc")
         Draft202012Validator.check_schema(schema)
         Draft202012Validator(schema).validate(defaults[domain])
@@ -72,6 +73,7 @@ def inspect_sources():
     enabled = {name for name, rule in policies.items() if name in policy.enabled_names and rule.model_discoverable}
     web_test = runpy.run_path("tests/unit/agents/tools/test_web_tools.py")["test_skill_parameter_contract_matches_live_tool_schema"]
     tool_contracts = {}
+    tool_inputs = {}
 
     def check(skill: Path, bindings=None):
         source = skill.as_posix()
@@ -95,9 +97,30 @@ def inspect_sources():
         skills[source] = sorted(refs)
         for block in re.findall(r"```json\s*\n(.*?)\n```", content, re.DOTALL):
             item = json.loads(block)
-            if not isinstance(item, dict) or "arguments_schema" not in item:
+            if not isinstance(item, dict) or "tool_name" not in item:
                 continue
             name = item["tool_name"]
+            if "arguments_schema" not in item:
+                if name in tool_inputs:
+                    from app.services.infrastructure.config.assisted_settings import (
+                        field_edits,
+                    )
+                    from app.services.infrastructure.config.setting_fields import (
+                        field_root,
+                        field_schema,
+                        parts,
+                    )
+
+                    arguments = item["arguments"]
+                    model = tool_inputs[name]
+                    Draft202012Validator(model.model_json_schema()).validate(arguments)
+                    request = model.model_validate(arguments)
+                    scope = request.target.scope if getattr(request, "target", None) else "workspace"
+                    if name == "preview_settings" and (request.fields or request.remove):
+                        field_edits(request, schemas[scope], scope)
+                    if name == "read_settings" and request.domain == "field":
+                        field_schema(field_root(schemas[scope], scope), parts(request.identity))
+                continue
             documented = item["arguments_schema"]
             Draft202012Validator.check_schema(documented)
             if name in service_tools:
@@ -115,7 +138,8 @@ def inspect_sources():
         tool = load_custom_tool_factory(spec.factory_path)(MagicMock(tool_options=spec.options))
         if tool.name != name:
             raise ValueError(f"{spec.factory_path} 工具身份应为 {name}，实际为 {tool.name}")
-        tool_contracts[name] = constraints(tool.get_input_schema().model_json_schema())
+        tool_inputs[name] = tool.get_input_schema()
+        tool_contracts[name] = constraints(tool_inputs[name].model_json_schema())
     for group in sorted(groups | {group for spec in specs.values() for group in spec.skills}):
         if group not in groups or not (project_skills / group / "SKILL.md").is_file():
             errors.append({"source": "configs/workspace_inline.jsonc", "message": f"默认组缺少发行 Skill {group}"})

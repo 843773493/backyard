@@ -99,3 +99,38 @@ async def test_model_tools_reopen_native_directory_without_registration(communic
     assert registry() == before
     assert not (external / ".bkyd").exists()
     case.record("native-directory-tools", {"results": tool_results, "registry_before": before, "registry_after": registry()})
+
+
+@pytest.mark.parametrize("communication_case", [{"resources": True}], indirect=True)
+async def test_agent_edits_workspace_settings_with_regular_tools(communication_case: CommunicationCase):
+    import os
+
+    import commentjson
+
+    case = communication_case
+    path = ".bkyd/workspace.jsonc"
+    source = case.workspace / path
+    original = source.read_text(encoding="utf-8")
+    line, = (line for line in original.splitlines() if '"config_version"' in line)
+    session = await create_session(case.client, "直接编辑工作区配置")
+    shell = "echo // from-shell" + (" >> .bkyd\\workspace.jsonc" if os.name == "nt" else " >> " + path)
+    calls = await case.plan(session, [
+        _tool("edit_file", {"file_path": path, "old_string": line, "new_string": line + " // from-edit"}, "direct-edit"),
+        _tool("apply_patch", {"target": ".", "explanation": "只修改配置注释",
+              "input": f"*** Begin Patch\n*** Update File: {path}\n@@\n-{line} // from-edit\n+{line} // from-patch\n*** End Patch"}, "direct-patch"),
+        _tool("exec_command", {"cmd": shell, "workdir": "."}, "direct-shell"),
+        {"content": "已核对直接编辑结果"},
+    ])
+    accepted = await case.client.post(f"/api/v1/sessions/{session}/messages", json=with_message_run_operation_id({
+        "message": {"content": "修改当前工作区配置注释"}, "run": {"mode": "single_agent", "agent_id": "default"},
+    }))
+    opened = await wait_for_opened_message(case.client, accepted.raise_for_status().json()["data"])
+    await _completed(case.client, opened["job_id"])
+    messages = [item for item in case.request(calls[-1])["messages"] if item["role"] == "tool"]
+    assert [item["tool_call_id"] for item in messages] == ["direct-edit", "direct-patch", "direct-shell"]
+    for item in messages:
+        data = json.loads(item["content"])
+        assert data["status"] == "success", data.get("error")
+    saved = source.read_text(encoding="utf-8")
+    assert "// from-patch" in saved and "// from-shell" in saved and "// from-edit" not in saved
+    assert commentjson.loads(saved) == commentjson.loads(original)

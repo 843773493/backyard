@@ -5,7 +5,9 @@ description: 查找、配置和管理 Gateway、工作区及新建工作区模�
 
 # 插件管理
 
-通过 `search_tools` 核实 `search_settings`、`read_settings`、`preview_settings`、`apply_settings` 的当前参数与权限。插件操作统一使用 `domain="plugin"`；不要调用 `workbench_settings`、拼装 Gateway HTTP 请求、改写配置文件或运行插件命令。
+通过 `search_tools` 核实 `search_settings`、`read_settings`、`preview_settings`、`apply_settings` 的当前参数与权限。安装、卸载及插件自身的配置使用 `domain="plugin"`。不要拼装 Gateway HTTP 请求、改写配置文件或运行插件命令。
+
+选择或关闭已安装的插件主题、调整壁纸和配色时，加载 `workbench-settings` 并使用 `workbench_settings`。关闭主题保留已安装的包和插件绑定。
 
 ## 查找与读取
 

@@ -11,5 +11,5 @@ description: 创建工作区、连接 Gateway、管理设置、跨端同步 Prov
 - 每次只处理一份目标草稿。仅按实际回执说明保存、导入、待重启、共享层生效范围及缺凭据数量。取消或拒绝立即停止。连接失效、撤权或结果未知时不换路、不重发，按原操作编号核对目标设置。
 
 ```json
-{"tool_name":"workspace_management","arguments_schema":{"additionalProperties":false,"properties":{"action":{"enum":["create_workspace","gateway_connections","gateway_settings","sync_providers","sync_model_plans","sync_agents"],"title":"Action","type":"string"}},"required":["action"],"title":"WorkspaceManagement","type":"object"}}
+{"tool_name":"workspace_management","arguments":{"action":"gateway_settings"}}
 ```

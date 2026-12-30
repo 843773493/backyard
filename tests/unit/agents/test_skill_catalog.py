@@ -578,7 +578,8 @@ def test_settings_skills_load_from_installed_resources_only(tmp_path, monkeypatc
             declaration = json.loads(block)
             factory = load_custom_tool_factory(resolve_builtin_tool_factory(declaration["tool_name"]))
             tool = factory(None)
-            assert declaration["arguments_schema"] == tool.get_input_schema().model_json_schema()
+            assert set(declaration) == {"tool_name", "arguments"}
+            tool.get_input_schema().model_validate(declaration["arguments"])
     assert not catalog(()).entries
     custom = workspace / ".bkyd/skills/agent-management"
     custom.mkdir(parents=True)

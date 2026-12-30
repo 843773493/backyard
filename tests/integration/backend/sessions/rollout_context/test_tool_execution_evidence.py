@@ -475,6 +475,9 @@ async def test_delayed_result_commit_does_not_extend_real_execution_interval(
         assert {entry.tool_execution.execution_completed_at for entry in evidence.values()} == {
             first["execution_completed_at"], second["execution_completed_at"],
         }
+        # 并行时请求载体可能先落盘，分页选中它也应取得后到的执行回执。
+        selected = read_tool_result_summaries(snapshot.connection, view_id, request_ids)
+        assert selected[request_ids[0]].tool_execution == evidence[call_ids[0]].tool_execution
         cutoff = snapshot.connection.execute(
             "SELECT max(logical_item_ordinal) FROM context_view_items WHERE view_id=? AND item_id IN (?,?)",
             (view_id, *call_ids),
@@ -486,7 +489,8 @@ async def test_delayed_result_commit_does_not_extend_real_execution_interval(
         mutate_view_members(connection,
             "UPDATE context_view_items SET visible=0 WHERE view_id=? AND item_id=?",
             (view_id, results[0].item_id))
-        remaining = read_tool_result_summaries(connection, view_id, call_ids)
+        remaining = read_tool_result_summaries(connection, view_id, (*call_ids, *request_ids))
+        assert remaining[request_ids[0]].tool_execution is None
         assert {entry.tool_execution.tool_attempt_id for entry in remaining.values()
                 if entry.tool_execution is not None} == {"attempt-b"}
         assert remaining[call_ids[0]].tool_outcome == "success"

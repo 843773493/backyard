@@ -56,7 +56,7 @@ def read_tool_result_summaries(
     snapshot_upper: int | None = None, context_cutoff: int | None = None,
     commit_cutoff: int | None = None,
 ) -> dict[str, ItemProjectionManifest]:
-    """本页结果读取自身镜像，调用按同 view 的精确身份批量取得回执摘要。"""
+    """调用和结果均按同 view 的精确身份合并可见回执，保留选中载体的原始身份。"""
     if not item_ids:
         return {}
     rows = connection.execute(
@@ -73,12 +73,12 @@ def read_tool_result_summaries(
         "AND item.commit_id<=:commit_cutoff)), calls AS ("
         "SELECT *,CASE WHEN substr(tool_call_id,1,length(model_call_id)+11)=model_call_id||':tool-call:' "
         "THEN substr(tool_call_id,length(model_call_id)+12) ELSE tool_call_id END raw_id "
-        "FROM requested WHERE semantic_kind='tool_call' AND model_call_id IS NOT NULL) "
+        "FROM requested WHERE model_call_id IS NOT NULL) "
         "SELECT item_id,projection_manifest_json FROM requested WHERE semantic_kind='tool_result' "
         "UNION ALL SELECT calls.item_id,result.projection_manifest_json "
         "FROM calls CROSS JOIN item_catalog result INDEXED BY item_catalog_model_tool_index ON result.tool_call_id IN "
         "(calls.raw_id,calls.model_call_id||':tool-call:'||calls.raw_id) "
-        "AND result.execution_id=calls.execution_id AND result.semantic_kind='tool_result' "
+        "AND result.item_id!=calls.item_id AND result.execution_id=calls.execution_id AND result.semantic_kind='tool_result' "
         "AND json_extract(result.projection_manifest_json,'$.projection_identity.model_call_id')=calls.model_call_id "
         "CROSS JOIN context_view_items membership ON membership.item_id=result.item_id AND membership.view_id=:view_id "
         "AND membership.visible=1 AND membership.source_kind=calls.source_kind "

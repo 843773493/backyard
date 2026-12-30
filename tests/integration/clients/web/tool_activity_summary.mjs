@@ -3,19 +3,28 @@ import { planChatCalls, testControl } from "../../../support/e2e_control/browser
 
 export async function verifyActivity({ page, openSession, send, evidence, model, endpoint, artifact, checkThemes, command, owner, api, headers }) {
   const network = evidence.network = [];
-  page.on("response", async response => {
-    const path = new URL(response.url()).pathname;
+  // 请求发起时归入当前阶段，完成时同步补齐耗时，关闭页面时不遗留异步监听任务。
+  const pending = new WeakMap();
+  page.on("request", request => {
+    const path = new URL(request.url()).pathname;
     if (!path.startsWith("/api/") || !path.includes("/api/v1/")) return;
-    const phase = evidence.phase;
-    if (await response.finished()) return;
-    const timing = response.request().timing();
-    network.push({ phase, path, elapsed_ms: timing.responseEnd, request_id: response.headers()["x-request-id"] });
+    const sample = { phase: evidence.phase, path };
+    pending.set(request, sample);
+    network.push(sample);
+  });
+  page.on("requestfinished", request => {
+    const sample = pending.get(request);
+    if (!sample) return;
+    sample.elapsed_ms = request.timing().responseEnd;
+    sample.request_id = request.existingResponse()?.headers()["x-request-id"];
   });
   const headings = async thread => {
     const activity = thread.locator(".chat-turn-activity").first();
-    const toggle = activity.locator(":scope > .chat-process-header > .chat-thinking-toggle");
+    // 重开时状态栏先于过程内容就绪，等它真正可展开再操作。
+    const toggle = activity.locator(":scope > .chat-process-header > .chat-thinking-toggle[aria-expanded]");
     await expect(toggle).toBeVisible({ timeout: 15000 });
-    if (await toggle.getAttribute("aria-expanded") === "false") await toggle.click();
+    if (await toggle.getAttribute("aria-expanded") === "false") await toggle.press("Enter");
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
     return activity.locator(".chat-activity-group > button");
   };
   const find = id => ({ id, name: "search_tools", arguments: {tool_ids: ["read_settings"]} });
@@ -72,9 +81,9 @@ export async function verifyActivity({ page, openSession, send, evidence, model,
         "/resources/session/" + sessionId + "/threads/" + threadId);
     }
     await expect(thread.getByText(done, {exact:true})).toBeVisible({timeout:30000});
+    await expect(thread.getByTestId("composer-input")).toBeEditable();
     const groups = await headings(thread);
     await expect(groups).toHaveText(evidence.resumed);
-    await expect(thread.getByTestId("composer-input")).toBeEditable();
     evidence[phase] = {elapsed_ms: performance.now() - started, headings: await groups.allTextContents()};
     await page.screenshot({path: artifact(phase + ".png")});
   }
@@ -127,6 +136,9 @@ export async function verifyActivity({ page, openSession, send, evidence, model,
     await send("补充上下文 " + index + "。" + "阶段记录。".repeat(800), [{label:"history-" + index, text}], session);
     await expect(thread.getByText(text, {exact:true})).toBeVisible({timeout:30000});
   }
+  // 最后一帧正文先于结算事件到达，等第六轮结算后再从尾页取游标。
+  const control = `/api/v1/jobs/control?session_id=${sessionId}&thread_id=${threadId}`;
+  await expect.poll(async () => (await api(control, undefined, headers)).data.state, {timeout:15000}).toBe("idle");
   const history = selection => api("/api/v1/sessions/" + sessionId + "/threads/" + threadId + "/history", {...selection, include:["tool_summary"]}, headers);
   const latest = await history({direction:"tail", turns:5});
   expect(latest.data.items).toHaveLength(5);
@@ -139,8 +151,8 @@ export async function verifyActivity({ page, openSession, send, evidence, model,
     // 原历史合同分别保留声明和结果，按完整调用身份核验 15 对。
     const pairs = Object.groupBy(tools, tool => tool.tool_call_id);
     expect(Object.keys(pairs)).toHaveLength(15);
-    expect(Object.values(pairs).every(pair => pair.length === 2 && pair[0].tool_call_id)).toBe(true);
-    expect(tools.every(t => t.ui?.activity?.category === "discovery")).toBe(true);
+    expect(Object.values(pairs).filter(pair => pair.length !== 2 || !pair[0].tool_call_id), read.requestId).toEqual([]);
+    expect(tools.filter(t => t.ui?.activity?.category !== "discovery"), read.requestId).toEqual([]);
     samples.push({request_id:read.requestId, elapsed_ms:read.elapsed_ms, bytes:read.bytes});
   }
   const times = samples.map(sample => sample.elapsed_ms).sort((a,b) => a-b);

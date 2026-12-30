@@ -23,7 +23,8 @@ export async function verifyActivity({ page, openSession, send, evidence, model,
     // 重开时状态栏先于过程内容就绪，等它真正可展开再操作。
     const toggle = activity.locator(":scope > .chat-process-header > .chat-thinking-toggle[aria-expanded]");
     await expect(toggle).toBeVisible({ timeout: 15000 });
-    if (await toggle.getAttribute("aria-expanded") === "false") await toggle.press("Enter");
+    if (evidence.phase === "settled") await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    if (await toggle.getAttribute("aria-expanded") === "false") await toggle.click();
     await expect(toggle).toHaveAttribute("aria-expanded", "true");
     return activity.locator(".chat-activity-group > button");
   };
@@ -98,7 +99,9 @@ export async function verifyActivity({ page, openSession, send, evidence, model,
     {label:"after-program",text:"已复核子调用。"},
   ]);
   await expect(mixed.thread.getByText("已复核子调用。", {exact:true})).toBeVisible({timeout:60000});
-  await expect(mixed.thread.locator(".chat-process-header")).toContainText("请求完成");
+  // 新轮的实时过程默认展开，结算后默认折叠。等折叠完成后再验证用户主动展开。
+  await expect(mixed.thread.locator(".chat-turn-activity.is-complete > .chat-process-header"))
+    .toContainText("请求完成", { timeout: 15000 });
   const groups = await headings(mixed.thread);
   await expect(groups).toHaveCount(1);
   await expect(groups).toContainText("工具 4（子调用 8）");

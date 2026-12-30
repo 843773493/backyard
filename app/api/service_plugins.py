@@ -57,7 +57,6 @@ from app.services.infrastructure.config.state import ConfigConflictError
 from app.services.infrastructure.config.workspace_plugins import (
     resource_plugin_bindings,
 )
-from app.services.infrastructure.mcp.config import mcp_plugin_bindings
 from configs.plugin_parameters import plugin_parameters
 
 router = APIRouter(
@@ -158,7 +157,7 @@ async def workspace_plugin_bindings(
             ))
         usage = container.workspace_residency.snapshot()
         config = active.to_dict()
-        dependencies = mcp_plugin_bindings(config, workspace_root=container.workspace_root, bindings=bindings)
+        dependencies = container.mcp_catalog_owner.required_bindings(bindings)
         snapshot = WorkspacePluginSnapshot(
             activity=WorkspacePluginActivityRequest(
                 activity_revision=usage.activity_revision, active=usage.gateway_active,

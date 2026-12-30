@@ -73,10 +73,15 @@ def mcp_plugin_bindings(
         bindings = workspace_plugin_bindings_for_root(config, workspace_root=workspace_root)
     if not bindings:
         return ()
+    return required_plugin_bindings(parse_mcp_server_configs(config.get("mcp"), workspace_root=workspace_root), bindings)
+
+
+def required_plugin_bindings(
+    servers: Sequence[McpServerConfig], bindings: Sequence[PluginBinding],
+) -> tuple[PluginBinding, ...]:
     selected = {
         (server.service.package_id, server.service.plugin_id, server.service.workspace_id, server.service.package_version)
-        for server in parse_mcp_server_configs(config.get("mcp"), workspace_root=workspace_root)
-        if server.enabled and server.service is not None
+        for server in servers if server.enabled and server.service is not None
     }
     return tuple(
         item for item in bindings if item.enabled

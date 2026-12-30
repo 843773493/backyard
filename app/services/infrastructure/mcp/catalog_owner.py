@@ -21,7 +21,7 @@ import asyncio
 import json
 import logging
 from _thread import RLock
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
@@ -72,6 +72,7 @@ from app.services.infrastructure.mcp.config import (
     McpRegistration,
     McpServerConfig,
     parse_mcp_server_configs,
+    required_plugin_bindings,
     sealed_call_timeout_seconds,
 )
 from app.services.infrastructure.mcp.execution_handles import (
@@ -299,7 +300,11 @@ class McpCatalogOwner:
         session_factory: McpSessionFactory | None = None,
         config_service: ConfigService | None = None,
         plugin_bindings: Sequence[PluginBinding] = (),
+        bindings_changed: Callable[[], None] | None = None,
+        wait_for_bindings: Callable[[], Awaitable[None]] | None = None,
     ) -> None:
+        self._bindings_changed = bindings_changed
+        self._wait_for_bindings = wait_for_bindings
         self._config_service = config_service
         self._plugin_bindings = tuple(plugin_bindings)
         self._servers = parse_mcp_server_configs(raw_config, workspace_root=workspace_root)
@@ -581,6 +586,11 @@ class McpCatalogOwner:
             raise RuntimeError("MCP 持久注册缺少工作区配置服务")
         return self._config_service
 
+    def required_bindings(self, bindings: Sequence[PluginBinding]) -> tuple[PluginBinding, ...]:
+        """交接已发布目录中的依赖，包含尚未保留到配置的临时服务。"""
+        with self._publication_lock:
+            return required_plugin_bindings(self._servers, bindings)
+
     def parse_registration(self, server_id: str, raw: dict[str, object]) -> McpServerConfig:
         server, = parse_mcp_server_configs({"servers": {server_id: raw}}, workspace_root=self._workspace_root)
         reason = self._plugin_unavailable_reason(server, self._plugin_bindings)
@@ -746,6 +756,10 @@ class McpCatalogOwner:
                 self._runtimes = {key: value for key, value in self._runtimes.items() if key not in changed} | prepared
                 self._servers = servers
                 self._plugin_bindings = bindings
+                if temporary_change and self._bindings_changed and (
+                    required_plugin_bindings(tuple(previous.values()), bindings) != required_plugin_bindings(servers, bindings)
+                ):
+                    self._bindings_changed()
                 self._dirty_servers.difference_update(changed)
                 invalidated = {key for key, runtime in prepared.items()
                                if runtime.running and runtime.relist_sequence != sequences[key]}
@@ -912,6 +926,12 @@ class McpCatalogOwner:
             admit()
             original = self._runtimes.get(server_id)
             self._retirement.require_replaceable({server_id})
+        if server.service and server.service.workspace_id and self._wait_for_bindings:
+            await self._wait_for_bindings()
+            with self._publication_lock:
+                admit()
+                if self._runtimes.get(server_id) is not original:
+                    raise ConfigConflictError("等待工作区插件时原连接已改变")
         if original is not None and original.running:
             if original.service_route != service_route:
                 raise ConfigConflictError("MCP 连接与选择的 Gateway 登记不一致，请先断开原连接")

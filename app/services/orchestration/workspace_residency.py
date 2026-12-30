@@ -86,16 +86,14 @@ class WorkspaceRuntimeResidency:
     async def use_resource(self, reason: str) -> AsyncIterator[None]:
         """真实业务使用才申请激活。等待既有交接，取消单个调用不撤销其他使用者。"""
         with self.acquire_resource(reason):
-            if self._handoff is not None:
-                await self._handoff(self._revision)
+            await self.wait_for_bindings()
             yield
 
     async def wait_until_active(self, kind: str) -> None:
         """只观察所属资源，不能因其他资源持有或观察者重连而唤醒工作区。"""
         while True:
             if self._gateway_active or kind in self._active_kinds:
-                if self._handoff is not None:
-                    await self._handoff(self._revision)
+                await self.wait_for_bindings()
                 if self._gateway_active or kind in self._active_kinds:
                     return
             await self._activity_changed.wait()
@@ -144,6 +142,14 @@ class WorkspaceRuntimeResidency:
         self._publish_if_changed(was_active)
         self._publish_usage()
         return WorkspaceActivityLease(self, lease_id)
+
+    def bindings_changed(self) -> None:
+        """临时资源依赖变更也使用原活动修订，不延长无关插件的驻留。"""
+        self._publish_activity()
+
+    async def wait_for_bindings(self) -> None:
+        if self._handoff is not None:
+            await self._handoff(self._revision)
 
     def set_active_kinds(self, kinds: frozenset[str]) -> None:
         """持久资源只保留各自依赖，不续期其他插件的空闲时钟。"""

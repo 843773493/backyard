@@ -48,15 +48,20 @@ async def test_managed_commands_follow_exact_backend_and_stop_independently(
                          str(artifacts / f"{owner.workspace_id}-{server_id}.jsonl")],
             })
         if agent:
-            expected_children = host.children(recursive=True)
+            expected_children = host.children(recursive=True) if action == "stop" else None
 
             async def check_preview(request):
                 assert request.get("registration_id") == registration_id
-                assert host.children(recursive=True) == expected_children
+                if expected_children is None:
+                    # Thread 活动会唤醒工作区插件，预览不得创建命令进程。
+                    runtime = (await _plugin(case, state="ready"))["instance"]
+                    assert not psutil.Process(runtime["process_id"]).children(recursive=True)
+                else:
+                    assert host.children(recursive=True) == expected_children
 
             proposal = {"operation": "preview", "server_id": server_id, "action": action}
             if action == "register":
-                proposal["definition"] = intent["definition"]
+                proposal["definition"] = {k: v for k, v in intent["definition"].items() if k != "enabled"}
             result = await invoke(session, 1 if action == "register" else 4, proposal, submit=True, before_submit=check_preview)
             assert result["registration"]["action"] == action
             return result["registration"]
@@ -96,14 +101,13 @@ async def test_managed_commands_follow_exact_backend_and_stop_independently(
                 while (await owner.client.get("/api/v1/workspace")).status_code == 503:
                     await asyncio.sleep(0.2)
             await _publish(owner, {"plugins": {"runtime": {"entries": [{**binding, "enabled": True}]}}}, "enable-bridge")
-        plugin = await _plugin(case, state="ready")
-        host = psutil.Process(plugin["instance"]["process_id"])
-        sibling_host = psutil.Process((await _plugin(sibling, state="ready"))["instance"]["process_id"])
-        assert host != sibling_host and not host.children(recursive=True)
+            assert (await _plugin(owner, state="sleeping"))["instance"] is None
         session = await create_session(client, "通过 Agent 管理独立命令")
         invoke = registration_invoker(client, case.replay, model="mcp-plugin-model")
         first = await change("first", agent=True)
         await ready("first")
+        host = psutil.Process((await _plugin(case, state="ready"))["instance"]["process_id"])
+        assert (await _plugin(sibling))["instance"] is None
         children_a = host.children(recursive=True)
         # 监管进程也在子树中。只按真实命令验启动次数，停止时仍核对整棵子树。
         server = str(Path.cwd() / "tests/support/mcp/schema_server.py")
@@ -111,6 +115,8 @@ async def test_managed_commands_follow_exact_backend_and_stop_independently(
                    for child in children_a) == 1
         await change("first", owner=sibling)
         peer = await ready("first", sibling)
+        sibling_host = psutil.Process((await _plugin(sibling, state="ready"))["instance"]["process_id"])
+        assert host != sibling_host
         peer_children = sibling_host.children(recursive=True)
         assert peer_children
         await change("second")
@@ -128,12 +134,17 @@ async def test_managed_commands_follow_exact_backend_and_stop_independently(
         restart = await client.post(f"/api/gateway/workspaces/{case.workspace_id}/runtime/restart-safe", timeout=150, json={
             "expected_backend_generation": item["backend_generation"], "expected_workspace_ids": item["affected_workspace_ids"]})
         restart.raise_for_status()
-        _, alive = await asyncio.to_thread(psutil.wait_procs, children_b + peer_children, timeout=10)
-        assert not alive and host.is_running() and sibling_host.is_running()
+        _, alive = await asyncio.to_thread(psutil.wait_procs, [host, sibling_host, *children_b, *peer_children], timeout=10)
+        assert not alive
+        old_hosts = [host.pid, sibling_host.pid]
         for owner in (case, sibling):
+            assert (await _plugin(owner, state="sleeping"))["instance"] is None
             assert (await owner.client.get("/api/v1/mcp/servers?refresh=false")).json()["data"] == []
             await change("third", owner=owner)
             await ready("third", owner)
+        host, sibling_host = [psutil.Process((await _plugin(owner, state="ready"))["instance"]["process_id"])
+                              for owner in (case, sibling)]
+        assert host != sibling_host and {host.pid, sibling_host.pid}.isdisjoint(old_hosts)
         children_c = host.children(recursive=True)
         children_d = sibling_host.children(recursive=True)
         assert children_c and children_d
@@ -144,6 +155,6 @@ async def test_managed_commands_follow_exact_backend_and_stop_independently(
     _, alive = await asyncio.to_thread(psutil.wait_procs, children_c + children_d, timeout=15)
     assert not alive and host.is_running() and sibling_host.is_running()
     (artifacts / "managed-processes.json").write_text(json.dumps({
-        "plugins": [host.pid, sibling_host.pid], "backend": backend.pid, "exited": [[item.pid for item in group]
+        "before_restart": old_hosts, "plugins": [host.pid, sibling_host.pid], "backend": backend.pid, "exited": [[item.pid for item in group]
         for group in [children_a, children_b, peer_children, children_c, children_d]],
     }))

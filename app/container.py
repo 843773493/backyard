@@ -1064,6 +1064,8 @@ def _build_app_container(
     )
 
     mcp_catalog_owner = McpCatalogOwner(
+        bindings_changed=workspace_residency.bindings_changed,
+        wait_for_bindings=workspace_residency.wait_for_bindings,
         raw_config=config_service.get_mcp_config(),
         plugin_bindings=workspace_plugin_bindings_for_root(
             config_service.get_snapshot().to_dict(), workspace_root=resolved_workspace_root,

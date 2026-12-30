@@ -37,7 +37,8 @@ export function VoiceStatus({ state, writable, configure }: { state: Voice; writ
   const { current, activity, pending, error, caption } = state;
   return <>
     {(error || pending) && <div className="composer-voice-status">
-      {error && <><span role="alert">{error}</span><button type="button" onClick={configure}>{t("voice.composer.configure")}</button></>}
+      {error && <span role="alert">{error.message}</span>}
+      {error?.configure && <button type="button" onClick={configure}>{t("voice.composer.configure")}</button>}
       {pending && <><span role="status">{t("voice.composer.conflict", pending)}</span>
         <button type="button" disabled={!writable} onClick={state.insert}>{t("voice.composer.insert")}</button></>}
       <button type="button" onClick={state.dismiss}>{t(pending ? "voice.composer.discard" : "voice.composer.dismiss")}</button>

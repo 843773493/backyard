@@ -5,6 +5,8 @@ import { useRealtimeSocket } from "../../../../../../tests/harness/js/realtime-s
 import { apiErrorResponse, apiSuccessResponse, installGatewayFetch, restoreGatewayTestEnvironment,
   TEST_GATEWAY_WORKSPACE_KEY } from "../../tests/fixtures/session/gatewayEnvironment";
 import { useComposerVoice, type VoiceEditor } from "./useComposerVoice";
+import { VoiceStatus } from "../../components/composer/ComposerVoice";
+import { t } from "../../../../shared/core/i18n/index.js";
 import { captureVoice, connectVoice, recordVoice } from "./voiceMedia";
 
 useRealtimeSocket();
@@ -25,6 +27,39 @@ afterEach(() => {
   restoreGatewayTestEnvironment();
 });
 
+test.each(["/api/v1/config", "/api/v1/config/events/stream"])("后台语音观察失败只记录诊断，不显示配置提示 %s", async path => {
+  const diagnostic = Promise.withResolvers<string>();
+  const recovered = Promise.withResolvers<void>();
+  let requests = 0, denied = true;
+  installGatewayFetch(request => {
+    if (request.path.startsWith("/api/v1/config")) requests++;
+    if (denied && request.path === path) return apiErrorResponse(403, "config denied");
+    if (request.path === "/api/v1/config/events/stream")
+      return new Response(new ReadableStream(), { headers: { "Content-Type": "application/x-ndjson" } });
+    if (request.path === "/api/v1/config") return apiSuccessResponse({ voice: { realtime: { status: "disabled" } } });
+  });
+  function Probe({ blocked }: { blocked: boolean }) {
+    const state = useComposerVoice({
+      target: { port: 0, workspace: TEST_GATEWAY_WORKSPACE_KEY, session: "s", thread: "a" },
+      input: { current: null }, title: "A", revision: "r", active: true, writable: true, blocked,
+      preferences: () => ({}), reveal() {}, report: message => { throw new Error(message); },
+      reportDiagnostic: diagnostic.resolve, confirm: async () => true, insert: async () => true,
+    });
+    if (state.voice) recovered.resolve();
+    return <VoiceStatus state={state} writable configure={() => {}} />;
+  }
+  await act(async () => { renderer = create(<Probe blocked />); });
+  expect(requests).toBe(0);
+  act(() => renderer!.update(<Probe blocked={false} />));
+  await act(async () => { expect(await diagnostic.promise).toContain("config denied"); });
+  expect(renderer!.toJSON()).toBeNull();
+  act(() => renderer!.update(<Probe blocked />));
+  denied = false;
+  act(() => renderer!.update(<Probe blocked={false} />));
+  await act(async () => { await recovered.promise; });
+  expect(renderer!.toJSON()).toBeNull();
+});
+
 class Recorder {
   static isTypeSupported(type: string) { return type === "audio/webm"; }
   state = "inactive";
@@ -38,7 +73,7 @@ class Recorder {
   }
 }
 
-for (const outcome of ["success", "conflict", "cancel", "switch", "empty", "429", "401", "504"]) {
+for (const outcome of ["success", "conflict", "cancel", "switch", "empty", "429", "401", "504", "unsupported"]) {
   test("听写共享配置、按原选区提交、释放录音 · " + outcome, async () => {
     const response = Promise.withResolvers<Response>();
     const started = Promise.withResolvers<void>();
@@ -54,7 +89,8 @@ for (const outcome of ["success", "conflict", "cancel", "switch", "empty", "429"
       if (path === "/api/v1/config/events/stream") return new Response(new ReadableStream(), { headers: { "Content-Type": "application/x-ndjson" } });
       if (path === "/api/v1/config") {
         reads++;
-        return apiSuccessResponse({ voice: { transcription: { model: { provider_id: "p", model_id: "m" }, status: "available" } } });
+        return apiSuccessResponse({ voice: { transcription: { model: { provider_id: "p", model_id: "m" },
+          status: outcome === "unsupported" ? "unsupported" : "available" } } });
       }
       if (path === "/api/v1/voice/transcriptions") {
         uploads++;
@@ -69,19 +105,28 @@ for (const outcome of ["success", "conflict", "cancel", "switch", "empty", "429"
     const editor: VoiceEditor = {
       target: { port: 0, workspace: TEST_GATEWAY_WORKSPACE_KEY, session: "s", thread: "a" },
       input, title: "A", revision: "r", active: true, writable: true, blocked: false,
-      preferences: () => ({}), reveal() {}, report: message => { throw new Error(message); },
+      preferences: () => ({}), reveal() {}, report: message => { throw new Error(message); }, reportDiagnostic: console.error,
       confirm: async () => true, insert: async (...args) => { writes.push(args); return true; },
     };
     function Probe() {
       voice = useComposerVoice(editor);
       const sibling = useComposerVoice({ ...editor, target: { ...editor.target, thread: "b" } });
       if (voice.voice && sibling.voice) ready.resolve();
-      return null;
+      return voice.error ? <VoiceStatus state={voice} writable configure={() => {}} /> : null;
     }
     act(() => { renderer = create(<Probe />); });
     await act(async () => { await ready.promise; });
     expect(reads).toBe(1);
     await act(async () => { await Promise.all([voice.begin(false), voice.begin(false)]); });
+    if (outcome === "unsupported") {
+      expect(captures).toBe(0);
+      expect(renderer!.root.findAllByType("button").map(button => button.children[0])).toEqual([
+        t("voice.composer.configure"), t("voice.composer.dismiss"),
+      ]);
+      act(() => voice.dismiss());
+      expect(reads).toBe(1);
+      return;
+    }
     expect(captures).toBe(1);
     await act(async () => { voice.activity!.finish!(); await started.promise; });
     expect(voice.activity?.phase).toBe("transcribing");
@@ -104,7 +149,10 @@ for (const outcome of ["success", "conflict", "cancel", "switch", "empty", "429"
       expect(writes).toEqual([["ok", 1, 3]]);
       expect(voice.pending).toBeUndefined();
     }
-    if (Number(outcome) || outcome === "empty") expect(voice.error).toBeTruthy();
+    if (Number(outcome) || outcome === "empty") {
+      expect(voice.error?.message).toBeTruthy();
+      expect(renderer!.root.findAllByType("button").map(button => button.children[0])).toEqual([t("voice.composer.dismiss")]);
+    }
   });
 }
 
@@ -188,7 +236,7 @@ test("通话保留原目标，断线、权限撤销、迟到应答与窗口退�
     target: { port: 0, workspace: TEST_GATEWAY_WORKSPACE_KEY, session: "s", thread: "a" },
     input: { current: { ownerDocument: { defaultView: win } } as HTMLTextAreaElement },
     title: "A", revision: "r", active: true, writable: true, blocked: false,
-    preferences: () => ({ voice: "ash" }), reveal() {}, report: message => { throw new Error(message); },
+    preferences: () => ({ voice: "ash" }), reveal() {}, report: message => { throw new Error(message); }, reportDiagnostic: console.error,
     confirm: async () => true, insert: async () => { throw new Error("通话不能自动写入草稿"); },
   };
   function Probe() {
@@ -234,7 +282,8 @@ test("通话保留原目标，断线、权限撤销、迟到应答与窗口退�
   });
   await act(async () => { await voice.begin(true); win.dispatchEvent(new Event("pagehide")); });
   await act(async () => { await voice.begin(true); });
-  expect(voice.error).toContain("invalid answer");
+  expect(voice.error?.message).toContain("invalid answer");
+  expect(voice.error?.configure).toBeUndefined();
   expect(tracks).toHaveLength(5);
   expect(tracks.every(track => track.stopped)).toBeTrue();
   expect(peers.every(peer => peer.closed)).toBeTrue();

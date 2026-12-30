@@ -522,7 +522,7 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, 
     title: [state.currentSession?.title, selectedThreadId].filter(Boolean).join(" · "),
     input: textareaRef, revision: visibleDraft.revision, writable, active: status?.active ?? true,
     blocked: backendBlocked || submitBlocked, revoked: Boolean(readOnly || accessDenied), preferences: preferences.voice.read,
-    reveal: preferences.voice.reveal, report: preferences.voice.report,
+    reveal: preferences.voice.reveal, report: preferences.voice.report, reportDiagnostic,
     confirm: () => confirm({ title: t("voice.composer.call"), message: t("voice.composer.consent"), confirmText: t("voice.composer.start") }),
     insert: async (text, start, end) => {
       const revision = crypto.randomUUID();

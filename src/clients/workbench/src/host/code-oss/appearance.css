@@ -21,6 +21,12 @@
   --vscode-button-secondaryForeground: var(--bkyd-error-foreground);
   --vscode-button-secondaryHoverBackground: var(--bkyd-error-foreground);
 
+  .notification-list-item-toolbar-container {
+    --vscode-icon-foreground: var(--bkyd-error-foreground);
+    --vscode-toolbar-hoverBackground: color-mix(in srgb, var(--bkyd-error-foreground) 12%, var(--bkyd-error-background));
+    --vscode-toolbar-activeBackground: color-mix(in srgb, var(--bkyd-error-foreground) 20%, var(--bkyd-error-background));
+  }
+
   .monaco-button:not(.disabled):hover {
     --vscode-button-foreground: var(--bkyd-error-background);
     --vscode-button-secondaryForeground: var(--bkyd-error-background);

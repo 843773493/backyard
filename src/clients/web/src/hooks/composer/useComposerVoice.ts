@@ -5,7 +5,7 @@ import { closeCall, createCall, observeVoice, transcribe, type VoiceTarget } fro
 import { onConnectionInvalidated } from "../../api/gateway/connectionDirectory";
 import { onGatewayTokenInvalidated } from "../../api/http";
 import { workspaceRequestTargetFromKey } from "../../api/workspaceIdentity";
-import { errorMessage } from "../../utils/errorMessage";
+import { errorDiagnostic, errorMessage } from "../../utils/errorMessage";
 import { captureVoice, connectVoice, recordVoice, type CaptionRole, type VoicePreferences } from "./voiceMedia";
 
 type Capture = { title: string; call: boolean; cancel: () => void; reveal: () => void };
@@ -31,6 +31,7 @@ export interface VoiceEditor {
   confirm: () => Promise<boolean>;
   insert: (text: string, start: number, end: number) => Promise<boolean>;
   report: (error: string) => void;
+  reportDiagnostic: (message: string) => void;
 }
 
 type Activity = { phase: "connecting" | "recording" | "transcribing" | "connected"; stream?: MediaStream;
@@ -44,10 +45,11 @@ export function useComposerVoice(editor: VoiceEditor | undefined) {
   const local = useRef<Capture>();
   const caption = useRef<HTMLSpanElement>(null);
   const [voice, setVoice] = useState<ConfigVoiceDTO>();
+  // 首次确认前不抢读；切到其它标签时不拆掉已有配置观察和进行中的通话。
+  const observe = !editor?.revoked && (!editor?.blocked || voice !== undefined);
   const [activity, setActivity] = useState<Activity>();
   const [pending, setPending] = useState<string>();
-  const [error, setError] = useState<string>();
-  const [retry, setRetry] = useState(0);
+  const [error, setError] = useState<{ message: string; configure?: true }>();
   const current = useSyncExternalStore(subscribe, () => {
     const win = editor?.input.current?.ownerDocument.defaultView;
     return win ? captures.get(win) : undefined;
@@ -64,22 +66,29 @@ export function useComposerVoice(editor: VoiceEditor | undefined) {
   }, [owner]);
   useEffect(() => {
     setVoice(undefined);
-    if (!workspace || port === undefined) return;
+    if (!observe || !workspace || port === undefined) return;
     const controller = new AbortController();
+    // 配置观察是后台读取，不能把工作区故障当成用户发起的语音操作。
+    const failed = (cause: unknown) => {
+      if (controller.signal.aborted) return;
+      setVoice(undefined);
+      latest.current?.reportDiagnostic(errorDiagnostic(cause));
+    };
     void observeVoice(port, workspace, controller.signal, selection => {
-      if (selection.error) setError(errorMessage(selection.error));
-      else setVoice(selection.voice);
-    }).catch(cause => { if (!controller.signal.aborted) setError(errorMessage(cause)); });
+      if (selection.error) return failed(selection.error);
+      setVoice(selection.voice);
+      setError(previous => previous?.configure ? undefined : previous);
+    }).catch(failed);
     return () => controller.abort();
-  }, [port, workspace, retry]);
+  }, [port, workspace, observe]);
 
   async function begin(call: boolean) {
     const element = editor?.input.current;
     const win = element?.ownerDocument.defaultView;
-    if (!editor || !element || !win || editor.revoked || editor.blocked || !editor.active || (!call && !editor.writable) || captures.has(win) || pending) return;
-    const selection = call ? voice?.realtime : voice?.transcription;
+    if (!editor || !element || !win || !voice || editor.revoked || editor.blocked || !editor.active || (!call && !editor.writable) || captures.has(win) || pending) return;
+    const selection = call ? voice.realtime : voice.transcription;
     if (!selection?.model || selection.status !== "available") {
-      setError(selection?.reason || t("voice.composer.unavailable"));
+      setError({ message: selection?.reason || t("voice.composer.unavailable"), configure: true });
       return;
     }
     const { target, revision } = editor;
@@ -97,7 +106,7 @@ export function useComposerVoice(editor: VoiceEditor | undefined) {
     const fail = (cause?: unknown) => {
       if (signal.aborted) return;
       cancel();
-      if (cause) setError(errorMessage(cause));
+      if (cause) setError({ message: errorMessage(cause) });
     };
     const lost = () => fail(new Error(t("voice.composer.disconnected")));
     const capture = { title: editor.title, call, cancel, reveal: editor.reveal };
@@ -177,8 +186,8 @@ export function useComposerVoice(editor: VoiceEditor | undefined) {
     try {
       if (!await editor.insert(text, element.selectionStart, element.selectionEnd) && latest.current?.input.current === element)
         setPending(text);
-    } catch (cause) { if (latest.current?.input.current === element) setError(errorMessage(cause)); }
+    } catch (cause) { if (latest.current?.input.current === element) setError({ message: errorMessage(cause) }); }
   };
   return { voice, activity, caption, current, error, pending, insert, begin,
-    dismiss: () => { setPending(undefined); setError(undefined); if (!voice && error) setRetry(value => value + 1); } };
+    dismiss: () => { setPending(undefined); setError(undefined); } };
 }

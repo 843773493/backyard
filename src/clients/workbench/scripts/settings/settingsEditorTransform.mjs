@@ -174,6 +174,11 @@ import { t } from ${i18n};
     if (!model) throw new Error('设置模型尚未绑定当前编辑器组');
     return model;
   }
+  currentSettingsLocation(group: number): TargetSettingsLocation | undefined {
+    const writer = this.writers.get(group);
+    return writer ? writer.currentSource()?.location : this.location;
+  }
+
   registerSettingsWriter(group: number, writer: { currentSource(): SourceSettings | undefined; pending(): boolean; save(): Promise<void>; revert(): Promise<void> }) {
     this.writers.set(group, writer);
     return toDisposable(() => { if (this.writers.get(group) === writer) this.writers.delete(group); });

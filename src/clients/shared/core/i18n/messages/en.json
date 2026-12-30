@@ -1,4 +1,7 @@
 {
+  "quickAccess.settings.title": "Find Settings",
+  "quickAccess.settings.more": "More settings",
+  "quickAccess.settings.missing": "This source does not define {0}.",
   "usage.all": "All",
   "usage.annual": "View annual provider usage",
   "usage.attempts": "{0} requests",

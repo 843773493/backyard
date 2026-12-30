@@ -10,6 +10,7 @@ import './search/quickAccess/nameModes.js';
 import './search/quickAccess/workspaceQuickAccess.js';
 import './persistentTasks/contribution.js';
 import './resources/quickAccess.js';
+import './settings/quickAccess.js';
 import './resources/skillManagement.js';
 import './extensions/contribution.js';
 import './extensions/pluginCommands.js';

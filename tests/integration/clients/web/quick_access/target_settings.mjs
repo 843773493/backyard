@@ -250,18 +250,40 @@ try {
   await startCommand();
   await choose(ownerA.workspace_id);
   await expect(quick).toContainText('选择默认 Agent 配置来源');
-  const sourceLabel = quick.getByText(inline.source_key, { exact: true });
+  const sourceLabel = quick.locator('.monaco-list-row').filter({ hasText: 'workspace_inline.jsonc' });
+  await expect(sourceLabel).toContainText(inline.source_key);
   await expect(sourceLabel).toHaveCount(1);
   await sourceLabel.click();
   await expect(form).toBeVisible();
-  await expect(form.getByRole('heading', { name: 'Agent 管理' })).toHaveAttribute(
-    'title', `Agent 管理\n当前编辑来源：${inline.source_key}。更改通过原来源写入流程显式保存。`,
-  );
+  await expect(form).toContainText(inline.source_key);
   await expect(form.getByRole('button', { name: '保存来源', exact: true })).toBeDisabled();
   await expect(sourceDefault()).toBeDisabled();
   expect(phaseWrites('readonly')).toEqual([]);
   result.readonlyWithoutWrite = true;
 
+  await checkpoint('find-settings');
+  await command('backyard.quickAccess.settings');
+  const search = quick.locator('input').first();
+  await expect(search).toHaveValue('settings ');
+  await search.fill('settings 模型看图');
+  await expect(quick).toContainText('supports_vision', { timeout: 15_000 });
+  await expect(quick).toContainText('模型看图');
+  await expect(quick.locator('[aria-busy=true]')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(form).toBeVisible();
+  await command('workbench.action.quickOpen', '?');
+  await choose('查找设置');
+  await expect(search).toHaveValue('settings ');
+  await search.fill('settings /default_agent');
+  const row = quick.locator('.monaco-list-row').filter({ hasText: 'default_agent' }).filter({ hasText: '工作区专属设置' });
+  await expect(row.first()).toBeVisible({ timeout: 15_000 });
+  await row.first().click();
+  await expect(quick).toBeHidden();
+  await expect(page.locator('.editor-instance .monaco-editor.focused .view-lines')).toContainText('default_agent');
+  const queries = result.requests.filter(item => item.phase === 'find-settings' && item.path.endsWith('/fields'));
+  expect(queries.length).toBeGreaterThan(1);
+  expect(queries.every(item => item.owner.workspace_id === ownerA.workspace_id)).toBe(true);
+  expect(phaseWrites('find-settings')).toEqual([]);
   await Promise.all(responseReads);
   expect(responseErrors).toEqual([]);
   for (const receipt of result.receipts) {

@@ -57,6 +57,7 @@ Registry.as<IConfigurationRegistry>(Extensions.Configuration).registerConfigurat
   properties: {
     [APPEARANCE_SETTING]: {
       type: 'object', scope: ConfigurationScope.MACHINE, default: DEFAULT_APPEARANCE,
+      tags: ['关闭插件主题', '插件主题', 'disable plugin theme', 'background', '壁纸'],
       description: t('appearance.pluginThemeDescription'), additionalProperties: false,
       properties: {
         theme: {

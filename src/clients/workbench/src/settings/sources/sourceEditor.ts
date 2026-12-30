@@ -185,6 +185,7 @@ class ConfigurationSourceFiles extends Disposable implements IFileSystemProvider
     }
     return resource;
   }
+  currentTarget(resource: URI): GatewayRequestTarget { return this.edit(resource).owner.target; }
   currentDocument(resource: URI): SourceDocument {
     const document = this.edit(resource).document;
     if (!document) throw new Error(t('settings.editor.sourceNotRead'));

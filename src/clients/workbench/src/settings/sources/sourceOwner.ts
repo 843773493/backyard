@@ -3,7 +3,8 @@ import type { GatewayConfigSourceDocumentDTO, GatewayConfigSourceEditRequest, Ga
 import type { ConfigDefinitionSyncRequest, ConfigSourceDocumentDTO, ConfigSourceEditRequest } from '@backyard/protocol/json/workspace/v2/public';
 import type { GatewayRequestTarget, GatewayWorkspaceRequestTarget } from '../../../../web/src/api/workspaceIdentity.js';
 import type { RequestJsonInit } from '../../../../web/src/api/http.js';
-import { getConfigSourceDocument, inspectSourcePlanModels, watchConfigChanges, listConfigSources, preflightConfigSource,
+import type { ConfigFieldPageDTO } from '@backyard/protocol/json/common/v1/config';
+import { searchConfigFields, getConfigSourceDocument, inspectSourcePlanModels, watchConfigChanges, listConfigSources, preflightConfigSource,
   listDefinitionSources, prepareConfigDefinitionCopy, previewConfigDefinitionSync, readConfigDefinitionSync, saveConfigSource } from '../../../../web/src/api/configSources.js';
 import { watchPluginConfigurationSchemas } from '../../../../web/src/api/pluginConfigurationSchemas.js';
 import { gateway } from '../../workspace/agentApi.js';
@@ -83,6 +84,15 @@ export class ConfigurationSourceOwner {
   list(signal?: AbortSignal) {
     return this.target.workspace_id ? listConfigSources(0, this.workspace, signal)
       : this.request<GatewayConfigSourcesDTO>(this.path(), { signal });
+  }
+  async searchFields(sourceKey: string, query: string, offset: number, signal: AbortSignal): Promise<ConfigFieldPageDTO> {
+    const params = new URLSearchParams({ query, offset: String(offset) });
+    const path = this.path(sourceKey, '/fields');
+    const page = this.target.workspace_id ? await searchConfigFields(this.workspace, sourceKey, params, signal)
+      : await this.request<ConfigFieldPageDTO>(path + (path.includes('?') ? '&' : '?') + params, { signal });
+    if (page.gateway_id !== this.target.gateway_id || (page.workspace_id ?? undefined) !== this.target.workspace_id
+      || page.source_key !== sourceKey) throw new Error(t('settings.source.receiptOwnerMismatch'));
+    return page;
   }
   async configurationSchemas(signal?: AbortSignal): Promise<PluginConfigurationSchemasDTO> {
     const { gateway_id, gateway_connection_id, workspace_id } = this.target;

@@ -1,4 +1,7 @@
 {
+  "quickAccess.settings.title": "查找设置",
+  "quickAccess.settings.more": "更多设置",
+  "quickAccess.settings.missing": "该来源尚未填写 {0}。",
   "usage.all": "全部",
   "usage.annual": "查看 Provider 年度用量",
   "usage.attempts": "{0} 次请求",

@@ -13,7 +13,9 @@
 - [x] 2.3 在 Windows 原生桌面核对任务栏数字及归零隐藏。
   - 2026-12-26 用户确认已在 hyf_win 人工检查任务栏徽标并认可本项验收。真实工作台计数变化与归零的自动化证据见 2.4。
 - [x] 2.4 真实 Workbench、Gateway、Backend 和两个独立 Chromium 上下文的 `run-e1730a52a1be`。在正文流仍受控暂停时切走，停留在其他 Thread 到执行结算会收到蓝点、任务栏 `1`；结算前切回则保持无蓝点和不增加计数。点回原 Thread 后任务栏恢复 `0`。`browser-view-sessions-result.json` 保留两轮模型调用与执行身份。
-- [ ] 2.5 在 hyf_win 验证后台通知与前台静默并采集原生截图。
+- [x] 2.5 在 hyf_win 验证后台通知与前台静默并采集原生截图。
+  - 2026-12-30，hyf_win 独立 Electron 45.1.0，使用当前 Workbench、正式主进程及 preload，测试制品单独指定名称、AppUserModelID 与激活器。隔离 Gateway、Backend 和模型回放通过真实消息入口结算，聚焦时系统通知 0 条，最小化后三次结算对应 3 条通知，WinRT 均为系统默认提示音。原生截图 `out/tests/temp/2026/12/30/openspec-convergence/artifacts/native-5.png`，系统抬头为 Electron。见同目录 `win-stack-01.log`、`win-job-{3,4,5,6}.json`、`win-fg-proof.log`、`win-results.log`。未实听，自动点击未找到匹配的控件，未验回焦及设置跳转。
+  - 首次使用安装版 EXE 的副本时，Electron 按 EXE 产品名写回了 Insiders 快捷方式和激活器。已恢复原启动器、参数、AppUserModelID 和 CLSID，并换用独立 Electron 复验。测试目录、快捷方式及激活器已清理，见 `win-end-first.log`、`win-cleanup.log`。
   - 2026-12-28 16:17 UTC，hyf_win 安装版为 Insiders 1.0.30，交互会话 1 仍同时运行 Explorer 与 LogonUI。已在确认无活动测试进程后移除本轮隔离目录，未干预用户桌面。见 `out/tests/temp/2026/12/27/continuation-merge/artifacts/{desktop1255,cleanup1255}.log`。安装版真实回复、回焦、设置跳转和实听仍待验证。
   - 2026-12-28 13:29 UTC，`hyf_win` 会话 1 仍有 LogonUI。此次真实 Chromium 与后端验收在隔离目录执行，未解锁或替换用户桌面。安装版通知点击回焦、设置跳转及实听仍未验。见 `out/tests/temp/2026/12/27/continuation-merge/artifacts/{sha1073,cleanup1074}.log`。
   - 2026-12-28 03:06–03:08 UTC，`hyf_win` 独立 Electron 45.1.0 窗口加载真实通知模块和 preload。可见且聚焦时接纳 0 条，隐藏后接纳 1 条，WinRT 核实系统默认提示音与静音各一次。系统横幅截图见 `out/tests/temp/2026/12/27/continuation-merge/artifacts/toast502/{toast507,toast505}.png`。只在本机识别本次测试标题后截取通知区域。系统抬头为 Electron，`status506.log` 证实它与已安装 Backyard Insiders 使用各自的快捷方式和激活器。`clear508.log` 和 `checked508.log` 确认临时资源已撤销。未实听，未在安装版核对真实回复结算、点击回焦和设置跳转。

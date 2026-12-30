@@ -211,6 +211,8 @@ def download_confirmation_preview(text: str) -> str:
         return ""
     try:
         receipt = json.loads(text)
+        if isinstance(receipt, dict) and receipt.get("status") == "success":
+            receipt = receipt["result"]
     except (json.JSONDecodeError, RecursionError):
         return ""
     return text if isinstance(receipt, dict) and receipt.get("state") == "awaiting_user_confirmation" else ""

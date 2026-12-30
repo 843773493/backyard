@@ -94,6 +94,7 @@ class WorkspaceServerFileSender:
     def __init__(self, owner: WorkspaceFileOperations) -> None:
         self.owner = owner
         self.active: dict[str, asyncio.Task[None] | None] = {}
+        self._stopping: set[str] = set()
 
     async def close(self) -> None:
         tasks = [task for task in self.active.values() if task is not None]
@@ -191,6 +192,10 @@ class WorkspaceServerFileSender:
         key = payload.intent.directory_key
         target_gateway = payload.target_gateway
         operation_id = payload.intent.client_operation_id
+        # 目标可能已发布暂停，源端仍在等待同一停止通知的响应。仅等待已停止发送的原任务。
+        if payload.resume and operation_id in self._stopping and (previous := self.active.get(operation_id)):
+            await asyncio.shield(previous)
+            self.owner.require_ready()
         if operation_id in self.active or len(self.active) >= MAX_CONCURRENT_SENDERS:
             raise WorkspaceFileOperationConflictError("服务器源传输已在准备或发送，请查询原任务")
         self.active[operation_id] = None
@@ -241,6 +246,7 @@ class WorkspaceServerFileSender:
 
     async def send(self, gateway: str, workspace: str, request_id: str, operation: str, sender: str,
                    tree: SourceTree) -> None:
+        operation_id = operation.rsplit("/", 1)[1]
         headers = {"X-Backyard-Upload-Sender": sender}
         try:
             async with self.client(gateway, workspace, request_id) as client:
@@ -265,6 +271,7 @@ class WorkspaceServerFileSender:
                     await self.request(client, operation + "/complete", headers=headers,
                                        timeout=UPLOAD_LONG_REQUEST_SECONDS + 30)
                 except (OSError, ValueError, httpx.HTTPError, WorkspaceFileOperationConflictError, asyncio.CancelledError) as error:
+                    self._stopping.add(operation_id)
                     try:
                         async def notify_target() -> None:
                             await self.request(client, operation + "/source-stopped", headers=headers, timeout=5)
@@ -274,7 +281,8 @@ class WorkspaceServerFileSender:
                     if not isinstance(error, asyncio.CancelledError):
                         logger.warning("服务器源传输中止: operation=%s request_id=%s", operation, request_id, exc_info=True)
         finally:
-            self.active.pop(operation.rsplit("/", 1)[1], None)
+            self._stopping.discard(operation_id)
+            self.active.pop(operation_id, None)
 
     @staticmethod
     async def read_part(stream: BinaryIO, remaining: int) -> AsyncIterator[bytes]:

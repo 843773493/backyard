@@ -34,7 +34,7 @@ def serialize_tool_value(value: object) -> str:
         return ""
     if isinstance(value, str):
         return value
-    return json.dumps(value, ensure_ascii=False, default=str)
+    return json.dumps(value, ensure_ascii=False, default=str, separators=(",", ":"))
 
 
 def extract_tool_result_text(output: object) -> str:

@@ -32,6 +32,7 @@ from app.agents.file_read_ahead import (
 )
 from app.agents.middleware_prompts import FILESYSTEM_TOOL_DESCRIPTIONS
 from app.agents.tool_invocation_context import tool_execution_boundary
+from app.agents.tool_result_text import model_tool_message
 from app.core.execution_identity import require_current_gateway_id
 from app.core.execution_pause import current_execution_pause, recheck_execution_pause
 from app.core.failures import (
@@ -445,13 +446,14 @@ def configure_workspace_filesystem_tools(
             _validate_glob_pattern(pattern)
         uri = resource_navigation.input_uri(path or ".")
         overview = tool_name == "glob" and pattern is None
-        empty = ToolMessage(content="", name=tool_name, tool_call_id=runtime.tool_call_id, status="success")
+        # 资源端按紧凑 JSON 逐项计费。只扣除将被实际结果替换的 null 四个字节。
+        empty = model_tool_message(ToolMessage(content="null", name=tool_name, tool_call_id=runtime.tool_call_id))
         return ResourceNavigationRequest(
             uri=uri, operation="list" if overview else "search", query=pattern,
             search_mode="path" if overview else "glob" if tool_name == "glob" else "content",
             file_glob=glob, limit=limit, cursor=cursor, timeout_ms=10000, scan_limit=50000,
             max_response_bytes=search_byte_limit, max_bytes=10 * 1024 * 1024, max_snippet_bytes=512,
-            response_envelope_bytes=len(empty.model_dump_json().encode()) - 2,
+            response_envelope_bytes=len(empty.model_dump_json().encode()) - len(b"null") - 2,
             read_rules=read_rules(),
             search_options=None if overview else ResourceNavigationSearchOptions(
                 ignore_mode=ignore_mode, content_output=output_mode if tool_name == "grep" else "content",
@@ -462,7 +464,7 @@ def configure_workspace_filesystem_tools(
                        runtime: ToolRuntime[None, FilesystemState]) -> ToolMessage:
         message = ToolMessage(content=result.model_dump_json(), name=tool_name,
             tool_call_id=runtime.tool_call_id, status="success")
-        if len(message.model_dump_json().encode()) > search_byte_limit:
+        if len(model_tool_message(message).model_dump_json().encode()) > search_byte_limit:
             raise ResourceFileOperationError("output_limit_exceeded", "搜索回执超过最终字节预算", reason="response_byte_limit")
         return message
 

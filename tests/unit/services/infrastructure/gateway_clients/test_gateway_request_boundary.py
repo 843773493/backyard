@@ -9,6 +9,7 @@ import pytest
 _PROTOCOLS = {
     "gateway_client_common.py": {"__init__", "resolve_gateway_url", "request", "headers"},
     "config_service/config_runtime_accessors.py": {"get_gateway_connection_url"},
+    "gateway_channel_client.py": {"_binding_frames"},
     "gateway_session_context_client.py": {"history_evidence_changes"},
     "gateway_search/client.py": {"search"},
     "gateway_plugin_transport.py": {"observe"},

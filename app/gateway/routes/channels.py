@@ -33,6 +33,8 @@ from app.gateway.server.service_plugin_proxy import plugin_events_response
 from app.gateway.server.service_plugins import relay_http_error
 from app.protocol.event_stream import (
     EVENT_HEARTBEAT_INTERVAL_SECONDS,
+    EVENT_MEDIA_TYPE,
+    EVENT_NO_CACHE_HEADERS,
     encode_event,
     stream_events_with_heartbeat,
 )
@@ -336,7 +338,26 @@ async def thread_context(payload: ChannelThreadContextRequest, request: Request,
         result = service.thread_context(payload)
     except (ValueError, ConfigConflictError) as error:
         raise _channel_error(error) from error
-    return APIResponse(data=result, request_id=get_request_id(request))
+    if request.headers.get("accept") != EVENT_MEDIA_TYPE:
+        return APIResponse(data=result, request_id=get_request_id(request))
+
+    # 首次读取与取得通知句柄之间没有 await，首帧发出前发生的变化也不会丢失。
+    initial_change = service.changed
+
+    async def bindings() -> AsyncIterator[str]:
+        previous, changed = result, initial_change
+        yield encode_event("bindings", previous)
+        while True:
+            await changed.wait()
+            changed = service.changed
+            current = service.thread_context(payload)
+            if current != previous:
+                yield encode_event("bindings", current)
+                previous = current
+
+    return StreamingResponse(stream_events_with_heartbeat(
+        bindings(), heartbeat_interval_seconds=EVENT_HEARTBEAT_INTERVAL_SECONDS, close_source_on_exit=True,
+    ), media_type=EVENT_MEDIA_TYPE, headers=EVENT_NO_CACHE_HEADERS)
 
 
 @router.post("/api/gateway/internal/channels/send", include_in_schema=False,

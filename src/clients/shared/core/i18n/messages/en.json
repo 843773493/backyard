@@ -378,7 +378,6 @@
   "chat.contextNotice.terminalCompleted": "Terminal command finished",
   "chat.contextNotice.mcpCompleted": "MCP connection completed",
   "chat.contextNotice.executionResume": "Execution resume",
-  "chat.contextNotice.channelMessage": "Channel message",
   "chat.contextNotice.runtimeStateChanged": "Source state changed",
   "chat.contextNotice.debugAction": "Debug action",
   "chat.contextNotice.limited": "Additional context events are available in the model request log.",

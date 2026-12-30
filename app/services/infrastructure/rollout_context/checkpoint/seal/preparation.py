@@ -11,6 +11,7 @@ from typing import Literal, cast
 
 from langchain_core.messages import BaseMessage
 
+from app.agents.channel_context import install_channel_context
 from app.agents.provider_capabilities import (
     ProviderInputRequirements,
     detect_wire_input_capabilities,
@@ -622,6 +623,7 @@ def prepare_context_or_reuse_seal(
                 if (rebuild is not None or context_source_manager.needs_runtime_source_restore()
                         or (not continuing and any(state.source_kind == "runtime_state" for state in controls))):
                     owner.install_runtime_context_sources(session_id, thread_id, context_source_manager, rebuild=rebuild)
+                install_channel_context(context_source_manager, session_id, thread_id, rebuild)
                 memory_view = owner.read_memory_view() if owner.read_memory_view is not None else None
                 if memory_view is not None:
                     install_memory_context_source(
@@ -828,7 +830,8 @@ def prepare_context_or_reuse_seal(
                     predecessors = (previous,) if retained is previous else (previous, retained)
                     # 未曾被目标跟踪的来源不能仅凭历史登记获得当前资格。
                     resource_kinds = frozenset(family.source_kind for family in owner.frozen_context_sources)
-                    managed_kinds = resource_kinds | {MEMORY_CONTEXT_SOURCE.source_kind, USER_INSTRUCTIONS_KIND}
+                    managed_kinds = resource_kinds | {MEMORY_CONTEXT_SOURCE.source_kind, USER_INSTRUCTIONS_KIND,
+                                                      "channel_rules", "channel_bindings"}
                     unbound = set()
                     for snapshot in predecessors:
                         if snapshot is None:

@@ -1,11 +1,18 @@
 """受信 Thread 经原 Gateway 连接读取绑定和发送；不维护消息队列或重试。"""
 from __future__ import annotations
 
+import asyncio
+from collections.abc import AsyncGenerator
+from contextlib import aclosing
 from typing import TypeVar
 
+import httpx
+from backyard_plugin_sdk.request_context import require_current_request_id
 from pydantic import BaseModel
 
 from app.core.execution_identity import require_current_gateway_id
+from app.protocol.event_stream import EVENT_MEDIA_TYPE
+from app.protocol.realtime import REALTIME_STALL_SECONDS, RealtimeLines, realtime_frame
 from app.schemas.gateway.channels import (
     ChannelBindingTarget,
     ChannelMessageSendRequest,
@@ -31,7 +38,8 @@ class ChannelSendRejected(ValueError):
 
 
 class GatewayChannelClient:
-    def __init__(self, *, workspace_id: str, requests: GatewayRequests) -> None:
+    def __init__(self, *, workspace_id: str, requests: GatewayRequests, observations: httpx.AsyncClient) -> None:
+        self._observations = observations
         self.workspace_id = workspace_id
         self._requests = requests
 
@@ -70,6 +78,42 @@ class GatewayChannelClient:
         if result.owner != payload.owner:
             raise ValueError("通道绑定投影不属于当前 Thread")
         return result
+
+    async def observe(self, payload: ChannelThreadContextRequest) -> AsyncGenerator[ChannelThreadContextDTO]:
+        async with aclosing(self._binding_frames(payload)) as frames:
+            async with asyncio.timeout_at(self._requests.deadline()):
+                first = await anext(frames)
+            yield first
+            async for frame in frames:
+                yield frame
+
+    async def _binding_frames(self, payload: ChannelThreadContextRequest) -> AsyncGenerator[ChannelThreadContextDTO]:
+        request_id = require_current_request_id("通道绑定观察")
+        connection = self._requests.connection
+        timeout = httpx.Timeout(connection.resolve_timeout_seconds(), read=REALTIME_STALL_SECONDS + 5)
+        async with self._observations.stream(
+            "POST", connection.resolve_gateway_url() + "/api/gateway/internal/channels/context",
+            headers=self._requests.headers(request_id, {"Accept": EVENT_MEDIA_TYPE}),
+            json=payload.model_dump(mode="json"), timeout=timeout,
+        ) as response:
+            response.raise_for_status()
+            if (response.headers.get("X-Request-ID") != request_id
+                    or response.headers.get("content-type", "").partition(";")[0] != EVENT_MEDIA_TYPE):
+                raise ValueError("通道绑定观察的请求身份或协议不符")
+            lines = RealtimeLines()
+            async for chunk in response.aiter_bytes():
+                for line in lines.feed(chunk):
+                    frame = realtime_frame(line)
+                    if frame["type"] == "heartbeat":
+                        continue
+                    if frame.get("event") != "bindings":
+                        raise ValueError("通道绑定观察收到非法事件")
+                    snapshot = ChannelThreadContextDTO.model_validate(frame["data"])
+                    if snapshot.owner != payload.owner:
+                        raise ValueError("通道绑定观察与当前 Thread 不符")
+                    yield snapshot
+            lines.finish()
+            raise ConnectionError("通道绑定观察已断开")
 
     async def send(self, payload: ChannelMessageSendRequest) -> ChannelMessageSendResult:
         result = await self._request(GatewayCall.POST, "send", payload, ChannelMessageSendResult)

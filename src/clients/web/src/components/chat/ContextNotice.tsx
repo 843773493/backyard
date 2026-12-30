@@ -47,7 +47,6 @@ const NOTICE_NAMES: Readonly<Record<string, string>> = {
   terminal_execution_completed: "terminalCompleted",
   mcp_connection_completed: "mcpCompleted",
   execution_resume: "executionResume",
-  channel_message_source: "channelMessage",
   runtime_state_changed: "runtimeStateChanged",
   debug_user_action: "debugAction",
   checkpoint_reminder: "interruption",

@@ -10,8 +10,8 @@ description: 向当前 Thread 已绑定的 QQ、飞书及其它聊天通道发�
 
 - 通道输入开始处理、取得重要进展、遇到阻塞及完成时主动发送，让用户及时看到状态。
 - 工作台输入或已有任务也可按任务意图主动通知已绑定聊天；不要无条件外发每次工作台回答。
-- `text` 是本次消息；`target` 从当前通道上下文复制完整聊天身份和 binding_revision。
-- 省略 target 默认本次来源；无来源时仅一个绑定可默认，多个绑定必须显式选择。来源失效不能自动换聊天。
+- `text` 是本次消息；`target` 从当前通道上下文复制绑定短引用。
+- 省略 target 默认本次同一来源聊天；不同来源聊天须显式选择；无来源时仅一个绑定可默认，多个绑定必须显式选择。来源失效不能自动换聊天。
 - 一次只发一个聊天；有语义先后顺序的消息串行，无依赖工具可以并行。普通 final 不会自动发送。
 - 只发送面向用户的进展、问题和结论，不发送内部推理、秘密或原始工具日志。
 - sent 表示平台接受，不表示用户已读；failed 是明确拒绝；partial 仅部分发送；unknown 无法确定。
@@ -24,119 +24,6 @@ description: 向当前 Thread 已绑定的 QQ、飞书及其它聊天通道发�
 {
   "tool_name": "send_channel_message",
   "arguments_schema": {
-    "$defs": {
-      "ChannelChatIdentity": {
-        "additionalProperties": false,
-        "properties": {
-          "provider": {
-            "$ref": "#/$defs/ChannelProviderIdentity"
-          },
-          "account_id": {
-            "minLength": 1,
-            "title": "Account Id",
-            "type": "string"
-          },
-          "tenant_id": {
-            "anyOf": [
-              {
-                "minLength": 1,
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Tenant Id"
-          },
-          "conversation_kind": {
-            "enum": [
-              "direct",
-              "group"
-            ],
-            "title": "Conversation Kind",
-            "type": "string"
-          },
-          "conversation_id": {
-            "minLength": 1,
-            "title": "Conversation Id",
-            "type": "string"
-          },
-          "topic_id": {
-            "anyOf": [
-              {
-                "minLength": 1,
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Topic Id"
-          }
-        },
-        "required": [
-          "provider",
-          "account_id",
-          "conversation_kind",
-          "conversation_id"
-        ],
-        "title": "ChannelChatIdentity",
-        "type": "object"
-      },
-      "ChannelProviderIdentity": {
-        "additionalProperties": false,
-        "properties": {
-          "package_id": {
-            "minLength": 1,
-            "title": "Package Id",
-            "type": "string"
-          },
-          "package_version": {
-            "title": "Package Version",
-            "type": "string"
-          },
-          "plugin_id": {
-            "minLength": 1,
-            "title": "Plugin Id",
-            "type": "string"
-          },
-          "provider_id": {
-            "minLength": 1,
-            "title": "Provider Id",
-            "type": "string"
-          }
-        },
-        "required": [
-          "package_id",
-          "package_version",
-          "plugin_id",
-          "provider_id"
-        ],
-        "title": "ChannelProviderIdentity",
-        "type": "object"
-      },
-      "ChannelReplyTarget": {
-        "additionalProperties": false,
-        "properties": {
-          "chat": {
-            "$ref": "#/$defs/ChannelChatIdentity"
-          },
-          "binding_revision": {
-            "minimum": 1,
-            "title": "Binding Revision",
-            "type": "integer"
-          }
-        },
-        "required": [
-          "chat",
-          "binding_revision"
-        ],
-        "title": "ChannelReplyTarget",
-        "type": "object"
-      }
-    },
     "additionalProperties": false,
     "properties": {
       "text": {
@@ -148,14 +35,17 @@ description: 向当前 Thread 已绑定的 QQ、飞书及其它聊天通道发�
       "target": {
         "anyOf": [
           {
-            "$ref": "#/$defs/ChannelReplyTarget"
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
           },
           {
             "type": "null"
           }
         ],
         "default": null,
-        "description": "从当前通道上下文复制完整 chat 与 binding_revision；多绑定且无来源时必须选择。"
+        "description": "当前通道绑定列表中的短引用。多个来源聊天或无来源且多绑定时必须选择。",
+        "title": "Target"
       }
     },
     "required": [

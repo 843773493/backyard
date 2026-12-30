@@ -191,6 +191,18 @@ class RuntimeExecutionOwnerMixin:
             session_id, thread_id, operation_id, expected_message_id=expected_message_id,
         )
 
+    def adopted_channel_steering(self, admission: ExecutionAdmission, model_call_id: str | None) -> list[str]:
+        """用首次采用的 assembly 截断到发出工具的请求。收尾时释放整次执行已采用的来源。"""
+        with self._storage.storage.read_connection(admission.session_id, admission.thread_id) as connection:
+            rows = connection.execute(
+                "SELECT DISTINCT q.composer_operation_id FROM execution_queue q "
+                "JOIN model_calls m ON m.assembly_id=q.composer_assembly_id AND m.execution_id=q.composer_target_execution_id "
+                "WHERE q.composer_target_execution_id=? AND q.composer_operation_id GLOB 'channel_*' "
+                "AND (? IS NULL OR m.attempt <= (SELECT attempt FROM model_calls WHERE model_call_id=? AND execution_id=?))",
+                (admission.execution_id, model_call_id, model_call_id, admission.execution_id),
+            )
+            return [row[0] for row in rows]
+
     def thread_has_pending_execution_work(self, session_id: str, thread_id: str) -> bool:
         return self._storage.executions.thread_has_pending_execution_work(session_id, thread_id)
 

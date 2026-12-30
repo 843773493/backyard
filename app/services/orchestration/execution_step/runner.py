@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 from backyard_plugin_sdk.lifecycle import run_cleanup_shielded
 from langchain_core.messages import HumanMessage
 
-from app.agents.channel_context import register_channel_context
+from app.agents.channel_context import ChannelExecution, current_channels
 from app.agents.checkpoint_recovery import (
     GRAPH_EXECUTION_METADATA,
     GRAPH_RECOVERY_SHAPE_METADATA,
@@ -87,7 +87,10 @@ from app.domain.itemized.resource_activation import (
 from app.domain.model_plan import ExecutionModelPlanBinding
 from app.runtime.agent_runtime import AGENT_GRAPH_RECURSION_LIMIT
 from app.schemas.event import ModelTokenUsagePayload
-from app.schemas.gateway.channels import ChannelThreadContextRequest
+from app.schemas.gateway.channels import (
+    ChannelThreadContextDTO,
+    ChannelThreadContextRequest,
+)
 from app.schemas.internal_v2.message import AttachmentRef
 from app.services.business.message_display import DISPLAY_CONTENT_METADATA_KEY
 from app.services.infrastructure.config.state import (
@@ -433,7 +436,7 @@ class StepRunner:
         settled = protected_operations_settled or asyncio.Event()
         admission: ExecutionAdmission | None = None
         channel_request = channel_source_request = None
-        channel_read = None
+        channel_read = channel_token = channels = None
         message_stream_writer: MessageStreamWriter | None = None
         message_stream_runtime: MessageStreamRuntime | None = None
         input_checkpoint_task: asyncio.Task[AcceptedExecutionInput] | None = None
@@ -544,8 +547,13 @@ class StepRunner:
                 channel_request = ChannelThreadContextRequest(
                     owner=self.ports.gateway_channel_client.owner(session_id, thread_id),
                     source_operation_id=admission_idempotency_key)
+                channels = ChannelExecution(
+                    projection=ChannelThreadContextDTO(owner=channel_request.owner, bindings=[]),
+                    steering_operations=lambda call: checkpointer.adopted_channel_steering(admission, call),
+                )
                 if "send_channel_message" in policy_enabled_custom_tool_names:
-                    channel_read = asyncio.create_task(self.ports.gateway_channel_client.context(channel_request))
+                    channels.observe = lambda: self.ports.gateway_channel_client.observe(channel_request)
+                    channel_read = asyncio.create_task(channels.prepare())
 
             # 原 worker 在同一快照核对准入、根消息与队列后即可建立展示流，剩余图读取和
             # 持久提交继续在该 worker 完成。读取失败或取消不得遗留等待者或未回收的流。
@@ -586,10 +594,10 @@ class StepRunner:
             if plan_binding is None or plan_binding["model_plan_id"] != queue_record.input.model_plan_id:
                 raise CheckpointRecoveryRejectedError("原执行缺少一致的冻结模型方案，拒绝改投当前配置")
             model_plan_token = set_current_model_plan_binding(plan_binding)
-            if channel_read is not None:
-                register_channel_context(
-                    checkpointer=checkpointer, admission=admission, projection=await channel_read,
-                )
+            if channels is not None:
+                if channel_read is not None:
+                    await channel_read
+                channel_token = current_channels.set(channels)
 
             if admission.execution_origin == "internal":
                 interrupt = await asyncio.to_thread(checkpointer.internal_execution_interrupt, admission)
@@ -909,6 +917,8 @@ class StepRunner:
             # ContextVar token 必须由创建它的原 task 复原；异步资源清理由独立 task 排空。
             if activation_token is not None:
                 reset_current_execution_resource_activation(activation_token)
+            if channel_token is not None:
+                current_channels.reset(channel_token)
             if model_plan_token is not None:
                 reset_current_model_plan_binding(model_plan_token)
             if execution_admission_token is not None:
@@ -931,6 +941,8 @@ class StepRunner:
                 reset_active_tool_name(active_tool_name_token)
 
             async def release_resources() -> None:
+                if channels is not None:
+                    await channels.aclose()
                 await observations.aclose()
                 if message_stream_writer is not None:
                     await message_stream_writer.finish_delivery()
@@ -949,6 +961,11 @@ class StepRunner:
                     # 执行任务已排空；Turn 清理错误仍传播，但不得遗失 thread 使用权。
                     if runtime_lease is not None:
                         runtime_lease.release()
+                    if channels is not None and channels.projection.bindings:
+                        for operation in await asyncio.to_thread(channels.steering_operations, None):
+                            await self.ports.gateway_channel_client.release_source(ChannelThreadContextRequest(
+                                owner=channels.projection.owner, source_operation_id=operation,
+                            ))
                     if channel_source_request is not None:
                         await self.ports.gateway_channel_client.release_source(channel_source_request)
 

@@ -21,6 +21,7 @@ from app.domain.itemized.records import (
     task_input_notice,
 )
 from app.prompting import PromptSection, internal_message_factory
+from app.prompting.factory import channel_input_marker
 from app.prompting.validation import internal_prompt_metadata, validate_internal_message
 from app.services.mapping.itemized.carrier_dedup import (
     projection_message_group_id as _projection_message_group_id,
@@ -266,6 +267,22 @@ def project_runtime_notice(item: CanonicalItemRecord) -> HumanMessage:
     return HumanMessage(content=_message_content(content), id=_message_id(item), response_metadata=metadata)
 
 
+def project_user_input(item: CanonicalItemRecord, payload: object) -> object:
+    """只投影准入核过的绑定代次。历史正文、附件和队列原文不变。"""
+    annotations = item.extensions.get("backyard.checkpoint.annotations", {}).get("value", {})
+    reference = annotations.get("channel_reference")
+    if not reference:
+        return payload
+    marker = channel_input_marker(reference, annotations["channel_source"]["sender_name"])
+    if isinstance(payload, str):
+        return f"{marker}\n{payload}"
+    if isinstance(payload, Mapping) and "attachments" in payload:
+        return {**payload, "content": project_user_input(item, payload["content"])}
+    if isinstance(payload, list):
+        return [{"type": "text", "text": marker}, *payload]
+    raise ValueError("通道消息缺少可投影正文")
+
+
 def project_canonical_items(
     items: Sequence[CanonicalItemRecord],
     *,
@@ -287,7 +304,9 @@ def project_canonical_items(
         if item.semantic_kind == SemanticKind.USER_INPUT:
             messages.append(
                 HumanMessage(
-                    content=_message_content(item.payload["content"] if isinstance(item.payload, Mapping) and "attachments" in item.payload else item.payload), id=_message_id(item)
+                    content=_message_content(project_user_input(item,
+                        item.payload["content"] if isinstance(item.payload, Mapping) and "attachments" in item.payload else item.payload,
+                    )), id=_message_id(item)
                 )
             )
             continue

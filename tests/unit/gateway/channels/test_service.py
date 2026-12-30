@@ -641,8 +641,9 @@ def sending_service(channel_service, channel_chat):
 async def test_tool_send_waits_for_all_receipts_without_local_quota(sending_service, channel_state, channel_chat, binding_target):
     from app.schemas.gateway.channels import ChannelMessageSendRequest
     service, runtime = sending_service
-    channel_state.bind(chat=channel_chat, target=binding_target, expected_revision=0)
+    binding, _ = channel_state.bind(chat=channel_chat, target=binding_target, expected_revision=0)
     request = ChannelMessageSendRequest(owner=binding_target, source_operation_id="workbench",
+        unique_binding_revision=binding.revision,
         operation_id="model-call-1-tool-call", text="abc" * 10)
     result = await service.send_message(request)
     assert result.delivery.status == "sent" and result.delivery.sent_segments == 10
@@ -660,7 +661,7 @@ async def test_send_keeps_first_receipt_when_original_registration_is_replaced(
     from app.schemas.gateway.channels import ChannelMessageSendRequest
 
     service, runtime = sending_service
-    channel_state.bind(chat=channel_chat, target=binding_target, expected_revision=0)
+    binding, _ = channel_state.bind(chat=channel_chat, target=binding_target, expected_revision=0)
     original = _runtime_target()
     replacement = original.model_copy(update={"instance_id": "replacement", "registration_id": "new-registration"})
     active = original
@@ -680,6 +681,7 @@ async def test_send_keeps_first_receipt_when_original_registration_is_replaced(
     runtime.require_target.side_effect = require_target
     runtime.send_segment.side_effect = confirm_first_segment
     request = ChannelMessageSendRequest(owner=binding_target, source_operation_id="workbench",
+        unique_binding_revision=binding.revision,
         operation_id="send-before-replacement", text="first then more")
     result = await service.send_message(request)
     assert result.delivery.status == "partial"
@@ -713,7 +715,7 @@ async def test_source_replies_forward_shared_sequence_across_calls_and_segments(
 async def test_duplicate_waiter_cancellation_does_not_cancel_original(sending_service, channel_state, channel_chat, binding_target):
     from app.schemas.gateway.channels import ChannelMessageSendRequest
     service, runtime = sending_service
-    channel_state.bind(chat=channel_chat, target=binding_target, expected_revision=0)
+    binding, _ = channel_state.bind(chat=channel_chat, target=binding_target, expected_revision=0)
     original_send = runtime.send_segment.side_effect
     started, release = asyncio.Event(), asyncio.Event()
     async def blocked(**values):
@@ -721,7 +723,8 @@ async def test_duplicate_waiter_cancellation_does_not_cancel_original(sending_se
         await release.wait()
         return await original_send(**values)
     runtime.send_segment.side_effect = blocked
-    request = ChannelMessageSendRequest(owner=binding_target, source_operation_id="workbench", operation_id="one", text="abc")
+    request = ChannelMessageSendRequest(owner=binding_target, source_operation_id="workbench",
+        unique_binding_revision=binding.revision, operation_id="one", text="abc")
     first = asyncio.create_task(service.send_message(request))
     await started.wait()
     duplicate = asyncio.create_task(service.send_message(request))
@@ -762,9 +765,10 @@ async def test_accepted_input_never_observes_final(sending_service, channel_stat
 async def test_stop_rejects_new_call_then_restart_allows_proactive_send(sending_service, channel_state, channel_chat, binding_target):
     from app.schemas.gateway.channels import ChannelMessageSendRequest
     service, runtime = sending_service
-    channel_state.bind(chat=channel_chat, target=binding_target, expected_revision=0)
+    binding, _ = channel_state.bind(chat=channel_chat, target=binding_target, expected_revision=0)
     service.configuration.account.return_value = _account(connect_enabled=False)
-    request = ChannelMessageSendRequest(owner=binding_target, source_operation_id="workbench", operation_id="stopped", text="abc")
+    request = ChannelMessageSendRequest(owner=binding_target, source_operation_id="workbench",
+        unique_binding_revision=binding.revision, operation_id="stopped", text="abc")
     assert (await service.send_message(request)).delivery.status == "failed"
     runtime.send_segment.assert_not_awaited()
     service.configuration.account.return_value = _account(connect_enabled=True)
@@ -775,7 +779,7 @@ async def test_stop_rejects_new_call_then_restart_allows_proactive_send(sending_
 async def test_waiting_sender_timeout_does_not_cancel_previous_operation(sending_service, channel_state, channel_chat, binding_target):
     from app.schemas.gateway.channels import ChannelMessageSendRequest
     service, runtime = sending_service
-    channel_state.bind(chat=channel_chat, target=binding_target, expected_revision=0)
+    binding, _ = channel_state.bind(chat=channel_chat, target=binding_target, expected_revision=0)
     original_send = runtime.send_segment.side_effect
     started, release = asyncio.Event(), asyncio.Event()
     async def blocked(**values):
@@ -783,7 +787,8 @@ async def test_waiting_sender_timeout_does_not_cancel_previous_operation(sending
         await release.wait()
         return await original_send(**values)
     runtime.send_segment.side_effect = blocked
-    first_request = ChannelMessageSendRequest(owner=binding_target, source_operation_id="workbench", operation_id="first", text="abc")
+    first_request = ChannelMessageSendRequest(owner=binding_target, source_operation_id="workbench",
+        unique_binding_revision=binding.revision, operation_id="first", text="abc")
     first = asyncio.create_task(service.send_message(first_request))
     await started.wait()
     second = await service.send_message(first_request.model_copy(update={"operation_id": "second", "timeout_ms": 5}))
@@ -800,7 +805,7 @@ async def test_cancel_before_sender_starts_releases_unsent_operation(
 ):
     from app.schemas.gateway.channels import ChannelMessageSendRequest
     service, runtime = sending_service
-    channel_state.bind(chat=channel_chat, target=binding_target, expected_revision=0)
+    binding, _ = channel_state.bind(chat=channel_chat, target=binding_target, expected_revision=0)
     create_task = asyncio.create_task
 
     def cancel_sender(coro, *, name=None):
@@ -811,6 +816,7 @@ async def test_cancel_before_sender_starts_releases_unsent_operation(
 
     monkeypatch.setattr(asyncio, "create_task", cancel_sender)
     request = ChannelMessageSendRequest(owner=binding_target, source_operation_id="workbench",
+        unique_binding_revision=binding.revision,
         operation_id="cancel-before-start", text="abc")
     with pytest.raises(asyncio.CancelledError):
         await service.send_message(request)

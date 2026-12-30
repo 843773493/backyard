@@ -162,12 +162,25 @@ class ChannelBindingRequestTarget(_ChannelValue):
         )
 
 
+def channel_reference(owner: ChannelBindingTarget, revision: int) -> str:
+    """绑定代次在整个 Gateway 内单调递增。附加目标指纹，防止跨端复制同号引用。"""
+    from hashlib import blake2s
+
+    scope = blake2s(owner.model_dump_json().encode(), digest_size=6).hexdigest()
+    return f"ch{scope}-{revision:x}"
+
+
 class ChannelBindingDTO(_ChannelValue):
     chat: ChannelChatIdentity
     target: ChannelBindingTarget
     revision: int = Field(ge=1)
     created_at: str = Field(min_length=1)
     updated_at: str = Field(min_length=1)
+
+
+    @property
+    def reference(self) -> str:
+        return channel_reference(self.target, self.revision)
 
 
 class ChannelRegistrationCandidateDTO(_ChannelValue):
@@ -494,9 +507,12 @@ class ChannelThreadContextDTO(_ChannelValue):
     source: ChannelReplyTarget | None = None
     source_message_id: str | None = Field(default=None, min_length=1)
     source_sender: ChannelRuntimeSender | None = None
+    display_names: dict[str, str] = Field(default_factory=dict)
 
 
 class ChannelMessageSendRequest(ChannelThreadContextRequest):
+    steering_operation_ids: list[str] = Field(default_factory=list)
+    unique_binding_revision: int | None = Field(default=None, ge=1)
     recovery: bool = False
     timeout_ms: int | None = Field(default=None, gt=0)
     operation_id: str = Field(min_length=1, max_length=200)

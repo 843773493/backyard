@@ -54,7 +54,7 @@ from app.domain.itemized.identity.tool_call_identity import (
     provider_tool_call_id,
     software_tool_operation_id,
 )
-from app.schemas.gateway.channels import ChannelMessageSendRequest
+from app.schemas.gateway.channels import ChannelMessageSendRequest, channel_reference
 from app.schemas.internal_v2.text_mutation import (
     TextMutationReceiptDTO,
 )
@@ -763,7 +763,7 @@ def _channel_cancelled_result(error: BaseException | None) -> str | None:
         return None
     original = error.args[0]
     return json.dumps({"status": "unknown", "operation_id": original.operation_id,
-        "target": original.target.model_dump(mode="json") if original.target else None,
+        "target": channel_reference(original.owner, original.target.binding_revision) if original.target else None,
         "failure": {"code": "channel_send_interrupted", "message": "发送结果未确认，不要自动重发", "retryable": False},
     }, ensure_ascii=False)
 

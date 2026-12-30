@@ -348,7 +348,7 @@ class ContextSourceVersionsStorageMixin:
         # 来源仍不跟踪。Skill 等显式激活来源冻结为不跟踪，不从当前正文恢复。
         connection.execute(
             "UPDATE context_source_control_states SET tracking_status = "
-            "CASE WHEN source_kind IN ('workspace_agents','user_instructions','agent_memory','csm_protocol','agent_instructions',"
+            "CASE WHEN source_kind IN ('workspace_agents','user_instructions','agent_memory','channel_rules','channel_bindings','csm_protocol','agent_instructions',"
             "'runtime_identity','team_coordination_policy','todo-list','skill_catalog_metadata',"
             "'filesystem-rules','compact-tool-usage','fork_branch','persistent_task_policy','mcp_tool_catalog') "
             "THEN tracking_status ELSE 'untracked' END, "

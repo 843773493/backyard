@@ -221,13 +221,6 @@ TAG_SPECS = (
         "system_reminder",
     ),
     PromptTagSpec(
-        "channel_source",
-        PromptTrustLevel.untrusted_data,
-        PromptContentCodec.json,
-        PromptPlacement.internal_human,
-        "system_reminder",
-    ),
-    PromptTagSpec(
         "untrusted_instructions",
         PromptTrustLevel.untrusted_data,
         PromptContentCodec.text,
@@ -259,9 +252,6 @@ TAG_SPECS = (
 
 
 INTERNAL_MESSAGE_KIND_SPECS = (
-    InternalMessageKindSpec(
-        "channel_message_source", frozenset({"channel_source"}), frozenset({"channel_source"}),
-    ),
     InternalMessageKindSpec(
         "goal_state",
         frozenset({"control_context", "untrusted_objective"}), frozenset({"control_context"}),

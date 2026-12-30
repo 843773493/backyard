@@ -609,26 +609,33 @@ class ChannelStateOwner:
                 if existing.target != request.owner:
                     raise ConfigConflictError("通道发送 operation 不属于当前 Thread")
                 return state, (existing, False), False
-            source = next((source for source in state.sources.values()
-                           if source.operation_id == request.source_operation_id and source.target == request.owner), None)
+            operations = set(request.steering_operation_ids)
+            if request.source_operation_id.startswith("channel_"):
+                operations.add(request.source_operation_id)
+            sources = [entry for entry in state.sources.values()
+                       if entry.target == request.owner and entry.operation_id in operations]
             selected = request.target
-            if source is None and selected is None and request.source_operation_id.startswith("channel_"):
-                raise ConfigConflictError("原通道来源已释放或不属于此 Thread，不能重新选择默认目标")
-            if selected is None and source is not None:
-                selected = ChannelReplyTarget(chat=source.chat, binding_revision=source.binding_revision)
+            if selected is None and operations:
+                if len(sources) != len(operations):
+                    raise ConfigConflictError("原通道来源已释放或不属于此 Thread，不能重新选择默认目标")
+                if len({(entry.chat.stable_key, entry.binding_revision) for entry in sources}) != 1:
+                    raise ConfigConflictError("本次输入来自多个聊天，请显式选择 target")
+                selected = ChannelReplyTarget(chat=sources[0].chat, binding_revision=sources[0].binding_revision)
             if selected is None:
                 candidates = [binding for binding in state.bindings.values() if binding.target == request.owner]
-                if len(candidates) != 1:
-                    raise ConfigConflictError("当前 Thread 没有唯一通道绑定，请显式选择有效 target")
+                if len(candidates) != 1 or candidates[0].revision != request.unique_binding_revision:
+                    raise ConfigConflictError("当前 Thread 没有与原请求一致的唯一通道绑定，请显式选择有效 target")
                 binding = candidates[0]
             else:
                 binding = state.bindings.get(chat_state_key(selected.chat))
                 if binding is None or binding.revision != selected.binding_revision or binding.target != request.owner:
                     raise ConfigConflictError("通道 target 已失效或不属于当前 Thread，请重新选择")
-            same_source = source is not None and chat_state_key(source.chat) == chat_state_key(binding.chat)
+            matching = [entry for entry in sources if entry.chat.stable_key == binding.chat.stable_key
+                        and entry.binding_revision == binding.revision]
+            reply = matching[0].source_message_id if len(matching) == 1 and len(sources) == len(operations) else None
             item = _StoredDelivery(
                 delivery=ChannelDeliveryDTO(
-                    source_message_id=source.source_message_id if same_source else None,
+                    source_message_id=reply,
                     chat=binding.chat, operation_id=key, status="unknown" if request.recovery else "sending",
                     sent_segments=0, total_segments=total_segments, updated_at=utc_now_text(),
                     failure=ChannelFailureDTO(code="send_history_unavailable",

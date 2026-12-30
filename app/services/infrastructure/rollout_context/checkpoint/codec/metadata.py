@@ -57,7 +57,7 @@ ANNOTATION_FIELDS = (
     "goal_id", "goal_continuation", "goal_objective", "goal_budget_limited", "goal_objective_updated", "goal_control_revision",
     "backyard_generation_run_id", "backyard_generator_id", "backyard_generation_phase",
     "attempt", "missing_tools", "source_address", "target", "communication_id", "kind", "reply_required", "reply_to_communication_id",
-    "source", "channel_source",
+    "source", "channel_source", "channel_reference",
     "tool_name",
     "task_id", "task_revision", "task_check_only", "task_run_id",
     "interrupted_at",
@@ -157,7 +157,7 @@ def project_annotations(item: CanonicalItemRecord) -> dict[str, object]:
     }}
     provenance = {
         key: result[key]
-        for key in ("source", "channel_source", "parent_session_id", "parent_thread_id", "source_address", "target", "communication_id", "kind", "reply_required", "reply_to_communication_id")
+        for key in ("source", "channel_source", "channel_reference", "parent_session_id", "parent_thread_id", "source_address", "target", "communication_id", "kind", "reply_required", "reply_to_communication_id")
         if key in result
     }
     if provenance:

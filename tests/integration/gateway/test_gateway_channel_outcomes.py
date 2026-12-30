@@ -206,10 +206,15 @@ async def _turn_detail(
 ) -> dict[str, object]:
     turn_id = delivery.get("turn_id")
     if turn_id is None:
-        snapshot = await _channel_snapshot(case.client, case.gateway_id)
-        inbound = next(item for item in snapshot["deliveries"]
-            if item["source_message_id"] == delivery["source_message_id"] and item["status"] == "accepted")
-        turn_id = inbound["turn_id"]
+        operation = delivery["operation_id"]
+        path = f"/api/v1/sessions/{bound.session_id}/threads/{bound.thread_id}/message-submissions/{operation}"
+        async with asyncio.timeout(30):
+            while turn_id is None:
+                receipt = (await case.client.get(path)).raise_for_status().json()["data"]
+                assert receipt["thread_id"] == bound.thread_id and receipt["operation_id"] == operation
+                turn_id = receipt["accepted"]["turn_id"]
+                if turn_id is None:
+                    await asyncio.sleep(0.05)
     response = await case.client.post(
         f"/api/v1/sessions/{bound.session_id}/threads/{bound.thread_id}/history",
         json={"turn_ids": [turn_id], "include": ["final_response"]},
@@ -341,9 +346,10 @@ async def test_model_tool_progress_and_proactive_send_reach_next_request(channel
             assert (await _turn_detail(case, bound, inbound))["status"] != "completed"
             assert [r["text"] for r in (await _send_state(control))["receipts"]] == ["开始处理"]
             first_wire = "\n".join(str(message.get("content")) for message in _request(case, calls[0])["messages"])
-            assert '<channel_source encoding="json" trust="untrusted_data">' in first_wire
-            assert "binding_revision" in first_wire and "普通 assistant/final 不会自动外发" in first_wire
-            assert "fixture-user" in first_wire and "source_sender" in first_wire
+            assert first_wire.count('<channel_source chat="ch') == 1, first_wire[-2400:]
+            assert "binding_revision" not in first_wire and "普通 assistant/final 不会自动外发" in first_wire
+            assert 'sender="Fixture user"/>' in first_wire and "source_sender" not in first_wire
+            assert "chat" not in progress["delivery"] and progress["target"].startswith("ch")
         finally:
             case.replay.control.release(calls[3], "model.response_ready")
         detail = await _wait_turn(case, bound, inbound)
@@ -360,7 +366,10 @@ async def test_model_tool_progress_and_proactive_send_reach_next_request(channel
             json={"operation_id": f"workbench-{time.monotonic_ns()}", "message": {"content": "主动通知已绑定用户"}, "run": {}})
         response.raise_for_status()
         accepted = response.json()["data"]
-        await _wait_turn(case, bound, {"turn_id": accepted["turn_id"]})
+        await _wait_turn(case, bound, accepted)
+        active_wire = str(_request(case, active_calls[0])["messages"])
+        assert active_wire.count("普通 assistant/final 不会自动外发") == 1
+        assert active_wire.count("<channel_source ") == 1
         proactive = _send_result(_request(case, active_calls[-1]), "call-channel-send")
         assert proactive["delivery"].get("source_message_id") is None
         assert proactive["delivery"]["operation_id"] != conclusion_result["delivery"]["operation_id"]
@@ -377,7 +386,8 @@ async def test_model_tool_progress_and_proactive_send_reach_next_request(channel
         response.raise_for_status()
         selected = next(binding for binding in response.json()["data"]["bindings"]
             if binding["chat"]["conversation_id"] == "second-target")
-        target = {"chat": selected["chat"], "binding_revision": selected["revision"]}
+        from app.schemas.gateway.channels import ChannelBindingDTO
+        target = ChannelBindingDTO.model_validate(selected).reference
         interactions = [_tool_interaction("invoke_extension_tool", {"tool_name": "send_channel_message",
             "arguments": {"text": "不得隐式广播"}}, "ambiguous-send"),
             _tool_interaction("invoke_extension_tool", {"tool_name": "send_channel_message",
@@ -387,13 +397,13 @@ async def test_model_tool_progress_and_proactive_send_reach_next_request(channel
             json={"operation_id": f"workbench-multiple-{time.monotonic_ns()}",
                 "message": {"content": "通知第二聊天"}, "run": {}})
         response.raise_for_status()
-        detail = await _wait_turn(case, bound, {"turn_id": response.json()["data"]["turn_id"]})
+        detail = await _wait_turn(case, bound, response.json()["data"])
         rejected = next(message for message in _request(case, selected_calls[1])["messages"]
             if message.get("role") == "tool" and message.get("tool_call_id") == "ambiguous-send")
         rejected = json.loads(rejected["content"])["result"]
-        assert rejected["status"] == "failed" and len(rejected["context"]["bindings"]) == 2
+        assert rejected["status"] == "failed" and len(rejected["bindings"]) == 2
         selected_result = _send_result(_request(case, selected_calls[2]), "selected-send")
-        assert selected_result["binding"]["chat"]["conversation_id"] == "second-target"
+        assert selected_result["target"] == target
         assert [r["text"] for r in (await _send_state(control))["receipts"]] == [
             "开始处理", "工具结论", "主动通知", "明确通知第二聊天"]
 
@@ -421,15 +431,15 @@ async def test_model_tool_progress_and_proactive_send_reach_next_request(channel
             json={"operation_id": f"workbench-fork-{time.monotonic_ns()}",
                 "message": {"content": "验证新 Thread 的通道范围"}, "run": {}})
         response.raise_for_status()
-        await _wait_turn(case, child, {"turn_id": response.json()["data"]["turn_id"]})
+        await _wait_turn(case, child, response.json()["data"])
         for call_id in ("fork-no-binding", "fork-parent-target"):
             result = next(message for message in _request(case, fork_calls[-1])["messages"]
                 if message.get("role") == "tool" and message.get("tool_call_id") == call_id)
             result = json.loads(result["content"])["result"]
-            assert result["status"] == "failed" and result["context"]["bindings"] == []
+            assert result["status"] == "failed" and not result.get("bindings")
         assert len((await _send_state(control))["receipts"]) == 4
         (case.context.artifacts_dir / "channel-tool-evidence.json").write_text(json.dumps({
-            "calls": calls, "active_calls": active_calls, "progress": progress,
+            "calls": calls, "active_calls": active_calls, "selected_calls": selected_calls, "progress": progress,
             "conclusion": conclusion_result, "proactive": proactive,
             "ambiguous": rejected, "selected": selected_result, "fork": forked}, ensure_ascii=False, indent=2), encoding="utf-8")
 
@@ -698,6 +708,13 @@ async def test_channel_inputs_share_thread_queue_and_original_receipts(channel_g
             assert result["operation_id"] == operation and result["thread_id"] == bound.thread_id
             return result["accepted"]
 
+        async def dispatched_receipt(operation):
+            # 受控上游已收包时，原派发登记可能仍在写队列中。只等待同一操作的首个回执。
+            async with asyncio.timeout(10):
+                while (current := await receipt(operation))["model_call_id"] is None:
+                    await asyncio.sleep(0.05)
+                return current
+
         await emit("B", "discover-B")
         second = await _wait_chat(case, "B")
         target = {"gateway_id": case.gateway_id, "workspace_id": bound.workspace_id,
@@ -767,7 +784,7 @@ async def test_channel_inputs_share_thread_queue_and_original_receipts(channel_g
             })
             assert converted["operation_id"] == steering["operation_id"]
             await asyncio.to_thread(replay.acknowledged, steered, phase, 45)
-            applied = await receipt(steering["operation_id"])
+            applied = await dispatched_receipt(steering["operation_id"])
             assert applied["disposition"] == "applied" and applied["model_call_id"] == steered
             assert applied["turn_id"] == (await receipt(active["operation_id"]))["turn_id"]
             assert "channel-steer" in str(_request(case, steered)) and "channel-next" not in str(_request(case, steered))
@@ -775,7 +792,7 @@ async def test_channel_inputs_share_thread_queue_and_original_receipts(channel_g
             interrupted = await post(controls, {"action": "interrupt", "operation_id": "b" * 32})
             assert interrupted["interrupt_receipt"]["execution_id"] == applied["execution_id"]
             await asyncio.to_thread(replay.acknowledged, successor, phase, 45)
-            claimed = await receipt(next_input["operation_id"])
+            claimed = await dispatched_receipt(next_input["operation_id"])
             assert claimed["model_call_id"] == successor and claimed["turn_id"] != applied["turn_id"]
             stale = await case.client.post(f"{thread}/pending-requests/{head['message_id']}/steer", json={
                 "operation_id": "convert-claimed", "expected_thread_revision": before_claim["thread_revision"],
@@ -873,9 +890,11 @@ async def test_paused_thread_arbitrates_channel_task_and_goal(channel_gateway_ca
         assert accepted["execution_id"] != task_result["input_receipt"]["execution_id"]
         await _wait_turn(case, bound, accepted)
         task_messages = _request(case, calls[2])["messages"]
-        assert "scheduled-input" in task_messages[-2]["content"]
-        assert "<channel_source " in task_messages[-1]["content"] and "source_message_id" not in task_messages[-1]["content"]
-        assert goal_state["goal_id"] in _request(case, calls[3])["messages"][-2]["content"]
+        assert any("scheduled-input" in str(m["content"]) and "<channel_source " not in str(m["content"]) for m in task_messages)
+        assert str(task_messages).count("<channel_source ") == 1
+        goal_messages = _request(case, calls[3])["messages"]
+        assert any(goal_state["goal_id"] in str(m["content"]) for m in goal_messages)
+        assert str(goal_messages).count("<channel_source ") == 1
         assert not (await get(queue_path))["requests"]
         sends = await _send_state(control)
         assert len(sends["attempts"]) == len(sends["receipts"]) == 1
@@ -885,8 +904,8 @@ async def test_paused_thread_arbitrates_channel_task_and_goal(channel_gateway_ca
         assert result["delivery"]["platform_message_ids"] == [sends["receipts"][0]["platform_message_id"]]
         assert [event["operation_id"] for event in replay.events if event["phase"] == "model.response_ready"] == list(calls)
         log = (case.context.artifacts_dir / "gateway/gateway.stderr.log").read_text(encoding="utf-8")
-        # 通道和显式触发的定时任务各读取一次。后台空闲唤醒的 Goal 没有入口 Gateway 身份。
-        assert log.count("POST /api/gateway/internal/channels/context HTTP/1.1") == 2
+        # 入站核验一次，通道、定时任务和 Goal 分别沿队列中的 Gateway 身份读取一次，工具续跑不再读取。
+        assert log.count("POST /api/gateway/internal/channels/context HTTP/1.1") == 4
         assert log.count("POST /api/gateway/internal/channels/release-source HTTP/1.1") == 1
         (case.context.artifacts_dir / "channel-competition.json").write_text(json.dumps({
             "queue": queue, "inbound": accepted, "task": task_result, "goal": goal_state, "model_calls": calls,
@@ -940,3 +959,45 @@ async def test_partial_send_preserves_only_platform_confirmed_segments(channel_g
         assert result["delivery"]["platform_message_ids"] == delivery["platform_message_ids"] == [receipt["platform_message_id"]]
         (case.context.artifacts_dir / "partial-send.json").write_text(json.dumps({
             "platform": state, "delivery": delivery, "result": result}, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+@pytest.mark.asyncio
+async def test_binding_change_between_tool_requests_is_adopted_once(channel_gateway_case):
+    from app.schemas.gateway.channels import ChannelBindingDTO
+
+    case = channel_gateway_case
+    async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{case.plugin_port}",
+        headers={"X-Local-Token": case.plugin_token}, timeout=30, trust_env=False) as control:
+        account = await _started_account(case, "mid-turn")
+        bound = await _create_bound_chat(case, control, account_id=account["account_id"],
+            conversation_id="original", title="执行中新增绑定")
+        await _emit_fixture_message(control, provider_id=case.provider_id, account_id=account["account_id"],
+            conversation_id="additional", source_message_id="discover-additional", text="发现第二聊天")
+        chat = await _wait_chat(case, "additional")
+        replay = case.replay.control
+        first, second, final = replay.plan_model_calls(bound.session_id, bound.thread_id, [
+            _tool_interaction("invoke_extension_tool", {"tool_name": "send_channel_message",
+                "arguments": {"text": "不能改投"}}, "stale-default"),
+            _tool_interaction("search_tools", {"tool_ids": ["send_channel_message"]}, "lookup"),
+            _text_interaction("finish", "已刷新"),
+        ])
+        replay.arm(first, "model.response_ready")
+        try:
+            response = await case.client.post(f"/api/v1/sessions/{bound.session_id}/threads/{bound.thread_id}/messages",
+                json={"operation_id": f"mid-turn-{time.monotonic_ns()}", "message": {"content": "检查绑定"}, "run": {}})
+            accepted = response.raise_for_status().json()["data"]
+            await asyncio.to_thread(replay.acknowledged, first, "model.response_ready", 45)
+            updated = await case.client.post("/api/gateway/channels/bindings", json={
+                "target": {"gateway_id": case.gateway_id}, "action": "bind", "chat": chat["identity"],
+                "binding_target": {"gateway_id": case.gateway_id, "workspace_id": bound.workspace_id,
+                    "session_id": bound.session_id, "thread_id": bound.thread_id}, "expected_revision": 0})
+            bindings = updated.raise_for_status().json()["data"]["bindings"]
+            ref = next(ChannelBindingDTO.model_validate(b).reference for b in bindings if b["chat"] == chat["identity"])
+        finally:
+            replay.release(first, "model.response_ready")
+        await _wait_turn(case, bound, accepted)
+        for call, count in ((first, 0), (second, 1), (final, 1)):
+            wire = str([m["content"] for m in _request(case, call)["messages"] if m["role"] in {"user", "system"}])
+            assert wire.count(ref) == count, wire[-1800:]
+            assert wire.count("普通 assistant/final 不会自动外发") == 1
+        assert (await _send_state(control))["receipts"] == []

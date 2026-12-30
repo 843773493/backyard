@@ -1304,6 +1304,7 @@ def _build_app_container(
         file_sender=workspace_service.file_operations.server_sender,
         gateway_channel_client=GatewayChannelClient(
             workspace_id=workspace_id, requests=workspace_session_context_transport.requests,
+            observations=workspace_session_context_transport.observation_http_client,
         ),
     )
     # ThreadResidency：30 分钟 idle 卸载判定器（OpenSpec 2.8/8.8-A）。debug 服务把
@@ -1541,6 +1542,7 @@ def _build_app_container(
             scope.steering_input_available.set()
 
     session_orchestrator = SessionMessageOrchestrator(
+        gateway_channel_client=dependency_provider.get_gateway_channel_client(),
         thread_recovery=thread_recovery,
         preparation_connections=checkpointer.preparation_connections,
         attachment_holder=attachment_blob_store.deletion_holder,

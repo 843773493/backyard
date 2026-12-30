@@ -378,7 +378,6 @@
   "chat.contextNotice.terminalCompleted": "终端命令结束",
   "chat.contextNotice.mcpCompleted": "MCP 连接完成",
   "chat.contextNotice.executionResume": "执行恢复",
-  "chat.contextNotice.channelMessage": "渠道消息",
   "chat.contextNotice.runtimeStateChanged": "来源状态变化",
   "chat.contextNotice.debugAction": "调试动作",
   "chat.contextNotice.limited": "更多上下文事件可在模型请求记录中查看。",

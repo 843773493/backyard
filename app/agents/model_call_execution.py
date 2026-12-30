@@ -39,6 +39,7 @@ from langchain_core.runnables import Runnable, RunnableBinding
 from langchain_core.tools import BaseTool
 
 from app.abstractions.internal_message import PreparedInternalMessage
+from app.agents.channel_context import current_channels
 from app.agents.file_read_ahead import FileReadAhead
 from app.agents.llm_logging_middleware import LLMLoggingMiddleware, ModelCallLogRequest
 from app.agents.model_capability_routing import (
@@ -1102,6 +1103,8 @@ class ModelCallExecution:
         else:
             async with self._context_read_admission():
                 sealed, frozen = await run_sync_shielded(self._frozen_preparation, context)
+        if sealed is None and (channels := current_channels.get()) is not None:
+            await channels.prepare()
         if sealed is None and self._prepare_debug_context is not None:
             await self._prepare_debug_context(context.admission)
         if sealed is None and self._prepare_task_context is not None:

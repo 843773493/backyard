@@ -30,6 +30,15 @@ class PromptSection:
     attributes: Mapping[str, str] | None = None
 
 
+def channel_label(text: str) -> str:
+    """外部标识只占一行，不能闭合标签、插入控制字符或改变后文显示方向。"""
+    return escape(" ".join("".join(c if c.isprintable() else " " for c in text[:128]).split())[:48])
+
+
+def channel_input_marker(reference: str, sender: str) -> str:
+    return f'<channel_source chat="{escape(reference)}" sender="{channel_label(sender)}"/>'
+
+
 class InternalMessageFactory:
     def __init__(self, registry: StructuredPromptRegistry) -> None:
         self._registry = registry

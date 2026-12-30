@@ -56,9 +56,9 @@ def binding_target() -> ChannelBindingTarget:
     )
 
 
-def _request(target, *, operation="send", source="workbench", selected=None):
+def _request(target, *, operation="send", source="workbench", selected=None, unique=None):
     return ChannelMessageSendRequest(owner=target, source_operation_id=source,
-        operation_id=operation, text="progress", target=selected)
+        operation_id=operation, text="progress", target=selected, unique_binding_revision=unique)
 
 
 def test_default_selection_source_and_multiple_targets(channel_state, channel_chat, binding_target):
@@ -137,9 +137,9 @@ def test_thread_ownership_and_no_binding(channel_state, channel_chat, binding_ta
 
 
 def test_independent_progress_calls_no_shared_reply_quota(channel_state, channel_chat, binding_target):
-    channel_state.bind(chat=channel_chat, target=binding_target, expected_revision=0)
+    binding, _ = channel_state.bind(chat=channel_chat, target=binding_target, expected_revision=0)
     for index in range(9):
-        request = _request(binding_target, operation=f"progress-{index}")
+        request = _request(binding_target, unique=binding.revision, operation=f"progress-{index}")
         item, created, _ = channel_state.begin_send(request, 1)
         assert created
         channel_state.qualify_segment(operation_id=request.operation_id, segment_index=0, total_segments=1)
@@ -151,11 +151,11 @@ def test_independent_progress_calls_no_shared_reply_quota(channel_state, channel
 
 
 def test_source_sequence_is_shared_across_calls_and_owner_reopen(channel_state, channel_chat, binding_target):
-    channel_state.bind(chat=channel_chat, target=binding_target, expected_revision=0)
+    binding, _ = channel_state.bind(chat=channel_chat, target=binding_target, expected_revision=0)
     source, _, _ = channel_state.record_source(chat=channel_chat, source_message_id="inbound")
     for index in range(1, 4):
         owner = ChannelStateOwner(channel_state._store)
-        request = _request(binding_target, operation=f"progress-{index}", source=source.operation_id)
+        request = _request(binding_target, unique=binding.revision, operation=f"progress-{index}", source=source.operation_id)
         owner.begin_send(request, 1)
         segment, _ = owner.qualify_segment(operation_id=request.operation_id, segment_index=0, total_segments=1)
         assert segment.source_sequence == index
@@ -165,7 +165,7 @@ def test_source_sequence_is_shared_across_calls_and_owner_reopen(channel_state, 
         assert not created
         # 重复的原平台事件也不能把来源序号清零。
         owner.record_source(chat=channel_chat, source_message_id="inbound")
-    proactive = _request(binding_target, operation="proactive")
+    proactive = _request(binding_target, unique=binding.revision, operation="proactive")
     channel_state.begin_send(proactive, 1)
     segment, _ = channel_state.qualify_segment(operation_id=proactive.operation_id, segment_index=0, total_segments=1)
     assert segment.source_sequence is None
@@ -174,7 +174,7 @@ def test_source_sequence_is_shared_across_calls_and_owner_reopen(channel_state, 
 @pytest.mark.parametrize("revoke", ["unbind", "stop"])
 def test_inflight_receipt_preserved_and_remainder_revoked(channel_state, channel_chat, binding_target, revoke):
     binding, _ = channel_state.bind(chat=channel_chat, target=binding_target, expected_revision=0)
-    channel_state.begin_send(_request(binding_target), 2)
+    channel_state.begin_send(_request(binding_target, unique=binding.revision), 2)
     channel_state.qualify_segment(operation_id="send", segment_index=0, total_segments=2)
     if revoke == "unbind":
         channel_state.unbind(chat=channel_chat, expected_revision=binding.revision)
@@ -190,19 +190,19 @@ def test_inflight_receipt_preserved_and_remainder_revoked(channel_state, channel
 
 
 def test_restart_never_replays_and_new_operation_can_send(channel_state, channel_chat, binding_target):
-    channel_state.bind(chat=channel_chat, target=binding_target, expected_revision=0)
-    channel_state.begin_send(_request(binding_target), 1)
+    binding, _ = channel_state.bind(chat=channel_chat, target=binding_target, expected_revision=0)
+    channel_state.begin_send(_request(binding_target, unique=binding.revision), 1)
     channel_state.qualify_segment(operation_id="send", segment_index=0, total_segments=1)
     channel_state.recover_interrupted_sends()
-    prior, created, _ = channel_state.begin_send(_request(binding_target), 1)
+    prior, created, _ = channel_state.begin_send(_request(binding_target, unique=binding.revision), 1)
     assert not created and prior.delivery.status == "unknown"
-    _, created, _ = channel_state.begin_send(_request(binding_target, operation="new"), 1)
+    _, created, _ = channel_state.begin_send(_request(binding_target, unique=binding.revision, operation="new"), 1)
     assert created
 
 
 def test_recovery_without_recent_send_facts_never_regains_send_permission(channel_state, channel_chat, binding_target):
-    channel_state.bind(chat=channel_chat, target=binding_target, expected_revision=0)
-    request = _request(binding_target).model_copy(update={"recovery": True})
+    binding, _ = channel_state.bind(chat=channel_chat, target=binding_target, expected_revision=0)
+    request = _request(binding_target, unique=binding.revision).model_copy(update={"recovery": True})
     item, created, _ = channel_state.begin_send(request, 1)
     assert not created and item.delivery.status == "unknown"
     assert item.delivery.failure.code == "send_history_unavailable"
@@ -247,3 +247,29 @@ def test_active_source_protection_follows_execution_release(channel_state, chann
     item, created, _ = channel_state.begin_send(_request(binding_target, source=source.operation_id,
         selected=ChannelReplyTarget(chat=channel_chat, binding_revision=binding.revision)), 1)
     assert created and item.delivery.chat == channel_chat and item.delivery.source_message_id is None
+
+
+def test_model_cut_multiple_inputs_and_replaced_unique_binding(channel_state, channel_chat, binding_target):
+    first, _ = channel_state.bind(chat=channel_chat, target=binding_target, expected_revision=0)
+    original = _request(binding_target, unique=first.revision)
+    one, _, _ = channel_state.record_source(chat=channel_chat, source_message_id="one")
+    two, _, _ = channel_state.record_source(chat=channel_chat, source_message_id="two")
+    request = _request(binding_target, source=one.operation_id, operation="same").model_copy(
+        update={"steering_operation_ids": [two.operation_id]})
+    same, created, _ = channel_state.begin_send(request, 1)
+    assert created and same.delivery.chat == channel_chat and same.delivery.source_message_id is None
+    other = channel_chat.model_copy(update={"conversation_id": "other"})
+    second, _ = channel_state.bind(chat=other, target=binding_target, expected_revision=0)
+    three, _, _ = channel_state.record_source(chat=other, source_message_id="three")
+    mixed = request.model_copy(update={"operation_id": "mixed", "steering_operation_ids": [three.operation_id]})
+    with pytest.raises(ConfigConflictError, match="多个聊天"):
+        channel_state.begin_send(mixed, 1)
+    explicit, created, _ = channel_state.begin_send(mixed.model_copy(update={
+        "target": ChannelReplyTarget(chat=other, binding_revision=second.revision),
+    }), 1)
+    assert created and explicit.delivery.source_message_id == "three" and explicit.delivery.chat == other
+    channel_state.unbind(chat=channel_chat, expected_revision=first.revision)
+    with pytest.raises(ConfigConflictError, match="唯一"):
+        channel_state.begin_send(original, 1)
+    recovered, created, _ = channel_state.begin_send(request, 1)
+    assert not created and recovered.delivery.chat == channel_chat

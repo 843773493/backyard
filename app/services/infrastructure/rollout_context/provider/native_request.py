@@ -25,7 +25,10 @@ from app.services.infrastructure.rollout_context.provider.target_projection impo
 from app.services.infrastructure.rollout_context.provider.toolset_request_bridge import (
     project_tool_set_ref,
 )
-from app.services.mapping.itemized.canonical_langchain import project_reasoning_carrier
+from app.services.mapping.itemized.canonical_langchain import (
+    project_reasoning_carrier,
+    project_user_input,
+)
 from app.services.mapping.itemized.carrier_dedup import superseded_item_ids
 from app.services.mapping.itemized.prefix_frames import (
     project_sealed_prefix,
@@ -258,7 +261,7 @@ def project_native_context(
                 role = "user" if kind == "user_input" else "assistant"
                 if role == "user":
                     content = project_user_request_content(
-                        attachment_projector(item.payload) if attachment_projector is not None else item.payload,
+                        project_user_input(item, attachment_projector(item.payload) if attachment_projector is not None else item.payload),
                         target_format="responses",
                         image_input=image_input,
                         omitted_required=omitted_required,

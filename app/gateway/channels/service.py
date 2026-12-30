@@ -718,7 +718,11 @@ class ChannelService(ChannelRegistrationMixin):
     def thread_context(self, request: ChannelThreadContextRequest) -> ChannelThreadContextDTO:
         if request.owner.gateway_id != self.gateway_id:
             raise ValueError("通道 Thread 不属于本 Gateway")
-        return self.state.thread_context(request)
+        projection = self.state.thread_context(request)
+        return projection.model_copy(update={"display_names": {
+            binding.reference: chat.display_name for binding in projection.bindings
+            if (chat := self._chats.get(chat_state_key(binding.chat))) is not None
+        }})
 
     async def send_message(self, request: ChannelMessageSendRequest) -> ChannelMessageSendResult:
         if self._closed or request.owner.gateway_id != self.gateway_id:

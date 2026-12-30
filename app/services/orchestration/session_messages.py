@@ -13,6 +13,7 @@ from app.core.execution_identity import get_current_gateway_id
 from app.core.session_lifecycle_gate import OperationHolderGate
 from app.core.shielded_cleanup import run_sync_shielded
 from app.domain.itemized.hashing import sha256_jcs
+from app.schemas.gateway.channels import ChannelThreadContextRequest, channel_reference
 from app.schemas.internal_v2.message import (
     ComposerInputAccepted,
     MessageRunRequest,
@@ -20,11 +21,13 @@ from app.schemas.internal_v2.message import (
 )
 from app.services.business.message_service import MessageService
 from app.services.business.session_service import SessionService
+from app.services.infrastructure.gateway_channel_client import GatewayChannelClient
 from app.services.orchestration.thread_recovery import ThreadRecovery
 
 _RESERVED_INTERNAL_METADATA_KEYS = frozenset(
     {
         "internal",
+        "channel_reference",
         "structured_prompt_kind",
         "structured_prompt_schema_version",
         "internal_display_kind",
@@ -49,8 +52,10 @@ class SessionMessageOrchestrator:
         job_service: JobServiceProtocol,
         attachment_holder: OperationHolderGate,
         wake_model_for_steering: Callable[[str, str], None],
+        gateway_channel_client: GatewayChannelClient | None = None,
         thread_recovery: ThreadRecovery | None = None,
     ) -> None:
+        self._gateway_channel_client = gateway_channel_client
         self._thread_recovery = thread_recovery
         self._message_service = message_service
         self._preparation_connections = preparation_connections
@@ -103,7 +108,39 @@ class SessionMessageOrchestrator:
                 selection = await self._session_service.resolve_thread_input_selection(
                     session_id, target, expected_revision=payload.selection_revision, agent_id=payload.run.agent_id,
                 )
-                message = await self._message_service.prepare_user_input(session_id, payload.message, thread_id=target)
+                incoming = payload.message
+                source = incoming.metadata.get("channel_source")
+                if source is not None and not payload.operation_id.startswith("channel_"):
+                    # 普通输入仍可携带外部元数据，但不得被历史和模型当作可信来源。
+                    incoming = incoming.model_copy(update={"metadata": {
+                        key: value for key, value in incoming.metadata.items() if key != "channel_source"
+                    }})
+                if payload.operation_id.startswith("channel_"):
+                    client = self._gateway_channel_client
+                    if client is None or not isinstance(source, dict):
+                        raise ValueError("通道来源必须由 Gateway 按原操作投递")
+                    projection = await client.context(ChannelThreadContextRequest(
+                        owner=client.owner(session_id, target), source_operation_id=payload.operation_id,
+                    ))
+                    verified = projection.source
+                    sender = projection.source_sender
+                    if verified is None or sender is None or projection.source_message_id != source["source_message_id"]:
+                        raise ValueError("无法核实原通道消息")
+                    chat = verified.chat
+                    expected = {
+                        "gateway_id": projection.owner.gateway_id, "package_id": chat.provider.package_id,
+                        "plugin_id": chat.provider.plugin_id, "provider_id": chat.provider.provider_id,
+                        "account_id": chat.account_id, "tenant_id": chat.tenant_id, "conversation_kind": chat.conversation_kind,
+                        "conversation_id": chat.conversation_id, "topic_id": chat.topic_id,
+                        "source_message_id": projection.source_message_id, "sender_id": sender.sender_id,
+                        "sender_name": sender.display_name,
+                    }
+                    if expected != source:
+                        raise ValueError("通道来源与原投递不一致")
+                    incoming = incoming.model_copy(update={"metadata": {
+                        **incoming.metadata, "channel_reference": channel_reference(projection.owner, verified.binding_revision),
+                    }})
+                message = await self._message_service.prepare_user_input(session_id, incoming, thread_id=target)
                 async with self._session_service.session_write_admission(session_id, thread_id=target):
                     admission_started = True
                     return await run_sync_shielded(

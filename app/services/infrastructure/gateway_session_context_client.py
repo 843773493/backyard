@@ -171,12 +171,12 @@ class GatewaySessionContextClient:
         self.requests = GatewayRequests(
             self._connection, httpx.AsyncClient(trust_env=False, verify=ssl_context, limits=limits), local_token_supplier,
         )
-        self._history_observation_http_client = httpx.AsyncClient(trust_env=False, verify=ssl_context)
+        self.observation_http_client = httpx.AsyncClient(trust_env=False, verify=ssl_context)
         self.resource_search = GatewayResourceSearchClient(self.requests)
 
     async def aclose(self) -> None:
         try:
-            await self._history_observation_http_client.aclose()
+            await self.observation_http_client.aclose()
         finally:
             await self.requests.client.aclose()
 
@@ -280,7 +280,7 @@ class GatewaySessionContextClient:
         headers["X-Local-Token"] = self.requests.local_token()
         timeout = httpx.Timeout(self._connection.resolve_timeout_seconds(), read=REALTIME_STALL_SECONDS + 5)
         try:
-            async with self._history_observation_http_client.stream(
+            async with self.observation_http_client.stream(
                 "GET", self._connection.resolve_gateway_url() + path,
                 headers=headers, timeout=timeout,
             ) as response:

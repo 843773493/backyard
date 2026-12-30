@@ -31,6 +31,14 @@ from configs.runtime import (
 if TYPE_CHECKING:
     from app.services.infrastructure.config_service import ConfigService
 
+INSIDERS_134_CONFIG_SOURCE = "40433e39f1abc4cb3ed06db6f67bd27edc1ea329"
+_INSIDERS_134_INLINE_DIGESTS = {
+    "e03390bad3862e6249f7dec08327e5419826907283569e867e11c4cd0d9afe91",
+    "e7b082e89c22ef907357856aaebcb7f9bdeed435f230e3fd524d18011725557e",
+}
+_INSIDERS_134_INLINE_DOCUMENT = "6500bf73b30f55e0c465dff5c4c95f85ba4b04e2da8a1837489c0982e528c1c2"
+_RETIRED_INLINE_TOOLS = {"workbench_settings", "workspace_management"}
+
 DEV_CONFIG_SOURCE = "acd717d86b0882b348cf3653ec3399c027472726"
 _DEV_INLINE_DOCUMENT = "c7a5b01f7ddff9951f36d257675ac0487f66266c9a7a58054616ef75f1dfd045"
 # TODO(1.0.23-insiders): 该来源退出支持后移除冻结内置策略转换。文件摘要分别对应 LF 和 CRLF。
@@ -47,6 +55,15 @@ def has_insiders_memory_default(baseline: dict[str, object]) -> bool:
         return False
     if not isinstance(document := source.get("document"), dict) or config_revision(document) != _INSIDERS_INLINE_DOCUMENT:
         raise ValueError("Workspace 1.0.23 内置来源与冻结文档不一致，保留原件")
+    return True
+
+
+def has_insiders_134_tool_defaults(baseline: dict[str, object]) -> bool:
+    source = baseline.get("inline")
+    if not isinstance(source, dict) or source.get("layer") != "inline" or source.get("layer_digest") not in _INSIDERS_134_INLINE_DIGESTS:
+        return False
+    if not isinstance(document := source.get("document"), dict) or config_revision(document) != _INSIDERS_134_INLINE_DOCUMENT:
+        raise ValueError("Workspace 1.0.34 内置来源与冻结文档不一致，保留原件")
     return True
 
 
@@ -157,6 +174,10 @@ def _migration_service(*, user: Path, workspace_root: Path, inline: Path, projec
     return service
 
 
+# backyard.migrations:workspace.config:7:7
+# backyard.plan:runtime-config
+# backyard.artifact:sqlite-snapshot
+# backyard.source:INSIDERS_134_CONFIG_SOURCE
 def migrate_v7_workspace_snapshot(
     payload: dict[str, object], baseline: dict[str, object], *,
     workspace_root: Path, user: Path, project_root: Path | None,
@@ -164,15 +185,30 @@ def migrate_v7_workspace_snapshot(
 ) -> tuple[dict[str, object], dict[str, object], str]:
     inline = resolve_config_resource_source("workspace_inline.jsonc", project_root=project_root)
     candidate, result = _retire_workspace_snapshot(payload, baseline, inline=inline, file_digests=file_digests)
-    if has_insiders_memory_default(baseline):
-        # 只替换已核实的发行内置层，用户同值覆盖也沿原冻结图生效。
+    retire_tools = has_insiders_134_tool_defaults(baseline)
+    retire_memory = has_insiders_memory_default(baseline)
+    if retire_tools or retire_memory:
         service = _migration_service(user=user, workspace_root=workspace_root, inline=inline, project_root=project_root)
-        current = read_stable_config_file(inline)
         source = cast(dict, result["inline"])
-        source.update(document=prepare_config_for_persistence(parse_stable_config_file(current)),
-                      layer_digest=current.digest, uri=service._inline_source_uri())
+        if retire_tools:
+            # 只退役固定来源的工具条目。旧授权不转换成 workbench_ui，显式旧声明仍由原校验拒绝。
+            document = source["document"]
+            inline_tools = document["settings"]["workspace"]["agents"]["default"]["tools"]
+            inline_tools["custom"] = [tool for tool in inline_tools["custom"] if tool.get("tool_id") not in _RETIRED_INLINE_TOOLS]
+            source["layer_digest"] = config_revision(document)
+            candidate = deepcopy(candidate)
+            tools = candidate["agents"]["default"]["tools"]
+            tools["custom"] = [tool for tool in tools["custom"] if tool.get("tool_id") not in _RETIRED_INLINE_TOOLS]
+        else:
+            # 只替换已核实的发行内置层，用户同值覆盖也沿原冻结图生效。
+            current = read_stable_config_file(inline)
+            source.update(document=prepare_config_for_persistence(parse_stable_config_file(current)),
+                          layer_digest=current.digest, uri=service._inline_source_uri())
         graph = service._build_frozen_snapshot(cast(dict, restore_environment_secret_references(candidate)), result).graph
-        candidate = _graph_payload(graph)
+        resolved = _graph_payload(graph)
+        if retire_tools and resolved != candidate:
+            raise ValueError("Workspace 1.0.34 生效配置与冻结来源不一致，保留原件")
+        candidate = resolved
         for layer in result.values():
             cast(dict, layer).pop("value_origins", None)
         for origin in service._graph_origins(graph):

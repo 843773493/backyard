@@ -17,4 +17,5 @@
 - Workspace v7 已识别的旧 `runtime.team.enabled` 按用户裁定在原维护入口直接退役。保留已有插件绑定、候选其余设置和业务数据。此清理沿用配置 v7 和原 SQLite 结构。
 - Insiders 1.0.23（`d35ea6a01`）及已登记的开发来源（`acd717d86`）通过 v7 快照维护退役内置的 `manage_memory` 确认项。只处理已核验的冻结 inline，保留各层同值覆盖及 Agent 策略。私有输入先由原入口完成移交。
 - Windows Insiders 1.0.5（`ce49d2fcb`）的 Workspace v7 冻结快照可退役已核实来自内置来源的 `llm.tasks.session_naming.mode = "off"`。显式旧命名配置仍由当前版本拒绝，预检保留原件；正常加载沿用当前格式。
+- Insiders 1.0.34（`40433e39f`）的 Workspace v7 冻结快照退役已核实的内置 `workbench_settings` 与 `workspace_management` 条目。显式旧声明保留原件并由现行 Schema 拒绝，旧权限不转换成界面控制权。
 - 跨文件与 SQLite 的锁、备份、冻结来源、发布及恢复归 [maintenance/](../../maintenance)。

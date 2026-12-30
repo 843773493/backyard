@@ -48,6 +48,7 @@ from configs.migrations.workspace.v7_jsonc_to_v7_jsonc import (
 from configs.migrations.workspace.v7_sqlite_to_v7_sqlite import (
     DEV_CONFIG_SOURCE,
     has_dev_request_log_snapshot,
+    has_insiders_134_tool_defaults,
     has_insiders_memory_default,
     has_legacy_naming_snapshot,
     has_legacy_team_snapshot,
@@ -142,7 +143,9 @@ class LoggingMigrationInput:
     @property
     def maintains_workspace_v7(self) -> bool:
         return (self.upgrades_dev_request_logs or self.retires_workspace_team
-                or self.retires_workspace_naming or self.retires_memory_default)
+                or self.retires_workspace_naming or self.retires_memory_default
+                or (self.domain == "workspace" and self.kind in {"active", "pending"} and self.config_version == 7
+                    and has_insiders_134_tool_defaults(self.source_baseline or {})))
 
     def settings(self, contract: RuntimeLogContract) -> dict[str, str | bool]:
         payload = self.payload or {}

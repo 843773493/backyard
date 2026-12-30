@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from app.agents import builtin_tool_registry
 from app.agents.policy.tool_capability import ToolMetadata
 from app.services.infrastructure.config_service import ConfigService
 from app.services.infrastructure.workspace_state_store import WorkspaceStateStore
@@ -106,6 +107,54 @@ def test_insiders_rejects_unverified_restart_candidate(tmp_path, monkeypatch, in
         with WorkspaceStateStore(workspace_root=root) as store:
             assert store.get_active_config_snapshot("workspace") == active
             assert store.get_pending_config_candidate(config_domain="workspace") == pending
+
+
+def test_insiders_134_retires_frozen_toolbar_defaults_without_granting_ui(tmp_path, monkeypatch):
+    from configs.migrations.workspace.v7_sqlite_to_v7_sqlite import (
+        INSIDERS_134_CONFIG_SOURCE,
+    )
+
+    home, root = tmp_path / "home", tmp_path / "workspace"
+    root.mkdir()
+    monkeypatch.setenv("BACKYARD_HOME", str(home))
+    user = home / "config/workspace.jsonc"
+    install_user_configuration(config_root=user.parent, profile="default", workspace_root=root)
+    inline = tmp_path / "workspace_inline.jsonc"
+    schema = user.with_name("workspace_schema.jsonc")
+    current_schema = schema.read_bytes()
+    for target in (inline, schema):
+        source = f"{INSIDERS_134_CONFIG_SOURCE}:configs/{target.name}"
+        target.write_bytes(subprocess.check_output(["git", "cat-file", "blob", source], timeout=10))
+    entry = root / ".bkyd/workspace.jsonc"
+    document = read_jsonc_object(entry)
+    document.setdefault("settings", {}).setdefault("workspace", {}).setdefault("agents", {})["default"] = {
+        "tools": {"denylist": ["search_settings"]},
+    }
+    entry.write_text(json.dumps(document), encoding="utf-8")
+    original = entry.read_bytes()
+    with WorkspaceStateStore(workspace_root=root) as store, monkeypatch.context() as old:
+        factories = dict(builtin_tool_registry._BUILTIN_TOOL_FACTORIES)
+        # 仅重建旧版本的配置快照；切到候选前恢复真实工具注册表。
+        factories.update({name: factories["workbench_ui"] for name in ("workbench_settings", "workspace_management")})
+        old.setattr(builtin_tool_registry, "_BUILTIN_TOOL_FACTORIES", factories)
+        service = ConfigService(config_path=user, workspace_root=root, workspace_state_store=store, inline_config_path=inline)
+        service.validate_workspace_config()
+        active = store.get_active_config_snapshot("workspace")
+        assert "workbench_settings" in {tool.get("tool_id") for tool in active.payload["agents"]["default"]["tools"]["custom"]}
+    schema.write_bytes(current_schema)
+    options = {"backyard_home": home, "gateway_root": home / "state/gateway", "workspaces": (root,), "project_root": Path.cwd()}
+    assert prepare_startup_migrations(preview=True, **options)["configuration"]["state"] == "migration_required"
+    with WorkspaceStateStore(workspace_root=root) as store:
+        assert store.get_active_config_snapshot("workspace") == active
+    assert Path(prepare_startup_migrations(**options)["configuration"]["backup_root"]).is_dir()
+    with WorkspaceStateStore(workspace_root=root) as store:
+        tools = store.get_active_config_snapshot("workspace").payload["agents"]["default"]["tools"]
+        assert {"workbench_settings", "workspace_management", "workbench_ui"}.isdisjoint(
+            tool.get("tool_id") for tool in tools["custom"]
+        )
+        assert tools["denylist"] == ["search_settings"]
+    assert entry.read_bytes() == original
+    assert "configuration" not in prepare_startup_migrations(**options)
 
 
 @pytest.fixture

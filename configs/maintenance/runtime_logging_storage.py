@@ -80,6 +80,7 @@ from configs.migrations.workspace.v6_sqlite_to_v7_sqlite import (
 from configs.migrations.workspace.v7_jsonc_to_v7_jsonc import without_legacy_team
 from configs.migrations.workspace.v7_sqlite_to_v7_sqlite import (
     has_dev_request_log_snapshot,
+    has_insiders_134_tool_defaults,
     has_insiders_memory_default,
     has_legacy_naming_snapshot,
     has_legacy_team_snapshot,
@@ -361,6 +362,7 @@ def migrate_database(
     converting_v7 = convert_v7_snapshot is not None and payload.get("config_version") == 7 and (
         has_dev_request_log_snapshot(baseline) or has_legacy_team_snapshot(payload, baseline)
         or has_legacy_naming_snapshot(payload, baseline) or has_insiders_memory_default(baseline)
+        or has_insiders_134_tool_defaults(baseline)
     )
     projected = private_inputs.get(("active", domain)) if private_inputs else None
     if (projected is None and not converting_workspace and not converting_v7 and not retiring_gateway_fields and payload == changed and not references
@@ -471,6 +473,7 @@ def _migrate_pending(
         converting_v7 = convert_v7_snapshot is not None and original.get("config_version") == 7 and (
             has_dev_request_log_snapshot(baseline) or has_legacy_team_snapshot(original, baseline)
             or has_legacy_naming_snapshot(original, baseline) or has_insiders_memory_default(baseline)
+            or has_insiders_134_tool_defaults(baseline)
         )
         if convert_v7_snapshot is not None and converting_v7:
             payload, baseline, digest = convert_v7_snapshot(original, baseline, row["effective_digest"])

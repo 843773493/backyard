@@ -172,6 +172,8 @@ def test_real_workbench_restores_distinct_gateway_owners(
     assert completed.returncode == 0, f"{completed.stdout}\n{completed.stderr}\n{result_path}"
     result = json.loads(result_path.read_text(encoding="utf-8"))
     assert result["phase"] == "complete"
+    for scan in result["themeContrast"]:
+        assert "[未覆盖]" not in scan["stderr"] and "[低对比度]" not in scan["stderr"], scan
     assert result["firstScmMs"] <= 3000
     assert result["firstDiffMs"] <= 2000
     assert result["gitWarmBudget"]["p95"] <= 500 and result["gitWarmBudget"]["max"] <= 1500

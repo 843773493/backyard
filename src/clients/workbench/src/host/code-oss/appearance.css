@@ -5,6 +5,16 @@
   opacity: 0.8;
 }
 
+/* SCM 提交框使用输入框底色，提示也沿用同一表单角色。 */
+.monaco-workbench .scm-view .scm-editor-container {
+  --vscode-editor-placeholder-foreground: var(--bkyd-input-placeholder);
+}
+
+/* Git 状态色已区分资源，路径和状态字母不再叠加透明度。 */
+.monaco-workbench .scm-view .resource .monaco-icon-label :is(.label-description, .monaco-decoration-badge-content) {
+  opacity: 1;
+}
+
 /* 复用宿主通知，不改通知位置、寿命和动作；只覆盖已标为错误的通知。 */
 .monaco-workbench .notifications-list-container .notification-list-item:has(> .notification-list-item-main-row > .notification-list-item-icon.codicon-error) {
   background: var(--bkyd-error-background);

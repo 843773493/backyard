@@ -3,3 +3,8 @@
   min-inline-size: 0;
   max-inline-size: min(18rem, 35%);
 }
+
+/* 多文件差异的标题高度固定，长路径沿用原生省略号，不能换到文件名下方。 */
+.multiDiffEditor .multiDiffEntry .header .file-path .monaco-icon-label-container {
+  white-space: nowrap;
+}

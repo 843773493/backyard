@@ -132,6 +132,7 @@ export type WorkspaceGitResource = ISCMResource & {
   readonly entry: WorkspaceGitChangeDTO;
   readonly file: URI;
   readonly gitComparisonUri?: URI;
+  readonly gitRenamed: boolean;
   openChange(preserveFocus: boolean, forceMergeEditor?: boolean): Promise<void>;
 };
 
@@ -315,11 +316,13 @@ export class WorkspaceGitProvider extends Disposable implements ISCMProvider {
         const iconUri = (theme: 'light' | 'dark') => URI.parse(new URL(`/extensions/git/resources/icons/${theme}/${icon}.svg`, location.href).href);
         const resource: WorkspaceGitResource = {
           resourceGroup: group, sourceUri, entry, file, decorations: {
-            tooltip: gitStatusText(status, gitText), strikeThrough: change === 'D',
+            // 原生列表用 classList.toggle 刷新复用行，省略 faded 会让每次刷新反转透明度。
+            tooltip: gitStatusText(status, gitText), strikeThrough: change === 'D', faded: false,
             ...(icon ? { icon: iconUri('light'), iconDark: iconUri('dark') } : {}),
           },
           contextValue: this.linkedWorktree ? 'worktree' : undefined, command: undefined,
           gitComparisonUri: diff?.original,
+          gitRenamed: change === 'R',
           multiDiffEditorOriginalUri: change === 'A' || comparison === 'untracked' ? undefined : diff?.original,
           multiDiffEditorModifiedUri: change === 'D' ? undefined : diff?.modified,
           openChange,

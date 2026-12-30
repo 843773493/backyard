@@ -192,6 +192,7 @@ try {
   await expect(externalRow).toHaveCount(0);
   await command('git.refresh');
   await expect(externalRow).toBeVisible();
+  await expect(scm.locator('.resource.faded')).toHaveCount(0);
   await externalRow.hover();
   await externalRow.getByRole('button', { name: /^(暂存更改|Stage Changes?)$/ }).click();
   await expect(externalStaged).toBeVisible();
@@ -445,13 +446,19 @@ try {
   // 原生多文件 Diff 虚拟化；从首屏第二项核对两侧，不要求后续文件预先渲染。
   await groupDiff.locator('.multiDiffEntry').first().waitFor({ state: 'visible', timeout: 30000 });
   const trackedDiff = groupDiff.locator('.multiDiffEntry').filter({ hasText: 'identity-owner.txt' });
+  const fileStatus = name => page.locator('.multi-diff-file-list-item:visible').filter({ hasText: name })
+    .locator('.multi-diff-file-list-item-status');
   await expect(trackedDiff.locator('.editor.original .view-lines')).toContainText('identityowner A Git 基线');
   await expect(trackedDiff.locator('.editor.modified .view-lines[role="presentation"]')).toContainText('identityowner A 正文');
+  await expect(fileStatus('identity-owner.txt')).toHaveText('M');
+  await expect(trackedDiff.locator('.file-path .label-name:visible')).toHaveText(['identity-owner.txt']);
   await trackedDiff.locator(':scope > .header').hover();
   await trackedDiff.locator('.codicon-add').click();
   const stagedGroup = scm.getByRole('treeitem', { name: /^(暂存的更改|Staged Changes)(?:[, (]|$)/ }).first();
   await stagedGroup.hover();
   await stagedGroup.getByRole('button', { name: /^(打开暂存更改|Open Staged Changes)$/ }).click();
+  await expect(fileStatus('identity-owner.txt')).toHaveText('M');
+  await expect(trackedDiff.locator('.file-path .label-name:visible')).toHaveText(['identity-owner.txt']);
   await trackedDiff.locator(':scope > .header').hover();
   await trackedDiff.locator('.codicon-remove').click();
   await expect(stagedGroup).toHaveCount(0);
@@ -960,11 +967,19 @@ try {
     await expect(page.locator('.monaco-workbench.' + scheme)).toBeVisible();
   };
   result.themeContrast = [];
-  for (const [name, scheme] of [['Light Modern', 'vs'], ['Dark Modern', 'vs-dark'], ['Dark High Contrast', 'hc-black']]) {
-    await theme(name, scheme);
+  const themes = [['Light Modern', 'vs'], ['Dark Modern', 'vs-dark'], ['Dark High Contrast', 'hc-black']];
+  const checkContrast = async (name, selector) => {
     const scan = await promisify(execFile)('bun', ['run', 'check:theme-contrast', '--', page.url(), '--cdp',
-      'http://127.0.0.1:' + cdpPort, '--selector', '.scm-view'], { timeout: 20_000 });
-    result.themeContrast.push({ name, ...scan });
+      'http://127.0.0.1:' + cdpPort, '--selector', selector], { timeout: 20_000 });
+    result.themeContrast.push({ name, selector, ...scan });
+  };
+  for (const [name, scheme] of themes) {
+    await theme(name, scheme);
+    await expect(scm.locator('.editorPlaceholder')).toBeVisible();
+    await expect(scm.locator('.resource .label-description').filter({ hasText: /\S/ }).first()).toBeVisible();
+    await expect(scm.locator('.resource.faded')).toHaveCount(0);
+    await page.locator('.part.sidebar').screenshot({ path: join(dirname(resultPath), 'scm-' + scheme + '.png') });
+    await checkContrast(name, '.scm-view');
   }
   await theme('Light Modern', 'vs');
   // 同时有「更改」和「图表」时，原生 ViewPane 的标题操作只在悬停或聚焦时显示。
@@ -1058,6 +1073,21 @@ try {
     await mergeEditor.getByRole('button', { name: /^(完成合并|Complete Merge)$/ }).click();
     await expect(mergeEditor).not.toBeVisible();
     await expect(scm.getByRole('treeitem').filter({ hasText: 'scm-conflict.txt' }).locator('.codicon-remove')).toHaveCount(1);
+    result.phase = 'native-scm-multi-diff-rename';
+    await stagedGroup.hover();
+    await stagedGroup.getByRole('button', { name: /^(打开暂存更改|Open Staged Changes)$/ }).click();
+    const renamePath = groupDiff.locator('.header .file-path').filter({ hasText: 'sibling-renamed.txt' });
+    await expect(fileStatus('sibling-renamed.txt')).toHaveText('R');
+    await expect(renamePath.locator('.status.renamed')).toHaveText('R');
+    await expect(renamePath.locator('.label-name')).toHaveText(['sibling-renamed.txt', 'sibling-original.txt']);
+    for (const [name, scheme] of themes) {
+      await theme(name, scheme);
+      expect(await renamePath.evaluate(el => el.clientHeight <= el.closest('.header-content').clientHeight)).toBe(true);
+      await renamePath.screenshot({ path: join(dirname(resultPath), 'rename-' + scheme + '.png') });
+      await checkContrast(name, '.multiDiffEntry[style*="visibility: visible"] > .header .file-path, .multi-diff-file-list-item');
+    }
+    await theme('Light Modern', 'vs');
+    await command('workbench.action.closeActiveEditor');
     result.phase = 'native-scm-nested-repository';
     const nestedRoot = join(peerWorkspace, 'nested');
     await mkdir(nestedRoot, { recursive: true });
@@ -1079,6 +1109,13 @@ try {
     const overlappingDiff = parentDiff.locator('.multiDiffEntry').filter({ hasText: 'nested-owner-B.txt' });
     const overlappingHeader = overlappingDiff.locator(':scope > .header');
     await expect(overlappingHeader).toHaveAttribute('aria-expanded', 'false');
+    for (const name of ['identity-owner.txt', 'nested-owner-B.txt']) {
+      await expect(fileStatus(name)).toHaveText('M');
+      const header = parentDiff.locator('.header .file-path').filter({ hasText: name });
+      await expect(header.locator('.label-name:visible')).toHaveText([name]);
+      await expect(header.locator('.status.renamed')).toHaveCount(0);
+    }
+    await page.screenshot({ path: join(dirname(resultPath), 'multi-diff-modified.png') });
     await overlappingHeader.locator('.collapse-button [role=button]').click();
     await expect(overlappingDiff.locator('.editor.original .view-lines')).toContainText('parent worktree B');
     await overlappingHeader.hover();

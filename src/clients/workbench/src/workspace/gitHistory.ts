@@ -162,6 +162,7 @@ export class WorkspaceGitHistory extends Disposable implements ISCMHistoryProvid
         path: change.path, group: 'history', originalRepositoryPath: change.original_repository_path ?? undefined,
         commit: id, baseCommit: page.base_commit ?? undefined };
       return { uri: workspaceFileUri(this.owner, change.path, resourceFileRootUri(this.root)!).with({ query: 'ref=' + id }),
+        gitRenamed: change.kind === 'R',
         originalUri: change.kind === 'A' ? undefined : gitComparisonUri(spec, 'original'),
         modifiedUri: change.kind === 'D' ? undefined : gitComparisonUri(spec, 'modified') };
     });

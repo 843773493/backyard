@@ -15,6 +15,7 @@ export const gitDiagnosticsPath = 'extensions/git/src/diagnostics.ts';
 export const gitCloneManagerPath = 'extensions/git/src/cloneManager.ts';
 export const gitMultiDiffSourcePath = 'src/vs/workbench/contrib/multiDiffEditor/browser/scmMultiDiffSourceResolver.ts';
 export const gitMultiDiffTemplatePath = 'src/vs/editor/browser/widget/multiDiffEditor/diffEditorItemTemplate.ts';
+export const gitMultiDiffFileListPath = 'src/vs/workbench/contrib/multiDiffEditor/browser/multiDiffEditorFileList.ts';
 export const builtinScannerPath = 'src/vs/workbench/services/extensionManagement/browser/builtinExtensionsScannerService.ts';
 const refresh = 'git.refresh';
 const openParents = 'git.openRepositoriesInParentFolders';
@@ -650,9 +651,19 @@ export function localizeBuiltinGit(root, source, replaceOnce) {
 }
 
 export function transformGitMultiDiffSource(source, replaceOnce) {
+  source = replaceOnce(source, 'new MultiDiffEditorItem(change.originalUri, change.modifiedUri, change.modifiedUri, goToFileEditorTitle)',
+    `new MultiDiffEditorItem(change.originalUri, change.modifiedUri, change.modifiedUri, goToFileEditorTitle,
+      'gitRenamed' in change && typeof change.gitRenamed === 'boolean' ? { gitRenamed: change.gitRenamed } : undefined)`);
   return replaceOnce(source, 'new MultiDiffEditorItem(e.multiDiffEditorOriginalUri, e.multiDiffEditorModifiedUri, e.sourceUri)',
     `new MultiDiffEditorItem(e.multiDiffEditorOriginalUri, e.multiDiffEditorModifiedUri, e.sourceUri, undefined,
-      'gitComparisonUri' in e && URI.isUri(e.gitComparisonUri) ? { gitComparisonUri: e.gitComparisonUri.toString() } : undefined)`);
+      'gitComparisonUri' in e && URI.isUri(e.gitComparisonUri)
+        ? { gitComparisonUri: e.gitComparisonUri.toString(), gitRenamed: 'gitRenamed' in e && e.gitRenamed === true } : undefined)`);
+}
+
+// 比较 URI 的路径包含仓库和左右侧身份。标题与文件列表共用 Git 本组的改名结论，其它来源保留原生判断。
+export function transformGitMultiDiffRename(source, replaceOnce) {
+  const comparison = 'item.modifiedUri.path !== item.originalUri.path';
+  return replaceOnce(source, comparison, `(item.documentDiffItem.contextKeys?.gitRenamed ?? (${comparison}))`);
 }
 
 export function transformGitMultiDiffTemplate(source, replaceOnce) {

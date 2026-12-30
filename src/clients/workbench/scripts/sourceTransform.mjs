@@ -27,7 +27,7 @@ import { editorGroupSourcePaths, transformEditorGroups } from './workspace/edito
 import { outputSourcePaths, transformOutput } from './panels/outputTransform.mjs';
 import { localHistorySourcePaths, transformLocalHistory } from './workspace/localHistoryTransform.mjs';
 import { fileEditorsSourcePaths, transformFileEditors } from './workspace/fileEditorsTransform.mjs';
-import { builtinScannerPath, gitActionButtonPath, gitArtifactProviderPath, gitBlamePath, gitCloneManagerPath, gitCommandsPath, gitDiagnosticsPath, gitImplementationPath, gitModelPath, gitMultiDiffSourcePath, gitMultiDiffTemplatePath, gitPostCommitPath, gitRepositoryPath, gitSourceControlPath, gitStatusbarPath, gitTimelineProviderPath, localizeBuiltinGit, transformGitActionButton, transformGitArtifacts, transformGitBlame, transformGitClone, transformGitCloneManager, transformGitCommands, transformGitDiagnostics, transformGitModel, transformGitMultiDiffSource, transformGitMultiDiffTemplate, transformGitPostCommit, transformGitRepository, transformGitSourceControl, transformGitStatusbar, transformGitTimeline } from './workspace/gitTransform.mjs';
+import { builtinScannerPath, gitActionButtonPath, gitArtifactProviderPath, gitBlamePath, gitCloneManagerPath, gitCommandsPath, gitDiagnosticsPath, gitImplementationPath, gitModelPath, gitMultiDiffFileListPath, gitMultiDiffSourcePath, gitMultiDiffTemplatePath, gitPostCommitPath, gitRepositoryPath, gitSourceControlPath, gitStatusbarPath, gitTimelineProviderPath, localizeBuiltinGit, transformGitActionButton, transformGitArtifacts, transformGitBlame, transformGitClone, transformGitCloneManager, transformGitCommands, transformGitDiagnostics, transformGitModel, transformGitMultiDiffRename, transformGitMultiDiffSource, transformGitMultiDiffTemplate, transformGitPostCommit, transformGitRepository, transformGitSourceControl, transformGitStatusbar, transformGitTimeline } from './workspace/gitTransform.mjs';
 import { quickAccessSourcePaths, transformQuickAccess } from './search/quickAccessTransform.mjs';
 import { auxiliaryWindowSourcePaths, transformAuxiliaryWindows } from './shell/auxiliaryWindowTransform.mjs';
 import { productSurfaceSourcePaths, transformProductSurfaces } from './shell/productSurfaceTransform.mjs';
@@ -72,6 +72,7 @@ export const transformedSourcePaths = [...new Set([
   gitImplementationPath,
   gitCloneManagerPath,
   gitModelPath,
+  gitMultiDiffFileListPath,
   gitMultiDiffSourcePath,
   gitMultiDiffTemplatePath,
   gitPostCommitPath,
@@ -641,6 +642,7 @@ this._register(toDisposable(workspaceContext.subscribe(() => {
     if (path === join(upstream, gitCloneManagerPath)) contents = transformGitCloneManager(contents);
     if (path === join(upstream, gitModelPath)) contents = transformGitModel(contents);
     if (path === join(upstream, gitMultiDiffSourcePath)) contents = transformGitMultiDiffSource(contents, replaceOnce);
+    if (path === join(upstream, gitMultiDiffTemplatePath) || path === join(upstream, gitMultiDiffFileListPath)) contents = transformGitMultiDiffRename(contents, replaceOnce);
     if (path === join(upstream, gitMultiDiffTemplatePath)) contents = transformGitMultiDiffTemplate(contents, replaceOnce);
     if (path === join(upstream, gitPostCommitPath)) contents = transformGitPostCommit(contents);
     if (path === join(upstream, gitSourceControlPath)) contents = transformGitSourceControl(contents);

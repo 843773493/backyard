@@ -13,6 +13,7 @@ DEFAULT_AGENT_TOOL_NAMES = frozenset(
     {
         "apply_patch",
         "python_exec",
+        "run_code",
         "search_tools",
         "skill_load",
         "manage_task",

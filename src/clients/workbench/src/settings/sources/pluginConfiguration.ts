@@ -17,6 +17,7 @@ import { errorMessage } from '../../../../web/src/utils/errorMessage.js';
 
 export type Scope = 'gateway' | 'workspace' | 'defaults';
 export interface PluginConfigurationTarget extends PluginTarget {
+  installation_id?: string;
   workspace_id?: string;
   package_id: string;
   package_version: string;
@@ -467,6 +468,7 @@ export async function configureServicePlugin(accessor: ServicesAccessor, supplie
     if (!selected) return;
     if (!selected.plugin) throw new Error(t('plugins.versionUnavailable', frozen!.package_id, frozen!.plugin_id, frozen!.package_version));
     const plugin = selected.plugin;
+    if (frozen?.installation_id && frozen.installation_id !== plugin.installation_id) throw new Error(t('plugins.settingsTargetChanged'));
     const selectedAction = await quickInput.pick([{ label: t('plugins.viewSchema'), action: 'schema' },
       { label: t('plugins.editParametersJson'), action: 'json' },
       ...writeOnlyFields(plugin.configuration_schema).map(field => ({ label: field.pointer ? t('plugins.manageSecret', field.pointer) : t('plugins.manageSecretLocation'), action: 'secret', field }))],

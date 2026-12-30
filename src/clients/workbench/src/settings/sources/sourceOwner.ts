@@ -8,7 +8,7 @@ import { searchConfigFields, getConfigSourceDocument, inspectSourcePlanModels, w
   listDefinitionSources, prepareConfigDefinitionCopy, previewConfigDefinitionSync, readConfigDefinitionSync, saveConfigSource } from '../../../../web/src/api/configSources.js';
 import { watchPluginConfigurationSchemas } from '../../../../web/src/api/pluginConfigurationSchemas.js';
 import { gateway } from '../../workspace/agentApi.js';
-import type { PluginConfigurationSchemasDTO } from '@backyard/protocol/json/gateway/v2/service_plugin';
+import type { PluginConfigurationFieldsRequest, PluginConfigurationSchemasDTO } from '@backyard/protocol/json/gateway/v2/service_plugin';
 import type { SettingsScope } from '../categories.js';
 
 export type SourceDocument = GatewayConfigSourceDocumentDTO | ConfigSourceDocumentDTO;
@@ -92,6 +92,17 @@ export class ConfigurationSourceOwner {
       : await this.request<ConfigFieldPageDTO>(path + (path.includes('?') ? '&' : '?') + params, { signal });
     if (page.gateway_id !== this.target.gateway_id || (page.workspace_id ?? undefined) !== this.target.workspace_id
       || page.source_key !== sourceKey) throw new Error(t('settings.source.receiptOwnerMismatch'));
+    return page;
+  }
+  async searchPluginFields(query: string, offset: number, signal: AbortSignal): Promise<ConfigFieldPageDTO> {
+    const body: PluginConfigurationFieldsRequest = { ...this.target, query, offset, limit: 20 };
+    const page = await this.request<ConfigFieldPageDTO>('/api/gateway/service-plugins/configuration-schemas/fields', {
+      method: 'POST', body: JSON.stringify(body), signal,
+    });
+    if (page.gateway_id !== this.target.gateway_id || (page.workspace_id ?? undefined) !== this.target.workspace_id
+      || page.source_key !== 'installed_plugins' || page.items.some(field => !field.installation_id)) {
+      throw new Error(t('settings.source.schemaOwnerMismatch'));
+    }
     return page;
   }
   async configurationSchemas(signal?: AbortSignal): Promise<PluginConfigurationSchemasDTO> {

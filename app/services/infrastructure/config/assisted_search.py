@@ -40,7 +40,15 @@ async def owner_fields(request, target: SettingsTarget, query: str, offset: int,
     return page
 
 
-def source_results(page: ConfigFieldPageDTO, target: SettingsTarget) -> dict:
+def source_results(page: ConfigFieldPageDTO, target: SettingsTarget, *, plugin: bool = False) -> dict:
+    if plugin:
+        if ((page.gateway_id, page.workspace_id, page.source_key) != (target.gateway_id, target.workspace_id, "installed_plugins")
+                or any(not row.installation_id for row in page.items)):
+            raise ConfigConflictError("插件参数页与所选目标不符")
+        return {"state": "listed", "domain": "plugin_field", "revision": page.revision,
+                "target": target.model_dump(exclude_none=True), "next_offset": page.next_offset,
+                "items": [dict(row.model_dump(exclude_none=True), domain="plugin_field", scope=target.scope)
+                          for row in page.items]}
     target = target.model_copy(update={"source_key": page.source_key, "workspace_id": page.workspace_id})
     return {"state": "listed", "revision": page.revision, "target": target.model_dump(exclude_none=True),
             "items": [dict(row.model_dump(exclude_none=True), domain="field", scope=target.scope,
@@ -98,7 +106,7 @@ async def search_pages(reads: dict[str, Awaitable[dict]], *, query: str, offset:
             branches[name] = page
             continue
         owner = {"client_ref": page["client_ref"]} if name == "client" else {"target": page["target"]}
-        domain = "client" if name == "client" else "field"
+        domain = "client" if name == "client" else page.get("domain", "field")
         revision = page["revision"]
         binding = {"domain": domain, **owner}
         identity = {"query": query, "revision": revision, **binding}
@@ -107,9 +115,10 @@ async def search_pages(reads: dict[str, Awaitable[dict]], *, query: str, offset:
         branches[name] = {"state": "complete", **owner}
         for index, row in enumerate(page["items"]):
             if can_read:
-                row["next_action"] = {"tool": "read_settings", "arguments": {
-                    **binding, "identity": row["id"], "revision": revision,
-                }}
+                action = {**binding, "identity": row["id"], "revision": revision}
+                if domain == "plugin_field":
+                    action["revision"] = row["installation_id"]
+                row["next_action"] = {"tool": "read_settings", "arguments": action}
             candidates.append((-row["rank"], index, name, row))
     items, size = [], 0
     delivered = dict.fromkeys(tasks, 0)
@@ -129,7 +138,7 @@ async def search_pages(reads: dict[str, Awaitable[dict]], *, query: str, offset:
         if not delivered[name] and len(tasks) == 1:
             raise ValueError("单项设置超出交付预算，请缩小范围")
         next_offset = offset + delivered[name]
-        arguments = {"domain": "client" if name == "client" else "field", "query": query, "offset": next_offset,
+        arguments = {"domain": "client" if name == "client" else page.get("domain", "field"), "query": query, "offset": next_offset,
                      **{key: page[key] for key in ("client_ref", "target") if key in page}}
         branch.update(state="more", next_action={"tool": "search_settings", "arguments": {
             **arguments, "limit": limit, "cursor": config_revision({**arguments, "revision": page["revision"]}),

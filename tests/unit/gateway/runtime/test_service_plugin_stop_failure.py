@@ -623,7 +623,10 @@ async def test_desktop_setting_failure_revokes_old_endpoint_until_explicit_resta
 def test_desktop_setting_is_not_an_agent_or_template_permission(blocked_plugin, desktop_binding):
     from app.agents.tools.workbench_ui import WorkbenchUI
     from app.schemas.gateway.plugin_templates import PluginTemplateContribution
-    from app.services.infrastructure.config.assisted_plugins import declared_fields, describe_plugin_fields
+    from app.services.infrastructure.config.assisted_plugins import (
+        describe_plugin_fields,
+    )
+    from app.services.infrastructure.config.setting_fields import declared_fields
 
     owner, _, _ = blocked_plugin
     declaration = owner.declaration(desktop_binding)

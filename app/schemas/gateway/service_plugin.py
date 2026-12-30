@@ -79,7 +79,14 @@ class PluginConfigurationSchemasRequest(PluginTarget):
     workspace_id: CanonicalWorkspaceId | None = None
 
 
+class PluginConfigurationFieldsRequest(PluginConfigurationSchemasRequest):
+    query: str = Field(max_length=128)
+    offset: int = Field(ge=0)
+    limit: int = Field(ge=1, le=50)
+
+
 class PluginConfigurationSchemaDTO(_PluginValue):
+    installation_id: str = Field(min_length=1, max_length=256)
     package_id: str = Field(min_length=1)
     package_version: str = Field(min_length=1)
     plugin_id: str = Field(min_length=1)
@@ -643,6 +650,7 @@ __all__ = [
     "InstalledPluginPackageDTO",
     "PluginBinding",
     "PluginChannelContribution",
+    "PluginConfigurationFieldsRequest",
     "PluginConfigurationSchemaDTO",
     "PluginConfigurationSchemasDTO",
     "PluginConfigurationSchemasRequest",

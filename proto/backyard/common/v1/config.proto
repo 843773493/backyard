@@ -21,6 +21,7 @@ message ConfigFieldMatchDTO {
   bool writable = 5;
   optional string definition_path = 6;
   int32 rank = 7;
+  optional string installation_id = 8;
 }
 
 message ConfigFieldPageDTO {

@@ -22,6 +22,7 @@ class ConfigFieldMatchDTO(BaseModel):
     writable: bool
     definition_path: str | None = None
     rank: int
+    installation_id: str | None = None
 
 
 class ConfigFieldPageDTO(BaseModel):

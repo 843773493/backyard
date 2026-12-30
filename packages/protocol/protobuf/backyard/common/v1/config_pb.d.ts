@@ -93,6 +93,11 @@ export declare type ConfigFieldMatchDTO = Message<"backyard.common.v1.ConfigFiel
    * @generated from field: int32 rank = 7;
    */
   rank: number;
+
+  /**
+   * @generated from field: optional string installation_id = 8;
+   */
+  installationId?: string | undefined;
 };
 
 /**

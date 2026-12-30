@@ -12,7 +12,7 @@ const required = name => {
 const output = required('BACKYARD_BROWSER_RESULT_PATH');
 const run = TestRunContext.fromTestFile('tests/integration/clients/web/quick_access/test_target_settings.py');
 const sourceKey = 'workspace_root_mutable_override', sourcePath = `/api/v1/config/sources/${sourceKey}`;
-const result = { classification: 'Integration', phase: 'prepare', pageErrors: [], requests: [], receipts: [], apiReceipts: [], forbiddenWrites: [],
+const result = { classification: 'Integration', phase: 'prepare', pageErrors: [], requests: [], pluginQueries: [], receipts: [], apiReceipts: [], forbiddenWrites: [],
   boundary: '真实 Gateway／Backend、默认 Agent 命令、Agent 表单、来源 CAS writer 与 pending API；模型回放仅供启动且要求零调用' };
 const responseReads = [], responseErrors = [];
 const checkpoint = async phase => { result.phase = phase; await writeFile(output, JSON.stringify(result, null, 2) + '\n'); };
@@ -31,6 +31,7 @@ try {
       owner: { gateway_id: headers['x-backyard-target-gateway-id'], workspace_id: headers['x-backyard-workspace-id'] },
       body: request.postData() ? JSON.parse(request.postData()) : undefined };
     if (url.pathname.startsWith('/api/v1/config/')) result.requests.push(item);
+    if (url.pathname.endsWith('/configuration-schemas/fields')) result.pluginQueries.push(item);
     if (request.method() !== 'GET' && /\/(messages|jobs)(\/|$)/.test(url.pathname)) result.forbiddenWrites.push(item);
   });
   context.on('requestfinished', request => {
@@ -260,6 +261,35 @@ try {
   await expect(sourceDefault()).toBeDisabled();
   expect(phaseWrites('readonly')).toEqual([]);
   result.readonlyWithoutWrite = true;
+
+  await checkpoint('slow-settings');
+  const pluginRoute = '**/service-plugins/configuration-schemas/fields';
+  const hold = Promise.withResolvers(), started = Promise.withResolvers(), ended = Promise.withResolvers();
+  await page.route(pluginRoute, async route => {
+    const body = route.request().postDataJSON();
+    if (!body.workspace_id || body.query !== '关闭插件主题') return route.continue();
+    const response = await route.fetch();
+    started.resolve();
+    await hold.promise;
+    await route.fulfill({ response });
+    ended.resolve();
+  });
+  const start = performance.now();
+  await command('workbench.action.quickOpen', 'settings 关闭插件主题');
+  await expect(quick).toContainText('关闭插件主题');
+  result.localMatchMs = performance.now() - start;
+  await started.promise;
+  await page.keyboard.press('Escape');
+  await expect(quick).toBeHidden();
+  hold.resolve();
+  await ended.promise;
+  await page.unroute(pluginRoute);
+  await expect(quick).toBeHidden();
+  await expect(form).toBeVisible();
+  expect(phaseWrites('slow-settings')).toEqual([]);
+  const called = result.pluginQueries.filter(item => item.phase === 'slow-settings');
+  expect(called.map(item => item.body.workspace_id ?? 'gateway').sort()).toEqual([ownerA.workspace_id, 'gateway'].sort());
+  expect(called.every(item => item.body.gateway_id === ownerA.gateway_id)).toBe(true);
 
   await checkpoint('find-settings');
   await command('backyard.quickAccess.settings');

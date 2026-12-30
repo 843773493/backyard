@@ -552,6 +552,15 @@ message PluginConfigurationSchemasRequest {
   optional string workspace_id = 3;
 }
 
+message PluginConfigurationFieldsRequest {
+  string gateway_id = 1;
+  optional string gateway_connection_id = 2;
+  optional string workspace_id = 3;
+  string query = 4;
+  int32 offset = 5;
+  int32 limit = 6;
+}
+
 message PluginConfigurationSchemaDTO {
   string package_id = 1;
   string package_version = 2;
@@ -559,6 +568,7 @@ message PluginConfigurationSchemaDTO {
   string name = 4;
   string instance_scope = 5;
   google.protobuf.Struct configuration_schema = 6;
+  string installation_id = 7;
 }
 
 message PluginConfigurationSchemasDTO {

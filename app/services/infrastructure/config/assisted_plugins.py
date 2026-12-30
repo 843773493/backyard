@@ -12,6 +12,7 @@ from jsonschema import Draft202012Validator
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 
 from app.core.config_sources import config_revision
+from app.schemas.gateway.config import GatewayConfigSourceDocumentDTO
 from app.schemas.gateway.plugin_installation import (
     InstallPluginRequest,
     PluginInventoryResultDTO,
@@ -19,16 +20,17 @@ from app.schemas.gateway.plugin_installation import (
     PluginSourceArtifact,
 )
 from app.schemas.gateway.service_plugin import (
+    PluginConfigurationSchemaDTO,
     PluginSlotStatusDTO,
     PluginUninstallRequest,
 )
 from app.schemas.internal_v2.config import ConfigSourceDocumentDTO, ConfigSourceValues
 from app.services.infrastructure.config.setting_fields import (
     REMOVE,
+    declared_fields,
     parts,
     public_value,
     validate_edit,
-    walk_fields,
 )
 from app.services.infrastructure.config.state import ConfigConflictError
 from app.services.infrastructure.config.workspace_plugins import (
@@ -196,19 +198,6 @@ class PluginFields:
             raise ValueError("插件字段未授权或参数不符合声明")
 
 
-def declared_fields(schema: dict, values: dict | None = None) -> dict[str, dict]:
-    # 使用同版本清单。自由键值和进程启动参数不能作为普通设置展示或送回模型。
-    if not isinstance(schema, dict) or schema.get("writeOnly"):
-        return {}
-    result = {}
-    for path, node in walk_fields(schema, values or {}, declared_only=True):
-        if (node.get("properties") or any(key in {"command", "args", "cwd"} for key in path)
-                or node.get("type") == "object" or not node.get("type")):
-            continue
-        result[json_pointer(path)[1:]] = {**node, "$defs": schema.get("$defs", {})}
-    return result
-
-
 def describe_plugin_fields(fields: dict[str, dict], *, writable: bool) -> dict:
     return {key: {"type": spec["type"], "writable": writable and not spec.get("readOnly"),
                   **({"reason": "user_action_required", "entry": "目标 Gateway 的插件设置"} if spec.get("x-backyard-user-action") else {}),
@@ -220,6 +209,39 @@ def describe_plugin_fields(fields: dict[str, dict], *, writable: bool) -> dict:
 def plugin_values(values: dict, fields: dict) -> dict:
     return {key: public_value(parts("/" + key), value, schema=fields[key], node=fields[key]) for key in fields
             if (value := resolve_pointer(values, "/" + key, REMOVE)) is not REMOVE}
+
+
+def installed_plugin_settings(
+    declaration: PluginConfigurationSchemaDTO, document: ConfigSourceValues | GatewayConfigSourceDocumentDTO,
+    *, writable: bool, field: str | None = None,
+) -> dict:
+    """参数路径不含版本，运行层和保存层必须各自核对绑定和字段可见性。"""
+    package, version, plugin = declaration.package_id, declaration.package_version, declaration.plugin_id
+
+    def values(layer: dict) -> dict | None:
+        plugins = layer.get("plugins", {})
+        if any((entry["package_id"], entry["package_version"], entry["plugin_id"]) == (package, version, plugin)
+               for entry in plugins.get("runtime", {}).get("entries", [])):
+            return plugins.get("configuration", {}).get("values", {}).get(package, {}).get(plugin, {})
+        return None
+
+    current = values(document.effective)
+    saved = values(document.source_effective)
+    schema = declaration.configuration_schema
+    fields = declared_fields(schema, current or {})
+    if field is not None:
+        if field not in fields:
+            raise ConfigConflictError("插件字段不可用，请重新查找")
+        fields = {field: fields[field]}
+    saved_fields = fields if saved == current else {
+        key: spec for key, spec in declared_fields(schema, saved or {}).items() if key in fields
+    }
+    return {
+        "bound": current is not None,
+        "fields": describe_plugin_fields(fields, writable=current is not None and writable and document.writable),
+        "effective": plugin_values(current or {}, fields),
+        "saved": plugin_values(saved or {}, saved_fields),
+    }
 
 
 async def plugin_fields(service: ConfigService, document: ConfigSourceValues,

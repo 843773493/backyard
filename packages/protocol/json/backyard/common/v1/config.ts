@@ -27,6 +27,7 @@ export interface ConfigFieldMatchDTO {
   writable: boolean;
   definition_path?: string | undefined;
   rank: number;
+  installation_id?: string | undefined;
 }
 
 export interface ConfigFieldPageDTO {
@@ -100,7 +101,16 @@ export const ConfigNodeInspectionDTO: MessageFns<ConfigNodeInspectionDTO> = {
 };
 
 function createBaseConfigFieldMatchDTO(): ConfigFieldMatchDTO {
-  return { id: "", name: "", match: "", evidence: "", writable: false, definition_path: undefined, rank: 0 };
+  return {
+    id: "",
+    name: "",
+    match: "",
+    evidence: "",
+    writable: false,
+    definition_path: undefined,
+    rank: 0,
+    installation_id: undefined,
+  };
 }
 
 export const ConfigFieldMatchDTO: MessageFns<ConfigFieldMatchDTO> = {
@@ -113,6 +123,7 @@ export const ConfigFieldMatchDTO: MessageFns<ConfigFieldMatchDTO> = {
       writable: isSet(object.writable) ? globalThis.Boolean(object.writable) : false,
       definition_path: isSet(object.definition_path) ? globalThis.String(object.definition_path) : undefined,
       rank: isSet(object.rank) ? globalThis.Number(object.rank) : 0,
+      installation_id: isSet(object.installation_id) ? globalThis.String(object.installation_id) : undefined,
     };
   },
 
@@ -139,6 +150,9 @@ export const ConfigFieldMatchDTO: MessageFns<ConfigFieldMatchDTO> = {
     if (message.rank !== 0) {
       obj.rank = Math.round(message.rank);
     }
+    if (message.installation_id !== undefined) {
+      obj.installation_id = message.installation_id;
+    }
     return obj;
   },
 
@@ -154,6 +168,7 @@ export const ConfigFieldMatchDTO: MessageFns<ConfigFieldMatchDTO> = {
     message.writable = object.writable ?? false;
     message.definition_path = object.definition_path ?? undefined;
     message.rank = object.rank ?? 0;
+    message.installation_id = object.installation_id ?? undefined;
     return message;
   },
 };

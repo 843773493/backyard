@@ -150,6 +150,41 @@ async def test_inventory_preserves_incompatible_installation_for_management(
     assert [package.manifest.version for package in owner.packages.inventory()] == ["2.0.0"]
 
 
+async def test_field_search_matches_only_installed_public_parameters(plugin_configuration_gateway, tmp_path):
+    app, owner, _ = plugin_configuration_gateway
+    schema = {"type": "object", "properties": {
+        "options": {"type": "object", "properties": {
+            "mode": {"type": "string", "title": "渲染方式", "x-aliases": ["renderStyle"]},
+            "secretValue": {"type": "string", "writeOnly": True, "description": "not-discoverable"},
+            "command": {"type": "string", "description": "not-discoverable"},
+        }},
+    }}
+    for version in ("1.0.0", "2.0.0"):
+        _install(owner, tmp_path, package_id="example.settings", version=version, plugin_id="reader",
+                 scope="workspace", configuration_schema=schema)
+    async with httpx.AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        async def search(query, offset=0, **scope):
+            response = await client.post(CONFIGURATION_SCHEMAS_PATH + "/fields", json={
+                "gateway_id": GATEWAY_ID, "query": query, "offset": offset, "limit": 1, **scope})
+            assert response.status_code == 200, response.text
+            return response.json()["data"]
+
+        assert not (await search("renderStyle"))["items"]
+        scope = {"workspace_id": WORKSPACE_ID}
+        first = await search("renderStyle", **scope)
+        second = await search("renderStyle", first["next_offset"], **scope)
+        assert first["revision"] == second["revision"] and second["next_offset"] is None
+        a, b = first["items"][0], second["items"][0]
+        assert a["installation_id"] != b["installation_id"] and a["match"] == "alias"
+        assert a["id"] == "/example.settings/1.0.0/reader/options/mode"
+        assert b["id"] == "/example.settings/2.0.0/reader/options/mode"
+        assert (await search(a["id"], **scope))["items"][0]["name"] == "渲染方式"
+        assert not (await search("not-discoverable", **scope))["items"]
+        owner.packages.uninstall("example.settings", "1.0.0")
+        assert (await search("renderStyle", **scope))["revision"] != first["revision"]
+        assert not owner.slots
+
+
 async def test_paired_configuration_schemas_never_start_plugins(
     plugin_configuration_gateway: tuple[FastAPI, GatewayPluginRuntime, GatewayWorkspaceRegistry],
     tmp_path: Path,

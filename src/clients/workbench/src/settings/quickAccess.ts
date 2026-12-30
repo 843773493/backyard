@@ -1,3 +1,4 @@
+import type { ConfigFieldMatchDTO, ConfigFieldPageDTO } from '@backyard/protocol/json/common/v1/config';
 import { t } from '../../../shared/core/i18n/index.js';
 import { profileFields, profileRevision } from './profileFields.js';
 import { requireGatewayWorkspaceRequestTarget, type GatewayRequestTarget } from '../../../web/src/api/workspaceIdentity.js';
@@ -111,19 +112,12 @@ class SettingsQuickAccess implements IQuickAccessProvider {
       };
       const lookup = (target: GatewayRequestTarget, name: string) => {
         const owner = new ConfigurationSourceOwner(target);
-        void request(JSON.stringify(target), async () => {
-          const { sources } = await owner.list(signal);
-          signal.throwIfAborted();
-          const source = sources.filter(item => item.source_key && (target.workspace_id
-            ? item.layer === 'workspace' : ['user', 'user_local', 'source'].includes(item.layer)))
-            .sort((a, b) => b.precedence - a.precedence)[0];
-          if (!source?.source_key) throw new Error(t('workbench.settings.identityChanged'));
-          const sourceKey = source.source_key, id = JSON.stringify([owner.target, sourceKey]);
-          const rows: Pick[] = [], description = name + ' · ' + sourceEditorChoice(owner.target, source).label;
-          const location = { ...owner.target, version: 2, source_key: sourceKey, name };
+        const paginate = (key: string, description: string, read: (offset: number) => Promise<ConfigFieldPageDTO>,
+          open: (field: ConfigFieldMatchDTO) => Promise<unknown>) => {
+          const id = JSON.stringify([owner.target, key]), rows: Pick[] = [];
           let revision: string | undefined;
           const load = (offset: number) => void request(id, async () => {
-            const page = await owner.searchFields(sourceKey, query, offset, signal);
+            const page = await read(offset);
             signal.throwIfAborted();
             if (revision && revision !== page.revision) throw new Error(t('workbench.settings.identityChanged'));
             revision = page.revision;
@@ -131,16 +125,33 @@ class SettingsQuickAccess implements IQuickAccessProvider {
               const detail = field.match === 'path' ? field.id : field.id + ' · ' + field.evidence;
               rows.push({ id: id + field.id, label: field.name, description, detail,
                 highlights: { label: matchesFuzzy(query, field.name) ?? undefined, detail: matchesFuzzy(query, detail) ?? undefined },
-                open: async () => {
-                  await this.commands.executeCommand(openConfigurationSourceCommand, { location, groupId, definitionPath: field.definition_path });
-                  if (!field.definition_path) this.notifications.info(t('quickAccess.settings.missing', field.id));
-                } });
+                open: () => open(field) });
             }
             const next = page.next_offset;
             publish(id, next == null ? rows : [...rows, { id: id + ':more', label: t('quickAccess.settings.more'), description,
               more: () => { publish(id, rows); load(next); } }]);
           });
           load(0);
+        };
+        paginate('installed_plugins', name + ' · ' + t(target.workspace_id ? 'plugins.workspaceParameters' : 'plugins.gatewayParameters'),
+          offset => owner.searchPluginFields(query, offset, signal), field => {
+            const [, package_id, package_version, plugin_id] = field.id.split('/');
+            return this.commands.executeCommand('backyard.settings.pluginParameters', { ...owner.target,
+              package_id, package_version, plugin_id, installation_id: field.installation_id });
+          });
+        void request(JSON.stringify(target), async () => {
+          const { sources } = await owner.list(signal);
+          signal.throwIfAborted();
+          const source = sources.filter(item => item.source_key && (target.workspace_id
+            ? item.layer === 'workspace' : ['user', 'user_local', 'source'].includes(item.layer)))
+            .sort((a, b) => b.precedence - a.precedence)[0];
+          if (!source?.source_key) throw new Error(t('workbench.settings.identityChanged'));
+          const sourceKey = source.source_key, location = { ...owner.target, version: 2, source_key: sourceKey, name };
+          paginate(sourceKey, name + ' · ' + sourceEditorChoice(owner.target, source).label,
+            offset => owner.searchFields(sourceKey, query, offset, signal), async field => {
+              await this.commands.executeCommand(openConfigurationSourceCommand, { location, groupId, definitionPath: field.definition_path });
+              if (!field.definition_path) this.notifications.info(t('quickAccess.settings.missing', field.id));
+            });
         });
       };
       picker.busy = false;

@@ -86,7 +86,7 @@ try {
     await thread.getByTestId('composer-send').click();
     const receipt = await accepted;
     expect(receipt.ok()).toBe(true);
-    if (second) expect(receipt.request().headers()['x-backyard-client-channel']).toMatch(/^[a-f0-9]{64}$/);
+    expect(receipt.request().headers()['x-backyard-client-channel']).toBeUndefined();
     return { thread, planned, job: (await receipt.json()).data.job_id };
   };
   const steps = second ? ['provider', 'credential', 'apply'] : explicit ? ['reject', 'approve'] : ['apply'];

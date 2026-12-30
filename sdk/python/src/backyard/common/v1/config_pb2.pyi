@@ -23,7 +23,7 @@ class ConfigNodeInspectionDTO(_message.Message):
     def __init__(self, node_id: _Optional[str] = ..., parent_id: _Optional[str] = ..., source_key: _Optional[str] = ..., source_uri: _Optional[str] = ..., definition_path: _Optional[str] = ..., reference: _Optional[str] = ...) -> None: ...
 
 class ConfigFieldMatchDTO(_message.Message):
-    __slots__ = ("id", "name", "match", "evidence", "writable", "definition_path", "rank")
+    __slots__ = ("id", "name", "match", "evidence", "writable", "definition_path", "rank", "installation_id")
     ID_FIELD_NUMBER: _ClassVar[int]
     NAME_FIELD_NUMBER: _ClassVar[int]
     MATCH_FIELD_NUMBER: _ClassVar[int]
@@ -31,6 +31,7 @@ class ConfigFieldMatchDTO(_message.Message):
     WRITABLE_FIELD_NUMBER: _ClassVar[int]
     DEFINITION_PATH_FIELD_NUMBER: _ClassVar[int]
     RANK_FIELD_NUMBER: _ClassVar[int]
+    INSTALLATION_ID_FIELD_NUMBER: _ClassVar[int]
     id: str
     name: str
     match: str
@@ -38,7 +39,8 @@ class ConfigFieldMatchDTO(_message.Message):
     writable: bool
     definition_path: str
     rank: int
-    def __init__(self, id: _Optional[str] = ..., name: _Optional[str] = ..., match: _Optional[str] = ..., evidence: _Optional[str] = ..., writable: _Optional[bool] = ..., definition_path: _Optional[str] = ..., rank: _Optional[int] = ...) -> None: ...
+    installation_id: str
+    def __init__(self, id: _Optional[str] = ..., name: _Optional[str] = ..., match: _Optional[str] = ..., evidence: _Optional[str] = ..., writable: _Optional[bool] = ..., definition_path: _Optional[str] = ..., rank: _Optional[int] = ..., installation_id: _Optional[str] = ...) -> None: ...
 
 class ConfigFieldPageDTO(_message.Message):
     __slots__ = ("gateway_id", "workspace_id", "source_key", "items", "next_offset", "revision")

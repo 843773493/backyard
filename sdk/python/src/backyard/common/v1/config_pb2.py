@@ -24,7 +24,7 @@ _sym_db = _symbol_database.Default()
 
 
 
-DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\x1f\x62\x61\x63kyard/common/v1/config.proto\x12\x12\x62\x61\x63kyard.common.v1\"\xfb\x01\n\x17\x43onfigNodeInspectionDTO\x12\x17\n\x07node_id\x18\x01 \x01(\tR\x06nodeId\x12 \n\tparent_id\x18\x02 \x01(\tH\x00R\x08parentId\x88\x01\x01\x12\x1d\n\nsource_key\x18\x03 \x01(\tR\tsourceKey\x12\"\n\nsource_uri\x18\x04 \x01(\tH\x01R\tsourceUri\x88\x01\x01\x12\'\n\x0f\x64\x65\x66inition_path\x18\x05 \x01(\tR\x0e\x64\x65\x66initionPath\x12\x1c\n\treference\x18\x06 \x01(\tR\treferenceB\x0c\n\n_parent_idB\r\n\x0b_source_uri\"\xdd\x01\n\x13\x43onfigFieldMatchDTO\x12\x0e\n\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n\x04name\x18\x02 \x01(\tR\x04name\x12\x14\n\x05match\x18\x03 \x01(\tR\x05match\x12\x1a\n\x08\x65vidence\x18\x04 \x01(\tR\x08\x65vidence\x12\x1a\n\x08writable\x18\x05 \x01(\x08R\x08writable\x12,\n\x0f\x64\x65\x66inition_path\x18\x06 \x01(\tH\x00R\x0e\x64\x65\x66initionPath\x88\x01\x01\x12\x12\n\x04rank\x18\x07 \x01(\x05R\x04rankB\x12\n\x10_definition_path\"\x9c\x02\n\x12\x43onfigFieldPageDTO\x12\x1d\n\ngateway_id\x18\x01 \x01(\tR\tgatewayId\x12&\n\x0cworkspace_id\x18\x02 \x01(\tH\x00R\x0bworkspaceId\x88\x01\x01\x12\x1d\n\nsource_key\x18\x03 \x01(\tR\tsourceKey\x12=\n\x05items\x18\x04 \x03(\x0b\x32\'.backyard.common.v1.ConfigFieldMatchDTOR\x05items\x12$\n\x0bnext_offset\x18\x05 \x01(\x05H\x01R\nnextOffset\x88\x01\x01\x12\x1a\n\x08revision\x18\x06 \x01(\tR\x08revisionB\x0f\n\r_workspace_idB\x0e\n\x0c_next_offsetb\x06proto3')
+DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\x1f\x62\x61\x63kyard/common/v1/config.proto\x12\x12\x62\x61\x63kyard.common.v1\"\xfb\x01\n\x17\x43onfigNodeInspectionDTO\x12\x17\n\x07node_id\x18\x01 \x01(\tR\x06nodeId\x12 \n\tparent_id\x18\x02 \x01(\tH\x00R\x08parentId\x88\x01\x01\x12\x1d\n\nsource_key\x18\x03 \x01(\tR\tsourceKey\x12\"\n\nsource_uri\x18\x04 \x01(\tH\x01R\tsourceUri\x88\x01\x01\x12\'\n\x0f\x64\x65\x66inition_path\x18\x05 \x01(\tR\x0e\x64\x65\x66initionPath\x12\x1c\n\treference\x18\x06 \x01(\tR\treferenceB\x0c\n\n_parent_idB\r\n\x0b_source_uri\"\x9f\x02\n\x13\x43onfigFieldMatchDTO\x12\x0e\n\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n\x04name\x18\x02 \x01(\tR\x04name\x12\x14\n\x05match\x18\x03 \x01(\tR\x05match\x12\x1a\n\x08\x65vidence\x18\x04 \x01(\tR\x08\x65vidence\x12\x1a\n\x08writable\x18\x05 \x01(\x08R\x08writable\x12,\n\x0f\x64\x65\x66inition_path\x18\x06 \x01(\tH\x00R\x0e\x64\x65\x66initionPath\x88\x01\x01\x12\x12\n\x04rank\x18\x07 \x01(\x05R\x04rank\x12,\n\x0finstallation_id\x18\x08 \x01(\tH\x01R\x0einstallationId\x88\x01\x01\x42\x12\n\x10_definition_pathB\x12\n\x10_installation_id\"\x9c\x02\n\x12\x43onfigFieldPageDTO\x12\x1d\n\ngateway_id\x18\x01 \x01(\tR\tgatewayId\x12&\n\x0cworkspace_id\x18\x02 \x01(\tH\x00R\x0bworkspaceId\x88\x01\x01\x12\x1d\n\nsource_key\x18\x03 \x01(\tR\tsourceKey\x12=\n\x05items\x18\x04 \x03(\x0b\x32\'.backyard.common.v1.ConfigFieldMatchDTOR\x05items\x12$\n\x0bnext_offset\x18\x05 \x01(\x05H\x01R\nnextOffset\x88\x01\x01\x12\x1a\n\x08revision\x18\x06 \x01(\tR\x08revisionB\x0f\n\r_workspace_idB\x0e\n\x0c_next_offsetb\x06proto3')
 
 _globals = globals()
 _builder.BuildMessageAndEnumDescriptors(DESCRIPTOR, _globals)
@@ -34,7 +34,7 @@ if not _descriptor._USE_C_DESCRIPTORS:
   _globals['_CONFIGNODEINSPECTIONDTO']._serialized_start=56
   _globals['_CONFIGNODEINSPECTIONDTO']._serialized_end=307
   _globals['_CONFIGFIELDMATCHDTO']._serialized_start=310
-  _globals['_CONFIGFIELDMATCHDTO']._serialized_end=531
-  _globals['_CONFIGFIELDPAGEDTO']._serialized_start=534
-  _globals['_CONFIGFIELDPAGEDTO']._serialized_end=818
+  _globals['_CONFIGFIELDMATCHDTO']._serialized_end=597
+  _globals['_CONFIGFIELDPAGEDTO']._serialized_start=600
+  _globals['_CONFIGFIELDPAGEDTO']._serialized_end=884
 # @@protoc_insertion_point(module_scope)

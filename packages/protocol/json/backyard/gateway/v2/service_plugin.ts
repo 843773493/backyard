@@ -583,6 +583,15 @@ export interface PluginConfigurationSchemasRequest {
   workspace_id?: string | undefined;
 }
 
+export interface PluginConfigurationFieldsRequest {
+  gateway_id: string;
+  gateway_connection_id?: string | undefined;
+  workspace_id?: string | undefined;
+  query: string;
+  offset: number;
+  limit: number;
+}
+
 export interface PluginConfigurationSchemaDTO {
   package_id: string;
   package_version: string;
@@ -590,6 +599,7 @@ export interface PluginConfigurationSchemaDTO {
   name: string;
   instance_scope: string;
   configuration_schema: { [key: string]: any } | undefined;
+  installation_id: string;
 }
 
 export interface PluginConfigurationSchemasDTO {
@@ -4698,6 +4708,66 @@ export const PluginConfigurationSchemasRequest: MessageFns<PluginConfigurationSc
   },
 };
 
+function createBasePluginConfigurationFieldsRequest(): PluginConfigurationFieldsRequest {
+  return { gateway_id: "", gateway_connection_id: undefined, workspace_id: undefined, query: "", offset: 0, limit: 0 };
+}
+
+export const PluginConfigurationFieldsRequest: MessageFns<PluginConfigurationFieldsRequest> = {
+  fromJSON(object: any): PluginConfigurationFieldsRequest {
+    return {
+      gateway_id: isSet(object.gateway_id) ? globalThis.String(object.gateway_id) : "",
+      gateway_connection_id: isSet(object.gateway_connection_id)
+        ? globalThis.String(object.gateway_connection_id)
+        : undefined,
+      workspace_id: isSet(object.workspace_id) ? globalThis.String(object.workspace_id) : undefined,
+      query: isSet(object.query) ? globalThis.String(object.query) : "",
+      offset: isSet(object.offset) ? globalThis.Number(object.offset) : 0,
+      limit: isSet(object.limit) ? globalThis.Number(object.limit) : 0,
+    };
+  },
+
+  toJSON(message: PluginConfigurationFieldsRequest): unknown {
+    const obj: any = {};
+    if (message.gateway_id !== "") {
+      obj.gateway_id = message.gateway_id;
+    }
+    if (message.gateway_connection_id !== undefined) {
+      obj.gateway_connection_id = message.gateway_connection_id;
+    }
+    if (message.workspace_id !== undefined) {
+      obj.workspace_id = message.workspace_id;
+    }
+    if (message.query !== "") {
+      obj.query = message.query;
+    }
+    if (message.offset !== 0) {
+      obj.offset = Math.round(message.offset);
+    }
+    if (message.limit !== 0) {
+      obj.limit = Math.round(message.limit);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<PluginConfigurationFieldsRequest>, I>>(
+    base?: I,
+  ): PluginConfigurationFieldsRequest {
+    return PluginConfigurationFieldsRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<PluginConfigurationFieldsRequest>, I>>(
+    object: I,
+  ): PluginConfigurationFieldsRequest {
+    const message = createBasePluginConfigurationFieldsRequest();
+    message.gateway_id = object.gateway_id ?? "";
+    message.gateway_connection_id = object.gateway_connection_id ?? undefined;
+    message.workspace_id = object.workspace_id ?? undefined;
+    message.query = object.query ?? "";
+    message.offset = object.offset ?? 0;
+    message.limit = object.limit ?? 0;
+    return message;
+  },
+};
+
 function createBasePluginConfigurationSchemaDTO(): PluginConfigurationSchemaDTO {
   return {
     package_id: "",
@@ -4706,6 +4776,7 @@ function createBasePluginConfigurationSchemaDTO(): PluginConfigurationSchemaDTO 
     name: "",
     instance_scope: "",
     configuration_schema: undefined,
+    installation_id: "",
   };
 }
 
@@ -4718,6 +4789,7 @@ export const PluginConfigurationSchemaDTO: MessageFns<PluginConfigurationSchemaD
       name: isSet(object.name) ? globalThis.String(object.name) : "",
       instance_scope: isSet(object.instance_scope) ? globalThis.String(object.instance_scope) : "",
       configuration_schema: isObject(object.configuration_schema) ? object.configuration_schema : undefined,
+      installation_id: isSet(object.installation_id) ? globalThis.String(object.installation_id) : "",
     };
   },
 
@@ -4741,6 +4813,9 @@ export const PluginConfigurationSchemaDTO: MessageFns<PluginConfigurationSchemaD
     if (message.configuration_schema !== undefined) {
       obj.configuration_schema = message.configuration_schema;
     }
+    if (message.installation_id !== "") {
+      obj.installation_id = message.installation_id;
+    }
     return obj;
   },
 
@@ -4755,6 +4830,7 @@ export const PluginConfigurationSchemaDTO: MessageFns<PluginConfigurationSchemaD
     message.name = object.name ?? "";
     message.instance_scope = object.instance_scope ?? "";
     message.configuration_schema = object.configuration_schema ?? undefined;
+    message.installation_id = object.installation_id ?? "";
     return message;
   },
 };

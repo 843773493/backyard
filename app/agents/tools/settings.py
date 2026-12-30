@@ -38,6 +38,7 @@ from app.schemas.gateway.plugin_installation import (
     PluginInventoryResultDTO,
 )
 from app.schemas.gateway.service_plugin import (
+    PluginConfigurationFieldsRequest,
     PluginTarget,
     RestartPluginRequest,
 )
@@ -60,11 +61,9 @@ from app.services.infrastructure.config.assisted_models import (
 from app.services.infrastructure.config.assisted_plugins import (
     PluginAction,
     PluginActionPreview,
-    declared_fields,
-    describe_plugin_fields,
     edit_plugin_binding,
+    installed_plugin_settings,
     plugin_fields,
-    plugin_values,
     restart_evidence,
     validate_plugin_edit,
     verify_plugin_install_source,
@@ -97,8 +96,10 @@ from app.services.infrastructure.config.assisted_settings_receipts import (
     request_settings_owner,
 )
 from app.services.infrastructure.config.setting_fields import (
+    declared_fields,
     field_revision,
     parts,
+    plugin_identity,
     search_source_fields,
 )
 from app.services.infrastructure.config.source_document import (
@@ -127,7 +128,7 @@ class SearchSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
     query: str = Field(default="", max_length=128)
     cursor: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
-    domain: Domain | Literal["client", "clients", "mcp", "definitions"] | None = None
+    domain: Domain | Literal["client", "clients", "mcp", "definitions", "plugin_field"] | None = None
     client_ref: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
     target: SettingsTarget | None = None
     offset: int = Field(default=0, ge=0)
@@ -136,11 +137,11 @@ class SearchSettings(BaseModel):
 
 class ReadSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    domain: Domain | Literal["context", "diagnostics", "draft", "client", "mcp", "definitions", "plugin_installation"]
+    domain: Domain | Literal["context", "diagnostics", "draft", "client", "mcp", "definitions", "plugin_installation", "plugin_field"]
     client_ref: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
     identity: str = Field(min_length=1, max_length=2048)
     target: SettingsTarget | None = None
-    revision: str | None = Field(default=None, max_length=128)
+    revision: str | None = Field(default=None, max_length=256)
     draft_revision: int | None = Field(default=None, ge=1)
     offset: int = Field(default=0, ge=0)
     limit: int = Field(default=20, ge=1, le=50)
@@ -452,7 +453,7 @@ class SettingsSession:
             schemas = await client.configuration_schemas(selected, target.workspace_id)
             declaration = next((item for item in schemas.plugins if (item.package_id, item.package_version, item.plugin_id)
                                 == (package_id, package_version, plugin_id)), None)
-            if declaration is None or not isinstance(declaration.configuration_schema, dict):
+            if declaration is None or declaration.installation_id != package.installation_id:
                 raise ValueError("目标插件没有匹配的配置声明")
             plugin_path = ("plugins", "configuration", "values", package_id, plugin_id)
             configured = document.effective.get("plugins", {}).get("configuration", {}).get("values", {}).get(package_id, {}).get(plugin_id, {})
@@ -775,11 +776,11 @@ class SettingsSession:
         if target and (target.scope == "template" or target.scope == "gateway" and target.workspace_id
                        or target.scope == "workspace" and target.gateway_id != gateway_id and not target.workspace_id):
             raise SettingsToolError("target_mismatch", "请明确选择工作区或所属 Gateway")
-        if domain == "client" and target or domain == "field" and ref:
+        if domain == "client" and target or domain in ("field", "plugin_field") and ref:
             raise SettingsToolError("target_mismatch", "窗口偏好和来源字段不能混用目标")
         query, offset, limit = arguments["query"], arguments["offset"], arguments["limit"]
         cursor = arguments.get("cursor")
-        if (cursor or offset) and not (cursor and (target and domain == "field" or ref and domain == "client")):
+        if (cursor or offset) and not (cursor and (target and domain in ("field", "plugin_field") or ref and domain == "client")):
             raise SettingsToolError("cursor_invalid", "请使用原分支返回的续页参数")
         local = SettingsTarget(gateway_id=gateway_id, workspace_id=service.get_active_snapshot().graph.owner_id,
                                source_key=WORKSPACE_SOURCE)
@@ -798,6 +799,16 @@ class SettingsSession:
                 page = await asyncio.to_thread(load)
             return source_results(page, owner)
 
+        async def installed_fields(owner: SettingsTarget) -> dict:
+            if not can_read:
+                return {"state": "denied"}
+            if not connected:
+                return {"state": "unavailable", "reason": "gateway_unbound"}
+            request = PluginConfigurationFieldsRequest(gateway_id=owner.gateway_id, workspace_id=owner.workspace_id,
+                gateway_connection_id=owner.gateway_connection_id, query=query, offset=offset, limit=limit)
+            page = await self._plugin_client().configuration_fields(request)
+            return source_results(page, owner, plugin=True)
+
         async def preferences() -> dict:
             if not connected:
                 return {"state": "unavailable", "reason": "gateway_unbound"}
@@ -808,11 +819,19 @@ class SettingsSession:
             }, client_ref=ref, operation_id=create_uuid_hex())
 
         reads = {}
+        if domain == "plugin_field" and target and target.source_key:
+            raise SettingsToolError("target_mismatch", "插件参数属于安装目标，不能指定文件层")
         if domain != "client":
-            owner = target or local
-            reads[owner.scope] = fields(owner)
+            owners = [target or local]
             if not target and domain is None:
-                reads["gateway"] = fields(SettingsTarget(gateway_id=gateway_id, scope="gateway"))
+                owners.append(SettingsTarget(gateway_id=gateway_id, scope="gateway"))
+            for owner in owners:
+                if owner.scope == "workspace" and not owner.workspace_id:
+                    owner = owner.model_copy(update={"workspace_id": local.workspace_id})
+                if domain != "plugin_field":
+                    reads[owner.scope] = fields(owner)
+                if domain != "field" and not (target and target.source_key):
+                    reads[owner.scope + "_plugins"] = installed_fields(owner.model_copy(update={"source_key": None}))
         if domain == "client" or domain is None and (not target or ref):
             reads["client"] = preferences()
         result = await search_pages(reads, query=query, offset=offset, limit=limit, deadline=deadline,
@@ -830,12 +849,12 @@ class SettingsSession:
                 raise SettingsToolError("permission_denied", "当前 Agent 已无权执行该设置工具")
             revision = arguments.pop("revision", None)
             if name == "search_settings":
-                if arguments.get("domain") in (None, "field", "client"):
+                if arguments.get("domain") in (None, "field", "client", "plugin_field"):
                     return await self._search(arguments, context, gateway_id, allowed("read_settings"))
                 if arguments.pop("cursor", None):
                     raise SettingsToolError("cursor_invalid", "此目录不接受字段续点")
-            if revision and arguments.get("domain") not in ("client", "field", "model"):
-                raise SettingsToolError("target_mismatch", "修订仅适用于原字段或偏好")
+            if revision and arguments.get("domain") not in ("client", "field", "model", "plugin_field"):
+                raise SettingsToolError("target_mismatch", "修订仅适用于原设置目标")
             if name in {"read_settings", "search_settings"}:
                 ref = arguments.pop("client_ref", None)
                 domain = arguments.get("domain")
@@ -943,9 +962,14 @@ class SettingsSession:
                         items.append(item)
                     return {"gateway_id": gateway_id, "workspace_id": connections.workspace_id, "items": items,
                             "next_offset": offset + limit if offset + limit < len(rows) else None}
-                if domain == "plugin":
+                if domain in ("plugin", "plugin_field"):
                     if not allowed("read_settings"):
                         raise SettingsToolError("permission_denied", "当前 Agent 已无权查看插件设置")
+                    if domain == "plugin_field" and (
+                        not revision or target is None or target.source_key or target.scope == "template"
+                        or target.scope == "workspace" and not target.workspace_id
+                    ):
+                        raise SettingsToolError("target_mismatch", "请沿原插件字段的安装身份读取")
                     target = target or SettingsTarget(gateway_id=gateway_id)
                     if target.scope != "workspace" and target.workspace_id is not None:
                         raise SettingsToolError("target_mismatch", "Gateway 和模板查询不得携带 workspace_id")
@@ -963,8 +987,6 @@ class SettingsSession:
                             local = None
                     elif target.scope == "workspace" and target.workspace_id is None:
                         raise SettingsToolError("target_mismatch", "远端插件查询必须指定 workspace_id")
-                    catalog = await self._plugin_catalog(target, arguments.get("query", ""),
-                        arguments.get("identity"), arguments.get("offset", 0), arguments.get("limit", 10))
                     writable = allowed("preview_settings") and allowed("apply_settings")
                     if local is not None:
                         document, source_key = local, WORKSPACE_SOURCE
@@ -972,6 +994,24 @@ class SettingsSession:
                         document, source_key = await self._read_scope_document(target, target.source_key, read_only=True)
                     config_part = "workspace_defaults" if target.scope == "template" else "runtime"
                     entries = document.effective.get("plugins", {}).get(config_part, {}).get("entries", [])
+                    if domain == "plugin_field":
+                        pointer = arguments["identity"]
+                        package, version, plugin = plugin_identity(pointer)
+                        field = pointer.split("/", 4)[4]
+                        schemas = await self._plugin_client().configuration_schemas(
+                            PluginTarget(gateway_id=target.gateway_id, gateway_connection_id=target.gateway_connection_id),
+                            target.workspace_id)
+                        declaration = next((schema for schema in schemas.plugins if (
+                            schema.package_id, schema.package_version, schema.plugin_id, schema.installation_id
+                        ) == (package, version, plugin, revision)), None)
+                        if declaration is None:
+                            raise ConfigConflictError("插件安装身份已变化，请重新查找")
+                        return {"target": target.model_dump(exclude_none=True), "items": [{
+                            "id": pointer, "domain": domain, "installation_id": revision, "source": source_key,
+                            **installed_plugin_settings(declaration, document, writable=writable, field=field),
+                        }]}
+                    catalog = await self._plugin_catalog(target, arguments.get("query", ""),
+                        arguments.get("identity"), arguments.get("offset", 0), arguments.get("limit", 10))
                     for item in catalog["items"]:
                         item["configuration_bindings"] = [
                             entry for entry in entries if (entry["package_id"], entry["package_version"], entry["plugin_id"])
@@ -993,21 +1033,15 @@ class SettingsSession:
                             target.workspace_id)
                         by_identity = {f"{schema.package_id}/{schema.package_version}/{schema.plugin_id}": schema
                                        for schema in schemas.plugins}
-                        values = document.effective.get("plugins", {}).get("configuration", {}).get("values", {})
-                        saved = document.source_effective.get("plugins", {}).get("configuration", {}).get("values", {})
                         for item in catalog["items"]:
                             declaration = by_identity.get(item["id"])
                             if declaration is None:
                                 continue
-                            configured = values.get(declaration.package_id, {}).get(declaration.plugin_id, {})
-                            declared = declared_fields(declaration.configuration_schema, configured)
-                            source = saved.get(declaration.package_id, {}).get(declaration.plugin_id, {})
-                            item["settings"] = {
-                                "fields": describe_plugin_fields(declared, writable=writable and document.writable),
-                                "effective": plugin_values(configured, declared),
-                                "saved": plugin_values(source, declared),
-                                "source": source_key,
-                            }
+                            if declaration.installation_id != item["installation_id"]:
+                                raise ConfigConflictError("插件安装身份已变化，请重新查找")
+                            item["settings"] = {"source": source_key, **installed_plugin_settings(
+                                declaration, document, writable=writable,
+                            )}
                     for item in catalog["items"]:
                         if not item["installed"]:
                             item["actions"] = ["install"] if writable and target.scope != "template" else []

@@ -9,6 +9,7 @@ from backyard_plugin_sdk.request_context import get_current_request_id
 from pydantic import BaseModel
 
 from app.core.identifier import create_uuid_hex
+from app.schemas.config_nodes import ConfigFieldPageDTO
 from app.schemas.gateway.plugin_installation import (
     InstallPluginRequest,
     PluginInstallOperationDTO,
@@ -19,6 +20,7 @@ from app.schemas.gateway.plugin_installation import (
     PluginSourceCatalogRequest,
 )
 from app.schemas.gateway.service_plugin import (
+    PluginConfigurationFieldsRequest,
     PluginConfigurationSchemasDTO,
     PluginConfigurationSchemasRequest,
     PluginRuntimeStatusDTO,
@@ -96,6 +98,10 @@ class GatewayPluginManagementClient:
         if any(plugin.gateway_id != target.gateway_id for plugin in result.plugins):
             raise ValueError("插件状态快照包含其它 Gateway 的实例")
         return result
+
+    async def configuration_fields(self, request: PluginConfigurationFieldsRequest) -> ConfigFieldPageDTO:
+        return await self._request(GatewayCall.POST, "/api/gateway/service-plugins/configuration-schemas/fields",
+                                   request, ConfigFieldPageDTO)
 
     async def configuration_schemas(
         self, target: PluginTarget, workspace_id: str | None = None,

@@ -2434,6 +2434,47 @@ export declare type PluginConfigurationSchemasRequest = Message<"backyard.gatewa
 export declare const PluginConfigurationSchemasRequestSchema: GenMessage<PluginConfigurationSchemasRequest>;
 
 /**
+ * @generated from message backyard.gateway.v2.PluginConfigurationFieldsRequest
+ */
+export declare type PluginConfigurationFieldsRequest = Message<"backyard.gateway.v2.PluginConfigurationFieldsRequest"> & {
+  /**
+   * @generated from field: string gateway_id = 1;
+   */
+  gatewayId: string;
+
+  /**
+   * @generated from field: optional string gateway_connection_id = 2;
+   */
+  gatewayConnectionId?: string | undefined;
+
+  /**
+   * @generated from field: optional string workspace_id = 3;
+   */
+  workspaceId?: string | undefined;
+
+  /**
+   * @generated from field: string query = 4;
+   */
+  query: string;
+
+  /**
+   * @generated from field: int32 offset = 5;
+   */
+  offset: number;
+
+  /**
+   * @generated from field: int32 limit = 6;
+   */
+  limit: number;
+};
+
+/**
+ * Describes the message backyard.gateway.v2.PluginConfigurationFieldsRequest.
+ * Use `create(PluginConfigurationFieldsRequestSchema)` to create a new message.
+ */
+export declare const PluginConfigurationFieldsRequestSchema: GenMessage<PluginConfigurationFieldsRequest>;
+
+/**
  * @generated from message backyard.gateway.v2.PluginConfigurationSchemaDTO
  */
 export declare type PluginConfigurationSchemaDTO = Message<"backyard.gateway.v2.PluginConfigurationSchemaDTO"> & {
@@ -2466,6 +2507,11 @@ export declare type PluginConfigurationSchemaDTO = Message<"backyard.gateway.v2.
    * @generated from field: google.protobuf.Struct configuration_schema = 6;
    */
   configurationSchema?: JsonObject | undefined;
+
+  /**
+   * @generated from field: string installation_id = 7;
+   */
+  installationId: string;
 };
 
 /**

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from urllib.parse import urlsplit
 
 from jsonpointer import JsonPointer, JsonPointerException, resolve_pointer
@@ -34,6 +34,14 @@ def parts(pointer: str) -> tuple[str, ...]:
     if not path or not all(path) or len(path) > 32:
         raise ValueError("请指定完整设置路径")
     return path
+
+
+def plugin_identity(pointer: str) -> tuple[str, ...]:
+    # 前三段是安装清单标识，不占用参数自身的路径深度。
+    prefix, *segments = pointer.split("/", 4)
+    if prefix or len(segments) != 4 or not all(segments):
+        raise ValueError("插件字段缺少安装标识或参数路径")
+    return parts("/" + "/".join(segments[:3]))
 
 
 def source_path(path: tuple[str, ...], scope: str) -> tuple[str, ...]:
@@ -226,21 +234,46 @@ def walk_fields(root: dict, values: Mapping, *, declared_only: bool = False) -> 
     yield from visit(_resolve(root, root, current=values), values, ())
 
 
+def declared_fields(schema: dict, values: dict | None = None) -> dict[str, dict]:
+    # 使用同版本清单。自由键值和进程启动参数不能作为普通设置展示或送回模型。
+    if not isinstance(schema, dict) or schema.get("writeOnly"):
+        return {}
+    result = {}
+    for path, node in walk_fields(schema, values or {}, declared_only=True):
+        if (node.get("properties") or any(key in {"command", "args", "cwd"} for key in path)
+                or node.get("type") == "object" or not node.get("type")):
+            continue
+        result[json_pointer(path)[1:]] = {**node, "$defs": schema.get("$defs", {})}
+    return result
+
+
 def search_fields(root: dict, values: Mapping, query: str, *, offset: int, limit: int,
                   writable: bool) -> dict:
+    fields = ((path, node) for path, node in walk_fields(root, values)
+              if not any(path[:len(prefix)] == prefix for prefix in _MANAGED))
+    return match_fields(fields, query, offset=offset, limit=limit, writable=writable)
+
+
+def match_fields(fields: Iterable[tuple[tuple[str, ...], dict]], query: str, *, offset: int, limit: int,
+                 writable: bool) -> dict:
+    """只对已获准的字段定义排名，不读取对应值。"""
     phrase = normalize_query(query)
     terms = query_terms(phrase)
     hits = []
-    for path, node in walk_fields(root, values):
+    for path, node in fields:
         pointer = json_pointer(path)
-        if any(path[:len(prefix)] == prefix for prefix in _MANAGED):
-            continue
         # 路径查询仅匹配路径本身，避免单个分词占满另一来源的首屏。
         if phrase.startswith("/") and not normalize_query(pointer).startswith(phrase):
             continue
-        label = node.get("title") or path[-1]
-        evidence = {"path": pointer, "title": label, "description": node.get("description", ""),
-                    "alias": " ".join(node.get("x-aliases", ()))}
+        label = node.get("title")
+        if not isinstance(label, str) or not label:
+            label = path[-1]
+        description = node.get("description")
+        aliases = node.get("x-aliases", ())
+        if not isinstance(aliases, (list, tuple)) or not all(isinstance(alias, str) for alias in aliases):
+            aliases = ()
+        evidence = {"path": pointer, "title": label, "description": description if isinstance(description, str) else "",
+                    "alias": " ".join(aliases)}
         rank, match = 0, "path"
         leaf = normalize_query(path[-1])
         for name, value in evidence.items():
@@ -248,7 +281,7 @@ def search_fields(root: dict, values: Mapping, query: str, *, offset: int, limit
             weight = {"path": 4, "title": 5, "description": 2, "alias": 3}[name]
             score = (10000 if name == "path" and text == phrase else
                      5000 if phrase and (name == "title" and text == phrase or name == "path" and leaf == phrase) else
-                     2500 if name == "alias" and phrase in map(normalize_query, node.get("x-aliases", ())) else
+                     2500 if name == "alias" and phrase in map(normalize_query, aliases) else
                      weight * (20 * int(phrase in text) + sum(len(term) for term in terms if term in text)))
             if not score and name in {"path", "title"} and is_subsequence(phrase, text):
                 score = 1

@@ -92,7 +92,25 @@ try {
     await expect(thread(owner).getByText(text, { exact: true })).toBeVisible({ timeout: 45000 });
     await expect(dialog(owner)).toHaveCount(0);
   };
-  if (process.env.BACKYARD_BROWSER_SCENARIO === 'client-install') {
+  if (process.env.BACKYARD_BROWSER_SCENARIO === 'client-fields') {
+    const backup = '/profiles/provider.backup_1/settings', info = backup + '/model_options/api_mode/model_info';
+    const idle = '/agents/default/derived_tasks/context_compaction/idle';
+    const submit = async (id, change, checks) => {
+      const preview_id = await testControl({ action: 'next_uuid', namespace: 'settings_preview' });
+      await send(id, [extension('preview-' + id, 'preview_settings', change), extension(id, 'apply_settings', { preview_id }),
+        ...Object.entries(checks).map(([label, identity]) => extension(label, 'read_settings', { domain: 'field', identity }))]);
+    };
+    await send('invalid', [extension('invalid', 'preview_settings', { fields: { [idle + '/quiet_after']: '00:75:00' } })]);
+    await submit('configure', { fields: {
+      [backup + '/model_options/endpoint']: 'https://settings.invalid/v1', [backup + '/network/proxy/mode']: 'direct',
+      [info + '/max_input_tokens']: 222222, [info + '/supports_vision']: true,
+      '/profiles/provider.backup_4/settings/model_options/auth/codex_home': '~/isolated-b',
+      '/agents/default/tools/confirmation_required': ['read_file'],
+      [idle + '/quiet_after']: '00:03:10', [idle + '/trigger']: 'at_deadline', [idle + '/enabled']: false,
+    } }, { limit: info + '/max_input_tokens' });
+    await submit('inherit', { remove: [info + '/max_input_tokens'] },
+      { restored: info + '/max_input_tokens', vision: info + '/supports_vision' });
+  } else if (process.env.BACKYARD_BROWSER_SCENARIO === 'client-install') {
     const code = `async def tool(name, args):
     response = await call("invoke_extension_tool", {"tool_name":name,"arguments":args})
     return response["result"]
@@ -102,14 +120,36 @@ async def lookup():
 async def change(action):
     preview = await tool("preview_settings", {"plugin_action":action})
     return await tool("apply_settings", {"preview_id":preview["preview_id"]})
+`;
+    await send('install', [{ label: 'install', calls: [{ name: 'run_code', id: 'install', arguments: { code: code + `
 before = await lookup()
 installed = await change({"identity":before["id"],"action":"install","runtime_digest":before["runtime_artifact_digests"][0]})
 after = await lookup()
 if "next_action" in installed:
     installed = await tool("read_settings", installed["next_action"]["arguments"])
+[before, installed, after]` } }] }]);
+    const fields = '/api/gateway/service-plugins/configuration-schemas/fields';
+    const matched = owner.waitForResponse(response => response.url().endsWith(fields)
+      && response.request().postDataJSON().workspace_id === target.workspace_id
+      && response.request().postDataJSON().query === 'renderStyle');
+    await command(owner, 'backyard.quickAccess.settings');
+    const picker = owner.locator('.quick-input-widget');
+    await picker.locator('input').first().fill('settings renderStyle');
+    evidence.pluginPage = (await (await matched).json()).data;
+    const row = picker.locator('.monaco-list-row').filter({ hasText: 'proof.workspace/1.0.0/guide/options/mode' });
+    await expect(row).toContainText('渲染方式');
+    await row.click();
+    await expect(picker).toContainText('proof.workspace/guide@1.0.0');
+    await owner.keyboard.press('Escape');
+    await send('remove', [{ label: 'remove', calls: [{ name: 'run_code', id: 'remove', arguments: { code: code + `
+after = await lookup()
+page = await tool("search_settings", {"domain":"plugin_field","query":"renderStyle"})
+row = page["items"][0]
+args = row["next_action"]["arguments"]
+read = await tool("read_settings", args)
 removed = await change({"identity":after["id"],"action":"uninstall","installation_id":after["installation_id"]})
-[before, installed, after, removed, await lookup()]`;
-    await send('install', [{ label: 'install', calls: [{ name: 'run_code', id: 'install', arguments: { code } }] }]);
+stale = await call("invoke_extension_tool", {"tool_name":"read_settings","arguments":args})
+[row, read, removed, await lookup(), stale]` } }] }]);
     expect(evidence.actions).toEqual({ owner: 0, observer: 0 });
   } else await profileActions();
 

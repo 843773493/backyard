@@ -134,7 +134,8 @@ def chat_backend(
     if gateway_connection.get("url") in {None, "http://127.0.0.1:8014"}:
         gateway_connection["url"] = f"http://127.0.0.1:{port_block.port(20)}"
     config_path.write_text(
-        json.dumps(config, ensure_ascii=False, indent=2) + "\n",
+        ("// 保留字段旁的注释\n" if isinstance(options, dict) and options.get("field_comments") else "")
+        + json.dumps(config, ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8",
     )
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()

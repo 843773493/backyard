@@ -1,13 +1,16 @@
 """字段目录和插件设置必须沿用实际定义中的限制。"""
 
+from types import SimpleNamespace
+
 import pytest
 
 from app.services.infrastructure.config.assisted_plugins import (
-    declared_fields,
+    installed_plugin_settings,
     plugin_values,
 )
 from app.services.infrastructure.config.setting_fields import (
     REMOVE,
+    declared_fields,
     search_fields,
     validate_edit,
 )
@@ -160,3 +163,18 @@ async def test_field_search_only_host_builds_continuations_and_cancellation_disc
     with pytest.raises(asyncio.CancelledError):
         await pending
     assert cancelled.is_set()
+
+@pytest.mark.parametrize("version", ["1", "2", "3"])
+def test_plugin_versions_do_not_share_visible_values(version, schema):
+    def layer(selected):
+        return {"plugins": {
+            "runtime": {"entries": [{"package_id": "demo", "package_version": selected, "plugin_id": "render"}]},
+            "configuration": {"values": {"demo": {"render": {"mode": selected}}}},
+        }}
+
+    document = SimpleNamespace(effective=layer("1"), source_effective=layer("2"), writable=True)
+    declaration = SimpleNamespace(package_id="demo", package_version=version, plugin_id="render", configuration_schema=schema)
+    result = installed_plugin_settings(declaration, document, writable=True, field="mode")
+    assert result["fields"]["mode"]["writable"] is (version == "1")
+    assert result["effective"] == ({"mode": "1"} if version == "1" else {})
+    assert result["saved"] == ({"mode": "2"} if version == "2" else {})

@@ -16,6 +16,7 @@ from backyard_plugin_sdk.http import get_request_id, verify_local_control_reques
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
 
+from app.core.config_sources import config_revision
 from app.core.failures import HTTP_FAILURE_HEADER
 from app.core.shielded_cleanup import run_sync_shielded
 from app.gateway.auth import (
@@ -62,6 +63,7 @@ from app.protocol.federation import FederationError
 from app.protocol.gateway_http import TARGET_GATEWAY_ID_HEADER
 from app.protocol.http_operations import http_operation
 from app.schemas.canonical_params import CanonicalWorkspaceId
+from app.schemas.config_nodes import ConfigFieldMatchDTO, ConfigFieldPageDTO
 from app.schemas.gateway.plugin_installation import (
     InstallPluginRequest,
     PluginCleanupRequest,
@@ -88,6 +90,7 @@ from app.schemas.gateway.service_plugin import (
     InstalledPluginPackageDTO,
     PluginBinding,
     PluginBindingUi,
+    PluginConfigurationFieldsRequest,
     PluginConfigurationSchemaDTO,
     PluginConfigurationSchemasDTO,
     PluginConfigurationSchemasRequest,
@@ -115,6 +118,12 @@ from app.schemas.internal_v2.common import APIResponse
 from app.schemas.internal_v2.sse import event_responses
 from app.services.infrastructure.config.plugin_private_inputs import (
     validate_private_input,
+)
+from app.services.infrastructure.config.setting_fields import (
+    declared_fields,
+    match_fields,
+    parts,
+    plugin_identity,
 )
 from configs.plugin_parameters import plugin_parameters
 from configs.plugin_versions import is_workspace_host_plugin
@@ -408,19 +417,55 @@ def _configuration_schema_access(payload: PluginConfigurationSchemasRequest, req
             raise HTTPException(409, "配置 schema 必须由工作区所属的原生 Gateway 提供")
 
 
+def _installed_schemas(owner: GatewayPluginRuntime, workspace_id: str | None) -> list[PluginConfigurationSchemaDTO]:
+    scope = "workspace" if workspace_id is not None else "gateway"
+    return [PluginConfigurationSchemaDTO(installation_id=package.installation_id,
+        package_id=package.manifest.package_id, package_version=package.manifest.version,
+        plugin_id=plugin.id, name=plugin.name, instance_scope=plugin.instance_scope,
+        configuration_schema=plugin.contributes.configuration)
+        for package in owner.packages.inventory() for plugin in package.manifest.plugins
+        if plugin.instance_scope == scope and plugin.contributes.configuration is not None]
+
+
 async def _configuration_schema_snapshot(payload: PluginConfigurationSchemasRequest, request: Request,
                                          auth: GatewayAuthContext, owner: GatewayPluginRuntime,
 ) -> PluginConfigurationSchemasDTO:
-    scope = "workspace" if payload.workspace_id is not None else "gateway"
-    packages = await asyncio.to_thread(owner.packages.inventory)
-    plugins = [PluginConfigurationSchemaDTO(package_id=package.manifest.package_id,
-        package_version=package.manifest.version, plugin_id=plugin.id, name=plugin.name,
-        instance_scope=plugin.instance_scope, configuration_schema=plugin.contributes.configuration)
-        for package in packages for plugin in package.manifest.plugins
-        if plugin.instance_scope == scope and plugin.contributes.configuration is not None]
+    plugins = await asyncio.to_thread(_installed_schemas, owner, payload.workspace_id)
     _configuration_schema_access(payload, request, auth)
     return PluginConfigurationSchemasDTO(gateway_id=owner.gateway_id,
         workspace_id=payload.workspace_id, plugins=plugins)
+
+
+@router.post("/api/gateway/service-plugins/configuration-schemas/fields")
+@http_operation("gateway", "read", reread=True)
+async def configuration_fields(payload: PluginConfigurationFieldsRequest, request: Request,
+    auth: Annotated[GatewayAuthContext, Depends(verify_gateway_access)],
+    owner: Annotated[GatewayPluginRuntime, Depends(plugin_owner)],
+) -> APIResponse[ConfigFieldPageDTO]:
+    response = await relay(request, payload, auth)
+    if response is not None:
+        if response.is_error:
+            raise relay_http_error(response, gateway_id=payload.gateway_id, request_id=get_request_id(request))
+        return APIResponse[ConfigFieldPageDTO].model_validate_json(response.content)
+    _configuration_schema_access(payload, request, auth)
+
+    def search() -> ConfigFieldPageDTO:
+        installations = {}
+        fields = []
+        for plugin in _installed_schemas(owner, payload.workspace_id):
+            identity = (plugin.package_id, plugin.package_version, plugin.plugin_id)
+            installations[identity] = plugin.installation_id
+            for field, node in declared_fields(plugin.configuration_schema).items():
+                fields.append(((*identity, *parts("/" + field)), node))
+        page = match_fields(fields, payload.query, offset=payload.offset, limit=payload.limit, writable=False)
+        return ConfigFieldPageDTO(gateway_id=owner.gateway_id, workspace_id=payload.workspace_id,
+            source_key="installed_plugins", revision=config_revision({"/".join(k): v for k, v in installations.items()}),
+            items=[ConfigFieldMatchDTO(**item, installation_id=installations[plugin_identity(item["id"])])
+                   for item in page["items"]], next_offset=page["next_offset"])
+
+    result = await asyncio.to_thread(search)
+    _configuration_schema_access(payload, request, auth)
+    return APIResponse(data=result, request_id=get_request_id(request))
 
 
 @router.post("/api/gateway/service-plugins/configuration-schemas/events", response_class=StreamingResponse,
